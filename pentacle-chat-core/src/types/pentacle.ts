@@ -540,6 +540,11 @@ export interface OptimisticSendState {
   accepted_sequence?: number;
   queue_sequence?: number;
   action_committed?: boolean;
+  // Receipt gap 6: the daemon answered this committed send with pending proof and
+  // reason provider_prompt_waiting. An approval prompt may have discarded the
+  // pasted body, so it is never assumed Sent or retried; a later landed or
+  // not_landed receipt still resolves it. Cleared when a retry starts.
+  approval_prompt_waiting?: boolean;
   status: OptimisticSendStatus;
   created_at: number;
   dispatched_at?: number;

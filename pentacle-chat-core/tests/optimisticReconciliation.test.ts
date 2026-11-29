@@ -223,11 +223,13 @@ test('later proof echo does not downgrade a direct landed row', () => {
   assert.equal(selectSessionDetail(proof, STREAM_ID, { visibleCount: 'all' })?.transcriptItems[0]?.receiptCaption, 'sent');
 });
 
-test('accepted-into-queue echo (proof_unavailable / committed_pending_proof) shows Sent, never Failed', () => {
+test('accepted-into-queue echo (proof_unavailable / committed_pending_proof) shows Sent, never Failed, for reasons other than provider_prompt_waiting', () => {
   // spec_pentacle__mobile_send_status_reconcile_2026_09 (bug_ref: send-status-reconcile):
   // a message accepted into a busy target's queue carries receipt_state=accepted with
   // delivery proof_unavailable or committed_pending_proof. It was DELIVERED, so the
   // caption must be Sent (operator ruling: accepted-into-queue => SENT), never Failed.
+  // The row here was never marked approval waiting; a provider_prompt_waiting send
+  // without an echo is covered by approvalPromptWaiting.test.ts.
   for (const delivery of ['proof_unavailable', 'committed_pending_proof']) {
     const accepted = reconcileOptimisticSendWithServerEvent(
       createOptimistic(),

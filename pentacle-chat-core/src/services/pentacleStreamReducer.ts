@@ -851,6 +851,24 @@ export function markOptimisticIndeterminateByRequestId(
   }));
 }
 
+// Receipt gap 6: committed pending proof with reason provider_prompt_waiting.
+// The row stays unresolved; a resolved send is never demoted.
+export function markOptimisticApprovalWaitingByRequestId(
+  state: PentacleStreamState,
+  requestId: string,
+  indeterminateAt: number,
+): PentacleStreamState {
+  return updateOptimisticSendByRequestId(state, requestId, (send) => {
+    if (!['queued', 'dispatched', 'indeterminate'].includes(send.status)) return null;
+    return {
+      ...send,
+      status: 'indeterminate',
+      indeterminate_at: indeterminateAt,
+      approval_prompt_waiting: true,
+    };
+  });
+}
+
 export function markOptimisticFailedByOptimisticId(
   state: PentacleStreamState,
   optimisticId: string,
@@ -910,6 +928,7 @@ export function retryOptimisticSend(
       failed_at: undefined,
       failure_reason: undefined,
       provider_queued: undefined,
+      approval_prompt_waiting: undefined,
     };
   });
   if (reArmed === state) return state;

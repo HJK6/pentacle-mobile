@@ -4089,7 +4089,7 @@ function ToolResultCard({
   );
 }
 
-type UserSendAffordance = 'queued' | 'sending' | 'sent' | 'failed' | 'cancelled' | 'none';
+type UserSendAffordance = 'queued' | 'sending' | 'sent' | 'failed' | 'approval_waiting' | 'cancelled' | 'none';
 
 function userSendAffordance(
   item: Pick<PentacleTranscriptItem, 'receiptCaption' | 'sendState'>,
@@ -4232,6 +4232,9 @@ export const TranscriptRow = memo(function TranscriptRow({
     const isSentAffordance = sendAffordance === 'sent';
     const isSendingAffordance = sendAffordance === 'sending';
     const isFailedAffordance = sendAffordance === 'failed';
+    // Receipt gap 6: an approval prompt may have discarded the committed body.
+    // Show it as not delivered with X only; Retry could send the body twice.
+    const isApprovalWaitingAffordance = sendAffordance === 'approval_waiting';
     // A1 (photo/camera send): a photo-only message has no text — render just the
     // image bubble(s), no empty text Bevel. Otherwise the text/answer bubble
     // sits below the thumbs (iMessage-style: photos above the caption).
@@ -4318,7 +4321,16 @@ export const TranscriptRow = memo(function TranscriptRow({
             onDiscard={item.optimisticId && onDiscard ? () => onDiscard(item.optimisticId as string) : undefined}
           />
         ) : null}
-        {!voiceTake && item.optimisticId && !isSentAffordance && !isFailedAffordance && !canceled ? <PhotoDiscardControl optimisticId={item.optimisticId} /> : null}
+        {isApprovalWaitingAffordance ? (
+          <SendFailedRow
+            testID="user-send-approval-waiting"
+            retryTestID="user-send-retry"
+            discardTestID="user-send-discard"
+            label="Not delivered: approval prompt waiting"
+            onDiscard={item.optimisticId && onDiscard ? () => onDiscard(item.optimisticId as string) : undefined}
+          />
+        ) : null}
+        {!voiceTake && item.optimisticId && !isSentAffordance && !isFailedAffordance && !isApprovalWaitingAffordance && !canceled ? <PhotoDiscardControl optimisticId={item.optimisticId} /> : null}
         {isSentAffordance ? (
           <View style={styles.userSendStatusRow} testID="user-send-sent">
             <FontAwesome name="check" size={10} color={P.muted} />

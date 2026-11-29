@@ -41,7 +41,8 @@ import {
 
 export type PentacleSessionStatus = 'unresponsive' | 'working' | 'sending' | 'live' | 'idle' | 'offline';
 export type PentacleTranscriptTone = 'user' | 'agent' | 'assistant' | 'tool' | 'thinking' | 'system';
-export type PentacleReceiptCaption = 'sending' | 'queued' | 'sent' | 'failed';
+// 'approval_waiting': receipt gap 6, "Not delivered: approval prompt waiting".
+export type PentacleReceiptCaption = 'sending' | 'queued' | 'sent' | 'failed' | 'approval_waiting';
 
 export type PentacleMachineCard = {
   host: string;
@@ -348,6 +349,14 @@ function isDirectMatchedUserEcho(event: PentacleEvent): boolean {
   return event.client_origin === true && Boolean(event.optimistic_id) &&
     event.receiptDirectMatch === true &&
     Number.isFinite(Number(event.correlatedDaemonSeq));
+}
+
+// Receipt gap 6: an unresolved committed send interrupted by a provider approval
+// prompt. A landed, failed or echoed row is no longer waiting.
+export function isApprovalPromptWaiting(
+  send: { status?: OptimisticSendStatus; approval_prompt_waiting?: boolean } | undefined,
+): boolean {
+  return send?.status === 'indeterminate' && send.approval_prompt_waiting === true;
 }
 
 function receiptCaptionForLatestUserEvent(event: PentacleEvent): PentacleReceiptCaption | undefined {
@@ -1834,6 +1843,8 @@ function buildSessionTranscriptRows(
         : nextItem.receiptCaption === 'sent' && send.status === 'indeterminate' ? 'sending'
         : nextItem.receiptCaption ?? 'sending';
     }
+    // Receipt gap 6: never Sent, Sending or Queued while the approval prompt waits.
+    if (event.client_origin === true && isApprovalPromptWaiting(send)) nextItem.receiptCaption = 'approval_waiting';
     transcriptItems.push(reuseTranscriptItem(previousItems, nextItem));
   }
 
