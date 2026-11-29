@@ -7,6 +7,7 @@ import SendingIndicator from './SendingIndicator';
 
 // One send-status grammar for text and voice messages (operator option B, 2026-11-15):
 // Sending, or "!" Failed sending with a borderless retry symbol and a borderless X.
+// The same "!" row, without Retry, says "Not delivered: approval prompt waiting".
 const NON_SELECTABLE = { selectable: false } as const;
 
 export function SendingRow({ testID, label = 'Sending' }: { testID: string; label?: 'Sending' | 'Uploading' }) {
@@ -26,6 +27,7 @@ export function SendFailedRow({
   onDiscard,
   retryDisabled = false,
   accent = Tokens.palette.green,
+  label = 'Failed sending',
 }: {
   testID: string;
   retryTestID: string;
@@ -34,11 +36,12 @@ export function SendFailedRow({
   onDiscard?: () => void;
   retryDisabled?: boolean;
   accent?: string;
+  label?: 'Failed sending' | 'Not delivered: approval prompt waiting';
 }) {
   return (
     <View style={styles.row} testID={testID}>
       <FontAwesome name="exclamation-circle" size={10} color={Tokens.palette.amber} />
-      <Text {...NON_SELECTABLE} style={styles.failed}>Failed sending</Text>
+      <Text {...NON_SELECTABLE} style={styles.failed}>{label}</Text>
       {onRetry ? (
         <Pressable
           testID={retryTestID}

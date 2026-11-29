@@ -89,6 +89,8 @@ import {
   markOptimisticFailedByRequestId,
   retryOptimisticSend as reduceRetryOptimisticSend,
   markOptimisticIndeterminateByRequestId,
+  markOptimisticApprovalWaitingByRequestId,
+  isApprovalPromptWaiting,
   recordOptimisticSendAcceptanceByRequestId,
   markOptimisticReturnedToPromptByOptimisticId,
   onReconnect,
@@ -3912,6 +3914,16 @@ function isCommittedPendingSendFrame(frame: Record<string, unknown>): boolean {
       frame.confirmation_pending === true && frame.do_not_resubmit === true);
 }
 
+// Receipt gap 6 (web PR 785): committed pending proof with reason
+// provider_prompt_waiting means an approval prompt may have discarded the pasted
+// body. The row stays "Not delivered: approval prompt waiting": never assumed
+// Sent, never retried, discardable, and still resolved by a later receipt.
+function withApprovalPromptWaiting(next: PentacleStreamState, requestId: string, frame: Record<string, unknown>) {
+  return frame.reason === 'provider_prompt_waiting'
+    ? markOptimisticApprovalWaitingByRequestId(next, requestId, Date.now())
+    : next;
+}
+
 function canApplyPendingSendFrame(requestId: string, frame: Record<string, unknown>): boolean {
   const id = state.optimisticByRequestId?.[requestId];
   const row = id ? state.optimisticSends?.[id] : undefined;
@@ -4696,7 +4708,11 @@ function handleMessageInner(raw: string) {
         message.request_id,
         acceptance,
       );
-      setState(markOptimisticIndeterminateByRequestId(acceptedState, message.request_id, Date.now()));
+      setState(withApprovalPromptWaiting(
+        markOptimisticIndeterminateByRequestId(acceptedState, message.request_id, Date.now()),
+        message.request_id,
+        message,
+      ));
       const settled = settlePendingRequest(message.request_id);
       settled?.resolve(true);
       queueSendReceiptQuery(message.request_id);
@@ -5807,7 +5823,11 @@ function applyDurableSendReceipt(
   if (receiptState === 'accepted' || isCommittedPendingSendFrame(receipt)) {
     if (!canApplyPendingSendFrame(requestId, receipt)) return false;
     const acceptedState = recordOptimisticSendAcceptanceByRequestId(state, requestId, acceptance);
-    setState(markOptimisticIndeterminateByRequestId(acceptedState, requestId, Date.now()));
+    setState(withApprovalPromptWaiting(
+      markOptimisticIndeterminateByRequestId(acceptedState, requestId, Date.now()),
+      requestId,
+      receipt,
+    ));
     return true;
   }
   return false;
@@ -6226,7 +6246,8 @@ export function discardOptimisticQuestionAnswer(optimisticId: string) {
  */
 export async function discardFailedOptimisticSend(optimisticId: string): Promise<boolean> {
   const optimistic = state.optimisticSends?.[optimisticId];
-  if (!optimistic || isVoiceOwnedSend(optimistic) || optimistic.status !== 'failed') return false;
+  if (!optimistic || isVoiceOwnedSend(optimistic)
+    || (optimistic.status !== 'failed' && !isApprovalPromptWaiting(optimistic))) return false;
   const removed = optimistic.request_id.startsWith('photo-')
     ? await discardPhotoOutbox(optimisticId, true)
     : (discardOptimisticQuestionAnswer(optimisticId), true);
