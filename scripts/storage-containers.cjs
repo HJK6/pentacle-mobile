@@ -154,10 +154,11 @@ function createImage(kind, runId, execute = command) {
   // throws or times out can still have mounted the volume - the failure tells us the command did not
   // report success, never that nothing happened. Reading it as "not attached" let cleanup skip the
   // detach and unlink the backing store of a live mount.
-  let attachAttempted = false;
+  let attachReturned = false;
+  let owned = null;
   try {
-    attachAttempted = true;
-    execute('/usr/bin/hdiutil', ['attach', '-quiet', '-nobrowse', '-mountpoint', mount, image]);
+    owned = attachImage(execute, mount, image);
+    attachReturned = true;
     // The volume is MOUNTED and the caller has been told nothing.
     crashPoint('container-attach');
     if (execute === command) requireMountedImage(mount, image);
@@ -172,12 +173,13 @@ function createImage(kind, runId, execute = command) {
     // Prove the mount is gone BEFORE disposing of what backs it. If the detach fails, or the volume
     // is still enumerated afterwards, the image stays: a partially-created container left on disk is
     // recoverable, a mounted volume whose backing was unlinked is not.
-    let detached = !attachAttempted;
-    if (attachAttempted) {
-      const attempted = execute === command ? null : { image, device: mount };
-      try { releaseImageAttachment(mount, image, execute, attachedInventory, attempted); detached = true; }
-      catch (cleanup) { failures.push(cleanup); }
-    }
+    let detached = false;
+    try {
+      if (owned) releaseOwnedAttachment(mount, image, owned, execute, attachedInventory);
+      else if (attachReturned) throw new Error('CONTAINER_ATTACH_DEVICE_UNKNOWN');
+      else requireImageDetached(mount, image, attachedInventory);   // the attach itself failed: nothing of ours to detach, only prove
+      detached = true;
+    } catch (cleanup) { failures.push(cleanup); }
     if (detached && fs.existsSync(image)) { try { execute('/usr/bin/trash', [image]); } catch (cleanup) { failures.push(cleanup); } }
     // Same rule for the create path: the reader is the operator, not a debugger holding the object.
     if (failures.length === 1) throw error;
@@ -194,7 +196,7 @@ function ensureStateImage(execute = command) {
   if (fs.existsSync(layout.stateImage) || fs.existsSync(path.join(layout.state, 'authority.json'))) throw new Error('STATE_IMAGE_ALREADY_EXISTS');
   fs.mkdirSync(layout.state, { recursive: true, mode: 0o700 });
   execute('/usr/bin/hdiutil', ['create', '-quiet', '-type', 'SPARSEBUNDLE', '-fs', 'APFS', '-size', '64m', '-volname', 'Pentacle-State', layout.stateImage]);
-  try { execute('/usr/bin/hdiutil', ['attach', '-quiet', '-nobrowse', '-mountpoint', layout.state, layout.stateImage]); }
+  try { attachImage(execute, layout.state, layout.stateImage); }
   catch (error) {
     // A failed attach may still have left the volume up, so ATTEMPT the detach rather than proving
     // one nobody performed; a detach of a mount point that is already clear fails harmlessly and the
@@ -202,8 +204,8 @@ function ensureStateImage(execute = command) {
     // rule: if the tidy-up ALSO fails, the install path (storage-scheduler.cjs) must still be told
     // what went wrong first, not just that cleanup broke.
     try {
-      const attempted = execute === command ? null : { image: layout.stateImage, device: layout.state };
-      releaseImageAttachment(layout.state, layout.stateImage, execute, attachedInventory, attempted);
+      // The attach itself failed, so this call owns no attachment to detach: prove, read-only, that nothing is mounted.
+      requireImageDetached(layout.state, layout.stateImage, attachedInventory);
       execute('/usr/bin/trash', [layout.stateImage]);
     } catch (cleanup) { throw cleanupFailure('CONTAINER_STATE_IMAGE_CLEANUP_FAILED', error, cleanup); }
     throw error;
@@ -329,16 +331,19 @@ function recoverDiscarding(kind, runId, expectedSeal, verify = null, execute = c
   if (verify !== null && typeof verify !== 'function') throw new Error('CONTAINER_RECOVERY_VERIFY_INVALID');
   if (verify && !observed?.attached) {
     if (attachment) detachAndProve(mount, image, execute, inventory, { ...attachment, trusted: true });
-    let attachAttempted = false;
+    let attachReturned = false;
+    let owned = null;
     try {
-      attachAttempted = true;
-      execute('/usr/bin/hdiutil', ['attach', '-quiet', '-nobrowse', '-mountpoint', mount, image]);
+      owned = attachImage(execute, mount, image);
+      attachReturned = true;
       observed = requireMountedImage(mount, image, inventory);
       attachment = expectedAttachment(observed, mount, image);
     } catch (primary) {
+      if (!attachReturned) throw primary;   // a refused attach leaves every attachment intact
       try {
-        const attempted = attachAttempted && execute !== command ? { image, device: mount } : null;
-        detachAndProve(mount, image, execute, inventory, attempted);
+        if (!owned) throw new Error('CONTAINER_ATTACH_DEVICE_UNKNOWN');
+        releaseOwnedAttachment(mount, image, owned, execute, inventory);
+        requireDetached(mount, inventory, image);
       } catch (cleanup) { throw cleanupFailure('CONTAINER_RECOVERY_ATTACH_CLEANUP_FAILED', primary, cleanup); }
       throw primary;
     }
@@ -391,18 +396,22 @@ function attachExisting(kind, runId, execute = command, inventory = attachedInve
   const mount = mountPath(kind);
   if (!fs.existsSync(image)) throw new Error('CONTAINER_IMAGE_MISSING');
   fs.mkdirSync(mount, { recursive: true, mode: 0o700 });
-  let attachAttempted = false;
+  let attachReturned = false;
+  let owned = null;
   try {
-    attachAttempted = true;
-    execute('/usr/bin/hdiutil', ['attach', '-quiet', '-nobrowse', '-mountpoint', mount, image]);
+    owned = attachImage(execute, mount, image);
+    attachReturned = true;
     return resolveMounted(kind, runId, inventory);
   }
   catch (error) {
-    // Releasing no bytes does not exempt this path from the no-mount-leak guarantee: a detach that
-    // returns success without taking leaves the FIXED mount point occupied, the caller rethrows the
-    // original error, and nothing anywhere says the mount is still there. Proven like every other.
-    const attempted = attachAttempted && execute !== command ? { image, device: mount } : null;
-    try { releaseImageAttachment(mount, image, execute, inventory, attempted); } catch (cleanup) { throw cleanupFailure('CONTAINER_ATTACH_CLEANUP_FAILED', error, cleanup); }
+    // A refused, timed-out or unanswered attach leaves every attachment intact: this call made none it can name.
+    if (!attachReturned) throw error;
+    // The attach succeeded and something after it failed. Releasing no bytes does not exempt this path from the
+    // no-mount-leak guarantee, so this call detaches the device ITS attach returned and proves the image gone.
+    try {
+      if (!owned) throw new Error('CONTAINER_ATTACH_DEVICE_UNKNOWN');
+      releaseOwnedAttachment(mount, image, owned, execute, inventory);
+    } catch (cleanup) { throw cleanupFailure('CONTAINER_ATTACH_CLEANUP_FAILED', error, cleanup); }
     throw error;
   }
 }
@@ -492,6 +501,38 @@ function requireDetached(mount, inventory = attachedInventory, image = null) {
     }
     if (confirmations < DETACH_CONFIRMATIONS) pause(MOUNT_INVENTORY_PAUSE_MS);
   }
+}
+
+// OWNERSHIP OF AN ATTACH. `hdiutil attach -plist` answers with the whole-disk node it created; that node, and only
+// that node, is what the caller that attached may later detach. null means the answer named no node for this mount
+// (a stub, a timeout, an unparseable answer): the caller then owns nothing it can name and detaches nothing.
+function attachImage(execute, mount, image) {
+  const output = execute('/usr/bin/hdiutil', ['attach', '-plist', '-nobrowse', '-mountpoint', mount, image]);
+  return ownedDevice(output, mount);
+}
+function ownedDevice(output, mount) {
+  if (typeof output !== 'string' || !output.trim()) return null;
+  let entities;
+  try {
+    const parsed = JSON.parse(command('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', '-'], { input: output, timeout: PROBE_TIMEOUT_MS }));
+    entities = Array.isArray(parsed?.['system-entities']) ? parsed['system-entities'] : [];
+  } catch { return null; }
+  if (!entities.some((entity) => entity['mount-point'] === mount)) return null;
+  return entities.map((entity) => entity['dev-entry']).find((entry) => /^\/dev\/disk\d+$/.test(entry || '')) || null;
+}
+// Detach the device this caller's own attach returned, then prove the image gone with read-only inventory. Never
+// re-enumerates to choose a device: an attachment that appears under another device is someone else's, stays, and
+// the proof fails loudly instead.
+function releaseOwnedAttachment(mount, image, device, execute, inventory = attachedInventory) {
+  let primary = null;
+  let cleanup = null;
+  for (let attempt = 1; attempt <= DETACH_ATTEMPTS; attempt += 1) {
+    try { execute('/usr/bin/hdiutil', ['detach', device]); primary = null; } catch (error) { primary = error; }
+    try { requireImageDetached(mount, image, inventory); return; } catch (error) { cleanup = error; }
+    if (attempt < DETACH_ATTEMPTS) pause(MOUNT_INVENTORY_PAUSE_MS);
+  }
+  if (primary) throw cleanupFailure('CONTAINER_DETACH_FAILED', primary, cleanup);
+  throw cleanup;
 }
 
 function releaseImageAttachment(mount, image, execute, inventory = attachedInventory, initialAttachment = null) {

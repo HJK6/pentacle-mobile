@@ -32,7 +32,10 @@ device, so none of them can yet span a reboot, and nothing acts on them:
 
 - A container seal that differs from its image only by device refuses with `CONTAINER_DEVICE_RENUMBERED`
   (never replaced, trashed or recreated). The seal lives inside the image, so an unmounted image is attached,
-  refused and released again; only the attachment that call made is released.
+  refused and released again. Every attach in this module now reads the whole-disk node that its own
+  `hdiutil attach -plist` returned and releases only that node; a refused attach, or an answer that names no
+  node, leaves every attachment intact, and a release never picks a device by searching for the image path.
+  A mounted image is judged with read-only inventory (`hdiutil info`) and no mutation.
 - A worktree ticket that differs only by device refuses with `WORKTREE_DEVICE_RENUMBERED`; the retire path
   leaves the ticket record as it is instead of blocking it.
 - The janitor reports such a run as `retain` with reason `seal-device-renumbered`, in dry-run and apply, and
