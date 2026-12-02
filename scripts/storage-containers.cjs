@@ -257,7 +257,11 @@ function resolveMounted(kind, runId, inventory = attachedInventory) {
   }
   if (value.schema !== 1 || value.kind !== kind || value.run_id !== runId || value.limit !== (kind === 'scratch' ? LIMITS.scratch : LIMITS.evidence)) throw new Error('CONTAINER_SEAL_MISMATCH');
   const identity = canonicalIdentity(image);
-  for (const key of ['canonical', 'device', 'inode', 'uid', 'mode']) if (value.seal.image[key] !== identity[key]) throw new Error('CONTAINER_IDENTITY_DRIFT');
+  const differs = ['canonical', 'device', 'inode', 'uid', 'mode'].filter((key) => value.seal.image[key] !== identity[key]);
+  // st_dev is renumbered by every reboot, so a device-only difference does not show the image was swapped, and the
+  // REPLACEABLE set below trashes and recreates on drift. Refuse it instead; re-basing a seal is a separate decision.
+  if (differs.length === 1 && differs[0] === 'device') throw new Error('CONTAINER_DEVICE_RENUMBERED');
+  if (differs.length) throw new Error('CONTAINER_IDENTITY_DRIFT');
   const attachment = expectedAttachment(observed, mount, image);
   return { mount, image, seal: value.seal, attachment: attachment ? { ...attachment, trusted: true } : null };
 }

@@ -866,6 +866,30 @@ test('a refused attach never authorizes discarding the image, and nothing is dis
   assert.equal(fs.existsSync(fixture.image), true, 'a detach that did not take must stop the discard');
 }));
 
+test('a seal that differs from the image only by the boot-assigned device refuses and never replaces the image', () => withHome(temporary('storage-seal-renumbered'), () => {
+  // st_dev is renumbered by every reboot, so a device-only difference says nothing about whether the image
+  // was swapped. Admission now passes after a reboot, so this is the last stop before trash and recreate.
+  const containerModule = require('./storage-containers.cjs');
+  const id = '00000000-0000-4000-8000-0000000000b1';
+  const fixture = mountedFixture(null, id);
+  const present = { attached: fixture.image, enumerated: 1, foreign: 0 };
+  const marker = path.join(containerModule.mountPath('scratch'), '.pentacle-container.json');
+  const write = (patch) => fs.writeFileSync(marker, `${JSON.stringify({ schema: 1, kind: 'scratch', run_id: id, limit: containerModule.LIMITS.scratch, seal: { ...fixture.seal, image: { ...fixture.seal.image, ...patch } } })}\n`);
+  const { recoverOrCreate } = containerModule.bind(mutationCapability);
+  write({ device: String(BigInt(fixture.seal.image.device) + 1n) });
+  assert.throws(() => containerModule.resolveMounted('scratch', id, () => present), /^Error: CONTAINER_DEVICE_RENUMBERED$/);
+  const calls = [];
+  assert.throws(() => recoverOrCreate('scratch', id, (binary, args) => { calls.push(`${binary} ${args[0]}`); return ''; }, () => present), /CONTAINER_DEVICE_RENUMBERED/);
+  assert.deepEqual(calls, [], 'no detach, trash or create on a device-only difference');
+  assert.equal(fs.existsSync(fixture.image), true);
+  // Every other identity difference is unchanged: still the replaceable drift.
+  for (const patch of [{ inode: `${fixture.seal.image.inode}1` }, { uid: fixture.seal.image.uid + 1 }, { mode: 0o755 }, { canonical: `${fixture.seal.image.canonical}-x` },
+    { device: String(BigInt(fixture.seal.image.device) + 1n), inode: `${fixture.seal.image.inode}1` }]) {
+    write(patch);
+    assert.throws(() => containerModule.resolveMounted('scratch', id, () => present), /^Error: CONTAINER_IDENTITY_DRIFT$/, JSON.stringify(patch));
+  }
+}));
+
 test('an unusable marker in any form is recognised as unusable, not as an unknown failure', () => withHome(temporary('storage-marker-forms'), () => {
   // recover-reserved raises before first_dead_at advances, so a marker state the whitelist does not
   // recognise makes every later sweep retry the same run forever. ENOENT, a truncated file, and a

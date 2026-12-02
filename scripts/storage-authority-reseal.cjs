@@ -117,13 +117,52 @@ function assertNormalReady() {
       const authority = JSON.parse(fs.readFileSync(authorityFile, 'utf8'));
       if (UUID.test(authority.generation) && hasClaim(authority)) fail('PENDING');
     }
-    return;
+    return null;
   }
   const journal = validateJournal(JSON.parse(readFile(target)));
   if (journal.state !== 'committed' || hasClaim(journal)) fail('PENDING');
   const authority = JSON.parse(readFile(path.join(root, 'authority.json')));
   const after = JSON.parse(decode(journal.after));
   if (authority.generation !== journal.generation || !equal(authority.roots, after.roots)) fail('JOURNAL_DRIFT');
+  return journal;
+}
+// Reboot renumbering. st_dev is assigned at boot, so a sealed device number is not identity; the Data volume
+// UUID that the committed journal's retained proof pinned is. Only the device of the four roots may differ.
+const DATA_MOUNT = '/System/Volumes/Data';
+const measuredData = new Map();   // live Data st_dev -> { uuid } | { failure }: the measurement only, never the verdict
+function measureDataVolume(device) {
+  if (!measuredData.has(device)) {
+    try {
+      const info = plist('/usr/sbin/diskutil', ['info', '-plist', DATA_MOUNT]);
+      if (info.FilesystemType !== 'apfs' || info.MountPoint !== DATA_MOUNT || typeof info.VolumeUUID !== 'string' || !VOLUME_UUID.test(info.VolumeUUID)) fail('VOLUME_PROBE');
+      measuredData.set(device, { uuid: info.VolumeUUID });
+    } catch (error) { measuredData.set(device, { failure: String(error.message || error).split('\n')[0].slice(0, 80) }); }
+  }
+  return measuredData.get(device);
+}
+// journal: what assertNormalReady validated (null when absent); authority: the parsed authority.json the caller is
+// admitting; liveRoots: measured identities in the authority's roots shape.
+function assessDeviceDrift(journal, authority, liveRoots) {
+  const sealedRoots = flatten(authority.roots), current = flatten(liveRoots);
+  if (sealedRoots.every((r, i) => r.device === current[i].device)) return { admitted: true, reason: 'NO_DEVICE_DRIFT' };
+  const refuse = (reason, pinned = null, live = null) => ({ admitted: false, reason, pinned_volume_uuid: pinned, live_volume_uuid: live });
+  if (!journal) return refuse('NO_JOURNAL');
+  if (journal.state !== 'committed' || journal.generation !== authority.generation || !equal(authority.roots, JSON.parse(decode(journal.after)).roots)) return refuse('JOURNAL_MISMATCH');
+  const pinned = proofFromBytes(decode(journal.proof_bytes)).proof.backing_volume_uuid;
+  if (sealedRoots.some((r, i) => ['canonical', 'inode', 'uid', 'mode'].some(k => r[k] !== current[i][k]))) return refuse('FIELD_CHANGED', pinned);
+  if (new Set(sealedRoots.map(r => r.device)).size !== 1) return refuse('SEALED_DEVICES_NOT_UNIFORM', pinned);
+  let data;
+  try { data = require('./storage-state.cjs').canonicalIdentity(DATA_MOUNT); } catch (error) { return refuse(`PROBE_FAILED:${String(error.message).slice(0, 80)}`, pinned); }
+  if (current.some(r => r.device !== data.device)) return refuse('ROOT_OFF_DATA_VOLUME', pinned);
+  const measured = measureDataVolume(data.device);
+  if (measured.failure) return refuse(`PROBE_FAILED:${measured.failure}`, pinned);
+  if (measured.uuid !== pinned) return refuse('VOLUME_UUID_MISMATCH', pinned, measured.uuid);
+  return { admitted: true, reason: 'DEVICE_ONLY_VOLUME_MATCH', pinned_volume_uuid: pinned, live_volume_uuid: measured.uuid };
+}
+function admitDeviceDrift(journal, authority, liveRoots) {
+  const assessment = assessDeviceDrift(journal, authority, liveRoots);
+  if (!assessment.admitted) throw new Error('AUTHORITY_ROOT_DRIFT');
+  return assessment;
 }
 function parsePlist(raw) {
   const options = { encoding: 'utf8', timeout: 20000, maxBuffer: 4 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] };
@@ -305,14 +344,16 @@ function inspect() {
   let normal = false, refusal = null;
   try { require('./storage-state.cjs').validateInstalledAuthority(); normal = true; } catch (error) { refusal = error.message; }
   const target = path.join(root, JOURNAL);
-  let journal = null;
+  let journal = null, validated = null;
   if (exists(target)) {
-    try { const j = validateJournal(JSON.parse(readFile(target))); journal = { id: j.id, state: j.state, generation: j.generation, proof_sha256: j.proof_sha256, preimage_sha256: digest(decode(j.before)), after_sha256: digest(decode(j.after)), preservation_sha256: j.manifest_sha256 }; }
+    try { const j = validated = validateJournal(JSON.parse(readFile(target))); journal = { id: j.id, state: j.state, generation: j.generation, proof_sha256: j.proof_sha256, preimage_sha256: digest(decode(j.before)), after_sha256: digest(decode(j.after)), preservation_sha256: j.manifest_sha256 }; }
     catch (error) { journal = { state: 'invalid', error: error.message }; }
   }
   const roots = flatten(authority.roots), actual = flatten(observation.roots);
-  return { generation: authority.generation, authority_sha256: digest(bytes), observation, journal, reserved_temporaries: reservedTemps(), normal_admission: normal, refusal,
+  let deviceAdmission;
+  try { deviceAdmission = assessDeviceDrift(validated, authority, observation.roots); } catch (error) { deviceAdmission = { admitted: false, reason: `PROBE_FAILED:${String(error.message).slice(0, 80)}`, pinned_volume_uuid: null, live_volume_uuid: null }; }
+  return { generation: authority.generation, authority_sha256: digest(bytes), observation, journal, reserved_temporaries: reservedTemps(), normal_admission: normal, refusal, device_admission: deviceAdmission,
     root_drift: roots.map((r, i) => ({ canonical: r.canonical, changed_fields: Object.keys(r).filter(k => r[k] !== actual[i][k]) })) };
 }
 
-module.exports = { assertNormalReady, inspect, bind: token => require('./storage-capability.cjs').bind(token, { reseal: proofFile => reseal(proofFile, token) }) };
+module.exports = { assertNormalReady, admitDeviceDrift, inspect, bind: token => require('./storage-capability.cjs').bind(token, { reseal: proofFile => reseal(proofFile, token) }) };

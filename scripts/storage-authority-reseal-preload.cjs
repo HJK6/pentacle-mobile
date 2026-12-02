@@ -10,6 +10,10 @@ const fixture = process.env.RESEAL_TEST_FIXTURE;
 if (!fixture || !path.isAbsolute(fixture) || !fs.existsSync(path.join(fixture, 'fixture.json'))) throw new Error('RESEAL_FIXTURE_REQUIRED');
 const configuration = JSON.parse(fs.readFileSync(path.join(fixture, 'fixture.json')));
 const originalStat = fs.statSync, originalStatfs = fs.statfsSync, originalExec = cp.execFileSync;
+// Options re-read on every use so a test can change them inside one process: device_shift (a boot
+// renumbering of every fixture path except State), live_backing_uuid, and diskutil_fail_from/diskutil_mode
+// (fail Data-volume probes from the Nth call on). Every Data-volume probe is logged in diskutil-data-calls.log.
+const dynamic = () => ({ ...configuration, ...JSON.parse(fs.readFileSync(path.join(fixture, 'fixture.json'))) });
 Object.defineProperty(process, 'platform', { value: 'darwin' });
 os.homedir = () => fixture;
 // The fixed macOS Data mount is mapped to the owned fixture, never created on the test host.
@@ -19,6 +23,11 @@ fs.statSync = function stat(target, ...args) {
   const value = originalStat.call(this, target === '/System/Volumes/Data' ? fixture : target, ...args);
   if (target === path.join(fixture, 'Library/PentacleMobileStorage/State') && !configuration.state_same_device) value.dev = Number(value.dev) + 1;
   if (configuration.foreign_root_device && target === path.join(fixture, 'agent-workspace/worktrees')) value.dev = Number(value.dev) + 2;
+  const mapped = target === '/System/Volumes/Data' ? fixture : target;
+  if (typeof mapped === 'string' && (mapped === fixture || mapped.startsWith(`${fixture}${path.sep}`)) && mapped !== path.join(fixture, 'Library/PentacleMobileStorage/State')) {
+    const shift = dynamic().device_shift;
+    if (shift) value.dev = Number(value.dev) + shift;
+  }
   return value;
 };
 fs.realpathSync = Object.assign(function realpath(target, ...args) { return target === '/System/Volumes/Data' ? target : originalRealpath.call(this, target, ...args); }, { native: originalRealpath.native });
@@ -31,8 +40,25 @@ cp.execFileSync = function exec(binary, args, options) {
   if (binary === '/usr/sbin/ioreg') return JSON.stringify([{ IOPlatformUUID: configuration.hardware_uuid }]);
   if (binary === '/usr/sbin/diskutil') {
     const backing = args.at(-1) === '/System/Volumes/Data';
-    return JSON.stringify({ FilesystemType: 'apfs', VolumeUUID: backing ? configuration.backing_volume_uuid : configuration.state_volume_uuid,
-      MountPoint: backing ? '/System/Volumes/Data' : path.join(fixture, 'Library/PentacleMobileStorage/State'), DeviceNode: '/dev/disk99s1' });
+    const live = dynamic();
+    const info = { FilesystemType: 'apfs', VolumeUUID: backing ? (live.live_backing_uuid || configuration.backing_volume_uuid) : configuration.state_volume_uuid,
+      MountPoint: backing ? '/System/Volumes/Data' : path.join(fixture, 'Library/PentacleMobileStorage/State'), DeviceNode: '/dev/disk99s1' };
+    if (backing) {
+      const log = path.join(fixture, 'diskutil-data-calls.log');
+      fs.appendFileSync(log, 'probe\n');
+      const call = fs.readFileSync(log, 'utf8').split('\n').length - 1;
+      if (live.diskutil_fail_from && call >= live.diskutil_fail_from) {
+        const mode = live.diskutil_mode || 'throw';
+        if (mode === 'throw') throw new Error('FIXTURE_DISKUTIL_FAILED');
+        if (mode === 'timeout') throw Object.assign(new Error('spawnSync diskutil ETIMEDOUT'), { code: 'ETIMEDOUT' });
+        if (mode === 'malformed') return '{not json';
+        if (mode === 'wrong_mount') info.MountPoint = '/Volumes/Elsewhere';
+        if (mode === 'wrong_fs') info.FilesystemType = 'hfs';
+        if (mode === 'no_uuid') delete info.VolumeUUID;
+        if (mode === 'lower_uuid') info.VolumeUUID = String(info.VolumeUUID).toLowerCase();
+      }
+    }
+    return JSON.stringify(info);
   }
   if (binary === '/usr/bin/hdiutil') return JSON.stringify({ images: configuration.images });
   return originalExec.call(this, binary, args, options);
