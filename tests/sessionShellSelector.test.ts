@@ -66,3 +66,15 @@ test('send eligibility waits for canonical ready while preserving legacy session
   expect(isPentacleSessionSendEligible(null)).toBe(false);
 });
 
+
+test('safe summary preview labels a structured assistant summary like an assistant one, never by its raw kind', () => {
+  const assist = selectSafeSessionSummaryPreview(state(), 'stream-a');
+  const structured = selectSafeSessionSummaryPreview(
+    state({ sessions: [{ ...state().sessions[0], last_kind: 'ASSIST_TEXT' }] }),
+    'stream-a',
+  );
+  expect(structured?.text).toBe('A safe summary preview.');
+  expect(structured?.label).not.toBe('ASSIST_TEXT');
+  expect(structured?.label).toBe(assist?.label);
+  expect(structured?.tone).toBe('assistant');
+});
