@@ -1314,7 +1314,10 @@ export function selectSafeSessionSummaryPreview(
 
   const fallbackSegments = splitProvenancedNotificationAnswerSummaryText(session);
   const fallbackText = normalizedEventText(fallbackSegments?.answerText ?? session.last_text ?? '');
-  const kind = session.last_kind || 'ASSIST';
+  // The summary's kind can be the structured ASSIST_TEXT, but this synthetic
+  // event carries no structured source, so the interpreter would label the
+  // preview with the raw kind. Interpret it as the plain assistant row it is.
+  const kind = session.last_kind === 'ASSIST_TEXT' ? 'ASSIST' : (session.last_kind || 'ASSIST');
   const event = {
     daemon_seq: -1,
     host: session.host,
