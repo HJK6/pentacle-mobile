@@ -890,6 +890,25 @@ test('a seal that differs from the image only by the boot-assigned device refuse
   }
 }));
 
+test('an unmounted image whose seal differs only by device is attached, refused, released and never replaced', () => withHome(temporary('storage-seal-renumbered-unmounted'), () => {
+  // The seal lives inside the image, so it can only be read after attaching. The attach this call made is released
+  // (no mount leak, nothing else detached), and the refusal is not replaceable: no trash, no create.
+  const containerModule = require('./storage-containers.cjs');
+  const id = '00000000-0000-4000-8000-0000000000b2';
+  const fixture = mountedFixture(null, id);
+  const marker = path.join(containerModule.mountPath('scratch'), '.pentacle-container.json');
+  fs.writeFileSync(marker, `${JSON.stringify({ schema: 1, kind: 'scratch', run_id: id, limit: containerModule.LIMITS.scratch, seal: { ...fixture.seal, image: { ...fixture.seal.image, device: String(BigInt(fixture.seal.image.device) + 1n) } } })}\n`);
+  const absent = { attached: null, enumerated: 0, foreign: 0 }, present = { attached: fixture.image, enumerated: 1, foreign: 0 };
+  let mounted = false;
+  const calls = [];
+  const execute = (binary, args) => { calls.push(`${binary} ${args[0]}`); if (args[0] === 'attach') mounted = true; if (args[0] === 'detach') mounted = false; return ''; };
+  const { recoverOrCreate } = containerModule.bind(mutationCapability);
+  assert.throws(() => recoverOrCreate('scratch', id, execute, () => (mounted ? present : absent)), /^Error: CONTAINER_DEVICE_RENUMBERED$/);
+  assert.deepEqual(calls, ['/usr/bin/hdiutil attach', '/usr/bin/hdiutil detach'], 'only the attach this call made is released; nothing is trashed or created');
+  assert.equal(mounted, false);
+  assert.equal(fs.existsSync(fixture.image), true);
+}));
+
 test('an unusable marker in any form is recognised as unusable, not as an unknown failure', () => withHome(temporary('storage-marker-forms'), () => {
   // recover-reserved raises before first_dead_at advances, so a marker state the whitelist does not
   // recognise makes every later sweep retry the same run forever. ENOENT, a truncated file, and a

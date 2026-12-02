@@ -129,16 +129,20 @@ function assertNormalReady() {
 // Reboot renumbering. st_dev is assigned at boot, so a sealed device number is not identity; the Data volume
 // UUID that the committed journal's retained proof pinned is. Only the device of the four roots may differ.
 const DATA_MOUNT = '/System/Volumes/Data';
-const measuredData = new Map();   // live Data st_dev -> { uuid } | { failure }: the measurement only, never the verdict
+// Only a FAILED measurement is remembered (it can only keep refusing). A measured UUID is never cached: the same
+// st_dev can be reused by a different volume after a remount, so every admission that needs it measures again.
+const failedProbes = new Map();   // live Data st_dev -> failure text
 function measureDataVolume(device) {
-  if (!measuredData.has(device)) {
-    try {
-      const info = plist('/usr/sbin/diskutil', ['info', '-plist', DATA_MOUNT]);
-      if (info.FilesystemType !== 'apfs' || info.MountPoint !== DATA_MOUNT || typeof info.VolumeUUID !== 'string' || !VOLUME_UUID.test(info.VolumeUUID)) fail('VOLUME_PROBE');
-      measuredData.set(device, { uuid: info.VolumeUUID });
-    } catch (error) { measuredData.set(device, { failure: String(error.message || error).split('\n')[0].slice(0, 80) }); }
+  if (failedProbes.has(device)) return { failure: failedProbes.get(device) };
+  try {
+    const info = plist('/usr/sbin/diskutil', ['info', '-plist', DATA_MOUNT]);
+    if (info.FilesystemType !== 'apfs' || info.MountPoint !== DATA_MOUNT || typeof info.VolumeUUID !== 'string' || !VOLUME_UUID.test(info.VolumeUUID)) fail('VOLUME_PROBE');
+    return { uuid: info.VolumeUUID };
+  } catch (error) {
+    const failure = String(error.message || error).split('\n')[0].slice(0, 80);
+    failedProbes.set(device, failure);
+    return { failure };
   }
-  return measuredData.get(device);
 }
 // journal: what assertNormalReady validated (null when absent); authority: the parsed authority.json the caller is
 // admitting; liveRoots: measured identities in the authority's roots shape.

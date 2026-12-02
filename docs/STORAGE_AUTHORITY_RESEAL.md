@@ -21,16 +21,24 @@ that, without a reseal and without writing anything, only when all of these hold
 Everything else refuses with the existing `AUTHORITY_ROOT_DRIFT` (no journal, a changed volume UUID, any
 probe failure, a root on another volume, any other changed field). A prepared journal, a reseal temporary
 or an authority that differs from the journal keep their `AUTHORITY_RESEAL_*` refusals. The probe runs only
-when a device mismatch exists, once per live Data device per process, and a failed probe is not retried in
-that process. `storage:inspect-authority-reseal` reports `device_admission` (admitted, reason, pinned and
+when a device mismatch exists and measures on every such admission, because a different volume can reuse a
+device number after a remount; a failed probe is remembered for the process and keeps refusing. `storage:inspect-authority-reseal` reports `device_admission` (admitted, reason, pinned and
 live UUID) next to the unchanged `refusal`.
 
 The admission extends the explicit reseal grant to later boot renumberings of the same Data volume. A
 replaced, erased or restored volume has another UUID and refuses; recovering from it is a new decision.
-The sealed `authority.json` and the journal are never rewritten. Container seals keep their recorded
-device: a seal that differs from its image only by device refuses with `CONTAINER_DEVICE_RENUMBERED`
-(never replaced, trashed or recreated), and worktree tickets keep refusing with
-`WORKTREE_IDENTITY_DRIFT`. A run or ticket therefore cannot yet span a reboot.
+The sealed `authority.json` and the journal are never rewritten. Run and ticket records keep their recorded
+device, so none of them can yet span a reboot, and nothing acts on them:
+
+- A container seal that differs from its image only by device refuses with `CONTAINER_DEVICE_RENUMBERED`
+  (never replaced, trashed or recreated). The seal lives inside the image, so an unmounted image is attached,
+  refused and released again; only the attachment that call made is released.
+- A worktree ticket that differs only by device refuses with `WORKTREE_DEVICE_RENUMBERED`; the retire path
+  leaves the ticket record as it is instead of blocking it.
+- The janitor reports such a run as `retain` with reason `seal-device-renumbered`, in dry-run and apply, and
+  starts no dead-owner clock, recovery or discard for it.
+
+Re-basing those records so a run can span a reboot is a separate change.
 
 The recovery below explicitly re-establishes trust in verified **current** storage for one exact
 installed authority generation and preimage. Legacy authority has no historical volume UUID, so this

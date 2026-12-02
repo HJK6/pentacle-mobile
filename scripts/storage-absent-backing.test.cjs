@@ -35,6 +35,12 @@ test('absent-backing disposition drives blocked_unclassified to terminal without
       partial_evidence_kept: true,
       // Fail-closed: an empty reason is rejected before anything is inspected.
       reason_refusal: 'ABSENT_BACKING_REASON_REQUIRED',
+      // A run whose seals differ from its images only by the boot-assigned device is left alone by the
+      // dry-run (no dead-owner clock, nothing touched); the control run proves the dry-run starts it.
+      seal_hold_control_clock_started: true,
+      seal_hold_entry: { action: 'retain', reason: 'seal-device-renumbered' },
+      seal_hold_record_unchanged: true,
+      seal_hold_images_kept: true,
     });
   } finally {
     const cleanup = spawnSync(process.execPath, [path.join(__dirname, 'storage-absent-backing-worker.cjs'), '--cleanup'], {

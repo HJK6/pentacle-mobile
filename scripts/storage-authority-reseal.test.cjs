@@ -333,13 +333,14 @@ test('device admission: devices that still match never probe the volume', t => {
   assert.equal(inspectJson(f).device_admission.reason, 'NO_DEVICE_DRIFT');
 });
 
-test('device admission: the measured volume is cached per live Data device and a failed probe is not retried', t => {
+test('device admission: every admission re-measures the volume, so a same-device remount of another volume is refused', t => {
   let f = reboot(sealed(fixture(t)));
-  assert.deepEqual(admit(f, { repeat: 3 }), ['ok', 'ok', 'ok']); assert.equal(probes(f), 1);
+  assert.deepEqual(admit(f, { repeat: 3 }), ['ok', 'ok', 'ok']); assert.equal(probes(f), 3, 'a successful measurement is never cached');
   f = reboot(sealed(fixture(t)));
-  assert.deepEqual(admit(f, { repeat: 2, midway: { device_shift: 200 } }), ['ok', 'ok']); assert.equal(probes(f), 2, 'a changed live Data device is measured again');
+  assert.deepEqual(admit(f, { repeat: 2, midway: { live_backing_uuid: 'ABCDEF01-0000-4000-8000-0000000000AB' } }), ['ok', 'AUTHORITY_ROOT_DRIFT'], 'the volume changed under the same st_dev');
+  assert.equal(probes(f), 2);
   f = reboot(sealed(fixture(t)), { diskutil_fail_from: 1, diskutil_mode: 'throw' });
-  assert.deepEqual(admit(f, { repeat: 3 }), ['AUTHORITY_ROOT_DRIFT', 'AUTHORITY_ROOT_DRIFT', 'AUTHORITY_ROOT_DRIFT']); assert.equal(probes(f), 1);
+  assert.deepEqual(admit(f, { repeat: 3 }), ['AUTHORITY_ROOT_DRIFT', 'AUTHORITY_ROOT_DRIFT', 'AUTHORITY_ROOT_DRIFT']); assert.equal(probes(f), 1, 'a failed probe is not retried within the process');
 });
 
 test('device admission: every unproven case refuses with the existing code and reports why', t => {
@@ -408,9 +409,11 @@ test('device admission: a symlinked root is refused as it is today, with or with
   }
 });
 
-test('device admission: a ticket recorded before a reboot still refuses without removing anything', () => {
+test('device admission: a device-only ticket difference has its own refusal, other drift keeps the old one', () => {
   const { validateGitFacts } = require('./storage-worktrees.cjs');
   const ticket = { branch: 'b', head: 'h', upstream: 'origin/b', device: '16777231', inode: '5' };
-  const facts = { branch: 'b', head: 'h', upstream: 'origin/b', device: '16777232', inode: '5', dirty: false, counts: [0, 0], remotely_contained: true };
-  assert.throws(() => validateGitFacts(ticket, facts), /^Error: WORKTREE_IDENTITY_DRIFT$/);
+  const facts = { branch: 'b', head: 'h', upstream: 'origin/b', device: '16777232', inode: '5', dirty: '', counts: [0, 0], remotely_contained: true };
+  assert.throws(() => validateGitFacts(ticket, facts), /^Error: WORKTREE_DEVICE_RENUMBERED$/);
+  assert.throws(() => validateGitFacts(ticket, { ...facts, inode: '6' }), /^Error: WORKTREE_IDENTITY_DRIFT$/);
+  assert.throws(() => validateGitFacts(ticket, { ...facts, device: '16777233', branch: 'other' }), /^Error: WORKTREE_IDENTITY_DRIFT$/);
 });

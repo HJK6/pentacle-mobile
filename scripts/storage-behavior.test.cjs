@@ -547,6 +547,36 @@ test('a remote fetch error leaves retirement registered and cannot reach removal
   assert.deepEqual(events, ['snapshot', 'source-proof', 'fetch']);
 });
 
+test('a ticket sealed before a reboot refuses through the real retire path without rewriting its record', () => {
+  // st_dev is renumbered by every reboot. The retire path blocks a ticket on any failure inside its removal
+  // try; a device-only difference proves nothing about the worktree, so the ticket must stay byte-identical.
+  const { validateGitFacts } = require('./storage-worktrees.cjs');
+  const { retireWorktreeHeld } = require('./storage-worktrees.cjs').bind(mutationCapability);
+  const { fixedLayout } = require('./storage-authority.cjs');
+  const events = [];
+  const ticket = { id: 'ticket', generation: 'generation', state: 'removing', main_repo_id: 'pentacle-mobile', lane_id: 'lane', basename: 'lane', registered_at: '2026-07-01T00:00:00.000Z', revision: 1,
+    branch: 'b', head: 'h', upstream: 'origin/b', device: '16777231', inode: '5' };
+  const frozen = JSON.stringify(ticket);
+  const facts = { branch: 'b', head: 'h', upstream: 'origin/b', device: '16777232', inode: '5', dirty: '', counts: [0, 0], remotely_contained: true };
+  const retire = (overrides) => retireWorktreeHeld('ticket', Date.parse('2026-07-03T00:00:00.000Z'), { generation: 'generation' }, 'token', {
+    readRecord: () => ticket,
+    creatorAlive: () => false,
+    parseWorktrees: () => [{ resolved: path.join(fixedLayout().worktrees, ticket.basename) }],
+    snapshot: (record) => { events.push('snapshot'); validateGitFacts(record, { ...facts, ...overrides }); return { fingerprint: 'fingerprint', resolved: { repository: '/fixture/repository' } }; },
+    sourceProof: () => events.push('source-proof'),
+    fetchRemote: () => events.push('fetch'),
+    transition: () => events.push('transition'),
+    replaceRecord: () => { events.push('replace'); return ticket; },
+    invokeLockedRemoval: () => events.push('remove'),
+  });
+  assert.throws(() => retire({}), /^Error: WORKTREE_DEVICE_RENUMBERED$/);
+  assert.deepEqual(events, ['snapshot'], 'no transition, no record write, no removal');
+  assert.equal(JSON.stringify(ticket), frozen);
+  events.length = 0;
+  assert.throws(() => retire({ inode: '6' }), /^Error: WORKTREE_IDENTITY_DRIFT$/);
+  assert.deepEqual(events, ['snapshot', 'transition', 'replace'], 'any other failure still blocks the ticket as before');
+});
+
 test('pre-published scratch discard requires dead owner, immutable +24h, and evidence commitment', () => {
   const { DAY, runDecision } = require('./storage-janitor.cjs');
   const now = Date.parse('2026-07-17T00:00:00Z');
