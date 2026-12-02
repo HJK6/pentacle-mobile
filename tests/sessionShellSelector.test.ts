@@ -40,13 +40,13 @@ test('safe summary preview preserves fallback suppression for working, tool, and
   expect(selectSafeSessionSummaryPreview(state({ sessions: [{ ...state().sessions[0], last_text: 'Working (5s)' }] }), 'stream-a')).toBeNull();
 });
 
-test('shell selector is stable and removes preview on the first authoritative bucket commit', () => {
+test('shell selector is stable and carries no preview through the first authoritative bucket commit', () => {
   const loading = state({ eventBucketsByStream: {
     'stream-a': { events: [], request: { status: 'loading' } },
   } });
   const first = selectSessionShellSlice(loading, 'stream-a');
   expect(selectSessionShellSlice(loading, 'stream-a')).toBe(first);
-  expect(first.preview?.key).toMatch(/^preview:stream-a:/);
+  expect(first.preview).toBeNull();
 
   const committed = state({ eventBucketsByStream: {
     'stream-a': { events: [{ stream_id: 'stream-a', daemon_seq: 1, timestamp: '2026-08-28T12:01:00.000Z', kind: 'ASSIST', text: 'Authoritative row' }], request: { status: 'ready' } },

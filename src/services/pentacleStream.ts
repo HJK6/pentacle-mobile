@@ -4,7 +4,6 @@ import { getAppIdentity } from '../config/appIdentity';
 import { outboxStore, type OutboxEntry, type OutboxPhoto, type OutboxText } from './outboxStore';
 import {
   carryColdOutboxPreviews,
-  coldOutboxPreviewState,
   earlierLocalMessageIds,
   hasObservedAuthoritativeUser,
   isEarlierLocalMessage,
@@ -109,7 +108,6 @@ import {
   peekEventsForStream,
   retainedPentacleEventCost,
   selectPentacleDerivedEventIndex,
-  selectSafeSessionSummaryPreview,
 } from 'pentacle-chat-core';
 import type {
   PentacleEvent,
@@ -2008,11 +2006,9 @@ export function selectSessionShellSlice(
     cached.optimisticSends === snapshot.optimisticSends
   ) return cached.value;
 
-  // A completed authoritative response, including a zero-row response, owns
-  // the empty state and must replace any summary preview.
-  const preview = retainedRows === 0 && request !== 'ready'
-    ? selectSafeSessionSummaryPreview(coldOutboxPreviewState(snapshot), streamId)
-    : null;
+  // Nothing from the chat shows until its thread renders: a summary preview
+  // here flashes the last message at startup and is then replaced by the thread.
+  const preview = null;
   const value: PentacleSessionShellSlice = {
     connected: snapshot.connected,
     connecting: snapshot.connecting,

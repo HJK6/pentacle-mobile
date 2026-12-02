@@ -178,14 +178,13 @@ describe('The assistant chat-list preview matches the thread (composite, working
       };
     }
 
-    test('shell preview text equals the list previewText when the summary is displayable', () => {
+    test('shell shows no summary text while the list still previews a displayable summary', () => {
       const state = pendingState({ working: false, last_text: 'Stale summary text.', last_kind: 'ASSIST' });
       const shell = selectSessionShellSlice(state, COMPOSITE);
       expect(shell.retainedRows).toBe(0);
-      expect(shell.preview).not.toBeNull();
+      expect(shell.preview).toBeNull();
       const safe = selectSafeSessionSummaryPreview(state, COMPOSITE);
       expect(safe).not.toBeNull();
-      expect(shell.preview!.text).toBe(safe!.text);
       expect(listPreview(state)).toBe(safe!.text);
     });
 
