@@ -59,7 +59,11 @@ function execute(binary, args) {
   const image = containers.imagePath('scratch', RUN_ID);
   const mount = containers.mountPath('scratch');
   if (binary === '/usr/bin/hdiutil' && action === 'create') fs.mkdirSync(image, { recursive: true, mode: 0o700 });
-  if (binary === '/usr/bin/hdiutil' && action === 'attach') fs.writeFileSync(path.join(mount, ATTACHED), 'attached\n', { mode: 0o600 });
+  if (binary === '/usr/bin/hdiutil' && action === 'attach') {
+    fs.writeFileSync(path.join(mount, ATTACHED), 'attached\n', { mode: 0o600 });
+    // The answer names the whole-disk node and the mount, as hdiutil's does; the container layer detaches only that node.
+    return `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>system-entities</key><array><dict><key>dev-entry</key><string>/dev/disk77</string></dict><dict><key>dev-entry</key><string>/dev/disk77s1</string><key>mount-point</key><string>${mount}</string></dict></array></dict></plist>`;
+  }
   if (binary === '/usr/bin/hdiutil' && action === 'detach') fs.rmSync(path.join(mount, ATTACHED), { force: true });
   if (binary === '/bin/rm' || binary === '/usr/bin/trash') fs.rmSync(args[args.length - 1], { recursive: true, force: true });
   return '';

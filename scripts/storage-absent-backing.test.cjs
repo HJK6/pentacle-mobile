@@ -41,6 +41,13 @@ test('absent-backing disposition drives blocked_unclassified to terminal without
       seal_hold_entry: { action: 'retain', reason: 'seal-device-renumbered' },
       seal_hold_record_unchanged: true,
       seal_hold_images_kept: true,
+      // The same held run with its scratch image attached by an earlier process: apply mode leaves the mount attached
+      // and the record and images untouched (the janitor never detaches or discards what it did not attach).
+      borrowed_attached_before: true,
+      borrowed_still_attached: true,
+      borrowed_apply_entry: { action: 'retain', reason: 'seal-device-renumbered' },
+      borrowed_record_unchanged: true,
+      borrowed_images_kept: true,
     });
   } finally {
     const cleanup = spawnSync(process.execPath, [path.join(__dirname, 'storage-absent-backing-worker.cjs'), '--cleanup'], {

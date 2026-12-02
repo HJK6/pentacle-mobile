@@ -224,7 +224,7 @@ async function runCertified(candidateRef, allocationFile, options = {}) {
       io.quiet.validateClaimEvidence(mounted.mount, run);
     } catch (error) { verifyFailure = error; }
     try {
-      mutations.detachRetain('evidence', run.id, run.evidence_seal);
+      mutations.detachRetain('evidence', run.id, run.evidence_seal, undefined, undefined, mounted);
       containers.assertImageDetached('evidence', run.id);
       terminal.cleanup.push({ name: 'evidence-detach', status: 'passed' });
     } catch (cleanupError) {

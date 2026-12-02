@@ -50,6 +50,7 @@ function fixture(options = {}) {
   const outputRoot = path.join(dir, 'out');
   const calls = { children: [], release: [], attach: 0, detach: 0, probes: 0 };
   let attached = options.preAttached === true;
+  const handle = { mount: dir, seal: SEAL };
   const run = { id: RUN, gate_status: 0, state: 'scratch_discarded', evidence_digest: DIGEST, evidence_seal: SEAL,
     candidate_ref: CANDIDATE, gate_code_sha: gateCode, owner: { host: 'hosta', uid: 501 }, quiet_start: null };
   const child = (binary, args, spawnOptions) => {
@@ -106,10 +107,12 @@ function fixture(options = {}) {
       validateClaimEvidence() { return true; },
     },
     mutations: options.mutations === null ? undefined : {
-      attachExisting: () => { calls.attach += 1; attached = true; return { mount: dir, seal: SEAL }; },
-      detachRetain: (kind, id, seal) => {
+      attachExisting: () => { calls.attach += 1; attached = true; return handle; },
+      detachRetain: (kind, id, seal, execute, inventory, mounted) => {
         calls.detach += 1;
         if (options.detachFails) throw new Error('CONTAINER_DETACH_UNPROVEN');
+        // The caller releases the mount its own attach returned: the handle goes back, so the container layer detaches that node only.
+        assert.equal(mounted, handle);
         assert.deepEqual([kind, id, seal], ['evidence', RUN, SEAL]); attached = false;
       },
       releasePreparedAllocation: (runId, token) => {

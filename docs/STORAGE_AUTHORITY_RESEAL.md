@@ -32,16 +32,26 @@ device, so none of them can yet span a reboot, and nothing acts on them:
 
 - A container seal that differs from its image only by device refuses with `CONTAINER_DEVICE_RENUMBERED`
   (never replaced, trashed or recreated). The seal lives inside the image, so an unmounted image is attached,
-  refused and released again. Every attach in this module now reads the whole-disk node that its own
-  `hdiutil attach -plist` returned and releases only that node; a refused attach, or an answer that names no
-  node, leaves every attachment intact, and a release never picks a device by searching for the image path.
-  A mounted image is judged with read-only inventory (`hdiutil info`) and no mutation.
+  refused and released again. A mounted image is judged with read-only inventory (`hdiutil info`) and no
+  mutation.
 - A worktree ticket that differs only by device refuses with `WORKTREE_DEVICE_RENUMBERED`; the retire path
   leaves the ticket record as it is instead of blocking it.
 - The janitor reports such a run as `retain` with reason `seal-device-renumbered`, in dry-run and apply, and
   starts no dead-owner clock, recovery or discard for it.
 
 Re-basing those records so a run can span a reboot is a separate change.
+
+Ownership of an attach. Only the successful answer of a call's own `hdiutil attach -plist` grants the right to
+detach the whole-disk node it names, and the right belongs to that operation, its caller and its finally cleanup.
+Inventory (`hdiutil info`) verifies state and never grants ownership. `attachExisting` returns a handle that the
+caller passes back to `detachRetain` (certified launch and system scratch do) to release exactly that node. A
+refused, timed-out or node-less attach leaves every attachment intact; a successful detach consumes the right;
+a retry happens only after a definite busy refusal while inventory still shows the same node; a timeout, a changed
+node or a surviving second attachment ends mutation and is reported. A mount that an earlier call or process
+attached is borrowed: the paths that release by seal behave as before, and the admission opens no new detach,
+trash or replacement of a borrowed mount (the device-only guards above refuse first). Durable delegation of an
+attachment to a later call or process, and recovery of an orphaned attachment, are deferred to
+`pentacle-mobile__attachment_ownership_ledger_2026_12`; this change adds no ledger and no authority grant.
 
 The recovery below explicitly re-establishes trust in verified **current** storage for one exact
 installed authority generation and preimage. Legacy authority has no historical volume UUID, so this

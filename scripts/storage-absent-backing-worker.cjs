@@ -178,6 +178,15 @@ function main() {
     const dry = janitor.runJanitor('dry-run', UNDER_24H);
     const entryFor = (id) => dry.entries.find((entry) => entry.kind === 'run' && entry.id === id);
 
+    // --- Scenario F: the held run's scratch image is attached by someone else (an earlier process) -------
+    // Apply mode is the one that could mutate. The mount is borrowed: it must stay attached, with its record untouched.
+    const attachAnswer = spawnSync('/usr/bin/hdiutil', ['attach', '-plist', '-nobrowse', '-mountpoint', layout.scratchMount, containers.imagePath('scratch', held)], { encoding: 'utf8', timeout: 60000 });
+    if (attachAnswer.status !== 0) throw new Error('ABSENT_BACKING_BORROW_ATTACH');
+    const attachedBefore = homeAttachments().length;
+    const heldBeforeApply = JSON.stringify(recordOf(held));
+    const applied = janitor.runJanitor('apply', UNDER_24H);
+    const appliedEntry = applied.entries.find((entry) => entry.kind === 'run' && entry.id === held);
+
     out = {
       sweep_before_errors: sweepBeforeErrors,
       stayed_blocked: stayedBlocked,
@@ -194,6 +203,11 @@ function main() {
       seal_hold_control_clock_started: typeof recordOf(control).first_dead_at === 'string',
       seal_hold_entry: { action: entryFor(held).action, reason: entryFor(held).reason },
       seal_hold_record_unchanged: JSON.stringify(recordOf(held)) === heldBefore,
+      borrowed_attached_before: attachedBefore >= 1,
+      borrowed_still_attached: homeAttachments().length === attachedBefore,
+      borrowed_apply_entry: { action: appliedEntry.action, reason: appliedEntry.reason },
+      borrowed_record_unchanged: JSON.stringify(recordOf(held)) === heldBeforeApply,
+      borrowed_images_kept: imageExists('scratch', held) && imageExists('evidence', held),
       seal_hold_images_kept: imageExists('scratch', held) && imageExists('evidence', held),
     };
   } catch (error) { primary = error; }

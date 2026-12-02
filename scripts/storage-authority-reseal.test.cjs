@@ -326,6 +326,30 @@ test('device admission: a reboot renumbering is admitted by the pinned Data volu
   assert.deepEqual(admit(f), ['ok']);
 });
 
+// After a reboot the admission lets the container paths run. A container sealed before the reboot must refuse with its own
+// code instead of reaching the trash-and-recreate recovery, and nothing under the storage tree may change.
+test('device admission: a container sealed before the reboot still refuses after admission passes, and the whole tree is untouched', t => {
+  const f = sealed(fixture(t));
+  const script = `const fs=require('node:fs'),path=require('node:path');const dir=process.argv[1];
+const s=require(path.join(dir,'storage-state.cjs')),c=require(path.join(dir,'storage-containers.cjs'));
+const id='00000000-0000-4000-8000-0000000000e1',image=c.imagePath('scratch',id),mount=c.mountPath('scratch');
+fs.mkdirSync(image,{recursive:true,mode:0o700});fs.mkdirSync(mount,{recursive:true,mode:0o700});
+const seal={object_id:'00000000-0000-4000-8000-0000000000aa',image:s.canonicalIdentity(image)};
+fs.writeFileSync(path.join(mount,'.pentacle-container.json'),JSON.stringify({schema:1,kind:'scratch',run_id:id,limit:c.LIMITS.scratch,seal})+'\\n',{mode:0o600});
+const file=path.join(process.env.RESEAL_TEST_FIXTURE,'fixture.json');
+fs.writeFileSync(file,JSON.stringify({...JSON.parse(fs.readFileSync(file)),device_shift:100}));
+const out={shifted:s.canonicalIdentity(image).device!==seal.image.device};
+try{s.validateInstalledAuthority();out.admission='ok';}catch(e){out.admission=e.message;}
+const present=()=>({attached:image,enumerated:1,foreign:0});
+try{c.resolveMounted('scratch',id,present);out.container='resolved';}catch(e){out.container=e.message;}
+out.image=fs.existsSync(image);out.marker=fs.existsSync(path.join(mount,'.pentacle-container.json'));
+process.stdout.write(JSON.stringify(out));`;
+  const r = spawnSync(process.execPath, ['--require', PRELOAD, '-e', script, __dirname], { encoding: 'utf8', timeout: 20000,
+    env: { PATH: process.env.PATH, NODE_PATH: process.env.NODE_PATH || '', RESEAL_TEST_FIXTURE: f.root } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { shifted: true, admission: 'ok', container: 'CONTAINER_DEVICE_RENUMBERED', image: true, marker: true });
+});
+
 test('device admission: devices that still match never probe the volume', t => {
   const f = sealed(fixture(t));
   assert.deepEqual(admit(f, { repeat: 3 }), ['ok', 'ok', 'ok']);
