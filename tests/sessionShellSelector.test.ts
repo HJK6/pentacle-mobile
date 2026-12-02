@@ -78,3 +78,13 @@ test('safe summary preview labels a structured assistant summary like an assista
   expect(structured?.label).toBe(assist?.label);
   expect(structured?.tone).toBe('assistant');
 });
+
+test('the loading shell shows nothing from the chat until the thread renders', () => {
+  for (const request of ['idle', 'loading'] as const) {
+    const slice = selectSessionShellSlice(state({ eventBucketsByStream: {
+      'stream-a': { events: [], request: { status: request } },
+    } }), 'stream-a');
+    expect(slice.preview).toBeNull();
+  }
+  expect(selectSessionShellSlice(state(), 'stream-a').preview).toBeNull();
+});
