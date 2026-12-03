@@ -33,6 +33,7 @@ const SCROLLED_UP_OFFSET = 480;
 
 let mockParams: Record<string, unknown> = { streamId: encodeURIComponent(STREAM_ID) };
 let lastFlatListProps: any = null;
+let mockIsFocused = true;
 // One entry per transcript-list render: how many rows it mounted, and whether native
 // position maintenance was armed for that exact commit.
 let mockRenderLog: Array<{ newestRowId: string | null; anchored: boolean }> = [];
@@ -130,7 +131,7 @@ jest.mock('expo-router', () => {
   };
 });
 jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
-jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockIsFocused }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }) }));
 jest.mock('../src/hooks/usePentacleToken', () => jest.fn());
 jest.mock('../src/services/userPreferences', () => ({
@@ -230,18 +231,20 @@ async function mountAtBottom() {
   // Mount performs its own cold-start scroll; the assertions below are about what
   // happens AFTER the chat is settled at the bottom.
   mockScrollToOffset.mockClear();
-  return socket;
+  return Object.assign(socket, { rerenderScreen: rendered.rerender });
 }
 
 let SessionScreen: React.ComponentType;
 
 beforeEach(() => {
+  require('../src/services/pentacleStream').__resetPentacleStreamForTests();
   jest.useFakeTimers({ now: new Date('2026-07-23T12:00:00.000Z') });
   MockWebSocket.instances = [];
   lastFlatListProps = null;
   mockRenderLog = [];
   mockScrollToOffset.mockClear();
   mockParams = { streamId: encodeURIComponent(STREAM_ID) };
+  mockIsFocused = true;
   global.WebSocket = MockWebSocket as unknown as typeof WebSocket;
   (usePentacleToken as jest.Mock).mockReturnValue({ isReady: true, token: 'test' });
   (useUserPreference as jest.Mock).mockReturnValue([false, jest.fn()]);
@@ -365,6 +368,37 @@ test('sending scrolls to the bottom and unanchors the list even when scrolled up
   // Contract point 3: sending always returns to the bottom, whatever the prior position —
   // and the list must be unanchored, or the optimistic row's insertion pushes it straight
   // back off the bottom.
+  expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
+  expect(listIsAnchored()).toBe(false);
+  expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+});
+
+
+test('refocusing the same chat follows new messages after reading older rows', async () => {
+  const socket = await mountAtBottom();
+  await scrollTo(SCROLLED_UP_OFFSET);
+  expect(listIsAnchored()).toBe(true);
+  expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+
+  mockIsFocused = false;
+  socket.rerenderScreen(<SessionScreen />);
+  await settle();
+  expect(screen.queryByTestId('transcript-list')).toBeNull();
+  mockIsFocused = true;
+  socket.rerenderScreen(<SessionScreen />);
+  await settle();
+  expect(screen.getByTestId('transcript-list')).toBeTruthy();
+  expect(listIsAnchored()).toBe(false);
+  expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+
+  mockScrollToOffset.mockClear();
+  await act(async () => {
+    const refocusedSocket = latestSocket();
+    if (refocusedSocket.readyState !== MockWebSocket.OPEN) refocusedSocket.open();
+    refocusedSocket.message({ type: 'chat.event', event: event(40, 'arrives after refocus') });
+  });
+  await settle();
+  expect(screen.getByText('arrives after refocus')).toBeTruthy();
   expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
   expect(listIsAnchored()).toBe(false);
   expect(screen.queryByTestId('new-messages-pill')).toBeNull();

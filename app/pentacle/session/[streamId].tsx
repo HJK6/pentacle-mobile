@@ -2937,6 +2937,7 @@ export function SessionScreen(props: SessionScreenProps) {
     if (!isFocused) {
       setTranscriptReady(false);
       setLoadingEarlier(false);
+      setAtBottom(true);
       return;
     }
 
@@ -2981,7 +2982,7 @@ export function SessionScreen(props: SessionScreenProps) {
       if (timer) clearTimeout(timer);
       interaction.cancel();
     };
-  }, [isFocused, streamId]);
+  }, [isFocused, setAtBottom, streamId]);
 
 	  useEffect(() => {
 	    if (!isFocused || !detail || loadingEarlier) return;
