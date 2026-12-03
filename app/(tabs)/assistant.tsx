@@ -12,7 +12,7 @@ import ChatsDrawer from '../../src/components/assistant/ChatsDrawer';
 import { isIdentityHost } from '../../src/config/local';
 import { selectAssistantIdentity, ASSISTANT_STREAM_ID } from '../../src/services/assistantIdentity';
 import AssistantHeader from '../../src/components/assistant/AssistantHeader';
-import { selectDrawerGroups, selectOthersNeedingYou } from '../../src/components/assistant/assistantSelectors';
+import { selectDrawerGroups } from '../../src/components/assistant/assistantSelectors';
 import { selectPendingQuestionCount } from '../../src/components/questions/questionSelectors';
 import { selectOpenLaneCount, selectWorkLaneCounts } from '../../src/services/workLanes';
 import { usePentacleStreamSelectorWhen } from '../../src/services/pentacleStream';
@@ -29,12 +29,12 @@ export default function AssistantScreen() {
   const state = usePentacleStreamSelectorWhen(isFocused, (snapshot) => snapshot);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const lanesOpening = useRef(false);
-  const groups = useMemo(() => selectDrawerGroups(state), [state]);
+  const groups = selectDrawerGroups(state);
   const machines = useMemo(() => selectMachineStatusList(state).filter((machine) => !isIdentityHost(machine.host))
     .map(({ host, title, online }) => ({ host, title, online })), [state]);
   const header = {
     identity: selectAssistantIdentity(state),
-    others: selectOthersNeedingYou(state).length, pending: selectPendingQuestionCount(state),
+    others: groups[0].chats.length, pending: selectPendingQuestionCount(state),
     lanes: selectOpenLaneCount(state), blocked: selectWorkLaneCounts(state).blocked,
     working: state.sessions.find((session) => session.stream_id === ASSISTANT_STREAM_ID)?.working === true,
   };

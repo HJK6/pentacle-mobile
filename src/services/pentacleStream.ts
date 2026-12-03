@@ -2,7 +2,7 @@ import { classifyWelcomeRange } from './clientProtocolRange';
 import { uuid } from 'expo-modules-core';
 import { getAppIdentity } from '../config/appIdentity';
 import { observeSnoozedQuestionCards } from '../components/questions/questionCardStore';
-import { mergeCappedNotificationRead, mergeCompleteQuestionRead } from './questionNotificationReads';
+import { mergeCappedNotificationRead, mergeCompleteQuestionRead, type OpenQuestionRow } from './questionNotificationReads';
 import { outboxStore, type OutboxEntry, type OutboxPhoto, type OutboxText } from './outboxStore';
 import {
   carryColdOutboxPreviews,
@@ -825,6 +825,7 @@ let ws: WebSocket | null = null;
 let currentSocketGeneration = 0;
 let notificationFrameVersion = 0;
 let helloNotificationVersion = 0;
+let receivedOpenQuestionRead = 0;
 const notificationVersions = new Map<string, number>();
 const notificationChangedAfter = (version: number) => (id: string) => (notificationVersions.get(id) ?? 0) > version;
 function applyLiveNotification(record: PentacleNotification) {
@@ -2193,7 +2194,7 @@ function armPendingRequestTimeout(requestId: string, pending: PendingRequest) {
     const settled = settlePendingRequest(requestId);
     settled?.reject(new Error('Pentacle command timed out'));
     // The background question read leaves socket liveness to the watchdog.
-    if (sendStillPending || pending.requestPrefix === 'prompt-list') return;
+    if (sendStillPending || pending.requestPrefix === 'prompt-list' || pending.requestPrefix === 'prompt-list-notifications') return;
     if (pending.socket.readyState === WebSocket.OPEN) {
       closeSocketAfterCommandTimeout(pending.generation, pending.socket);
     }
@@ -4602,6 +4603,10 @@ function handleMessageInner(raw: string) {
       : [];
     const pending = settlePendingRequest(message.request_id);
     if (pending?.notificationReadVersion === undefined) return;
+    if (pending.requestPrefix === 'prompt-list-notifications') {
+      pending.resolve(notifications);
+      return;
+    }
     setState(applyNotificationList(state, mergeCappedNotificationRead(
       state.notifications, notifications, notificationChangedAfter(pending.notificationReadVersion),
       pending.requestPrefix === 'notification-lookup',
@@ -4615,9 +4620,7 @@ function handleMessageInner(raw: string) {
     const pending = settlePendingRequest(message.request_id);
     if (pending?.requestPrefix !== 'prompt-list' || pending.notificationReadVersion === undefined) return;
     if (Array.isArray(message.questions)) {
-      setState(applyNotificationList(state, mergeCompleteQuestionRead(
-        state.notifications, message.questions, notificationChangedAfter(pending.notificationReadVersion),
-      )));
+      applyOpenQuestionRead(message.questions, pending.generation, pending.notificationReadVersion);
     }
     pending.resolve(true);
     return;
@@ -8093,6 +8096,35 @@ export async function registerPentaclePushToken(args: {
 // applyNotificationList so the Updates screen backfills on mount/focus; the
 // live `notification` broadcast keeps it fresh afterwards.
 export const NOTIFICATION_BACKFILL_LIMIT = 100;
+
+function applyOpenQuestionRead(rows: readonly OpenQuestionRow[], generation: number, version: number) {
+  const received = ++receivedOpenQuestionRead;
+  const frameAfterRead = notificationChangedAfter(version);
+  const held = new Set(state.notifications.map(record => record.notification_id));
+  const missing = [...new Set(rows.flatMap(row => {
+    const id = row?.notification_id;
+    return row?.state === 'open' && row.question_id && id && !held.has(id) && !frameAfterRead(id) ? [id] : [];
+  }))];
+  const apply = (projections: readonly PentacleNotification[]) => {
+    if (generation !== currentSocketGeneration || received !== receivedOpenQuestionRead) return;
+    setState(applyNotificationList(state, mergeCompleteQuestionRead(state.notifications, rows, frameAfterRead, projections)));
+  };
+  if (!missing.length) {
+    apply([]);
+    return;
+  }
+
+  // The complete list carries durable IDs. The notification projection also
+  // carries the current assistant binding used to place the recovered card.
+  const reads: Promise<PentacleNotification[]>[] = [];
+  for (let index = 0; index < missing.length; index += NOTIFICATION_BACKFILL_LIMIT) {
+    const ids = missing.slice(index, index + NOTIFICATION_BACKFILL_LIMIT);
+    reads.push(sendCommand<PentacleNotification[]>(
+      { type: 'notification.list', notification_ids: ids }, 'prompt-list-notifications',
+    ).catch(() => []));
+  }
+  void Promise.all(reads).then(replies => apply(replies.flat()));
+}
 
 function readOpenQuestions() {
   void sendCommand<boolean>({ type: 'prompt.list', open: true }, 'prompt-list').catch(() => undefined);

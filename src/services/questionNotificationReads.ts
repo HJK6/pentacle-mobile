@@ -24,7 +24,7 @@ export function mergeCappedNotificationRead(
   return [...merged.values()];
 }
 
-type OpenQuestionRow = {
+export type OpenQuestionRow = {
   state?: string;
   question_id?: string;
   notification_id?: string;
@@ -50,8 +50,10 @@ export function mergeCompleteQuestionRead(
   held: readonly PentacleNotification[],
   rows: readonly OpenQuestionRow[],
   frameAfterRead: (id: string) => boolean,
+  projections: readonly PentacleNotification[] = [],
 ): PentacleNotification[] {
   const merged = new Map(held.map(record => [record.notification_id, record]));
+  const projected = new Map(projections.map(record => [record.notification_id, record]));
   const byQuestion = new Map(held.filter(isOpenDurableNotification)
     .map(record => [record.question!.question_id, record.notification_id]));
   const listed = new Set<string>();
@@ -62,6 +64,11 @@ export function mergeCompleteQuestionRead(
     if (!id || frameAfterRead(id)) continue;
     const existing = merged.get(id);
     if (existing && !isOpenDurableNotification(existing)) continue;
+    const projection = projected.get(id);
+    if (projection) {
+      merged.set(id, { ...existing, ...projection });
+      continue;
+    }
     const envelope = row.envelope;
     const asker = row.producer_stream_id || envelope?.producer_stream_id;
     const question = existing?.question ?? (asker && envelope?.response_mode ? {

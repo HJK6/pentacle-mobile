@@ -379,6 +379,36 @@ function latestRead(socket: MockWebSocket, type: string) {
   return socket.sent.map(frame => JSON.parse(frame)).findLast(frame => frame.type === type);
 }
 
+test('a cold complete read restores the daemon projection and preserves a newer frame', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  const bound = 'host:v2-bound-desk';
+  const composite = 'host:assistant';
+  try {
+    socket.message({ type: 'snapshot', sessions: [], events: [], notifications: [] });
+    const complete = latestRead(socket, 'prompt.list');
+    socket.message({ type: 'prompt.list.ok', request_id: complete.request_id,
+      questions: [openRow('bound-desk', { producer_stream_id: bound }), openRow('live')] });
+    const lookup = latestRead(socket, 'notification.list');
+    expect(lookup).toMatchObject({ notification_ids: ['notice-bound-desk', 'notice-live'] });
+    expect(stream.getPentacleStreamState().notifications).toEqual([]);
+
+    const projected = durable('bound-desk', { producer_stream_id: bound, snoozed_until: null });
+    const newest = durable('live', { snoozed_until: deferredUntil });
+    socket.message({ type: 'notification', notification: newest });
+    socket.message({ type: 'notification.list.ok', request_id: lookup.request_id, notifications: [
+      { ...projected, surfaced_to_stream_id: composite }, durable('live', { snoozed_until: null }),
+    ] });
+    await jest.advanceTimersByTimeAsync(0);
+    const records = stream.getPentacleStreamState().notifications;
+    expect(records.find(record => record.notification_id === projected.notification_id)).toMatchObject({
+      surfaced_to_stream_id: composite, question: { producer_stream_id: bound },
+    });
+    expect(records.find(record => record.notification_id === newest.notification_id)).toEqual(newest);
+  } finally {
+    unsubscribe();
+  }
+});
+
 test('complete question reads on snapshot and backfill merge every open row without capped omission', async () => {
   const { stream, socket, unsubscribe } = connect();
   const records = () => stream.getPentacleStreamState().notifications;
@@ -397,6 +427,18 @@ test('complete question reads on snapshot and backfill merge every open row with
       openRow('hello'), openRow('older', { snoozed_until: null }), openRow('snoozed', { snoozed_until: deferredUntil }),
       ...Array.from({ length: 120 }, (_, i) => openRow('extra-' + i)),
     ]);
+    const lookups = socket.sent.map(frame => JSON.parse(frame)).filter(frame => frame.type === 'notification.list');
+    expect(lookups.map(lookup => lookup.notification_ids.length)).toEqual([100, 22]);
+    expect(lookups.flatMap(lookup => lookup.notification_ids)).not.toContain('notice-hello');
+    for (const lookup of lookups) {
+      const notifications = lookup.notification_ids.map((noticeId: string) => {
+        const id = noticeId.slice('notice-'.length);
+        const fields = id === 'snoozed' ? { snoozed_until: deferredUntil } : id === 'older' ? { snoozed_until: null } : {};
+        return { ...durable(id, fields), title: 'Decision ' + id };
+      });
+      socket.message({ type: 'notification.list.ok', request_id: lookup.request_id, notifications });
+    }
+    await jest.advanceTimersByTimeAsync(0);
     expect(records()).toHaveLength(123);
     expect(q('older')?.title).toBe('Decision older');
     expect(q('snoozed')?.question).toHaveProperty('snoozed_until', deferredUntil);
