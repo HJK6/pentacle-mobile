@@ -1004,12 +1004,29 @@ export function assembleSessionTranscriptRows(
   const fullyCoveredLocalNotificationIds = fullyCoveredAnswerNotificationIds(
     Object.values(localProjections),
   );
-  // A server-sent voice message has no text of its own, so while its take row is on screen the
-  // stream's textless row for the same send would repeat it.
+  // A retained take owns its controls while delivery is pending. Fold the
+  // transcript and attachments into that row until the stream can show delivery.
   const takeOptimisticIds = new Set(voiceRows.flatMap((row) => (row.optimisticId ? [row.optimisticId] : [])));
+  const detailByTakeId = new Map<string, PentacleTranscriptItem>();
   const normalizedDetailItems = detailItems
-    .filter((item) => !(item.optimisticId && takeOptimisticIds.has(item.optimisticId) && !item.text.trim()))
+    .filter((item) => {
+      const id = item.optimisticId;
+      if (!item.isUser || !id || !takeOptimisticIds.has(id)) return true;
+      if (item.receiptCaption === 'queued' || item.receiptCaption === 'sent' || (!item.sendState && item.text.trim())) {
+        takeOptimisticIds.delete(id);
+        return true;
+      }
+      detailByTakeId.set(id, item);
+      return false;
+    })
     .map(formatNotificationAnswerTellItem);
+  const retainedVoiceRows = voiceRows.flatMap((row) => {
+    const id = row.optimisticId;
+    if (!id) return [row];
+    if (!takeOptimisticIds.has(id)) return [];
+    const detail = detailByTakeId.get(id);
+    return detail ? [{ ...row, text: detail.text, attachments: detail.attachments ?? row.attachments }] : [row];
+  });
   // The projectionTexts guard drops ONLY the operator's OWN still-pending optimistic echo
   // (item.isUser && item.pending) whose text matches a local projection — a narrow, same-device,
   // pre-reconcile suppression of a row this client itself just queued. It is NOT the cross-answer
@@ -1043,7 +1060,7 @@ export function assembleSessionTranscriptRows(
     ))
     .filter((projection) => projection.source !== 'pane' || !userTexts.has(projection.text))
     .map(sessionQuestionProjectionItem);
-  return orderSessionTranscriptRows([...retainedDetailItems, ...voiceRows], [...authoritativeItems, ...optimisticItems], [...normalizedDetailItems, ...voiceRows], eventTimestamps);
+  return orderSessionTranscriptRows([...retainedDetailItems, ...retainedVoiceRows], [...authoritativeItems, ...optimisticItems], [...normalizedDetailItems, ...retainedVoiceRows], eventTimestamps);
 }
 
 export type SessionScreenProps = {
