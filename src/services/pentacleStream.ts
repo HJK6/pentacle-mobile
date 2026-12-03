@@ -1,6 +1,16 @@
+import { classifyWelcomeRange } from './clientProtocolRange';
 import { uuid } from 'expo-modules-core';
 import { getAppIdentity } from '../config/appIdentity';
 import { outboxStore, type OutboxEntry, type OutboxPhoto, type OutboxText } from './outboxStore';
+import {
+  carryColdOutboxPreviews,
+  earlierLocalMessageIds,
+  hasObservedAuthoritativeUser,
+  isEarlierLocalMessage,
+  rememberColdRestoredFailure,
+  resetColdOutboxPresentation,
+  retireColdRestoredFailures,
+} from './coldOutboxPresentation';
 import type { ProcessedAsset } from './imageCapture';
 import { acceptBlobChunk, newBlobFetchBudget, type BlobFetchBudget } from './blobFetchBudget';
 import { useCallback, useSyncExternalStore } from 'react';
@@ -78,6 +88,8 @@ import {
   markOptimisticFailedByRequestId,
   retryOptimisticSend as reduceRetryOptimisticSend,
   markOptimisticIndeterminateByRequestId,
+  markOptimisticApprovalWaitingByRequestId,
+  isApprovalPromptWaiting,
   recordOptimisticSendAcceptanceByRequestId,
   markOptimisticReturnedToPromptByOptimisticId,
   onReconnect,
@@ -96,7 +108,6 @@ import {
   peekEventsForStream,
   retainedPentacleEventCost,
   selectPentacleDerivedEventIndex,
-  selectSafeSessionSummaryPreview,
 } from 'pentacle-chat-core';
 import type {
   PentacleEvent,
@@ -107,6 +118,7 @@ import type {
   PentacleSessionDetail,
   PentacleSessionSummary,
   PentacleStreamState,
+  PentacleTranscriptItem,
   PentacleUpdateMessage,
   TurnState,
   WorkingStateData,
@@ -339,6 +351,7 @@ function rememberVoiceClose(message: Record<string, unknown>) {
   emit();
 }
 function resetVoiceScope() {
+  resetColdOutboxPresentation();
   outboundCommitSupported = false;
   void synchronizeOutbox().catch(() => undefined);
   voiceScopeGeneration += 1;
@@ -716,7 +729,7 @@ const PENDING_CLOSE_ABSENCE_GRACE_MS = OPTIMISTIC_INVENTORY_GRACE_MS;
 const PING_INTERVAL_MS = 15_000;
 const WATCHDOG_NO_FRAME_MS = PING_INTERVAL_MS * 2;
 const FOCUSED_HEARTBEAT_INTERVAL_MS = 1_500;
-const FOCUSED_PROBE_TIMEOUT_MS = 1_000;
+const FOCUSED_PROBE_TIMEOUT_MS = 4_500;
 // Opening a busy chat can issue a 300-event history refetch whose first frame
 // takes longer than the normal dead-socket window. Only that request kind gets
 // the lenient window; a pending send must still surface as ambiguous promptly.
@@ -787,6 +800,7 @@ type PendingRequest = {
   streamEventsStreamId?: string;
   streamEventsPurpose?: StreamEventsRequestPurpose;
   streamEventsLimit?: number;
+  streamEventsCachedNewestSeq?: number;
   streamEventsEntrySource?: StreamOpenEntrySource;
   streamEventsHadResumeCursor?: boolean;
   streamEventsWindow?: EventBucketRequestWindow;
@@ -806,6 +820,8 @@ type CurrentTailApplyOutcome = {
 
 let ws: WebSocket | null = null;
 let currentSocketGeneration = 0;
+let snapshotReceivedGeneration: number | null = null;
+let socketOpenedAt: number | null = null;
 let sendInventoryGeneration: number | null = null;
 let reconnectAttempt = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1290,6 +1306,7 @@ type StreamSliceOptions = {
   visibleCount?: number | 'all';
   includeDraft?: boolean;
   showToolActions?: boolean;
+  earlierLocalScope?: string;
 };
 
 export type PentacleConnectionSlice = {
@@ -1340,6 +1357,9 @@ export type PentacleStreamSlice = {
   turn: TurnState;
   sending: boolean;
   sendingImmediate: boolean;
+  earlierLocalMessageIds?: ReadonlySet<string>;
+  earlierLocalScope?: string;
+  earlierLocalRows?: readonly PentacleTranscriptItem[];
   returnedToPromptDraft?: {
     optimisticId: string;
     text: string;
@@ -1845,6 +1865,9 @@ function setState(next: PentacleStreamState, notify = true) {
     }
   }
   next = withPendingClosePresentation(next);
+  if (next.optimisticSends !== state.optimisticSends || next.sessions !== state.sessions) {
+    retireColdRestoredFailures(next);
+  }
   if (shallowEqualState(state, next)) {
     return false;
   }
@@ -1947,6 +1970,11 @@ function sameStreamSlice(a: PentacleStreamSlice, b: PentacleStreamSlice) {
     a.turn === b.turn &&
     a.sending === b.sending &&
     a.sendingImmediate === b.sendingImmediate &&
+    a.earlierLocalScope === b.earlierLocalScope &&
+    a.earlierLocalMessageIds?.size === b.earlierLocalMessageIds?.size &&
+    (!a.earlierLocalMessageIds || [...a.earlierLocalMessageIds].every(id => b.earlierLocalMessageIds?.has(id))) &&
+    a.earlierLocalRows?.length === b.earlierLocalRows?.length &&
+    (!a.earlierLocalRows || a.earlierLocalRows.every((row, index) => row === b.earlierLocalRows?.[index])) &&
     a.returnedToPromptDraft?.optimisticId === b.returnedToPromptDraft?.optimisticId &&
     a.returnedToPromptDraft?.text === b.returnedToPromptDraft?.text
   );
@@ -1978,11 +2006,9 @@ export function selectSessionShellSlice(
     cached.optimisticSends === snapshot.optimisticSends
   ) return cached.value;
 
-  // A completed authoritative response, including a zero-row response, owns
-  // the empty state and must replace any summary preview.
-  const preview = retainedRows === 0 && request !== 'ready'
-    ? selectSafeSessionSummaryPreview(snapshot, streamId)
-    : null;
+  // Nothing from the chat shows until its thread renders: a summary preview
+  // here flashes the last message at startup and is then replaced by the thread.
+  const preview = null;
   const value: PentacleSessionShellSlice = {
     connected: snapshot.connected,
     connecting: snapshot.connecting,
@@ -2029,6 +2055,10 @@ export function selectStreamSlice(
     .filter((send) => send.stream_id === streamId && send.status === 'returned_to_prompt')
     .sort((left, right) => (right.returned_at ?? right.created_at) - (left.returned_at ?? left.created_at))[0];
   const detailStartedAt = monotonicNowMs();
+  const localIds = earlierLocalMessageIds(snapshot, streamId, true);
+  const earlierLocalScope = localIds.size && session
+    ? JSON.stringify([voiceScopeGeneration, streamId, session.session_generation])
+    : undefined;
   const detail = selectSessionDetail(snapshot, streamId, {
     visibleCount: options.visibleCount,
     includeDraft: options.includeDraft,
@@ -2040,6 +2070,11 @@ export function selectStreamSlice(
     // optimistic-send reconciliation.
     emitRenderTelemetry: false,
   });
+  const earlierLocalRows = earlierLocalScope && options.earlierLocalScope === earlierLocalScope
+    ? selectSessionDetail(snapshot, streamId, {
+      visibleCount: 'all', includeDraft: false, showToolActions: options.showToolActions, emitRenderTelemetry: false,
+    })?.transcriptItems.filter(item => isEarlierLocalMessage(item, localIds))
+    : undefined;
   emitHarnessUiTrace('session_detail_select_timing', {
     stream_id: streamId,
     visible_count: options.visibleCount ?? 80,
@@ -2054,6 +2089,11 @@ export function selectStreamSlice(
     hasHydrated: snapshot.hasHydrated,
     session,
     detail,
+    ...(localIds.size ? {
+      earlierLocalMessageIds: localIds,
+      earlierLocalScope,
+      earlierLocalRows,
+    } : {}),
     hasOlderHistoryPage: canRequestOlderStreamEventsPage(streamId),
     specStatuses: snapshot.specStatuses ?? [],
     workingState: snapshot.workingStates?.[streamId],
@@ -2999,7 +3039,7 @@ function usesLenientFocusedProbeWindow(generation: number, socket: WebSocket) {
 }
 
 function focusedProbeTimeoutMs(generation: number, socket: WebSocket) {
-  return usesLenientFocusedProbeWindow(generation, socket)
+  return snapshotReceivedGeneration !== generation || usesLenientFocusedProbeWindow(generation, socket)
     ? FOCUSED_HISTORY_PROBE_TIMEOUT_MS
     : FOCUSED_PROBE_TIMEOUT_MS;
 }
@@ -3014,7 +3054,9 @@ function sendFocusedLivenessProbe(
   source: 'focused_heartbeat' | 'focused_interaction',
   timeoutOverrideMs?: number,
 ) {
-  const timeoutMs = timeoutOverrideMs ?? focusedProbeTimeoutMs(generation, socket);
+  const timeoutMs = snapshotReceivedGeneration !== generation
+    ? FOCUSED_HISTORY_PROBE_TIMEOUT_MS
+    : timeoutOverrideMs ?? focusedProbeTimeoutMs(generation, socket);
   if (source === 'focused_heartbeat') {
     logTelemetry(TELEMETRY_EVENTS.CHAT_FOCUSED_LIVENESS_PROBE, {
       source,
@@ -3171,6 +3213,10 @@ function handlePentacleAppStateChange(nextState: AppStateStatus) {
   refreshHeartbeatTimer();
   if (nextState !== 'active') return;
   if (previous === 'active') return;
+  if (state.lastError === 'app_too_old' || state.lastError === 'daemon_too_old') {
+    reconnectPentacleStream();
+    return;
+  }
   requestFocusedProbe('foreground');
   scheduleForegroundResync();
   void restoreOutboxOnConnection().catch(() => undefined);
@@ -3260,6 +3306,7 @@ function applyRequestStreamEvents(
   currentTailOptions?: CurrentTailReducerOptions,
   currentTailOutcome?: CurrentTailApplyOutcome,
   finalizeState?: (next: PentacleStreamState) => PentacleStreamState,
+  latestWindow?: { requestLimit: number; cachedNewestSeq: number; page: PentacleEvent[]; streamId: string },
 ) {
   const beforeEvents = selectPentacleDerivedEventIndex(state).chronological;
   const before = state;
@@ -3297,10 +3344,21 @@ function applyRequestStreamEvents(
     acceptedEvents,
     source === 'chat.event'
       ? { mode: 'live' }
-      : currentTailOptions
-        ? { requestedStreamId: currentTailOptions.requestedStreamId, mode: 'fetch' }
-        : undefined,
+      : latestWindow
+        ? { requestedStreamId: latestWindow.streamId, mode: 'fetch', latestWindow }
+        : currentTailOptions
+          ? { requestedStreamId: currentTailOptions.requestedStreamId, mode: 'fetch' }
+          : undefined,
   ), acceptedEvents);
+  if (latestWindow && before.events.some((event) => event.stream_id === latestWindow.streamId &&
+      event.client_origin !== true && event.daemon_seq === latestWindow.cachedNewestSeq) &&
+      !reducedState.events.some((event) => event.stream_id === latestWindow.streamId &&
+        event.client_origin !== true && event.daemon_seq === latestWindow.cachedNewestSeq)) {
+    const oldest = Math.min(...latestWindow.page.map((event) => event.daemon_seq));
+    streamEventsResumeBeforeByStream.set(latestWindow.streamId, oldest);
+    streamEventsOlderExhaustedByStream.delete(latestWindow.streamId);
+    emitStreamEventsCursorChanged(latestWindow.streamId, false);
+  }
   const reconciled = reconcileAcceptedUserEchoes(
     reducedState,
     acceptedEvents,
@@ -3852,6 +3910,16 @@ function isCommittedPendingSendFrame(frame: Record<string, unknown>): boolean {
       frame.confirmation_pending === true && frame.do_not_resubmit === true);
 }
 
+// Receipt gap 6 (web PR 785): committed pending proof with reason
+// provider_prompt_waiting means an approval prompt may have discarded the pasted
+// body. The row stays "Not delivered: approval prompt waiting": never assumed
+// Sent, never retried, discardable, and still resolved by a later receipt.
+function withApprovalPromptWaiting(next: PentacleStreamState, requestId: string, frame: Record<string, unknown>) {
+  return frame.reason === 'provider_prompt_waiting'
+    ? markOptimisticApprovalWaitingByRequestId(next, requestId, Date.now())
+    : next;
+}
+
 function canApplyPendingSendFrame(requestId: string, frame: Record<string, unknown>): boolean {
   const id = state.optimisticByRequestId?.[requestId];
   const row = id ? state.optimisticSends?.[id] : undefined;
@@ -4162,6 +4230,11 @@ function handleMessageInner(raw: string) {
   }
 
   if (message.type === 'snapshot') {
+    if (ws?.readyState === WebSocket.OPEN && socketOpenedAt !== null && snapshotReceivedGeneration !== currentSocketGeneration) {
+      snapshotReceivedGeneration = currentSocketGeneration;
+      const arrivalMs = monotonicNowMs() - socketOpenedAt;
+      console.info('Pentacle snapshot received', { bytes: utf8ByteLength(raw), arrival_ms: arrivalMs });
+    }
     replaceScheduledFromSnapshot(message);
     const capabilities = message.capabilities as Record<string, unknown> | undefined;
     outboundCommitSupported = capabilities?.outbound_commit_v1 === true;
@@ -4246,7 +4319,11 @@ function handleMessageInner(raw: string) {
         events || [],
       );
     }
-    if (sessions) { sendInventoryGeneration = currentSocketGeneration; rememberVoiceInventory(sessions); }
+    if (sessions) {
+      sendInventoryGeneration = currentSocketGeneration;
+      rememberVoiceInventory(sessions);
+      carryColdOutboxPreviews(state, nextState, sessions);
+    }
     setState(nextState);
     dispatchOfflineQueuedSends(currentSocketGeneration);
     void restoreOutboxOnConnection().catch(() => undefined);
@@ -4345,10 +4422,9 @@ function handleMessageInner(raw: string) {
     const sessions = message.sessions as PentacleSessionSummary[];
     sendInventoryGeneration = currentSocketGeneration;
     rememberVoiceInventory(sessions);
-    setState(applyPentacleSessionInventory(
-      state,
-      sessions,
-    ));
+    const next = applyPentacleSessionInventory(state, sessions);
+    carryColdOutboxPreviews(state, next, sessions);
+    setState(next);
     dispatchOfflineQueuedSends(currentSocketGeneration);
     void restoreOutboxOnConnection().catch(() => undefined);
     void reconcilePendingSessionCloses(sessions, currentSocketGeneration);
@@ -4628,7 +4704,11 @@ function handleMessageInner(raw: string) {
         message.request_id,
         acceptance,
       );
-      setState(markOptimisticIndeterminateByRequestId(acceptedState, message.request_id, Date.now()));
+      setState(withApprovalPromptWaiting(
+        markOptimisticIndeterminateByRequestId(acceptedState, message.request_id, Date.now()),
+        message.request_id,
+        message,
+      ));
       const settled = settlePendingRequest(message.request_id);
       settled?.resolve(true);
       queueSendReceiptQuery(message.request_id);
@@ -4986,7 +5066,14 @@ function handleMessageInner(raw: string) {
         ? noteCompletedStreamEventsRequest(token.streamId, acceptedEvents, pending, false, false)
         : updateStreamEventsResumeCursor(token.streamId, acceptedEvents, false);
     }
-    const terminalEvents = token.window === 'history' ? events : acceptedEvents;
+    const latestPurpose = pending.streamEventsPurpose === 'mount-fetch' ||
+      pending.streamEventsPurpose === 'focused-refetch' || pending.streamEventsPurpose === 'freshness-guard';
+    const latestWindow = result.authoritativeAccepted && latestPurpose && !pending.streamEventsHadResumeCursor &&
+      typeof pending.streamEventsLimit === 'number' && pending.streamEventsCachedNewestSeq !== undefined
+      ? { requestLimit: pending.streamEventsLimit, cachedNewestSeq: pending.streamEventsCachedNewestSeq,
+          page: accumulated, streamId: token.streamId }
+      : undefined;
+    const terminalEvents = latestWindow ? acceptedEvents : token.window === 'history' ? events : acceptedEvents;
     let stateChanged = false;
     if (result.commit !== 'none') {
       stateChanged = applyRequestStreamEvents(
@@ -4996,6 +5083,7 @@ function handleMessageInner(raw: string) {
         token.window === 'current-tail' ? currentTailOptions : undefined,
         undefined,
         (next) => applyStreamEventsFinalState(next, token, result),
+        latestWindow,
       );
     } else {
       stateChanged = setState(applyStreamEventsFinalState(state, token, result), false);
@@ -5106,6 +5194,7 @@ function connect() {
   }
   const socket = ws;
   const myGen = ++currentSocketGeneration;
+  socketOpenedAt = null;
   let connectionReady = false;
   const teardownPreOpenSocket = (reason: string) => {
     if (!socketGenerationMatches(myGen) || socket !== ws) return;
@@ -5220,6 +5309,7 @@ function connect() {
 
   ws.onopen = async () => {
     if (!socketGenerationMatches(myGen) || socket !== ws) return;
+    socketOpenedAt = monotonicNowMs();
     if (preOpenConnectTimer) {
       clearTimeout(preOpenConnectTimer);
       preOpenConnectTimer = null;
@@ -5316,6 +5406,12 @@ function connect() {
           });
           throw new Error('operator_auth_v2_required');
         }
+        const range = classifyWelcomeRange(message);
+        if (range === 'invalid') throw new Error('operator_auth_v2_required');
+        if (range !== 'compatible') {
+          failOperatorAuthV2(range);
+          return;
+        }
         completeOpen({ auth_v2: createOperatorAuthV2Hello(v2Credential, message) });
         if (boundaryBase) emitHarnessWsOnMessageBoundary({
           stage: 'early-return',
@@ -5400,6 +5496,11 @@ function connect() {
       was_clean: Boolean(event?.wasClean),
       subscriber_count: subscribers,
 	    });
+	    if (operatorAuthFailure === 'app_too_old' || operatorAuthFailure === 'daemon_too_old') {
+	      failPendingRequests(new Error(operatorAuthFailure));
+	      updateState({ connected: false, connecting: false, lastError: operatorAuthFailure });
+	      return;
+	    }
 	    updateState({ connected: false, connecting: true });
 	    const pendingErrorMessage = livenessCloseGeneration === myGen
 	      ? livenessCloseErrorMessage
@@ -5718,7 +5819,11 @@ function applyDurableSendReceipt(
   if (receiptState === 'accepted' || isCommittedPendingSendFrame(receipt)) {
     if (!canApplyPendingSendFrame(requestId, receipt)) return false;
     const acceptedState = recordOptimisticSendAcceptanceByRequestId(state, requestId, acceptance);
-    setState(markOptimisticIndeterminateByRequestId(acceptedState, requestId, Date.now()));
+    setState(withApprovalPromptWaiting(
+      markOptimisticIndeterminateByRequestId(acceptedState, requestId, Date.now()),
+      requestId,
+      receipt,
+    ));
     return true;
   }
   return false;
@@ -5842,6 +5947,13 @@ export async function requestStreamEvents(
       pending.streamEventsPurpose = purpose;
       pending.streamEventsWindow = window;
       pending.streamEventsLimit = limit;
+      if ((purpose === 'mount-fetch' || purpose === 'focused-refetch' || purpose === 'freshness-guard') &&
+          !Object.prototype.hasOwnProperty.call(payload, 'before_daemon_seq')) {
+        const cachedSeqs = peekEventsForStream(state, trimmed)
+          .filter((event) => event.client_origin !== true && typeof event.daemon_seq === 'number' && Number.isFinite(event.daemon_seq))
+          .map((event) => event.daemon_seq);
+        pending.streamEventsCachedNewestSeq = cachedSeqs.length ? Math.max(...cachedSeqs) : undefined;
+      }
       pending.streamEventsBefore = before;
       pending.streamEventsEntrySource = options.entrySource;
       pending.streamEventsHadResumeCursor = Object.prototype.hasOwnProperty.call(payload, 'before_daemon_seq');
@@ -6130,7 +6242,8 @@ export function discardOptimisticQuestionAnswer(optimisticId: string) {
  */
 export async function discardFailedOptimisticSend(optimisticId: string): Promise<boolean> {
   const optimistic = state.optimisticSends?.[optimisticId];
-  if (!optimistic || isVoiceOwnedSend(optimistic) || optimistic.status !== 'failed') return false;
+  if (!optimistic || isVoiceOwnedSend(optimistic)
+    || (optimistic.status !== 'failed' && !isApprovalPromptWaiting(optimistic))) return false;
   const removed = optimistic.request_id.startsWith('photo-')
     ? await discardPhotoOutbox(optimisticId, true)
     : (discardOptimisticQuestionAnswer(optimisticId), true);
@@ -6751,9 +6864,14 @@ export async function persistLegacyAnswer(args: {
   });
   return { id, dispatch: () => dispatchOutboxAnswer(id) };
 }
-function hydrateOutboxText(e: OutboxText | OutboxPhoto) {
+function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): boolean {
   const id = String(e.frame.optimistic_id ?? e.frame.msg_id ?? '');
-  if (!id || state.optimisticSends?.[id]) return;
+  if (!id || state.optimisticSends?.[id]) return false;
+  const now = Date.now();
+  const restoresFailed = e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
+  // A scoped, already observed same-generation echo wins before the reducer
+  // can replace its event with a client-origin row for the same logical ID.
+  if (e.kind === 'text' && restoresFailed && hasObservedAuthoritativeUser(e, scopeHash, state)) return false;
   const attachments =
     e.kind === 'photo'
       ? e.attachments.map((a) => ({
@@ -6790,8 +6908,7 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto) {
             ? { reply_to_question_id: String(e.frame.reply_to_question_id) }
             : {}),
           ...(e.originGeneration !== undefined ? { origin_generation: e.originGeneration } : {}),
-          ...(e.kind === 'text' &&
-          (e.error || Date.now() - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS)
+          ...(restoresFailed
             ? { status: 'failed' as const, failure_reason: 'Delivery unconfirmed. Try again.' }
             : {}),
         },
@@ -6816,8 +6933,10 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto) {
         },
       });
   }
+  const folded = e.kind === 'text' && rememberColdRestoredFailure(e, scopeHash, state, next, now);
   setState(next);
   if (e.kind === 'text' && !e.error) queuedOptimisticDispatchRequests.add(id);
+  return folded;
 }
 async function restoreOutboxOnConnection() {
   const scope = currentOutboxScope();
@@ -6827,14 +6946,17 @@ async function restoreOutboxOnConnection() {
   outboxRestoreKey = key;
   const work = (async () => {
     await outboxStore.setScope(scope);
+    const scopeHash = voiceScopeHashForOutbox(scope);
     if (
-      voiceScopeHashForOutbox(scope) !== outboxStore.scopeHash() ||
+      scopeHash !== outboxStore.scopeHash() ||
       key !== `${voiceScopeGeneration}:${currentSocketGeneration}`
     )
       return;
+    let folded = 0;
     for (const e of outboxStore.snapshot().entries) {
-      if (e.kind === 'text' || e.kind === 'photo') hydrateOutboxText(e);
-      else if (e.kind === 'notification_resolve') {
+      if (e.kind === 'text' || e.kind === 'photo') {
+        if (hydrateOutboxText(e, scopeHash)) folded++;
+      } else if (e.kind === 'notification_resolve') {
         const v = e.survivor as unknown as (typeof pendingNotificationResolves)[string];
         if (!pendingNotificationResolves[v.notification_id])
           pendingNotificationResolves[v.notification_id] = {
@@ -6848,6 +6970,13 @@ async function restoreOutboxOnConnection() {
         void dispatchOutboxAnswer(e.id).catch(() => undefined);
       if (e.kind === 'photo' && voiceTransportSnapshot().ready)
         void drivePhotoEntry(e.id).catch(() => undefined);
+    }
+    if (folded) {
+      logTelemetry(MOBILE_TELEMETRY_EVENTS.OUTBOX_EARLIER_LOCAL_MESSAGES as Parameters<typeof logTelemetry>[0], {
+        subsystem: 'outbox',
+        bug_ref: 'stale_failed_outbox_on_load_2026_11',
+        count_bucket: folded === 1 ? '1' : folded <= 4 ? '2–4' : '5+',
+      });
     }
     dispatchOfflineQueuedSends(currentSocketGeneration);
     dispatchOfflineQueuedNotificationResolves(currentSocketGeneration);

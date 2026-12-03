@@ -402,8 +402,9 @@ test('applyPentacleSnapshotMessage filters Codex starter helper user prompts', (
   });
 
   expect(next.events.map((item) => item.text)).toEqual(['durable answer']);
-  expect(next.sessions[0]?.last_text).toBe('');
-  expect(next.sessions[0]?.last_kind).toBe('');
+  // Summaries carry no provenance, so a helper-shaped USER summary may update the preview.
+  expect(next.sessions[0]?.last_text).toBe('run /review on my current changes');
+  expect(next.sessions[0]?.last_kind).toBe('USER');
 });
 
 test('applyPentacleSnapshotMessage filters multi-line USER events that begin with a starter prompt', () => {
@@ -427,8 +428,8 @@ test('applyPentacleSnapshotMessage filters multi-line USER events that begin wit
   });
 
   expect(next.events.map((item) => item.text)).toEqual(['durable answer']);
-  expect(next.sessions[0]?.last_text).toBe('');
-  expect(next.sessions[0]?.last_kind).toBe('');
+  expect(next.sessions[0]?.last_text).toBe(accumulated);
+  expect(next.sessions[0]?.last_kind).toBe('USER');
 });
 
 test('applyPentacleSessionInventory marks the stream hydrated for empty chat lists', () => {

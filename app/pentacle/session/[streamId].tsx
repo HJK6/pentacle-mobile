@@ -4,6 +4,7 @@ import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, u
 import { useComposerDraft, draftRevision, restoreDraft } from '../../../src/services/composerDrafts';
 import { useStagedAttachments } from '../../../src/services/composerAttachments';
 import { getPentacleStreamState, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
+import { presentEarlierLocalMessages } from '../../../src/services/coldOutboxPresentation';
 import { HOME_ROUTE } from '../../../src/services/homeRoute';
 import {
   ActivityIndicator,
@@ -74,6 +75,8 @@ import { AgentThreadHistoryModal, type AgentThreadHistoryTarget } from '../../..
 import { Spinner } from '../../../src/components/ArcaneAtoms';
 import { AttachmentBubble } from '../../../src/components/AttachmentBubble';
 import { ImageViewerModal } from '../../../src/components/ImageViewerModal';
+import { DesignLinkPreview } from '../../../src/features/dashboards/DesignLinkPreview';
+import { designDashboardHref } from '../../../src/features/dashboards/designEmbed';
 import { createImageGallery, type ImageGallery } from '../../../src/services/imageGallery';
 import ReportViewerModal from '../../../src/components/ReportViewerModal';
 import {
@@ -122,7 +125,7 @@ import type { InterruptSendResult, PendingSessionClose, StreamOpenEntrySource } 
 import { isPentacleSessionSendEligible } from '../../../src/services/sessionInputReadiness';
 import { useUserPreference } from '../../../src/services/userPreferences';
 import { getAssistantRole, getHostTheme, getChatMachineName } from '../../../src/config/local';
-import { interpretPentacleEvent, peekEventsForStream, invalidateSessionDetailCache, MAX_CHAT_ATTACHMENTS, SESSION_SENDING_VISIBLE_AFTER_MS, parsePeerAgentMessage, type ChatAttachment, type ChildAgent, type PentacleTranscriptItem } from 'pentacle-chat-core';
+import { interpretPentacleEvent, peekEventsForStream, invalidateSessionDetailCache, MAX_CHAT_ATTACHMENTS, SESSION_SENDING_VISIBLE_AFTER_MS, parsePeerAgentMessage, type ChatAttachment, type ChildAgent, type DesignTarget, type PentacleTranscriptItem } from 'pentacle-chat-core';
 import { parseMarkdown, parseInline, type MdInline, type MdBlock } from 'pentacle-chat-core';
 import { stripClaudeExpandHint } from 'pentacle-chat-core';
 import { MISSING_SESSION_REDIRECT_MS, shouldArmRedirectTimer } from '../../../src/services/sessionScreenRedirect';
@@ -151,6 +154,7 @@ import {
 } from '../../../src/services/agentQuestionNotifications';
 import { handleChatCopy, type ChatCopyKind } from '../../../src/utils/chatCopy';
 import MessageSelectableText, { MessageTextRow } from '../../../src/components/MessageSelectableText';
+import CredentialRetry from '../../../src/components/CredentialRetry';
 import {
   mobileQuestionItems,
   QuestionFab,
@@ -1077,7 +1081,7 @@ export function SessionScreen(props: SessionScreenProps) {
     streamId === `fixture:report-viewer:${reportViewerHarnessRunId}` &&
     activeHarnessRuntime?.isArmed() === true &&
     activeHarnessRuntime.hasAction('open_report_viewer');
-  const { token, isReady } = usePentacleToken();
+  const { token, isReady, reload: reloadToken } = usePentacleToken();
   const actions = usePentacleStreamActions();
   const [isDragging, setIsDragging] = useState(false);
   const [menuVisible, setMenuVisible] = useState(false);
@@ -1088,6 +1092,7 @@ export function SessionScreen(props: SessionScreenProps) {
   const [renameVisible, setRenameVisible] = useState(false);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [visibleRows, setVisibleRows] = useState(INITIAL_TRANSCRIPT_ROWS);
+  const [expandedEarlierLocalScope, setExpandedEarlierLocalScope] = useState<string>();
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [transcriptReady, setTranscriptReady] = useState(false);
   const [dismissComposerToken, setDismissComposerToken] = useState(0);
@@ -1290,7 +1295,7 @@ export function SessionScreen(props: SessionScreenProps) {
       ? selectStreamSlice(
         state,
         isFocused ? streamId : '',
-        { visibleCount: visibleRows, includeDraft: false, showToolActions },
+        { visibleCount: visibleRows, includeDraft: false, showToolActions, earlierLocalScope: expandedEarlierLocalScope },
       )
       : selectStreamSlice(state, ''),
     Object.is,
@@ -1358,6 +1363,9 @@ export function SessionScreen(props: SessionScreenProps) {
     sending,
     sendingImmediate,
     returnedToPromptDraft,
+    earlierLocalMessageIds,
+    earlierLocalScope,
+    earlierLocalRows,
   } = streamSlice;
   useTranscriptQuestionBackfill(streamId, isFocused && connectionSlice.connected, detail?.transcriptItems);
   const historyFetchInFlight = historyLoadState.requestStatus === 'loading' ||
@@ -2095,11 +2103,12 @@ export function SessionScreen(props: SessionScreenProps) {
     () => assembleSessionTranscriptRows(
       authoritativeQuestionAnswerProjections,
       questionAnswerProjections,
-      detail?.transcriptItems ?? [],
+      presentEarlierLocalMessages(detail?.transcriptItems ?? [], earlierLocalMessageIds, earlierLocalRows),
       questionEventTimestamps,
       voiceState.takes.filter(t => t.streamId === streamId).map(voiceTakeRow),
     ),
-    [authoritativeQuestionAnswerProjections, detail?.transcriptItems, questionAnswerProjections, questionEventTimestamps, voiceState, streamId],
+    [authoritativeQuestionAnswerProjections, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
+      questionAnswerProjections, questionEventTimestamps, voiceState, streamId],
   );
   const openImageViewer = useCallback((rowId: string, attachmentIndex: number) => {
     setViewerGallery(createImageGallery(transcriptData, rowId, attachmentIndex));
@@ -2544,6 +2553,9 @@ export function SessionScreen(props: SessionScreenProps) {
       presentSendError(error);
     }
   }, [actions, presentSendError]);
+  const openDesign = useCallback((target?: DesignTarget) => {
+    router.push(designDashboardHref(target));
+  }, [router]);
   const renderTranscriptItem = useCallback(({ item }: { item: PentacleTranscriptItem }) => (
 	    <View style={[styles.machineGroup, harnessExpandedRowId === item.id && styles.harnessExpandedRow]}>
       {item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{item.timestampLabel}</Text> : null}
@@ -2556,6 +2568,7 @@ export function SessionScreen(props: SessionScreenProps) {
         showTurnDuration={showTurnDuration}
         queuedWhileWorking={item.queuedWhileWorking === true}
         onPressAttachment={(_uri, attachmentIndex) => openImageViewer(item.id, attachmentIndex)}
+        onOpenDesign={openDesign}
         onRetry={retryFromChat}
         onDiscard={discardFromChat}
         canSendNow={item.queuedWhileWorking === true && Boolean(item.optimisticId) && (actions.canSendQueuedNow?.(streamId, item.optimisticId as string) ?? false)}
@@ -2578,7 +2591,7 @@ export function SessionScreen(props: SessionScreenProps) {
         })}
       />
     </View>
-	  ), [openImageViewer, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, session?.session_generation, showTurnDuration, streamId, actions, composerNotice]);
+	  ), [openImageViewer, openDesign, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, session?.session_generation, showTurnDuration, streamId, actions, composerNotice]);
   const loadedEarlierRemaining = detail?.remainingCount || 0;
   const loadEarlierAvailable = loadedEarlierRemaining > 0 || hasOlderHistoryPage;
   useEffect(() => {
@@ -3313,6 +3326,7 @@ export function SessionScreen(props: SessionScreenProps) {
       <View style={[styles.center, styles.container]}>
         <Starfield />
         <Text {...NON_SELECTABLE_TEXT} style={styles.centerText}>Pentacle access is unavailable on this device.</Text>
+        <CredentialRetry onRetry={reloadToken} />
       </View>
     );
   }
@@ -3593,7 +3607,25 @@ export function SessionScreen(props: SessionScreenProps) {
               keyExtractor={(item) => item.id}
               renderItem={renderTranscriptItem}
               ListFooterComponent={renderTranscriptFooter}
-              ListHeaderComponent={streamId === ASSISTANT_STREAM_ID && bottomItem ? <View testID="transcript-bottom-item">{bottomItem}</View> : undefined}
+              ListHeaderComponent={earlierLocalScope || (streamId === ASSISTANT_STREAM_ID && bottomItem) ? (
+                <>
+                  {earlierLocalScope && earlierLocalMessageIds ? (
+                    <Pressable
+                      testID="earlier-local-messages"
+                      accessibilityRole="button"
+                      accessibilityState={{ expanded: expandedEarlierLocalScope === earlierLocalScope }}
+                      onPress={() => setExpandedEarlierLocalScope(current => current === earlierLocalScope
+                        ? undefined : earlierLocalScope)}
+                      style={[styles.loadEarlierButton, { borderColor: chrome.border, backgroundColor: chrome.surface }]}
+                    >
+                      <Text style={[styles.loadEarlierText, { color: chrome.accent }]}>
+                        {'Earlier local messages (' + earlierLocalMessageIds.size + ')'}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  {streamId === ASSISTANT_STREAM_ID && bottomItem ? <View testID="transcript-bottom-item">{bottomItem}</View> : null}
+                </>
+              ) : undefined}
               inverted
               keyboardShouldPersistTaps="always"
               keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
@@ -4057,7 +4089,7 @@ function ToolResultCard({
   );
 }
 
-type UserSendAffordance = 'queued' | 'sending' | 'sent' | 'failed' | 'cancelled' | 'none';
+type UserSendAffordance = 'queued' | 'sending' | 'sent' | 'failed' | 'approval_waiting' | 'cancelled' | 'none';
 
 function userSendAffordance(
   item: Pick<PentacleTranscriptItem, 'receiptCaption' | 'sendState'>,
@@ -4082,6 +4114,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   attachments,
   queuedWhileWorking = false,
   onPressAttachment,
+  onOpenDesign,
   onAttachmentError,
   onRetry,
   onDiscard,
@@ -4102,6 +4135,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   // Positive provider queue receipt, never inferred from a busy/origin hint.
   queuedWhileWorking?: boolean;
   onPressAttachment?: (uri: string, attachmentIndex: number) => void;
+  onOpenDesign?: (target?: DesignTarget) => void;
   onAttachmentError?: () => void;
   // FEAT-SEND-RETRY: tap-to-retry a "failed sending" row (re-arm → re-transmit).
   onRetry?: (optimisticId: string) => void;
@@ -4198,6 +4232,9 @@ export const TranscriptRow = memo(function TranscriptRow({
     const isSentAffordance = sendAffordance === 'sent';
     const isSendingAffordance = sendAffordance === 'sending';
     const isFailedAffordance = sendAffordance === 'failed';
+    // Receipt gap 6: an approval prompt may have discarded the committed body.
+    // Show it as not delivered with X only; Retry could send the body twice.
+    const isApprovalWaitingAffordance = sendAffordance === 'approval_waiting';
     // A1 (photo/camera send): a photo-only message has no text — render just the
     // image bubble(s), no empty text Bevel. Otherwise the text/answer bubble
     // sits below the thumbs (iMessage-style: photos above the caption).
@@ -4284,7 +4321,16 @@ export const TranscriptRow = memo(function TranscriptRow({
             onDiscard={item.optimisticId && onDiscard ? () => onDiscard(item.optimisticId as string) : undefined}
           />
         ) : null}
-        {!voiceTake && item.optimisticId && !isSentAffordance && !isFailedAffordance && !canceled ? <PhotoDiscardControl optimisticId={item.optimisticId} /> : null}
+        {isApprovalWaitingAffordance ? (
+          <SendFailedRow
+            testID="user-send-approval-waiting"
+            retryTestID="user-send-retry"
+            discardTestID="user-send-discard"
+            label="Not delivered: approval prompt waiting"
+            onDiscard={item.optimisticId && onDiscard ? () => onDiscard(item.optimisticId as string) : undefined}
+          />
+        ) : null}
+        {!voiceTake && item.optimisticId && !isSentAffordance && !isFailedAffordance && !isApprovalWaitingAffordance && !canceled ? <PhotoDiscardControl optimisticId={item.optimisticId} /> : null}
         {isSentAffordance ? (
           <View style={styles.userSendStatusRow} testID="user-send-sent">
             <FontAwesome name="check" size={10} color={P.muted} />
@@ -4421,11 +4467,24 @@ export const TranscriptRow = memo(function TranscriptRow({
 
   const blocks = parseAssistantBlocks(item.text);
   const messageTargetId = messageCopyTargetId(item.id);
+  const dashboardLink = Platform.OS === 'ios' && onOpenDesign ? item.dashboardLink : undefined;
+  // The sender pairs a targeted link with one recorded preview attachment.
+  const previewIndex = dashboardLink?.target
+    ? (attachments?.findIndex(attachment => attachment.kind !== 'file' && Boolean(attachment.uri)) ?? -1)
+    : -1;
+  const hasOrdinaryAttachments = (attachments?.length ?? 0) > (previewIndex < 0 ? 0 : 1);
   return (
     <Animated.View style={[styles.assistantRow, animatedStyle]}>
-      {attachments?.length ? (
+      {dashboardLink && onOpenDesign ? <DesignLinkPreview
+        link={dashboardLink}
+        caption={item.text}
+        imageUri={attachments?.[previewIndex]?.uri}
+        onOpen={() => onOpenDesign(dashboardLink.target)}
+        onImageError={onAttachmentError}
+      /> : null}
+      {hasOrdinaryAttachments ? (
         <View style={styles.assistantAttachments} testID={`assistant-message-attachments-${item.id}`}>
-          {attachments.map((att, i) => (
+          {attachments?.map((att, i) => i === previewIndex ? null : (
             <AttachmentBubble
               key={i}
               kind={att.kind}

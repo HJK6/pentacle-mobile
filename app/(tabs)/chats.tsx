@@ -1,3 +1,4 @@
+import { protocolMismatchMessage } from '../../src/services/clientProtocolRange';
 import { QUESTION_SKIP_TEXT } from 'pentacle-chat-core';
 import HeaderVoiceMic from '../../src/components/voice/HeaderVoiceMic';
 import { useVoiceSurface } from '../../src/services/voicePresentation';
@@ -46,6 +47,7 @@ import {
 } from '../../src/components/MobileQuestions';
 import usePentacleToken from '../../src/hooks/usePentacleToken';
 import useFluidWorkingSeconds from '../../src/hooks/useFluidWorkingSeconds';
+import { coldOutboxPreviewState } from '../../src/services/coldOutboxPresentation';
 import {
   selectOptimisticQuestionAnswerIdentities,
   usePentacleStreamActions,
@@ -77,6 +79,7 @@ import { logFocusedTab } from '../../src/services/mobileTabsTelemetry';
 import * as harnessRuntime from '../../src/utils/harnessRuntime';
 import { plainInlineMarkdown } from '../../src/utils/plainInlineMarkdown';
 import ReportViewerModal from '../../src/components/ReportViewerModal';
+import CredentialRetry from '../../src/components/CredentialRetry';
 import { reportUnreadCount, useSessionReports } from '../../src/services/pentacleAssets';
 import { MOBILE_TELEMETRY_EVENTS } from '../../src/services/mobileTelemetryEvents';
 import { CHAT_ROW_SWIPE_OPEN_THRESHOLD } from '../../src/services/chatRowSwipeSettle';
@@ -237,6 +240,7 @@ export function selectVisibleChatList(
   filter: 'all' | string = 'all',
   optimisticAnswers: readonly { notificationId: string; questionId?: string }[] = selectOptimisticQuestionAnswerIdentities(state),
 ) {
+  state = coldOutboxPreviewState(state);
   const questionIndex = indexOpenQuestions(state.notifications as PentacleNotification[], optimisticAnswers);
   const questionStreamIds = questionIndex.streamIds;
   // Single pass: filter to visible + question-bearing rows AND record which streams are
@@ -463,6 +467,7 @@ export function selectSmartChatList(
   selectVisible: typeof selectVisibleChatList = selectVisibleChatList,
   assistantRole = getAssistantRole(),
 ): SmartChatListItem[] {
+  state = coldOutboxPreviewState(state);
   const harnessTiming = process.env.EXPO_PUBLIC_HARNESS === '1' && harnessRuntime.hasAction(ALL_CHATS_HARNESS_ACTION);
   const startedAt = harnessTiming ? globalThis.performance.now() : 0;
   const optimisticAnswers = selectOptimisticQuestionAnswerIdentities(state);
@@ -617,7 +622,7 @@ export default function ChatsScreen() {
   const harnessReady = harnessRuntime.useHarnessReady();
   const allChatsHarnessActive = process.env.EXPO_PUBLIC_HARNESS === '1' &&
     harnessReady && harnessRuntime.hasAction(ALL_CHATS_HARNESS_ACTION);
-  const { token, isReady } = usePentacleToken();
+  const { token, isReady, reload: reloadToken } = usePentacleToken();
   const actions = usePentacleStreamActions();
   const [filter, setFilter] = useState<'all' | string>('all');
   const [refreshing, setRefreshing] = useState(false);
@@ -1101,6 +1106,7 @@ export default function ChatsScreen() {
         <Text {...SELECTABLE_TEXT} style={styles.emptyBody}>
           Pentacle access is unavailable on this device.
         </Text>
+        <CredentialRetry onRetry={reloadToken} />
       </View>
     );
   }
@@ -1120,10 +1126,10 @@ export default function ChatsScreen() {
       return (
         <View style={styles.stateCard} testID="chats-unreachable">
           <Text {...SELECTABLE_TEXT} style={styles.emptyTitle}>
-            tailnet unreachable
+            {protocolMismatchMessage(feed.lastError) ? 'Connection unavailable' : 'tailnet unreachable'}
           </Text>
           <Text {...SELECTABLE_TEXT} style={styles.emptyBody}>
-            {feed.lastError}
+            {protocolMismatchMessage(feed.lastError) || feed.lastError}
           </Text>
           <Pressable
             testID="chats-retry"
@@ -1210,7 +1216,7 @@ export default function ChatsScreen() {
         ListHeaderComponent={
           feed.lastError && chats.length > 0 ? (
             <Text {...SELECTABLE_TEXT} style={styles.errorText} testID="chats-error-banner">
-              tailnet unreachable — pull to retry
+              {protocolMismatchMessage(feed.lastError) || 'tailnet unreachable — pull to retry'}
             </Text>
           ) : null
         }

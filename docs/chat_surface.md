@@ -127,6 +127,13 @@ update. Snapshots use the same matching pass and preserve unresolved pending
 rows. When the reconciliation window expires, the row remains visible with a
 failed status rather than disappearing silently.
 
+Operator USER rows with client origin, an optimistic id, or structured
+provenance stay visible even when their text matches a Codex starter
+suggestion such as "Use our claude for this". Only legacy rows without that
+provenance use the starter-suggestion filter, consistently across live events,
+history, snapshots, rendering and diagnostics. Helper-shaped USER summaries can
+update the session preview; transient noise remains suppressed.
+
 ## Copy and peer messages
 
 Message and code bubbles use native long-press selection/copy. Visible per-row

@@ -16,7 +16,9 @@ import { logTelemetry } from '../utils/telemetry';
 import { TELEMETRY_EVENTS } from '../utils/telemetryEvents';
 import { normalizePentacleHost } from './pentacleHosts';
 import { parseLaneUpdateEvent } from './workLanes';
+import type { DashboardLink } from './dashboardLinks';
 import {
+  assistantDashboardLink,
   coalesceInterpretedEvents,
   collapseCodeBlocks,
   findCoalescibleTerminalDividerIndex,
@@ -39,7 +41,8 @@ import {
 
 export type PentacleSessionStatus = 'unresponsive' | 'working' | 'sending' | 'live' | 'idle' | 'offline';
 export type PentacleTranscriptTone = 'user' | 'agent' | 'assistant' | 'tool' | 'thinking' | 'system';
-export type PentacleReceiptCaption = 'sending' | 'queued' | 'sent' | 'failed';
+// 'approval_waiting': receipt gap 6, "Not delivered: approval prompt waiting".
+export type PentacleReceiptCaption = 'sending' | 'queued' | 'sent' | 'failed' | 'approval_waiting';
 
 export type PentacleMachineCard = {
   host: string;
@@ -155,6 +158,7 @@ export type PentacleTranscriptItem = {
   // Typed work-lane update carried by a `publish_kind: 'lane_update'` composite event;
   // clients that do not branch on it render `text` as ordinary assistant prose.
   laneUpdate?: WorkLaneUpdate;
+  dashboardLink?: DashboardLink;
   // Present on `agent-question-answer` rows: the durable notification this row echoes, so a
   // client holding the same answer as a resolved-notification projection can render one of them
   // rather than both.
@@ -345,6 +349,14 @@ function isDirectMatchedUserEcho(event: PentacleEvent): boolean {
   return event.client_origin === true && Boolean(event.optimistic_id) &&
     event.receiptDirectMatch === true &&
     Number.isFinite(Number(event.correlatedDaemonSeq));
+}
+
+// Receipt gap 6: an unresolved committed send interrupted by a provider approval
+// prompt. A landed, failed or echoed row is no longer waiting.
+export function isApprovalPromptWaiting(
+  send: { status?: OptimisticSendStatus; approval_prompt_waiting?: boolean } | undefined,
+): boolean {
+  return send?.status === 'indeterminate' && send.approval_prompt_waiting === true;
 }
 
 function receiptCaptionForLatestUserEvent(event: PentacleEvent): PentacleReceiptCaption | undefined {
@@ -718,6 +730,13 @@ function sameTranscriptItem(a: PentacleTranscriptItem, b: PentacleTranscriptItem
     a.publishKind === b.publishKind &&
     a.laneUpdate?.update_id === b.laneUpdate?.update_id &&
     a.laneUpdate?.summary === b.laneUpdate?.summary &&
+    a.dashboardLink?.dashboard === b.dashboardLink?.dashboard &&
+    a.dashboardLink?.target?.project_id === b.dashboardLink?.target?.project_id &&
+    a.dashboardLink?.target?.design_id === b.dashboardLink?.target?.design_id &&
+    a.dashboardLink?.target?.view_id === b.dashboardLink?.target?.view_id &&
+    a.dashboardLink?.title === b.dashboardLink?.title &&
+    a.dashboardLink?.subtitle === b.dashboardLink?.subtitle &&
+    a.dashboardLink?.revision_id === b.dashboardLink?.revision_id &&
     a.eventCase === b.eventCase &&
     a.displayRule === b.displayRule &&
     a.notificationId === b.notificationId &&
@@ -1295,7 +1314,10 @@ export function selectSafeSessionSummaryPreview(
 
   const fallbackSegments = splitProvenancedNotificationAnswerSummaryText(session);
   const fallbackText = normalizedEventText(fallbackSegments?.answerText ?? session.last_text ?? '');
-  const kind = session.last_kind || 'ASSIST';
+  // The summary's kind can be the structured ASSIST_TEXT, but this synthetic
+  // event carries no structured source, so the interpreter would label the
+  // preview with the raw kind. Interpret it as the plain assistant row it is.
+  const kind = session.last_kind === 'ASSIST_TEXT' ? 'ASSIST' : (session.last_kind || 'ASSIST');
   const event = {
     daemon_seq: -1,
     host: session.host,
@@ -1746,6 +1768,7 @@ function buildSessionTranscriptRows(
 
     const authoritativeSeq = authoritativeEventSeq(event);
     const laneUpdate = parseLaneUpdateEvent(event);
+    const dashboardLink = item.displayRule === 'bubble:assistant' ? assistantDashboardLink(event) : null;
     if (laneUpdate) {
       // A re-published update keeps its message id across daemon sequences; the
       // timeline shows each typed update once.
@@ -1782,6 +1805,7 @@ function buildSessionTranscriptRows(
       ...(event.lane_id ? { laneId: event.lane_id } : {}),
       ...(event.publish_kind ? { publishKind: event.publish_kind } : {}),
       ...(laneUpdate ? { laneUpdate } : {}),
+      ...(dashboardLink ? { dashboardLink } : {}),
       ...(item.notificationId ? { notificationId: item.notificationId } : {}),
     };
     if (event.attachments && event.attachments.length > 0) {
@@ -1822,6 +1846,8 @@ function buildSessionTranscriptRows(
         : nextItem.receiptCaption === 'sent' && send.status === 'indeterminate' ? 'sending'
         : nextItem.receiptCaption ?? 'sending';
     }
+    // Receipt gap 6: never Sent, Sending or Queued while the approval prompt waits.
+    if (event.client_origin === true && isApprovalPromptWaiting(send)) nextItem.receiptCaption = 'approval_waiting';
     transcriptItems.push(reuseTranscriptItem(previousItems, nextItem));
   }
 

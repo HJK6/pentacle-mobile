@@ -11,8 +11,9 @@ import {
 } from './pentacleEventBuckets';
 import { optimisticMatchesServerUser, parseServerEventTimeStrict } from './optimisticMatch';
 import {
+  assistantDashboardLink,
   hasExplicitUserSendBinding,
-  isCodexHelperSuggestion,
+  isHelperSuggestionEvent,
   isTerminalDividerText,
   isTransientTranscriptNoise,
   trustedDaemonNoticeProjection,
@@ -850,6 +851,24 @@ export function markOptimisticIndeterminateByRequestId(
   }));
 }
 
+// Receipt gap 6: committed pending proof with reason provider_prompt_waiting.
+// The row stays unresolved; a resolved send is never demoted.
+export function markOptimisticApprovalWaitingByRequestId(
+  state: PentacleStreamState,
+  requestId: string,
+  indeterminateAt: number,
+): PentacleStreamState {
+  return updateOptimisticSendByRequestId(state, requestId, (send) => {
+    if (!['queued', 'dispatched', 'indeterminate'].includes(send.status)) return null;
+    return {
+      ...send,
+      status: 'indeterminate',
+      indeterminate_at: indeterminateAt,
+      approval_prompt_waiting: true,
+    };
+  });
+}
+
 export function markOptimisticFailedByOptimisticId(
   state: PentacleStreamState,
   optimisticId: string,
@@ -909,6 +928,7 @@ export function retryOptimisticSend(
       failed_at: undefined,
       failure_reason: undefined,
       provider_queued: undefined,
+      approval_prompt_waiting: undefined,
     };
   });
   if (reArmed === state) return state;
@@ -1638,10 +1658,6 @@ function isClaudeJsonlEvent(event: PentacleEvent) {
   return event.raw?.source === 'claude-jsonl';
 }
 
-function isHelperSuggestionEvent(event: PentacleEvent) {
-  return String(event.kind || '').toUpperCase() === 'USER' && isCodexHelperSuggestion(event.text);
-}
-
 function normalizeSession(summary: PentacleSessionSummary): PentacleSessionSummary {
   const host = normalizePentacleHost(summary.host);
   if (!("agents" in summary)) return host === summary.host ? summary : { ...summary, host };
@@ -1747,8 +1763,7 @@ function stripTransientSummary(
   summary: PentacleSessionSummary,
   existing?: PentacleSessionSummary,
 ): PentacleSessionSummary {
-  const isHelperSummary = String(summary.last_kind || '').toUpperCase() === 'USER' && isCodexHelperSuggestion(summary.last_text);
-  const cleanSummary = (!summary.last_text || (!isHelperSummary && !isTransientTranscriptNoise(summary.last_text)))
+  const cleanSummary = (!summary.last_text || !isTransientTranscriptNoise(summary.last_text))
     ? summary
     : {
         ...summary,
@@ -2038,12 +2053,10 @@ export function applyPentacleEvent(
     !isClaudeJsonlEvent(event) &&
     (event.attachments?.length ?? 0) === 0 &&
     (event.kind === 'ASSIST' || event.kind === 'TOOL' || event.kind === 'TOOL-OUT') &&
-    isTransientTranscriptNoise(event.text)
+    isTransientTranscriptNoise(event.text) &&
+    !assistantDashboardLink(event)
   ) {
-    // An attachment-bearing event (an operator or agent image, incl. a
-    // caption-less one with empty text) is durable content, never transient
-    // noise — mirror the USER/ASSIST attachment exemption in the interpreter
-    // and in the fetched/snapshot filters below.
+    // Attachments and typed Design links may have an empty caption.
     return state;
   }
 
@@ -2455,6 +2468,7 @@ type FetchedStreamEventsOptions = {
   requestedStreamId?: string | null | undefined;
   mode?: 'live' | 'fetch' | 'current-tail';
   ingressSource?: string;
+  latestWindow?: { requestLimit: number; cachedNewestSeq: number; page: PentacleEvent[] };
 };
 
 type EventFreshnessTuple = {
@@ -2536,12 +2550,17 @@ function filterCurrentTailRegression(
 
 function normalizeFetchedIncomingEvents(rawEvents: PentacleEvent[] | undefined): PentacleEvent[] {
   if (!Array.isArray(rawEvents)) return [];
-  return rawEvents.map(normalizeEvent).filter((event) => (
+  return rawEvents.map(normalizeEvent).filter(keepFetchedTranscriptEvent);
+}
+
+function keepFetchedTranscriptEvent(event: PentacleEvent) {
+  return (
     event.kind !== 'DRAFT' &&
     event.kind !== 'WORKING' &&
     !isHelperSuggestionEvent(event) &&
-    (isClaudeJsonlEvent(event) || (event.attachments?.length ?? 0) > 0 || !isTransientTranscriptNoise(event.text))
-  ));
+    (isClaudeJsonlEvent(event) || (event.attachments?.length ?? 0) > 0 ||
+      !isTransientTranscriptNoise(event.text) || Boolean(assistantDashboardLink(event)))
+  );
 }
 
 export function selectCurrentTailEvents(
@@ -2634,8 +2653,22 @@ export function applyFetchedStreamEvents(
     beforeFingerprints.set(streamId, streamContentFingerprint(state.events, streamId));
   }
 
+  const latest = typeof optionsOrLimit === 'number' ? undefined : optionsOrLimit.latestWindow;
+  const pageSeqs = latest?.page.map((event) => (
+    event.stream_id === requestedStreamId && typeof event.daemon_seq === 'number' && Number.isFinite(event.daemon_seq)
+      ? event.daemon_seq : undefined
+  ));
+  const replaceStaleWindow = Boolean(
+    requestedStreamId && latest && Number.isInteger(latest.requestLimit) && latest.requestLimit > 0 &&
+    latest.page.length === latest.requestLimit && pageSeqs?.every((seq) => seq !== undefined) &&
+    Math.min(...(pageSeqs as number[])) > latest.cachedNewestSeq,
+  );
+  const retained = replaceStaleWindow && latest
+    ? state.events.filter((event) => event.stream_id !== requestedStreamId || event.client_origin === true ||
+      typeof event.daemon_seq !== 'number' || event.daemon_seq > latest.cachedNewestSeq)
+    : state.events;
   const events = dedupeRecentEventsByStream(
-    [...state.events, ...acceptedIncoming.map(freezeEventInDev)],
+    [...retained, ...acceptedIncoming.map(freezeEventInDev)],
     limit,
     assistantCompositeStreamIds(state.sessions),
   );
@@ -2746,12 +2779,7 @@ export function applyPentacleSnapshotMessage(
     ? dedupeRecentEventsByStream(
       reconcileTrustedDaemonNoticeBatch(
         state.events,
-        incomingEvents.map(normalizeEvent).filter((event) => (
-          event.kind !== 'DRAFT' &&
-          event.kind !== 'WORKING' &&
-          !isHelperSuggestionEvent(event) &&
-          (isClaudeJsonlEvent(event) || (event.attachments?.length ?? 0) > 0 || !isTransientTranscriptNoise(event.text))
-        )),
+        normalizeFetchedIncomingEvents(incomingEvents),
       ),
       limit,
       assistantCompositeStreamIds(sessions),

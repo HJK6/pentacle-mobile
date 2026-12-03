@@ -280,3 +280,117 @@ test.each([
     expect(row(env)).toEqual(before);
   } finally { env.unsubscribe(); }
 });
+
+// Receipt gap 6 (web PR 785): an approval prompt that interrupts a send after its
+// body may have been pasted returns committed pending proof with reason
+// provider_prompt_waiting. The row stays unresolved as "Not delivered: approval
+// prompt waiting" with X and no Retry; definitive receipts still resolve it.
+const APPROVAL_WAITING = {
+  state: 'accepted', delivery: 'committed_pending_proof', submission_confirmed: false,
+  action_committed: true, confirmation_pending: true, do_not_resubmit: true,
+  reason: 'provider_prompt_waiting', phase: 'body_maybe_pasted',
+};
+const CHROME = { header: '#102a4a', accent: '#4da3ff', surface: '#0c1827', border: '#2f6ca5', title: 'Host C' };
+
+test.each([
+  { delivery: 'committed_pending_proof', reason: 'body_maybe_pasted' },
+  { state: 'accepted', delivery: 'committed_pending_proof', action_committed: true, confirmation_pending: true, reason: 'submit_unconfirmed' },
+])('committed pending for another reason keeps Sending: %p', async (result) => {
+  const env = beginSend();
+  try {
+    env.socket.message({ type: 'send.result', request_id: env.frame.request_id, ...result });
+    await Promise.resolve();
+    expect(row(env)?.status).toBe('indeterminate');
+    expect(row(env)?.approval_prompt_waiting).toBeUndefined();
+    expect(caption(env)?.receiptCaption).toBe('sending');
+  } finally { env.unsubscribe(); }
+});
+
+test('approval-prompt committed send stays Not delivered without Retry, never Sent', async () => {
+  const env = beginSend();
+  let view: ReturnType<typeof render> | undefined;
+  try {
+    env.socket.message({ type: 'send.result', request_id: env.frame.request_id, ...APPROVAL_WAITING });
+    await Promise.resolve();
+    expect(row(env)).toMatchObject({ status: 'indeterminate', approval_prompt_waiting: true, action_committed: true });
+    expect(caption(env)?.receiptCaption).toBe('approval_waiting');
+    // Mobile has no Sent-after-bound fallback; receipt polling must not resolve it either.
+    jest.advanceTimersByTime(120_000);
+    expect(row(env)?.status).toBe('indeterminate');
+    expect(caption(env)?.receiptCaption).toBe('approval_waiting');
+    expect(await env.stream.retryOptimisticSend(env.id)).toBe(false);
+    expect(sentFrames(env.socket, 'send')).toHaveLength(1);
+    const onRetry = jest.fn();
+    const onDiscard = jest.fn();
+    view = render(<TranscriptRow item={caption(env)} chrome={CHROME} onRetry={onRetry} onDiscard={onDiscard} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(view!.getByTestId('user-send-approval-waiting')).toBeTruthy();
+    expect(view!.getByText('Not delivered: approval prompt waiting')).toBeTruthy();
+    expect(view!.getByTestId('user-send-discard')).toBeTruthy();
+    expect(view!.queryByTestId('user-send-retry')).toBeNull();
+    expect(view!.queryByTestId('user-send-sent')).toBeNull();
+    expect(view!.queryByTestId('user-send-sending')).toBeNull();
+    expect(await env.stream.discardFailedOptimisticSend(env.id)).toBe(true);
+    expect(row(env)).toBeUndefined();
+    expect(sentFrames(env.socket, 'send')).toHaveLength(1);
+  } finally { view?.unmount(); env.unsubscribe(); }
+});
+
+test.each([
+  { delivery: 'landed', via: 'send.result' },
+  { delivery: 'landed', via: 'receipt' },
+  { delivery: 'not_landed', via: 'receipt' },
+])('a later $delivery $via resolves approval waiting', async ({ delivery, via }) => {
+  const env = beginSend();
+  try {
+    env.socket.message({ type: 'send.result', request_id: env.frame.request_id, ...APPROVAL_WAITING });
+    await Promise.resolve();
+    expect(caption(env)?.receiptCaption).toBe('approval_waiting');
+    if (via === 'send.result') {
+      env.socket.message({ type: 'send.result', request_id: env.frame.request_id, state: delivery, delivery });
+    } else {
+      env.socket.message({ type: 'send.receipt.get.ok', request_id: env.frame.request_id, found: true,
+        receipts: [{ request_id: env.frame.request_id, to_stream_id: STREAM_ID, state: delivery, delivery }] });
+    }
+    await Promise.resolve();
+    expect(row(env)?.status).toBe(delivery === 'landed' ? 'acked' : 'failed');
+    if (delivery === 'landed') expect(caption(env)?.receiptCaption).toBe('sent');
+    else expect(caption(env)?.sendState).toBe('failed');
+  } finally { env.unsubscribe(); }
+});
+
+test('a durable receipt learns approval waiting, then a later not_landed receipt fails it', async () => {
+  const env = beginSend();
+  try {
+    env.socket.message({ type: 'send.result', request_id: env.frame.request_id, delivery: 'committed_pending_proof' });
+    await Promise.resolve();
+    expect(caption(env)?.receiptCaption).toBe('sending');
+    env.socket.message({ type: 'send.receipt.get.ok', request_id: env.frame.request_id, found: true,
+      receipts: [{ request_id: env.frame.request_id, to_stream_id: STREAM_ID, state: 'accepted', delivery: 'committed_pending_proof', reason: 'provider_prompt_waiting' }] });
+    expect(row(env)).toMatchObject({ status: 'indeterminate', approval_prompt_waiting: true });
+    expect(caption(env)?.receiptCaption).toBe('approval_waiting');
+    env.socket.message({ type: 'send.receipt.get.ok', request_id: env.frame.request_id, found: true,
+      receipts: [{ request_id: env.frame.request_id, to_stream_id: STREAM_ID, state: 'not_landed', delivery: 'not_landed', reason: 'provider_prompt_waiting' }] });
+    expect(row(env)?.status).toBe('failed');
+  } finally { env.unsubscribe(); }
+});
+
+test('pre-input approval refusal shows Failed and Retry sends a new request id', async () => {
+  const env = beginSend();
+  try {
+    env.socket.message({ type: 'send.result', request_id: env.frame.request_id, ok: false, state: 'not_landed',
+      delivery: 'not_landed', submission_confirmed: false, phase: 'not_started',
+      error: 'provider_prompt_waiting', reason: 'provider_prompt_waiting' });
+    await Promise.resolve();
+    expect(row(env)?.status).toBe('failed');
+    expect(caption(env)?.sendState).toBe('failed');
+    const retry = env.stream.retryOptimisticSend(env.id);
+    const sends = sentFrames(env.socket, 'send');
+    expect(sends).toHaveLength(2);
+    expect(sends[1]?.request_id).not.toBe(sends[0]?.request_id);
+    expect(row(env)?.approval_prompt_waiting).not.toBe(true);
+    env.socket.message({ type: 'send.result', request_id: sends[1]?.request_id, state: 'landed', delivery: 'landed' });
+    await expect(retry).resolves.toBe(true);
+    expect(row(env)?.status).toBe('acked');
+  } finally { env.unsubscribe(); }
+});

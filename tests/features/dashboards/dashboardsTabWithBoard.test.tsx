@@ -1,5 +1,5 @@
 import React from 'react';
-import { Text } from 'react-native';
+import { Platform, Text } from 'react-native';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import DashboardsScreen from '../../../app/(tabs)/dashboards';
 import { dashboardHubClient } from '../../../src/features/dashboards/dashboardHubClient';
@@ -32,6 +32,7 @@ jest.mock('../../../src/features/dashboards/catalogLoader', () => ({
 }));
 jest.mock('../../../src/services/pentacleAssets', () => ({ listReportsBySpec: jest.fn(), getReportByOwner: jest.fn() }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+jest.mock('expo-router', () => require('../../helpers/mocks/expoRouter').makeMock());
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }) }));
 jest.mock('../../../src/components/Starfield', () => () => null);
 jest.mock('../../../src/services/mobileTabsTelemetry', () => ({ logFocusedTab: jest.fn() }));
@@ -46,6 +47,7 @@ describe('Dashboards tab with registered boards', () => {
   let connect: jest.SpyInstance;
   let refresh: jest.SpyInstance;
   beforeEach(() => {
+    jest.replaceProperty(Platform, 'OS', 'web');
     connect = jest.spyOn(dashboardHubClient, 'connect').mockImplementation(() => undefined);
     jest.spyOn(dashboardHubClient, 'configure').mockImplementation(() => undefined);
     refresh = jest.spyOn(dashboardHubClient, 'refresh').mockImplementation(() => undefined);
