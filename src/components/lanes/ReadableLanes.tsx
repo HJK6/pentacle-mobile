@@ -247,9 +247,11 @@ function LaneScreen({ model, data, show, connected, active, rise, onOpen, onBack
   const members = data?.members ?? [], working = members.some(m => readableItemKind(m) === 'working') || (data?.road ?? []).some(s => s.goalClass === 'working');
   const rail = useWorkingMotion(active, working, 1000), pulse = useWorkingMotion(active, working, 1800);
   const lead = new Set(data ? readableLeadGoals(lane, data.road).map(s => goalKey(s.goal.goal_id)) : []);
-  const age = readableDay(lane.parked?.at) ?? (lane.state === 'paused'
-    ? readableAge(lane.state_at) : ago(lane.progress_at));
-  const sub = [laneDisplayWord(lane), readableLaneWord(lane), age].filter(Boolean).join(' · ');
+  const laneWord = laneDisplayWord(lane);
+  const parkedDay = readableDay(lane.parked?.at);
+  const age = parkedDay ? `${laneWord.toLowerCase()} ${parkedDay}` : lane.state === 'paused'
+    ? [laneWord.toLowerCase(), readableAge(lane.state_at)].filter(Boolean).join(' · ') : ago(lane.progress_at);
+  const sub = [laneWord, readableLaneWord(lane), age].filter(Boolean).join(' · ');
   const goalMembers = (goalId: string | null) => members.filter(m => (m.goal_id ?? null) === goalId);
   return <>
     <Header hero={<LaneMark lane={lane} quiet={quietClass(cls)} size={34} />} title={lane.title} sub={sub} subTone={cls === 'working' ? p.green : undefined} onBack={onBack} onClose={onClose} onHero={onHero} heroHidden={heroHidden} />
@@ -351,14 +353,15 @@ function ParkedScreen({ lanes, onOpen, onBack, onClose, onHero, heroHidden }: { 
 }
 function ParkedRow({ lane, first, onOpen }: { lane: WorkLane; first: boolean; onOpen: Open }) {
   const mark = useRef<View>(null);
-  const facts = [readableDay(lane.parked?.at), lane.goals_total != null ? `${lane.goals_total} ${lane.goals_total === 1 ? 'goal' : 'goals'}` : null,
+  const laneWord = laneDisplayWord(lane), parkedDay = readableDay(lane.parked?.at);
+  const facts = [parkedDay ? `${laneWord.toLowerCase()} ${parkedDay}` : null, lane.goals_total != null ? `${lane.goals_total} ${lane.goals_total === 1 ? 'goal' : 'goals'}` : null,
     lane.items_open != null ? `${lane.items_open} ${lane.items_open === 1 ? 'item' : 'items'}` : null].filter(Boolean).join(' · ');
   return <Pressable testID={`parked-lane-${lane.lane_id}`} accessibilityRole="button" onPress={e => onOpen({ kind: 'lane', laneId: lane.lane_id }, e, { ref: mark, node: <LaneMark lane={lane} quiet size={34} /> })}
     style={{ flexDirection: 'row', gap: 12, paddingVertical: 15, borderTopWidth: first ? 0 : 1, borderColor: p.line }}>
     <View ref={mark} collapsable={false}><LaneMark lane={lane} quiet size={36} /></View>
     <View style={{ flex: 1, minWidth: 0 }}>
       <Text style={{ ...titleStyle, fontSize: 18 }}>{lane.title}</Text>
-      <Text style={{ ...mono, marginTop: 4 }}>{laneDisplayWord(lane)}</Text>
+      <Text style={{ ...mono, marginTop: 4 }}>{laneWord}</Text>
       {lane.parked?.reason ? <Text style={{ ...body, marginTop: 4 }}>{lane.parked.reason}</Text> : null}
       {facts ? <Text style={{ ...mono, marginTop: 8 }}>{facts}</Text> : null}
     </View>
