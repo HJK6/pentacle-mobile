@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import type { PentacleNotification } from 'pentacle-chat-core';
+import { QUESTION_SKIP_TEXT, type PentacleNotification } from 'pentacle-chat-core';
 import { Tokens } from '../../../constants/Colors';
 import { agentQuestionSurfaceStreamId, durableQuestionCardModel, snoozedAgentQuestionUntil } from '../../services/agentQuestionNotifications';
 import { usePentacleStreamActions, usePentacleStreamSelector } from '../../services/pentacleStream';
@@ -49,6 +49,11 @@ function LaterQuestion({ notification, until }: { notification: PentacleNotifica
     </View>
     {answerOpen ? <QuestionCardSurface entries={entries} activeIndex={index} flow={flow} accent={Tokens.palette.green}
       submitting={busy} onIndexChange={setIndex}
+      onSkip={() => { void run(() => submitQuestionSubmission(actions, agentQuestionSurfaceStreamId(notification), {
+        action: { kind: 'durable', id: notification.notification_id, model },
+        items: [entries[index].source],
+        answers: [{ text: QUESTION_SKIP_TEXT }],
+      })); }}
       onSend={() => { void run(() => submitQuestionSubmission(actions, agentQuestionSurfaceStreamId(notification), {
         action: { kind: 'durable', id: notification.notification_id, model },
         items: entries.map(entry => entry.source),

@@ -287,9 +287,8 @@ function GoalScreen({ lane, stop, members, complete, show, goalShow, active, onO
   const ordered = readableItemOrder(members), of = (kind: ItemKind) => ordered.filter(x => x.kind === kind).map(x => x.member);
   const needsYou = members.some(hasQuestion), working = stop.goalClass === 'working' || of('working').length > 0;
   const spark = useWorkingMotion(active, stop.goalClass === 'working', 2600), pulse = useWorkingMotion(active, working, 1800);
-  const word = selected?.parked
-    ? { text: `Parked ${selected.parked.at} · ${selected.parked.reason}` }
-    : readableStopWord(full, { expanded: true, needsYou });
+  const parked = selected?.parked;
+  const word = parked ? null : readableStopWord(full, { expanded: true, needsYou });
   const unestimated = members.filter(m => m.status !== 'completed' && !m.estimate).length;
   const open = (m: WorkLaneMember, e: GestureResponderEvent) => onOpen({ kind: 'item', laneId: lane.lane_id, goalId: goal.goal_id, memberId: m.spec_id }, e);
   return <>
@@ -297,6 +296,9 @@ function GoalScreen({ lane, stop, members, complete, show, goalShow, active, onO
       subTone={word?.tone === 'yellow' ? p.yellow : word?.tone === 'green' ? p.green : undefined} onBack={onBack} onClose={onClose} onHero={onHero} heroHidden={heroHidden} />
     <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 56 }}>
       <View testID="readable-goal">
+        {parked ? <Text testID="goal-parked-reason" style={{ ...body, fontSize: 16, lineHeight: 21, marginTop: 14 }}>
+          {`Parked ${parked.at} · ${parked.reason}`}
+        </Text> : null}
         {!complete ? <LeafLoading id="lanes-members-paging" text="Loading more specs" /> : null}
         {goalShow.error ? <Pressable testID="goal-detail-retry" accessibilityRole="button" style={{ minHeight: 44, justifyContent: 'center' }} onPress={goalShow.retry}><Text style={body}>{goalShow.error} · Retry</Text></Pressable> : null}
         {show.error ? <Pressable testID="lanes-detail-retry" accessibilityRole="button" style={{ minHeight: 44, justifyContent: 'center' }} onPress={show.retry}><Text style={body}>{show.error} · Retry</Text></Pressable> : null}
