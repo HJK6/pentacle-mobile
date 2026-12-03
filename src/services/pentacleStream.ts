@@ -1,6 +1,8 @@
 import { classifyWelcomeRange } from './clientProtocolRange';
 import { uuid } from 'expo-modules-core';
 import { getAppIdentity } from '../config/appIdentity';
+import { observeSnoozedQuestionCards } from '../components/questions/questionCardStore';
+import { mergeCappedNotificationRead, mergeCompleteQuestionRead } from './questionNotificationReads';
 import { outboxStore, type OutboxEntry, type OutboxPhoto, type OutboxText } from './outboxStore';
 import {
   carryColdOutboxPreviews,
@@ -792,6 +794,7 @@ type PendingRequest = {
   generation: number;
   socket: WebSocket;
   requestPrefix: string;
+  notificationReadVersion?: number;
   timeoutMs: number;
   optimisticId?: string;
   retryOnOptimisticIdConflict?: boolean;
@@ -820,6 +823,15 @@ type CurrentTailApplyOutcome = {
 
 let ws: WebSocket | null = null;
 let currentSocketGeneration = 0;
+let notificationFrameVersion = 0;
+let helloNotificationVersion = 0;
+const notificationVersions = new Map<string, number>();
+const notificationChangedAfter = (version: number) => (id: string) => (notificationVersions.get(id) ?? 0) > version;
+function applyLiveNotification(record: PentacleNotification) {
+  if (record.notification_id) notificationVersions.set(record.notification_id, ++notificationFrameVersion);
+  setState(applyNotificationFrame(state, record));
+}
+
 let snapshotReceivedGeneration: number | null = null;
 let socketOpenedAt: number | null = null;
 let sendInventoryGeneration: number | null = null;
@@ -1412,6 +1424,7 @@ const streamActions = Object.freeze({
   listNotifications,
   resolveNotification,
   answerPrompt: answerDaemonPrompt,
+  snoozePrompt: snoozeDaemonPrompt,
   dismissQuestion,
   persistLegacyAnswer,
   readThread: readPentacleThread,
@@ -1885,6 +1898,7 @@ function setState(next: PentacleStreamState, notify = true) {
     }
   }
   state = next;
+  if (previous.notifications !== state.notifications) observeSnoozedQuestionCards(state.notifications);
   pruneComposerInterrupts();
   pruneUploadRetries(next);
   emitHarnessUiTrace('store_state_transition', {
@@ -2136,6 +2150,8 @@ function invalidateCurrentSocketGeneration() {
   resetConsentConnection();
   resetHostedDashboardPolicy();
   currentSocketGeneration += 1;
+  notificationVersions.clear();
+  helloNotificationVersion = notificationFrameVersion;
 }
 
 function settlePendingRequest(requestId: string) {
@@ -4230,9 +4246,11 @@ function handleMessageInner(raw: string) {
   }
 
   if (message.type === 'snapshot') {
-    if (ws?.readyState === WebSocket.OPEN && socketOpenedAt !== null && snapshotReceivedGeneration !== currentSocketGeneration) {
+    const firstSocketSnapshot = ws?.readyState === WebSocket.OPEN && socketOpenedAt !== null
+      && snapshotReceivedGeneration !== currentSocketGeneration;
+    if (firstSocketSnapshot) {
       snapshotReceivedGeneration = currentSocketGeneration;
-      const arrivalMs = monotonicNowMs() - socketOpenedAt;
+      const arrivalMs = monotonicNowMs() - socketOpenedAt!;
       console.info('Pentacle snapshot received', { bytes: utf8ByteLength(raw), arrival_ms: arrivalMs });
     }
     replaceScheduledFromSnapshot(message);
@@ -4274,7 +4292,10 @@ function handleMessageInner(raw: string) {
       limits: message.limits,
       limits_health: message.limits_health,
       updates: message.updates as PentacleUpdateMessage[] | undefined,
-      notifications: message.notifications as PentacleNotification[] | undefined,
+      notifications: Array.isArray(message.notifications)
+        ? mergeCappedNotificationRead(state.notifications, message.notifications as PentacleNotification[],
+          notificationChangedAfter(helloNotificationVersion))
+        : undefined,
       working_states: message.working_states as Record<string, WorkingStateData> | undefined,
       work_lanes: message.work_lanes,
     }), events || []);
@@ -4325,6 +4346,7 @@ function handleMessageInner(raw: string) {
       carryColdOutboxPreviews(state, nextState, sessions);
     }
     setState(nextState);
+    if (firstSocketSnapshot) readOpenQuestions();
     dispatchOfflineQueuedSends(currentSocketGeneration);
     void restoreOutboxOnConnection().catch(() => undefined);
     void reconcilePendingSessionCloses(sessions || [], currentSocketGeneration);
@@ -4446,7 +4468,7 @@ function handleMessageInner(raw: string) {
   // Updates screen reflects new/changed notifications without a refetch.
   if (message.type === 'notification' && message.notification) {
     const record = message.notification as PentacleNotification;
-    setState(applyNotificationFrame(state, record));
+    applyLiveNotification(record);
     // Always-on domain telemetry — fires on create AND resolve broadcasts.
     // The L3 harness asserts the live-broadcast path off this event.
     logTelemetry(TELEMETRY_EVENTS.NOTIFICATION_FRAME_APPLIED, {
@@ -4577,15 +4599,26 @@ function handleMessageInner(raw: string) {
     const notifications = Array.isArray(message.notifications)
       ? (message.notifications as PentacleNotification[])
       : [];
-    const pending = pendingRequests.get(message.request_id);
-    setState(pending?.requestPrefix === 'notification-lookup'
-      ? notifications.reduce((next, record) => applyNotificationFrame(next, record), state)
-      : applyNotificationList(state, notifications));
+    const pending = settlePendingRequest(message.request_id);
+    if (pending?.notificationReadVersion === undefined) return;
+    setState(applyNotificationList(state, mergeCappedNotificationRead(
+      state.notifications, notifications, notificationChangedAfter(pending.notificationReadVersion),
+      pending.requestPrefix === 'notification-lookup',
+    )));
     logTelemetry(TELEMETRY_EVENTS.NOTIFICATION_LIST_SETTLED, { count: notifications.length });
-    if (pending) {
-      settlePendingRequest(message.request_id);
-      pending.resolve(notifications);
+    pending.resolve(notifications);
+    return;
+  }
+
+  if (message.type === 'prompt.list.ok' && typeof message.request_id === 'string') {
+    const pending = settlePendingRequest(message.request_id);
+    if (pending?.requestPrefix !== 'prompt-list' || pending.notificationReadVersion === undefined) return;
+    if (Array.isArray(message.questions)) {
+      setState(applyNotificationList(state, mergeCompleteQuestionRead(
+        state.notifications, message.questions, notificationChangedAfter(pending.notificationReadVersion),
+      )));
     }
+    pending.resolve(true);
     return;
   }
 
@@ -4609,7 +4642,7 @@ function handleMessageInner(raw: string) {
   if (message.type === 'notification.resolve.ok' && typeof message.request_id === 'string') {
     if (message.notification) {
       const record = message.notification as PentacleNotification;
-      setState(applyNotificationFrame(state, record));
+      applyLiveNotification(record);
       logTelemetry(TELEMETRY_EVENTS.NOTIFICATION_RESOLVE_SETTLED, {
         notification_id: record.notification_id,
         state: record.state,
@@ -4622,6 +4655,19 @@ function handleMessageInner(raw: string) {
       pending.resolve(message.notification || true);
     }
     return;
+  }
+
+  if ((message.type === 'prompt.snooze.ok' || message.type === 'prompt.error') && typeof message.request_id === 'string') {
+    const pending = pendingRequests.get(message.request_id);
+    if (pending?.requestPrefix === 'prompt-snooze' || pending?.requestPrefix === 'prompt-list') {
+      settlePendingRequest(message.request_id);
+      if (message.type === 'prompt.snooze.ok') pending.resolve(true);
+      else {
+        const errorCode = String(message.error_code || 'prompt_failed');
+        pending.reject(Object.assign(new Error(String(message.message || message.error || errorCode)), { errorCode }));
+      }
+      return;
+    }
   }
 
   if ((message.type === 'prompt.answer.ok' || message.type === 'prompt.answer.error') && typeof message.request_id === 'string') {
@@ -5237,6 +5283,7 @@ function connect() {
     }
     reconnectState = rearmOfflineQueuedSends(reconnectState, myGen, connectedAt);
     if (reconnectState !== state) setState(reconnectState);
+    helloNotificationVersion = notificationFrameVersion;
     socket.send(JSON.stringify({
       type: 'hello',
       client: 'pentacle-mobile',
@@ -5642,6 +5689,8 @@ function sendCommandOnSocket<T>(
       generation: myGen,
       socket,
       requestPrefix,
+      ...(payload.type === 'notification.list' || payload.type === 'prompt.list'
+        ? { notificationReadVersion: notificationFrameVersion } : {}),
       timeoutMs: options.timeoutMs ?? RPC_TIMEOUT_MS,
       voiceUploadId: options.voiceUploadId,
       blobBudget: requestPrefix === 'fetch_blob' ? newBlobFetchBudget(options.blobMaxBytes) : undefined,
@@ -6785,6 +6834,8 @@ async function dispatchOutboxAnswer(id: string): Promise<void> {
     try {
       if (e.kind === 'prompt_answer')
         await sendCommand<true>(e.frame, 'prompt-answer', { requestId: id });
+      else if (e.kind === 'prompt_snooze')
+        await sendCommand<true>(e.frame, 'prompt-snooze', { requestId: id });
       else if (e.kind === 'legacy_answer') {
         if (!e.legs.dismissed) {
           try {
@@ -6966,7 +7017,7 @@ async function restoreOutboxOnConnection() {
           };
       }
       if (!voiceTransportSnapshot().ready) continue;
-      if (e.kind === 'prompt_answer' || e.kind === 'legacy_answer')
+      if (e.kind === 'prompt_answer' || e.kind === 'prompt_snooze' || e.kind === 'legacy_answer')
         void dispatchOutboxAnswer(e.id).catch(() => undefined);
       if (e.kind === 'photo' && voiceTransportSnapshot().ready)
         void drivePhotoEntry(e.id).catch(() => undefined);
@@ -8040,6 +8091,12 @@ export async function registerPentaclePushToken(args: {
 // The reply (`notification.list.ok`) populates state.notifications via
 // applyNotificationList so the Updates screen backfills on mount/focus; the
 // live `notification` broadcast keeps it fresh afterwards.
+export const NOTIFICATION_BACKFILL_LIMIT = 100;
+
+function readOpenQuestions() {
+  void sendCommand<boolean>({ type: 'prompt.list', open: true }, 'prompt-list').catch(() => undefined);
+}
+
 export async function listNotifications(args: {
   states?: string[];
   limit?: number;
@@ -8052,6 +8109,7 @@ export async function listNotifications(args: {
   }
   if (Array.isArray(args.states)) payload.states = args.states;
   if (typeof args.limit === 'number') payload.limit = args.limit;
+  readOpenQuestions();
   return sendCommand<PentacleNotification[]>(payload, 'notification-list');
 }
 
@@ -8157,6 +8215,20 @@ export async function resolveNotification(args: ResolveNotificationArgs): Promis
     return true;
   }
   return dispatchNotificationResolve(notificationId);
+}
+
+export async function snoozeDaemonPrompt(questionId: string, until: string | null): Promise<true> {
+  const request_id = requestId('prompt-snooze');
+  const payload = { type: 'prompt.snooze', question_id: questionId, until, request_id };
+  const scope = currentOutboxScope();
+  if (!scope) return sendCommand<true>(payload, 'prompt-snooze', { requestId: request_id });
+  const generation = voiceScopeGeneration;
+  await outboxStore.setScope(scope);
+  if (generation !== voiceScopeGeneration) throw voiceError('auth_needed');
+  await outboxStore.put({ kind: 'prompt_snooze', id: request_id, frame: payload, createdAt: Date.now() });
+  if (generation !== voiceScopeGeneration) throw voiceError('auth_needed');
+  if (state.connected) await dispatchOutboxAnswer(request_id);
+  return true;
 }
 
 export async function answerDaemonPrompt(

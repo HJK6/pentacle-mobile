@@ -247,7 +247,8 @@ export function laneGoalParts(lane: WorkLane): LaneGoalPart[] {
       : state === 'not_started' ? 'muted' : 'green',
     ...(fallback ? { fallback: true } : {}),
   });
-  const named = [...(lane.goals ?? [])].sort((a, b) => a.rank - b.rank || (a.goal_id < b.goal_id ? -1 : a.goal_id > b.goal_id ? 1 : 0));
+  const named = [...(lane.goals ?? [])];
+  if (named.every(goal => goal.pos !== undefined)) named.sort((a, b) => a.pos! - b.pos!);
   const members = (lane.members ?? []).filter(m => m.terminal !== 'deprecated' && m.status !== 'deprecated');
   if (!named.length) {
     const total = Math.max(0, (lane.items_total ?? lane.members_total ?? (lane.members ?? []).length) - (lane.items_dropped ?? 0));

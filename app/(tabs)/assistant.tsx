@@ -18,6 +18,7 @@ import { selectOpenLaneCount, selectWorkLaneCounts } from '../../src/services/wo
 import { usePentacleStreamSelectorWhen } from '../../src/services/pentacleStream';
 import { resetChatOpenNavigationIntents } from '../../src/services/chatOpenNavigationIntent';
 import QuestionDeckCard from '../../src/components/questions/QuestionDeckCard';
+import { snoozedAgentQuestionUntil } from '../../src/services/agentQuestionNotifications';
 import { questionCardStore } from '../../src/components/questions/questionCardStore';
 import { logFocusedTab } from '../../src/services/mobileTabsTelemetry';
 
@@ -31,12 +32,12 @@ export default function AssistantScreen() {
   const groups = useMemo(() => selectDrawerGroups(state), [state]);
   const machines = useMemo(() => selectMachineStatusList(state).filter((machine) => !isIdentityHost(machine.host))
     .map(({ host, title, online }) => ({ host, title, online })), [state]);
-  const header = useMemo(() => ({
+  const header = {
     identity: selectAssistantIdentity(state),
     others: selectOthersNeedingYou(state).length, pending: selectPendingQuestionCount(state),
     lanes: selectOpenLaneCount(state), blocked: selectWorkLaneCounts(state).blocked,
     working: state.sessions.find((session) => session.stream_id === ASSISTANT_STREAM_ID)?.working === true,
-  }), [state]);
+  };
   useEffect(() => {
     if (isFocused) {
       lanesOpening.current = false;
@@ -53,9 +54,12 @@ export default function AssistantScreen() {
     try { router.push('/pentacle/lanes'); }
     catch { lanesOpening.current = false; }
   }, [isFocused, router]);
+  const hasSnoozedQuestions = (state.notifications ?? []).some(notification => !!snoozedAgentQuestionUntil(notification));
   const openQuestions = useCallback(() => {
-    if (isFocused) questionCardStore.toggle(header.pending);
-  }, [isFocused, header.pending]);
+    if (!isFocused) return;
+    if (hasSnoozedQuestions) router.push('/pentacle/questions');
+    else questionCardStore.toggle(header.pending);
+  }, [isFocused, hasSnoozedQuestions, header.pending, router]);
   return <View style={styles.root}>
     <AssistantThread {...header} top={insets.top} onDrawer={openDrawer} onStatus={openLanes} onQuestions={openQuestions} />
     {isFocused ? <AssistantSessions open={drawerOpen} groups={groups} machines={machines} onClose={() => setDrawerOpen(false)} /> : null}

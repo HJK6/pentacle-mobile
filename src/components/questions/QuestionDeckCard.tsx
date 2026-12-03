@@ -1,3 +1,4 @@
+import { questionSnoozeSupported } from 'pentacle-chat-core';
 import { QUESTION_SKIP_TEXT } from 'pentacle-chat-core';
 import HeaderVoiceMic from '../voice/HeaderVoiceMic';
 import { useVoiceSurface } from '../../services/voicePresentation';
@@ -30,6 +31,8 @@ import {
 } from '../MobileQuestions';
 import Starfield from '../Starfield';
 import DeckDots from './DeckDots';
+import QuestionLaterAction from './QuestionLaterAction';
+import LaterQuestionGroup from './LaterQuestionGroup';
 import { selectQuestionDeck, type QuestionDeckEntry } from './questionSelectors';
 import { useAssistantIdentity } from '../../services/assistantIdentity';
 import QuestionSourceMark from './QuestionSourceMark';
@@ -351,6 +354,7 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
         <View testID="questions-empty" style={styles.empty}>
           <Text style={styles.emptyText}>No questions waiting</Text>
         </View>
+        {!embedded ? <ScrollView keyboardShouldPersistTaps="handled"><LaterQuestionGroup /></ScrollView> : null}
         {legacyBanner}
         {voiceBar ? <View style={styles.voiceDock}>{voiceBar}</View> : null}
       </View>
@@ -410,6 +414,7 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
             />
             {error ? <Text testID="questions-item-error" style={styles.warning}>{error}</Text> : null}
             {voicePageState ? <VoicePageLabel state={voicePageState} /> : null}
+            {!embedded ? <LaterQuestionGroup /> : null}
           </ScrollView>
         </KeyboardAvoidingView>
       </Animated.View>
@@ -423,6 +428,9 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
         {voiceBar}
         <DeckDots entries={deck} activeIndex={index} answered={answeredKeys} onChange={(next) => setPageKey(deck[next]?.key ?? null)} />
         <View style={styles.actions}>
+          {current.questionId && current.action.kind === 'durable' && questionSnoozeSupported(current.question) && !current.locked
+            ? <QuestionLaterAction key={current.key} questionId={current.questionId}
+              title={current.question.header || current.action.model.notification.title} accent={accent} disabled={sending} /> : null}
           {current?.questionId && current.action.kind === 'durable' && !current.locked ? <Pressable
             testID="questions-skip" accessibilityRole="button" accessibilityState={{ disabled: sending }} disabled={sending}
             onPress={() => { void submit(true); }} style={[styles.navButton, { borderColor: `${accent}55` }]}>

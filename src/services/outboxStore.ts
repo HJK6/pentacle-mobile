@@ -51,6 +51,7 @@ export type OutboxEntry =
       frame: Record<string, unknown>;
       notificationId?: string;
     })
+  | (Base & { kind: 'prompt_snooze'; frame: Record<string, unknown> })
   | (Base & {
       kind: 'notification_resolve';
       frame: Record<string, unknown>;
@@ -220,6 +221,7 @@ export class OutboxStore {
               'photo',
               'draft',
               'prompt_answer',
+              'prompt_snooze',
               'legacy_answer',
               'notification_resolve',
             ].includes(e.kind)

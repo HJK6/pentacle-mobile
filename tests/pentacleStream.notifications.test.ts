@@ -357,3 +357,117 @@ test('optimistic durable-answer selector survives navigation state and ignores o
   })).toEqual([{ notificationId: 'n-active', questionId: 'q-active' }]);
 });
 
+
+const deferredUntil = '2026-12-04T09:00:00Z';
+const asker = 'fixture:asker';
+function durable(id: string, fields: Record<string, unknown> = {}): PentacleNotification {
+  return notification({
+    notification_id: 'notice-' + id, producer: 'agent_question.v1', answer_to_stream_id: asker,
+    question: { question_id: id, producer_stream_id: asker, response_mode: 'free_text', options: [], state: 'open', answer: null, ...fields },
+  });
+}
+
+function openRow(id: string, fields: Record<string, unknown> = {}) {
+  return {
+    question_id: id, notification_id: 'notice-' + id, producer_stream_id: asker, state: 'open',
+    created_at: '2026-05-25T12:00:00.000Z', updated_at: '2026-05-25T12:00:00.000Z',
+    envelope: { response_mode: 'free_text', title: 'Decision ' + id, body: 'What should we do?' }, ...fields,
+  };
+}
+
+function latestRead(socket: MockWebSocket, type: string) {
+  return socket.sent.map(frame => JSON.parse(frame)).findLast(frame => frame.type === type);
+}
+
+test('complete question reads on snapshot and backfill merge every open row without capped omission', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  const records = () => stream.getPentacleStreamState().notifications;
+  const q = (id: string) => records().find(record => record.notification_id === 'notice-' + id);
+  const sendNotice = (record: PentacleNotification) => socket.message({ type: 'notification', notification: record });
+  const complete = (questions: unknown[]) => {
+    const request = latestRead(socket, 'prompt.list');
+    expect(request).toMatchObject({ open: true });
+    expect(request).not.toHaveProperty('limit');
+    socket.message({ type: 'prompt.list.ok', request_id: request.request_id, questions, ok: true });
+    return request.request_id;
+  };
+  try {
+    socket.message({ type: 'snapshot', sessions: [], events: [], notifications: [durable('hello')] });
+    const connectRead = complete([
+      openRow('hello'), openRow('older', { snoozed_until: null }), openRow('snoozed', { snoozed_until: deferredUntil }),
+      ...Array.from({ length: 120 }, (_, i) => openRow('extra-' + i)),
+    ]);
+    expect(records()).toHaveLength(123);
+    expect(q('older')?.title).toBe('Decision older');
+    expect(q('snoozed')?.question).toHaveProperty('snoozed_until', deferredUntil);
+
+    const listed = stream.listNotifications({ limit: 100 });
+    const capped = latestRead(socket, 'notification.list');
+    const newest = Array.from({ length: 100 }, (_, i) => notification({ notification_id: 'new-' + i }));
+    socket.message({ type: 'notification.list.ok', request_id: capped.request_id, notifications: newest });
+    await listed;
+    expect(q('older')?.state).toBe('open');
+    expect(q('snoozed')?.question).toHaveProperty('snoozed_until', deferredUntil);
+
+    sendNotice(durable('newer-frame'));
+    const backfillRead = complete([openRow('older', { snoozed_until: deferredUntil }), openRow('snoozed', { snoozed_until: null })]);
+    expect(backfillRead).not.toBe(connectRead);
+    expect(q('hello')).toBeUndefined();
+    expect(q('newer-frame')?.state).toBe('open');
+    expect(q('older')?.question).toHaveProperty('snoozed_until', deferredUntil);
+    expect(q('snoozed')?.question).toHaveProperty('snoozed_until', null);
+
+    const more = stream.listNotifications({ limit: 100 });
+    socket.message({ type: 'notification.list.ok', request_id: latestRead(socket, 'notification.list').request_id,
+      notifications: [{ ...durable('snoozed'), state: 'answered' }] });
+    await more;
+    expect(q('snoozed')?.state).toBe('answered');
+    complete([openRow('older')]);
+    expect(q('older')?.question).not.toHaveProperty('snoozed_until');
+  } finally {
+    unsubscribe();
+  }
+});
+
+test('newer mobile snooze and return frames beat both capped and complete replies', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  const hold = () => stream.getPentacleStreamState().notifications[0]?.question;
+  try {
+    for (const [oldValue, newValue] of [[null, deferredUntil], [deferredUntil, null]]) {
+      const pending = stream.listNotifications({ limit: 100 });
+      const capped = latestRead(socket, 'notification.list');
+      const complete = latestRead(socket, 'prompt.list');
+      socket.message({ type: 'notification', notification: durable('order', { snoozed_until: newValue }) });
+      socket.message({ type: 'notification.list.ok', request_id: capped.request_id,
+        notifications: [durable('order', { snoozed_until: oldValue })] });
+      await pending;
+      expect(hold()).toHaveProperty('snoozed_until', newValue);
+      expect(complete).toMatchObject({ type: 'prompt.list', open: true });
+      socket.message({ type: 'prompt.list.ok', request_id: complete.request_id, questions: [openRow('order', { snoozed_until: oldValue })] });
+      expect(hold()).toHaveProperty('snoozed_until', newValue);
+    }
+    socket.message({ type: 'notification', notification: durable('order') });
+    expect(hold()).not.toHaveProperty('snoozed_until');
+  } finally {
+    unsubscribe();
+  }
+});
+
+test('snoozing and bringing back a question send the exact prompt RPC', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  try {
+    for (const until of [deferredUntil, null]) {
+      const pending = stream.snoozeDaemonPrompt('snooze-id', until);
+      const rpc = latestRead(socket, 'prompt.snooze');
+      expect(rpc).toEqual({ type: 'prompt.snooze', question_id: 'snooze-id', until, request_id: expect.any(String) });
+      socket.message({ type: 'prompt.snooze.ok', request_id: rpc.request_id, ok: true });
+      await expect(pending).resolves.toBe(true);
+    }
+    const pending = stream.snoozeDaemonPrompt('snooze-id', deferredUntil);
+    socket.message({ type: 'prompt.error', request_id: latestRead(socket, 'prompt.snooze').request_id,
+      error_code: 'question_terminal_state', error: 'question_terminal_state' });
+    await expect(pending).rejects.toMatchObject({ errorCode: 'question_terminal_state' });
+  } finally {
+    unsubscribe();
+  }
+});
