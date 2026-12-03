@@ -2,7 +2,7 @@ import { classifyWelcomeRange } from './clientProtocolRange';
 import { uuid } from 'expo-modules-core';
 import { getAppIdentity } from '../config/appIdentity';
 import { observeSnoozedQuestionCards } from '../components/questions/questionCardStore';
-import { mergeCappedNotificationRead, mergeCompleteQuestionRead, type OpenQuestionRow } from './questionNotificationReads';
+import { isOpenDurableNotification, mergeCappedNotificationRead, mergeCompleteQuestionRead, type OpenQuestionRow } from './questionNotificationReads';
 import { outboxStore, type OutboxEntry, type OutboxPhoto, type OutboxText } from './outboxStore';
 import {
   carryColdOutboxPreviews,
@@ -795,6 +795,7 @@ type PendingRequest = {
   socket: WebSocket;
   requestPrefix: string;
   notificationReadVersion?: number;
+  openQuestionReadNumber?: number;
   timeoutMs: number;
   optimisticId?: string;
   retryOnOptimisticIdConflict?: boolean;
@@ -823,13 +824,17 @@ type CurrentTailApplyOutcome = {
 
 let ws: WebSocket | null = null;
 let currentSocketGeneration = 0;
-let notificationFrameVersion = 0;
+let notificationMutationVersion = 0;
 let helloNotificationVersion = 0;
-let receivedOpenQuestionRead = 0;
+let sentOpenQuestionRead = 0;
+let latestOpenQuestionRead = 0;
 const notificationVersions = new Map<string, number>();
 const notificationChangedAfter = (version: number) => (id: string) => (notificationVersions.get(id) ?? 0) > version;
+function rememberNotificationChange(id: string) {
+  if (id) notificationVersions.set(id, ++notificationMutationVersion);
+}
 function applyLiveNotification(record: PentacleNotification) {
-  if (record.notification_id) notificationVersions.set(record.notification_id, ++notificationFrameVersion);
+  rememberNotificationChange(record.notification_id);
   setState(applyNotificationFrame(state, record));
 }
 
@@ -2152,7 +2157,7 @@ function invalidateCurrentSocketGeneration() {
   resetHostedDashboardPolicy();
   currentSocketGeneration += 1;
   notificationVersions.clear();
-  helloNotificationVersion = notificationFrameVersion;
+  helloNotificationVersion = notificationMutationVersion;
 }
 
 function settlePendingRequest(requestId: string) {
@@ -4607,10 +4612,17 @@ function handleMessageInner(raw: string) {
       pending.resolve(notifications);
       return;
     }
-    setState(applyNotificationList(state, mergeCappedNotificationRead(
-      state.notifications, notifications, notificationChangedAfter(pending.notificationReadVersion),
-      pending.requestPrefix === 'notification-lookup',
-    )));
+    const changedAfterRead = notificationChangedAfter(pending.notificationReadVersion);
+    const next = mergeCappedNotificationRead(state.notifications, notifications, changedAfterRead,
+      pending.requestPrefix === 'notification-lookup');
+    for (const record of notifications) {
+      if (record.producer !== 'agent_question.v1' || changedAfterRead(record.notification_id)) continue;
+      const questionState = record.question?.state;
+      if (record.state !== 'open' || (questionState && questionState !== 'open')) {
+        rememberNotificationChange(record.notification_id);
+      }
+    }
+    setState(applyNotificationList(state, next));
     logTelemetry(TELEMETRY_EVENTS.NOTIFICATION_LIST_SETTLED, { count: notifications.length });
     pending.resolve(notifications);
     return;
@@ -4618,9 +4630,10 @@ function handleMessageInner(raw: string) {
 
   if (message.type === 'prompt.list.ok' && typeof message.request_id === 'string') {
     const pending = settlePendingRequest(message.request_id);
-    if (pending?.requestPrefix !== 'prompt-list' || pending.notificationReadVersion === undefined) return;
+    if (pending?.requestPrefix !== 'prompt-list' || pending.notificationReadVersion === undefined
+      || pending.openQuestionReadNumber === undefined) return;
     if (Array.isArray(message.questions)) {
-      applyOpenQuestionRead(message.questions, pending.generation, pending.notificationReadVersion);
+      applyOpenQuestionRead(message.questions, pending.generation, pending.notificationReadVersion, pending.openQuestionReadNumber);
     }
     pending.resolve(true);
     return;
@@ -5287,7 +5300,7 @@ function connect() {
     }
     reconnectState = rearmOfflineQueuedSends(reconnectState, myGen, connectedAt);
     if (reconnectState !== state) setState(reconnectState);
-    helloNotificationVersion = notificationFrameVersion;
+    helloNotificationVersion = notificationMutationVersion;
     socket.send(JSON.stringify({
       type: 'hello',
       client: 'pentacle-mobile',
@@ -5694,7 +5707,8 @@ function sendCommandOnSocket<T>(
       socket,
       requestPrefix,
       ...(payload.type === 'notification.list' || payload.type === 'prompt.list'
-        ? { notificationReadVersion: notificationFrameVersion } : {}),
+        ? { notificationReadVersion: notificationMutationVersion } : {}),
+      ...(payload.type === 'prompt.list' ? { openQuestionReadNumber: ++sentOpenQuestionRead } : {}),
       timeoutMs: options.timeoutMs ?? RPC_TIMEOUT_MS,
       voiceUploadId: options.voiceUploadId,
       blobBudget: requestPrefix === 'fetch_blob' ? newBlobFetchBudget(options.blobMaxBytes) : undefined,
@@ -8097,17 +8111,25 @@ export async function registerPentaclePushToken(args: {
 // live `notification` broadcast keeps it fresh afterwards.
 export const NOTIFICATION_BACKFILL_LIMIT = 100;
 
-function applyOpenQuestionRead(rows: readonly OpenQuestionRow[], generation: number, version: number) {
-  const received = ++receivedOpenQuestionRead;
-  const frameAfterRead = notificationChangedAfter(version);
+function applyOpenQuestionRead(rows: readonly OpenQuestionRow[], generation: number, version: number, readNumber: number) {
+  if (readNumber < latestOpenQuestionRead) return;
+  latestOpenQuestionRead = readNumber;
+  const changedAfterRead = notificationChangedAfter(version);
   const held = new Set(state.notifications.map(record => record.notification_id));
   const missing = [...new Set(rows.flatMap(row => {
     const id = row?.notification_id;
-    return row?.state === 'open' && row.question_id && id && !held.has(id) && !frameAfterRead(id) ? [id] : [];
+    return row?.state === 'open' && row.question_id && id && !held.has(id) && !changedAfterRead(id) ? [id] : [];
   }))];
   const apply = (projections: readonly PentacleNotification[]) => {
-    if (generation !== currentSocketGeneration || received !== receivedOpenQuestionRead) return;
-    setState(applyNotificationList(state, mergeCompleteQuestionRead(state.notifications, rows, frameAfterRead, projections)));
+    if (generation !== currentSocketGeneration || readNumber !== latestOpenQuestionRead) return;
+    const next = mergeCompleteQuestionRead(state.notifications, rows, changedAfterRead, projections);
+    const retained = new Map(next.map(record => [record.notification_id, record]));
+    for (const previous of state.notifications) {
+      if (!isOpenDurableNotification(previous)) continue;
+      const record = retained.get(previous.notification_id);
+      if (!record || !isOpenDurableNotification(record)) rememberNotificationChange(previous.notification_id);
+    }
+    setState(applyNotificationList(state, next));
   };
   if (!missing.length) {
     apply([]);

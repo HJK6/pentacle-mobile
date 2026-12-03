@@ -379,6 +379,128 @@ function latestRead(socket: MockWebSocket, type: string) {
   return socket.sent.map(frame => JSON.parse(frame)).findLast(frame => frame.type === type);
 }
 
+function notificationLookups(socket: MockWebSocket) {
+  return socket.sent.map(frame => JSON.parse(frame)).filter(frame => frame.type === 'notification.list' && frame.notification_ids);
+}
+
+function completeRead(socket: MockWebSocket, questions: unknown[], request = latestRead(socket, 'prompt.list')) {
+  socket.message({ type: 'prompt.list.ok', request_id: request.request_id, questions });
+}
+
+function lookupReply(socket: MockWebSocket, notifications: PentacleNotification[], request = notificationLookups(socket).at(-1)) {
+  socket.message({ type: 'notification.list.ok', request_id: request.request_id, notifications });
+}
+
+test('a partial lookup hydrates only the projections it returns', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  try {
+    socket.message({ type: 'snapshot', sessions: [], events: [], notifications: [] });
+    completeRead(socket, [openRow('projected'), openRow('unresolved')]);
+    const projected = { ...durable('projected'), surfaced_to_stream_id: 'host:assistant' };
+    lookupReply(socket, [projected]);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(stream.getPentacleStreamState().notifications).toEqual([projected]);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test('an unsuccessful cold lookup leaves previously held notifications as they were', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  try {
+    const existing = durable('held', { snoozed_until: null });
+    socket.message({ type: 'snapshot', sessions: [], events: [], notifications: [existing] });
+    completeRead(socket, [openRow('held', { snoozed_until: null }), openRow('missing')]);
+    const lookup = notificationLookups(socket).at(-1);
+    socket.message({ type: 'notification.error', request_id: lookup.request_id, error_code: 'temporary_error' });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(stream.getPentacleStreamState().notifications).toEqual([existing]);
+    expect(notificationLookups(socket)).toHaveLength(1);
+    expect(socket.readyState).toBe(MockWebSocket.OPEN);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test('the next complete backfill retries a missing projection after one lookup error', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  try {
+    const row = openRow('bound', { producer_stream_id: 'host:v2-bound', snoozed_until: null });
+    const projected = { ...durable('bound', { producer_stream_id: 'host:v2-bound', snoozed_until: null }), surfaced_to_stream_id: 'host:assistant' };
+    socket.message({ type: 'snapshot', sessions: [], events: [], notifications: [] });
+    completeRead(socket, [row]);
+    const first = notificationLookups(socket).at(-1);
+    socket.message({ type: 'notification.error', request_id: first.request_id, error_code: 'temporary_error' });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(notificationLookups(socket)).toHaveLength(1);
+
+    const backfill = stream.listNotifications({ limit: 100 });
+    socket.message({ type: 'notification.list.ok', request_id: latestRead(socket, 'notification.list').request_id, notifications: [] });
+    await backfill;
+    completeRead(socket, [row]);
+    expect(notificationLookups(socket)).toHaveLength(2);
+    lookupReply(socket, [projected]);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(stream.getPentacleStreamState().notifications).toEqual([projected]);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test('a newer complete omission retires the ID before an older read can start a lookup', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  try {
+    socket.message({ type: 'snapshot', sessions: [], events: [], notifications: [] });
+    const older = latestRead(socket, 'prompt.list');
+    const backfill = stream.listNotifications({ limit: 100 });
+    socket.message({ type: 'notification.list.ok', request_id: latestRead(socket, 'notification.list').request_id, notifications: [] });
+    await backfill;
+    completeRead(socket, []);
+    completeRead(socket, [openRow('retired')], older);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(notificationLookups(socket)).toEqual([]);
+    expect(stream.getPentacleStreamState().notifications).toEqual([]);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test('an explicit capped closure prevents a late lookup from reopening the ID', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  try {
+    socket.message({ type: 'snapshot', sessions: [], events: [], notifications: [] });
+    completeRead(socket, [openRow('retired')]);
+    const lookup = notificationLookups(socket).at(-1);
+    const closed = { ...durable('retired'), state: 'answered' as const };
+    let backfill = stream.listNotifications({ limit: 100 });
+    socket.message({ type: 'notification.list.ok', request_id: latestRead(socket, 'notification.list').request_id, notifications: [closed] });
+    await backfill;
+    backfill = stream.listNotifications({ limit: 100 });
+    socket.message({ type: 'notification.list.ok', request_id: latestRead(socket, 'notification.list').request_id, notifications: [] });
+    await backfill;
+    lookupReply(socket, [durable('retired')], lookup);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(stream.getPentacleStreamState().notifications).toEqual([]);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test('a newer live frame beats a late partial lookup without exposing another unresolved card', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  try {
+    socket.message({ type: 'snapshot', sessions: [], events: [], notifications: [] });
+    completeRead(socket, [openRow('live'), openRow('unresolved')]);
+    const latest = durable('live', { snoozed_until: deferredUntil });
+    socket.message({ type: 'notification', notification: latest });
+    lookupReply(socket, [durable('live', { snoozed_until: null })]);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(stream.getPentacleStreamState().notifications).toEqual([latest]);
+  } finally {
+    unsubscribe();
+  }
+});
+
 test('a cold complete read restores the daemon projection and preserves a newer frame', async () => {
   const { stream, socket, unsubscribe } = connect();
   const bound = 'host:v2-bound-desk';

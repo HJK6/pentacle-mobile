@@ -1,4 +1,4 @@
-import type { AgentQuestionResponseMode, PentacleNotification } from 'pentacle-chat-core';
+import type { PentacleNotification } from 'pentacle-chat-core';
 
 const producer = 'agent_question.v1';
 
@@ -28,22 +28,7 @@ export type OpenQuestionRow = {
   state?: string;
   question_id?: string;
   notification_id?: string;
-  producer_stream_id?: string;
-  producer_provider?: string;
-  created_at?: string;
-  updated_at?: string;
-  dedup_key?: string;
-  spec_id?: string | null;
   snoozed_until?: string | null;
-  envelope?: {
-    title?: string;
-    body?: string;
-    producer_stream_id?: string;
-    response_mode?: AgentQuestionResponseMode;
-    options?: NonNullable<PentacleNotification['question']>['options'];
-    allow_custom?: boolean;
-    spec_id?: string | null;
-  };
 };
 
 export function mergeCompleteQuestionRead(
@@ -65,45 +50,17 @@ export function mergeCompleteQuestionRead(
     const existing = merged.get(id);
     if (existing && !isOpenDurableNotification(existing)) continue;
     const projection = projected.get(id);
-    if (projection) {
+    if (projection?.producer === producer && projection.question?.question_id === row.question_id) {
       merged.set(id, { ...existing, ...projection });
       continue;
     }
-    const envelope = row.envelope;
-    const asker = row.producer_stream_id || envelope?.producer_stream_id;
-    const question = existing?.question ?? (asker && envelope?.response_mode ? {
-      ...envelope,
-      question_id: row.question_id,
-      producer_stream_id: asker,
-      producer_provider: row.producer_provider,
-      spec_id: row.spec_id ?? envelope.spec_id,
-      response_mode: envelope.response_mode,
-      options: Array.isArray(envelope.options) ? envelope.options : [],
-      state: 'open',
-      answer: null,
-    } : null);
-    if (!question) continue;
-    const nextQuestion: NonNullable<PentacleNotification['question']> = { ...question };
+    // An uncapped row is enough to update an already projected card. It is
+    // not enough to place a newly recovered card after its lookup fails.
+    if (!existing?.question) continue;
+    const nextQuestion = { ...existing.question };
     if (Object.hasOwn(row, 'snoozed_until')) nextQuestion.snoozed_until = row.snoozed_until;
     else delete nextQuestion.snoozed_until;
-    const record = existing ?? {
-      notification_id: id,
-      producer,
-      answer_to_stream_id: asker,
-      title: envelope?.title || 'Question',
-      body: envelope?.body || '',
-      created_at: row.created_at || '',
-      updated_at: row.updated_at || row.created_at || '',
-      dedup_key: row.dedup_key || '',
-      severity: 'info' as const,
-      state: 'open' as const,
-      actions: [],
-      resolution: null,
-      ttl_seconds: 0,
-      expires_at: '',
-      resolved_at: null,
-    };
-    merged.set(id, { ...record, question: nextQuestion });
+    merged.set(id, { ...existing, question: nextQuestion });
   }
   for (const [questionId, notificationId] of byQuestion) {
     if (!listed.has(questionId) && !frameAfterRead(notificationId)) merged.delete(notificationId);
