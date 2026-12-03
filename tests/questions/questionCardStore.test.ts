@@ -235,3 +235,38 @@ test('a question that arrived before a close made while loading does not reopen 
   store.observeDeck(['a', 'b', 'c']);
   expect(store.getSnapshot()).toEqual({ shown: true, pageKey: 'c' });
 });
+
+test('a recorded snooze makes a returned card present once after a restart', async () => {
+  const storage = memoryStorage();
+  const first = createQuestionCardStore('card', storage);
+  await settle();
+  first.observeDeck(['notice:other:0', 'notice:later:0', 'notice:later:1']);
+  first.hide();
+  first.forgetNotifications(new Set(['notice:later']));
+  first.observeDeck(['notice:other:0']);
+  await settle();
+  expect(JSON.parse(storage.items.get('card')!).seen).toEqual(['notice:other:0']);
+
+  const relaunched = createQuestionCardStore('card', storage);
+  await settle();
+  relaunched.observeDeck(['notice:other:0']);
+  expect(relaunched.getSnapshot().shown).toBe(false);
+  const returned = ['notice:other:0', 'notice:later:0', 'notice:later:1'];
+  relaunched.observeDeck(returned);
+  expect(relaunched.getSnapshot()).toEqual({ shown: true, pageKey: 'notice:later:0' });
+  relaunched.hide();
+  relaunched.observeDeck(returned);
+  expect(relaunched.getSnapshot().shown).toBe(false);
+});
+
+test('a snooze seen during hydration clears the matching stored presentation', async () => {
+  const storage = deferredStorage({ card: { shown: false, seen: ['first:0', 'later:0'] } });
+  const store = createQuestionCardStore('card', storage);
+  store.observeDeck(['first:0', 'later:0']);
+  store.forgetNotifications(new Set(['later']));
+  storage.release();
+  await settle();
+  expect(store.getSnapshot().shown).toBe(false);
+  store.observeDeck(['first:0', 'later:0']);
+  expect(store.getSnapshot()).toEqual({ shown: true, pageKey: 'later:0' });
+});

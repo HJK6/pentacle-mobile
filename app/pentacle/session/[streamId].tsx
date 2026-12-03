@@ -638,6 +638,8 @@ function sameNotificationIds(left: PentacleNotification[], right: PentacleNotifi
     return item.notification_id === other?.notification_id &&
       item.state === other.state &&
       item.updated_at === other.updated_at &&
+      item.question?.snoozed_until === other.question?.snoozed_until &&
+      Object.hasOwn(item.question || {}, 'snoozed_until') === Object.hasOwn(other.question || {}, 'snoozed_until') &&
       (item as PentacleNotification & { client_resolution_pending?: boolean }).client_resolution_pending ===
         (other as PentacleNotification & { client_resolution_pending?: boolean })?.client_resolution_pending &&
       (item as PentacleNotification & { client_resolution_error?: string }).client_resolution_error ===
@@ -1343,10 +1345,11 @@ export function SessionScreen(props: SessionScreenProps) {
       optimisticQuestionAnswerIdentities,
     );
   }, [optimisticQuestionAnswerIdentities, questionNotifications]);
-  const durableQuestionNotifications = useMemo(
-    () => questionNotifications.filter(isOpenAgentQuestionNotification),
-    [questionNotifications],
-  );
+  const openQuestionIds = questionNotifications.filter(isOpenAgentQuestionNotification).map(item => item.notification_id).join('\n');
+  const durableQuestionNotifications = useMemo(() => {
+    const openIds = new Set(openQuestionIds.split('\n'));
+    return questionNotifications.filter(item => openIds.has(item.notification_id));
+  }, [questionNotifications, openQuestionIds]);
   const authoritativeQuestionAnswerProjections = useMemo(
     () => questionNotifications.flatMap(resolvedDurableQuestionProjections),
     [questionNotifications],

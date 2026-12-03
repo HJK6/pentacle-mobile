@@ -210,7 +210,8 @@ function Stop({ stop, index, last, expanded, members, complete, needsYou, muted,
   stop: RoadStop; index: number; last: boolean; expanded: boolean; members: WorkLaneMember[]; complete: boolean; needsYou: boolean; muted: boolean;
   motion: { rail: Motion; pulse: Motion }; rise: boolean; onOpen: Open; laneId: string;
 }) {
-  const { goal, goalClass } = stop, key = goalKey(goal.goal_id), word = readableStopWord(stop, { expanded, needsYou });
+  const { goal, goalClass } = stop, key = goalKey(goal.goal_id);
+  const word = goal.parked_at ? { text: `Parked ${goal.parked_at}` } : readableStopWord(stop, { expanded, needsYou });
   const ordered = readableItemOrder(members), lead = ordered.filter(x => ['needs', 'working', 'in_progress', 'blocked'].includes(x.kind));
   const tail = [lead.length > 3 && `+${lead.length - 3} more`, ordered.filter(x => x.kind === 'next').length && `${ordered.filter(x => x.kind === 'next').length} next up`,
     ordered.filter(x => x.kind === 'later').length && `${ordered.filter(x => x.kind === 'later').length} later`].filter(Boolean).join(' · ');
@@ -279,12 +280,15 @@ function GoalScreen({ lane, stop, members, complete, show, goalShow, active, onO
   lane: WorkLane; stop: RoadStop; members: WorkLaneMember[]; complete: boolean; show: ReturnType<typeof useWorkLaneShow>; goalShow: ReturnType<typeof useWorkLaneShow>; active: boolean;
   onOpen: Open; onBack(): void; onClose(): void; onHero(b: Box): void; heroHidden: boolean;
 }) {
-  const detail = stop.goal.goal_id !== null ? goalShow.data?.projection?.goals?.find(g => g.goal_id === stop.goal.goal_id) : undefined;
+  const projection = goalShow.data?.projection;
+  const selected = projection?.selected_goal?.goal_id === stop.goal.goal_id ? projection.selected_goal : undefined;
+  const detail = stop.goal.goal_id !== null ? selected ?? projection?.goals?.find(g => g.goal_id === stop.goal.goal_id) : undefined;
   const full: RoadStop = detail ? { ...stop, goal: { ...stop.goal, ...detail } } : stop, goal = full.goal;
   const ordered = readableItemOrder(members), of = (kind: ItemKind) => ordered.filter(x => x.kind === kind).map(x => x.member);
   const needsYou = members.some(hasQuestion), working = stop.goalClass === 'working' || of('working').length > 0;
   const spark = useWorkingMotion(active, stop.goalClass === 'working', 2600), pulse = useWorkingMotion(active, working, 1800);
-  const word = readableStopWord(full, { expanded: true, needsYou });
+  const parked = selected?.parked;
+  const word = parked ? null : readableStopWord(full, { expanded: true, needsYou });
   const unestimated = members.filter(m => m.status !== 'completed' && !m.estimate).length;
   const open = (m: WorkLaneMember, e: GestureResponderEvent) => onOpen({ kind: 'item', laneId: lane.lane_id, goalId: goal.goal_id, memberId: m.spec_id }, e);
   return <>
@@ -292,6 +296,9 @@ function GoalScreen({ lane, stop, members, complete, show, goalShow, active, onO
       subTone={word?.tone === 'yellow' ? p.yellow : word?.tone === 'green' ? p.green : undefined} onBack={onBack} onClose={onClose} onHero={onHero} heroHidden={heroHidden} />
     <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 56 }}>
       <View testID="readable-goal">
+        {parked ? <Text testID="goal-parked-reason" style={{ ...body, fontSize: 16, lineHeight: 21, marginTop: 14 }}>
+          {`Parked ${parked.at} · ${parked.reason}`}
+        </Text> : null}
         {!complete ? <LeafLoading id="lanes-members-paging" text="Loading more specs" /> : null}
         {goalShow.error ? <Pressable testID="goal-detail-retry" accessibilityRole="button" style={{ minHeight: 44, justifyContent: 'center' }} onPress={goalShow.retry}><Text style={body}>{goalShow.error} · Retry</Text></Pressable> : null}
         {show.error ? <Pressable testID="lanes-detail-retry" accessibilityRole="button" style={{ minHeight: 44, justifyContent: 'center' }} onPress={show.retry}><Text style={body}>{show.error} · Retry</Text></Pressable> : null}

@@ -16,7 +16,7 @@ import { selectSmartChatList, smartChatAttention } from '../../../app/(tabs)/cha
 import { selectOpenLanes, selectStatusUpdates } from '../../../src/components/status/statusSelectors';
 import { Tokens } from '../../../constants/Colors';
 import { resetChatOpenNavigationIntents } from '../../../src/services/chatOpenNavigationIntent';
-import { registerFocusedPentacleStream, requestStreamEvents } from '../../../src/services/pentacleStream';
+import { listNotifications, registerFocusedPentacleStream, requestStreamEvents } from '../../../src/services/pentacleStream';
 
 const NOW = Date.parse('2026-10-07T12:00:00.000Z');
 const ASSISTANT_ID = 'home:assistant';
@@ -40,6 +40,8 @@ jest.mock('../../../src/services/pentacleStream', () => ({
   selectStreamEventsLoadState: () => ({ fresh: mockFresh, requestStatus: "idle" }),
   registerFocusedPentacleStream: jest.fn(() => mockReleaseFocus),
   requestStreamEvents: jest.fn(),
+  listNotifications: jest.fn().mockResolvedValue([]),
+  NOTIFICATION_BACKFILL_LIMIT: 100,
   usePentacleStreamActions: jest.fn(() => ({})),
 }));
 jest.mock('pentacle-chat-core', () => ({
@@ -440,4 +442,17 @@ test('end reached during mount loading is replayed once history settles', async 
   await act(async () => list._maybeCallOnEdgeReached());
   expect(requestStreamEvents).toHaveBeenCalledTimes(2);
   expect(requestStreamEvents).toHaveBeenLastCalledWith(ASSISTANT_ID, 300, { purpose: 'older-page' });
+});
+
+test('Updates refreshes the capped feed on each focused connection', async () => {
+  const view = render(<UpdatesScreen />);
+  await act(async () => {});
+  expect(listNotifications).toHaveBeenCalledTimes(1);
+  expect(listNotifications).toHaveBeenCalledWith({ limit: 100 });
+  mockIsFocused = false;
+  view.rerender(<UpdatesScreen />);
+  mockIsFocused = true;
+  view.rerender(<UpdatesScreen />);
+  await act(async () => {});
+  expect(listNotifications).toHaveBeenCalledTimes(2);
 });

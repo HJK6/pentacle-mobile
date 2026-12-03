@@ -99,6 +99,7 @@ import {
   fullyCoveredOptimisticQuestionNotificationIds,
   isAgentQuestionNotification,
   isOpenAgentQuestionNotification,
+  snoozedAgentQuestionUntil,
   terminalAgentQuestionMatchesSessionQuestion,
 } from '../../src/services/agentQuestionNotifications';
 
@@ -357,6 +358,8 @@ let openQuestionIndex = {
   openNotificationByStream: new Map<string, PentacleNotification>(),
 };
 
+let nextQuestionReturn = Infinity;
+
 function indexOpenQuestions(
   notifications: readonly PentacleNotification[],
   optimisticAnswers: readonly { notificationId: string; questionId?: string }[] = [],
@@ -364,9 +367,12 @@ function indexOpenQuestions(
   const optimisticSignature = optimisticAnswers.map(
     (answer) => `${answer.notificationId}:${answer.questionId ?? ''}`,
   ).join('\n');
-  if (notifications === openQuestionNotificationSource && optimisticSignature === openQuestionOptimisticSignature) {
+  const now = Date.now();
+  if (notifications === openQuestionNotificationSource && optimisticSignature === openQuestionOptimisticSignature
+    && now < nextQuestionReturn) {
     return openQuestionIndex;
   }
+  nextQuestionReturn = Infinity;
   const fullyPendingIds = fullyCoveredOptimisticQuestionNotificationIds(notifications, optimisticAnswers);
   const streamIds = new Set<string>();
   const actions = new Map<string, SmartQuestionAction[]>();
@@ -377,6 +383,8 @@ function indexOpenQuestions(
     if (!isAgentQuestionNotification(notification)) continue;
     const streamId = agentQuestionSurfaceStreamId(notification);
     if (!streamId) continue;
+    const returnTime = snoozedAgentQuestionUntil(notification, now);
+    if (returnTime) nextQuestionReturn = Math.min(nextQuestionReturn, Date.parse(returnTime));
     const open = isOpenAgentQuestionNotification(notification);
     if (open) {
       streamIds.add(streamId);
@@ -550,6 +558,7 @@ function questionSignature(action: SmartQuestionAction) {
   return [
     action.kind,
     action.id,
+    action.kind === 'durable' && Object.hasOwn(action.model.notification.question || {}, 'snoozed_until') ? 'snooze' : '',
     question.header || '',
     question.prompt || '',
     (question.options || []).map((option) => `${option.index}:${option.label}:${option.meta ? 'meta' : ''}`).join('|'),

@@ -260,14 +260,33 @@ function normalizeDefaultGoal(value: unknown): WorkLaneDefaultGoal | undefined {
   return goal;
 }
 
+function calendarDate(value: unknown): string | null {
+  return typeof value === 'string' && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value)
+    && value.slice(0, 4) !== '0000' && Number.isFinite(Date.parse(value))
+    && new Date(value).toISOString().slice(0, 10) === value ? value : null;
+}
+
 function normalizeGoal(value: unknown): WorkLaneGoal | undefined {
   const raw = obj(value), progress = normalizeDefaultGoal(value);
   if (!raw || !progress || !str(raw.goal_id) || !str(raw.title) || !count(raw.rank)) return undefined;
+  const parkedAt = calendarDate(raw.parked_at);
   return {
     ...progress, goal_id: String(raw.goal_id), title: String(raw.title), rank: raw.rank,
     ...(typeof raw.target_date === 'string' ? { target_date: raw.target_date } : {}),
+    ...(parkedAt ? { parked_at: parkedAt } : {}),
     ...(raw.icon === null || LANE_ICON_KEYS.includes(raw.icon as LaneIconKey)
       ? { icon: raw.icon as LaneIconKey | null } : {}),
+  };
+}
+
+function normalizeSelectedGoal(value: unknown): WorkLane['selected_goal'] {
+  const raw = obj(value), goal = normalizeGoal(value);
+  if (!raw || !goal) return undefined;
+  const parked = obj(raw.parked);
+  const at = calendarDate(parked?.at);
+  const reason = str(parked?.reason);
+  return { ...goal,
+    ...(at && reason?.trim() && !/[\r\n]/.test(reason) && [...reason].length <= 280 ? { parked: { at, reason } } : {}),
   };
 }
 
@@ -298,6 +317,8 @@ function normalizeProgress(raw: Obj): Partial<WorkLane> {
       && new Set(goals.map(goal => goal.goal_id)).size === goals.length) progress.goals = goals;
   }
   if (count(raw.goals_total)) progress.goals_total = raw.goals_total;
+  const selectedGoal = normalizeSelectedGoal(raw.selected_goal);
+  if (selectedGoal) progress.selected_goal = selectedGoal;
   const road = normalizeGoalRoad(raw, progress.goals);
   if (road) {
     progress.goal_road = road.letters;
