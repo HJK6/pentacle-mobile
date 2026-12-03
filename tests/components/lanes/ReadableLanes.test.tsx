@@ -212,7 +212,7 @@ test('waiting word precedes card and header ages, and Dot-only work joins Workin
   expect(dotCard).toBeLessThan(movingSection);
   fireEvent.press(view.getByTestId('lane-row-sample-lane-1'));
   await act(async () => {});
-  expect(view.getByText('waiting on Dot · 3h ago')).toBeTruthy();
+  expect(view.getByText('In progress · waiting on Dot · 3h ago')).toBeTruthy();
 });
 
 test.each([
@@ -325,4 +325,82 @@ test('malformed optional wire values preserve the existing card and item render'
   }
   const baseline = await capture(false);
   expect(await capture(true)).toEqual(baseline);
+});
+
+test.each([
+  ['backlog', null, 'Backlog'], ['ready_for_dev', null, 'Ready for dev'],
+  ['analysis', null, 'Analysis'], ['in_progress', null, 'Ready'],
+  ['needs_qa', null, 'Needs QA'], ['blocked', null, 'Blocked'],
+  ['completed', null, 'Done'],
+  ['analysis', { stream_id: 'host:lead', host: 'host', provider: null, activity: 'idle', eta_at: null, active_step: null }, 'In progress'],
+] as const)('item stage %s with lead %s is rendered as %s', async (status, lead, expected) => {
+  const fixture = readableLanesFixture();
+  const show = fixture.shows['sample-lane-4'];
+  const item = show.members.find(m => m.spec_id === 'spec_sample__flow_1')!;
+  Object.assign(item, { status, lead_seat: lead });
+  const state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
+  const view = render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async () => show)} />);
+  fireEvent.press(view.getByTestId('lane-row-sample-lane-4'));
+  await act(async () => {});
+  fireEvent.press(view.getByTestId('goal-head-g_sample_3_0'));
+  await act(async () => {});
+  const row = view.queryByTestId('spec-row-spec_sample__flow_1');
+  if (!row && status === 'completed') fireEvent.press(view.getByTestId('goal-done-open'));
+  fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_1'));
+  expect(within(view.getByTestId('readable-spec')).getByText(expected)).toBeTruthy();
+});
+
+test.each([
+  ['active', null, 'In progress'], ['paused', null, 'Paused'], ['blocked', null, 'Blocked'],
+] as const)('lane row displays stored state %s without lead-health words', (stateName, parked, expected) => {
+  const fixture = readableLanesFixture();
+  const lane = fixture.inventory.lanes.find(l => l.lane_id === 'sample-lane-4')!;
+  Object.assign(lane, { state: stateName, parked, lead: null, state_reason: 'lead_lost' });
+  const state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
+  const view = render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async () => fixture.shows['sample-lane-4'])} />);
+  const row = within(view.getByTestId('lane-row-sample-lane-4'));
+  expect(row.getByText(expected)).toBeTruthy();
+  expect(row.queryByText(/lead lost|lead offline|recovering|no lead/i)).toBeNull();
+});
+
+test('parked lane row names its stored state', async () => {
+  const fixture = readableLanesFixture();
+  Object.assign(fixture.inventory.lanes[3], { state: 'paused', parked: { at: '2026-01-01', reason: 'Later' } });
+  const state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
+  const view = render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async () => fixture.shows['sample-lane-4'])} />);
+  fireEvent.press(view.getByTestId('parked-button'));
+  const row = view.getAllByTestId(/^parked-lane-/)[0];
+  expect(within(row).getByText('Parked')).toBeTruthy();
+});
+
+test('question badge names waiting on you', () => {
+  const view = setup();
+  expect(within(view.getByTestId('lane-row-sample-lane-4')).getByText('Waiting on you')).toBeTruthy();
+});
+
+test('a seat-only inventory change refreshes an open item', async () => {
+  const fixture = readableLanesFixture();
+  const lane = fixture.inventory.lanes.find(l => l.lane_id === 'sample-lane-4')!;
+  const show = fixture.shows['sample-lane-4'];
+  const item = show.members.find(m => m.spec_id === 'spec_sample__flow_1')!;
+  Object.assign(item, { status: 'in_progress', lead_seat: null });
+  Object.assign(lane, { members: [item] });
+  const readShow = jest.fn(async () => show);
+  const props = (state: ReturnType<typeof applyWorkLanesInventory>) => ({ lanes: selectLaneCardViewModels(state), inventory: state.workLanes, assistantName: 'Assistant', connected: true, updates: [], top: 0, bottom: 0, onChat: jest.fn(), onClose: jest.fn(), readShow });
+  const view = render(<LanesOverlay {...props(applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory))} />);
+  fireEvent.press(view.getByTestId('lane-row-sample-lane-4')); await act(async () => {});
+  fireEvent.press(view.getByTestId('goal-head-g_sample_3_0')); await act(async () => {});
+  fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_1'));
+  expect(within(view.getByTestId('readable-spec')).getByText('Ready')).toBeTruthy();
+  const changed = { ...lane, members: [{ ...item, lead_seat: { stream_id: 'host:lead', host: 'host', provider: null, activity: 'idle', eta_at: null, active_step: null } }] };
+  const next = applyWorkLanesInventory(initialPentacleStreamState, { ...fixture.inventory, lanes: fixture.inventory.lanes.map(l => l.lane_id === lane.lane_id ? changed : l) });
+  view.rerender(<LanesOverlay {...props(next)} />); await act(async () => {});
+  expect(within(view.getByTestId('readable-spec')).getByText('In progress')).toBeTruthy();
+});
+
+test('done lane is absent from the open board', () => {
+  const fixture = readableLanesFixture();
+  const lane = { ...fixture.inventory.lanes[3], state: 'done' };
+  const state = applyWorkLanesInventory(initialPentacleStreamState, { ...fixture.inventory, lanes: [lane] });
+  expect(selectLaneCardViewModels(state)).toHaveLength(0);
 });

@@ -113,14 +113,8 @@ export type LaneCardViewModel = {
 };
 
 export function laneCardStateLabel(lane: WorkLane): string {
-  if (lane.state === 'paused') {
-    return ['lead_lost', 'lead_lost_unreconciled'].includes(lane.state_reason) ? 'PAUSED · LEAD LOST' : 'PAUSED';
-  }
-  // An owner-loss fault: the FD is repairing it; it is not a pause and not idle work.
-  if (lane.state === 'active' && lane.state_reason === 'lead_lost') return 'ACTIVE · RECOVERING';
-  // Open member seats do not imply busy work; lead presence remains separate.
-  if (lane.state === 'active' && lane.state_reason === 'members_working') return 'ACTIVE';
-  if (lane.state === 'active') return lane.lead?.presence.working ? 'WORKING' : 'ACTIVE · IDLE';
+  if (lane.state === 'paused' && lane.parked) return 'PARKED';
+  if (lane.state === 'active') return 'IN PROGRESS';
   return laneStateLabel(lane.state);
 }
 

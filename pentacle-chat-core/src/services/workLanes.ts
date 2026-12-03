@@ -385,17 +385,14 @@ function normalizeLane(value: unknown): WorkLane | null {
   const raw = obj(value);
   if (!raw || !str(raw.lane_id)) return null;
   const state = LANE_STATES.find((item) => item === raw.state);
-  const ownerKind = OWNER_KINDS.find((item) => item === raw.owner_kind);
+  const ownerKind = OWNER_KINDS.find((item) => item === raw.owner_kind) ?? null;
   const visibleChat = normalizeVisibleChat(raw.visible_chat);
-  if (!state || !ownerKind) return null;
+  if (!state) return null;
   const lead = normalizeLead(raw.lead);
   const lastRaw = obj(raw.last_update);
   const lastKind = UPDATE_KINDS.find((item) => item === lastRaw?.kind);
   const activity = raw.activity === null ? null : LANE_ACTIVITIES.find(activity => activity === raw.activity);
   const external = normalizeLaneExternal(raw.external);
-  // Member-work is authoritative even when the old lead is gone. Other active
-  // lanes without a qualifying lead retain the legacy owner-loss fallback.
-  const unled = state === 'active' && raw.state_reason !== 'members_working' && (!lead || !lead.qualifies);
   return {
     lane_id: String(raw.lane_id),
     ...(activity !== undefined ? { activity } : {}),
@@ -404,7 +401,7 @@ function normalizeLane(value: unknown): WorkLane | null {
     title: str(raw.title) ?? '',
     summary: str(raw.summary) ?? '',
     state,
-    state_reason: unled ? 'lead_lost' : str(raw.state_reason) ?? '',
+    state_reason: str(raw.state_reason) ?? '',
     blocker: str(raw.blocker),
     owner_kind: ownerKind,
     version: typeof raw.version === 'number' ? raw.version : 0,
