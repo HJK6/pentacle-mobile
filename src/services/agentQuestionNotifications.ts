@@ -1,4 +1,4 @@
-import { QUESTION_SKIP_TEXT } from 'pentacle-chat-core';
+import { futureQuestionSnooze, QUESTION_SKIP_TEXT, questionSnoozeSupported } from 'pentacle-chat-core';
 import type {
   PentacleAgentQuestionPayload,
   PentacleNotification,
@@ -225,7 +225,7 @@ export function fullyCoveredOptimisticQuestionNotificationIds(
 }
 
 export function filterUpdatesNotifications(notifications: readonly PentacleNotification[] | null | undefined) {
-  return notifications || [];
+  return (notifications || []).filter((notification) => !snoozedAgentQuestionUntil(notification));
 }
 
 export function agentQuestionStreamId(notification: PentacleNotification) {
@@ -254,8 +254,14 @@ export function agentQuestionSurfaceStreamId(notification: PentacleNotification)
   return surfaced || agentQuestionStreamId(notification);
 }
 
+export function snoozedAgentQuestionUntil(notification: PentacleNotification, now = Date.now()) {
+  return isAgentQuestionNotification(notification) && notification.state === 'open' && notification.question?.state === 'open'
+    ? futureQuestionSnooze(notification.question, now) : null;
+}
+
 export function isOpenAgentQuestionNotification(notification: PentacleNotification) {
-  return notification.state === 'open' && (!notification.question || notification.question.state === 'open');
+  return notification.state === 'open' && (!notification.question || notification.question.state === 'open')
+    && !snoozedAgentQuestionUntil(notification);
 }
 
 export function selectOpenAgentQuestionStreamIds(
@@ -344,6 +350,8 @@ export function durableQuestionCardModel(
       response_mode: responseMode,
       allow_custom: allowCustom,
       question_id: raw.question_id || contractQuestion.question_id,
+      ...(questionSnoozeSupported(raw) ? { snoozed_until: raw.snoozed_until }
+        : questionSnoozeSupported(contractQuestion) ? { snoozed_until: contractQuestion.snoozed_until } : {}),
       min_select: 1,
     } as PentacleQuestion;
     return {

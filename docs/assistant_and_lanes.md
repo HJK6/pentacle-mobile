@@ -51,6 +51,23 @@ and shows the default name. Setup is in the README's
 
 ## Work lanes
 
+Lane state words come from the daemon's stored state.
+
+| Daemon state | Mobile label |
+| --- | --- |
+| `active` | In progress |
+| `paused` | Paused |
+| `blocked` | Blocked |
+| `paused` with `parked` | Parked |
+| `done` | Done (history and detail) |
+
+An item with a `lead_seat` shows **In progress**. With no lead seat, its stored
+stage supplies the label. An `in_progress` item shows **Ready**, while
+`ready_for_dev` shows **Ready for dev**. The other stage labels are **Backlog**,
+**Analysis**, **Needs QA**, **Blocked**, **Done** and **Deprecated**.
+**Working now** reflects current activity, and **Waiting on you** marks an
+open question.
+
 The map draws every non-parked lane; parked lanes remain behind the Parked
 button. It is exactly the screen width, capped at 440 points (the operator's
 phone), never scrolls sideways and draws nothing outside its width.

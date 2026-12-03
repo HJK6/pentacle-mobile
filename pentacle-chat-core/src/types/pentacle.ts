@@ -428,6 +428,7 @@ export interface PentacleAgentQuestionPayload {
   options: PentacleAgentQuestionOption[];
   state: 'open' | 'answered' | 'expired' | string;
   answer: Record<string, unknown> | null;
+  snoozed_until?: string | null;
 }
 
 export interface PentacleNotification {
@@ -840,6 +841,7 @@ export interface WorkLaneGoal extends WorkLaneDefaultGoal {
   title: string;
   rank: number;
   target_date?: string;
+  parked_at?: string;
   icon?: import('../services/laneIcons').LaneIconKey | null;
   /** Zero-based index in the lane's `goal_road`; present only while that road is valid. */
   pos?: number;
@@ -873,6 +875,7 @@ export interface WorkLane extends WorkLaneAggregates {
   members?: WorkLaneMember[];
   members_total?: number;
   goals?: WorkLaneGoal[];
+  selected_goal?: WorkLaneGoal & { parked?: { at: string; reason: string } };
   goals_total?: number;
   default_goal?: WorkLaneDefaultGoal;
   detail_revision?: string;

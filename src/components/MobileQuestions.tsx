@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
+import { questionSnoozeSupported } from 'pentacle-chat-core';
 import type {
   PentacleQuestion,
   PentacleQuestionAnswerValue,
@@ -21,11 +22,13 @@ import { Fonts, Tokens } from '../../constants/Colors';
 import type { MachineName } from '../../constants/Colors';
 import ArcaneRingFrame from './ArcaneRingFrame';
 import Starfield from './Starfield';
+import QuestionLaterAction from './questions/QuestionLaterAction';
 
 type ExtendedQuestion = (PentacleQuestion | PentacleQuestionItem) & {
   index?: number;
   id?: string;
   question_id?: string;
+  snoozed_until?: string | null;
   questionId?: string;
   response_mode?: string;
   allow_custom?: boolean;
@@ -539,6 +542,9 @@ export function QuestionOverlay<T>({ entries, activeIndex, flow, accent, machine
         <QuestionDots entries={entries} activeIndex={activeIndex} answered={flow.answered} accent={accent} onChange={onIndexChange} />
         <View style={styles.footerActions}>
           <Pressable testID="question-cancel" onPress={onCancel} style={styles.secondaryButton}><Text style={styles.secondaryText}>Cancel</Text></Pressable>
+          {entry.question.question_id && questionSnoozeSupported(entry.question) && !entry.locked
+            ? <QuestionLaterAction key={entry.key} questionId={entry.question.question_id}
+              title={entry.question.header || title} accent={accent} disabled={submitting} /> : null}
           {onSkip && entry.question.question_id && !entry.locked ? <Pressable testID="question-skip" accessibilityRole="button" disabled={!!submitting} accessibilityState={{ disabled: !!submitting }} onPress={onSkip} style={styles.secondaryButton}><Text style={styles.secondaryText}>Skip</Text></Pressable> : null}
           {activeIndex > 0 ? (
             <Pressable testID="question-page-prev" onPress={() => onIndexChange(activeIndex - 1)} style={styles.secondaryButton}><Text style={styles.secondaryText}>Back</Text></Pressable>
@@ -609,6 +615,9 @@ export function QuestionCardSurface<T>({ entries, activeIndex, flow, accent, sub
       />
       {error ? <Text style={styles.warning}>{error}</Text> : null}
       <View style={styles.cardActions}>
+        {entry.question.question_id && questionSnoozeSupported(entry.question) && !entry.locked
+          ? <QuestionLaterAction key={entry.key} questionId={entry.question.question_id}
+            title={entry.question.header || 'Question'} accent={accent} disabled={submitting} /> : null}
         {onSkip && entry.question.question_id && !entry.locked ? <Pressable testID="smart-question-skip" accessibilityRole="button" disabled={!!submitting} accessibilityState={{ disabled: !!submitting }} onPress={onSkip} style={styles.cardSkipButton}><Text style={styles.secondaryText}>Skip</Text></Pressable> : null}
         {multi ? (
           <Pressable

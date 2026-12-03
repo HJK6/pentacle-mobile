@@ -471,3 +471,21 @@ test('Assistant header reopens a hidden in-flight draft when another question re
   expect(screen.getByTestId('questions-submit-label')).toHaveTextContent('Sending');
   await act(async () => { resolve(); await settleQuestion(); });
 });
+
+test('opening the assistant drawer after a return time groups the question under needs you without a frame', async () => {
+  const other = 'hostc:claude:review';
+  const notice = assistantQuestion(other);
+  const due = Date.now() + 10000;
+  mockState = { ...mockState, sessions: [session(), assistantSession(other)], notifications: [
+    { ...notice, question: { ...notice.question!, snoozed_until: new Date(due).toISOString() } },
+  ] };
+  const view = render(<AssistantScreen />);
+  await act(async () => {});
+  expect(screen.getByLabelText('Sessions, 0 need you')).toBeTruthy();
+  jest.setSystemTime(due + 1);
+  fireEvent.press(screen.getByLabelText('Sessions, 0 need you'));
+  expect(screen.getByLabelText('Sessions, 1 need you')).toBeTruthy();
+  const groups = view.UNSAFE_getByType(ChatsDrawer).props.groups;
+  expect(groups[0].title).toBe('NEEDS YOU');
+  expect(groups[0].chats.map((chat: { streamId: string }) => chat.streamId)).toEqual([other]);
+});

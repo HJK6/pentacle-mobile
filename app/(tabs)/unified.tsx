@@ -59,6 +59,7 @@ import {
 import type { RenderAttachment } from '../../src/types/renderAttachment';
 import {
   agentQuestionSurfaceStreamId,
+  isOpenAgentQuestionNotification,
   durableQuestionCardModel,
   isAgentQuestionNotification,
   type DurableQuestionCardModel,
@@ -149,7 +150,11 @@ function sameRows(left: UnifiedRow[], right: UnifiedRow[]) {
 function sameQuestions(left: UnifiedQuestionItem[], right: UnifiedQuestionItem[]) {
   return left.length === right.length && left.every((item, index) => {
     const other = right[index];
-    return other && item.id === other.id && item.streamId === other.streamId && item.chatTitle === other.chatTitle;
+    const question = item.model.notification.question;
+    const otherQuestion = other?.model.notification.question;
+    return other && item.id === other.id && item.streamId === other.streamId && item.chatTitle === other.chatTitle
+      && question?.snoozed_until === otherQuestion?.snoozed_until
+      && Object.hasOwn(question || {}, 'snoozed_until') === Object.hasOwn(otherQuestion || {}, 'snoozed_until');
   });
 }
 
@@ -175,7 +180,7 @@ export function selectQuestionItems(
 ): UnifiedQuestionItem[] {
   return notifications.flatMap((notification) => {
     if (!isAgentQuestionNotification(notification)) return [];
-    if (notification.state !== 'open' || notification.question?.state !== 'open') return [];
+    if (!isOpenAgentQuestionNotification(notification)) return [];
     const model = durableQuestionCardModel(notification);
     if (!model) return [];
     const streamId = agentQuestionSurfaceStreamId(notification);
