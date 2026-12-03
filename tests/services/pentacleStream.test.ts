@@ -7038,6 +7038,29 @@ describe('durable voice late evidence and origin closure', () => {
     daemon_seq: 2, kind: 'USER', text: 'synthetic voice transcript', optimistic_id: optimisticId, raw: {},
   });
 
+  test('a sent server-owned voice message with an image keeps the canonical transcript', async () => {
+    const { stream, socket, session, prepare, unsubscribe } = readyVoiceTransport();
+    const attachments = [{ key: 'a'.repeat(64), mime: 'image/jpeg' }];
+    const meta = { voice: { duration_s: 2 } };
+    try {
+      const intent = prepare({ text: '', attachments, meta });
+      stream.hydrateVoiceDispatchIntent(intent);
+      socket.message({ type: 'chat.event', event: {
+        ...canonicalUser(session, intent.optimisticId), attachments, meta,
+        request_id: intent.requestId, message_id: intent.msgId,
+        raw: { assistant_composite: true, input_identity: intent.msgId, input_request_id: intent.requestId },
+      } });
+      jest.advanceTimersByTime(300);
+      await flushMicrotasks();
+      const rows = voiceRows(stream, intent.optimisticId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ attachments, voice: meta.voice });
+      expect(rows[0].text).toBe('synthetic voice transcript');
+    } finally {
+      unsubscribe();
+    }
+  });
+
   test('an echo withheld before landed proof retires the row once a lost send.result is proved by receipt', async () => {
     const { stream, socket, session, prepare, unsubscribe } = readyVoiceTransport({ session_kind: undefined });
     const intent = prepare(); stream.hydrateVoiceDispatchIntent(intent);

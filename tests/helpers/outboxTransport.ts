@@ -114,6 +114,7 @@ export class MockWebSocket {
   holdAudioChunks = false;
   outboundState = 'pending';
   outboundCode = '';
+  outboundDisplayText?: string;
   holdAnswers = false;
   answerError = '';
   commits: string[] = [];
@@ -142,6 +143,7 @@ export class MockWebSocket {
           type: 'outbound.get.ok',
           request_id,
           state: this.outboundState,
+          ...(this.outboundDisplayText === undefined ? {} : { display_text: this.outboundDisplayText }),
           milestones: {
             ...(this.outboundCode ? { server_finish_failed_code: this.outboundCode } : {}),
             ...(['committed', 'proved'].includes(this.outboundState)
