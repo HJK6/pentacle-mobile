@@ -443,6 +443,27 @@ test('screen assembly interleaves a retained voice take by createdAt', () => {
   expect(take.timestamp).toBe('2026-10-17T05:15:00.000Z');
 });
 
+test('a retained voice take shows one transcript from receipt acceptance through provider queueing', () => {
+  const optimisticId = 'voice-send-row';
+  const take = { ...detailNoticeEcho('voice:retained-take', ''), optimisticId, voice: { duration_s: 3 } };
+  const spoken = 'The provider is holding this message.';
+  const attachments = [{ key: 'a'.repeat(64), mime: 'image/jpeg' }];
+  const accepted: PentacleTranscriptItem = {
+    ...detailNoticeEcho(optimisticId, spoken), optimisticId, attachments, pending: true,
+    voice: take.voice, sendState: 'sending', receiptCaption: 'sending',
+  };
+  const assemble = (items: PentacleTranscriptItem[], takes: PentacleTranscriptItem[]) =>
+    assembleSessionTranscriptRows([], {}, items, new Map(), takes);
+
+  expect(assemble([{ ...accepted, text: '' }], [take])).toHaveLength(1);
+  expect(assemble([accepted], [take])).toEqual([expect.objectContaining({
+    id: take.id, text: spoken, attachments,
+  })]);
+  const queued = { ...accepted, receiptCaption: 'queued' as const };
+  expect(assemble([queued], [take])).toEqual([queued]);
+  expect(assemble([queued], [])).toEqual([queued]);
+});
+
 test('an accepted retained voice timestamp outside Date range cannot crash screen assembly', () => {
   const take = {recordingId: 'retained-invalid-date', createdAt: 8700000000000000, durationS: 3} as VoiceTake;
   expect(() => voiceTakeRow(take)).not.toThrow();

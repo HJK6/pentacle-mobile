@@ -1,4 +1,35 @@
 import { connect, retain, flush, originId, mockDisk } from './helpers/outboxTransport';
+
+test.each([
+  ['uses the transcript field', 'speech held in the provider queue', 'speech held in the provider queue'],
+  ['supports an older daemon', undefined, ''],
+])('a queued server-owned voice message %s before the USER echo', async (_case, displayText, expectedText) => {
+  const j = await connect(undefined, true);
+  try {
+    const take = await retain(j);
+    await j.voiceDelivery.send(take.recordingId);
+    await flush();
+    const mandate = j.socket.frames('upload_blob_init')[0].send_mandate;
+    j.socket.outboundState = 'proved';
+    j.socket.outboundDisplayText = displayText;
+    j.socket.receiptState = 'landed';
+    j.socket.receiptReason = 'provider_queued';
+
+    await j.voiceDelivery.drain();
+    await flush();
+
+    const core = require('pentacle-chat-core') as typeof import('pentacle-chat-core');
+    const detail = core.selectSessionDetail(j.stream.getPentacleStreamState(), originId, { visibleCount: 'all' });
+    const rows = detail?.transcriptItems.filter(row => row.optimisticId === mandate.optimistic_id);
+    expect(j.socket.sends()).toEqual([]);
+    expect(rows).toHaveLength(1);
+    expect(rows?.[0].receiptCaption).toBe('queued');
+    expect(rows?.[0].text).toBe(expectedText);
+  } finally {
+    j.cleanup();
+  }
+});
+
 test('U7 identity and frozen mandate persist before init; acknowledged server ownership never transcribes or sends', async () => {
   const j = await connect(undefined, true),
     take = await retain(j);

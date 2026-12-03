@@ -259,7 +259,7 @@ const VOICE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const VOICE_SHA256 = /^[0-9a-f]{64}$/;
 let outboundCommitSupported = false;
 export const supportsOutboundCommit = () => outboundCommitSupported;
-export type OutboundStatus = { state: string; milestones: Record<string, unknown> };
+export type OutboundStatus = { state: string; milestones: Record<string, unknown>; display_text?: string };
 export function getOutboundOperation(operationId: string): Promise<OutboundStatus> { return sendCommand({ type: 'outbound.get', operation_id: operationId }, 'outbound.get'); }
 export function cancelOutboundOperation(operationId: string): Promise<{state: string}> { return sendCommand({ type: 'outbound.cancel', operation_id: operationId }, 'outbound.cancel'); }
 let voiceScopeGeneration = 0;
@@ -443,7 +443,7 @@ export function completeVoiceDispatchIntent(skeleton: VoiceDispatchIntent, text:
   return freezeVoiceJson({ ...skeleton, payload, payloadSha256: voiceJsonHash(payload) });
 }
 /** Call only after voiceTakeStore has atomically committed this exact intent. No frame is sent here. */
-export function hydrateVoiceDispatchIntent(intent: VoiceDispatchIntent): void {
+export function hydrateVoiceDispatchIntent(intent: VoiceDispatchIntent, serverDisplayText?: string): void {
   if (!validateVoiceDispatchIntent(intent)) throw voiceError('invalid_voice_intent');
   if (!voiceScopeMatches(intent)) throw voiceError('voice_scope_mismatch');
   const prior = state.optimisticSends?.[intent.optimisticId];
@@ -463,13 +463,22 @@ export function hydrateVoiceDispatchIntent(intent: VoiceDispatchIntent): void {
   if (existing && existing.json !== json) throw voiceError('immutable_voice_intent');
   voiceIntents.set(intent.requestId, { intent: saved, json, scopeGeneration: voiceScopeGeneration });
   queuedOptimisticDispatchRequests.delete(intent.optimisticId);
-  if (prior?.request_id === intent.requestId) return;
+  // The finisher's text fills the chat row without changing the durable intent.
+  const text = String(saved.payload.message ?? saved.payload.text ?? '') || serverDisplayText || '';
+  if (prior?.request_id === intent.requestId) {
+    if (prior.text || !text) return;
+    const event = peekEventsForStream(state, intent.streamId).find(row => row.client_origin && row.optimistic_id === intent.optimisticId);
+    const updated = { ...state, optimisticSends: { ...state.optimisticSends, [intent.optimisticId]: { ...prior, text } } };
+    setState(event ? mutatePentacleEventBuckets(updated, { type: 'optimistic-replace', streamId: intent.streamId,
+      optimisticId: intent.optimisticId, event: { ...event, text } }) : updated);
+    return;
+  }
   const attachments = saved.payload.attachments as ChatAttachment[] | undefined;
   let next = prior ? pruneOptimisticSend(state, intent.optimisticId) : state;
   if (prior) next = mutatePentacleEventBuckets(next, { type: 'optimistic-remove', streamId: prior.stream_id, optimisticId: intent.optimisticId });
   next = reduceSendOptimisticMessage(next, {
     streamId: intent.streamId, optimisticId: intent.optimisticId, requestId: intent.requestId,
-    text: String(saved.payload.message ?? saved.payload.text ?? ''), createdAt: intent.createdAt,
+    text, createdAt: intent.createdAt,
     windowStartedAt: null, socketGeneration: currentSocketGeneration, ...(attachments?.length ? { attachments } : {}),
   });
   const row = next.optimisticSends?.[intent.optimisticId];

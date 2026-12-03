@@ -661,7 +661,8 @@ export class VoiceDelivery {
         if (status.milestones.send_committed || ['committed','proved'].includes(status.state)) {
           const intent = initial.dispatchIntent ?? initial.serverMandate.intent;
           if (!initial.dispatchIntent) await this.store.saveDispatchIntent(id,intent);
-          this.io.hydrate(intent);
+          guard();
+          this.io.hydrate(intent, typeof status.display_text === 'string' ? status.display_text : undefined);
           await this.applyEvidence(await this.io.query(intent)); guard();
         }
         if (this.store.get(id)) await this.store.setDelivery(id,{phase:initial.delivery.phase === 'checking' || ['committed','proved'].includes(status.state) ? 'checking':'server_owned',retryAt:null});
