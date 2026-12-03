@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, LayoutAnimation, Pressable, ScrollView, Text, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import {
-  derivedDefaultGoal, readableAge, readableByActivity, readableDay, readableDots, readableHomeCounts, readableHours, readableItemKind, readableItemOrder, readableLaneClass,
+  derivedDefaultGoal, readableAge, readableByActivity, readableDay, readableDots, readableHomeCounts, readableHours, readableItemKind, readableItemOrder, readableItemStage, readableLaneClass,
   readableLastActivity, readableMapLanes, readableLaneWord, readableQueuedLine,
   readableCardGoals, readableLeadGoals, readableRoad, readableSeatCount, readableSentence, readableStopWord, readableTrouble,
   type ItemKind, type LaneClass, type RoadStop, type WorkLane, type WorkLaneMember, type WorkLaneRecent, type WorkLanesInventory,
@@ -12,7 +12,7 @@ import MachineSigil from '../MachineSigil';
 import Starfield from '../Starfield';
 import QuestionDeckCard from '../questions/QuestionDeckCard';
 import { laneQuestionCardStore } from '../questions/questionCardStore';
-import { laneNeedsYou, laneWorking, type LaneCardViewModel } from '../../services/workLanes';
+import { laneDisplayWord, laneNeedsYou, laneWorking, type LaneCardViewModel } from '../../services/workLanes';
 import { useVoiceSurface } from '../../services/voicePresentation';
 import { body, Icon, label, LaneMark, LeafLoading, LeafText, mono, p } from './LaneAtoms';
 import LanesConstellation, { type ConstellationNode } from './LanesConstellation';
@@ -27,7 +27,6 @@ type Entry = { kind: 'home' } | { kind: 'parked' } | { kind: 'lane'; laneId: str
 type Open = (entry: Entry, event?: GestureResponderEvent, hero?: { node: React.ReactNode; ref: React.RefObject<View | null> }) => void;
 type Motion = { phase: Animated.Value; moving: boolean };
 const titleStyle = { ...body, color: p.text, fontFamily: Fonts.rajdhani.bold, fontSize: 16 };
-const stageLabels: Record<string, string> = { analysis: 'Planning', in_progress: 'Building', needs_qa: 'In review', blocked: 'Blocked', backlog: 'Queued', ready_for_dev: 'Queued', completed: 'Done' };
 const memberTitle = (member: WorkLaneMember) => member.title || member.spec_id;
 const hasQuestion = (member: WorkLaneMember) => (member.open_questions?.count ?? 0) > 0;
 const ago = (at: string | null | undefined) => { const age = readableAge(at); return age ? `${age} ago` : null; };
@@ -67,6 +66,7 @@ function Fold({ id, text, onPress, divider = true }: { id: string; text: string;
 /** The one row: mark, title, age, one sentence. Small rows add only queued external-work prose. */
 function ItemRow({ member, small = false, pulse, first, onPress }: { member: WorkLaneMember; small?: boolean; pulse: Motion; first?: boolean; onPress(e: GestureResponderEvent): void }) {
   const kind = readableItemKind(member), sentence = small ? readableQueuedLine(member) : readableSentence(member);
+  const stage = readableItemStage(member);
   const right = kind === 'done' ? readableDay(member.progress_at) : readableAge(member.progress_at);
   return <Pressable testID={`spec-row-${member.spec_id}`} accessibilityRole="button" onPress={onPress}
     style={{ flexDirection: 'row', gap: 10, paddingVertical: small ? 8 : 11, minHeight: 44, borderTopWidth: first ? 0 : 1, borderColor: p.line }}>
@@ -76,6 +76,7 @@ function ItemRow({ member, small = false, pulse, first, onPress }: { member: Wor
         <Text numberOfLines={2} style={{ flex: 1, fontFamily: small ? Fonts.rajdhani.medium : Fonts.rajdhani.bold, fontSize: small ? 14.5 : 15.5, lineHeight: 19, color: small ? p.dim : p.text }}>{memberTitle(member)}</Text>
         {right ? <Text style={{ ...mono, letterSpacing: 0.6 }}>{right}</Text> : null}
       </View>
+      {stage ? <Text testID={`spec-stage-${member.spec_id}`} style={{ ...mono, marginTop: 3 }}>{stage}</Text> : null}
       {sentence ? <Text style={{ ...body, marginTop: 3, color: yellowKind(kind) ? p.yellow : p.dim }}>{sentence}</Text> : null}
     </View>
   </Pressable>;
@@ -139,9 +140,11 @@ function LaneCard({ model, cls, spark, expanded, first, onToggle, onOpen, questi
             accessibilityState={{ expanded }} hitSlop={14} onPress={onToggle}
             style={{ width: 18, height: 18, borderRadius: 9, backgroundColor: p.yellow, alignItems: 'center', justifyContent: 'center' }}>
             <Text allowFontScaling={false} style={{ fontFamily: Fonts.rajdhani.bold, fontSize: 13, lineHeight: 18, color: '#1a1600' }}>?</Text></Pressable> : null}
+          {question ? <Text style={{ ...mono, color: p.yellow }}>Waiting on you</Text> : null}
           <View style={{ flex: 1 }} />
           {age ? <Text style={{ ...mono, letterSpacing: 0.6, color: cls === 'working' ? p.green : p.muted }}>{age}</Text> : null}
         </View>
+        <Text testID={`lane-state-${lane.lane_id}`} style={{ ...mono, marginTop: 4 }}>{laneDisplayWord(lane)}</Text>
         <GoalDots dots={dots.dots} more={dots.more} testID={`lane-dots-${lane.lane_id}`} />
         {lead.length ? lead.map(line) : goalLoadState ? <Text testID={`lane-goals-state-${lane.lane_id}`} style={{ ...body, color: p.muted, marginTop: 7 }}>{goalLoadState}</Text> : null}
         {!quiet && !(missingGoals && !projection) && more > 0 ? <Text style={{ ...mono, marginTop: 8 }}>+{more} more in progress</Text> : null}
@@ -244,9 +247,11 @@ function LaneScreen({ model, data, show, connected, active, rise, onOpen, onBack
   const members = data?.members ?? [], working = members.some(m => readableItemKind(m) === 'working') || (data?.road ?? []).some(s => s.goalClass === 'working');
   const rail = useWorkingMotion(active, working, 1000), pulse = useWorkingMotion(active, working, 1800);
   const lead = new Set(data ? readableLeadGoals(lane, data.road).map(s => goalKey(s.goal.goal_id)) : []);
-  const age = lane.parked && readableDay(lane.parked.at) ? `parked ${readableDay(lane.parked.at)}` : lane.state === 'paused'
-    ? ['paused', readableAge(lane.state_at)].filter(Boolean).join(' · ') : ago(lane.progress_at);
-  const sub = [readableLaneWord(lane), age].filter(Boolean).join(' · ');
+  const laneWord = laneDisplayWord(lane);
+  const parkedDay = readableDay(lane.parked?.at);
+  const age = parkedDay ? `${laneWord.toLowerCase()} ${parkedDay}` : lane.state === 'paused'
+    ? [laneWord.toLowerCase(), readableAge(lane.state_at)].filter(Boolean).join(' · ') : ago(lane.progress_at);
+  const sub = [laneWord, readableLaneWord(lane), age].filter(Boolean).join(' · ');
   const goalMembers = (goalId: string | null) => members.filter(m => (m.goal_id ?? null) === goalId);
   return <>
     <Header hero={<LaneMark lane={lane} quiet={quietClass(cls)} size={34} />} title={lane.title} sub={sub} subTone={cls === 'working' ? p.green : undefined} onBack={onBack} onClose={onClose} onHero={onHero} heroHidden={heroHidden} />
@@ -311,7 +316,8 @@ function ItemScreen({ member, members, crumb, onQuestion, onBack, onClose, onHer
   const kind = readableItemKind(member), yellow = yellowKind(kind), trouble = readableTrouble(member), seats = readableSeatCount(member);
   const meta = [member.worked?.active_h != null ? `${member.worked.active_h.toFixed(1)}h worked` : null, seats].filter(Boolean).join(' · ');
   const open = (member.criteria ?? []).filter(c => c.disposition === 'open'), passed = (member.criteria ?? []).filter(c => c.disposition === 'done');
-  const sub = kind === 'done' ? ['done', readableDay(member.progress_at)].filter(Boolean).join(' ') : ago(member.progress_at);
+  const stage = readableItemStage(member);
+  const sub = kind === 'done' ? [stage?.toLowerCase(), readableDay(member.progress_at)].filter(Boolean).join(' ') : ago(member.progress_at);
   const stageTone = member.status === 'blocked' ? p.yellow : p.green;
   const event = member.latest_event;
   const latest = event && (!member.progress_at || Date.parse(event.at) > Date.parse(member.progress_at))
@@ -322,7 +328,7 @@ function ItemScreen({ member, members, crumb, onQuestion, onBack, onClose, onHer
     <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 56 }}>
       <View testID="readable-spec">
         {member.summary_line ? <Text style={{ ...body, fontSize: 16, lineHeight: 21, color: p.text, marginTop: 14 }}>{member.summary_line}</Text> : null}
-        <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center', marginTop: 14 }}>{stageLabels[member.status ?? ''] ? <Text style={{ ...label, color: stageTone, borderWidth: 1, borderColor: stageTone, borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2 }}>{stageLabels[member.status ?? '']}</Text> : null}{meta ? <Text style={mono}>{meta}</Text> : null}</View>
+        <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center', marginTop: 14 }}>{stage ? <Text style={{ ...label, color: stageTone, borderWidth: 1, borderColor: stageTone, borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2 }}>{stage}</Text> : null}{meta ? <Text style={mono}>{meta}</Text> : null}</View>
         {member.ac_total != null && member.ac_checked != null ? <RoadBar testID="spec-bar" done={member.ac_checked} total={member.ac_total} hatch={member.status === 'blocked'} label={` checks${readableHours(member.estimate?.median) ? ` · ${readableHours(member.estimate?.median)}` : ''}`} /> : null}
         {trouble.length ? <Text style={{ ...body, color: p.yellow, marginTop: 8 }}>{trouble.join(' · ')}</Text> : null}
         {hasQuestion(member) ? <Pressable testID="spec-open-question" accessibilityRole="button" onPress={onQuestion} style={{ paddingVertical: 14 }}><Text style={{ ...titleStyle, color: p.yellow }}>●  {member.open_questions?.count} open {member.open_questions?.count === 1 ? 'question' : 'questions'}  ›</Text></Pressable> : null}
@@ -347,13 +353,15 @@ function ParkedScreen({ lanes, onOpen, onBack, onClose, onHero, heroHidden }: { 
 }
 function ParkedRow({ lane, first, onOpen }: { lane: WorkLane; first: boolean; onOpen: Open }) {
   const mark = useRef<View>(null);
-  const facts = [lane.parked?.at && readableDay(lane.parked.at) ? `parked ${readableDay(lane.parked.at)}` : null, lane.goals_total != null ? `${lane.goals_total} ${lane.goals_total === 1 ? 'goal' : 'goals'}` : null,
+  const laneWord = laneDisplayWord(lane), parkedDay = readableDay(lane.parked?.at);
+  const facts = [parkedDay ? `${laneWord.toLowerCase()} ${parkedDay}` : null, lane.goals_total != null ? `${lane.goals_total} ${lane.goals_total === 1 ? 'goal' : 'goals'}` : null,
     lane.items_open != null ? `${lane.items_open} ${lane.items_open === 1 ? 'item' : 'items'}` : null].filter(Boolean).join(' · ');
   return <Pressable testID={`parked-lane-${lane.lane_id}`} accessibilityRole="button" onPress={e => onOpen({ kind: 'lane', laneId: lane.lane_id }, e, { ref: mark, node: <LaneMark lane={lane} quiet size={34} /> })}
     style={{ flexDirection: 'row', gap: 12, paddingVertical: 15, borderTopWidth: first ? 0 : 1, borderColor: p.line }}>
     <View ref={mark} collapsable={false}><LaneMark lane={lane} quiet size={36} /></View>
     <View style={{ flex: 1, minWidth: 0 }}>
       <Text style={{ ...titleStyle, fontSize: 18 }}>{lane.title}</Text>
+      <Text style={{ ...mono, marginTop: 4 }}>{laneWord}</Text>
       {lane.parked?.reason ? <Text style={{ ...body, marginTop: 4 }}>{lane.parked.reason}</Text> : null}
       {facts ? <Text style={{ ...mono, marginTop: 8 }}>{facts}</Text> : null}
     </View>

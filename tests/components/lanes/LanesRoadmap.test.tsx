@@ -82,7 +82,7 @@ test('road: lead goals expand, stop words follow the rules, numbers skip done go
   expect([1, 2].map(word)).toEqual([expect.stringMatching(/^done [A-Z][a-z]{2} \d+$/), expect.stringMatching(/^done [A-Z][a-z]{2} \d+$/)]);
   expect(word(3)).toMatch(/^(now|\d+[mhd])$/);
   expect([5, 6, 7, 8].map(word)).toEqual(['2 blocked · 1/4', 'no items yet', 'later · 0/3', 'later · 0/2']);
-  expect(view.getByTestId('stop-tail-g_road_views_1_3')).toHaveTextContent('+1 more · 2 next up · 2 later');
+  expect(view.getByTestId('stop-tail-g_road_views_1_3')).toHaveTextContent('4 next up · 2 later');
   expect(view.queryByTestId('stop-tail-g_road_views_1_5')).toBeNull();
   expect(view.getByTestId('goal-ring-g_road_views_1_5-hatch')).toBeTruthy();
   expect(view.getByTestId('road-rail-g_road_views_1_3-live')).toBeTruthy();

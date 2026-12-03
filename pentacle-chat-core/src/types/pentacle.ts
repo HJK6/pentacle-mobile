@@ -862,7 +862,7 @@ export interface WorkLane extends WorkLaneAggregates {
   state: WorkLaneState;
   state_reason: string;
   blocker: string | null;
-  owner_kind: WorkLaneOwnerKind;
+  owner_kind: WorkLaneOwnerKind | null;
   version: number;
   updated_at: string;
   first_admitted_at: string | null;

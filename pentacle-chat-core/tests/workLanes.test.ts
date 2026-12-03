@@ -66,7 +66,7 @@ test('done lanes never appear in the header list', () => {
   assert.deepEqual(inventory.lanes.map((lane) => lane.lane_id), fixture.expected.order);
 });
 
-test('active without a qualifying lead presents lead_lost; deliberate pauses and blocks survive', () => {
+test('active without a qualifying lead preserves its state reason', () => {
   const base = fixture.inventory_frame.lanes[1];
   const unqualified = { ...base, lane_id: 'wl-x1', lead: { ...base.lead, qualifies: false } };
   const leadless = { ...base, lane_id: 'wl-x2', lead: null };
@@ -78,9 +78,9 @@ test('active without a qualifying lead presents lead_lost; deliberate pauses and
   assert.ok(inventory);
   const byId = Object.fromEntries(inventory.lanes.map((lane) => [lane.lane_id, lane]));
   assert.equal(byId['wl-x1'].state, 'active');
-  assert.equal(byId['wl-x1'].state_reason, 'lead_lost');
+  assert.equal(byId['wl-x1'].state_reason, base.state_reason);
   assert.equal(byId['wl-x2'].state, 'active');
-  assert.equal(byId['wl-x2'].state_reason, 'lead_lost');
+  assert.equal(byId['wl-x2'].state_reason, base.state_reason);
   assert.equal(byId['wl-x3'].state, 'blocked');
   assert.equal(byId['wl-x4'].state, 'paused');
   assert.equal(byId['wl-x4'].state_reason, 'fd');
@@ -212,7 +212,7 @@ test('sweep: a present-but-invalid visible_chat keeps the lane and fails the tap
   }
 });
 
-test('sweep: invalid leads mark active lanes lead_lost; deliberate pauses and blocks survive', () => {
+test('sweep: invalid leads preserve active state reason', () => {
   for (const lead of [...INVALID_SHAPES, { stream_id: 7 }, { stream_id: '' }]) {
     const inventory = normalizeWorkLanesInventory({
       ...fixture.inventory_frame,
@@ -222,7 +222,7 @@ test('sweep: invalid leads mark active lanes lead_lost; deliberate pauses and bl
     assert.ok(inventory, JSON.stringify(lead));
     const [active, blocked, paused] = inventory.lanes;
     assert.equal(active.state, 'active', JSON.stringify(lead));
-    assert.equal(active.state_reason, 'lead_lost', JSON.stringify(lead));
+    assert.equal(active.state_reason, lane1().state_reason, JSON.stringify(lead));
     assert.equal(active.lead, null);
     assert.equal(blocked.state, 'blocked');
     assert.equal(paused.state, 'paused', JSON.stringify(lead));
@@ -250,15 +250,16 @@ test('sweep: invalid scalar lane fields take safe defaults without throwing or d
   assert.equal(lane.last_update, null);
 });
 
-test('sweep: a lane with an invalid identity, state or owner is dropped; duplicate lane ids keep the first', () => {
+test('sweep: invalid identity or state is dropped, unknown owner retained and duplicate ids keep first', () => {
   const lanes = [
     { ...lane0(), lane_id: 7 }, { ...lane0(), lane_id: '' }, { ...lane0(), state: null }, { ...lane0(), owner_kind: 'x' },
     lane1(), { ...lane1(), title: 'duplicate must be ignored' }, 'x', null, [],
   ];
   const inventory = normalizeWorkLanesInventory({ ...fixture.inventory_frame, lanes });
   assert.ok(inventory);
-  assert.deepEqual(inventory.lanes.map((lane) => lane.lane_id), ['wl-active-0002']);
-  assert.equal(inventory.lanes[0].title, lane1().title);
+  assert.deepEqual(inventory.lanes.map((lane) => lane.lane_id), [lane0().lane_id, 'wl-active-0002']);
+  assert.equal(inventory.lanes[0].owner_kind, null);
+  assert.equal(inventory.lanes[1].title, lane1().title);
 });
 
 test('sweep: lane_update parsing rejects every present-but-invalid nested shape without throwing', () => {

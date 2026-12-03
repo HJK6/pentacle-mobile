@@ -6,7 +6,7 @@ import {
 } from 'pentacle-chat-core';
 import {
   formatLaneCardProgress, formatLaneFreshness, formatWorkLaneEstimate,
-  laneCardStateLabel, selectLaneCardViewModels,
+  laneCardStateLabel, laneDisplayWord, selectLaneCardViewModels,
 } from '../src/services/workLanes';
 import * as questionSelectors from '../src/components/questions/questionSelectors';
 import { selectPendingQuestionCount, selectQuestionDeck } from '../src/components/questions/questionSelectors';
@@ -91,12 +91,12 @@ describe('lane progress truth precedence', () => {
 
 describe('one lane model for list and map', () => {
   test.each<[WorkLane['state'], string, boolean, string]>([
-    ['active', 'members_working', false, 'ACTIVE'], ['active', 'members_working', true, 'ACTIVE'],
+    ['active', 'members_working', false, 'IN PROGRESS'], ['active', 'members_working', true, 'IN PROGRESS'],
     ['paused', 'members_working', false, 'PAUSED'], ['blocked', 'members_working', false, 'BLOCKED'],
-    ['active', 'fd', true, 'WORKING'], ['active', 'fd', false, 'ACTIVE · IDLE'],
-    ['paused', 'fd', true, 'PAUSED'], ['paused', 'lead_lost', false, 'PAUSED · LEAD LOST'],
-    ['paused', 'lead_lost_unreconciled', false, 'PAUSED · LEAD LOST'], ['blocked', 'fd', true, 'BLOCKED'],
-    ['active', 'lead_lost', false, 'ACTIVE · RECOVERING'], ['active', 'lead_lost', true, 'ACTIVE · RECOVERING'],
+    ['active', 'fd', true, 'IN PROGRESS'], ['active', 'fd', false, 'IN PROGRESS'],
+    ['paused', 'fd', true, 'PAUSED'], ['paused', 'lead_lost', false, 'PAUSED'],
+    ['paused', 'lead_lost_unreconciled', false, 'PAUSED'], ['blocked', 'fd', true, 'BLOCKED'],
+    ['active', 'lead_lost', false, 'IN PROGRESS'], ['active', 'lead_lost', true, 'IN PROGRESS'],
   ])('%s / %s / working %s', (state, state_reason, working, label) => {
     const lane = { ...base(), state, state_reason, lead: { ...base().lead!, presence: { ...base().lead!.presence, working } } };
     expect(laneCardStateLabel(lane)).toBe(label);
@@ -111,8 +111,7 @@ describe('one lane model for list and map', () => {
       };
       const lane = { ...base(), state_reason: 'members_working', stale: false, lead };
       const model = selectLaneCardViewModels(stateFor([lane]), NOW)[0];
-      expect(model.stateLabel).toBe('ACTIVE');
-      expect(model.presenceLabel).toBe(kind === 'absent' ? 'no lead' : 'offline');
+      expect(model.stateLabel).toBe('IN PROGRESS');
       expect(model.lane.lead).toEqual(lead);
       expect(model.tap).toEqual(selectLaneCardViewModels(stateFor([base()]), NOW)[0].tap);
     },
@@ -161,7 +160,6 @@ describe('one lane model for list and map', () => {
     const models = selectLaneCardViewModels(stateFor(lanes), NOW);
     expect(models.map((model) => model.lane.lane_id)).toEqual(lanes.map((lane) => lane.lane_id));
     expect(models[0]).toMatchObject({ membersTotal: 32, total: 2, completed: 1, freshnessLabel: '2m ago', leadHost: 'fixture-host' });
-    expect(models[1].presenceLabel).toBe('no lead');
     expect(formatLaneFreshness('bad-date', NOW)).toBe('—');
     expect(formatLaneFreshness(new Date(NOW + 1000).toISOString(), NOW)).toBe('Just now');
   });
@@ -257,4 +255,23 @@ test.each(['', '   ', '\t\n'])('single blank prompt %j falls back to the count a
     const blocked = applyWorkLanesInventory(state, { lanes: [{ ...lane, blocker: 'Review the estimate.' }] });
     expect(selectLaneCardViewModels(blocked, NOW)[0].blockerLabel).toBe('Review the estimate.');
   } finally { deck.mockRestore(); }
+});
+
+test('foundation lane words reflect stored state independent of lead health', () => {
+  for (const [state, parked, expected] of [
+    ['active', null, 'IN PROGRESS'], ['paused', null, 'PAUSED'],
+    ['blocked', null, 'BLOCKED'], ['paused', { at: '2026-01-01', reason: 'Later' }, 'PARKED'],
+    ['done', null, 'DONE'],
+  ] as const) {
+    const lane = { ...base(), state, parked, state_reason: 'lead_lost', lead: null } as WorkLane;
+    expect(laneCardStateLabel(lane)).toBe(expected);
+    expect(laneDisplayWord(lane).toUpperCase()).toBe(expected);
+  }
+});
+
+test('ownerless active inventory survives decoding without deriving lead loss', () => {
+  const raw = { ...base(), owner_kind: null, state: 'active', state_reason: 'fd', lead: null };
+  const lanes = stateFor([raw as WorkLane]).workLanes!.lanes;
+  expect(lanes).toHaveLength(1);
+  expect(lanes[0].state_reason).toBe('fd');
 });

@@ -153,13 +153,13 @@ test('work_index is independently tolerant, including unavailable snapshots and 
   assert.deepEqual(inventory!.work_index, { available: false, error: null });
 });
 
-test('optional additions preserve lead_lost, deliberate pauses and fail-closed navigation', () => {
+test('optional additions preserve stored reason, deliberate pauses and fail-closed navigation', () => {
   const optionalPatch = { lead: null, visible_chat: { ...sampleLane.visible_chat, generation: 7 },
     members_total: -1, completion_pending: true, lead_reported_done: true, stale: true };
   const inventory = normalizePatch(optionalPatch);
   const lane = inventory.lanes[0];
   assert.equal(lane.state, 'active');
-  assert.equal(lane.state_reason, 'lead_lost');
+  assert.equal(lane.state_reason, sampleLane.state_reason);
   assert.deepEqual(resolveWorkLaneTap(lane), { action: 'unavailable' });
   for (const key of ['members_total', 'completion_pending', 'lead_reported_done', 'stale']) absent(lane, key);
   assert.deepEqual(lane.members, sampleLane.members);

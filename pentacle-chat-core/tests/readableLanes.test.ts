@@ -48,8 +48,8 @@ test('sentences and seat counts respect missing data and truncated lists', () =>
 test('trouble uses the p75 threshold and newest stage transition', () => {
   const member: WorkLaneMember = { spec_id: 'a', status: 'needs_qa', estimate_first: { p25: 1, median: 2, p75: 3 }, worked: { active_h: 3, elapsed_h: 3, censored: false, seats: 1, qa_rounds: 1, as_of: '' }, transitions: [{ status: 'needs_qa', at: '2026-11-08T12:00:00Z' }] };
   const now = Date.parse('2026-11-10T12:00:00Z');
-  assert.deepEqual(readableTrouble(member, now), ['In review 2d']);
-  assert.deepEqual(readableTrouble({ ...member, worked: { ...member.worked!, active_h: 3.1, qa_rounds: 2 } }, now), ['1.1h over estimate', '2 review rounds', 'In review 2d']);
+  assert.deepEqual(readableTrouble(member, now), ['Needs QA 2d']);
+  assert.deepEqual(readableTrouble({ ...member, worked: { ...member.worked!, active_h: 3.1, qa_rounds: 2 } }, now), ['1.1h over estimate', '2 review rounds', 'Needs QA 2d']);
   assert.deepEqual(readableTrouble({ spec_id: 'a' }, now), []);
 });
 
@@ -173,4 +173,13 @@ test('queued-only sentence appears without moving backlog, while blocked/questio
   assert.equal(readableSentence({ ...member, open_questions: { count: 1, first_question_id: null } }), 'Waiting on your answer.');
   for (const state of ['working', 'review'] as const) assert.equal(readableSentence({ ...member, external: [...member.external!, external(state)] }), 'Lead status.');
   assert.equal(readableSentence({ ...member, external: [] }), 'Lead status.');
+});
+
+test('item section In progress requires a projected lead, preserving active work and questions', () => {
+  const base: WorkLaneMember = { spec_id: 'sample', status: 'in_progress', lead_seat: null };
+  const lead = { stream_id: 'sample:lead', host: 'sample', provider: null, activity: 'idle' as const, eta_at: null, active_step: null };
+  assert.equal(readable.readableItemKind(base), 'next');
+  assert.equal(readable.readableItemKind({ ...base, status: 'needs_qa' }), 'next');
+  assert.equal(readable.readableItemKind({ ...base, status: 'analysis', lead_seat: lead }), 'in_progress');
+  assert.equal(readable.readableItemKind({ ...base, seats: [seat('working')] }), 'working');
 });

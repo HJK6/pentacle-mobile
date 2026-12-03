@@ -22,7 +22,7 @@ exports[`legacy fixture card and item remain visually unchanged without optional
       "children": [
         {
           "children": [
-            "In review",
+            "In progress",
           ],
           "props": {
             "style": {
@@ -1027,6 +1027,19 @@ exports[`legacy fixture card and item remain visually unchanged without optional
                   "type": "View",
                 },
                 {
+                  "children": [
+                    "Waiting on you",
+                  ],
+                  "props": {
+                    "style": {
+                      "color": "#ffe93d",
+                      "fontFamily": "JetBrainsMono_400Regular",
+                      "fontSize": 9.5,
+                    },
+                  },
+                  "type": "Text",
+                },
+                {
                   "children": null,
                   "props": {
                     "style": {
@@ -1058,6 +1071,21 @@ exports[`legacy fixture card and item remain visually unchanged without optional
                 },
               },
               "type": "View",
+            },
+            {
+              "children": [
+                "In progress",
+              ],
+              "props": {
+                "style": {
+                  "color": "#7fa896",
+                  "fontFamily": "JetBrainsMono_400Regular",
+                  "fontSize": 9.5,
+                  "marginTop": 4,
+                },
+                "testID": "lane-state-sample-lane-4",
+              },
+              "type": "Text",
             },
             {
               "children": [

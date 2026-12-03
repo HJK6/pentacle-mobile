@@ -22,17 +22,13 @@ export type LaneViewModel = {
   eta: string;
 };
 
-const STATE_LABELS: Record<WorkLaneState, string> = {
-  active: 'ACTIVE', paused: 'PAUSED', blocked: 'BLOCKED', done: 'DONE',
-};
-
 export function laneStateLabel(state: WorkLaneState): string {
-  return STATE_LABELS[state];
+  return laneDisplayWord({ state }).toUpperCase();
 }
 
 /** Daemon `eta_stale` wins over the shared formatter's `late Xm`; blocked lanes read `Blocked`. */
 export function formatLaneEtaState(lane: WorkLane, now: number): string {
-  if (lane.state === 'blocked') return 'Blocked';
+  if (lane.state === 'blocked') return laneDisplayWord(lane);
   const lead = lane.lead;
   if (lead?.eta_stale) return 'ETA stale';
   return formatLaneEta({ eta_at: lead?.status_card.eta_at, eta_set_at: lead?.status_card.eta_set_at, now });
@@ -108,20 +104,16 @@ export type LaneCardViewModel = {
   lastUpdateText: string | null;
   freshnessLabel: string;
   leadHost: string | null;
-  presenceLabel: string;
   indexSnapshotAt: string | null;
 };
 
+export function laneDisplayWord(lane: Pick<WorkLane, 'state' | 'parked'>): string {
+  if (lane.state === 'paused' && lane.parked) return 'Parked';
+  return { active: 'In progress', paused: 'Paused', blocked: 'Blocked', done: 'Done' }[lane.state];
+}
+
 export function laneCardStateLabel(lane: WorkLane): string {
-  if (lane.state === 'paused') {
-    return ['lead_lost', 'lead_lost_unreconciled'].includes(lane.state_reason) ? 'PAUSED · LEAD LOST' : 'PAUSED';
-  }
-  // An owner-loss fault: the FD is repairing it; it is not a pause and not idle work.
-  if (lane.state === 'active' && lane.state_reason === 'lead_lost') return 'ACTIVE · RECOVERING';
-  // Open member seats do not imply busy work; lead presence remains separate.
-  if (lane.state === 'active' && lane.state_reason === 'members_working') return 'ACTIVE';
-  if (lane.state === 'active') return lane.lead?.presence.working ? 'WORKING' : 'ACTIVE · IDLE';
-  return laneStateLabel(lane.state);
+  return laneDisplayWord(lane).toUpperCase();
 }
 
 function formatHours(hours: number): string {
@@ -198,7 +190,6 @@ export function selectLaneCardViewModels(state: PentacleStreamState, now = Date.
     const lastUpdate = lane.last_update ? updates.get(lane.last_update.update_id) : undefined;
     const lastUpdateText = lastUpdate?.lane_id === lane.lane_id && lastUpdate.summary
       ? lastUpdate.summary : lane.last_update ? `${lane.last_update.kind} · ${lane.last_update.ts}` : null;
-    const presence = lane.lead?.presence;
     return {
       lane,
       tap: resolveWorkLaneTap(lane),
@@ -220,7 +211,6 @@ export function selectLaneCardViewModels(state: PentacleStreamState, now = Date.
       lastUpdateText,
       freshnessLabel: formatLaneFreshness(lane.freshness_at ?? lane.updated_at, now),
       leadHost: lane.lead?.stream_id.split(':')[0] || null,
-      presenceLabel: !presence ? 'no lead' : !presence.online ? 'offline' : presence.working ? 'working' : 'idle',
       indexSnapshotAt: index?.available === false ? index.snapshot_at ?? '' : null,
     };
   });

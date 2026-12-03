@@ -148,15 +148,34 @@ export function readableDeprecated(member: WorkLaneMember) {
   return member.status === 'deprecated' || member.terminal === 'deprecated';
 }
 
+const itemStageWords = new Map([
+  ['backlog', 'Backlog'],
+  ['ready_for_dev', 'Ready for dev'],
+  ['analysis', 'Analysis'],
+  ['in_progress', 'Ready'],
+  ['needs_qa', 'Needs QA'],
+  ['blocked', 'Blocked'],
+  ['completed', 'Done'],
+  ['deprecated', 'Deprecated'],
+]);
+
+export function readableItemStage(member: WorkLaneMember): string | null {
+  if (member.lead_seat) return 'In progress';
+  return itemStageWords.get(member.status ?? '') ?? null;
+}
+
 /** Item kind, first match wins. It decides the mark, the goal-screen section and the row order. */
 export function readableItemKind(member: WorkLaneMember): ItemKind {
-  if (member.status === 'completed') return 'done';
   if ((member.open_questions?.count ?? 0) > 0) return 'needs';
+  if (member.lead_seat) {
+    if (member.external?.some(entry => entry.state === 'working') || member.seats?.some(s => s.activity === 'working')) return 'working';
+    return 'in_progress';
+  }
+  if (member.status === 'completed') return 'done';
   if (member.external?.some(entry => entry.state === 'working')) return 'working';
   if (member.seats?.some(s => s.activity === 'working')) return 'working';
-  if (member.status === 'in_progress' || member.status === 'needs_qa') return 'in_progress';
   if (member.status === 'blocked') return 'blocked';
-  if (member.status === 'ready_for_dev' || member.status === 'analysis') return 'next';
+  if (['ready_for_dev', 'analysis', 'in_progress', 'needs_qa'].includes(member.status ?? '')) return 'next';
   return 'later';
 }
 export const ITEM_KIND_ORDER: readonly ItemKind[] = ['needs', 'working', 'in_progress', 'blocked', 'next', 'later', 'done'];
@@ -226,12 +245,12 @@ export function readableTrouble(member: WorkLaneMember, now = Date.now()): strin
   if (active != null && member.estimate_first && active > member.estimate_first.p75)
     result.push(`${(active - member.estimate_first.median).toFixed(1)}h over estimate`);
   if ((member.worked?.qa_rounds ?? 0) >= 2) result.push(`${member.worked!.qa_rounds} review rounds`);
-  const labels: Record<string, string> = { analysis: 'Planning', in_progress: 'Building', needs_qa: 'In review' };
-  if (member.status && labels[member.status]) {
+  const { status } = member;
+  if (status === 'analysis' || status === 'in_progress' || status === 'needs_qa') {
     const times = (member.transitions ?? []).map(t => Date.parse(t.at)).filter(Number.isFinite);
     const newest = times.length ? Math.max(...times) : NaN;
     const days = Math.floor((now - newest) / 86400000);
-    if (days >= 2) result.push(`${labels[member.status]} ${days}d`);
+    if (days >= 2) result.push(`${readableItemStage(member)} ${days}d`);
   }
   return result;
 }
