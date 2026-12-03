@@ -71,10 +71,10 @@ cp.spawnSync = (binary,args,options={}) => {
       const mount=args[args.indexOf('-mountpoint')+1];
       if (!(mount===state || mount.startsWith('/private/tmp/pentacle-state-inspect-')) || c.mounts.length || fs.readdirSync(mount).length) throw new Error('FIXTURE_MOUNT_DENIED');
       for (const n of fs.readdirSync(path.join(image,'.volume'))) fs.renameSync(path.join(image,'.volume',n),path.join(mount,n));
-      c.mounts.push({image,mount,ro:args.includes('-readonly')});save(c);return ok();
+      c.mounts.push({image,mount,ro:args.includes('-readonly')});save(c);return ok(JSON.stringify({'system-entities':[{'dev-entry':'/dev/disk99'},{'dev-entry':'/dev/disk99s1','mount-point':mount}]}));
     }
     if (args[0]==='detach' && args.length===2) {
-      const m=c.mounts.find(m=>m.mount===args[1]);if(!m) throw new Error('FIXTURE_DETACH_DENIED');
+      const m=c.mounts.find(m=>m.mount===args[1]||args[1]==='/dev/disk99');if(!m) throw new Error('FIXTURE_DETACH_DENIED');
       if(c.cleanupFail)return {status:1,stdout:'',stderr:'fixture cleanup refused'};
       for(const n of fs.readdirSync(m.mount)) fs.renameSync(path.join(m.mount,n),path.join(image,'.volume',n));
       c.mounts=[];save(c);return ok();

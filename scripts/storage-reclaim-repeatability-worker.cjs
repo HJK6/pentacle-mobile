@@ -167,8 +167,9 @@ function proveFailurePaths() {
       if (args[0] === 'detach') { detaches.push(args[1]); attached = false; }
     };
     const failure = failureOf(() => containerMutations.attachExisting('evidence', id, execute, inventory));
-    if (!failure.includes('ATTACH_AFTER_EFFECT') || JSON.stringify(detaches) !== JSON.stringify(['/dev/disk998']) || discards || !fs.existsSync(image)) throw new Error('RECLAIM_REPEATABILITY_ATTACH_CLEANUP');
-    proven.push('attach-throw-after-effect');
+    if (!failure.includes('ATTACH_AFTER_EFFECT') || detaches.length || discards || !fs.existsSync(image)) throw new Error('RECLAIM_REPEATABILITY_ATTACH_CLEANUP');
+    // A refused or failed attach names no device this call attached, so nothing is detached (the attachment found by image path is not ours).
+    proven.push('attach-throw-leaves-attachments-intact');
 
     const foreign = path.join(layout.support, `${crypto.randomUUID()}.sparsebundle`);
     fs.mkdirSync(foreign, { recursive: true, mode: 0o700 });

@@ -291,6 +291,20 @@ function tryRecoverDeadHostLock(id, report) {
   }
 }
 
+// A recorded seal that differs from its image only by the boot-assigned device. Until a run can span a reboot
+// (spec pentacle-mobile__boot_device_seal_drift_2026_12) the janitor does nothing to such a run in either mode:
+// no dead-owner clock, no mount recovery, no discard, so no later apply can inherit a clock started here.
+function sealDeviceRenumbered(run) {
+  return ['scratch_seal', 'evidence_seal'].some((field) => {
+    const image = run[field]?.image;
+    if (!image || typeof image.canonical !== 'string') return false;
+    let live;
+    try { live = state.canonicalIdentity(image.canonical); } catch { return false; }
+    const differs = ['canonical', 'device', 'inode', 'uid', 'mode'].filter((key) => image[key] !== live[key]);
+    return differs.length === 1 && differs[0] === 'device';
+  });
+}
+
 function runJanitor(mode, now = Date.now()) {
   const updating = mode === 'dry-run' && state.readAuthorityState().state === 'updating';
   const context = updating ? state.validateUpdateSmokeAuthority() : null;
@@ -337,6 +351,7 @@ function runJanitor(mode, now = Date.now()) {
     const inventory = readConsistencyInventory(fixedLayout());
     report.entries.push(reconcileRunImages(runs, inventory, inventory.journal));
     for (const run of runs) {
+      if (sealDeviceRenumbered(run)) { report.entries.push({ kind: 'run', id: run.id, action: 'retain', reason: 'seal-device-renumbered' }); continue; }
       if (['scratch_discarded', 'evidence_discarding', 'evidence_discarded'].includes(run.state) && !alive(run.owner)) tryRecoverDeadHostLock(run.id, report);
       // Abnormal-exit LIVENESS backstop for a run whose owner died before releasing its own resources.
       //

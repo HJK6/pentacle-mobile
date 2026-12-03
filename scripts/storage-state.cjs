@@ -235,18 +235,24 @@ function createInstalledAuthority() {
 function validateInstalledAuthority() { return validateAuthorityForStates(['installed']); }
 
 function validateAuthorityForStates(allowedStates, pendingWrite = null) {
-  require('./storage-authority-reseal.cjs').assertNormalReady();
+  const resealJournal = require('./storage-authority-reseal.cjs').assertNormalReady();
   const layout = fixedLayout();
   const authority = readExactJson(path.join(layout.state, 'authority.json'));
   validateAuthorityShape(authority, { host: os.hostname(), uid: process.getuid(), roots: expectedRoots(layout) }, allowedStates);
   const expected = expectedRoots(layout);
   const backingDevice = canonicalIdentity(layout.support).device;
   if (canonicalIdentity(layout.scratchImages).device !== backingDevice || canonicalIdentity(layout.evidenceImages).device !== backingDevice || canonicalIdentity(layout.stateImage).device !== backingDevice) throw new Error('AUTHORITY_CROSS_DEVICE_BACKING');
+  // st_dev is boot-assigned, so a reboot renumbers every sealed root at once. Measure all four first; a device
+  // difference is admitted only through the committed reseal journal's pinned Data volume UUID (AUTHORITY_ROOT_DRIFT otherwise).
+  const live = { repositories: {} }, pairs = [];
   for (const [name, target] of Object.entries(expected)) {
     if (name === 'repositories') {
-      for (const [id, repository] of Object.entries(target)) validateIdentity(authority.roots.repositories[id], canonicalIdentity(repository));
-    } else validateIdentity(authority.roots[name], canonicalIdentity(target));
+      for (const [id, repository] of Object.entries(target)) { live.repositories[id] = canonicalIdentity(repository); pairs.push([authority.roots.repositories[id], live.repositories[id]]); }
+    } else { live[name] = canonicalIdentity(target); pairs.push([authority.roots[name], live[name]]); }
   }
+  const renumbered = pairs.some(([sealed, actual]) => sealed.device !== actual.device);
+  if (renumbered) require('./storage-authority-reseal.cjs').admitDeviceDrift(resealJournal, authority, live);
+  for (const [sealed, actual] of pairs) validateIdentity(sealed, actual, renumbered);
   const stateFs = fs.statfsSync(layout.state, { bigint: true });
   if (stateFs.blocks * stateFs.bsize > BigInt(STATE_LIMIT) || directoryBytes(layout.state) > STATE_LIMIT) throw new Error('STATE_QUOTA_EXCEEDED');
   validateStateLayoutEntries(layout.state, pendingWrite);
@@ -433,8 +439,8 @@ function validateIdentityShape(identity) {
   if (!path.isAbsolute(identity.canonical) || typeof identity.device !== 'string' || typeof identity.inode !== 'string' || !Number.isInteger(identity.uid) || !Number.isInteger(identity.mode)) throw new Error('AUTHORITY_ROOT_SCHEMA');
 }
 
-function validateIdentity(expected, actual) {
-  for (const key of ['canonical', 'device', 'inode', 'uid', 'mode']) {
+function validateIdentity(expected, actual, deviceAdmitted = false) {
+  for (const key of deviceAdmitted ? ['canonical', 'inode', 'uid', 'mode'] : ['canonical', 'device', 'inode', 'uid', 'mode']) {
     if (expected?.[key] !== actual[key]) throw new Error('AUTHORITY_ROOT_DRIFT');
   }
   if (actual.uid !== process.getuid()) throw new Error('AUTHORITY_ROOT_OWNERSHIP');

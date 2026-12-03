@@ -60,7 +60,11 @@ function cleanupOwnedHost() {
 }
 
 // A dead-owner blocked_unclassified run with real, retained (detached) scratch + evidence images.
-function seedBlockedRun(authority, ordinal) {
+const renumbered = (seal) => ({ ...seal, image: { ...seal.image, device: String(BigInt(seal.image.device) + 1n) } });
+
+// shiftSealDevice records seals that differ from the images only by the boot-assigned device, as a run
+// sealed before a reboot would; firstDead null leaves the dead-owner observation clock unstarted.
+function seedBlockedRun(authority, ordinal, { firstDead = DEAD_AT, shiftSealDevice = false } = {}) {
   const id = crypto.randomUUID();
   const clock = `2026-06-01T00:${String(ordinal).padStart(2, '0')}:00.000Z`;
   let run = stateMutations.createRecord('runs', {
@@ -68,7 +72,7 @@ function seedBlockedRun(authority, ordinal) {
     owner: { host: authority.host, uid: authority.uid, pid: DEAD_PID }, candidate_ref: 'a'.repeat(40),
     gate_code_sha: 'b'.repeat(40), gate_code_tree_clean: true,
     scratch_image: `${id}.sparsebundle`, evidence_image: `${id}.sparsebundle`,
-    lock_token_digest: 'b'.repeat(64), reserved_at: clock, first_dead_at: DEAD_AT,
+    lock_token_digest: 'b'.repeat(64), reserved_at: clock, first_dead_at: firstDead,
   });
   const scratch = containerMutations.createImage('scratch', id);
   const evidence = containerMutations.createImage('evidence', id);
@@ -77,7 +81,7 @@ function seedBlockedRun(authority, ordinal) {
   fs.writeFileSync(path.join(layout.scratchMount, `failed-${ordinal}.txt`), 'scratch\n', { flag: 'wx' });
   fs.writeFileSync(path.join(layout.evidenceMount, 'run.json'), `${JSON.stringify({ status: 'failed', gates: [] })}\n`, { flag: 'wx' });
   run = stateMutations.transitionRun(id, run.revision, 'allocated', {
-    scratch_seal: scratch.seal, evidence_seal: evidence.seal,
+    scratch_seal: shiftSealDevice ? renumbered(scratch.seal) : scratch.seal, evidence_seal: shiftSealDevice ? renumbered(evidence.seal) : evidence.seal,
     device_set_identity: state.canonicalIdentity(deviceSet), allocated_at: clock,
   });
   run = stateMutations.transitionRun(id, run.revision, 'running', { handoff_from_pid: DEAD_PID, running_at: clock });
@@ -165,6 +169,24 @@ function main() {
     // --- Scenario D: empty reason is refused before any state is read -----------------------------
     const reasonRefusal = failureOf(() => janitor.disposeAbsentBacking(present, '   ', UNDER_24H));
 
+    // --- Scenario E: seals that differ from their images only by device (a run sealed before a reboot) --
+    // The dry-run starts the dead-owner clock for an ordinary dead-owner run (control) and must leave a
+    // device-renumbered one alone until runs can span a reboot (pentacle-mobile__boot_device_seal_drift).
+    const control = seedBlockedRun(authority, 4, { firstDead: null });
+    const held = seedBlockedRun(authority, 5, { firstDead: null, shiftSealDevice: true });
+    const heldBefore = JSON.stringify(recordOf(held));
+    const dry = janitor.runJanitor('dry-run', UNDER_24H);
+    const entryFor = (id) => dry.entries.find((entry) => entry.kind === 'run' && entry.id === id);
+
+    // --- Scenario F: the held run's scratch image is attached by someone else (an earlier process) -------
+    // Apply mode is the one that could mutate. The mount is borrowed: it must stay attached, with its record untouched.
+    const attachAnswer = spawnSync('/usr/bin/hdiutil', ['attach', '-plist', '-nobrowse', '-mountpoint', layout.scratchMount, containers.imagePath('scratch', held)], { encoding: 'utf8', timeout: 60000 });
+    if (attachAnswer.status !== 0) throw new Error('ABSENT_BACKING_BORROW_ATTACH');
+    const attachedBefore = homeAttachments().length;
+    const heldBeforeApply = JSON.stringify(recordOf(held));
+    const applied = janitor.runJanitor('apply', UNDER_24H);
+    const appliedEntry = applied.entries.find((entry) => entry.kind === 'run' && entry.id === held);
+
     out = {
       sweep_before_errors: sweepBeforeErrors,
       stayed_blocked: stayedBlocked,
@@ -178,6 +200,15 @@ function main() {
       partial_refusal: partialRefusal,
       partial_evidence_kept: partialEvidenceKept,
       reason_refusal: reasonRefusal,
+      seal_hold_control_clock_started: typeof recordOf(control).first_dead_at === 'string',
+      seal_hold_entry: { action: entryFor(held).action, reason: entryFor(held).reason },
+      seal_hold_record_unchanged: JSON.stringify(recordOf(held)) === heldBefore,
+      borrowed_attached_before: attachedBefore >= 1,
+      borrowed_still_attached: homeAttachments().length === attachedBefore,
+      borrowed_apply_entry: { action: appliedEntry.action, reason: appliedEntry.reason },
+      borrowed_record_unchanged: JSON.stringify(recordOf(held)) === heldBeforeApply,
+      borrowed_images_kept: imageExists('scratch', held) && imageExists('evidence', held),
+      seal_hold_images_kept: imageExists('scratch', held) && imageExists('evidence', held),
     };
   } catch (error) { primary = error; }
 

@@ -91,7 +91,7 @@ function recover(runId, proofFile, token) {
         groups = buildOwnership(run, metadata, build, outer);
         if (groups.some(group => alive(-group))) throw new Error('SYSTEM_SCRATCH_GROUP_ACTIVE');
         receipt.evidence_digest = run.preliminary_evidence_digest;
-      } finally { mutations.detachRetain('evidence', runId, run.evidence_seal); }
+      } finally { mutations.detachRetain('evidence', runId, run.evidence_seal, undefined, undefined, evidence); }
       containers.assertImageDetached('evidence', runId);
       const initial = containers.resolveMounted('scratch', runId);
       containers.requireSeal(initial.seal, run.scratch_seal);

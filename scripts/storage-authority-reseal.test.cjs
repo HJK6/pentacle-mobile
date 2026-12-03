@@ -291,3 +291,153 @@ test('legacy updater rejects retained migration history; reviewed reader admits 
   assert.equal(old.status, 0, old.stderr); assert.match(old.stdout, /STATE_LAYOUT_UNKNOWN:authority-reseal.json/);
   assert.equal(JSON.parse(f.run(['storage:inspect-authority-reseal']).stdout).normal_admission, true);
 });
+
+// Device admission: a reboot renumbers st_dev; the Data volume UUID pinned by the committed reseal journal is the identity.
+const VOLUME_PINNED = BACKING;
+const journalFile = f => path.join(f.state, 'authority-reseal.json');
+const probeCount = f => (fs.existsSync(path.join(f.root, 'diskutil-data-calls.log')) ? fs.readFileSync(path.join(f.root, 'diskutil-data-calls.log'), 'utf8').split('\n').length - 1 : 0);
+// Sealing itself probes the volume; counts and diskutil_fail_from below are relative to the end of the seal.
+const sealed = f => { const r = f.run(); assert.equal(r.status, 0, r.stderr); f.probeBase = probeCount(f); return f; };
+const probes = f => probeCount(f) - (f.probeBase || 0);
+const reboot = (f, extra = {}) => { Object.assign(f.config, { device_shift: 100, ...extra }); if (extra.diskutil_fail_from) f.config.diskutil_fail_from += f.probeBase || 0; f.saveConfig(); return f; };
+const inspectJson = (f, extra) => { const r = f.run(['storage:inspect-authority-reseal'], extra); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); };
+// Admission only (no observe): calls validateInstalledAuthority REPEAT times, optionally rewriting the fixture options after the first call.
+function admit(f, { repeat = 1, midway = null } = {}) {
+  const script = `const fs=require('node:fs'),path=require('node:path');const s=require(path.join(process.argv[1],'storage-state.cjs'));const out=[];
+for(let i=0;i<${repeat};i++){try{s.validateInstalledAuthority();out.push('ok');}catch(e){out.push(e.message);}
+if(i===0&&${JSON.stringify(midway)}){const f=path.join(process.env.RESEAL_TEST_FIXTURE,'fixture.json');fs.writeFileSync(f,JSON.stringify({...JSON.parse(fs.readFileSync(f)),...${JSON.stringify(midway)}}));}}
+process.stdout.write(JSON.stringify(out));`;
+  const r = spawnSync(process.execPath, ['--require', PRELOAD, '-e', script, __dirname], { encoding: 'utf8', timeout: 20000,
+    env: { PATH: process.env.PATH, NODE_PATH: process.env.NODE_PATH || '', RESEAL_TEST_FIXTURE: f.root } });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+}
+
+test('device admission: a reboot renumbering is admitted by the pinned Data volume UUID with no reseal and no writes', t => {
+  const f = reboot(sealed(fixture(t)));
+  const authority = fs.readFileSync(f.authorityFile), journal = fs.readFileSync(journalFile(f)), before = snapshot(f.state);
+  const readback = inspectJson(f);
+  assert.equal(readback.normal_admission, true, JSON.stringify(readback));
+  assert.equal(readback.refusal, null);
+  assert.deepEqual(readback.device_admission, { admitted: true, reason: 'DEVICE_ONLY_VOLUME_MATCH', pinned_volume_uuid: VOLUME_PINNED, live_volume_uuid: VOLUME_PINNED });
+  assert.deepEqual(readback.root_drift.map(r => r.changed_fields), [['device'], ['device'], ['device'], ['device']]);
+  assert.ok(fs.readFileSync(f.authorityFile).equals(authority)); assert.ok(fs.readFileSync(journalFile(f)).equals(journal));
+  assert.deepEqual(snapshot(f.state), before);
+  assert.deepEqual(admit(f), ['ok']);
+});
+
+// After a reboot the admission lets the container paths run. A container sealed before the reboot must refuse with its own
+// code instead of reaching the trash-and-recreate recovery, and nothing under the storage tree may change.
+test('device admission: a container sealed before the reboot still refuses after admission passes, and the whole tree is untouched', t => {
+  const f = sealed(fixture(t));
+  const script = `const fs=require('node:fs'),path=require('node:path');const dir=process.argv[1];
+const s=require(path.join(dir,'storage-state.cjs')),c=require(path.join(dir,'storage-containers.cjs'));
+const id='00000000-0000-4000-8000-0000000000e1',image=c.imagePath('scratch',id),mount=c.mountPath('scratch');
+fs.mkdirSync(image,{recursive:true,mode:0o700});fs.mkdirSync(mount,{recursive:true,mode:0o700});
+const seal={object_id:'00000000-0000-4000-8000-0000000000aa',image:s.canonicalIdentity(image)};
+fs.writeFileSync(path.join(mount,'.pentacle-container.json'),JSON.stringify({schema:1,kind:'scratch',run_id:id,limit:c.LIMITS.scratch,seal})+'\\n',{mode:0o600});
+const file=path.join(process.env.RESEAL_TEST_FIXTURE,'fixture.json');
+fs.writeFileSync(file,JSON.stringify({...JSON.parse(fs.readFileSync(file)),device_shift:100}));
+const out={shifted:s.canonicalIdentity(image).device!==seal.image.device};
+try{s.validateInstalledAuthority();out.admission='ok';}catch(e){out.admission=e.message;}
+const present=()=>({attached:image,enumerated:1,foreign:0});
+try{c.resolveMounted('scratch',id,present);out.container='resolved';}catch(e){out.container=e.message;}
+out.image=fs.existsSync(image);out.marker=fs.existsSync(path.join(mount,'.pentacle-container.json'));
+process.stdout.write(JSON.stringify(out));`;
+  const r = spawnSync(process.execPath, ['--require', PRELOAD, '-e', script, __dirname], { encoding: 'utf8', timeout: 20000,
+    env: { PATH: process.env.PATH, NODE_PATH: process.env.NODE_PATH || '', RESEAL_TEST_FIXTURE: f.root } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { shifted: true, admission: 'ok', container: 'CONTAINER_DEVICE_RENUMBERED', image: true, marker: true });
+});
+
+test('device admission: devices that still match never probe the volume', t => {
+  const f = sealed(fixture(t));
+  assert.deepEqual(admit(f, { repeat: 3 }), ['ok', 'ok', 'ok']);
+  assert.equal(probes(f), 0);
+  assert.equal(inspectJson(f).device_admission.reason, 'NO_DEVICE_DRIFT');
+});
+
+test('device admission: every admission re-measures the volume, so a same-device remount of another volume is refused', t => {
+  let f = reboot(sealed(fixture(t)));
+  assert.deepEqual(admit(f, { repeat: 3 }), ['ok', 'ok', 'ok']); assert.equal(probes(f), 3, 'a successful measurement is never cached');
+  f = reboot(sealed(fixture(t)));
+  assert.deepEqual(admit(f, { repeat: 2, midway: { live_backing_uuid: 'ABCDEF01-0000-4000-8000-0000000000AB' } }), ['ok', 'AUTHORITY_ROOT_DRIFT'], 'the volume changed under the same st_dev');
+  assert.equal(probes(f), 2);
+  f = reboot(sealed(fixture(t)), { diskutil_fail_from: 1, diskutil_mode: 'throw' });
+  assert.deepEqual(admit(f, { repeat: 3 }), ['AUTHORITY_ROOT_DRIFT', 'AUTHORITY_ROOT_DRIFT', 'AUTHORITY_ROOT_DRIFT']); assert.equal(probes(f), 1, 'a failed probe is not retried within the process');
+});
+
+test('device admission: every unproven case refuses with the existing code and reports why', t => {
+  const cases = [
+    ['uuid mismatch', { live_backing_uuid: '20000000-0000-4000-8000-0000000000FF' }, 'VOLUME_UUID_MISMATCH'],
+    ['diskutil error', { diskutil_fail_from: 2, diskutil_mode: 'throw' }, 'PROBE_FAILED'],
+    ['diskutil timeout', { diskutil_fail_from: 2, diskutil_mode: 'timeout' }, 'PROBE_FAILED'],
+    ['malformed output', { diskutil_fail_from: 2, diskutil_mode: 'malformed' }, 'PROBE_FAILED'],
+    ['wrong mount point', { diskutil_fail_from: 2, diskutil_mode: 'wrong_mount' }, 'PROBE_FAILED'],
+    ['wrong filesystem', { diskutil_fail_from: 2, diskutil_mode: 'wrong_fs' }, 'PROBE_FAILED'],
+    ['missing uuid', { diskutil_fail_from: 2, diskutil_mode: 'no_uuid' }, 'PROBE_FAILED'],
+    ['lowercase uuid', { live_backing_uuid: 'ABCDEF01-0000-4000-8000-0000000000AB', diskutil_fail_from: 2, diskutil_mode: 'lower_uuid' }, 'PROBE_FAILED'],
+  ];
+  for (const [label, extra, reason] of cases) {
+    const f = reboot(sealed(fixture(t)), extra);
+    const readback = inspectJson(f);
+    assert.equal(readback.normal_admission, false, label); assert.equal(readback.refusal, 'AUTHORITY_ROOT_DRIFT', label);
+    assert.equal(readback.device_admission.admitted, false, label); assert.ok(readback.device_admission.reason.startsWith(reason), `${label}: ${readback.device_admission.reason}`);
+    if (!extra.diskutil_fail_from) assert.deepEqual(admit(f), ['AUTHORITY_ROOT_DRIFT'], label);
+  }
+});
+
+test('device admission: no journal, a changed field, a root off the Data volume or a tampered authority never ride on a device shift', t => {
+  let f = reboot(fixture(t));   // never resealed: nothing pins a volume
+  assert.deepEqual(admit(f), ['AUTHORITY_ROOT_DRIFT']); assert.equal(probes(f), 0, 'no journal means no probe');
+  f = reboot(sealed(fixture(t)), { foreign_root_device: true });
+  assert.deepEqual(admit(f), ['AUTHORITY_ROOT_DRIFT'], 'worktrees on another device');
+  f = reboot(sealed(fixture(t)));
+  fs.chmodSync(path.join(f.root, 'agent-workspace/worktrees'), 0o750);
+  assert.deepEqual(admit(f), ['AUTHORITY_ROOT_DRIFT'], 'mode changed');
+  f = reboot(sealed(fixture(t)));
+  const scratch = path.join(f.support, 'ScratchImages'), inode = fs.statSync(scratch).ino;
+  fs.rmdirSync(scratch); fs.mkdirSync(scratch, { mode: 0o700 }); assert.notEqual(fs.statSync(scratch).ino, inode);
+  assert.deepEqual(admit(f), ['AUTHORITY_ROOT_DRIFT'], 'inode changed');
+  f = reboot(sealed(fixture(t)));
+  const authority = JSON.parse(fs.readFileSync(f.authorityFile)); authority.roots.worktrees.device = String(BigInt(authority.roots.worktrees.device) + 1n);
+  fs.writeFileSync(f.authorityFile, bytes(authority), { mode: 0o600 });
+  assert.deepEqual(admit(f), ['AUTHORITY_RESEAL_JOURNAL_DRIFT'], 'authority no longer equals the journal after');
+});
+
+test('device admission: pending reseal artifacts and a forged non-uniform journal keep their existing refusals', t => {
+  let f = reboot(sealed(fixture(t)));
+  fs.writeFileSync(path.join(f.state, `.authority-reseal-${crypto.randomUUID()}-prepare.tmp`), '{}\n', { mode: 0o600 });
+  assert.deepEqual(admit(f), ['AUTHORITY_RESEAL_PENDING']);
+  f = fixture(t);
+  assert.equal(f.run(undefined, { RESEAL_TEST_CRASH: 'after-prepare' }).status, 91);
+  reboot(f);
+  assert.deepEqual(admit(f), ['AUTHORITY_RESEAL_PENDING']);
+  f = reboot(sealed(fixture(t)));
+  const j = JSON.parse(fs.readFileSync(journalFile(f))), proof = JSON.parse(Buffer.from(j.proof_bytes, 'base64'));
+  proof.roots.worktrees.device = String(BigInt(proof.roots.worktrees.device) + 1n);
+  const proofBytes = bytes(proof);
+  j.proof_bytes = proofBytes.toString('base64'); j.proof_sha256 = sha(proofBytes);
+  j.after = bytes({ ...JSON.parse(Buffer.from(j.before, 'base64')), roots: proof.roots }).toString('base64');
+  fs.writeFileSync(journalFile(f), bytes(j), { mode: 0o600 });
+  assert.deepEqual(admit(f), ['AUTHORITY_RESEAL_DEVICE_SET']);
+});
+
+test('device admission: a symlinked root is refused as it is today, with or without a shift', t => {
+  for (const shifted of [false, true]) {
+    const f = sealed(fixture(t)); if (shifted) reboot(f);
+    const worktrees = path.join(f.root, 'agent-workspace/worktrees'), moved = `${worktrees}-real`;
+    fs.renameSync(worktrees, moved); fs.symlinkSync(moved, worktrees);
+    // Unshifted: the invalid root is the first fault. Shifted: the device drift on an earlier root used to win; either way it refuses.
+    const [outcome] = admit(f); assert.match(outcome, shifted ? /^AUTHORITY_ROOT_(INVALID|DRIFT)$/ : /^AUTHORITY_ROOT_INVALID$/);
+  }
+});
+
+test('device admission: a device-only ticket difference has its own refusal, other drift keeps the old one', () => {
+  const { validateGitFacts } = require('./storage-worktrees.cjs');
+  const ticket = { branch: 'b', head: 'h', upstream: 'origin/b', device: '16777231', inode: '5' };
+  const facts = { branch: 'b', head: 'h', upstream: 'origin/b', device: '16777232', inode: '5', dirty: '', counts: [0, 0], remotely_contained: true };
+  assert.throws(() => validateGitFacts(ticket, facts), /^Error: WORKTREE_DEVICE_RENUMBERED$/);
+  assert.throws(() => validateGitFacts(ticket, { ...facts, inode: '6' }), /^Error: WORKTREE_IDENTITY_DRIFT$/);
+  assert.throws(() => validateGitFacts(ticket, { ...facts, device: '16777233', branch: 'other' }), /^Error: WORKTREE_IDENTITY_DRIFT$/);
+});

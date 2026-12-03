@@ -100,7 +100,7 @@ test('post-attach seal failure detaches and recoverably disposes the incomplete 
   const execute = (binary, args) => {
     calls.push([binary, args[0]]);
     if (binary.endsWith('hdiutil') && args[0] === 'create') fs.mkdirSync(imagePath('scratch', id), { recursive: true });
-    if (binary.endsWith('hdiutil') && args[0] === 'attach') fs.mkdirSync(path.join(fixedLayout().scratchMount, '.pentacle-container.json'));
+    if (binary.endsWith('hdiutil') && args[0] === 'attach') { fs.mkdirSync(path.join(fixedLayout().scratchMount, '.pentacle-container.json')); return attachAnswer('/dev/disk77', fixedLayout().scratchMount); }
     if (binary === '/usr/bin/trash') fs.rmSync(args[0], { recursive: true });
     return '';
   };
@@ -660,7 +660,7 @@ test('every container command carries a bound, and the read-only probe a much sm
   const source = fs.readFileSync(path.join(__dirname, 'storage-containers.cjs'), 'utf8');
   assert.match(source, /timeout: COMMAND_TIMEOUT_MS, \.\.\.options/, 'every container command must carry a bound');
   assert.match(source, /CONTAINER_COMMAND_TIMEOUT/, 'and a timeout must be named, not reported as a generic failure');
-  assert.equal((source.match(/timeout: PROBE_TIMEOUT_MS/g) || []).length, 2, 'both halves of the read-only probe are bounded');
+  assert.equal((source.match(/timeout: PROBE_TIMEOUT_MS/g) || []).length, 3, 'both halves of the read-only probe and the attach answer parse are bounded');
   assert.ok(/COMMAND_TIMEOUT_MS = 180000/.test(source) && /PROBE_TIMEOUT_MS = 20000/.test(source), 'the bounds are explicit');
 });
 
@@ -866,6 +866,314 @@ test('a refused attach never authorizes discarding the image, and nothing is dis
   assert.equal(fs.existsSync(fixture.image), true, 'a detach that did not take must stop the discard');
 }));
 
+test('a seal that differs from the image only by the boot-assigned device refuses and never replaces the image', () => withHome(temporary('storage-seal-renumbered'), () => {
+  // st_dev is renumbered by every reboot, so a device-only difference says nothing about whether the image
+  // was swapped. Admission now passes after a reboot, so this is the last stop before trash and recreate.
+  const containerModule = require('./storage-containers.cjs');
+  const id = '00000000-0000-4000-8000-0000000000b1';
+  const fixture = mountedFixture(null, id);
+  let inventoryProbes = 0;
+  const present = { attached: fixture.image, enumerated: 1, foreign: 0 };
+  const probe = () => { inventoryProbes += 1; return present; };
+  const marker = path.join(containerModule.mountPath('scratch'), '.pentacle-container.json');
+  const write = (patch) => fs.writeFileSync(marker, `${JSON.stringify({ schema: 1, kind: 'scratch', run_id: id, limit: containerModule.LIMITS.scratch, seal: { ...fixture.seal, image: { ...fixture.seal.image, ...patch } } })}\n`);
+  const { recoverOrCreate } = containerModule.bind(mutationCapability);
+  write({ device: String(BigInt(fixture.seal.image.device) + 1n) });
+  assert.throws(() => containerModule.resolveMounted('scratch', id, () => present), /^Error: CONTAINER_DEVICE_RENUMBERED$/);
+  const calls = [];
+  assert.throws(() => recoverOrCreate('scratch', id, (binary, args) => { calls.push(`${binary} ${args[0]}`); return ''; }, probe), /CONTAINER_DEVICE_RENUMBERED/);
+  // Zero mutations: read-only inventory (hdiutil info) is permitted and is all this path may do.
+  assert.deepEqual(calls, [], 'no attach, detach, trash or create on a device-only difference of a mounted image');
+  assert.ok(inventoryProbes > 0, 'the only hdiutil use is the read-only inventory');
+  assert.equal(fs.existsSync(fixture.image), true);
+  // Every other identity difference is unchanged: still the replaceable drift.
+  for (const patch of [{ inode: `${fixture.seal.image.inode}1` }, { uid: fixture.seal.image.uid + 1 }, { mode: 0o755 }, { canonical: `${fixture.seal.image.canonical}-x` },
+    { device: String(BigInt(fixture.seal.image.device) + 1n), inode: `${fixture.seal.image.inode}1` }]) {
+    write(patch);
+    assert.throws(() => containerModule.resolveMounted('scratch', id, () => present), /^Error: CONTAINER_IDENTITY_DRIFT$/, JSON.stringify(patch));
+  }
+}));
+
+// What `hdiutil attach -plist` answers for an attach this call made: the whole-disk node comes back with the mount.
+const attachAnswer = (device, mount) => `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>system-entities</key><array><dict><key>dev-entry</key><string>${device}</string></dict><dict><key>dev-entry</key><string>${device}s1</string><key>mount-point</key><string>${mount}</string></dict></array></dict></plist>`;
+
+// ---- Attachment ownership matrix --------------------------------------------------------------------------
+// Only the successful answer of THIS call's own `hdiutil attach -plist` grants the right to detach the node it names.
+// Inventory (hdiutil info) may verify state, never grants ownership. A successful detach consumes the right.
+// Every row asserts the exact ordered list of mutating commands (inventory reads are not mutations).
+const answerFor = (device, mount, extra = '') => `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>system-entities</key><array><dict><key>dev-entry</key><string>${device}</string></dict><dict><key>dev-entry</key><string>${device}s1</string><key>mount-point</key><string>${mount}</string></dict>${extra}</array></dict></plist>`;
+const BUSY = () => new Error('CONTAINER_COMMAND_FAILED:hdiutil:16:Resource busy');
+const TIMEOUT = () => new Error('CONTAINER_COMMAND_TIMEOUT:hdiutil:detach');
+
+// A scripted host. `attached` is what hdiutil info reports: null, or { device } for the image. `detaches` scripts each
+// detach: 'ok' (clears the attachment), 'survivor' (succeeds, but a second attachment of the image appears at disk90),
+// 'busy' (definite refusal), 'timeout' (no answer, outcome unknown), 'silent' (success that leaves it attached).
+function host(fixture, { kind = 'scratch', attached = null, answer, detaches = [], attachThrows = null, createDir = false } = {}) {
+  const containerModule = require('./storage-containers.cjs');
+  const mount = containerModule.mountPath(kind);
+  const state = { attached, calls: [], detachIndex: 0 };
+  const inventory = () => (state.attached
+    ? { attached: fixture.image, expectedAttachment: { image: fixture.image, device: state.attached.device }, enumerated: 1, foreign: 0 }
+    : { attached: null, enumerated: 0, foreign: 0 });
+  const execute = (binary, args) => {
+    const verb = binary.endsWith('hdiutil') ? args[0] : path.basename(binary);
+    state.calls.push(verb === 'detach' ? `detach ${args.at(-1)}` : verb);
+    if (verb === 'create' && createDir) fs.mkdirSync(containerModule.imagePath(kind, fixture.id || 'x'), { recursive: true });
+    if (verb === 'attach') {
+      if (attachThrows) throw attachThrows;
+      state.attached = { device: '/dev/disk77' };
+      return typeof answer === 'function' ? answer(mount) : (answer === undefined ? answerFor('/dev/disk77', mount) : answer);
+    }
+    if (verb === 'detach') {
+      const step = detaches[Math.min(state.detachIndex++, detaches.length - 1)] || 'ok';
+      if (step === 'busy') throw BUSY();
+      if (step === 'timeout') throw TIMEOUT();
+      if (step === 'silent') return '';
+      state.attached = step === 'survivor' ? { device: '/dev/disk90' } : null;
+      if (!state.attached) fs.rmSync(marker(kind), { force: true });   // the volume is gone, and its marker with it
+      return '';
+    }
+    if (verb === 'trash' || verb === 'rm') { const target = args.at(-1); if (typeof target === 'string' && target.includes('.sparsebundle')) fs.rmSync(target, { recursive: true, force: true }); }
+    return '';
+  };
+  return { execute, inventory, state, mount, muts: () => state.calls };
+}
+const marker = (kind) => path.join(require('./storage-containers.cjs').mountPath(kind), '.pentacle-container.json');
+const writeMarker = (kind, id, fixture, patch = {}, raw = null) => {
+  const containerModule = require('./storage-containers.cjs');
+  fs.writeFileSync(marker(kind), raw ?? `${JSON.stringify({ schema: 1, kind, run_id: id, limit: containerModule.LIMITS[kind], seal: { ...fixture.seal, image: { ...fixture.seal.image, ...patch } } })}\n`);
+};
+const renumberedDevice = (fixture) => ({ device: String(BigInt(fixture.seal.image.device) + 1n) });
+const ID = (n) => `00000000-0000-4000-8000-0000000000${n}`;
+
+test('ownership: an attach answer that does not name this mount and exactly one node is refused with nothing detached', () => withHome(temporary('storage-own-answers'), () => {
+  const containerModule = require('./storage-containers.cjs');
+  const { attachExisting } = containerModule.bind(mutationCapability);
+  const id = ID('c1'); const fixture = mountedFixture(null, id); fixture.id = id;
+  const mount = containerModule.mountPath('scratch');
+  const entity = (dev, point) => `<dict><key>dev-entry</key><string>${dev}</string>${point ? `<key>mount-point</key><string>${point}</string>` : ''}</dict>`;
+  const wrap = (entities) => `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>system-entities</key><array>${entities}</array></dict></plist>`;
+  const refused = {
+    empty: '', garbage: 'not a plist', 'no entities': '<?xml version="1.0"?><plist version="1.0"><dict/></plist>',
+    'partition only': wrap(entity('/dev/disk77s1', mount)), 'wrong mount': wrap(entity('/dev/disk77') + entity('/dev/disk77s1', '/Volumes/elsewhere')),
+    'duplicate mount': wrap(entity('/dev/disk77') + entity('/dev/disk77s1', mount) + entity('/dev/disk78s1', mount)), 'no mounted entity': wrap(entity('/dev/disk77') + entity('/dev/disk77s1')),
+  };
+  for (const [label, answer] of Object.entries(refused)) {
+    const rig = host(fixture, { answer });
+    assert.throws(() => attachExisting('scratch', id, rig.execute, rig.inventory), /CONTAINER_ATTACH_ANSWER_INVALID/, label);
+    assert.deepEqual(rig.muts(), ['attach'], `${label}: no detach, no trash`);
+  }
+  // The shape a real APFS image answers with: the image's whole disk, its container, and the mounted volume's slice.
+  const apfs = wrap(entity('/dev/disk6') + entity('/dev/disk6s1') + entity('/dev/disk7') + entity('/dev/disk7s1', mount));
+  const rig = host(fixture, { answer: apfs });
+  assert.equal(attachExisting('scratch', id, rig.execute, rig.inventory).mount, mount);
+  assert.deepEqual(rig.muts(), ['attach']);
+}));
+
+test('ownership: a refused or unanswered attach leaves every attachment intact, even when the first inventory missed it', () => withHome(temporary('storage-own-refused'), () => {
+  const containerModule = require('./storage-containers.cjs');
+  const { recoverOrCreate } = containerModule.bind(mutationCapability);
+  const id = ID('c2'); const fixture = mountedFixture(null, id); fixture.id = id;
+  for (const [label, thrown] of [['refused', new Error('CONTAINER_COMMAND_FAILED:hdiutil:1:Resource temporarily unavailable')], ['timed out', TIMEOUT()]]) {
+    const rig = host(fixture, { attachThrows: thrown });
+    let probes = 0;
+    const falseAbsence = () => (++probes <= 3 ? { attached: null, enumerated: 0, foreign: 0 } : { attached: fixture.image, expectedAttachment: { image: fixture.image, device: '/dev/disk90' }, enumerated: 1, foreign: 0 });
+    assert.throws(() => recoverOrCreate('scratch', id, rig.execute, falseAbsence), /CONTAINER_COMMAND/, label);
+    assert.deepEqual(rig.muts(), ['attach'], label);
+    assert.equal(fs.existsSync(fixture.image), true);
+  }
+}));
+
+test('ownership: a failure after this call attached releases that node exactly once and never follows the image to another node', () => withHome(temporary('storage-own-release'), () => {
+  const containerModule = require('./storage-containers.cjs');
+  const { attachExisting } = containerModule.bind(mutationCapability);
+  const id = ID('c3'); const fixture = mountedFixture(null, id); fixture.id = id;
+  const cases = [
+    // [label, detach script, mutations, error]
+    ['clean release', ['ok'], ['attach', 'detach /dev/disk77'], /^Error: CONTAINER_DEVICE_RENUMBERED$/],
+    ['a second attachment survives the successful detach', ['survivor'], ['attach', 'detach /dev/disk77'], /CONTAINER_ATTACH_CLEANUP_FAILED/],
+    ['busy once, still corroborated, then detaches', ['busy', 'ok'], ['attach', 'detach /dev/disk77', 'detach /dev/disk77'], /^Error: CONTAINER_DEVICE_RENUMBERED$/],
+    ['persistently busy stops at the bound', ['busy'], ['attach', ...Array(5).fill('detach /dev/disk77')], /CONTAINER_ATTACH_CLEANUP_FAILED/],
+    ['a timeout is an unknown outcome and ends mutation', ['timeout'], ['attach', 'detach /dev/disk77'], /CONTAINER_ATTACH_CLEANUP_FAILED/],
+    ['a silent success is consumed and not repeated', ['silent'], ['attach', 'detach /dev/disk77'], /CONTAINER_ATTACH_CLEANUP_FAILED/],
+  ];
+  for (const [label, detaches, expected, error] of cases) {
+    writeMarker('scratch', id, fixture, renumberedDevice(fixture));
+    const rig = host(fixture, { detaches });
+    assert.throws(() => attachExisting('scratch', id, rig.execute, rig.inventory), error, label);
+    assert.deepEqual(rig.muts(), expected, label);
+  }
+  // Busy, but inventory now shows the image at a different node: the original right is no longer corroborated.
+  writeMarker('scratch', id, fixture, renumberedDevice(fixture));
+  const rig = host(fixture, { detaches: ['busy'] });
+  const moved = (...args) => { const answer = rig.inventory(...args); return rig.state.calls.includes('detach /dev/disk77') && answer.expectedAttachment ? { ...answer, expectedAttachment: { ...answer.expectedAttachment, device: '/dev/disk90' } } : answer; };
+  assert.throws(() => attachExisting('scratch', id, rig.execute, moved), /CONTAINER_ATTACH_CLEANUP_FAILED/);
+  assert.deepEqual(rig.muts(), ['attach', 'detach /dev/disk77'], 'a different node ends mutation');
+}));
+
+test('ownership: journal recovery with a verifier releases only the node its own attach named', () => withHome(temporary('storage-own-verify'), () => {
+  const containerModule = require('./storage-containers.cjs');
+  const { recoverDiscarding } = containerModule.bind(mutationCapability);
+  const id = ID('c4'); const fixture = mountedFixture(null, id); fixture.id = id;
+  let current = fixture;
+  const run = (opts, verifyBehavior = 'ok') => {
+    const rig = host(current, opts); let verified = 0;
+    const verify = () => { verified += 1; if (verifyBehavior === 'fail') throw new Error('VERIFY_FAILED'); };
+    let thrown = null;
+    try { recoverDiscarding('scratch', id, current.seal, verify, rig.execute, rig.inventory); } catch (error) { thrown = error; }
+    return { rig, verified, thrown };
+  };
+  // The attach answer names no node, then inventory shows the image at disk90: nothing of ours to release.
+  let r = run({ answer: '' });
+  assert.match(String(r.thrown?.message), /CONTAINER_ATTACH_ANSWER_INVALID/); assert.deepEqual(r.rig.muts(), ['attach']); assert.equal(r.verified, 0); assert.equal(fs.existsSync(fixture.image), true);
+  // Our node is disk77 but inventory contradicts it (the image is at disk90): refuse to verify; D77 only, never D90.
+  r = run({ detaches: ['survivor'] });
+  r.rig.state.attached = null;
+  const contradicted = host(fixture, { detaches: ['survivor'] });
+  // Unmounted until this call attaches; then the image reads as attached at a node that is not the one the answer named.
+  const contradictedInventory = () => (contradicted.state.calls.includes('attach') ? { attached: fixture.image, expectedAttachment: { image: fixture.image, device: '/dev/disk90' }, enumerated: 1, foreign: 0 } : { attached: null, enumerated: 0, foreign: 0 });
+  let verified = 0, thrown = null;
+  try { recoverDiscarding('scratch', id, fixture.seal, () => { verified += 1; }, contradicted.execute, contradictedInventory); } catch (error) { thrown = error; }
+  assert.ok(thrown, 'identity contradiction refuses'); assert.equal(verified, 0);
+  assert.deepEqual(contradicted.muts(), ['attach', 'detach /dev/disk77']); assert.equal(fs.existsSync(fixture.image), true);
+  // Consistent: verifier success, then the proven-detached image is discarded.
+  r = run({});
+  assert.equal(r.thrown, null); assert.equal(r.verified, 1); assert.deepEqual(r.rig.muts(), ['attach', 'detach /dev/disk77', 'rm']);
+  // Verifier failure: release, keep the bytes, surface the verifier's error.
+  current = mountedFixture(null, id); current.id = id;   // the discard removed the image; seed it again
+  r = run({}, 'fail');
+  assert.match(String(r.thrown?.message), /VERIFY_FAILED/); assert.deepEqual(r.rig.muts(), ['attach', 'detach /dev/disk77']); assert.equal(fs.existsSync(fixture.image), true);
+  // A second attachment survives the successful detach: no second detach, no discard, cleanup failure reported.
+  r = run({ detaches: ['survivor'] });
+  assert.match(String(r.thrown?.message), /CONTAINER_STILL_MOUNTED|CLEANUP_FAILED/); assert.deepEqual(r.rig.muts(), ['attach', 'detach /dev/disk77']); assert.equal(fs.existsSync(fixture.image), true);
+}));
+
+test('ownership: create and State attaches refuse a node-less answer before any marker, and roll back only their own node', () => withHome(temporary('storage-own-create'), () => {
+  const containerModule = require('./storage-containers.cjs');
+  const { createImage, ensureStateImage } = containerModule.bind(mutationCapability);
+  const { fixedLayout } = require('./storage-authority.cjs');
+  const id = ID('c5');
+  const make = (answer, { sealFails = false } = {}) => {
+    const calls = []; let attached = false;
+    const execute = (binary, args) => {
+      const verb = binary.endsWith('hdiutil') ? args[0] : path.basename(binary);
+      calls.push(verb === 'detach' ? `detach ${args.at(-1)}` : verb);
+      if (verb === 'create') fs.mkdirSync(args.at(-1), { recursive: true });
+      if (verb === 'attach') { attached = true; if (sealFails) fs.mkdirSync(path.join(fixedLayout().scratchMount, '.pentacle-container.json'), { recursive: true }); return typeof answer === 'function' ? answer() : answer; }
+      if (verb === 'trash') fs.rmSync(args.at(-1), { recursive: true, force: true });
+      return '';
+    };
+    return { execute, calls };
+  };
+  let rig = make('');
+  assert.throws(() => createImage('scratch', id, rig.execute), /CONTAINER_ATTACH_ANSWER_INVALID/);
+  assert.deepEqual(rig.calls, ['create', 'attach', 'trash'], 'the node-less answer is refused; the new backing is trashed only after the unmounted proof');
+  assert.equal(fs.existsSync(marker('scratch')), false, 'no marker was written');
+  rig = make(() => answerFor('/dev/disk77', fixedLayout().scratchMount), { sealFails: true });
+  assert.throws(() => createImage('scratch', ID('c6'), rig.execute));
+  assert.deepEqual(rig.calls, ['create', 'attach', 'detach /dev/disk77', 'trash'], 'a failure after our own attach rolls back exactly our node');
+  rig = make('');
+  assert.throws(() => ensureStateImage(rig.execute), /CONTAINER_ATTACH_ANSWER_INVALID/);
+  assert.deepEqual(rig.calls, ['create', 'attach', 'trash']);
+  assert.equal(fs.existsSync(path.join(fixedLayout().state, 'authority.json')), false, 'no authority is created over an unconfirmed State mount');
+}));
+
+test('ownership: replacement after this call attached detaches its own node, trashes only after the proof, then creates', () => withHome(temporary('storage-own-replace'), () => {
+  const containerModule = require('./storage-containers.cjs');
+  const { recoverOrCreate } = containerModule.bind(mutationCapability);
+  const id = ID('c7'); const fixture = mountedFixture(null, id); fixture.id = id;
+  writeMarker('scratch', id, fixture, {}, '{"schema":1,');   // unusable marker: replaceable
+  let rig = host(fixture, { createDir: true });
+  recoverOrCreate('scratch', id, rig.execute, rig.inventory);
+  assert.deepEqual(rig.muts(), ['attach', 'detach /dev/disk77', 'trash', 'create', 'attach']);
+  // The same, but a second attachment survives the detach: nothing is trashed or created.
+  const again = ID('c8'); const second = mountedFixture(null, again); second.id = again;
+  writeMarker('scratch', again, second, {}, '{"schema":1,');
+  rig = host(second, { detaches: ['survivor'], createDir: true });
+  assert.throws(() => recoverOrCreate('scratch', again, rig.execute, rig.inventory));
+  assert.deepEqual(rig.muts(), ['attach', 'detach /dev/disk77']);
+  assert.equal(fs.existsSync(second.image), true);
+}));
+
+test('ownership: a caller releases the mount it attached by the node its own attach answered, and by nothing else', () => withHome(temporary('storage-own-caller'), () => {
+  // certified-launch and system-scratch attach evidence, verify, then release it in their own finally (scratch stands in
+  // here for the kind). The release is
+  // the node that attach named (attach, detach disk77) and only a handle returned by attachExisting may ask for it.
+  const containerModule = require('./storage-containers.cjs');
+  const { attachExisting, detachRetain } = containerModule.bind(mutationCapability);
+  const id = ID('c9'); const seeded = mountedFixture(null, id); seeded.id = id;
+  let rig = host(seeded, { createDir: true });
+  rig.state.attached = null;
+  // The image is attached only by this call: the first inventory is empty, the attach brings the mount up.
+  const inventory = () => (rig.state.attached ? { attached: seeded.image, expectedAttachment: { image: seeded.image, device: rig.state.attached.device }, enumerated: 1, foreign: 0 } : { attached: null, enumerated: 0, foreign: 0 });
+  writeMarker('scratch', id, seeded);
+  const mounted = attachExisting('scratch', id, rig.execute, inventory);
+  detachRetain('scratch', id, seeded.seal, rig.execute, inventory, mounted);
+  assert.deepEqual(rig.muts(), ['attach', 'detach /dev/disk77']);
+  // A handle this call did not get from attachExisting (a copy, or one for another run) authorizes nothing.
+  for (const forged of [{ ...mounted }, { ...mounted, image: containerModule.imagePath('scratch', ID('ca')) }, Object.freeze({ ...mounted })]) {
+    const again = host(seeded);
+    assert.throws(() => detachRetain('scratch', id, seeded.seal, again.execute, again.inventory, forged), /CONTAINER_NOT_OWN_ATTACH/);
+    assert.deepEqual(again.muts(), []);
+  }
+  // A borrowed mount at disk90 is not what the handle names: the release detaches disk77 and never touches disk90.
+  rig = host(seeded, { createDir: true, detaches: ['survivor'] });
+  writeMarker('scratch', id, seeded);
+  const handle = attachExisting('scratch', id, rig.execute, rig.inventory);
+  assert.throws(() => detachRetain('scratch', id, seeded.seal, rig.execute, rig.inventory, handle), /CONTAINER_STILL_MOUNTED|CONTAINER_IMAGE_STILL_ATTACHED|CLEANUP_FAILED/);
+  assert.deepEqual(rig.muts(), ['attach', 'detach /dev/disk77']);
+}));
+
+// ---- Borrowed mounts (attached by an earlier call or process) ---------------------------------------------------
+// After a reboot the admission lets these paths run. A mount this call did not attach is borrowed: a device-only
+// difference in its seal must leave it untouched on every path, and a consistent seal must behave exactly as at the
+// base commit (BORROWED_BASE below, recorded from 8b1116cb with the same fixtures). At the base commit the renumbered
+// recoverOrCreateBadMarker variant detaches the borrowed disk90, trashes the image and creates a new one: the hazard
+// CONTAINER_DEVICE_RENUMBERED closes.
+// A detach of anything but the borrowed disk90 is this call's own cleanup of its own attach (named differently by base and
+// candidate), so it is normalized to 'detach own'; the borrowed disk90 and every trash, rm and create are kept verbatim.
+const normalizeBorrowed = (calls) => calls.map((call) => (call.startsWith('detach ') && call !== 'detach /dev/disk90' ? 'detach own' : call));
+const BORROWED_BASE = {
+  'consistent/detachRetain': ['detach /dev/disk90'],
+  'consistent/detachAndDiscard': ['detach /dev/disk90', 'rm'],
+  'consistent/recoverDiscardingNoVerifier': ['detach /dev/disk90', 'rm'],
+  'consistent/recoverDiscardingVerifier': ['detach /dev/disk90', 'rm'],
+  'consistent/recoverOrCreateBadMarker': ['detach /dev/disk90', 'trash', 'create', 'attach'],
+  'consistent/forceDiscardFailedScratch': ['detach /dev/disk90', 'rm'],
+};
+test('borrowed mounts: no path detaches, trashes or replaces a mount this call did not attach after a device-only change, and the rest match the base commit', () => withHome(temporary('storage-borrowed'), () => {
+  const containerModule = require('./storage-containers.cjs');
+  const mutations = containerModule.bind(mutationCapability);
+  const observed = {};
+  const paths = {
+    detachRetain: (id, f, seal, rig) => mutations.detachRetain('scratch', id, seal, rig.execute, rig.inventory),
+    detachAndDiscard: (id, f, seal, rig) => mutations.detachAndDiscard('scratch', id, seal, rig.execute, rig.inventory),
+    recoverDiscardingNoVerifier: (id, f, seal, rig) => mutations.recoverDiscarding('scratch', id, seal, null, rig.execute, rig.inventory),
+    recoverDiscardingVerifier: (id, f, seal, rig) => mutations.recoverDiscarding('scratch', id, seal, () => {}, rig.execute, rig.inventory),
+    recoverOrCreateBadMarker: (id, f, seal, rig, variant) => { if (variant === 'consistent') writeMarker('scratch', id, f, {}, '{"schema":1,'); return mutations.recoverOrCreate('scratch', id, rig.execute, rig.inventory); },
+    forceDiscardFailedScratch: (id, f, seal, rig) => mutations.forceDiscardFailedScratch(id, seal, '/dev/disk90', () => true, rig.execute, rig.inventory),
+  };
+  let n = 0;
+  for (const variant of ['consistent', 'renumbered']) {
+    for (const [name, call] of Object.entries(paths)) {
+      const id = ID(`d${(n += 1).toString(16).padStart(1, '0')}`.slice(0, 2));
+      const fixture = mountedFixture(null, id); fixture.id = id;
+      let seal = fixture.seal;
+      if (variant === 'renumbered') {
+        seal = { ...fixture.seal, image: { ...fixture.seal.image, ...renumberedDevice(fixture) } };
+        writeMarker('scratch', id, fixture, renumberedDevice(fixture));
+      }
+      // The image is attached by someone else at disk90 and this call never attached it.
+      const rig = host(fixture, { attached: { device: '/dev/disk90' }, createDir: true });
+      try { call(id, fixture, seal, rig, variant); } catch { /* the refusal or failure is not the assertion */ }
+      observed[`${variant}/${name}`] = normalizeBorrowed(rig.muts());
+    }
+  }
+  for (const name of Object.keys(paths)) assert.deepEqual(observed[`renumbered/${name}`], [], `${name}: a device-only change touches nothing`);
+  const consistent = Object.fromEntries(Object.entries(observed).filter(([key]) => key.startsWith('consistent/')));
+  assert.deepEqual(consistent, BORROWED_BASE, 'consistent seals: the candidate performs exactly the base commit\'s mutations, no new grant');
+}));
+
 test('an unusable marker in any form is recognised as unusable, not as an unknown failure', () => withHome(temporary('storage-marker-forms'), () => {
   // recover-reserved raises before first_dead_at advances, so a marker state the whitelist does not
   // recognise makes every later sweep retry the same run forever. ENOENT, a truncated file, and a
@@ -929,10 +1237,10 @@ test('every broken marker shape is classified, and none escapes as an unnamed ru
   }
 }));
 
-test('an attach that fails after mounting still proves the mount gone before discarding', () => withHome(temporary('storage-attach-attempted'), () => {
-  // The flag used to be raised only AFTER hdiutil attach returned, so an attach that threw - having
-  // actually mounted the volume - looked like "never attached", and cleanup unlinked the backing
-  // store of a live mount with no detach and no proof.
+test('an attach that fails detaches nothing, and nothing is discarded before the image is proven unmounted', () => withHome(temporary('storage-attach-attempted'), () => {
+  // An attach that threw may still have mounted the volume, but it returned no device, so this call owns no
+  // attachment it can name and detaches none (an image-path search could pick someone else's). The backing store of a
+  // possibly live mount is protected the other way: read-only proof that the image is unmounted precedes any discard.
   const containerModule = require('./storage-containers.cjs');
   const { createImage } = containerModule.bind(mutationCapability);
   const { imagePath } = containerModule;
@@ -945,10 +1253,10 @@ test('an attach that fails after mounting still proves the mount gone before dis
     return '';
   };
   assert.throws(() => createImage('scratch', id, execute));
-  assert.ok(calls.some((call) => call === '/usr/bin/hdiutil detach'), 'a failed attach must still be followed by a detach attempt');
-  const detachIndex = calls.indexOf('/usr/bin/hdiutil detach');
+  assert.equal(calls.includes('/usr/bin/hdiutil detach'), false, 'a failed attach detaches nothing');
+  const attachIndex = calls.indexOf('/usr/bin/hdiutil attach');
   const trashIndex = calls.findIndex((call) => call.startsWith('/usr/bin/trash'));
-  assert.ok(trashIndex === -1 || detachIndex < trashIndex, 'nothing may be discarded before the detach attempt');
+  assert.ok(attachIndex !== -1 && (trashIndex === -1 || attachIndex < trashIndex), 'the discard only follows the read-only unmounted proof, which a real inventory supplies here');
 }));
 
 test('a seal that does not match the authoritative contract is classified, not accepted', () => withHome(temporary('storage-seal-contract'), () => {
@@ -1013,7 +1321,9 @@ test('a cleanup detach that silently did not take is not reported as clean', () 
   // a detach that returned success without taking.
   fs.writeFileSync(path.join(containerModule.mountPath('scratch'), '.pentacle-container.json'), '{"schema":1,');
   const stuck = { attached: fixture.image, enumerated: 1, foreign: 0 };
-  assert.throws(() => attachExisting('scratch', id, () => '', () => stuck), (thrown) => {
+  // The attach answers with its device; the detach it is asked for returns success without taking.
+  const execute = (binary, args) => (args[0] === 'attach' ? attachAnswer('/dev/disk77', containerModule.mountPath('scratch')) : '');
+  assert.throws(() => attachExisting('scratch', id, execute, () => stuck), (thrown) => {
     // Asserted on the OPERATOR-VISIBLE string, not the nested array: the janitor report and CLI
     // stderr carry String(error.message) and nothing else, so a detail reachable only by walking
     // .errors is a detail nobody will ever see.

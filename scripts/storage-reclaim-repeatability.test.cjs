@@ -28,7 +28,7 @@ test('failed-scratch reclaim releases mounts and reports lock and journal failur
       helpers: 0,
       detach_retry_targets: ['/dev/disk999', '/dev/disk999'],
       detach_retry_inventory_timeout_recovered: true,
-      failure_paths: ['attach-throw-after-effect', 'foreign-preserved', 'source-drift', 'mount-ambiguity', 'image-ambiguity', 'silent-cleanup', 'retry-exhaustion', 'operation-throw'],
+      failure_paths: ['attach-throw-leaves-attachments-intact', 'foreign-preserved', 'source-drift', 'mount-ambiguity', 'image-ambiguity', 'silent-cleanup', 'retry-exhaustion', 'operation-throw'],
       foreign_lock_sweep: { state: 'scratch_discarded', scratch_kept: false, lock_present: false, errors: 0, accounting: true },
       diagnostic_sweep: { non_mismatch_recorded: true, journal_mismatch_recorded: true, liveness_detach_false_failure: false },
     });

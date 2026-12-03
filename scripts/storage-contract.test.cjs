@@ -68,7 +68,7 @@ test('actual CommonJS and package surfaces expose no unbound mutation helper', (
     'storage-state.cjs': ['RECORD_LIMIT', 'SCHEMA', 'STATE_LIMIT', 'bind', 'canonicalIdentity', 'directoryBytes', 'exactSeal', 'listRecords', 'processStartMatches', 'processStartToken', 'readAuthorityState', 'readRecord', 'validateAuthorityShape', 'validateInstalledAuthority', 'validateRecord', 'validateSchedulerLock', 'validateStateLayout', 'validateUpdateCommitAuthority', 'validateUpdateSmokeAuthority'],
     'storage-containers.cjs': ['GiB', 'LIMITS', 'MiB', 'assertImageDetached', 'attachedImageAt', 'bind', 'createCapacityGuard', 'enforceCap', 'enforceImageBacking', 'exactDirectoryBytes', 'freeBytes', 'imagePath', 'mountPath', 'requireCapacity', 'requireSeal', 'resolveMounted', 'withinCap'],
     'storage-system-scratch.cjs': ['bind', 'buildOwnership', 'evaluateRecovery'],
-    'storage-authority-reseal.cjs': ['assertNormalReady', 'bind', 'inspect'],
+    'storage-authority-reseal.cjs': ['admitDeviceDrift', 'assertNormalReady', 'bind', 'inspect'],
     'storage-crash-points.cjs': ['CRASH_EXIT_STATUS', 'CRASH_POINTS', 'armedCrashPoint', 'bind', 'crashPoint'],
     'storage-gate.cjs': ['REPORT_VIEWER_CASE_PLAN', 'assertClosedHostTemporaryClasses', 'assertClosedIdbClasses', 'assertSimE2eCommandNotOverridden', 'bind', 'enumerateEvidence', 'preliminaryEvidenceDigest', 'reportViewerResultsBeforeKeyboard', 'resolveDeviceSet', 'snapshotHostTemporary', 'snapshotIdbArtifacts', 'validateCertifiedStages', 'validateEvidence', 'validateReportViewer', 'verifyCertified', 'verifyPreliminaryEvidence', 'verifyRetainedEvidence', 'withChildStage'],
     'storage-janitor.cjs': ['DAY', 'bind', 'inclusiveElapsed', 'runDecision'],

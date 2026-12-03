@@ -304,7 +304,9 @@ function fetchRemote(repository, execute = git) {
 }
 
 function validateGitFacts(ticket, facts) {
-  if (facts.branch !== ticket.branch || facts.head !== ticket.head || facts.upstream !== ticket.upstream || facts.device !== ticket.device || facts.inode !== ticket.inode) throw new Error('WORKTREE_IDENTITY_DRIFT');
+  if (facts.branch !== ticket.branch || facts.head !== ticket.head || facts.upstream !== ticket.upstream || facts.inode !== ticket.inode) throw new Error('WORKTREE_IDENTITY_DRIFT');
+  // st_dev is renumbered by every reboot: a device-only difference is its own refusal, and retireWorktreeHeld leaves the ticket as it is.
+  if (facts.device !== ticket.device) throw new Error('WORKTREE_DEVICE_RENUMBERED');
   if (facts.dirty) throw new Error('WORKTREE_DIRTY');
   if (!Array.isArray(facts.counts) || facts.counts.length !== 2 || facts.counts.some((value) => !Number.isInteger(value) || value < 0) || facts.counts[0] !== 0 || !facts.remotely_contained) throw new Error('WORKTREE_UNPUSHED_OR_DIVERGED');
   return true;
@@ -357,6 +359,7 @@ function retireWorktreeHeld(ticketId, now, authority, worktreeToken, dependencie
   const advanceTicket = dependencies.replaceRecord || replaceRecord;
   const assertTransition = dependencies.transition || require('./storage-authority.cjs').transition;
   const removeLocked = dependencies.invokeLockedRemoval || invokeLockedRemoval;
+  const listWorktrees = dependencies.parseWorktrees || parseWorktrees;
   let ticket = readTicket('tickets', ticketId);
   if (ticket.generation !== authority.generation) throw new Error('WORKTREE_GENERATION_DRIFT');
   if (ticket.state === 'registered' && (now - Date.parse(ticket.registered_at) < DAY || isCreatorAlive(ticket))) throw new Error('WORKTREE_NOT_ELIGIBLE');
@@ -378,7 +381,7 @@ function retireWorktreeHeld(ticketId, now, authority, worktreeToken, dependencie
   try {
     const repository = fixedLayout().repositories[ticket.main_repo_id];
     const expected = path.join(fixedLayout().worktrees, ticket.basename);
-    const registered = parseWorktrees(repository).filter((record) => record.resolved === expected);
+    const registered = listWorktrees(repository).filter((record) => record.resolved === expected);
     if (registered.length > 1) throw new Error('WORKTREE_CARDINALITY');
     if (!registered.length) {
       if (fs.existsSync(expected)) throw new Error('WORKTREE_REMOVAL_AMBIGUOUS');
@@ -403,6 +406,7 @@ function retireWorktreeHeld(ticketId, now, authority, worktreeToken, dependencie
     }
   }
   catch (error) {
+    if (error.message === 'WORKTREE_DEVICE_RENUMBERED') throw error;
     assertTransition('ticket', ticket.state, 'blocked');
     advanceTicket('tickets', ticketId, ticket.revision, { ...ticket, state: 'blocked', revision: ticket.revision + 1, blocked_reason: String(error.message || error) });
     throw error;
