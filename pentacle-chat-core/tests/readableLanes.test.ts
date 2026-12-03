@@ -174,3 +174,12 @@ test('queued-only sentence appears without moving backlog, while blocked/questio
   for (const state of ['working', 'review'] as const) assert.equal(readableSentence({ ...member, external: [...member.external!, external(state)] }), 'Lead status.');
   assert.equal(readableSentence({ ...member, external: [] }), 'Lead status.');
 });
+
+test('item section In progress requires a projected lead, preserving active work and questions', () => {
+  const base: WorkLaneMember = { spec_id: 'sample', status: 'in_progress', lead_seat: null };
+  const lead = { stream_id: 'sample:lead', host: 'sample', provider: null, activity: 'idle' as const, eta_at: null, active_step: null };
+  assert.equal(readable.readableItemKind(base), 'next');
+  assert.equal(readable.readableItemKind({ ...base, status: 'needs_qa' }), 'next');
+  assert.equal(readable.readableItemKind({ ...base, status: 'analysis', lead_seat: lead }), 'in_progress');
+  assert.equal(readable.readableItemKind({ ...base, seats: [seat('working')] }), 'working');
+});

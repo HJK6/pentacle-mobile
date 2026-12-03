@@ -6,7 +6,7 @@ import {
 } from 'pentacle-chat-core';
 import {
   formatLaneCardProgress, formatLaneFreshness, formatWorkLaneEstimate,
-  laneCardStateLabel, selectLaneCardViewModels,
+  laneCardStateLabel, laneDisplayWord, selectLaneCardViewModels,
 } from '../src/services/workLanes';
 import * as questionSelectors from '../src/components/questions/questionSelectors';
 import { selectPendingQuestionCount, selectQuestionDeck } from '../src/components/questions/questionSelectors';
@@ -112,7 +112,6 @@ describe('one lane model for list and map', () => {
       const lane = { ...base(), state_reason: 'members_working', stale: false, lead };
       const model = selectLaneCardViewModels(stateFor([lane]), NOW)[0];
       expect(model.stateLabel).toBe('IN PROGRESS');
-      expect(model.presenceLabel).toBe(kind === 'absent' ? 'no lead' : 'offline');
       expect(model.lane.lead).toEqual(lead);
       expect(model.tap).toEqual(selectLaneCardViewModels(stateFor([base()]), NOW)[0].tap);
     },
@@ -161,7 +160,6 @@ describe('one lane model for list and map', () => {
     const models = selectLaneCardViewModels(stateFor(lanes), NOW);
     expect(models.map((model) => model.lane.lane_id)).toEqual(lanes.map((lane) => lane.lane_id));
     expect(models[0]).toMatchObject({ membersTotal: 32, total: 2, completed: 1, freshnessLabel: '2m ago', leadHost: 'fixture-host' });
-    expect(models[1].presenceLabel).toBe('no lead');
     expect(formatLaneFreshness('bad-date', NOW)).toBe('—');
     expect(formatLaneFreshness(new Date(NOW + 1000).toISOString(), NOW)).toBe('Just now');
   });
@@ -267,6 +265,7 @@ test('foundation lane words reflect stored state independent of lead health', ()
   ] as const) {
     const lane = { ...base(), state, parked, state_reason: 'lead_lost', lead: null } as WorkLane;
     expect(laneCardStateLabel(lane)).toBe(expected);
+    expect(laneDisplayWord(lane).toUpperCase()).toBe(expected);
   }
 });
 

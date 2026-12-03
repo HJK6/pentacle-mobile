@@ -87,8 +87,8 @@ test('item kind: every overlapping pair resolves by the ordered rules', () => {
     [m({ status: 'completed', seats: [seat] }), 'done'],
     [m({ status: 'in_progress', seats: [seat], open_questions: q }), 'needs'],
     [m({ status: 'ready_for_dev', seats: [seat] }), 'working'],
-    [m({ status: 'in_progress', seats: [{ ...seat, activity: 'idle' }] }), 'in_progress'],
-    [m({ status: 'needs_qa' }), 'in_progress'],
+    [m({ status: 'in_progress', seats: [{ ...seat, activity: 'idle' }] }), 'next'],
+    [m({ status: 'needs_qa' }), 'next'],
     [m({ status: 'blocked' }), 'blocked'],
     [m({ status: 'analysis' }), 'next'],
     [m({ status: 'backlog' }), 'later'],
@@ -98,7 +98,7 @@ test('item kind: every overlapping pair resolves by the ordered rules', () => {
   for (const [member, kind] of cases) assert.equal(readableItemKind(member), kind, JSON.stringify(member));
   const order = readableItemOrder([m({ spec_id: 'b', status: 'blocked' }), m({ spec_id: 'w', status: 'ready_for_dev', seats: [seat] }),
     m({ spec_id: 'n', status: 'in_progress', open_questions: q }), m({ spec_id: 'dep', status: 'deprecated' }), m({ spec_id: 'p', status: 'in_progress' })]);
-  assert.deepEqual(order.map(x => x.member.spec_id), ['n', 'w', 'p', 'b']);
+  assert.deepEqual(order.map(x => x.member.spec_id), ['n', 'w', 'b', 'p']);
 });
 
 test('stop state word: seven ordered rules', () => {

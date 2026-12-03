@@ -12,7 +12,7 @@ import MachineSigil from '../MachineSigil';
 import Starfield from '../Starfield';
 import QuestionDeckCard from '../questions/QuestionDeckCard';
 import { laneQuestionCardStore } from '../questions/questionCardStore';
-import { laneNeedsYou, laneWorking, type LaneCardViewModel } from '../../services/workLanes';
+import { laneDisplayWord, laneNeedsYou, laneWorking, type LaneCardViewModel } from '../../services/workLanes';
 import { useVoiceSurface } from '../../services/voicePresentation';
 import { body, Icon, label, LaneMark, LeafLoading, LeafText, mono, p } from './LaneAtoms';
 import LanesConstellation, { type ConstellationNode } from './LanesConstellation';
@@ -29,7 +29,6 @@ type Motion = { phase: Animated.Value; moving: boolean };
 const titleStyle = { ...body, color: p.text, fontFamily: Fonts.rajdhani.bold, fontSize: 16 };
 const stageLabels: Record<string, string> = { analysis: 'Analysis', in_progress: 'Ready', needs_qa: 'Needs QA', blocked: 'Blocked', backlog: 'Backlog', ready_for_dev: 'Ready for dev', completed: 'Done', deprecated: 'Deprecated' };
 const itemStage = (member: WorkLaneMember) => member.lead_seat ? 'In progress' : stageLabels[member.status ?? ''];
-const laneWord = (lane: WorkLane) => lane.state === 'active' ? 'In progress' : lane.state === 'paused' && lane.parked ? 'Parked' : lane.state === 'paused' ? 'Paused' : lane.state === 'blocked' ? 'Blocked' : 'Done';
 const memberTitle = (member: WorkLaneMember) => member.title || member.spec_id;
 const hasQuestion = (member: WorkLaneMember) => (member.open_questions?.count ?? 0) > 0;
 const ago = (at: string | null | undefined) => { const age = readableAge(at); return age ? `${age} ago` : null; };
@@ -78,6 +77,7 @@ function ItemRow({ member, small = false, pulse, first, onPress }: { member: Wor
         <Text numberOfLines={2} style={{ flex: 1, fontFamily: small ? Fonts.rajdhani.medium : Fonts.rajdhani.bold, fontSize: small ? 14.5 : 15.5, lineHeight: 19, color: small ? p.dim : p.text }}>{memberTitle(member)}</Text>
         {right ? <Text style={{ ...mono, letterSpacing: 0.6 }}>{right}</Text> : null}
       </View>
+      {itemStage(member) ? <Text testID={`spec-stage-${member.spec_id}`} style={{ ...mono, marginTop: 3 }}>{itemStage(member)}</Text> : null}
       {sentence ? <Text style={{ ...body, marginTop: 3, color: yellowKind(kind) ? p.yellow : p.dim }}>{sentence}</Text> : null}
     </View>
   </Pressable>;
@@ -145,7 +145,7 @@ function LaneCard({ model, cls, spark, expanded, first, onToggle, onOpen, questi
           <View style={{ flex: 1 }} />
           {age ? <Text style={{ ...mono, letterSpacing: 0.6, color: cls === 'working' ? p.green : p.muted }}>{age}</Text> : null}
         </View>
-        <Text testID={`lane-state-${lane.lane_id}`} style={{ ...mono, marginTop: 4 }}>{laneWord(lane)}</Text>
+        <Text testID={`lane-state-${lane.lane_id}`} style={{ ...mono, marginTop: 4 }}>{laneDisplayWord(lane)}</Text>
         <GoalDots dots={dots.dots} more={dots.more} testID={`lane-dots-${lane.lane_id}`} />
         {lead.length ? lead.map(line) : goalLoadState ? <Text testID={`lane-goals-state-${lane.lane_id}`} style={{ ...body, color: p.muted, marginTop: 7 }}>{goalLoadState}</Text> : null}
         {!quiet && !(missingGoals && !projection) && more > 0 ? <Text style={{ ...mono, marginTop: 8 }}>+{more} more in progress</Text> : null}
@@ -250,7 +250,7 @@ function LaneScreen({ model, data, show, connected, active, rise, onOpen, onBack
   const lead = new Set(data ? readableLeadGoals(lane, data.road).map(s => goalKey(s.goal.goal_id)) : []);
   const age = lane.parked && readableDay(lane.parked.at) ? `parked ${readableDay(lane.parked.at)}` : lane.state === 'paused'
     ? ['paused', readableAge(lane.state_at)].filter(Boolean).join(' · ') : ago(lane.progress_at);
-  const sub = [laneWord(lane), readableLaneWord(lane), age].filter(Boolean).join(' · ');
+  const sub = [laneDisplayWord(lane), readableLaneWord(lane), age].filter(Boolean).join(' · ');
   const goalMembers = (goalId: string | null) => members.filter(m => (m.goal_id ?? null) === goalId);
   return <>
     <Header hero={<LaneMark lane={lane} quiet={quietClass(cls)} size={34} />} title={lane.title} sub={sub} subTone={cls === 'working' ? p.green : undefined} onBack={onBack} onClose={onClose} onHero={onHero} heroHidden={heroHidden} />
@@ -358,7 +358,7 @@ function ParkedRow({ lane, first, onOpen }: { lane: WorkLane; first: boolean; on
     <View ref={mark} collapsable={false}><LaneMark lane={lane} quiet size={36} /></View>
     <View style={{ flex: 1, minWidth: 0 }}>
       <Text style={{ ...titleStyle, fontSize: 18 }}>{lane.title}</Text>
-      <Text style={{ ...mono, marginTop: 4 }}>{laneWord(lane)}</Text>
+      <Text style={{ ...mono, marginTop: 4 }}>{laneDisplayWord(lane)}</Text>
       {lane.parked?.reason ? <Text style={{ ...body, marginTop: 4 }}>{lane.parked.reason}</Text> : null}
       {facts ? <Text style={{ ...mono, marginTop: 8 }}>{facts}</Text> : null}
     </View>

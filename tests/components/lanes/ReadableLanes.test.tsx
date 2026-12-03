@@ -346,6 +346,7 @@ test.each([
   await act(async () => {});
   const row = view.queryByTestId('spec-row-spec_sample__flow_1');
   if (!row && status === 'completed') fireEvent.press(view.getByTestId('goal-done-open'));
+  expect(within(view.getByTestId('spec-row-spec_sample__flow_1')).getByText(expected)).toBeTruthy();
   fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_1'));
   expect(within(view.getByTestId('readable-spec')).getByText(expected)).toBeTruthy();
 });

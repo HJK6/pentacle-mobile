@@ -108,14 +108,16 @@ export type LaneCardViewModel = {
   lastUpdateText: string | null;
   freshnessLabel: string;
   leadHost: string | null;
-  presenceLabel: string;
   indexSnapshotAt: string | null;
 };
 
+export function laneDisplayWord(lane: Pick<WorkLane, 'state' | 'parked'>): string {
+  if (lane.state === 'paused' && lane.parked) return 'Parked';
+  return { active: 'In progress', paused: 'Paused', blocked: 'Blocked', done: 'Done' }[lane.state];
+}
+
 export function laneCardStateLabel(lane: WorkLane): string {
-  if (lane.state === 'paused' && lane.parked) return 'PARKED';
-  if (lane.state === 'active') return 'IN PROGRESS';
-  return laneStateLabel(lane.state);
+  return laneDisplayWord(lane).toUpperCase();
 }
 
 function formatHours(hours: number): string {
@@ -192,7 +194,6 @@ export function selectLaneCardViewModels(state: PentacleStreamState, now = Date.
     const lastUpdate = lane.last_update ? updates.get(lane.last_update.update_id) : undefined;
     const lastUpdateText = lastUpdate?.lane_id === lane.lane_id && lastUpdate.summary
       ? lastUpdate.summary : lane.last_update ? `${lane.last_update.kind} · ${lane.last_update.ts}` : null;
-    const presence = lane.lead?.presence;
     return {
       lane,
       tap: resolveWorkLaneTap(lane),
@@ -214,7 +215,6 @@ export function selectLaneCardViewModels(state: PentacleStreamState, now = Date.
       lastUpdateText,
       freshnessLabel: formatLaneFreshness(lane.freshness_at ?? lane.updated_at, now),
       leadHost: lane.lead?.stream_id.split(':')[0] || null,
-      presenceLabel: !presence ? 'no lead' : !presence.online ? 'offline' : presence.working ? 'working' : 'idle',
       indexSnapshotAt: index?.available === false ? index.snapshot_at ?? '' : null,
     };
   });
