@@ -2192,7 +2192,8 @@ function armPendingRequestTimeout(requestId: string, pending: PendingRequest) {
     }
     const settled = settlePendingRequest(requestId);
     settled?.reject(new Error('Pentacle command timed out'));
-    if (sendStillPending) return;
+    // The background question read leaves socket liveness to the watchdog.
+    if (sendStillPending || pending.requestPrefix === 'prompt-list') return;
     if (pending.socket.readyState === WebSocket.OPEN) {
       closeSocketAfterCommandTimeout(pending.generation, pending.socket);
     }

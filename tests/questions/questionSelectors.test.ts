@@ -278,10 +278,12 @@ describe('selectPendingQuestionCount (C2)', () => {
   });
 });
 
-
 test('a snoozed durable question leaves each mobile count and returns when the device clock reaches it', () => {
   const notice = durableQuestion(SESSION_B, 'scheduled');
-  const owner = session(SESSION_B, 'Review', { question: legacyQuestion({ question_id: notice.question.question_id }) });
+  const owner = {
+    ...session(SESSION_B, 'Review', { question: legacyQuestion({ question_id: notice.question.question_id }) }),
+    draft: '', pending: false, working: false,
+  };
   const end = Date.parse('2026-12-04T09:00:00Z');
   const state = baseState({
     sessions: [owner],
