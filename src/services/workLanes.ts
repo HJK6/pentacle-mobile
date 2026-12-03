@@ -22,17 +22,13 @@ export type LaneViewModel = {
   eta: string;
 };
 
-const STATE_LABELS: Record<WorkLaneState, string> = {
-  active: 'ACTIVE', paused: 'PAUSED', blocked: 'BLOCKED', done: 'DONE',
-};
-
 export function laneStateLabel(state: WorkLaneState): string {
-  return STATE_LABELS[state];
+  return laneDisplayWord({ state }).toUpperCase();
 }
 
 /** Daemon `eta_stale` wins over the shared formatter's `late Xm`; blocked lanes read `Blocked`. */
 export function formatLaneEtaState(lane: WorkLane, now: number): string {
-  if (lane.state === 'blocked') return 'Blocked';
+  if (lane.state === 'blocked') return laneDisplayWord(lane);
   const lead = lane.lead;
   if (lead?.eta_stale) return 'ETA stale';
   return formatLaneEta({ eta_at: lead?.status_card.eta_at, eta_set_at: lead?.status_card.eta_set_at, now });

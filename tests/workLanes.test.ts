@@ -50,7 +50,7 @@ describe('formatLaneEtaState', () => {
 
 test('state labels are only the three header states', () => {
   expect(['active', 'paused', 'blocked'].map((state) => laneStateLabel(state as WorkLane['state'])))
-    .toEqual(['ACTIVE', 'PAUSED', 'BLOCKED']);
+    .toEqual(['IN PROGRESS', 'PAUSED', 'BLOCKED']);
 });
 
 test('lead status card adapts to the shared status-card shape', () => {
