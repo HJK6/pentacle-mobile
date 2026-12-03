@@ -14,11 +14,11 @@ const lane = (extra: Partial<WorkLane> = {}) => ({ lane_id: 'l', state: 'active'
 const ids = (stops: RoadStop[]) => stops.map(s => s.goal.goal_id ?? 'default');
 const seat = { stream_id: 's', role: null, host: null, visibility: null, activity: 'working' as const, last_activity: null };
 
-test('goal order: rank, ties by title, default goal last; letters pair by sent index before sorting', () => {
+test('goal order follows sent order without positions and keeps the default goal last', () => {
   const item = lane({ goals: [g('b', 2), g('z', 1), g('a', 2)], goal_classes: 'wmqm', default_goal: { state: 'in_progress', done: 0, total: 2 } });
   const road = readableRoad(item, { legacy: true });
-  assert.deepEqual(ids(road), ['z', 'a', 'b', 'default']);
-  assert.deepEqual(road.map(s => s.goalClass), ['moving', 'queued', 'working', 'moving']);
+  assert.deepEqual(ids(road), ['b', 'z', 'a', 'default']);
+  assert.deepEqual(road.map(s => s.goalClass), ['working', 'moving', 'queued', 'moving']);
 });
 
 test('numbers count unfinished goals and done goals carry none', () => {

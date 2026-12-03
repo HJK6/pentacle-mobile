@@ -1,6 +1,6 @@
 # Questions card and overlay
 
-The Assistant header `?` toggles the embedded `QuestionDeckCard` as the newest transcript item directly above the composer. It shows only the pending count and has no selected styling. At zero pending, tapping it does nothing.
+The Assistant header `?` toggles the embedded `QuestionDeckCard` as the newest transcript item directly above the composer. It shows only the pending count and has no selected styling. When a question is snoozed, the header button opens the Questions screen, which includes the Later group.
 
 The card shares the page body, dots, footer, draft model and submission function with the `/pentacle/questions` overlay, retained for notification deep links and other callers: every open durable question
 (the assistant's and every session's) one per page, with partial submit. It replaces the Unified tab's
@@ -25,6 +25,16 @@ A source lane lead match takes precedence over an inline member seat match. A ma
 uses its lane icon in the question accent ring. With no match, complete inventories and the
 assistant resolve to none; capped member/seat data resolves to unknown. Both fall back to
 SourceMark without extra fetching. Other session transcripts do not embed this card.
+
+## Later
+
+A durable card offers **Later** when the daemon includes `snoozed_until`.
+Presets run from one hour to 30 days. **Something else** sends a message to
+the assistant chat and confirms delivery there. Snoozed questions are absent
+from pending counts and inline cards. The Questions screen shows them under
+**Later · N**, with their local return time, **Bring back now** and the usual
+answer actions. A recorded snooze clears that card's presentation history so
+its return can present it again after an app relaunch.
 
 ## Files
 

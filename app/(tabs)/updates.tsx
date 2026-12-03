@@ -11,7 +11,7 @@ import StatusSurface from '../../src/components/status/StatusSurface';
 import { selectOpenLanes, selectStatusUpdates } from '../../src/components/status/statusSelectors';
 import { ASSISTANT_STREAM_ID } from '../../src/services/assistantIdentity';
 import {
-  getPentacleStreamState, registerFocusedPentacleStream, requestStreamEvents, selectStreamEventsLoadState,
+  getPentacleStreamState, listNotifications, NOTIFICATION_BACKFILL_LIMIT, registerFocusedPentacleStream, requestStreamEvents, selectStreamEventsLoadState,
   selectStreamSlice, usePentacleStreamSelectorWhen,
 } from '../../src/services/pentacleStream';
 import { performChatOpenNavigation } from '../../src/services/chatOpenNavigation';
@@ -47,6 +47,12 @@ export default function UpdatesScreen() {
     const release = registerFocusedPentacleStream(ASSISTANT_STREAM_ID);
     return () => { clearInterval(timer); release(); };
   }, [isFocused]);
+
+  useEffect(() => {
+    if (isFocused && state.connected) {
+      void listNotifications({ limit: NOTIFICATION_BACKFILL_LIMIT }).catch(() => undefined);
+    }
+  }, [isFocused, state.connected]);
 
   // One revalidation on each focused connection; the existing transport coalesces
   // in-flight requests and owns retained history. Clock ticks never trigger I/O.

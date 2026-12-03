@@ -174,3 +174,104 @@ test('lane card filters the existing deck and keeps its draft isolated across re
   expect(screen.getByTestId('questions-submit-label')).toHaveTextContent('Send all answers');
   expect(questionCardStore.getSnapshot().shown).toBe(false);
 });
+
+const snoozesThrough = '2099-12-04T09:00:00Z';
+
+function snoozable(id: string, until: string | null) {
+  const record = durableQuestion(SESSION_B, id);
+  return { ...record, question: { ...record.question!, snoozed_until: until } };
+}
+
+test('Later is available for the displayed capable durable mobile question', async () => {
+  mockState = baseState({ sessions: [session(SESSION_B, 'Review')], notifications: [
+    durableQuestion(SESSION_B, 'old'), snoozable('current', null),
+  ] });
+  mockActions.snoozePrompt = jest.fn().mockResolvedValue(true);
+  const now = 1_800_000_000_000;
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    render(<QuestionDeckCard />);
+    expect(screen.queryByTestId('question-later')).toBeNull();
+    await press('questions-next');
+    await press('question-later');
+    for (const label of ['1 hour', '4 hours', '1 day', '3 days', '1 week', '30 days', 'Something else']) {
+      expect(screen.getByText(label)).toBeTruthy();
+    }
+    fireEvent.press(screen.getByText('30 days'));
+    await act(flush);
+    expect(mockActions.snoozePrompt).toHaveBeenCalledWith('q-current', new Date(now + 30 * 86_400_000).toISOString());
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('mobile Questions puts snoozed cards only in its collapsed Later group', async () => {
+  const end = new Date(1_800_000_000_000).toISOString();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.parse(end));
+  mockState = baseState({ sessions: [session(SESSION_B, 'Review')], notifications: [
+    snoozable('held', snoozesThrough), snoozable('due', end),
+  ] });
+  mockActions.snoozePrompt = jest.fn().mockResolvedValue(true);
+  try {
+    render(<QuestionDeckCard />);
+    expect(screen.getByTestId('questions-counter')).toHaveTextContent('QUESTION 1 / 1');
+    expect(screen.getByText('Later · 1')).toBeTruthy();
+    expect(screen.queryByText('Bring back now')).toBeNull();
+    fireEvent.press(screen.getByText('Later · 1'));
+    expect(screen.getByText(new Date(snoozesThrough).toLocaleString())).toBeTruthy();
+    fireEvent.press(screen.getByText('Bring back now'));
+    await act(flush);
+    expect(mockActions.snoozePrompt).toHaveBeenCalledWith('q-held', null);
+
+    act(() => {
+      mockState = { ...mockState, notifications: [snoozable('held', null), snoozable('due', end)] };
+      notify();
+    });
+    expect(screen.getByTestId('questions-counter')).toHaveTextContent(/QUESTION [12] \/ 2/);
+    expect(screen.queryByText('Later · 1')).toBeNull();
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('mobile Something else sends to the assistant and retries the same optimistic message', async () => {
+  mockState = baseState({ sessions: [session(SESSION_B, 'Review')], notifications: [snoozable('review', null)] });
+  mockActions.snoozePrompt = jest.fn();
+  mockActions.appendOptimisticUserMessage = jest.fn(() => 'later-message');
+  mockActions.markOptimisticFailed = jest.fn();
+  mockActions.sendMessage = jest.fn().mockRejectedValue(new Error('Send failed'));
+  mockActions.retryOptimisticSend = jest.fn().mockResolvedValue(true);
+  render(<QuestionDeckCard />);
+  await press('question-later');
+  fireEvent.press(screen.getByText('Something else'));
+  fireEvent.changeText(screen.getByLabelText('When should this question return?'), 'After the next review');
+  fireEvent.press(screen.getByText('Send to front desk'));
+  await act(flush);
+  const title = mockState.notifications[0].title;
+  expect(mockActions.sendMessage).toHaveBeenCalledTimes(1);
+  expect(mockActions.sendMessage).toHaveBeenCalledWith({
+    streamId: 'home:assistant',
+    text: `Later for question q-review "${title}": After the next review`,
+    optimisticId: 'later-message',
+  });
+  expect(mockActions.snoozePrompt).not.toHaveBeenCalled();
+  expect(screen.getByText('Send failed')).toBeTruthy();
+  fireEvent.press(screen.getByText('Retry'));
+  await act(flush);
+  expect(mockActions.retryOptimisticSend).toHaveBeenCalledWith('later-message');
+  expect(mockActions.sendMessage).toHaveBeenCalledTimes(1);
+  expect(screen.getByText('Message sent')).toBeTruthy();
+  expect(screen.getByTestId('questions-counter')).toHaveTextContent('QUESTION 1 / 1');
+});
+
+test('a mobile Later card answers through the ordinary durable prompt route', async () => {
+  mockState = baseState({ sessions: [session(SESSION_B, 'Review')], notifications: [snoozable('answer', snoozesThrough)] });
+  render(<QuestionDeckCard />);
+  expect(screen.getByText('No questions waiting')).toBeTruthy();
+  fireEvent.press(screen.getByText('Later · 1'));
+  fireEvent.press(screen.getByText('Open card'));
+  await press('smart-question-option-1');
+  await press('smart-question-submit');
+  expect(mockActions.answerPrompt).toHaveBeenCalledWith(expect.objectContaining({ questionId: 'q-answer' }));
+  expect(screen.queryByText('Later · 1')).toBeNull();
+});
