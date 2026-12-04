@@ -1,0 +1,95 @@
+jest.mock('../../../src/services/pentacleStream', () => ({ requestWorkLaneShow: jest.fn() }));
+import { act, renderHook } from '@testing-library/react-native';
+import { readableRoad, type WorkLane, type WorkLaneShow } from 'pentacle-chat-core';
+import { lanesRoadmapFixture } from '../../../src/harness/lanesRoadmapFixture';
+import { useLiveGoalRoad } from '../../../src/components/lanes/useLiveGoalRoad';
+
+const settle = () => act(async () => {});
+const revision = 'a'.repeat(64);
+function fixture() {
+  const f = lanesRoadmapFixture('views', Date.parse('2026-11-14T18:00:00Z'));
+  const listed = structuredClone(f.inventory.lanes[0]);
+  const show = structuredClone(f.shows[listed.lane_id]);
+  listed.detail_revision = revision;
+  show.detail_revision = revision;
+  show.projection!.detail_revision = revision;
+  return { listed, show, detail: show.projection! };
+}
+const working = (road: ReturnType<typeof readableRoad>) => road.filter(s => s.goalClass === 'working').map(s => s.goal.goal_id);
+
+test('matches activity to goal identity, including an aligned goal outside the preview', async () => {
+  const { listed, show, detail } = fixture();
+  const goals = detail.goals!;
+  const target = goals[8];
+  const next = structuredClone(listed);
+  next.goal_road = 'q'.repeat(8) + 'w' + 'q'.repeat(goals.length - 9);
+  next.goal_classes = 'q'.repeat(next.goals!.length) + '-';
+  const read = jest.fn(async () => show);
+  const { result } = renderHook(() => useLiveGoalRoad(next, detail, true, read));
+  await settle();
+  expect(working(result.current(readableRoad(detail)))).toEqual([target.goal_id]);
+});
+
+test('ignores a late detail reply after a newer inventory and suspends during reconnect', async () => {
+  const { listed, show, detail } = fixture();
+  let resolveOld!: (value: WorkLaneShow) => void;
+  let resolveReconnect!: (value: WorkLaneShow) => void;
+  const read = jest.fn().mockImplementationOnce(() => new Promise<WorkLaneShow>(r => { resolveOld = r; }))
+    .mockImplementationOnce(() => new Promise<WorkLaneShow>(r => { resolveReconnect = r; }));
+  const idle = structuredClone(listed);
+  idle.goal_classes = idle.goal_classes!.replace('w', 'm');
+  idle.goal_road = idle.goal_road!.replace('w', 'm');
+  const { result, rerender } = renderHook(({ lane, connected }: { lane: WorkLane; connected: boolean }) => useLiveGoalRoad(lane, detail, connected, read),
+    { initialProps: { lane: listed, connected: true } });
+  const unknown = structuredClone(listed);
+  delete unknown.goal_classes;
+  delete unknown.goal_road;
+  rerender({ lane: unknown, connected: true });
+  rerender({ lane: idle, connected: true });
+  await settle();
+  await act(async () => { resolveOld(show); });
+  expect(working(result.current(readableRoad(detail)))).toEqual([]);
+  rerender({ lane: idle, connected: false });
+  expect(working(result.current(readableRoad(detail)))).toEqual([]);
+  rerender({ lane: idle, connected: true });
+  expect(working(result.current(readableRoad(detail)))).toEqual([]);
+  await act(async () => { resolveReconnect(show); });
+  expect(working(result.current(readableRoad(detail)))).toEqual(working(readableRoad(detail)));
+  expect(working(result.current(readableRoad(detail))).length).toBeGreaterThan(0);
+});
+
+
+test('work moves between two goals without changing road order or counts', async () => {
+  const { listed, detail, show } = fixture();
+  const first = detail.goals![2], second = detail.goals![3];
+  const initial = structuredClone(listed);
+  initial.goal_classes = initial.goal_classes!.replace('w', 'm');
+  const letters = [...initial.goal_classes!];
+  letters[2] = 'w'; letters[3] = 'm';
+  initial.goal_classes = letters.join('');
+  const read = jest.fn(async () => show);
+  const { result, rerender } = renderHook(({ lane }: { lane: WorkLane }) => useLiveGoalRoad(lane, detail, true, read), { initialProps: { lane: initial } });
+  const before = result.current(readableRoad(detail));
+  expect(working(before)).toEqual([first.goal_id]);
+  const next = structuredClone(initial);
+  const changed = [...next.goal_classes!]; changed[2] = 'm'; changed[3] = 'w'; next.goal_classes = changed.join('');
+  rerender({ lane: next });
+  await settle();
+  const after = result.current(readableRoad(detail));
+  expect(working(after)).toEqual([second.goal_id]);
+  expect(after.map(s => [s.goal.goal_id, s.goal.done, s.goal.total])).toEqual(before.map(s => [s.goal.goal_id, s.goal.done, s.goal.total]));
+});
+
+test('legacy lifecycle state alone is not evidence that a goal is idle', () => {
+  const { listed, detail, show } = fixture();
+  delete listed.goal_classes;
+  delete listed.goal_road;
+  delete detail.goal_classes;
+  delete detail.goal_road;
+  for (const goal of detail.goals ?? []) {
+    delete goal.working; delete goal.moving; delete goal.blocked;
+  }
+  const { result } = renderHook(() => useLiveGoalRoad(listed, detail, true, async () => show));
+  const goal = result.current(readableRoad(detail)).find(s => s.goal.goal_id === detail.goals![2].goal_id);
+  expect(goal?.activityVerified).toBe(false);
+});
