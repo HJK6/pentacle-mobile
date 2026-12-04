@@ -4,6 +4,7 @@ import { readableRoad, type WorkLane, type WorkLaneShow } from 'pentacle-chat-co
 import { lanesRoadmapFixture } from '../../../src/harness/lanesRoadmapFixture';
 import { useLiveGoalRoad } from '../../../src/components/lanes/useLiveGoalRoad';
 
+// Synthetic Jest hook journeys; controlled replies exercise activity identity and freshness without a live transport.
 const settle = () => act(async () => {});
 const revision = 'a'.repeat(64);
 function fixture() {
@@ -92,4 +93,37 @@ test('legacy lifecycle state alone is not evidence that a goal is idle', () => {
   const { result } = renderHook(() => useLiveGoalRoad(listed, detail, true, async () => show));
   const goal = result.current(readableRoad(detail)).find(s => s.goal.goal_id === detail.goals![2].goal_id);
   expect(goal?.activityVerified).toBe(false);
+});
+
+test('a goal becoming queued regains its correct next position', () => {
+  const { listed, detail, show } = fixture();
+  const next = structuredClone(listed);
+  next.goal_classes = next.goal_classes!.replace('w', 'q');
+  next.goal_road = next.goal_road!.replace('w', 'q');
+  const { result } = renderHook(() => useLiveGoalRoad(next, detail, true, async () => show));
+  const goal = result.current(readableRoad(detail)).find(s => s.goal.goal_id === detail.goals![2].goal_id);
+  expect(goal?.goalClass).toBe('queued');
+  expect(goal?.position).toBe('next');
+});
+
+test('a late old reply cannot revive an omitted goal after a newer idle reply', async () => {
+  const { listed, show, detail } = fixture();
+  const goalId = detail.goals![8].goal_id;
+  const unknown = structuredClone(listed);
+  delete unknown.goal_road;
+  const older = structuredClone(unknown), newer = structuredClone(unknown);
+  const oldWorking = structuredClone(show), newIdle = structuredClone(show);
+  const letters = [...oldWorking.projection!.goal_classes!];
+  letters[8] = 'w'; oldWorking.projection!.goal_classes = letters.join('');
+  letters[8] = 'm'; newIdle.projection!.goal_classes = letters.join('');
+  let releaseOld!: (value: WorkLaneShow) => void, releaseNew!: (value: WorkLaneShow) => void;
+  const read = jest.fn().mockImplementationOnce(() => new Promise<WorkLaneShow>(r => { releaseOld = r; }))
+    .mockImplementationOnce(() => new Promise<WorkLaneShow>(r => { releaseNew = r; }));
+  const { result, rerender } = renderHook(({ lane }: { lane: WorkLane }) => useLiveGoalRoad(lane, detail, true, read), { initialProps: { lane: listed } });
+  rerender({ lane: older });
+  rerender({ lane: newer });
+  await act(async () => { releaseNew(newIdle); });
+  expect(result.current(readableRoad(detail)).find(s => s.goal.goal_id === goalId)?.goalClass).toBe('moving');
+  await act(async () => { releaseOld(oldWorking); });
+  expect(result.current(readableRoad(detail)).find(s => s.goal.goal_id === goalId)?.goalClass).toBe('moving');
 });

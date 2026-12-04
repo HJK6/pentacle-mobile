@@ -403,7 +403,7 @@ export default function ReadableLanes({ lanes, inventory, assistantName, connect
   const expandShow = useWorkLaneShow(expanded ?? '', connected, !!expandedModel, readShow, expandedModel?.lane.detail_revision);
   const laneData = show.data?.lane_id === laneId ? show.data : null;
   const observed = useLaneMembers(selected?.members ?? [], laneData, show.requestEpoch);
-  const liveRoad = useLiveGoalRoad(selected?.lane, laneData?.projection ?? undefined, connected, readShow);
+  const liveRoad = useLiveGoalRoad(selected?.lane, laneData ? laneData.projection ?? selected?.lane : undefined, connected, readShow);
   const data: LaneData | null = useMemo(() => {
     if (!selected || !laneData) return null;
     const lane = laneData.projection ?? selected.lane, members = lane.no_spec_reason || selected.lane.no_spec_reason ? [] : observed;

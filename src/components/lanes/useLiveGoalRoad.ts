@@ -69,9 +69,20 @@ export function useLiveGoalRoad(listed: WorkLane | undefined, detail: WorkLane |
       if (letter && 'wmbqd'.includes(letter)) return ({ w: 'working', m: 'moving', b: 'blocked', q: 'queued', d: 'done' } as const)[letter as 'w' | 'm' | 'b' | 'q' | 'd'];
       return fallback.find(s => s.goal.goal_id === stop.goal.goal_id)?.goalClass;
     };
-    return road.map(stop => {
+    const updated = road.map(stop => {
       const cls = connected ? classFor(stop) : undefined;
       return { ...stop, activityVerified: cls !== undefined, goalClass: cls ?? (stop.goalClass === 'working' ? 'moving' : stop.goalClass) };
+    });
+    let waiting = 0;
+    return updated.map(stop => {
+      const queued = stop.goalClass === 'queued' || stop.goalClass === 'blocked';
+      if (!queued) return { ...stop, position: null };
+      const at = stop.isDefault ? listed.goal_road?.length : stop.goal.pos;
+      const preceding = aligned && at !== undefined
+        ? [...listed.goal_road!.slice(0, at)].filter(letter => letter === 'q' || letter === 'b').length
+        : waiting;
+      waiting += 1;
+      return { ...stop, position: preceding === 0 ? 'next' : 'later' };
     });
   }, [listed, detail, connected, fresh, generation, reconnectSource, sourceGeneration, aligned]);
 }
