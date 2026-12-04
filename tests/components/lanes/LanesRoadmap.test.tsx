@@ -12,7 +12,7 @@ import React from 'react';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AccessibilityInfo, ScrollView } from 'react-native';
-import { act, fireEvent, render, within } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import { applyWorkLanesInventory, initialPentacleStreamState, type WorkLanesInventory } from 'pentacle-chat-core';
 import LanesOverlay from '../../../src/components/lanes/LanesOverlay';
 import { selectLaneCardViewModels } from '../../../src/services/workLanes';
@@ -532,3 +532,54 @@ test.each([
   await settle();
   expect(view.queryAllByTestId(new RegExp(`^lane-goal-line-${lane(8)}-`)).map(n => n.props.testID)).toEqual(expected.map(n => `lane-goal-line-${lane(8)}-choice-${n}`));
 });
+
+
+// Synthetic Jest/React Native component journeys: these exercise live inventory reconciliation, not a native transport.
+test('an open road follows presence-only goal activity updates', async () => {
+  const id = lane(1), key = 'g_road_views_1_3';
+  const view = setup('views', { reduce: false, edit(inventory, shows) {
+    inventory.lanes[0].detail_revision = 'a'.repeat(64);
+    shows[id].projection!.detail_revision = 'a'.repeat(64);
+  }});
+  await settle();
+  fireEvent.press(view.getByTestId(`lane-row-${id}`));
+  await waitFor(() => expect(view.getByTestId(`motion-rail-${key}`)).toBeTruthy());
+  const idle = structuredClone(view.fixture.inventory);
+  const row = idle.lanes[0];
+  row.goal_classes = row.goal_classes!.replace('w', 'm');
+  row.goal_road = row.goal_road!.replace('w', 'm');
+  row.goals!.find(g => g.goal_id === key)!.working = false;
+  view.rerender(idle);
+  await settle();
+  expect(view.queryByTestId(`motion-rail-${key}`)).toBeNull();
+  view.rerender(view.fixture.inventory);
+  await settle();
+  expect(view.getByTestId(`motion-rail-${key}`)).toBeTruthy();
+}, 15000);
+
+test('an open idle goal does not keep a stale member in Working now', async () => {
+  const id = lane(1), key = 'g_road_views_1_3';
+  const view = setup('views', { reduce: false, edit(inventory, shows) {
+    inventory.lanes[0].detail_revision = 'a'.repeat(64);
+    shows[id].projection!.detail_revision = 'a'.repeat(64);
+  }});
+  await settle();
+  fireEvent.press(view.getByTestId(`lane-row-${id}`));
+  await waitFor(() => expect(view.getByTestId(`goal-head-${key}`)).toBeTruthy());
+  fireEvent.press(view.getByTestId(`goal-head-${key}`));
+  await waitFor(() => expect(view.getByTestId('readable-section-working-now')).toBeTruthy());
+  const idle = structuredClone(view.fixture.inventory);
+  idle.lanes[0].goal_classes = idle.lanes[0].goal_classes!.replace('w', 'm');
+  idle.lanes[0].goal_road = idle.lanes[0].goal_road!.replace('w', 'm');
+  view.rerender(idle);
+  await settle();
+  expect(view.queryByTestId('readable-section-working-now')).toBeNull();
+}, 15000);
+
+test('inventory activity drives the road when the detail reply has no projection', async () => {
+  const id = lane(1), key = 'g_road_views_1_3';
+  const view = setup('views', { reduce: false, edit(_inventory, shows) { shows[id].projection = null; } });
+  await settle();
+  fireEvent.press(view.getByTestId(`lane-row-${id}`));
+  await waitFor(() => expect(view.getByTestId(`motion-rail-${key}`)).toBeTruthy());
+}, 15000);

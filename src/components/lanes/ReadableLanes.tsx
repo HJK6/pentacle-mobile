@@ -21,6 +21,7 @@ import { StackView, useScreenStack, type Box } from './LanesStack';
 import { useReduceMotion, useWorkingMotion } from './useWorkingMotion';
 import { useWorkLaneShow, type ReadWorkLaneShow } from './useWorkLaneShow';
 import { useLaneMembers } from './useLaneMembers';
+import { useLiveGoalRoad, type LiveRoadStop } from './useLiveGoalRoad';
 
 type Entry = { kind: 'home' } | { kind: 'parked' } | { kind: 'lane'; laneId: string }
   | { kind: 'goal'; laneId: string; goalId: string | null } | { kind: 'item'; laneId: string; goalId: string | null; memberId: string };
@@ -33,6 +34,13 @@ const ago = (at: string | null | undefined) => { const age = readableAge(at); re
 const goalKey = (goalId: string | null) => goalId ?? 'default';
 const yellowKind = (kind: ItemKind) => kind === 'blocked' || kind === 'needs';
 const quietClass = (cls: LaneClass) => cls === 'idle' || cls === 'paused' || cls === 'parked';
+/** A fresh nonworking goal rules out stale member execution from an older detail page. */
+function memberForGoal(member: WorkLaneMember, working: boolean): WorkLaneMember {
+  if (working) return member;
+  return { ...member,
+    seats: member.seats?.map(seat => seat.activity === 'working' ? { ...seat, activity: 'idle' } : seat),
+    lead_seat: member.lead_seat?.activity === 'working' ? { ...member.lead_seat, activity: 'idle' } : member.lead_seat };
+}
 
 function Header({ hero, title, crumb, sub, subTone, onBack, onClose, onHero, heroHidden }: {
   hero: React.ReactNode; title: string; crumb?: string | null; sub?: string | null; subTone?: string; onBack?(): void; onClose(): void; onHero?(box: Box): void; heroHidden?: boolean;
@@ -205,14 +213,14 @@ function Home({ lanes, classes, inventory, assistantName, connected, active, exp
 }
 
 /* ---------- lane: the road ---------- */
-type LaneData = { lane: WorkLane; road: RoadStop[]; members: WorkLaneMember[]; complete: boolean; finished: WorkLaneMember[] };
+type LaneData = { lane: WorkLane; road: LiveRoadStop[]; members: WorkLaneMember[]; complete: boolean; finished: WorkLaneMember[] };
 function Stop({ stop, index, last, expanded, members, complete, needsYou, muted, motion, rise, onOpen, laneId }: {
-  stop: RoadStop; index: number; last: boolean; expanded: boolean; members: WorkLaneMember[]; complete: boolean; needsYou: boolean; muted: boolean;
+  stop: LiveRoadStop; index: number; last: boolean; expanded: boolean; members: WorkLaneMember[]; complete: boolean; needsYou: boolean; muted: boolean;
   motion: { rail: Motion; pulse: Motion }; rise: boolean; onOpen: Open; laneId: string;
 }) {
   const { goal, goalClass } = stop, key = goalKey(goal.goal_id);
   const word = goal.parked_at ? { text: `Parked ${goal.parked_at}` } : readableStopWord(stop, { expanded, needsYou });
-  const ordered = readableItemOrder(members), lead = ordered.filter(x => ['needs', 'working', 'in_progress', 'blocked'].includes(x.kind));
+  const ordered = readableItemOrder(members.map(member => memberForGoal(member, !stop.activityVerified || goalClass === 'working'))), lead = ordered.filter(x => ['needs', 'working', 'in_progress', 'blocked'].includes(x.kind));
   const tail = [lead.length > 3 && `+${lead.length - 3} more`, ordered.filter(x => x.kind === 'next').length && `${ordered.filter(x => x.kind === 'next').length} next up`,
     ordered.filter(x => x.kind === 'later').length && `${ordered.filter(x => x.kind === 'later').length} later`].filter(Boolean).join(' · ');
   const [appear] = useState(() => new Animated.Value(rise ? 0 : 1));
@@ -245,7 +253,10 @@ function LaneScreen({ model, data, show, connected, active, rise, onOpen, onBack
   model: LaneCardViewModel; data: LaneData | null; show: ReturnType<typeof useWorkLaneShow>; connected: boolean; active: boolean; rise: boolean; onOpen: Open; onBack(): void; onClose(): void; onHero(b: Box): void; heroHidden: boolean;
 }) {
   const lane = data?.lane ?? model.lane, cls = readableLaneClass(lane, laneWorking(model.lane)), muted = cls === 'parked';
-  const members = data?.members ?? [], working = members.some(m => readableItemKind(m) === 'working') || (data?.road ?? []).some(s => s.goalClass === 'working');
+  const members = data?.members ?? [], working = (data?.road ?? []).some(s => s.goalClass === 'working') || members.some(m => {
+    const goal = data?.road.find(s => s.goal.goal_id === (m.goal_id ?? null));
+    return readableItemKind(memberForGoal(m, !goal?.activityVerified || goal.goalClass === 'working')) === 'working';
+  });
   const rail = useWorkingMotion(active, working, 1000), pulse = useWorkingMotion(active, working, 1800);
   const lead = new Set(data ? readableLeadGoals(lane, data.road).map(s => goalKey(s.goal.goal_id)) : []);
   const laneWord = laneDisplayWord(lane);
@@ -277,14 +288,15 @@ function LaneScreen({ model, data, show, connected, active, rise, onOpen, onBack
 /* ---------- goal: every item it holds ---------- */
 const GOAL_SECTIONS: Array<[string, ItemKind, string | undefined]> = [['Working now', 'working', p.green], ['Needs you', 'needs', p.yellow], ['In progress', 'in_progress', undefined], ['Blocked', 'blocked', p.yellow], ['Next up', 'next', undefined]];
 function GoalScreen({ lane, stop, members, complete, show, goalShow, active, onOpen, onBack, onClose, onHero, heroHidden }: {
-  lane: WorkLane; stop: RoadStop; members: WorkLaneMember[]; complete: boolean; show: ReturnType<typeof useWorkLaneShow>; goalShow: ReturnType<typeof useWorkLaneShow>; active: boolean;
+  lane: WorkLane; stop: LiveRoadStop; members: WorkLaneMember[]; complete: boolean; show: ReturnType<typeof useWorkLaneShow>; goalShow: ReturnType<typeof useWorkLaneShow>; active: boolean;
   onOpen: Open; onBack(): void; onClose(): void; onHero(b: Box): void; heroHidden: boolean;
 }) {
   const projection = goalShow.data?.projection;
   const selected = projection?.selected_goal?.goal_id === stop.goal.goal_id ? projection.selected_goal : undefined;
   const detail = stop.goal.goal_id !== null ? selected ?? projection?.goals?.find(g => g.goal_id === stop.goal.goal_id) : undefined;
   const full: RoadStop = detail ? { ...stop, goal: { ...stop.goal, ...detail } } : stop, goal = full.goal;
-  const ordered = readableItemOrder(members), of = (kind: ItemKind) => ordered.filter(x => x.kind === kind).map(x => x.member);
+  const goalMembers = members.map(member => memberForGoal(member, !stop.activityVerified || stop.goalClass === 'working'));
+  const ordered = readableItemOrder(goalMembers), of = (kind: ItemKind) => ordered.filter(x => x.kind === kind).map(x => x.member);
   const needsYou = members.some(hasQuestion), working = stop.goalClass === 'working' || of('working').length > 0;
   const spark = useWorkingMotion(active, stop.goalClass === 'working', 2600), pulse = useWorkingMotion(active, working, 1800);
   const parked = selected?.parked;
@@ -391,13 +403,14 @@ export default function ReadableLanes({ lanes, inventory, assistantName, connect
   const expandShow = useWorkLaneShow(expanded ?? '', connected, !!expandedModel, readShow, expandedModel?.lane.detail_revision);
   const laneData = show.data?.lane_id === laneId ? show.data : null;
   const observed = useLaneMembers(selected?.members ?? [], laneData, show.requestEpoch);
+  const liveRoad = useLiveGoalRoad(selected?.lane, laneData ? laneData.projection ?? selected?.lane : undefined, connected, readShow);
   const data: LaneData | null = useMemo(() => {
     if (!selected || !laneData) return null;
     const lane = laneData.projection ?? selected.lane, members = lane.no_spec_reason || selected.lane.no_spec_reason ? [] : observed;
-    const defaultGoal = derivedDefaultGoal(lane, members, show.complete), road = readableRoad(lane, { defaultGoal });
+    const defaultGoal = derivedDefaultGoal(lane, members, show.complete), road = liveRoad(readableRoad(lane, { defaultGoal }));
     const finished = defaultGoal && defaultGoal.total > 0 && !road.some(s => s.isDefault) ? members.filter(m => !m.goal_id && m.status === 'completed') : [];
     return { lane, road, members: members.filter(m => m.status !== 'deprecated' && m.terminal !== 'deprecated'), complete: show.complete, finished };
-  }, [selected, laneData, observed, show.complete]);
+  }, [selected, laneData, observed, show.complete, liveRoad]);
   const classes = useMemo(() => new Map(lanes.map(m => [m.lane.lane_id, readableLaneClass(m.lane, laneWorking(m.lane))])), [lanes]);
   const setExpanded = (id: string | null) => {
     if (reduceMotion === false) LayoutAnimation.configureNext(LayoutAnimation.create(180, 'easeInEaseOut', 'opacity'));
@@ -421,7 +434,7 @@ export default function ReadableLanes({ lanes, inventory, assistantName, connect
       laneQuestionIds={members.flatMap(m => m.open_questions?.first_question_id ? [m.open_questions.first_question_id] : [])} />;
   };
   const render = (layer: { key: number; value: Entry; animateIn: boolean }, state: { top: boolean; heroHidden: boolean }) => {
-    const entry = layer.value, live = active && state.top, chrome = { onBack: stack.back, onClose, onHero: (b: Box) => stack.heroAt(layer.key, { ...b, x: b.x + stack.offset.current.x, y: b.y + stack.offset.current.y }), heroHidden: state.heroHidden };
+    const entry = layer.value, live = active && connected && state.top, chrome = { onBack: stack.back, onClose, onHero: (b: Box) => stack.heroAt(layer.key, { ...b, x: b.x + stack.offset.current.x, y: b.y + stack.offset.current.y }), heroHidden: state.heroHidden };
     if (entry.kind === 'home') return <Home lanes={lanes} classes={classes} inventory={inventory} assistantName={assistantName} connected={connected} active={live}
       expanded={expanded} setExpanded={setExpanded} questionCard={questionCard} onOpen={open} onClose={onClose} readShow={readShow} />;
     if (entry.kind === 'parked') return <ParkedScreen lanes={lanes.filter(m => classes.get(m.lane.lane_id) === 'parked')} onOpen={open} {...chrome} />;
