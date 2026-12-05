@@ -2157,4 +2157,34 @@
       }
     }
   ]
+,
+  "projects_v1": {
+    "projects": [
+      {
+        "project_id": "wp-000000000000000000000001",
+        "title": "Product",
+        "icon": "pentacle",
+        "version": 1,
+        "lanes": [
+          "wl-paused-0004",
+          "wl-blocked-0001"
+        ]
+      },
+      {
+        "project_id": "wp-000000000000000000000002",
+        "title": "Other",
+        "icon": "shield",
+        "version": 1,
+        "lanes": [
+          "wl-active-0002"
+        ]
+      }
+    ],
+    "lane_projects": {
+      "wl-blocked-0001": "wp-000000000000000000000001",
+      "wl-paused-0004": "wp-000000000000000000000001",
+      "wl-active-0002": "wp-000000000000000000000002"
+    },
+    "ungrouped_lane_id": "wl-paused-0003"
+  }
 }

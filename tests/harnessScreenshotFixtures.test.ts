@@ -216,3 +216,16 @@ describe('screenshot harness fixtures', () => {
     expect(state.events.length).toBe(0);
   });
 });
+
+test('projects render fixture carries the two approved groups and ordered members', () => {
+  const state=seed('lanes:roadmap_projects'), inventory=state.workLanes!;
+  expect(inventory.projects?.map(p=>[p.title,p.icon,p.lanes.length])).toEqual([['Pentacle','pentacle',2],['J3','shield',2]]);
+  for(const project of inventory.projects ?? []) for(const id of project.lanes) expect(inventory.lanes.find(l=>l.lane_id===id)?.project_id).toBe(project.project_id);
+  const j3=inventory.projects!.find(p=>p.title==='J3')!; const [portal,inactivity]=j3.lanes.map(id=>inventory.lanes.find(l=>l.lane_id===id)!);
+  expect([portal.title,inactivity.title]).toEqual(['Registration portal','Inactivity']);
+  expect(inactivity.goals?.map(g=>[g.title,g.total])).toEqual([['Inactivity sign-out',0]]);
+  const pentacle=inventory.projects!.find(p=>p.title==='Pentacle')!;
+  expect(pentacle.lanes.map(id=>inventory.lanes.find(l=>l.lane_id===id)?.goals_total)).toEqual([10,5]);
+  const mobile=inventory.lanes.find(l=>l.lane_id===pentacle.lanes[1])!,show=FIXTURES['lanes:roadmap_projects'].workLaneShows![mobile.lane_id];
+  for(const goal of mobile.goals!.slice(0,2)) {const member=show.members.find(member=>member.goal_id===goal.goal_id);expect(member).toBeDefined();expect(readableItemKind(member!)).toBe('in_progress');}
+});

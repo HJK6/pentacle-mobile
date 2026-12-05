@@ -1,0 +1,398 @@
+jest.mock('pentacle-chat-core', () => { const actual=jest.requireActual('pentacle-chat-core'); return {...actual,lanesMapStates:jest.fn(actual.lanesMapStates)}; });
+jest.mock('expo-constants', () => require('../../helpers/stubs/expoConstants.cjs'));
+jest.mock('../../../src/services/pentacleStream', () => ({ requestWorkLaneShow: jest.fn(), selectOptimisticQuestionAnswerIdentities: () => [] }));
+jest.mock('../../../src/components/voice/HeaderVoiceMic', () => ({ __esModule: true, default: () => null }));
+jest.mock('../../../src/services/voicePresentation', () => ({ useVoiceSurface: jest.fn() }));
+jest.mock('../../../src/components/questions/QuestionDeckCard', () => () => null);
+import React from 'react';
+import { createHash } from 'node:crypto';
+import { AccessibilityInfo, Animated, Easing, StyleSheet, ScrollView } from 'react-native';
+import { act, fireEvent, render, within } from '@testing-library/react-native';
+import * as core from 'pentacle-chat-core';
+import { applyWorkLanesInventory, initialPentacleStreamState, mapSwing, lanesMapStates, readableLaneEntries, readableLaneClass, type WorkLane, type WorkProject } from 'pentacle-chat-core';
+import LanesOverlay from '../../../src/components/lanes/LanesOverlay';
+import { p } from '../../../src/components/lanes/LaneAtoms';
+import { selectLaneCardViewModels } from '../../../src/services/workLanes';
+import { readableLanesFixture } from '../../../src/harness/readableLanesFixture';
+import { lanesRoadmapFixture } from '../../../src/harness/lanesRoadmapFixture';
+import { lanesProjectsFixture } from '../../../src/harness/lanesProjectsFixture';
+import { lanesMapStates as exhaustiveStates } from '../../../pentacle-chat-core/tests/support/lanesMapExhaustive';
+
+beforeEach(() => jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true));
+afterEach(() => jest.restoreAllMocks());
+function setup() {
+  const fixture = readableLanesFixture('full');
+  const ids = [fixture.inventory.lanes[0].lane_id, fixture.inventory.lanes[1].lane_id];
+  fixture.inventory.lanes[0].project_id = 'p'; fixture.inventory.lanes[0].activity = 'working'; fixture.inventory.lanes[0].progress_at = '2026-11-14T16:00:00Z'; fixture.inventory.lanes[1].project_id = 'p'; fixture.inventory.lanes[1].state = 'paused'; fixture.inventory.lanes[1].state_at = '2026-11-14T17:30:00Z';
+  const raw = {...fixture.inventory, projects:[{project_id:'p',title:'Product',icon:'eye',version:1,lanes:[ids[1],ids[0]]}]};
+  const state = applyWorkLanesInventory(initialPentacleStreamState, raw);
+  const props = {lanes:selectLaneCardViewModels(state), inventory:state.workLanes, assistantName:'Assistant', connected:true, updates:[],top:0,bottom:0,onChat:jest.fn(),onClose:jest.fn(),readShow:jest.fn(async (id:string) => fixture.shows[id])};
+  return {...render(<LanesOverlay {...props} />), ids, props};
+}
+test('list: a project heads its lanes in stored order and its section counts it once', () => {
+  const view = setup(), group = view.getByTestId('readable-project-p');
+  expect(within(group).getAllByTestId(/^lane-card-/).map(n => n.props.testID)).toEqual([`lane-card-${view.ids[1]}`,`lane-card-${view.ids[0]}`]);
+  expect(within(group).getByText('Product')).toBeTruthy();
+});
+test('a project shows its most recent lane time and never a lane count', () => {
+  jest.spyOn(Date,'now').mockReturnValue(Date.parse('2026-11-14T18:00:00Z')); const view=setup(); expect(view.getByTestId('readable-project-age-p')).toHaveTextContent('30m'); expect(view.getByTestId('lanes-map-project-label-p')).toHaveTextContent(/30m ago/);
+  expect(within(view.getByTestId('readable-project-p')).queryByText('2 lanes')).toBeNull();
+});
+test('lane screen: the project title is the header crumb', async () => {
+  const view=setup(); fireEvent.press(view.getByTestId(`lane-row-${view.ids[0]}`)); await act(async()=>{});
+  expect(view.getAllByTestId('readable-header-sub').some(node => within(node).queryByText('Product') !== null)).toBe(true);
+});
+test('a project is one place on the map with one dot per unparked lane', () => {
+  const view=setup(); expect(view.getByTestId('lanes-map-project-p')).toBeTruthy();
+  for (const id of view.ids) expect(view.getByTestId(`lanes-map-project-dot-${id}`)).toBeTruthy();
+});
+test('pressing a project opens its lanes and removes its mark; background closes it', () => {
+  const view=setup(); fireEvent.press(view.getByTestId('lanes-map-project-p'));
+  expect(view.getByTestId('lanes-map-open').props.accessibilityValue.text).toBe('p');
+  for (const id of view.ids) expect(view.getByTestId(`lanes-map-lane-${id}`)).toBeTruthy();
+  fireEvent.press(view.getByTestId('lanes-map-open'));
+  expect(view.getByTestId('lanes-map-open').props.accessibilityValue.text).toBe('');
+});
+test('a project draws its icon and accessible project label', () => {
+  const view=setup(), project=view.getByTestId('lanes-map-project-p');
+  expect(project.props.accessibilityLabel).toBe('Product, project, 2 lanes');
+  expect(within(project).getByTestId('lane-icon-eye')).toBeTruthy();
+});
+test('the map background does not hide project buttons from accessibility', () => {
+  const view=setup();
+  expect(view.getByTestId('lanes-map-open').props.accessible).toBe(false);
+  expect(view.getByTestId('lanes-map-project-p').props.accessibilityLabel).toBe('Product, project, 2 lanes');
+});
+test('animated project buttons have a nonzero native accessibility frame', () => {
+  const view=setup(), project=view.getByTestId('lanes-map-project-p');
+  let animationBox=project.parent!;
+  while (animationBox.parent && !StyleSheet.flatten(animationBox.props.style)?.transform) animationBox=animationBox.parent;
+  const style=StyleSheet.flatten(animationBox.props.style);
+  expect(style.width).toBeGreaterThan(0);
+  expect(style.height).toBeGreaterThan(0);
+});
+test('a quiet lane of a busy project sits inside muted with its class word', () => {
+  const view=setup(); fireEvent.press(view.getByTestId('lanes-map-project-p'));
+  expect(view.getByTestId(`lanes-map-lane-${view.ids[1]}`)).toBeTruthy();
+  expect(view.getByTestId(`lanes-map-label-${view.ids[1]}`)).toHaveTextContent(/paused/i);
+});
+test('list: lanes whose class differs show their class word before age', () => {
+  const view=setup(); const group=view.getByTestId('readable-project-p');
+  expect(within(group).getAllByTestId(/^lane-card-/)).toHaveLength(2);
+  expect(within(group).getByText(/^paused ·/)).toBeTruthy();
+});
+test('a project of one lane has one dot and opens into one lane', () => {
+  const fixture=readableLanesFixture('full'), lane=fixture.inventory.lanes[0]; lane.project_id='p';
+  const state=applyWorkLanesInventory(initialPentacleStreamState,{...fixture.inventory,projects:[{project_id:'p',title:'Solo',icon:'eye',version:1,lanes:[lane.lane_id]}]});
+  const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
+  expect(view.getByTestId(`lanes-map-project-dot-${lane.lane_id}`)).toBeTruthy();
+  fireEvent.press(view.getByTestId('lanes-map-project-p')); expect(view.getByTestId(`lanes-map-lane-${lane.lane_id}`)).toBeTruthy();
+});
+test('geometry: list mark is 20 points and the project side line is 2 points wide', () => {
+  const view=setup(); expect(view.getByTestId('readable-project-mark-p').props.style).toEqual(expect.objectContaining({width:20,height:20}));
+  expect(view.getByTestId('readable-project-line-p').props.style).toEqual(expect.objectContaining({width:2,opacity:0.3}));
+  expect(view.getByTestId('readable-project-ring-p').props.strokeDasharray).toEqual([1.5,3.5]);
+  for(const id of view.ids) expect(StyleSheet.flatten(view.getByTestId(`readable-project-dot-${id}`).props.style).width).toBe(6);
+});
+test('list project dots straddle the mark horizontally as in the mock', () => {
+  const view=setup();
+  const a=StyleSheet.flatten(view.getByTestId(`readable-project-dot-${view.ids[1]}`).props.style);
+  const b=StyleSheet.flatten(view.getByTestId(`readable-project-dot-${view.ids[0]}`).props.style);
+  expect(a.left).toBeCloseTo(-10); expect(b.left).toBeCloseTo(24);
+  expect(a.top).toBeCloseTo(7); expect(b.top).toBeCloseTo(7);
+});
+test('list project heading leaves room for the dotted halo', () => {
+  const view=setup(), mark=view.getByTestId('readable-project-mark-p');
+  let row=mark.parent!;
+  while (row.parent && StyleSheet.flatten(row.props.style)?.gap === undefined) row=row.parent;
+  const style=StyleSheet.flatten(row.props.style);
+  expect(style.gap).toBe(20);
+  expect(style.paddingLeft).toBe(8);
+});
+test('dots carry their lane class and needs-you status', () => {
+  const view=setup(); for(const id of view.ids) {
+    const dot=view.getByTestId(`lanes-map-project-dot-${id}`);
+    expect(dot.props.accessibilityValue.text).toMatch(/^(working|moving|idle|paused|needs-you)$/);
+  }
+});
+test('list: live activity changes retain card order; returning from a lane sorts afresh', async () => {
+  const fixture=readableLanesFixture('full'), [a,b]=fixture.inventory.lanes;
+  a.state='paused'; b.state='paused'; a.state_at='2026-01-03T00:00:00Z'; b.state_at='2026-01-01T00:00:00Z';
+  const make=(input: typeof fixture.inventory) => {const state=applyWorkLanesInventory(initialPentacleStreamState,input); return {lanes:selectLaneCardViewModels(state),inventory:state.workLanes,assistantName:'Assistant',connected:true,updates:[],top:0,bottom:0,onChat:jest.fn(),onClose:jest.fn(),readShow:jest.fn(async(id:string)=>fixture.shows[id])};};
+  const props=make(fixture.inventory), view=render(<LanesOverlay {...props}/>);
+  const order=()=>within(view.getByTestId('readable-group-paused')).getAllByTestId(/^lane-card-/).map(v=>v.props.testID);
+  expect(order().indexOf(`lane-card-${a.lane_id}`)).toBeLessThan(order().indexOf(`lane-card-${b.lane_id}`));
+  const updated=structuredClone(fixture.inventory); updated.lanes[1].state_at='2026-02-01T00:00:00Z';
+  view.rerender(<LanesOverlay {...make(updated)}/>);
+  expect(order().indexOf(`lane-card-${a.lane_id}`)).toBeLessThan(order().indexOf(`lane-card-${b.lane_id}`));
+  fireEvent.press(view.getByTestId(`lane-row-${a.lane_id}`)); await act(async()=>{}); fireEvent.press(view.getByLabelText('Back')); await act(async()=>{});
+  expect(order().indexOf(`lane-card-${b.lane_id}`)).toBeLessThan(order().indexOf(`lane-card-${a.lane_id}`));
+});
+test('pressing the hub closes an open project', () => {
+  const view=setup(); fireEvent.press(view.getByTestId('lanes-map-project-p')); fireEvent.press(view.getByTestId('lanes-map-assistant'));
+  expect(view.getByTestId('lanes-map-open').props.accessibilityValue.text).toBe('');
+});
+test('pressing an open project lane preserves the open project when returning', async () => {
+  const view=setup(); fireEvent.press(view.getByTestId('lanes-map-project-p')); fireEvent.press(view.getByTestId(`lanes-map-lane-${view.ids[0]}`));
+  await act(async()=>{}); fireEvent.press(view.getByLabelText('Back')); await act(async()=>{});
+  expect(view.getByTestId('lanes-map-open').props.accessibilityValue.text).toBe('p');
+});
+test('pressing a lane outside an open project closes it before navigation', async () => {
+  const view=setup(); fireEvent.press(view.getByTestId('lanes-map-project-p'));
+  const outside=view.getAllByTestId(/^lanes-map-lane-/).find(n=>!view.ids.some(id=>n.props.testID===`lanes-map-lane-${id}`)); expect(outside).toBeTruthy();
+  fireEvent.press(outside!); await act(async()=>{}); fireEvent.press(view.getByLabelText('Back')); await act(async()=>{});
+  expect(view.getByTestId('lanes-map-open').props.accessibilityValue.text).toBe('');
+});
+test('hub position, map height and outer radius remain fixed across opening', () => {
+  const view=setup(), map=view.getByTestId('lanes-map-open'), height=map.props.style.height, hub=view.getByTestId('lanes-map-assistant').props.style;
+  const circle=view.queryByTestId('lanes-map-outer-circle')?.props.r;
+  fireEvent.press(view.getByTestId('lanes-map-project-p'));
+  expect(view.getByTestId('lanes-map-open').props.style.height).toBe(height);
+  expect(view.getByTestId('lanes-map-assistant').props.style).toEqual(hub);
+  expect(view.queryByTestId('lanes-map-outer-circle')?.props.r).toBe(circle);
+});
+test('reduce motion jumps to the open state', () => {
+  const view=setup(); fireEvent.press(view.getByTestId('lanes-map-project-p'));
+  expect(view.getByTestId('lanes-map-open').props.accessibilityValue.text).toBe('p');
+  expect(view.getByTestId(`lanes-map-lane-${view.ids[0]}`)).toBeTruthy();
+});
+test('motion: transition uses one 460ms cubic ease-out timing', async () => {
+  (AccessibilityInfo.isReduceMotionEnabled as jest.Mock).mockResolvedValue(false);
+  const view=setup(); await act(async()=>{}); const timing=jest.spyOn(Animated,'timing');
+  fireEvent.press(view.getByTestId('lanes-map-project-p'));
+  const transitions=timing.mock.calls.filter(([,config]) => config.duration === 460);
+  expect(transitions).toHaveLength(1); expect(transitions[0][1]).toMatchObject({duration:460,useNativeDriver:true});
+  const easing=transitions[0][1].easing!; expect(easing(0.5)).toBeCloseTo(Easing.out(Easing.cubic)(0.5));
+});
+test('motion: node paths have sixteen samples and radial interpolation', async () => {
+  (AccessibilityInfo.isReduceMotionEnabled as jest.Mock).mockResolvedValue(false);
+  const view=setup(); await act(async()=>{}); const spy=jest.spyOn(Animated.Value.prototype,'interpolate');
+  fireEvent.press(view.getByTestId('lanes-map-project-p'));
+  const paths=spy.mock.calls.map(([config])=>config).filter(config=>config.inputRange.length===16 && config.outputRange.length===16);
+  expect(paths.length).toBeGreaterThanOrEqual(2);
+  expect(paths[0].inputRange[0]).toBe(0); expect(paths[0].inputRange[15]).toBe(1);
+  const hub=StyleSheet.flatten(view.getByTestId('lanes-map-assistant').props.style), cx=hub.left+hub.width/2, cy=hub.top+hub.height/2;
+  for(let i=0;i+1<paths.length;i+=2) {
+    const xs=paths[i].outputRange as number[], ys=paths[i+1].outputRange as number[];
+    const a={x:xs[0]-cx,y:ys[0]-cy}, b={x:xs[15]-cx,y:ys[15]-cy};
+    for(let j=0;j<16;j++) {const p=mapSwing(a,b,j/15);expect(xs[j]-cx).toBeCloseTo(p.x,5);expect(ys[j]-cy).toBeCloseTo(p.y,5);expect(Math.hypot(p.x,p.y)).toBeGreaterThanOrEqual(Math.min(Math.hypot(a.x,a.y),Math.hypot(b.x,b.y))-1e-6);}
+  }
+});
+test('motion: mark, label, arc and title use the specified keyframe ranges', async () => {
+  (AccessibilityInfo.isReduceMotionEnabled as jest.Mock).mockResolvedValue(false);
+  const view=setup(); await act(async()=>{}); const spy=jest.spyOn(Animated.Value.prototype,'interpolate');
+  fireEvent.press(view.getByTestId('lanes-map-project-p'));
+  const configs=()=>spy.mock.calls.map(([config])=>({inputRange:config.inputRange,outputRange:config.outputRange}));
+  expect(configs()).toEqual(expect.arrayContaining([
+    {inputRange:[0,0.45],outputRange:[1,0]}, {inputRange:[0,0.45],outputRange:[1,0.55]},
+    {inputRange:[0,0.3],outputRange:[1,0]}, {inputRange:[0.2,0.8],outputRange:[0,0.7]},
+    {inputRange:[0.6,1],outputRange:[0,1]}, {inputRange:[0.5,1],outputRange:[0,1]},
+  ]));
+  fireEvent.press(view.getByTestId('lanes-map-open'));
+  expect(configs()).toContainEqual({inputRange:[0.88,1],outputRange:[1,0]});
+});
+test('geometry: project ring, dotted border, dots and labels use approved sizes', () => {
+  const view=setup(), mark=view.getByTestId('lanes-map-project-p'), dot=view.getByTestId(`lanes-map-project-dot-${view.ids[0]}`);
+  const size=StyleSheet.flatten(mark.props.style).width; expect([40,46,52]).toContain(size);
+  expect(StyleSheet.flatten(dot.props.style).width).toBe(9);
+  expect(view.getByTestId('lanes-map-project-ring-p').props.strokeDasharray).toEqual([1.5,3.5]);
+});
+test('dots: active dots are filled, quiet dots hollow, needs-you is highlighted, only working moves', () => {
+  const view=setup(), active=view.getByTestId(`lanes-map-project-dot-${view.ids[0]}`), quiet=view.getByTestId(`lanes-map-project-dot-${view.ids[1]}`);
+  expect(active.props.accessibilityValue.text).toMatch(/^(working|moving|needs-you)$/);
+  expect(StyleSheet.flatten(active.props.style).backgroundColor).toBe(p.green);
+  expect(quiet.props.accessibilityValue.text).toBe('paused');
+  expect(StyleSheet.flatten(quiet.props.style).borderWidth).toBeGreaterThan(0);
+  expect(StyleSheet.flatten(quiet.props.style).backgroundColor).toBe('transparent');
+});
+test('pressing another project switches in one movement', () => {
+  const fixture=readableLanesFixture('full'), [a,b]=fixture.inventory.lanes; a.project_id='p'; b.project_id='q';
+  const state=applyWorkLanesInventory(initialPentacleStreamState,{...fixture.inventory,projects:[{project_id:'p',title:'One',icon:'eye',version:1,lanes:[a.lane_id]},{project_id:'q',title:'Two',icon:'key',version:1,lanes:[b.lane_id]}]});
+  const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
+  fireEvent.press(view.getByTestId('lanes-map-project-p')); fireEvent.press(view.getByTestId('lanes-map-project-q'));
+  expect(view.getByTestId('lanes-map-open').props.accessibilityValue.text).toBe('q');
+});
+test('a parked project lane only appears in Parked and a parked-only project is absent', () => {
+  const fixture=readableLanesFixture('full'), [a,b]=fixture.inventory.lanes; a.project_id='p'; b.project_id='q';
+  a.parked={at:'2026-01-01',reason:'waiting'}; b.parked={at:'2026-01-01',reason:'waiting'};
+  const state=applyWorkLanesInventory(initialPentacleStreamState,{...fixture.inventory,projects:[{project_id:'p',title:'One',icon:'eye',version:1,lanes:[a.lane_id]},{project_id:'q',title:'Two',icon:'key',version:1,lanes:[b.lane_id]}]});
+  const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
+  expect(view.queryByTestId('readable-project-p')).toBeNull(); expect(view.queryByTestId('lanes-map-project-p')).toBeNull();
+  fireEvent.press(view.getByTestId('parked-button')); expect(view.getByTestId(`parked-lane-${a.lane_id}`)).toBeTruthy();
+});
+test('+N counts a folded project once and scrolls to its first lane card using group offsets', async () => {
+  const scrollTo=jest.spyOn(ScrollView.prototype as unknown as {scrollTo(o:unknown):void},'scrollTo');
+  const fixture=lanesRoadmapFixture('map_a0_p40',Date.parse('2026-11-14T18:00:00Z'));
+  const [a,b]=fixture.inventory.lanes.filter(l=>!l.parked).slice(-2); a.project_id='p'; b.project_id='p'; a.state_at='2020-01-01T00:00:00Z'; b.state_at='2020-01-01T00:00:00Z';
+  const state=applyWorkLanesInventory(initialPentacleStreamState,{...fixture.inventory,projects:[{project_id:'p',title:'Last',icon:'eye',version:1,lanes:[a.lane_id,b.lane_id]}]});
+  const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />); await act(async()=>{});
+  const layout=(id:string,y:number)=>fireEvent(view.getByTestId(id),'layout',{nativeEvent:{layout:{x:0,y,width:400,height:80}}});
+  layout('readable-group-paused',600);
+  for(const card of view.queryAllByTestId(/^lane-card-/)) layout(card.props.testID,card.props.testID===`lane-card-${a.lane_id}`?30:2000);
+  layout('readable-project-p',900); layout('readable-project-cards-p',45);
+  const more=view.getByTestId('lanes-map-more');
+  const named=within(view.getByTestId('lanes-constellation')).queryAllByTestId(/^lanes-map-lane-/).length;
+  const folded=Number(/^([0-9]+) more lanes$/.exec(more.props.accessibilityLabel)![1]);
+  expect(named+folded+(view.queryByTestId('lanes-map-project-p')?1:0)).toBe(39);
+  expect(view.queryByTestId('lanes-map-project-p')).toBeNull();
+  scrollTo.mockClear(); fireEvent.press(more);
+  expect(scrollTo).toHaveBeenCalledWith({y:600+900+45+30-8,animated:true});
+});
+test('a project whose first lane is parked is placed at its first unparked lane', () => {
+  const fixture=readableLanesFixture('full'), [a,b,c]=fixture.inventory.lanes;
+  a.project_id='p'; c.project_id='p'; a.parked={at:'2026-01-01',reason:'waiting'};
+  const state=applyWorkLanesInventory(initialPentacleStreamState,{...fixture.inventory,projects:[{project_id:'p',title:'Product',icon:'eye',version:1,lanes:[a.lane_id,c.lane_id]}]});
+  const spy=core.lanesMapStates as jest.Mock;spy.mockClear();
+  const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
+  expect(view.queryByTestId(`lanes-map-project-dot-${a.lane_id}`)).toBeNull();
+  expect(view.getByTestId(`lanes-map-project-dot-${c.lane_id}`)).toBeTruthy();
+  expect(view.getByTestId(`lane-row-${b.lane_id}`)).toBeTruthy();
+  const ids=spy.mock.calls.at(-1)![0].map((entry:{id:string})=>entry.id);
+  expect(ids.indexOf(b.lane_id)).toBeLessThan(ids.indexOf('p'));
+});
+test('opening a project lights its ring stretch and places a title only in a free gap', () => {
+  const view=setup(); fireEvent.press(view.getByTestId('lanes-map-project-p'));
+  const arc=view.getByTestId('lanes-map-project-arc'); expect(arc.props.strokeWidth).toBe(1.5);
+  const name=view.queryByTestId('lanes-map-project-name'); if(name) {expect(name).toHaveTextContent('Product');expect(StyleSheet.flatten(name.props.style).backgroundColor).toBeTruthy();}
+});
+test('a project counts once towards the six inner places', () => {
+  const fixture=lanesRoadmapFixture('map_a12_p9',Date.parse('2026-11-14T18:00:00Z')); const [a,b]=fixture.inventory.lanes;
+  a.project_id='p';b.project_id='p';
+  const state=applyWorkLanesInventory(initialPentacleStreamState,{...fixture.inventory,projects:[{project_id:'p',title:'Product',icon:'eye',version:1,lanes:[a.lane_id,b.lane_id]}]});
+  const spy=core.lanesMapStates as jest.Mock;spy.mockClear();
+  const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
+  expect(spy.mock.results.at(-1)!.value.plans[''].inner).toHaveLength(6);
+  expect(view.getByTestId('lanes-map-project-p')).toBeTruthy();
+  expect(view.queryByTestId(`lanes-map-lane-${a.lane_id}`)).toBeNull(); expect(view.queryByTestId(`lanes-map-lane-${b.lane_id}`)).toBeNull();
+});
+test('motion: the lit arc remains during close and fades out over the transition', async () => {
+  (AccessibilityInfo.isReduceMotionEnabled as jest.Mock).mockResolvedValue(false);
+  const view=setup(); await act(async()=>{});
+  jest.spyOn(Animated,'timing').mockImplementation(() => ({start:jest.fn(),stop:jest.fn(),reset:jest.fn()}));
+  fireEvent.press(view.getByTestId('lanes-map-project-p'));
+  expect(view.getByTestId('lanes-map-project-arc')).toBeTruthy();
+  fireEvent.press(view.getByTestId('lanes-map-open'));
+  expect(view.getByTestId('lanes-map-project-arc')).toBeTruthy();
+});
+test('map links remain visible for inner lanes and follow the map state', () => {
+  const view=setup(); expect(view.queryAllByTestId(/^lanes-map-link-/).length).toBeGreaterThan(0);
+  fireEvent.press(view.getByTestId('lanes-map-project-p'));
+  expect(view.getByTestId(`lanes-map-link-${view.ids[0]}`)).toBeTruthy();
+});
+test('the approved inner project title sits on an opaque label over the arc', () => {
+  const fixture=lanesProjectsFixture(Date.parse('2026-11-14T18:00:00Z'));
+  const state=applyWorkLanesInventory(initialPentacleStreamState,fixture.inventory);
+  const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
+  fireEvent.press(view.getByTestId('lanes-map-project-p-pentacle'));
+  const name=view.getByTestId('lanes-map-project-name'); expect(name).toHaveTextContent('Pentacle'); expect(StyleSheet.flatten(name.props.style).backgroundColor).toBeTruthy();
+});
+test('no projects: the map and list match the existing real-mix snapshot', () => {
+  jest.spyOn(Date,'now').mockReturnValue(Date.parse('2026-11-14T18:00:00Z'));
+  const fixture=lanesRoadmapFixture('map_real',Date.now()), state=applyWorkLanesInventory(initialPentacleStreamState,fixture.inventory);
+  const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
+  const find=(node:any):any => !node || typeof node==='string' ? undefined : Array.isArray(node) ? node.map(find).find(Boolean) : node.props.testID==='readable-home' ? node : find(node.children);
+  expect(createHash('sha256').update(JSON.stringify(find(view.toJSON()))).digest('hex')).toMatchSnapshot('no projects real mix');
+});
+test('no projects: roadmap list uses relevance order, placing needs-you Web client above Test harness', () => {
+  const fixture=lanesRoadmapFixture('views',Date.parse('2026-11-14T18:00:00Z')),state=applyWorkLanesInventory(initialPentacleStreamState,fixture.inventory);
+  const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
+  const order=within(view.getByTestId('readable-group-in-progress')).getAllByTestId(/^lane-row-/).map(node=>node.props.testID);
+  expect(order).toEqual([2,4,3,5,6,7].map(i=>`lane-row-road-lane-views-${i}`));
+});
+
+test('optimized geometry equals exhaustive reference on the actual real-mix, roadmap, projects and large fixtures', () => {
+  const time=Date.parse('2026-11-14T18:00:00Z');
+  const real=lanesRoadmapFixture('map_real',time).inventory,roadmap=lanesRoadmapFixture('views',time).inventory,projects=lanesProjectsFixture(time).inventory;
+  const six:WorkProject[]=Array.from({length:6},(_,i)=>({project_id:`p${i}`,title:`Project ${i}`,icon:'eye',version:1,lanes:Array.from({length:5},(_,j)=>`l${i*5+j}`)}));
+  const large={projects:six,lanes:Array.from({length:70},(_,i)=>({lane_id:`l${i}`,title:`Lane ${i}`,project_id:i<30?`p${Math.floor(i/5)}`:undefined,state:'active',activity:i<30?'working':null,goal_counts:i<30?[1,0,0,0]:[0,0,1,0],visible_chat:{available:'unavailable'}} as unknown as WorkLane))};
+  for(const inventory of [real,roadmap,projects,large]) {
+    const entries=readableLaneEntries({projects:inventory.projects ?? []},inventory.lanes.map(lane=>({lane,cls:readableLaneClass(lane),question:!!lane.members?.some(m=>(m.open_questions?.count ?? 0)>0)})));
+    expect(lanesMapStates(entries,440)).toEqual(exhaustiveStates(entries,440));
+  }
+});
+test('a busy project with a needs-you lane shows the project question mark and amber dot', () => {
+  const fixture=readableLanesFixture('full'), target=fixture.inventory.lanes.find(l=>(l.members?.length ?? 0)>0)!;
+  target.project_id='p';target.state='active';target.activity='working';target.members![0].open_questions={count:1,first_question_id:'sample-question'};
+  const state=applyWorkLanesInventory(initialPentacleStreamState,{...fixture.inventory,projects:[{project_id:'p',title:'Product',icon:'eye',version:1,lanes:[target.lane_id]}]});
+  const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
+  expect(view.getByTestId('lane-needs-you-p')).toBeTruthy();
+  const dot=view.getByTestId(`lanes-map-project-dot-${target.lane_id}`);expect(dot.props.accessibilityValue.text).toBe('needs-you');
+  expect(StyleSheet.flatten(dot.props.style).backgroundColor).toBe(p.yellow);
+});
+
+test('map states are memoized across renders with unchanged entries and width', () => {
+  const spy=core.lanesMapStates as jest.Mock; spy.mockClear(); const view=setup(); const initial=spy.mock.calls.length; expect(initial).toBeGreaterThan(0);
+  view.rerender(<LanesOverlay {...view.props} />); expect(spy).toHaveBeenCalledTimes(initial);
+  fireEvent.press(view.getByTestId('lanes-map-project-p')); expect(spy).toHaveBeenCalledTimes(initial);
+  fireEvent.press(view.getByTestId('lanes-map-open')); expect(spy).toHaveBeenCalledTimes(initial);
+});
+test('motion: a project link disappears when opening finishes', async () => {
+  (AccessibilityInfo.isReduceMotionEnabled as jest.Mock).mockResolvedValue(false);
+  const view=setup();await act(async()=>{});
+  jest.spyOn(Animated,'timing').mockImplementation((value,config)=>({start:(done)=>{if(config.duration===460){(value as Animated.Value).setValue(1);done?.({finished:true});}},stop:jest.fn(),reset:jest.fn()}));
+  fireEvent.press(view.getByTestId('lanes-map-project-p'));
+  expect(view.queryByTestId('lanes-map-link-p')).toBeNull();
+});
+test('project dot order follows the order of lanes around the opened ring', () => {
+  const spy=core.lanesMapStates as jest.Mock;spy.mockClear();const view=setup();const states=spy.mock.results.at(-1)!.value;
+  const dots=within(view.getByTestId('lanes-map-project-p')).getAllByTestId(/^lanes-map-project-dot-/).map(n=>String(n.props.testID).replace('lanes-map-project-dot-',''));
+  expect(dots).toEqual(states.dots.p);
+});
+test('a quiet project member on the inner ring has a muted link', () => {
+  const view=setup();fireEvent.press(view.getByTestId('lanes-map-project-p'));
+  expect(StyleSheet.flatten(view.getByTestId(`lanes-map-link-stroke-${view.ids[1]}`).props.style).opacity).toBe(0.22);
+});
+test('working lanes outside a project retain their outer moving link stubs', async () => {
+  (AccessibilityInfo.isReduceMotionEnabled as jest.Mock).mockResolvedValue(false);
+  const fixture=lanesRoadmapFixture('map_a12_p9',Date.parse('2026-11-14T18:00:00Z'));for(const l of fixture.inventory.lanes.slice(0,12)) l.activity='working';
+  const [a,b]=fixture.inventory.lanes;a.project_id=b.project_id='p';
+  const state=applyWorkLanesInventory(initialPentacleStreamState,{...fixture.inventory,projects:[{project_id:'p',title:'Product',icon:'eye',version:1,lanes:[a.lane_id,b.lane_id]}]});
+  const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);await act(async()=>{});
+  expect(view.getAllByTestId(/^lanes-map-link-stub-/).length).toBeGreaterThan(0);
+});
+test('only a working project dot pulses, and reduce motion stops it', async () => {
+  (AccessibilityInfo.isReduceMotionEnabled as jest.Mock).mockResolvedValue(false);
+  const spy=jest.spyOn(Animated.Value.prototype,'interpolate'); const view=setup();await act(async()=>{});
+  const pulses=()=>spy.mock.calls.filter(([config])=>JSON.stringify(config.outputRange)===JSON.stringify([1,0.4,1])).length;
+  expect(pulses()).toBe(1);view.unmount();spy.mockClear();
+  (AccessibilityInfo.isReduceMotionEnabled as jest.Mock).mockResolvedValue(true);
+  setup();await act(async()=>{});expect(pulses()).toBe(0);
+});
+test('a project contributes one to its busiest section count regardless of lane count', () => {
+  const fixture=readableLanesFixture('full'), [a,b]=fixture.inventory.lanes;a.state='active';a.activity='working';b.state='paused';a.project_id=b.project_id='p';
+  const state=applyWorkLanesInventory(initialPentacleStreamState,{...fixture.inventory,lanes:[a,b],projects:[{project_id:'p',title:'Product',icon:'eye',version:1,lanes:[b.lane_id,a.lane_id]}]});
+  const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
+  expect(view.getByTestId('readable-section-working-now')).toHaveTextContent('Working now · 1');
+  expect(view.queryByTestId('readable-section-paused')).toBeNull();
+});
+test('project geometry uses the approved ring, dot, label, arc and list dimensions', () => {
+  const fixture=lanesProjectsFixture(Date.parse('2026-11-14T18:00:00Z')),state=applyWorkLanesInventory(initialPentacleStreamState,fixture.inventory);
+  const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
+  expect(StyleSheet.flatten(view.getByTestId('lanes-map-project-p-pentacle').props.style).width).toBe(46);
+  expect(StyleSheet.flatten(view.getByTestId('lanes-map-project-p-j3').props.style).width).toBe(40);
+  expect(view.getByTestId('lanes-map-project-ring-p-pentacle').props.r).toBe(30);
+  expect(view.getByTestId('lanes-map-project-ring-p-j3').props.r).toBe(27);
+  expect(view.getByTestId('lanes-map-project-ring-p-j3').props.strokeDasharray).toEqual([1.5,3.5]);
+  expect(StyleSheet.flatten(view.getByTestId('lanes-map-project-label-p-pentacle').props.style).marginTop).toBe(13);
+  expect(StyleSheet.flatten(view.getByTestId('lanes-map-project-label-p-j3').props.style).marginTop).toBe(12);
+  for(const id of fixture.inventory.projects![0].lanes) expect(StyleSheet.flatten(view.getByTestId(`lanes-map-project-dot-${id}`).props.style).width).toBe(9);
+  fireEvent.press(view.getByTestId('lanes-map-project-p-pentacle'));
+  expect(view.getByTestId('lanes-map-project-arc').props.strokeWidth).toBe(1.5); view.unmount();
+  const solo=fixture.inventory.lanes[0];solo.state='active';solo.activity='working';
+  const single=applyWorkLanesInventory(initialPentacleStreamState,{...fixture.inventory,lanes:[solo],projects:[{...fixture.inventory.projects![0],lanes:[solo.lane_id]}]});
+  const singleView=render(<LanesOverlay lanes={selectLaneCardViewModels(single)} inventory={single.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
+  expect(StyleSheet.flatten(singleView.getByTestId('lanes-map-project-p-pentacle').props.style).width).toBe(52);
+  expect(StyleSheet.flatten(singleView.getByTestId('lanes-map-project-label-p-pentacle').props.style).marginTop).toBe(14);
+});
+test('list sections put needs-you first and a project at its most recent lane time', () => {
+  const fixture=readableLanesFixture('full'), [a,b,c,d]=fixture.inventory.lanes;
+  for(const l of [a,b,c,d]) {l.state='paused';l.activity=null;for(const m of l.members ?? []) m.open_questions={count:0,first_question_id:null};}
+  a.project_id=c.project_id='p';a.state_at='2026-01-02T00:00:00Z';b.state_at='2026-01-04T00:00:00Z';c.state_at='2026-01-08T00:00:00Z';d.state_at='2026-01-01T00:00:00Z';
+  d.members![0].open_questions={count:1,first_question_id:'sample-question'};
+  const state=applyWorkLanesInventory(initialPentacleStreamState,{...fixture.inventory,lanes:[a,b,c,d],projects:[{project_id:'p',title:'Product',icon:'eye',version:1,lanes:[c.lane_id,a.lane_id]}]});
+  const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
+  const section=view.getByTestId('readable-group-paused');
+  const ids=within(section).getAllByTestId(/^(lane-card-|readable-project-p$)/).map(node=>node.props.testID).filter(id=>id==='readable-project-p'||id===`lane-card-${b.lane_id}`||id===`lane-card-${d.lane_id}`);
+  expect(ids).toEqual([`lane-card-${d.lane_id}`,'readable-project-p',`lane-card-${b.lane_id}`]);
+  expect(within(view.getByTestId('readable-project-p')).getAllByTestId(/^lane-card-/).map(n=>n.props.testID)).toEqual([`lane-card-${c.lane_id}`,`lane-card-${a.lane_id}`]);
+});
