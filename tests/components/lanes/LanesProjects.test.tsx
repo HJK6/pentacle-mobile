@@ -94,6 +94,21 @@ test('geometry: list mark is 20 points and the project side line is 2 points wid
   expect(view.getByTestId('readable-project-ring-p').props.strokeDasharray).toEqual([1.5,3.5]);
   for(const id of view.ids) expect(StyleSheet.flatten(view.getByTestId(`readable-project-dot-${id}`).props.style).width).toBe(6);
 });
+test('list project dots straddle the mark horizontally as in the mock', () => {
+  const view=setup();
+  const a=StyleSheet.flatten(view.getByTestId(`readable-project-dot-${view.ids[1]}`).props.style);
+  const b=StyleSheet.flatten(view.getByTestId(`readable-project-dot-${view.ids[0]}`).props.style);
+  expect(a.left).toBeCloseTo(-10); expect(b.left).toBeCloseTo(24);
+  expect(a.top).toBeCloseTo(7); expect(b.top).toBeCloseTo(7);
+});
+test('list project heading leaves room for the dotted halo', () => {
+  const view=setup(), mark=view.getByTestId('readable-project-mark-p');
+  let row=mark.parent!;
+  while (row.parent && StyleSheet.flatten(row.props.style)?.gap === undefined) row=row.parent;
+  const style=StyleSheet.flatten(row.props.style);
+  expect(style.gap).toBe(20);
+  expect(style.paddingLeft).toBe(8);
+});
 test('dots carry their lane class and needs-you status', () => {
   const view=setup(); for(const id of view.ids) {
     const dot=view.getByTestId(`lanes-map-project-dot-${id}`);

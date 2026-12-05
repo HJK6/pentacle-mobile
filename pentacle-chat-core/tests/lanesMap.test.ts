@@ -180,12 +180,12 @@ test('states: an open inner project may use eight inner places, including a quie
   assert.equal(s.plans.p.radius,118);
 });
 test('large fixture: placement remains stable when its search is optimized', async () => {
-  const {createHash}=await import('node:crypto');
+  const {lanesMapStates: exhaustive}=await import('./support/lanesMapExhaustive');
   const projects:WorkProject[]=Array.from({length:6},(_,i)=>({project_id:`p${i}`,title:`Project ${i}`,icon:'eye',version:1,lanes:Array.from({length:5},(_,j)=>`l${i*5+j}`)}));
   const lanes=Array.from({length:70},(_,i)=>lane(`l${i}`,i<30?'working':'idle',null,false,i<30?`p${Math.floor(i/5)}`:undefined));
   for(const l of lanes) l.lane.title=`Lane ${l.lane.lane_id.slice(1)}`;
-  const result=lanesMapStates(readableLaneEntries({projects},lanes),440);
-  assert.equal(createHash('sha256').update(JSON.stringify({plans:result.plans,dots:result.dots,names:result.names})).digest('hex'),'cb7e3af86dbc18856297ee68c3f582fde61e95d5958ce6b7f4573d45e83bdb79');
+  const entries=readableLaneEntries({projects},lanes), result=lanesMapStates(entries,440);
+  assert.deepEqual(result,exhaustive(entries,440));
 });
 
 test('optimized states equal the exhaustive reference across real, roadmap, project and large fixtures', async () => {

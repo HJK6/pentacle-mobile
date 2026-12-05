@@ -203,12 +203,12 @@ function Home({ lanes, classes, inventory, assistantName, connected, active, exp
     if (!entry.project) return card(entry.lanes[0], section, i === 0);
     const project = entry.project, quiet = quietClass(entry.cls), tone = quiet ? p.muted : p.green;
     return <View testID={`readable-project-${entry.id}`} key={entry.id} onLayout={e => groupTop.current.set(entry.id, e.nativeEvent.layout.y)}>
-      <View style={{flexDirection:'row',alignItems:'center',gap:10,marginTop:12}}>
+      <View style={{flexDirection:'row',alignItems:'center',gap:20,paddingLeft:8,marginTop:12}}>
         <View testID={`readable-project-mark-${entry.id}`} style={{width:20,height:20,borderWidth:1,borderColor:tone,borderRadius:10,alignItems:'center',justifyContent:'center'}}>
           <LaneIcon lane={{...entry.lanes[0].lane,icon:project.icon}} size={12} color={tone} />
           <Svg pointerEvents="none" width={38} height={38} style={{position:'absolute',left:-9,top:-9}}><Circle testID={`readable-project-ring-${entry.id}`} cx={19} cy={19} r={17} stroke={tone} strokeDasharray={[1.5,3.5]} fill="none" /></Svg>
-          {entry.lanes.map((member,i)=>{const point=projectDotAt({x:1,y:0},20,i,entry.lanes.length), busy=member.cls==='working'||member.cls==='moving', color=member.question?p.yellow:busy?p.green:p.muted;
-            return <View key={member.lane.lane_id} testID={`readable-project-dot-${member.lane.lane_id}`} style={{position:'absolute',left:10+point.x-1-3,top:10+point.y-3,width:6,height:6,borderRadius:3,borderWidth:busy||member.question?0:1,borderColor:color,backgroundColor:busy||member.question?color:'transparent'}} />;})}
+          {entry.lanes.map((member,i)=>{const point=projectDotAt({x:0,y:-1},20,i,entry.lanes.length), busy=member.cls==='working'||member.cls==='moving', color=member.question?p.yellow:busy?p.green:p.muted;
+            return <View key={member.lane.lane_id} testID={`readable-project-dot-${member.lane.lane_id}`} style={{position:'absolute',left:10+point.x-3,top:10+point.y+1-3,width:6,height:6,borderRadius:3,borderWidth:busy||member.question?0:1,borderColor:color,backgroundColor:busy||member.question?color:'transparent'}} />;})}
         </View>
         <Text style={{...titleStyle,flex:1}}>{project.title}</Text><Text testID={`readable-project-age-${entry.id}`} style={mono}>{readableAge(entry.stamp)}</Text>
       </View>
