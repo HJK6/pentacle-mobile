@@ -27,7 +27,7 @@ const normalizePatch = (patch: Record<string, unknown>) => normalizeWorkLanesInv
 test('shared work-lanes fixture v3 has its exact accepted SHA256', () => {
   assert.equal(fixture.fixture_version, 3);
   assert.equal(createHash('sha256').update(fixtureBytes).digest('hex'),
-    '57b2ce87c7e8d1f42a3d490bdce3cb2f5e4c0d0edd5bcb5b34c70b5c8408e809');
+    '5df0a98bb3419933a51119e33b1606c66a7860f29965db1a4a0862660eefee1e');
   assert.deepEqual(progress.map((entry) => entry.name), [
     'active_progress', 'paused_leadless', 'blocked', 'missing_member',
     'ambiguous_member', 'missing_estimate', 'no_spec', 'index_unavailable',

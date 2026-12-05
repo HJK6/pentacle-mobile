@@ -1,0 +1,3 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`no projects: the map and list match the existing real-mix snapshot: no projects real mix 1`] = `"76af63edc082914de7976a3a589b3938052139379e91c060e9dd340613008de5"`;

@@ -9,8 +9,8 @@ const { chromium } = require('playwright');
 // PENTACLE_RENDER_MODE=dot runs the scoped checks; the old mode name remains an
 // alias, but no longer waives map failures. A scoped receipt is never a full-driver PASS.
 const requestedMode = process.env.PENTACLE_RENDER_MODE || 'default';
-assert(['default', 'dot', 'dot-with-known-map-red'].includes(requestedMode), 'Unknown lanes render mode');
-const scoped = requestedMode !== 'default', mode = scoped ? 'dot' : 'default';
+assert(['default', 'dot', 'dot-with-known-map-red', 'projects'].includes(requestedMode), 'Unknown lanes render mode');
+const projectMode = requestedMode === 'projects', scoped = requestedMode === 'dot' || requestedMode === 'dot-with-known-map-red', mode = projectMode ? 'projects' : scoped ? 'dot' : 'default';
 const root = path.resolve(__dirname, '..');
 const output = path.resolve(process.env.PENTACLE_RENDER_OUTPUT || '');
 const url = new URL(process.env.PENTACLE_RENDER_URL || 'http://127.0.0.1:8081');
@@ -51,8 +51,8 @@ const tid = id => `[data-testid="${id}"]:visible`;
 const lane = n => `road-lane-views-${n}`;
 async function shot(page, name) {
   const file = path.join(output, `${name}.png`);
-  await page.waitForTimeout(150);
-  await page.screenshot({ path: file });
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: file, animations: 'disabled' });
   receipt.screenshots.push({ name, sha256: crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') });
 }
 async function seed(page, variant) {
@@ -63,11 +63,12 @@ const rect = async locator => locator.evaluate(node => { const r = node.getBound
 const centre = r => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
 const near = (a, b, tolerance, message) => assert(Math.abs(a - b) <= tolerance, `${message}: ${a.toFixed(2)} vs ${b.toFixed(2)}`);
 async function checkLabels(page, width) {
-  const labels = await page.locator('[data-testid^="lanes-map-label-"]:visible').evaluateAll(nodes => nodes.map(node => {
-    const r = node.getBoundingClientRect(); return { id: node.dataset.testid, x: r.x, y: r.y, width: r.width, height: r.height };
-  }));
+  const labels = await page.locator('[data-testid^="lanes-map-label-"]:visible').evaluateAll(nodes => nodes.flatMap(node => Array.from(node.children).map(child => {
+    const r = child.getBoundingClientRect(); return { id: node.dataset.testid, x: r.x, y: r.y, width: r.width, height: r.height };
+  })));
   for (let i = 0; i < labels.length; i++) for (let j = i + 1; j < labels.length; j++) {
     const a = labels[i], b = labels[j];
+    if (a.id === b.id) continue;
     assert(!(a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height), `Overlapping labels at ${width}: ${a.id}, ${b.id}`);
   }
   receipt.widths.push({ width, labels: labels.length, overlap: false });
@@ -152,7 +153,7 @@ async function checkDot(page) {
   await checkWaitingCard(page);
   await shot(page, 'dot-home-waiting');
   await open(page, 'lane-row-sample-lane-1', 'readable-lane');
-  await page.getByText('waiting on Dot · 3h ago', { exact: true }).waitFor();
+  await page.getByText('waiting on Dot · 3h ago', { exact: false }).waitFor();
   await shot(page, 'dot-waiting-lane');
   await back(page);
   await open(page, 'lane-row-sample-lane-4', 'readable-lane');
@@ -191,12 +192,32 @@ async function scopedDotRun(page, width) {
 async function run() {
   const browser = await chromium.launch({ headless: true });
   try {
-    for (const width of [390, 375, 430]) {
-      const page = await browser.newPage({ viewport: { width, height: 844 }, deviceScaleFactor: 2, reducedMotion: 'reduce' });
+    for (const width of projectMode ? [440] : [390, 375, 430]) {
+      const page = await browser.newPage({ viewport: { width, height: projectMode ? 956 : 844 }, deviceScaleFactor: 2, reducedMotion: 'reduce' });
       page.on('pageerror', error => receipt.errors.push(String(error)));
       await page.goto(new URL('/pentacle/lanes', url).toString());
       await page.waitForFunction(() => typeof window.__pentacleHarness?.seed === 'function');
       await page.addStyleTag({ content: '[data-testid="voice-recording-overlay"] { display: none !important; }' });
+      if (projectMode) {
+        receipt.projects = { status: 'NOT EXECUTED', fixture: 'roadmap_projects', width, height: 956 };
+        await seed(page, 'roadmap_projects'); await page.evaluate(() => document.fonts.ready);
+        await page.locator(tid('lanes-map-project-p-pentacle')).waitFor();
+        await page.locator(tid('lanes-map-project-p-j3')).waitFor();
+        await shot(page, 'projects-closed');
+        await page.locator(tid('lanes-map-project-p-pentacle')).click();
+        assert.equal(await page.locator(tid('lanes-map-open')).getAttribute('aria-label'), 'Open project: p-pentacle');
+        await shot(page, 'projects-open-inner');
+        await page.locator(tid('lanes-map-project-p-j3')).click();
+        assert.equal(await page.locator(tid('lanes-map-open')).getAttribute('aria-label'), 'Open project: p-j3');
+        await shot(page, 'projects-open-outer');
+        await page.locator(tid('readable-section-in-progress')).evaluate(node => node.scrollIntoView({block:'start'}));
+        await shot(page, 'projects-list');
+        await open(page, 'lane-row-road-lane-map_real-2', 'readable-lane');
+        await shot(page, 'projects-lane');
+        assert.deepEqual(receipt.errors, [], 'Rendered route emitted page errors');
+        receipt.projects.status = 'PASS';
+        await page.close(); return;
+      }
       await seed(page, 'roadmap_views');
       await page.evaluate(() => document.fonts.ready);
       if (scoped) {

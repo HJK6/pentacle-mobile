@@ -68,8 +68,9 @@ stage supplies the label. An `in_progress` item shows **Ready**, while
 **Working now** reflects current activity, and **Waiting on you** marks an
 open question.
 
-The map draws every non-parked lane; parked lanes remain behind the Parked
-button. It is exactly the screen width, capped at 440 points (the operator's
+The map draws every non-parked lane or its project; parked lanes remain behind
+the Parked button. A project takes one map place and one list entry, with its
+unparked lanes kept in the project's stored order. It is exactly the screen width, capped at 440 points (the operator's
 phone), never scrolls sideways and draws nothing outside its width.
 
 - **Single ring.** With no idle or paused lanes and at most six working or
@@ -84,18 +85,30 @@ phone), never scrolls sideways and draws nothing outside its width.
   progress arc and question mark, and a working one keeps a short stub of moving
   dashes towards the hub; quiet outer lanes are muted. Busy outer lanes take the
   places nearest 12 and 6 o'clock, then quiet lanes follow by last activity.
-- **+N.** Lanes that do not fit fold into a dashed `+N` on the circle. Quiet
+- **+N.** Entries that do not fit fold into a dashed `+N` on the circle. Quiet
   lanes fold first, least recent first, into a muted `+N`; busy lanes fold only
   when they alone fill the circle, into a green `+N` with the muted one beside
-  it. Every lane is named on the map or counted in exactly one `+N`. Tapping a
-  `+N` scrolls the list so the top-most card it counts sits at the top.
+  it. A folded project counts once. Tapping `+N` scrolls to the top-most lane card
+  of the entries it counts.
 
-Last activity is the stamp the card age shows: `state_at` for a paused lane,
-otherwise `progress_at`. The Idle and Paused sections use the same order, so the
-cards match the circle. The layout (`lanesRingLayout.ts`) ports `mapPlan` from
-the approved mock with coarser search steps (radius by 4, start angle by half a
-place) so it stays within about 8 ms on the phone's JS engine. Narrower phones
-show fewer lanes on the circle under the same rules.
+A project is placed at its first unparked lane in the frame. Its icon comes
+from the project, while its class, most recent activity and needs-you signal
+come from its unparked lanes. Dots around its mark show each lane's status.
+Tapping the mark opens the lanes on the same circle; tapping the background or
+hub closes them, and another project switches directly. The hub, outer radius
+and map height stay fixed. Motion follows the circle over 460 ms, or jumps when
+Reduce Motion is enabled. A project lane keeps its project title in the lane
+header, and parked lanes stay in Parked without a project heading.
+
+In the list, a project heads its lane cards in stored order in the section of
+its busiest lane. Cards whose class differs from the project show that class
+before the age. Within every section, entries needing an answer come first,
+then entries sort by most recent activity with frame order breaking ties. The
+list holds the order of entries that stay in a section during live updates and
+sorts afresh when reopened or returned to. A project's time is its most recent
+lane's time. Last activity is `state_at` for a paused lane and `progress_at`
+otherwise. The core's `lanesMap.ts` owns grouping, ordering and map geometry;
+the outer search uses the app's coarser radius and angle steps.
 
 Home cards show at most two unfinished goals. Working, in-progress and blocked
 goals all count as started. If none has started, show the first unfinished goal.
@@ -137,7 +150,7 @@ later, lane class, lead goals, dots, item kind and the stop state word. The
 normalizer reads the daemon's `parked` and `goal_road` lane keys; a missing or
 malformed value hides only the element that needs it.
 
-The `lanes:roadmap_*` fixtures follow the daemon wire contract. The older
+The `lanes:roadmap_*` fixtures follow the daemon wire contract; `roadmap_projects` exercises both a busy and a quiet project. The older
 `lanes:readable_*` fixtures still cover sparse and older wire shapes. The
 [screenshot harness](SCREENSHOT_HARNESS.md) captures the real components; native
 release validation remains separate.

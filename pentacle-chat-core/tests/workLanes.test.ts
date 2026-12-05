@@ -11,6 +11,7 @@ import {
   resolveWorkLaneTap,
   selectOpenLaneCount,
   selectWorkLanes,
+  workLaneProjectGroups,
   type PentacleEvent,
 } from '../src/index.ts';
 
@@ -387,4 +388,49 @@ test('detail parser carries the same optional fields as inventory normalization'
   const show = parseWorkLaneShow({ type: 'work_lanes.show.ok', lane_id: lane.lane_id, projection: lane, members: [member], updates: [], spec_changes: [], events: [] });
   assert.ok(show); assert.equal(show.projection?.activity, 'working'); assert.deepEqual(show.projection?.external, dotLane);
   assert.deepEqual(show.members[0].external, [dotMember]); assert.deepEqual(show.members[0].latest_event, latest);
+});
+
+// Projects fixture: synthetic malformed references and duplicate lanes; mutation
+// controls drop normalization or grouping. Runs with the shared core Node suite.
+test('projects normalize and grouping preserves every lane even when references disagree', () => {
+  const raw = structuredClone(fixture.inventory_frame);
+  const [a, b, c] = raw.lanes;
+  a.project_id = 'p'; c.project_id = 'p'; b.project_id = 'missing';
+  raw.projects = [{project_id: 'p', title: 'Product', icon: 'pentacle', version: 1, lanes: [c.lane_id, a.lane_id]},
+    {project_id: 'p', title: 'Duplicate', icon: 'key', version: 1, lanes: []},
+    {project_id: 'invalid', title: 'Bad', icon: 'unknown', lanes: []},
+    {project_id: '', title: 'No id', icon: 'key', lanes: []},
+    {project_id: 'no-title', title: '', icon: 'key', lanes: []}];
+  const inventory = normalizeWorkLanesInventory(raw)!;
+  assert.equal(inventory.projects.length, 1);
+  const groups = workLaneProjectGroups(inventory);
+  assert.deepEqual(groups[0].lanes.map(lane => lane.lane_id), [c.lane_id, a.lane_id]);
+  assert.equal(groups[1].lanes[0].lane_id, b.lane_id);
+  assert.deepEqual(groups.flatMap(group => group.lanes.map(lane => lane.lane_id)).sort(), inventory.lanes.map(lane => lane.lane_id).sort());
+  raw.projects[0].lanes = [c.lane_id];
+  const disagreement = normalizeWorkLanesInventory(raw)!;
+  const disagreeGroups = workLaneProjectGroups(disagreement);
+  assert.equal(disagreeGroups.filter(group => group.lanes.some(lane => lane.lane_id === a.lane_id)).length, 1);
+  assert.equal(disagreeGroups.find(group => group.lanes.some(lane => lane.lane_id === a.lane_id))!.project, null);
+  const duplicated = structuredClone(raw);
+  duplicated.lanes.push(structuredClone(duplicated.lanes[2]));
+  duplicated.projects[0].lanes = [c.lane_id, c.lane_id, a.lane_id];
+  const duplicateInventory = normalizeWorkLanesInventory(duplicated)!;
+  assert.equal(workLaneProjectGroups(duplicateInventory).flatMap(group => group.lanes).length, duplicateInventory.lanes.length);
+  raw.projects[0].lanes = null;
+  const malformed = normalizeWorkLanesInventory(raw)!;
+  assert.deepEqual(workLaneProjectGroups(malformed).flatMap(group => group.lanes.map(lane => lane.lane_id)), malformed.lanes.map(lane => lane.lane_id));
+  raw.projects = 'malformed';
+  assert.deepEqual(normalizeWorkLanesInventory(raw)!.projects, []);
+  delete raw.projects;
+  assert.deepEqual(normalizeWorkLanesInventory(raw)!.projects, []);
+});
+
+test('project normalization preserves nonempty upstream identifiers and titles verbatim', () => {
+  const raw=structuredClone(fixture.inventory_frame); raw.lanes[0].project_id=' p ';
+  raw.projects=[{project_id:' p ',title:' Product ',icon:'eye',version:1,lanes:[raw.lanes[0].lane_id]}];
+  const inventory=normalizeWorkLanesInventory(raw)!;
+  assert.equal(inventory.projects[0].project_id,' p '); assert.equal(inventory.projects[0].title,' Product ');
+  assert.equal(inventory.lanes[0].project_id,' p ');
+  assert.equal(workLaneProjectGroups(inventory)[0].project?.project_id,' p ');
 });

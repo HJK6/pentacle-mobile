@@ -39,3 +39,5 @@ export {
 export * from "./services/daemonUpdates";
 
 export * from './services/readableLanes';
+
+export * from './services/lanesMap';

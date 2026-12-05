@@ -857,6 +857,7 @@ export interface WorkLane extends WorkLaneAggregates {
   activity?: WorkLaneActivity | null;
   external?: WorkLaneExternal;
   lane_id: string;
+  project_id?: string;
   icon?: string | null;
   title: string;
   summary: string;
@@ -891,7 +892,10 @@ export interface WorkLane extends WorkLaneAggregates {
   recent?: WorkLaneRecent[];
 }
 
+export type WorkProject = { project_id: string; title: string; icon: import('../services/laneIcons').LaneIconKey; version: number | null; lanes: string[] };
+
 export interface WorkLanesInventory {
+  projects?: WorkProject[];
   lanes: WorkLane[];
   counts: { open: number; active: number; paused: number; blocked: number };
   truncated: boolean;

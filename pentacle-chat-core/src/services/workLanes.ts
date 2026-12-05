@@ -53,6 +53,8 @@ function str(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }
 
+const nonEmpty = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value : null);
+
 function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
@@ -416,6 +418,7 @@ function normalizeLane(value: unknown): WorkLane | null {
   const external = normalizeLaneExternal(raw.external);
   return {
     lane_id: String(raw.lane_id),
+    ...(nonEmpty(raw.project_id) ? { project_id: nonEmpty(raw.project_id)! } : {}),
     ...(activity !== undefined ? { activity } : {}),
     ...(external !== undefined ? { external } : {}),
     ...(nullableString(raw.icon) ? { icon: raw.icon } : {}),
@@ -443,7 +446,7 @@ function normalizeLane(value: unknown): WorkLane | null {
   };
 }
 
-export function normalizeWorkLanesInventory(value: unknown): WorkLanesInventory | null {
+export function normalizeWorkLanesInventory(value: unknown): (WorkLanesInventory & { projects: import('../types/pentacle').WorkProject[] }) | null {
   const raw = obj(value);
   if (!raw || !Array.isArray(raw.lanes)) return null;
   // Existing top-level fields must be well formed; a malformed v1 projection is
@@ -469,8 +472,17 @@ export function normalizeWorkLanesInventory(value: unknown): WorkLanesInventory 
   const paused = counts ? Number(counts.paused) : tally('paused');
   const blocked = counts ? Number(counts.blocked) : tally('blocked');
   const workIndex = normalizeWorkIndex(raw.work_index);
+  const projectIds = new Set<string>();
+  const projects: import('../types/pentacle').WorkProject[] = [];
+  for (const value of Array.isArray(raw.projects) ? raw.projects : []) {
+    const project = obj(value);
+    const id = nonEmpty(project?.project_id), title = nonEmpty(project?.title);
+    if (!project || !id || !title || projectIds.has(id) || typeof project.icon !== 'string' || !LANE_ICON_KEYS.includes(project.icon as LaneIconKey)) continue;
+    projectIds.add(id);
+    projects.push({ project_id: id, title, icon: project.icon as LaneIconKey, version: typeof project.version === 'number' && Number.isFinite(project.version) ? project.version : null, lanes: Array.isArray(project.lanes) ? project.lanes.filter((id): id is string => typeof id === 'string') : [] });
+  }
   return {
-    lanes,
+    projects, lanes,
     counts: { open: counts ? Number(counts.open) : active + paused + blocked, active, paused, blocked },
     truncated: raw.truncated === true,
     generated_at: typeof raw.generated_at === 'string' ? raw.generated_at : '',
@@ -701,4 +713,29 @@ export function parseWorkLaneShow(value: unknown): WorkLaneShow | null {
     events: audit.filter((event) => event.operation !== 'item_change')
       .map(({ event_id, created_at, operation, summary }) => ({ event_id, created_at, operation, summary })),
   };
+}
+
+/** Group only mutually confirmed references; preserve every lane exactly once. */
+export function workLaneProjectGroups(inventory: WorkLanesInventory): { project: import('../types/pentacle').WorkProject | null; lanes: WorkLane[] }[] {
+  const projects = new Map((inventory.projects ?? []).map((project) => [project.project_id, project]));
+  const lanes = new Map<string, WorkLane[]>();
+  for (const lane of inventory.lanes) lanes.set(lane.lane_id, [...(lanes.get(lane.lane_id) ?? []), lane]);
+  const emitted = new Set<string>();
+  const groups: { project: import('../types/pentacle').WorkProject | null; lanes: WorkLane[] }[] = [];
+  for (const lane of inventory.lanes) {
+    const project = lane.project_id ? projects.get(lane.project_id) : undefined;
+    if (!project || !project.lanes.includes(lane.lane_id)) {
+      groups.push({ project: null, lanes: [lane] });
+    } else if (!emitted.has(project.project_id)) {
+      emitted.add(project.project_id);
+      const used = new Set<string>();
+      const members = project.lanes.flatMap((id) => {
+        if (used.has(id)) return [];
+        used.add(id);
+        return (lanes.get(id) ?? []).filter((member) => member.project_id === project.project_id);
+      });
+      groups.push({ project, lanes: members });
+    }
+  }
+  return groups;
 }

@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, LayoutAnimation, Pressable, ScrollView, Text, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
+import Svg, { Circle } from 'react-native-svg';
 import {
   derivedDefaultGoal, readableAge, readableByActivity, readableDay, readableDots, readableHomeCounts, readableHours, readableItemKind, readableItemOrder, readableItemStage, readableLaneClass,
-  readableLastActivity, readableMapLanes, readableLaneWord, readableQueuedLine,
+  projectDotAt, readableLastActivity, readableMapLanes, readableLaneEntries, readableLaneSections, readableLaneWord, readableQueuedLine,
   readableCardGoals, readableLeadGoals, readableRoad, readableSeatCount, readableSentence, readableStopWord, readableTrouble,
   type ItemKind, type LaneClass, type RoadStop, type WorkLane, type WorkLaneMember, type WorkLaneRecent, type WorkLanesInventory,
 } from 'pentacle-chat-core';
@@ -16,6 +17,7 @@ import { laneDisplayWord, laneNeedsYou, laneWorking, type LaneCardViewModel } fr
 import { useVoiceSurface } from '../../services/voicePresentation';
 import { body, Icon, label, LaneMark, LeafLoading, LeafText, mono, p } from './LaneAtoms';
 import LanesConstellation, { type ConstellationNode } from './LanesConstellation';
+import LaneIcon from './LaneIcon';
 import { GoalDots, ItemMark, NumRing, RoadBar, ringTone, Spark } from './RoadMarks';
 import { StackView, useScreenStack, type Box } from './LanesStack';
 import { useReduceMotion, useWorkingMotion } from './useWorkingMotion';
@@ -50,7 +52,7 @@ function Header({ hero, title, crumb, sub, subTone, onBack, onClose, onHero, her
     <View testID="lanes-header-hero" onLayout={e => onHero?.(e.nativeEvent.layout)} style={{ opacity: heroHidden ? 0 : 1 }}>{hero}</View>
     <View style={{ flex: 1, minWidth: 0 }}>
       <Text testID="readable-header-title" numberOfLines={2} style={{ ...titleStyle, fontSize: 18, lineHeight: 21 }}>{title}</Text>
-      {crumb || sub ? <Text numberOfLines={1} style={{ ...mono, letterSpacing: 0.3, marginTop: 2 }}>{crumb ? <Text>{crumb}</Text> : null}{crumb && sub ? ' · ' : null}{sub ? <Text style={{ color: subTone ?? p.muted }}>{sub}</Text> : null}</Text> : null}
+      {crumb || sub ? <Text testID="readable-header-sub" numberOfLines={1} style={{ ...mono, letterSpacing: 0.3, marginTop: 2 }}>{crumb ? <Text>{crumb}</Text> : null}{crumb && sub ? ' · ' : null}{sub ? <Text style={{ color: subTone ?? p.muted }}>{sub}</Text> : null}</Text> : null}
     </View>
     <HeaderVoiceMic /><Pressable testID="lanes-close" accessibilityRole="button" accessibilityLabel="Close lanes" onPress={onClose} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}><View style={{ width: 32, height: 32, borderRadius: 16, borderWidth: 1, borderColor: p.line, alignItems: 'center', justifyContent: 'center' }}><Icon kind="close" /></View></Pressable>
   </View>;
@@ -114,8 +116,8 @@ function GoalRing({ stop, size, yellow, muted, spark }: { stop: RoadStop; size: 
 }
 
 /* ---------- home ---------- */
-function LaneCard({ model, cls, spark, expanded, first, onToggle, onOpen, questionCard, connected, active, readShow, onLayout }: {
-  onLayout?(y: number): void; connected: boolean; active: boolean; readShow?: ReadWorkLaneShow; model: LaneCardViewModel; first: boolean; cls: LaneClass; spark: Motion; expanded: boolean; onToggle(): void; onOpen: Open; questionCard: React.ReactNode;
+function LaneCard({ model, cls, spark, expanded, first, onToggle, onOpen, questionCard, connected, active, readShow, onLayout, classWord }: {
+  classWord?: string; onLayout?(y: number): void; connected: boolean; active: boolean; readShow?: ReadWorkLaneShow; model: LaneCardViewModel; first: boolean; cls: LaneClass; spark: Motion; expanded: boolean; onToggle(): void; onOpen: Open; questionCard: React.ReactNode;
 }) {
   const listed = model.lane;
   const missingGoals = (listed.goals_total ?? 0) > (listed.goals?.length ?? 0);
@@ -125,7 +127,7 @@ function LaneCard({ model, cls, spark, expanded, first, onToggle, onOpen, questi
   const lane = projection ? { ...listed, goals: projection.goals, goals_total: projection.goals_total, goal_classes: projection.goal_classes,
     goal_counts: projection.goal_counts, goal_road: projection.goal_road, default_goal: projection.default_goal } : listed;
   const road = readableRoad(lane, { legacy: !projection }), lead = missingGoals && !projection ? [] : readableCardGoals(lane, road), dots = readableDots(lane, road);
-  const quiet = quietClass(cls), age = [readableLaneWord(lane), readableAge(cls === 'paused' ? lane.state_at : lane.progress_at)].filter(Boolean).join(' · ');
+  const quiet = quietClass(cls), age = [classWord, readableLaneWord(lane), readableAge(cls === 'paused' ? lane.state_at : lane.progress_at)].filter(Boolean).join(' · ');
   const goalLoadState = missingGoals && !projection
     ? !connected ? 'Waiting for connection' : detail.error || detail.complete ? 'Goals unavailable · Open lane to retry' : 'Loading goals…' : null;
   const more = (lane.goal_counts?.[0] ?? 0) - lead.filter(stop => stop.goalClass === 'working' || stop.goalClass === 'moving').length, question = laneNeedsYou(lane), mark = useRef<View>(null);
@@ -161,18 +163,16 @@ function LaneCard({ model, cls, spark, expanded, first, onToggle, onOpen, questi
     {expanded ? <View testID={`lane-question-expanded-${lane.lane_id}`} style={{ marginTop: -6, paddingBottom: 12 }}>{questionCard}</View> : null}
   </View>;
 }
-function Home({ lanes, classes, inventory, assistantName, connected, active, expanded, setExpanded, questionCard, onOpen, onClose, readShow }: {
-  readShow?: ReadWorkLaneShow; lanes: LaneCardViewModel[]; classes: Map<string, LaneClass>; inventory?: WorkLanesInventory | null; assistantName: string; connected: boolean; active: boolean;
+function Home({ lanes, classes, inventory, assistantName, connected, active, expanded, setExpanded, questionCard, onOpen, onClose, readShow, reduceMotion }: {
+  reduceMotion: boolean | null; readShow?: ReadWorkLaneShow; lanes: LaneCardViewModel[]; classes: Map<string, LaneClass>; inventory?: WorkLanesInventory | null; assistantName: string; connected: boolean; active: boolean;
   expanded: string | null; setExpanded(id: string | null): void; questionCard(model: LaneCardViewModel): React.ReactNode; onOpen: Open; onClose(): void;
 }) {
   const { width } = useWindowDimensions();
   const by = (cls: LaneClass) => lanes.filter(m => classes.get(m.lane.lane_id) === cls);
   const counts = readableHomeCounts(lanes.map(m => classes.get(m.lane.lane_id)!));
-  const working = by('working'), moving = by('moving'), parked = by('parked');
+  const parked = by('parked');
   const anyWorking = lanes.some(m => classes.get(m.lane.lane_id) === 'working');
   const mapMotion = useWorkingMotion(active, anyWorking, 1100), spark = useWorkingMotion(active, anyWorking, 2600);
-  // Idle and Paused cards follow last activity, like the outer circle of the map.
-  const recent = (group: LaneCardViewModel[], cls: LaneClass) => readableByActivity(group, m => readableLastActivity(m.lane, cls));
   const map = readableMapLanes(lanes.map(model => ({ model, lane: model.lane, cls: classes.get(model.lane.lane_id)!, question: model.waitingOnYou > 0 || laneNeedsYou(model.lane) })));
   const node = ({ model, cls, question }: (typeof map.inner)[number]): ConstellationNode => {
     const busy = cls === 'working' || cls === 'moving', age = readableAge(readableLastActivity(model.lane, cls));
@@ -181,15 +181,41 @@ function Home({ lanes, classes, inventory, assistantName, connected, active, exp
       onPress: (e, ring) => onOpen({ kind: 'lane', laneId: model.lane.lane_id }, e, { ref: ring, node: <LaneMark lane={model.lane} quiet={quietClass(cls)} size={34} /> }) };
   };
   // +N scrolls the list so the top-most card it counts sits at the top: section offsets plus card offsets inside them.
-  const scroll = useRef<ScrollView>(null), sectionTop = useRef(new Map<string, number>()), cardTop = useRef(new Map<string, { section: string; y: number }>());
+  const scroll = useRef<ScrollView>(null), sectionTop = useRef(new Map<string, number>()), groupTop = useRef(new Map<string, number>()), groupBodyTop = useRef(new Map<string, number>()), cardTop = useRef(new Map<string, { section: string; y: number; projectId?: string }>());
   const toCards = (ids: string[]) => {
-    const tops = ids.flatMap(id => { const c = cardTop.current.get(id), s = c && sectionTop.current.get(c.section); return c && s !== undefined ? [s + c.y] : []; });
+    const tops = ids.flatMap(id => { const c = cardTop.current.get(id), s = c && sectionTop.current.get(c.section); return c && s !== undefined ? [s + c.y + (c.projectId ? (groupTop.current.get(c.projectId) ?? 0) + (groupBodyTop.current.get(c.projectId) ?? 0) : 0)] : []; });
     if (tops.length) scroll.current?.scrollTo({ y: Math.max(0, Math.min(...tops) - 8), animated: true });
   };
-  const cards = (group: LaneCardViewModel[], section: string) => group.map((model, i) => <LaneCard key={model.lane.lane_id} first={i === 0} model={model} cls={classes.get(model.lane.lane_id)!} spark={spark} connected={connected} active={active} readShow={readShow}
-    expanded={expanded === model.lane.lane_id} onOpen={onOpen} questionCard={expanded === model.lane.lane_id ? questionCard(model) : null}
-    onLayout={y => cardTop.current.set(model.lane.lane_id, { section, y })}
-    onToggle={() => setExpanded(expanded === model.lane.lane_id ? null : model.lane.lane_id)} />);
+  const projectEntries = useMemo(() => readableLaneEntries({projects: inventory?.projects ?? []}, lanes.map(model => ({model, lane: model.lane, cls: classes.get(model.lane.lane_id)!, question: model.waitingOnYou > 0 || laneNeedsYou(model.lane)}))), [lanes, classes, inventory?.projects]);
+  const held = useRef<ReturnType<typeof readableLaneSections<typeof projectEntries[number]['lanes'][number]>> | undefined>(undefined), wasActive = useRef(active);
+  if (active && !wasActive.current) held.current = undefined;
+  wasActive.current = active;
+  const sections = readableLaneSections(projectEntries, held.current); held.current = sections;
+  const words: Record<string, string> = {working:'working', moving:'in progress', idle:'idle', paused:'paused'};
+  const card = (member: typeof projectEntries[number]['lanes'][number], section: string, first: boolean, projectId?: string, groupClass?: LaneClass) => {
+    const {model, cls} = member;
+    return <LaneCard key={model.lane.lane_id} first={first} model={model} cls={cls} classWord={groupClass && groupClass !== cls ? words[cls] : undefined} spark={spark} connected={connected} active={active} readShow={readShow}
+      expanded={expanded === model.lane.lane_id} onOpen={onOpen} questionCard={expanded === model.lane.lane_id ? questionCard(model) : null}
+      onLayout={y => cardTop.current.set(model.lane.lane_id, {section, y, projectId})}
+      onToggle={() => setExpanded(expanded === model.lane.lane_id ? null : model.lane.lane_id)} />;
+  };
+  const cards = (group: typeof projectEntries, section: string) => group.map((entry, i) => {
+    if (!entry.project) return card(entry.lanes[0], section, i === 0);
+    const project = entry.project, quiet = quietClass(entry.cls), tone = quiet ? p.muted : p.green;
+    return <View testID={`readable-project-${entry.id}`} key={entry.id} onLayout={e => groupTop.current.set(entry.id, e.nativeEvent.layout.y)}>
+      <View style={{flexDirection:'row',alignItems:'center',gap:10,marginTop:12}}>
+        <View testID={`readable-project-mark-${entry.id}`} style={{width:20,height:20,borderWidth:1,borderColor:tone,borderRadius:10,alignItems:'center',justifyContent:'center'}}>
+          <LaneIcon lane={{...entry.lanes[0].lane,icon:project.icon}} size={12} color={tone} />
+          <Svg pointerEvents="none" width={38} height={38} style={{position:'absolute',left:-9,top:-9}}><Circle testID={`readable-project-ring-${entry.id}`} cx={19} cy={19} r={17} stroke={tone} strokeDasharray={[1.5,3.5]} fill="none" /></Svg>
+          {entry.lanes.map((member,i)=>{const point=projectDotAt({x:1,y:0},20,i,entry.lanes.length), busy=member.cls==='working'||member.cls==='moving', color=member.question?p.yellow:busy?p.green:p.muted;
+            return <View key={member.lane.lane_id} testID={`readable-project-dot-${member.lane.lane_id}`} style={{position:'absolute',left:10+point.x-1-3,top:10+point.y-3,width:6,height:6,borderRadius:3,borderWidth:busy||member.question?0:1,borderColor:color,backgroundColor:busy||member.question?color:'transparent'}} />;})}
+        </View>
+        <Text style={{...titleStyle,flex:1}}>{project.title}</Text><Text testID={`readable-project-age-${entry.id}`} style={mono}>{readableAge(entry.stamp)}</Text>
+      </View>
+      <View testID={`readable-project-cards-${entry.id}`} onLayout={e => groupBodyTop.current.set(entry.id,e.nativeEvent.layout.y)} style={{flexDirection:'row'}}><View testID={`readable-project-line-${entry.id}`} style={{width:2,opacity:0.3,backgroundColor:tone,marginLeft:9,marginRight:11}} />
+        <View style={{flex:1}}>{entry.lanes.map((member,j) => card(member,section,j === 0,entry.id,entry.cls))}</View></View>
+    </View>;
+  });
   return <>
     <Header hero={<Badge kind="home" tone={p.green} />} title={assistantName} sub={`${counts.working} working · ${counts.moving} in progress · ${counts.quiet} quiet`} onClose={onClose} />
     {inventory?.work_index?.available === false ? <Text testID="lanes-index-banner" style={{ ...mono, color: p.muted, paddingHorizontal: 16, paddingTop: 6 }}>DATA AS OF {inventory.work_index.snapshot_at || 'unknown'}</Text> : null}
@@ -197,10 +223,10 @@ function Home({ lanes, classes, inventory, assistantName, connected, active, exp
       <View testID="readable-home">
         <View style={{ marginHorizontal: -16, alignItems: 'center', borderBottomWidth: 1, borderColor: p.line }}>
           <LanesConstellation width={Math.min(width, 440)} inner={map.inner.map(node)} extra={map.extra.map(node)} quiet={map.quiet.map(node)}
-            assistantName={assistantName} motion={mapMotion} onMore={toCards} />
+            assistantName={assistantName} motion={mapMotion} entries={projectEntries} reduceMotion={reduceMotion} onMore={toCards} />
         </View>
         {connected && lanes.length === 0 ? <Text style={{ ...body, marginTop: 16 }}>No open lanes</Text> : null}
-        {([['Working now', working, p.green], ['In progress', moving, p.muted], ['Idle', recent(by('idle'), 'idle'), p.muted], ['Paused', recent(by('paused'), 'paused'), p.muted]] as const)
+        {([['Working now', sections[0].entries, p.green], ['In progress', sections[1].entries, p.muted], ['Idle', sections[2].entries, p.muted], ['Paused', sections[3].entries, p.muted]] as const)
           .map(([name, group, tone]) => group.length ? <View key={name} testID={`readable-group-${name.toLowerCase().replace(/\s+/g, '-')}`} onLayout={e => sectionTop.current.set(name, e.nativeEvent.layout.y)}>
             <Section name={name} count={group.length} tone={tone} />{cards(group, name)}</View> : null)}
         {parked.length ? <Pressable testID="parked-button" accessibilityRole="button" onPress={e => onOpen({ kind: 'parked' }, e)}
@@ -249,8 +275,8 @@ function Stop({ stop, index, last, expanded, members, complete, needsYou, muted,
     </View> : null}
   </Animated.View>;
 }
-function LaneScreen({ model, data, show, connected, active, rise, onOpen, onBack, onClose, onHero, heroHidden }: {
-  model: LaneCardViewModel; data: LaneData | null; show: ReturnType<typeof useWorkLaneShow>; connected: boolean; active: boolean; rise: boolean; onOpen: Open; onBack(): void; onClose(): void; onHero(b: Box): void; heroHidden: boolean;
+function LaneScreen({ model, data, show, connected, active, rise, onOpen, onBack, onClose, onHero, heroHidden, projectTitle }: {
+  projectTitle?: string; model: LaneCardViewModel; data: LaneData | null; show: ReturnType<typeof useWorkLaneShow>; connected: boolean; active: boolean; rise: boolean; onOpen: Open; onBack(): void; onClose(): void; onHero(b: Box): void; heroHidden: boolean;
 }) {
   const lane = data?.lane ?? model.lane, cls = readableLaneClass(lane, laneWorking(model.lane)), muted = cls === 'parked';
   const members = data?.members ?? [], working = (data?.road ?? []).some(s => s.goalClass === 'working') || members.some(m => {
@@ -266,7 +292,7 @@ function LaneScreen({ model, data, show, connected, active, rise, onOpen, onBack
   const sub = [laneWord, readableLaneWord(lane), age].filter(Boolean).join(' · ');
   const goalMembers = (goalId: string | null) => members.filter(m => (m.goal_id ?? null) === goalId);
   return <>
-    <Header hero={<LaneMark lane={lane} quiet={quietClass(cls)} size={34} />} title={lane.title} sub={sub} subTone={cls === 'working' ? p.green : undefined} onBack={onBack} onClose={onClose} onHero={onHero} heroHidden={heroHidden} />
+    <Header hero={<LaneMark lane={lane} quiet={quietClass(cls)} size={34} />} title={lane.title} crumb={projectTitle} sub={sub} subTone={cls === 'working' ? p.green : undefined} onBack={onBack} onClose={onClose} onHero={onHero} heroHidden={heroHidden} />
     <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 56 }}>
       {!connected && !data ? <LeafText id="lanes-connection-wait" text="Waiting for connection" style={body} />
         : show.error ? <Pressable testID="lanes-detail-retry" accessibilityRole="button" style={{ minHeight: 44, justifyContent: 'center' }} onPress={show.retry}><Text style={{ ...body, color: p.yellow }}>{show.error} · Retry</Text></Pressable>
@@ -435,14 +461,14 @@ export default function ReadableLanes({ lanes, inventory, assistantName, connect
   };
   const render = (layer: { key: number; value: Entry; animateIn: boolean }, state: { top: boolean; heroHidden: boolean }) => {
     const entry = layer.value, live = active && connected && state.top, chrome = { onBack: stack.back, onClose, onHero: (b: Box) => stack.heroAt(layer.key, { ...b, x: b.x + stack.offset.current.x, y: b.y + stack.offset.current.y }), heroHidden: state.heroHidden };
-    if (entry.kind === 'home') return <Home lanes={lanes} classes={classes} inventory={inventory} assistantName={assistantName} connected={connected} active={live}
+    if (entry.kind === 'home') return <Home reduceMotion={reduceMotion} lanes={lanes} classes={classes} inventory={inventory} assistantName={assistantName} connected={connected} active={live}
       expanded={expanded} setExpanded={setExpanded} questionCard={questionCard} onOpen={open} onClose={onClose} readShow={readShow} />;
     if (entry.kind === 'parked') return <ParkedScreen lanes={lanes.filter(m => classes.get(m.lane.lane_id) === 'parked')} onOpen={open} {...chrome} />;
     if (!selected) return null;
-    if (entry.kind === 'lane') return <LaneScreen model={selected} data={data} show={show} connected={connected} active={live} rise={layer.animateIn} onOpen={open} {...chrome} />;
+    if (entry.kind === 'lane') return <LaneScreen projectTitle={inventory?.projects?.find(p => p.project_id === selected.lane.project_id && p.lanes.includes(selected.lane.lane_id))?.title} model={selected} data={data} show={show} connected={connected} active={live} rise={layer.animateIn} onOpen={open} {...chrome} />;
     const stop = stopFor(entry.goalId);
     if (entry.kind === 'goal') return stop && data ? <GoalScreen lane={data.lane} stop={stop} members={data.members.filter(m => (m.goal_id ?? null) === entry.goalId)} complete={data.complete}
-      show={show} goalShow={goalShow} active={live} onOpen={open} {...chrome} /> : <LaneScreen model={selected} data={data} show={show} connected={connected} active={false} rise={false} onOpen={open} {...chrome} />;
+      show={show} goalShow={goalShow} active={live} onOpen={open} {...chrome} /> : <LaneScreen projectTitle={inventory?.projects?.find(p => p.project_id === selected.lane.project_id && p.lanes.includes(selected.lane.lane_id))?.title} model={selected} data={data} show={show} connected={connected} active={false} rise={false} onOpen={open} {...chrome} />;
     const item = data?.members.find(m => m.spec_id === entry.memberId);
     if (!item) return null;
     return <ItemScreen member={item} members={data!.members} crumb={stop?.goal.title ?? selected.lane.title} {...chrome}
