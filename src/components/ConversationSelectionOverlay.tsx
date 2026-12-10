@@ -2,6 +2,7 @@ import React from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts, Tokens } from '@/constants/Colors';
+import MessageSelectableText from './MessageSelectableText';
 
 type Props = {
   visible: boolean;
@@ -51,14 +52,21 @@ export default function ConversationSelectionOverlay({ visible, text, copied = f
         </View>
         <Text style={styles.hint} {...{ selectable: false }}>Drag to select across messages, then Copy.</Text>
         <ScrollView style={styles.scroll} contentContainerStyle={[styles.scrollContent, { paddingBottom: Math.max(insets.bottom, 24) }]}>
-          <Text
+          {/*
+            Render the conversation through the native UITextView (MessageSelectableText),
+            not RN `<Text selectable>`. On iOS the system "Copy" over a `<Text selectable>`
+            copies the whole text node, not the dragged selection, so a multi-message
+            drag-select would still copy the entire conversation. The native UITextView
+            (isSelectable) lets UIKit own selection + Copy, so Copy places exactly the
+            selected span on the pasteboard — the same mechanism that makes per-bubble
+            single-message copy correct — while the single block lets a drag span messages.
+          */}
+          <MessageSelectableText
             testID="conversation-selection-text"
-            selectable
-            selectionColor={Tokens.palette.green}
             style={styles.body}
           >
             {hasText ? text : 'No messages to copy yet.'}
-          </Text>
+          </MessageSelectableText>
         </ScrollView>
       </View>
     </Modal>
