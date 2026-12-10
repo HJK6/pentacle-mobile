@@ -70,6 +70,8 @@ import { voiceDelivery, useVoiceDelivery, voiceTakeRow, retryVoiceMessage } from
 
 import { WandCastSendIcon } from '../../../src/components/SendGlyphs';
 import ChatActionSheet from '../../../src/components/ChatActionSheet';
+import ConversationSelectionOverlay from '../../../src/components/ConversationSelectionOverlay';
+import { conversationSelectionText } from '../../../src/utils/conversationSelectionText';
 import RenameChatModal from '../../../src/components/RenameChatModal';
 import { AgentThreadHistoryModal, type AgentThreadHistoryTarget } from '../../../src/components/AgentThreadHistoryModal';
 import { Spinner } from '../../../src/components/ArcaneAtoms';
@@ -232,6 +234,9 @@ const NEAR_BOTTOM_OFFSET = 2;
 // screen has an explicit render-stability contract (tests/sessionScreenRenderStability).
 const TRANSCRIPT_BOTTOM_ANCHOR = { minIndexForVisible: 0 } as const;
 const COPY_CONFIRMATION_MS = 1400;
+// Copy-confirmation target id for the whole-conversation "Copy all" in the
+// cross-message Select text overlay (not a per-row target).
+const CONVERSATION_COPY_TARGET_ID = 'conversation-all';
 export const SPINNER_GLYPHS = ['·', '✢', '✳', '✶', '✻', '✽', '✽', '✻', '✶', '✳', '✢', '·'] as const;
 export const SPINNER_TICK_MS = 120;
 
@@ -1121,6 +1126,7 @@ export function SessionScreen(props: SessionScreenProps) {
   const [unreadCount, setUnreadCount] = useState(0);
   const [harnessExpandedRowId, setHarnessExpandedRowId] = useState<string | null>(null);
   const [copiedTargetId, setCopiedTargetId] = useState<string | null>(null);
+  const [selectionOverlayOpen, setSelectionOverlayOpen] = useState(false);
   const [questionSubmitting, setQuestionSubmitting] = useState(false);
   const [questionSubmitError, setQuestionSubmitError] = useState<string | null>(null);
   const [questionPageIndex, setQuestionPageIndex] = useState(0);
@@ -2529,6 +2535,15 @@ export function SessionScreen(props: SessionScreenProps) {
       copiedTimerRef.current = null;
     }, COPY_CONFIRMATION_MS);
   }, [streamId]);
+  // The whole loaded conversation as one selectable block for the "Select text"
+  // overlay (spec_pentacle__mobile_copy_across_messages_2026_12): per-bubble
+  // native selection cannot cross messages, so this surface can. transcriptData
+  // is newest-first (assembleSessionTranscriptRows ends in .reverse()); the
+  // overlay reads oldest-first, so reverse a copy back to chronological order.
+  const conversationText = useMemo(() => conversationSelectionText([...transcriptData].reverse()), [transcriptData]);
+  const copyConversation = useCallback(() => {
+    void copyFromChat({ targetId: CONVERSATION_COPY_TARGET_ID, copyKind: 'message', text: conversationText });
+  }, [copyFromChat, conversationText]);
   const harnessCopyHandler = useCallback(
     async (request: { targetId?: string; copyKind: ChatCopyKind; text: string }) => {
       const text = String(request.text || '');
@@ -3547,6 +3562,10 @@ export function SessionScreen(props: SessionScreenProps) {
         title={currentTitle}
         reportCount={sessionReports.length}
         reportUnreadCount={reportUnread}
+        onSelectText={() => {
+          setMenuVisible(false);
+          setSelectionOverlayOpen(true);
+        }}
         onReports={() => {
           setMenuVisible(false);
           setReportsVisible(true);
@@ -3554,6 +3573,13 @@ export function SessionScreen(props: SessionScreenProps) {
           onRename={threadManagementProtected ? undefined : openRename}
           onDelete={threadManagementProtected ? undefined : handleDelete}
         onClose={() => setMenuVisible(false)}
+      />
+      <ConversationSelectionOverlay
+        visible={selectionOverlayOpen}
+        text={conversationText}
+        copied={copiedTargetId === CONVERSATION_COPY_TARGET_ID}
+        onCopyAll={copyConversation}
+        onClose={() => setSelectionOverlayOpen(false)}
       />
       <RenameChatModal
         visible={renameVisible}

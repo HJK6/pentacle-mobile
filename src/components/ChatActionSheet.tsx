@@ -9,6 +9,7 @@ type Props = {
   title?: string;
   reportCount?: number;
   reportUnreadCount?: number;
+  onSelectText?: () => void;
   onReports?: () => void;
   onRename?: () => void;
   onDelete?: () => void;
@@ -20,13 +21,28 @@ type Props = {
  * Matches the SummonModal slide-up aesthetic. The caller owns what each
  * action does (rename modal, delete confirm) and is responsible for closing.
  */
-export default function ChatActionSheet({ visible, reportCount = 0, reportUnreadCount = 0, onReports, onRename, onDelete, onClose }: Props) {
+export default function ChatActionSheet({ visible, reportCount = 0, reportUnreadCount = 0, onSelectText, onReports, onRename, onDelete, onClose }: Props) {
   useVoiceSurface({ page_id: 'other', title: 'Chat actions' }, visible, { priority: 2, bottom: 24 });
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose} testID="chat-action-sheet">
         <Pressable style={styles.sheet} onPress={(event) => event?.stopPropagation?.()}>
           <View style={styles.handle} />
+          {onSelectText ? (
+            <Pressable
+              testID="chat-action-select-text"
+              style={[styles.row, { borderColor: `${Tokens.palette.green}55` }]}
+              onPress={onSelectText}
+              accessibilityRole="button"
+              accessibilityLabel="Select text across messages"
+            >
+              <Text style={[styles.glyph, { color: Tokens.palette.green }]}>☰</Text>
+              <View style={styles.reportLabelWrap}>
+                <Text style={styles.rowLabel}>Select text</Text>
+                <Text style={styles.reportMeta}>Copy across several messages</Text>
+              </View>
+            </Pressable>
+          ) : null}
           {reportCount > 0 && onReports ? (
             <Pressable
               testID="chat-action-reports"
