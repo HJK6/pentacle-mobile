@@ -139,6 +139,16 @@ update the session preview; transient noise remains suppressed.
 Message and code bubbles use native long-press selection/copy. Visible per-row
 copy buttons are unnecessary; a short confirmation is sufficient.
 
+Native selection is per-bubble: on iOS each message body is its own selectable
+text view, so a drag-selection cannot cross message boundaries. To copy text
+spanning several messages, the chat action sheet (`⋯`) offers **Select text**,
+which opens `ConversationSelectionOverlay` — the whole loaded conversation
+flattened by `conversationSelectionText(transcriptData)` into one selectable
+`<Text>` block (chronological, each row prefixed `You:`/`<sender>:`, empty rows
+dropped). There a native drag-selection spans messages, and **Copy all** copies
+the entire conversation through the normal `handleChatCopy` path with the usual
+confirmation. Per-bubble long-press copy is unchanged.
+
 Trusted peer messages render as a collapsed `bubble:agent` card with a sender
 label and one-line preview. Tapping expands it and long-pressing copies it.
 Malformed protocol payloads and housekeeping rows remain hidden. A local USER
