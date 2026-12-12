@@ -69,7 +69,7 @@ export default function GlobalVoiceBar({ anchored = false, docked = false, surfa
         <Path d={`M.5 .5H${width - 10}L${width - .5} 10V43.5H10L.5 34Z`} fill="#07100c" />
         <Path d={`M.5 .5H${width - 10}L${width - .5} 10V43.5H10L.5 34Z`} fill={`${tone}12`} stroke={fieldBorder.borderColor} strokeWidth={1} />
       </Svg>
-      {canDiscard ? <Pressable accessibilityRole="button" accessibilityState={{ disabled: false }} accessibilityLabel={take?.manifest.dispatchIntent ? 'Remove local copy' : 'Discard recording'} testID="voice-recording-strip-discard" onPress={discard} style={styles.discard}><DiscardGlyph /></Pressable> : null}
+      {canDiscard ? <Pressable accessibilityRole="button" accessibilityState={{ disabled: false }} accessibilityLabel="Discard recording" testID="voice-recording-strip-discard" onPress={discard} style={styles.discard}><DiscardGlyph /></Pressable> : null}
       <View {...(!anchored ? pan.panHandlers : {})} testID={!anchored ? 'voice-bar-drag-region' : undefined} style={styles.drag}>{content}</View>
       {failed && take ? <Pressable accessibilityRole="button" accessibilityLabel="Go to chat" testID="voice-go-to-chat"
         onPress={() => { clearVoiceFailureNotice(take.recordingId); open(take.streamId); }} style={styles.view}><Text style={styles.viewText}>Go to chat</Text></Pressable>

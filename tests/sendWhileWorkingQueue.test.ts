@@ -12,6 +12,7 @@ jest.mock('../src/config/pentacle', () => ({
 }));
 
 import type { PentacleSessionSummary } from 'pentacle-chat-core';
+import { selectSendNowVersion } from '../src/services/sendNowVersion';
 
 type MockSocketEvent = { data?: string };
 
@@ -818,4 +819,113 @@ test('provable pre-dispatch offline rejection permits one deliberate retry witho
   expect(env.stream.canSendQueuedNow(STREAM_ID, row.id)).toBe(true);
   const attempt = env.stream.sendQueuedNow(STREAM_ID, row.id); interruptReply(env); await attempt;
   expect(sentFrames(env.socket, 'send.interrupt')).toHaveLength(1); env.unsubscribe();
+});
+
+// Send now keeps its rows on the ordinary Sending state. The query and version
+// below are what the session screen reads; they live in the service so they
+// survive a screen remount.
+function sendNowVersion(env: ReturnType<typeof bootGeneration>) {
+  return selectSendNowVersion(env.stream.getPentacleStreamState());
+}
+function pending(env: ReturnType<typeof bootGeneration>, id: string) {
+  return env.stream.isQueuedSendNowPending(STREAM_ID, id);
+}
+
+test('Send now marks every covered row pending, and a row queued afterwards is not covered', async () => {
+  const env = bootGeneration(); const one = queueReceipt(env); const two = queueReceipt(env);
+  expect([pending(env, one.id), pending(env, two.id)]).toEqual([false, false]);
+  const first = env.stream.sendQueuedNow(STREAM_ID, one.id);
+  expect([pending(env, one.id), pending(env, two.id)]).toEqual([true, true]);
+  const later = queueReceipt(env, 'later');
+  expect(pending(env, later.id)).toBe(false);
+  interruptReply(env); await first;
+  expect([pending(env, one.id), pending(env, two.id)]).toEqual([true, true]);
+  env.unsubscribe();
+});
+
+test('the Send now pending state survives the screen detaching and reattaching', async () => {
+  const env = bootGeneration(); const row = queueReceipt(env);
+  const first = env.stream.sendQueuedNow(STREAM_ID, row.id); interruptReply(env); await first;
+  env.unsubscribe();
+  const remount = env.stream.subscribePentacleStream(jest.fn());
+  expect(pending(env, row.id)).toBe(true);
+  remount();
+});
+
+test('a Stop budget is never reported as Send now pending', async () => {
+  const env = bootGeneration(); const row = queueReceipt(env);
+  const stopping = env.stream.interruptSend(STREAM_ID); interruptReply(env); await stopping;
+  expect(pending(env, row.id)).toBe(false);
+  env.unsubscribe();
+});
+
+test('Stop after Send now joins the Send now request and the row stays pending', async () => {
+  const env = bootGeneration(); const row = queueReceipt(env);
+  const first = env.stream.sendQueuedNow(STREAM_ID, row.id);
+  const stop = env.stream.interruptSend(STREAM_ID);
+  interruptReply(env); await Promise.all([first, stop]);
+  expect(pending(env, row.id)).toBe(true);
+  env.unsubscribe();
+});
+
+test.each(['pane_unavailable', 'not_working'])('a %s result clears Send now pending and tells subscribers', async confirm => {
+  const env = bootGeneration(); const row = queueReceipt(env);
+  const listener = jest.fn(); const detach = env.stream.subscribePentacleStream(listener);
+  const created = sendNowVersion(env);
+  const first = env.stream.sendQueuedNow(STREAM_ID, row.id);
+  const pendingVersion = sendNowVersion(env);
+  expect(pendingVersion).not.toBe(created);
+  expect(listener).toHaveBeenCalled();
+  listener.mockClear();
+  interruptReply(env, confirm); await first;
+  expect(pending(env, row.id)).toBe(false);
+  expect(sendNowVersion(env)).not.toBe(pendingVersion);
+  expect(listener).toHaveBeenCalled();
+  expect(env.stream.canSendQueuedNow(STREAM_ID, row.id)).toBe(true);
+  detach(); env.unsubscribe();
+});
+
+test('the not-connected rejection clears Send now pending and tells subscribers', async () => {
+  const env = bootGeneration(); const row = queueReceipt(env);
+  const listener = jest.fn(); const detach = env.stream.subscribePentacleStream(listener);
+  env.socket.readyState = MockWebSocket.CLOSED;
+  const created = sendNowVersion(env);
+  const attempt = env.stream.sendQueuedNow(STREAM_ID, row.id);
+  const pendingVersion = sendNowVersion(env);
+  expect(pendingVersion).not.toBe(created);
+  await expect(attempt).rejects.toThrow('Pentacle stream is not connected');
+  expect(pending(env, row.id)).toBe(false);
+  expect(sendNowVersion(env)).not.toBe(pendingVersion);
+  expect(listener).toHaveBeenCalled();
+  detach(); env.unsubscribe();
+});
+
+test('a covered row that failed, was cancelled or was echoed no longer reads pending', async () => {
+  const env = bootGeneration(); const one = queueReceipt(env); const two = queueReceipt(env);
+  const first = env.stream.sendQueuedNow(STREAM_ID, one.id); interruptReply(env); await first;
+  const before = sendNowVersion(env);
+  env.stream.markOptimisticFailed(one.id, 'terminal');
+  expect(pending(env, one.id)).toBe(false);
+  expect(pending(env, two.id)).toBe(true);
+  env.socket.message({ type: 'send.result', request_id: two.frame.request_id, delivery: 'landed' });
+  expect(caption(env, two.id)).toBe('sent');
+  expect(pending(env, two.id)).toBe(false);
+  expect(sendNowVersion(env)).not.toBe(before);
+  env.unsubscribe();
+});
+
+test('an unknown transport error keeps the row pending until the landed result makes it Sent', async () => {
+  const env = bootGeneration(); const row = queueReceipt(env);
+  const attempt = env.stream.sendQueuedNow(STREAM_ID, row.id).catch(error => error.message);
+  env.socket.close(); await attempt;
+  expect(pending(env, row.id)).toBe(true);
+  jest.advanceTimersByTime(1000);
+  const recovered = MockWebSocket.instances[1];
+  recovered.open();
+  recovered.message({ type: 'session.inventory', sessions: [session(STREAM_ID, { session_generation: 'g1' })] });
+  expect(pending(env, row.id)).toBe(true);
+  recovered.message({ type: 'send.result', request_id: row.frame.request_id, delivery: 'landed' });
+  expect(caption(env, row.id)).toBe('sent');
+  expect(pending(env, row.id)).toBe(false);
+  env.unsubscribe();
 });
