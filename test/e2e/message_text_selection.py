@@ -375,6 +375,14 @@ class Journey:
             time.sleep(0.1)
         raise JourneyError("PRODUCT_FAIL", f"native_UTF16_range_missing:{start}:{end}")
 
+    @staticmethod
+    def drag_target(word):
+        # Just after the word and below its line: a dragged handle tracks above the touch,
+        # so a touch at the word's own centre lands on the line above. Every drag target
+        # word sits on its text's last line, where any point below still maps.
+        x, y, w, h = word
+        return x + w + 1, y + h * 2
+
     def two_handles(self, vision, silver, amber=None):
         x, y, w, h = silver
         right = (amber[0] + amber[2]) if amber else x+w
@@ -412,7 +420,7 @@ class Journey:
         identity = self.event_identity(self.require_range(start, start+6, "", range_start))
         hx, hy = self.two_handles(selected, cobalt)
         range_start = len(self.range_events())
-        self.swipe(hx, hy, topaz[0]+topaz[2]+1, topaz[1]+topaz[3]/2)
+        self.swipe(hx, hy, *self.drag_target(topaz))
         time.sleep(0.3)
         rows, after = self.capture("cross-block-expanded")
         ranges = [event for event in self.range_events()[range_start:] if f"{event.get('row_id')}:{event.get('block_id')}" == identity]
@@ -508,13 +516,7 @@ class Journey:
                 width, height = vision["screen_points"]
                 self.swipe(width/2, height*0.6, width/2, height*0.45)
             require(all(len(boxes) == 1 for boxes in anchors.values()), "HARNESS_ERROR", f"look_anchor_not_unique:{theme}")
-            anchors = {word: boxes[0] for word, boxes in anchors.items()}
-            delta, echo = anchors["Delta"], anchors["Echo"]
-            wrapped = [item["box"] for item in vision["words"] if delta[1]+delta[3]+2 < item["box"][1] < echo[1]-2]
-            markers = {word: [item["text"], item["box"]] for word in ("Charlie", "Delta", "Echo", "Foxtrot") for item in vision["words"]
-                       if item["box"][0] < anchors[word][0]-2 and abs(item["box"][1]+item["box"][3]/2 - anchors[word][1]-anchors[word][3]/2) < 8}
-            looks[theme] = {"capture": f"look-{theme}-{attempt}.png", "anchors": anchors, "markers": markers,
-                            "wrapped_line_start": min(wrapped, key=lambda box: box[0]) if wrapped else None}
+            looks[theme] = {"capture": f"look-{theme}-{attempt}.png", **measure_look(vision)}
         self.set_theme("cosmic")
         (self.output / "look.json").write_text(json.dumps(looks, indent=2) + "\n")
         self.checks.append({"look": "CAPTURED", "themes": sorted(looks)})
@@ -554,7 +556,7 @@ class Journey:
         _, repeated = self.capture(name + "-redrag")
         hx, hy = self.two_handles(repeated, silver)
         range_start = len(self.range_events())
-        self.swipe(hx, hy, amber[0]+amber[2]+1, amber[1]+amber[3]/2)
+        self.swipe(hx, hy, *self.drag_target(amber))
         time.sleep(0.3)
         rows, after = self.capture(name + "-expanded")
         self.require_range(start, start+len(expanded), identity, range_start)
@@ -818,9 +820,32 @@ def check_source_oracles(output):
     return 0
 
 
+def measure_look(vision):
+    # One anchor per block, the list markers beside their items, and the start of the
+    # wrapped second line of the Delta item (between Delta's line and Echo's line).
+    anchors = {word: next(item["box"] for item in vision["words"] if item["text"].strip(".,:;") == word) for word in LOOK_ANCHORS}
+    centre = lambda box: box[1] + box[3] / 2
+    delta, echo = anchors["Delta"], anchors["Echo"]
+    wrapped = [item["box"] for item in vision["words"]
+               if centre(delta) + delta[3] * 0.75 < centre(item["box"]) < centre(echo) - echo[3] * 0.75]
+    markers = {word: [item["text"], item["box"]] for word in ("Charlie", "Delta", "Echo", "Foxtrot") for item in vision["words"]
+               if item["box"][0] < anchors[word][0]-2 and abs(centre(item["box"]) - centre(anchors[word])) < 8}
+    return {"anchors": anchors, "markers": markers, "wrapped_line_start": min(wrapped, key=lambda box: box[0]) if wrapped else None}
+
+
+def load_look(path):
+    # Measures are taken again from each capture's saved OCR, so a measuring fix applies to old captures.
+    looks = json.loads(Path(path).read_text())
+    for theme, look in looks.items():
+        saved = Path(path).parent / look["capture"].replace(".png", ".vision.json")
+        if saved.exists():
+            look.update(measure_look(json.loads(saved.read_text())))
+    return looks
+
+
 def compare_looks(before_path, after_path, output):
     """Source-only comparison of two look.json captures; no simulator commands."""
-    before, after = json.loads(Path(before_path).read_text()), json.loads(Path(after_path).read_text())
+    before, after = load_look(before_path), load_look(after_path)
     centre = lambda box: box[1] + box[3] / 2
     report, ok = {}, True
     for theme in LOOK_THEMES:
