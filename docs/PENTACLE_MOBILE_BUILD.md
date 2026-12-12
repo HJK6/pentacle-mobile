@@ -196,13 +196,14 @@ without the advertised map retain their supported full catalog.
 For Claude and Codex the New chat sheet shows an Account chip row between Model and Effort, as web
 does. Opening the sheet reads `{type:'account', action:'status'}` beside the spawn catalog
 (`getAccountStatus`, `src/services/accountStatus.ts`). The chips are the daemon's rows for the
-chosen machine and provider that are `active`, `enabled` and `healthy`; a row whose quota pool is
-not eligible carries web's suffix, for example "(Usage limit reached)". Nothing is shown when no
+chosen machine and provider that are `active`, `enabled` and `healthy`. A chip shows the account
+name only, with no suffix: pool restrictions bind agents and orchestration, and the daemon admits
+the operator on a restricted pool when the request names the account. Nothing is shown when no
 account is offered, and the request then carries no `account`.
 
 The preselected chip is the first of the build's `spawn.preferredAccount` and the host's saved
-default that is offered with an eligible pool. When neither qualifies nothing is preselected and
-Start stays disabled until a chip is picked; any offered chip may be picked. The choice is kept
+default that is offered, whatever its pool state. When neither is offered nothing is preselected
+and Start stays disabled until a chip is picked; any offered chip may be picked. The choice is kept
 per provider while the sheet is open and recomputed when the machine changes. `account` goes on the
 spawn request unless the choice equals an eligible saved default, in which case it is omitted and
 the host default applies. The account is part of the spawn intent signature, so changing it after

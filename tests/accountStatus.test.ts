@@ -93,16 +93,17 @@ describe('labels', () => {
   });
 
   test.each([
-    ['account_pool_blocked', ' (Restricted)'],
-    ['account_pool_cap_reached', ' (Usage limit reached)'],
-    ['account_pool_meter_unavailable', ' (Usage reading unavailable)'],
-    ['something_else', ' (Unavailable)'],
-  ])('maps pool_ineligible %s to web suffix text', (code, suffix) => {
+    'account_pool_blocked',
+    'account_pool_cap_reached',
+    'account_pool_meter_unavailable',
+    'something_else',
+  ])('pool_ineligible %s adds no suffix: the chip shows the name only', (code) => {
     const [account] = status([row({ pool_ineligible: code })]).accounts;
-    expect(accountChipLabel(account, { claude: { ours: 'Name' } })).toBe(`Name${suffix}`);
+    expect(accountChipLabel(account, { claude: { ours: 'Name' } })).toBe('Name');
+    expect(accountChipLabel(account, {})).toBe('ours');
   });
 
-  test('an eligible account has no suffix', () => {
+  test('an eligible account shows the name only', () => {
     const [account] = status([row()]).accounts;
     expect(accountChipLabel(account, {})).toBe('ours');
   });
@@ -121,17 +122,23 @@ describe('preselectAccount', () => {
     expect(preselectAccount(two(), 'hostc', 'claude', 'missing')).toBe('sai');
   });
 
-  test('an ineligible preferred account falls through to an eligible default', () => {
-    expect(preselectAccount(two({ pool_ineligible: 'account_pool_blocked' }), 'hostc', 'claude', 'ours')).toBe('sai');
+  test('a pool-restricted preferred account is preselected exactly as an eligible one', () => {
+    expect(preselectAccount(two({ pool_ineligible: 'account_pool_blocked' }), 'hostc', 'claude', 'ours')).toBe('ours');
   });
 
-  test('nothing is preselected when neither qualifies', () => {
-    const both = status([
-      row({ alias: 'ours', pool_ineligible: 'account_pool_blocked' }),
-      row({ alias: 'sai', pool_ineligible: 'account_pool_cap_reached' }),
-    ], [{ host: 'hostc', provider: 'claude', alias: 'sai' }]);
-    expect(preselectAccount(both, 'hostc', 'claude', 'ours')).toBeNull();
+  test('a pool-restricted saved default is preselected', () => {
+    const restrictedDefault = status(
+      [row({ alias: 'ours' }), row({ alias: 'sai', pool_ineligible: 'account_pool_cap_reached' })],
+      [{ host: 'hostc', provider: 'claude', alias: 'sai' }],
+    );
+    expect(preselectAccount(restrictedDefault, 'hostc', 'claude', undefined)).toBe('sai');
+    expect(preselectAccount(restrictedDefault, 'hostc', 'claude', 'missing')).toBe('sai');
+  });
+
+  test('nothing is preselected when neither the preferred alias nor the saved default is offered', () => {
     expect(preselectAccount(two({}, []), 'hostc', 'claude', undefined)).toBeNull();
+    expect(preselectAccount(two({}, []), 'hostc', 'claude', 'missing')).toBeNull();
+    expect(preselectAccount(null, 'hostc', 'claude', 'ours')).toBeNull();
   });
 
   test('a saved default that is eligible but not offered is not preselected', () => {
