@@ -58,6 +58,8 @@ export default function ReviewCard(props: ReviewCardProps) {
   useEffect(() => { setFresh(undefined); }, [design.current]);
   const current = fresh !== undefined ? fresh : design.current;
   const stale = current === false;
+  // While the feedback box is open it replaces the change list and note, as drawn.
+  const writing = draft.customOpen && !result;
 
   const tap = async () => {
     let latest = current;
@@ -116,8 +118,12 @@ export default function ReviewCard(props: ReviewCardProps) {
           </Pressable>
         ))}
       </ScrollView>
-      <CardBlocks blocks={card.blocks} accent={accent} testPrefix={testPrefix} />
-      <CardBlocks blocks={card.blocks_after} accent={accent} testPrefix={`${testPrefix}-after`} />
+      {writing ? null : (
+        <>
+          <CardBlocks blocks={card.blocks} accent={accent} testPrefix={testPrefix} />
+          <CardBlocks blocks={card.blocks_after} accent={accent} testPrefix={`${testPrefix}-after`} />
+        </>
+      )}
       {result ? (
         <View testID={`${testPrefix}-review-result`} style={[styles.result, { borderColor: `${accent}66` }]}>
           <CheckIcon color={accent} />
@@ -126,7 +132,7 @@ export default function ReviewCard(props: ReviewCardProps) {
             <Text style={styles.resultText}>{`${source} has been told.`}</Text>
           </View>
         </View>
-      ) : draft.customOpen ? (
+      ) : writing ? (
         <FeedbackBox {...props} />
       ) : null}
     </View>

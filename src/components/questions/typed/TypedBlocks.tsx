@@ -13,14 +13,20 @@ const Label = ({ children }: { children: string }) => <Text style={styles.label}
 
 function openLink(url: string) { void Linking.openURL(url).catch(() => undefined); }
 
-export function CardBlock({ block, accent, testPrefix }: { block: Block; accent: string; testPrefix: string }) {
+// A labelled paragraph leads with its label in bold; a decision keeps it as a small heading above, as drawn.
+const leadIn = (label: string) => (/[?!.:]$/.test(label) ? label : `${label}:`);
+
+export function CardBlock({ block, accent, testPrefix, heading }: { block: Block; accent: string; testPrefix: string; heading?: boolean }) {
   switch (block.type) {
     case 'amount': return <View testID={`${testPrefix}-amount`} style={styles.pay}><Hero block={block} /></View>;
     case 'facts': return <View testID={`${testPrefix}-facts`} style={styles.pay}><FactRows block={block} /></View>;
     case 'text': return (
       <View testID={`${testPrefix}-text`}>
-        {block.label ? <Label>{block.label}</Label> : null}
-        <Text style={styles.ctx}>{block.text}</Text>
+        {block.label && heading ? <Label>{block.label}</Label> : null}
+        <Text style={styles.ctx}>
+          {block.label && !heading ? <Text style={styles.ctxLead}>{`${leadIn(block.label)} `}</Text> : null}
+          {block.text}
+        </Text>
       </View>
     );
     case 'flag': return (
@@ -128,7 +134,7 @@ function Meter({ block, testPrefix }: { block: Extract<Block, { type: 'meter' }>
   );
 }
 
-export function CardBlocks({ blocks, accent, testPrefix }: { blocks: readonly Block[] | undefined; accent: string; testPrefix: string }) {
+export function CardBlocks({ blocks, accent, testPrefix, heading }: { blocks: readonly Block[] | undefined; accent: string; testPrefix: string; heading?: boolean }) {
   if (!blocks?.length) return null;
   return <>{blocks.map((block, index) => {
     const previous = blocks[index - 1];
@@ -141,7 +147,7 @@ export function CardBlocks({ blocks, accent, testPrefix }: { blocks: readonly Bl
         <View testID={`${testPrefix}-block-${index + 1}-facts`}><FactRows block={next} ruled /></View>
       </View>
     );
-    return <CardBlock key={`${block.type}-${index}`} block={block} accent={accent} testPrefix={`${testPrefix}-block-${index}`} />;
+    return <CardBlock key={`${block.type}-${index}`} block={block} accent={accent} heading={heading} testPrefix={`${testPrefix}-block-${index}`} />;
   })}</>;
 }
 
@@ -156,6 +162,7 @@ const styles = themedStyles(() => ({
   heroCaption: { flexShrink: 1, color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.medium, fontSize: 13.5, lineHeight: 18 },
   label: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 9.5, lineHeight: 12, letterSpacing: 1.3, textTransform: 'uppercase', marginBottom: 4 },
   ctx: { color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.medium, fontSize: 13.5, lineHeight: 19 },
+  ctxLead: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.bold },
   flag: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   flagIcon: { marginTop: 2 },
   flagText: { flex: 1, color: Tokens.palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 13, lineHeight: 18 },

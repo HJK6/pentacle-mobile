@@ -57,6 +57,23 @@ describe('each fixture card shows its parts in the order of its original', () =>
     inOrder(parts);
   });
 
+  describe('a text block with a label', () => {
+    const run = (id: string, testID: string) => {
+      open(id);
+      const out: string[] = [];
+      const walk = (n: any) => { if (typeof n === 'string') out.push(n); else if (n?.children) n.children.forEach(walk); };
+      walk(screen.getByTestId(testID));
+      return out.join('');
+    };
+    it('leads the paragraph in bold, with a colon unless the label ends in punctuation', () => {
+      expect(run('input', 'questions-after-block-0-text')).toBe('No calipers? Give the marked size of the largest drill bit whose smooth end slips in by hand to the depth the nut needs to reach.');
+      expect(run('check', 'questions-block-2-text')).toMatch(/^Why you: Only your phone can show/);
+    });
+    it('stays a small heading above the paragraph on a decision, as drawn', () => {
+      expect(run('decision', 'questions-after-block-0-text')).toMatch(/^Why AThe lane then always follows/);
+    });
+  });
+
   it('shows the body only when a card has no blocks', () => {
     const source = fixtureCard('spend');
     source.card.blocks = [];

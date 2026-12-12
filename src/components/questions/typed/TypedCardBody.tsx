@@ -53,7 +53,7 @@ export default function TypedCardBody(props: TypedCardBodyProps) {
       ) : null}
       {(card.blocks?.length ?? 0) === 0 && question.prompt && question.prompt !== title
         ? <Text testID={`${testPrefix}-body`} style={styles.body}>{question.prompt}</Text> : null}
-      <CardBlocks blocks={card.blocks} accent={accent} testPrefix={testPrefix} />
+      <CardBlocks blocks={card.blocks} accent={accent} heading={card.kind === 'decision'} testPrefix={testPrefix} />
       {rowsDrawn ? (
         <TypedOptions question={question} draft={draft} hasDraft={hasDraft} accent={accent} disabled={disabled} onChange={onChange} testPrefix={testPrefix} />
       ) : null}
@@ -72,7 +72,7 @@ export default function TypedCardBody(props: TypedCardBodyProps) {
         </>
       ) : null}
       {card.kind === 'action' && !card.input ? <LaterChips state={later} accent={accent} disabled={disabled} testPrefix={testPrefix} /> : null}
-      <CardBlocks blocks={card.blocks_after} accent={accent} testPrefix={`${testPrefix}-after`} />
+      <CardBlocks blocks={card.blocks_after} accent={accent} heading={card.kind === 'decision'} testPrefix={`${testPrefix}-after`} />
       {placeholder ? (
         <TextInput
           testID={`${testPrefix}-own`}
@@ -166,7 +166,7 @@ const styles = themedStyles(() => ({
   field: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 56, paddingHorizontal: 12, borderWidth: 1, borderRadius: 4, backgroundColor: Tokens.palette.codePanel },
   fieldInput: { flex: 1, color: Tokens.palette.text, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 24, lineHeight: 28 },
   code: { gap: 12 },
-  codeInput: { fontSize: 20, letterSpacing: 2 },
+  codeInput: { fontSize: 13, letterSpacing: 1.5 },
   paste: { fontFamily: Fonts.jetBrainsMono.bold, fontSize: 11, letterSpacing: 1 },
   seg: { flexDirection: 'row', borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4, overflow: 'hidden' },
   segItem: { paddingHorizontal: 13, paddingVertical: 7 },

@@ -158,6 +158,18 @@ describe('answers', () => {
     await press('questions-feedback-send');
     expect(answered()).toEqual([{ questionId: 'q-review', text: 'Hide Price to beat.' }]);
   });
+  it('swaps the change list and note for the feedback box, and Cancel brings them back', async () => {
+    deckWith(reviewCard());
+    expect(screen.queryByTestId('questions-block-0-list')).not.toBeNull();
+    expect(screen.queryByTestId('questions-block-1-text')).not.toBeNull();
+    await press('questions-feedback-open');
+    expect(screen.queryByTestId('questions-block-0-list')).toBeNull();
+    expect(screen.queryByTestId('questions-block-1-text')).toBeNull();
+    expect(screen.queryByTestId('questions-feedback')).not.toBeNull();
+    await press('questions-feedback-cancel');
+    expect(screen.queryByTestId('questions-block-0-list')).not.toBeNull();
+    expect(screen.queryByTestId('questions-block-1-text')).not.toBeNull();
+  });
   it('Cancel discards the box', async () => {
     deckWith(reviewCard());
     await press('questions-feedback-open');
