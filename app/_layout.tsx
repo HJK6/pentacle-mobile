@@ -28,7 +28,7 @@ import useBiometricLock from '../src/hooks/useBiometricLock';
 import usePushNotifications from '../src/hooks/usePushNotifications';
 import { getNativeNotifications } from '../src/services/nativeNotifications';
 import { Colors, Fonts, Tokens } from '@/constants/Colors';
-import { themedStyles } from '@/constants/themes';
+import { themedStyles, useActiveTheme } from '@/constants/themes';
 import ThemeBoundary from '../src/components/ThemeBoundary';
 import { useUserPreferencesHydrated } from '../src/services/userPreferences';
 
@@ -979,6 +979,8 @@ export default function RootLayout() {
   const navigatorRendered = fontsReady || process.env.EXPO_PUBLIC_HARNESS === '1';
   // The stored theme is applied during preference hydration, before the first screen renders.
   const preferencesHydrated = useUserPreferencesHydrated();
+  // Re-render on a switch: the lock screen and enroll header read theme colours here.
+  useActiveTheme();
   const { locked, authenticate } = useBiometricLock('Pentacle');
   const [voiceForeground, setVoiceForeground] = useState(AppState.currentState === 'active');
   useEffect(() => {

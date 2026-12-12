@@ -104,8 +104,9 @@ function loadRootLayout() {
 
 // The layout renders nothing until stored preferences (including the theme) hydrate.
 async function renderHydrated(ui: React.ReactElement) {
-  render(ui);
+  const view = render(ui);
   await act(async () => {});
+  return view;
 }
 
 function routerMock() {
@@ -252,6 +253,48 @@ test.each([['normal', undefined], ['harness', '1']])(
     expect(routerMock().stackRoot).toHaveBeenCalled();
   },
 );
+
+test('a theme switch restyles the lock screen and the enroll header built in the root layout', async () => {
+  const RootLayout = loadRootLayout();
+  // The same module instances the freshly loaded layout uses.
+  const themes = require('../../constants/themes') as typeof import('../../constants/themes');
+  const preferences = require('../../src/services/userPreferences') as typeof import('../../src/services/userPreferences');
+  const unregister = themes.registerTheme({
+    ...themes.cosmic,
+    name: 'layout-probe',
+    label: 'Layout probe',
+    palette: { ...themes.cosmic.palette, onPrimary: '#123456' },
+    legacy: { ...themes.cosmic.legacy, surface: '#654321' },
+  });
+  try {
+    biometricMock().mockReturnValue({ locked: true, authenticate: jest.fn() });
+    pushMock().mockReturnValue({ expoPushToken: null, error: null });
+    const locked = await renderHydrated(<RootLayout />);
+    expect(screen.getByText('Unlock with Face ID')).toHaveStyle({ color: '#fff' });
+
+    await act(async () => {
+      await preferences.setUserPreference('theme', 'layout-probe');
+    });
+
+    expect(screen.getByText('Unlock with Face ID')).toHaveStyle({ color: '#123456' });
+    locked.unmount();
+    await act(async () => {
+      await preferences.setUserPreference('theme', 'cosmic');
+    });
+    biometricMock().mockReturnValue({ locked: false, authenticate: jest.fn() });
+    await renderHydrated(<RootLayout />);
+    routerMock().stackScreens.mockClear();
+    await act(async () => {
+      await preferences.setUserPreference('theme', 'layout-probe');
+    });
+    expect(routerMock().stackScreens).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'enroll',
+      options: expect.objectContaining({ headerStyle: { backgroundColor: '#654321' } }),
+    }));
+  } finally {
+    unregister();
+  }
+});
 
 test('foreground AppState checks OTA updates and clears notification badges', async () => {
   const previousDev = (global as any).__DEV__;
