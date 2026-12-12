@@ -875,46 +875,100 @@ def measure_look(vision):
     return {"anchors": anchors, "markers": markers, "wrapped_line_start": min(wrapped, key=lambda box: box[0]) if wrapped else None}
 
 
-def load_look(path):
-    # Measures are taken again from each capture's saved OCR, so a measuring fix applies to old captures.
-    looks = json.loads(Path(path).read_text())
-    for theme, look in looks.items():
-        saved = Path(path).parent / look["capture"].replace(".png", ".vision.json")
-        if saved.exists():
-            look.update(measure_look(json.loads(saved.read_text())))
-    return looks
+def flatten_ax(value):
+    if isinstance(value, list):
+        return [row for child in value for row in flatten_ax(child)]
+    if isinstance(value, dict):
+        return [value] + flatten_ax(value.get("children", []))
+    return []
+
+
+def ink_box(image, x0, y0, x1, y1):
+    # Ink is any pixel far from the band's most common grey (its background); points in, points out.
+    width, height, raw, scale = image
+    xs = range(max(0, round(x0*scale)), min(width, round(x1*scale)))
+    ys = range(max(0, round(y0*scale)), min(height, round(y1*scale)))
+    values = [raw[y*width + x] for y in ys for x in xs]
+    if not values:
+        return None
+    background = max(set(values), key=values.count)
+    ink = [(x, y) for y in ys for x in xs if abs(raw[y*width + x] - background) > 60]
+    if not ink:
+        return None
+    return [round(min(x for x, _ in ink)/scale, 2), round(min(y for _, y in ink)/scale, 2),
+            round((max(x for x, _ in ink)+1)/scale, 2), round((max(y for _, y in ink)+1)/scale, 2)]
+
+
+def look_measures(capture):
+    """Positions in one look capture.
+
+    Each anchor is the recognised word of its block; its vertical position is the top of
+    the AX line frame holding that word, a layout position in whole points (recognised
+    boxes alone jitter by up to 2.4 points between themes on an identical layout). Marker
+    and text starts are the ink boxes beside each list item's line, read from the pixels.
+    """
+    vision = json.loads(capture.with_suffix(".vision.json").read_text())
+    rows = [row for row in flatten_ax(json.loads(capture.with_suffix(".ax.json").read_text())) if row.get("type") == "StaticText"]
+    frame = lambda row: [float(row["frame"][key]) for key in ("x", "y", "width", "height")]
+    words = measure_look(vision)["anchors"]
+    lines = {}
+    for word, (x, y, w, h) in words.items():
+        holding = [row for row in rows if word in str(row.get("AXValue") or "")
+                   and frame(row)[0]-4 <= x+w/2 <= sum(frame(row)[0::2])+4 and frame(row)[1]-4 <= y+h/2 <= sum(frame(row)[1::2])+4]
+        require(len(holding) == 1, "HARNESS_ERROR", f"look_anchor_line_not_unique:{word}")
+        lines[word] = frame(holding[0])
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(capture), "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
+    width, height = vision["width"], vision["height"]
+    image = (width, height, raw, width / vision["screen_points"][0])
+    left, line = lines["Harbor"][0], lines["Alpha"][3]
+    items = {}
+    for word in ("Charlie", "Delta", "Echo", "Foxtrot"):
+        top = lines[word][1]
+        marker = ink_box(image, left-4, top, left+18, top+line)
+        text = ink_box(image, left+18, top+2, left+44, top+line-2)
+        # Today's marker is its own AX text; one taller than its item's line wrapped.
+        own = [frame(row) for row in rows if re.fullmatch(r"\d+\.?|[◦•]", str(row.get("AXValue") or row.get("AXLabel") or ""))
+               and abs(frame(row)[1] - top) < 4]
+        items[word] = {"marker": marker and [marker[0], round(marker[1]-top, 2), marker[2], round(marker[3]-top, 2)],
+                       "text_left": text and text[0], "marker_wraps": any(f[3] > line + 4 for f in own)}
+    top = lines["Delta"][1]
+    wrapped = ink_box(image, left-4, top+line+2, left+44, top+2*line-2)
+    return {"line_top": {word: lines[word][1] for word in LOOK_ANCHORS}, "items": items, "wrapped_left": wrapped and wrapped[0]}
 
 
 def compare_looks(before_path, after_path, output):
-    """Source-only comparison of two look.json captures; no simulator commands."""
-    before, after = load_look(before_path), load_look(after_path)
-    centre = lambda box: box[1] + box[3] / 2
+    """Source-only comparison of two look.json captures; no simulator commands.
+
+    Gaps between consecutive blocks within 1 point, except the gap after an ordered item
+    whose marker wrapped in the before capture (an accepted difference); each list
+    marker's own position (ink left and top, relative to its line) within 2.5 points; item text start and hanging indent within 1 point.
+    """
+    before, after = json.loads(Path(before_path).read_text()), json.loads(Path(after_path).read_text())
     report, ok = {}, True
     for theme in LOOK_THEMES:
-        b, a = before[theme]["anchors"], after[theme]["anchors"]
+        b = look_measures(Path(before_path).parent / before[theme]["capture"])
+        a = look_measures(Path(after_path).parent / after[theme]["capture"])
         gaps = []
         for upper, lower in zip(LOOK_ANCHORS, LOOK_ANCHORS[1:]):
-            gap_before, gap_after = centre(b[lower]) - centre(b[upper]), centre(a[lower]) - centre(a[upper])
-            gaps.append({"between": [upper, lower], "before": round(gap_before, 2), "after": round(gap_after, 2),
-                         "difference": round(gap_after - gap_before, 2), "within_1pt": abs(gap_after - gap_before) <= 1})
+            gap_before, gap_after = b["line_top"][lower] - b["line_top"][upper], a["line_top"][lower] - a["line_top"][upper]
+            exempt = b["items"].get(upper, {}).get("marker_wraps", False)
+            gaps.append({"between": [upper, lower], "before": gap_before, "after": gap_after, "difference": gap_after - gap_before,
+                         "exempt_marker_wrapped_before": exempt, "within_1pt": exempt or abs(gap_after - gap_before) <= 1})
         markers = []
         for word in ("Charlie", "Delta", "Echo", "Foxtrot"):
-            mb, ma = before[theme]["markers"].get(word), after[theme]["markers"].get(word)
-            if mb and ma:
-                dy = (centre(ma[1]) - centre(a[word])) - (centre(mb[1]) - centre(b[word]))
-                dx = (ma[1][0] - a[word][0]) - (mb[1][0] - b[word][0])
-                markers.append({"item": word, "marker": [mb[0], ma[0]], "dy": round(dy, 2), "dx": round(dx, 2),
-                                "within_2pt": abs(dy) <= 2 and abs(dx) <= 2})
-            else:
-                markers.append({"item": word, "marker": [mb and mb[0], ma and ma[0]], "recognised": False})
-        wb, wa = before[theme].get("wrapped_line_start"), after[theme].get("wrapped_line_start")
-        indent = None
-        if wb and wa:
-            indent = {"before": round(wb[0] - b["Delta"][0], 2), "after": round(wa[0] - a["Delta"][0], 2)}
-            indent["within_1pt"] = abs(indent["after"] - indent["before"]) <= 1
-        report[theme] = {"gaps": gaps, "markers": markers, "hanging_indent": indent}
-        ok = ok and all(gap["within_1pt"] for gap in gaps) and all(m.get("within_2pt", True) for m in markers) \
-            and (indent is None or indent["within_1pt"])
+            mb, ma = b["items"][word]["marker"], a["items"][word]["marker"]
+            tb, ta = b["items"][word]["text_left"], a["items"][word]["text_left"]
+            entry = {"item": word, "marker_before": mb, "marker_after": ma, "text_left": [tb, ta]}
+            # A marker's position is its ink's left and top; "1." now keeps its period beside the 1.
+            entry["within_2_5pt"] = bool(mb and ma) and all(abs(ma[i] - mb[i]) <= 2.5 for i in (0, 1))
+            entry["text_within_1pt"] = tb is not None and ta is not None and abs(ta - tb) <= 1
+            markers.append(entry)
+        wb, wa = b["wrapped_left"], a["wrapped_left"]
+        indent = {"wrapped_left": [wb, wa], "within_1pt": wb is not None and wa is not None and abs(wa - wb) <= 1}
+        report[theme] = {"before_capture": before[theme]["capture"], "after_capture": after[theme]["capture"],
+                         "gaps": gaps, "markers": markers, "hanging_indent": indent}
+        ok = ok and all(gap["within_1pt"] for gap in gaps) and all(m["within_2_5pt"] and m["text_within_1pt"] for m in markers) \
+            and indent["within_1pt"]
     result = {"verdict": "WITHIN_TOLERANCE" if ok else "OUT_OF_TOLERANCE", "before": str(before_path), "after": str(after_path), "themes": report}
     Path(output).write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps({"verdict": result["verdict"], "output": str(output)}))

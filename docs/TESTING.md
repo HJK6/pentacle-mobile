@@ -355,12 +355,18 @@ Compare the block-look captures of a baseline and a candidate run (source only):
 python3 test/e2e/message_text_selection.py --compare-looks /baseline/look.json /candidate/look.json /absolute/new/look-compare.json
 ```
 
-Each gap between the anchor words of consecutive blocks must be within 1 point,
-and a recognised list marker within 2 points of its item; the captures are kept for
-a visual review of fonts, colours, markers and the hanging indent. Apple Vision locates
-words in real screenshots; coordinates use the actual AX/screenshot scale, and
+Apple Vision recognises one anchor word per block; the top of the AX line frame
+holding that word is its vertical position (recognised boxes alone jitter by up to
+2.4 points between themes on an identical layout). Each gap between consecutive
+blocks must be within 1 point, except the gap after an ordered item whose marker
+wrapped onto a second line in the baseline (today's 14-point column wraps the
+period of `1.`; the prose group keeps it on one line). Each list marker's ink, left
+and top relative to its line, must be within 2.5 points (it now sits on the text
+baseline), and item text and the wrapped line's start within 1 point, read from the
+pixels with ffmpeg. The captures are kept for a visual review of fonts, colours,
+markers and the hanging indent. Coordinates use the actual AX/screenshot scale, and
 idb performs every press/handle drag. No selection or copy is set programmatically.
-Python, Node, Swift/Vision, idb, simctl and ffprobe must be installed before entry.
+Python, Node, Swift/Vision, idb, simctl, ffprobe and ffmpeg must be installed before entry.
 
 `--preflight-only` performs no fixture/clipboard/gesture mutation. With
 `IDB_COMPANION` omitted it must exit 2 as `HARNESS_ERROR` before any native command;
