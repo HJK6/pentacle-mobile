@@ -56,6 +56,15 @@ test('signatures separate every tuple field', () => {
   }
 });
 
+test('the account is part of the intent: changing only it mints a new key, the same selection reuses it', () => {
+  const keeper = createSpawnIntentKeeper();
+  const first = keeper.claim({ ...selection, account: 'ours' });
+  expect(keeper.claim({ ...selection, account: 'ours' })).toBe(first);
+  expect(keeper.claim({ ...selection, account: 'sai' })).not.toBe(first);
+  expect(spawnIntentSignature({ ...selection, account: 'ours' })).not.toBe(spawnIntentSignature(selection));
+  expect(spawnIntentSignature({ ...selection, account: 'sai' })).not.toBe(spawnIntentSignature({ ...selection, account: 'ours' }));
+});
+
 test('minted keys are unique and inside the daemon 128-char limit', () => {
   const keys = new Set(Array.from({ length: 200 }, () => mintSpawnIntentKey()));
   expect(keys.size).toBe(200);

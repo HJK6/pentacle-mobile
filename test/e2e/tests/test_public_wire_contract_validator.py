@@ -141,6 +141,35 @@ def test_every_provenance_binding_is_required(tmp_path, key):
         validate_contract(tmp_path, fixture, expected_checkout=CHECKOUT)
 
 
+def spawn_with_account(root, sent=None, expected=None):
+    """spawn_controls artifacts where the request carries `sent` and the fixture expects `expected`."""
+    fixture = synthetic_artifacts(root, 'spawn_controls')
+    spec = json.loads(fixture.read_text())
+    if expected is not None:
+        spec['spawn']['account'] = expected
+        fixture.write_text(json.dumps(spec))
+    requests = json.loads((root/'requests.json').read_text())
+    for row in requests:
+        row['parsed'].pop('account', None)
+        if sent is not None:
+            row['parsed']['account'] = sent
+    (root/'requests.json').write_text(json.dumps(requests))
+    return fixture
+
+
+@pytest.mark.parametrize('sent,expected', [(None, None), ('synthetic-account', None), ('synthetic-account', 'synthetic-account')])
+def test_spawn_controls_accepts_a_spawn_request_with_and_without_account(tmp_path, sent, expected):
+    fixture = spawn_with_account(tmp_path, sent, expected)
+    assert validate_contract(tmp_path, fixture, expected_checkout=CHECKOUT)['case'] == 'spawn_controls'
+
+
+@pytest.mark.parametrize('sent,expected', [('synthetic-account', 'other-account'), (None, 'synthetic-account')])
+def test_spawn_controls_rejects_an_account_that_differs_from_the_expected_one(tmp_path, sent, expected):
+    fixture = spawn_with_account(tmp_path, sent, expected)
+    with pytest.raises(ContractMismatch, match='tuple differs'):
+        validate_contract(tmp_path, fixture, expected_checkout=CHECKOUT)
+
+
 def test_cli_requires_checkout_without_accessing_artifacts(tmp_path):
     import e2e.wire_contract_validator as validator
     result = subprocess.run([sys.executable, validator.__file__, '--artifact-dir', str(tmp_path),

@@ -390,6 +390,8 @@ operator window; no TestFlight or OTA is implied.
 
 Run `npx jest --runInBand --runTestsByPath tests/summonProviderVisibility.test.tsx tests/summonModelPickerFilter.test.tsx tests/spawnCatalogAvailableModels.test.ts tests/committedPendingSend.test.tsx` for the affected picker and actual transport/reducer/transcript paths.
 
+Run `npx jest --runInBand --runTestsByPath tests/accountStatus.test.ts tests/summonAccountPicker.test.tsx tests/spawnIntent.test.ts tests/localConfig.test.ts tests/appConfigVersion.test.ts tests/pentacleStream.spawnDiagnostics.test.ts` for the New chat account choice (see [Native builds](PENTACLE_MOBILE_BUILD.md#new-chat-account-choice)). The `spawn_controls` wire-contract case accepts a spawn request with or without `account` and, when its fixture names an account, requires the request to match it.
+
 A present `available_models` map is exhaustive: omitted providers stay hidden,
 unsupported additions are ignored, and an empty supported set disables Start.
 An absent map retains the legacy full supported catalog. Open-sheet refreshes

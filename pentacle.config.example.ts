@@ -38,6 +38,15 @@ export type PentacleConfig = {
     assistantRole?: string;
     assistantStreamId?: string;
   };
+  // Optional New chat account choice. Omit both keys and the sheet follows each host's saved
+  // default account, as web does. preferredAccount is the alias (for example 'primary') that the
+  // sheet preselects when it is offered for the machine and provider. accountLabels maps
+  // provider -> alias -> display name; anything after an '@' is cut, and the bare alias shows
+  // when no label is set. Keep real names and addresses in the gitignored local config only.
+  spawn?: {
+    preferredAccount?: string;
+    accountLabels?: Record<string, Record<string, string>>;
+  };
 };
 
 const config: PentacleConfig = {
@@ -67,6 +76,7 @@ const config: PentacleConfig = {
     },
   },
   hostOrder: ['laptop'],
+  // spawn: { preferredAccount: 'primary', accountLabels: { claude: { primary: 'Primary' } } },
 };
 
 export default config;

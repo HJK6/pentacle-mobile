@@ -272,6 +272,9 @@ def validate_contract(
         "catalog_version": catalog["catalog_version"],
         "resolution_source": expected["resolution_source"],
     }
+    if "account" in expected:
+        # Optional: a fixture names the account only when it asserts which one the request chose.
+        expected_fields["account"] = expected["account"]
     if any(spawn.get(key) != value for key, value in expected_fields.items()):
         raise ContractMismatch("mobile SpawnRequestV2 tuple differs from catalog-backed selection")
     response = _one(

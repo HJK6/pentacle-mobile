@@ -14,6 +14,9 @@ export type SpawnIntentSelection = {
   model: string;
   effort: string;
   catalogVersion: string;
+  // The `account` that goes on the wire, absent when the host default applies. The daemon's
+  // idempotency hash covers it, so a changed account must not reuse a held key.
+  account?: string;
 };
 
 // How the previous attempt on an intent ended, which decides whether its id may be replayed.
@@ -36,6 +39,7 @@ export function spawnIntentSignature(selection: SpawnIntentSelection): string {
     selection.model,
     selection.effort,
     selection.catalogVersion,
+    selection.account ?? '',
   ].join('|');
 }
 

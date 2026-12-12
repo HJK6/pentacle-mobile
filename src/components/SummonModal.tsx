@@ -7,7 +7,15 @@ import ArcaneRingFrame from './ArcaneRingFrame';
 import ProviderTag from './ProviderTag';
 import { modelDisplayName } from '../services/modelDisplay';
 import type { SpawnCatalog, SpawnProvider } from '../services/pentacleStream';
-import { getHostMachineName } from '../config/local';
+import { getHostMachineName, getSpawnAccountSettings } from '../config/local';
+import {
+  accountChipLabel,
+  accountForRequest,
+  offeredAccounts,
+  preselectAccount,
+  supportsAccounts,
+  type AccountStatus,
+} from '../services/accountStatus';
 import { spawnPickerModels, spawnPickerProviders } from '../services/spawnCatalog';
 import { logTelemetry } from 'pentacle-chat-core';
 import { MOBILE_TELEMETRY_EVENTS } from '../services/mobileTelemetryEvents';
@@ -24,10 +32,16 @@ type Props = {
   catalog: SpawnCatalog | null;
   catalogLoading: boolean;
   catalogError: string | null;
+  // Provider account inventory. `accountsError` is 'refused' when the daemon answered with an
+  // error or an unusable reply, and 'unavailable' when no answer arrived (timeout, transport).
+  accounts?: AccountStatus | null;
+  accountsLoading?: boolean;
+  accountsError?: 'refused' | 'unavailable' | null;
   submitting: boolean;
   submitError: string | null;
   onClose: () => void;
   onRetryCatalog: () => void;
+  onRetryAccounts?: () => void;
   // Resolves when the parent's attempt has settled, which is what releases the sheet's own
   // pending state — inferring that from prop changes is unreliable when the parent batches
   // `submitting` true and false into one commit, and a missed release wedges the button.
@@ -36,6 +50,8 @@ type Props = {
     model: string;
     effort: string;
     resolutionSource: 'profile_default' | 'explicit_override';
+    // Absent when the host's saved default applies.
+    account?: string;
   }) => void | Promise<void>;
 };
 
@@ -47,10 +63,14 @@ export default function SummonModal({
   catalog,
   catalogLoading,
   catalogError,
+  accounts = null,
+  accountsLoading = false,
+  accountsError = null,
   submitting,
   submitError,
   onClose,
   onRetryCatalog,
+  onRetryAccounts,
   onPick,
 }: Props) {
   useVoiceSurface({ page_id: 'agents', title: 'Summon' }, visible, { priority: 2, bottom: 24 });
@@ -60,6 +80,9 @@ export default function SummonModal({
   const provider = providers.includes(preferredProvider) ? preferredProvider
     : providers.includes('codex') ? 'codex' : providers[0] ?? 'codex';
   const [byProvider, setByProvider] = useState<Partial<Record<SpawnProvider, { model: string; effort: string }>>>({});
+  // The operator's explicit account pick per provider. Cleared whenever the machine changes: the
+  // grid comes first, so the choice is recomputed from the preferred account and saved default.
+  const [accountPick, setAccountPick] = useState<Partial<Record<SpawnProvider, string>>>({});
   // The sheet owns its own pending state. Routing the pending paint through the parent's
   // `submitting` prop means it lands only after the chats screen commits, and that commit is slow
   // enough on a loaded list to read as a freeze — the dead window in which the operator's extra
@@ -80,6 +103,7 @@ export default function SummonModal({
       setSelected(null);
       setProvider('codex');
       setByProvider({});
+      setAccountPick({});
       releasePending();
     }
   }, [visible]);
@@ -130,6 +154,20 @@ export default function SummonModal({
     model: selectedModel,
     effort: seeded && efforts.includes(seeded.effort) ? seeded.effort : efforts[0],
   } : null;
+  const accountSettings = getSpawnAccountSettings();
+  const accountHost = selected?.host ?? '';
+  const offeredForProvider = offeredAccounts(accounts, accountHost, provider);
+  const preselectedAccount = preselectAccount(accounts, accountHost, provider, accountSettings.preferredAccount);
+  const picked = accountPick[provider];
+  const chosenAccount = picked && offeredForProvider.some((row) => row.alias === picked) ? picked : preselectedAccount;
+  // A refusal always blocks Start. A missing answer blocks it only when the build names a preferred
+  // account, which cannot be honoured blind; otherwise the host default applies, as on web.
+  const accountsBlocked = supportsAccounts(provider) && (
+    accountsLoading ||
+    accountsError === 'refused' ||
+    (accountsError === 'unavailable' && Boolean(accountSettings.preferredAccount))
+  );
+  const accountNeedsPick = offeredForProvider.length > 0 && !chosenAccount;
   const canSubmit = Boolean(
     selected &&
     selection &&
@@ -137,6 +175,8 @@ export default function SummonModal({
     !catalogLoading &&
     catalog &&
     !catalogError &&
+    !accountsBlocked &&
+    !accountNeedsPick &&
     providers.includes(provider) &&
     models.some(([model]) => model === selection.model) &&
     efforts.includes(selection.effort),
@@ -170,7 +210,11 @@ export default function SummonModal({
                     key={machine.host}
                     testID={`summon-machine-${machine.host}`}
                     disabled={!enabled}
-                    onPress={() => machine && setSelected(machine)}
+                    onPress={() => {
+                      if (!machine) return;
+                      setAccountPick({});
+                      setSelected(machine);
+                    }}
                     style={[
                       styles.machineCard,
                       {
@@ -239,6 +283,33 @@ export default function SummonModal({
                       ><Text style={styles.choiceText}>{modelDisplayName(model)}</Text></Pressable>
                     ))}
                   </View>
+                  {supportsAccounts(provider) && (offeredForProvider.length > 0 || accountsBlocked) ? (
+                    <>
+                      <Text style={styles.sectionLabel}>Account</Text>
+                      {accountsLoading ? <ActivityIndicator testID="summon-account-loading" color={Tokens.palette.green} /> : null}
+                      {accountsError === 'refused' || (accountsError === 'unavailable' && accountsBlocked) ? (
+                        <View style={styles.errorBox}>
+                          <Text testID="summon-account-error" style={styles.errorText}>Accounts unavailable</Text>
+                          <Pressable testID="summon-account-retry" onPress={() => onRetryAccounts?.()}><Text style={styles.retryText}>Retry</Text></Pressable>
+                        </View>
+                      ) : null}
+                      {offeredForProvider.length > 0 ? (
+                        <View style={styles.choiceWrap}>
+                          {offeredForProvider.map((row) => (
+                            <Pressable
+                              key={row.alias}
+                              testID={`summon-account-${row.alias}`}
+                              accessibilityRole="radio"
+                              accessibilityState={{ selected: chosenAccount === row.alias, disabled: pending }}
+                              disabled={pending}
+                              onPress={() => setAccountPick((current) => ({ ...current, [provider]: row.alias }))}
+                              style={[styles.choiceChip, chosenAccount === row.alias && styles.choiceSelected]}
+                            ><Text style={styles.choiceText}>{accountChipLabel(row, accountSettings.accountLabels)}</Text></Pressable>
+                          ))}
+                        </View>
+                      ) : null}
+                    </>
+                  ) : null}
                   <Text style={styles.sectionLabel}>Effort</Text>
                   <View style={styles.choiceWrap}>
                     {efforts.map((effort) => (
@@ -277,10 +348,11 @@ export default function SummonModal({
                     resolutionSource: profileDefault && profileDefault[0] === selection.model && profileDefault[1] === selection.effort
                       ? 'profile_default'
                       : 'explicit_override',
+                    account: accountForRequest(accounts, selected.host, provider, chosenAccount),
                   })).catch(() => undefined).then(releasePending);
                 }}
               ><Text style={styles.submitText}>{pending ? 'Starting…' : 'Start agent'}</Text></Pressable>
-              <Pressable style={styles.backButton} disabled={pending} onPress={() => { releasePending(); setSelected(null); }}>
+              <Pressable style={styles.backButton} disabled={pending} onPress={() => { releasePending(); setAccountPick({}); setSelected(null); }}>
                 <Text style={[styles.backText, { color: selectedMeta.accent }]}>‹ back</Text>
               </Pressable>
             </ScrollView>

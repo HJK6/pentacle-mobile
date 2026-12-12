@@ -4,6 +4,7 @@ import SummonModal, { type SummonMachine } from './SummonModal';
 import { usePentacleStreamActions, type SpawnCatalog, type SpawnProvider } from '../services/pentacleStream';
 import { validateSpawnCatalog } from '../services/spawnCatalog';
 import { createSpawnIntentKeeper, executeSpawnIntent } from '../services/spawnIntent';
+import type { AccountStatus } from '../services/accountStatus';
 
 type SpawnSelection = {
   provider: SpawnProvider;
@@ -11,6 +12,8 @@ type SpawnSelection = {
   effort: string;
   resolutionSource: 'profile_default' | 'explicit_override';
   objective?: string;
+  // The alias to put on the wire; absent when the host's saved default applies.
+  account?: string;
 };
 
 // The one new-session flow (summon sheet, spawn catalog, idempotent spawn intent). Shared by
@@ -27,6 +30,10 @@ export function useNewSessionFlow({ machines, onOpened }: {
   const [spawnCatalogLoading, setSpawnCatalogLoading] = useState(false);
   const [spawnCatalogError, setSpawnCatalogError] = useState<string | null>(null);
   const [spawnSubmitError, setSpawnSubmitError] = useState<string | null>(null);
+  const [accounts, setAccounts] = useState<AccountStatus | null>(null);
+  const [accountsLoading, setAccountsLoading] = useState(false);
+  const [accountsError, setAccountsError] = useState<'refused' | 'unavailable' | null>(null);
+  const accountsRequestRef = useRef(0);
   const spawnCatalogRequestRef = useRef(0);
   const spawnCatalogConflictRefreshedRef = useRef(false);
   // `spawning` is React state, so it is stale for every tap that lands before its commit — which
@@ -56,6 +63,25 @@ export function useNewSessionFlow({ machines, onOpened }: {
     }
   }, [actions]);
 
+  // An answered refusal carries an error code (`account.error`, or the stream layer's protocol
+  // code for an unusable reply); a timeout or a dropped socket carries none.
+  const loadAccounts = useCallback(async () => {
+    const request = ++accountsRequestRef.current;
+    setAccountsLoading(true);
+    setAccountsError(null);
+    try {
+      const status = await actions.getAccountStatus();
+      if (request !== accountsRequestRef.current) return;
+      setAccounts(status);
+    } catch (error) {
+      if (request !== accountsRequestRef.current) return;
+      setAccounts(null);
+      setAccountsError((error as { errorCode?: string })?.errorCode ? 'refused' : 'unavailable');
+    } finally {
+      if (request === accountsRequestRef.current) setAccountsLoading(false);
+    }
+  }, [actions]);
+
   const handleSpawn = async (host: string, selection: SpawnSelection) => {
     if (!spawnCatalog || spawnInFlightRef.current) return;
     spawnInFlightRef.current = true;
@@ -65,6 +91,7 @@ export function useNewSessionFlow({ machines, onOpened }: {
       model: selection.model,
       effort: selection.effort,
       catalogVersion: spawnCatalog.catalog_version,
+      account: selection.account,
     };
     try {
       const result = await executeSpawnIntent(
@@ -81,6 +108,7 @@ export function useNewSessionFlow({ machines, onOpened }: {
             spawnProfile: 'desktop_manual',
             catalogVersion: spawnCatalog.catalog_version,
             resolutionSource: selection.resolutionSource,
+            account: selection.account,
             // Top-level operator spawn: no objective; the daemon derives it. Serializer
             // omits the key when this is undefined.
             objective: selection.objective,
@@ -119,6 +147,7 @@ export function useNewSessionFlow({ machines, onOpened }: {
     setSpawnSubmitError(null);
     setSummonVisible(true);
     void loadSpawnCatalog();
+    void loadAccounts();
   };
 
   const modal = (
@@ -128,15 +157,20 @@ export function useNewSessionFlow({ machines, onOpened }: {
       catalog={spawnCatalog}
       catalogLoading={spawnCatalogLoading}
       catalogError={spawnCatalogError}
+      accounts={accounts}
+      accountsLoading={accountsLoading}
+      accountsError={accountsError}
       submitting={spawning !== null}
       submitError={spawnSubmitError}
       onRetryCatalog={() => {
         spawnCatalogConflictRefreshedRef.current = false;
         void loadSpawnCatalog();
       }}
+      onRetryAccounts={() => { void loadAccounts(); }}
       onClose={() => {
         if (spawning) return;
         spawnCatalogRequestRef.current += 1;
+        accountsRequestRef.current += 1;
         spawnIntentKeeperRef.current.reset();
         setSummonVisible(false);
       }}

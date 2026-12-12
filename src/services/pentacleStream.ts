@@ -38,6 +38,7 @@ import {
   type StreamEventsPendingToken,
 } from './streamEventsCoverage';
 import { validateSpawnCatalog, type SpawnCatalog, type SpawnProvider } from './spawnCatalog';
+import { AccountStatusError, validateAccountStatus, type AccountStatus } from './accountStatus';
 import {
   createOperatorAuthV2Hello,
   OPERATOR_AUTH_V2_PREFIX,
@@ -1428,6 +1429,7 @@ const streamActions = Object.freeze({
   spawnSession: spawnPentacleSession,
   spawnSessionV2: spawnPentacleSessionV2,
   getSpawnCatalog,
+  getAccountStatus,
   renameSession: renamePentacleSession,
   closeSession: closePentacleSession,
   retryPendingClose: retryPendingSessionClose,
@@ -2208,7 +2210,10 @@ function armPendingRequestTimeout(requestId: string, pending: PendingRequest) {
     const settled = settlePendingRequest(requestId);
     settled?.reject(new Error('Pentacle command timed out'));
     // The background question read leaves socket liveness to the watchdog.
-    if (sendStillPending || pending.requestPrefix === 'prompt-list' || pending.requestPrefix === 'prompt-list-notifications') return;
+    // The account read is advisory: a daemon that predates it never answers, and that must not
+    // cost the operator their connection.
+    if (sendStillPending || pending.requestPrefix === 'prompt-list' || pending.requestPrefix === 'prompt-list-notifications'
+      || pending.requestPrefix === 'account-status') return;
     if (pending.socket.readyState === WebSocket.OPEN) {
       closeSocketAfterCommandTimeout(pending.generation, pending.socket);
     }
@@ -4224,6 +4229,27 @@ function handleMessageInner(raw: string) {
     return;
   }
 
+  // New chat account picker: the reply to `{type:'account', action:'status'}`. Only that read is
+  // issued from here; any other account.* frame without a matching pending read is ignored.
+  if ((message.type === 'account.ok' || message.type === 'account.error') && typeof message.request_id === 'string') {
+    if (pendingRequests.get(message.request_id)?.requestPrefix === 'account-status') {
+      const pending = settlePendingRequest(message.request_id);
+      if (message.type === 'account.error') {
+        pending?.reject(new AccountStatusError(
+          String(message.error_code || 'account_error'),
+          String(message.error || message.error_code || 'Account status unavailable'),
+        ));
+      } else {
+        try {
+          pending?.resolve(validateAccountStatus(message));
+        } catch (error) {
+          pending?.reject(error);
+        }
+      }
+    }
+    return;
+  }
+
   if (typeof message.type === 'string' && message.type.startsWith('asset.')) {
     assetFrameListeners.forEach((listener) => listener(message));
     if (typeof message.request_id === 'string') {
@@ -5928,6 +5954,17 @@ export function getSpawnCatalog(options: SpawnRpcDispatchHooks = {}) {
   );
 }
 
+// Short, because the sheet waits on it before Start; the daemon answers from its own store.
+const ACCOUNT_STATUS_TIMEOUT_MS = 10_000;
+
+export function getAccountStatus() {
+  return sendCommand<AccountStatus>(
+    { type: 'account', action: 'status' },
+    'account-status',
+    { timeoutMs: ACCOUNT_STATUS_TIMEOUT_MS },
+  );
+}
+
 export function spawnPentacleSessionV2(args: {
   host: string;
   provider: SpawnProvider;
@@ -5936,6 +5973,9 @@ export function spawnPentacleSessionV2(args: {
   spawnProfile: 'desktop_manual';
   catalogVersion: string;
   resolutionSource: 'profile_default' | 'explicit_override';
+  // Optional provider account alias. Omitted means the host's saved default; the daemon never
+  // falls back to another account, so the key is left off the wire unless one is chosen.
+  account?: string;
   // Optional. Objectives are a child-agent concept surfaced on the parent's status-card
   // roster; a top-level operator spawn carries none, so the daemon derives it (as it does
   // for desktop spawns, which never send one). When omitted the `objective` key is left off
@@ -5963,6 +6003,7 @@ export function spawnPentacleSessionV2(args: {
     spawn_profile: args.spawnProfile,
     catalog_version: args.catalogVersion,
     resolution_source: args.resolutionSource,
+    ...(args.account ? { account: args.account } : {}),
     // Omit the key entirely when there is no objective (not `objective: ''`), so the daemon
     // takes its derived branch instead of the strict branch that key-presence triggers.
     ...(args.objective ? { objective: args.objective } : {}),
