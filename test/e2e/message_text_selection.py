@@ -480,9 +480,16 @@ class Journey:
         self.checks.append({"cross_block": "PASS", "selection_view": identity, "start": start, "end": start+len(CROSS_EXPECTED),
                             "actual": actual, "verdict": "PASS"})
         # A tap outside the selection clears it, so its edit menu cannot cover the next row.
+        # A tap while the menu is still closing after Copy is lost; the log shows the clear.
         garnet = self.word_box(before, "Garnet", (0, cobalt[1]-2, cobalt[0], cobalt[3]+4))
-        self.tap(garnet[0]+garnet[2]/2, garnet[1]+garnet[3]/2)
-        time.sleep(0.5)
+        for attempt in range(2):
+            time.sleep(1)
+            mark = len(self.range_events())
+            self.tap(garnet[0]+garnet[2]/2, garnet[1]+garnet[3]/2)
+            for _ in range(50):
+                if any(self.event_identity(event) == identity and event.get("length") == 0 for event in self.range_events()[mark:]):
+                    return
+                time.sleep(0.1)
 
     def streaming_case(self):
         # The screenshot harness appends to this row once a selection is made in it.
