@@ -44,6 +44,8 @@ function createScreenRecorder(spy: jest.Mock) {
   };
 }
 
+const navigationContainerRef = { isReady: () => false, getRootState: () => undefined, resetRoot: () => undefined };
+
 export function makeMock(options: RouterMockOptions = {}) {
   const router = options.router || { push, replace, back, canGoBack };
 
@@ -52,6 +54,7 @@ export function makeMock(options: RouterMockOptions = {}) {
     usePathname: () => '/chats',
     useLocalSearchParams: <T extends Record<string, unknown>>() => (options.getParams?.() || options.params || {}) as T,
     useGlobalSearchParams: <T extends Record<string, unknown>>() => (options.getParams?.() || options.params || {}) as T,
+    useNavigationContainerRef: () => navigationContainerRef,
     Redirect: ({ href }: { href: string }) => {
       redirect(href);
       return null;

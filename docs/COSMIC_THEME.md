@@ -31,16 +31,25 @@ the shipped config has no `android.adaptiveIcon` mapping.
 
 ### Colors
 
-Edit `constants/Colors.ts`: `Colors.primary` (`#7ef0ba`) supplies shared UI and
-navigation tint, while `Tokens.palette.green` (`#3dff66`) supplies the chat
-accent. For an amber example, set each to `#ffb53d`; adjust `primaryDark`, surfaces,
-text and borders as needed for contrast. Keep six-digit hex values for palette
-tokens used with appended alpha bytes. Status/severity colors and host accents
-are separate. Host-specific color/accent/sigil values already live in
-`pentacle.config.local.ts` → `hosts`; see [app configuration](../AGENT_SETUP.md#configure-the-app).
-That local config does not replace the shared global palette. The splash
-background and notifications plugin color in `app.config.ts` are also separate
-build-time values.
+Colours are theme data. Edit `constants/themes/cosmic.ts`: `legacy.primary`
+(`#7ef0ba`) supplies shared UI and navigation tint, while `palette.green`
+(`#3dff66`) supplies the chat accent. For an amber example, set each to
+`#ffb53d`; adjust `legacy.primaryDark`, surfaces, text and borders as needed for
+contrast. Keep six-digit hex values for palette tokens used with appended alpha
+bytes. Status and severity colours and host accents (`machines`) are separate
+tables in the same definition. `constants/Colors.ts` keeps the `Tokens`,
+`Colors`, `MACHINES`, `STATUS` and `SEV` names; they read the active theme when
+accessed. The host colours in `pentacle.config.local.ts` → `hosts` are not
+rendered; see [app configuration](../AGENT_SETUP.md#configure-the-app). The
+splash background and notifications plugin color in `app.config.ts` are also
+separate build-time values.
+
+Screen code never holds a colour literal or a colour computed at import:
+module-level styles use `themedStyles(() => ({ ... }))` from
+`constants/themes` instead of `StyleSheet.create`, other module-level values
+that read a colour use `themedValue` or a getter, and every new colour is a named
+palette token. `tests/themes/colorLiteralBan.test.ts` enforces this outside
+`ReportViewerModal.tsx` and the image viewer's media chrome.
 
 ### Rebuild and reset
 
@@ -55,7 +64,7 @@ release builds need a new JS bundle/build. For the web target, restart
 To reset, restore only changed branding files from your recorded commit:
 
 ```sh
-git restore --source=<defaults-commit> -- assets/images/icon.png assets/images/splash-icon.png assets/images/favicon.png constants/Colors.ts
+git restore --source=<defaults-commit> -- assets/images/icon.png assets/images/splash-icon.png assets/images/favicon.png constants/themes/cosmic.ts
 ```
 
 Include `app.config.ts` only if you changed its branding settings, and save any
