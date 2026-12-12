@@ -78,6 +78,7 @@ test('opening the sheet requests account status alongside the catalog', async ()
   fireEvent.press(screen.getByTestId('new'));
   expect(mockActions.getSpawnCatalog).toHaveBeenCalledTimes(1);
   expect(mockActions.getAccountStatus).toHaveBeenCalledTimes(1);
+  await act(async () => undefined);
 });
 
 describe('the Account row', () => {
