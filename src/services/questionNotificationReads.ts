@@ -28,6 +28,7 @@ export type OpenQuestionRow = {
   state?: string;
   question_id?: string;
   notification_id?: string;
+  producer_stream_id?: string;
   snoozed_until?: string | null;
 };
 
