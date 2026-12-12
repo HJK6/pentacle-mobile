@@ -4,6 +4,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import { Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import { createDesignEmbed, isDesignEmbedNavigationAllowed, type DesignWebViewRequest } from '../../../src/features/dashboards/designEmbed';
 import { getHostedDashboardPolicy } from '../../../src/services/pentacleStream';
 
@@ -102,7 +103,7 @@ function DesignEmbed(target: Omit<RouteParams, 'dashboardId'>) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   screen: { flex: 1, backgroundColor: Tokens.palette.ink },
   header: {
     flexDirection: 'row',
@@ -118,4 +119,4 @@ const styles = StyleSheet.create({
   message: { color: Tokens.palette.text, fontSize: 16 },
   retry: { justifyContent: 'center', minHeight: 44, paddingHorizontal: 16 },
   retryLabel: { color: Tokens.palette.green, fontSize: 15, fontWeight: '600' },
-});
+}));

@@ -12,7 +12,6 @@ import {
   Platform,
   Pressable,
   ScrollView,
-  StyleSheet,
   Text,
   View,
 } from 'react-native';
@@ -34,6 +33,7 @@ import {
   type PentacleUnifiedFeedItem,
 } from 'pentacle-chat-core';
 import { Fonts, SCREEN_PAD, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import Bevel from '../../src/components/Bevel';
 import Starfield from '../../src/components/Starfield';
 import usePentacleToken from '../../src/hooks/usePentacleToken';
@@ -747,7 +747,7 @@ export default function UnifiedScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: {
     flex: 1,
     backgroundColor: Tokens.palette.ink,
@@ -841,7 +841,7 @@ const styles = StyleSheet.create({
     borderColor: Tokens.palette.line,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(8,11,10,0.48)',
+    backgroundColor: Tokens.palette.inkVeil,
   },
   messageText: {
     marginTop: 8,
@@ -864,7 +864,7 @@ const styles = StyleSheet.create({
     bottom: 0,
     paddingHorizontal: SCREEN_PAD,
     paddingTop: 8,
-    backgroundColor: 'rgba(8,11,10,0.94)',
+    backgroundColor: Tokens.palette.inkSolid,
     borderTopWidth: 1,
     borderTopColor: Tokens.palette.line,
   },
@@ -894,7 +894,7 @@ const styles = StyleSheet.create({
     gap: 7,
     backgroundColor: Tokens.palette.amber,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.25)',
+    borderColor: Tokens.palette.chipBorder,
   },
   questionBadgeText: {
     fontFamily: Fonts.jetBrainsMono.bold,
@@ -946,4 +946,4 @@ const styles = StyleSheet.create({
     gap: 10,
     marginBottom: 8,
   },
-});
+}));

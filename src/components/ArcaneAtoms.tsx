@@ -1,7 +1,8 @@
 import React, { useEffect, useRef } from 'react';
-import { Animated, Easing, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Animated, Easing, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { Fonts, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 
 type IconProps = {
   size?: number;
@@ -129,7 +130,7 @@ export function Pill({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   barTrack: {
     height: 6,
     borderRadius: 999,
@@ -151,4 +152,4 @@ const styles = StyleSheet.create({
     fontSize: Tokens.type.label,
     letterSpacing: 0.6,
   },
-});
+}));

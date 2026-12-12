@@ -1,6 +1,7 @@
 import React from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, Text, View } from 'react-native';
 import { Fonts, Tokens } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import { formatDuration, type RecordingSnapshot } from '../../services/voiceRecording';
 import { voiceRecorder, sendVoiceTake, discardVoiceTake } from '../../services/voiceRecordingEngine';
 import { voiceDelivery, type VoiceTake } from '../../services/voiceDelivery';
@@ -52,7 +53,7 @@ export default function VoiceTakeControls({ recording, take, onReturn, storageEr
     </View>
   </View>;
 }
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   card: { backgroundColor: Tokens.palette.panel, borderColor: `${Tokens.palette.green}66`, borderWidth: 1, borderRadius: 4, paddingHorizontal: 10, paddingTop: 6 },
   heading: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   origin: { flex: 1, color: Tokens.palette.text, fontFamily: Fonts.rajdhani.bold, fontSize: 14 },
@@ -61,4 +62,4 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end' },
   button: { minWidth: 44, minHeight: 44, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 9 },
   action: { color: Tokens.palette.green, fontFamily: Fonts.rajdhani.bold, fontSize: 14 }, disabled: { opacity: 0.45 },
-});
+}));

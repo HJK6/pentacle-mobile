@@ -8,6 +8,8 @@ import {
   StyleSheet,
   Platform,
 } from 'react-native';
+import { Tokens } from '../../constants/Colors';
+import { themedStyles } from '../../constants/themes';
 
 /**
  * Renders a single attached image inside a message bubble with reserved layout
@@ -120,11 +122,11 @@ function MediaBubbleSource({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   frame: {
     borderRadius: 14,
     overflow: 'hidden',
-    backgroundColor: '#1a1f2b',
+    backgroundColor: Tokens.palette.attachmentFill,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
@@ -139,4 +141,4 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-});
+}));

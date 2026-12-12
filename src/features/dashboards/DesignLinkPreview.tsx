@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Image, Pressable, StyleSheet, Text } from 'react-native';
 import type { DashboardLink } from 'pentacle-chat-core';
 import { Tokens } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 
 type Props = {
   link: DashboardLink;
@@ -42,7 +43,7 @@ export function DesignLinkPreview({ link, caption, imageUri, onOpen, onImageErro
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   card: {
     alignSelf: 'flex-start',
     backgroundColor: Tokens.palette.panel,
@@ -58,4 +59,4 @@ const styles = StyleSheet.create({
   image: { width: '100%', aspectRatio: 1.6, borderRadius: 8, backgroundColor: Tokens.palette.ink },
   title: { color: Tokens.palette.text, fontSize: 15, fontWeight: '600' },
   subtitle: { color: Tokens.palette.muted, fontSize: 12 },
-});
+}));

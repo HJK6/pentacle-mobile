@@ -1,8 +1,9 @@
 import { useVoiceSurface } from '../services/voicePresentation';
 import VoiceRecordingOverlay from './voice/VoiceRecordingOverlay';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { Fonts, MACHINE_ORDER, MACHINES, Tokens, type ProviderName } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import ArcaneRingFrame from './ArcaneRingFrame';
 import ProviderTag from './ProviderTag';
 import { modelDisplayName } from '../services/modelDisplay';
@@ -364,7 +365,7 @@ export default function SummonModal({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   backdrop: {
     flex: 1,
     justifyContent: 'flex-end',
@@ -458,4 +459,4 @@ const styles = StyleSheet.create({
     fontFamily: Fonts.jetBrainsMono.medium,
     fontSize: 12,
   },
-});
+}));

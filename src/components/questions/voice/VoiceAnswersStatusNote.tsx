@@ -1,7 +1,8 @@
 import React from 'react';
-import { StyleSheet, Text } from 'react-native';
+import { Text } from 'react-native';
 
 import { Fonts, Tokens } from '../../../../constants/Colors';
+import { themedStyles } from '../../../../constants/themes';
 import { parseVoiceAnswersStatus, type VoiceAnswersStatus } from './voiceAnswersBinding';
 
 // Rendered under a voice bubble in the assistant thread: when the daemon dropped the binding the
@@ -13,7 +14,7 @@ export default function VoiceAnswersStatusNote({ meta, status }: { meta?: unknow
   return <Text testID="voice-answers-status-dropped" style={styles.note}>{"Couldn't attach questions"}</Text>;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   note: {
     alignSelf: 'flex-end',
     marginTop: 4,
@@ -22,4 +23,4 @@ const styles = StyleSheet.create({
     fontSize: 10,
     letterSpacing: 1,
   },
-});
+}));

@@ -1,6 +1,7 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 import { Fonts, Tokens } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import { DashboardHeader, DataTable, Empty, Panel, StalenessBadge, record, rows, text } from './DashboardUi';
 import type { DashboardRecord, DashboardSnapshot } from './types';
 
@@ -107,13 +108,13 @@ export default function TestingDashboardScreen({ snapshot }: { snapshot: Dashboa
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   updated: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 9 },
-  sourceState: { backgroundColor: 'rgba(255,181,61,0.12)', borderColor: Tokens.palette.amber, borderRadius: 7, borderWidth: 1, gap: 3, padding: 8 },
-  unavailable: { backgroundColor: 'rgba(255,46,62,0.12)', borderColor: Tokens.palette.red },
+  sourceState: { backgroundColor: Tokens.palette.amberWash, borderColor: Tokens.palette.amber, borderRadius: 7, borderWidth: 1, gap: 3, padding: 8 },
+  unavailable: { backgroundColor: Tokens.palette.redWash, borderColor: Tokens.palette.red },
   sourceStateText: { color: Tokens.palette.text, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10 },
   sourceCodes: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 9 },
   subhead: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 9, letterSpacing: 0.6, marginTop: 6 },
   json: { color: Tokens.palette.dim, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 10, lineHeight: 15 },
   listItem: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.medium, fontSize: 11, lineHeight: 17 },
-});
+}));

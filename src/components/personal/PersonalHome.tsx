@@ -1,9 +1,10 @@
 // README § 7 Personal tab (`PersonalHome`): TO-DO (critical items across lists), TODAY, UPCOMING.
 import React, { useMemo, useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import { useHouseholdStore } from '../../services/household/householdStore';
 import {
   LIST_META, criticalItems, partnerName, dayLabel, formatTime, isAssistantEvent, itemTags, personalHeaderLabel,
@@ -122,7 +123,7 @@ export default function PersonalHome() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   flex: { flex: 1, minWidth: 0 },
   body: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 24, gap: 24 },
   sectionHead: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
@@ -140,4 +141,4 @@ const styles = StyleSheet.create({
   eventTitle: { fontFamily: Fonts.rajdhani.semiBold, fontSize: 15.5, color: P.text },
   whoLabel: { fontFamily: Fonts.jetBrainsMono.regular, fontSize: 9, letterSpacing: 1, color: P.muted, marginTop: 2 },
   empty: { fontFamily: Fonts.rajdhani.medium, fontSize: 15, color: P.muted, paddingVertical: 8 },
-});
+}));

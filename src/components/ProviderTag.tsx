@@ -1,6 +1,7 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 import { Fonts, Tokens, type ProviderName } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import { Brackets, Spark } from './ArcaneAtoms';
 
 type Props = {
@@ -21,7 +22,7 @@ export default function ProviderTag({ provider, color = Tokens.palette.green }: 
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -32,4 +33,4 @@ const styles = StyleSheet.create({
     fontSize: Tokens.type.meta,
     letterSpacing: 0.5,
   },
-});
+}));

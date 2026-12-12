@@ -10,7 +10,6 @@ LogBox.ignoreLogs([
   'Calling getExpoPushTokenAsync',
 ]);
 
-import { DarkTheme, ThemeProvider } from '@react-navigation/native';
 import { setHostConfigProvider } from 'pentacle-chat-core';
 import { getHostOrder, getHostTheme } from '../src/config/local';
 import { Stack } from 'expo-router';
@@ -28,7 +27,10 @@ import { useFonts } from 'expo-font';
 import useBiometricLock from '../src/hooks/useBiometricLock';
 import usePushNotifications from '../src/hooks/usePushNotifications';
 import { getNativeNotifications } from '../src/services/nativeNotifications';
-import { Colors, Fonts } from '@/constants/Colors';
+import { Colors, Fonts, Tokens } from '@/constants/Colors';
+import { themedStyles, useActiveTheme } from '@/constants/themes';
+import ThemeBoundary from '../src/components/ThemeBoundary';
+import { useUserPreferencesHydrated } from '../src/services/userPreferences';
 
 
 export { ErrorBoundary } from 'expo-router';
@@ -955,18 +957,6 @@ if (process.env.EXPO_PUBLIC_HARNESS === '1') {
 
 const DISABLE_LOCAL_AUTH_FOR_TESTING = process.env.EXPO_PUBLIC_DISABLE_BIOMETRIC_LOCK === '1';
 
-const AppTheme = {
-  ...DarkTheme,
-  colors: {
-    ...DarkTheme.colors,
-    primary: Colors.primary,
-    background: Colors.background,
-    card: Colors.surface,
-    text: Colors.text,
-    border: Colors.border,
-  },
-};
-
 export default function RootLayout() {
   const [fontsLoaded] = useFonts({
     [Fonts.rajdhani.medium]: require('../assets/fonts/Rajdhani_500Medium.ttf'),
@@ -987,6 +977,10 @@ export default function RootLayout() {
   });
   const fontsReady = fontsLoaded || process.env.NODE_ENV === 'test';
   const navigatorRendered = fontsReady || process.env.EXPO_PUBLIC_HARNESS === '1';
+  // The stored theme is applied during preference hydration, before the first screen renders.
+  const preferencesHydrated = useUserPreferencesHydrated();
+  // Re-render on a switch: the lock screen and enroll header read theme colours here.
+  useActiveTheme();
   const { locked, authenticate } = useBiometricLock('Pentacle');
   const [voiceForeground, setVoiceForeground] = useState(AppState.currentState === 'active');
   useEffect(() => {
@@ -1065,13 +1059,13 @@ export default function RootLayout() {
     </View>
   );
 
-  if (!navigatorRendered) {
+  if (!navigatorRendered || !preferencesHydrated) {
     return null;
   }
 
   return (
     <GestureHandlerRootView style={lockStyles.root}>
-      <ThemeProvider value={AppTheme}>
+      <ThemeBoundary>
         <MachineRosterProvider>
         {!DISABLE_LOCAL_AUTH_FOR_TESTING && locked ? (
           lockScreen
@@ -1102,12 +1096,12 @@ export default function RootLayout() {
         )}
         {(!locked || DISABLE_LOCAL_AUTH_FOR_TESTING) ? <><VoiceRecordingOverlay /><ConsentInbox /></> : null}
       </MachineRosterProvider>
-      </ThemeProvider>
+      </ThemeBoundary>
     </GestureHandlerRootView>
   );
 }
 
-const lockStyles = StyleSheet.create({
+const lockStyles = themedStyles(() => ({
   root: {
     flex: 1,
   },
@@ -1135,9 +1129,9 @@ const lockStyles = StyleSheet.create({
     borderRadius: 12,
   },
   buttonText: {
-    color: '#fff',
+    color: Tokens.palette.onPrimary,
     fontSize: 16,
     fontWeight: '600',
   },
-});
+}));
 

@@ -1,19 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import { HOME_ROUTE } from '../src/services/homeRoute';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import usePentacleToken from '../src/hooks/usePentacleToken';
 import { enrollPentacleDevice, enrollPentacleDeviceLegacy } from '../src/services/pentacleStream';
+import { Colors, Tokens } from '../constants/Colors';
+import { themedStyles, themedValue } from '../constants/themes';
 
-const P = {
-  bg: '#07110d',
-  panel: '#0f1b16',
-  border: '#28463a',
-  text: '#eef8f2',
-  muted: '#8fa9a0',
-  accent: '#7ef0ba',
-  danger: '#ff8b7c',
-};
+const P = themedValue(() => ({
+  bg: Colors.background,
+  panel: Colors.surface,
+  border: Tokens.palette.credentialBorder,
+  text: Tokens.palette.enrollText,
+  muted: Tokens.palette.enrollMuted,
+  accent: Colors.primary,
+  danger: Colors.error,
+}));
 
 export default function PentacleEnrollScreen() {
   const router = useRouter();
@@ -69,7 +71,7 @@ export default function PentacleEnrollScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     flex: 1,
     backgroundColor: P.bg,
@@ -96,4 +98,4 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     textAlign: 'center',
   },
-});
+}));

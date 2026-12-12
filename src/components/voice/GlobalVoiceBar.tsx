@@ -4,6 +4,7 @@ import Svg, { Path } from 'react-native-svg';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts, Tokens } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import { clearVoiceFailureNotice, clearVoiceReceipt, clampVoiceDy, setVoiceBarDy, useVoicePresentation, voiceKeyboardBottom } from '../../services/voicePresentation';
 import { discardVoiceTake, sendVoiceTake, voiceRecorder } from '../../services/voiceRecordingEngine';
@@ -14,7 +15,6 @@ import SendingIndicator from '../SendingIndicator';
 import { discardRetainedVoiceTake, VoiceControlButton } from './VoiceTakeControls';
 import { DiscardGlyph, MicGlyph, VoiceCheckGlyph, VoiceRecordFace, VoiceSendGlyph, VoiceSpinner } from './VoiceGlyphs';
 
-const G = Tokens.palette.green;
 // One send grammar with the message rows (operator, 2026-11-15): SENDING, SENT, FAILED SENDING.
 const labels = { unsent: 'UNSENT', queued: 'SENDING', uploading: 'SENDING', transcribing: 'SENDING', server_owned: 'SENDING', checking: 'SENDING', failed: 'FAILED SENDING', auth_needed: 'FAILED SENDING', origin_unavailable: 'FAILED SENDING', not_landed: 'FAILED SENDING' };
 const run = (work: () => Promise<unknown>) => { void work().catch(error => Alert.alert('Voice recording', error instanceof Error ? error.message : 'Could not update recording.')); };
@@ -50,7 +50,7 @@ export default function GlobalVoiceBar({ anchored = false, docked = false, surfa
   const canSend = !!recording && !['starting','stopping'].includes(recording.status) || take?.status === 'unsent';
   const canDiscard = !!recording || take?.status === 'unsent';
   const discard = () => take ? discardRetainedVoiceTake(take) : run(() => discardVoiceTake(id));
-  const tone = interrupted || failed ? Tokens.palette.amber : G;
+  const tone = interrupted || failed ? Tokens.palette.amber : Tokens.palette.green;
   const fieldBorder = { borderColor: `${tone}66` };
   const originLabel = recording?.originLabel || take?.draft?.originLabel || receipt?.originLabel || '';
   const stateLabel = recording
@@ -66,7 +66,7 @@ export default function GlobalVoiceBar({ anchored = false, docked = false, surfa
     style={[styles.bar, anchored ? styles.anchored : { position: 'absolute', left: 16, right: 16, bottom: base + dy }, docked && styles.docked]}>
     <View testID={anchored && !docked ? 'composer-capsule' : 'global-voice-field'} style={[styles.field, fieldBorder]} onLayout={event => setWidth(Math.max(1, event.nativeEvent.layout.width))}>
       <Svg pointerEvents="none" width={width} height={44} style={StyleSheet.absoluteFill}>
-        <Path d={`M.5 .5H${width - 10}L${width - .5} 10V43.5H10L.5 34Z`} fill="#07100c" />
+        <Path d={`M.5 .5H${width - 10}L${width - .5} 10V43.5H10L.5 34Z`} fill={Tokens.palette.voiceBarFill} />
         <Path d={`M.5 .5H${width - 10}L${width - .5} 10V43.5H10L.5 34Z`} fill={`${tone}12`} stroke={fieldBorder.borderColor} strokeWidth={1} />
       </Svg>
       {canDiscard ? <Pressable accessibilityRole="button" accessibilityState={{ disabled: false }} accessibilityLabel="Discard recording" testID="voice-recording-strip-discard" onPress={discard} style={styles.discard}><DiscardGlyph /></Pressable> : null}
@@ -80,11 +80,11 @@ export default function GlobalVoiceBar({ anchored = false, docked = false, surfa
       testID={anchored && !docked ? 'composer-mic-button' : 'global-voice-send'} onPress={() => run(() => sendVoiceTake(id))}
       style={[styles.circle, { borderColor: tone, backgroundColor: tone }]}>
       {isRecording ? <VoiceRecordFace recording size={44} /> : <VoiceSendGlyph />}
-    </Pressable> : docked ? null : <View style={[styles.circle, { borderColor: `${G}55`, backgroundColor: `${G}14` }]}><MicGlyph color={G} /></View>}
+    </Pressable> : docked ? null : <View style={[styles.circle, { borderColor: `${Tokens.palette.green}55`, backgroundColor: `${Tokens.palette.green}14` }]}><MicGlyph color={Tokens.palette.green} /></View>}
   </View>;
 }
-const styles = StyleSheet.create({
-  bar: { zIndex: 10000, flexDirection: 'row', alignItems: 'center', gap: 8, shadowColor: '#000000', shadowOpacity: 0.65, shadowRadius: 18, shadowOffset: { width: 0, height: 6 }, elevation: 10 },
+const styles = themedStyles(() => ({
+  bar: { zIndex: 10000, flexDirection: 'row', alignItems: 'center', gap: 8, shadowColor: Tokens.palette.shadow, shadowOpacity: 0.65, shadowRadius: 18, shadowOffset: { width: 0, height: 6 }, elevation: 10 },
   anchored: { width: '100%', height: 44 },
   docked: { zIndex: 0, elevation: 0, shadowOpacity: 0 },
   field: { flex: 1, minWidth: 0, height: 44, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14 },
@@ -97,4 +97,4 @@ const styles = StyleSheet.create({
   circle: { width: 44, height: 44, minWidth: 44, minHeight: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   view: { minWidth: 44, minHeight: 44, marginRight: -10, alignItems: 'center', justifyContent: 'center' },
   viewText: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.bold, fontSize: 14 },
-});
+}));

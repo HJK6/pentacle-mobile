@@ -1,5 +1,6 @@
 import React from 'react';
 import { Text } from 'react-native';
+import { Tokens } from '../../../constants/Colors';
 import type { Catalog, CatalogBoard } from './catalogLoader';
 import UnsupportedBoard from './UnsupportedBoard';
 import type { DashboardEnvelope, DashboardGateMutation, DashboardGateResult, DashboardSnapshot } from './types';
@@ -45,7 +46,7 @@ export function mergeCatalogBoards(catalog: Catalog) {
       catalogBoard: board,
       resolve: () => null,
       render: board.kind === 'built-in'
-        ? () => <Text style={{ color: '#ff8b7c', padding: 16 }} testID="dashboard-board-error">Dashboard unavailable on this client: {board.name}</Text>
+        ? () => <Text style={{ color: Tokens.palette.errorText, padding: 16 }} testID="dashboard-board-error">Dashboard unavailable on this client: {board.name}</Text>
         : board.kind === 'report'
           ? ({ active, refreshKey }) => {
             // Defer asset/viewer imports until a configured report is selected.

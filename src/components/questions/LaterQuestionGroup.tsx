@@ -1,7 +1,8 @@
 import React, { useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import { QUESTION_SKIP_TEXT, type PentacleNotification } from 'pentacle-chat-core';
 import { Tokens } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import { agentQuestionSurfaceStreamId, durableQuestionCardModel, snoozedAgentQuestionUntil } from '../../services/agentQuestionNotifications';
 import { usePentacleStreamActions, usePentacleStreamSelector } from '../../services/pentacleStream';
 import { submitQuestionSubmission } from '../../services/questionSubmit';
@@ -82,7 +83,7 @@ export default function LaterQuestionGroup() {
   </View>;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   group: { marginHorizontal: 16, borderTopWidth: 1, borderTopColor: Tokens.palette.line },
   row: { paddingVertical: 12, borderTopWidth: 1, borderTopColor: Tokens.palette.line },
   title: { fontWeight: '600', color: Tokens.palette.text, fontSize: 16 },
@@ -91,4 +92,4 @@ const styles = StyleSheet.create({
   button: { minHeight: 44, justifyContent: 'center' },
   link: { color: Tokens.palette.green },
   error: { color: Tokens.palette.yellow },
-});
+}));

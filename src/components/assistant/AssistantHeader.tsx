@@ -1,9 +1,10 @@
 import HeaderVoiceMic from '../voice/HeaderVoiceMic';
 import { compactHeaderLayout } from '../headerLayout';
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { Fonts, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import ArcaneRingFrame from '../ArcaneRingFrame';
 import { AssistantIcon, assistantAccent } from './assistantIdentity';
 import { spokenAssistantName, type AssistantIdentity } from '../../services/assistantIdentity';
@@ -54,11 +55,11 @@ export default function AssistantHeader({ identity, others, pending, lanes, bloc
   </View>;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   header: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 12,
-    paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: '#3dff6633' },
+    paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: `${Tokens.palette.green}33` },
   button: { width: 40, height: 40, borderRadius: 4, borderWidth: 1, borderColor: Tokens.palette.line,
-    backgroundColor: 'rgba(8,11,10,0.7)', alignItems: 'center', justifyContent: 'center' },
+    backgroundColor: Tokens.palette.inkGlass, alignItems: 'center', justifyContent: 'center' },
   badge: { position: 'absolute', top: -6, right: -5, height: 17, minWidth: 17, paddingHorizontal: 4,
     borderRadius: 999, overflow: 'hidden', textAlign: 'center', lineHeight: 17,
     backgroundColor: Tokens.palette.amber, color: Tokens.palette.ink, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10 },
@@ -70,4 +71,4 @@ const styles = StyleSheet.create({
   metaHitArea: { position: 'absolute', left: 0, right: 0, top: -16, bottom: -16 },
   lanes: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 9.5, letterSpacing: 0.5 },
   blocked: { color: Tokens.palette.amber, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 9.5, letterSpacing: 0.5 },
-});
+}));

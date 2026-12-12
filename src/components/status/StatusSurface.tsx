@@ -1,9 +1,10 @@
 import HeaderVoiceMic from '../voice/HeaderVoiceMic';
 import { compactHeaderLayout } from '../headerLayout';
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, FlatList, Pressable, ScrollView, Text, View } from 'react-native';
 import type { PentacleEvent } from 'pentacle-chat-core';
 import { Fonts, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import ArcaneRingFrame from '../ArcaneRingFrame';
 import Bevel from '../Bevel';
 import StatusTag from '../StatusTag';
@@ -116,7 +117,7 @@ export default function StatusSurface({ updates, lanes, working, now, top, botto
   </>;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   header: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 12, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: `${Tokens.palette.green}33` },
   name: { fontFamily: Fonts.rajdhani.bold, fontSize: 17, color: Tokens.palette.text, lineHeight: 20 },
   inline: { flexDirection: 'row', alignItems: 'center', gap: 9 },
@@ -131,7 +132,7 @@ const styles = StyleSheet.create({
   time: { fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10, letterSpacing: 1 },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: Tokens.palette.green },
   updateText: { fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, lineHeight: 22 },
-  lane: { borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.05)', paddingVertical: 11 },
+  lane: { borderBottomWidth: 1, borderBottomColor: Tokens.palette.rowLine, paddingVertical: 11 },
   laneBody: { flexDirection: 'row', alignItems: 'center', gap: 11, flex: 1 },
   laneTitle: { fontFamily: Fonts.rajdhani.bold, fontSize: 15, color: Tokens.palette.text },
   step: { fontFamily: Fonts.rajdhani.medium, fontSize: 12.5, color: Tokens.palette.muted, marginTop: 2 },
@@ -145,4 +146,4 @@ const styles = StyleSheet.create({
   log: { paddingHorizontal: 16, paddingTop: 6 },
   logRow: { marginBottom: 14 },
   empty: { fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, color: Tokens.palette.muted },
-});
+}));

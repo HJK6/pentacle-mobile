@@ -9,7 +9,6 @@ import {
   Platform,
   Pressable,
   ScrollView,
-  StyleSheet,
   Text,
   View,
   useWindowDimensions,
@@ -20,6 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 
 import { Fonts, Tokens } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import { performChatOpenNavigation } from '../../services/chatOpenNavigation';
 import { usePentacleStreamActions, usePentacleStreamSelector } from '../../services/pentacleStream';
 import {
@@ -494,7 +494,7 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   card: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4, overflow: 'hidden' },
   cardBody: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },
   cardScroll: { maxHeight: 330 },
@@ -534,4 +534,4 @@ const styles = StyleSheet.create({
   unanswered: { backgroundColor: 'transparent', borderColor: Tokens.palette.line },
   sending: { opacity: 0.6 },
   flip: { transform: [{ scaleX: -1 }] },
-});
+}));

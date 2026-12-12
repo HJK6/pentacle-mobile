@@ -1,10 +1,11 @@
 import React from 'react';
-import { StyleSheet, Text } from 'react-native';
+import { Text } from 'react-native';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { Tabs } from 'expo-router';
 import { PlatformPressable } from '@react-navigation/elements';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import { AssistantIcon } from '../../src/components/assistant/assistantIdentity';
 import { spokenAssistantName, useAssistantIdentity } from '../../src/services/assistantIdentity';
 import { logTabPressed } from '../../src/services/mobileTabsTelemetry';
@@ -61,7 +62,7 @@ export default function TabLayout() {
   </Tabs>;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   bar: {
     height: 69, paddingTop: 9, paddingBottom: 22, paddingHorizontal: 0,
     backgroundColor: Tokens.palette.ink, borderTopColor: Tokens.palette.line,
@@ -71,4 +72,4 @@ const styles = StyleSheet.create({
   button: { padding: 0, gap: 3 },
   icon: { width: 22, height: 22 },
   settings: { fontSize: 18, lineHeight: 20 },
-});
+}));

@@ -1,6 +1,7 @@
 import React, { memo } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 
 type Star = {
   x: number;
@@ -50,7 +51,7 @@ function Starfield({ n = 44, seed = 7 }: { n?: number; seed?: number }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: {
     ...StyleSheet.absoluteFillObject,
     overflow: 'hidden',
@@ -59,6 +60,6 @@ const styles = StyleSheet.create({
     position: 'absolute',
     backgroundColor: Tokens.palette.star,
   },
-});
+}));
 
 export default memo(Starfield);

@@ -1,5 +1,7 @@
 import React, { useCallback, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text } from 'react-native';
+import { ActivityIndicator, Pressable, Text } from 'react-native';
+import { Colors, Tokens } from '../../constants/Colors';
+import { themedStyles } from '../../constants/themes';
 
 type Props = { onRetry: () => Promise<void> | void };
 
@@ -24,12 +26,12 @@ export default function CredentialRetry({ onRetry }: Props) {
       disabled={busy}
       style={({ pressed }) => [styles.button, pressed && styles.pressed]}
     >
-      {busy ? <ActivityIndicator color="#7ef0ba" /> : <Text style={styles.label}>Try again</Text>}
+      {busy ? <ActivityIndicator color={Colors.primary} /> : <Text style={styles.label}>Try again</Text>}
     </Pressable>
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   button: {
     marginTop: 16,
     minWidth: 140,
@@ -37,10 +39,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     borderRadius: 22,
     borderWidth: 1,
-    borderColor: '#28463a',
+    borderColor: Tokens.palette.credentialBorder,
     alignItems: 'center',
     justifyContent: 'center',
   },
   pressed: { opacity: 0.6 },
-  label: { color: '#7ef0ba', fontSize: 15, fontWeight: '600' },
-});
+  label: { color: Colors.primary, fontSize: 15, fontWeight: '600' },
+}));
