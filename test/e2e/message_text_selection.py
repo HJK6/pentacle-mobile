@@ -392,7 +392,10 @@ class Journey:
                   and x-20 <= box[0] <= right+20 and y-25 <= box[1] <= bottom+25]
         left = [box for box in nearby if abs(box[0] - x) < 15]
         trailing = [box for box in nearby if abs(box[0] - right) < 15]
-        require(bool(left) and bool(trailing) and left[0] != trailing[-1], "PRODUCT_FAIL", "two_native_selection_handles_not_visible")
+        # When the selection ends on a lower line near the column it starts in, the two
+        # handles join into one shape from above the first word to below the last.
+        joined = bool(amber) and amber[1] > y + h/2 and any(box in left and box in trailing and box[1] <= y-5 and box[1]+box[3] >= bottom+5 for box in nearby)
+        require(bool(left) and bool(trailing) and (left[0] != trailing[-1] or joined), "PRODUCT_FAIL", "two_native_selection_handles_not_visible")
         # Drag from the trailing stem level with the word: on this simulator a touch on the
         # knob, which hangs below the text view, does not reach the selection handle.
         handle = trailing[-1]
