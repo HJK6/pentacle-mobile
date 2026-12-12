@@ -107,7 +107,7 @@ function Hub({ point, size, assistantName, assistantSigil }: { point: MapPoint; 
   return (
     <View accessible accessibilityRole="image" testID="lanes-map-assistant" accessibilityLabel={spokenAssistantName(assistantName)}
       style={{ position: "absolute", left: point.x - size / 2, top: point.y - size / 2, width: size, height: size, borderRadius: size / 2, borderWidth: 1.5,
-        borderColor: `${p.green}bf`, backgroundColor: '#0a120e', alignItems: "center", justifyContent: "center",
+        borderColor: `${p.green}bf`, backgroundColor: p.laneNode, alignItems: "center", justifyContent: "center",
         shadowColor: p.green, shadowOpacity: 0.12, shadowRadius: 7, shadowOffset: { width: 0, height: 0 } }}>
       <MachineSigil kind={assistantSigil} size={size * 0.6} color={p.green} />
     </View>

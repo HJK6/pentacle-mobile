@@ -3,6 +3,7 @@ import { Alert, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { TOP_INSET, Tokens } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import { voiceRecorder } from '../../services/voiceRecordingEngine';
 import { voiceDelivery } from '../../services/voiceDelivery';
 import { voiceTakeStore } from '../../services/voiceTakeStore';
@@ -43,8 +44,8 @@ function ActiveOverlay({ onReturn, hostName }: { onReturn?: () => void; hostName
     </View>
   </View>;
 }
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   recovery: { position: 'absolute', left: 12, right: 12, zIndex: 10000 },
   notice: { backgroundColor: Tokens.palette.panel, paddingLeft: 10, flexDirection: 'row', alignItems: 'center' },
   text: { flex: 1, color: Tokens.palette.amber, fontSize: 12 },
-});
+}));

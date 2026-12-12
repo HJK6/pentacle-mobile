@@ -1,7 +1,8 @@
 import React from 'react';
-import { StyleSheet, View } from 'react-native';
+import { View } from 'react-native';
 
 import { MACHINES, Tokens, type MachineName, type MachineSigilKind } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import MachineSigil from '../MachineSigil';
 
 // The question's source: the assistant's ring (its identity sigil in lamp green) or the session host's
@@ -25,6 +26,6 @@ export default function SourceMark({ isAssistant, assistantSigil, machineName, a
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   ring: { borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
-});
+}));

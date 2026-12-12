@@ -3,12 +3,12 @@ import { Animated, Easing, StyleSheet, View, type ViewStyle } from 'react-native
 import Svg, { Path, Rect } from 'react-native-svg';
 
 import { Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 
 // Shared voice-mode glyphs from the design original (Claude Design project
 // b5cb34c4, pentacle-proto-screens.jsx `MicGlyph`, `Spinner`, and the composer's
 // record button). Geometry and timing are the mock's; see
 // docs/chat_surface.md § Voice mode.
-const G = Tokens.palette.green;
 /** CSS `ease-out`, as the mock's keyframe animations use. */
 export const CSS_EASE_OUT = Easing.bezier(0, 0, 0.58, 1);
 
@@ -95,7 +95,7 @@ export function PulseRing({ delay, testID }: { delay: number; testID: string }) 
 
 /** Style of the mock's recording button: filled, round, green hairline. */
 export function recordButtonStyle(size = 40): ViewStyle {
-  return { width: size, height: size, borderRadius: size / 2, backgroundColor: G, borderWidth: 1, borderColor: G, alignItems: 'center', justifyContent: 'center' };
+  return { width: size, height: size, borderRadius: size / 2, backgroundColor: Tokens.palette.green, borderWidth: 1, borderColor: Tokens.palette.green, alignItems: 'center', justifyContent: 'center' };
 }
 
 /**
@@ -105,7 +105,7 @@ export function recordButtonStyle(size = 40): ViewStyle {
  * carries `recordButtonStyle`).
  */
 export function VoiceRecordFace({ recording, size = 40 }: { recording: boolean; size?: number }) {
-  if (!recording) return <MicGlyph color={G} size={20} />;
+  if (!recording) return <MicGlyph color={Tokens.palette.green} size={20} />;
   return (
     <>
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
@@ -128,19 +128,19 @@ export function HeaderVoiceRecordFace({ recording }: { recording: boolean }) {
     ]));
     animation.start(); return () => animation.stop();
   }, [recording, scale]);
-  return <Animated.View style={{ alignItems: 'center', justifyContent: 'center', width: 34, height: 34, borderRadius: 17, backgroundColor: recording ? G : 'transparent', transform: [{ scale }] }}>
+  return <Animated.View style={{ alignItems: 'center', justifyContent: 'center', width: 34, height: 34, borderRadius: 17, backgroundColor: recording ? Tokens.palette.green : 'transparent', transform: [{ scale }] }}>
     {recording ? <PulseRing delay={0} testID="header-voice-pulse" /> : null}
-    <MicGlyph color={recording ? Tokens.palette.ink : G} size={14} />
+    <MicGlyph color={recording ? Tokens.palette.ink : Tokens.palette.green} size={14} />
   </Animated.View>;
 }
 export function VoiceSendGlyph({ retry = false }: { retry?: boolean }) {
   return <Svg width={18} height={18} viewBox="0 0 24 24"><Path d={retry ? 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7' : 'M21 3L3 11l7 2 2 7z'} fill="none" stroke={Tokens.palette.ink} strokeWidth={retry ? 2.4 : 2.2} strokeLinecap="round" strokeLinejoin="round" /></Svg>;
 }
 export function VoiceCheckGlyph() {
-  return <Svg width={14} height={14} viewBox="0 0 24 24"><Path d="M5 12.5l4.5 4.5L19 7" fill="none" stroke={G} strokeWidth={2.6} strokeLinecap="round" strokeLinejoin="round" /></Svg>;
+  return <Svg width={14} height={14} viewBox="0 0 24 24"><Path d="M5 12.5l4.5 4.5L19 7" fill="none" stroke={Tokens.palette.green} strokeWidth={2.6} strokeLinecap="round" strokeLinejoin="round" /></Svg>;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   ring: {
     position: 'absolute',
     top: -1,
@@ -149,6 +149,6 @@ const styles = StyleSheet.create({
     bottom: -1,
     borderRadius: 999,
     borderWidth: 1.5,
-    borderColor: G,
+    borderColor: Tokens.palette.green,
   },
-});
+}));

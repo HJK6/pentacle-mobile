@@ -3,6 +3,8 @@ import { View, Text, Pressable, ActivityIndicator, StyleSheet } from 'react-nati
 import type { ChatAttachment } from 'pentacle-chat-core';
 import { MediaBubble, type MediaBubbleProps } from './MediaBubble';
 import { downloadAndShareAttachment, fileDisplayName, fileType, FILE_ATTACHMENT_MAX_BYTES } from '../services/fileAttachmentShare';
+import { Tokens } from '../../constants/Colors';
+import { themedStyles } from '../../constants/themes';
 
 export interface AttachmentBubbleProps extends MediaBubbleProps {
   kind?: 'file';
@@ -54,10 +56,10 @@ function FileBubble({ attachment, testID, borderColor }: { attachment: ChatAttac
     </Pressable>
   </View>;
 }
-const styles = StyleSheet.create({
-  file: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 12, gap: 6, maxWidth: 280, marginBottom: 6, backgroundColor: '#1a1f2b' },
-  name: { color: '#f0f3fa', fontWeight: '600' },
-  details: { color: '#b6bfce', fontSize: 12 },
+const styles = themedStyles(() => ({
+  file: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 12, gap: 6, maxWidth: 280, marginBottom: 6, backgroundColor: Tokens.palette.attachmentFill },
+  name: { color: Tokens.palette.attachmentText, fontWeight: '600' },
+  details: { color: Tokens.palette.attachmentDim, fontSize: 12 },
   action: { paddingVertical: 8 },
-  actionText: { color: '#a8cfff', fontWeight: '600' },
-});
+  actionText: { color: Tokens.palette.attachmentLink, fontWeight: '600' },
+}));

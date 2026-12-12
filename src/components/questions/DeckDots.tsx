@@ -1,7 +1,8 @@
 import React from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 
 import { Tokens } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import type { QuestionDeckEntry } from './questionSelectors';
 
 // One dot per page: active is 22 wide in that question's accent, answered is accent+66,
@@ -39,7 +40,7 @@ export default function DeckDots({ entries, activeIndex, answered, onChange }: {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   dots: { minHeight: 12, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 7 },
   dot: { height: 8, borderRadius: 999 },
-});
+}));

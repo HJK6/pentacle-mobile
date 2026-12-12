@@ -1,9 +1,10 @@
 import HeaderVoiceMic from '../../components/voice/HeaderVoiceMic';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import { logTelemetry } from 'pentacle-chat-core';
 import { MOBILE_TELEMETRY_EVENTS } from '../../services/mobileTelemetryEvents';
 import { Fonts, Tokens } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import { ReportBlockBody } from '../../components/ReportViewerModal';
 import { getReportByOwner, listReportsBySpec, parseReportBody, type ReportBody } from '../../services/pentacleAssets';
 import { reportRequest, selectReports, type CatalogBoard, type ReportDescriptor } from './catalogLoader';
@@ -178,11 +179,11 @@ export default function ReportBoard({ board, active = true, refreshKey = 0 }: Pr
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   card: { backgroundColor: Tokens.palette.panel, borderColor: Tokens.palette.line, borderRadius: 8, borderWidth: 1, gap: 12, padding: 16 },
   title: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 22 },
   muted: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 11 },
-  error: { color: '#ff8b7c', fontFamily: Fonts.jetBrainsMono.regular, fontSize: 12 },
+  error: { color: Tokens.palette.errorText, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 12 },
   item: { borderColor: Tokens.palette.line, borderRadius: 6, borderWidth: 1, gap: 6, padding: 10 },
   itemTitle: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 17 },
   assetId: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 10 },
@@ -190,4 +191,4 @@ const styles = StyleSheet.create({
   viewer: { borderColor: Tokens.palette.line, borderTopWidth: 1, gap: 12, paddingTop: 12 },
   section: { gap: 10 },
   sectionTitle: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 18 },
-});
+}));

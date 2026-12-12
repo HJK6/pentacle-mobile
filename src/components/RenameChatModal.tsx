@@ -1,8 +1,9 @@
 import { useVoiceSurface } from '../services/voicePresentation';
 import VoiceRecordingOverlay from './voice/VoiceRecordingOverlay';
 import React, { useEffect, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal, Pressable, Text, TextInput, View } from 'react-native';
 import { Fonts, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 
 type Props = {
   visible: boolean;
@@ -80,7 +81,7 @@ export default function RenameChatModal({ visible, initialName, onSubmit, onClos
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   backdrop: {
     flex: 1,
     justifyContent: 'center',
@@ -144,4 +145,4 @@ const styles = StyleSheet.create({
   saveTextDisabled: {
     color: Tokens.palette.muted,
   },
-});
+}));

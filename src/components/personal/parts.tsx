@@ -3,12 +3,13 @@ import { useVoiceSurface } from '../../services/voicePresentation';
 // Shared atoms for Personal / Lists / Calendar, bound to design original § 7–9
 // (the personal, lists and calendar design prototypes) and README § Design tokens.
 import React, { useCallback, useEffect } from 'react';
-import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, Text, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, usePathname } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { isListId, LIST_META } from '../../services/household/selectors';
 import { Fonts, Tokens } from '../../../constants/Colors';
+import { themedStyles, themedValue } from '../../../constants/themes';
 import { Spinner } from '../ArcaneAtoms';
 import MachineSigil from '../MachineSigil';
 import { useAssistantIdentity } from '../../services/assistantIdentity';
@@ -16,10 +17,8 @@ import { useHouseholdStore } from '../../services/household/householdStore';
 import type { ItemTag, Tone, WhoBar as WhoBarKind } from '../../services/household/selectors';
 
 export const P = Tokens.palette;
-export const PARTNER_BLUE = '#6fb3ff';
-export const ROW_LINE = 'rgba(255,255,255,0.05)';
-export const TONE: Record<Tone, string> = { red: P.red, amber: P.amber, muted: P.muted };
-export const WHO_COLOR: Record<WhoBarKind, string> = { me: P.text, partner: PARTNER_BLUE };
+export const TONE: Record<Tone, string> = themedValue(() => ({ red: P.red, amber: P.amber, muted: P.muted }));
+export const WHO_COLOR: Record<WhoBarKind, string> = themedValue(() => ({ me: P.text, partner: P.partner }));
 export const UNAVAILABLE_TEXT = 'Household store unavailable';
 
 /** The assistant's lamp: its machine sigil (contracts § Assistant identity). */
@@ -157,7 +156,7 @@ export function useHouseholdRefresh(month?: string, hasMonth = false) {
   return refresh;
 }
 
-export const styles = StyleSheet.create({
+export const styles = themedStyles(() => ({
   screen: { flex: 1, backgroundColor: P.ink },
   header: {
     flexDirection: 'row',
@@ -191,5 +190,5 @@ export const styles = StyleSheet.create({
   unavailable: { fontFamily: Fonts.rajdhani.medium, fontSize: 15, color: P.muted, paddingVertical: 8 },
   notice: { fontFamily: Fonts.jetBrainsMono.regular, fontSize: 9.5, letterSpacing: 1, color: P.amber, paddingVertical: 6 },
   sectionLabel: { fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10.5, letterSpacing: 1.4, color: P.green },
-  rowLine: { borderBottomWidth: 1, borderBottomColor: ROW_LINE },
-});
+  rowLine: { borderBottomWidth: 1, borderBottomColor: P.rowLine },
+}));

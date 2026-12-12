@@ -1,8 +1,9 @@
 // New-event date picker (`PcMiniCal`): an inline month grid with its own ‹ › paging. Paging only
 // changes what the picker shows; nothing is fetched until the event is saved.
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import { Fonts } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import {
   MAX_MONTH, MIN_MONTH, dateIn, daysInMonth, monthName, monthOf, shiftMonth, weekdayIndex, yearOf,
 } from '../../services/household/selectors';
@@ -94,7 +95,7 @@ export default function MiniCalendar({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   box: { backgroundColor: P.ink, borderWidth: 1, borderColor: P.line, borderRadius: 4, padding: 10, gap: 2 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
   nav: {
@@ -121,4 +122,4 @@ const styles = StyleSheet.create({
   day: { borderRadius: 4, borderWidth: 1, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
   picked: { backgroundColor: P.green, borderColor: P.green },
   dayText: { fontSize: 14 },
-});
+}));

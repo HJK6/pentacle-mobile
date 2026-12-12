@@ -1,7 +1,8 @@
 import React, { useRef, useState } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { QUESTION_SNOOZE_PRESETS, questionLaterMessage } from 'pentacle-chat-core';
 import { Fonts, Tokens } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import { usePentacleStreamActions } from '../../services/pentacleStream';
 
@@ -104,13 +105,13 @@ export default function QuestionLaterAction({ questionId, title, accent, disable
   </>;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   button: { borderWidth: 1, borderRadius: 8, minHeight: 44, paddingHorizontal: 12, justifyContent: 'center' },
   buttonText: { fontFamily: Fonts.rajdhani.bold, fontSize: 15 },
-  backdrop: { flex: 1, justifyContent: 'center', padding: 20, backgroundColor: '#0009' },
+  backdrop: { flex: 1, justifyContent: 'center', padding: 20, backgroundColor: Tokens.palette.shadeModal },
   panel: { maxHeight: '85%', borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 12, padding: 16, backgroundColor: Tokens.palette.ink },
   title: { fontFamily: Fonts.rajdhani.bold, fontSize: 22, color: Tokens.palette.text, marginBottom: 8 },
   option: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 6 },
   copy: { color: Tokens.palette.text, fontSize: 16 },
   input: { minHeight: 78, padding: 10, borderWidth: 1, borderRadius: 8, borderColor: Tokens.palette.line, color: Tokens.palette.text },
-});
+}));

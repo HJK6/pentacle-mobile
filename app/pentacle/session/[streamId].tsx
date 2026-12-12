@@ -47,6 +47,7 @@ import {
   Tokens,
   type MachineName,
 } from '../../../constants/Colors';
+import { themedStyles, themedValue } from '../../../constants/themes';
 import ArcaneRingFrame from '../../../src/components/ArcaneRingFrame';
 import Bevel from '../../../src/components/Bevel';
 import LaneUpdateCard from '../../../src/components/lanes/LaneUpdateCard';
@@ -189,27 +190,27 @@ type SessionQuestionAnswerProjection = {
   pending: boolean;
 };
 
-const P = {
+const P = themedValue(() => ({
   bg: Tokens.palette.ink,
   panel: Tokens.palette.panel,
-  panelAlt: '#101712',
+  panelAlt: Tokens.palette.panelAlt,
   border: Tokens.palette.line,
-  borderStrong: 'rgba(120,255,160,0.34)',
+  borderStrong: Tokens.palette.lineStrong,
   text: Tokens.palette.text,
   muted: Tokens.palette.muted,
   soft: Tokens.palette.dim,
   accent: Tokens.palette.green,
-  accentDim: 'rgba(61,255,102,0.62)',
-  accentGlow: 'rgba(61,255,102,0.12)',
+  accentDim: Tokens.palette.greenDim,
+  accentGlow: Tokens.palette.greenGlow,
   warning: Tokens.palette.amber,
-  warningBg: 'rgba(255,181,61,0.10)',
+  warningBg: Tokens.palette.amberTint,
   userBubble: `${Tokens.palette.green}16`,
   userBorder: `${Tokens.palette.green}55`,
   commandBg: Tokens.palette.codePanel,
   commandBorder: Tokens.palette.line,
-  fileBg: 'rgba(61,255,102,0.06)',
-  fileBorder: 'rgba(61,255,102,0.28)',
-};
+  fileBg: Tokens.palette.greenWash,
+  fileBorder: Tokens.palette.greenBorder,
+}));
 
 const MONO = Fonts.jetBrainsMono.regular;
 const RAJ = Fonts.rajdhani.medium;
@@ -218,7 +219,7 @@ const RAJ_BOLD = Fonts.rajdhani.bold;
 const animatedRowIds = new Set<string>();
 const transcriptItemMountGenerations = new Map<string, number>();
 const transcriptSwitchProbeState = { navigated: false, returned: false, doneStreams: new Set<string>() };
-const SELECTABLE_TEXT = { selectable: true, selectionColor: P.accent };
+const SELECTABLE_TEXT = { selectable: true, get selectionColor() { return P.accent; } };
 const NON_SELECTABLE_TEXT = { selectable: false } as const;
 const INITIAL_TRANSCRIPT_ROWS = 16;
 const TRANSCRIPT_PAGE_ROWS = 48;
@@ -5437,7 +5438,7 @@ export function ComposerBar({
                 style={styles.attachmentRemove}
                 hitSlop={8}
               >
-                <FontAwesome name="close" size={11} color="#ffffff" />
+                <FontAwesome name="close" size={11} color={Tokens.palette.onMedia} />
               </Pressable>
             </View>
           ))}
@@ -6417,7 +6418,7 @@ function formatElapsedSeconds(totalSeconds: number) {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   nexusStatusAgents: { gap: 10, marginTop: 6 },
   nexusStatusHeading: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10, letterSpacing: 1.4 },
   nexusStatusAgent: { flexDirection: 'row', alignItems: 'center', gap: 10, borderLeftWidth: 2, borderColor: `${Tokens.palette.green}88`, paddingLeft: 10 },
@@ -6608,7 +6609,7 @@ const styles = StyleSheet.create({
     width: 72,
     height: 72,
     zIndex: 1000,
-    backgroundColor: 'rgba(255,255,255,0.01)',
+    backgroundColor: Tokens.palette.liftHair,
   },
   backTouchOverlayPixel: {
     width: 1,
@@ -6694,8 +6695,8 @@ const styles = StyleSheet.create({
     gap: 8,
     borderRadius: 999,
     borderWidth: 1,
-    borderColor: '#2f5a46',
-    backgroundColor: '#0d1812',
+    borderColor: Tokens.palette.sessionChipBorder,
+    backgroundColor: Tokens.palette.sessionChipFill,
     paddingHorizontal: 10,
     paddingVertical: 6,
   },
@@ -6847,7 +6848,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     borderColor: P.commandBorder,
-    backgroundColor: '#091511',
+    backgroundColor: Tokens.palette.activityFill,
   },
   activityBody: {
     flex: 1,
@@ -6976,7 +6977,7 @@ const styles = StyleSheet.create({
     gap: 7,
     borderRadius: 999,
     borderWidth: 1,
-    borderColor: '#6e5730',
+    borderColor: Tokens.palette.compactedBorder,
     backgroundColor: P.warningBg,
     paddingHorizontal: 10,
     paddingVertical: 6,
@@ -7648,7 +7649,7 @@ const styles = StyleSheet.create({
     minHeight: 46,
     borderWidth: 1,
     borderRadius: 12,
-    backgroundColor: '#0c1410',
+    backgroundColor: Tokens.palette.composer,
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.25,
     shadowRadius: 22,
@@ -7682,7 +7683,7 @@ const styles = StyleSheet.create({
     width: 56,
     height: 56,
     borderRadius: 10,
-    backgroundColor: '#1a1f2b',
+    backgroundColor: Tokens.palette.attachmentFill,
   },
   attachmentRemove: {
     position: 'absolute',
@@ -7691,7 +7692,7 @@ const styles = StyleSheet.create({
     width: 20,
     height: 20,
     borderRadius: 10,
-    backgroundColor: 'rgba(0,0,0,0.78)',
+    backgroundColor: Tokens.palette.shadeDeep,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -7778,4 +7779,4 @@ const styles = StyleSheet.create({
   sendButtonDisabled: {
     opacity: 0.45,
   },
-});
+}));

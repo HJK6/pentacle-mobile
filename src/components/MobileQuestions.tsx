@@ -19,6 +19,7 @@ import type {
 } from 'pentacle-chat-core';
 
 import { Fonts, Tokens } from '../../constants/Colors';
+import { themedStyles } from '../../constants/themes';
 import type { MachineName } from '../../constants/Colors';
 import ArcaneRingFrame from './ArcaneRingFrame';
 import Starfield from './Starfield';
@@ -671,7 +672,7 @@ export function QuestionCardSurface<T>({ entries, activeIndex, flow, accent, sub
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   fabDock: { alignSelf: 'flex-end', marginRight: 4, width: 66, height: 66, alignItems: 'center', justifyContent: 'center', zIndex: 80 },
   fabPulse: { position: 'absolute', width: 62, height: 62, borderRadius: 31, borderWidth: 1.5, opacity: 0.72 },
   fab: { width: 58, height: 58, borderRadius: 29, alignItems: 'center', justifyContent: 'center', shadowOpacity: 0.8, shadowRadius: 13, shadowOffset: { width: 0, height: 2 }, elevation: 8 },
@@ -707,7 +708,7 @@ const styles = StyleSheet.create({
   compactOptionDescription: { fontSize: 12.5, lineHeight: 17.5 },
   optionNoteRow: { paddingHorizontal: 14, paddingBottom: 12, flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   noteGlyph: { fontSize: 15, lineHeight: 22, opacity: 0.7 },
-  textarea: { flex: 1, minHeight: 58, borderWidth: 1, borderRadius: 4, color: Tokens.palette.text, backgroundColor: '#04100a', paddingHorizontal: 12, paddingVertical: 10, fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, lineHeight: 21, textAlignVertical: 'top' },
+  textarea: { flex: 1, minHeight: 58, borderWidth: 1, borderRadius: 4, color: Tokens.palette.text, backgroundColor: Tokens.palette.codePanel, paddingHorizontal: 12, paddingVertical: 10, fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, lineHeight: 21, textAlignVertical: 'top' },
   customTextarea: { marginHorizontal: 14, marginBottom: 12, minHeight: 78 },
   warning: { color: Tokens.palette.amber, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 10, marginTop: 8 },
   footer: { borderTopWidth: 1, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 26, gap: 13, backgroundColor: Tokens.palette.ink },
@@ -722,7 +723,7 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.35 },
   disabledPrimary: { backgroundColor: 'transparent', borderWidth: 1, borderColor: Tokens.palette.line, opacity: 1 },
   disabledPrimaryText: { color: Tokens.palette.dim },
-  cardSurface: { borderWidth: 1, backgroundColor: 'rgba(6,13,9,0.94)', padding: 14, gap: 13 },
+  cardSurface: { borderWidth: 1, backgroundColor: Tokens.palette.panelGlass, padding: 14, gap: 13 },
   cardTopline: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   cardCounter: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10, letterSpacing: 1 },
   cardActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
@@ -732,4 +733,4 @@ const styles = StyleSheet.create({
   cardActionText: { fontFamily: Fonts.jetBrainsMono.bold, fontSize: 12, letterSpacing: 1 },
   cardIconDisabled: { opacity: 0.5 },
   cardSubmitDisabled: { opacity: 0.55 },
-});
+}));

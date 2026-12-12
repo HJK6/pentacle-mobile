@@ -2,8 +2,9 @@ import HeaderVoiceMic from './voice/HeaderVoiceMic';
 import { useVoiceSurface } from '../services/voicePresentation';
 import VoiceRecordingOverlay from './voice/VoiceRecordingOverlay';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, Text, View } from 'react-native';
 import { Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import type { ChildAgent, ChildExchangeRow } from 'pentacle-chat-core';
 
 export type AgentThreadHistoryTarget = {
@@ -172,8 +173,8 @@ export function AgentThreadHistoryModal({
   );
 }
 
-const styles = StyleSheet.create({
-  scrim: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.66)' },
+const styles = themedStyles(() => ({
+  scrim: { flex: 1, justifyContent: 'flex-end', backgroundColor: Tokens.palette.shadeSheet },
   card: { maxHeight: '78%', padding: 18, gap: 10, borderTopWidth: 1, borderColor: `${Tokens.palette.green}88`, backgroundColor: Tokens.palette.panel },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -191,4 +192,4 @@ const styles = StyleSheet.create({
   text: { color: Tokens.palette.text, fontSize: 14, lineHeight: 20 },
   more: { alignSelf: 'flex-start', paddingVertical: 7, paddingHorizontal: 10, borderWidth: 1, borderColor: `${Tokens.palette.green}99` },
   moreText: { color: Tokens.palette.green, fontWeight: '700', fontSize: 11 },
-});
+}));

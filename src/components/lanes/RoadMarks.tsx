@@ -61,7 +61,7 @@ export function Spark({ size, phase, testID }: { size: number; phase: Animated.V
   return <Animated.View testID={testID} pointerEvents="none" style={{ position: 'absolute', left: inset, top: inset, width: box, height: box,
     transform: [{ rotate: phase.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] }) }] }}>
     <View style={{ position: 'absolute', top: -dot / 2, left: box / 2 - dot / 2, width: dot, height: dot, borderRadius: dot / 2,
-      backgroundColor: '#eafff0', shadowColor: p.green, shadowOpacity: 1, shadowRadius: 3, shadowOffset: { width: 0, height: 0 } }} />
+      backgroundColor: p.roadSpark, shadowColor: p.green, shadowOpacity: 1, shadowRadius: 3, shadowOffset: { width: 0, height: 0 } }} />
   </Animated.View>;
 }
 
@@ -71,7 +71,7 @@ export function ItemMark({ kind, pulse, testID }: { kind: ItemKind; pulse?: Anim
   return <View testID={testID} style={{ width: 14, height: 18, alignItems: 'center', justifyContent: 'center' }}>
     {kind === 'done' ? <Check size={11} color={p.muted} />
       : kind === 'needs' ? <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: p.yellow, alignItems: 'center', justifyContent: 'center' }}>
-        <Text allowFontScaling={false} style={{ fontFamily: Fonts.rajdhani.bold, fontSize: 11, lineHeight: 14, color: '#1a1600' }}>?</Text></View>
+        <Text allowFontScaling={false} style={{ fontFamily: Fonts.rajdhani.bold, fontSize: 11, lineHeight: 14, color: p.onYellow }}>?</Text></View>
       : kind === 'working' ? <>
         {pulse ? <Animated.View testID={testID ? `${testID}-pulse` : undefined} style={{ position: 'absolute', width: 15, height: 15, borderRadius: 8, backgroundColor: p.green,
           opacity: pulse.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0.18, 0.05, 0.18] }),

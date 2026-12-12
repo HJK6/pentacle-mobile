@@ -13,13 +13,13 @@ import type { WorkLane } from "pentacle-chat-core";
 export const p = Tokens.palette;
 export const mono: TextStyle = {
   fontFamily: Fonts.jetBrainsMono.regular,
-  color: p.muted,
+  get color() { return p.muted; },
   fontSize: 9.5,
 };
 export const label: TextStyle = {
   ...mono,
   fontFamily: Fonts.jetBrainsMono.bold,
-  color: p.green,
+  get color() { return p.green; },
   letterSpacing: 1.4,
   fontSize: 10.5,
   textTransform: "uppercase",
@@ -27,7 +27,7 @@ export const label: TextStyle = {
 export const body: TextStyle = {
   fontFamily: Fonts.rajdhani.medium,
   fontSize: 14,
-  color: p.dim,
+  get color() { return p.dim; },
 };
 export function LeafText({
   id,
@@ -159,7 +159,7 @@ export function Bang({
         style={{
           ...mono,
           fontFamily: filled ? Fonts.rajdhani.bold : Fonts.jetBrainsMono.bold,
-          color: filled ? "#1a1600" : color,
+          color: filled ? p.onYellow : color,
           fontSize: size * (filled ? 0.75 : 0.7),
           lineHeight: size * (filled ? 1 : 0.85),
         }}

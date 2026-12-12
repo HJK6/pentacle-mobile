@@ -4,10 +4,11 @@
 import React, { useState } from 'react';
 import { logTelemetry } from 'pentacle-chat-core';
 import { MOBILE_TELEMETRY_EVENTS } from '../../services/mobileTelemetryEvents';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import { useHouseholdStore } from '../../services/household/householdStore';
 import {
   LIST_META, MAX_MONTH, MIN_MONTH, calendarRows, dateIn, dayLabel, daysInMonth, formatTime, isAssistantEvent, monthName, monthOf,
@@ -15,7 +16,7 @@ import {
 } from '../../services/household/selectors';
 import AddEventSheet from './AddEventSheet';
 import { useAssistantIdentity } from '../../services/assistantIdentity';
-import { Lamp, P, ROW_LINE, StatusLines, TabHeader, WhoBar, styles as base, useHouseholdRefresh } from './parts';
+import { Lamp, P, StatusLines, TabHeader, WhoBar, styles as base, useHouseholdRefresh } from './parts';
 
 const WEEKDAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 
@@ -133,7 +134,7 @@ export default function CalendarView({ date }: { date?: string }) {
                     style={[
                       styles.cell,
                       {
-                        borderColor: isSelected ? P.green : ROW_LINE,
+                        borderColor: isSelected ? P.green : P.rowLine,
                         backgroundColor: isSelected ? `${P.green}18` : 'transparent',
                       },
                     ]}
@@ -232,7 +233,7 @@ export default function CalendarView({ date }: { date?: string }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   flex: { flex: 1, minWidth: 0 },
   body: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 20 },
   headerButtons: { flexDirection: 'row', gap: 6 },
@@ -305,4 +306,4 @@ const styles = StyleSheet.create({
   assistantText: { color: P.green },
   remove: { padding: 6 },
   removeText: { color: P.muted, fontSize: 14 },
-});
+}));

@@ -1,8 +1,9 @@
 import { useVoiceSurface } from '../services/voicePresentation';
 import VoiceRecordingOverlay from './voice/VoiceRecordingOverlay';
 import React from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Modal, Pressable, Text, View } from 'react-native';
 import { Fonts, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 
 type Props = {
   visible: boolean;
@@ -105,7 +106,7 @@ export default function ChatActionSheet({ visible, reportCount = 0, reportUnread
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   backdrop: {
     flex: 1,
     justifyContent: 'flex-end',
@@ -167,4 +168,4 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: Tokens.palette.muted,
   },
-});
+}));

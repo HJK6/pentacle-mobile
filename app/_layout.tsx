@@ -28,7 +28,8 @@ import { useFonts } from 'expo-font';
 import useBiometricLock from '../src/hooks/useBiometricLock';
 import usePushNotifications from '../src/hooks/usePushNotifications';
 import { getNativeNotifications } from '../src/services/nativeNotifications';
-import { Colors, Fonts } from '@/constants/Colors';
+import { Colors, Fonts, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 
 
 export { ErrorBoundary } from 'expo-router';
@@ -1107,7 +1108,7 @@ export default function RootLayout() {
   );
 }
 
-const lockStyles = StyleSheet.create({
+const lockStyles = themedStyles(() => ({
   root: {
     flex: 1,
   },
@@ -1135,9 +1136,9 @@ const lockStyles = StyleSheet.create({
     borderRadius: 12,
   },
   buttonText: {
-    color: '#fff',
+    color: Tokens.palette.onPrimary,
     fontSize: 16,
     fontWeight: '600',
   },
-});
+}));
 

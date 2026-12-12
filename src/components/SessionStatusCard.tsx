@@ -5,12 +5,13 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { Fonts, Tokens } from '../../constants/Colors';
+import { themedStyles } from '../../constants/themes';
 import type { PentacleSpecStatusCapability, SessionSpecIssue, SessionStatusCard, SessionStatusCardStep } from 'pentacle-chat-core';
 import Bevel from './Bevel';
 import { Spinner } from './ArcaneAtoms';
 import { modelDisplayName } from '../services/modelDisplay';
 
-const SELECTABLE_TEXT = { selectable: false, selectionColor: Tokens.palette.green };
+const SELECTABLE_TEXT = { selectable: false, get selectionColor() { return Tokens.palette.green; } };
 
 export type SessionStatusCardSource = {
   status_card?: SessionStatusCard | null;
@@ -165,7 +166,7 @@ export function lifecycleTone(status: PentacleSpecStatusCapability | undefined) 
   const validColor = /^#[0-9a-f]{6}$/i.test(color) ? color : '';
   return {
     stroke: validColor || Tokens.palette.line,
-    fill: validColor ? `${validColor}18` : 'rgba(255,255,255,0.025)',
+    fill: validColor ? `${validColor}18` : Tokens.palette.liftCard,
   };
 }
 
@@ -264,7 +265,7 @@ export const StatusUpdateLog = memo(function StatusUpdateLog({ updates, onBack }
       </View>
       {updates.map((update, index) => {
         const latest = index === updates.length - 1;
-        return <Bevel key={`${update.ts}-${index}`} cut={10} fill={latest ? `${Tokens.palette.green}0c` : 'rgba(255,255,255,0.015)'} stroke={latest ? `${Tokens.palette.green}55` : Tokens.palette.line} style={overlayStyles.updateEntry} contentStyle={overlayStyles.updateEntryContent}>
+        return <Bevel key={`${update.ts}-${index}`} cut={10} fill={latest ? `${Tokens.palette.green}0c` : Tokens.palette.liftFaint} stroke={latest ? `${Tokens.palette.green}55` : Tokens.palette.line} style={overlayStyles.updateEntry} contentStyle={overlayStyles.updateEntryContent}>
           <View style={overlayStyles.updateEntryMeta}><Text {...SELECTABLE_TEXT} style={[overlayStyles.updateTime, latest && overlayStyles.latestUpdateTime]}>{formatStatusCardAge(update.ts)}</Text>{latest ? <><View style={overlayStyles.updatePulse} /><Text {...SELECTABLE_TEXT} style={overlayStyles.latestUpdateLabel}>LATEST</Text></> : null}</View>
           <Text {...SELECTABLE_TEXT} style={overlayStyles.updateText}>{normalizedText(update.text)}</Text>
         </Bevel>;
@@ -317,13 +318,13 @@ export const StatusOverlay = memo(function StatusOverlay({
         {modelEffort ? <Text {...SELECTABLE_TEXT} testID="status-overlay-model-effort" style={overlayStyles.modelEffort}>{modelEffort}</Text> : null}
         {normalizedText(card.goal) || age || contextLabel(session) || card.handoff_planned ? <View style={overlayStyles.section}><View style={overlayStyles.goalHeader}><Text {...SELECTABLE_TEXT} style={overlayStyles.label}>GOAL</Text>{age ? <Text {...SELECTABLE_TEXT} style={overlayStyles.age}>· {age}</Text> : null}<View style={overlayStyles.goalSpacer} /><ContextChip session={session} variant="overlay" /><HandoffChip card={card} variant="overlay" /></View>{normalizedText(card.goal) ? <Text {...SELECTABLE_TEXT} style={overlayStyles.goal}>{normalizedText(card.goal)}</Text> : null}</View> : null}
         {total ? <View style={overlayStyles.section}><View style={overlayStyles.planHeader}><Text {...SELECTABLE_TEXT} style={overlayStyles.label}>PLAN</Text><Text {...SELECTABLE_TEXT} style={overlayStyles.planSummary}>{progressLabel(done, total)}</Text></View><View style={overlayStyles.planTrack} accessibilityLabel={`${done} of ${total} plan steps complete`}><View style={[overlayStyles.planFill, { width: `${Math.round((done / total) * 100)}%` }]} /></View>{steps.map((step, index) => <View key={`${step.text}-${index}`} style={[overlayStyles.step, step.status === 'active' && overlayStyles.stepActive]} accessibilityLabel={`${step.status} plan step: ${step.text}`}><View style={overlayStyles.glyph}>{step.status === 'done' ? <Text style={overlayStyles.done}>✓</Text> : step.status === 'active' ? <Spinner size={15} strokeWidth={2} /> : <Text style={overlayStyles.pending}>○</Text>}</View><Text {...SELECTABLE_TEXT} style={[overlayStyles.stepText, step.status === 'active' && overlayStyles.stepTextActive]}>{normalizedText(step.text)}</Text></View>)}</View> : null}
-        {normalizedText(card.update) ? <View style={overlayStyles.section}><View style={overlayStyles.updateHeader}><Text {...SELECTABLE_TEXT} style={overlayStyles.label}>LATEST UPDATE</Text><View style={overlayStyles.updatePulse} />{updates.length > 1 ? <Text {...SELECTABLE_TEXT} style={overlayStyles.updateCount}>{updates.length} updates</Text> : null}</View><Pressable disabled={!updates.length} onPress={() => setView('updates')} accessibilityRole={updates.length ? 'button' : 'text'} accessibilityLabel={updates.length ? `Open ${updates.length} status updates` : 'Latest status update'}><Bevel cut={12} fill="rgba(61,255,102,0.047)" stroke={`${Tokens.palette.green}55`} style={overlayStyles.updateBevel} contentStyle={overlayStyles.updateBevelContent}><Text {...SELECTABLE_TEXT} style={overlayStyles.overlayUpdateText}>{normalizedText(card.update)}</Text><Text style={overlayStyles.updateChevron}>›</Text></Bevel></Pressable></View> : null}
+        {normalizedText(card.update) ? <View style={overlayStyles.section}><View style={overlayStyles.updateHeader}><Text {...SELECTABLE_TEXT} style={overlayStyles.label}>LATEST UPDATE</Text><View style={overlayStyles.updatePulse} />{updates.length > 1 ? <Text {...SELECTABLE_TEXT} style={overlayStyles.updateCount}>{updates.length} updates</Text> : null}</View><Pressable disabled={!updates.length} onPress={() => setView('updates')} accessibilityRole={updates.length ? 'button' : 'text'} accessibilityLabel={updates.length ? `Open ${updates.length} status updates` : 'Latest status update'}><Bevel cut={12} fill={Tokens.palette.greenHaze} stroke={`${Tokens.palette.green}55`} style={overlayStyles.updateBevel} contentStyle={overlayStyles.updateBevelContent}><Text {...SELECTABLE_TEXT} style={overlayStyles.overlayUpdateText}>{normalizedText(card.update)}</Text><Text style={overlayStyles.updateChevron}>›</Text></Bevel></Pressable></View> : null}
         {specs.length ? <View style={overlayStyles.section} testID="status-overlay-specs"><View style={overlayStyles.specHeading}><Text style={[overlayStyles.specIcon, { color: issueCount ? Tokens.palette.amber : Tokens.palette.green }]}>{issueCount ? '⚠' : '✓'}</Text><Text {...SELECTABLE_TEXT} style={[overlayStyles.label, { color: issueCount ? Tokens.palette.amber : Tokens.palette.green }]}>SPECS</Text><Text {...SELECTABLE_TEXT} style={overlayStyles.specCount}>· {issueCount ? `${issueCount} issue${issueCount === 1 ? '' : 's'}` : `${specs.length} ok`}</Text></View>{specs.map((spec) => {
           const lifecycle = statusesByName.get(normalizedText(spec.status));
           const lifecycleLabel = normalizedText(lifecycle?.display_label || spec.status);
           const tone = lifecycleTone(lifecycle);
           const accessibilityLabel = `${spec.ok ? 'OK' : 'Issue'} spec ${spec.label}${lifecycleLabel ? `, lifecycle ${lifecycleLabel}` : ''}`;
-          return <View key={spec.id} accessible accessibilityLabel={accessibilityLabel}><Bevel cut={12} fill={lifecycle ? tone.fill : 'rgba(255,255,255,0.025)'} stroke={lifecycle ? tone.stroke : spec.ok ? `${Tokens.palette.green}66` : `${Tokens.palette.amber}88`} style={overlayStyles.spec} contentStyle={overlayStyles.specContent}><View style={overlayStyles.specRow}><Text style={[overlayStyles.specIcon, { color: spec.ok ? Tokens.palette.green : Tokens.palette.amber }]}>{spec.ok ? '✓' : '⚠'}</Text><Text {...SELECTABLE_TEXT} style={overlayStyles.specLabel}>{spec.label}</Text>{lifecycleLabel ? <Text {...SELECTABLE_TEXT} style={[overlayStyles.specLifecycle, lifecycle && { color: tone.stroke }]}>{lifecycleLabel}</Text> : null}{spec.updated ? <Text {...SELECTABLE_TEXT} style={overlayStyles.specMeta}>{spec.updated}</Text> : null}</View>{normalizedText(spec.note) ? <Text {...SELECTABLE_TEXT} style={overlayStyles.specNote}>{normalizedText(spec.note)}</Text> : null}</Bevel></View>;
+          return <View key={spec.id} accessible accessibilityLabel={accessibilityLabel}><Bevel cut={12} fill={lifecycle ? tone.fill : Tokens.palette.liftCard} stroke={lifecycle ? tone.stroke : spec.ok ? `${Tokens.palette.green}66` : `${Tokens.palette.amber}88`} style={overlayStyles.spec} contentStyle={overlayStyles.specContent}><View style={overlayStyles.specRow}><Text style={[overlayStyles.specIcon, { color: spec.ok ? Tokens.palette.green : Tokens.palette.amber }]}>{spec.ok ? '✓' : '⚠'}</Text><Text {...SELECTABLE_TEXT} style={overlayStyles.specLabel}>{spec.label}</Text>{lifecycleLabel ? <Text {...SELECTABLE_TEXT} style={[overlayStyles.specLifecycle, lifecycle && { color: tone.stroke }]}>{lifecycleLabel}</Text> : null}{spec.updated ? <Text {...SELECTABLE_TEXT} style={overlayStyles.specMeta}>{spec.updated}</Text> : null}</View>{normalizedText(spec.note) ? <Text {...SELECTABLE_TEXT} style={overlayStyles.specNote}>{normalizedText(spec.note)}</Text> : null}</Bevel></View>;
         })}</View> : null}
         {children}
       </ScrollView>}
@@ -331,12 +332,12 @@ export const StatusOverlay = memo(function StatusOverlay({
   );
 });
 
-const miniStyles = StyleSheet.create({
-  root: { marginTop: 12, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.08)', paddingTop: 13, gap: 12 },
+const miniStyles = themedStyles(() => ({
+  root: { marginTop: 12, borderTopWidth: 1, borderTopColor: Tokens.palette.divider, paddingTop: 13, gap: 12 },
   goal: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 14.5, lineHeight: 20 },
   planRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   summary: { color: Tokens.palette.dim, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10.5 },
-  track: { flex: 1, height: 5, borderRadius: 999, backgroundColor: '#04100a', overflow: 'hidden' },
+  track: { flex: 1, height: 5, borderRadius: 999, backgroundColor: Tokens.palette.codePanel, overflow: 'hidden' },
   fill: { height: '100%', borderRadius: 999, backgroundColor: Tokens.palette.green },
   activeRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   activeText: { flex: 1, color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 13.5, lineHeight: 18 },
@@ -345,33 +346,33 @@ const miniStyles = StyleSheet.create({
   meta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 7 },
   ageWrap: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   age: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10 },
-});
+}));
 
-const overlayStyles = StyleSheet.create({
+const overlayStyles = themedStyles(() => ({
   backdrop: { ...StyleSheet.absoluteFillObject, zIndex: 20, backgroundColor: Tokens.palette.ink },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingTop: 54, paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: Tokens.palette.line, backgroundColor: Tokens.palette.panel },
   back: { color: Tokens.palette.text, fontSize: 32, lineHeight: 32 }, close: { color: Tokens.palette.dim, fontSize: 16 }, headerCopy: { flex: 1, minWidth: 0 }, title: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 19 }, subtitle: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 10 },
   content: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 28, gap: 18 }, section: { gap: 9 }, label: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10, letterSpacing: 1.5 }, modelEffort: { color: Tokens.palette.dim, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 11 },
   goalHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 }, age: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 10.5 }, goalSpacer: { flex: 1 },
-  goal: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.medium, fontSize: 17, lineHeight: 24 }, planHeader: { flexDirection: 'row', alignItems: 'baseline', gap: 12 }, planSummary: { marginLeft: 'auto', color: Tokens.palette.dim, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10.5 }, planTrack: { height: 6, borderRadius: 999, backgroundColor: '#04100a', overflow: 'hidden' }, planFill: { height: '100%', borderRadius: 999, backgroundColor: Tokens.palette.green },
+  goal: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.medium, fontSize: 17, lineHeight: 24 }, planHeader: { flexDirection: 'row', alignItems: 'baseline', gap: 12 }, planSummary: { marginLeft: 'auto', color: Tokens.palette.dim, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10.5 }, planTrack: { height: 6, borderRadius: 999, backgroundColor: Tokens.palette.codePanel, overflow: 'hidden' }, planFill: { height: '100%', borderRadius: 999, backgroundColor: Tokens.palette.green },
   step: { flexDirection: 'row', alignItems: 'center', gap: 11, borderWidth: 1, borderColor: 'transparent', borderRadius: 4, paddingVertical: 5, paddingHorizontal: 11 }, stepActive: { backgroundColor: `${Tokens.palette.green}18`, borderColor: `${Tokens.palette.green}55`, paddingVertical: 9 }, glyph: { width: 19, alignItems: 'center' }, done: { color: Tokens.palette.green, fontSize: 14 }, pending: { color: Tokens.palette.muted, fontSize: 17 }, stepText: { flex: 1, color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, lineHeight: 20 }, stepTextActive: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold },
   updateHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 }, updateCount: { marginLeft: 'auto', color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10 }, updatePulse: { width: 6, height: 6, borderRadius: 3, backgroundColor: Tokens.palette.green }, updateBevel: { minHeight: 72 }, updateBevelContent: { minHeight: 72, paddingVertical: 12, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 12 }, updateEntry: {}, updateEntryContent: { padding: 11, gap: 5 }, overlayUpdateText: { flex: 1, color: Tokens.palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, lineHeight: 22 }, updateChevron: { color: Tokens.palette.green, fontSize: 24, lineHeight: 24 }, updateLog: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 28, gap: 14 }, updateLogHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingBottom: 2 }, updateLogBack: { color: Tokens.palette.dim, fontSize: 26, lineHeight: 26 }, updateLogLabel: { color: Tokens.palette.green, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 11, letterSpacing: 1.5 }, updateEntryMeta: { flexDirection: 'row', alignItems: 'center', gap: 6 }, updateTime: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10 }, latestUpdateTime: { color: Tokens.palette.green }, latestUpdateLabel: { color: Tokens.palette.green, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 9, letterSpacing: 1 }, updateText: { color: Tokens.palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, lineHeight: 22 }, spec: {}, specContent: { padding: 10, gap: 4 },
   specHeading: { flexDirection: 'row', alignItems: 'center', gap: 7 }, specCount: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 10.5 }, specRow: { flexDirection: 'row', alignItems: 'center', gap: 9 }, specIcon: { fontSize: 14 }, specLabel: { flex: 1, color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 14.5, lineHeight: 19 }, specLifecycle: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 9.5 }, specMeta: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 9.5 }, specNote: { marginLeft: 24, color: Tokens.palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 13 },
-});
+}));
 
-const chipStyles = StyleSheet.create({
+const chipStyles = themedStyles(() => ({
   mini: { minHeight: 0, paddingVertical: 3, paddingHorizontal: 7, borderRadius: 999 },
   miniText: { fontSize: 9.5, lineHeight: 12, letterSpacing: 0.3 },
   overlay: { minHeight: 0, paddingVertical: 4, paddingHorizontal: 9, borderRadius: 999 },
   overlayText: { fontSize: 10.5, lineHeight: 13, letterSpacing: 0.3 },
-});
+}));
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   card: {
     borderWidth: 1,
     borderColor: Tokens.palette.line,
     borderRadius: 6,
-    backgroundColor: 'rgba(4,16,10,0.58)',
+    backgroundColor: Tokens.palette.codeGlass,
     paddingHorizontal: 10,
     paddingVertical: 9,
     gap: 6,
@@ -433,7 +434,7 @@ const styles = StyleSheet.create({
   },
   badgePlain: {
     borderColor: Tokens.palette.line,
-    backgroundColor: 'rgba(255,255,255,0.035)',
+    backgroundColor: Tokens.palette.liftPanel,
   },
   badgeLevel: {
     borderColor: `${Tokens.palette.green}66`,
@@ -468,4 +469,4 @@ const styles = StyleSheet.create({
     lineHeight: 15,
     letterSpacing: 0,
   },
-});
+}));

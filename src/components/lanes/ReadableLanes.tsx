@@ -29,7 +29,7 @@ type Entry = { kind: 'home' } | { kind: 'parked' } | { kind: 'lane'; laneId: str
   | { kind: 'goal'; laneId: string; goalId: string | null } | { kind: 'item'; laneId: string; goalId: string | null; memberId: string };
 type Open = (entry: Entry, event?: GestureResponderEvent, hero?: { node: React.ReactNode; ref: React.RefObject<View | null> }) => void;
 type Motion = { phase: Animated.Value; moving: boolean };
-const titleStyle = { ...body, color: p.text, fontFamily: Fonts.rajdhani.bold, fontSize: 16 };
+const titleStyle = { ...body, get color() { return p.text; }, fontFamily: Fonts.rajdhani.bold, fontSize: 16 };
 const memberTitle = (member: WorkLaneMember) => member.title || member.spec_id;
 const hasQuestion = (member: WorkLaneMember) => (member.open_questions?.count ?? 0) > 0;
 const ago = (at: string | null | undefined) => { const age = readableAge(at); return age ? `${age} ago` : null; };
@@ -149,7 +149,7 @@ function LaneCard({ model, cls, spark, expanded, first, onToggle, onOpen, questi
           {question ? <Pressable testID={`lane-question-button-${lane.lane_id}`} accessibilityRole="button" accessibilityLabel={expanded ? 'Hide question' : 'Show question'}
             accessibilityState={{ expanded }} hitSlop={14} onPress={onToggle}
             style={{ width: 18, height: 18, borderRadius: 9, backgroundColor: p.yellow, alignItems: 'center', justifyContent: 'center' }}>
-            <Text allowFontScaling={false} style={{ fontFamily: Fonts.rajdhani.bold, fontSize: 13, lineHeight: 18, color: '#1a1600' }}>?</Text></Pressable> : null}
+            <Text allowFontScaling={false} style={{ fontFamily: Fonts.rajdhani.bold, fontSize: 13, lineHeight: 18, color: p.onYellow }}>?</Text></Pressable> : null}
           {question ? <Text style={{ ...mono, color: p.yellow }}>Waiting on you</Text> : null}
           <View style={{ flex: 1 }} />
           {age ? <Text style={{ ...mono, letterSpacing: 0.6, color: cls === 'working' ? p.green : p.muted }}>{age}</Text> : null}
@@ -312,7 +312,7 @@ function LaneScreen({ model, data, show, connected, active, rise, onOpen, onBack
 }
 
 /* ---------- goal: every item it holds ---------- */
-const GOAL_SECTIONS: Array<[string, ItemKind, string | undefined]> = [['Working now', 'working', p.green], ['Needs you', 'needs', p.yellow], ['In progress', 'in_progress', undefined], ['Blocked', 'blocked', p.yellow], ['Next up', 'next', undefined]];
+const GOAL_SECTIONS = (): Array<[string, ItemKind, string | undefined]> => [['Working now', 'working', p.green], ['Needs you', 'needs', p.yellow], ['In progress', 'in_progress', undefined], ['Blocked', 'blocked', p.yellow], ['Next up', 'next', undefined]];
 function GoalScreen({ lane, stop, members, complete, show, goalShow, active, onOpen, onBack, onClose, onHero, heroHidden }: {
   lane: WorkLane; stop: LiveRoadStop; members: WorkLaneMember[]; complete: boolean; show: ReturnType<typeof useWorkLaneShow>; goalShow: ReturnType<typeof useWorkLaneShow>; active: boolean;
   onOpen: Open; onBack(): void; onClose(): void; onHero(b: Box): void; heroHidden: boolean;
@@ -344,7 +344,7 @@ function GoalScreen({ lane, stop, members, complete, show, goalShow, active, onO
         {goal.total > 0 ? <RoadBar testID="goal-bar" done={goal.done} total={goal.total} hatch={stop.goalClass === 'blocked'} label={` done${readableHours(goal.left_h) ? ` · ${readableHours(goal.left_h)}` : ''}`} />
           : <Text style={{ ...body, fontSize: 16, color: p.dim, marginTop: 14 }}>No items yet. The first one is not written.</Text>}
         {complete && unestimated ? <Text style={{ ...mono, textTransform: 'none', letterSpacing: 0.2, color: p.faint, marginTop: 6 }}>{unestimated} open {unestimated === 1 ? 'item has' : 'items have'} no estimate</Text> : null}
-        {GOAL_SECTIONS.map(([name, kind, tone]) => of(kind).length ? <View key={name}><Section name={name} count={of(kind).length} tone={tone} />
+        {GOAL_SECTIONS().map(([name, kind, tone]) => of(kind).length ? <View key={name}><Section name={name} count={of(kind).length} tone={tone} />
           <ItemList id={`goal-${kind}`} members={of(kind)} cap={6} pulse={pulse} onItem={open} /></View> : null)}
         {of('later').length ? <><Section name="Later" count={of('later').length} /><ItemList id="goal-later" members={of('later')} cap={6} small pulse={pulse} onItem={open} /></> : null}
         {of('done').length ? <><Section name="Done" count={of('done').length} /><ItemList id="goal-done" members={of('done')} cap={8} small closed="finished" pulse={pulse} onItem={open} /></> : null}

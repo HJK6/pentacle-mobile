@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, StyleSheet, View } from 'react-native';
+import { Keyboard, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -21,6 +21,7 @@ import QuestionDeckCard from '../../src/components/questions/QuestionDeckCard';
 import { snoozedAgentQuestionUntil } from '../../src/services/agentQuestionNotifications';
 import { questionCardStore } from '../../src/components/questions/questionCardStore';
 import { logFocusedTab } from '../../src/services/mobileTabsTelemetry';
+import { themedStyles } from '../../constants/themes';
 
 export default function AssistantScreen() {
   const isFocused = useIsFocused();
@@ -90,4 +91,4 @@ function AssistantSessions({ open, groups, machines, onClose }: {
   </>;
 }
 
-const styles = StyleSheet.create({ root: { flex: 1 } });
+const styles = themedStyles(() => ({ root: { flex: 1 } }));

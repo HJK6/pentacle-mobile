@@ -1,6 +1,7 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 import { Fonts, SEV, Tokens, type Severity } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 
 type Props = {
   severity: Severity | string;
@@ -22,7 +23,7 @@ export default function SevTag({ severity }: Props) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: {
     alignSelf: 'flex-start',
     borderWidth: 1,
@@ -35,4 +36,4 @@ const styles = StyleSheet.create({
     fontSize: Tokens.type.label,
     letterSpacing: 0.6,
   },
-});
+}));

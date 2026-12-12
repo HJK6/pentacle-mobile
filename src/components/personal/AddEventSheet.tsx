@@ -4,10 +4,11 @@ import React, { useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import { useHouseholdStore } from '../../services/household/householdStore';
 import { dateFieldLabel, parseTimeInput, partnerName, whoFromToggles } from '../../services/household/selectors';
 import MiniCalendar from './MiniCalendar';
-import { PARTNER_BLUE, P, StatusLines } from './parts';
+import { P, StatusLines } from './parts';
 
 export const privateNote = (partner: string) => `PRIVATE TO YOU · ${partner.toUpperCase()} WON'T SEE THIS`;
 
@@ -146,7 +147,7 @@ export default function AddEventSheet({
                 <View style={styles.whoRow}>
                   {(['me', 'partner'] as const).map((key) => {
                     const on = who[key];
-                    const color = key === 'me' ? P.text : PARTNER_BLUE;
+                    const color = key === 'me' ? P.text : P.partner;
                     return (
                       <Pressable
                         key={key}
@@ -177,9 +178,9 @@ export default function AddEventSheet({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   overlay: { ...StyleSheet.absoluteFillObject, zIndex: 20 },
-  scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(3,7,5,0.7)' },
+  scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: P.scrim },
   keyboardAvoider: { flex: 1 },
   sheetArea: { flex: 1, justifyContent: 'flex-end' },
   panel: {
@@ -233,4 +234,4 @@ const styles = StyleSheet.create({
   whoSwatch: { width: 4, height: 16, borderRadius: 2 },
   whoText: { fontFamily: Fonts.rajdhani.bold, fontSize: 15 },
   privateNote: { fontFamily: Fonts.jetBrainsMono.regular, fontSize: 9.5, letterSpacing: 1, color: P.amber, marginTop: 8 },
-});
+}));

@@ -1,13 +1,13 @@
 import { useSharedVoiceControlsActive } from '../../voice/VoiceRecordingOverlay';
 import React, { useEffect, useState } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Pressable, Text, View } from 'react-native';
 
 import { Fonts, Tokens } from '../../../../constants/Colors';
+import { themedStyles } from '../../../../constants/themes';
 import { useStepBlink, MicGlyph } from '../../voice/VoiceGlyphs';
 import { formatDuration, type RecordingSnapshot } from '../../../services/voiceRecording';
 import { voiceRecorder } from '../../../services/voiceRecordingEngine';
 
-const GREEN = Tokens.palette.green;
 const WAVE_BARS = 14;
 const WAVE_H = 18;
 
@@ -26,7 +26,7 @@ export function VoiceWave({ levels }: { levels: readonly number[] }) {
       {padded.map((level, index) => (
         <View
           key={index}
-          style={{ width: 3, height: Math.max(4, Math.round(level * WAVE_H)), borderRadius: 2, backgroundColor: GREEN, opacity: 0.35 + level * 0.55 }}
+          style={{ width: 3, height: Math.max(4, Math.round(level * WAVE_H)), borderRadius: 2, backgroundColor: Tokens.palette.green, opacity: 0.35 + level * 0.55 }}
         />
       ))}
     </View>
@@ -92,7 +92,7 @@ export function VoiceMicButton({ recording, onPress }: { recording: boolean; onP
       onPress={onPress}
       style={[styles.mic, recording && styles.micActive]}
     >
-      <MicGlyph color={recording ? GREEN : Tokens.palette.dim} size={16} />
+      <MicGlyph color={recording ? Tokens.palette.green : Tokens.palette.dim} size={16} />
     </Pressable>
   );
 }
@@ -101,7 +101,7 @@ export function VoiceMicButton({ recording, onPress }: { recording: boolean; onP
 export function VoicePageLabel({ state }: { state: 'recording' | 'recorded' | 'tap' }) {
   const recorded = state === 'recorded';
   const label = state === 'tap' ? 'ANSWER BY TAP' : recorded ? 'ANSWER RECORDED' : 'RECORDING YOUR ANSWER…';
-  const color = recorded ? GREEN : Tokens.palette.dim;
+  const color = recorded ? Tokens.palette.green : Tokens.palette.dim;
   return (
     <View style={styles.pageLabel}>
       <MicGlyph color={color} size={11} />
@@ -110,13 +110,13 @@ export function VoicePageLabel({ state }: { state: 'recording' | 'recorded' | 't
   );
 }
 
-const styles = StyleSheet.create({
-  bar: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: `${GREEN}55`, backgroundColor: `${GREEN}10`, borderRadius: 4, paddingVertical: 8, paddingLeft: 12, paddingRight: 10 },
+const styles = themedStyles(() => ({
+  bar: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: `${Tokens.palette.green}55`, backgroundColor: `${Tokens.palette.green}10`, borderRadius: 4, paddingVertical: 8, paddingLeft: 12, paddingRight: 10 },
   dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: Tokens.palette.red, flexShrink: 0 },
   elapsed: { color: Tokens.palette.text, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 11, fontVariant: ['tabular-nums'], flexShrink: 0 },
   wave: { flexDirection: 'row', alignItems: 'center', gap: 2.5, height: WAVE_H, flexShrink: 0 },
   progress: { flex: 1, minWidth: 0, color: Tokens.palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 12.5 },
-  done: { minWidth: 44, minHeight: 44, justifyContent: 'center', backgroundColor: GREEN, borderWidth: 1, borderColor: GREEN, borderRadius: 4, paddingVertical: 5, paddingHorizontal: 9, flexShrink: 0 },
+  done: { minWidth: 44, minHeight: 44, justifyContent: 'center', backgroundColor: Tokens.palette.green, borderWidth: 1, borderColor: Tokens.palette.green, borderRadius: 4, paddingVertical: 5, paddingHorizontal: 9, flexShrink: 0 },
   disabled: { opacity: 0.6 },
   doneText: { color: Tokens.palette.ink, fontFamily: Fonts.rajdhani.bold, fontSize: 13 },
   secondary: { minWidth: 44, minHeight: 44, justifyContent: 'center', borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4, paddingVertical: 5, paddingHorizontal: 9 },
@@ -124,7 +124,7 @@ const styles = StyleSheet.create({
   danger: { minWidth: 44, minHeight: 44, justifyContent: 'center', borderWidth: 1, borderColor: Tokens.palette.red, borderRadius: 4, paddingVertical: 5, paddingHorizontal: 9 },
   dangerText: { color: Tokens.palette.red, fontFamily: Fonts.rajdhani.bold, fontSize: 13 },
   mic: { width: 44, height: 44, borderRadius: 17, borderWidth: 1, borderColor: Tokens.palette.line, alignItems: 'center', justifyContent: 'center' },
-  micActive: { borderColor: GREEN, backgroundColor: `${GREEN}22` },
+  micActive: { borderColor: Tokens.palette.green, backgroundColor: `${Tokens.palette.green}22` },
   pageLabel: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   pageLabelText: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 9.5, letterSpacing: 1 },
-});
+}));
