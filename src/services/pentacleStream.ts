@@ -8209,10 +8209,16 @@ function applyOpenQuestionRead(rows: readonly OpenQuestionRow[], generation: num
   if (readNumber < latestOpenQuestionRead) return;
   latestOpenQuestionRead = readNumber;
   const changedAfterRead = notificationChangedAfter(version);
-  const held = new Set(state.notifications.map(record => record.notification_id));
+  const held = new Map(state.notifications.map(record => [record.notification_id, record]));
+  // A held card whose seat differs from the complete row was moved (handoff)
+  // while this client was away; refetch its projection like a missing card.
+  const stale = (id: string, row: OpenQuestionRow) => {
+    const seat = held.get(id)?.question?.producer_stream_id;
+    return !!row.producer_stream_id && !!seat && seat !== row.producer_stream_id;
+  };
   const missing = [...new Set(rows.flatMap(row => {
     const id = row?.notification_id;
-    return row?.state === 'open' && row.question_id && id && !held.has(id) && !changedAfterRead(id) ? [id] : [];
+    return row?.state === 'open' && row.question_id && id && (!held.has(id) || stale(id, row)) && !changedAfterRead(id) ? [id] : [];
   }))];
   const apply = (projections: readonly PentacleNotification[]) => {
     if (generation !== currentSocketGeneration || readNumber !== latestOpenQuestionRead) return;
