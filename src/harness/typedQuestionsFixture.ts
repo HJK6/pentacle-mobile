@@ -1,4 +1,4 @@
-import { Image } from 'react-native';
+import { Asset } from 'expo-asset';
 import type { PentacleNotification, PentacleSessionSummary } from 'pentacle-chat-core';
 import type { HarnessFixture } from './screenshotFixtures';
 import { ASSISTANT_STREAM_ID } from '../services/assistantIdentity';
@@ -31,7 +31,7 @@ export function typedQuestionsFixture(): HarnessFixture {
   let serial = 0;
   const blob = (source: unknown) => {
     const sha = hex(++serial);
-    pictures[sha] = Image.resolveAssetSource(source as number).uri;
+    pictures[sha] = Asset.fromModule(source as number).uri;
     return { sha, mime: 'image/png', bytes: 1 };
   };
   const session = (id: string, title: string): PentacleSessionSummary => ({

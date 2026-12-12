@@ -412,9 +412,10 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
     );
   }
 
-  const accent = current.accent;
-  const entry = flowEntries[index];
   const typedCard = typedCardOf(current.question);
+  // The approved typed cards are drawn in the theme's green whatever machine asked.
+  const accent = typedCard ? Tokens.palette.green : current.accent;
+  const entry = flowEntries[index];
   const sourceText = current.isAssistant ? assistant.name : `${current.machineLabel} · ${current.sessionTitle}`;
   const error = itemErrors[current.key];
   const outlineSubmit = !(allDone || isLast);
@@ -435,11 +436,15 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
                 </Text>
               </View>
             ) : <Text testID="questions-counter" numberOfLines={1} style={[styles.counter, { color: accent }, { flexShrink: 1 }]}>{`QUESTION ${index + 1} / ${total}`}</Text>}
-            <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View>
+            {typedCard ? null : <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View>}
           </View>
-          <Text testID="questions-subtitle" numberOfLines={1} style={styles.subtitle}>
-            {typedCard?.kind === 'review' && typedCard.design ? `${sourceText} · ${typedCard.design.label}` : sourceText}
-          </Text>
+          <View style={styles.titleRow}>
+            <Text testID="questions-subtitle" numberOfLines={1} style={[styles.subtitle, { flexShrink: 1 }]}>
+              {typedCard?.kind === 'review' && typedCard.design ? `${sourceText} · ${typedCard.design.label}` : sourceText}
+            </Text>
+            {/* A typed card keeps its whole kind line: the mic moves down beside the source. */}
+            {typedCard ? <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View> : null}
+          </View>
         </View>
         {embedded || current.isAssistant ? null : (
           <Pressable
