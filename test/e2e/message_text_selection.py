@@ -326,7 +326,8 @@ class Journey:
 
     def word_box(self, vision, word, frame):
         x, y, w, h = frame
-        inside = [item for item in vision["words"] if x - 2 <= item["box"][0] <= x + w + 2 and y - 2 <= item["box"][1] <= y + h + 2]
+        # OCR boxes start up to a few points outside the text frame.
+        inside = [item for item in vision["words"] if x - 4 <= item["box"][0] <= x + w + 4 and y - 4 <= item["box"][1] <= y + h + 4]
         matches = [item["box"] for item in inside if item["text"].strip(".,:;") == word]
         if not matches:
             # OCR misreads a letter now and then ("cabalt"); take the one close reading.
