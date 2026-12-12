@@ -39,8 +39,9 @@ export default function ThemeBoundary({ children }: { children: React.ReactNode 
   }), [navigation]);
 
   // The status bar, alerts, keyboards and native switches follow the theme's scheme.
+  // react-native-web has no setColorScheme.
   useEffect(() => {
-    Appearance.setColorScheme(theme.scheme);
+    Appearance.setColorScheme?.(theme.scheme);
     setStatusBarStyle(theme.scheme === 'light' ? 'dark' : 'light');
   }, [theme.scheme]);
 

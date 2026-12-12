@@ -135,3 +135,14 @@ test('the boundary sets the system colour scheme and status bar style from the t
     scheme.mockRestore();
   }
 });
+
+test('the boundary renders where the platform cannot set the colour scheme (react-native-web)', () => {
+  const { Appearance } = jest.requireActual('react-native') as typeof import('react-native');
+  const original = Appearance.setColorScheme;
+  (Appearance as { setColorScheme?: unknown }).setColorScheme = undefined;
+  try {
+    expect(() => renderApp()).not.toThrow();
+  } finally {
+    Appearance.setColorScheme = original;
+  }
+});
