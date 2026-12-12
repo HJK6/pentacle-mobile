@@ -1,14 +1,16 @@
 import { useSyncExternalStore } from 'react';
 import { StyleSheet } from 'react-native';
 import { cosmic } from './cosmic';
+import { dark } from './dark';
+import { light } from './light';
 import type { LegacyColorKey, MachineName, SeverityKey, StatusKey, ThemeDefinition, ThemeName, ThemePalette } from './types';
 
 export * from './types';
 export { Fonts, SCREEN_PAD, Spacing, TOP_INSET, TypeScale } from './shared';
-export { cosmic };
+export { cosmic, dark, light };
 
 // Registry in display order. Adding a theme is adding its definition here.
-const registry: ThemeDefinition[] = [cosmic];
+const registry: ThemeDefinition[] = [cosmic, dark, light];
 
 export const DEFAULT_THEME_NAME = cosmic.name;
 
@@ -58,6 +60,14 @@ export function subscribeTheme(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+/**
+ * ReportViewerModal keeps its Cosmic surfaces in every theme (it is not themed),
+ * so its callers pass the Cosmic host accent, which stays legible on that ground.
+ */
+export function reportViewerAccent(machine: MachineName | undefined): string {
+  return cosmic.machines[machine ?? 'Unknown'];
 }
 
 export function useActiveTheme(): ThemeDefinition {

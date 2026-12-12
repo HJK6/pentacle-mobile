@@ -28,7 +28,7 @@ import {
   Tokens,
   type MachineName,
 } from '@/constants/Colors';
-import { themedStyles } from '@/constants/themes';
+import { reportViewerAccent, themedStyles } from '@/constants/themes';
 import { getAssistantRole, getChatMachineName, getHostMachineName, isIdentityHost } from '../../src/config/local';
 import ArcaneRingFrame from '../../src/components/ArcaneRingFrame';
 import Bevel from '../../src/components/Bevel';
@@ -1277,7 +1277,7 @@ export default function ChatsScreen() {
       />
 
       {reportsStreamId || (process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' && params.reportHarness === '1') ? (
-        <ReportViewerModal visible streamId={reportsStreamId || 'hosta:prediction-arb'} accent={MACHINES[getHostMachineName(chats.find((chat) => chat.streamId === (reportsStreamId || 'hosta:prediction-arb'))?.host || '')].accent} onClose={() => setReportsStreamId(null)} />
+        <ReportViewerModal visible streamId={reportsStreamId || 'hosta:prediction-arb'} accent={reportViewerAccent(getHostMachineName(chats.find((chat) => chat.streamId === (reportsStreamId || 'hosta:prediction-arb'))?.host || ''))} onClose={() => setReportsStreamId(null)} />
       ) : null}
     </View>
   );

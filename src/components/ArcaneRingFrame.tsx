@@ -4,7 +4,7 @@ import { MachineRosterContext } from './MachineRosterContext';
 import { StyleSheet, View } from 'react-native';
 import Svg, { Circle, Line } from 'react-native-svg';
 import { MACHINES, Tokens, type MachineName, type MachineSigilKind } from '@/constants/Colors';
-import { themedStyles } from '@/constants/themes';
+import { getActiveTheme, themedStyles } from '@/constants/themes';
 import MachineSigil from './MachineSigil';
 
 type Props = {
@@ -39,6 +39,8 @@ function ArcaneRingFrame({
   const machineMeta = machine ? MACHINES[machine] : undefined;
   const accent = color ?? machineMeta?.accent ?? Tokens.palette.green;
   const sigilKind = kind ?? machineMeta?.kind;
+  // Ornament strokes fade by the theme's ornamentOpacity (1 in Cosmic).
+  const ornament = getActiveTheme().ornamentOpacity;
   const ticks = [];
 
   for (let a = 0; a < 360; a += 30) {
@@ -53,7 +55,7 @@ function ArcaneRingFrame({
         y2={50 + 45 * Math.sin(rad)}
         stroke={accent}
         strokeWidth="1"
-        opacity="0.5"
+        opacity={0.5 * ornament}
       />,
     );
   }
@@ -61,7 +63,7 @@ function ArcaneRingFrame({
   return (
     <View testID={children || identity ? undefined : "machine-icon"} style={[styles.frame, { width: size, height: size }]}>
       <Svg width={size} height={size} viewBox="0 0 100 100" style={StyleSheet.absoluteFill}>
-        <Circle cx="50" cy="50" r="47" fill="none" stroke={accent} strokeWidth="1.4" opacity="0.6" />
+        <Circle cx="50" cy="50" r="47" fill="none" stroke={accent} strokeWidth="1.4" opacity={0.6 * ornament} />
         <Circle
           cx="50"
           cy="50"
@@ -70,7 +72,7 @@ function ArcaneRingFrame({
           stroke={accent}
           strokeWidth="0.8"
           strokeDasharray="1.5 3"
-          opacity="0.45"
+          opacity={0.45 * ornament}
         />
         {ticks}
       </Svg>

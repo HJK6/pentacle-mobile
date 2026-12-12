@@ -12,7 +12,7 @@ import {
   Tokens,
   type MachineName,
 } from '@/constants/Colors';
-import { themedStyles, themedValue } from '@/constants/themes';
+import { listThemes, themedStyles, themedValue } from '@/constants/themes';
 import { getHostMachineName, isIdentityHost } from '../../src/config/local';
 import ArcaneRingFrame from '../../src/components/ArcaneRingFrame';
 import Starfield from '../../src/components/Starfield';
@@ -300,6 +300,7 @@ function ChatSettingsSection({
 }) {
   return (
     <View style={styles.settingsSection}>
+      <AppearanceRow />
       <View style={styles.preferenceRow}>
         <View style={styles.preferenceCopy}>
           <Text style={styles.preferenceTitle}>Show tool actions</Text>
@@ -331,6 +332,35 @@ function ChatSettingsSection({
           thumbColor={showTurnDuration ? P.bg : P.muted}
           ios_backgroundColor={P.border}
         />
+      </View>
+    </View>
+  );
+}
+
+// One chip per registered theme; a press switches the whole app at once.
+function AppearanceRow() {
+  const [themeName, setThemeName] = useUserPreference('theme');
+  return (
+    <View style={styles.appearanceRow}>
+      <Text style={styles.preferenceTitle}>Appearance</Text>
+      <View style={styles.appearanceChips} accessibilityRole="radiogroup">
+        {listThemes().map((theme) => {
+          const selected = theme.name === themeName;
+          return (
+            <Pressable
+              key={theme.name}
+              testID={`appearance-${theme.name}`}
+              accessibilityRole="radio"
+              accessibilityState={{ selected }}
+              style={[styles.appearanceChip, selected && styles.appearanceChipSelected]}
+              onPress={() => {
+                void setThemeName(theme.name);
+              }}
+            >
+              <Text style={styles.appearanceChipText}>{theme.label}</Text>
+            </Pressable>
+          );
+        })}
       </View>
     </View>
   );
@@ -608,6 +638,32 @@ const styles = themedStyles(() => ({
     color: P.text,
     fontSize: 15,
     fontWeight: '800',
+  },
+  appearanceRow: {
+    gap: 10,
+    marginBottom: 14,
+  },
+  appearanceChips: {
+    flexDirection: 'row',
+    gap: 9,
+  },
+  appearanceChip: {
+    flex: 1,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: P.border,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  appearanceChipSelected: {
+    borderColor: P.green,
+    backgroundColor: `${P.green}18`,
+  },
+  appearanceChipText: {
+    color: P.text,
+    fontFamily: Fonts.rajdhani.semiBold,
+    fontSize: 14,
   },
   preferenceRow: {
     flexDirection: 'row',

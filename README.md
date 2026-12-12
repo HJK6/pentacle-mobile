@@ -126,7 +126,7 @@ network steps. `npm start` runs Metro; it does not install or enroll an app.
 ## BRANDING
 
 Use our shipped logo and colors, or replace the existing PNG assets and theme
-tokens in your own build. [Branding instructions](docs/COSMIC_THEME.md#branding)
+tokens in your own build. [Branding instructions](docs/THEMES.md#branding)
 list sizes, native versus web asset references, palette locations, and how to
 rebuild or reset to the shipped defaults.
 
@@ -146,7 +146,7 @@ in your `pentacle.config.local.ts` (default `home:assistant`). It must equal the
 home tab stays empty; open the assistant from the Sessions drawer instead. The host part of
 that id is treated as the assistant identity and is never listed as a fleet machine.
 Each machine's icon (sigil) and colours are set per host; see
-[Branding](docs/COSMIC_THEME.md#branding) and
+[Branding](docs/THEMES.md#branding) and
 [AGENT_SETUP.md](AGENT_SETUP.md#configure-the-app).
 
 ## Contributions

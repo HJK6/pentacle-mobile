@@ -1,6 +1,7 @@
 import React from 'react';
 import Svg, { Circle, Ellipse, G, Line, Path } from 'react-native-svg';
 import { Tokens, type MachineSigilKind } from '@/constants/Colors';
+import { getActiveTheme } from '@/constants/themes';
 
 type Props = {
   kind: MachineSigilKind;
@@ -27,6 +28,8 @@ export default function MachineSigil({
     fill: 'none',
     stroke: color,
     strokeWidth: 2.4,
+    // Ornament strokes fade by the theme's ornamentOpacity (1 in Cosmic).
+    strokeOpacity: getActiveTheme().ornamentOpacity,
     strokeLinecap: 'round' as const,
     strokeLinejoin: 'round' as const,
   };

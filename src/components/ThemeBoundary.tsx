@@ -1,4 +1,6 @@
 import React, { useEffect, useRef } from 'react';
+import { Appearance } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { DarkTheme, DefaultTheme, ThemeProvider, type NavigationState } from '@react-navigation/native';
 import { useNavigationContainerRef } from 'expo-router';
 import { Colors } from '../../constants/Colors';
@@ -36,6 +38,11 @@ export default function ThemeBoundary({ children }: { children: React.ReactNode 
     pending.current = navigation.isReady() ? navigation.getRootState() : undefined;
   }), [navigation]);
 
+  // Alerts, keyboards and native switches follow the theme's scheme.
+  useEffect(() => {
+    Appearance.setColorScheme(theme.scheme);
+  }, [theme.scheme]);
+
   useEffect(() => {
     const state = pending.current;
     pending.current = undefined;
@@ -44,6 +51,7 @@ export default function ThemeBoundary({ children }: { children: React.ReactNode 
 
   return (
     <ThemeProvider key={theme.name} value={navigationTheme(theme)}>
+      <StatusBar style={theme.scheme === 'light' ? 'dark' : 'light'} />
       {children}
     </ThemeProvider>
   );

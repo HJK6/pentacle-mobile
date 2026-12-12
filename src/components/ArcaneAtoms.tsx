@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { Animated, Easing, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { Fonts, Tokens } from '@/constants/Colors';
-import { themedStyles } from '@/constants/themes';
+import { getActiveTheme, themedStyles } from '@/constants/themes';
 
 type IconProps = {
   size?: number;
@@ -24,6 +24,7 @@ export function Brackets({ size = 12, color = Tokens.palette.green }: IconProps)
         d="M9 7l-5 5 5 5"
         stroke={color}
         strokeWidth={2.2}
+        strokeOpacity={getActiveTheme().ornamentOpacity}
         fill="none"
         strokeLinecap="round"
         strokeLinejoin="round"
@@ -32,6 +33,7 @@ export function Brackets({ size = 12, color = Tokens.palette.green }: IconProps)
         d="M15 7l5 5-5 5"
         stroke={color}
         strokeWidth={2.2}
+        strokeOpacity={getActiveTheme().ornamentOpacity}
         fill="none"
         strokeLinecap="round"
         strokeLinejoin="round"

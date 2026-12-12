@@ -47,7 +47,7 @@ import {
   Tokens,
   type MachineName,
 } from '../../../constants/Colors';
-import { themedStyles, themedValue } from '../../../constants/themes';
+import { getActiveTheme, reportViewerAccent, themedStyles, themedValue } from '../../../constants/themes';
 import ArcaneRingFrame from '../../../src/components/ArcaneRingFrame';
 import Bevel from '../../../src/components/Bevel';
 import LaneUpdateCard from '../../../src/components/lanes/LaneUpdateCard';
@@ -3319,7 +3319,7 @@ export function SessionScreen(props: SessionScreenProps) {
         <ReportViewerModal
           visible
           streamId={streamId}
-          accent={chrome.accent}
+          accent={reportViewerAccent(chrome.machineName)}
           e2eTableTargets
           onClose={() => undefined}
           onShow={() => {
@@ -3575,7 +3575,7 @@ export function SessionScreen(props: SessionScreenProps) {
       />
       {/* A1 (photo/camera send): full-screen viewer for a tapped attachment. */}
       <ImageViewerModal gallery={viewerGallery} onClose={() => setViewerGallery(null)} />
-      <ReportViewerModal visible={reportsVisible || (process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' && params.reportHarness === '1')} streamId={streamId} accent={chrome.accent} onClose={() => setReportsVisible(false)} />
+      <ReportViewerModal visible={reportsVisible || (process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' && params.reportHarness === '1')} streamId={streamId} accent={reportViewerAccent(chrome.machineName)} onClose={() => setReportsVisible(false)} />
       {statusOverlayShown ? <StatusOverlay
         active={isFocused}
         session={session}
@@ -5496,7 +5496,7 @@ export function ComposerBar({
           placeholderTextColor={P.muted}
           multiline
           textAlignVertical="center"
-          keyboardAppearance="dark"
+          keyboardAppearance={getActiveTheme().scheme}
           editable={!disabled && !voiceHidesComposer}
           returnKeyType="default"
           blurOnSubmit={false}

@@ -13,16 +13,32 @@ from pathlib import Path
 from PIL import Image
 
 
+# Composer border/button and input panel colours per app theme (constants/themes).
+# Dark and Light borders are the host accent at about 27 % over the composer fill.
+THEME_TARGETS = {
+    "cosmic": {"border": (53, 97, 80), "button": (36, 92, 73), "panel": (14, 24, 20)},
+    "dark": {"border": (40, 75, 56), "button": (40, 75, 56), "panel": (26, 29, 32)},
+    "light": {"border": (189, 215, 199), "button": (189, 215, 199), "panel": (255, 255, 255)},
+}
+
+
 def near(pixel: tuple[int, int, int], target: tuple[int, int, int], tolerance: int = 38) -> bool:
     return all(abs(int(value) - expected) <= tolerance for value, expected in zip(pixel, target))
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("usage: validate_pentacle_composer_screenshot.py <screenshot.png>", file=sys.stderr)
+    args = sys.argv[1:]
+    theme = "cosmic"
+    if len(args) == 3 and args[0] == "--theme":
+        theme, args = args[1], args[2:]
+    if len(args) != 1 or theme not in THEME_TARGETS:
+        print(
+            "usage: validate_pentacle_composer_screenshot.py [--theme cosmic|dark|light] <screenshot.png>",
+            file=sys.stderr,
+        )
         return 2
 
-    path = Path(sys.argv[1])
+    path = Path(args[0])
     image = Image.open(path).convert("RGB")
     width, height = image.size
 
@@ -31,9 +47,10 @@ def main() -> int:
     pixels = bottom.load()
     bottom_width, bottom_height = bottom.size
 
-    border_green = (53, 97, 80)
-    button_green = (36, 92, 73)
-    dark_panel = (14, 24, 20)
+    targets = THEME_TARGETS[theme]
+    border_green = targets["border"]
+    button_green = targets["button"]
+    dark_panel = targets["panel"]
 
     green_pixels = 0
     dark_pixels = 0
