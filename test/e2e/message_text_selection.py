@@ -384,6 +384,36 @@ class Journey:
         x, y, w, h = word
         return x + w - 2, y + h + 60
 
+    def drag_handle(self, hx, hy, word, text, identity, end):
+        # Drop the trailing handle on the word's end. A drop lands within about a character
+        # (OCR boxes and the handle's own offset), so the logged range decides up to two
+        # nudges of the handle along the last line by the missing characters. The exact
+        # range and clipboard checks that follow are unchanged.
+        mark = len(self.range_events())
+        self.swipe(hx, hy, *self.drag_target(word))
+        if self.args.baseline:
+            return
+        x, y, w, h = word
+        char = w / len(text)
+        for attempt in range(2):
+            current = None
+            for _ in range(100):
+                matching = [event for event in self.range_events()[mark:] if self.event_identity(event) == identity]
+                if matching:
+                    current = matching[-1]
+                    break
+                time.sleep(0.1)
+            if current is None or current.get("end") == end:
+                return
+            _, vision = self.capture(f"nudge-{attempt}")
+            stems = [box for box in vision["blue_components"] if box[3] >= 10 and abs(box[0]+box[2]/2 - (x+w)) < 3*char and y-25 <= box[1] <= y+h+25]
+            if not stems:
+                return
+            stem = min(stems, key=lambda box: abs(box[0]+box[2]/2 - (x+w)))
+            cx = stem[0] + stem[2]/2
+            mark = len(self.range_events())
+            self.swipe(cx, y+h/2, cx + (end - current["end"]) * char, y+h+60)
+
     def two_handles(self, vision, silver, amber=None):
         x, y, w, h = silver
         right = (amber[0] + amber[2]) if amber else x+w
@@ -424,7 +454,7 @@ class Journey:
         identity = self.event_identity(self.require_range(start, start+6, "", range_start))
         hx, hy = self.two_handles(selected, cobalt)
         range_start = len(self.range_events())
-        self.swipe(hx, hy, *self.drag_target(topaz))
+        self.drag_handle(hx, hy, topaz, "topaz", identity, start+len(CROSS_EXPECTED))
         time.sleep(0.3)
         rows, after = self.capture("cross-block-expanded")
         ranges = [event for event in self.range_events()[range_start:] if f"{event.get('row_id')}:{event.get('block_id')}" == identity]
@@ -560,7 +590,7 @@ class Journey:
         _, repeated = self.capture(name + "-redrag")
         hx, hy = self.two_handles(repeated, silver)
         range_start = len(self.range_events())
-        self.swipe(hx, hy, *self.drag_target(amber))
+        self.drag_handle(hx, hy, amber, "amber", identity, start+len(expanded))
         time.sleep(0.3)
         rows, after = self.capture(name + "-expanded")
         self.require_range(start, start+len(expanded), identity, range_start)
