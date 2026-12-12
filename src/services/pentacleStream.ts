@@ -39,6 +39,7 @@ import {
 } from './streamEventsCoverage';
 import { validateSpawnCatalog, type SpawnCatalog, type SpawnProvider } from './spawnCatalog';
 import { AccountStatusError, validateAccountStatus, type AccountStatus } from './accountStatus';
+import { selectSendNowVersion, type SendNowStreamState } from './sendNowVersion';
 import {
   createOperatorAuthV2Hello,
   OPERATOR_AUTH_V2_PREFIX,
@@ -656,7 +657,7 @@ export function queryVoiceDispatchReceipt(intent: VoiceDispatchIntent): Promise<
   return promise;
 }
 /**
- * Remove local copy of an unproven take: drop its optimistic row so no stale Sending bubble
+ * Discard an unproven take: drop its optimistic row so no stale Sending bubble
  * outlives the take. A withheld canonical echo means delivery happened, so it is shown instead.
  */
 export function discardVoiceOptimisticSend(intent: VoiceDispatchIntent): void {
@@ -997,6 +998,9 @@ const harnessPersistedEventSeqKeys = new Set<string>();
 const deferredBackgroundLiveEventsByStream = new Map<string, PentacleEvent[]>();
 
 let state: PentacleStreamState = initialPentacleStreamState;
+// Send now version (see sendNowVersion.ts): bumped when a Send now budget is created or removed.
+let sendNowVersion = 0;
+let sendNowChanged = false;
 let hostedDashboardPolicy: unknown = null;
 // Never persisted with catalog or session state. Opening reads the current
 // connection's value and validates it immediately before invoking the browser.
@@ -1416,6 +1420,7 @@ const streamActions = Object.freeze({
   flushQueuedSends,
   interruptSend,
   canSendQueuedNow,
+  isQueuedSendNowPending,
   sendQueuedNow,
   replaceOptimisticAttachments,
   appendOptimisticUserMessage,
@@ -1867,7 +1872,8 @@ function shallowEqualState(a: PentacleStreamState, b: PentacleStreamState) {
     a.workingByStream === b.workingByStream &&
     a.optimisticSends === b.optimisticSends &&
     a.optimisticByRequestId === b.optimisticByRequestId &&
-    a.workLanes === b.workLanes
+    a.workLanes === b.workLanes &&
+    selectSendNowVersion(a) === selectSendNowVersion(b)
   );
 }
 
@@ -1917,6 +1923,10 @@ function setState(next: PentacleStreamState, notify = true) {
   state = next;
   if (previous.notifications !== state.notifications) observeSnoozedQuestionCards(state.notifications);
   pruneComposerInterrupts();
+  if (sendNowChanged) {
+    sendNowChanged = false;
+    state = nextSendNowState();
+  }
   pruneUploadRetries(next);
   emitHarnessUiTrace('store_state_transition', {
     connected: next.connected,
@@ -6612,7 +6622,9 @@ export function flushQueuedSends(streamId: string) {
 // Shared process-owned Stop/Send now budget. It survives screen remounts and
 // phase churn, while provider-owned rows remain pending in the same lifetime.
 const composerSendGenerations = new Map<string, string | null>();
-type ComposerQueueBudget = { generation: string; rows: Set<string> };
+// `sendNow` marks a budget that a row's Send now press created (not Stop). The version
+// is kept in stream state so a mounted session screen re-renders when one appears or goes.
+type ComposerQueueBudget = { generation: string; rows: Set<string>; sendNow?: true };
 type ComposerInterrupt = { generation: string | undefined; turn: string; pending: boolean; retryable: boolean; promise: Promise<InterruptSendResult> };
 const composerQueueBudgets = new Map<string, ComposerQueueBudget>();
 const composerInterrupts = new Map<string, ComposerInterrupt>();
@@ -6632,15 +6644,27 @@ function providerQueueRowPending(streamId: string, id: string, generation: strin
     && row.stream_id === streamId && row.provider_queued === true
     && !['failed', 'cancelled', 'returned_to_prompt', 'echoed', 'reconciled'].includes(row.status);
 }
+function dropComposerQueueBudget(streamId: string, budget: ComposerQueueBudget) {
+  composerQueueBudgets.delete(streamId);
+  if (budget.sendNow) sendNowChanged = true;
+}
+function nextSendNowState(): SendNowStreamState {
+  sendNowVersion += 1;
+  return { ...state, sendNowVersion };
+}
+// Outside setState: a Send now budget was created or removed, so tell subscribers.
+function announceSendNowChange() {
+  setState(nextSendNowState());
+}
 function pruneComposerInterrupts() {
   for (const [streamId, budget] of composerQueueBudgets) {
     const session = state.sessions.find(item => item.stream_id === streamId);
     if (session?.session_generation !== budget.generation || (session as { status?: string }).status === 'closed') {
-      composerQueueBudgets.delete(streamId);
+      dropComposerQueueBudget(streamId, budget);
       continue;
     }
     for (const id of budget.rows) if (!providerQueueRowPending(streamId, id, budget.generation)) budget.rows.delete(id);
-    if (!budget.rows.size) composerQueueBudgets.delete(streamId);
+    if (!budget.rows.size) dropComposerQueueBudget(streamId, budget);
   }
   for (const id of composerSendGenerations.keys()) if (!state.optimisticSends?.[id]) composerSendGenerations.delete(id);
   for (const [streamId, request] of composerInterrupts) {
@@ -6666,12 +6690,22 @@ export function canSendQueuedNow(streamId: string, optimisticId: string): boolea
   return !composerQueueBudgets.has(streamId)
     && !(prior?.generation === generation && (prior.pending || (!prior.retryable && prior.turn === composerTurnIdentity(streamId))));
 }
+/** True while a row's Send now request covers it, so the row reads Sending until it lands. */
+export function isQueuedSendNowPending(streamId: string, optimisticId: string): boolean {
+  pruneComposerInterrupts();
+  const budget = composerQueueBudgets.get(streamId);
+  return !!budget?.sendNow && budget.rows.has(optimisticId)
+    && providerQueueRowPending(streamId, optimisticId, budget.generation);
+}
 export function sendQueuedNow(streamId: string, optimisticId: string): Promise<InterruptSendResult> {
   // Re-read at press time. Never send text, rotate identities or change the queue.
   if (!canSendQueuedNow(streamId, optimisticId)) return Promise.resolve(COALESCED_INTERRUPT);
-  return interruptSend(streamId);
+  return requestInterrupt(streamId, true);
 }
 export function interruptSend(streamId: string): Promise<InterruptSendResult> {
+  return requestInterrupt(streamId, false);
+}
+function requestInterrupt(streamId: string, sendNow: boolean): Promise<InterruptSendResult> {
   pruneComposerInterrupts();
   const session = state.sessions.find(item => item.stream_id === streamId);
   if (!session || (session as { status?: string }).status === 'closed' || session.session_kind === 'assistant_composite') return Promise.reject(new Error('No agent session for interrupt'));
@@ -6681,15 +6715,20 @@ export function interruptSend(streamId: string): Promise<InterruptSendResult> {
   if (composerQueueBudgets.has(streamId)) return Promise.resolve(COALESCED_INTERRUPT);
   if (prior && prior.generation === generation && (prior.pending || (prior.turn === turn && !prior.retryable))) return prior.promise;
   const rows = generation ? Object.keys(state.optimisticSends ?? {}).filter(id => providerQueueRowPending(streamId, id, generation)) : [];
-  const budget = generation && rows.length ? { generation, rows: new Set(rows) } : undefined;
+  const budget: ComposerQueueBudget | undefined = generation && rows.length
+    ? { generation, rows: new Set(rows), ...(sendNow ? { sendNow: true as const } : {}) } : undefined;
   if (budget) composerQueueBudgets.set(streamId, budget);
   const request: ComposerInterrupt = { generation, turn, pending: true, retryable: false, promise: undefined as unknown as Promise<InterruptSendResult> };
   composerInterrupts.set(streamId, request);
   const rearm = () => {
     if (composerInterrupts.get(streamId) !== request) return;
     request.retryable = true;
-    if (composerQueueBudgets.get(streamId) === budget) composerQueueBudgets.delete(streamId);
+    if (composerQueueBudgets.get(streamId) === budget) {
+      composerQueueBudgets.delete(streamId);
+      if (budget?.sendNow) announceSendNowChange();
+    }
   };
+  if (budget?.sendNow) announceSendNowChange();
   request.promise = sendCommand<InterruptSendResult>(
     { type: 'send.interrupt', host: session.host, session_name: session.session_name,
       ...(generation ? { expected_session_generation: generation } : {}) }, 'send.interrupt',
@@ -7168,7 +7207,12 @@ export async function discardPhotoOutbox(
   if (e?.kind !== 'photo') return false;
   if (e.committed && !e.mandateFailed && !removeLocalCopy) {
     if (!voiceTransportSnapshot().ready) throw voiceError('server_owned_remove_local');
-    const result = await cancelOutboundOperation(e.operationId);
+    // A send the daemon is already delivering, or one whose cancel could not be asked,
+    // still resolves through its receipt.
+    const result = await cancelOutboundOperation(e.operationId).catch((error) => {
+      queueSendReceiptQuery(String(e.frame.request_id));
+      throw error;
+    });
     if (!['cancelled', 'no_mandate'].includes(result.state)) {
       queueSendReceiptQuery(String(e.frame.request_id));
       return false;
