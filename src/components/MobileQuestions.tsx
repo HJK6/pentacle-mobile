@@ -24,6 +24,7 @@ import type { MachineName } from '../../constants/Colors';
 import ArcaneRingFrame from './ArcaneRingFrame';
 import Starfield from './Starfield';
 import QuestionLaterAction from './questions/QuestionLaterAction';
+import { serializeTypedAnswer, typedAnswered, typedCardOf } from './questions/typed/typedAnswer';
 
 type ExtendedQuestion = (PentacleQuestion | PentacleQuestionItem) & {
   index?: number;
@@ -63,6 +64,9 @@ export type MobileQuestionDraft = {
   customText: string;
   text: string;
   customOpen: boolean;
+  // Typed cards: the stepper number of an `entry` option and the chosen unit of an input.
+  entry?: number;
+  unit?: string;
 };
 
 export type MobileQuestionAnswer = PentacleQuestionAnswerValue & {
@@ -139,6 +143,7 @@ export function mobileQuestionConstraint(question: MobileQuestionItem, draft: Mo
 }
 
 export function mobileQuestionAnswered(question: MobileQuestionItem, draft: MobileQuestionDraft) {
+  if (typedCardOf(question)) return typedAnswered(question, draft);
   if (mobileQuestionIsFreeText(question)) return draft.text.trim().length > 0;
   return draft.selectedIndices.length > 0
     || (mobileQuestionAllowsCustom(question) && draft.customText.trim().length > 0);
@@ -147,7 +152,9 @@ export function mobileQuestionAnswered(question: MobileQuestionItem, draft: Mobi
 export function serializeMobileQuestionAnswer(
   question: MobileQuestionItem,
   draft: MobileQuestionDraft,
+  hasDraft = true,
 ): MobileQuestionAnswer {
+  if (typedCardOf(question)) return serializeTypedAnswer(question, draft, hasDraft);
   const note = draft.note.trim();
   const customText = mobileQuestionAllowsCustom(question) ? draft.customText.trim() : '';
   if (mobileQuestionIsFreeText(question)) {
@@ -179,6 +186,8 @@ export function useMobileQuestionFlow<T>(entries: readonly MobileQuestionEntry<T
   }, [identity]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const draftFor = (key: string) => drafts[key] || EMPTY_DRAFT;
+  // A card never touched has no draft; a typed card then shows its recommendation.
+  const hasDraft = (key: string) => Object.hasOwn(drafts, key);
   const setDraft = (key: string, next: MobileQuestionDraft) => {
     setDrafts((current) => ({ ...current, [key]: next }));
   };
@@ -193,9 +202,10 @@ export function useMobileQuestionFlow<T>(entries: readonly MobileQuestionEntry<T
     unansweredCount,
     allAnswered: entries.length > 0 && unansweredCount === 0,
     draftFor,
+    hasDraft,
     setDraft,
     resetDrafts,
-    answerFor: (entry: MobileQuestionEntry<T>) => serializeMobileQuestionAnswer(entry.question, draftFor(entry.key)),
+    answerFor: (entry: MobileQuestionEntry<T>) => serializeMobileQuestionAnswer(entry.question, draftFor(entry.key), hasDraft(entry.key)),
   };
 }
 
