@@ -21,10 +21,14 @@ const prodBuild = require('../scripts/prod-build.cjs') as {
 
 type ProductionRunOptions = {
   env?: Record<string, string | undefined>;
+  releaseHome?: string;
   exportDir?: string;
   readConfig?: () => { backend?: { wsUrl?: string } };
   runCommand?: (argv: string[], options: Record<string, unknown>) => number;
 };
+
+// No release manifest: these cases cover the guardrails that apply on every host.
+const NO_RELEASE_HOME = path.join(os.tmpdir(), `no-release-manifest-${process.pid}`, 'mobile-release');
 
 describe('production build guardrails', () => {
   test('rejects harness and future public env in production', () => {
@@ -172,6 +176,7 @@ describe('production build guardrails', () => {
     try {
       expect(() =>
         prodBuild.runIosDevice({
+          releaseHome: NO_RELEASE_HOME,
           env: { PENTACLE_IOS_RELEASE_EXPORT_DIR: tmp },
           readConfig: () => ({ backend: { wsUrl: 'ws://192.0.2.1:7791' } }),
           runCommand,
@@ -202,6 +207,7 @@ describe('production build guardrails', () => {
 
       expect(
         prodBuild.runIosDevice({
+          releaseHome: NO_RELEASE_HOME,
           env: {},
           exportDir: tmp,
           readConfig: () => ({ backend: { wsUrl: endpoint }, hosts: { fixture: { sigil: 'mage', privateMarker: configOnlyCanary } } }),
@@ -247,6 +253,7 @@ describe('production build guardrails', () => {
 
       expect(() =>
         prodBuild.runIosDevice({
+          releaseHome: NO_RELEASE_HOME,
           env: {},
           exportDir: tmp,
           readConfig: () => ({ backend: { wsUrl: sourceEndpoint }, hosts: { fixture: { sigil: 'mage' } } }),
@@ -278,6 +285,7 @@ describe('production build guardrails', () => {
 
         expect(
           prodBuild[runner]({
+            releaseHome: NO_RELEASE_HOME,
             env: {},
             exportDir: tmp,
             readConfig: () => ({ backend: { wsUrl: endpoint }, hosts: { fixture: { sigil: 'mage' } } }),

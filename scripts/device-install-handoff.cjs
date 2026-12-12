@@ -16,9 +16,21 @@
 // real device or simulator.
 
 const { spawnSync } = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const { readReleaseManifest, releaseHomeDir } = require('./prod-build.cjs');
 
 const DEVICE_ERR = 'DEVICE_INSTALL_HANDOFF';
 const SIM_ERR = 'SIM_INSTALL_HANDOFF';
+const PROOF_GATE_IDS = Object.freeze([
+  'assistant_shows_assistant',
+  'chat_list_shows_chats',
+  'existing_chat_opens',
+  'assistant_after_relaunch',
+]);
+const RETAINED_BUILDS = 3;
 
 function requireSuccess(result, label) {
   if (!result || result.error || result.status !== 0) {
@@ -151,16 +163,250 @@ function readAppBundleVersion(command, appPath) {
   return plistValue(command, `${appPath}/Info.plist`, 'CFBundleVersion', DEVICE_ERR);
 }
 
+// --- release gate -------------------------------------------------------------
+// A host release manifest (prod-build.cjs readReleaseManifest) makes a device
+// install a release install: the artifact must carry a clean release stamp for
+// the manifest's settings, a first-screen proof record must match that stamp,
+// and the build being replaced must have a retained signed copy. Every check
+// runs before anything on the device is signalled or installed.
+
+const BUILD_VERSION_RE = /^[0-9]+(\.[0-9]+)*$/;
+
+function sha256Hex(data) {
+  return crypto.createHash('sha256').update(data).digest('hex');
+}
+
+function readAppExpoConfig(appPath) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(appPath, 'EXConstants.bundle', 'app.config'), 'utf8'));
+  } catch (error) {
+    return null;
+  }
+}
+
+function readCleanReleaseStamp(appPath) {
+  const extra = readAppExpoConfig(appPath)?.extra;
+  const stamp = extra?.release;
+  if (!stamp || typeof stamp !== 'object' || typeof stamp.config_sha256 !== 'string') {
+    throw new Error(`${DEVICE_ERR}:release_stamp_missing ${appPath} carries no release stamp; build it with the release settings check`);
+  }
+  if (stamp.dirty !== false || typeof stamp.source_sha !== 'string' || !stamp.source_sha) {
+    throw new Error(`${DEVICE_ERR}:release_stamp_dirty ${appPath} was built from uncommitted or unknown source`);
+  }
+  return { stamp: { source_sha: stamp.source_sha, config_sha256: stamp.config_sha256, dirty: false }, extra };
+}
+
+function checkReleaseArtifact(manifest, appPath) {
+  const { stamp, extra } = readCleanReleaseStamp(appPath);
+  if (stamp.config_sha256 !== manifest.config_sha256) {
+    throw new Error(
+      `${DEVICE_ERR}:release_stamp_mismatch app settings sha256 ${stamp.config_sha256} is not the manifest's ${manifest.config_sha256}`,
+    );
+  }
+  const assistant = extra?.features?.assistantStreamId;
+  if (typeof assistant !== 'string' || !assistant.trim()) {
+    throw new Error(`${DEVICE_ERR}:assistant_id_missing the app has no features.assistantStreamId`);
+  }
+  return stamp;
+}
+
+// Returns the record's sha256. Capture paths are relative to the record's folder.
+function checkFirstScreenProof(proofPath, stamp) {
+  if (!proofPath || !fs.existsSync(proofPath)) {
+    throw new Error(`${DEVICE_ERR}:proof_missing a release install needs the first-screen proof record (--proof <file>)`);
+  }
+  const raw = fs.readFileSync(proofPath);
+  let record;
+  try {
+    record = JSON.parse(raw.toString('utf8'));
+  } catch (error) {
+    throw new Error(`${DEVICE_ERR}:proof_invalid ${proofPath} is not JSON`);
+  }
+  if (!record || record.schema_version !== 1) {
+    throw new Error(`${DEVICE_ERR}:proof_invalid ${proofPath} must have schema_version 1`);
+  }
+  for (const key of ['source_sha', 'config_sha256']) {
+    if (record[key] !== stamp[key]) {
+      throw new Error(`${DEVICE_ERR}:proof_mismatch ${key} differs from the app's stamp; write the header from this build's simulator app`);
+    }
+  }
+  const gates = Array.isArray(record.gates) ? record.gates : [];
+  const ids = gates.map((gate) => String(gate?.id));
+  const missing = PROOF_GATE_IDS.filter((id) => !ids.includes(id));
+  const unknown = ids.filter((id) => !PROOF_GATE_IDS.includes(id));
+  const repeated = PROOF_GATE_IDS.filter((id) => ids.indexOf(id) !== ids.lastIndexOf(id));
+  if (missing.length || unknown.length || repeated.length) {
+    throw new Error(
+      `${DEVICE_ERR}:proof_gate the record must list exactly ${PROOF_GATE_IDS.join(', ')} `
+      + `(missing: ${missing.join(', ') || 'none'}; unknown: ${unknown.join(', ') || 'none'}; repeated: ${repeated.join(', ') || 'none'})`,
+    );
+  }
+  const recordDir = path.dirname(path.resolve(proofPath));
+  const seen = new Set();
+  for (const gate of gates) {
+    if (gate.passed !== true) throw new Error(`${DEVICE_ERR}:proof_gate ${gate.id} is not passed`);
+    const capture = typeof gate.capture === 'string' && gate.capture ? path.resolve(recordDir, gate.capture) : null;
+    if (capture && path.relative(recordDir, capture).startsWith('..')) {
+      throw new Error(`${DEVICE_ERR}:proof_capture ${gate.id} capture is outside the record folder`);
+    }
+    if (!capture || !fs.existsSync(capture) || !fs.statSync(capture).isFile()) {
+      throw new Error(`${DEVICE_ERR}:proof_capture ${gate.id} capture file is missing`);
+    }
+    const bytes = fs.readFileSync(capture);
+    if (!bytes.length) throw new Error(`${DEVICE_ERR}:proof_capture ${gate.id} capture is empty`);
+    const digest = sha256Hex(bytes);
+    if (digest !== gate.capture_sha256) {
+      throw new Error(`${DEVICE_ERR}:proof_capture ${gate.id} capture sha256 does not match the record`);
+    }
+    if (seen.has(digest)) throw new Error(`${DEVICE_ERR}:proof_capture ${gate.id} uses the same capture as another gate`);
+    seen.add(digest);
+  }
+  if (record.workaround_used !== false) {
+    throw new Error(`${DEVICE_ERR}:proof_workaround workaround_used must be false; a screen reached by a workaround is a failed gate`);
+  }
+  return sha256Hex(raw);
+}
+
+function checkRollbackCopy(command, releaseHome, installed, acceptNoRollback) {
+  if (!installed) return { installed_version: null, retained_path: null, override_reason: null };
+  const version = installed.bundleVersion;
+  const reason = typeof acceptNoRollback === 'string' && acceptNoRollback.trim() ? acceptNoRollback.trim() : null;
+  const dir = path.join(releaseHome, 'builds', version);
+  let problem;
+  if (!BUILD_VERSION_RE.test(version)) {
+    problem = `the installed bundle version ${JSON.stringify(version)} is not a build number`;
+  } else {
+    const apps = fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => name.endsWith('.app')) : [];
+    if (apps.length !== 1) {
+      problem = `no retained copy of the installed build ${version} in ${dir}`;
+    } else {
+      const retainedPath = path.join(dir, apps[0]);
+      const retainedVersion = readAppBundleVersion(command, retainedPath);
+      if (retainedVersion === version) return { installed_version: version, retained_path: retainedPath, override_reason: null };
+      problem = `the retained copy in ${dir} has bundle version ${retainedVersion}, not the installed build ${version}`;
+    }
+  }
+  if (!reason) {
+    throw new Error(`${DEVICE_ERR}:rollback_missing ${problem}; retain it first or pass --accept-no-rollback "<reason>"`);
+  }
+  return { installed_version: version, retained_path: null, override_reason: reason };
+}
+
+function compareBuildVersions(a, b) {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
+}
+
+function isInside(parent, child) {
+  const relative = path.relative(path.resolve(parent), path.resolve(child));
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+// A rollback installs the retained copy itself: the one .app directly in
+// builds/<expected version>/, with no symlink on the way. Its stamp and proof were
+// checked when it was first installed (or it predates the guard), so only its
+// bundle version is checked here; the build it replaces still needs its own copy.
+function retainedRollbackApp(command, releaseHome, appPath, version) {
+  const slot = path.join(path.resolve(releaseHome), 'builds', version);
+  const app = path.resolve(appPath);
+  if (path.dirname(app) !== slot || !app.endsWith('.app')) return null;
+  for (const entry of [path.join(path.resolve(releaseHome), 'builds'), slot, app]) {
+    if (!fs.existsSync(entry) || fs.lstatSync(entry).isSymbolicLink()) return null;
+  }
+  const bundleVersion = readAppBundleVersion(command, app);
+  if (bundleVersion !== version) {
+    throw new Error(`${DEVICE_ERR}:rollback_version_mismatch the retained copy in ${slot} has bundle version ${bundleVersion}, not ${version}`);
+  }
+  return app;
+}
+
+// A retained build is never overwritten: a new artifact needs its own build number,
+// and a rollback installs the retained copy itself.
+function checkRetainedBuildSlot(releaseHome, appPath, version) {
+  const target = path.join(releaseHome, 'builds', version);
+  if (!fs.existsSync(target)) return { reuse: false };
+  if (isInside(target, appPath)) return { reuse: true };
+  throw new Error(
+    `${DEVICE_ERR}:retained_build_exists ${target} already holds a retained build ${version}; give the new build its own `
+    + 'build number, or install that retained copy itself to roll back',
+  );
+}
+
+// ditto keeps the signature. Keeps the newest RETAINED_BUILDS and always the installed one.
+function retainInstalledBuild(command, releaseHome, appPath, version, reuse) {
+  const builds = path.join(releaseHome, 'builds');
+  fs.mkdirSync(builds, { recursive: true, mode: 0o700 });
+  const target = path.join(builds, version);
+  if (!reuse) {
+    const staging = `${target}.partial-${process.pid}`;
+    fs.rmSync(staging, { force: true, recursive: true });
+    fs.mkdirSync(staging, { mode: 0o700 });
+    run(command, 'ditto', [appPath, path.join(staging, path.basename(appPath))], `${DEVICE_ERR}:retain`);
+    fs.renameSync(staging, target);
+  }
+  const keep = new Set([version]);
+  const numbered = fs.readdirSync(builds).filter((name) => BUILD_VERSION_RE.test(name)).sort(compareBuildVersions).reverse();
+  for (const name of numbered.slice(0, RETAINED_BUILDS)) keep.add(name);
+  const pruned = numbered.filter((name) => !keep.has(name)).sort(compareBuildVersions);
+  for (const name of pruned) fs.rmSync(path.join(builds, name), { force: true, recursive: true });
+  return { retained_path: reuse ? path.resolve(appPath) : path.join(target, path.basename(appPath)), pruned };
+}
+
+function writeProofHeader(appPath, outPath) {
+  if (!appPath || !outPath) throw new Error(`${DEVICE_ERR}:usage --write-proof-header <simulator .app> --out <file>`);
+  const { stamp } = readCleanReleaseStamp(appPath);
+  if (fs.existsSync(outPath)) throw new Error(`${DEVICE_ERR}:proof_header ${outPath} already exists`);
+  const header = {
+    schema_version: 1,
+    source_sha: stamp.source_sha,
+    config_sha256: stamp.config_sha256,
+    gates: PROOF_GATE_IDS.map((id) => ({ id, passed: false, capture: null, capture_sha256: null })),
+    workaround_used: null,
+  };
+  fs.writeFileSync(outPath, `${JSON.stringify(header, null, 2)}\n`, { flag: 'wx' });
+  return outPath;
+}
+
 /**
  * Production device install handoff. `appPath` and `expectedVersion` are the
  * exact freshly-built bundle and its CFBundleVersion (resolved from build
  * settings, never a glob) so the read-back proves the running app IS that build.
+ * With a host release manifest the release gate above runs first.
  */
-function deviceInstallHandoff({ udid, bundleId, appPath, expectedVersion }, command = spawnSync) {
+function deviceInstallHandoff(
+  { udid, bundleId, appPath, expectedVersion, proofPath, acceptNoRollback, releaseHome },
+  command = spawnSync,
+) {
   if (!udid || !bundleId || !appPath || !expectedVersion) {
     throw new Error(`${DEVICE_ERR}:usage udid, bundleId, appPath, expectedVersion are required`);
   }
+  const home = releaseHome || releaseHomeDir();
+  const manifest = readReleaseManifest(home);
+  let gate = null;
+  if (manifest) {
+    if (!BUILD_VERSION_RE.test(String(expectedVersion))) {
+      throw new Error(`${DEVICE_ERR}:usage expected version ${expectedVersion} is not a build number`);
+    }
+    if (retainedRollbackApp(command, manifest.home, appPath, String(expectedVersion))) {
+      gate = { isRollback: true, stamp: null, proofSha256: null };
+    } else {
+      const stamp = checkReleaseArtifact(manifest, appPath);
+      gate = { isRollback: false, stamp, proofSha256: checkFirstScreenProof(proofPath, stamp) };
+      gate.slot = checkRetainedBuildSlot(manifest.home, appPath, String(expectedVersion));
+    }
+  } else if (proofPath || readAppExpoConfig(appPath)?.extra?.release) {
+    // A release build or proof means a release install; it never proceeds ungated.
+    throw new Error(
+      `${DEVICE_ERR}:release_manifest_missing this is a release install but there is no release manifest at `
+      + `${path.join(home, 'manifest.json')}; install from the release host's account`,
+    );
+  }
   const before = resolveInstalledDeviceApp(command, udid, bundleId);
+  if (gate) gate.rollbackCopy = checkRollbackCopy(command, manifest.home, before, acceptNoRollback);
   const oldPid = before ? resolveRunningDevicePid(command, udid, before.bundlePath) : null;
   if (oldPid !== null) {
     terminateDevicePid(command, udid, oldPid);
@@ -181,14 +427,44 @@ function deviceInstallHandoff({ udid, bundleId, appPath, expectedVersion }, comm
   if (oldPid !== null && newPid === oldPid) {
     throw new Error(`${DEVICE_ERR}:stale_process new pid ${newPid} equals pre-install pid`);
   }
-  return {
+  const result = {
     platform: 'device',
     bundleId,
     oldPid,
     newPid,
     bundlePath: after.bundlePath,
     bundleVersion: after.bundleVersion,
+    release_gate: { manifest_present: false },
   };
+  if (gate) {
+    fs.appendFileSync(path.join(manifest.home, 'install-log.jsonl'), `${JSON.stringify({
+      at: new Date().toISOString(),
+      bundle_id: bundleId,
+      previous_version: before ? before.bundleVersion : null,
+      installed_version: after.bundleVersion,
+      rollback: gate.isRollback,
+      source_sha: gate.stamp ? gate.stamp.source_sha : null,
+      config_sha256: gate.stamp ? gate.stamp.config_sha256 : null,
+      proof_sha256: gate.proofSha256,
+      override_reason: gate.rollbackCopy.override_reason,
+    })}\n`, { mode: 0o600 });
+    // A rollback leaves builds/ exactly as it was: nothing is copied or pruned.
+    const retained = gate.isRollback
+      ? { retained_path: path.resolve(appPath), pruned: [] }
+      : retainInstalledBuild(command, manifest.home, appPath, String(expectedVersion), gate.slot.reuse);
+    result.release_gate = {
+      manifest_present: true,
+      manifest_path: manifest.path,
+      manifest_sha256: manifest.sha256,
+      rollback: gate.isRollback,
+      stamp: gate.stamp,
+      proof_sha256: gate.proofSha256,
+      rollback_copy: gate.rollbackCopy,
+      retained_path: retained.retained_path,
+      pruned: retained.pruned,
+    };
+  }
+  return result;
 }
 
 // --- simctl (simulator) -----------------------------------------------------
@@ -303,14 +579,22 @@ function parseArgs(argv) {
     scheme: v['--scheme'],
     configuration: v['--configuration'],
     resolveFromBuildSettings: flags.has('--resolve-from-build-settings'),
+    proofPath: v['--proof'],
+    acceptNoRollback: v['--accept-no-rollback'],
+    writeProofHeader: v['--write-proof-header'],
+    out: v['--out'],
   };
 }
 
-function main(argv, command = spawnSync) {
+function main(argv, command = spawnSync, options = {}) {
   const args = parseArgs(argv);
-  if (args.platform !== 'simulator' && args.platform !== 'device') {
-    throw new Error('usage: device-install-handoff --platform device|simulator --udid <u> --bundle-id <id> (--app <path> --expected-version <v> | --resolve-from-build-settings --workspace <w> --scheme <s>)');
+  if (args.writeProofHeader !== undefined) {
+    return { proof_header: writeProofHeader(args.writeProofHeader, args.out) };
   }
+  if (args.platform !== 'simulator' && args.platform !== 'device') {
+    throw new Error('usage: device-install-handoff --platform device|simulator --udid <u> --bundle-id <id> (--app <path> --expected-version <v> | --resolve-from-build-settings --workspace <w> --scheme <s>) [--proof <file>] [--accept-no-rollback "<reason>"]\n       device-install-handoff --write-proof-header <simulator .app> --out <file>');
+  }
+  args.releaseHome = options.releaseHome;
   if (args.platform === 'device' && args.resolveFromBuildSettings) {
     args.appPath = resolveBuiltDeviceApp(command, args);
     args.expectedVersion = readAppBundleVersion(command, args.appPath);
@@ -329,7 +613,9 @@ if (require.main === module) {
 }
 
 module.exports = {
+  PROOF_GATE_IDS,
   deviceInstallHandoff,
+  writeProofHeader,
   simulatorInstallHandoff,
   resolveInstalledDeviceApp,
   resolveRunningDevicePid,

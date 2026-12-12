@@ -87,7 +87,14 @@ function loadLocalConfig(): PentacleConfig {
   }
 }
 
-export function buildExpoExtra(config: PentacleConfig & { dashboardCatalogSpecId?: string }, wsUrl: string) {
+// Hashes only: written when the release settings check passed, read by the device install gate.
+export type ReleaseStamp = { source_sha: string | null; config_sha256: string; dirty: boolean };
+
+export function buildExpoExtra(
+  config: PentacleConfig & { dashboardCatalogSpecId?: string },
+  wsUrl: string,
+  release: ReleaseStamp | null = null,
+) {
   return {
     router: {},
     wsUrl,
@@ -99,16 +106,26 @@ export function buildExpoExtra(config: PentacleConfig & { dashboardCatalogSpecId
     ...(config.spawn ? { spawn: config.spawn } : {}),
     eas: { projectId: config.apple.easProjectId },
     pushEnvironment: config.apple.pushEnvironment || 'development',
+    ...(release ? { release } : {}),
   };
 }
 
-export default function defineConfig(_context: ConfigContext): ExpoConfig {
+export default function defineConfig(context: ConfigContext): ExpoConfig {
   const prodBuild = require('./scripts/prod-build.cjs') as {
+    enforceReleaseSettings: (
+      label: string,
+      options: { env: Record<string, string | undefined>; cwd: string },
+    ) => { manifestPresent: boolean; stamp: ReleaseStamp | null };
     guardProductionExpoPublicEnv: (env: Record<string, string | undefined>, label?: string) => void;
     shouldRunProductionGuard: (env: Record<string, string | undefined>) => boolean;
   };
+  let releaseStamp: ReleaseStamp | null = null;
   if (prodBuild.shouldRunProductionGuard(process.env)) {
     prodBuild.guardProductionExpoPublicEnv(process.env, 'Expo config production profile');
+    releaseStamp = prodBuild.enforceReleaseSettings('Expo config production profile', {
+      env: process.env,
+      cwd: context?.projectRoot || process.cwd(),
+    }).stamp;
   }
   const config = validateConfig(loadLocalConfig());
   const buildNumber = computeBuildNumber();
@@ -171,7 +188,7 @@ export default function defineConfig(_context: ConfigContext): ExpoConfig {
         cameraPermission: 'Pentacle uses the camera so you can take a photo to attach photos to a chat message.',
       }],
     ],
-    extra: buildExpoExtra(config, effectiveWsUrl),
+    extra: buildExpoExtra(config, effectiveWsUrl, releaseStamp),
     experiments: { typedRoutes: true },
     android: {
       permissions: [

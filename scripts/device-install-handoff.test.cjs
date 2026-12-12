@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict');
+const os = require('node:os');
+const path = require('node:path');
 const test = require('node:test');
 
 const {
@@ -11,6 +13,8 @@ const {
 const OK = (stdout) => ({ status: 0, stdout, stderr: '' });
 const FAIL = (stderr) => ({ status: 1, stdout: '', stderr });
 const P = '/tmp/example-app/APP_UUID/Pentacle.app';
+// No release manifest: these cases cover the install handoff alone, on any host.
+const NO_RELEASE_HOME = path.join(os.tmpdir(), `no-release-manifest-${process.pid}`, 'mobile-release');
 
 function appsJson(apps) {
   return OK(JSON.stringify({ result: { apps } }));
@@ -53,7 +57,9 @@ function deviceMock({
   return { command, calls };
 }
 
-const args = { udid: 'DEV-1', bundleId: 'com.example.pentacle.mobile', appPath: `${P}`, expectedVersion: '2' };
+const args = {
+  udid: 'DEV-1', bundleId: 'com.example.pentacle.mobile', appPath: `${P}`, expectedVersion: '2', releaseHome: NO_RELEASE_HOME,
+};
 
 test('device: terminates only the correlated pid, installs, launches a new pid, reads back the built version', () => {
   const mock = deviceMock();
@@ -138,6 +144,7 @@ test('device: --resolve-from-build-settings feeds the read-back version into the
     ['--platform', 'device', '--udid', 'DEV-1', '--bundle-id', 'com.example.pentacle.mobile',
       '--resolve-from-build-settings', '--workspace', 'ios/Pentacle.xcworkspace', '--scheme', 'Pentacle'],
     command,
+    { releaseHome: NO_RELEASE_HOME },
   );
   assert.equal(result.bundleVersion, '2');
   assert.equal(result.newPid, 222);

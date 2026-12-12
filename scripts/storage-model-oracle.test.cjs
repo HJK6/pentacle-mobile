@@ -10,7 +10,7 @@ const test = require('node:test');
 
 const EXPECTED_PINS = {
   // Independently derived from public caller edges and file bytes; never import the authority table.
-  'pentacle.config.example.ts': '88c61347e2a3373af18410b3fb55bcc99c89492d28035451fdf007624239c1f2',
+  'pentacle.config.example.ts': '48b0452847c75cb17cec3af0f5ec1810c48ac93f981cb02ac4741da2553733f6',
   'plugins/withHarnessLaunchUrl.js': '17e0d96c38e95555815f1fad8ef3ab311564b02f6a7d6a833fe31851fca75a08',
   'scripts/full-gate.cjs': '1530f7959652a4cf7f8391eb989a406620b3050f3ab723eb3fe4b48f81168a49',
   'scripts/full-gate.test.cjs': '8c9c5a1ec785851986784808929c954f5a4466beb360d9da78f99e57352e6367',
@@ -22,7 +22,7 @@ const EXPECTED_PINS = {
   'scripts/gate-host-health.cjs': '58c84599dd4586270730af4c4d297e1fb62bd8823e6e8852ea9fe6abd16da740',
   'scripts/gate-process-cpu.py': '6028f1ee162a0b881fe046caa5c06960aa23384807772b7f5b7c1f89d658d1cf',
   'scripts/owned-process.cjs': '9f0a45f47395af5b6de954e9b787f339b3067be6a5ebffd634075a03690818db',
-  'scripts/prod-build.cjs': 'b04cae766ff2d8937092e412e33bd303d9d068e28bfcb0ebd97c74b31fe79e1c',
+  'scripts/prod-build.cjs': 'a035e9a41756213de9b284191f713bfd99db4841ac7f616c6da665f0e002464f',
   'scripts/report-viewer-sim-e2e.cjs': '39173856affcd35fcadb20ac10d240456506cd11c732e88970f5f2b43efc5fdd',
   'scripts/report-viewer-sim-e2e.test.cjs': '1a64cd821062084bdc8519fe29160191de3785a440e7fed410c9a5414e05871b',
   'scripts/reset-simulator-app.cjs': '9b41a6acaba3fe27f319a89f4d7824a4e221c764efd657fa77e33bcb089284f5',
@@ -39,7 +39,7 @@ const EXPECTED_PINS = {
   'test/e2e/harness/render_evidence.py': '0c1f97e20f26a604234366d04abdb59abb6da92e78f0886c7e6a55b73be5bc76',
   'test/e2e/harness/telemetry_events.py': '6fb135b164b0261cafcf4563ff282efce20999d33131c5f5c0388024d386f365',
   'test/e2e/recorder_preflight.py': '9d8a3434b3dc1777ae74e6e191b0759326bfb08bad9a7156a38f4ba1ea80b04e',
-  'test/e2e/run_scenario.py': '9984e74c6e6b63bcb91eff48d5b735dfc1ff9aeed5e4804902e5c23149624c3c',
+  'test/e2e/run_scenario.py': '49951911a17e71e22bb87d6995beab1dfe90cc4b22e38b4e590c578af2c3f8b2',
   'test/e2e/scenarios/__init__.py': '72d44eae31d83b58bc62ec58e034a87d01ab246532e5138dbd6c41053906c75d',
   'test/e2e/scenarios/_m1_mock_control.py': 'fd6e310c81f73250882169980757625ae068c5dbe3b59ca33d1a419c1aa4d817',
   'test/e2e/scenarios/_m1_native_ui.py': '87fe38a35dd31a18bb9f21cfc3ada1de5a33e669ffdb6e2d20340f5ec5c653e0',
@@ -55,7 +55,7 @@ const EXPECTED_PINS = {
   'test/e2e/tests/test_native_capture.py': '7454ead694e8f5f35d8a83e1f83281cd1852d516f815842e9b3aec6311245110',
   'test/e2e/tests/test_recorder_preflight.py': '95da63e90801690788916275d3931a0ba4f25ffbb27bbe4d27d460e29b3c9950',
   'test/e2e/tests/test_run_scenario.py': '2360fa83cf9a1ca7572d3e2081d508ad21be81e0d231e2ef27d51367b9006b42',
-  'test/e2e/wire_contract_validator.py': 'b2f9d8727577f6615337079227c75d7acef82169c7847ad8593828ebee759ac3',
+  'test/e2e/wire_contract_validator.py': 'a18c7e6d83a6a96d9434b7632636ebf0c330240245d2eb248db0888e0f4ffeda',
   'test/fixtures/testtime-stub.cjs': '88375dc2a42f19c7ecf727c51d00e079fe41a4a51a84f08873761988d93f90e4',
   'test/testtime-jest-reporter.cjs': '3dde015e551bab360c7fb53b459858d1fd650b2df5ca8db0340ca2fff8717e70',
   'test/testtime-jest-reporter.test.cjs': 'fba5c267fe50168087e4a3c183af1b2e812a67e75cec966d5e6b9a7a3c281080',
