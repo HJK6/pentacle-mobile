@@ -472,13 +472,15 @@ test('retained card offers explicit local removal after an in-flight server canc
   });
   try {
     const view = render(<VoiceTakeControls take={owned as any} onReturn={() => {}} />);
-    await act(async () => { fireEvent.press(view.getByLabelText('Discard recording')); });
+    await act(async () => { fireEvent.press(view.getByLabelText('Discard')); });
     expect(mockDiscard).toHaveBeenCalledWith('take-1');
     expect(mockDelivery.takes).toHaveLength(1);
-    expect(alert).toHaveBeenCalledWith('Remove local copy?',
-      'This message is already on the server and may still be sent.', expect.any(Array));
+    expect(alert).toHaveBeenCalledWith('Delete this recording?',
+      'It may already have been sent.', expect.any(Array));
     const buttons = alert.mock.calls.at(-1)![2]!;
-    await act(async () => { buttons.find(button => button.text === 'Remove local copy')!.onPress!(); });
+    expect(buttons.find(button => button.text === 'Keep')!.style).toBe('cancel');
+    expect(buttons.find(button => button.text === 'Delete')!.style).toBe('destructive');
+    await act(async () => { buttons.find(button => button.text === 'Delete')!.onPress!(); });
     expect(mockDiscard).toHaveBeenLastCalledWith('take-1', { removeLocalCopy: true });
   } finally {
     alert.mockRestore();

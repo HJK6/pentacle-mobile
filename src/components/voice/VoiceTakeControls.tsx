@@ -16,9 +16,9 @@ export function VoiceControlButton({ label, children, onPress, disabled, testID 
 /** Existing Discard action: cancel first, then offer explicit removal if sending already won. */
 export function discardRetainedVoiceTake(take: VoiceTake) {
   const id = take.recordingId;
-  const remove = () => Alert.alert('Remove local copy?', 'This message is already on the server and may still be sent.', [
+  const remove = () => Alert.alert('Delete this recording?', 'It may already have been sent.', [
     { text: 'Keep', style: 'cancel' },
-    { text: 'Remove local copy', style: 'destructive', onPress: () => run(() => discardVoiceTake(id, { removeLocalCopy: true })) },
+    { text: 'Delete', style: 'destructive', onPress: () => run(() => discardVoiceTake(id, { removeLocalCopy: true })) },
   ]);
   if (take.manifest.serverMandate && !take.manifest.serverMandateFailed) {
     if (require('../../services/pentacleStream').voiceTransportSnapshot().ready) run(async () => {
@@ -27,9 +27,9 @@ export function discardRetainedVoiceTake(take: VoiceTake) {
     });
     else remove();
   } else if (take.manifest.dispatchIntent) {
-    Alert.alert('Remove local copy?', 'Remove local copy; delivery may already have happened', [
+    Alert.alert('Delete this recording?', 'It may already have been sent.', [
       { text: 'Keep', style: 'cancel' },
-      { text: 'Remove local copy', style: 'destructive', onPress: () => run(() => discardVoiceTake(id, { removeLocalCopy: true })) },
+      { text: 'Delete', style: 'destructive', onPress: () => run(() => discardVoiceTake(id, { removeLocalCopy: true })) },
     ]);
   } else run(() => discardVoiceTake(id));
 }
@@ -55,7 +55,7 @@ export default function VoiceTakeControls({ recording, take, onReturn, storageEr
         : unknown && take?.receiptAbsent ? <VoiceControlButton label="Send recording again" onPress={() => run(() => voiceDelivery.sendAgain(id))}>Send again</VoiceControlButton>
         : unknown ? <VoiceControlButton label="Check recording delivery again" onPress={() => run(() => voiceDelivery.checkAgain(id))}>Check again</VoiceControlButton>
         : primaryControls && take && (['failed','auth_needed','origin_unavailable','not_landed'].includes(take.status) || !!storageError) ? <VoiceControlButton label="Retry recording delivery" onPress={() => run(() => voiceDelivery.retry(id))}>Retry</VoiceControlButton> : null}
-      {primaryControls || take?.manifest.dispatchIntent || take?.manifest.serverMandate && take.status === 'checking' ? <VoiceControlButton label={take?.manifest.dispatchIntent ? 'Remove local recording copy' : 'Discard recording'} onPress={discard}>{take?.manifest.dispatchIntent ? 'Remove local copy' : 'Discard'}</VoiceControlButton> : null}
+      {primaryControls || take?.manifest.dispatchIntent || take?.manifest.serverMandate && take.status === 'checking' ? <VoiceControlButton label="Discard" onPress={discard}>Discard</VoiceControlButton> : null}
     </View>
   </View>;
 }

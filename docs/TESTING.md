@@ -362,7 +362,9 @@ Agent chats always use ordinary Send. A busy provider owns queueing; the app
 sends the original input once and never holds it until idle. Sending remains
 until a matching receipt or USER processing proof arrives. A positive provider
 queue receipt shows Queued and offers Send now on that row. Send now issues
-one generation-fenced interrupt, without resending text or attachments. Stop
+one generation-fenced interrupt, without resending text or attachments, and
+shows no notice: while the request is pending the rows it covers read Sending,
+and a refused or failed request returns them to Queued. Stop
 shares that budget while provider-owned queued rows remain pending. An
 unconfirmed interrupt preserves Queued; only an explicit failure permits a
 user-requested retry. Composite and question sends retain their own routes.
@@ -558,8 +560,9 @@ init. An acknowledged mandate finishes on the daemon after upload. While the app
 is enabled, `server_owned` polls operation/receipt evidence; only landed proof
 removes retained assets. A terminal mandate failure permits the ordinary client
 path with the same identity; only `not_landed` permits request rotation. An
-in-flight cancel keeps the local unit in Checking delivery. Offline Remove local
-copy warns that the server may still send it.
+in-flight cancel keeps the local unit in Checking delivery. Offline delete
+warns that the server may still send it. An in-flight image row offers only an
+icon-only close control; `tests/noLocalCopyWording.test.ts` keeps the old wording out.
 
 The Jest transport fixture replaces the daemon peer and filesystem/native
 boundaries. It does not prove suspension, native recording, a physical phone,

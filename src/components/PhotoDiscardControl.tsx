@@ -1,11 +1,14 @@
 import React, { useSyncExternalStore } from 'react';
-import { Alert } from 'react-native';
+import { Alert, View, type StyleProp, type ViewStyle } from 'react-native';
 import { outboxStore } from '../services/outboxStore';
 import { discardPhotoOutbox, voiceTransportSnapshot } from '../services/pentacleStream';
-import { VoiceControlButton } from './voice/VoiceTakeControls';
+import { SendDiscardButton } from './SendStatusRow';
 
-/** Reuse the retained-take Remove control and its cancel-first confirmation. */
-export default function PhotoDiscardControl({ optimisticId }: { optimisticId: string }) {
+/**
+ * Icon-only close control for an in-flight image send, with the cancel-first confirmation.
+ * Sits inline on the row's status line, or on its own `ownLine` when the row has none.
+ */
+export default function PhotoDiscardControl({ optimisticId, ownLine }: { optimisticId: string; ownLine?: StyleProp<ViewStyle> }) {
   const snapshot = useSyncExternalStore(outboxStore.subscribe, outboxStore.snapshot);
   const entry = snapshot.entries.find(v => v.kind === 'photo' &&
     (v.frame.optimistic_id ?? v.frame.msg_id) === optimisticId);
@@ -26,9 +29,10 @@ export default function PhotoDiscardControl({ optimisticId }: { optimisticId: st
       Alert.alert('Pentacle', error instanceof Error ? error.message : String(error));
     }
   };
-  const confirm = () => Alert.alert('Remove local copy?', 'This message is already on the server and may still be sent.', [
+  const confirm = () => Alert.alert('Delete this message?', 'It may already have been sent.', [
     { text: 'Keep', style: 'cancel' },
-    { text: 'Remove local copy', style: 'destructive', onPress: () => { void remove(true); } },
+    { text: 'Delete', style: 'destructive', onPress: () => { void remove(true); } },
   ]);
-  return <VoiceControlButton label="Remove local copy" testID="photo-discard" onPress={() => { void remove(); }}>Remove local copy</VoiceControlButton>;
+  const button = <SendDiscardButton testID="photo-discard" onPress={() => { void remove(); }} />;
+  return ownLine ? <View style={ownLine}>{button}</View> : button;
 }
