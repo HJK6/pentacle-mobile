@@ -41,9 +41,16 @@ import { questionCardStore, laneQuestionCardStore, useQuestionCardField, useQues
 import { sendableKeys, submitDeckAnswers } from './submitDeckAnswers';
 import VoiceAnswerBar, { VoicePageLabel } from './voice/VoiceAnswerBar';
 import { useVoiceAnswers, type RemovalGuardNavigation } from './voice/useVoiceAnswers';
+import TypedCardBody from './typed/TypedCardBody';
+import TypedFooter from './typed/TypedFooter';
+import { KindIcon } from './typed/TypedIcons';
+import { typedCardOf } from './typed/typedAnswer';
+import type { LaterState } from './typed/LaterChips';
+import { designDashboardHref } from '../../features/dashboards/designEmbed';
 
 const TOAST_MS = 2200;
 const FALLBACK_ERROR = 'Question answer could not be submitted.';
+const KIND_NAMES: Record<string, string> = { approval: 'Approval', decision: 'Decision', action: 'Action', input: 'Input', check: 'Check', review: 'Review' };
 
 type LegacyError = { actionId: string; streamId: string; title: string };
 
@@ -190,14 +197,17 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
   };
 
   const scrollRef = useRef<ScrollView>(null);
-  const answeredKeys = flow.answered;
+  // A typed card is sent from its own footer, one card at a time: it never takes part in a
+  // send-all, and an untouched recommendation on it is never sent from another card.
+  const typedKeys = useMemo(() => new Set(deck.filter((entry) => typedCardOf(entry.question)).map((entry) => entry.key)), [deck]);
+  const answeredKeys = useMemo(() => new Set([...flow.answered].filter((key) => !typedKeys.has(key))), [flow.answered, typedKeys]);
   const sendable = useMemo(() => sendableKeys(deck, answeredKeys), [deck, answeredKeys]);
   const total = deck.length;
   const sendCount = sendable.size;
   // T11/T13 follow "any page answered"; k counts only what can be sent now (a multi-item legacy
   // action is sendable once all of its items are answered).
   const anyAnswered = deck.some((entry) => !entry.locked && answeredKeys.has(entry.key));
-  const allDone = flow.allAnswered;
+  const allDone = deck.every((entry) => entry.locked || typedKeys.has(entry.key) || answeredKeys.has(entry.key));
   const isLast = index === total - 1;
 
   const close = () => embedded ? cardStore.hide() : router.back();
@@ -213,9 +223,10 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
     navigation,
   });
 
-  const submit = async (skip = false) => {
-    if (sending || sendingRef.current || (skip ? !current?.questionId || current.locked || current.action.kind !== 'durable' : sendCount === 0)) return;
-    const selectedKeys = skip && current ? new Set([current.key]) : sendable;
+  // `only` is the answer of the current typed card, sent alone.
+  const submit = async (skip = false, only?: MobileQuestionAnswer) => {
+    if (sending || sendingRef.current || (skip || only ? !current?.questionId || current.locked || current.action.kind !== 'durable' : sendCount === 0)) return;
+    const selectedKeys = (skip || only) && current ? new Set([current.key]) : sendable;
     sendingRef.current = true;
     setSending(true);
     setInFlight({ snapshot: deck, pinned: new Set(selectedKeys) });
@@ -226,7 +237,7 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
     });
     const snapshot = deck;
     const answers = new Map<string, MobileQuestionAnswer>();
-    flowEntries.forEach((entry) => { if (selectedKeys.has(entry.key)) answers.set(entry.key, skip ? { text: QUESTION_SKIP_TEXT } : flow.answerFor(entry)); });
+    flowEntries.forEach((entry) => { if (selectedKeys.has(entry.key)) answers.set(entry.key, skip ? { text: QUESTION_SKIP_TEXT } : only ?? flow.answerFor(entry)); });
     try {
       const result = await submitDeckAnswers({ actions, deck: snapshot, answers });
       if (!embedded && !mounted.current) return;
@@ -283,6 +294,46 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
   useEffect(() => {
     if (embedded && deck.length === 0 && !sending && !inFlight && !outcome && legacyErrors.length === 0) cardStore.hide();
   }, [embedded, deck.length, sending, inFlight, outcome, legacyErrors.length]);
+
+  // Typed card plumbing for the current page: Later (snooze), the review's answer in flight and its Design hand-off.
+  const [laterBusy, setLaterBusy] = useState(false);
+  const [laterError, setLaterError] = useState('');
+  const [reviewAnswered, setReviewAnswered] = useState<{ key: string; kind: 'approve' | 'feedback' } | null>(null);
+  const laterRef = useRef(false);
+  useEffect(() => { setLaterBusy(false); setLaterError(''); laterRef.current = false; }, [current?.key]);
+  const snoozeCurrent = async (at: Date) => {
+    if (!current?.questionId || laterRef.current) return;
+    laterRef.current = true;
+    setLaterBusy(true);
+    setLaterError('');
+    try {
+      // Later sends the snooze and nothing else: no selection, no text.
+      await actions.snoozePrompt(current.questionId, at.toISOString());
+    } catch (failure) {
+      setLaterError(failure instanceof Error && failure.message ? failure.message : 'Could not snooze this question.');
+    } finally {
+      laterRef.current = false;
+      if (mounted.current) setLaterBusy(false);
+    }
+  };
+  const later: LaterState = { now: () => new Date(), busy: laterBusy, error: laterError, onChoose: (at) => { void snoozeCurrent(at); } };
+  const sendTyped = async (answer: MobileQuestionAnswer, kind?: 'approve' | 'feedback') => {
+    if (!current) return;
+    if (kind) setReviewAnswered({ key: current.key, kind });
+    await submit(false, answer);
+    if (mounted.current || embedded) setReviewAnswered(null);
+  };
+  const refreshCurrent = async () => {
+    if (!current) return undefined;
+    const id = current.action.id;
+    const rows = await actions.listNotifications({ notificationIds: [id] });
+    const row = rows?.find((notification: { notification_id: string }) => notification.notification_id === id) as
+      { question?: { card?: { design?: { current?: boolean | null } }; questions?: { card?: { design?: { current?: boolean | null } } }[] } } | undefined;
+    const question = row?.question;
+    const item = question?.questions?.[current.question.index] ?? question;
+    const read = item?.card?.design?.current;
+    return read === true || read === false || read === null ? read : undefined;
+  };
 
   const topPad = embedded ? 12 : Math.max(insets.top, 12) + 8;
   const legacyBanner = legacyErrors.length > 0 ? (
@@ -363,6 +414,8 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
 
   const accent = current.accent;
   const entry = flowEntries[index];
+  const typedCard = typedCardOf(current.question);
+  const sourceText = current.isAssistant ? assistant.name : `${current.machineLabel} · ${current.sessionTitle}`;
   const error = itemErrors[current.key];
   const outlineSubmit = !(allDone || isLast);
   const voicePageState = voice.pageState(current.key);
@@ -373,11 +426,19 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
         <QuestionSourceMark streamId={current.streamId} isAssistant={current.isAssistant} assistantSigil={assistant.sigilKind} machineName={current.machineName} accent={accent} size={32} />
         <View style={styles.headerCopy}>
           <View style={styles.titleRow}>
-            <Text testID="questions-counter" numberOfLines={1} style={[styles.counter, { color: accent }, { flexShrink: 1 }]}>{`QUESTION ${index + 1} / ${total}`}</Text>
+            {typedCard ? (
+              <View testID="questions-kind" style={styles.kindLine}>
+                <KindIcon kind={typedCard.kind} subkind={typedCard.subkind} color={accent} />
+                <Text testID="questions-counter" numberOfLines={1} style={[styles.counter, { color: accent }, { flexShrink: 1 }]}>
+                  {[KIND_NAMES[typedCard.kind], typedCard.kind === 'review' ? 'Design' : typedCard.subkind ? typedCard.subkind[0].toUpperCase() + typedCard.subkind.slice(1) : '']
+                    .filter(Boolean).join(' · ').toUpperCase()}
+                </Text>
+              </View>
+            ) : <Text testID="questions-counter" numberOfLines={1} style={[styles.counter, { color: accent }, { flexShrink: 1 }]}>{`QUESTION ${index + 1} / ${total}`}</Text>}
             <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View>
           </View>
           <Text testID="questions-subtitle" numberOfLines={1} style={styles.subtitle}>
-            {current.isAssistant ? assistant.name : `${current.machineLabel} · ${current.sessionTitle}`}
+            {typedCard?.kind === 'review' && typedCard.design ? `${sourceText} · ${typedCard.design.label}` : sourceText}
           </Text>
         </View>
         {embedded || current.isAssistant ? null : (
@@ -403,6 +464,29 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
             nestedScrollEnabled
             keyboardShouldPersistTaps="handled"
           >
+            {typedCard ? (
+              <TypedCardBody
+                question={current.question}
+                draft={flow.draftFor(current.key)}
+                hasDraft={flow.hasDraft(current.key)}
+                accent={accent}
+                disabled={current.locked || sending}
+                onChange={(draft) => flow.setDraft(current.key, draft)}
+                onInputFocus={() => requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }))}
+                onSendAnswer={(answer) => { void sendTyped(answer); }}
+                later={later}
+                review={{
+                  draft: flow.draftFor(current.key),
+                  onChange: (draft) => flow.setDraft(current.key, draft),
+                  questionId: current.questionId ?? current.key,
+                  openDesign: (target) => router.push(designDashboardHref(target)),
+                  refreshCurrent,
+                  source: sourceText,
+                  result: reviewAnswered?.key === current.key ? reviewAnswered.kind === 'approve' ? 'approved' : 'feedback' : null,
+                }}
+                testPrefix="questions"
+              />
+            ) : (
             <MobileQuestionOne
               entry={entry}
               draft={flow.draftFor(current.key)}
@@ -412,6 +496,7 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
               onInputFocus={() => requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }))}
               testPrefix="questions"
             />
+            )}
             {error ? <Text testID="questions-item-error" style={styles.warning}>{error}</Text> : null}
             {voicePageState ? <VoicePageLabel state={voicePageState} /> : null}
             {!embedded ? <LaterQuestionGroup /> : null}
@@ -426,69 +511,99 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
       ) : null}
       <View ref={footerRef} onLayout={measureFooter} style={[styles.footer, { borderTopColor: `${accent}22`, paddingBottom: embedded ? 14 : 26 + insets.bottom }]}>
         {voiceBar}
-        <DeckDots entries={deck} activeIndex={index} answered={answeredKeys} onChange={(next) => setPageKey(deck[next]?.key ?? null)} />
+        {typedCard && total === 1 ? null : <DeckDots entries={deck} activeIndex={index} answered={answeredKeys} onChange={(next) => setPageKey(deck[next]?.key ?? null)} />}
+        {typedCard ? (
+          <>
+            {total > 1 ? (
+              <View style={styles.typedNav}>
+                <Pressable testID="questions-back" accessibilityRole="button" accessibilityLabel="Back" disabled={index === 0}
+                  onPress={() => setPageKey(deck[index - 1].key)} style={[styles.typedNavButton, index === 0 && styles.sending]}>
+                  <Chevron color={accent} flip />
+                </Pressable>
+                <Text testID="questions-typed-position" style={styles.typedPosition}>{`${index + 1} / ${total}`}</Text>
+                <Pressable testID="questions-next" accessibilityRole="button" accessibilityLabel="Next" disabled={isLast}
+                  onPress={() => setPageKey(deck[index + 1].key)} style={[styles.typedNavButton, isLast && styles.sending]}>
+                  <Chevron color={accent} />
+                </Pressable>
+              </View>
+            ) : null}
+            <TypedFooter
+              question={current.question}
+              draft={flow.draftFor(current.key)}
+              hasDraft={flow.hasDraft(current.key)}
+              accent={accent}
+              sending={sending}
+              answered={reviewAnswered?.key === current.key}
+              canSkip={!!current.questionId && !current.locked && current.action.kind === 'durable'}
+              onSkip={() => { void submit(true); }}
+              onSend={(answer, kind) => { void sendTyped(answer, kind); }}
+              onChange={(draft) => flow.setDraft(current.key, draft)}
+            />
+          </>
+        ) : (
         <View style={styles.actions}>
-          {current.questionId && current.action.kind === 'durable' && questionSnoozeSupported(current.question) && !current.locked
-            ? <QuestionLaterAction key={current.key} questionId={current.questionId}
-              title={current.question.header || current.action.model.notification.title} accent={accent} disabled={sending} /> : null}
-          {current?.questionId && current.action.kind === 'durable' && !current.locked ? <Pressable
-            testID="questions-skip" accessibilityRole="button" accessibilityState={{ disabled: sending }} disabled={sending}
-            onPress={() => { void submit(true); }} style={[styles.navButton, { borderColor: `${accent}55` }]}>
-            <Text style={[styles.navText, { color: accent }]}>Skip</Text>
-          </Pressable> : null}
-          {index > 0 ? (
-            <Pressable
-              testID="questions-back"
-              accessibilityRole="button"
-              accessibilityLabel="Back"
-              onPress={() => setPageKey(deck[index - 1].key)}
-              style={[styles.navButton, styles.backButton, { borderColor: `${accent}55` }]}
-            >
-              <Chevron color={accent} flip />
-            </Pressable>
-          ) : null}
-          {anyAnswered ? (
-            <Pressable
-              testID="questions-submit"
-              accessibilityRole="button"
-              accessibilityState={{ disabled: sending || sendCount === 0 }}
-              disabled={sending || sendCount === 0}
-              onPress={() => { void submit(); }}
-              style={[
-                styles.navButton,
-                (allDone || isLast) && styles.grow,
-                { borderColor: accent, backgroundColor: outlineSubmit ? 'transparent' : accent },
-                (sending || sendCount === 0) && styles.sending,
-              ]}
-            >
-              <Text testID="questions-submit-label" style={[styles.navText, { color: outlineSubmit ? accent : Tokens.palette.ink }]}>
-                {sending ? 'Sending' : (allDone ? 'Send all answers' : `Submit ${sendCount} of ${total}`)}
-              </Text>
-            </Pressable>
-          ) : null}
-          {!isLast ? (
-            <Pressable
-              testID="questions-next"
-              accessibilityRole="button"
-              onPress={() => setPageKey(deck[index + 1].key)}
-              style={[styles.navButton, styles.grow, { borderColor: accent, backgroundColor: allDone ? 'transparent' : accent }]}
-            >
-              <Text style={[styles.navText, { color: allDone ? accent : Tokens.palette.ink }]}>Next</Text>
-              <Chevron color={allDone ? accent : Tokens.palette.ink} />
-            </Pressable>
-          ) : null}
-          {isLast && !anyAnswered ? (
-            <Pressable
-              testID="questions-unanswered"
-              accessibilityRole="button"
-              accessibilityState={{ disabled: true }}
-              disabled
-              style={[styles.navButton, styles.grow, styles.unanswered]}
-            >
-              <Text testID="questions-unanswered-label" style={[styles.navText, { color: Tokens.palette.dim }]}>{`${total} unanswered`}</Text>
-            </Pressable>
-          ) : null}
-        </View>
+            {current.questionId && current.action.kind === 'durable' && questionSnoozeSupported(current.question) && !current.locked
+              ? <QuestionLaterAction key={current.key} questionId={current.questionId}
+                title={current.question.header || current.action.model.notification.title} accent={accent} disabled={sending} /> : null}
+            {current?.questionId && current.action.kind === 'durable' && !current.locked ? <Pressable
+              testID="questions-skip" accessibilityRole="button" accessibilityState={{ disabled: sending }} disabled={sending}
+              onPress={() => { void submit(true); }} style={[styles.navButton, { borderColor: `${accent}55` }]}>
+              <Text style={[styles.navText, { color: accent }]}>Skip</Text>
+            </Pressable> : null}
+            {index > 0 ? (
+              <Pressable
+                testID="questions-back"
+                accessibilityRole="button"
+                accessibilityLabel="Back"
+                onPress={() => setPageKey(deck[index - 1].key)}
+                style={[styles.navButton, styles.backButton, { borderColor: `${accent}55` }]}
+              >
+                <Chevron color={accent} flip />
+              </Pressable>
+            ) : null}
+            {anyAnswered ? (
+              <Pressable
+                testID="questions-submit"
+                accessibilityRole="button"
+                accessibilityState={{ disabled: sending || sendCount === 0 }}
+                disabled={sending || sendCount === 0}
+                onPress={() => { void submit(); }}
+                style={[
+                  styles.navButton,
+                  (allDone || isLast) && styles.grow,
+                  { borderColor: accent, backgroundColor: outlineSubmit ? 'transparent' : accent },
+                  (sending || sendCount === 0) && styles.sending,
+                ]}
+              >
+                <Text testID="questions-submit-label" style={[styles.navText, { color: outlineSubmit ? accent : Tokens.palette.ink }]}>
+                  {sending ? 'Sending' : (allDone ? 'Send all answers' : `Submit ${sendCount} of ${total}`)}
+                </Text>
+              </Pressable>
+            ) : null}
+            {!isLast ? (
+              <Pressable
+                testID="questions-next"
+                accessibilityRole="button"
+                onPress={() => setPageKey(deck[index + 1].key)}
+                style={[styles.navButton, styles.grow, { borderColor: accent, backgroundColor: allDone ? 'transparent' : accent }]}
+              >
+                <Text style={[styles.navText, { color: allDone ? accent : Tokens.palette.ink }]}>Next</Text>
+                <Chevron color={allDone ? accent : Tokens.palette.ink} />
+              </Pressable>
+            ) : null}
+            {isLast && !anyAnswered ? (
+              <Pressable
+                testID="questions-unanswered"
+                accessibilityRole="button"
+                accessibilityState={{ disabled: true }}
+                disabled
+                style={[styles.navButton, styles.grow, styles.unanswered]}
+              >
+                <Text testID="questions-unanswered-label" style={[styles.navText, { color: Tokens.palette.dim }]}>{`${total} unanswered`}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        )}
       </View>
     </Animated.View>
   );
@@ -499,6 +614,10 @@ const styles = themedStyles(() => ({
   cardBody: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },
   cardScroll: { maxHeight: 330 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  kindLine: { flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 1 },
+  typedNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  typedNavButton: { width: 40, height: 30, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4 },
+  typedPosition: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 11, letterSpacing: 1 },
   root: { flex: 1, backgroundColor: Tokens.palette.ink },
   header: { paddingHorizontal: 16, paddingBottom: 13, borderBottomWidth: 1, flexDirection: 'row', alignItems: 'center', gap: 10, zIndex: 1 },
   headerCopy: { flex: 1, minWidth: 0, gap: 1 },

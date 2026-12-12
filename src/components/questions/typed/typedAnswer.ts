@@ -140,3 +140,9 @@ export function laterChips(now: Date): LaterChip[] {
 }
 
 export const isTextBlock = (block: PentacleQuestionCardBlock): block is Extract<PentacleQuestionCardBlock, { type: 'text' }> => block.type === 'text';
+
+// A footer or chip option pressed on its own: that option is selected by the press, and what is
+// typed in the card's field goes with it as a note.
+export function optionAnswer(question: MobileQuestionItem, draft: MobileQuestionDraft, index: number, withNote: boolean): MobileQuestionAnswer {
+  return serializeTypedAnswer(question, { ...draft, selectedIndices: [index], text: '', note: withNote ? draft.note : '' }, true);
+}
