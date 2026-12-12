@@ -78,7 +78,8 @@ content row is present.
 - `growth` for later transcript growth at the bottom, using one animation frame.
 
 Reset the previous length when `streamId` changes and assign it exactly once
-per planning pass. Composer focus may issue one explicit animation-frame scroll.
+per planning pass. Composer focus and keyboard show never move the transcript; Send
+and the jump arrow scroll to the bottom.
 
 ## Composer policy
 
