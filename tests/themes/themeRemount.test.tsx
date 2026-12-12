@@ -8,6 +8,8 @@ import { Tokens } from '../../constants/Colors';
 import { setDraft, useComposerDraft } from '../../src/services/composerDrafts';
 import { __resetUserPreferencesForTests, setUserPreference } from '../../src/services/userPreferences';
 
+jest.mock('expo-status-bar', () => ({ setStatusBarStyle: jest.fn() }));
+
 const testTheme: ThemeDefinition = {
   ...cosmic,
   name: 'remount-test',
@@ -112,4 +114,24 @@ test('a theme switch made on Settings keeps the user there, keeps back navigatio
 
   expect(backToChat()).toEqual(['/', '/pentacle/session/abc']);
   expect(screen.getByTestId('chat-draft').props.value).toBe('half-written reply');
+});
+
+test('the boundary sets the system colour scheme and status bar style from the theme', async () => {
+  const { Appearance } = jest.requireActual('react-native') as typeof import('react-native');
+  const style = (require('expo-status-bar') as typeof import('expo-status-bar')).setStatusBarStyle as jest.Mock;
+  const scheme = jest.spyOn(Appearance, 'setColorScheme').mockImplementation(() => undefined);
+  try {
+    renderApp();
+    expect(scheme).toHaveBeenLastCalledWith('dark');
+    expect(style).toHaveBeenLastCalledWith('light');
+
+    await act(async () => {
+      await setUserPreference('theme', 'light');
+    });
+
+    expect(scheme).toHaveBeenLastCalledWith('light');
+    expect(style).toHaveBeenLastCalledWith('dark');
+  } finally {
+    scheme.mockRestore();
+  }
 });
