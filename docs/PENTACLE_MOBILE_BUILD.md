@@ -147,7 +147,8 @@ would install without the gate.
 **Release stamp.** A production build whose check passed carries
 `extra.release = { source_sha, config_sha256, dirty }` (hashes only) in
 `<App>.app/EXConstants.bundle/app.config`. `dirty` is true when the tree had uncommitted
-changes or no commit.
+changes or no commit. The generated native folders `ios/` and `android/` are excluded, because
+`expo prebuild --clean` rewrites them from `app.config.ts` and the config plugins on every build.
 
 **Build route.** Device releases build with `xcodebuild` directly, with the check and stamp
 active through the environment:

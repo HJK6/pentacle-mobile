@@ -22,7 +22,7 @@ const EXPECTED_PINS = {
   'scripts/gate-host-health.cjs': '58c84599dd4586270730af4c4d297e1fb62bd8823e6e8852ea9fe6abd16da740',
   'scripts/gate-process-cpu.py': '6028f1ee162a0b881fe046caa5c06960aa23384807772b7f5b7c1f89d658d1cf',
   'scripts/owned-process.cjs': '9f0a45f47395af5b6de954e9b787f339b3067be6a5ebffd634075a03690818db',
-  'scripts/prod-build.cjs': '307c8c69a16954a2476e0fd16d80a2bcc4c2572fd1c290fe26be5a58eabe73a5',
+  'scripts/prod-build.cjs': '3d21d08ab5f084e37c9926d24fd0dc942405f94653c693bce1aabb68246ed29f',
   'scripts/report-viewer-sim-e2e.cjs': '39173856affcd35fcadb20ac10d240456506cd11c732e88970f5f2b43efc5fdd',
   'scripts/report-viewer-sim-e2e.test.cjs': '1a64cd821062084bdc8519fe29160191de3785a440e7fed410c9a5414e05871b',
   'scripts/reset-simulator-app.cjs': '9b41a6acaba3fe27f319a89f4d7824a4e221c764efd657fa77e33bcb089284f5',

@@ -413,7 +413,9 @@ function releaseSourceState(projectRoot) {
   const head = git(['rev-parse', '--verify', 'HEAD']);
   const sourceSha = head.status === 0 ? String(head.stdout).trim() : '';
   if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sourceSha)) return { source_sha: null, dirty: true };
-  const status = git(['status', '--porcelain']);
+  // ios/ and android/ are prebuild output (generated native folders in .gitignore);
+  // `expo prebuild --clean` rewrites the two force-tracked ios files on every release.
+  const status = git(['status', '--porcelain', '--', '.', ':(exclude)ios', ':(exclude)android']);
   return { source_sha: sourceSha, dirty: status.status !== 0 || String(status.stdout).trim() !== '' };
 }
 
