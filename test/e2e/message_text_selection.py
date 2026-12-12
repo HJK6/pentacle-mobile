@@ -5,6 +5,7 @@ This never allocates, boots, resets or reaps a simulator/companion. The storage
 owner supplies its existing direct-input context and releases it after this exits.
 """
 import argparse
+import difflib
 import hashlib
 import json
 import os
@@ -19,8 +20,22 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# Synthetic fixture texts from src/harness/screenshotFixtures.ts (session:text_selection).
+CROSS_PARAGRAPH = "Garnet paragraph opens with cobalt words before the list."
+CROSS_BULLETS = ("First bullet keeps plain words", "Second bullet holds topaz detail")
+# Blocks join with a newline; list items keep their shown marker and a tab.
+CROSS_EXPECTED = "cobalt words before the list.\n\u25e6\tFirst bullet keeps plain words\n\u25e6\tSecond bullet holds topaz"
+STREAM_PARAGRAPH = "Quartz streaming paragraph keeps jasper selected."
+STREAM_APPENDED = "Appended bullet arrives later"
+LOOK_ANCHORS = ("Harbor", "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot")
+LOOK_THEMES = ("cosmic", "dark", "light")
+# Some simulators expose plain native text only as per-line StaticText without the
+# view identifier; user bubbles then sit right of this x and assistant text left of it.
+USER_SIDE_MIN_X = 60
 
 SWIFT_VISION = r"""
 import Foundation
@@ -203,13 +218,25 @@ class Journey:
         args = ["ui", "tap"]
         if duration is not None:
             args += ["--duration", str(duration)]
-        self.idb(*args, str(round(x, 2)), str(round(y, 2)))
+        # idb takes whole points.
+        self.idb(*args, str(round(x)), str(round(y)))
 
     def swipe(self, x1, y1, x2, y2):
-        self.idb("ui", "swipe", "--duration", "1", *[str(round(n, 2)) for n in (x1, y1, x2, y2)])
+        self.idb("ui", "swipe", "--duration", "1", *[str(round(n)) for n in (x1, y1, x2, y2)])
 
     def find(self, rows, text):
-        return [row for row in rows if text in self.label(row) and self.frame(row)[2] > 0]
+        text = unicodedata.normalize("NFC", text)
+        return [row for row in rows if text in unicodedata.normalize("NFC", self.label(row)) and self.frame(row)[2] > 0]
+
+    def text_frame(self, rows, text, role=None):
+        # The union of the per-line frames of a text, or its one surface frame.
+        boxes = []
+        for line in text.split("\n"):
+            matches = self.locate(rows, line, role)
+            require(bool(matches), "PRODUCT_FAIL", f"fixture_line_not_visible:{role}:{line}")
+            boxes.append(self.frame(matches[0]))
+        x, y = min(box[0] for box in boxes), min(box[1] for box in boxes)
+        return x, y, max(box[0]+box[2] for box in boxes) - x, max(box[1]+box[3] for box in boxes) - y
 
     def copy_menu(self, name):
         rows = self.ax(name + "-menu")
@@ -246,46 +273,64 @@ class Journey:
         shot = self.screenshot(name)
         return rows, self.vision(shot, rows)
 
+    def locate(self, rows, text, role=None):
+        matches = self.find(rows, text)
+        if role is not None:
+            identified = [row for row in matches if str(row.get("AXUniqueId") or row.get("identifier") or "").startswith("message-text-")]
+            if identified:
+                matches = [row for row in identified if ("user-body" in str(row.get("AXUniqueId") or row.get("identifier"))) == (role == "USER")]
+            else:
+                # Per-line text without identifiers: the transcript side tells the roles apart,
+                # and the selection event later names the native view.
+                matches = [row for row in matches if (self.frame(row)[0] >= USER_SIDE_MIN_X) == (role == "USER")]
+        return [row for row in matches if self.frame(row)[1] > 60 and self.frame(row)[3] > 0]
+
     def seek(self, text, role=None):
         # One bounded pass in each direction; no reset/boot or hidden state injection.
         for direction in (1, -1):
             for attempt in range(7):
                 rows = self.ax(f"seek-{len(self.commands)}")
-                matches = self.find(rows, text)
-                if role is not None:
-                    identified = [row for row in matches if str(row.get("AXUniqueId") or row.get("identifier") or "").startswith("message-text-")]
-                    if identified:
-                        matches = [row for row in identified if ("user-body" in str(row.get("AXUniqueId") or row.get("identifier"))) == (role == "USER")]
-                    elif self.args.baseline:
-                        users = [row for row in matches if str(row.get("AXUniqueId") or "").startswith("message-bubble-")]
-                        if role == "USER":
-                            matches = users
-                        else:
-                            def inside_user(row):
-                                x,y,w,h = self.frame(row)
-                                return any(ux-1 <= x and uy-1 <= y and x+w <= ux+uw+1 and y+h <= uy+uh+1
-                                           for ux,uy,uw,uh in map(self.frame,users))
-                            matches = [row for row in matches if not inside_user(row)]
-                    else:
-                        matches = []
-                matches = [row for row in matches if self.frame(row)[1] > 60 and self.frame(row)[3] > 0]
+                matches = self.locate(rows, text, role)
                 if matches:
-                    return matches[0]
+                    return self.settle(text, role, rows, matches[0])
                 frames = [self.frame(row) for row in rows if self.frame(row)[0:2] == (0, 0)]
                 require(bool(frames), "HARNESS_ERROR", "no_screen_for_scroll")
                 _, _, width, height = max(frames, key=lambda f: f[2] * f[3])
                 self.swipe(width / 2, height * (0.3 if direction == 1 else 0.7), width / 2, height * (0.7 if direction == 1 else 0.3))
         raise JourneyError("PRODUCT_FAIL", f"fixture_surface_not_visible:{role}:{text}")
 
+    def settle(self, text, role, rows, row):
+        # Move a found row into the upper middle of the transcript, clear of the composer
+        # and the new-messages pill, which cover rows that the AX tree still lists.
+        for attempt in range(3):
+            screens = [self.frame(item) for item in rows if self.frame(item)[0:2] == (0, 0)]
+            require(bool(screens), "HARNESS_ERROR", "no_screen_for_scroll")
+            _, _, width, height = max(screens, key=lambda f: f[2] * f[3])
+            y = self.frame(row)[1]
+            if height * 0.2 <= y <= height * 0.45:
+                return row
+            shift = max(-height * 0.3, min(height * 0.3, y - height * 0.3))
+            self.swipe(width / 2, height * 0.5, width / 2, height * 0.5 - shift)
+            time.sleep(0.5)
+            rows = self.ax(f"settle-{len(self.commands)}")
+            matches = self.locate(rows, text, role)
+            require(bool(matches), "HARNESS_ERROR", f"settle_lost_surface:{text}")
+            row = matches[0]
+        return row
+
     def word_box(self, vision, word, frame):
         x, y, w, h = frame
-        matches = [item["box"] for item in vision["words"] if item["text"].strip(".,:;") == word
-                   and x - 2 <= item["box"][0] <= x + w + 2
-                   and y - 2 <= item["box"][1] <= y + h + 2]
+        inside = [item for item in vision["words"] if x - 2 <= item["box"][0] <= x + w + 2 and y - 2 <= item["box"][1] <= y + h + 2]
+        matches = [item["box"] for item in inside if item["text"].strip(".,:;") == word]
+        if not matches:
+            # OCR misreads a letter now and then ("cabalt"); take the one close reading.
+            close = [item["box"] for item in inside
+                     if difflib.SequenceMatcher(None, item["text"].strip(".,:;").lower(), word.lower()).ratio() >= 0.8]
+            matches = close
         require(len(matches) == 1, "HARNESS_ERROR", f"OCR_word_not_unique_in_surface:{word}")
         return matches[0]
 
-    def range_events(self):
+    def range_events(self, message="chat:message_selection_changed"):
         path = self.output / "native-log.log"
         events = []
         if not path.exists():
@@ -295,25 +340,30 @@ class Journey:
                 record = json.loads(line)
             except ValueError:
                 continue
-            message = record.get("eventMessage", "")
-            if "[TELEMETRY] " not in message or str(record.get("processID")) != str(self.owned_pid):
+            line_text = record.get("eventMessage", "")
+            if "[TELEMETRY] " not in line_text or str(record.get("processID")) != str(self.owned_pid):
                 continue
             try:
-                payload = json.loads(message.split("[TELEMETRY] ", 1)[1])
+                payload = json.loads(line_text.split("[TELEMETRY] ", 1)[1])
             except ValueError:
                 continue
             require(payload.get("message") != "chat:ws_open", "HARNESS_ERROR", "offline_fixture_opened_connection")
             if payload.get("message") == "chat:message_selection_font_error":
                 raise JourneyError("PRODUCT_FAIL", "native_font_alias_unresolved")
-            if payload.get("message") == "chat:message_selection_changed":
+            if payload.get("message") == message:
                 events.append(payload["data"])
         return events
 
+    @staticmethod
+    def event_identity(event):
+        return f"{event.get('row_id')}:{event.get('block_id')}"
+
     def require_range(self, start, end, identity, after_index):
-        for _ in range(15):
+        # The native log file is written in buffered chunks, so an event can land seconds late.
+        for _ in range(100):
             events = self.range_events()
             matching = [event for event in events[after_index:] if event.get("start") == start and event.get("end") == end
-                        and event.get("length") == end-start and f"{event.get('row_id')}:{event.get('block_id')}" == identity]
+                        and event.get("length") == end-start and (not identity or f"{event.get('row_id')}:{event.get('block_id')}" == identity)]
             if matching:
                 return matching[-1]
             time.sleep(0.1)
@@ -328,15 +378,147 @@ class Journey:
         left = [box for box in nearby if abs(box[0] - x) < 15]
         trailing = [box for box in nearby if abs(box[0] - right) < 15]
         require(bool(left) and bool(trailing) and left[0] != trailing[-1], "PRODUCT_FAIL", "two_native_selection_handles_not_visible")
+        # Drag from the trailing stem level with the word: on this simulator a touch on the
+        # knob, which hangs below the text view, does not reach the selection handle.
         handle = trailing[-1]
-        return handle[0] + handle[2]/2, handle[1] + handle[3] - 2
+        return handle[0] + handle[2]/2, y + h/2
+
+    @staticmethod
+    def identity_of(row):
+        return str(row.get("AXUniqueId") or row.get("identifier") or "")
+
+    def cross_block_case(self):
+        # Long press in the paragraph, drag the trailing handle to the second bullet, Copy.
+        # Each end word is located in its own line frame; the native selection event
+        # names the view that holds the selection (the paragraph's view on unchanged
+        # product, the prose group's view after the change).
+        self.seek("holds topaz", "ASSIST")
+        self.seek("cobalt words", "ASSIST")
+        rows, before = self.capture("cross-block-before")
+        cobalt = self.word_box(before, "cobalt", self.text_frame(rows, "cobalt words", "ASSIST"))
+        topaz = self.word_box(before, "topaz", self.text_frame(rows, "holds topaz", "ASSIST"))
+        start = CROSS_PARAGRAPH.index("cobalt")
+        range_start = len(self.range_events())
+        self.sim("pbcopy", self.args.udid, input="F2_SENTINEL")
+        self.tap(cobalt[0]+cobalt[2]/2, cobalt[1]+cobalt[3]/2, duration=1)
+        time.sleep(0.3)
+        _, selected = self.capture("cross-block-word")
+        identity = self.event_identity(self.require_range(start, start+6, "", range_start))
+        hx, hy = self.two_handles(selected, cobalt)
+        range_start = len(self.range_events())
+        self.swipe(hx, hy, topaz[0]+topaz[2]+1, topaz[1]+topaz[3]/2)
+        time.sleep(0.3)
+        rows, after = self.capture("cross-block-expanded")
+        ranges = [event for event in self.range_events()[range_start:] if f"{event.get('row_id')}:{event.get('block_id')}" == identity]
+        if self.args.baseline:
+            try:
+                actual = self.copy_menu("cross-block-expanded")
+            except JourneyError as error:
+                if error.category != "PRODUCT_FAIL":
+                    raise
+                actual = self.sim("pbpaste", self.args.udid)
+            leaked = [word for word in ("bullet", "First", "Second", "topaz", "\t") if word in actual]
+            require(not leaked, "HARNESS_ERROR", "baseline_cross_block_selection_already_works_replan_required")
+            self.checks.append({"cross_block": "RED", "selection_view": identity, "expected_after_fix": CROSS_EXPECTED,
+                                "actual": actual, "bullet_text_in_clipboard": False, "last_range": ranges[-1] if ranges else None,
+                                "verdict": "PRODUCT_FAIL"})
+            return
+        # One view's range from the paragraph into the second bullet: one native view holds both.
+        self.require_range(start, start+len(CROSS_EXPECTED), identity, range_start)
+        require(start+len(CROSS_EXPECTED) > len(CROSS_PARAGRAPH), "PRODUCT_FAIL", "range_not_past_first_paragraph")
+        self.two_handles(after, cobalt, topaz)
+        actual = self.copy_menu("cross-block-expanded")
+        require(actual == CROSS_EXPECTED, "PRODUCT_FAIL", f"cross_block_clipboard:{actual!r}")
+        self.checks.append({"cross_block": "PASS", "selection_view": identity, "start": start, "end": start+len(CROSS_EXPECTED),
+                            "actual": actual, "verdict": "PASS"})
+
+    def streaming_case(self):
+        # The screenshot harness appends to this row once a selection is made in it.
+        self.seek("keeps jasper", "ASSIST")
+        rows, before = self.capture("streaming-before")
+        jasper = self.word_box(before, "jasper", self.text_frame(rows, "keeps jasper", "ASSIST"))
+        start = STREAM_PARAGRAPH.index("jasper")
+        appended_before = len(self.range_events("harness:selection_append_applied"))
+        range_start = len(self.range_events())
+        self.sim("pbcopy", self.args.udid, input="F2_SENTINEL")
+        self.tap(jasper[0]+jasper[2]/2, jasper[1]+jasper[3]/2, duration=1)
+        # The append can land before a capture finishes, so the logged range is the proof
+        # that the word was selected before it.
+        identity = self.event_identity(self.require_range(start, start+6, "", range_start))
+        for _ in range(150):
+            if len(self.range_events("harness:selection_append_applied")) > appended_before:
+                break
+            time.sleep(0.1)
+        require(len(self.range_events("harness:selection_append_applied")) > appended_before, "HARNESS_ERROR", "harness_append_not_applied")
+        time.sleep(1)
+        rows, after = self.capture("streaming-after-append")
+        require(any(STREAM_APPENDED in self.label(row) for row in rows), "HARNESS_ERROR", "appended_text_not_shown")
+        jasper = self.word_box(after, "jasper", self.text_frame(rows, "keeps jasper", "ASSIST"))
+        try:
+            self.two_handles(after, jasper)
+            kept = True
+        except JourneyError:
+            if not self.args.baseline:
+                raise
+            kept = False
+        if self.args.baseline:
+            self.checks.append({"streaming": "RECORDED", "selection_handles_after_append": kept})
+            return
+        # The edit menu may close when the text changes; a tap on the kept selection reopens it.
+        if not any((row.get("AXLabel") or row.get("label")) == "Copy" for row in rows):
+            self.tap(jasper[0]+jasper[2]/2, jasper[1]+jasper[3]/2)
+            time.sleep(0.5)
+        actual = self.copy_menu("streaming-after-append")
+        require(actual == "jasper", "PRODUCT_FAIL", f"streaming_clipboard:{actual!r}")
+        self.checks.append({"streaming": "PASS", "selection_view": identity, "actual": actual, "verdict": "PASS"})
+
+    def set_theme(self, theme):
+        self.sim("openurl", self.args.udid, "pentacle://settings")
+        chip = None
+        for attempt in range(20):
+            rows = self.ax(f"theme-{theme}-{len(self.commands)}")
+            chip = next((row for row in rows if self.identity_of(row) == f"appearance-{theme}" and self.frame(row)[2] > 0), None)
+            if chip:
+                break
+            time.sleep(0.2)
+        require(chip is not None, "HARNESS_ERROR", f"appearance_chip_missing:{theme}")
+        x, y, w, h = self.frame(chip)
+        self.tap(x+w/2, y+h/2)
+        time.sleep(0.5)
+        self.sim("openurl", self.args.udid, "pentacle://pentacle/session/hosta%3Aanalysis-sample")
+        time.sleep(1.5)
+
+    def look_case(self):
+        # Word positions of one anchor per block in each theme, for the before/after comparison.
+        looks = {}
+        for theme in LOOK_THEMES:
+            self.set_theme(theme)
+            self.seek("Harbor heading", "ASSIST")
+            for attempt in range(4):
+                rows, vision = self.capture(f"look-{theme}-{attempt}")
+                anchors = {word: [item["box"] for item in vision["words"] if item["text"].strip(".,:;") == word] for word in LOOK_ANCHORS}
+                if all(len(boxes) == 1 for boxes in anchors.values()):
+                    break
+                width, height = vision["screen_points"]
+                self.swipe(width/2, height*0.6, width/2, height*0.45)
+            require(all(len(boxes) == 1 for boxes in anchors.values()), "HARNESS_ERROR", f"look_anchor_not_unique:{theme}")
+            anchors = {word: boxes[0] for word, boxes in anchors.items()}
+            delta, echo = anchors["Delta"], anchors["Echo"]
+            wrapped = [item["box"] for item in vision["words"] if delta[1]+delta[3]+2 < item["box"][1] < echo[1]-2]
+            markers = {word: [item["text"], item["box"]] for word in ("Charlie", "Delta", "Echo", "Foxtrot") for item in vision["words"]
+                       if item["box"][0] < anchors[word][0]-2 and abs(item["box"][1]+item["box"][3]/2 - anchors[word][1]-anchors[word][3]/2) < 8}
+            looks[theme] = {"capture": f"look-{theme}-{attempt}.png", "anchors": anchors, "markers": markers,
+                            "wrapped_line_start": min(wrapped, key=lambda box: box[0]) if wrapped else None}
+        self.set_theme("cosmic")
+        (self.output / "look.json").write_text(json.dumps(looks, indent=2) + "\n")
+        self.checks.append({"look": "CAPTURED", "themes": sorted(looks)})
 
     def selection_case(self, role, text, start, expanded):
         name = f"{role.lower()}-{start}-{len(text)}"
-        surface = self.seek(text, role)
-        frame = self.frame(surface)
+        surface = self.seek(text.split("\n")[0], role)
         identity = str(surface.get("AXUniqueId") or surface.get("identifier") or "").removeprefix("message-text-")
         rows, before = self.capture(name + "-before")
+        frame = self.text_frame(rows, text, role)
         silver = self.word_box(before, "silver", frame)
         amber = self.word_box(before, "amber", frame)
         range_start = len(self.range_events())
@@ -354,6 +536,8 @@ class Journey:
             require(actual != "silver", "HARNESS_ERROR", "baseline_word_selection_already_works_replan_required")
             self.checks.append({"role": role, "text": text, "expected": "silver", "actual": actual, "verdict": "PRODUCT_FAIL"})
             return
+        identity = identity or self.event_identity(self.require_range(start, start+6, identity, range_start))
+        require(("user-body" in identity) == (role == "USER"), "HARNESS_ERROR", f"selection_event_role_mismatch:{identity}")
         self.require_range(start, start+6, identity, range_start)
         self.two_handles(selected, silver)
         actual = self.copy_menu(name)
@@ -402,12 +586,17 @@ class Journey:
         time.sleep(2)
         self.seek("Copper silver amber violet", "USER")
         if self.args.baseline:
-            for role in ("USER", "ASSIST"):
-                self.selection_case(role, "Copper silver amber violet", 7, "silver amber")
-            raise JourneyError("PRODUCT_FAIL", "baseline_both_roles_whole_message_or_no_native_word_range")
+            # Unchanged product: a selection cannot leave the paragraph's own view.
+            self.cross_block_case()
+            self.streaming_case()
+            self.look_case()
+            raise JourneyError("PRODUCT_FAIL", "baseline_cross_block_selection_stops_at_block")
         for role in ("USER", "ASSIST"):
             for text, start, expanded in (("Copper silver amber violet", 7, "silver amber"), ("A 😀 silver amber violet", 5, "silver amber"), ("café silver\namber violet", 6, "silver\namber")):
                 self.selection_case(role, text, start, expanded)
+        self.cross_block_case()
+        self.streaming_case()
+        self.look_case()
         self.regressions()
         self.range_events()
         current = self.command(["node", "-e", "process.stdout.write(String(require('./scripts/gate-app-ready.cjs').currentPid({deviceSetRoot:process.argv[1],udid:process.argv[2],bundleId:process.argv[3]})))", self.args.device_set, self.args.udid, self.args.bundle_id]).strip()
@@ -419,8 +608,13 @@ class Journey:
         for row in rows:
             identity = str(row.get("AXUniqueId") or row.get("identifier") or "")
             x,y,w,h = cls.frame(row)
-            if identity.startswith("message-text-") and w > 0 and h > 0 and y+h > 90 and y < screen_height-120:
+            if not (w > 0 and h > 0 and y+h > 90 and y < screen_height-120):
+                continue
+            if identity.startswith("message-text-"):
                 landmarks[identity] = {"frame": (x,y,w,h), "label": cls.label(row)}
+            elif row.get("type") == "StaticText" and row.get("AXValue"):
+                # Per-line text without identifiers is keyed by its side and text.
+                landmarks[f"line:{x >= USER_SIDE_MIN_X}:{row['AXValue']}"] = {"frame": (x,y,w,h), "label": cls.label(row)}
         return landmarks
 
     @staticmethod
@@ -457,13 +651,15 @@ class Journey:
         changed = None
         for attempt in range(20):
             rows = self.ax(f"same-row-rerender-{attempt}")
-            changed = next((item for item in rows if (item.get("AXUniqueId") or item.get("identifier")) == identity), None)
+            changed = next((item for item in rows if identity and (item.get("AXUniqueId") or item.get("identifier")) == identity), None) \
+                or next(iter(self.locate(rows, "Copper silver", "USER")), None)
             if changed and abs(self.frame(changed)[3] - before[3]) >= 1:
                 break
             time.sleep(0.1)
         require(changed is not None and abs(self.frame(changed)[3]-before[3]) >= 1,
                 "PRODUCT_FAIL", "same_row_fontScale_measurement_rerender_not_observed")
-        require(text in self.label(changed), "PRODUCT_FAIL", "same_row_text_changed_during_rerender")
+        # A larger size may wrap the row, so its first line holds the start of the text.
+        require(text in self.label(changed) or text.startswith(self.label(changed).strip()), "PRODUCT_FAIL", "same_row_text_changed_during_rerender")
         self.screenshot("same-row-rerender-after")
         self.require_draft("draft-after-same-row-rerender")
         return {"row_id": identity, "before_frame": before, "after_frame": self.frame(changed),
@@ -496,7 +692,7 @@ class Journey:
             self.sim("openurl", self.args.udid, "pentacle://pentacle/session/hosta%3Aanalysis-sample")
         finally:
             server.shutdown(); server.server_close(); thread.join(timeout=5)
-        photo = self.seek("message-image-0")
+        photo = self.seek("Open attached image")
         x,y,w,h = self.frame(photo); self.tap(x+w/2,y+h/2)
         rows = self.ax("attachment-open")
         close = next((row for row in rows if "image-viewer-close" in str(row.get("AXUniqueId"))), None)
@@ -616,6 +812,42 @@ def check_source_oracles(output):
     return 0
 
 
+def compare_looks(before_path, after_path, output):
+    """Source-only comparison of two look.json captures; no simulator commands."""
+    before, after = json.loads(Path(before_path).read_text()), json.loads(Path(after_path).read_text())
+    centre = lambda box: box[1] + box[3] / 2
+    report, ok = {}, True
+    for theme in LOOK_THEMES:
+        b, a = before[theme]["anchors"], after[theme]["anchors"]
+        gaps = []
+        for upper, lower in zip(LOOK_ANCHORS, LOOK_ANCHORS[1:]):
+            gap_before, gap_after = centre(b[lower]) - centre(b[upper]), centre(a[lower]) - centre(a[upper])
+            gaps.append({"between": [upper, lower], "before": round(gap_before, 2), "after": round(gap_after, 2),
+                         "difference": round(gap_after - gap_before, 2), "within_1pt": abs(gap_after - gap_before) <= 1})
+        markers = []
+        for word in ("Charlie", "Delta", "Echo", "Foxtrot"):
+            mb, ma = before[theme]["markers"].get(word), after[theme]["markers"].get(word)
+            if mb and ma:
+                dy = (centre(ma[1]) - centre(a[word])) - (centre(mb[1]) - centre(b[word]))
+                dx = (ma[1][0] - a[word][0]) - (mb[1][0] - b[word][0])
+                markers.append({"item": word, "marker": [mb[0], ma[0]], "dy": round(dy, 2), "dx": round(dx, 2),
+                                "within_2pt": abs(dy) <= 2 and abs(dx) <= 2})
+            else:
+                markers.append({"item": word, "marker": [mb and mb[0], ma and ma[0]], "recognised": False})
+        wb, wa = before[theme].get("wrapped_line_start"), after[theme].get("wrapped_line_start")
+        indent = None
+        if wb and wa:
+            indent = {"before": round(wb[0] - b["Delta"][0], 2), "after": round(wa[0] - a["Delta"][0], 2)}
+            indent["within_1pt"] = abs(indent["after"] - indent["before"]) <= 1
+        report[theme] = {"gaps": gaps, "markers": markers, "hanging_indent": indent}
+        ok = ok and all(gap["within_1pt"] for gap in gaps) and all(m.get("within_2pt", True) for m in markers) \
+            and (indent is None or indent["within_1pt"])
+    result = {"verdict": "WITHIN_TOLERANCE" if ok else "OUT_OF_TOLERANCE", "before": str(before_path), "after": str(after_path), "themes": report}
+    Path(output).write_text(json.dumps(result, indent=2) + "\n")
+    print(json.dumps({"verdict": result["verdict"], "output": str(output)}))
+    return 0 if ok else 1
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device-set", required=True)
@@ -664,4 +896,6 @@ def main():
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--check-oracles":
         sys.exit(check_source_oracles(sys.argv[2]))
+    if len(sys.argv) == 5 and sys.argv[1] == "--compare-looks":
+        sys.exit(compare_looks(sys.argv[2], sys.argv[3], sys.argv[4]))
     sys.exit(main())

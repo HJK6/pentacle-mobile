@@ -14,7 +14,8 @@ import {
   harnessSeedSnapshot,
   harnessSetOffline,
 } from "../services/pentacleStream";
-import { DEFAULT_FIXTURE, getFixture } from "./screenshotFixtures";
+import { DEFAULT_FIXTURE, getFixture, STREAMING_SELECTION_APPEND, STREAMING_SELECTION_SEQ, type HarnessFixture } from "./screenshotFixtures";
+import { logTelemetry, teeTelemetrySink } from 'pentacle-chat-core';
 import { seedScreenshotWorkLaneShows } from './workLaneShows';
 import { seedDashboardRenderFixture } from './dashboardRenderFixture';
 import { harnessSeedReports } from "../services/pentacleAssets";
@@ -51,6 +52,7 @@ export function installScreenshotHarness() {
       ? getFixture(defaultScreen, defaultVariant) || DEFAULT_FIXTURE
       : DEFAULT_FIXTURE;
   harnessSeedSnapshot(defaultFixture.snapshot, defaultFixture.opts);
+  if (defaultFixtureKey === 'session:text_selection') installSelectionAppend(defaultFixture);
   seedScreenshotWorkLaneShows(defaultFixture.workLaneShows);
   seedDashboardRenderFixture(defaultFixture.dashboard);
   harnessSeedReports(
@@ -95,6 +97,30 @@ export function installScreenshotHarness() {
   if (typeof window !== "undefined") {
     window.__pentacleHarness = api;
   }
+}
+
+/** Streaming proof for the native selection journey: once a selection is made in
+ * the seeded streaming row, append text to that row through the same snapshot
+ * reducers, without a socket. It fires once and logs when the append is applied.
+ */
+export function installSelectionAppend(fixture: HarnessFixture, delayMs = 1500) {
+  let fired = false;
+  // The harness telemetry sink is set after this module runs; tee it afterwards.
+  setTimeout(() => {
+    const restore = teeTelemetrySink((payload) => {
+      const data = payload.data as { row_id?: unknown; length?: unknown };
+      if (fired || String(payload.message) !== 'chat:message_selection_changed'
+        || data.row_id !== String(STREAMING_SELECTION_SEQ) || !(Number(data.length) > 0)) return;
+      fired = true;
+      restore();
+      setTimeout(() => {
+        const events = (fixture.snapshot.events ?? []).map(event => event.daemon_seq === STREAMING_SELECTION_SEQ
+          ? { ...event, text: `${event.text}${STREAMING_SELECTION_APPEND}` } : event);
+        harnessSeedSnapshot({ ...fixture.snapshot, events }, fixture.opts);
+        logTelemetry('harness:selection_append_applied' as Parameters<typeof logTelemetry>[0], { row_id: data.row_id });
+      }, delayMs);
+    });
+  }, 0);
 }
 
 /** Render acceptance uses the real controller, recorder, store, upload and transport.
