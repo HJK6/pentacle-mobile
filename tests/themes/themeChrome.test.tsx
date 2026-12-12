@@ -36,3 +36,13 @@ test('every ReportViewerModal caller passes the pinned Cosmic accent', () => {
   expect(uses).toHaveLength(3);
   for (const use of uses) expect(use).toMatch(/accent=\{reportViewerAccent\(/);
 });
+
+test('every ReportViewerModal caller pins the Cosmic theme for the shared voice controls inside', () => {
+  const root = path.join(__dirname, '../..');
+  const callers = ['app/(tabs)/chats.tsx', 'app/pentacle/session/[streamId].tsx'];
+  const sources = callers.map((file) => fs.readFileSync(path.join(root, file), 'utf8'));
+  const viewers = sources.flatMap((source) => [...source.matchAll(/<ReportViewerModal\b/g)]).length;
+  const pinned = sources.flatMap((source) => [...source.matchAll(/<PinnedTheme theme=\{cosmic\}>\s*<ReportViewerModal\b/g)]).length;
+  expect(viewers).toBe(3);
+  expect(pinned).toBe(viewers);
+});
