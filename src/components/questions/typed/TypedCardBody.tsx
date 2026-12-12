@@ -36,7 +36,8 @@ export default function TypedCardBody(props: TypedCardBodyProps) {
     return <ReviewCard {...review} question={question} accent={accent} disabled={disabled} testPrefix={testPrefix} />;
   }
   const selected = typedSelection(question, draft, hasDraft);
-  const placeholder = ownFieldPlaceholder(card, selected.length > 0);
+  // A recommendation nobody touched is a suggestion, not a selection: the field still reads as an own answer.
+  const placeholder = ownFieldPlaceholder(card, hasDraft && selected.length > 0);
   const options = typedOptions(question);
   const rowsDrawn = card.kind !== 'input' && card.subkind !== 'routine' && card.kind !== 'action';
   const title = question.header || question.prompt;
