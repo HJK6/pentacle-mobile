@@ -74,6 +74,15 @@ export function useActiveTheme(): ThemeDefinition {
   return useSyncExternalStore(subscribeTheme, getActiveTheme, getActiveTheme);
 }
 
+/**
+ * Stroke props that fade ornaments by the theme's ornamentOpacity. Cosmic draws
+ * them at full opacity and gets no prop, so its render tree is unchanged.
+ */
+export function ornamentStroke(): { strokeOpacity?: number } {
+  const { ornamentOpacity } = active;
+  return ornamentOpacity === 1 ? {} : { strokeOpacity: ornamentOpacity };
+}
+
 const PinnedThemeContext = createContext<ThemeDefinition | null>(null);
 
 /** Shared controls inside draw with `theme` (read through `useHostTheme`), whatever theme is active. */

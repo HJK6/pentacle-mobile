@@ -5,7 +5,7 @@ import { View } from 'react-native';
 import { render } from '@testing-library/react-native';
 import Starfield from '../../src/components/Starfield';
 import { MACHINES } from '../../constants/Colors';
-import { cosmic, reportViewerAccent, setActiveTheme } from '../../constants/themes';
+import { cosmic, light, ornamentStroke, reportViewerAccent, setActiveTheme } from '../../constants/themes';
 
 afterEach(() => {
   setActiveTheme('cosmic');
@@ -45,4 +45,10 @@ test('every ReportViewerModal caller pins the Cosmic theme for the shared voice 
   const pinned = sources.flatMap((source) => [...source.matchAll(/<PinnedTheme theme=\{cosmic\}>\s*<ReportViewerModal\b/g)]).length;
   expect(viewers).toBe(3);
   expect(pinned).toBe(viewers);
+});
+
+test('ornament strokes fade outside Cosmic and add no prop in Cosmic', () => {
+  expect(ornamentStroke()).toEqual({});
+  setActiveTheme('light');
+  expect(ornamentStroke()).toEqual({ strokeOpacity: light.ornamentOpacity });
 });
