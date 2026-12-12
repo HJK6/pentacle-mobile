@@ -16,13 +16,11 @@ import { useDashboardHub } from '../../src/features/dashboards/useDashboardHub';
 import { logFocusedTab } from '../../src/services/mobileTabsTelemetry';
 import { createCatalogLoader, getCatalogSpecId, validateHostedDashboardUrl, type CatalogBoard } from '../../src/features/dashboards/catalogLoader';
 import { designDashboardHref } from '../../src/features/dashboards/designEmbed';
+import { findSnowReportBoard, snowReportHref } from '../../src/features/dashboards/snowReport';
 import { getParam, useHarnessReady } from '../../src/utils/harnessRuntime';
 
 type CatalogResult = Awaited<ReturnType<ReturnType<typeof createCatalogLoader>['refresh']>>;
 type BrowserBoard = Extract<CatalogBoard, { kind: 'hosted-view' | 'built-in' }>;
-function isHostedCatalogBoard(board: CatalogBoard) {
-  return board.kind === 'hosted-view';
-}
 
 function browserBoard(board?: CatalogBoard): BrowserBoard | null {
   return board && (board.kind === 'hosted-view' || (board.kind === 'built-in' && board.id === 'ui-review')) ? board : null;
@@ -56,7 +54,9 @@ export default function DashboardsScreen() {
   const { registry, order } = useMemo(() => {
     const catalog = catalogResult.catalog;
     if (!catalog) return { registry: {}, order: [] };
-    return mergeCatalogBoards(designSelection ? { ...catalog, boards: catalog.boards.filter(isHostedCatalogBoard) } : catalog);
+    // iPhone lists only boards that open inside the app: Snow Report, after the fixed Design row.
+    const snow = designSelection ? findSnowReportBoard(catalog) : null;
+    return mergeCatalogBoards(designSelection ? { ...catalog, boards: snow ? [snow] : [] } : catalog);
   }, [catalogResult.catalog, designSelection]);
   const hasBoards = order.length > 0;
   // The catalog is the membership authority; only resolved native built-ins use the hub.
@@ -200,8 +200,8 @@ export default function DashboardsScreen() {
   const selectBoard = useCallback((id: string) => {
     const board = registry[id]?.catalogBoard;
     if (designSelection) {
-      // iPhone rows are hosted views only; each tap re-runs the policy check, so a failed row retries.
-      if (board?.kind === 'hosted-view') void openHosted(board);
+      // The only iPhone catalog row is Snow Report. Its in-app viewer re-resolves membership and policy; no browser handoff.
+      if (board) router.push(snowReportHref());
       return;
     }
     ++handoffGeneration.current;
@@ -215,7 +215,7 @@ export default function DashboardsScreen() {
   const selector = useMemo(() => order.map((id) => {
     const item = registry[id];
     const selected = selectedId === id;
-    const row = (
+    return (
       <Pressable
         accessibilityRole={designSelection ? 'button' : 'tab'}
         accessibilityState={designSelection ? undefined : { selected }}
@@ -227,13 +227,7 @@ export default function DashboardsScreen() {
         <Text style={[styles.selectorText, designSelection && styles.designText, selected && styles.selectorTextActive]}>{item.label}</Text>
       </Pressable>
     );
-    return designSelection ? (
-      <View key={id} testID={`dashboard-row-${id}`}>
-        {row}
-        {hostedError?.id === id ? <Text style={[styles.statusText, styles.rowError]} testID="dashboard-hosted-error">{hostedError.message}</Text> : null}
-      </View>
-    ) : row;
-  }), [designSelection, hostedError, order, registry, selectedId, selectBoard]);
+  }), [designSelection, order, registry, selectedId, selectBoard]);
 
   return (
     <View style={styles.container} testID="dashboards-tab-screen">
@@ -298,7 +292,6 @@ const styles = themedStyles(() => ({
   statusCard: { backgroundColor: Tokens.palette.panel, borderColor: Tokens.palette.line, borderRadius: 8, borderWidth: 1, padding: 12, marginBottom: 12 },
   hostedTitle: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 20, marginBottom: 10 },
   statusText: { color: Tokens.palette.errorText, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 12 },
-  rowError: { marginTop: 6 },
   catalogVersion: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 10, marginBottom: 12 },
   selector: { gap: 8, paddingBottom: 14 },
   selectorButton: { backgroundColor: Tokens.palette.panel, borderColor: Tokens.palette.line, borderRadius: 8, borderWidth: 1, paddingHorizontal: 14, paddingVertical: 9 },

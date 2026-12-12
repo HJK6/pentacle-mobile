@@ -273,15 +273,19 @@ const hostedBoards: Catalog['boards'] = [
 
 const mockupsBoard = { id: 'ui-review', name: 'Mockups', kind: 'built-in' as const, visible: true };
 const iosRowIds = () => within(screen.getByTestId('dashboard-selector')).getAllByRole('button').map(row => row.props.testID);
-test('iOS lists Design first then each hosted board in catalog order, opens Design once and returns to the same list', async () => {
+const snowUrl = 'https://boards.example.ts.net:8444/snow-report/';
+const snowBoard: Catalog['boards'][number] = { id: 'snow-report', name: 'Snow Report', kind: 'hosted-view', hosted: { url: snowUrl } };
+const linking = () => jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+test('iOS lists only Design then Snow Report, opens each in the app once and Back returns to the same list', async () => {
   const platform = jest.replaceProperty(Platform, 'OS', 'ios');
-  const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+  const open = linking();
   const connect = jest.spyOn(dashboardHubClient, 'connect');
   const push = jest.mocked(router.push);
   push.mockReset();
   mockDashboardBack.mockReset();
   mockPolicy = hostedPolicy;
-  currentCatalog = { ...catalog(), boards: [...catalog().boards, ...hostedBoards, mockupsBoard] };
+  // Reordered: Snow precedes the other hosted views, which iPhone hides.
+  currentCatalog = { ...catalog(), boards: [snowBoard, ...catalog().boards, ...hostedBoards, mockupsBoard] };
 
   function Journey() {
     const [viewing, setViewing] = React.useState(false);
@@ -302,39 +306,40 @@ test('iOS lists Design first then each hosted board in catalog order, opens Desi
   }
 
   function expectList() {
-    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-example-hosted', 'dashboard-selector-project-map', 'dashboard-selector-modeler-3d']);
+    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-snow-report']);
     expect(screen.getByTestId('dashboard-selector-design')).toHaveTextContent('Design');
-    expect(screen.getByTestId('dashboard-selector-example-hosted')).toHaveTextContent('Example Hosted');
-    expect(screen.getByTestId('dashboard-selector-project-map')).toHaveTextContent('Project map demo');
-    expect(screen.getByTestId('dashboard-selector-modeler-3d')).toHaveTextContent('Modeler 3D');
-    expect(screen.queryByTestId('dashboard-selector-ui-review')).toBeNull();
-    expect(screen.queryByTestId('dashboard-selector-example-report')).toBeNull();
-    expect(screen.queryByTestId('dashboard-selector-example-board')).toBeNull();
+    expect(screen.getByTestId('dashboard-selector-snow-report')).toHaveTextContent('Snow Report');
+    for (const id of ['example-hosted', 'project-map', 'modeler-3d', 'ui-review', 'example-report', 'example-board']) {
+      expect(screen.queryByTestId(`dashboard-selector-${id}`)).toBeNull();
+    }
     expect(screen.queryByTestId('dashboard-catalog-version')).toBeNull();
     expect(screen.queryByTestId('dashboard-hosted-open')).toBeNull();
     expect(screen.queryByTestId('dashboards-empty-state')).toBeNull();
     expect(screen.queryByText('DASHBOARDS')).toBeNull();
-    return screen.getByTestId('dashboard-selector-design');
   }
   try {
     render(<Journey />);
-    await screen.findByTestId('dashboard-selector-project-map');
-    const design = expectList();
-    expect(push).not.toHaveBeenCalled();
-    fireEvent.press(design);
-    expect(push).toHaveBeenCalledTimes(1);
-    expect(push).toHaveBeenCalledWith({
-      pathname: '/pentacle/dashboard/[dashboardId]',
-      params: { dashboardId: 'design' },
-    });
-    expect(screen.getByTestId('design-webview').props.source).toEqual({
-      uri: 'https://chat.example.ts.net/next/embed/design',
-    });
-    fireEvent.press(screen.getByRole('button', { name: 'Back' }));
-    await screen.findByTestId('dashboard-selector-project-map');
+    await screen.findByTestId('dashboard-selector-snow-report');
     expectList();
-    expect(mockDashboardBack).toHaveBeenCalledTimes(1);
+    expect(push).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByTestId('dashboard-selector-design'));
     expect(push).toHaveBeenCalledTimes(1);
+    expect(push).toHaveBeenCalledWith({ pathname: '/pentacle/dashboard/[dashboardId]', params: { dashboardId: 'design' } });
+    expect(screen.getByTestId('design-webview').props.source).toEqual({ uri: 'https://chat.example.ts.net/next/embed/design' });
+    fireEvent.press(screen.getByRole('button', { name: 'Back' }));
+    await screen.findByTestId('dashboard-selector-snow-report');
+    expectList();
+
+    fireEvent.press(screen.getByTestId('dashboard-selector-snow-report'));
+    expect(push).toHaveBeenCalledTimes(2);
+    expect(push).toHaveBeenLastCalledWith({ pathname: '/pentacle/dashboard/[dashboardId]', params: { dashboardId: 'snow-report' } });
+    expect(screen.getByRole('header', { name: 'Snow Report' })).toBeVisible();
+    expect((await screen.findByTestId('snow-report-webview')).props.source).toEqual({ uri: snowUrl });
+    fireEvent.press(screen.getByRole('button', { name: 'Back' }));
+    await screen.findByTestId('dashboard-selector-snow-report');
+    expectList();
+    expect(mockDashboardBack).toHaveBeenCalledTimes(2);
+    expect(push).toHaveBeenCalledTimes(2);
     expect(reportLists()).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
     expect(open).not.toHaveBeenCalled();
@@ -355,13 +360,12 @@ test.each([
   const platform = jest.replaceProperty(Platform, 'OS', 'ios');
   const push = jest.mocked(router.push);
   push.mockClear();
-  currentCatalog = { ...catalog(), boards: [...hostedBoards, ...(board ? [board] : [])] };
+  currentCatalog = { ...catalog(), boards: [...hostedBoards, snowBoard, ...(board ? [board] : [])] };
   try {
     render(<DashboardsScreen />);
-    await screen.findByTestId('dashboard-selector-project-map');
-    const hostedRows = board?.kind === 'hosted-view' ? ['dashboard-selector-ui-review'] : [];
-    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-project-map', 'dashboard-selector-modeler-3d', ...hostedRows]);
-    if (hostedRows.length) expect(screen.getByTestId('dashboard-selector-ui-review')).toHaveTextContent('Design impostor');
+    await screen.findByTestId('dashboard-selector-snow-report');
+    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-snow-report']);
+    expect(screen.queryByText('Design impostor')).toBeNull();
     expect(screen.queryByText('No dashboards yet')).toBeNull();
     expect(push).not.toHaveBeenCalled();
   } finally { platform.restore(); }
@@ -372,18 +376,21 @@ test.each([
   ['unavailable', 'dashboard-catalog-unavailable'],
   ['malformed', 'dashboard-catalog-error'],
   ['unsupported', 'dashboard-catalog-error'],
+  ['empty', null],
 ])('iOS shows the Design row and never the empty state when the catalog is %s', async (state, card) => {
   const platform = jest.replaceProperty(Platform, 'OS', 'ios');
   const push = jest.mocked(router.push);
   push.mockClear();
   if (state === 'unset') mockSpec = undefined;
   if (state === 'unavailable') list.mockRejectedValue(new Error('asset_unavailable'));
-  if (state === 'malformed') currentCatalog = { ...catalog(), unknown: true };
-  if (state === 'unsupported') currentCatalog = { ...catalog(), requires: { host_api: 3 } };
+  if (state === 'malformed') currentCatalog = { ...catalog(), boards: [snowBoard], unknown: true };
+  if (state === 'unsupported') currentCatalog = { ...catalog(), boards: [snowBoard], requires: { host_api: 3 } };
+  if (state === 'empty') currentCatalog = { ...catalog(), boards: [] };
   try {
     render(<DashboardsScreen />);
     expect(screen.getByTestId('dashboard-selector-design')).toHaveTextContent('Design');
     if (card) await screen.findByTestId(card);
+    else if (state === 'empty') await waitFor(() => expect(get).toHaveBeenCalled());
     else { await act(async () => {}); expect(list).not.toHaveBeenCalled(); }
     expect(screen.queryByTestId(card === 'dashboard-catalog-error' ? 'dashboard-catalog-unavailable' : 'dashboard-catalog-error')).toBeNull();
     if (!card) expect(screen.queryByTestId('dashboard-catalog-unavailable')).toBeNull();
@@ -395,25 +402,77 @@ test.each([
   } finally { platform.restore(); push.mockReset(); }
 });
 
-test('iOS refresh keeps Design, updates hosted rows and preserves valid cache on a read failure', async () => {
+test('iOS refresh keeps Design, keeps Snow from valid cache on a read failure and drops it when removed or hidden', async () => {
   const platform = jest.replaceProperty(Platform, 'OS', 'ios');
   const push = jest.mocked(router.push);
   push.mockClear();
-  currentCatalog = { ...catalog(), boards: [mockupsBoard, ...hostedBoards] };
+  currentCatalog = { ...catalog(), boards: [mockupsBoard, ...hostedBoards, snowBoard] };
   try {
     render(<DashboardsScreen />);
-    await screen.findByTestId('dashboard-selector-project-map');
+    await screen.findByTestId('dashboard-selector-snow-report');
     list.mockRejectedValueOnce(new Error('synthetic read failure'));
     await act(async () => refresh());
     expect(screen.getByTestId('dashboard-catalog-cached')).toBeVisible();
-    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-project-map', 'dashboard-selector-modeler-3d']);
+    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-snow-report']);
     currentCatalog = { ...catalog(), boards: [hostedBoards[1]] };
     await act(async () => refresh());
-    await waitFor(() => expect(screen.queryByTestId('dashboard-selector-project-map')).toBeNull());
-    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-modeler-3d']);
+    await waitFor(() => expect(screen.queryByTestId('dashboard-selector-snow-report')).toBeNull());
+    expect(iosRowIds()).toEqual(['dashboard-selector-design']);
+    currentCatalog = { ...catalog(), boards: [snowBoard] };
+    await act(async () => refresh());
+    await screen.findByTestId('dashboard-selector-snow-report');
+    currentCatalog = { ...catalog(), boards: [{ ...snowBoard, visible: false }] };
+    await act(async () => refresh());
+    await waitFor(() => expect(screen.queryByTestId('dashboard-selector-snow-report')).toBeNull());
     expect(screen.queryByTestId('dashboards-empty-state')).toBeNull();
     expect(push).not.toHaveBeenCalled();
   } finally { platform.restore(); }
+});
+
+describe('iOS Snow Report row', () => {
+  let platform: { restore(): void };
+  beforeEach(() => { platform = jest.replaceProperty(Platform, 'OS', 'ios'); jest.mocked(router.push).mockReset(); });
+  afterEach(() => platform.restore());
+
+  test.each([
+    ['label lookalike', { ...snowBoard, id: 'snow-reports' }],
+    ['wrong kind', { id: 'snow-report', name: 'Snow Report', kind: 'built-in' }],
+    ['uppercase host', { ...snowBoard, hosted: { url: 'https://Boards.example.ts.net:8444/snow-report/' } }],
+    ['implicit port', { ...snowBoard, hosted: { url: 'https://boards.example.ts.net/snow-report/' } }],
+    ['other port', { ...snowBoard, hosted: { url: 'https://boards.example.ts.net:8443/snow-report/' } }],
+    ['other path', { ...snowBoard, hosted: { url: 'https://boards.example.ts.net:8444/snow-report' } }],
+    ['dotted path', { ...snowBoard, hosted: { url: 'https://boards.example.ts.net:8444/x/../snow-report/' } }],
+    ['encoded path', { ...snowBoard, hosted: { url: 'https://boards.example.ts.net:8444/snow%2Dreport/' } }],
+    ['trailing dot host', { ...snowBoard, hosted: { url: 'https://boards.example.ts.net.:8444/snow-report/' } }],
+  ])('a %s entry is not listed', async (_case, board) => {
+    mockPolicy = hostedPolicy;
+    currentCatalog = { ...catalog(), boards: [board, hostedBoards[0]] };
+    render(<DashboardsScreen />);
+    await waitFor(() => expect(get).toHaveBeenCalled());
+    await act(async () => {});
+    expect(iosRowIds()).toEqual(['dashboard-selector-design']);
+  });
+
+  test('listing, tapping, refocus and refresh never call the system opener', async () => {
+    mockPolicy = null; // The list does not need policy; the viewer checks it at mount.
+    currentCatalog = { ...catalog(), boards: [snowBoard] };
+    const open = linking();
+    const push = jest.mocked(router.push);
+    try {
+      const rendered = render(<DashboardsScreen />);
+      await screen.findByTestId('dashboard-selector-snow-report');
+      fireEvent.press(screen.getByTestId('dashboard-selector-snow-report'));
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(push).toHaveBeenCalledWith({ pathname: '/pentacle/dashboard/[dashboardId]', params: { dashboardId: 'snow-report' } });
+      mockFocused = false; rendered.rerender(<DashboardsScreen />);
+      mockFocused = true; rendered.rerender(<DashboardsScreen />);
+      await waitFor(() => expect(catalogLists()).toHaveLength(2));
+      act(() => refresh()); await waitFor(() => expect(catalogLists()).toHaveLength(3));
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(open).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('dashboard-hosted-error')).toBeNull();
+    } finally { open.mockRestore(); }
+  });
 });
 
 const mockupsUrl = 'https://chat.example.ts.net/designs/';
@@ -624,115 +683,4 @@ test('a late failed handoff cannot overwrite another selection or reopen on retu
     await waitFor(() => expect(catalogLists()).toHaveLength(2));
     expect(open).toHaveBeenCalledTimes(2);
   } finally { open.mockRestore(); }
-});
-
-describe('iOS hosted rows', () => {
-  let platform: { restore(): void };
-  beforeEach(() => { platform = jest.replaceProperty(Platform, 'OS', 'ios'); });
-  afterEach(() => platform.restore());
-  const rowError = (id: string) => within(screen.getByTestId(`dashboard-row-${id}`)).queryByTestId('dashboard-hosted-error');
-
-  test('each hosted tap hands only the URL to the browser and nothing reopens on return', async () => {
-    mockPolicy = hostedPolicy;
-    currentCatalog = { ...catalog(), boards: hostedBoards };
-    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
-    try {
-      const rendered = render(<DashboardsScreen />);
-      await screen.findByTestId('dashboard-selector-project-map');
-      expect(open).not.toHaveBeenCalled(); // Listing is not a browser gesture.
-      for (const board of hostedBoards) {
-        fireEvent.press(screen.getByTestId(`dashboard-selector-${board.id}`));
-        await waitFor(() => expect(open).toHaveBeenLastCalledWith((board as { hosted: { url: string } }).hosted.url));
-      }
-      expect(open.mock.calls.every(args => args.length === 1)).toBe(true);
-      mockFocused = false; rendered.rerender(<DashboardsScreen />);
-      mockFocused = true; rendered.rerender(<DashboardsScreen />);
-      await waitFor(() => expect(catalogLists()).toHaveLength(2));
-      expect(open).toHaveBeenCalledTimes(2);
-      expect(screen.queryByTestId('dashboard-hosted-open')).toBeNull();
-    } finally { open.mockRestore(); }
-  });
-
-  test('cached hosted row checks the current policy at each tap; tapping again retries', async () => {
-    mockPolicy = hostedPolicy; currentCatalog = { ...catalog(), boards: hostedBoards };
-    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
-    try {
-      render(<DashboardsScreen />); await screen.findByTestId('dashboard-selector-project-map');
-      fireEvent.press(screen.getByTestId('dashboard-selector-project-map'));
-      await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
-      mockPolicy = null; list.mockRejectedValueOnce(new Error('offline')); act(() => refresh());
-      await screen.findByTestId('dashboard-catalog-cached');
-      fireEvent.press(screen.getByTestId('dashboard-selector-project-map'));
-      await waitFor(() => expect(rowError('project-map')).toHaveTextContent(/configuration/));
-      expect(rowError('modeler-3d')).toBeNull();
-      expect(open).toHaveBeenCalledTimes(1);
-      mockPolicy = { ...hostedPolicy, tailnetSuffix: 'other.ts.net' };
-      fireEvent.press(screen.getByTestId('dashboard-selector-project-map')); expect(open).toHaveBeenCalledTimes(1);
-      mockPolicy = hostedPolicy;
-      fireEvent.press(screen.getByTestId('dashboard-selector-project-map'));
-      await waitFor(() => expect(open).toHaveBeenCalledTimes(2));
-      expect(rowError('project-map')).toBeNull();
-    } finally { open.mockRestore(); }
-  });
-
-  test.each(['https://foreign.test/app', 'https://chat.example.ts.net:8444/app'])('invalid API-1 cached URL shows the row error and never reaches the opener: %s', async (url) => {
-    mockPolicy = hostedPolicy;
-    currentCatalog = { ...catalog(), boards: [{ ...hostedBoards[0], hosted: { url } }] };
-    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
-    try {
-      render(<DashboardsScreen />); await screen.findByTestId('dashboard-selector-project-map');
-      list.mockRejectedValueOnce(new Error('offline')); act(() => refresh()); await screen.findByTestId('dashboard-catalog-cached');
-      fireEvent.press(screen.getByTestId('dashboard-selector-project-map'));
-      await waitFor(() => expect(rowError('project-map')).toHaveTextContent(/Could not open dashboard/));
-      expect(open).not.toHaveBeenCalled();
-    } finally { open.mockRestore(); }
-  });
-
-  test('browser handoff failure shows the row error; tapping the row retries and refresh never opens', async () => {
-    mockPolicy = hostedPolicy; currentCatalog = { ...catalog(), boards: hostedBoards };
-    const open = jest.spyOn(Linking, 'openURL').mockRejectedValueOnce(new Error('synthetic platform refusal')).mockResolvedValue(undefined);
-    try {
-      render(<DashboardsScreen />); await screen.findByTestId('dashboard-selector-project-map');
-      fireEvent.press(screen.getByTestId('dashboard-selector-project-map'));
-      await waitFor(() => expect(rowError('project-map')).toHaveTextContent(/Could not open dashboard/));
-      expect(screen.queryByTestId('dashboard-hosted-open')).toBeNull();
-      fireEvent.press(screen.getByTestId('dashboard-selector-project-map'));
-      await waitFor(() => expect(screen.queryByTestId('dashboard-hosted-error')).toBeNull());
-      expect(open).toHaveBeenCalledTimes(2);
-      act(() => refresh()); await waitFor(() => expect(catalogLists()).toHaveLength(2));
-      expect(open).toHaveBeenCalledTimes(2);
-    } finally { open.mockRestore(); }
-  });
-
-  // Control: passes before and after the iPhone change; the unsafe cache never becomes a row.
-  test.each(['http://boards.example.ts.net/app', 'https://boards.example.ts.net/app?token=synthetic', 'https://boards.example.ts.net/app#fragment'])('control: structurally unsafe persisted catalog URL is refused before listing: %s', async (url) => {
-    mockPolicy = hostedPolicy;
-    const unsafe = { ...catalog(), boards: [{ ...hostedBoards[0], hosted: { url } }] };
-    await AsyncStorage.setItem(`dashboard-catalog:${catalogSpec}`, JSON.stringify({ catalog: unsafe, savedAt: Date.now() }));
-    list.mockRejectedValue(new Error('offline'));
-    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
-    try {
-      render(<DashboardsScreen />); await screen.findByTestId('dashboard-catalog-unavailable');
-      expect(screen.queryByTestId('dashboard-selector-project-map')).toBeNull();
-      expect(screen.queryByTestId('dashboard-catalog-cached')).toBeNull();
-      expect(open).not.toHaveBeenCalled();
-    } finally { open.mockRestore(); }
-  });
-
-  test('a late failed handoff cannot show an error after another row was tapped', async () => {
-    mockPolicy = hostedPolicy; currentCatalog = { ...catalog(), boards: hostedBoards };
-    let reject!: (error: Error) => void;
-    const open = jest.spyOn(Linking, 'openURL').mockImplementationOnce(() => new Promise((_resolve, no) => { reject = no; })).mockResolvedValue(undefined);
-    try {
-      const rendered = render(<DashboardsScreen />); await screen.findByTestId('dashboard-selector-project-map');
-      fireEvent.press(screen.getByTestId('dashboard-selector-project-map'));
-      fireEvent.press(screen.getByTestId('dashboard-selector-modeler-3d'));
-      await act(async () => reject(new Error('stale platform rejection')));
-      expect(screen.queryByTestId('dashboard-hosted-error')).toBeNull();
-      mockFocused = false; rendered.rerender(<DashboardsScreen />);
-      mockFocused = true; rendered.rerender(<DashboardsScreen />);
-      await waitFor(() => expect(catalogLists()).toHaveLength(2));
-      expect(open).toHaveBeenCalledTimes(2);
-    } finally { open.mockRestore(); }
-  });
 });

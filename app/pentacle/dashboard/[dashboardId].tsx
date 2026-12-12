@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -6,6 +6,7 @@ import { WebView } from 'react-native-webview';
 import { Tokens } from '@/constants/Colors';
 import { themedStyles } from '@/constants/themes';
 import { createDesignEmbed, isDesignEmbedNavigationAllowed, type DesignWebViewRequest } from '../../../src/features/dashboards/designEmbed';
+import { createSnowReportResolver, isSnowNavigationAllowed, snowReportUrl, SNOW_REPORT_ID, type SnowWebViewRequest } from '../../../src/features/dashboards/snowReport';
 import { getHostedDashboardPolicy } from '../../../src/services/pentacleStream';
 
 type RouteParams = {
@@ -21,6 +22,7 @@ export default function DashboardScreen() {
   const { dashboardId, projectId, designId, viewId } = useLocalSearchParams<RouteParams>();
 
   const showDesign = Platform.OS === 'ios' && dashboardId === 'design';
+  const showSnow = Platform.OS === 'ios' && dashboardId === SNOW_REPORT_ID;
   return (
     <View style={[styles.screen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
       <View style={styles.header}>
@@ -33,7 +35,7 @@ export default function DashboardScreen() {
           <Text style={styles.backLabel}>‹</Text>
         </Pressable>
         {/* The embedded viewer owns its title and the Design/Reload control. */}
-        {!showDesign ? <Text accessibilityRole="header" style={styles.title}>Dashboard</Text> : null}
+        {!showDesign ? <Text accessibilityRole="header" style={styles.title}>{showSnow ? 'Snow Report' : 'Dashboard'}</Text> : null}
       </View>
       {showDesign ? (
         <DesignEmbed
@@ -42,6 +44,8 @@ export default function DashboardScreen() {
           designId={designId}
           viewId={viewId}
         />
+      ) : showSnow ? (
+        <SnowReportEmbed />
       ) : (
         <View style={styles.status}><Text style={styles.message}>Dashboard unavailable</Text></View>
       )}
@@ -96,6 +100,84 @@ function DesignEmbed(target: Omit<RouteParams, 'dashboardId'>) {
       )}
       onHttpError={({ nativeEvent }) => {
         if (nativeEvent.statusCode >= 400 && isDesignEmbedNavigationAllowed(origin, nativeEvent)) fail();
+      }}
+      onError={fail}
+      onContentProcessDidTerminate={fail}
+    />
+  );
+}
+
+type SnowState = { status: 'loading' } | { status: 'failed' } | { status: 'ready'; uri: string };
+
+function SnowReportEmbed() {
+  const [resolver] = useState(createSnowReportResolver);
+  const generation = useRef(0);
+  const [state, setState] = useState<SnowState>({ status: 'loading' });
+
+  // Each mount and retry re-resolves catalog membership, then reads the live policy with no await before mounting.
+  const load = useCallback(async () => {
+    const token = ++generation.current;
+    setState({ status: 'loading' });
+    let board = null;
+    try { board = await resolver.board(); } catch { /* Unresolved membership is a failure below. */ }
+    if (token !== generation.current) return;
+    const uri = snowReportUrl(board, getHostedDashboardPolicy());
+    setState(uri ? { status: 'ready', uri } : { status: 'failed' });
+  }, [resolver]);
+
+  useEffect(() => {
+    void load();
+    return () => { ++generation.current; resolver.cancel(); };
+  }, [load, resolver]);
+
+  if (state.status === 'loading') {
+    return <View style={styles.status}><ActivityIndicator accessibilityLabel="Loading Snow Report" color={Tokens.palette.green} /></View>;
+  }
+  if (state.status === 'failed') {
+    return (
+      <View style={styles.status}>
+        <Text accessibilityLiveRegion="polite" style={styles.message}>Snow Report did not load</Text>
+        <Pressable accessibilityRole="button" onPress={() => void load()} style={styles.retry}>
+          <Text style={styles.retryLabel}>Try again</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  const { uri } = state;
+  // Callbacks from a replaced WebView find a newer state and change nothing.
+  const fail = () => setState(current => current === state ? { status: 'failed' } : current);
+  return (
+    <WebView
+      testID="snow-report-webview"
+      source={{ uri }}
+      style={styles.webview}
+      // Route every URL to our exact guard. Whitelist misses in the wrapper invoke the system opener.
+      originWhitelist={['*']}
+      onShouldStartLoadWithRequest={(request: SnowWebViewRequest) => {
+        const allowed = isSnowNavigationAllowed(uri, request, getHostedDashboardPolicy());
+        // Tapped links (resort sites) are discarded in place; any other refused page load fails visibly.
+        if (!allowed && request.isTopFrame !== false && request.hasTargetFrame !== false && request.navigationType !== 'click') fail();
+        return allowed;
+      }}
+      onOpenWindow={() => {
+        // Discard popup and target=_blank requests inside the app.
+      }}
+      javaScriptCanOpenWindowsAutomatically={false}
+      sharedCookiesEnabled={false}
+      thirdPartyCookiesEnabled={false}
+      incognito
+      allowFileAccess={false}
+      mixedContentMode="never"
+      allowsBackForwardNavigationGestures={false}
+      startInLoadingState
+      renderLoading={() => (
+        <View style={styles.status}>
+          <ActivityIndicator accessibilityLabel="Loading Snow Report" color={Tokens.palette.green} />
+        </View>
+      )}
+      onHttpError={({ nativeEvent }) => {
+        if (nativeEvent.statusCode >= 400 && nativeEvent.url === uri) fail();
       }}
       onError={fail}
       onContentProcessDidTerminate={fail}

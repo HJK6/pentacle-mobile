@@ -165,9 +165,10 @@ only for an identified build problem, preserving existing native edits first.
 ## Runtime dashboard catalog
 
 The default static dashboard registry is empty and shows **No dashboards yet**.
-On iPhone the tab instead always lists **Design** first, then each visible
-`hosted-view` board of the catalog in catalog order; a hosted row opens the
-system browser after the live hosted-dashboard policy check.
+On iPhone the tab instead always lists **Design** first, then **Snow Report**
+only when the catalog has a visible `hosted-view` with ID `snow-report` at a
+supported address. Both open inside Pentacle; other boards are hidden until they
+are ready for the app. See [Design and Snow Report on iOS](docs/dashboard-gallery.md).
 To opt in, copy `pentacle.config.example.ts` to the gitignored
 `pentacle.config.local.ts` and set the optional `dashboardCatalogSpecId` to your
 catalog's spec ID. The example uses only the synthetic placeholder
@@ -201,7 +202,7 @@ retired dashboard hub.
 - `web-adapter` boards remain **Unsupported on this client**. Native built-ins
   and generic reports keep their existing behavior; mobile never downloads or
   evaluates adapter code
-- Selecting a `hosted-view`, or choosing its explicit Open/Retry action, opens
+- Off iPhone, selecting a `hosted-view`, or choosing its explicit Open/Retry action, opens
   its URL in the **system browser**, with no Pentacle session or headers attached.
   Before every handoff, including cached entries, mobile checks the current
   authenticated daemon's URL policy: credential-free HTTPS, a subdomain of the
@@ -210,7 +211,7 @@ retired dashboard hub.
   is not taken from the catalog or cache and clears on connection loss
 - The browser owns hosted loading and unreachable-page presentation. Returning
   to Pentacle preserves the selection without automatically reopening the URL.
-  There is no native WebView or new browser/session dependency
+  Off iPhone there is no native WebView or new browser/session dependency
 - The last validated catalog is stored by spec in memory and AsyncStorage. It is
   shown with an unavailable card and **catalog cached <age>** only when retrieval
   is unavailable. Malformed/unsupported responses show their own card and retain
