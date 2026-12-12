@@ -479,21 +479,17 @@ class Journey:
         require(actual == CROSS_EXPECTED, "PRODUCT_FAIL", f"cross_block_clipboard:{actual!r}")
         self.checks.append({"cross_block": "PASS", "selection_view": identity, "start": start, "end": start+len(CROSS_EXPECTED),
                             "actual": actual, "verdict": "PASS"})
-        # A tap outside the selection clears it, so its edit menu cannot cover the next row.
-        # A tap while the menu is still closing after Copy is lost; the log shows the clear.
-        garnet = self.word_box(before, "Garnet", (0, cobalt[1]-2, cobalt[0], cobalt[3]+4))
-        for attempt in range(2):
-            time.sleep(1)
-            mark = len(self.range_events())
-            self.tap(garnet[0]+garnet[2]/2, garnet[1]+garnet[3]/2)
-            for _ in range(50):
-                if any(self.event_identity(event) == identity and event.get("length") == 0 for event in self.range_events()[mark:]):
-                    return
-                time.sleep(0.1)
 
     def streaming_case(self):
         # The screenshot harness appends to this row once a selection is made in it.
         self.seek("keeps jasper", "ASSIST")
+        # The kept cross-block selection's edit menu reopens after a scroll and covers this
+        # row; its Copy closes the menu without a scroll (the clipboard is reset below).
+        menu = [row for row in self.ax("streaming-menu") if (row.get("AXLabel") or row.get("label")) == "Copy"]
+        if menu:
+            x, y, w, h = self.frame(menu[0])
+            self.tap(x + w/2, y + h/2)
+            time.sleep(0.5)
         rows, before = self.capture("streaming-before")
         jasper = self.word_box(before, "jasper", self.text_frame(rows, "keeps jasper", "ASSIST"))
         start = STREAM_PARAGRAPH.index("jasper")
