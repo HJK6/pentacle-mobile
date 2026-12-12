@@ -11,7 +11,8 @@ shows the generic card unchanged and stays answerable.
   is the strict reader: version, kind, subkind, every block type and its limits, option
   extras (`group`/`chip`, `entry`, `image`), `input`, `design`, and the kind rules (`recommended`
   only on single choice and never on check, review or routine; `routine` has two options; a
-  review has one). Anything unreadable returns `null`.
+  review has one; a link `url` is `https://` with no whitespace; a review's `design.screens`
+  never repeats a `view_id`). Anything unreadable returns `null`.
 - `durableQuestionCardModel` (`agentQuestionNotifications.ts`) stores the card as
   `question.typed_card` and carries each option's `value` and extras. A typed card is always
   allowed his own answer text.

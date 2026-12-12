@@ -55,7 +55,7 @@ function block(value: unknown): value is PentacleQuestionCardBlock {
     case 'steps': return keysOf(['items']) && list(value.items, 1, 5, (item): item is string => line(item, 80));
     case 'list': return keysOf(['style', 'label', 'items']) && (value.style === 'check' || value.style === 'bullet')
       && line(value.label, 40) && list(value.items, 1, 5, (item): item is string => line(item, 80));
-    case 'link': return keysOf(['label', 'url']) && line(value.label, 40) && line(value.url, 500) && (value.url as string).startsWith('https://');
+    case 'link': return keysOf(['label', 'url']) && line(value.label, 40) && line(value.url, 500) && (value.url as string).startsWith('https://') && !/\s/.test(value.url as string);
     case 'image': return keysOf(['blob', 'alt'], ['title', 'lines']) && blob(value.blob) && line(value.alt, 80)
       && (value.title === undefined || line(value.title, 40))
       && (value.lines === undefined || list(value.lines, 0, 3, (item): item is string => line(item, 40)));
@@ -77,6 +77,12 @@ function input(value: unknown) {
   return value.type === 'number' && list(value.units, 1, 3, (unit): unit is string => line(unit, 6));
 }
 
+function uniqueViews(screens: unknown) {
+  if (!Array.isArray(screens)) return false;
+  const ids = screens.map((screen) => (isObj(screen) ? screen.view_id : undefined));
+  return new Set(ids).size === ids.length;
+}
+
 function design(value: unknown) {
   if (!isObj(value) || !keys(value, ['project_id', 'design_id', 'revision_id', 'label', 'screens'], ['current'])) return false;
   if (value.current !== undefined && value.current !== null && typeof value.current !== 'boolean') return false;
@@ -84,6 +90,7 @@ function design(value: unknown) {
     && typeof value.design_id === 'string' && DESIGN_ID.test(value.design_id)
     && typeof value.revision_id === 'string' && HEX64.test(value.revision_id)
     && line(value.label, 24)
+    && uniqueViews(value.screens)
     && list(value.screens, 1, 12, (screen): screen is Obj => isObj(screen)
       && keys(screen, ['view_id', 'title', 'blob', 'w', 'h']) && typeof screen.view_id === 'string' && DESIGN_ID.test(screen.view_id)
       && line(screen.title, 60) && blob(screen.blob) && isPosInt(screen.w) && isPosInt(screen.h));
