@@ -145,7 +145,7 @@ function errorMessage(error: unknown): string {
   )
     return 'Original chat unavailable';
   if (code === 'attempt_limit')
-    return 'Retry limit reached. Remove the local copy or check delivery.';
+    return 'Retry limit reached. Discard this take or check delivery.';
   if (code === 'storage_full' || code === 'storage_write_failed')
     return 'Could not save the recording. Free storage and retry.';
   if (code === 'interrupted_recording' || code === 'audio_unavailable')

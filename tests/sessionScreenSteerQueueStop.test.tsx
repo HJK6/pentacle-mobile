@@ -16,12 +16,25 @@ const STREAM_ID = 'hostc:claude:one';
 
 let mockParams: Record<string, unknown> = { streamId: encodeURIComponent(STREAM_ID) };
 let mockState: PentacleStreamState;
+// Stand-in for the service's Send now budget: the ids it covers and the store
+// listeners that the real service notifies when that set changes.
+let mockSendNowPending = new Set<string>();
+const mockStoreListeners = new Set<() => void>();
+function changeSendNow(ids: string[]) {
+  mockSendNowPending = new Set(ids);
+  mockState = { ...mockState, sendNowVersion: ((mockState as { sendNowVersion?: number }).sendNowVersion ?? 0) + 1 } as PentacleStreamState;
+  act(() => { mockStoreListeners.forEach(listener => listener()); });
+}
+function queuedIds() {
+  return Object.values(mockState.optimisticSends ?? {}).filter((send) => send.provider_queued === true).map((send) => send.optimistic_id);
+}
 
 const mockActions = {
   sendMessage: jest.fn(),
   sendTurn: jest.fn(),
   enqueueTurn: jest.fn(() => 'optimistic_queued_1'),
   canSendQueuedNow: jest.fn(() => true),
+  isQueuedSendNowPending: jest.fn((_streamId: string, id: string) => mockSendNowPending.has(id)),
   sendQueuedNow: jest.fn().mockResolvedValue({ confirm: 'interrupt_unconfirmed', interrupted: true }),
   dispatchQueuedSendsByOptimisticId: jest.fn(),
   flushQueuedSends: jest.fn(),
@@ -157,10 +170,19 @@ beforeEach(() => {
   } as unknown as PentacleStreamState;
   (usePentacleToken as jest.Mock).mockReturnValue({ isReady: true, token: 'test' });
   (usePentacleStreamActions as jest.Mock).mockReturnValue(mockActions);
-  (usePentacleStreamSelectorWhen as jest.Mock).mockImplementation((_enabled: boolean, selector: any) => selector(mockState));
+  mockSendNowPending = new Set();
+  mockStoreListeners.clear();
+  (usePentacleStreamSelectorWhen as jest.Mock).mockImplementation((_enabled: boolean, selector: any) => {
+    const [, refresh] = React.useReducer((count: number) => count + 1, 0);
+    React.useEffect(() => { mockStoreListeners.add(refresh); return () => { mockStoreListeners.delete(refresh); }; }, []);
+    return selector(mockState);
+  });
   (useUserPreference as jest.Mock).mockImplementation(() => [false, jest.fn()]);
   mockActions.canSendQueuedNow.mockReturnValue(true);
-  mockActions.sendQueuedNow.mockResolvedValue({ confirm: 'interrupt_unconfirmed', interrupted: true });
+  mockActions.sendQueuedNow.mockImplementation(async () => {
+    changeSendNow(queuedIds());
+    return { confirm: 'interrupt_unconfirmed', interrupted: true };
+  });
   mockActions.sendMessage.mockResolvedValue(true);
   mockActions.sendTurn.mockReturnValue('optimistic_test_1');
   mockActions.interruptSend.mockReturnValue(Promise.resolve(true));
@@ -189,13 +211,13 @@ async function send(text: string) {
   });
 }
 
-function addQueued(providerQueued: boolean = true) {
+function addQueued(providerQueued: boolean = true, suffix: string = 'q') {
   const core = require('pentacle-chat-core');
   mockState = core.enqueueOptimisticMessage(mockState, {
-    streamId: STREAM_ID, text: 'queued payload', optimisticId: 'optimistic_q', requestId: 'request-q',
+    streamId: STREAM_ID, text: suffix === 'q' ? 'queued payload' : `queued payload ${suffix}`, optimisticId: `optimistic_${suffix}`, requestId: `request-${suffix}`,
     createdAt: Date.now(), queuedAt: Date.now(),
   });
-  if (providerQueued) mockState = core.recordOptimisticSendAcceptanceByRequestId(mockState, 'request-q', { provider_queued: true });
+  if (providerQueued) mockState = core.recordOptimisticSendAcceptanceByRequestId(mockState, `request-${suffix}`, { provider_queued: true });
 }
 
 test('default-send regression: working composer has no per-send chooser', async () => {
@@ -231,7 +253,10 @@ test('only provider queue proof offers row Send now; it leaves the unsent draft 
   expect(mockActions.enqueueTurn).not.toHaveBeenCalled();
   expect(mockActions.sendMessage).not.toHaveBeenCalled();
   expect(screen.getByTestId('composer-input').props.value).toBe('unsent draft');
-  expect(screen.getByTestId('composer-notice').props.children).toMatch(/Waiting for the queued message/);
+  expect(screen.queryByTestId('composer-notice')).toBeNull();
+  expect(screen.getByTestId('user-send-sending')).toBeTruthy();
+  expect(screen.queryByTestId('queued-send-now')).toBeNull();
+  expect(screen.queryByTestId('queued-message-row')).toBeNull();
   expect(mockState.optimisticSends!.optimistic_q.text).toBe('queued payload');
 });
 
@@ -240,7 +265,8 @@ test('provider queue action survives stale local idle hints', async () => {
   render(<SessionScreen />);
   await act(async () => { fireEvent.press(screen.getByTestId('queued-send-now')); });
   expect(mockActions.sendQueuedNow).toHaveBeenCalledTimes(1);
-  expect(screen.getByTestId('composer-notice').props.children).toMatch(/Waiting/);
+  expect(screen.queryByTestId('composer-notice')).toBeNull();
+  expect(screen.getByTestId('user-send-sending')).toBeTruthy();
 });
 
 test('busy origin without receipt shows Sending and no Send now', () => {
@@ -293,6 +319,49 @@ test('a coalesced or stale Send now press does not claim another interrupt was r
   addQueued(); renderWorking();
   mockActions.sendQueuedNow.mockResolvedValueOnce({ confirm: 'coalesced', interrupted: false });
   await act(async () => { fireEvent.press(screen.getByTestId('queued-send-now')); });
-  expect(screen.getByTestId('composer-notice').props.children).toBe('No new Send now request was sent.');
+  expect(screen.queryByTestId('composer-notice')).toBeNull();
+  expect(screen.getByTestId('queued-message-row')).toBeTruthy();
   expect(mockActions.sendMessage).not.toHaveBeenCalled();
+});
+
+test('Send now switches every covered queued row to the ordinary Sending state with no notice', async () => {
+  addQueued(true, 'q'); addQueued(true, 'q2'); renderWorking();
+  expect(screen.getAllByTestId('queued-message-row')).toHaveLength(2);
+  await act(async () => { fireEvent.press(screen.getAllByTestId('queued-send-now')[0]); });
+  expect(screen.getAllByTestId('user-send-sending')).toHaveLength(2);
+  expect(screen.queryByTestId('queued-message-row')).toBeNull();
+  expect(screen.queryByTestId('queued-send-now')).toBeNull();
+  expect(screen.queryByTestId('composer-notice')).toBeNull();
+});
+
+test.each(['pane_unavailable', 'not_working'])('a %s Send now returns the row to Queued with Send now enabled and no notice', async (confirm) => {
+  addQueued(); renderWorking();
+  let settle!: (result: unknown) => void;
+  mockActions.sendQueuedNow.mockImplementationOnce(() => { changeSendNow(queuedIds()); return new Promise(resolve => { settle = resolve; }); });
+  await act(async () => { fireEvent.press(screen.getByTestId('queued-send-now')); });
+  expect(screen.getByTestId('user-send-sending')).toBeTruthy();
+  await act(async () => { changeSendNow([]); settle({ confirm, interrupted: false }); });
+  expect(screen.getByTestId('queued-message-row')).toBeTruthy();
+  expect(screen.queryByTestId('user-send-sending')).toBeNull();
+  expect(screen.getByTestId('queued-send-now').props.accessibilityState.disabled).toBe(false);
+  expect(screen.queryByTestId('composer-notice')).toBeNull();
+});
+
+test('a Send now that fails to connect returns the row to Queued without a notice', async () => {
+  addQueued(); renderWorking();
+  let fail!: (error: Error) => void;
+  mockActions.sendQueuedNow.mockImplementationOnce(() => { changeSendNow(queuedIds()); return new Promise((_resolve, reject) => { fail = reject; }); });
+  await act(async () => { fireEvent.press(screen.getByTestId('queued-send-now')); });
+  expect(screen.getByTestId('user-send-sending')).toBeTruthy();
+  await act(async () => { changeSendNow([]); fail(new Error('Pentacle stream is not connected')); });
+  expect(screen.getByTestId('queued-message-row')).toBeTruthy();
+  expect(screen.queryByTestId('composer-notice')).toBeNull();
+});
+
+test('Stop after Send now keeps the rows Sending and still shows the Stop notice', async () => {
+  addQueued(true, 'q'); addQueued(true, 'q2'); renderWorking();
+  await act(async () => { fireEvent.press(screen.getAllByTestId('queued-send-now')[0]); });
+  await act(async () => { fireEvent.press(screen.getByTestId('esc-interrupt-button')); });
+  expect(screen.getAllByTestId('user-send-sending')).toHaveLength(2);
+  expect(screen.getByTestId('composer-notice').props.children).toBe('Stopped. Queued messages run next');
 });

@@ -19,6 +19,24 @@ export function SendingRow({ testID, label = 'Sending' }: { testID: string; labe
   );
 }
 
+/** Icon-only close control shared by the failed row and an in-flight image row. */
+export function SendDiscardButton({ testID, onPress }: { testID: string; onPress: () => void }) {
+  return (
+    <Pressable
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel="Cancel and delete"
+      hitSlop={10}
+      onPress={onPress}
+      style={styles.discard}
+    >
+      <Svg width={12} height={12} viewBox="0 0 24 24">
+        <Path d="M6 6l12 12M18 6L6 18" fill="none" stroke={Tokens.palette.muted} strokeWidth={2.4} strokeLinecap="round" />
+      </Svg>
+    </Pressable>
+  );
+}
+
 export function SendFailedRow({
   testID,
   retryTestID,
@@ -58,20 +76,7 @@ export function SendFailedRow({
           </Svg>
         </Pressable>
       ) : null}
-      {onDiscard ? (
-        <Pressable
-          testID={discardTestID}
-          accessibilityRole="button"
-          accessibilityLabel="Cancel and delete"
-          hitSlop={10}
-          onPress={onDiscard}
-          style={styles.discard}
-        >
-          <Svg width={12} height={12} viewBox="0 0 24 24">
-            <Path d="M6 6l12 12M18 6L6 18" fill="none" stroke={Tokens.palette.muted} strokeWidth={2.4} strokeLinecap="round" />
-          </Svg>
-        </Pressable>
-      ) : null}
+      {onDiscard ? <SendDiscardButton testID={discardTestID} onPress={onDiscard} /> : null}
     </View>
   );
 }

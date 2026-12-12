@@ -5,6 +5,7 @@ import { useComposerDraft, draftRevision, restoreDraft } from '../../../src/serv
 import { useStagedAttachments } from '../../../src/services/composerAttachments';
 import { getPentacleStreamState, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
 import { presentEarlierLocalMessages } from '../../../src/services/coldOutboxPresentation';
+import { selectSendNowVersion } from '../../../src/services/sendNowVersion';
 import { HOME_ROUTE } from '../../../src/services/homeRoute';
 import {
   ActivityIndicator,
@@ -1325,6 +1326,8 @@ export function SessionScreen(props: SessionScreenProps) {
       : selectStreamSlice(state, ''),
     Object.is,
   );
+  // Changes when a Send now request starts or ends; queued rows re-render from the service query.
+  const sendNowVersion = usePentacleStreamSelectorWhen(isFocused, selectSendNowVersion, Object.is);
   const connectionSlice = usePentacleStreamSelectorWhen(
     isFocused,
     selectPentacleConnectionSlice,
@@ -2607,16 +2610,10 @@ export function SessionScreen(props: SessionScreenProps) {
         onRetry={retryFromChat}
         onDiscard={discardFromChat}
         canSendNow={item.queuedWhileWorking === true && Boolean(item.optimisticId) && (actions.canSendQueuedNow?.(streamId, item.optimisticId as string) ?? false)}
+        sendNowPending={Boolean(item.optimisticId) && (actions.isQueuedSendNowPending?.(streamId, item.optimisticId as string) ?? false)}
         onSendNow={async (id) => {
-          try {
-            setComposerNotice('Sending queued message now…');
-            const result = await actions.sendQueuedNow(streamId, id);
-            setComposerNotice(result.confirm === 'pane_unavailable' || result.confirm === 'not_working'
-              ? 'Could not send now. Message remains queued.'
-              : result.confirm === 'coalesced'
-                ? 'No new Send now request was sent.'
-                : 'Send now requested. Waiting for the queued message to start.');
-          } catch { setComposerNotice('Could not confirm Send now. Message remains queued.'); }
+          // No notice: a covered row reads Sending, and a refused or failed request leaves it Queued.
+          try { await actions.sendQueuedNow(streamId, id); } catch { /* the row stays Queued */ }
         }}
         directChild={directChildForTranscript(item)}
         onOpenDirectChildThread={(child) => setAgentThreadTarget({
@@ -2626,7 +2623,7 @@ export function SessionScreen(props: SessionScreenProps) {
         })}
       />
     </View>
-	  ), [openImageViewer, openDesign, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, session?.session_generation, showTurnDuration, streamId, actions, composerNotice]);
+	  ), [openImageViewer, openDesign, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, session?.session_generation, showTurnDuration, streamId, actions, sendNowVersion]);
   const loadedEarlierRemaining = detail?.remainingCount || 0;
   const loadEarlierAvailable = loadedEarlierRemaining > 0 || hasOlderHistoryPage;
   useEffect(() => {
@@ -4128,13 +4125,15 @@ type UserSendAffordance = 'queued' | 'sending' | 'sent' | 'failed' | 'approval_w
 
 function userSendAffordance(
   item: Pick<PentacleTranscriptItem, 'receiptCaption' | 'sendState'>,
+  sendNowPending = false,
 ): UserSendAffordance {
   if (item.sendState === 'cancelled') return 'cancelled';
   // A terminal optimistic failure takes precedence over a stale receipt caption.
   // The daemon can retain its prior "sending" receipt while publishing the
   // failed optimistic state, and the retry affordance must remain reachable.
   if (item.sendState === 'failed') return 'failed';
-  if (item.receiptCaption) return item.receiptCaption;
+  // Send now covers this queued row: it reads as the ordinary Sending state until it lands.
+  if (item.receiptCaption) return item.receiptCaption === 'queued' && sendNowPending ? 'sending' : item.receiptCaption;
   if (item.sendState === 'queued' || item.sendState === 'sending') return 'sending';
   return 'none';
 }
@@ -4154,6 +4153,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   onRetry,
   onDiscard,
   canSendNow = false,
+  sendNowPending = false,
   onSendNow,
   directChild,
   onOpenDirectChildThread,
@@ -4176,6 +4176,8 @@ export const TranscriptRow = memo(function TranscriptRow({
   onRetry?: (optimisticId: string) => void;
   onDiscard?: (optimisticId: string) => void;
   canSendNow?: boolean;
+  // The row is covered by a pending Send now request (service state, survives remounts).
+  sendNowPending?: boolean;
   onSendNow?: (optimisticId: string) => void;
   directChild?: ChildAgent | null;
   onOpenDirectChildThread?: (child: ChildAgent) => void;
@@ -4187,7 +4189,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   const shouldAnimate = !animatedRowIds.has(item.id);
   const fade = useRef(new Animated.Value(shouldAnimate ? 0 : 1)).current;
   const lift = useRef(new Animated.Value(shouldAnimate ? 6 : 0)).current;
-  const sendAffordance = userSendAffordance(item);
+  const sendAffordance = userSendAffordance(item, sendNowPending);
   const rowTelemetry = {
     streamId,
     rowId: item.id,
@@ -4274,6 +4276,9 @@ export const TranscriptRow = memo(function TranscriptRow({
     // image bubble(s), no empty text Bevel. Otherwise the text/answer bubble
     // sits below the thumbs (iMessage-style: photos above the caption).
     const hasTextBody = Boolean(answer) || item.text.trim().length > 0;
+    // An in-flight image send offers a small close control on its status line.
+    const photoDiscardAllowed = !voiceTake && Boolean(item.optimisticId) && !isSentAffordance && !isFailedAffordance && !isApprovalWaitingAffordance && !canceled;
+    const photoDiscard = photoDiscardAllowed ? <PhotoDiscardControl optimisticId={item.optimisticId as string} /> : null;
     return (
       <Animated.View style={[styles.userRow, animatedStyle]}>
         {attachments?.length ? (
@@ -4338,12 +4343,14 @@ export const TranscriptRow = memo(function TranscriptRow({
                 <Text {...NON_SELECTABLE_TEXT} style={[styles.userSendStatusText, { color: canSendNow ? chrome.accent : P.muted }]}>Send now</Text>
               </Pressable>
             ) : null}
+            {photoDiscard}
           </View>
         ) : null}
         {isSendingAffordance ? (
           <View style={styles.userSendStatusRow} testID="user-send-sending">
             <SendingIndicator />
             <Text {...NON_SELECTABLE_TEXT} style={styles.queuedSentText}>Sending</Text>
+            {photoDiscard}
           </View>
         ) : null}
         {isFailedAffordance ? (
@@ -4365,7 +4372,7 @@ export const TranscriptRow = memo(function TranscriptRow({
             onDiscard={item.optimisticId && onDiscard ? () => onDiscard(item.optimisticId as string) : undefined}
           />
         ) : null}
-        {!voiceTake && item.optimisticId && !isSentAffordance && !isFailedAffordance && !isApprovalWaitingAffordance && !canceled ? <PhotoDiscardControl optimisticId={item.optimisticId} /> : null}
+        {sendAffordance === 'none' && photoDiscardAllowed ? <PhotoDiscardControl optimisticId={item.optimisticId as string} ownLine={styles.userSendStatusRow} /> : null}
         {isSentAffordance ? (
           <View style={styles.userSendStatusRow} testID="user-send-sent">
             <FontAwesome name="check" size={10} color={P.muted} />
