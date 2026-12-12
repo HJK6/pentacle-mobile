@@ -377,11 +377,12 @@ class Journey:
 
     @staticmethod
     def drag_target(word):
-        # Just after the word and below its line: a dragged handle tracks above the touch,
-        # so a touch at the word's own centre lands on the line above. Every drag target
-        # word sits on its text's last line, where any point below still maps.
+        # Just after the word and well below its text: a dragged handle tracks 30-40 points
+        # above the touch on this simulator, so a drop on the word's own line lands a line
+        # or more higher. Every drag target word sits on its text's last line, and any point
+        # below the text maps to that line.
         x, y, w, h = word
-        return x + w + 1, y + h * 2
+        return x + w + 1, y + h + 60
 
     def two_handles(self, vision, silver, amber=None):
         x, y, w, h = silver
