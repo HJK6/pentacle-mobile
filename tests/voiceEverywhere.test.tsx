@@ -28,7 +28,7 @@ const mockLifecycleListeners = new Set<() => void>();
 let mockInsets = { top: 24, bottom: 20, left: 0, right: 0 };
 const mockRouter = { push: jest.fn(), replace: jest.fn() };
 const mockState = { ...initialPentacleStreamState, sessions: [{ stream_id: ASSISTANT_STREAM_ID, title: 'Guide', session_generation: 'generation-1' }] };
-const mockTransport = { ready: true, credentialId: 'credential', serverIdentity: 'synthetic-server', authNeeded: false, inventoryFresh: true, origins: mockState.sessions };
+let mockTransport = { ready: true, credentialId: 'credential', serverIdentity: 'synthetic-server', authNeeded: false, inventoryFresh: true, origins: mockState.sessions };
 jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
 jest.mock('expo-router', () => ({ useRouter: () => mockRouter }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => mockInsets }));
@@ -459,7 +459,9 @@ test('message X cancels a server-owned send and then removes the local copy with
     mockDiscard.mockImplementation(async () => undefined);
   }
 });
-test('retained card offers explicit local removal after an in-flight server cancel', async () => {
+const withButtons = (alert: jest.SpyInstance) => alert.mock.calls.filter(call => call[2] !== undefined);
+
+test('retained card discards a live server mandate with a cancel, no dialog, and leaves a still-checking take', async () => {
   const owned = take('server_owned');
   owned.manifest = { ...owned.manifest, serverMandate: { intent: {} } } as any;
   mockDelivery = { ...mockDelivery, takes: [owned] };
@@ -473,18 +475,46 @@ test('retained card offers explicit local removal after an in-flight server canc
   try {
     const view = render(<VoiceTakeControls take={owned as any} onReturn={() => {}} />);
     await act(async () => { fireEvent.press(view.getByLabelText('Discard')); });
-    expect(mockDiscard).toHaveBeenCalledWith('take-1');
+    expect(mockDiscard.mock.calls).toEqual([['take-1']]);
     expect(mockDelivery.takes).toHaveLength(1);
-    expect(alert).toHaveBeenCalledWith('Delete this recording?',
-      'It may already have been sent.', expect.any(Array));
-    const buttons = alert.mock.calls.at(-1)![2]!;
-    expect(buttons.find(button => button.text === 'Keep')!.style).toBe('cancel');
-    expect(buttons.find(button => button.text === 'Delete')!.style).toBe('destructive');
-    await act(async () => { buttons.find(button => button.text === 'Delete')!.onPress!(); });
-    expect(mockDiscard).toHaveBeenLastCalledWith('take-1', { removeLocalCopy: true });
+    expect(withButtons(alert)).toEqual([]);
+    expect(alert).not.toHaveBeenCalled();
   } finally {
     alert.mockRestore();
     mockDiscard.mockImplementation(async () => undefined);
+  }
+});
+
+test('retained card does nothing for a live server mandate while the transport is not ready', async () => {
+  const owned = take('server_owned');
+  owned.manifest = { ...owned.manifest, serverMandate: { intent: {} } } as any;
+  mockDelivery = { ...mockDelivery, takes: [owned] };
+  const alert = jest.spyOn(Alert, 'alert');
+  const ready = mockTransport.ready;
+  mockTransport = { ...mockTransport, ready: false } as any;
+  try {
+    const view = render(<VoiceTakeControls take={owned as any} onReturn={() => {}} />);
+    await act(async () => { fireEvent.press(view.getByLabelText('Discard')); });
+    expect(mockDiscard).not.toHaveBeenCalled();
+    expect(alert).not.toHaveBeenCalled();
+  } finally {
+    mockTransport = { ...mockTransport, ready } as any;
+    alert.mockRestore();
+  }
+});
+
+test('retained card removes a take with a dispatch intent directly, with no dialog', async () => {
+  const sent = take('server_owned');
+  sent.manifest = { ...sent.manifest, dispatchIntent: { requestId: 'request-1' } } as any;
+  mockDelivery = { ...mockDelivery, takes: [sent] };
+  const alert = jest.spyOn(Alert, 'alert');
+  try {
+    const view = render(<VoiceTakeControls take={sent as any} onReturn={() => {}} />);
+    await act(async () => { fireEvent.press(view.getByLabelText('Discard')); });
+    expect(mockDiscard.mock.calls).toEqual([['take-1', { removeLocalCopy: true }]]);
+    expect(alert).not.toHaveBeenCalled();
+  } finally {
+    alert.mockRestore();
   }
 });
 

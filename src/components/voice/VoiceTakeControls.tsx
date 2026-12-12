@@ -13,24 +13,17 @@ const run = (work: () => Promise<unknown>) => { void work().catch(error => Alert
 export function VoiceControlButton({ label, children, onPress, disabled, testID }: { label: string; children: string; onPress(): void; disabled?: boolean; testID?: string }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: !!disabled }} disabled={disabled} onPress={onPress} testID={testID} style={[styles.button, disabled && styles.disabled]}><Text style={styles.action}>{children}</Text></Pressable>;
 }
-/** Existing Discard action: cancel first, then offer explicit removal if sending already won. */
+/**
+ * Discard a take without asking. A live server mandate is cancelled through the daemon (nothing
+ * more to do while the transport is down or the send is already in flight); a take with a
+ * dispatch intent is removed outright, since a delivered message still arrives through its echo.
+ */
 export function discardRetainedVoiceTake(take: VoiceTake) {
   const id = take.recordingId;
-  const remove = () => Alert.alert('Delete this recording?', 'It may already have been sent.', [
-    { text: 'Keep', style: 'cancel' },
-    { text: 'Delete', style: 'destructive', onPress: () => run(() => discardVoiceTake(id, { removeLocalCopy: true })) },
-  ]);
   if (take.manifest.serverMandate && !take.manifest.serverMandateFailed) {
-    if (require('../../services/pentacleStream').voiceTransportSnapshot().ready) run(async () => {
-      await discardVoiceTake(id);
-      if (voiceDelivery.snapshot().takes.some(current => current.recordingId === id && current.status === 'checking')) remove();
-    });
-    else remove();
+    if (require('../../services/pentacleStream').voiceTransportSnapshot().ready) run(() => discardVoiceTake(id));
   } else if (take.manifest.dispatchIntent) {
-    Alert.alert('Delete this recording?', 'It may already have been sent.', [
-      { text: 'Keep', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: () => run(() => discardVoiceTake(id, { removeLocalCopy: true })) },
-    ]);
+    run(() => discardVoiceTake(id, { removeLocalCopy: true }));
   } else run(() => discardVoiceTake(id));
 }
 /** Pure projection; commands return to the single recorder/durable scheduler. */

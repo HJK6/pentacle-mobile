@@ -560,9 +560,12 @@ init. An acknowledged mandate finishes on the daemon after upload. While the app
 is enabled, `server_owned` polls operation/receipt evidence; only landed proof
 removes retained assets. A terminal mandate failure permits the ordinary client
 path with the same identity; only `not_landed` permits request rotation. An
-in-flight cancel keeps the local unit in Checking delivery. Offline delete
-warns that the server may still send it. An in-flight image row offers only an
-icon-only close control; `tests/noLocalCopyWording.test.ts` keeps the old wording out.
+in-flight cancel keeps the local unit in Checking delivery. An in-flight image
+row offers only an icon-only close control, and no discard asks for confirmation:
+an uncommitted send is removed at once; a committed one asks the daemon to cancel
+and is removed on `cancelled` or `no_mandate`, otherwise it stays, queues the
+receipt query and resolves to Sent. While the transport is not ready a committed
+send shows no control. `tests/noLocalCopyWording.test.ts` keeps the old wording out.
 
 The Jest transport fixture replaces the daemon peer and filesystem/native
 boundaries. It does not prove suspension, native recording, a physical phone,

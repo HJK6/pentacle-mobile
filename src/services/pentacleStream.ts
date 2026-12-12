@@ -7207,7 +7207,12 @@ export async function discardPhotoOutbox(
   if (e?.kind !== 'photo') return false;
   if (e.committed && !e.mandateFailed && !removeLocalCopy) {
     if (!voiceTransportSnapshot().ready) throw voiceError('server_owned_remove_local');
-    const result = await cancelOutboundOperation(e.operationId);
+    // A send the daemon is already delivering, or one whose cancel could not be asked,
+    // still resolves through its receipt.
+    const result = await cancelOutboundOperation(e.operationId).catch((error) => {
+      queueSendReceiptQuery(String(e.frame.request_id));
+      throw error;
+    });
     if (!['cancelled', 'no_mandate'].includes(result.state)) {
       queueSendReceiptQuery(String(e.frame.request_id));
       return false;
