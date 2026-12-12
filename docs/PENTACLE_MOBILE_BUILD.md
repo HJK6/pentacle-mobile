@@ -206,11 +206,20 @@ or does not have `workaround_used: false`. It reads the installed build number a
 `builds/<that number>/` to hold a copy with that bundle version;
 `--accept-no-rollback "<reason>"` waives this and records the reason in the result and the
 install log. It never overwrites a retained build: an app whose build number already has a copy in
-`builds/` is refused, unless the app is that retained copy itself, which is how a rollback is
-installed. After a successful install it copies the installed app into `builds/` with `ditto`,
-so the signature survives, and prunes to the newest three without removing the installed build.
-The result's `release_gate` records the manifest path and sha256, the stamp, the proof sha256
-and the rollback copy. Simulator installs are not gated.
+`builds/` is refused, unless the app is that retained copy itself. After a successful install it
+copies the installed app into `builds/` with `ditto`, so the signature survives, and prunes to the
+newest three without removing the installed build. The result's `release_gate` records the
+manifest path and sha256, `rollback: false`, the stamp, the proof sha256 and the rollback copy
+of the replaced build. Simulator installs are not gated.
+
+**Rollback.** A rollback is one command: the same helper with `--app` set to the retained copy,
+`builds/<n>/<App>.app`, and `--expected-version <n>`, without `--proof`. For that copy the helper
+skips the stamp and proof checks (it was gated when first installed, or predates the guard), but
+still requires the copy's bundle version to be `<n>` and a retained copy of the build being
+replaced. It copies and prunes nothing, and records `rollback: true` in the result and the
+install log. An app anywhere else, including a symlinked or nested path under `builds/`, keeps
+the full gate. Copying an app into `builds/` by hand is forbidden: it is the same trust boundary
+as editing the manifest.
 
 **After install.** Take a device capture of the assistant screen and record it with the helper
 result in the release record.

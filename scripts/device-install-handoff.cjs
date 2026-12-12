@@ -306,6 +306,24 @@ function isInside(parent, child) {
   return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
+// A rollback installs the retained copy itself: the one .app directly in
+// builds/<expected version>/, with no symlink on the way. Its stamp and proof were
+// checked when it was first installed (or it predates the guard), so only its
+// bundle version is checked here; the build it replaces still needs its own copy.
+function retainedRollbackApp(command, releaseHome, appPath, version) {
+  const slot = path.join(path.resolve(releaseHome), 'builds', version);
+  const app = path.resolve(appPath);
+  if (path.dirname(app) !== slot || !app.endsWith('.app')) return null;
+  for (const entry of [path.join(path.resolve(releaseHome), 'builds'), slot, app]) {
+    if (!fs.existsSync(entry) || fs.lstatSync(entry).isSymbolicLink()) return null;
+  }
+  const bundleVersion = readAppBundleVersion(command, app);
+  if (bundleVersion !== version) {
+    throw new Error(`${DEVICE_ERR}:rollback_version_mismatch the retained copy in ${slot} has bundle version ${bundleVersion}, not ${version}`);
+  }
+  return app;
+}
+
 // A retained build is never overwritten: a new artifact needs its own build number,
 // and a rollback installs the retained copy itself.
 function checkRetainedBuildSlot(releaseHome, appPath, version) {
@@ -373,9 +391,13 @@ function deviceInstallHandoff(
     if (!BUILD_VERSION_RE.test(String(expectedVersion))) {
       throw new Error(`${DEVICE_ERR}:usage expected version ${expectedVersion} is not a build number`);
     }
-    const stamp = checkReleaseArtifact(manifest, appPath);
-    gate = { stamp, proofSha256: checkFirstScreenProof(proofPath, stamp) };
-    gate.slot = checkRetainedBuildSlot(manifest.home, appPath, String(expectedVersion));
+    if (retainedRollbackApp(command, manifest.home, appPath, String(expectedVersion))) {
+      gate = { isRollback: true, stamp: null, proofSha256: null };
+    } else {
+      const stamp = checkReleaseArtifact(manifest, appPath);
+      gate = { isRollback: false, stamp, proofSha256: checkFirstScreenProof(proofPath, stamp) };
+      gate.slot = checkRetainedBuildSlot(manifest.home, appPath, String(expectedVersion));
+    }
   } else if (proofPath || readAppExpoConfig(appPath)?.extra?.release) {
     // A release build or proof means a release install; it never proceeds ungated.
     throw new Error(
@@ -384,7 +406,7 @@ function deviceInstallHandoff(
     );
   }
   const before = resolveInstalledDeviceApp(command, udid, bundleId);
-  if (gate) gate.rollback = checkRollbackCopy(command, manifest.home, before, acceptNoRollback);
+  if (gate) gate.rollbackCopy = checkRollbackCopy(command, manifest.home, before, acceptNoRollback);
   const oldPid = before ? resolveRunningDevicePid(command, udid, before.bundlePath) : null;
   if (oldPid !== null) {
     terminateDevicePid(command, udid, oldPid);
@@ -420,19 +442,24 @@ function deviceInstallHandoff(
       bundle_id: bundleId,
       previous_version: before ? before.bundleVersion : null,
       installed_version: after.bundleVersion,
-      source_sha: gate.stamp.source_sha,
-      config_sha256: gate.stamp.config_sha256,
+      rollback: gate.isRollback,
+      source_sha: gate.stamp ? gate.stamp.source_sha : null,
+      config_sha256: gate.stamp ? gate.stamp.config_sha256 : null,
       proof_sha256: gate.proofSha256,
-      override_reason: gate.rollback.override_reason,
+      override_reason: gate.rollbackCopy.override_reason,
     })}\n`, { mode: 0o600 });
-    const retained = retainInstalledBuild(command, manifest.home, appPath, String(expectedVersion), gate.slot.reuse);
+    // A rollback leaves builds/ exactly as it was: nothing is copied or pruned.
+    const retained = gate.isRollback
+      ? { retained_path: path.resolve(appPath), pruned: [] }
+      : retainInstalledBuild(command, manifest.home, appPath, String(expectedVersion), gate.slot.reuse);
     result.release_gate = {
       manifest_present: true,
       manifest_path: manifest.path,
       manifest_sha256: manifest.sha256,
+      rollback: gate.isRollback,
       stamp: gate.stamp,
       proof_sha256: gate.proofSha256,
-      rollback: gate.rollback,
+      rollback_copy: gate.rollbackCopy,
       retained_path: retained.retained_path,
       pruned: retained.pruned,
     };
