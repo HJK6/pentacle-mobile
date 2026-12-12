@@ -11,6 +11,10 @@ const { spawnSync } = require('node:child_process');
 const PROD_EXPO_PUBLIC_ALLOWLIST = Object.freeze(['EXPO_PUBLIC_PENTACLE_WS_URL', 'EXPO_PUBLIC_PROJECT_ROOT']);
 const PRODUCTION_ENDPOINT_ENV = 'EXPO_PUBLIC_PENTACLE_WS_URL';
 const PRODUCTION_BUILD_EVIDENCE_FILENAME = 'pentacle-production-build-evidence.json';
+const RELEASE_INTENT_ENV = 'PENTACLE_RELEASE_BUILD';
+const RELEASE_MANIFEST_FILENAME = 'manifest.json';
+const RELEASE_MINIMUM_KEYS = Object.freeze(['features.assistantStreamId', 'backend.wsUrl', 'hosts']);
+const LOCAL_CONFIG_FILENAME = 'pentacle.config.local.ts';
 
 const HOST_SIGIL_KINDS = Object.freeze(['djinni', 'sun', 'mage', 'flower', 'ibis']);
 
@@ -45,6 +49,7 @@ const BASE_ENV_ALLOWLIST = Object.freeze([
   'PENTACLE_DEVICE_UDID',
   'PENTACLE_IOS_RELEASE_EXPORT_DIR',
   'PENTACLE_PROD_BUILD',
+  'PENTACLE_RELEASE_BUILD',
   'PENTACLE_VERSION_BUMP',
   'PWD',
   'RCT_NO_LAUNCH_PACKAGER',
@@ -278,6 +283,193 @@ function shouldRunProductionGuard(env = process.env) {
   return env.PENTACLE_PROD_BUILD === '1' || env.EAS_BUILD_PROFILE === 'production';
 }
 
+// --- release settings check --------------------------------------------------
+// A release host keeps <home>/.local/share/pentacle/mobile-release/manifest.json,
+// naming the sha256 of the retained production settings file. Without that
+// manifest nothing here changes a build. Messages carry key names, paths and
+// hashes only, never settings values.
+
+function releaseHomeDir(home = os.homedir()) {
+  return path.join(home, '.local', 'share', 'pentacle', 'mobile-release');
+}
+
+function sha256Hex(data) {
+  return crypto.createHash('sha256').update(data).digest('hex');
+}
+
+function readFileOrNull(filePath) {
+  try {
+    return fs.readFileSync(filePath);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function readReleaseManifest(releaseHome = releaseHomeDir()) {
+  const manifestPath = path.join(releaseHome, RELEASE_MANIFEST_FILENAME);
+  const raw = readFileOrNull(manifestPath);
+  if (raw === null) return null;
+  const invalid = (reason) => {
+    const error = new Error(`[release-settings-guard] ${manifestPath}: manifest is invalid: ${reason}`);
+    error.reason = reason;
+    return error;
+  };
+  let manifest;
+  try {
+    manifest = JSON.parse(raw.toString('utf8'));
+  } catch (error) {
+    throw invalid('not JSON');
+  }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw invalid('not a JSON object');
+  if (typeof manifest.config_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(manifest.config_sha256)) {
+    throw invalid('config_sha256 must be a lowercase sha256');
+  }
+  const retained = manifest.retained_config;
+  if (typeof retained !== 'string' || !retained || retained !== path.basename(retained) || retained.startsWith('.')) {
+    throw invalid('retained_config must name a file in the manifest folder');
+  }
+  const listed = manifest.required_keys;
+  if (!Array.isArray(listed) || !listed.every((key) => typeof key === 'string' && key.trim())) {
+    throw invalid('required_keys must be a list of key paths');
+  }
+  return {
+    path: manifestPath,
+    home: releaseHome,
+    sha256: sha256Hex(raw),
+    config_sha256: manifest.config_sha256,
+    required_keys: [...new Set([...RELEASE_MINIMUM_KEYS, ...listed.map((key) => key.trim())])],
+    retained_config: retained,
+    retainedPath: path.join(releaseHome, retained),
+  };
+}
+
+function valueAtKeyPath(config, keyPath) {
+  return keyPath.split('.').reduce(
+    (value, key) => (value && typeof value === 'object' && key in value ? value[key] : undefined),
+    config,
+  );
+}
+
+function isPresentValue(value) {
+  if (value === undefined || value === null) return false;
+  if (typeof value === 'string') return value.trim() !== '';
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === 'object') return Object.keys(value).length > 0;
+  return true;
+}
+
+// null without a manifest; otherwise the manifest path and every mismatch.
+function checkReleaseSettings(options = {}) {
+  const env = options.env || process.env;
+  const projectRoot = options.cwd || process.cwd();
+  const releaseHome = options.releaseHome || releaseHomeDir();
+  const manifestPath = path.join(releaseHome, RELEASE_MANIFEST_FILENAME);
+  let manifest;
+  try {
+    manifest = readReleaseManifest(releaseHome);
+  } catch (error) {
+    return { manifestPath, manifest: null, failures: [`manifest is invalid: ${error.reason || 'unreadable'}`] };
+  }
+  if (!manifest) return null;
+
+  const failures = [];
+  const retained = readFileOrNull(manifest.retainedPath);
+  if (retained === null) {
+    failures.push(`retained settings file ${manifest.retainedPath} is missing`);
+  } else if (sha256Hex(retained) !== manifest.config_sha256) {
+    failures.push(`retained settings file ${manifest.retainedPath} sha256 does not match the manifest config_sha256`);
+  }
+
+  const tree = readFileOrNull(path.join(projectRoot, LOCAL_CONFIG_FILENAME));
+  if (tree === null) {
+    failures.push(`build tree ${LOCAL_CONFIG_FILENAME} is missing`);
+    return { manifestPath, manifest, failures };
+  }
+  if (sha256Hex(tree) !== manifest.config_sha256) {
+    failures.push(`build tree ${LOCAL_CONFIG_FILENAME} sha256 does not match the manifest config_sha256`);
+  }
+  let config = null;
+  try {
+    config = (options.readConfig || readLocalPentacleConfig)(projectRoot);
+  } catch (error) {
+    // The loader's detail can quote the file; report only that it failed.
+    failures.push(`build tree ${LOCAL_CONFIG_FILENAME} cannot be loaded`);
+  }
+  if (config) {
+    for (const key of manifest.required_keys) {
+      if (!isPresentValue(valueAtKeyPath(config, key))) failures.push(`required key ${key} is missing or empty`);
+    }
+    const override = env[PRODUCTION_ENDPOINT_ENV];
+    if (override !== undefined && override !== '' && override !== valueAtKeyPath(config, 'backend.wsUrl')) {
+      failures.push(`${PRODUCTION_ENDPOINT_ENV} differs from the settings file backend.wsUrl`);
+    }
+  }
+  return { manifestPath, manifest, failures };
+}
+
+function releaseSourceState(projectRoot) {
+  const git = (args) => spawnSync('git', ['-C', projectRoot, ...args], { encoding: 'utf8' });
+  const head = git(['rev-parse', '--verify', 'HEAD']);
+  const sourceSha = head.status === 0 ? String(head.stdout).trim() : '';
+  if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sourceSha)) return { source_sha: null, dirty: true };
+  const status = git(['status', '--porcelain']);
+  return { source_sha: sourceSha, dirty: status.status !== 0 || String(status.stdout).trim() !== '' };
+}
+
+/**
+ * The one release settings check. Without a manifest it returns no stamp and
+ * changes nothing. With one, a passed check returns the release stamp; a failed
+ * check refuses under release intent and otherwise prints one line saying the
+ * build is not installable, so stand-in settings (the full gate) still build.
+ */
+function enforceReleaseSettings(label, options = {}) {
+  const env = options.env || process.env;
+  const projectRoot = options.cwd || process.cwd();
+  const check = checkReleaseSettings({ ...options, env, cwd: projectRoot });
+  if (!check) return { manifestPresent: false, stamp: null };
+  if (!check.failures.length) {
+    const source = releaseSourceState(projectRoot);
+    return {
+      manifestPresent: true,
+      stamp: { source_sha: source.source_sha, config_sha256: check.manifest.config_sha256, dirty: source.dirty },
+    };
+  }
+  const detail = `settings check against ${check.manifestPath} failed: ${check.failures.join('; ')}`;
+  if (env[RELEASE_INTENT_ENV] === '1') {
+    throw new Error(
+      `[release-settings-guard] Refusing ${label}: ${detail}. Build with the retained settings `
+      + '(node scripts/prod-build.cjs install-release-config); a changed settings file is adopted only by '
+      + 'recording its sha256 in the manifest.',
+    );
+  }
+  const warn = options.warn || ((line) => process.stderr.write(`${line}\n`));
+  warn(`[release-settings-guard] ${label}: ${detail}; this build carries no release stamp and is not installable on the operator phone.`);
+  return { manifestPresent: true, stamp: null };
+}
+
+function installReleaseConfig(options = {}) {
+  const projectRoot = options.cwd || process.cwd();
+  const releaseHome = options.releaseHome || releaseHomeDir();
+  const manifest = readReleaseManifest(releaseHome);
+  const refuse = (reason) => new Error(`[release-settings-guard] Refusing install-release-config: ${reason}`);
+  if (!manifest) throw refuse(`no release manifest at ${path.join(releaseHome, RELEASE_MANIFEST_FILENAME)}`);
+  const data = readFileOrNull(manifest.retainedPath);
+  if (data === null) throw refuse(`retained settings file ${manifest.retainedPath} is missing`);
+  if (sha256Hex(data) !== manifest.config_sha256) {
+    throw refuse(`retained settings file ${manifest.retainedPath} sha256 does not match the manifest config_sha256`);
+  }
+  const target = path.join(projectRoot, LOCAL_CONFIG_FILENAME);
+  const temp = `${target}.release-${process.pid}`;
+  fs.writeFileSync(temp, data, { mode: 0o600 });
+  fs.chmodSync(temp, 0o600);
+  fs.renameSync(temp, target);
+  (options.log || console.log)(
+    `[release-settings-guard] Installed the retained settings (sha256 ${manifest.config_sha256}) as ${target}`,
+  );
+  return manifest.config_sha256;
+}
+
 function isAllowedBaseEnvKey(key) {
   return BASE_ENV_ALLOWLIST.includes(key) || BASE_ENV_PREFIX_ALLOWLIST.some((prefix) => key.startsWith(prefix));
 }
@@ -434,6 +626,12 @@ function exportAndVerifyIosBundle(label, options = {}) {
 function runIosRelease(options = {}) {
   const sourceEnv = options.env || process.env;
   const projectRoot = options.cwd || process.cwd();
+  if (sourceEnv[RELEASE_INTENT_ENV] !== '1' && readReleaseManifest(options.releaseHome)) {
+    throw new Error(
+      `[release-settings-guard] Refusing ios:release: this host has a release manifest; set ${RELEASE_INTENT_ENV}=1 for a release build.`,
+    );
+  }
+  enforceReleaseSettings('ios:release', { ...options, env: sourceEnv, cwd: projectRoot });
   const resolvedEndpoint = resolveProductionEndpoint({
     env: sourceEnv,
     cwd: projectRoot,
@@ -458,6 +656,14 @@ function runIosRelease(options = {}) {
 function runIosDevice(options = {}) {
   const sourceEnv = options.env || process.env;
   const projectRoot = options.cwd || process.cwd();
+  // expo run:ios --device installs without the release gate, so a release host refuses it.
+  if (enforceReleaseSettings('ios:device', { ...options, env: sourceEnv, cwd: projectRoot }).manifestPresent) {
+    throw new Error(
+      '[release-settings-guard] Refusing ios:device: this host has a release manifest. Build with run-ios-release '
+      + 'or the documented xcodebuild route, and install on the phone only with '
+      + 'scripts/device-install-handoff.cjs --platform device --proof <file>.',
+    );
+  }
   const resolvedEndpoint = resolveProductionEndpoint({
     env: sourceEnv,
     cwd: projectRoot,
@@ -490,6 +696,7 @@ function main(argv) {
     return 0;
   }
   if (command === 'verify-endpoint') {
+    enforceReleaseSettings('verify-endpoint');
     const resolved = resolveProductionEndpoint();
     verifyProdBundleFingerprints(argv.slice(3));
     verifyProdBundleEndpoint(argv.slice(3), resolved.endpoint);
@@ -501,18 +708,25 @@ function main(argv) {
     return 0;
   }
   if (command === 'guard-host-sigils') {
+    enforceReleaseSettings('guard-host-sigils');
     guardProductionHostSigils(readLocalPentacleConfig(process.cwd()));
     return 0;
   }
   if (command === 'run-ios-export') {
     // Keep validation in the established full-gate export stage. The guard is
     // deliberately before the child command so an invalid host map cannot
-    // create an export artifact.
+    // create an export artifact. The gate runs it with stand-in settings and no
+    // release intent, so the settings check only notes the build is not a release.
+    enforceReleaseSettings('certified ios-export');
     guardProductionHostSigils(readLocalPentacleConfig(process.cwd()), { label: 'certified ios-export' });
     return runCommand(argv.slice(3));
   }
   if (command === 'run') {
     return runCommand(argv.slice(3));
+  }
+  if (command === 'install-release-config') {
+    installReleaseConfig();
+    return 0;
   }
   throw new Error(`[prod-env-guard] Unknown command: ${command || '<missing>'}`);
 }
@@ -532,12 +746,18 @@ module.exports = {
   PROD_EXPO_PUBLIC_ALLOWLIST,
   PROD_TEST_FINGERPRINTS,
   HOST_SIGIL_KINDS,
+  RELEASE_MINIMUM_KEYS,
   buildCleanProductionEnv,
+  checkReleaseSettings,
+  enforceReleaseSettings,
   findBundleArtifacts,
   findDisallowedExpoPublicEnv,
   guardProductionExpoPublicEnv,
   guardProductionHostSigils,
+  installReleaseConfig,
   readLocalPentacleConfig,
+  readReleaseManifest,
+  releaseHomeDir,
   resolveProductionEndpoint,
   shouldRunProductionGuard,
   validateProductionEndpoint,

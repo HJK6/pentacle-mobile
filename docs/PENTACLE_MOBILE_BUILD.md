@@ -13,7 +13,8 @@ For an iPhone, set your own bundle identifier and signing team in Xcode, enable
 Developer Mode on the paired device, then run
 npx expo run:ios --configuration Release --device.
 For production builds set PENTACLE_PROD_BUILD=1 and a positive
-PENTACLE_BUILD_NUMBER; see [Versioning](VERSIONING.md).
+PENTACLE_BUILD_NUMBER; see [Versioning](VERSIONING.md). Releases to the operator
+phone follow the [phone release guard](#phone-release-guard) instead.
 
 After installing, verify the installed bundle identifier and build version match
 the signed app, launch it, open a chat, send a message, and confirm the assistant
@@ -103,6 +104,108 @@ the guard inside its existing `ios-export` stage, before Expo starts, so positio
 cannot reach a release artifact while the release receipt keeps its established stage inventory. The
 guard names each offending host id; coverage is the frozen
 `tests/fixtures/hostSigilGuard.fixture.json` fixture.
+
+## Phone release guard
+
+A build made with the wrong private settings once left the operator phone stuck on
+"Returning to chats...": the settings lacked `features.assistantStreamId`, so the app
+looked for the public default assistant. The guard below makes the release tooling
+refuse that build instead of relying on the brief.
+
+**Release host.** Operator-phone releases run only on a host with the release manifest
+folder `~/.local/share/pentacle/mobile-release/` (mode 0700, files 0600). It holds:
+
+- `manifest.json`: `schema_version` 1, `config_sha256`, `required_keys` (always including
+  `features.assistantStreamId`, `backend.wsUrl` and `hosts`) and `retained_config`;
+- the retained production settings file that `retained_config` names;
+- `builds/<build number>/<App>.app`: signed copies of installed builds, newest three plus
+  the installed one;
+- `install-log.jsonl`: one appended line per release install.
+
+The manifest is kept outside every repository and task evidence folder. Without it nothing
+below changes a build or install. A helper result with `release_gate.manifest_present: false`
+fails an operator-phone release.
+
+**Settings source.** The production settings are the retained file named by the manifest,
+never a `pentacle.config.local.ts` found in a checkout. `node scripts/prod-build.cjs
+install-release-config` copies it into the build tree and prints only its sha256. Adopting a
+changed settings file means recording its new sha256 in the manifest, recording the key-name
+diff (names only) in the release record, and naming the person or role that approved it.
+
+**Settings check.** With a manifest, `app.config.ts` (prebuild, `expo run:ios`, `expo export`
+and the Xcode bundle and constants phases) and the `prod-build.cjs` subcommands `run-ios-release`,
+`run-ios-device`, `run-ios-export`, `verify-endpoint` and `guard-host-sigils` check that the
+retained file and the build tree's `pentacle.config.local.ts` both have the manifest's sha256,
+that every required key is non-empty, and that `EXPO_PUBLIC_PENTACLE_WS_URL`, if set, equals
+the file's `backend.wsUrl`. With `PENTACLE_RELEASE_BUILD=1` a failed check refuses the build;
+the refusal names the manifest and each mismatch, never a value. Without it the build continues,
+carries no release stamp and prints that it is not installable on the operator phone; the full
+and certified gates take this path with stand-in settings. On a manifest host `run-ios-release`
+requires `PENTACLE_RELEASE_BUILD=1`, and `run-ios-device` refuses because `expo run:ios --device`
+would install without the gate.
+
+**Release stamp.** A production build whose check passed carries
+`extra.release = { source_sha, config_sha256, dirty }` (hashes only) in
+`<App>.app/EXConstants.bundle/app.config`. `dirty` is true when the tree had uncommitted
+changes or no commit.
+
+**Build route.** Device releases build with `xcodebuild` directly, with the check and stamp
+active through the environment:
+
+```bash
+node scripts/prod-build.cjs install-release-config
+export PENTACLE_PROD_BUILD=1 PENTACLE_RELEASE_BUILD=1 PENTACLE_BUILD_NUMBER=<n>
+npx expo prebuild -p ios --clean
+xcodebuild -workspace ios/Pentacle.xcworkspace -scheme Pentacle -configuration Release \
+  -destination 'generic/platform=iOS' build        # the device app
+xcodebuild -workspace ios/Pentacle.xcworkspace -scheme Pentacle -configuration Release \
+  -destination 'generic/platform=iOS Simulator' build   # the proof app, same commit and settings
+node scripts/prod-build.cjs verify-endpoint <App>.app
+```
+
+**First-screen proof.** Write the record header from the simulator app; its `source_sha` and
+`config_sha256` come from the stamp and are never typed:
+
+```bash
+node scripts/device-install-handoff.cjs --write-proof-header <simulator App>.app --out <evidence>/first-screen-proof.json
+```
+
+Run the simulator app with the production settings and fill in the four gates, each with a
+capture file (path relative to the record) and its sha256, then set `workaround_used` to `false`:
+
+| Gate | The capture must show |
+| --- | --- |
+| `assistant_shows_assistant` | A cold launch lands on the assistant screen showing the configured assistant's conversation, not "Returning to chats..." or an empty state. |
+| `chat_list_shows_chats` | The chat list with the live chats from the configured hosts. |
+| `existing_chat_opens` | An existing chat opened from the list, showing its transcript. |
+| `assistant_after_relaunch` | After a force quit and relaunch, the assistant screen again shows the assistant's conversation. |
+
+A screen reached only by a workaround, such as a deep link past a stuck screen, is a failed gate.
+Anything in the proof that differs from the build now installed on the phone stops the release
+until it has been compared with that installed build.
+
+**Install.** `scripts/device-install-handoff.cjs` is the only install command for the operator
+phone:
+
+```bash
+node scripts/device-install-handoff.cjs --platform device --udid <udid> --bundle-id <id> \
+  --resolve-from-build-settings --workspace ios/Pentacle.xcworkspace --scheme Pentacle \
+  --proof <evidence>/first-screen-proof.json
+```
+
+Before touching the device it refuses an app whose stamp is missing, dirty or for other
+settings, an app without `features.assistantStreamId`, and a proof record that is missing,
+names another commit or settings hash, lacks a passed gate, has a capture whose sha256 differs
+or does not have `workaround_used: false`. It reads the installed build number and requires
+`builds/<that number>/` to hold a copy with that bundle version;
+`--accept-no-rollback "<reason>"` waives this and records the reason in the result and the
+install log. After a successful install it copies the installed app into `builds/` with `ditto`,
+so the signature survives, and prunes to the newest three without removing the installed build.
+The result's `release_gate` records the manifest path and sha256, the stamp, the proof sha256
+and the rollback copy. Simulator installs are not gated.
+
+**After install.** Take a device capture of the assistant screen and record it with the helper
+result in the release record.
 
 ## iOS scene lifecycle on SDK 54
 

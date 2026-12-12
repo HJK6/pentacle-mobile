@@ -11,4 +11,5 @@ if (!['major', 'minor', 'patch'].includes(level)) {
 
 console.log('Mobile app versions are automatic at build time.');
 console.log(`To build with the ${level.toUpperCase()} lane:`);
-console.log(`APP_VERSION_BUMP=${level} npm run ios:device`);
+console.log(`PENTACLE_VERSION_BUMP=${level} PENTACLE_BUILD_NUMBER=<n> node scripts/prod-build.cjs run-ios-release`);
+console.log('Phone releases follow docs/PENTACLE_MOBILE_BUILD.md (release settings guard); install only with scripts/device-install-handoff.cjs.');
