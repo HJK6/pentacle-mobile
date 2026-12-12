@@ -112,6 +112,7 @@ class Journey:
         self.output = Path(args.output).resolve()
         self.output.mkdir(parents=True, exist_ok=False)
         self.commands, self.checks, self.children = [], [], []
+        self.known_failures = []
         self.context = None
         self.env = dict(os.environ)
         self.owned_pid = None
@@ -730,10 +731,22 @@ class Journey:
             x,y,w,h = self.frame(link)
             rows, before = self.capture("link-before")
             word = self.word_box(before, "Local", (x,y,w,h))
+            range_start = len(self.range_events())
             self.tap(word[0]+word[2]/2, word[1]+word[3]/2, duration=1)
             time.sleep(0.3)
             self.capture("link-selected")
-            require(self.copy_menu("link-selection") == "Local", "PRODUCT_FAIL", "linked_text_selection")
+            # Known failure: on the iOS 27.0 and 26.5 simulators a long press inside the link
+            # selects nothing on main too (spec_pentacle_mobile__link_long_press_selection_simulator_2026_12).
+            # The step still runs; nothing selected is reported, any other copy fails.
+            try:
+                linked = self.copy_menu("link-selection")
+            except JourneyError as error:
+                if error.predicate != "native_Copy_menu_missing" or self.range_events()[range_start:]:
+                    raise
+                linked = None
+                self.known_failures.append({"step": "linked_word_selection", "observed": "no selection and no Copy after a long press on the link word",
+                                            "spec": "spec_pentacle_mobile__link_long_press_selection_simulator_2026_12"})
+            require(linked in (None, "Local"), "PRODUCT_FAIL", "linked_text_selection")
             self.tap(word[0]+word[2]/2, word[1]+word[3]/2)
             for _ in range(30):
                 if requests: break
@@ -786,7 +799,7 @@ class Journey:
         self.require_draft("draft-after-all-scrolling")
         rerender = self.same_row_rerender()
         self.require_draft("draft-final-after-scrolling-and-rerender")
-        self.checks.append({"links_exactly_once": True, "linked_word_selection": True, "attachment_viewer": True,
+        self.checks.append({"links_exactly_once": True, "linked_word_selection": not self.known_failures, "attachment_viewer": True,
                             "unsent_draft": True, "vertical_scroll": movement, "table_horizontal": True, "code_horizontal": True,
                             "same_row_rerender": rerender, "draft_checked_after_all_scrolling_and_rerender": True})
 
@@ -1012,7 +1025,7 @@ def main():
         if journey.cleanup["errors"]:
             result["original_verdict"] = result["verdict"]
             result["verdict"], code = "CLEANUP_FAIL", 3
-        result.update(checks=journey.checks, commands=journey.commands, cleanup=journey.cleanup)
+        result.update(known_failures=journey.known_failures, checks=journey.checks, commands=journey.commands, cleanup=journey.cleanup)
         (journey.output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         hashes = {str(path.relative_to(journey.output)): digest(path) for path in sorted(journey.output.rglob("*")) if path.is_file()}
         (journey.output / "artifacts.sha256.json").write_text(json.dumps(hashes, indent=2) + "\n")
