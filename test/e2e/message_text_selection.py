@@ -386,8 +386,8 @@ class Journey:
 
     def drag_handle(self, hx, hy, word, text, identity, end):
         # Drop the trailing handle on the word's end. A drop lands within about a character
-        # (OCR boxes and the handle's own offset), so the logged range decides up to two
-        # nudges of the handle along the last line by the missing characters. The exact
+        # (OCR boxes and the handle's own offset), so the logged range decides up to four
+        # half-character nudges of the handle along the last line toward the end. The exact
         # range and clipboard checks that follow are unchanged.
         mark = len(self.range_events())
         self.swipe(hx, hy, *self.drag_target(word))
@@ -395,7 +395,7 @@ class Journey:
             return
         x, y, w, h = word
         char = w / len(text)
-        for attempt in range(2):
+        for attempt in range(4):
             current = None
             for _ in range(100):
                 matching = [event for event in self.range_events()[mark:] if self.event_identity(event) == identity]
@@ -412,7 +412,7 @@ class Journey:
             stem = min(stems, key=lambda box: abs(box[0]+box[2]/2 - (x+w)))
             cx = stem[0] + stem[2]/2
             mark = len(self.range_events())
-            self.swipe(cx, y+h/2, cx + (end - current["end"]) * char, y+h+60)
+            self.swipe(cx, y+h/2, cx + (end - current["end"]) * char / 2, y+h+60)
 
     def two_handles(self, vision, silver, amber=None):
         x, y, w, h = silver
