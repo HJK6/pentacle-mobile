@@ -757,13 +757,11 @@ class Journey:
             server.shutdown(); server.server_close(); thread.join(timeout=5)
         photo = self.seek("Open attached image")
         x,y,w,h = self.frame(photo); self.tap(x+w/2,y+h/2)
-        rows = self.ax("attachment-open")
-        close = next((row for row in rows if "image-viewer-close" in str(row.get("AXUniqueId"))), None)
+        close = self.await_row("attachment-open", lambda row: "image-viewer-close" in str(row.get("AXUniqueId")))
         require(close is not None, "PRODUCT_FAIL", "attachment_viewer_missing")
         self.screenshot("attachment-open")
         x,y,w,h = self.frame(close); self.tap(x+w/2,y+h/2)
-        rows = self.ax("composer-before")
-        composer = next((row for row in rows if row.get("AXUniqueId") == "composer-input"), None)
+        composer = self.await_row("composer-before", lambda row: row.get("AXUniqueId") == "composer-input")
         require(composer is not None, "PRODUCT_FAIL", "composer_missing")
         x,y,w,h = self.frame(composer); self.tap(x+w/2,y+h/2)
         self.idb("ui", "text", "F2 unsent local draft")
@@ -802,6 +800,22 @@ class Journey:
         self.checks.append({"links_exactly_once": True, "linked_word_selection": not self.known_failures, "attachment_viewer": True,
                             "unsent_draft": True, "vertical_scroll": movement, "table_horizontal": True, "code_horizontal": True,
                             "same_row_rerender": rerender, "draft_checked_after_all_scrolling_and_rerender": True})
+
+    def await_row(self, name, predicate, seconds=5):
+        # The viewer opens and closes with an animation; the AX tree is read until the row
+        # appears, and a tree read mid-transition (degenerate) is read again.
+        deadline = time.time() + seconds
+        while True:
+            try:
+                rows = self.ax(name)
+            except JourneyError as error:
+                if error.predicate != "degenerate_AX_tree" or time.time() > deadline:
+                    raise
+                rows = []
+            match = next((row for row in rows if predicate(row)), None)
+            if match is not None or time.time() > deadline:
+                return match
+            time.sleep(0.3)
 
     def cleanup_owned(self):
         if self.content_size_preimage is not None:
