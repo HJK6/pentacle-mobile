@@ -165,9 +165,10 @@ test('gate: a stamped app with a matching proof and a retained rollback copy ins
   assert.equal(result.release_gate.manifest_sha256, sha256File(path.join(args.releaseHome, 'manifest.json')));
   assert.deepEqual(result.release_gate.stamp, { source_sha: SOURCE_SHA, config_sha256: CONFIG_SHA, dirty: false });
   assert.equal(result.release_gate.proof_sha256, sha256File(args.proofPath));
-  assert.equal(result.release_gate.rollback.installed_version, '1');
-  assert.equal(result.release_gate.rollback.retained_path, path.join(args.releaseHome, 'builds', '1', 'Pentacle.app'));
-  assert.equal(result.release_gate.rollback.override_reason, null);
+  assert.equal(result.release_gate.rollback, false);
+  assert.equal(result.release_gate.rollback_copy.installed_version, '1');
+  assert.equal(result.release_gate.rollback_copy.retained_path, path.join(args.releaseHome, 'builds', '1', 'Pentacle.app'));
+  assert.equal(result.release_gate.rollback_copy.override_reason, null);
   const retained = path.join(args.releaseHome, 'builds', '2', 'Pentacle.app');
   assert.equal(result.release_gate.retained_path, retained);
   assert.ok(fs.existsSync(path.join(retained, 'EXConstants.bundle', 'app.config')));
@@ -266,7 +267,7 @@ test('gate: needs no rollback copy when no app is installed', () => {
   const mock = deviceMock({ installedVersion: null });
   const args = gateArgs({ releaseHome: releaseHome({ installedRetained: null }) });
   const result = deviceInstallHandoff(args, mock.command);
-  assert.deepEqual(result.release_gate.rollback, { installed_version: null, retained_path: null, override_reason: null });
+  assert.deepEqual(result.release_gate.rollback_copy, { installed_version: null, retained_path: null, override_reason: null });
 });
 
 test('gate: the no-rollback override is recorded in the result and the append-only log', () => {
@@ -274,7 +275,7 @@ test('gate: the no-rollback override is recorded in the result and the append-on
   fs.writeFileSync(path.join(home, 'install-log.jsonl'), `${JSON.stringify({ earlier: true })}\n`);
   const mock = deviceMock();
   const result = deviceInstallHandoff(gateArgs({ releaseHome: home, acceptNoRollback: 'first guarded release' }), mock.command);
-  assert.equal(result.release_gate.rollback.override_reason, 'first guarded release');
+  assert.equal(result.release_gate.rollback_copy.override_reason, 'first guarded release');
   const log = fs.readFileSync(path.join(home, 'install-log.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(log[0], { earlier: true });
   assert.equal(log[1].override_reason, 'first guarded release');
@@ -327,10 +328,96 @@ test('gate: a rollback installs the retained copy itself and keeps it', () => {
   const rollbackApp = writeApp(path.join(home, 'builds', '1'), '1', stampedExtra());
   const mock = deviceMock({ installedVersion: '2', afterVersion: '1' });
   const result = deviceInstallHandoff(gateArgs({ releaseHome: home, appPath: rollbackApp, expectedVersion: '1' }), mock.command);
+  assert.equal(result.release_gate.rollback, true);
   assert.equal(result.release_gate.retained_path, rollbackApp);
   assert.equal(mock.calls.some((c) => c.startsWith('ditto ')), false, 'the retained copy is not copied over itself');
   assert.ok(fs.existsSync(path.join(rollbackApp, 'EXConstants.bundle', 'app.config')));
   assert.deepEqual(fs.readdirSync(path.join(home, 'builds')).sort(), ['1', '2']);
+});
+
+test('rollback: the retained copy of an unstamped build installs without a stamp or proof record', () => {
+  const home = releaseHome({ installedRetained: '2' });
+  const rollbackApp = writeApp(path.join(home, 'builds', '1'), '1', { features: { assistantStreamId: 'fixture-assistant' } });
+  const before = fs.readdirSync(path.join(rollbackApp)).sort();
+  const mock = deviceMock({ installedVersion: '2', afterVersion: '1' });
+  const result = deviceInstallHandoff(gateArgs({ releaseHome: home, appPath: rollbackApp, expectedVersion: '1', proofPath: undefined }), mock.command);
+  assert.equal(result.newPid, 222);
+  assert.equal(result.bundleVersion, '1');
+  assert.equal(result.release_gate.rollback, true);
+  assert.equal(result.release_gate.stamp, null);
+  assert.equal(result.release_gate.proof_sha256, null);
+  assert.equal(result.release_gate.rollback_copy.installed_version, '2');
+  assert.equal(result.release_gate.retained_path, rollbackApp);
+  assert.deepEqual(result.release_gate.pruned, []);
+  assert.equal(mock.calls.some((c) => c.startsWith('ditto ')), false);
+  assert.deepEqual(fs.readdirSync(rollbackApp).sort(), before);
+  const log = fs.readFileSync(path.join(home, 'install-log.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(log.length, 1);
+  assert.equal(log[0].rollback, true);
+  assert.equal(log[0].previous_version, '2');
+  assert.equal(log[0].installed_version, '1');
+  assert.equal(log[0].proof_sha256, null);
+});
+
+test('rollback: an app with no Expo constants at all rolls back from its retained copy', () => {
+  const home = releaseHome({ installedRetained: '2' });
+  const rollbackApp = writeApp(path.join(home, 'builds', '1'), '1');
+  const result = deviceInstallHandoff(gateArgs({ releaseHome: home, appPath: rollbackApp, expectedVersion: '1', proofPath: undefined }),
+    deviceMock({ installedVersion: '2', afterVersion: '1' }).command);
+  assert.equal(result.release_gate.rollback, true);
+});
+
+test('rollback: still needs a retained copy of the build being replaced', () => {
+  const home = releaseHome({ installedRetained: null });
+  const rollbackApp = writeApp(path.join(home, 'builds', '1'), '1');
+  assertRefused(gateArgs({ releaseHome: home, appPath: rollbackApp, expectedVersion: '1', proofPath: undefined }),
+    deviceMock({ installedVersion: '2', afterVersion: '1' }), /rollback_missing.*build 2/);
+});
+
+test('rollback: refuses a retained copy whose bundle version is not its build folder', () => {
+  const home = releaseHome({ installedRetained: '2' });
+  const rollbackApp = writeApp(path.join(home, 'builds', '1'), '7');
+  assertRefused(gateArgs({ releaseHome: home, appPath: rollbackApp, expectedVersion: '1', proofPath: undefined }),
+    deviceMock({ installedVersion: '2', afterVersion: '7' }), /rollback_version_mismatch.*7/);
+});
+
+test('rollback: never prunes retained builds', () => {
+  const home = releaseHome({ installedRetained: null });
+  for (const version of ['1', '2', '3', '4', '5']) writeApp(path.join(home, 'builds', version), version);
+  const mock = deviceMock({ installedVersion: '5', afterVersion: '1' });
+  const appPath = path.join(home, 'builds', '1', 'Pentacle.app');
+  const result = deviceInstallHandoff(gateArgs({ releaseHome: home, appPath, expectedVersion: '1', proofPath: undefined }), mock.command);
+  assert.deepEqual(result.release_gate.pruned, []);
+  assert.deepEqual(fs.readdirSync(path.join(home, 'builds')).sort(), ['1', '2', '3', '4', '5']);
+});
+
+test('rollback: an app anywhere else keeps the full gate', () => {
+  const home = releaseHome({ installedRetained: '2' });
+  const nested = writeApp(path.join(home, 'builds', '1', 'nested'), '1');
+  assertRefused(gateArgs({ releaseHome: home, appPath: nested, expectedVersion: '1', proofPath: undefined }),
+    deviceMock({ installedVersion: '2', afterVersion: '1' }), /release_stamp_missing/);
+  const otherSlot = writeApp(path.join(home, 'builds', '3'), '1');
+  assertRefused(gateArgs({ releaseHome: home, appPath: otherSlot, expectedVersion: '1', proofPath: undefined }),
+    deviceMock({ installedVersion: '2', afterVersion: '1' }), /release_stamp_missing/);
+  const outside = writeApp(path.join(tempDir('gate-built-'), 'builds', '1'), '1');
+  assertRefused(gateArgs({ releaseHome: home, appPath: outside, expectedVersion: '1', proofPath: undefined }),
+    deviceMock({ installedVersion: '2', afterVersion: '1' }), /release_stamp_missing/);
+  const linkedHome = releaseHome({ installedRetained: '2' });
+  const elsewhere = tempDir('gate-linked-');
+  writeApp(elsewhere, '1');
+  fs.symlinkSync(elsewhere, path.join(linkedHome, 'builds', '1'));
+  assertRefused(gateArgs({ releaseHome: linkedHome, appPath: path.join(linkedHome, 'builds', '1', 'Pentacle.app'), expectedVersion: '1', proofPath: undefined }),
+    deviceMock({ installedVersion: '2', afterVersion: '1' }), /release_stamp_missing/);
+});
+
+test('rollback: the CLI rolls back with one command and no proof', () => {
+  const home = releaseHome({ installedRetained: '2' });
+  const appPath = writeApp(path.join(home, 'builds', '1'), '1');
+  const mock = deviceMock({ installedVersion: '2', afterVersion: '1' });
+  const result = main(['--platform', 'device', '--udid', 'DEV-1', '--bundle-id', BUNDLE_ID, '--app', appPath,
+    '--expected-version', '1'], mock.command, { releaseHome: home });
+  assert.equal(result.release_gate.rollback, true);
+  assert.equal(result.newPid, 222);
 });
 
 test('gate: without a manifest a stamped app or a proof record is refused', () => {
@@ -349,7 +436,7 @@ test('gate: the CLI passes --proof and --accept-no-rollback to the device gate',
     '--expected-version', '2', '--proof', proof];
   assert.throws(() => main(argv, mock.command, { releaseHome: home }), /rollback_missing/);
   const result = main([...argv, '--accept-no-rollback', 'first guarded release'], mock.command, { releaseHome: home });
-  assert.equal(result.release_gate.rollback.override_reason, 'first guarded release');
+  assert.equal(result.release_gate.rollback_copy.override_reason, 'first guarded release');
 });
 
 test('gate: simulator installs are not gated', () => {
