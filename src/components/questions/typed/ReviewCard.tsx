@@ -36,6 +36,12 @@ export type ReviewCardProps = {
 const shown = new Map<string, number>();
 export const resetReviewIndexForTests = () => shown.clear();
 
+// A sideways drag steps one screen: left goes forward, right goes back. Mostly-vertical drags scroll the card.
+export function swipeStep(dx: number, dy: number): 1 | -1 | 0 {
+  if (Math.abs(dx) < 40 || Math.abs(dx) <= Math.abs(dy) * 1.5) return 0;
+  return dx < 0 ? 1 : -1;
+}
+
 const clock = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
 
 export default function ReviewCard(props: ReviewCardProps) {
@@ -67,8 +73,8 @@ export default function ReviewCard(props: ReviewCardProps) {
   const swipe = useMemo(() => PanResponder.create({
     onMoveShouldSetPanResponder: (_event, gesture) => Math.abs(gesture.dx) > 16 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
     onPanResponderRelease: (_event, gesture) => {
-      if (gesture.dx <= -40) swipeRef.current(1);
-      else if (gesture.dx >= 40) swipeRef.current(-1);
+      const step = swipeStep(gesture.dx, gesture.dy);
+      if (step) swipeRef.current(step);
     },
   }), []);
   const swipeRef = useRef((_direction: 1 | -1) => undefined as void);
