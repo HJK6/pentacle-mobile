@@ -4,7 +4,7 @@ import { setStatusBarStyle } from 'expo-status-bar';
 import { DarkTheme, DefaultTheme, ThemeProvider, type NavigationState } from '@react-navigation/native';
 import { useNavigationContainerRef } from 'expo-router';
 import { Colors } from '../../constants/Colors';
-import { subscribeTheme, useActiveTheme, type ThemeDefinition } from '../../constants/themes';
+import { getActiveTheme, subscribeTheme, useActiveTheme, type ThemeDefinition } from '../../constants/themes';
 
 // Built per render so the navigator takes the active theme's colours.
 export function navigationTheme(theme: ThemeDefinition) {
@@ -22,6 +22,17 @@ export function navigationTheme(theme: ThemeDefinition) {
   };
 }
 
+// The status bar, alerts, keyboards and native switches follow the theme's scheme.
+// react-native-web has no setColorScheme.
+function applySystemChrome(theme: ThemeDefinition) {
+  Appearance.setColorScheme?.(theme.scheme);
+  setStatusBarStyle(theme.scheme === 'light' ? 'dark' : 'light');
+}
+
+// Applied when the theme changes, before anything renders with it: a stored
+// theme applied at hydration has its status bar before the first screen paints.
+subscribeTheme(() => applySystemChrome(getActiveTheme()));
+
 /**
  * Keyed by the active theme: a switch re-mounts everything inside, so every
  * themed style and colour is read again. Stream, voice and drafts are module
@@ -38,12 +49,9 @@ export default function ThemeBoundary({ children }: { children: React.ReactNode 
     pending.current = navigation.isReady() ? navigation.getRootState() : undefined;
   }), [navigation]);
 
-  // The status bar, alerts, keyboards and native switches follow the theme's scheme.
-  // react-native-web has no setColorScheme.
   useEffect(() => {
-    Appearance.setColorScheme?.(theme.scheme);
-    setStatusBarStyle(theme.scheme === 'light' ? 'dark' : 'light');
-  }, [theme.scheme]);
+    applySystemChrome(theme);
+  }, [theme]);
 
   useEffect(() => {
     const state = pending.current;

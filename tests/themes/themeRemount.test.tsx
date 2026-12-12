@@ -3,7 +3,7 @@ import { Text, TextInput, View } from 'react-native';
 import { Stack, Tabs, router, useLocalSearchParams } from 'expo-router';
 import { act, fireEvent, renderRouter, screen } from 'expo-router/testing-library';
 import ThemeBoundary from '../../src/components/ThemeBoundary';
-import { cosmic, getActiveTheme, registerTheme, themedStyles, type ThemeDefinition } from '../../constants/themes';
+import { cosmic, getActiveTheme, registerTheme, setActiveTheme, themedStyles, type ThemeDefinition } from '../../constants/themes';
 import { Tokens } from '../../constants/Colors';
 import { setDraft, useComposerDraft } from '../../src/services/composerDrafts';
 import { __resetUserPreferencesForTests, setUserPreference } from '../../src/services/userPreferences';
@@ -132,6 +132,21 @@ test('the boundary sets the system colour scheme and status bar style from the t
     expect(scheme).toHaveBeenLastCalledWith('light');
     expect(style).toHaveBeenLastCalledWith('dark');
   } finally {
+    scheme.mockRestore();
+  }
+});
+
+test('a theme applied before anything renders, as at hydration, sets the status bar at once', () => {
+  const { Appearance } = jest.requireActual('react-native') as typeof import('react-native');
+  const style = (require('expo-status-bar') as typeof import('expo-status-bar')).setStatusBarStyle as jest.Mock;
+  const scheme = jest.spyOn(Appearance, 'setColorScheme').mockImplementation(() => undefined);
+  style.mockClear();
+  try {
+    setActiveTheme('light');
+    expect(scheme).toHaveBeenLastCalledWith('light');
+    expect(style).toHaveBeenLastCalledWith('dark');
+  } finally {
+    setActiveTheme('cosmic');
     scheme.mockRestore();
   }
 });
