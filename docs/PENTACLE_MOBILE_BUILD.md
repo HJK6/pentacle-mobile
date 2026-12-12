@@ -122,9 +122,11 @@ folder `~/.local/share/pentacle/mobile-release/` (mode 0700, files 0600). It hol
   the installed one;
 - `install-log.jsonl`: one appended line per release install.
 
-The manifest is kept outside every repository and task evidence folder. Without it nothing
-below changes a build or install. A helper result with `release_gate.manifest_present: false`
-fails an operator-phone release.
+The folder is found from the account's home in the password database, not `HOME`, so a seat with
+another `HOME` and Xcode's build phases see the same manifest. It is kept outside every repository
+and task evidence folder. Without it nothing below changes a build or install, except that
+`PENTACLE_RELEASE_BUILD=1`, a stamped app or a `--proof` record is refused because it means a
+release. A helper result with `release_gate.manifest_present: false` fails an operator-phone release.
 
 **Settings source.** The production settings are the retained file named by the manifest,
 never a `pentacle.config.local.ts` found in a checkout. `node scripts/prod-build.cjs
@@ -149,6 +151,8 @@ would install without the gate.
 `<App>.app/EXConstants.bundle/app.config`. `dirty` is true when the tree had uncommitted
 changes or no commit. The generated native folders `ios/` and `android/` are excluded, because
 `expo prebuild --clean` rewrites them from `app.config.ts` and the config plugins on every build.
+The release route therefore never skips `prebuild --clean`: a hand edit under `ios/` would
+otherwise ship with a clean stamp.
 
 **Build route.** Device releases build with `xcodebuild` directly, with the check and stamp
 active through the environment:
@@ -171,8 +175,9 @@ node scripts/prod-build.cjs verify-endpoint <App>.app
 node scripts/device-install-handoff.cjs --write-proof-header <simulator App>.app --out <evidence>/first-screen-proof.json
 ```
 
-Run the simulator app with the production settings and fill in the four gates, each with a
-capture file (path relative to the record) and its sha256, then set `workaround_used` to `false`:
+Run the simulator app with the production settings and fill in the four gates, each with its own
+non-empty capture file inside the record's folder (path relative to the record) and its sha256,
+then set `workaround_used` to `false`:
 
 | Gate | The capture must show |
 | --- | --- |
@@ -200,7 +205,9 @@ names another commit or settings hash, lacks a passed gate, has a capture whose 
 or does not have `workaround_used: false`. It reads the installed build number and requires
 `builds/<that number>/` to hold a copy with that bundle version;
 `--accept-no-rollback "<reason>"` waives this and records the reason in the result and the
-install log. After a successful install it copies the installed app into `builds/` with `ditto`,
+install log. It never overwrites a retained build: an app whose build number already has a copy in
+`builds/` is refused, unless the app is that retained copy itself, which is how a rollback is
+installed. After a successful install it copies the installed app into `builds/` with `ditto`,
 so the signature survives, and prunes to the newest three without removing the installed build.
 The result's `release_gate` records the manifest path and sha256, the stamp, the proof sha256
 and the rollback copy. Simulator installs are not gated.

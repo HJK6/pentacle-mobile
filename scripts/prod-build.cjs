@@ -289,7 +289,9 @@ function shouldRunProductionGuard(env = process.env) {
 // manifest nothing here changes a build. Messages carry key names, paths and
 // hashes only, never settings values.
 
-function releaseHomeDir(home = os.homedir()) {
+// The account's home from the password database, not HOME: a seat may run with
+// another HOME, and xcodebuild resets HOME to the account home for its phases.
+function releaseHomeDir(home = os.userInfo().homedir) {
   return path.join(home, '.local', 'share', 'pentacle', 'mobile-release');
 }
 
@@ -429,7 +431,16 @@ function enforceReleaseSettings(label, options = {}) {
   const env = options.env || process.env;
   const projectRoot = options.cwd || process.cwd();
   const check = checkReleaseSettings({ ...options, env, cwd: projectRoot });
-  if (!check) return { manifestPresent: false, stamp: null };
+  if (!check) {
+    if (env[RELEASE_INTENT_ENV] === '1') {
+      const manifestPath = path.join(options.releaseHome || releaseHomeDir(), RELEASE_MANIFEST_FILENAME);
+      throw new Error(
+        `[release-settings-guard] Refusing ${label}: ${RELEASE_INTENT_ENV}=1 but there is no release manifest at ${manifestPath}; `
+        + 'release builds run only on the release host.',
+      );
+    }
+    return { manifestPresent: false, stamp: null };
+  }
   if (!check.failures.length) {
     const source = releaseSourceState(projectRoot);
     return {

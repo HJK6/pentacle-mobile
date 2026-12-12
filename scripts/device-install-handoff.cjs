@@ -241,17 +241,25 @@ function checkFirstScreenProof(proofPath, stamp) {
       + `(missing: ${missing.join(', ') || 'none'}; unknown: ${unknown.join(', ') || 'none'}; repeated: ${repeated.join(', ') || 'none'})`,
     );
   }
+  const recordDir = path.dirname(path.resolve(proofPath));
+  const seen = new Set();
   for (const gate of gates) {
     if (gate.passed !== true) throw new Error(`${DEVICE_ERR}:proof_gate ${gate.id} is not passed`);
-    const capture = typeof gate.capture === 'string' && gate.capture
-      ? path.resolve(path.dirname(proofPath), gate.capture)
-      : null;
+    const capture = typeof gate.capture === 'string' && gate.capture ? path.resolve(recordDir, gate.capture) : null;
+    if (capture && path.relative(recordDir, capture).startsWith('..')) {
+      throw new Error(`${DEVICE_ERR}:proof_capture ${gate.id} capture is outside the record folder`);
+    }
     if (!capture || !fs.existsSync(capture) || !fs.statSync(capture).isFile()) {
       throw new Error(`${DEVICE_ERR}:proof_capture ${gate.id} capture file is missing`);
     }
-    if (sha256Hex(fs.readFileSync(capture)) !== gate.capture_sha256) {
+    const bytes = fs.readFileSync(capture);
+    if (!bytes.length) throw new Error(`${DEVICE_ERR}:proof_capture ${gate.id} capture is empty`);
+    const digest = sha256Hex(bytes);
+    if (digest !== gate.capture_sha256) {
       throw new Error(`${DEVICE_ERR}:proof_capture ${gate.id} capture sha256 does not match the record`);
     }
+    if (seen.has(digest)) throw new Error(`${DEVICE_ERR}:proof_capture ${gate.id} uses the same capture as another gate`);
+    seen.add(digest);
   }
   if (record.workaround_used !== false) {
     throw new Error(`${DEVICE_ERR}:proof_workaround workaround_used must be false; a screen reached by a workaround is a failed gate`);
@@ -293,23 +301,41 @@ function compareBuildVersions(a, b) {
   return 0;
 }
 
+function isInside(parent, child) {
+  const relative = path.relative(path.resolve(parent), path.resolve(child));
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+// A retained build is never overwritten: a new artifact needs its own build number,
+// and a rollback installs the retained copy itself.
+function checkRetainedBuildSlot(releaseHome, appPath, version) {
+  const target = path.join(releaseHome, 'builds', version);
+  if (!fs.existsSync(target)) return { reuse: false };
+  if (isInside(target, appPath)) return { reuse: true };
+  throw new Error(
+    `${DEVICE_ERR}:retained_build_exists ${target} already holds a retained build ${version}; give the new build its own `
+    + 'build number, or install that retained copy itself to roll back',
+  );
+}
+
 // ditto keeps the signature. Keeps the newest RETAINED_BUILDS and always the installed one.
-function retainInstalledBuild(command, releaseHome, appPath, version) {
+function retainInstalledBuild(command, releaseHome, appPath, version, reuse) {
   const builds = path.join(releaseHome, 'builds');
   fs.mkdirSync(builds, { recursive: true, mode: 0o700 });
   const target = path.join(builds, version);
-  const staging = `${target}.partial-${process.pid}`;
-  fs.rmSync(staging, { force: true, recursive: true });
-  fs.mkdirSync(staging, { mode: 0o700 });
-  run(command, 'ditto', [appPath, path.join(staging, path.basename(appPath))], `${DEVICE_ERR}:retain`);
-  fs.rmSync(target, { force: true, recursive: true });
-  fs.renameSync(staging, target);
+  if (!reuse) {
+    const staging = `${target}.partial-${process.pid}`;
+    fs.rmSync(staging, { force: true, recursive: true });
+    fs.mkdirSync(staging, { mode: 0o700 });
+    run(command, 'ditto', [appPath, path.join(staging, path.basename(appPath))], `${DEVICE_ERR}:retain`);
+    fs.renameSync(staging, target);
+  }
   const keep = new Set([version]);
   const numbered = fs.readdirSync(builds).filter((name) => BUILD_VERSION_RE.test(name)).sort(compareBuildVersions).reverse();
   for (const name of numbered.slice(0, RETAINED_BUILDS)) keep.add(name);
   const pruned = numbered.filter((name) => !keep.has(name)).sort(compareBuildVersions);
   for (const name of pruned) fs.rmSync(path.join(builds, name), { force: true, recursive: true });
-  return { retained_path: path.join(target, path.basename(appPath)), pruned };
+  return { retained_path: reuse ? path.resolve(appPath) : path.join(target, path.basename(appPath)), pruned };
 }
 
 function writeProofHeader(appPath, outPath) {
@@ -340,7 +366,8 @@ function deviceInstallHandoff(
   if (!udid || !bundleId || !appPath || !expectedVersion) {
     throw new Error(`${DEVICE_ERR}:usage udid, bundleId, appPath, expectedVersion are required`);
   }
-  const manifest = readReleaseManifest(releaseHome || releaseHomeDir());
+  const home = releaseHome || releaseHomeDir();
+  const manifest = readReleaseManifest(home);
   let gate = null;
   if (manifest) {
     if (!BUILD_VERSION_RE.test(String(expectedVersion))) {
@@ -348,6 +375,13 @@ function deviceInstallHandoff(
     }
     const stamp = checkReleaseArtifact(manifest, appPath);
     gate = { stamp, proofSha256: checkFirstScreenProof(proofPath, stamp) };
+    gate.slot = checkRetainedBuildSlot(manifest.home, appPath, String(expectedVersion));
+  } else if (proofPath || readAppExpoConfig(appPath)?.extra?.release) {
+    // A release build or proof means a release install; it never proceeds ungated.
+    throw new Error(
+      `${DEVICE_ERR}:release_manifest_missing this is a release install but there is no release manifest at `
+      + `${path.join(home, 'manifest.json')}; install from the release host's account`,
+    );
   }
   const before = resolveInstalledDeviceApp(command, udid, bundleId);
   if (gate) gate.rollback = checkRollbackCopy(command, manifest.home, before, acceptNoRollback);
@@ -391,7 +425,7 @@ function deviceInstallHandoff(
       proof_sha256: gate.proofSha256,
       override_reason: gate.rollback.override_reason,
     })}\n`, { mode: 0o600 });
-    const retained = retainInstalledBuild(command, manifest.home, appPath, String(expectedVersion));
+    const retained = retainInstalledBuild(command, manifest.home, appPath, String(expectedVersion), gate.slot.reuse);
     result.release_gate = {
       manifest_present: true,
       manifest_path: manifest.path,
