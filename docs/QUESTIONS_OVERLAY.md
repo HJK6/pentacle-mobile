@@ -49,6 +49,7 @@ its return can present it again after an app relaunch.
 | `src/components/questions/questionSourceLane.ts` | Bounded lead/inline-seat lane lookup, with none/unknown SourceMark fallback. |
 | `src/components/questions/SourceMark.tsx`, `DeckDots.tsx` | Source ring and the per-question-accent dots. |
 | `src/components/questions/index.ts` | Re-exports; P3 imports `selectPendingQuestionCount` from here. |
+| `src/components/questions/typed/` | Typed cards (kind line, blocks, options, footers, Later, review): see [QUESTION_CARD_TYPES.md](QUESTION_CARD_TYPES.md). |
 | `tests/questions/*` | Selector, submit and screen tests (`fixtures.ts` builds the shared synthetic state). |
 | `test/e2e/scenarios/mock_questions_overlay_partial_submit.py` + `fixtures/scripted_daemon/questions_overlay_partial_submit.json` | Simulator scenario (3 questions, answer one). |
 
