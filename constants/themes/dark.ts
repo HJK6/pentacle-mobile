@@ -77,6 +77,8 @@ export const dark: ThemeDefinition = {
     compactedBorder: '#7a5f33',
     onPrimary: '#0d0f11',
     messageRunFallback: '#eceff1',
+    providerChipFill: '#1a1d20',
+    providerChipBorder: '#2b3035',
   },
   status: {
     unresponsive: '#f08d80',

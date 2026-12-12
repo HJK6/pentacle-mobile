@@ -77,6 +77,9 @@ export const cosmic: ThemeDefinition = {
     compactedBorder: '#6e5730',
     onPrimary: '#fff',
     messageRunFallback: '#ffffff',
+    // The row's tinted fill and React Native's default black border, unchanged from before themes.
+    providerChipFill: '#3dff6612',
+    providerChipBorder: '#000000',
   },
   status: {
     unresponsive: '#ff8b7c',

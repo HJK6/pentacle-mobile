@@ -77,6 +77,8 @@ export const light: ThemeDefinition = {
     compactedBorder: '#d9b98a',
     onPrimary: '#ffffff',
     messageRunFallback: '#16201b',
+    providerChipFill: '#ffffff',
+    providerChipBorder: '#d8ddd7',
   },
   status: {
     unresponsive: '#a8321f',

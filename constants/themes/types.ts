@@ -88,6 +88,9 @@ export type ThemePalette = {
   compactedBorder: string;
   onPrimary: string;
   messageRunFallback: string;
+  /** Unselected provider row in the Summon sheet. */
+  providerChipFill: string;
+  providerChipBorder: string;
 };
 
 export type ThemeDefinition = {

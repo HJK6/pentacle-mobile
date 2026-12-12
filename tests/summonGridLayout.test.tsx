@@ -1,7 +1,8 @@
 import React from 'react';
 import { StyleSheet } from 'react-native';
-import { render, within } from '@testing-library/react-native';
+import { fireEvent, render, within } from '@testing-library/react-native';
 import SummonModal from '../src/components/SummonModal';
+import { dark, light, setActiveTheme } from '../constants/themes';
 
 // Operator report on build 1361 (2026-09-27): with the three-machine fleet the
 // Summon picker put hoste full-width on top and hostb/hostc below. Every
@@ -89,4 +90,22 @@ test('a larger fleet wraps into rows of three and keeps every card the same widt
   const second = view.getByTestId('summon-machine-row-1');
   expect(within(second).getAllByTestId(/^summon-machine-extra-[ab]$/)).toHaveLength(2);
   expect(within(second).getAllByTestId('summon-machine-spacer')).toHaveLength(1);
+});
+
+test('an unselected provider row keeps its Cosmic look and matches the other unselected chips in Dark and Light', () => {
+  const unselected = () => {
+    const view = renderModal(fleet);
+    fireEvent.press(view.getByTestId('summon-machine-hostc'));
+    expect(view.getByTestId('summon-provider-codex').props.accessibilityState.selected).toBe(true);
+    return StyleSheet.flatten(view.getByTestId('summon-provider-claude').props.style);
+  };
+  try {
+    expect(unselected()).toMatchObject({ backgroundColor: '#3dff6612', borderColor: '#000000' });
+    for (const theme of [dark, light]) {
+      setActiveTheme(theme.name);
+      expect(unselected()).toMatchObject({ backgroundColor: theme.palette.panel, borderColor: theme.palette.line });
+    }
+  } finally {
+    setActiveTheme('cosmic');
+  }
 });
