@@ -1,7 +1,7 @@
 import React, { memo } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Tokens } from '@/constants/Colors';
-import { themedStyles } from '@/constants/themes';
+import { getActiveTheme, themedStyles } from '@/constants/themes';
 
 type Star = {
   x: number;
@@ -27,6 +27,7 @@ function makeStars(n = 44, seed = 7): Star[] {
 const DEFAULT_STARS = makeStars();
 
 function Starfield({ n = 44, seed = 7 }: { n?: number; seed?: number }) {
+  if (!getActiveTheme().starfield) return null;
   const stars = n === 44 && seed === 7 ? DEFAULT_STARS : makeStars(n, seed);
 
   return (

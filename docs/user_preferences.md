@@ -10,14 +10,21 @@ snapshots to React with `useSyncExternalStore`.
 export type UserPreferences = {
   showToolActions: boolean;
   showTurnDuration: boolean;
+  theme: ThemeName;
 };
 ```
 
-Both values default to `false`. Tool rows stay hidden until the user opts in;
+Both boolean values default to `false`. Tool rows stay hidden until the user opts in;
 turn-duration divider rows remain a render-layer choice and do not disappear
 from reducer state or turn-end detection.
 
-The serialized key is `mobile:user-preferences:v1`. Preferences are not
+`theme` is a registry theme name (`constants/themes`), default `cosmic`; an
+unknown stored name reads as `cosmic`. The active theme changes before
+preference listeners run, and the root layout renders nothing until hydration
+finishes, so a stored theme is in place before the first screen. The harness
+`write_user_preference` action accepts only the boolean keys.
+
+The serialized key is `pentacle-mobile:user-preferences:v1`. Preferences are not
 credentials. Authentication material belongs in the platform secure store.
 
 ## Hydration semantics
@@ -31,7 +38,7 @@ Mutations update memory first, notify listeners when a value changes, and then
 persist the complete preference object. If a mutation occurs during hydration,
 the hydration result must not overwrite the newer in-memory value.
 
-React callers use:
+React callers use `useUserPreferencesHydrated()` to wait for hydration, and:
 
 ```typescript
 const [showToolActions, setShowToolActions] = useUserPreference('showToolActions');

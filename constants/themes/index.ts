@@ -1,14 +1,16 @@
-import { useSyncExternalStore } from 'react';
+import { createContext, createElement, useContext, useSyncExternalStore, type ReactNode } from 'react';
 import { StyleSheet } from 'react-native';
 import { cosmic } from './cosmic';
+import { dark } from './dark';
+import { light } from './light';
 import type { LegacyColorKey, MachineName, SeverityKey, StatusKey, ThemeDefinition, ThemeName, ThemePalette } from './types';
 
 export * from './types';
 export { Fonts, SCREEN_PAD, Spacing, TOP_INSET, TypeScale } from './shared';
-export { cosmic };
+export { cosmic, dark, light };
 
 // Registry in display order. Adding a theme is adding its definition here.
-const registry: ThemeDefinition[] = [cosmic];
+const registry: ThemeDefinition[] = [cosmic, dark, light];
 
 export const DEFAULT_THEME_NAME = cosmic.name;
 
@@ -60,8 +62,47 @@ export function subscribeTheme(listener: () => void): () => void {
   };
 }
 
+/**
+ * ReportViewerModal keeps its Cosmic surfaces in every theme (it is not themed),
+ * so its callers pass the Cosmic host accent, which stays legible on that ground.
+ */
+export function reportViewerAccent(machine: MachineName | undefined): string {
+  return cosmic.machines[machine ?? 'Unknown'];
+}
+
 export function useActiveTheme(): ThemeDefinition {
   return useSyncExternalStore(subscribeTheme, getActiveTheme, getActiveTheme);
+}
+
+/**
+ * Stroke props that fade ornaments by the theme's ornamentOpacity. Cosmic draws
+ * them at full opacity and gets no prop, so its render tree is unchanged.
+ */
+export function ornamentStroke(): { strokeOpacity?: number } {
+  const { ornamentOpacity } = active;
+  return ornamentOpacity === 1 ? {} : { strokeOpacity: ornamentOpacity };
+}
+
+const PinnedThemeContext = createContext<ThemeDefinition | null>(null);
+
+/** Shared controls inside draw with `theme` (read through `useHostTheme`), whatever theme is active. */
+export function PinnedTheme({ theme, children }: { theme: ThemeDefinition; children: ReactNode }) {
+  return createElement(PinnedThemeContext.Provider, { value: theme }, children);
+}
+
+/** The theme its host pins, else the active theme. */
+export function useHostTheme(): ThemeDefinition {
+  const pinned = useContext(PinnedThemeContext);
+  const current = useActiveTheme();
+  return pinned ?? current;
+}
+
+const resolveFor = Symbol('resolveFor');
+
+/** What a `themedValue` or `themedStyles` object resolves to under `theme`. */
+export function themedFor<T extends object>(value: T, theme: ThemeDefinition): T {
+  const resolve = (value as Record<symbol, unknown>)[resolveFor];
+  return typeof resolve === 'function' ? resolve(theme) : value;
 }
 
 /**
@@ -70,16 +111,16 @@ export function useActiveTheme(): ThemeDefinition {
  */
 export function themedValue<T extends object>(factory: (theme: ThemeDefinition) => T): T {
   const cache = new WeakMap<ThemeDefinition, T>();
-  const resolve = () => {
-    let value = cache.get(active);
+  const resolve = (theme: ThemeDefinition = active) => {
+    let value = cache.get(theme);
     if (!value) {
-      value = factory(active);
-      cache.set(active, value);
+      value = factory(theme);
+      cache.set(theme, value);
     }
     return value;
   };
   return new Proxy({} as T, {
-    get: (_target, key) => Reflect.get(resolve(), key),
+    get: (_target, key) => (key === resolveFor ? resolve : Reflect.get(resolve(), key)),
     has: (_target, key) => Reflect.has(resolve(), key),
     ownKeys: () => Reflect.ownKeys(resolve()),
     getOwnPropertyDescriptor: (_target, key) => {

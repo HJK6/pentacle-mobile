@@ -3,7 +3,7 @@ import { Animated, Easing, StyleSheet, View, type ViewStyle } from 'react-native
 import Svg, { Path, Rect } from 'react-native-svg';
 
 import { Tokens } from '@/constants/Colors';
-import { themedStyles } from '@/constants/themes';
+import { themedStyles, useHostTheme } from '@/constants/themes';
 
 // Shared voice-mode glyphs from the design original (Claude Design project
 // b5cb34c4, pentacle-proto-screens.jsx `MicGlyph`, `Spinner`, and the composer's
@@ -65,7 +65,7 @@ export function useStepBlink(): Animated.Value {
   return blink;
 }
 
-export function PulseRing({ delay, testID }: { delay: number; testID: string }) {
+export function PulseRing({ delay, testID, color }: { delay: number; testID: string; color?: string }) {
   // 1.4 s ease-out cycle; a delayed ring stays invisible until its first cycle.
   const t = React.useRef(new Animated.Value(delay ? 1 : 0)).current;
   React.useEffect(() => {
@@ -84,6 +84,7 @@ export function PulseRing({ delay, testID }: { delay: number; testID: string }) 
       pointerEvents="none"
       style={[
         styles.ring,
+        color ? { borderColor: color } : null,
         {
           opacity: t.interpolate({ inputRange: [0, 1], outputRange: [0.4, 0] }),
           transform: [{ scale: t.interpolate({ inputRange: [0, 1], outputRange: [1, 1.35] }) }],
@@ -119,6 +120,7 @@ export function VoiceRecordFace({ recording, size = 40 }: { recording: boolean; 
 
 /** Header uses the original single ring; the bar retains two staggered rings. */
 export function HeaderVoiceRecordFace({ recording }: { recording: boolean }) {
+  const { palette } = useHostTheme();
   const scale = React.useRef(new Animated.Value(1)).current;
   React.useEffect(() => {
     if (!recording) { scale.setValue(1); return; }
@@ -128,9 +130,9 @@ export function HeaderVoiceRecordFace({ recording }: { recording: boolean }) {
     ]));
     animation.start(); return () => animation.stop();
   }, [recording, scale]);
-  return <Animated.View style={{ alignItems: 'center', justifyContent: 'center', width: 34, height: 34, borderRadius: 17, backgroundColor: recording ? Tokens.palette.green : 'transparent', transform: [{ scale }] }}>
-    {recording ? <PulseRing delay={0} testID="header-voice-pulse" /> : null}
-    <MicGlyph color={recording ? Tokens.palette.ink : Tokens.palette.green} size={14} />
+  return <Animated.View style={{ alignItems: 'center', justifyContent: 'center', width: 34, height: 34, borderRadius: 17, backgroundColor: recording ? palette.green : 'transparent', transform: [{ scale }] }}>
+    {recording ? <PulseRing delay={0} testID="header-voice-pulse" color={palette.green} /> : null}
+    <MicGlyph color={recording ? palette.ink : palette.green} size={14} />
   </Animated.View>;
 }
 export function VoiceSendGlyph({ retry = false }: { retry?: boolean }) {

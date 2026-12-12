@@ -1,7 +1,6 @@
 import React, { useSyncExternalStore } from 'react';
 import { Alert, Linking, Pressable, View } from 'react-native';
-import { Tokens } from '../../../constants/Colors';
-import { themedStyles } from '../../../constants/themes';
+import { themedFor, themedStyles, useHostTheme } from '../../../constants/themes';
 import { selectAssistantIdentity, spokenAssistantName } from '../../services/assistantIdentity';
 import { PermissionDeniedError } from '../../services/voiceRecording';
 import { getPentacleStreamState, subscribeVoiceTransport } from '../../services/pentacleStream';
@@ -16,6 +15,7 @@ export default function HeaderVoiceMic({ onPress, disabled = false, label, testI
   onPress?: () => void | Promise<void>; disabled?: boolean; label?: string; testID?: string;
 }) {
   const value = useVoicePresentation();
+  const styles = themedFor(headerStyles, useHostTheme());
   const eligible = value.lifecycle.foreground && value.lifecycle.unlocked;
   // A locked idle header must not arm a connection solely to paint its mic.
   useSyncExternalStore(eligible ? (subscribeVoiceTransport ?? noSubscribe) : noSubscribe,
@@ -39,8 +39,9 @@ export default function HeaderVoiceMic({ onPress, disabled = false, label, testI
     <View testID={`${testID}-face`} style={[styles.face, recording && styles.recording, unavailable && styles.disabled]}><HeaderVoiceRecordFace recording={recording} /></View>
   </Pressable>;
 }
-const styles = themedStyles(() => ({
+// Drawn with the host's theme: the report viewer pins Cosmic.
+const headerStyles = themedStyles(({ palette }) => ({
   hit: { minWidth: 44, minHeight: 44, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
-  face: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, borderColor: `${Tokens.palette.green}55`, backgroundColor: `${Tokens.palette.green}14`, alignItems: 'center', justifyContent: 'center' },
-  recording: { borderColor: Tokens.palette.green, backgroundColor: Tokens.palette.green }, disabled: { opacity: 0.45 },
+  face: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, borderColor: `${palette.green}55`, backgroundColor: `${palette.green}14`, alignItems: 'center', justifyContent: 'center' },
+  recording: { borderColor: palette.green, backgroundColor: palette.green }, disabled: { opacity: 0.45 },
 }));

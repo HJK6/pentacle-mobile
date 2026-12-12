@@ -14,6 +14,7 @@ import {
 } from '../src/services/voicePresentation';
 import { ASSISTANT_STREAM_ID } from '../src/services/assistantIdentity';
 import type { RecordingSnapshot } from '../src/services/voiceRecording';
+import { cosmic, light, PinnedTheme, setActiveTheme } from '../constants/themes';
 
 const mockStart = jest.fn(async (..._args: any[]) => 'take-1');
 const mockSend = jest.fn(async (_id: string) => undefined);
@@ -614,4 +615,14 @@ test('a removed take drops its retry display mark (QA 9b9af498)', () => {
   expect(voiceSendNeedsAttention(stale, Date.now())).toBe(false);
   emitDelivery([]);
   expect(voiceSendNeedsAttention(stale, Date.now())).toBe(true);
+});
+
+test('the header mic draws with the Cosmic palette inside a host that pins it, in Light', () => {
+  setActiveTheme('light');
+  try {
+    const face = (view: ReturnType<typeof render>) => StyleSheet.flatten(view.getByTestId('header-voice-mic-face').props.style);
+    expect(face(render(<HeaderVoiceMic />))).toMatchObject({ borderColor: `${light.palette.green}55`, backgroundColor: `${light.palette.green}14` });
+    expect(face(render(<PinnedTheme theme={cosmic}><HeaderVoiceMic /></PinnedTheme>)))
+      .toMatchObject({ borderColor: `${cosmic.palette.green}55`, backgroundColor: `${cosmic.palette.green}14` });
+  } finally { setActiveTheme('cosmic'); }
 });

@@ -66,7 +66,7 @@ out of this ignored file. Enrollment stores them in the device's SecureStore.
 
 ## BRANDING
 
-Before building, follow [the branding guide](docs/COSMIC_THEME.md#branding) to
+Before building, follow [the branding guide](docs/THEMES.md#branding) to
 replace logos or change colors. It covers asset sizes, the existing palette
 tokens, native rebuild requirements, and restoring the shipped defaults.
 
