@@ -176,7 +176,9 @@ export function serializeMobileQuestionAnswer(
 }
 
 export function useMobileQuestionFlow<T>(entries: readonly MobileQuestionEntry<T>[], controlledDrafts?: [Record<string, MobileQuestionDraft>, React.Dispatch<React.SetStateAction<Record<string, MobileQuestionDraft>>>]) {
-  const localDrafts = useState<Record<string, MobileQuestionDraft>>({});
+  const localDrafts = useState<Record<string, MobileQuestionDraft>>(() => (
+    process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1'
+      ? (require('../harness/questionDraftSeed') as typeof import('../harness/questionDraftSeed')).seededQuestionDrafts() : {}));
   const [drafts, setDrafts] = controlledDrafts ?? localDrafts;
   const identity = entries.map((entry) => entry.key).join('|');
 

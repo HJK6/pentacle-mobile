@@ -22,6 +22,9 @@ export function loadQuestionPicture(blob: PentacleQuestionBlob): Promise<string>
 
 export function clearQuestionPictures() { cache.clear(); }
 
+// Screenshot fixtures carry no blob store: they hand a card its pictures directly.
+export function seedQuestionPicture(sha: string, uri: string) { cache.set(sha, Promise.resolve(uri)); }
+
 // The picture's data URI, or null while it loads and after it failed; the caller draws a placeholder.
 export function useQuestionPicture(blob: PentacleQuestionBlob | null | undefined) {
   const [uri, setUri] = useState<string | null>(null);

@@ -36,6 +36,7 @@ import { readableLanesFixture } from './readableLanesFixture';
 import { lanesRoadmapFixture, MAP_VARIANTS, type RoadmapVariant } from './lanesRoadmapFixture';
 import { lanesProjectsFixture } from './lanesProjectsFixture';
 import { questionsEmbeddedFixture } from './questionsEmbeddedFixture';
+import { typedQuestionsFixture } from './typedQuestionsFixture';
 import { lanesPagingFixture } from './lanesPagingFixture';
 import type { DashboardRenderFixture } from './dashboardRenderFixture';
 
@@ -63,6 +64,9 @@ export type HarnessFixture = {
   opts?: HarnessSeedOpts;
   workLaneShows?: Record<string, WorkLaneShow>;
   dashboard?: DashboardRenderFixture;
+  // Typed question cards: the pictures their blobs stand for, and drafts a card starts with.
+  questionPictures?: Record<string, string>;
+  questionDrafts?: Record<string, import('../components/MobileQuestions').MobileQuestionDraft>;
   assets?: {
     streamId: string;
     reports: PentacleReport[];
@@ -82,6 +86,7 @@ export type HarnessVariant =
   | 'error'
   | 'default'
   | 'question'
+  | 'typed_cards'
   | 'rich_markdown'
   | 'wide_table'
   | 'tool_call_latest'
@@ -1297,6 +1302,8 @@ export const FIXTURES: Record<string, HarnessFixture> = {
   "session:loading": { snapshot: {}, opts: LOADING },
   // session:question — the FAB/overlay AskUserQuestion flow (question_flow feature).
   "session:question": { snapshot: QUESTION_SNAPSHOT, opts: SEEDED },
+  // session:typed_cards — the twelve approved typed question cards (open /pentacle/questions?notificationId=typed-<id>).
+  "session:typed_cards": typedQuestionsFixture(),
   "session:question_formatting": { snapshot: {
     ...POPULATED_SNAPSHOT,
     notifications: [notification({
