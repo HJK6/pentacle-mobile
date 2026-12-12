@@ -102,6 +102,13 @@ function loadRootLayout() {
   return require('../../app/_layout').default as typeof import('../../app/_layout').default;
 }
 
+// The layout renders nothing until stored preferences (including the theme) hydrate.
+async function renderHydrated(ui: React.ReactElement) {
+  const view = render(ui);
+  await act(async () => {});
+  return view;
+}
+
 function routerMock() {
   return require('expo-router').__mock;
 }
@@ -176,13 +183,13 @@ test('a websocket URL parameter is applied immediately after URL setup', async (
   await waitFor(() => expect(mockHarnessRuntime.markHarnessTokenReady).toHaveBeenCalled());
 }, 15_000);
 
-test('locked state renders the Face ID overlay and unlock action', () => {
+test('locked state renders the Face ID overlay and unlock action', async () => {
   const authenticate = jest.fn();
   const RootLayout = loadRootLayout();
   biometricMock().mockReturnValue({ locked: true, authenticate });
   pushMock().mockReturnValue({ expoPushToken: null, error: null });
 
-  render(<RootLayout />);
+  await renderHydrated(<RootLayout />);
 
   fireEvent.press(screen.getByText('Unlock with Face ID'));
   expect(screen.getByText('Pentacle')).toBeTruthy();
@@ -190,12 +197,12 @@ test('locked state renders the Face ID overlay and unlock action', () => {
   expect(pushMock()).toHaveBeenCalledWith({ locked: true });
 });
 
-test('unlocked state renders the expected stack screens and mounts push notifications', () => {
+test('unlocked state renders the expected stack screens and mounts push notifications', async () => {
   const RootLayout = loadRootLayout();
   biometricMock().mockReturnValue({ locked: false, authenticate: jest.fn() });
   pushMock().mockReturnValue({ expoPushToken: null, error: null });
 
-  render(<RootLayout />);
+  await renderHydrated(<RootLayout />);
 
   expect(routerMock().stackScreens).toHaveBeenCalledWith(expect.objectContaining({ name: '(tabs)' }));
   expect(routerMock().stackScreens).toHaveBeenCalledWith(expect.objectContaining({ name: 'enroll' }));
@@ -203,7 +210,7 @@ test('unlocked state renders the expected stack screens and mounts push notifica
   expect(pushMock()).toHaveBeenCalledWith({ locked: false });
 });
 
-test('root Stack defaults headerShown:false so the native-stack does not swallow nested tab-bar taps', () => {
+test('root Stack defaults headerShown:false so the native-stack does not swallow nested tab-bar taps', async () => {
   // Configuration guard for the public navigation stack.
   // With the native-stack default (headerShown:true), react-native-screens lays out header
   // machinery that renders a transparent native view over the nested bottom-tab bar's footprint,
@@ -213,7 +220,7 @@ test('root Stack defaults headerShown:false so the native-stack does not swallow
   biometricMock().mockReturnValue({ locked: false, authenticate: jest.fn() });
   pushMock().mockReturnValue({ expoPushToken: null, error: null });
 
-  render(<RootLayout />);
+  await renderHydrated(<RootLayout />);
 
   expect(routerMock().stackRoot).toHaveBeenCalledWith(
     expect.objectContaining({ screenOptions: expect.objectContaining({ headerShown: false }) }),
@@ -229,6 +236,64 @@ test('root Stack defaults headerShown:false so the native-stack does not swallow
   expect(routerMock().stackScreens).toHaveBeenCalledWith(
     expect.objectContaining({ name: 'enroll', options: expect.objectContaining({ headerShown: true }) }),
   );
+});
+
+test.each([['normal', undefined], ['harness', '1']])(
+  'renders nothing until stored preferences hydrate (%s mode)',
+  async (_mode, harness) => {
+    if (harness) process.env.EXPO_PUBLIC_HARNESS = harness;
+    const RootLayout = loadRootLayout();
+    biometricMock().mockReturnValue({ locked: false, authenticate: jest.fn() });
+    pushMock().mockReturnValue({ expoPushToken: null, error: null });
+
+    render(<RootLayout />);
+    expect(routerMock().stackRoot).not.toHaveBeenCalled();
+
+    await act(async () => {});
+    expect(routerMock().stackRoot).toHaveBeenCalled();
+  },
+);
+
+test('a theme switch restyles the lock screen and the enroll header built in the root layout', async () => {
+  const RootLayout = loadRootLayout();
+  // The same module instances the freshly loaded layout uses.
+  const themes = require('../../constants/themes') as typeof import('../../constants/themes');
+  const preferences = require('../../src/services/userPreferences') as typeof import('../../src/services/userPreferences');
+  const unregister = themes.registerTheme({
+    ...themes.cosmic,
+    name: 'layout-probe',
+    label: 'Layout probe',
+    palette: { ...themes.cosmic.palette, onPrimary: '#123456' },
+    legacy: { ...themes.cosmic.legacy, surface: '#654321' },
+  });
+  try {
+    biometricMock().mockReturnValue({ locked: true, authenticate: jest.fn() });
+    pushMock().mockReturnValue({ expoPushToken: null, error: null });
+    const locked = await renderHydrated(<RootLayout />);
+    expect(screen.getByText('Unlock with Face ID')).toHaveStyle({ color: '#fff' });
+
+    await act(async () => {
+      await preferences.setUserPreference('theme', 'layout-probe');
+    });
+
+    expect(screen.getByText('Unlock with Face ID')).toHaveStyle({ color: '#123456' });
+    locked.unmount();
+    await act(async () => {
+      await preferences.setUserPreference('theme', 'cosmic');
+    });
+    biometricMock().mockReturnValue({ locked: false, authenticate: jest.fn() });
+    await renderHydrated(<RootLayout />);
+    routerMock().stackScreens.mockClear();
+    await act(async () => {
+      await preferences.setUserPreference('theme', 'layout-probe');
+    });
+    expect(routerMock().stackScreens).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'enroll',
+      options: expect.objectContaining({ headerStyle: { backgroundColor: '#654321' } }),
+    }));
+  } finally {
+    unregister();
+  }
 });
 
 test('foreground AppState checks OTA updates and clears notification badges', async () => {
@@ -256,7 +321,7 @@ test('disabled biometric env skips lock branch and OTA update effect', async () 
   biometricMock().mockReturnValue({ locked: true, authenticate: jest.fn() });
   pushMock().mockReturnValue({ expoPushToken: null, error: null });
 
-  render(<RootLayout />);
+  await renderHydrated(<RootLayout />);
 
   expect(screen.queryByText('Unlock with Face ID')).toBeNull();
   expect(routerMock().stackScreens).toHaveBeenCalledWith(expect.objectContaining({ name: '(tabs)' }));

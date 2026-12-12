@@ -1,11 +1,12 @@
 import { useVoiceSurface } from '../../services/voicePresentation';
 import VoiceRecordingOverlay from '../voice/VoiceRecordingOverlay';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Modal, Pressable, Text, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { TOP_INSET, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import { peekEventsForStream } from 'pentacle-chat-core';
 import Starfield from '../Starfield';
 import StatusSurface from '../status/StatusSurface';
@@ -125,9 +126,9 @@ export default function AssistantStatusOverlay({ onClose }: { onClose(): void })
     </Modal>;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   close: { position: 'absolute', right: 16, width: 34, height: 34, borderRadius: 17, borderWidth: 1,
     borderColor: Tokens.palette.line, backgroundColor: Tokens.palette.panel, alignItems: 'center', justifyContent: 'center' },
   closeText: { color: Tokens.palette.muted, fontSize: 18 },
   container: { flex: 1, backgroundColor: Tokens.palette.ink, position: 'relative' },
-});
+}));

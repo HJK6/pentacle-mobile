@@ -1,7 +1,8 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import { Colors, Fonts, STATUS, Tokens, type WorkStatus } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import { Spinner } from './ArcaneAtoms';
 import SendingIndicator from './SendingIndicator';
 
@@ -86,7 +87,7 @@ function formatElapsedSeconds(totalSeconds: number) {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -101,4 +102,4 @@ const styles = StyleSheet.create({
     fontFamily: Fonts.jetBrainsMono.medium,
     fontSize: Tokens.type.label,
   },
-});
+}));

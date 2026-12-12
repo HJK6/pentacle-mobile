@@ -3,8 +3,9 @@ import {navigateConsent} from '../services/consentNavigation';
 import EnrollmentOfferCard from './EnrollmentOfferCard';
 import type { EnrollmentOffer, ConsentIntent } from '../services/privilegedConsent';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, Text, TextInput, View } from 'react-native';
 import { Fonts, SEV, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import SevTag from './SevTag';
 import { resolveNotification } from '../services/pentacleStream';
 import { logTelemetry, TELEMETRY_EVENTS } from 'pentacle-chat-core';
@@ -366,7 +367,7 @@ function OrdinaryNotificationCard({ notification, informational = false }: Props
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   card: {
     flexDirection: 'row',
     marginHorizontal: 16,
@@ -430,7 +431,7 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     borderWidth: 1,
     color: Tokens.palette.text,
-    backgroundColor: 'rgba(255,255,255,0.035)',
+    backgroundColor: Tokens.palette.liftPanel,
     fontFamily: Fonts.rajdhani.medium,
     fontSize: 14,
     lineHeight: 18,
@@ -499,7 +500,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     marginTop: 8,
   },
-});
+}));
 
 export default function NotificationCard(props: Props) {
   const record = props.notification as PentacleNotification & {consent?: ConsentIntent;consent_offer?: EnrollmentOffer;offer_id?:string;host_id?:string};

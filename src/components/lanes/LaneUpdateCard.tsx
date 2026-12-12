@@ -1,7 +1,8 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import type { WorkLaneUpdate, WorkLaneUpdateKind } from 'pentacle-chat-core';
 import { Fonts, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import Bevel from '../Bevel';
 
 const KIND_LABELS: Record<WorkLaneUpdateKind, string> = {
@@ -51,7 +52,7 @@ export default function LaneUpdateCard({ update, onPress }: { update: WorkLaneUp
       style={styles.root}>{body}</View>;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { alignSelf: 'stretch', marginVertical: 4 },
   card: { paddingVertical: 11, paddingHorizontal: 13, gap: 4 },
   meta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 9 },
@@ -59,4 +60,4 @@ const styles = StyleSheet.create({
   time: { fontFamily: Fonts.jetBrainsMono.regular, fontSize: 10, color: Tokens.palette.muted },
   title: { fontFamily: Fonts.rajdhani.bold, fontSize: 15, color: Tokens.palette.text },
   summary: { fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, lineHeight: 21, color: Tokens.palette.text },
-});
+}));

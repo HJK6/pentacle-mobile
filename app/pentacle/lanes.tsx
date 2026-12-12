@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { TOP_INSET, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import Starfield from '../../src/components/Starfield';
 import VoiceRecordingOverlay from '../../src/components/voice/VoiceRecordingOverlay';
 import LanesOverlay from '../../src/components/lanes/LanesOverlay';
@@ -35,4 +36,4 @@ export default function LanesRoute() {
     <VoiceRecordingOverlay visible={isFocused} priority={1} hostName="lanes" />
   </View>;
 }
-const styles = StyleSheet.create({ root: { flex: 1, backgroundColor: Tokens.palette.ink } });
+const styles = themedStyles(() => ({ root: { flex: 1, backgroundColor: Tokens.palette.ink } }));

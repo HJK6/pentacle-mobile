@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
-import { Alert, StyleSheet, Text, View } from 'react-native';
+import { Alert, Text, View } from 'react-native';
 import { Fonts, Tokens } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import { voiceDelivery, type VoiceTake } from '../../services/voiceDelivery';
 import { discardVoiceTake, sendVoiceTake } from '../../services/voiceRecordingEngine';
 import { formatDuration } from '../../services/voiceRecording';
@@ -75,9 +76,9 @@ export default function VoiceMessageStatus({ take, answerCount = 0, accent }: { 
   </View>;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: { alignSelf: 'flex-end', alignItems: 'flex-end', maxWidth: '100%' },
   caption: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', gap: 6, marginBottom: 4 },
   text: { color: Tokens.palette.dim, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 10 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center' },
-});
+}));

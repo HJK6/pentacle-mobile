@@ -6,6 +6,7 @@ import { Animated, Easing, Keyboard, Modal, PanResponder, Platform, Pressable, S
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import type { SmartChatListItem } from '../../../app/(tabs)/chats';
 import { performChatOpenNavigation } from '../../services/chatOpenNavigation';
 import StatusTag from '../StatusTag';
@@ -111,9 +112,9 @@ export default function ChatsDrawer({ open, groups, canStart, onClose, onNewSess
   </Modal>;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1 },
-  scrim: { flex: 1, backgroundColor: 'rgba(3,7,5,0.7)' },
+  scrim: { flex: 1, backgroundColor: Tokens.palette.scrim },
   panel: { position: 'absolute', top: 0, bottom: 0, left: 0, width: '86%', backgroundColor: Tokens.palette.panel,
     borderRightWidth: 1, borderRightColor: Tokens.palette.line, paddingHorizontal: 18 },
   heading: { flexDirection: 'row', alignItems: 'center', gap: 6 },
@@ -123,11 +124,11 @@ const styles = StyleSheet.create({
   plusText: { fontSize: 25, lineHeight: 28, color: Tokens.palette.ink },
   group: { marginTop: 16, marginBottom: 2, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 9.5,
     letterSpacing: 1.4, color: Tokens.palette.muted },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 11, paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.05)' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 11, paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: Tokens.palette.rowLine },
   copy: { flex: 1, minWidth: 0 },
   rowHeading: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   rowTitle: { flex: 1, fontFamily: Fonts.rajdhani.bold, fontSize: 15.5, color: Tokens.palette.text },
   time: { fontFamily: Fonts.jetBrainsMono.regular, fontSize: 9.5, color: Tokens.palette.muted },
   preview: { marginTop: 3, fontFamily: Fonts.rajdhani.medium, fontSize: 12.5, color: Tokens.palette.muted },
   needsYou: { color: Tokens.palette.amber },
-});
+}));

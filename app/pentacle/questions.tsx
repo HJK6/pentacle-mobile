@@ -2,10 +2,11 @@ import VoiceRecordingOverlay from '../../src/components/voice/VoiceRecordingOver
 import { useIsFocused } from '@react-navigation/native';
 import React from 'react';
 import { Stack, useLocalSearchParams, useNavigation } from 'expo-router';
-import { StyleSheet, View } from 'react-native';
+import { View } from 'react-native';
 
 import { QuestionsScreen } from '../../src/components/questions';
 import type { RemovalGuardNavigation } from '../../src/components/questions/voice/useVoiceAnswers';
+import { themedStyles } from '../../constants/themes';
 
 // /pentacle/questions — the assistant-first Questions overlay (docs/assistant_home_contracts.md § Routes).
 // The route hands its navigation to the screen so a live voice take guards its own removal
@@ -30,4 +31,4 @@ export default function QuestionsRoute() {
   );
 }
 
-const styles = StyleSheet.create({ host: { flex: 1 } });
+const styles = themedStyles(() => ({ host: { flex: 1 } }));

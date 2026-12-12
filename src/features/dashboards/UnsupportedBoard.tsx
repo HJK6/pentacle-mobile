@@ -1,6 +1,7 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 import { Fonts, Tokens } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import type { CatalogBoard } from './catalogLoader';
 
 export default function UnsupportedBoard({ board }: { board: CatalogBoard }) {
@@ -16,8 +17,8 @@ export default function UnsupportedBoard({ board }: { board: CatalogBoard }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   card: { backgroundColor: Tokens.palette.panel, borderColor: Tokens.palette.line, borderRadius: 8, borderWidth: 1, gap: 10, padding: 16 },
   title: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 20 },
   body: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 12 },
-});
+}));

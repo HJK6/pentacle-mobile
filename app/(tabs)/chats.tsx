@@ -10,7 +10,6 @@ import {
   FlatList,
   Pressable,
   RefreshControl,
-  StyleSheet,
   Text,
   TextInput,
   View,
@@ -29,6 +28,7 @@ import {
   Tokens,
   type MachineName,
 } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import { getAssistantRole, getChatMachineName, getHostMachineName, isIdentityHost } from '../../src/config/local';
 import ArcaneRingFrame from '../../src/components/ArcaneRingFrame';
 import Bevel from '../../src/components/Bevel';
@@ -105,7 +105,7 @@ import {
 
 export { isDefaultVisibleSession };
 
-const SELECTABLE_TEXT = { selectable: false, selectionColor: Tokens.palette.green };
+const SELECTABLE_TEXT = { selectable: false, get selectionColor() { return Tokens.palette.green; } };
 const selectMobileChatList = createChatListSelector();
 const ALL_CHATS_HARNESS_ACTION = 'all_chats_regression';
 const ALL_CHATS_HARNESS_SESSION_COUNT = 64;
@@ -1530,7 +1530,7 @@ export const ChatRow = memo(function ChatRow({
     >
       <Bevel
         cut={12}
-        fill={attention ? `${machine.accent}14` : 'rgba(255,255,255,0.018)'}
+        fill={attention ? `${machine.accent}14` : Tokens.palette.liftRow}
         stroke={attention ? `${machine.accent}55` : Tokens.palette.line}
         style={styles.chatBevel}
         contentStyle={styles.chatBevelContent}
@@ -1776,7 +1776,7 @@ function sameChatItems(a: PentacleChatListItem[], b: PentacleChatListItem[]) {
   return a.length === b.length && a.every((item, index) => item === b[index]);
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     flex: 1,
     backgroundColor: Tokens.palette.ink,
@@ -2177,7 +2177,7 @@ const styles = StyleSheet.create({
   threadModalScrim: {
     flex: 1,
     justifyContent: 'flex-end',
-    backgroundColor: 'rgba(0,0,0,0.7)',
+    backgroundColor: Tokens.palette.shade,
   },
   threadModalCard: {
     maxHeight: '76%',
@@ -2345,4 +2345,4 @@ const styles = StyleSheet.create({
     lineHeight: 14,
     letterSpacing: 0,
   },
-});
+}));

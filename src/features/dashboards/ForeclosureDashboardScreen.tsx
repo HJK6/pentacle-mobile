@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { Fonts, Tokens } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import { DashboardHeader, Panel, StageFlow, StalenessBadge, record, rows, text } from './DashboardUi';
 import type { DashboardGate, DashboardGateMutation, DashboardGateResult, DashboardSnapshot } from './types';
 
@@ -146,7 +147,7 @@ export default function ForeclosureDashboardScreen({ snapshot, onSelectBatch, on
             pointerEvents="none"
             testID="foreclosure-gate-toggle"
             thumbColor={effectiveGate === 'open' ? Tokens.palette.green : Tokens.palette.muted}
-            trackColor={{ false: Tokens.palette.line, true: 'rgba(61,255,102,0.35)' }}
+            trackColor={{ false: Tokens.palette.line, true: Tokens.palette.greenTrack }}
             value={effectiveGate === 'open'}
           />
         </Pressable>
@@ -165,7 +166,7 @@ export default function ForeclosureDashboardScreen({ snapshot, onSelectBatch, on
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   controlLabel: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 9, letterSpacing: 0.8 },
   batchRow: { gap: 8, paddingBottom: 2 },
   batchButton: { backgroundColor: Tokens.palette.codePanel, borderColor: Tokens.palette.line, borderRadius: 999, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 8 },
@@ -180,4 +181,4 @@ const styles = StyleSheet.create({
   summaryRow: { alignItems: 'baseline', flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   summaryPrimary: { color: Tokens.palette.text, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 16 },
   summarySecondary: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 11 },
-});
+}));

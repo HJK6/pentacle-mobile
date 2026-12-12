@@ -1,8 +1,9 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Svg, { Path } from 'react-native-svg';
 import { Fonts, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import SendingIndicator from './SendingIndicator';
 
 // One send-status grammar for text and voice messages (operator option B, 2026-11-15):
@@ -81,10 +82,10 @@ export function SendFailedRow({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   row: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3, paddingHorizontal: 2 },
   sending: { color: Tokens.palette.muted, fontSize: 10, lineHeight: 14, fontFamily: Fonts.jetBrainsMono.regular },
   failed: { color: Tokens.palette.amber, fontSize: 10, lineHeight: 14, fontFamily: Fonts.jetBrainsMono.regular },
   retry: { width: 14, height: 14, marginLeft: 6, alignItems: 'center', justifyContent: 'center' },
   discard: { width: 14, height: 14, marginLeft: 10, alignItems: 'center', justifyContent: 'center' },
-});
+}));

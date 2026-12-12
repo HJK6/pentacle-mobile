@@ -9,6 +9,7 @@ import {
   useUserPreference,
   USER_PREFERENCES_STORAGE_KEY,
 } from '../src/services/userPreferences';
+import { cosmic, getActiveTheme, registerTheme } from '../constants/themes';
 
 jest.mock('@react-native-async-storage/async-storage', () => ({
   getItem: jest.fn(() => Promise.resolve(null)),
@@ -58,7 +59,7 @@ test('persists preference updates to AsyncStorage', async () => {
 
   expect(mockAsyncStorage.setItem).toHaveBeenCalledWith(
     USER_PREFERENCES_STORAGE_KEY,
-    JSON.stringify({ showToolActions: true, showTurnDuration: false }),
+    JSON.stringify({ showToolActions: true, showTurnDuration: false, theme: 'cosmic' }),
   );
 });
 
@@ -90,7 +91,7 @@ test('useUserPreference reads and updates the selected key', async () => {
   expect(result.current[0]).toBe(false);
   expect(mockAsyncStorage.setItem).toHaveBeenLastCalledWith(
     USER_PREFERENCES_STORAGE_KEY,
-    JSON.stringify({ showToolActions: false, showTurnDuration: false }),
+    JSON.stringify({ showToolActions: false, showTurnDuration: false, theme: 'cosmic' }),
   );
 });
 
@@ -111,4 +112,43 @@ test('hydrates showTurnDuration only from a boolean value', async () => {
   expect(getUserPreference('showTurnDuration')).toBe(false);
   await waitFor(() => expect(__getUserPreferencesHydratedForTests()).toBe(true));
   expect(getUserPreference('showTurnDuration')).toBe(false);
+});
+
+test('theme persists, restores and becomes the active theme before listeners run', async () => {
+  const unregister = registerTheme({ ...cosmic, name: 'pref-test', label: 'Pref test' });
+  try {
+    expect(getUserPreference('theme')).toBe('cosmic');
+    await waitFor(() => expect(__getUserPreferencesHydratedForTests()).toBe(true));
+    const seen: string[] = [];
+    const unsubscribe = subscribeUserPreferences(() => seen.push(getActiveTheme().name));
+
+    await setUserPreference('theme', 'pref-test');
+
+    expect(seen).toEqual(['pref-test']);
+    expect(mockAsyncStorage.setItem).toHaveBeenLastCalledWith(
+      USER_PREFERENCES_STORAGE_KEY,
+      JSON.stringify({ showToolActions: false, showTurnDuration: false, theme: 'pref-test' }),
+    );
+    unsubscribe();
+
+    __resetUserPreferencesForTests();
+    expect(getActiveTheme().name).toBe('cosmic');
+    mockAsyncStorage.getItem.mockResolvedValue(JSON.stringify({ theme: 'pref-test' }));
+    expect(getUserPreference('theme')).toBe('cosmic');
+    await waitFor(() => expect(getUserPreference('theme')).toBe('pref-test'));
+    expect(getActiveTheme().name).toBe('pref-test');
+  } finally {
+    unregister();
+  }
+});
+
+test('an unknown stored theme reads as cosmic', async () => {
+  mockAsyncStorage.getItem.mockResolvedValue(JSON.stringify({ theme: 'sepia', showToolActions: true }));
+
+  getUserPreference('theme');
+  await waitFor(() => expect(__getUserPreferencesHydratedForTests()).toBe(true));
+
+  expect(getUserPreference('theme')).toBe('cosmic');
+  expect(getUserPreference('showToolActions')).toBe(true);
+  expect(getActiveTheme().name).toBe('cosmic');
 });

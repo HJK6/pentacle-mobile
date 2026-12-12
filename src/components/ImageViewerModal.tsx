@@ -11,7 +11,11 @@ import { resolveImageAttachment } from '../services/attachmentFetch';
 import { createImageGallery, type GalleryImage, type ImageGallery, type ViewerAttachment } from '../services/imageGallery';
 import { shareImage } from '../services/imageShare';
 import VoiceRecordingOverlay from './voice/VoiceRecordingOverlay';
+import { themedStyles } from '../../constants/themes';
 
+// Media chrome: the viewer stays black with white controls in every theme.
+const MEDIA_BACKDROP = 'rgba(0,0,0,0.92)';
+const MEDIA_CONTROL = '#ffffff';
 const FIT_TOLERANCE = 0.01;
 type Size = { width: number; height: number };
 export interface ImageViewerModalProps {
@@ -105,11 +109,11 @@ function GallerySession({ gallery, onClose }: { gallery: ImageGallery; onClose: 
       accessibilityRole="button" accessibilityLabel="Share image"
       accessibilityState={{ disabled: sharing || resolved?.id !== image.id, busy: sharing }}
       disabled={sharing || resolved?.id !== image.id} onPress={() => { void share(); }} testID="image-viewer-share">
-      {sharing ? <ActivityIndicator color="#ffffff" /> : <FontAwesome name="share-square-o" size={26} color="#ffffff" />}
+      {sharing ? <ActivityIndicator color={MEDIA_CONTROL} /> : <FontAwesome name="share-square-o" size={26} color={MEDIA_CONTROL} />}
     </Pressable>
     <Pressable style={[styles.control, { top: insets.top + 8, right: insets.right + 16 }]}
       accessibilityRole="button" accessibilityLabel="Close image" onPress={close} testID="image-viewer-close">
-      <FontAwesome name="close" size={26} color="#ffffff" />
+      <FontAwesome name="close" size={26} color={MEDIA_CONTROL} />
     </Pressable>
   </View>;
 }
@@ -207,7 +211,7 @@ function ImagePage({ image, viewport, index, count, onClose, onPage, onResolved 
           onError={() => { setStatus('failed'); onResolved(null); }} testID="image-viewer-image" /> : null}
       </ScrollView>
     </GestureDetector>
-    {status === 'loading' ? <View style={styles.message} pointerEvents="none"><ActivityIndicator color="#ffffff" accessible accessibilityLabel={`Loading image ${index + 1} of ${count}`} accessibilityActions={actions} onAccessibilityAction={accessibilityPage} testID="image-viewer-loading" /></View> : null}
+    {status === 'loading' ? <View style={styles.message} pointerEvents="none"><ActivityIndicator color={MEDIA_CONTROL} accessible accessibilityLabel={`Loading image ${index + 1} of ${count}`} accessibilityActions={actions} onAccessibilityAction={accessibilityPage} testID="image-viewer-loading" /></View> : null}
     {status === 'failed' ? <View style={styles.message} pointerEvents="box-none">
       <Text style={styles.error} accessibilityActions={actions} onAccessibilityAction={accessibilityPage} testID="image-viewer-error">Could not load this image.</Text>
       <Pressable accessibilityRole="button" onPress={() => { setUri(null); setRetry(value => value + 1); }} style={styles.retry} testID="image-viewer-retry">
@@ -217,11 +221,11 @@ function ImagePage({ image, viewport, index, count, onClose, onPage, onResolved 
   </View>;
 }
 
-const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.92)' },
+const styles = themedStyles(() => ({
+  backdrop: { flex: 1, backgroundColor: MEDIA_BACKDROP },
   fill: { flex: 1 },
   control: { position: 'absolute', zIndex: 2, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   message: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
-  error: { color: '#ffffff', fontSize: 16 },
+  error: { color: MEDIA_CONTROL, fontSize: 16 },
   retry: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: 8 },
-});
+}));

@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts, TOP_INSET, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import Starfield from '../../src/components/Starfield';
 import {
   formatInZone, formatRelative, selectRecurringRows, useScheduled,
@@ -149,16 +150,16 @@ export default function ScheduledRoute() {
   </View>;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: { flex: 1, backgroundColor: Tokens.palette.ink },
   header: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingBottom: 12,
-    borderBottomWidth: 1, borderBottomColor: '#3dff6633' },
+    borderBottomWidth: 1, borderBottomColor: `${Tokens.palette.green}33` },
   back: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   backText: { color: Tokens.palette.dim, fontSize: 30, lineHeight: 32 },
   title: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.bold, fontSize: 20 },
   list: { padding: 12, gap: 10 },
   empty: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 12, textAlign: 'center', marginTop: 40 },
-  card: { borderWidth: 1, borderColor: Tokens.palette.line, backgroundColor: 'rgba(8,11,10,0.7)', borderRadius: 4, padding: 12, gap: 4 },
+  card: { borderWidth: 1, borderColor: Tokens.palette.line, backgroundColor: Tokens.palette.inkGlass, borderRadius: 4, padding: 12, gap: 4 },
   cardHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   name: { flex: 1, color: Tokens.palette.text, fontFamily: Fonts.rajdhani.bold, fontSize: 16 },
   badge: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 9.5, letterSpacing: 0.5 },
@@ -181,4 +182,4 @@ const styles = StyleSheet.create({
   chipOn: { borderColor: Tokens.palette.green },
   chipText: { color: Tokens.palette.dim, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 12 },
   chipTextOn: { color: Tokens.palette.green },
-});
+}));

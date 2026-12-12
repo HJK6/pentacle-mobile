@@ -1,7 +1,8 @@
 import React from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Pressable, Text, View } from 'react-native';
 
 import { Fonts, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import { formatDuration } from '../../services/voiceRecording';
 import { CSS_EASE_OUT, DiscardGlyph, useStepBlink } from './VoiceGlyphs';
 
@@ -12,7 +13,6 @@ import { CSS_EASE_OUT, DiscardGlyph, useStepBlink } from './VoiceGlyphs';
 // the strip has no frame of its own. `displayLevels` is the recorder's last-N
 // level series and `sampleCount` the total samples so far (keys new bars).
 const BAR_AREA_H = 26;
-const R = Tokens.palette.green; // recording tint
 
 function Bar({ level, testID }: { level: number; testID: string }) {
   const grow = React.useRef(new Animated.Value(0.2)).current;
@@ -27,7 +27,7 @@ function Bar({ level, testID }: { level: number; testID: string }) {
       style={{
         width: 2.5,
         height: Math.max(1, Math.round(level * BAR_AREA_H)),
-        backgroundColor: R,
+        backgroundColor: Tokens.palette.green,
         opacity: 0.45 + level * 0.55,
         borderRadius: 2,
         transform: [{ scaleY: grow }],
@@ -78,7 +78,7 @@ export default function RecordingStrip({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   strip: {
     flex: 1,
     minWidth: 0,
@@ -87,11 +87,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
-  dot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: R },
+  dot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: Tokens.palette.green },
   timer: {
     fontFamily: Fonts.jetBrainsMono.medium,
     fontSize: 12,
-    color: R,
+    color: Tokens.palette.green,
     letterSpacing: 1,
     fontVariant: ['tabular-nums'],
   },
@@ -107,4 +107,4 @@ const styles = StyleSheet.create({
     gap: 2,
     overflow: 'hidden',
   },
-});
+}));

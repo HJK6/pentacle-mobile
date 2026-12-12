@@ -1,9 +1,10 @@
 // README § 9 Lists index (`ListsTab`): five fixed Cosmo lists; no "New list" (deviation D1).
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import { useHouseholdStore } from '../../services/household/householdStore';
 import { LIST_META, LIST_ORDER, sortItems } from '../../services/household/selectors';
 import { P, StatusLines, TabHeader, styles as base, useHouseholdRefresh } from './parts';
@@ -47,7 +48,7 @@ export default function ListsIndex() {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   flex: { flex: 1, minWidth: 0 },
   body: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 20 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14 },
@@ -55,4 +56,4 @@ const styles = StyleSheet.create({
   preview: { fontFamily: Fonts.rajdhani.medium, fontSize: 13, color: P.muted, marginTop: 2 },
   count: { fontFamily: Fonts.jetBrainsMono.bold, fontSize: 12 },
   chevron: { color: P.muted, fontSize: 18 },
-});
+}));

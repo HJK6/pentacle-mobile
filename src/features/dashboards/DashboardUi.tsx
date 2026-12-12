@@ -2,6 +2,7 @@ import HeaderVoiceMic from '../../components/voice/HeaderVoiceMic';
 import React from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Fonts, Tokens } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import type { DashboardRecord, DashboardSnapshot } from './types';
 
 const P = Tokens.palette;
@@ -142,15 +143,15 @@ export function DataTable({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   header: { gap: 4, marginBottom: 12 },
   eyebrow: { color: P.green, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10, letterSpacing: 1.8 },
   title: { color: P.text, fontFamily: Fonts.cinzel.bold, fontSize: 25 },
   subtitle: { color: P.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 13, lineHeight: 19 },
   badge: { alignSelf: 'flex-start', borderRadius: 999, borderWidth: 1, flexDirection: 'row', gap: 7, marginBottom: 12, paddingHorizontal: 10, paddingVertical: 5 },
-  badgeLive: { backgroundColor: 'rgba(61,255,102,0.10)', borderColor: P.green },
-  badgeStale: { backgroundColor: 'rgba(255,181,61,0.12)', borderColor: P.amber },
-  badgeOffline: { backgroundColor: 'rgba(255,46,62,0.12)', borderColor: P.red },
+  badgeLive: { backgroundColor: P.greenTint, borderColor: P.green },
+  badgeStale: { backgroundColor: P.amberWash, borderColor: P.amber },
+  badgeOffline: { backgroundColor: P.redWash, borderColor: P.red },
   badgeText: { color: P.text, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10, letterSpacing: 0.8 },
   badgeDetail: { color: P.dim, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 10 },
   panel: { backgroundColor: P.panel, borderColor: P.line, borderRadius: 10, borderWidth: 1, gap: 10, marginBottom: 12, overflow: 'hidden', padding: 12 },
@@ -162,7 +163,7 @@ const styles = StyleSheet.create({
   metricLabel: { color: P.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 9, letterSpacing: 0.6, marginTop: 3, textTransform: 'uppercase' },
   stageRow: { alignItems: 'center', flexDirection: 'row', paddingBottom: 4 },
   stage: { backgroundColor: P.codePanel, borderColor: P.line, borderRadius: 8, borderWidth: 1, minHeight: 76, padding: 10, width: 120 },
-  stageRunning: { borderColor: '#4da3ff' },
+  stageRunning: { borderColor: P.stageRunning },
   stageComplete: { borderColor: P.green },
   stageFailed: { borderColor: P.red },
   stageName: { color: P.text, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 11 },
@@ -172,4 +173,4 @@ const styles = StyleSheet.create({
   tableRow: { borderBottomColor: P.line, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'row' },
   tableHead: { color: P.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 9, letterSpacing: 0.4, paddingHorizontal: 7, paddingVertical: 7, textTransform: 'uppercase' },
   tableCell: { color: P.text, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 10, lineHeight: 15, paddingHorizontal: 7, paddingVertical: 8 },
-});
+}));

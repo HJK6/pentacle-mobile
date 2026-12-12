@@ -2025,6 +2025,20 @@ describe('write_user_preference', () => {
       .toEqual({ key: 'showTurnDuration', value: true });
   });
 
+  test('does not write the theme preference, which is not a boolean key', async () => {
+    const { actions } = loadFreshModules();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const preferences = {
+      getUserPreference: jest.fn(),
+      setUserPreference: jest.fn(async () => undefined),
+    };
+
+    await actions.runWriteUserPreference({ pref: 'theme', value: 'true', preferences });
+
+    expect(preferences.setUserPreference).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   test('skips unknown preference keys with a warning', async () => {
     const { actions, telemetry } = loadFreshModules();
     const seen: TelemetryPayload[] = [];

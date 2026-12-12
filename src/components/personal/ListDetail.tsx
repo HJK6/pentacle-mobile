@@ -2,10 +2,11 @@ import HeaderVoiceMic from '../voice/HeaderVoiceMic';
 // README § 9 list detail (`ListDetail2`): priority-then-order rows, 5 s check/undo, ✕ removes now,
 // add row. Every row is a Cosmo list item; nothing is stored here.
 import React, { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts } from '../../../constants/Colors';
+import { themedStyles } from '../../../constants/themes';
 import { CHECK_WINDOW_MS, useHouseholdStore } from '../../services/household/householdStore';
 import { LIST_META, itemTags, showItemLamp, sortItems } from '../../services/household/selectors';
 import type { ListId } from '../../services/household/types';
@@ -128,7 +129,7 @@ export default function ListDetail({ listId }: { listId: ListId }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   flex: { flex: 1, minWidth: 0 },
   header: {
     flexDirection: 'row',
@@ -171,4 +172,4 @@ const styles = StyleSheet.create({
   addButtonBusy: { opacity: 0.4 },
   addButtonText: { color: P.ink, fontFamily: Fonts.rajdhani.bold, fontSize: 14 },
   footer: { fontFamily: Fonts.jetBrainsMono.regular, fontSize: 9.5, letterSpacing: 1, color: P.muted, marginTop: 10 },
-});
+}));

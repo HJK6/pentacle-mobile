@@ -4,6 +4,7 @@ import { MachineRosterContext } from './MachineRosterContext';
 import { StyleSheet, View } from 'react-native';
 import Svg, { Circle, Line } from 'react-native-svg';
 import { MACHINES, Tokens, type MachineName, type MachineSigilKind } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import MachineSigil from './MachineSigil';
 
 type Props = {
@@ -80,11 +81,11 @@ function ArcaneRingFrame({
 
 export default React.memo(ArcaneRingFrame);
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   frame: {
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
     position: 'relative',
   },
-});
+}));

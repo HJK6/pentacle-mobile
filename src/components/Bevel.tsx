@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { Spacing, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 
 type Props = {
   children?: React.ReactNode;
@@ -90,7 +91,7 @@ export const BevelFrame = memo(function BevelFrame({
   );
 });
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   root: {
     position: 'relative',
     overflow: 'hidden',
@@ -99,4 +100,4 @@ const styles = StyleSheet.create({
     position: 'relative',
     zIndex: 1,
   },
-});
+}));

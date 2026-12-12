@@ -1,7 +1,7 @@
 import HeaderVoiceMic from '../../src/components/voice/HeaderVoiceMic';
 import { useVoiceSurface } from '../../src/services/voicePresentation';
 import React, { useEffect, useMemo, useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, Switch, Text, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -12,6 +12,7 @@ import {
   Tokens,
   type MachineName,
 } from '@/constants/Colors';
+import { themedStyles, themedValue } from '@/constants/themes';
 import { getHostMachineName, isIdentityHost } from '../../src/config/local';
 import ArcaneRingFrame from '../../src/components/ArcaneRingFrame';
 import Starfield from '../../src/components/Starfield';
@@ -33,7 +34,7 @@ import { useUserPreference } from '../../src/services/userPreferences';
 import { logFocusedTab } from '../../src/services/mobileTabsTelemetry';
 import { getAppIdentity } from '../../src/config/appIdentity';
 
-const P = {
+const P = themedValue(() => ({
   bg: Tokens.palette.ink,
   panel: Tokens.palette.panel,
   border: Tokens.palette.line,
@@ -44,7 +45,7 @@ const P = {
   amber: Tokens.palette.amber,
   red: Tokens.palette.red,
   offline: Tokens.palette.muted,
-};
+}));
 
 type DisplayMachineStatsCard = PentacleMachineStatsCard & {
   machineName: MachineName;
@@ -310,7 +311,7 @@ function ChatSettingsSection({
           accessibilityLabel="Show tool actions"
           value={showToolActions}
           onValueChange={onShowToolActionsChange}
-          trackColor={{ false: 'rgba(127,168,150,0.26)', true: P.green }}
+          trackColor={{ false: Tokens.palette.switchOff, true: P.green }}
           thumbColor={showToolActions ? P.bg : P.muted}
           ios_backgroundColor={P.border}
         />
@@ -326,7 +327,7 @@ function ChatSettingsSection({
           accessibilityLabel="Show turn duration"
           value={showTurnDuration}
           onValueChange={onShowTurnDurationChange}
-          trackColor={{ false: 'rgba(127,168,150,0.26)', true: P.green }}
+          trackColor={{ false: Tokens.palette.switchOff, true: P.green }}
           thumbColor={showTurnDuration ? P.bg : P.muted}
           ios_backgroundColor={P.border}
         />
@@ -481,7 +482,7 @@ function sameMachines(a: PentacleMachineStatsCard[], b: PentacleMachineStatsCard
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: {
     flex: 1,
     backgroundColor: P.bg,
@@ -745,7 +746,7 @@ const styles = StyleSheet.create({
     borderColor: P.border,
     paddingHorizontal: 10,
     paddingVertical: 9,
-    backgroundColor: 'rgba(61,255,102,0.06)',
+    backgroundColor: Tokens.palette.greenWash,
     gap: 3,
   },
   statPillLabel: {
@@ -784,4 +785,4 @@ const styles = StyleSheet.create({
     fontFamily: Fonts.rajdhani.medium,
     textAlign: 'center',
   },
-});
+}));

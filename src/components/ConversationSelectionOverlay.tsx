@@ -1,7 +1,8 @@
 import React from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import MessageSelectableText from './MessageSelectableText';
 
 type Props = {
@@ -73,7 +74,7 @@ export default function ConversationSelectionOverlay({ visible, text, copied = f
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   backdrop: {
     flex: 1,
     backgroundColor: Tokens.palette.panel,
@@ -142,4 +143,4 @@ const styles = StyleSheet.create({
     lineHeight: 23,
     color: Tokens.palette.text,
   },
-});
+}));

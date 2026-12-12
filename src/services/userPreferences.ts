@@ -1,9 +1,11 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { DEFAULT_THEME_NAME, findTheme, setActiveTheme, type ThemeName } from '../../constants/themes';
 
 export type UserPreferences = {
   showToolActions: boolean;
   showTurnDuration: boolean;
+  theme: ThemeName;
 };
 
 export const USER_PREFERENCES_STORAGE_KEY = 'pentacle-mobile:user-preferences:v1';
@@ -11,6 +13,7 @@ export const USER_PREFERENCES_STORAGE_KEY = 'pentacle-mobile:user-preferences:v1
 const DEFAULT_USER_PREFERENCES: UserPreferences = Object.freeze({
   showToolActions: false,
   showTurnDuration: false,
+  theme: DEFAULT_THEME_NAME,
 });
 
 const listeners = new Set<() => void>();
@@ -22,12 +25,15 @@ let mutationVersion = 0;
 let hydrationRun = 0;
 
 function emit() {
+  // The active theme changes before preference listeners run.
+  setActiveTheme(state.theme);
   listeners.forEach((listener) => listener());
 }
 
 function preferencesEqual(left: UserPreferences, right: UserPreferences) {
   return left.showToolActions === right.showToolActions &&
-    left.showTurnDuration === right.showTurnDuration;
+    left.showTurnDuration === right.showTurnDuration &&
+    left.theme === right.theme;
 }
 
 function parseStoredPreferences(raw: string | null): UserPreferences {
@@ -42,6 +48,7 @@ function parseStoredPreferences(raw: string | null): UserPreferences {
       showTurnDuration: typeof parsed.showTurnDuration === 'boolean'
         ? parsed.showTurnDuration
         : DEFAULT_USER_PREFERENCES.showTurnDuration,
+      theme: findTheme(parsed.theme) ? parsed.theme as ThemeName : DEFAULT_USER_PREFERENCES.theme,
     };
   } catch {
     return { ...DEFAULT_USER_PREFERENCES };
@@ -130,6 +137,15 @@ export function useUserPreference<K extends keyof UserPreferences>(key: K) {
   ];
 }
 
+function getUserPreferencesHydrated() {
+  ensureHydrationStarted();
+  return hydrated;
+}
+
+export function useUserPreferencesHydrated() {
+  return useSyncExternalStore(subscribeUserPreferences, getUserPreferencesHydrated, getUserPreferencesHydrated);
+}
+
 export function __resetUserPreferencesForTests(next?: Partial<UserPreferences>) {
   hydrationRun += 1;
   state = { ...DEFAULT_USER_PREFERENCES, ...next };
@@ -137,6 +153,7 @@ export function __resetUserPreferencesForTests(next?: Partial<UserPreferences>) 
   hydrated = false;
   mutationVersion = 0;
   listeners.clear();
+  setActiveTheme(state.theme);
 }
 
 export function __getUserPreferencesHydratedForTests() {

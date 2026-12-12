@@ -1,10 +1,11 @@
 import { useVoiceSurface } from '../../src/services/voicePresentation';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { TOP_INSET, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import { peekEventsForStream } from 'pentacle-chat-core';
 import Starfield from '../../src/components/Starfield';
 import StatusSurface from '../../src/components/status/StatusSurface';
@@ -115,6 +116,6 @@ export default function UpdatesScreen() {
   </View>;
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   container: { flex: 1, backgroundColor: Tokens.palette.ink, position: 'relative' },
-});
+}));

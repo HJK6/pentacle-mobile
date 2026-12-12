@@ -100,7 +100,7 @@ test('show tool actions toggle persists and hydrates across remount', async () =
   await waitFor(() => expect(showToolActionsSwitch().props.value).toBe(true));
   expect(mockAsyncStorage.setItem).toHaveBeenCalledWith(
     USER_PREFERENCES_STORAGE_KEY,
-    JSON.stringify({ showToolActions: true, showTurnDuration: false }),
+    JSON.stringify({ showToolActions: true, showTurnDuration: false, theme: 'cosmic' }),
   );
 
   rendered.unmount();
@@ -124,6 +124,6 @@ test('show turn duration toggle persists through AsyncStorage', async () => {
   await waitFor(() => expect(showTurnDurationSwitch().props.value).toBe(true));
   expect(mockAsyncStorage.setItem).toHaveBeenCalledWith(
     USER_PREFERENCES_STORAGE_KEY,
-    JSON.stringify({ showToolActions: false, showTurnDuration: true }),
+    JSON.stringify({ showToolActions: false, showTurnDuration: true, theme: 'cosmic' }),
   );
 });

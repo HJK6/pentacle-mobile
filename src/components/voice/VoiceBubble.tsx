@@ -1,9 +1,10 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
 import Bevel from '../Bevel';
 import { Fonts, Tokens } from '@/constants/Colors';
+import { themedStyles } from '@/constants/themes';
 import { downsampleLevels, formatDuration } from '../../services/voiceRecording';
 
 // The pending "TRANSCRIBING" voice bubble from the design original: a play glyph,
@@ -12,7 +13,6 @@ import { downsampleLevels, formatDuration } from '../../services/voiceRecording'
 // right-aligned under its caption like the text bubble it becomes.
 const BUBBLE_BARS = 30;
 const BAR_AREA_H = 22;
-const GREEN = Tokens.palette.green;
 
 export default function VoiceBubble({
   levels,
@@ -29,9 +29,9 @@ export default function VoiceBubble({
   const bars = downsampleLevels(levels ?? [], BUBBLE_BARS);
   return (
     <View testID={testID} style={[styles.wrap, failed && styles.failed]}>
-      <Bevel cut={10} fill={`${GREEN}16`} stroke={failed ? Tokens.palette.amber : `${GREEN}55`} contentStyle={styles.row}>
+      <Bevel cut={10} fill={`${Tokens.palette.green}16`} stroke={failed ? Tokens.palette.amber : `${Tokens.palette.green}55`} contentStyle={styles.row}>
         <Svg width={12} height={12} viewBox="0 0 24 24">
-          <Path d="M7 4l13 8-13 8z" fill={GREEN} />
+          <Path d="M7 4l13 8-13 8z" fill={Tokens.palette.green} />
         </Svg>
         <View style={styles.bars}>
           {bars.map((v, i) => (
@@ -40,7 +40,7 @@ export default function VoiceBubble({
               style={{
                 width: 2.5,
                 height: Math.max(2, Math.round(v * BAR_AREA_H)),
-                backgroundColor: GREEN,
+                backgroundColor: Tokens.palette.green,
                 opacity: 0.4 + v * 0.6,
                 borderRadius: 2,
               }}
@@ -55,7 +55,7 @@ export default function VoiceBubble({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => ({
   wrap: { alignSelf: 'flex-end', maxWidth: '84%' },
   failed: { opacity: 0.72 },
   row: {
@@ -77,4 +77,4 @@ const styles = StyleSheet.create({
     color: Tokens.palette.text,
     fontVariant: ['tabular-nums'],
   },
-});
+}));
