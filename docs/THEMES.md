@@ -48,7 +48,7 @@ Rules for screen code:
   (`tests/themes/stateGlyphs.test.tsx`).
 
 Rings, sigils and provider brackets stay in every theme in the host accent, with
-stroke opacity multiplied by `ornamentOpacity`. `Starfield` draws nothing when a
+stroke opacity multiplied by `ornamentOpacity` (`ornamentStroke()`, which adds no prop in Cosmic). `Starfield` draws nothing when a
 theme's `starfield` is false.
 
 ### Report viewer
@@ -57,8 +57,10 @@ theme's `starfield` is false.
 import, while the active theme is still Cosmic, so it keeps its Cosmic surfaces
 in every theme, and its callers pass the Cosmic host accent
 (`reportViewerAccent`) so accents stay legible on its dark ground. Inside it,
-Dark and Light show no stars, and the shared voice controls follow the active
-theme. Theming it is a separate change that needs the full native qualification
+Dark and Light show no stars. The callers also wrap it in
+`<PinnedTheme theme={cosmic}>`, so the header mic, which reads its colours
+through `useHostTheme` and `themedFor`, draws in Cosmic; the recording overlay
+and voice bar draw their own surface and follow the active theme. Theming it is a separate change that needs the full native qualification
 of the protected report journey (`docs/PENTACLE_MOBILE_BUILD.md`).
 
 ### Token values
