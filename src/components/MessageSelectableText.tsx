@@ -11,6 +11,8 @@ type InlineStyles = Partial<Record<'strong' | 'em' | 'code' | 'link', StyleProp<
 type Props = {
   children?: React.ReactNode;
   nodes?: MdInline[];
+  // Prebuilt runs of a prose group (proseGroupRuns); nodes and children are then unused.
+  runs?: MessageTextRun[];
   style?: StyleProp<TextStyle>;
   inlineStyles?: InlineStyles;
   testID?: string;
@@ -46,6 +48,64 @@ export function messageTextRuns(nodes: MdInline[], style: StyleProp<TextStyle>, 
   return runs;
 }
 
+// One block of a prose group. Spacing and indents are in points and do not follow the font scale.
+export type ProseBlock = {
+  nodes: MdInline[];
+  style: StyleProp<TextStyle>;
+  marker?: { text: string; style: StyleProp<TextStyle> };
+  spacingBefore: number;
+  spacingAfter: number;
+  headIndent: number;
+};
+
+// Joins blocks into one run list for a single native view: a newline ends each
+// block, a list marker is a literal followed by a tab, and every run of a
+// paragraph carries that paragraph's line height and paragraph attributes. A
+// line break inside a block starts a continuation paragraph at the head indent.
+export function proseGroupRuns(blocks: ProseBlock[], inlineStyles: InlineStyles = {}, fontScale = 1): MessageTextRun[] {
+  const runs: MessageTextRun[] = [];
+  blocks.forEach((block, index) => {
+    const base = StyleSheet.flatten(block.style) ?? {};
+    const shared: Pick<MessageTextRun, 'lineHeight' | 'alignment'> = { lineHeight: (base.lineHeight ?? 22) * fontScale, alignment: base.textAlign ?? 'left' };
+    const parts = [
+      ...(block.marker ? messageTextRuns([{ type: 'text', value: `${block.marker.text}\t` }], block.marker.style, {}, fontScale) : []),
+      ...messageTextRuns(block.nodes, block.style, inlineStyles, fontScale),
+    ].map((run) => ({ ...run, ...shared }));
+    if (!parts.length) parts.push(...messageTextRuns([{ type: 'text', value: '' }], block.style, {}, fontScale));
+    if (index < blocks.length - 1) {
+      parts.push({ ...parts[parts.length - 1], text: '\n', href: undefined, underline: false, backgroundColor: undefined });
+    }
+    const pieces = parts.flatMap((run) => run.text.split(/(?<=\n)/).map((text) => ({ ...run, text })));
+    const last = pieces.reduce((count, run, at) => count + (run.text.endsWith('\n') && at < pieces.length - 1 ? 1 : 0), 0);
+    let paragraph = 0;
+    for (const piece of pieces) {
+      const attributes = {
+        spacingBefore: paragraph === 0 && index > 0 ? block.spacingBefore : 0,
+        spacingAfter: paragraph === last && index < blocks.length - 1 ? block.spacingAfter : 0,
+        firstLineHeadIndent: paragraph === 0 ? 0 : block.headIndent,
+        headIndent: block.headIndent,
+        tabStop: block.marker ? block.headIndent : 0,
+      };
+      // Zero attributes are omitted, so a single paragraph keeps today's runs.
+      const set = Object.fromEntries(Object.entries(attributes).filter(([, value]) => value !== 0));
+      if (piece.text) runs.push({ ...piece, ...set });
+      if (piece.text.endsWith('\n')) paragraph += 1;
+    }
+  });
+  return runs;
+}
+
+// At least one line per paragraph plus paragraph spacing, used until the native measurement.
+export function estimatedRunsHeight(runs: MessageTextRun[]): number {
+  let height = 0;
+  let open = false;
+  for (const run of runs) {
+    if (!open) height += run.lineHeight + (run.spacingBefore ?? 0) + (run.spacingAfter ?? 0);
+    open = !run.text.endsWith('\n');
+  }
+  return height || 22;
+}
+
 let nativeView: React.ComponentType<MessageTextNativeProps> | undefined;
 function nativeMessageText(): React.ComponentType<MessageTextNativeProps> {
   // Web/Android must never require the Apple-only view manager.
@@ -53,18 +113,21 @@ function nativeMessageText(): React.ComponentType<MessageTextNativeProps> {
   return nativeView;
 }
 
-export default function MessageSelectableText({ children, nodes, style, inlineStyles, testID, blockId, shrinkToFit = false, fallbackSelectable = true }: Props) {
+export default function MessageSelectableText({ children, nodes, runs: groupRuns, style, inlineStyles, testID, blockId, shrinkToFit = false, fallbackSelectable = true }: Props) {
   const rowId = useContext(MessageTextRow);
   const { fontScale } = useWindowDimensions();
   const localId = useId();
   const identity = `${rowId}:${blockId ?? localId}`;
-  const runs = useMemo(() => messageTextRuns(nodes ?? [{ type: 'text', value: String(children ?? '') }], style, inlineStyles, fontScale), [nodes, children, style, inlineStyles, fontScale]);
+  const runs = useMemo(() => groupRuns ?? messageTextRuns(nodes ?? [{ type: 'text', value: String(children ?? '') }], style, inlineStyles, fontScale), [groupRuns, nodes, children, style, inlineStyles, fontScale]);
   const contentKey = `${identity}:${runs.map((run) => run.text).join('')}`;
-  const [measurement, setMeasurement] = useState<{ contentKey: string; height: number; width: number; naturalWidth?: number }>();
+  const [measurement, setMeasurement] = useState<{ identity: string; contentKey: string; height: number; width: number; naturalWidth?: number }>();
   if (Platform.OS !== 'ios') return <Text selectable={fallbackSelectable} selectionColor={Tokens.palette.green} style={style} testID={testID}>{children}</Text>;
   const NativeText = nativeMessageText();
   const base = StyleSheet.flatten(style) ?? {};
-  const height = measurement?.contentKey === contentKey ? measurement.height : (base.lineHeight ?? 22) * fontScale;
+  // Changed text keeps the last measured height of this identity until it is measured
+  // again; the estimate is used only when it is larger.
+  const measured = measurement?.identity === identity ? measurement : undefined;
+  const height = measured?.contentKey === contentKey ? measured.height : Math.max(measured?.height ?? 0, estimatedRunsHeight(runs));
   return <NativeText
     runs={runs}
     contentIdentity={identity}
@@ -74,7 +137,7 @@ export default function MessageSelectableText({ children, nodes, style, inlineSt
     onContentSize={({ nativeEvent }) => {
       if (nativeEvent.contentIdentity !== identity || !Number.isFinite(nativeEvent.height) || nativeEvent.height <= 0 || nativeEvent.width <= 0) return;
       setMeasurement((previous) => previous?.contentKey === contentKey && previous.height === nativeEvent.height && previous.width === nativeEvent.width && previous.naturalWidth === nativeEvent.naturalWidth
-        ? previous : { contentKey, height: nativeEvent.height, width: nativeEvent.width, naturalWidth: nativeEvent.naturalWidth });
+        ? previous : { identity, contentKey, height: nativeEvent.height, width: nativeEvent.width, naturalWidth: nativeEvent.naturalWidth });
     }}
     onLinkPress={({ nativeEvent }) => {
       if (runs.some((run) => run.href === nativeEvent.href)) void Linking.openURL(nativeEvent.href).catch(() => undefined);

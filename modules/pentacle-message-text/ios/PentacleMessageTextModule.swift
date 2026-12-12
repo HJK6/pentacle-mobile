@@ -11,6 +11,11 @@ struct MessageTextRun: Record {
   @Field var underline: Bool = false
   @Field var href: String? = nil
   @Field var alignment: String = "left"
+  @Field var spacingBefore: Double = 0
+  @Field var spacingAfter: Double = 0
+  @Field var firstLineHeadIndent: Double = 0
+  @Field var headIndent: Double = 0
+  @Field var tabStop: Double = 0
 }
 
 public class PentacleMessageTextModule: Module {

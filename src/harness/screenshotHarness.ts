@@ -16,6 +16,7 @@ import {
 } from "../services/pentacleStream";
 import { DEFAULT_FIXTURE, getFixture, STREAMING_SELECTION_APPEND, STREAMING_SELECTION_SEQ, type HarnessFixture } from "./screenshotFixtures";
 import { logTelemetry, teeTelemetrySink } from 'pentacle-chat-core';
+import { MOBILE_TELEMETRY_EVENTS } from '../services/mobileTelemetryEvents';
 import { seedScreenshotWorkLaneShows } from './workLaneShows';
 import { seedDashboardRenderFixture } from './dashboardRenderFixture';
 import { harnessSeedReports } from "../services/pentacleAssets";
@@ -117,7 +118,7 @@ export function installSelectionAppend(fixture: HarnessFixture, delayMs = 1500) 
         const events = (fixture.snapshot.events ?? []).map(event => event.daemon_seq === STREAMING_SELECTION_SEQ
           ? { ...event, text: `${event.text}${STREAMING_SELECTION_APPEND}` } : event);
         harnessSeedSnapshot({ ...fixture.snapshot, events }, fixture.opts);
-        logTelemetry('harness:selection_append_applied' as Parameters<typeof logTelemetry>[0], { row_id: data.row_id });
+        logTelemetry(MOBILE_TELEMETRY_EVENTS.HARNESS_SELECTION_APPEND_APPLIED as Parameters<typeof logTelemetry>[0], { row_id: data.row_id });
       }, delayMs);
     });
   }, 0);

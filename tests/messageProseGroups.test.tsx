@@ -1,0 +1,249 @@
+// Prose groups: consecutive paragraphs, headings and list items of one assistant
+// row are drawn by one native text view, so a selection can cross them.
+import React from 'react';
+import { act, fireEvent, render } from '@testing-library/react-native';
+import { Dimensions, Platform, StyleSheet, Text, View } from 'react-native';
+import { parseInline } from 'pentacle-chat-core';
+
+import { assistantProseRuns, assistantRenderUnits, FormattedAssistantText, TranscriptRow } from '../app/pentacle/session/[streamId]';
+import MessageSelectableText, { MessageTextRow, proseGroupRuns } from '../src/components/MessageSelectableText';
+import { CROSS_BLOCK_SELECTION_TEXT } from '../src/harness/screenshotFixtures';
+
+// The UIKit boundary as a host component, so the runs it receives can be read.
+jest.mock('../modules/pentacle-message-text', () => ({ __esModule: true, default: 'MessageTextNativeBoundary' }));
+jest.mock('pentacle-chat-core', () => {
+  const actual = jest.requireActual('pentacle-chat-core');
+  const paragraph = (value: string) => ({ type: 'paragraph', children: [{ type: 'text', value }] });
+  return { ...actual, parseMarkdown: (text: string) => text === '__QUOTE_TOKEN_FIXTURE__'
+    ? [paragraph('Alpha'), { type: 'blockquote', children: [{ type: 'text', value: 'quoted' }] }, paragraph('Omega')]
+    : actual.parseMarkdown(text) };
+});
+
+const kinds = (text: string) => assistantRenderUnits(text).map(unit => unit.type);
+const prose = (text: string) => {
+  const units = assistantRenderUnits(text).filter(unit => unit.type === 'prose');
+  expect(units).toHaveLength(1);
+  return units[0] as Extract<ReturnType<typeof assistantRenderUnits>[number], { type: 'prose' }>;
+};
+const runsOf = (text: string, fontScale = 1) => assistantProseRuns(prose(text).blocks, fontScale);
+const plain = (text: string) => runsOf(text).map(run => run.text).join('');
+// Paragraphs of a run list: [text, attributes of its runs] with the attributes of its first run.
+const paragraphs = (runs: ReturnType<typeof runsOf>) => {
+  const out: { text: string; run: (typeof runs)[number]; runs: typeof runs }[] = [];
+  let current: (typeof out)[number] | undefined;
+  for (const run of runs) {
+    for (const piece of run.text.split(/(?<=\n)/)) {
+      if (!current) { current = { text: '', run, runs: [] }; out.push(current); }
+      current.text += piece;
+      current.runs.push(run);
+      if (piece.endsWith('\n')) current = undefined;
+    }
+  }
+  return out;
+};
+
+describe('grouping', () => {
+  test('paragraph, list, paragraph is one group', () => {
+    expect(kinds('Alpha para\n\n- one\n- two\n\nOmega para')).toEqual(['prose']);
+    expect(prose('Alpha para\n\n- one\n- two\n\nOmega para').blocks.map(block => block.kind)).toEqual(['paragraph', 'item', 'item', 'paragraph']);
+  });
+
+  test('a code block, table, divider, preformatted paragraph and block quote each end a group', () => {
+    expect(kinds('Alpha\n\n```\ncode\n```\n\nOmega')).toEqual(['prose', 'text-block', 'prose']);
+    expect(kinds('Alpha\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nOmega')).toEqual(['prose', 'md-block', 'prose']);
+    expect(kinds('Alpha\n\n------\n\nOmega')).toEqual(['prose', 'text-block', 'prose']);
+    expect(kinds('Alpha\n\n┌──┐\n│x │\n└──┘\n\nOmega')).toEqual(['prose', 'text-block', 'prose']);
+    // The shared parser draws "> " literally today; a quote token, when parsed, ends the group.
+    expect(kinds('Alpha\n\n> quoted words\n\nOmega')).toEqual(['prose']);
+    expect(kinds('__QUOTE_TOKEN_FIXTURE__')).toEqual(['prose', 'md-block', 'prose']);
+  });
+
+  test('headings around a table in a preformatted chunk are prose and the table ends the group', () => {
+    const units = assistantRenderUnits('## Before\n| a | b |\n| --- | --- |\n| 1 | 2 |');
+    expect(units.map(unit => unit.type)).toEqual(['prose', 'md-block']);
+  });
+
+  test('a heading joins the group', () => {
+    expect(prose('## Head\n\nAlpha').blocks.map(block => block.kind)).toEqual(['heading', 'paragraph']);
+  });
+
+  test('consecutive chunks of one row join one group; edit and command cards end it', () => {
+    expect(kinds('Alpha\n\n- one\n- two')).toEqual(['prose']);
+    expect(kinds('Alpha\n\nEdited foo.ts (+1 -1)\n1 -old\n1 +new\n\nOmega')).toEqual(['prose', 'edit', 'prose']);
+    expect(kinds('Alpha\n\nRan ls -la\n└ total 0\n\nOmega')).toEqual(['prose', 'command', 'prose']);
+  });
+
+  test('group identity is the first chunk and block and stays while text is appended', () => {
+    const before = assistantRenderUnits('Quartz paragraph keeps jasper selected.');
+    const after = assistantRenderUnits('Quartz paragraph keeps jasper selected. More words arrive.\n\n- Appended bullet');
+    expect(before[0]).toMatchObject({ type: 'prose', blockId: 'text-0:group-0-0' });
+    expect(after[0]).toMatchObject({ type: 'prose', blockId: 'text-0:group-0-0' });
+    expect(assistantRenderUnits('Alpha\n\n```\ncode\n```\n\nOmega')[2]).toMatchObject({ blockId: 'text-2:group-0-0' });
+  });
+});
+
+describe('group text', () => {
+  test('the seeded cross-block message copies with line breaks, markers and tabs', () => {
+    expect(plain(CROSS_BLOCK_SELECTION_TEXT)).toBe(
+      'Garnet paragraph opens with cobalt words before the list.\n◦\tFirst bullet keeps plain words\n◦\tSecond bullet holds topaz detail');
+  });
+
+  test('ordered and bullet markers are in the text with a tab after them', () => {
+    expect(plain('1. one\n2. two\n\n- three')).toBe('1.\tone\n2.\ttwo\n◦\tthree');
+    expect(plain('## Head\n\n1. one\n2. two')).toBe('Head\n1.\tone\n2.\ttwo');
+  });
+
+  test('a message with one paragraph produces the same runs as today', () => {
+    const text = 'Alpha **bold** and `code` with [link](http://127.0.0.1:17889/x).';
+    const today = render(<FormattedAssistantText text={text} />).UNSAFE_getByType('MessageTextNativeBoundary' as any).props.runs;
+    expect(today.map((run: { text: string }) => run.text).join('')).toBe('Alpha bold and code with link.');
+    expect(runsOf(text, Dimensions.get('window').fontScale)).toEqual(today);
+  });
+});
+
+describe('paragraph attributes', () => {
+  test('list items carry head indent and tab stop 21; the marker keeps its own font and colour', () => {
+    const items = paragraphs(runsOf('- one\n- two')).map(paragraph => paragraph.runs);
+    for (const runs of items) {
+      for (const run of runs) expect(run).toMatchObject({ headIndent: 21, tabStop: 21, lineHeight: 22 });
+      expect(runs[0].text).toBe('◦\t');
+      expect(runs[0].fontFamily).not.toBe(runs[1].fontFamily);
+      expect(runs[0].firstLineHeadIndent ?? 0).toBe(0);
+    }
+  });
+
+  test('an ordered marker wider than 17 points widens the indent; a narrower one keeps 21', () => {
+    for (const run of runsOf('1. one\n2. two')) expect(run).toMatchObject({ headIndent: 21, tabStop: 21 });
+    const wide = runsOf('9. nine\n10. ten');
+    expect(wide[0].text).toBe('9.\t');
+    // JetBrains Mono advances 0.6 em: "10." at 14 points is 25.2 wide, plus 4.
+    for (const run of wide) {
+      expect(run.headIndent).toBeCloseTo(29.2, 5);
+      expect(run.tabStop).toBeCloseTo(29.2, 5);
+    }
+  });
+
+  test('spacing matches today: 6 between blocks, 4 between items, 12 above and 7 below a heading, 0 at the edges', () => {
+    const list = paragraphs(runsOf('## Head\n\nAlpha\n\n- one\n- two\n\n## Next\n\nOmega'));
+    expect(list.map(paragraph => paragraph.text)).toEqual(['Head\n', 'Alpha\n', '◦\tone\n', '◦\ttwo\n', 'Next\n', 'Omega']);
+    const gaps = list.slice(1).map((paragraph, index) => (list[index].run.spacingAfter ?? 0) + (paragraph.run.spacingBefore ?? 0));
+    expect(gaps).toEqual([7, 6, 4, 12, 7]);
+    expect(list[0].run.spacingBefore ?? 0).toBe(0);
+    expect(list[list.length - 1].run.spacingAfter ?? 0).toBe(0);
+  });
+
+  test('every run of a block carries the block line height and paragraph attributes', () => {
+    for (const paragraph of paragraphs(runsOf('## Head **bold**\n\nAlpha **bold** `code`\n\n- one **two**'))) {
+      const first = paragraph.runs[0];
+      for (const run of paragraph.runs) {
+        expect(run.lineHeight).toBe(first.lineHeight);
+        expect([run.spacingBefore, run.spacingAfter, run.headIndent, run.firstLineHeadIndent, run.tabStop])
+          .toEqual([first.spacingBefore, first.spacingAfter, first.headIndent, first.firstLineHeadIndent, first.tabStop]);
+      }
+    }
+    expect(paragraphs(runsOf('## Head\n\nAlpha'))[0].run.lineHeight).toBe(21);
+  });
+
+  test('a soft break and a list continuation line start a continuation paragraph', () => {
+    const soft = paragraphs(runsOf('Alpha line\nsecond line\n\nOmega'));
+    expect(soft.map(paragraph => paragraph.text)).toEqual(['Alpha line\n', 'second line\n', 'Omega']);
+    expect(soft[1].run.spacingBefore ?? 0).toBe(0);
+    expect(soft[1].run.firstLineHeadIndent ?? 0).toBe(soft[1].run.headIndent ?? 0);
+    const item = paragraphs(runsOf('Alpha\n\n- one\n  continued\n- two'));
+    expect(item.map(paragraph => paragraph.text)).toEqual(['Alpha\n', '◦\tone\n', 'continued\n', '◦\ttwo']);
+    expect(item[2].run).toMatchObject({ firstLineHeadIndent: 21, headIndent: 21 });
+    expect(item[2].run.spacingBefore ?? 0).toBe(0);
+  });
+
+  test('only the last paragraph of a block carries its spacing after', () => {
+    const style = { fontSize: 14.5, lineHeight: 22, color: '#abcdef' };
+    const runs = proseGroupRuns([
+      { nodes: [{ type: 'text', value: 'one' }, { type: 'break' }, { type: 'text', value: 'two' }], style, spacingBefore: 0, spacingAfter: 3, headIndent: 0 },
+      { nodes: [{ type: 'text', value: 'three' }], style, spacingBefore: 6, spacingAfter: 0, headIndent: 0 },
+    ]);
+    const list = paragraphs(runs);
+    expect(list.map(paragraph => paragraph.text)).toEqual(['one\n', 'two\n', 'three']);
+    expect([list[0].run.spacingAfter ?? 0, list[1].run.spacingAfter ?? 0, list[2].run.spacingBefore]).toEqual([0, 3, 6]);
+  });
+
+  test('spacing and indents do not follow the font scale; line height and marker size do', () => {
+    const runs = runsOf('Alpha\n\n- one', 1.5);
+    const item = paragraphs(runs)[1];
+    expect(item.run).toMatchObject({ spacingBefore: 6, headIndent: expect.any(Number), lineHeight: 33 });
+    expect(item.runs[0].fontSize).toBe(21);
+    // "◦" at 21 points is 12.6 wide, so the indent stays 21.
+    expect(item.run.headIndent).toBe(21);
+  });
+});
+
+describe('height', () => {
+  const base = { fontSize: 14.5, lineHeight: 22, color: '#abcdef' };
+  const runs = (text: string) => proseGroupRuns(text.split('\n\n').map((part, index) => ({
+    nodes: parseInline(part), style: base, spacingBefore: index ? 6 : 0, spacingAfter: 0, headIndent: 0 })));
+  const height = (view: ReturnType<typeof render>) => StyleSheet.flatten(view.getByTestId('group').props.style).height;
+
+  test('before a measurement the estimate is at least one line per block', () => {
+    const view = render(<MessageSelectableText testID="group" blockId="g" runs={runs('one\n\ntwo\n\nthree')} style={base} />);
+    expect(height(view)).toBeGreaterThanOrEqual(3 * 22);
+  });
+
+  test('after a text change the last measured height stays until the new measurement; a larger estimate wins', () => {
+    const view = render(<MessageTextRow.Provider value="row"><MessageSelectableText testID="group" blockId="g" runs={runs('one\n\ntwo')} style={base} /></MessageTextRow.Provider>);
+    act(() => { fireEvent(view.getByTestId('group'), 'contentSize', { nativeEvent: { width: 300, height: 120, naturalWidth: 100, contentIdentity: 'row:g' } }); });
+    expect(height(view)).toBe(120);
+    view.rerender(<MessageTextRow.Provider value="row"><MessageSelectableText testID="group" blockId="g" runs={runs('one\n\ntwo more')} style={base} /></MessageTextRow.Provider>);
+    expect(height(view)).toBe(120);
+    const long = Array.from({ length: 8 }, (_, index) => `line ${index}`).join('\n\n');
+    view.rerender(<MessageTextRow.Provider value="row"><MessageSelectableText testID="group" blockId="g" runs={runs(long)} style={base} /></MessageTextRow.Provider>);
+    expect(height(view)).toBeGreaterThan(120);
+    act(() => { fireEvent(view.getByTestId('group'), 'contentSize', { nativeEvent: { width: 300, height: 260, naturalWidth: 100, contentIdentity: 'row:g' } }); });
+    expect(height(view)).toBe(260);
+  });
+
+  test('a recycled row with another identity does not keep the old height', () => {
+    const view = render(<MessageTextRow.Provider value="row-a"><MessageSelectableText testID="group" blockId="g" runs={runs('one')} style={base} /></MessageTextRow.Provider>);
+    act(() => { fireEvent(view.getByTestId('group'), 'contentSize', { nativeEvent: { width: 300, height: 200, naturalWidth: 100, contentIdentity: 'row-a:g' } }); });
+    view.rerender(<MessageTextRow.Provider value="row-b"><MessageSelectableText testID="group" blockId="g" runs={runs('one')} style={base} /></MessageTextRow.Provider>);
+    const fresh = render(<MessageTextRow.Provider value="row-c"><MessageSelectableText testID="group" blockId="g" runs={runs('one')} style={base} /></MessageTextRow.Provider>);
+    expect(height(view)).toBe(height(fresh));
+    expect(height(view)).toBeLessThan(200);
+  });
+});
+
+describe('rendered rows', () => {
+  const item = (text: string) => ({ id: '8', timestampLabel: '', label: 'Claude', tone: 'assistant', provider: 'claude', source: 'claude-jsonl',
+    text, kind: 'ASSIST', isUser: false, eventCase: 'assistant-message', displayRule: 'bubble:assistant' }) as any;
+  const chrome = { header: '#102a4a', accent: '#4da3ff', surface: '#0c1827', border: '#2f6ca5', title: 'Host' };
+  const bulletRows = (view: ReturnType<typeof render>) => view.UNSAFE_queryAllByType(View)
+    .filter(node => { const style = StyleSheet.flatten(node.props.style); return style?.flexDirection === 'row' && style?.gap === 7; });
+  const markers = (view: ReturnType<typeof render>) => view.UNSAFE_queryAllByType(Text)
+    .filter(node => node.props.children === '◦' && node.props.selectable === false);
+
+  test('on iOS the paragraph and list are one native view whose identity keeps the message-text prefix', () => {
+    const view = render(<TranscriptRow item={item(CROSS_BLOCK_SELECTION_TEXT)} chrome={chrome} />);
+    const group = view.getByTestId('message-text-8:text-0:group-0-0');
+    expect(group.props.runs.map((run: { text: string }) => run.text).join('')).toContain('cobalt words before the list.\n◦\tFirst bullet');
+    expect(bulletRows(view)).toHaveLength(0);
+    expect(markers(view)).toHaveLength(0);
+  });
+
+  test('a link inside a group still routes its press', () => {
+    const open = jest.spyOn(require('react-native').Linking, 'openURL').mockResolvedValue(undefined);
+    const view = render(<TranscriptRow item={item('Alpha [Kestrel](http://127.0.0.1:17889/look)\n\n- one')} chrome={chrome} />);
+    fireEvent(view.getByTestId('message-text-8:text-0:group-0-0'), 'linkPress', { nativeEvent: { href: 'http://127.0.0.1:17889/look' } });
+    expect(open).toHaveBeenCalledWith('http://127.0.0.1:17889/look');
+    open.mockRestore();
+  });
+
+  test.each(['android', 'web'] as const)('on %s the row keeps the per-block tree', (os) => {
+    const platform = jest.replaceProperty(Platform, 'OS', os);
+    try {
+      const view = render(<TranscriptRow item={item(CROSS_BLOCK_SELECTION_TEXT)} chrome={chrome} />);
+      expect(bulletRows(view)).toHaveLength(2);
+      expect(markers(view)).toHaveLength(2);
+      expect(view.queryByTestId('message-text-8:text-0:group-0-0')).toBeNull();
+    } finally {
+      platform.restore();
+    }
+  });
+});

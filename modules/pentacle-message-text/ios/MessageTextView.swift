@@ -78,6 +78,12 @@ final class MessageTextView: ExpoView, UITextViewDelegate {
       paragraph.minimumLineHeight = CGFloat(run.lineHeight)
       paragraph.maximumLineHeight = CGFloat(run.lineHeight)
       paragraph.alignment = run.alignment == "right" ? .right : run.alignment == "center" ? .center : .left
+      // Block spacing and list indents of a prose group; every run of a paragraph carries the same values.
+      paragraph.paragraphSpacingBefore = CGFloat(run.spacingBefore)
+      paragraph.paragraphSpacing = CGFloat(run.spacingAfter)
+      paragraph.firstLineHeadIndent = CGFloat(run.firstLineHeadIndent)
+      paragraph.headIndent = CGFloat(run.headIndent)
+      if run.tabStop > 0 { paragraph.tabStops = [NSTextTab(textAlignment: .left, location: CGFloat(run.tabStop))] }
       var attributes: [NSAttributedString.Key: Any] = [
         .font: font(run), .foregroundColor: color(run.color), .paragraphStyle: paragraph
       ]
@@ -88,11 +94,15 @@ final class MessageTextView: ExpoView, UITextViewDelegate {
       value.append(NSAttributedString(string: run.text, attributes: attributes))
     }
     guard textView.attributedText?.isEqual(to: value) != true else { return }
-    let sameText = textView.text == value.string
+    let previous = (textView.text ?? "") as NSString
+    let next = value.string as NSString
     let selected = textView.selectedRange
+    // Keep a selection whose range still holds the same text, so appended text keeps it.
+    let keep = selected.location != NSNotFound && NSMaxRange(selected) <= previous.length && NSMaxRange(selected) <= next.length
+      && previous.substring(with: selected) == next.substring(with: selected)
     applyingContent = true
     textView.attributedText = value
-    textView.selectedRange = sameText && NSMaxRange(selected) <= value.length ? selected : NSRange(location: 0, length: 0)
+    textView.selectedRange = keep ? selected : NSRange(location: 0, length: 0)
     applyingContent = false
     lastRange = NSRange(location: NSNotFound, length: 0)
     lastMeasurement = .zero
