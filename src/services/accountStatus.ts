@@ -89,25 +89,16 @@ export function savedDefaultAlias(status: AccountStatus | null, host: string, pr
   return status?.defaults.find((row) => row.host === host && row.provider === provider)?.alias;
 }
 
-// The web suffix text for an offered account whose quota pool is not eligible.
-export function accountPoolLabel(code: string): string {
-  switch (code) {
-    case 'account_pool_blocked': return 'Restricted';
-    case 'account_pool_cap_reached': return 'Usage limit reached';
-    case 'account_pool_meter_unavailable': return 'Usage reading unavailable';
-    default: return 'Unavailable';
-  }
-}
-
 export function accountDisplayName(provider: string, alias: string, labels: AccountLabels): string {
   const configured = labels[provider]?.[alias];
   const name = typeof configured === 'string' ? configured.trim().split('@')[0].trim() : '';
   return name || alias;
 }
 
+// The name only. Pool rules bind agents and orchestration, not the operator, so a restriction is
+// never shown on a chip.
 export function accountChipLabel(row: AccountRow, labels: AccountLabels): string {
-  const name = accountDisplayName(row.provider, row.alias, labels);
-  return row.pool_ineligible ? `${name} (${accountPoolLabel(row.pool_ineligible)})` : name;
+  return accountDisplayName(row.provider, row.alias, labels);
 }
 
 function poolEligible(status: AccountStatus, host: string, provider: string, alias: string | undefined): boolean {
@@ -116,8 +107,8 @@ function poolEligible(status: AccountStatus, host: string, provider: string, ali
   return !!row && !row.pool_ineligible;
 }
 
-// First of the configured preferred alias, then the host's saved default, that is offered and
-// whose pool is eligible. Null when neither qualifies, which leaves Start disabled until a pick.
+// First of the configured preferred alias, then the host's saved default, that is offered. Pool
+// eligibility plays no part. Null when neither is offered, which leaves Start disabled until a pick.
 export function preselectAccount(
   status: AccountStatus | null,
   host: string,
@@ -125,9 +116,12 @@ export function preselectAccount(
   preferred: string | undefined,
 ): string | null {
   if (!status) return null;
-  if (poolEligible(status, host, provider, preferred)) return preferred as string;
+  const offered = offeredAccounts(status, host, provider);
+  const isOffered = (alias: string | undefined): alias is string =>
+    !!alias && offered.some((row) => row.alias === alias);
+  if (isOffered(preferred)) return preferred;
   const saved = savedDefaultAlias(status, host, provider);
-  return poolEligible(status, host, provider, saved) ? saved as string : null;
+  return isOffered(saved) ? saved : null;
 }
 
 // The `account` to put on the spawn request. Web's rule: omit it when it equals the host's saved
