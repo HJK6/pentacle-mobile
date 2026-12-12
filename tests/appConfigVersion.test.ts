@@ -48,6 +48,15 @@ test('Expo extra carries an enabled assistant role and omits the feature when pu
   expect(publicDefault).not.toHaveProperty('features');
 });
 
+test('Expo extra forwards the spawn account settings when present and omits them otherwise', () => {
+  const spawn = { preferredAccount: 'ours', accountLabels: { claude: { ours: 'Team' } } };
+  const configured = buildExpoExtra({ ...configFixture, spawn }, configFixture.backend.wsUrl);
+  const publicDefault = buildExpoExtra(configFixture, configFixture.backend.wsUrl);
+
+  expect(configured.spawn).toEqual(spawn);
+  expect(publicDefault).not.toHaveProperty('spawn');
+});
+
 test('computes default minor app version from build number', () => {
   expect(computeAppVersion('1')).toBe('1.0.0');
   expect(computeAppVersion('2')).toBe('1.1.0');

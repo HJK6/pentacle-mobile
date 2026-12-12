@@ -96,6 +96,7 @@ export function buildExpoExtra(config: PentacleConfig & { dashboardCatalogSpecId
     hosts: config.hosts,
     hostOrder: config.hostOrder || [],
     ...(config.features ? { features: config.features } : {}),
+    ...(config.spawn ? { spawn: config.spawn } : {}),
     eas: { projectId: config.apple.easProjectId },
     pushEnvironment: config.apple.pushEnvironment || 'development',
   };

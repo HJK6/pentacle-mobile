@@ -156,3 +156,48 @@ test('runtime host discovery tolerates partial frames, deduplicates, and uses th
     })).toEqual(['hostc', 'hosta']);
   });
 });
+
+describe('getSpawnAccountSettings', () => {
+  const { getSpawnAccountSettings } = require('../src/config/local');
+
+  test('serves the configured preferred account and labels from the Expo extra', () => {
+    withExpoConfig({
+      spawn: { preferredAccount: ' ours ', accountLabels: { claude: { ours: 'Team', sai: 'Other' }, codex: { ours: 'Team' } } },
+    }, () => {
+      expect(getSpawnAccountSettings()).toEqual({
+        preferredAccount: 'ours',
+        accountLabels: { claude: { ours: 'Team', sai: 'Other' }, codex: { ours: 'Team' } },
+      });
+    });
+  });
+
+  test('returns an empty setting when spawn is missing', () => {
+    withExpoConfig({}, () => {
+      expect(getSpawnAccountSettings()).toEqual({ accountLabels: {} });
+    });
+  });
+
+  test.each([
+    ['a string', 'nope'],
+    ['an array', ['ours']],
+    ['null', null],
+  ])('returns an empty setting when spawn is %s', (_name, spawn) => {
+    withExpoConfig({ spawn }, () => {
+      expect(getSpawnAccountSettings()).toEqual({ accountLabels: {} });
+    });
+  });
+
+  test('tolerates malformed members and keeps the valid ones', () => {
+    withExpoConfig({
+      spawn: { preferredAccount: 7, accountLabels: { claude: { ours: 'Team', sai: 5 }, codex: 'x', 3: [] } },
+    }, () => {
+      expect(getSpawnAccountSettings()).toEqual({ accountLabels: { claude: { ours: 'Team' } } });
+    });
+  });
+
+  test('a blank preferred account is treated as unset', () => {
+    withExpoConfig({ spawn: { preferredAccount: '   ' } }, () => {
+      expect(getSpawnAccountSettings()).toEqual({ accountLabels: {} });
+    });
+  });
+});

@@ -41,6 +41,30 @@ export function getAssistantRole() {
   return typeof assistantRole === 'string' ? assistantRole.trim() : '';
 }
 
+export type SpawnAccountSettings = {
+  preferredAccount?: string;
+  accountLabels: Record<string, Record<string, string>>;
+};
+
+// The build's New chat account settings (`spawn` in the private configuration). Anything missing
+// or malformed reads as "no setting", so the sheet follows the host default as web does.
+export function getSpawnAccountSettings(): SpawnAccountSettings {
+  const spawn = extraConfig().spawn;
+  if (!spawn || typeof spawn !== 'object' || Array.isArray(spawn)) return { accountLabels: {} };
+  const { preferredAccount, accountLabels } = spawn as Record<string, unknown>;
+  const labels: Record<string, Record<string, string>> = {};
+  if (accountLabels && typeof accountLabels === 'object' && !Array.isArray(accountLabels)) {
+    for (const [provider, byAlias] of Object.entries(accountLabels as Record<string, unknown>)) {
+      if (!byAlias || typeof byAlias !== 'object' || Array.isArray(byAlias)) continue;
+      const valid = Object.entries(byAlias as Record<string, unknown>)
+        .filter((entry): entry is [string, string] => typeof entry[1] === 'string');
+      if (valid.length) labels[provider] = Object.fromEntries(valid);
+    }
+  }
+  const preferred = typeof preferredAccount === 'string' ? preferredAccount.trim() : '';
+  return { ...(preferred ? { preferredAccount: preferred } : {}), accountLabels: labels };
+}
+
 function titlecaseHost(id: string) {
   const value = String(id || '').trim();
   if (!value) return 'Unknown';

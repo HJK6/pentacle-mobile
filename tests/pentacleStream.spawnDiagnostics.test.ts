@@ -151,6 +151,93 @@ test('a top-level spawn without an objective omits the objective key entirely', 
   unsubscribe();
 });
 
+test('a spawn request carries account only when one is given', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  const base = {
+    host: 'hostc', provider: 'claude' as const, model: 'claude-opus-4-8', effort: 'high',
+    spawnProfile: 'desktop_manual' as const, catalogVersion: 'catalog-1', resolutionSource: 'profile_default' as const,
+  };
+  void stream.spawnPentacleSessionV2({ ...base, account: 'ours' }).catch(() => undefined);
+  expect(JSON.parse(socket.sent.at(-1) || '{}')).toMatchObject({ type: 'spawn', schema: 'SpawnRequestV2', account: 'ours' });
+  void stream.spawnPentacleSessionV2(base).catch(() => undefined);
+  expect(JSON.parse(socket.sent.at(-1) || '{}')).not.toHaveProperty('account');
+  void stream.spawnPentacleSessionV2({ ...base, account: '' }).catch(() => undefined);
+  expect(JSON.parse(socket.sent.at(-1) || '{}')).not.toHaveProperty('account');
+  unsubscribe();
+});
+
+describe('getAccountStatus', () => {
+  const accountRow = { host: 'hostc', provider: 'claude', alias: 'ours', active: true, enabled: true, health: 'healthy', pool_id: 'p' };
+
+  test('sends the status request and resolves with the validated accounts and defaults', async () => {
+    const { stream, socket, unsubscribe } = connect();
+    const pending = stream.getAccountStatus();
+    const payload = JSON.parse(socket.sent.at(-1) || '{}');
+    expect(payload).toMatchObject({ type: 'account', action: 'status' });
+    socket.message({
+      type: 'account.ok', request_id: payload.request_id, quota_pools: [],
+      accounts: [accountRow], defaults: [{ host: 'hostc', provider: 'claude', alias: 'ours' }],
+    });
+    await expect(pending).resolves.toEqual({
+      accounts: [expect.objectContaining({ alias: 'ours' })],
+      defaults: [{ host: 'hostc', provider: 'claude', alias: 'ours' }],
+    });
+    unsubscribe();
+  });
+
+  test('account.error rejects with its error code', async () => {
+    const { stream, socket, unsubscribe } = connect();
+    const pending = stream.getAccountStatus();
+    const payload = JSON.parse(socket.sent.at(-1) || '{}');
+    socket.message({ type: 'account.error', request_id: payload.request_id, error_code: 'account_feature_off', error: 'named accounts are unavailable' });
+    await expect(pending).rejects.toMatchObject({ errorCode: 'account_feature_off' });
+    unsubscribe();
+  });
+
+  test('a malformed account.ok rejects with a protocol code', async () => {
+    const { stream, socket, unsubscribe } = connect();
+    const pending = stream.getAccountStatus();
+    const payload = JSON.parse(socket.sent.at(-1) || '{}');
+    socket.message({ type: 'account.ok', request_id: payload.request_id, accounts: 'nope' });
+    await expect(pending).rejects.toMatchObject({ errorCode: 'account_status_malformed' });
+    unsubscribe();
+  });
+
+  test('a reply for another request id is ignored', async () => {
+    const { stream, socket, unsubscribe } = connect();
+    let settled = false;
+    const pending = stream.getAccountStatus().finally(() => { settled = true; });
+    const payload = JSON.parse(socket.sent.at(-1) || '{}');
+    socket.message({ type: 'account.ok', request_id: 'account-status-other', accounts: [accountRow], defaults: [] });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    socket.message({ type: 'account.ok', request_id: payload.request_id, accounts: [], defaults: [] });
+    await expect(pending).resolves.toEqual({ accounts: [], defaults: [] });
+    unsubscribe();
+  });
+
+  test('a timeout rejects without an error code and leaves the socket open', async () => {
+    const { stream, socket, unsubscribe } = connect();
+    const pending = stream.getAccountStatus();
+    const caught = pending.catch((error) => error);
+    jest.advanceTimersByTime(60_000);
+    const error = await caught;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as { errorCode?: string }).errorCode).toBeUndefined();
+    expect(socket.readyState).toBe(MockWebSocket.OPEN);
+    unsubscribe();
+  });
+
+  test('a closed connection rejects without an error code', async () => {
+    const { stream, socket, unsubscribe } = connect();
+    socket.close();
+    const error = await stream.getAccountStatus().catch((caught) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as { errorCode?: string }).errorCode).toBeUndefined();
+    unsubscribe();
+  });
+});
+
 test('harness receipt metadata distinguishes matched and unmatched V2 responses', async () => {
   const { stream, telemetry, socket, unsubscribe } = connect();
   const events: Array<{ message?: string; data?: Record<string, unknown> }> = [];

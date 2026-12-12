@@ -189,6 +189,36 @@ present. Hidden providers never return through full-catalog fallback; no
 supported choices shows an empty state and disables Start. Legacy catalogs
 without the advertised map retain their supported full catalog.
 
+## New chat account choice
+
+For Claude and Codex the New chat sheet shows an Account chip row between Model and Effort, as web
+does. Opening the sheet reads `{type:'account', action:'status'}` beside the spawn catalog
+(`getAccountStatus`, `src/services/accountStatus.ts`). The chips are the daemon's rows for the
+chosen machine and provider that are `active`, `enabled` and `healthy`; a row whose quota pool is
+not eligible carries web's suffix, for example "(Usage limit reached)". Nothing is shown when no
+account is offered, and the request then carries no `account`.
+
+The preselected chip is the first of the build's `spawn.preferredAccount` and the host's saved
+default that is offered with an eligible pool. When neither qualifies nothing is preselected and
+Start stays disabled until a chip is picked; any offered chip may be picked. The choice is kept
+per provider while the sheet is open and recomputed when the machine changes. `account` goes on the
+spawn request unless the choice equals an eligible saved default, in which case it is omitted and
+the host default applies. The account is part of the spawn intent signature, so changing it after
+an ambiguous attempt mints a new idempotency key. An `account_*` spawn refusal shows the daemon's
+detail in the sheet's error line.
+
+If the daemon refuses the read (`account.error`) or answers unusably, the Account area shows
+"Accounts unavailable" with Retry and Start is disabled. If the read times out or the connection
+fails, the same applies only when `spawn.preferredAccount` is configured; otherwise the row is
+hidden and Start proceeds with the host default, so a daemon that predates the account verb keeps
+working.
+
+Two optional keys in the gitignored `pentacle.config.local.ts` configure it (see
+`pentacle.config.example.ts`): `spawn.preferredAccount`, an alias, and `spawn.accountLabels`,
+provider -> alias -> display name, cut at the first `@`. They reach the app through the Expo extra.
+Without them the sheet follows each host's saved default. Keep real labels and addresses out of the
+public repository.
+
 A committed send awaiting proof stays Sending while receipts reconcile. It
 must not show Failed or offer a resend. A later matching landing/USER proof
 advances the original message. Retain explicit non-delivery retry behavior.
