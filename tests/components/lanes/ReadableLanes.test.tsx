@@ -1,3 +1,4 @@
+jest.setTimeout(30_000); // the 5 s default failed with no code cause on a loaded host
 jest.mock('expo-constants', () => require('../../helpers/stubs/expoConstants.cjs'));
 jest.mock('../../../src/services/pentacleStream', () => ({ requestWorkLaneShow: jest.fn(), selectOptimisticQuestionAnswerIdentities: () => [] }));
 jest.mock('../../../src/components/voice/HeaderVoiceMic', () => ({ __esModule: true, default: () => null }));
