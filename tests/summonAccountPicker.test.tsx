@@ -121,14 +121,18 @@ describe('the Account row', () => {
     expect(spawnArg().account).toBeUndefined();
   });
 
-  test('chips show the configured label cut at @, the bare alias otherwise, and the web pool suffix', async () => {
+  test('chips show the configured label cut at @ or the bare alias, never a pool suffix', async () => {
     mockSettings = { preferredAccount: 'ours', accountLabels: { codex: { ours: 'Team Name@example.test' } } };
     mockActions.getAccountStatus.mockResolvedValue(fleet({
-      accounts: [row({ alias: 'ours', provider: 'codex' }), row({ alias: 'sai', provider: 'codex', pool_ineligible: 'account_pool_cap_reached' })],
+      accounts: [
+        row({ alias: 'ours', provider: 'codex', pool_ineligible: 'account_pool_blocked' }),
+        row({ alias: 'sai', provider: 'codex', pool_ineligible: 'account_pool_cap_reached' }),
+      ],
     }));
     await openSheet();
     expect(await screen.findByText('Team Name')).toBeTruthy();
-    expect(screen.getByText('sai (Usage limit reached)')).toBeTruthy();
+    expect(screen.getByText('sai')).toBeTruthy();
+    expect(screen.queryByText(/Restricted|Usage limit|Unavailable|\(/)).toBeNull();
   });
 
   test('chips are disabled while a spawn is pending', async () => {
@@ -178,12 +182,45 @@ describe('preselection and Start', () => {
     expect(spawnArg().account).toBeUndefined();
   });
 
-  test('an ineligible preferred account and default leave nothing preselected and Start disabled until a pick', async () => {
+  test('a pool-restricted preferred account is preselected and its alias is on the request', async () => {
     mockActions.getAccountStatus.mockResolvedValue(fleet({
       accounts: [
         row({ alias: 'ours', provider: 'codex', pool_ineligible: 'account_pool_blocked' }),
+        row({ alias: 'sai', provider: 'codex' }),
+      ],
+    }));
+    await openSheet();
+    await screen.findByTestId('summon-account-ours');
+    expect(selected('summon-account-ours')).toBe(true);
+    expect(selected('summon-account-sai')).toBe(false);
+    await waitFor(() => expect(disabled()).toBe(false));
+    await start();
+    expect(spawnArg().account).toBe('ours');
+  });
+
+  test('a pool-restricted saved default is preselected and its alias is on the request', async () => {
+    mockSettings = { accountLabels: {} };
+    mockActions.getAccountStatus.mockResolvedValue(fleet({
+      accounts: [
+        row({ alias: 'ours', provider: 'codex' }),
         row({ alias: 'sai', provider: 'codex', pool_ineligible: 'account_pool_meter_unavailable' }),
       ],
+    }));
+    await openSheet();
+    await screen.findByTestId('summon-account-sai');
+    expect(selected('summon-account-sai')).toBe(true);
+    expect(selected('summon-account-ours')).toBe(false);
+    await waitFor(() => expect(disabled()).toBe(false));
+    await start();
+    // The daemon admits the operator on a restricted pool only when the request names the account.
+    expect(spawnArg().account).toBe('sai');
+  });
+
+  test('nothing is preselected and Start is disabled until a pick when neither preferred nor default is offered', async () => {
+    mockSettings = { preferredAccount: 'missing', accountLabels: {} };
+    mockActions.getAccountStatus.mockResolvedValue(fleet({
+      accounts: [row({ alias: 'ours', provider: 'codex' }), row({ alias: 'sai', provider: 'codex' })],
+      defaults: [],
     }));
     await openSheet();
     await screen.findByTestId('summon-account-ours');
@@ -193,7 +230,6 @@ describe('preselection and Start', () => {
     fireEvent.press(screen.getByTestId('summon-account-sai'));
     await waitFor(() => expect(disabled()).toBe(false));
     await start();
-    // A deliberately picked ineligible account is sent even when it is the saved default.
     expect(spawnArg().account).toBe('sai');
   });
 
