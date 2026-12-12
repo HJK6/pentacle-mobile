@@ -234,6 +234,12 @@ class Journey:
         for line in text.split("\n"):
             matches = self.locate(rows, line, role)
             require(bool(matches), "PRODUCT_FAIL", f"fixture_line_not_visible:{role}:{line}")
+            # A whole line beats a longer one that contains it; later lines sit just below the last.
+            exact = [row for row in matches if unicodedata.normalize("NFC", self.label(row)) == unicodedata.normalize("NFC", line)]
+            matches = exact or matches
+            if boxes:
+                below = [row for row in matches if self.frame(row)[1] >= boxes[-1][1]]
+                matches = sorted(below or matches, key=lambda row: self.frame(row)[1])
             boxes.append(self.frame(matches[0]))
         x, y = min(box[0] for box in boxes), min(box[1] for box in boxes)
         return x, y, max(box[0]+box[2] for box in boxes) - x, max(box[1]+box[3] for box in boxes) - y
