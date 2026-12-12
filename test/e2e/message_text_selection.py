@@ -479,6 +479,10 @@ class Journey:
         require(actual == CROSS_EXPECTED, "PRODUCT_FAIL", f"cross_block_clipboard:{actual!r}")
         self.checks.append({"cross_block": "PASS", "selection_view": identity, "start": start, "end": start+len(CROSS_EXPECTED),
                             "actual": actual, "verdict": "PASS"})
+        # A tap outside the selection clears it, so its edit menu cannot cover the next row.
+        garnet = self.word_box(before, "Garnet", (0, cobalt[1]-2, cobalt[0], cobalt[3]+4))
+        self.tap(garnet[0]+garnet[2]/2, garnet[1]+garnet[3]/2)
+        time.sleep(0.5)
 
     def streaming_case(self):
         # The screenshot harness appends to this row once a selection is made in it.
