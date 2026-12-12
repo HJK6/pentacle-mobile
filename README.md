@@ -165,6 +165,9 @@ only for an identified build problem, preserving existing native edits first.
 ## Runtime dashboard catalog
 
 The default static dashboard registry is empty and shows **No dashboards yet**.
+On iPhone the tab instead always lists **Design** first, then each visible
+`hosted-view` board of the catalog in catalog order; a hosted row opens the
+system browser after the live hosted-dashboard policy check.
 To opt in, copy `pentacle.config.example.ts` to the gitignored
 `pentacle.config.local.ts` and set the optional `dashboardCatalogSpecId` to your
 catalog's spec ID. The example uses only the synthetic placeholder
@@ -172,7 +175,7 @@ catalog's spec ID. The example uses only the synthetic placeholder
 Credentials continue through the existing enrollment/SecureStore flow; keep them
 out of the local TypeScript config and Expo `extra`. To read the sole catalog
 managed by `agent-orch dashboard add/remove`, set the locator to
-`pentacle__dashboard_catalog`; see the public
+`pentacle__dashboard_catalog_v2`; see the public
 [dashboard guide](https://github.com/HJK6/pentacle/blob/main/docs/dashboards_view.md).
 
 Expo publishes this field as

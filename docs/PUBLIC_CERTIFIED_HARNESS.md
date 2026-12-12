@@ -113,10 +113,11 @@ screenshots, runtime observation, and owned teardown:
    individually, using native horizontal selector gestures when necessary; each
    must show `Unsupported on this client`.
 2. Unset: relaunch with an explicit empty `dashboard_catalog_spec_id`, overriding
-   any baked Expo extra value. Require `No dashboards yet` and no catalog asset
-   request telemetry during the empty-state observation. The configured leg also
-   requires a real catalog list event, so an absent telemetry path cannot alone
-   produce a passing no-request assertion.
+   any baked Expo extra value. Require the fixed `Design` row
+   (`dashboard-selector-design`) and no catalog asset request telemetry during
+   the observation. The configured leg also requires a real catalog list event,
+   so an absent telemetry path cannot alone produce a passing no-request
+   assertion.
 
 The existing service sends report commands over the app's already-authenticated
 connection. The runner never fetches the report itself and never injects an asset

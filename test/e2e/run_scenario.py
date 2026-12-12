@@ -359,13 +359,14 @@ class DashboardCatalogScenario:
                 evidence["connection_ready"] = serialize_event(self._await_connection(config, stream))
             self._tap(config, stream, "dashboards-tab-button")
             if evidence["phase"] == "unset":
-                self._element(config, stream, "dashboards-empty-state", "No dashboards yet")
-                # Observe after the empty render as well; a late request is a failure.
+                # iOS lists a fixed Design row whatever the catalog holds; there is no empty state.
+                self._element(config, stream, "dashboard-selector-design", "Design")
+                # Observe after the Design render as well; a late request is a failure.
                 time.sleep(2.5)
                 events = self._events(config, stream)
                 if any((event.message == "harness:ui_trace" and str(event.data.get("kind", "")).startswith("dashboard_catalog_asset_")) for event in events):
                     raise RuntimeError("unset catalog issued an asset request")
-                evidence["empty_state"] = "No dashboards yet"
+                evidence["design_row"] = "Design"
                 if cap:
                     cap.screenshot("catalog-unset")
                 return Verdict(self.name, "PASS", extras=evidence).finish()

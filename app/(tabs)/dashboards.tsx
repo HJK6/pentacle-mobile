@@ -20,8 +20,8 @@ import { getParam, useHarnessReady } from '../../src/utils/harnessRuntime';
 
 type CatalogResult = Awaited<ReturnType<ReturnType<typeof createCatalogLoader>['refresh']>>;
 type BrowserBoard = Extract<CatalogBoard, { kind: 'hosted-view' | 'built-in' }>;
-function isDesignCatalogBoard(board?: CatalogBoard) {
-  return board?.kind === 'built-in' && board.id === 'ui-review';
+function isHostedCatalogBoard(board: CatalogBoard) {
+  return board.kind === 'hosted-view';
 }
 
 function browserBoard(board?: CatalogBoard): BrowserBoard | null {
@@ -56,7 +56,7 @@ export default function DashboardsScreen() {
   const { registry, order } = useMemo(() => {
     const catalog = catalogResult.catalog;
     if (!catalog) return { registry: {}, order: [] };
-    return mergeCatalogBoards(designSelection ? { ...catalog, boards: catalog.boards.filter(isDesignCatalogBoard) } : catalog);
+    return mergeCatalogBoards(designSelection ? { ...catalog, boards: catalog.boards.filter(isHostedCatalogBoard) } : catalog);
   }, [catalogResult.catalog, designSelection]);
   const hasBoards = order.length > 0;
   // The catalog is the membership authority; only resolved native built-ins use the hub.
@@ -200,7 +200,8 @@ export default function DashboardsScreen() {
   const selectBoard = useCallback((id: string) => {
     const board = registry[id]?.catalogBoard;
     if (designSelection) {
-      if (isDesignCatalogBoard(board)) router.push(designDashboardHref());
+      // iPhone rows are hosted views only; each tap re-runs the policy check, so a failed row retries.
+      if (board?.kind === 'hosted-view') void openHosted(board);
       return;
     }
     ++handoffGeneration.current;
@@ -214,7 +215,7 @@ export default function DashboardsScreen() {
   const selector = useMemo(() => order.map((id) => {
     const item = registry[id];
     const selected = selectedId === id;
-    return (
+    const row = (
       <Pressable
         accessibilityRole={designSelection ? 'button' : 'tab'}
         accessibilityState={designSelection ? undefined : { selected }}
@@ -223,10 +224,16 @@ export default function DashboardsScreen() {
         style={[styles.selectorButton, designSelection && styles.designButton, selected && styles.selectorButtonActive]}
         testID={`dashboard-selector-${id}`}
       >
-        <Text style={[styles.selectorText, designSelection && styles.designText, selected && styles.selectorTextActive]}>{designSelection ? 'Design' : item.label}</Text>
+        <Text style={[styles.selectorText, designSelection && styles.designText, selected && styles.selectorTextActive]}>{item.label}</Text>
       </Pressable>
     );
-  }), [designSelection, order, registry, selectedId, selectBoard]);
+    return designSelection ? (
+      <View key={id} testID={`dashboard-row-${id}`}>
+        {row}
+        {hostedError?.id === id ? <Text style={[styles.statusText, styles.rowError]} testID="dashboard-hosted-error">{hostedError.message}</Text> : null}
+      </View>
+    ) : row;
+  }), [designSelection, hostedError, order, registry, selectedId, selectBoard]);
 
   return (
     <View style={styles.container} testID="dashboards-tab-screen">
@@ -249,18 +256,24 @@ export default function DashboardsScreen() {
         </View> : null}
         {catalogResult.cached ? <Text style={styles.catalogVersion} testID="dashboard-catalog-cached">catalog cached {cacheAge(catalogResult.age ?? 0)}</Text> : null}
         {catalogBusy ? <Text style={styles.catalogVersion}>Loading dashboard catalog…</Text> : null}
-        {hasBoards ? (designSelection ? (
-          <View style={styles.selector} testID="dashboard-selector">{selector}</View>
-        ) : (
+        {designSelection ? (
+          // Design is fixed on iPhone, whatever the catalog holds or whether it loaded.
+          <View style={styles.selector} testID="dashboard-selector">
+            <Pressable accessibilityRole="button" onPress={() => router.push(designDashboardHref())} style={[styles.selectorButton, styles.designButton]} testID="dashboard-selector-design">
+              <Text style={[styles.selectorText, styles.designText]}>Design</Text>
+            </Pressable>
+            {selector}
+          </View>
+        ) : hasBoards ? (
           <ScrollView horizontal contentContainerStyle={styles.selector} showsHorizontalScrollIndicator={false} testID="dashboard-selector">
             {selector}
           </ScrollView>
-        )) : (
+        ) : (
           <View style={styles.empty} testID="dashboards-empty">
             <View accessible accessibilityLabel="No dashboards yet" testID="dashboards-empty-state">
               <Text style={styles.emptyTitle}>No dashboards yet</Text>
             </View>
-            {!designSelection ? <Text style={styles.emptyBody}>New dashboards will appear here when they are ready.</Text> : null}
+            <Text style={styles.emptyBody}>New dashboards will appear here when they are ready.</Text>
           </View>
         )}
         {hostedBoard ? <View style={styles.statusCard} testID={`dashboard-board-${hostedBoard.id}`}>
@@ -285,6 +298,7 @@ const styles = themedStyles(() => ({
   statusCard: { backgroundColor: Tokens.palette.panel, borderColor: Tokens.palette.line, borderRadius: 8, borderWidth: 1, padding: 12, marginBottom: 12 },
   hostedTitle: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 20, marginBottom: 10 },
   statusText: { color: Tokens.palette.errorText, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 12 },
+  rowError: { marginTop: 6 },
   catalogVersion: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 10, marginBottom: 12 },
   selector: { gap: 8, paddingBottom: 14 },
   selectorButton: { backgroundColor: Tokens.palette.panel, borderColor: Tokens.palette.line, borderRadius: 8, borderWidth: 1, paddingHorizontal: 14, paddingVertical: 9 },
