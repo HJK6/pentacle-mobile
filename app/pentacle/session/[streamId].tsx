@@ -3110,12 +3110,6 @@ export function SessionScreen(props: SessionScreenProps) {
     const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
     const onShow = Keyboard.addListener(showEvent, (event) => {
       setKeyboardHeight(Math.max(0, event.endCoordinates.height));
-      setUnreadCount(0);
-      setAtBottom(true);
-      lastSeenIdRef.current = transcriptData[0]?.id ?? null;
-      requestAnimationFrame(() => {
-        transcriptRef.current?.scrollToOffset({ offset: 0, animated: true });
-      });
     });
     const onHide = Keyboard.addListener(hideEvent, () => {
       setKeyboardHeight(0);
@@ -3124,7 +3118,7 @@ export function SessionScreen(props: SessionScreenProps) {
       onShow.remove();
       onHide.remove();
     };
-  }, [insets.bottom, isFocused, transcriptData]);
+  }, [insets.bottom, isFocused]);
 
   useEffect(() => {
     const inputs = {
@@ -3393,12 +3387,6 @@ export function SessionScreen(props: SessionScreenProps) {
   };
   const handleComposerFocus = () => {
     probeFocusedLiveness('tap');
-    setUnreadCount(0);
-    setAtBottom(true);
-    lastSeenIdRef.current = transcriptData[0]?.id ?? null;
-    requestAnimationFrame(() => {
-      transcriptRef.current?.scrollToOffset({ offset: 0, animated: true });
-    });
   };
   const currentTitle = title || session.session_name;
   const assistantRole = getAssistantRole();

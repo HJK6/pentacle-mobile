@@ -38,6 +38,9 @@ let mockIsFocused = true;
 // position maintenance was armed for that exact commit.
 let mockRenderLog: Array<{ newestRowId: string | null; anchored: boolean }> = [];
 const mockScrollToOffset = jest.fn();
+// The Keyboard mock hands back a fresh object on every property access, so the listeners it
+// records live here, where a test can fire them.
+const mockKeyboardListeners: Array<{ event: string; handler: (event: any) => void }> = [];
 
 class MockWebSocket {
   static CONNECTING = 0;
@@ -110,7 +113,21 @@ jest.mock('react-native', () => {
   return new Proxy(ReactNative, {
     get(target, prop) {
       if (prop === 'FlatList') return MockFlatList;
-      if (prop === 'Keyboard') return { dismiss: jest.fn(), addListener: jest.fn(() => ({ remove: jest.fn() })) };
+      if (prop === 'Keyboard') {
+        return {
+          dismiss: jest.fn(),
+          addListener: jest.fn((event: string, handler: (event: any) => void) => {
+            const entry = { event, handler };
+            mockKeyboardListeners.push(entry);
+            return {
+              remove: jest.fn(() => {
+                const index = mockKeyboardListeners.indexOf(entry);
+                if (index >= 0) mockKeyboardListeners.splice(index, 1);
+              }),
+            };
+          }),
+        };
+      }
       if (prop === 'InteractionManager') {
         return {
           runAfterInteractions: (callback: () => void) => {
@@ -208,6 +225,19 @@ async function scrollTo(offset: number) {
   await flush();
 }
 
+/** Focuses the composer as a tap would, then opens the keyboard (Jest's platform is iOS). */
+async function focusComposerAndOpenKeyboard(height = 300) {
+  await act(async () => {
+    fireEvent(screen.getByTestId('composer-input'), 'focus');
+  });
+  await act(async () => {
+    for (const { event, handler } of [...mockKeyboardListeners]) {
+      if (event === 'keyboardWillShow') handler({ endCoordinates: { height } });
+    }
+  });
+  await settle();
+}
+
 async function mountAtBottom() {
   const rendered = render(<SessionScreen />);
   act(() => {
@@ -242,6 +272,7 @@ beforeEach(() => {
   MockWebSocket.instances = [];
   lastFlatListProps = null;
   mockRenderLog = [];
+  mockKeyboardListeners.length = 0;
   mockScrollToOffset.mockClear();
   mockParams = { streamId: encodeURIComponent(STREAM_ID) };
   mockIsFocused = true;
@@ -404,3 +435,123 @@ test('refocusing the same chat follows new messages after reading older rows', a
   expect(screen.queryByTestId('new-messages-pill')).toBeNull();
 });
 
+
+// Tapping the composer must leave the transcript where the reader put it. The list is inverted
+// and shrinks from the bottom when the keyboard opens, so it keeps its offset by itself.
+test('focusing the composer and opening the keyboard while scrolled up keeps the reading position', async () => {
+  const socket = await mountAtBottom();
+  await scrollTo(SCROLLED_UP_OFFSET);
+  await act(async () => {
+    socket.message({ type: 'chat.event', event: event(4, 'arrives before the tap') });
+  });
+  await settle();
+  expect(screen.getByTestId('new-messages-count')).toBeTruthy();
+  mockScrollToOffset.mockClear();
+
+  await focusComposerAndOpenKeyboard();
+
+  expect(mockKeyboardListeners.some((entry) => entry.event === 'keyboardWillShow')).toBe(true);
+  expect(mockScrollToOffset).not.toHaveBeenCalled();
+  expect(listIsAnchored()).toBe(true);
+  expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+  expect(screen.getByTestId('new-messages-count')).toBeTruthy();
+
+  await act(async () => {
+    socket.message({ type: 'chat.event', event: event(5, 'arrives with the keyboard open') });
+  });
+  await settle();
+
+  expect(screen.getByText('arrives with the keyboard open')).toBeTruthy();
+  expect(mockScrollToOffset).not.toHaveBeenCalled();
+  expect(listIsAnchored()).toBe(true);
+  expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+});
+
+test('a programmatic composer focus while scrolled up keeps the reading position', async () => {
+  const { TextInput } = require('react-native');
+  const focusSpy = jest.spyOn(TextInput.prototype, 'focus');
+  const socket = await mountAtBottom();
+
+  // Send a message, then read older rows while the daemon hands the message back.
+  fireEvent.changeText(screen.getByTestId('composer-input'), 'returned draft');
+  await act(async () => {
+    fireEvent.press(screen.getByTestId('composer-send-button'));
+  });
+  await settle();
+  expect(screen.getByTestId('composer-input').props.value).toBe('');
+  await scrollTo(SCROLLED_UP_OFFSET);
+  await act(async () => {
+    socket.message({
+      type: 'chat.event',
+      event: {
+        ...event(4, 'returned draft', 'USER'),
+        raw: { returned_to_prompt: true, user_delivery_state: 'returned_to_prompt' },
+      },
+    });
+  });
+  await settle();
+  expect(screen.getByTestId('composer-input').props.value).toBe('returned draft');
+  expect(focusSpy).toHaveBeenCalled();
+  mockScrollToOffset.mockClear();
+
+  // Jest's TextInput.focus does not fire onFocus, so deliver the event the native input would.
+  await focusComposerAndOpenKeyboard();
+
+  expect(mockScrollToOffset).not.toHaveBeenCalled();
+  expect(listIsAnchored()).toBe(true);
+  focusSpy.mockRestore();
+});
+
+test('focusing the composer at the bottom keeps following the newest message without an arrow', async () => {
+  const socket = await mountAtBottom();
+
+  await focusComposerAndOpenKeyboard();
+
+  expect(mockScrollToOffset).not.toHaveBeenCalled();
+  expect(listIsAnchored()).toBe(false);
+  expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+
+  await act(async () => {
+    socket.message({ type: 'chat.event', event: event(4, 'arrives at the bottom with the keyboard open') });
+  });
+  await settle();
+
+  expect(screen.getByText('arrives at the bottom with the keyboard open')).toBeTruthy();
+  expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
+  expect(listIsAnchored()).toBe(false);
+  expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+});
+
+test('sending after focusing the composer while scrolled up still goes to the bottom', async () => {
+  await mountAtBottom();
+  await scrollTo(SCROLLED_UP_OFFSET);
+  await focusComposerAndOpenKeyboard();
+  expect(mockScrollToOffset).not.toHaveBeenCalled();
+
+  fireEvent.changeText(screen.getByTestId('composer-input'), 'sent from up here');
+  await act(async () => {
+    fireEvent.press(screen.getByTestId('composer-send-button'));
+  });
+  await settle();
+
+  expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
+  expect(listIsAnchored()).toBe(false);
+  expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+});
+
+test('the arrow still goes to the bottom after focusing the composer while scrolled up', async () => {
+  await mountAtBottom();
+  await scrollTo(SCROLLED_UP_OFFSET);
+  await focusComposerAndOpenKeyboard();
+  expect(mockScrollToOffset).not.toHaveBeenCalled();
+  expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+
+  await act(async () => {
+    fireEvent.press(screen.getByTestId('new-messages-pill'));
+  });
+  await settle();
+
+  expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
+  expect(listIsAnchored()).toBe(false);
+  expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+});

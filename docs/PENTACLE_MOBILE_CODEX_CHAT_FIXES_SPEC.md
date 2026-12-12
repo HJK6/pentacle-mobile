@@ -88,9 +88,9 @@ content, suppress that scroll and increment the unread count. Render a floating
 and clears the count. Reaching the bottom manually also clears it.
 
 Initialize the last-seen id during first hydration without showing the pill.
-Reset it when `streamId` changes. Explicit actions such as composer focus and
-Send may still scroll to the bottom. Keep the existing keyboard dismissal and
-do not add timer bursts that can fight user scrolling.
+Reset it when `streamId` changes. Composer focus and keyboard show never move
+the transcript; Send and the jump arrow scroll to the bottom. Keep the existing
+keyboard dismissal and do not add timer bursts that can fight user scrolling.
 
 ## Native selection
 
