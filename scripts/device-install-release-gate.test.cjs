@@ -233,6 +233,18 @@ test('gate: refuses a capture with a wrong hash or a missing capture file', () =
   assertRefused(gateArgs({ proofPath: proofRecord({}, (gates) => gates.map((g, i) => (i === 1 ? { ...g, capture: null } : g))) }), deviceMock(), /proof_capture.*chat_list_shows_chats/);
 });
 
+test('gate: refuses empty, shared or outside captures', () => {
+  assertRefused(gateArgs({ proofPath: proofRecord({}, (gates, dir) => gates.map((g, i) => {
+    if (i !== 0) return g;
+    fs.writeFileSync(path.join(dir, 'empty.png'), '');
+    return { ...g, capture: 'empty.png', capture_sha256: crypto.createHash('sha256').update('').digest('hex') };
+  })) }), deviceMock(), /proof_capture.*assistant_shows_assistant.*empty/);
+  assertRefused(gateArgs({ proofPath: proofRecord({}, (gates) => gates.map((g, i) => (i === 3 ? { ...g, capture: gates[0].capture, capture_sha256: gates[0].capture_sha256 } : g))) }), deviceMock(), /proof_capture.*assistant_after_relaunch.*same capture/);
+  const outside = path.join(tempDir('gate-outside-'), 'elsewhere.png');
+  fs.writeFileSync(outside, 'capture from elsewhere');
+  assertRefused(gateArgs({ proofPath: proofRecord({}, (gates) => gates.map((g, i) => (i === 1 ? { ...g, capture: outside, capture_sha256: sha256File(outside) } : g))) }), deviceMock(), /proof_capture.*chat_list_shows_chats.*record folder/);
+});
+
 test('gate: refuses a proof record unless workaround_used is false', () => {
   assertRefused(gateArgs({ proofPath: proofRecord({ workaround_used: true }) }), deviceMock(), /proof_workaround/);
   assertRefused(gateArgs({ proofPath: proofRecord({ workaround_used: null }) }), deviceMock(), /proof_workaround/);
@@ -293,12 +305,39 @@ test('gate: retention never removes the build now installed, even when it is old
   assert.deepEqual(fs.readdirSync(path.join(home, 'builds')).sort(), ['4', '5', '6', '7']);
 });
 
-test('gate: reinstalling the retained build number replaces its copy with the installed artifact', () => {
+test('gate: a retained copy with the build number being installed is never overwritten', () => {
+  const home = releaseHome({ installedRetained: '1' });
+  writeApp(path.join(home, 'builds', '2'), '2');
+  const marker = path.join(home, 'builds', '2', 'Pentacle.app', 'known-good');
+  fs.writeFileSync(marker, 'retained artifact');
+  assertRefused(gateArgs({ releaseHome: home }), deviceMock(), /retained_build_exists.*build 2/);
+  assert.ok(fs.existsSync(marker));
+});
+
+test('gate: reinstalling the same build number as the phone runs is refused', () => {
   const home = releaseHome({ installedRetained: '2' });
-  const mock = deviceMock({ installedVersion: '2', afterVersion: '2' });
-  const args = gateArgs({ releaseHome: home });
-  deviceInstallHandoff(args, mock.command);
-  assert.ok(fs.existsSync(path.join(home, 'builds', '2', 'Pentacle.app', 'EXConstants.bundle', 'app.config')));
+  const marker = path.join(home, 'builds', '2', 'Pentacle.app', 'known-good');
+  fs.writeFileSync(marker, 'retained artifact');
+  assertRefused(gateArgs({ releaseHome: home }), deviceMock({ installedVersion: '2', afterVersion: '2' }), /retained_build_exists/);
+  assert.ok(fs.existsSync(marker));
+});
+
+test('gate: a rollback installs the retained copy itself and keeps it', () => {
+  const home = releaseHome({ installedRetained: '2' });
+  const rollbackApp = writeApp(path.join(home, 'builds', '1'), '1', stampedExtra());
+  const mock = deviceMock({ installedVersion: '2', afterVersion: '1' });
+  const result = deviceInstallHandoff(gateArgs({ releaseHome: home, appPath: rollbackApp, expectedVersion: '1' }), mock.command);
+  assert.equal(result.release_gate.retained_path, rollbackApp);
+  assert.equal(mock.calls.some((c) => c.startsWith('ditto ')), false, 'the retained copy is not copied over itself');
+  assert.ok(fs.existsSync(path.join(rollbackApp, 'EXConstants.bundle', 'app.config')));
+  assert.deepEqual(fs.readdirSync(path.join(home, 'builds')).sort(), ['1', '2']);
+});
+
+test('gate: without a manifest a stamped app or a proof record is refused', () => {
+  const none = path.join(tempDir('gate-none-'), 'mobile-release');
+  assertRefused(gateArgs({ releaseHome: none, proofPath: undefined }), deviceMock(), /release_manifest_missing/);
+  const unstamped = writeApp(tempDir('gate-built-'), '2');
+  assertRefused(gateArgs({ releaseHome: none, appPath: unstamped }), deviceMock(), /release_manifest_missing/);
 });
 
 test('gate: the CLI passes --proof and --accept-no-rollback to the device gate', () => {

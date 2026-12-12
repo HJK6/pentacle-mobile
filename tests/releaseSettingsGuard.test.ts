@@ -34,6 +34,7 @@ const prodBuild = require('../scripts/prod-build.cjs') as {
 
 const REPO_ROOT = path.join(__dirname, '..');
 const PROD_BUILD = path.join(REPO_ROOT, 'scripts', 'prod-build.cjs');
+const ACCOUNT_HOME_PRELOAD = path.join(__dirname, 'fixtures', 'releaseAccountHomePreload.cjs');
 const CANARY = 'SYNTHETIC_SETTINGS_CANARY_5f1e';
 const ENDPOINT = 'wss://control.fixture.internal:7791/ws?token=fixture-secret-1d2c';
 const OTHER_ENDPOINT = 'wss://other.fixture.internal:7791/ws';
@@ -156,14 +157,33 @@ describe('release settings check', () => {
     expect(prodBuild.releaseHomeDir('/home/fixture')).toBe('/home/fixture/.local/share/pentacle/mobile-release');
   });
 
-  test('without a manifest every path is unchanged: no stamp, no warning, no refusal', () => {
+  test('the manifest folder follows the account home, not HOME', () => {
+    const seatHome = tempDir('release-other-home-');
+    const result = spawnSync(process.execPath, ['-e', `console.log(require(${JSON.stringify(PROD_BUILD)}).releaseHomeDir())`], {
+      env: { PATH: process.env.PATH || '', NODE_ENV: 'production', HOME: seatHome },
+      encoding: 'utf8',
+    });
+    expect(result.stdout.trim()).toBe(path.join(os.userInfo().homedir, '.local', 'share', 'pentacle', 'mobile-release'));
+    expect(result.stdout).not.toContain(seatHome);
+  });
+
+  test('without a manifest and without release intent every path is unchanged', () => {
     const tree = buildTree(STALE_SETTINGS);
     const warn = jest.fn();
     expect(prodBuild.readReleaseManifest(noManifestHome())).toBeNull();
     expect(prodBuild.enforceReleaseSettings('fixture build', {
-      env: INTENT, cwd: tree, releaseHome: noManifestHome(), warn, readConfig: fixtureReadConfig,
+      env: {}, cwd: tree, releaseHome: noManifestHome(), warn, readConfig: fixtureReadConfig,
     })).toEqual({ manifestPresent: false, stamp: null });
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  test('release intent without a manifest is refused', () => {
+    const home = noManifestHome();
+    const message = captureThrow(() => prodBuild.enforceReleaseSettings('fixture build', {
+      env: INTENT, cwd: buildTree(PRODUCTION_SETTINGS), releaseHome: home, readConfig: fixtureReadConfig,
+    }));
+    expect(message).toMatch(/Refusing fixture build: PENTACLE_RELEASE_BUILD=1 but there is no release manifest/);
+    expect(message).toContain(path.join(home, 'manifest.json'));
   });
 
   test('the manifest settings pass and stamp the source commit and settings hash', () => {
@@ -338,18 +358,24 @@ describe('release subcommands on a manifest host', () => {
 });
 
 describe('release settings CLI routes', () => {
-  // HOME selects the manifest folder; the clean environment keeps only allowlisted keys.
+  // The account home selects the manifest folder; HOME points elsewhere to prove it is ignored.
   const cli = (tree: string, home: string, args: string[], env: Record<string, string> = {}) => {
-    const fakeHome = path.dirname(path.dirname(path.dirname(path.dirname(home))));
-    return spawnSync(process.execPath, [PROD_BUILD, ...args], {
+    const accountHome = path.dirname(path.dirname(path.dirname(path.dirname(home))));
+    return spawnSync(process.execPath, ['-r', ACCOUNT_HOME_PRELOAD, PROD_BUILD, ...args], {
       cwd: tree,
-      env: { PATH: process.env.PATH || '', NODE_ENV: 'production', HOME: fakeHome, ...env },
+      env: {
+        PATH: process.env.PATH || '',
+        NODE_ENV: 'production',
+        HOME: tempDir('release-cli-seat-home-'),
+        PENTACLE_TEST_ACCOUNT_HOME: accountHome,
+        ...env,
+      },
       encoding: 'utf8',
       timeout: 20000,
     });
   };
 
-  // The CLI resolves <HOME>/.local/share/pentacle/mobile-release.
+  // The CLI resolves <account home>/.local/share/pentacle/mobile-release.
   function hostHome(retained: string = PRODUCTION_SETTINGS): string {
     const root = tempDir('release-cli-home-');
     const home = path.join(root, '.local', 'share', 'pentacle', 'mobile-release');
@@ -417,6 +443,15 @@ describe('release settings CLI routes', () => {
     expect(fs.readFileSync(path.join(tree, 'pentacle.config.local.ts'), 'utf8')).toBe(STALE_SETTINGS);
   });
 
+  test('a seat HOME holding a manifest does not stand in for the account home', () => {
+    const seatManifest = hostHome();
+    const seatHome = path.dirname(path.dirname(path.dirname(path.dirname(seatManifest))));
+    const none = path.join(tempDir('release-cli-none-'), '.local', 'share', 'pentacle', 'mobile-release');
+    const result = cli(buildTree(PRODUCTION_SETTINGS), none, ['verify-endpoint', artifact()], { ...INTENT, HOME: seatHome });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/no release manifest/);
+  });
+
   test('install-release-config refuses without a manifest', () => {
     const tree = buildTree(STALE_SETTINGS);
     const result = cli(tree, path.join(tempDir('release-cli-none-'), '.local', 'share', 'pentacle', 'mobile-release'), ['install-release-config']);
@@ -446,13 +481,21 @@ describe('Expo configuration release stamp', () => {
   }
 
   const evaluate = (tree: string, home: string, env: Record<string, string> = {}) => {
-    const fakeHome = path.dirname(path.dirname(path.dirname(path.dirname(home))));
+    const accountHome = path.dirname(path.dirname(path.dirname(path.dirname(home))));
     return spawnSync(process.execPath, [
-      '-r', require.resolve('sucrase/register/ts'), '-e',
+      '-r', ACCOUNT_HOME_PRELOAD, '-r', require.resolve('sucrase/register/ts'), '-e',
       'const extra = require("./app.config.ts").default({ projectRoot: process.cwd() }).extra; console.log(JSON.stringify({ release: extra.release ?? null }))',
     ], {
       cwd: tree,
-      env: { PATH: process.env.PATH || '', NODE_ENV: 'production', HOME: fakeHome, PENTACLE_PROD_BUILD: '1', PENTACLE_BUILD_NUMBER: '42', ...env },
+      env: {
+        PATH: process.env.PATH || '',
+        NODE_ENV: 'production',
+        HOME: tempDir('release-config-seat-home-'),
+        PENTACLE_TEST_ACCOUNT_HOME: accountHome,
+        PENTACLE_PROD_BUILD: '1',
+        PENTACLE_BUILD_NUMBER: '42',
+        ...env,
+      },
       encoding: 'utf8',
       timeout: 20000,
     });
@@ -509,9 +552,16 @@ describe('Expo configuration release stamp', () => {
 
   test('without a manifest a production configuration is unchanged', () => {
     const none = path.join(tempDir('release-config-none-'), '.local', 'share', 'pentacle', 'mobile-release');
-    const result = evaluate(configTree(STALE_SETTINGS), none, INTENT);
+    const result = evaluate(configTree(STALE_SETTINGS), none);
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout.trim()).release).toBeNull();
+  });
+
+  test('a production configuration read with release intent and no manifest is refused', () => {
+    const none = path.join(tempDir('release-config-none-'), '.local', 'share', 'pentacle', 'mobile-release');
+    const result = evaluate(configTree(PRODUCTION_SETTINGS), none, INTENT);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/no release manifest/);
   });
 });
