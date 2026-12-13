@@ -40,6 +40,14 @@ export function typedSelection(question: MobileQuestionItem, draft: MobileQuesti
 export const introBody = (card: PentacleQuestionCard, question: MobileQuestionItem, title: string) =>
   (card.blocks?.length ?? 0) === 0 && question.prompt && question.prompt !== title ? question.prompt : undefined;
 
+// An action card without an input answers with one option on its primary button: the recommended one when
+// the card names it, otherwise the first. The other options are chips.
+export function primaryOption(question: MobileQuestionItem) {
+  const options = typedOptions(question);
+  const recommended = recommendedIndex(question);
+  return options.find((option) => option.index === recommended) ?? options[0];
+}
+
 export function entryOption(question: MobileQuestionItem) {
   return typedOptions(question).find((option) => option.entry);
 }
@@ -90,7 +98,8 @@ export function serializeTypedAnswer(question: MobileQuestionItem, draft: Mobile
   if (card?.input && draft.text.trim()) return { customText: inputText(card, draft) };
   const selected = [...typedSelection(question, draft, hasDraft)].sort((a, b) => a - b);
   if (selected.length === 0) return note ? { customText: note } : {};
-  const entry = entryOption(question);
+  // An action card draws no number field, so an option's entry is never sent from it.
+  const entry = card?.kind === 'action' ? undefined : entryOption(question);
   const slot = entry && selected.includes(entry.index) ? withNote(entryText(entry, draft), note) : note;
   return {
     ...(question.multiSelect ? { selectedOptionIndices: selected } : { selectedOptionIndex: selected[0] }),

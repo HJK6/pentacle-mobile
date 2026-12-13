@@ -369,6 +369,15 @@ describe('Later on an action card', () => {
     expect(screen.queryByTestId('questions-later-tonight')).toBeNull();
     expect(screen.getByTestId('questions-later-tomorrow')).toBeTruthy();
   });
+  it('a Tonight chip drawn before 8 PM snoozes nothing once 8 PM has passed, and goes away', async () => {
+    jest.setSystemTime(new Date(2026, 11, 12, 19, 59));
+    open('action');
+    jest.setSystemTime(new Date(2026, 11, 12, 21, 10));
+    await press('questions-later-tonight');
+    expect(harness.actions.snoozePrompt).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('questions-later-tonight')).toBeNull();
+    expect(screen.getByTestId('questions-later-tomorrow')).toBeTruthy();
+  });
   it('snoozes to a picked time', async () => {
     open('action');
     await press('questions-later-pick');
@@ -405,5 +414,36 @@ describe('Later on an action card', () => {
     act(() => { harness.state = { ...harness.state, notifications: [snoozed()] }; require('./typedHarness').notify(); });
     // The embedded card is shown again by its store (covered with the store's own tests); the deck has it back.
     expect(selectQuestionDeck(harness.state)).toHaveLength(1);
+  });
+});
+
+describe('an action card whose recommended option is not the first', () => {
+  const twoOptions = () => {
+    const source = fixtureCard('action');
+    source.options = [{ label: 'Unlocked', value: 'done' }, { label: 'I cannot right now', value: 'unable' }];
+    source.card.recommended = 'unable';
+    return source;
+  };
+  it('puts the recommended option on the primary and the others on chips', async () => {
+    deckOf([twoOptions()]);
+    render(<QuestionDeckCard embedded />);
+    expect(screen.getByTestId('questions-typed-primary')).toHaveTextContent('I cannot right now');
+    expect(screen.getByTestId('questions-chip-1')).toHaveTextContent('Unlocked');
+    await press('questions-typed-primary');
+    expect(answered()).toEqual([{ questionId: 'q-action', selections: ['unable'] }]);
+  });
+  it('a chip sends its own option', async () => {
+    deckOf([twoOptions()]);
+    render(<QuestionDeckCard embedded />);
+    await press('questions-chip-1');
+    expect(answered()).toEqual([{ questionId: 'q-action', selections: ['done'] }]);
+  });
+  it('never sends a number the card did not show for an option that carries an entry', async () => {
+    const source = fixtureCard('action');
+    source.options = [{ label: 'Unlocked', value: 'done', entry: { type: 'number', unit: 'min', min: 1, max: 60, step: 1, initial: 5 } }];
+    deckOf([source]);
+    render(<QuestionDeckCard embedded />);
+    await press('questions-typed-primary');
+    expect(answered()).toEqual([{ questionId: 'q-action', selections: ['done'] }]);
   });
 });

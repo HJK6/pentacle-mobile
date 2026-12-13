@@ -5,7 +5,7 @@ import ReviewCard, { resetReviewIndexForTests, swipeStep } from '../../src/compo
 import { Dictation } from '../../src/services/questionDictation';
 import { itemFor } from './typedFixture';
 import {
-  act, deckOf, fireEvent, fixtureCard, flush, harness, joined, notificationFor, press, render, resetHarness, screen,
+  act, deckOf, fireEvent, fixtureCard, flush, harness, joined, notificationFor, notify, press, render, resetHarness, screen,
 } from './typedHarness';
 
 jest.mock('expo-constants', () => require('../helpers/stubs/expoConstants.cjs'));
@@ -204,6 +204,30 @@ describe('answers', () => {
     expect(joined()).not.toContain('has been told.');
     await act(async () => { finish(); await flush(); });
   });
+  it('shows the result line before the card leaves, then lets it go', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    try {
+      deckWith(reviewCard());
+      await press('questions-review-approve');
+      expect(joined()).toContain('Approved');
+      expect(joined()).toContain('has been told.');
+      expect(screen.getByTestId('questions-review-result')).toBeTruthy();
+      await act(async () => { jest.advanceTimersByTime(3000); await flush(); });
+      expect(screen.queryByTestId('questions-review-result')).toBeNull();
+    } finally { jest.useRealTimers(); }
+  });
+  it('does not say the answer was delivered when it was only queued offline', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    try {
+      deckWith(reviewCard());
+      act(() => { harness.state = { ...harness.state, connected: false }; notify(); });
+      await press('questions-review-approve');
+      expect(joined()).toContain('Approved');
+      expect(joined()).not.toContain('has been told.');
+      expect(joined()).toContain('when you are back online');
+      await act(async () => { jest.advanceTimersByTime(3000); await flush(); });
+    } finally { jest.useRealTimers(); }
+  });
   it('a send that fails brings the controls back with no success line', async () => {
     harness.actions.answerPrompt.mockRejectedValue(new Error('offline'));
     // The failed send puts the card back, as the store does when an optimistic answer is discarded.
@@ -349,6 +373,40 @@ describe('speech to text in the feedback box', () => {
     release('late words');
     await expect(first).rejects.toMatchObject({ code: 'voice_cancelled' });
     expect(discards()).toBe(before);
+    expect(dictation.listening).toBe(true);
+  });
+  it('cancelling while the recorder is still starting releases it, so the next take can start', async () => {
+    let active = false;
+    let opened!: () => void;
+    const engine = {
+      mime: 'audio/mp4', requestPermission: async () => 'granted',
+      // The native recorder: a take is active until it is discarded, and a start that finds itself cancelled pauses and throws.
+      start: async (isCurrent: () => boolean = () => true) => {
+        if (active) throw new Error('a_recording_is_already_active');
+        active = true;
+        await new Promise<void>((resolve) => { opened = resolve; });
+        if (!isCurrent()) throw Object.assign(new Error('voice_cancelled'), { code: 'voice_cancelled' });
+      },
+      stop: async () => ({ uri: 'file:///take.m4a', durationMs: 1000 }),
+      discard: async () => { active = false; },
+      poll: () => ({ level: 0, durationMs: 0 }),
+    };
+    const dictation = new Dictation({
+      engine: () => engine as any, context: () => ({ serverIdentity: 's', credentialId: 'c', origin: { streamId: 'home:assistant', generation: 'g', label: 'Bart' } }),
+      recorderBusy: () => false, inspect: async () => ({ bytes: 1, sha256: 'b'.repeat(64) }), upload: async () => ({ blob_sha: 'b'.repeat(64) }),
+      transcribe: async () => ({ text: 'x' }), now: () => 1, uuid: () => '11111111-1111-4111-8111-111111111111',
+    } as any);
+    const first = dictation.start();
+    first.catch(() => undefined);
+    await act(async () => { await flush(); });
+    await dictation.cancel();
+    await act(async () => { opened(); await flush(); });
+    await expect(first).rejects.toMatchObject({ code: 'voice_cancelled' });
+    expect(active).toBe(false);
+    const second = dictation.start();
+    await act(async () => { await flush(); });
+    await act(async () => { opened(); await flush(); });
+    await expect(second).resolves.toBeUndefined();
     expect(dictation.listening).toBe(true);
   });
   it('discards the recording when stopping or inspecting it fails', async () => {

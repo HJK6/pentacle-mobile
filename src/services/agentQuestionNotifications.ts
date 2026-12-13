@@ -332,6 +332,10 @@ function optionsForQuestion(question: ExtendedAgentQuestionPayload, typed = fals
   return { options, optionValues };
 }
 
+// A typed question card is answered on the question deck card, where its own controls are drawn; other surfaces leave it there.
+export const isTypedQuestionModel = (model: DurableQuestionCardModel) =>
+  model.items.some((item) => !!(item.question as { typed_card?: unknown }).typed_card);
+
 export function durableQuestionCardModel(
   notification: PentacleNotification,
 ): DurableQuestionCardModel | null {

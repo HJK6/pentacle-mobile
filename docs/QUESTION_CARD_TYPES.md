@@ -52,9 +52,12 @@ Typed cards are drawn in the theme's green.
   are chips that answer by themselves (a typed own answer is sent alone, and then every option
   is a chip that sends with it as the note). With an input, the value is sent as text (a number
   with its unit), and the options are chips.
+- **Action card primary.** The recommended option when the card names one, otherwise the first;
+  the rest are chips. An option's `entry` is never sent from an action card (no number is drawn).
 - **Only the deck card draws typed controls.** The session question overlay, Later → Open card
   and the chat and unified lists draw and send a typed card as the ordinary question its options
-  describe (`useMobileQuestionFlow(…, typed)` is true only in `QuestionDeckCard`).
+  describe (`useMobileQuestionFlow(…, typed)` is true only in `QuestionDeckCard`). The session
+  overlay does not list a typed card at all (`isTypedQuestionModel`), so its send-all never carries one.
 - **Later** sends `prompt.snooze` only. The card leaves when the daemon reports `snoozed_until`
   in the future and comes back when it is due; a failed snooze keeps the card with an inline error.
   "Pick a time" is an in-app sheet (day, hour, minute): the build carries no native date picker module.
@@ -64,7 +67,8 @@ Typed cards are drawn in the theme's green.
   box with a mic (record, upload, transcribe with chat voice's `runVoiceUpload`/`transcribeBlob`
   into `Dictation` in `questionDictation.ts`); the mic never delivers to a chat or answers. The
   card reads "Sending…" while the answer is on its way and "Approved" / "Feedback sent" only once
-  it is stored; a failed send brings the controls back. A Design lookup that finishes after the
+  it is stored; the line stays up for 1.5 s before the card leaves, and reads "will be told when you
+  are back online" when the answer is only in the outbox. A failed send brings the controls back. A Design lookup that finishes after the
   card changed opens nothing, and the arrows are inert while it runs. There is no Undo.
 
 ## Tests

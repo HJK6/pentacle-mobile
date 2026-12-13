@@ -4,7 +4,7 @@ import { Fonts, Tokens } from '../../../../constants/Colors';
 import { themedStyles } from '../../../../constants/themes';
 import type { MobileQuestionAnswer, MobileQuestionDraft, MobileQuestionItem } from '../../MobileQuestions';
 import { CheckIcon } from './TypedIcons';
-import { optionAnswer, typedCanSend, typedCardOf, typedFooter, typedOptions, serializeTypedAnswer } from './typedAnswer';
+import { optionAnswer, primaryOption, typedCanSend, typedCardOf, typedFooter, typedOptions, serializeTypedAnswer } from './typedAnswer';
 
 export type TypedFooterProps = {
   question: MobileQuestionItem;
@@ -85,7 +85,7 @@ export default function TypedFooter({ question, draft, hasDraft, accent, sending
   }
 
   if (footer.variant === 'action') {
-    const done = options[0];
+    const done = primaryOption(question);
     const code = footer.hasInput;
     const ready = code ? typedCanSend(question, draft, hasDraft) : true;
     return (

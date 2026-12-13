@@ -49,7 +49,13 @@ export class Dictation {
     if (permission !== 'granted') throw new Error('microphone_permission_denied');
     const epoch = ++this.epoch;
     this.seams.context();
-    await engine.start(() => this.epoch === epoch);
+    try {
+      await engine.start(() => this.epoch === epoch);
+    } catch (failure) {
+      // A cancel while the recorder was still starting leaves its take held: let it go, unless a newer take owns the engine now.
+      if (this.epoch !== epoch && !this.live && this.pending === null) await engine.discard().catch(() => undefined);
+      throw failure;
+    }
     this.live = true;
     this.startedAt = this.seams.now();
   }

@@ -5,7 +5,7 @@ import {
   type MobileQuestionDraft, type MobileQuestionEntry,
 } from '../../src/components/MobileQuestions';
 import { fixtureCard, notificationFor } from './typedFixture';
-import { durableQuestionCardModel } from '../../src/services/agentQuestionNotifications';
+import { durableQuestionCardModel, isTypedQuestionModel } from '../../src/services/agentQuestionNotifications';
 
 // A typed card reached from a surface that does not draw typed controls (the session's question overlay,
 // Later → Open card, the chat and unified lists) is an ordinary question there: what those surfaces draw
@@ -64,5 +64,15 @@ describe('a typed card on a surface that draws generic controls', () => {
     expect(screen.getByTestId('question-submit').props.accessibilityState?.disabled).not.toBe(true);
     fireEvent.press(screen.getByTestId('question-submit'));
     expect(answers).toEqual([{ customText: 'ABCD1234' }]);
+  });
+});
+
+describe('the session overlay leaves typed cards to the question deck', () => {
+  it('knows a typed card from an ordinary one, so a send-all never carries it', () => {
+    expect(isTypedQuestionModel(durableQuestionCardModel(notificationFor(fixtureCard('action-code')))!)).toBe(true);
+    expect(isTypedQuestionModel(durableQuestionCardModel(notificationFor(fixtureCard('review')))!)).toBe(true);
+    const plain = notificationFor(fixtureCard('spend'));
+    delete plain.question.card;
+    expect(isTypedQuestionModel(durableQuestionCardModel(plain)!)).toBe(false);
   });
 });

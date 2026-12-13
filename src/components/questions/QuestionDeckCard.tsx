@@ -79,6 +79,9 @@ const useNoAnswerVoice = (): ReturnType<typeof useVoiceAnswers> => ({
   keepRecording: () => undefined, confirmDiscard: async () => undefined,
 });
 
+// How long the review card's result line stays up before the card is let go.
+const RESULT_HOLD_MS = 1500;
+
 export default function QuestionDeckCard(props: CardProps) {
   // Distinct hosts keep the voice hook lifecycle entirely out of the embedded card.
   return props.embedded ? <EmbeddedDeck {...props} /> : <OverlayDeck {...props} />;
@@ -170,9 +173,12 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(true);
+  // The review result line's hold: let go at once when this card goes away.
+  const resultHold = useRef<{ timer: ReturnType<typeof setTimeout>; release: () => void } | null>(null);
   useEffect(() => () => {
     mounted.current = false;
     if (toastTimer.current) clearTimeout(toastTimer.current);
+    if (resultHold.current) { clearTimeout(resultHold.current.timer); resultHold.current.release(); }
   }, []);
 
   const showToast = useCallback((message: string) => {
@@ -225,7 +231,8 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
 
   // `only` is the answer of the current typed card, sent alone.
   // Resolves true when everything it sent was stored.
-  const submit = async (skip = false, only?: MobileQuestionAnswer): Promise<boolean> => {
+  // `afterStored` runs once the answers are stored and before the card is let go: the review's result line stays up through it.
+  const submit = async (skip = false, only?: MobileQuestionAnswer, afterStored?: () => Promise<void>): Promise<boolean> => {
     if (sending || sendingRef.current || (skip || only ? !current?.questionId || current.locked || current.action.kind !== 'durable' : sendCount === 0)) return false;
     const selectedKeys = (skip || only) && current ? new Set([current.key]) : sendable;
     sendingRef.current = true;
@@ -266,7 +273,9 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
         clean: result.failed.length === 0 && result.legacyFailed.length === 0,
         firstFailedKey: firstFailed?.key ?? null,
       });
-      return result.failed.length === 0 && result.legacyFailed.length === 0;
+      const clean = result.failed.length === 0 && result.legacyFailed.length === 0;
+      if (clean && afterStored) await afterStored();
+      return clean;
     } finally {
       sendingRef.current = false;
       if (embedded || mounted.current) {
@@ -300,8 +309,11 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
   // Typed card plumbing for the current page: Later (snooze), the review's answer in flight and its Design hand-off.
   const [snoozing, setSnoozing] = useState<string[]>([]);
   const [laterFailure, setLaterFailure] = useState<{ key: string; message: string } | null>(null);
-  const [reviewAnswered, setReviewAnswered] = useState<{ key: string; kind: 'approve' | 'feedback'; phase: 'sending' | 'sent' } | null>(null);
+  const [reviewAnswered, setReviewAnswered] = useState<{ key: string; kind: 'approve' | 'feedback'; phase: 'sending' | 'sent'; queued?: boolean } | null>(null);
   const snoozingRef = useRef(new Set<string>());
+  const connected = usePentacleStreamSelector((state) => state.connected);
+  const connectedRef = useRef(connected);
+  connectedRef.current = connected;
   // Tracked by question: a snooze left running on one card never locks, or reports its error on, another.
   const laterBusy = !!current && snoozing.includes(current.key);
   const laterError = laterFailure && current && laterFailure.key === current.key ? laterFailure.message : '';
@@ -326,10 +338,16 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
     if (!current) return;
     const key = current.key;
     if (kind) setReviewAnswered({ key, kind, phase: 'sending' });
-    const stored = await submit(false, answer);
-    if (!kind || !(mounted.current || embedded)) return;
-    // A stored answer reads as sent; a failed one gives the controls back.
-    setReviewAnswered(stored ? { key, kind, phase: 'sent' } : null);
+    const stored = await submit(false, answer, kind ? async () => {
+      if (!(mounted.current || embedded)) return;
+      // Offline, the answer is in the outbox: it is stored, but nobody has been told yet.
+      setReviewAnswered({ key, kind, phase: 'sent', queued: connectedRef.current === false });
+      await new Promise<void>((resolve) => {
+        resultHold.current = { timer: setTimeout(() => { resultHold.current = null; resolve(); }, RESULT_HOLD_MS), release: resolve };
+      });
+    } : undefined);
+    // A failed send gives the controls back.
+    if (kind && !stored && (mounted.current || embedded)) setReviewAnswered(null);
   };
   const refreshCurrent = async () => {
     if (!current) return undefined;
@@ -495,6 +513,7 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
                   openDesign: (target) => router.push(designDashboardHref(target)),
                   refreshCurrent,
                   source: sourceText,
+                  queued: reviewAnswered?.key === current.key && !!reviewAnswered.queued,
                   result: reviewAnswered?.key !== current.key ? null : reviewAnswered.phase === 'sending' ? 'sending' : reviewAnswered.kind === 'approve' ? 'approved' : 'feedback',
                 }}
                 testPrefix="questions"

@@ -82,6 +82,7 @@ function Stepper({ label, value, onStep, testID }: { label: string; value: strin
 // "Or do it later" on an action card: choosing a time snoozes the question and sends nothing else.
 export default function LaterChips({ state, accent, disabled, testPrefix }: { state: LaterState; accent: string; disabled?: boolean; testPrefix: string }) {
   const [picking, setPicking] = useState(false);
+  const [, redraw] = useState(0);
   const now = state.now();
   const off = disabled || state.busy;
   return (
@@ -91,7 +92,11 @@ export default function LaterChips({ state, accent, disabled, testPrefix }: { st
         {laterChips(now).map((chip) => (
           <Pressable key={chip.id} testID={`${testPrefix}-later-${chip.id}`} accessibilityRole="button" disabled={off}
             // The time is taken when the chip is pressed: the card may have been on screen for a while.
-            onPress={() => state.onChoose((laterChips(state.now()).find((item) => item.id === chip.id) ?? chip).at)} style={[styles.chip, off && styles.off]}>
+            onPress={() => {
+              const current = laterChips(state.now()).find((item) => item.id === chip.id);
+              // A preset that no longer exists (Tonight after 8 PM) snoozes nothing; the chips are drawn again.
+              if (current) state.onChoose(current.at); else redraw((count) => count + 1);
+            }} style={[styles.chip, off && styles.off]}>
             <Text style={styles.chipText}>{chip.label}</Text>
           </Pressable>
         ))}

@@ -29,6 +29,8 @@ export type ReviewCardProps = {
   source: string;
   // Set once the card was answered and is still on screen; 'sending' until the answer is stored.
   result: 'approved' | 'feedback' | 'sending' | null;
+  // The answer is stored on this phone but not yet delivered (offline): the result line says so.
+  queued?: boolean;
   dictation?: Dictation;
 };
 
@@ -147,7 +149,7 @@ export default function ReviewCard(props: ReviewCardProps) {
           <CheckIcon color={accent} />
           <View style={styles.resultCopy}>
             <Text style={styles.resultTitle}>{result === 'sending' ? 'Sending…' : result === 'approved' ? 'Approved' : 'Feedback sent'}</Text>
-            {result === 'sending' ? null : <Text style={styles.resultText}>{`${source} has been told.`}</Text>}
+            {result === 'sending' ? null : <Text style={styles.resultText}>{props.queued ? `${source} will be told when you are back online.` : `${source} has been told.`}</Text>}
           </View>
         </View>
       ) : writing ? (

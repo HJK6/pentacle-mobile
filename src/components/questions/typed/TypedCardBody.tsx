@@ -9,7 +9,7 @@ import TypedOptions from './TypedOptions';
 import ReviewCard, { type ReviewCardProps } from './ReviewCard';
 import LaterChips, { type LaterState } from './LaterChips';
 import {
-  introBody, optionAnswer, ownFieldPlaceholder, typedCardOf, typedOptions, typedSelection,
+  introBody, optionAnswer, ownFieldPlaceholder, primaryOption, typedCardOf, typedOptions, typedSelection,
 } from './typedAnswer';
 import type { MobileQuestionAnswer } from '../../MobileQuestions';
 
@@ -59,9 +59,9 @@ export default function TypedCardBody(props: TypedCardBodyProps) {
         </>
       ) : null}
       {card.kind === 'action' && !card.input ? <LaterChips state={later} accent={accent} disabled={disabled} testPrefix={testPrefix} /> : null}
-      {/* Without a code the first option is the footer's primary. The others, and the first once an own answer is typed, are chips. */}
+      {/* Without a code the recommended option (else the first) is the footer's primary. The others, and that one once an own answer is typed, are chips. */}
       {card.kind === 'action' && !card.input
-        ? <OptionChips options={draft.note.trim() ? options : options.slice(1)} question={question} draft={draft} disabled={disabled} withNote onSendAnswer={onSendAnswer} testPrefix={testPrefix} />
+        ? <OptionChips options={draft.note.trim() ? options : options.filter((option) => option.index !== primaryOption(question)?.index)} question={question} draft={draft} disabled={disabled} withNote onSendAnswer={onSendAnswer} testPrefix={testPrefix} />
         : null}
       <CardBlocks blocks={card.blocks_after} accent={accent} heading={card.kind === 'decision'} testPrefix={`${testPrefix}-after`} />
       {placeholder ? (
