@@ -56,7 +56,9 @@ jest.mock('../modules/pentacle-message-text', () => {
       fontFamily: run.fontFamily, color: run.color, fontSize: run.fontSize,
       fontStyle: run.italic ? 'italic' : 'normal', backgroundColor: run.backgroundColor,
       textAlign: run.alignment, lineHeight: run.lineHeight,
-    } }, run.text))) };
+    } }, run.text))),
+    // The transcript selection host lays out its children only; extended selection is native.
+    selectionHostView: () => ({ children, ...props }: any) => React.createElement(require('react-native').View, props, children) };
 });
 
 // Documents writes are part of the send boundary. Model the native filesystem,

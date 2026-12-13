@@ -24,9 +24,24 @@ export type MessageTextNativeProps = ViewProps & {
   runs: MessageTextRun[];
   contentIdentity: string;
   textIdentifier: string;
+  // Order of a block inside the transcript selection host (spec rule 2); absent outside it.
+  selectionRowId?: string;
+  selectionRowPosition?: number;
+  selectionBlockPosition?: number;
   onContentSize: (event: NativeSyntheticEvent<{ height: number; width: number; naturalWidth: number; contentIdentity: string }>) => void;
   onLinkPress: (event: NativeSyntheticEvent<{ href: string }>) => void;
   onSelectionChange: (event: NativeSyntheticEvent<{ start: number; end: number; length: number }>) => void;
   onFontError: (event: NativeSyntheticEvent<{ fontFamily: string }>) => void;
 };
 export default requireNativeViewManager('PentacleMessageText') as ComponentType<MessageTextNativeProps>;
+
+// The native host around the transcript list. Resolved on first use, so loading this module
+// never needs the view before the native side declares it.
+export type SelectionHostNativeProps = ViewProps & {
+  onExtendedSelection?: (event: NativeSyntheticEvent<Record<string, unknown>>) => void;
+};
+let selectionHost: ComponentType<SelectionHostNativeProps> | undefined;
+export function selectionHostView(): ComponentType<SelectionHostNativeProps> {
+  selectionHost ??= requireNativeViewManager('PentacleMessageText', 'SelectionHostView') as ComponentType<SelectionHostNativeProps>;
+  return selectionHost;
+}

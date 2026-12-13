@@ -158,7 +158,7 @@ import {
   type DurableQuestionItemModel,
 } from '../../../src/services/agentQuestionNotifications';
 import { handleChatCopy, type ChatCopyKind } from '../../../src/utils/chatCopy';
-import MessageSelectableText, { MessageTextRow, messageTextRuns, proseGroupRuns } from '../../../src/components/MessageSelectableText';
+import MessageSelectableText, { MessageSelectionOrder, MessageTextRow, messageTextRuns, proseGroupRuns } from '../../../src/components/MessageSelectableText';
 import type { MessageTextRun } from '../../../modules/pentacle-message-text';
 import CredentialRetry from '../../../src/components/CredentialRetry';
 import {
@@ -2597,7 +2597,7 @@ export function SessionScreen(props: SessionScreenProps) {
   const openDesign = useCallback((target?: DesignTarget) => {
     router.push(designDashboardHref(target));
   }, [router]);
-  const renderTranscriptItem = useCallback(({ item }: { item: PentacleTranscriptItem }) => (
+  const renderTranscriptItem = useCallback(({ item, index }: { item: PentacleTranscriptItem; index: number }) => (
 	    <View style={[styles.machineGroup, harnessExpandedRowId === item.id && styles.harnessExpandedRow]}>
       {item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{item.timestampLabel}</Text> : null}
       <TranscriptRowWithFetchedAttachments
@@ -2619,6 +2619,7 @@ export function SessionScreen(props: SessionScreenProps) {
           try { await actions.sendQueuedNow(streamId, id); } catch { /* the row stays Queued */ }
         }}
         directChild={directChildForTranscript(item)}
+        selectionRowPosition={transcriptData.length - 1 - index}
         onOpenDirectChildThread={(child) => setAgentThreadTarget({
           parentStreamId: streamId,
           parentGeneration: session?.session_generation ?? null,
@@ -2626,7 +2627,7 @@ export function SessionScreen(props: SessionScreenProps) {
         })}
       />
     </View>
-	  ), [openImageViewer, openDesign, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, session?.session_generation, showTurnDuration, streamId, actions, sendNowVersion]);
+	  ), [openImageViewer, openDesign, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, session?.session_generation, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length]);
   const loadedEarlierRemaining = detail?.remainingCount || 0;
   const loadEarlierAvailable = loadedEarlierRemaining > 0 || hasOlderHistoryPage;
   useEffect(() => {
@@ -4187,6 +4188,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   onSendNow,
   directChild,
   onOpenDirectChildThread,
+  selectionRowPosition,
 }: {
   item: PentacleTranscriptItem;
   chrome: HostChrome;
@@ -4211,8 +4213,14 @@ export const TranscriptRow = memo(function TranscriptRow({
   onSendNow?: (optimisticId: string) => void;
   directChild?: ChildAgent | null;
   onOpenDirectChildThread?: (child: ChildAgent) => void;
+  // Position in the transcript counted from the oldest loaded row (spec rule 2).
+  selectionRowPosition?: number;
 }) {
   const voiceState = useVoiceDelivery();
+  const selectionOrder = useMemo(() => selectionRowPosition === undefined ? null : {
+    rowPosition: selectionRowPosition,
+    blockPositions: new Map(rowSelectionBlocks(item).map((block, index) => [block.blockId, index] as const)),
+  }, [item, selectionRowPosition]);
   const voiceTake = voiceState.takes.find(t => `voice:${t.recordingId}` === item.id);
   const rowKind = transcriptRowKind(item, showTurnDuration);
   const hidesTurnDuration = rowKind === 'hidden';
@@ -4348,9 +4356,11 @@ export const TranscriptRow = memo(function TranscriptRow({
               contentStyle={styles.userBubbleContent}
             >
               <MessageTextRow.Provider value={item.id}>
-                {answer
-                  ? <AnswerBubble answer={answer} />
-                  : <MessageSelectableText shrinkToFit style={styles.userText} blockId="user-body">{item.text}</MessageSelectableText>}
+                <MessageSelectionOrder.Provider value={selectionOrder}>
+                  {answer
+                    ? <AnswerBubble answer={answer} />
+                    : <MessageSelectableText shrinkToFit style={styles.userText} blockId="user-body">{item.text}</MessageSelectableText>}
+                </MessageSelectionOrder.Provider>
               </MessageTextRow.Provider>
             </Bevel>
           </MessageBodyContainer>
@@ -4580,6 +4590,7 @@ export const TranscriptRow = memo(function TranscriptRow({
         delayLongPress={350}
       >
         <MessageTextRow.Provider value={item.id}>
+        <MessageSelectionOrder.Provider value={selectionOrder}>
         {/* iOS draws consecutive prose of the row in one native view, so a selection can cross blocks. */}
         {Platform.OS === 'ios' ? assistantRenderUnits(item.text).map((unit) => {
           if (unit.type === 'prose') return <ProseGroupText key={unit.blockId} blocks={unit.blocks} blockId={unit.blockId} />;
@@ -4600,6 +4611,7 @@ export const TranscriptRow = memo(function TranscriptRow({
             />
           );
         })}
+        </MessageSelectionOrder.Provider>
         </MessageTextRow.Provider>
       </MessageBodyContainer>
     </Animated.View>
@@ -6152,6 +6164,11 @@ function mdSelectionBlocks(block: RenderableMdBlock, key: string): Omit<RowSelec
       return fallbackText ? [{ blockId: key, text: fallbackText }] : [];
     }
   }
+}
+
+// Selection rows of the transcript, oldest loaded row first (the list's data is newest first).
+export function transcriptSelectionRows(newestFirst: PentacleTranscriptItem[]): { rowId: string; blocks: RowSelectionBlock[] }[] {
+  return [...newestFirst].reverse().map((item) => ({ rowId: item.id, blocks: rowSelectionBlocks(item) }));
 }
 
 export function rowSelectionBlocks(item: PentacleTranscriptItem): RowSelectionBlock[] {

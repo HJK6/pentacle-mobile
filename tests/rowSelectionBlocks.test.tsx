@@ -2,13 +2,15 @@
 // and the plain text a copy of an extended selection gives.
 import React from 'react';
 import { render } from '@testing-library/react-native';
+import { Platform, Text, View } from 'react-native';
 import { buildPentacleQuestionAnswerText } from 'pentacle-chat-core';
 
-import { rowSelectionBlocks, TranscriptRow, transcriptRowKind } from '../app/pentacle/session/[streamId]';
+import { rowSelectionBlocks, TranscriptRow, transcriptRowKind, transcriptSelectionRows } from '../app/pentacle/session/[streamId]';
+import { TranscriptSelectionHost } from '../src/components/MessageSelectableText';
 import { composeSelectionCopy, type SelectionRow } from '../src/utils/selectionCopyText';
 
 // The UIKit boundary as a host component, so the mounted native text views can be read.
-jest.mock('../modules/pentacle-message-text', () => ({ __esModule: true, default: 'MessageTextNativeBoundary' }));
+jest.mock('../modules/pentacle-message-text', () => ({ __esModule: true, default: 'MessageTextNativeBoundary', selectionHostView: () => 'SelectionHostBoundary' }));
 jest.mock('pentacle-chat-core', () => {
   const actual = jest.requireActual('pentacle-chat-core');
   const paragraph = (value: string) => ({ type: 'paragraph', children: [{ type: 'text', value }] });
@@ -144,5 +146,51 @@ describe('composeSelectionCopy', () => {
   test('an unknown end or an empty range gives nothing', () => {
     expect(composeSelectionCopy(rows, at('gone', 'user-body', 0), at('a', 'p', 5))).toBeNull();
     expect(composeSelectionCopy(rows, at('u', 'user-body', 4), at('u', 'user-body', 4))).toBeNull();
+  });
+});
+
+describe('order of mounted blocks (rule 2)', () => {
+  const order = (item: any, selectionRowPosition?: number) => render(<TranscriptRow item={item} chrome={chrome} selectionRowPosition={selectionRowPosition} />)
+    .UNSAFE_queryAllByType('MessageTextNativeBoundary' as any)
+    .map(node => [String(node.props.contentIdentity).slice(item.id.length + 1), node.props.selectionRowId, node.props.selectionRowPosition, node.props.selectionBlockPosition]);
+
+  test('each block view gets its row id, row position and block position', () => {
+    const blocks = rowSelectionBlocks(assistant(RICH));
+    expect(order(assistant(RICH), 5)).toEqual(blocks.map((block, index) => [block.blockId, '8', 5, index]));
+    expect(order(user('Ruby question ends with orchid words'), 0)).toEqual([['user-body', '7', 0, 0]]);
+  });
+
+  test('views that are not blocks, and rows without a position, carry no order', () => {
+    // The answer bubble's native text views have no block id.
+    const answer = order(user(ANSWER), 3);
+    expect(answer.length).toBeGreaterThan(0);
+    expect(answer.every(([, rowId, rowPosition, blockPosition]) => rowId === undefined && rowPosition === undefined && blockPosition === undefined)).toBe(true);
+    expect(order(assistant(RICH)).every(([, rowId, rowPosition, blockPosition]) => rowId === undefined && rowPosition === undefined && blockPosition === undefined)).toBe(true);
+  });
+
+  test('selection rows run oldest first while the list data runs newest first', () => {
+    const rows = transcriptSelectionRows([assistant(RICH), user('Ruby question ends with orchid words')]);
+    expect(rows.map(row => row.rowId)).toEqual(['7', '8']);
+    expect(rows[1].blocks).toEqual(rowSelectionBlocks(assistant(RICH)));
+  });
+});
+
+describe('transcript selection host', () => {
+  test('on iOS the native host wraps its children with the given style', () => {
+    const view = render(<TranscriptSelectionHost style={{ flex: 1 }}><Text>row</Text></TranscriptSelectionHost>);
+    const host = view.UNSAFE_getByType('SelectionHostBoundary' as any);
+    expect(host.props.style).toEqual({ flex: 1 });
+    expect(view.getByText('row')).toBeTruthy();
+  });
+
+  test.each(['android', 'web'] as const)('on %s it is a plain View', (os) => {
+    const platform = jest.replaceProperty(Platform, 'OS', os);
+    try {
+      const view = render(<TranscriptSelectionHost style={{ flex: 1 }}><Text>row</Text></TranscriptSelectionHost>);
+      expect(view.UNSAFE_queryAllByType('SelectionHostBoundary' as any)).toHaveLength(0);
+      expect(view.UNSAFE_getAllByType(View)[0].props.style).toEqual({ flex: 1 });
+    } finally {
+      platform.restore();
+    }
   });
 });
