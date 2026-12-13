@@ -41,6 +41,9 @@ final class MessageTextView: ExpoView, UITextViewDelegate {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window != nil { SelectionHostView.registry.add(self) } else { SelectionHostView.registry.remove(self) }
+    // A returning row may still draw a selection cleared while it was detached; the host's
+    // per-frame refresh draws it again while it is selected.
+    if window != nil { setExtendedHighlight(nil) }
   }
 
   var host: SelectionHostView? {
