@@ -158,7 +158,8 @@ import {
   type DurableQuestionItemModel,
 } from '../../../src/services/agentQuestionNotifications';
 import { handleChatCopy, type ChatCopyKind } from '../../../src/utils/chatCopy';
-import MessageSelectableText, { MessageSelectionOrder, MessageTextRow, messageTextRuns, proseGroupRuns } from '../../../src/components/MessageSelectableText';
+import MessageSelectableText, { MessageSelectionOrder, MessageTextRow, TranscriptSelectionHost, messageTextRuns, proseGroupRuns } from '../../../src/components/MessageSelectableText';
+import { useTranscriptExtendedSelection } from '../../../src/hooks/useTranscriptExtendedSelection';
 import type { MessageTextRun } from '../../../modules/pentacle-message-text';
 import CredentialRetry from '../../../src/components/CredentialRetry';
 import {
@@ -2142,6 +2143,8 @@ export function SessionScreen(props: SessionScreenProps) {
     [authoritativeQuestionAnswerProjections, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
       questionAnswerProjections, questionEventTimestamps, voiceState, streamId],
   );
+  const selectionRows = useMemo(() => transcriptSelectionRows(transcriptData), [transcriptData]);
+  const extendedSelection = useTranscriptExtendedSelection(selectionRows);
   const openImageViewer = useCallback((rowId: string, attachmentIndex: number) => {
     setViewerGallery(createImageGallery(transcriptData, rowId, attachmentIndex));
   }, [transcriptData]);
@@ -3390,6 +3393,7 @@ export function SessionScreen(props: SessionScreenProps) {
   };
   const handleComposerFocus = () => {
     probeFocusedLiveness('tap');
+    extendedSelection.clear();
   };
   const currentTitle = title || session.session_name;
   const assistantRole = getAssistantRole();
@@ -3639,6 +3643,12 @@ export function SessionScreen(props: SessionScreenProps) {
       <View style={styles.screenContent}>
         <View style={styles.sessionBody}>
           {shouldRenderTranscript || (streamId === ASSISTANT_STREAM_ID && bottomItem && emptyStateVisible) ? (
+            <TranscriptSelectionHost
+              style={styles.transcript}
+              clearRequest={extendedSelection.clearRequest}
+              onExtendedSelection={extendedSelection.onExtendedSelection}
+              onExtendedSelectionCopy={extendedSelection.onExtendedSelectionCopy}
+            >
             <FlatList
               ref={transcriptRef}
               testID="transcript-list"
@@ -3731,6 +3741,7 @@ export function SessionScreen(props: SessionScreenProps) {
               windowSize={3}
               removeClippedSubviews
             />
+            </TranscriptSelectionHost>
           ) : chatOpenLoadState.shell === 'preview' && shellSlice.preview ? (
             <View
               key={shellSlice.preview.key}

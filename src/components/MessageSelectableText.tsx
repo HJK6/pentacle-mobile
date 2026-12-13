@@ -111,12 +111,13 @@ export function estimatedRunsHeight(runs: MessageTextRun[]): number {
 }
 
 // The transcript's selection host on iOS, a plain View elsewhere.
-export function TranscriptSelectionHost({ style, children, onExtendedSelection }: {
-  style?: StyleProp<ViewStyle>; children?: React.ReactNode; onExtendedSelection?: SelectionHostNativeProps['onExtendedSelection'];
+export function TranscriptSelectionHost({ style, children, clearRequest, onExtendedSelection, onExtendedSelectionCopy }: Pick<SelectionHostNativeProps, 'clearRequest' | 'onExtendedSelection' | 'onExtendedSelectionCopy'> & {
+  style?: StyleProp<ViewStyle>; children?: React.ReactNode;
 }) {
   if (Platform.OS !== 'ios') return <View style={style}>{children}</View>;
   const Host = (require('../../modules/pentacle-message-text') as typeof import('../../modules/pentacle-message-text')).selectionHostView();
-  return <Host style={style} testID="transcript-selection-host" onExtendedSelection={onExtendedSelection}>{children}</Host>;
+  return <Host style={style} testID="transcript-selection-host" clearRequest={clearRequest}
+    onExtendedSelection={onExtendedSelection} onExtendedSelectionCopy={onExtendedSelectionCopy}>{children}</Host>;
 }
 
 let nativeView: React.ComponentType<MessageTextNativeProps> | undefined;

@@ -8,7 +8,12 @@ final class MessageTextView: ExpoView, UITextViewDelegate {
   let onLinkPress = EventDispatcher()
   let onSelectionChange = EventDispatcher()
   let onFontError = EventDispatcher()
-  private var contentIdentity = ""
+  private(set) var contentIdentity = ""
+  // Order of this block in the transcript selection host (spec rule 2); nil outside it.
+  var selectionRowId: String?
+  var selectionRowPosition: Int?
+  var selectionBlockPosition: Int?
+  private let highlightLayer = CAShapeLayer()
   private var lastMeasurement = CGSize.zero
   private var applyingContent = false
   private var lastRange = NSRange(location: NSNotFound, length: 0)
@@ -26,7 +31,90 @@ final class MessageTextView: ExpoView, UITextViewDelegate {
     textView.adjustsFontForContentSizeCategory = false
     textView.linkTextAttributes = [:]
     textView.delegate = self
+    // The extended selection's highlight, drawn behind the text.
+    highlightLayer.fillColor = UIColor.systemBlue.withAlphaComponent(0.28).cgColor
+    layer.insertSublayer(highlightLayer, at: 0)
     addSubview(textView)
+  }
+
+  // MARK: Selection across messages (UITextInput geometry only; never the layout manager).
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil { SelectionHostView.registry.add(self) } else { SelectionHostView.registry.remove(self) }
+  }
+
+  var host: SelectionHostView? {
+    var view = superview
+    while let current = view {
+      if let host = current as? SelectionHostView { return host }
+      view = current.superview
+    }
+    return nil
+  }
+
+  // The block's identity and order, when it has one: contentIdentity is "<row id>:<block id>".
+  var selectionKey: SelectionKey? {
+    guard let rowId = selectionRowId, let row = selectionRowPosition, let block = selectionBlockPosition,
+          contentIdentity.hasPrefix(rowId + ":") else { return nil }
+    return SelectionKey(rowId: rowId, blockId: String(contentIdentity.dropFirst(rowId.count + 1)), rowPosition: row, blockPosition: block)
+  }
+
+  var textLength: Int { ((textView.text ?? "") as NSString).length }
+
+  private func position(_ offset: Int) -> UITextPosition? {
+    textView.position(from: textView.beginningOfDocument, offset: max(0, min(offset, textLength)))
+  }
+
+  func setExtendedHighlight(_ range: NSRange?) {
+    guard let range, range.length > 0, let from = position(range.location), let to = position(NSMaxRange(range)),
+          let textRange = textView.textRange(from: from, to: to) else {
+      if highlightLayer.path != nil { highlightLayer.path = nil }
+      return
+    }
+    let path = UIBezierPath()
+    for rect in textView.selectionRects(for: textRange) where rect.rect.width > 0 && rect.rect.height > 0 {
+      path.append(UIBezierPath(rect: textView.convert(rect.rect, to: self)))
+    }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    highlightLayer.frame = bounds
+    highlightLayer.path = path.cgPath
+    CATransaction.commit()
+  }
+
+  // The caret at an offset in the host's coordinates, or nil when it lies outside the visible rect.
+  func caretRect(at offset: Int, in host: UIView, visible: CGRect) -> CGRect? {
+    guard let position = position(offset) else { return nil }
+    let caret = textView.caretRect(for: position)
+    guard caret.height > 0, !caret.isInfinite, !caret.isNull else { return nil }
+    let converted = textView.convert(caret, to: host)
+    return visible.intersects(converted) ? converted : nil
+  }
+
+  func characterOffset(nearest point: CGPoint, from host: UIView) -> Int? {
+    var local = host.convert(point, to: textView)
+    local.x = max(0, min(local.x, textView.bounds.width - 1))
+    local.y = max(1, min(local.y, textView.bounds.height - 1))
+    guard let position = textView.closestPosition(to: local) else { return nil }
+    return textView.offset(from: textView.beginningOfDocument, to: position)
+  }
+
+  func clearUIKitSelection() {
+    applyingContent = true
+    textView.selectedRange = NSRange(location: 0, length: 0)
+    applyingContent = false
+    lastRange = NSRange(location: NSNotFound, length: 0)
+    textView.resignFirstResponder()
+  }
+
+  // The second start (rule 4): "Select more" first in the system menu of a selection in a transcript block.
+  @available(iOS 16.0, *)
+  func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+    guard let host, selectionKey != nil, range.length > 0 else { return nil }
+    return UIMenu(children: [UIAction(title: "Select more") { [weak self, weak host] _ in
+      guard let self, let host else { return }
+      host.selectMore(from: self)
+    }] + suggestedActions)
   }
 
   func setContentIdentity(_ identity: String) {
@@ -38,6 +126,8 @@ final class MessageTextView: ExpoView, UITextViewDelegate {
     applyingContent = false
     lastRange = NSRange(location: NSNotFound, length: 0)
     lastMeasurement = .zero
+    // The host redraws the highlight for the new identity on its next refresh.
+    highlightLayer.path = nil
     setNeedsLayout()
   }
 
@@ -130,6 +220,8 @@ final class MessageTextView: ExpoView, UITextViewDelegate {
     let range = textView.selectedRange
     guard range.location != NSNotFound, range != lastRange else { return }
     lastRange = range
+    // A new UIKit selection clears an extended selection (rule 7).
+    if range.length > 0, let host, host.isExtended, !host.isTakingOver { host.clear() }
     onSelectionChange(["start": range.location, "end": NSMaxRange(range), "length": range.length])
   }
 
