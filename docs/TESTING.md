@@ -280,17 +280,25 @@ in [storage generation recovery](storage-generation-recovery.md).
 
 ## Native message text selection
 
-iOS message text uses UIKit selection within each existing contiguous text block.
-A word can expand across wrapped lines within that block. Selection does not span
-separate paragraphs, table cells, controls or attachments. Android/web keep the
-existing text renderer. Peer-agent and independent code-copy actions keep their
-existing behavior.
+iOS message text uses UIKit selection within one native text view. In an assistant
+row, consecutive paragraphs, headings and list items, across the row's blank-line
+chunks, form one prose group drawn by one view (`assistantRenderUnits` and
+`assistantProseRuns` in the session screen, `proseGroupRuns` in
+`MessageSelectableText`), so a selection can be dragged across them. Blocks are
+joined by a newline and a list item starts with its shown marker and a tab, so
+UIKit's own Copy gives that text. Block spacing, the list indent and the tab stop
+are paragraph attributes set from the same styles as the per-block layout. A
+code block, preformatted block, table, divider, block quote, edit or command card
+ends a group. Selection does not span those, table cells, controls, attachments
+or two messages. A selection whose text is unchanged survives appended text.
+Android/web keep the existing per-block renderer. Peer-agent and independent
+code-copy actions keep their existing behavior.
 
 Start with the rendered-row and component regressions:
 
 ```sh
 npm test -- --runTestsByPath tests/app/pentacle/session.test.tsx --runInBand -t 'message text long press'
-npm test -- --runTestsByPath tests/messageSelectableText.test.tsx tests/assistantMarkdown.test.tsx tests/sessionScreenCopy.test.ts tests/composerLayout.test.tsx tests/composerNonBlocking.test.tsx --runInBand
+npm test -- --runTestsByPath tests/messageSelectableText.test.tsx tests/messageProseGroups.test.tsx tests/harnessSelectionAppend.test.ts tests/assistantMarkdown.test.tsx tests/sessionScreenCopy.test.ts tests/composerLayout.test.tsx tests/composerNonBlocking.test.tsx --runInBand
 ```
 
 The shared Jest mock replaces only the UIKit boundary. It cannot prove native
@@ -303,7 +311,9 @@ unchanged-product baseline and candidate. Build with
 `EXPO_PUBLIC_SCREENSHOT_HARNESS=1`,
 `EXPO_PUBLIC_SCREENSHOT_HARNESS_DEFAULT=session:text_selection`,
 `EXPO_PUBLIC_DISABLE_BIOMETRIC_LOCK=1` and `EXPO_PUBLIC_HARNESS=1`; the last flag
-installs the existing native telemetry sink for range evidence. These flags belong
+installs the existing native telemetry sink for range evidence. The session screen also
+needs a synthetic placeholder `EXPO_PUBLIC_HARNESS_TOKEN` (never a real credential);
+without one it shows the access-unavailable screen instead of the fixture. These flags belong
 only to the isolated fixture build. No live token, Send or provider call is used.
 The fixture link uses one owned loopback receiver at `127.0.0.1:17889`; an occupied
 port refuses instead of reusing another service.
@@ -313,7 +323,12 @@ explicit `IDB_COMPANION`, inherit the owner's
 `PENTACLE_REPORT_VIEWER_INPUT_CONTEXT` and `SIM_QUEUE_OWNER_VERIFIED_PID`.
 The existing context binds device set, UDID, owner PID, companion PID/kernel birth
 and socket; every idb invocation receives that exact socket. It must already be
-Booted and return a real AX tree. No discovery, boot, reset, companion launch or
+Booted and return a real AX tree. The owner confirms the system "Open in" sheet for the
+`pentacle://` scheme once before the runner starts, since `simctl openurl` raises
+it on a fresh simulator. Some simulators expose plain native text only as per-line
+`StaticText` without the view identifier; the runner then matches text by line and
+transcript side and takes the view's identity from the native selection event.
+idb receives whole-point coordinates. No discovery, boot, reset, companion launch or
 foreign cleanup occurs in this runner. The owner supplies `F2_ARTIFACT_MANIFEST`,
 a JSON file binding `source_sha`, `fixture_sha256`, `config_sha256`,
 `app_binary_sha256` and `embedded_bundle_sha256` from the exact built/installed app.
@@ -323,13 +338,44 @@ IDB_COMPANION="$F2_IDB_COMPANION" python3 test/e2e/message_text_selection.py   -
 ```
 
 Use `--baseline` for unchanged product plus the identical fixture/harness delta:
-expected exit 1, `PRODUCT_FAIL`, with both roles' whole-message copy or missing
-word range. Candidate exit 0 requires exact `silver`, then `silver amber`, Unicode
-UTF-16 and multiline subranges, two native handles, link routing/linked selection,
-scrolling, attachment viewing and a retained unsent draft. Apple Vision locates
-words in real screenshots; coordinates use the actual AX/screenshot scale, and
+expected exit 1, `PRODUCT_FAIL` (`baseline_cross_block_selection_stops_at_block`),
+with a clipboard holding none of the bullet text after a drag from a paragraph into
+the list below it. It also records the streaming step and the block-look captures.
+Candidate exit 0 requires exact `silver`, then `silver amber`, Unicode
+UTF-16 and multiline subranges, two native handles, the cross-block copy (paragraph
+into the second bullet, exact text with newlines, markers and tabs, one native
+view), a selection kept while the harness appends to its row (the screenshot
+harness appends once a selection is made in that row; no socket), the block-look
+captures in Cosmic, Dark and Light, link routing/linked selection, scrolling,
+attachment viewing and a retained unsent draft. Two known failures are reported in
+`result.json` `known_failures` and do not stop the run, each only for its observed
+cause; any other outcome of those steps fails:
+
+- On the iOS 27.0 and 26.5 simulators a long press on the word inside the link
+  selects nothing, on main as well
+  (`spec_pentacle_mobile__link_long_press_selection_simulator_2026_12`).
+- The code-scroll step's fixture row is a plain ASSIST event, whose fenced code is
+  shown as `[code hidden]`, so `END_CODE_MARKER` is never on screen
+  (`spec_pentacle_mobile__selection_journey_code_fixture_hidden_2026_12`).
+
+Compare the block-look captures of a baseline and a candidate run (source only):
+
+```sh
+python3 test/e2e/message_text_selection.py --compare-looks /baseline/look.json /candidate/look.json /absolute/new/look-compare.json
+```
+
+Apple Vision recognises one anchor word per block; the top of the AX line frame
+holding that word is its vertical position (recognised boxes alone jitter by up to
+2.4 points between themes on an identical layout). Each gap between consecutive
+blocks must be within 1 point, except the gap after an ordered item whose marker
+wrapped onto a second line in the baseline (today's 14-point column wraps the
+period of `1.`; the prose group keeps it on one line). Each list marker's ink, left
+and top relative to its line, must be within 2.5 points (it now sits on the text
+baseline), and item text and the wrapped line's start within 1 point, read from the
+pixels with ffmpeg. The captures are kept for a visual review of fonts, colours,
+markers and the hanging indent. Coordinates use the actual AX/screenshot scale, and
 idb performs every press/handle drag. No selection or copy is set programmatically.
-Python, Node, Swift/Vision, idb, simctl and ffprobe must be installed before entry.
+Python, Node, Swift/Vision, idb, simctl, ffprobe and ffmpeg must be installed before entry.
 
 `--preflight-only` performs no fixture/clipboard/gesture mutation. With
 `IDB_COMPANION` omitted it must exit 2 as `HARNESS_ERROR` before any native command;

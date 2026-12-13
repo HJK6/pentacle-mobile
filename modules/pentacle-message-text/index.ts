@@ -13,6 +13,12 @@ export type MessageTextRun = {
   underline: boolean;
   href?: string;
   alignment: string;
+  // Paragraph attributes in points; absent means 0 (and no tab stop).
+  spacingBefore?: number;
+  spacingAfter?: number;
+  firstLineHeadIndent?: number;
+  headIndent?: number;
+  tabStop?: number;
 };
 export type MessageTextNativeProps = ViewProps & {
   runs: MessageTextRun[];

@@ -158,7 +158,8 @@ import {
   type DurableQuestionItemModel,
 } from '../../../src/services/agentQuestionNotifications';
 import { handleChatCopy, type ChatCopyKind } from '../../../src/utils/chatCopy';
-import MessageSelectableText, { MessageTextRow } from '../../../src/components/MessageSelectableText';
+import MessageSelectableText, { MessageTextRow, proseGroupRuns } from '../../../src/components/MessageSelectableText';
+import type { MessageTextRun } from '../../../modules/pentacle-message-text';
 import CredentialRetry from '../../../src/components/CredentialRetry';
 import {
   mobileQuestionItems,
@@ -4556,28 +4557,15 @@ export const TranscriptRow = memo(function TranscriptRow({
         delayLongPress={350}
       >
         <MessageTextRow.Provider value={item.id}>
-        {blocks.map((block, index) => {
-          if (block.type === 'edit') {
-            return (
-              <FileActionCard
-                key={`${item.id}-edit-${index}`}
-                title={block.title}
-                meta={block.meta}
-                body={block.body}
-                chrome={chrome}
-                rowId={item.id}
-                blockId={`edit-${index}`}
-                onCopy={onCopy}
-              />
-            );
-          }
-          if (block.type === 'command') {
-            return (
-              <View key={`${item.id}-cmd-${index}`} style={[styles.commandCard, { backgroundColor: chrome.surface, borderColor: chrome.border }]}>
-                <MessageSelectableText style={[styles.commandTitle, { color: chrome.accent }]}>{block.command}</MessageSelectableText>
-                {block.output ? <MessageSelectableText style={styles.commandOutput}>{block.output}</MessageSelectableText> : null}
-              </View>
-            );
+        {/* iOS draws consecutive prose of the row in one native view, so a selection can cross blocks. */}
+        {Platform.OS === 'ios' ? assistantRenderUnits(item.text).map((unit) => {
+          if (unit.type === 'prose') return <ProseGroupText key={unit.blockId} blocks={unit.blocks} blockId={unit.blockId} />;
+          if (unit.type === 'text-block') return renderTextBlockBreaker(unit.block, unit.index, unit.prefix, unit.key);
+          if (unit.type === 'md-block') return renderMdBlock(unit.block, unit.key);
+          return renderAssistantCard(unit.block, unit.chunk, item.id, chrome, onCopy);
+        }) : blocks.map((block, index) => {
+          if (block.type === 'edit' || block.type === 'command') {
+            return renderAssistantCard(block, index, item.id, chrome, onCopy);
           }
           return (
             <FormattedAssistantText
@@ -4594,6 +4582,35 @@ export const TranscriptRow = memo(function TranscriptRow({
     </Animated.View>
   );
 });
+
+function renderAssistantCard(
+  block: Extract<AssistantBlock, { type: 'edit' | 'command' }>,
+  index: number,
+  rowId: string,
+  chrome: HostChrome,
+  onCopy?: CopyHandler,
+) {
+  if (block.type === 'edit') {
+    return (
+      <FileActionCard
+        key={`${rowId}-edit-${index}`}
+        title={block.title}
+        meta={block.meta}
+        body={block.body}
+        chrome={chrome}
+        rowId={rowId}
+        blockId={`edit-${index}`}
+        onCopy={onCopy}
+      />
+    );
+  }
+  return (
+    <View key={`${rowId}-cmd-${index}`} style={[styles.commandCard, { backgroundColor: chrome.surface, borderColor: chrome.border }]}>
+      <MessageSelectableText style={[styles.commandTitle, { color: chrome.accent }]}>{block.command}</MessageSelectableText>
+      {block.output ? <MessageSelectableText style={styles.commandOutput}>{block.output}</MessageSelectableText> : null}
+    </View>
+  );
+}
 
 function TranscriptRowWithFetchedAttachments({
   item,
@@ -5865,9 +5882,10 @@ function renderMdBlocks(
   text: string,
   keyPrefix: string,
 ): React.ReactNode[] {
-  return parseMarkdown(text).map((rawBlock: MdBlock, i) => {
-    const block = rawBlock as unknown as RenderableMdBlock;
-    const key = `${keyPrefix}-b${i}`;
+  return parseMarkdown(text).map((rawBlock: MdBlock, i) => renderMdBlock(rawBlock as unknown as RenderableMdBlock, `${keyPrefix}-b${i}`));
+}
+
+function renderMdBlock(block: RenderableMdBlock, key: string): React.ReactNode {
     switch (block.type) {
       case 'heading':
         return (
@@ -5929,7 +5947,6 @@ function renderMdBlocks(
           ) : null;
         }
     }
-  });
 }
 
 export function FormattedAssistantText({
@@ -5967,34 +5984,15 @@ export function FormattedAssistantText({
           );
         }
 
-        if (block.type === 'divider') {
-          return (
-            <View key={`divider-${index}`} style={styles.inlineDividerWrap}>
-              <View style={styles.inlineDividerLine} />
-              <View style={styles.inlineDividerAccent} />
-              <View style={styles.inlineDividerLine} />
-            </View>
-          );
-        }
-
-        if (block.type === 'code') {
-          return (
-            <View key={`code-${index}`} style={styles.codeBlock}>
-              {block.language ? <Text {...NON_SELECTABLE_TEXT} style={styles.codeLabel}>{block.language}</Text> : null}
-              <PreformattedScrollBlock text={block.text} textStyle={styles.codeText} nativeSelection blockId={`${selectionPrefix}:pre-${index}`} />
-            </View>
-          );
+        if (block.type === 'divider' || block.type === 'code') {
+          return renderTextBlockBreaker(block, index, selectionPrefix, `${block.type}-${index}`);
         }
 
         if (block.type === 'paragraph' && isPreformattedText(block.text)) {
           if (parsedBlocksContainTable(block.text)) {
             return <React.Fragment key={`pre-table-${index}`}>{renderMdBlocks(block.text, `${selectionPrefix}:pre-table-${index}`)}</React.Fragment>;
           }
-          return (
-            <View key={`pre-${index}`} style={styles.codeBlock}>
-              <PreformattedScrollBlock text={block.text} textStyle={styles.codeText} nativeSelection blockId={`${selectionPrefix}:pre-${index}`} />
-            </View>
-          );
+          return renderTextBlockBreaker(block, index, selectionPrefix, `pre-${index}`);
         }
 
         // Prose paragraph: render markdown (headings + inline emphasis/code/
@@ -6004,6 +6002,132 @@ export function FormattedAssistantText({
       })}
     </View>
   );
+}
+
+// A divider, a fenced code block or a preformatted paragraph from parseTextBlocks.
+function renderTextBlockBreaker(block: Exclude<FormattedTextBlock, { type: 'list' }>, index: number, selectionPrefix: string, key: string) {
+  if (block.type === 'divider') {
+    return (
+      <View key={key} style={styles.inlineDividerWrap}>
+        <View style={styles.inlineDividerLine} />
+        <View style={styles.inlineDividerAccent} />
+        <View style={styles.inlineDividerLine} />
+      </View>
+    );
+  }
+  return (
+    <View key={key} style={styles.codeBlock}>
+      {block.type === 'code' && block.language ? <Text {...NON_SELECTABLE_TEXT} style={styles.codeLabel}>{block.language}</Text> : null}
+      <PreformattedScrollBlock text={block.text} textStyle={styles.codeText} nativeSelection blockId={`${selectionPrefix}:pre-${index}`} />
+    </View>
+  );
+}
+
+export type AssistantProseBlock =
+  | { kind: 'paragraph'; nodes: MdInline[] }
+  | { kind: 'heading'; nodes: MdInline[]; level: number }
+  | { kind: 'item'; nodes: MdInline[]; marker: string; ordered: boolean; list: string };
+
+export type AssistantRenderUnit =
+  | { type: 'prose'; blockId: string; blocks: AssistantProseBlock[] }
+  | { type: 'edit' | 'command'; chunk: number; block: Extract<AssistantBlock, { type: 'edit' | 'command' }> }
+  | { type: 'text-block'; key: string; index: number; prefix: string; block: Exclude<FormattedTextBlock, { type: 'list' }> }
+  | { type: 'md-block'; key: string; block: RenderableMdBlock };
+
+// Flattens one assistant row across its chunks (parseAssistantBlocks), their blocks
+// (parseTextBlocks) and markdown blocks (parseMarkdown). Consecutive paragraphs,
+// headings and list items form one prose group; every other block ends the group and
+// renders as FormattedAssistantText draws it. A group's id is its first chunk and
+// block, so it stays the same while text is appended.
+export function assistantRenderUnits(text: string): AssistantRenderUnit[] {
+  const units: AssistantRenderUnit[] = [];
+  let group: Extract<AssistantRenderUnit, { type: 'prose' }> | undefined;
+  const prose = (blockId: string, block: AssistantProseBlock) => {
+    if (!group) units.push(group = { type: 'prose', blockId, blocks: [] });
+    group.blocks.push(block);
+  };
+  const other = (unit: AssistantRenderUnit) => {
+    group = undefined;
+    units.push(unit);
+  };
+  parseAssistantBlocks(text).forEach((chunk, chunkIndex) => {
+    if (chunk.type !== 'text') return other({ type: chunk.type, chunk: chunkIndex, block: chunk });
+    const prefix = `text-${chunkIndex}`;
+    const markdown = (source: string, keyPrefix: string, index: number) => {
+      parseMarkdown(source).forEach((rawBlock: MdBlock, mdIndex) => {
+        const block = rawBlock as unknown as RenderableMdBlock;
+        const groupId = `${prefix}:group-${index}-${mdIndex}`;
+        if (block.type === 'heading') prose(groupId, { kind: 'heading', nodes: block.children ?? [], level: block.level ?? 3 });
+        else if (block.type === 'paragraph') prose(groupId, { kind: 'paragraph', nodes: block.children ?? [] });
+        else if (block.type === 'list') {
+          (block.items ?? []).forEach((nodes, item) => prose(groupId, {
+            kind: 'item', nodes, marker: block.ordered ? `${item + 1}.` : '◦', ordered: Boolean(block.ordered), list: `${keyPrefix}-b${mdIndex}` }));
+        } else other({ type: 'md-block', key: `${keyPrefix}-b${mdIndex}`, block });
+      });
+    };
+    parseTextBlocks(chunk.text).forEach((block, index) => {
+      if (block.type === 'list') {
+        block.items.forEach((entry) => prose(`${prefix}:group-${index}-0`, {
+          kind: 'item', nodes: parseInline(entry.content), marker: entry.ordered ? entry.marker : '◦', ordered: entry.ordered, list: `${prefix}:list-${index}` }));
+      } else if (block.type === 'paragraph' && !isPreformattedText(block.text)) {
+        markdown(block.text, `${prefix}:para-${index}`, index);
+      } else if (block.type === 'paragraph' && parsedBlocksContainTable(block.text)) {
+        markdown(block.text, `${prefix}:pre-table-${index}`, index);
+      } else {
+        other({ type: 'text-block', key: `${prefix}:${block.type === 'paragraph' ? 'pre' : block.type}-${index}`, index, prefix, block });
+      }
+    });
+  });
+  return units;
+}
+
+// JetBrains Mono advances 0.6 em per character, so a marker's width follows its length.
+const MONO_ADVANCE_EM = 0.6;
+// The text of a list item never starts closer than this to its marker.
+const MARKER_MIN_GAP = 4;
+
+// Runs of one prose group with today's block spacing as paragraph attributes:
+// textBlock and assistantCard gaps between blocks, bulletGroup gap between items,
+// heading margins, and the bullet column plus row gap as the list indent.
+export function assistantProseRuns(blocks: AssistantProseBlock[], fontScale = 1): MessageTextRun[] {
+  const glyph = StyleSheet.flatten(styles.bulletGlyph);
+  const heading = StyleSheet.flatten(styles.mdHeading);
+  const blockGap = Number(StyleSheet.flatten(styles.textBlock).gap ?? 0);
+  const itemGap = Number(StyleSheet.flatten(styles.bulletGroup).gap ?? 0);
+  const column = Number(glyph.width ?? 0) + Number(StyleSheet.flatten(styles.bulletRow).gap ?? 0);
+  const indents = new Map<string, number>();
+  for (const block of blocks) {
+    if (block.kind !== 'item') continue;
+    const width = block.marker.length * MONO_ADVANCE_EM * (glyph.fontSize ?? 14) * fontScale;
+    indents.set(block.list, Math.max(indents.get(block.list) ?? column, width + MARKER_MIN_GAP));
+  }
+  return proseGroupRuns(blocks.map((block, index) => {
+    const previous = blocks[index - 1];
+    const sameList = block.kind === 'item' && previous?.kind === 'item' && previous.list === block.list;
+    return {
+      nodes: block.nodes,
+      style: block.kind === 'heading' ? [styles.assistantText, styles.mdHeading, mdHeadingStyle(block.level)] : styles.assistantText,
+      marker: block.kind === 'item' ? { text: block.marker, style: [styles.bulletGlyph, block.ordered && styles.numberGlyph] } : undefined,
+      spacingBefore: (sameList ? itemGap : blockGap) + (block.kind === 'heading' ? Number(heading.marginTop ?? 0) : 0),
+      spacingAfter: block.kind === 'heading' ? Number(heading.marginBottom ?? 0) : 0,
+      headIndent: block.kind === 'item' ? indents.get(block.list) ?? column : 0,
+    };
+  }), { strong: styles.mdStrong, em: styles.mdEm, code: styles.mdCode, link: styles.mdLink }, fontScale);
+}
+
+function ProseGroupText({ blocks, blockId }: { blocks: AssistantProseBlock[]; blockId: string }) {
+  const { fontScale } = useWindowDimensions();
+  const heading = StyleSheet.flatten(styles.mdHeading);
+  const first = blocks[0];
+  // Spacing outside the group stays in layout, as a heading's margins at either end.
+  return <MessageSelectableText
+    runs={assistantProseRuns(blocks, fontScale)}
+    blockId={blockId}
+    style={[first?.kind === 'heading' ? [styles.assistantText, mdHeadingStyle(first.level)] : styles.assistantText, {
+      marginTop: first?.kind === 'heading' ? heading.marginTop : 0,
+      marginBottom: blocks[blocks.length - 1]?.kind === 'heading' ? heading.marginBottom : 0,
+    }]}
+  />;
 }
 
 export function parseAssistantBlocks(text: string): AssistantBlock[] {

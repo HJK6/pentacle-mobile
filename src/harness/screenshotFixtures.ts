@@ -896,6 +896,24 @@ const TEXT_SELECTION_EVENTS: PentacleEvent[] = SELECTION_TEXTS.flatMap((text, in
 TEXT_SELECTION_EVENTS.push(assistEvent(SESSION_STREAM_ID, 'hosta', 'claude', 'analysis-sample', 7,
   '[Local selection link](http://127.0.0.1:17889/f2-link)\n\n| First long column | Second long column | Third long column | Fourth long column | Last column |\n| --- | --- | --- | --- | --- |\n| Copper silver amber | long middle text | another middle column | clipped continuation | FAR_TABLE_MARKER |\n\n```text\n' + 'START_CODE_MARKER-' + 'wide-code-'.repeat(10) + '-END_CODE_MARKER\n```',
   '2026-05-30T15:59:00.000Z'));
+// Cross-block selection: one paragraph, a blank line and a list in one assistant row.
+export const CROSS_BLOCK_SELECTION_TEXT = 'Garnet paragraph opens with cobalt words before the list.\n\n- First bullet keeps plain words\n- Second bullet holds topaz detail';
+TEXT_SELECTION_EVENTS.push(assistEvent(SESSION_STREAM_ID, 'hosta', 'claude', 'analysis-sample', 8, CROSS_BLOCK_SELECTION_TEXT, '2026-05-30T15:59:20.000Z'));
+// Streaming append: the screenshot harness appends STREAMING_SELECTION_APPEND to this
+// row after a selection is made in it (see screenshotHarness.ts), without a socket.
+export const STREAMING_SELECTION_SEQ = 9;
+export const STREAMING_SELECTION_TEXT = 'Quartz streaming paragraph keeps jasper selected.';
+export const STREAMING_SELECTION_APPEND = ' More words arrive.\n\n- Appended bullet arrives later';
+TEXT_SELECTION_EVENTS.push(assistEvent(SESSION_STREAM_ID, 'hosta', 'claude', 'analysis-sample', STREAMING_SELECTION_SEQ, STREAMING_SELECTION_TEXT, '2026-05-30T15:59:40.000Z'));
+// Before/after look: each block starts with a unique anchor word for word recognition.
+export const BLOCK_LOOK_TEXT = [
+  '## Harbor heading',
+  'Alpha paragraph has **bold** words and `inline` code.',
+  'Bravo paragraph links [Kestrel](http://127.0.0.1:17889/look) inline.',
+  '- Charlie bullet short\n- Delta bullet item carries enough plain words to wrap onto a second line here',
+  '1. Echo ordered first\n2. Foxtrot ordered second',
+].join('\n\n');
+TEXT_SELECTION_EVENTS.push(assistEvent(SESSION_STREAM_ID, 'hosta', 'claude', 'analysis-sample', 10, BLOCK_LOOK_TEXT, '2026-05-30T15:59:50.000Z'));
 const TEXT_SELECTION_SNAPSHOT: HarnessSnapshot = {
   hosts: POPULATED_HOSTS,
   sessions: POPULATED_SESSIONS.filter(s => s.stream_id === SESSION_STREAM_ID).map(s => ({ ...s, title: 'Native selection fixture', last_text: '', draft: '', working: false })),
