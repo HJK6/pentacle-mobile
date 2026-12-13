@@ -914,6 +914,25 @@ export const BLOCK_LOOK_TEXT = [
   '1. Echo ordered first\n2. Foxtrot ordered second',
 ].join('\n\n');
 TEXT_SELECTION_EVENTS.push(assistEvent(SESSION_STREAM_ID, 'hosta', 'claude', 'analysis-sample', 10, BLOCK_LOOK_TEXT, '2026-05-30T15:59:50.000Z'));
+// Selection across messages: a user and an assistant message in different minutes (a
+// timestamp label lies between them), a middle row on the claude-jsonl ASSIST_TEXT path
+// so its code block and table are drawn, a tail row, and filler rows that push the first
+// rows more than a render window away from the last. The chat opens with its newest rows;
+// the journey taps "Load earlier messages" to reach the older ones.
+export const CROSS_MESSAGE_USER_TEXT = 'Ruby question ends with orchid words';
+export const CROSS_MESSAGE_ASSIST_TEXT = 'Sapphire answer begins with lilac words.';
+export const CROSS_MESSAGE_MIDDLE_TEXT = 'Middle opens with plain words.\n\n- Middle bullet one\n- Middle bullet two\n\n```text\nmiddle code line\n```\n\n| Col A | Col B |\n| --- | --- |\n| cell a1 | cell b1 |';
+export const CROSS_MESSAGE_TAIL_TEXT = 'Tail reply has saffron words at its head.';
+export const CROSS_MESSAGE_FILLER_ROWS = 7;
+TEXT_SELECTION_EVENTS.push(
+  userEvent(SESSION_STREAM_ID, 'hosta', 'claude', 'analysis-sample', 11, CROSS_MESSAGE_USER_TEXT, '2026-05-30T16:01:00.000Z'),
+  assistEvent(SESSION_STREAM_ID, 'hosta', 'claude', 'analysis-sample', 12, CROSS_MESSAGE_ASSIST_TEXT, '2026-05-30T16:02:00.000Z'),
+  { ...assistEvent(SESSION_STREAM_ID, 'hosta', 'claude', 'analysis-sample', 13, CROSS_MESSAGE_MIDDLE_TEXT, '2026-05-30T16:02:10.000Z'),
+    kind: 'ASSIST_TEXT', raw: { source: 'claude-jsonl' } },
+  assistEvent(SESSION_STREAM_ID, 'hosta', 'claude', 'analysis-sample', 14, CROSS_MESSAGE_TAIL_TEXT, '2026-05-30T16:02:20.000Z'),
+  ...Array.from({ length: CROSS_MESSAGE_FILLER_ROWS }, (_, index) => assistEvent(SESSION_STREAM_ID, 'hosta', 'claude', 'analysis-sample', 15 + index,
+    `Filler row ${index + 1} keeps the transcript long enough to scroll past one screen.`, `2026-05-30T16:${String(3 + index).padStart(2, '0')}:00.000Z`)),
+);
 const TEXT_SELECTION_SNAPSHOT: HarnessSnapshot = {
   hosts: POPULATED_HOSTS,
   sessions: POPULATED_SESSIONS.filter(s => s.stream_id === SESSION_STREAM_ID).map(s => ({ ...s, title: 'Native selection fixture', last_text: '', draft: '', working: false })),

@@ -31,6 +31,22 @@ CROSS_BULLETS = ("First bullet keeps plain words", "Second bullet holds topaz de
 CROSS_EXPECTED = "cobalt words before the list.\n\u25e6\tFirst bullet keeps plain words\n\u25e6\tSecond bullet holds topaz"
 STREAM_PARAGRAPH = "Quartz streaming paragraph keeps jasper selected."
 STREAM_APPENDED = "Appended bullet arrives later"
+# Cross-message rows (src/harness/screenshotFixtures.ts, CROSS_MESSAGE_*). A copy joins
+# blocks of one message with a newline, table cells of one table row with a tab, and the
+# first block of a later message with a blank line; timestamps are never copied.
+XM_USER = "Ruby question ends with orchid words"
+XM_ASSIST = "Sapphire answer begins with lilac words."
+XM_MIDDLE_FIRST = "Middle opens with plain words."
+XM_TAIL = "Tail reply has saffron words at its head."
+XM_MIDDLE_COPY = "Middle opens with plain words.\n\u25e6\tMiddle bullet one\n\u25e6\tMiddle bullet two\nmiddle code line\nCol A\tCol B\ncell a1\tcell b1"
+XM_J1 = "orchid words\n\nSapphire answer begins with lilac"
+XM_J2 = "lilac words.\n\n" + XM_MIDDLE_COPY + "\n\nTail reply has saffron"
+XM_FILLER = "Filler row {} keeps the transcript long enough to scroll past one screen."
+XM_EXTENDED = "chat:message_selection_extended"
+XM_COPIED = "chat:message_selection_copied"
+# A dragged handle sits this far above the finger, as UIKit's own handle drag does.
+XM_HANDLE_LIFT = 36
+TIMESTAMP_LABEL = re.compile(r"^\d{1,2}:\d{2}\s?[AP]M$")
 LOOK_ANCHORS = ("Harbor", "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot")
 LOOK_THEMES = ("cosmic", "dark", "light")
 # Some simulators expose plain native text only as per-line StaticText without the
@@ -294,12 +310,20 @@ class Journey:
 
     def seek(self, text, role=None):
         # One bounded pass in each direction; no reset/boot or hidden state injection.
+        # The selection fixture is about five screens long.
         for direction in (1, -1):
-            for attempt in range(7):
+            for attempt in range(14):
                 rows = self.ax(f"seek-{len(self.commands)}")
                 matches = self.locate(rows, text, role)
                 if matches:
                     return self.settle(text, role, rows, matches[0])
+                # The chat opens with its newest rows; older fixture rows are one local tap away.
+                earlier = [row for row in rows if re.search(r"Load \d+ earlier messages", self.label(row)) and self.frame(row)[3] > 0]
+                if direction == 1 and earlier:
+                    x, y, w, h = self.frame(earlier[0])
+                    self.tap(x + w/2, y + h/2)
+                    time.sleep(1)
+                    continue
                 frames = [self.frame(row) for row in rows if self.frame(row)[0:2] == (0, 0)]
                 require(bool(frames), "HARNESS_ERROR", "no_screen_for_scroll")
                 _, _, width, height = max(frames, key=lambda f: f[2] * f[3])
@@ -609,6 +633,222 @@ class Journey:
         require(actual == expanded, "PRODUCT_FAIL", f"expanded_clipboard:{actual!r}")
         self.checks.append({"role": role, "text": text, "word": "silver", "expanded": actual, "start": start, "end": start+len(expanded), "verdict": "PASS"})
 
+
+    # ---- Selection across messages (spec_pentacle_mobile__message_selection_across_messages_2026_12) ----
+    # Extended-selection telemetry: start_/end_ row_id, block_id, offset, mounted; active.
+
+    def xm_word(self, text, role, word, name):
+        rows, vision = self.capture(name)
+        frame = self.text_frame(rows, text, role)
+        return rows, vision, frame, self.word_box(vision, word, frame)
+
+    def xm_long_press(self, box, name):
+        self.tap(box[0]+box[2]/2, box[1]+box[3]/2, duration=1)
+        time.sleep(0.5)
+        return self.capture(name)
+
+    def xm_handle(self, rows, ident):
+        matches = [row for row in rows if (row.get("AXUniqueId") or row.get("identifier")) == ident]
+        return self.frame(matches[0]) if matches else None
+
+    def xm_extended(self, mark, predicate, seconds=10):
+        for _ in range(seconds * 10):
+            events = [event for event in self.range_events(XM_EXTENDED)[mark:] if predicate(event)]
+            if events:
+                return events[-1]
+            time.sleep(0.1)
+        return None
+
+    def xm_drop(self, box):
+        # The end of a word, offset by the lift of a dragged handle.
+        return box[0] + box[2] - 1, box[1] + box[3]/2 + XM_HANDLE_LIFT
+
+    def xm_clear(self, rows):
+        # A tap on blank transcript space left of the user bubbles.
+        screens = [self.frame(row) for row in rows if self.frame(row)[0:2] == (0, 0)]
+        _, _, width, height = max(screens, key=lambda f: f[2]*f[3])
+        self.tap(8, height * 0.25)
+        time.sleep(0.8)
+
+    def cross_message_case(self):
+        # J1: a word in the user message, its end handle dragged out of the message onto the
+        # next assistant message across the timestamp label, Copy.
+        self.seek(XM_ASSIST, "ASSIST")
+        self.seek(XM_USER, "USER")
+        rows, before, user, orchid = self.xm_word(XM_USER, "USER", "orchid", "xm-j1-before")
+        assist = self.text_frame(rows, XM_ASSIST, "ASSIST")
+        lilac = self.word_box(before, "lilac", assist)
+        stamps = [self.frame(row) for row in rows if TIMESTAMP_LABEL.match(str(row.get("AXLabel") or row.get("AXValue") or "").strip())
+                  and user[1] + user[3] <= self.frame(row)[1] + 1 and self.frame(row)[1] + self.frame(row)[3] <= assist[1] + 1]
+        require(len(stamps) == 1, "HARNESS_ERROR", "timestamp_label_between_messages_not_on_screen")
+        start = XM_USER.index("orchid")
+        mark = len(self.range_events())
+        self.sim("pbcopy", self.args.udid, input="F2_SENTINEL")
+        _, selected = self.xm_long_press(orchid, "xm-j1-word")
+        identity = self.event_identity(self.require_range(start, start+6, "", mark))
+        hx, hy = self.two_handles(selected, orchid)
+        mark_x = len(self.range_events(XM_EXTENDED))
+        self.swipe(hx, hy, *self.xm_drop(lilac))
+        time.sleep(1)
+        rows_after, after = self.capture("xm-j1-dragged")
+        if self.args.baseline:
+            try:
+                actual = self.copy_menu("xm-j1-dragged")
+            except JourneyError as error:
+                if error.category != "PRODUCT_FAIL":
+                    raise
+                actual = self.sim("pbpaste", self.args.udid)
+            leaked = [word for word in ("Sapphire", "answer", "begins", "lilac") if word in actual]
+            require(not leaked, "HARNESS_ERROR", "baseline_cross_message_selection_already_works_replan_required")
+            self.checks.append({"cross_message": "RED", "selection_view": identity, "expected_after_fix": XM_J1, "actual": actual,
+                                "second_message_text_in_clipboard": False, "extended_events": self.range_events(XM_EXTENDED)[mark_x:],
+                                "verdict": "PRODUCT_FAIL"})
+            self.xm_clear(rows_after)
+            return
+        ended = self.xm_extended(mark_x, lambda e: e.get("active") is True and e.get("end_row_id") != e.get("start_row_id"))
+        require(ended is not None, "PRODUCT_FAIL", "extended_selection_not_started_by_handle_drag")
+        require(ended.get("start_offset") == start and self.xm_handle(rows_after, "selection-handle-start") and self.xm_handle(rows_after, "selection-handle-end"),
+                "PRODUCT_FAIL", "extended_selection_ends_or_handles")
+        self.screenshot("xm-j1-timestamp")
+        image = self.gray(self.output / "xm-j1-before.png", before), self.gray(self.output / "xm-j1-dragged.png", after)
+        changed = self.region_change(*image, stamps[0])
+        require(changed < 4, "PRODUCT_FAIL", f"timestamp_area_highlighted:{changed}")
+        mark_c = len(self.range_events(XM_COPIED))
+        actual = self.copy_menu("xm-j1-dragged")
+        require(actual == XM_J1, "PRODUCT_FAIL", f"cross_message_clipboard:{actual!r}")
+        copied = self.range_events(XM_COPIED)[mark_c:]
+        require(bool(copied) and copied[-1].get("rows") == 2 and copied[-1].get("length") == len(XM_J1.encode("utf-16-le"))//2, "PRODUCT_FAIL", "copied_telemetry")
+        self.checks.append({"cross_message": "PASS", "ends": ended, "timestamp_frame": stamps[0], "timestamp_area_change": changed, "actual": actual, "verdict": "PASS"})
+        self.xm_clear(rows_after)
+
+    def gray(self, png, vision):
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(png), "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
+        return (vision["width"], vision["height"], raw, vision["width"] / vision["screen_points"][0])
+
+    @staticmethod
+    def region_change(before, after, frame):
+        # Mean absolute grey difference inside a frame (points) between two captures of one layout.
+        width, height, a, scale = before
+        _, _, b, _ = after
+        x, y, w, h = frame
+        values = [abs(a[py*width+px] - b[py*width+px]) for py in range(max(0, round(y*scale)), min(height, round((y+h)*scale)))
+                  for px in range(max(0, round(x*scale)), min(width, round((x+w)*scale)))]
+        return sum(values) / max(1, len(values))
+
+    def cross_message_three_case(self):
+        # J2: from the assistant message across the middle row (list, code, table) into the tail row.
+        self.seek(XM_TAIL, "ASSIST")
+        self.seek(XM_ASSIST, "ASSIST")
+        rows, before, assist, lilac = self.xm_word(XM_ASSIST, "ASSIST", "lilac", "xm-j2-before")
+        tail = self.text_frame(rows, XM_TAIL, "ASSIST")
+        saffron = self.word_box(before, "saffron", tail)
+        _, selected = self.xm_long_press(lilac, "xm-j2-word")
+        hx, hy = self.two_handles(selected, lilac)
+        mark = len(self.range_events(XM_EXTENDED))
+        self.swipe(hx, hy, *self.xm_drop(saffron))
+        time.sleep(1)
+        rows_after, _ = self.capture("xm-j2-dragged")
+        ended = self.xm_extended(mark, lambda e: e.get("active") is True and e.get("end_offset") == XM_TAIL.index("saffron") + 7)
+        require(ended is not None, "PRODUCT_FAIL", "three_message_selection_not_extended_to_saffron")
+        actual = self.copy_menu("xm-j2-dragged")
+        require(actual == XM_J2, "PRODUCT_FAIL", f"three_message_clipboard:{actual!r}")
+        self.checks.append({"cross_message_three": "PASS", "ends": ended, "actual": actual, "verdict": "PASS"})
+        self.xm_clear(rows_after)
+
+    def cross_message_far_case(self):
+        # J3: extend from the user message, then scroll and drag the end handle down through
+        # the filler rows until the start end reports mounted false; Copy starts at the start.
+        self.seek(XM_ASSIST, "ASSIST")
+        self.seek(XM_USER, "USER")
+        rows, before, user, orchid = self.xm_word(XM_USER, "USER", "orchid", "xm-j3-before")
+        lilac = self.word_box(before, "lilac", self.text_frame(rows, XM_ASSIST, "ASSIST"))
+        _, selected = self.xm_long_press(orchid, "xm-j3-word")
+        hx, hy = self.two_handles(selected, orchid)
+        mark = len(self.range_events(XM_EXTENDED))
+        self.swipe(hx, hy, *self.xm_drop(lilac))
+        require(self.xm_extended(mark, lambda e: e.get("active") is True) is not None, "PRODUCT_FAIL", "far_selection_not_started")
+        unmounted = None
+        for step in range(8):
+            rows, screen = self.capture(f"xm-j3-step-{step}")
+            width, height = screen["screen_points"]
+            handle = self.xm_handle(rows, "selection-handle-end")
+            require(handle is not None, "PRODUCT_FAIL", "end_handle_not_visible_while_extending")
+            mark = len(self.range_events(XM_EXTENDED))
+            # Drag the end handle to the lowest filler line above the composer, then scroll that into the upper part.
+            fillers = sorted((self.frame(row) for row in rows if str(row.get("AXValue") or "").startswith("Filler row")
+                              and self.frame(row)[1] < height * 0.75), key=lambda f: f[1])
+            require(bool(fillers), "HARNESS_ERROR", "filler_rows_not_visible")
+            low = fillers[-1]
+            self.swipe(handle[0]+handle[2]/2, handle[1]+handle[3]/2, low[0]+low[2]-2, low[1]+low[3]/2+XM_HANDLE_LIFT)
+            event = self.xm_extended(mark, lambda e: e.get("active") is True)
+            require(event is not None, "PRODUCT_FAIL", "end_handle_drag_lost_selection")
+            if event.get("start_mounted") is False:
+                unmounted = event
+                break
+            self.swipe(width/2, height*0.7, width/2, height*0.3)
+            time.sleep(0.8)
+        require(unmounted is not None, "HARNESS_ERROR", "start_row_never_left_render_window")
+        actual = self.copy_menu(f"xm-j3-copy")
+        require(actual.startswith("orchid words\n\nSapphire answer begins with lilac words.\n\n" + XM_MIDDLE_COPY), "PRODUCT_FAIL", f"far_clipboard_start:{actual[:80]!r}")
+        self.checks.append({"cross_message_far": "PASS", "ends": unmounted, "length": len(actual), "verdict": "PASS"})
+        self.xm_clear(rows)
+
+    def cross_message_stream_case(self):
+        # J4: start in the streaming row, end in the row after it; the harness appends to the
+        # streaming row once; the selection is kept across a scroll and Copy includes the append.
+        self.seek("Harbor heading", "ASSIST")
+        self.seek(STREAM_PARAGRAPH, "ASSIST")
+        rows, before, stream, jasper = self.xm_word(STREAM_PARAGRAPH, "ASSIST", "jasper", "xm-j4-before")
+        harbor = self.word_box(before, "Harbor", self.text_frame(rows, "Harbor heading", "ASSIST"))
+        _, selected = self.xm_long_press(jasper, "xm-j4-word")
+        hx, hy = self.two_handles(selected, jasper)
+        appended = len(self.range_events("harness:selection_append_applied"))
+        mark = len(self.range_events(XM_EXTENDED))
+        self.swipe(hx, hy, *self.xm_drop(harbor))
+        require(self.xm_extended(mark, lambda e: e.get("active") is True and e.get("end_row_id") != e.get("start_row_id")) is not None,
+                "PRODUCT_FAIL", "stream_selection_not_extended")
+        for _ in range(100):
+            if len(self.range_events("harness:selection_append_applied")) > appended:
+                break
+            time.sleep(0.1)
+        require(len(self.range_events("harness:selection_append_applied")) > appended, "HARNESS_ERROR", "harness_append_not_applied_on_extended")
+        rows, screen = self.capture("xm-j4-appended")
+        width, height = screen["screen_points"]
+        self.swipe(width/2, height*0.45, width/2, height*0.55)
+        time.sleep(0.8)
+        rows = self.ax("xm-j4-scrolled")
+        require(self.xm_handle(rows, "selection-handle-start") or self.xm_handle(rows, "selection-handle-end"), "PRODUCT_FAIL", "selection_lost_after_append_and_scroll")
+        actual = self.copy_menu("xm-j4-scrolled")
+        expected = "jasper selected." + " More words arrive.\n◦\t" + STREAM_APPENDED + "\n\nHarbor"
+        require(actual == expected, "PRODUCT_FAIL", f"stream_clipboard:{actual!r}")
+        self.checks.append({"cross_message_stream": "PASS", "actual": actual, "verdict": "PASS"})
+        self.xm_clear(rows)
+
+    def cross_message_clear_case(self):
+        # J5: a tap outside clears it, composer focus clears it, then a single-message UIKit selection copies.
+        for clear in ("tap", "composer"):
+            self.seek(XM_ASSIST, "ASSIST")
+            self.seek(XM_USER, "USER")
+            rows, before, user, orchid = self.xm_word(XM_USER, "USER", "orchid", f"xm-j5-{clear}-before")
+            lilac = self.word_box(before, "lilac", self.text_frame(rows, XM_ASSIST, "ASSIST"))
+            _, selected = self.xm_long_press(orchid, f"xm-j5-{clear}-word")
+            hx, hy = self.two_handles(selected, orchid)
+            mark = len(self.range_events(XM_EXTENDED))
+            self.swipe(hx, hy, *self.xm_drop(lilac))
+            require(self.xm_extended(mark, lambda e: e.get("active") is True) is not None, "PRODUCT_FAIL", f"clear_{clear}_selection_not_started")
+            mark = len(self.range_events(XM_EXTENDED))
+            if clear == "tap":
+                self.xm_clear(self.ax("xm-j5-tap-extended"))
+            else:
+                composer = self.await_row("xm-j5-composer", lambda row: row.get("AXUniqueId") == "composer-input")
+                require(composer is not None, "PRODUCT_FAIL", "composer_missing")
+                x, y, w, h = self.frame(composer); self.tap(x+w/2, y+h/2)
+            require(self.xm_extended(mark, lambda e: e.get("active") is False) is not None, "PRODUCT_FAIL", f"not_cleared_by_{clear}")
+            rows = self.ax(f"xm-j5-{clear}-cleared")
+            require(not self.xm_handle(rows, "selection-handle-start") and not self.xm_handle(rows, "selection-handle-end"), "PRODUCT_FAIL", f"handles_after_{clear}")
+        self.selection_case("USER", "Copper silver amber violet", 7, "silver amber")
+        self.checks.append({"cross_message_clear": "PASS", "verdict": "PASS"})
+
     def runtime(self):
         require(self.command(["git", "rev-parse", "HEAD"]).strip() == self.args.source_sha, "HARNESS_ERROR", "checkout_source_SHA_mismatch")
         manifest_path = self.env.get("F2_ARTIFACT_MANIFEST", "")
@@ -637,16 +877,21 @@ class Journey:
         time.sleep(2)
         self.seek("Copper silver amber violet", "USER")
         if self.args.baseline:
-            # Unchanged product: a selection cannot leave the paragraph's own view.
-            self.cross_block_case()
-            self.streaming_case()
-            self.look_case()
-            raise JourneyError("PRODUCT_FAIL", "baseline_cross_block_selection_stops_at_block")
+            # Unchanged product (main with PR 174): a selection cannot leave its message.
+            # The PR 174 baseline steps (cross-block RED) passed on that change and stay
+            # in its evidence; the look before/after uses look_case on each build.
+            self.cross_message_case()
+            raise JourneyError("PRODUCT_FAIL", "baseline_cross_message_selection_stops_at_message")
         for role in ("USER", "ASSIST"):
             for text, start, expanded in (("Copper silver amber violet", 7, "silver amber"), ("A 😀 silver amber violet", 5, "silver amber"), ("café silver\namber violet", 6, "silver\namber")):
                 self.selection_case(role, text, start, expanded)
         self.cross_block_case()
+        self.cross_message_case()
+        self.cross_message_three_case()
+        self.cross_message_far_case()
         self.streaming_case()
+        self.cross_message_stream_case()
+        self.cross_message_clear_case()
         self.look_case()
         self.regressions()
         self.range_events()
