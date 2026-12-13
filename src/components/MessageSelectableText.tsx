@@ -110,11 +110,12 @@ export function estimatedRunsHeight(runs: MessageTextRun[]): number {
   return height || 22;
 }
 
-// The transcript's selection host on iOS, a plain View elsewhere.
+// The transcript's selection host on iOS; elsewhere the children alone.
 export function TranscriptSelectionHost({ style, children, clearRequest, onExtendedSelection, onExtendedSelectionCopy }: Pick<SelectionHostNativeProps, 'clearRequest' | 'onExtendedSelection' | 'onExtendedSelectionCopy'> & {
   style?: StyleProp<ViewStyle>; children?: React.ReactNode;
 }) {
-  if (Platform.OS !== 'ios') return <View style={style}>{children}</View>;
+  // Android and web keep the list exactly as it was: no wrapper.
+  if (Platform.OS !== 'ios') return <>{children}</>;
   const Host = (require('../../modules/pentacle-message-text') as typeof import('../../modules/pentacle-message-text')).selectionHostView();
   return <Host style={style} testID="transcript-selection-host" clearRequest={clearRequest}
     onExtendedSelection={onExtendedSelection} onExtendedSelectionCopy={onExtendedSelectionCopy}>{children}</Host>;

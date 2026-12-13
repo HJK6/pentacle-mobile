@@ -2143,7 +2143,8 @@ export function SessionScreen(props: SessionScreenProps) {
     [authoritativeQuestionAnswerProjections, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
       questionAnswerProjections, questionEventTimestamps, voiceState, streamId],
   );
-  const selectionRows = useMemo(() => transcriptSelectionRows(transcriptData), [transcriptData]);
+  // Only the iOS host reports an extended selection, so Android and web skip the block lists.
+  const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(transcriptData) : NO_SELECTION_ROWS, [transcriptData]);
   const extendedSelection = useTranscriptExtendedSelection(selectionRows);
   const openImageViewer = useCallback((rowId: string, attachmentIndex: number) => {
     setViewerGallery(createImageGallery(transcriptData, rowId, attachmentIndex));
@@ -6177,6 +6178,8 @@ function mdSelectionBlocks(block: RenderableMdBlock, key: string): Omit<RowSelec
   }
 }
 
+const NO_SELECTION_ROWS: { rowId: string; blocks: RowSelectionBlock[] }[] = [];
+
 // Selection rows of the transcript, oldest loaded row first (the list's data is newest first).
 export function transcriptSelectionRows(newestFirst: PentacleTranscriptItem[]): { rowId: string; blocks: RowSelectionBlock[] }[] {
   return [...newestFirst].reverse().map((item) => ({ rowId: item.id, blocks: rowSelectionBlocks(item) }));
@@ -6189,8 +6192,19 @@ export function rowSelectionBlocks(item: PentacleTranscriptItem): RowSelectionBl
     return [{ blockId: 'user-body', text: item.text, joinBefore: '\n\n' }];
   }
   if (kind !== 'assistant') return [];
+  return assistantSelectionBlocks(item.text);
+}
+
+// Assistant blocks depend on the text alone. The list data changes on every streaming
+// update, so the parse is kept per text and only a changed message is parsed again.
+const assistantBlocksByText = new Map<string, RowSelectionBlock[]>();
+const ASSISTANT_BLOCKS_CACHE_SIZE = 512;
+
+function assistantSelectionBlocks(text: string): RowSelectionBlock[] {
+  const cached = assistantBlocksByText.get(text);
+  if (cached) return cached;
   const blocks: (Omit<RowSelectionBlock, 'joinBefore'> & { tableRow?: number; table?: string })[] = [];
-  for (const unit of assistantRenderUnits(item.text)) {
+  for (const unit of assistantRenderUnits(text)) {
     if (unit.type === 'prose') {
       blocks.push({ blockId: unit.blockId, text: assistantProseRuns(unit.blocks).map(run => run.text).join('') });
     } else if (unit.type === 'text-block') {
@@ -6199,11 +6213,14 @@ export function rowSelectionBlocks(item: PentacleTranscriptItem): RowSelectionBl
       blocks.push(...mdSelectionBlocks(unit.block, unit.key).map(block => ({ ...block, table: unit.key })));
     }
   }
-  return blocks.map(({ blockId, text, tableRow, table }, index) => {
+  const joined = blocks.map(({ blockId, text: blockText, tableRow, table }, index) => {
     const previous = blocks[index - 1];
     const sameTableRow = tableRow !== undefined && previous?.table === table && previous?.tableRow === tableRow;
-    return { blockId, text, joinBefore: index === 0 ? '\n\n' : sameTableRow ? '\t' : '\n' };
+    return { blockId, text: blockText, joinBefore: index === 0 ? '\n\n' : sameTableRow ? '\t' : '\n' };
   });
+  if (assistantBlocksByText.size >= ASSISTANT_BLOCKS_CACHE_SIZE) assistantBlocksByText.delete(assistantBlocksByText.keys().next().value!);
+  assistantBlocksByText.set(text, joined);
+  return joined;
 }
 
 // JetBrains Mono advances 0.6 em per character, so a marker's width follows its length.

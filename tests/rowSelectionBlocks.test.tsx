@@ -173,6 +173,14 @@ describe('order of mounted blocks (rule 2)', () => {
     expect(rows.map(row => row.rowId)).toEqual(['7', '8']);
     expect(rows[1].blocks).toEqual(rowSelectionBlocks(assistant(RICH)));
   });
+
+  test('an unchanged assistant text is not parsed again; a changed one is', () => {
+    const first = rowSelectionBlocks(assistant(RICH));
+    expect(rowSelectionBlocks(assistant(RICH, { id: '9' }))).toBe(first);
+    const appended = rowSelectionBlocks(assistant(`${RICH}\n\nAppended words`));
+    expect(appended).not.toBe(first);
+    expect(appended[appended.length - 1].text).toMatch(/Appended words$/);
+  });
 });
 
 describe('transcript selection host', () => {
@@ -183,12 +191,13 @@ describe('transcript selection host', () => {
     expect(view.getByText('row')).toBeTruthy();
   });
 
-  test.each(['android', 'web'] as const)('on %s it is a plain View', (os) => {
+  test.each(['android', 'web'] as const)('on %s it adds no view around its children', (os) => {
     const platform = jest.replaceProperty(Platform, 'OS', os);
     try {
       const view = render(<TranscriptSelectionHost style={{ flex: 1 }}><Text>row</Text></TranscriptSelectionHost>);
       expect(view.UNSAFE_queryAllByType('SelectionHostBoundary' as any)).toHaveLength(0);
-      expect(view.UNSAFE_getAllByType(View)[0].props.style).toEqual({ flex: 1 });
+      expect(view.UNSAFE_queryAllByType(View)).toHaveLength(0);
+      expect(view.toJSON()).toMatchObject({ type: 'Text' });
     } finally {
       platform.restore();
     }
