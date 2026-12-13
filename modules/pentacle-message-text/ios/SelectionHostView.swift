@@ -76,7 +76,7 @@ final class SelectionHostView: ExpoView, UIGestureRecognizerDelegate {
   private let endHandle = SelectionHandleView(isStart: false)
   private lazy var takeover = HandleTakeoverRecognizer(target: self, action: #selector(takeoverChanged(_:)))
   private var displayLink: CADisplayLink?
-  private var handleGrab = CGPoint.zero
+  private var handleOrigin = CGPoint.zero
   private var menu: AnyObject?
   private var clearRequest = 0
   // A touch that scrolled the list while extended hides the menu until the list comes to rest.
@@ -288,17 +288,22 @@ final class SelectionHostView: ExpoView, UIGestureRecognizerDelegate {
       // The dragged end becomes the focus.
       anchor = handle.isStart ? end : start
       focus = handle.isStart ? start : end
-      let touch = pan.location(in: self)
-      handleGrab = CGPoint(x: handle.center.x - touch.x, y: handle.center.y - touch.y)
+      // A pan begins only after the finger has moved past its slop, so the stem follows the
+      // translation from the touch-down point rather than the location at .began.
+      handleOrigin = handle.center
+      moveFocus(to: dragPoint(pan))
     case .changed:
-      // The stem keeps the offset the finger grabbed it at.
-      let point = pan.location(in: self)
-      moveFocus(to: CGPoint(x: point.x + handleGrab.x, y: point.y + handleGrab.y))
+      moveFocus(to: dragPoint(pan))
     case .ended, .cancelled:
       emit("handle_drag_end")
       presentMenu()
     default: break
     }
+  }
+
+  private func dragPoint(_ pan: UIPanGestureRecognizer) -> CGPoint {
+    let moved = pan.translation(in: self)
+    return CGPoint(x: handleOrigin.x + moved.x, y: handleOrigin.y + moved.y)
   }
 
   func moveFocus(to point: CGPoint) {
