@@ -295,6 +295,8 @@ final class SelectionHostView: ExpoView, UIGestureRecognizerDelegate {
     case .changed:
       moveFocus(to: dragPoint(pan))
     case .ended, .cancelled:
+      // The lift can land past the last move event.
+      if pan.state == .ended { moveFocus(to: dragPoint(pan)) }
       emit("handle_drag_end")
       presentMenu()
     default: break
@@ -384,6 +386,7 @@ final class SelectionHostView: ExpoView, UIGestureRecognizerDelegate {
     case .changed:
       moveFocus(to: effective(point))
     case .ended:
+      moveFocus(to: effective(point))
       emit("takeover_end")
       presentMenu()
       takeoverSource = nil
