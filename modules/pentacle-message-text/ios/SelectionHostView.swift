@@ -79,6 +79,9 @@ final class SelectionHostView: ExpoView, UIGestureRecognizerDelegate {
   private var handleGrab = CGPoint.zero
   private var menu: AnyObject?
   private var clearRequest = 0
+  // A touch that scrolled the list while extended hides the menu until the list comes to rest.
+  private var menuAfterScroll = false
+  private weak var list: UIScrollView?
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -189,7 +192,30 @@ final class SelectionHostView: ExpoView, UIGestureRecognizerDelegate {
     if was { onExtendedSelection(["active": false]) }
   }
 
-  @objc private func tick() { refresh() }
+  @objc private func tick() {
+    refresh()
+    guard menuAfterScroll, let list = listScrollView(), !list.isTracking, !list.isDragging, !list.isDecelerating else { return }
+    menuAfterScroll = false
+    presentMenu()
+  }
+
+  // As UIKit does for its own selection: the menu hides while the list scrolls and returns after.
+  func touchScrolledWhileExtended() {
+    guard isExtended else { return }
+    dismissMenu()
+    menuAfterScroll = true
+  }
+
+  private func listScrollView() -> UIScrollView? {
+    if let list { return list }
+    var queue = subviews
+    while !queue.isEmpty {
+      let view = queue.removeFirst()
+      if let scroll = view as? UIScrollView, !(view is UITextView) { list = scroll; return scroll }
+      queue.append(contentsOf: view.subviews)
+    }
+    return nil
+  }
 
   // Highlight every mounted block between the ends, and place the handles of mounted ends
   // inside the visible rect. A remounted view is found again by its identity.
@@ -413,6 +439,7 @@ final class HandleTakeoverRecognizer: UIGestureRecognizer {
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
     guard let touch = trackedTouch, touches.contains(touch) else { return }
     if extendedTap {
+      extendedTap = false
       host?.clear()
       state = .failed
       return
@@ -426,6 +453,8 @@ final class HandleTakeoverRecognizer: UIGestureRecognizer {
 
   override func reset() {
     super.reset()
+    // A touch on an extended selection that was not a tap scrolled the list.
+    if extendedTap { host?.touchScrolledWhileExtended() }
     host?.takeoverReset()
     trackedTouch = nil
     extendedTap = false
