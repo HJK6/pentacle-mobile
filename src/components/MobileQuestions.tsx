@@ -24,6 +24,7 @@ import type { MachineName } from '../../constants/Colors';
 import ArcaneRingFrame from './ArcaneRingFrame';
 import Starfield from './Starfield';
 import QuestionLaterAction from './questions/QuestionLaterAction';
+import { serializeTypedAnswer, typedAnswered, typedCardOf } from './questions/typed/typedAnswer';
 
 type ExtendedQuestion = (PentacleQuestion | PentacleQuestionItem) & {
   index?: number;
@@ -63,6 +64,9 @@ export type MobileQuestionDraft = {
   customText: string;
   text: string;
   customOpen: boolean;
+  // Typed cards: the stepper number of an `entry` option and the chosen unit of an input.
+  entry?: number;
+  unit?: string;
 };
 
 export type MobileQuestionAnswer = PentacleQuestionAnswerValue & {
@@ -138,7 +142,10 @@ export function mobileQuestionConstraint(question: MobileQuestionItem, draft: Mo
   return null;
 }
 
-export function mobileQuestionAnswered(question: MobileQuestionItem, draft: MobileQuestionDraft) {
+// `typed` is true only where the typed card's own controls are drawn (the question deck card). Anywhere else
+// a typed card is drawn, answered and sent as the ordinary question its options describe.
+export function mobileQuestionAnswered(question: MobileQuestionItem, draft: MobileQuestionDraft, typed = false) {
+  if (typed && typedCardOf(question)) return typedAnswered(question, draft);
   if (mobileQuestionIsFreeText(question)) return draft.text.trim().length > 0;
   return draft.selectedIndices.length > 0
     || (mobileQuestionAllowsCustom(question) && draft.customText.trim().length > 0);
@@ -147,7 +154,10 @@ export function mobileQuestionAnswered(question: MobileQuestionItem, draft: Mobi
 export function serializeMobileQuestionAnswer(
   question: MobileQuestionItem,
   draft: MobileQuestionDraft,
+  hasDraft = true,
+  typed = false,
 ): MobileQuestionAnswer {
+  if (typed && typedCardOf(question)) return serializeTypedAnswer(question, draft, hasDraft);
   const note = draft.note.trim();
   const customText = mobileQuestionAllowsCustom(question) ? draft.customText.trim() : '';
   if (mobileQuestionIsFreeText(question)) {
@@ -168,8 +178,10 @@ export function serializeMobileQuestionAnswer(
   };
 }
 
-export function useMobileQuestionFlow<T>(entries: readonly MobileQuestionEntry<T>[], controlledDrafts?: [Record<string, MobileQuestionDraft>, React.Dispatch<React.SetStateAction<Record<string, MobileQuestionDraft>>>]) {
-  const localDrafts = useState<Record<string, MobileQuestionDraft>>({});
+export function useMobileQuestionFlow<T>(entries: readonly MobileQuestionEntry<T>[], controlledDrafts?: [Record<string, MobileQuestionDraft>, React.Dispatch<React.SetStateAction<Record<string, MobileQuestionDraft>>>], typed = false) {
+  const localDrafts = useState<Record<string, MobileQuestionDraft>>(() => (
+    process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1'
+      ? (require('../harness/questionDraftSeed') as typeof import('../harness/questionDraftSeed')).seededQuestionDrafts() : {}));
   const [drafts, setDrafts] = controlledDrafts ?? localDrafts;
   const identity = entries.map((entry) => entry.key).join('|');
 
@@ -179,12 +191,14 @@ export function useMobileQuestionFlow<T>(entries: readonly MobileQuestionEntry<T
   }, [identity]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const draftFor = (key: string) => drafts[key] || EMPTY_DRAFT;
+  // A card never touched has no draft; a typed card then shows its recommendation.
+  const hasDraft = (key: string) => Object.hasOwn(drafts, key);
   const setDraft = (key: string, next: MobileQuestionDraft) => {
     setDrafts((current) => ({ ...current, [key]: next }));
   };
   const resetDrafts = () => setDrafts({});
   const answered = useMemo(() => new Set(entries
-    .filter((entry) => entry.locked || (mobileQuestionAnswered(entry.question, drafts[entry.key] || EMPTY_DRAFT)
+    .filter((entry) => entry.locked || (mobileQuestionAnswered(entry.question, drafts[entry.key] || EMPTY_DRAFT, typed)
       && !mobileQuestionConstraint(entry.question, drafts[entry.key] || EMPTY_DRAFT)))
     .map((entry) => entry.key)), [entries, drafts]);
   const unansweredCount = Math.max(0, entries.length - answered.size);
@@ -193,9 +207,10 @@ export function useMobileQuestionFlow<T>(entries: readonly MobileQuestionEntry<T
     unansweredCount,
     allAnswered: entries.length > 0 && unansweredCount === 0,
     draftFor,
+    hasDraft,
     setDraft,
     resetDrafts,
-    answerFor: (entry: MobileQuestionEntry<T>) => serializeMobileQuestionAnswer(entry.question, draftFor(entry.key)),
+    answerFor: (entry: MobileQuestionEntry<T>) => serializeMobileQuestionAnswer(entry.question, draftFor(entry.key), hasDraft(entry.key), typed),
   };
 }
 

@@ -229,3 +229,20 @@ test('projects render fixture carries the two approved groups and ordered member
   const mobile=inventory.lanes.find(l=>l.lane_id===pentacle.lanes[1])!,show=FIXTURES['lanes:roadmap_projects'].workLaneShows![mobile.lane_id];
   for(const goal of mobile.goals!.slice(0,2)) {const member=show.members.find(member=>member.goal_id===goal.goal_id);expect(member).toBeDefined();expect(readableItemKind(member!)).toBe('in_progress');}
 });
+
+describe('session:typed_cards fixture', () => {
+  it('seeds the twelve typed cards through the real reducers, each with a readable card', () => {
+    const state = seed('session:typed_cards');
+    const { durableQuestionCardModel } = require('../src/services/agentQuestionNotifications');
+    const open = state.notifications.filter((row: any) => row.producer === 'agent_question.v1');
+    expect(open).toHaveLength(12);
+    const kinds = open.map((row: any) => (durableQuestionCardModel(row).question as any).typed_card?.kind);
+    expect(kinds.every(Boolean)).toBe(true);
+    expect(new Set(kinds)).toEqual(new Set(['approval', 'decision', 'action', 'input', 'check', 'review']));
+  });
+  it('hands the pictures its blobs stand for to the cards and starts the input card with 8', () => {
+    const fixture = FIXTURES['session:typed_cards'];
+    expect(Object.keys(fixture.questionPictures ?? {})).toHaveLength(1 + 3 + 8);
+    expect(fixture.questionDrafts?.['typed-input:0']?.text).toBe('8');
+  });
+});

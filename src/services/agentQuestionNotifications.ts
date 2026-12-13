@@ -4,6 +4,7 @@ import type {
   PentacleNotification,
   PentacleQuestion,
 } from 'pentacle-chat-core';
+import { parseQuestionCard } from './typedQuestionCard';
 
 export const AGENT_QUESTION_PRODUCER = 'agent_question.v1';
 
@@ -299,7 +300,7 @@ type ExtendedAgentQuestionPayload = PentacleAgentQuestionPayload & {
   questions?: ExtendedAgentQuestionPayload[];
 };
 
-function optionsForQuestion(question: ExtendedAgentQuestionPayload) {
+function optionsForQuestion(question: ExtendedAgentQuestionPayload, typed = false) {
   if (String(question.response_mode) === 'free_text') {
     return { options: [], optionValues: new Map<number, string>() };
   }
@@ -318,10 +319,22 @@ function optionsForQuestion(question: ExtendedAgentQuestionPayload) {
         ? { description: typedOption.description }
         : {}),
       meta: false,
+      // A typed card draws the group, number entry and picture of an option; its value
+      // is what an answer selects.
+      ...(typed ? {
+        value: option.value,
+        ...(option.group ? { group: option.group, chip: option.chip } : {}),
+        ...(option.entry ? { entry: option.entry } : {}),
+        ...(option.image ? { image: option.image } : {}),
+      } : {}),
     };
   });
   return { options, optionValues };
 }
+
+// A typed question card is answered on the question deck card, where its own controls are drawn; other surfaces leave it there.
+export const isTypedQuestionModel = (model: DurableQuestionCardModel) =>
+  model.items.some((item) => !!(item.question as { typed_card?: unknown }).typed_card);
 
 export function durableQuestionCardModel(
   notification: PentacleNotification,
@@ -339,8 +352,11 @@ export function durableQuestionCardModel(
       response_mode: responseMode,
       options: Array.isArray(raw.options) ? raw.options : contractQuestion.options,
     } as ExtendedAgentQuestionPayload;
-    const { options, optionValues } = optionsForQuestion(normalized);
-    const allowCustom = raw.allow_custom === true || contractQuestion.allow_custom === true;
+    // The card of a question this build cannot read is dropped whole: the generic card shows.
+    const card = parseQuestionCard(raw.card, { responseMode, options: normalized.options });
+    const { options, optionValues } = optionsForQuestion(normalized, card !== null);
+    // A typed card always takes his own answer as text (its kinds that draw no field never send one).
+    const allowCustom = raw.allow_custom === true || contractQuestion.allow_custom === true || card !== null;
     const question: PentacleQuestion = {
       header: raw.header || raw.title || notification.title || 'Agent question',
       prompt: raw.prompt || raw.body || (rawItems.length === 1 ? notification.body : '') || `Question ${index + 1}`,
@@ -353,6 +369,7 @@ export function durableQuestionCardModel(
       ...(questionSnoozeSupported(raw) ? { snoozed_until: raw.snoozed_until }
         : questionSnoozeSupported(contractQuestion) ? { snoozed_until: contractQuestion.snoozed_until } : {}),
       min_select: 1,
+      ...(card ? { typed_card: card } : {}),
     } as PentacleQuestion;
     return {
       question,
