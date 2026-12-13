@@ -347,11 +347,16 @@ into the second bullet, exact text with newlines, markers and tabs, one native
 view), a selection kept while the harness appends to its row (the screenshot
 harness appends once a selection is made in that row; no socket), the block-look
 captures in Cosmic, Dark and Light, link routing/linked selection, scrolling,
-attachment viewing and a retained unsent draft. One known failure is reported in
-`result.json` `known_failures` and does not stop the run: on the iOS 27.0 and 26.5
-simulators a long press on the word inside the link selects nothing, on main as
-well (`spec_pentacle_mobile__link_long_press_selection_simulator_2026_12`). Any
-other outcome of that step (a selection without Copy, or a different copy) fails.
+attachment viewing and a retained unsent draft. Two known failures are reported in
+`result.json` `known_failures` and do not stop the run, each only for its observed
+cause; any other outcome of those steps fails:
+
+- On the iOS 27.0 and 26.5 simulators a long press on the word inside the link
+  selects nothing, on main as well
+  (`spec_pentacle_mobile__link_long_press_selection_simulator_2026_12`).
+- The code-scroll step's fixture row is a plain ASSIST event, whose fenced code is
+  shown as `[code hidden]`, so `END_CODE_MARKER` is never on screen
+  (`spec_pentacle_mobile__selection_journey_code_fixture_hidden_2026_12`).
 
 Compare the block-look captures of a baseline and a candidate run (source only):
 
