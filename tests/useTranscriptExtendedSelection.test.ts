@@ -47,7 +47,8 @@ test('copy of ends that are no longer in the data writes nothing', async () => {
 });
 
 test('a data change that moves an end asks the host to clear; an append keeps it', () => {
-  const { result, rerender } = renderHook(({ data }) => useTranscriptExtendedSelection(data), { initialProps: { data: rows } });
+  const { result, rerender } = renderHook<ReturnType<typeof useTranscriptExtendedSelection>, { data: SelectionRow[] }>(
+    ({ data }) => useTranscriptExtendedSelection(data), { initialProps: { data: rows } });
   act(() => result.current.onExtendedSelection(event(extended)));
   rerender({ data: [...rows, { rowId: '13', blocks: [{ blockId: 'user-body', text: 'Newer', joinBefore: '\n\n' }] }] });
   expect(result.current.clearRequest).toBe(0);
