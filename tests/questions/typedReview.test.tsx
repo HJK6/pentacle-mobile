@@ -316,7 +316,7 @@ describe('speech to text in the feedback box', () => {
         discard: async () => { calls.push('discard'); },
         poll: () => ({ level: 0, durationMs: 0 }),
       }),
-      context: () => ({ serverIdentity: 'srv', credentialId: 'cred', origin: { streamId: 'home:assistant', generation: 'g1', label: 'Bart' } }),
+      context: () => ({ serverIdentity: 'srv', credentialId: 'cred', origin: { streamId: 'home:assistant', generation: 'g1', label: 'Assistant' } }),
       recorderBusy: () => false,
       inspect: async () => ({ bytes: 100, sha256: 'b'.repeat(64) }),
       upload: async ({ take, store }: any) => {
@@ -392,7 +392,7 @@ describe('speech to text in the feedback box', () => {
       poll: () => ({ level: 0, durationMs: 0 }),
     };
     const dictation = new Dictation({
-      engine: () => engine as any, context: () => ({ serverIdentity: 's', credentialId: 'c', origin: { streamId: 'home:assistant', generation: 'g', label: 'Bart' } }),
+      engine: () => engine as any, context: () => ({ serverIdentity: 's', credentialId: 'c', origin: { streamId: 'home:assistant', generation: 'g', label: 'Assistant' } }),
       recorderBusy: () => false, inspect: async () => ({ bytes: 1, sha256: 'b'.repeat(64) }), upload: async () => ({ blob_sha: 'b'.repeat(64) }),
       transcribe: async () => ({ text: 'x' }), now: () => 1, uuid: () => '11111111-1111-4111-8111-111111111111',
     } as any);

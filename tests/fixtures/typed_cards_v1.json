@@ -7,7 +7,7 @@
    "source": "q-16659743",
    "design_view": "qtypes-spend",
    "title": "Buy pentacle.bot on Porkbun?",
-   "body": "First year $14.93, then $52.01 a year, from Porkbun on Bart’s card. Before paying, Bart confirms the name is still available at that price and checks .bot’s registration and privacy rules. If anything differs, Bart comes back to you.",
+   "body": "First year $14.93, then $52.01 a year, from Porkbun on the assistant’s card. Before paying, the assistant confirms the name is still available at that price and checks .bot’s registration and privacy rules. If anything differs, the assistant comes back to you.",
    "response_mode": "single_choice",
    "options": [
     {
@@ -43,13 +43,13 @@
        },
        {
         "label": "Paid with",
-        "value": "Bart’s card"
+        "value": "Assistant’s card"
        }
       ]
      },
      {
       "type": "text",
-      "text": "Before paying, Bart confirms the name is still available at that price and checks .bot’s registration and privacy rules. If anything differs, Bart comes back to you."
+      "text": "Before paying, the assistant confirms the name is still available at that price and checks .bot’s registration and privacy rules. If anything differs, the assistant comes back to you."
      }
     ]
    }
@@ -168,7 +168,7 @@
    "id": "permission",
    "source": "q-e087304d",
    "design_view": "qtypes-permission",
-   "title": "Estes janitorial bid: may Bart read a solicitation marked For Official Use Only?",
+   "title": "Estes janitorial bid: may the assistant read a solicitation marked For Official Use Only?",
    "body": "The main solicitation file is posted on SAM and marked For Official Use Only. Our rule is that marked files are not read or used. It is published to every bidder for quoting, and it does pass through our AI providers, as every solicitation does.\n\nIf read, it is kept only in the private packet folder. Matt’s job times out about 6:18 PM.",
    "response_mode": "single_choice",
    "options": [
