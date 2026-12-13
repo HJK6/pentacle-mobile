@@ -660,8 +660,9 @@ class Journey:
         return None
 
     def xm_drop(self, box):
-        # The end of a word, offset by the lift of a dragged handle.
-        return box[0] + box[2] - 1, box[1] + box[3]/2 + XM_HANDLE_LIFT
+        # The end of a word near its lower edge, offset by the lift of a dragged handle, so the
+        # handle travels as far past the message it leaves as the word allows.
+        return box[0] + box[2] - 1, box[1] + box[3] - 3 + XM_HANDLE_LIFT
 
     def xm_clear(self, rows):
         # A tap on blank transcript space left of the user bubbles.

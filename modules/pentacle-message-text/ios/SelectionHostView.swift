@@ -65,6 +65,10 @@ final class SelectionHostView: ExpoView, UIGestureRecognizerDelegate {
   static let registry = NSHashTable<MessageTextView>.weakObjects()
   // The lift UIKit gives a dragged handle above the finger (30–40 pt measured on the simulator).
   static let handleLift: CGFloat = 36
+  // How far the dragged handle must be outside its message before the takeover begins. The real
+  // lift varies by a few points, so a drop just past a message's edge stays with UIKit, which
+  // maps it onto the message's last line (the within-message journey drops 60 pt below a word).
+  static let leaveDistance: CGFloat = 28
 
   private var anchor: SelectionHostEnd?
   private var focus: SelectionHostEnd?
@@ -365,7 +369,7 @@ final class SelectionHostView: ExpoView, UIGestureRecognizerDelegate {
   func takeoverShouldBegin(at point: CGPoint) -> Bool {
     guard let source = takeoverSource else { return false }
     let handle = effective(point)
-    guard !source.convert(source.bounds, to: self).insetBy(dx: 0, dy: -2).contains(handle) else { return false }
+    guard distance(handle, source.convert(source.bounds, to: self)) >= SelectionHostView.leaveDistance else { return false }
     return blocks().contains { $0 !== source && $0.convert($0.bounds, to: self).contains(handle) }
   }
 
