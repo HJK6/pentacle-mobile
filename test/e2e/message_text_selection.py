@@ -758,9 +758,15 @@ class Journey:
             self.sim("openurl", self.args.udid, "pentacle://pentacle/session/hosta%3Aanalysis-sample")
         finally:
             server.shutdown(); server.server_close(); thread.join(timeout=5)
-        photo = self.seek("Open attached image")
+        photo = self.still(self.seek("Open attached image"), "Open attached image")
         x,y,w,h = self.frame(photo); self.tap(x+w/2,y+h/2)
-        close = self.await_row("attachment-open", lambda row: "image-viewer-close" in str(row.get("AXUniqueId")))
+        close = self.await_row("attachment-open", lambda row: "image-viewer-close" in str(row.get("AXUniqueId")), seconds=3)
+        if close is None:
+            # A tap that lands while the list still moves only stops it; find the photo
+            # again and tap once more.
+            photo = self.still(self.seek("Open attached image"), "Open attached image")
+            x,y,w,h = self.frame(photo); self.tap(x+w/2,y+h/2)
+            close = self.await_row("attachment-open-retry", lambda row: "image-viewer-close" in str(row.get("AXUniqueId")))
         require(close is not None, "PRODUCT_FAIL", "attachment_viewer_missing")
         self.screenshot("attachment-open")
         x,y,w,h = self.frame(close); self.tap(x+w/2,y+h/2)
@@ -819,6 +825,20 @@ class Journey:
         self.checks.append({"links_exactly_once": True, "linked_word_selection": not self.known_failures, "attachment_viewer": True,
                             "unsent_draft": True, "vertical_scroll": movement, "table_horizontal": True, "code_horizontal": code_horizontal,
                             "same_row_rerender": rerender, "draft_checked_after_all_scrolling_and_rerender": True})
+
+    def still(self, row, text, seconds=5):
+        # A tap on a list still moving after a swipe only stops it, so wait until the row
+        # holds its frame across two reads.
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            time.sleep(0.5)
+            matches = self.locate(self.ax(f"still-{len(self.commands)}"), text)
+            if not matches:
+                break
+            if all(abs(a - b) < 1 for a, b in zip(self.frame(matches[0]), self.frame(row))):
+                return matches[0]
+            row = matches[0]
+        return row
 
     def await_row(self, name, predicate, seconds=5):
         # The viewer opens and closes with an animation; the AX tree is read until the row
