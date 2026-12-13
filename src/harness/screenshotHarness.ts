@@ -20,6 +20,8 @@ import { MOBILE_TELEMETRY_EVENTS } from '../services/mobileTelemetryEvents';
 import { seedScreenshotWorkLaneShows } from './workLaneShows';
 import { seedDashboardRenderFixture } from './dashboardRenderFixture';
 import { harnessSeedReports } from "../services/pentacleAssets";
+import { seedQuestionPicture } from "../components/questions/typed/useQuestionPicture";
+import { setSeededQuestionDrafts } from "./questionDraftSeed";
 import { ASSISTANT_STREAM_ID, DEFAULT_ASSISTANT_NAME } from "../services/assistantIdentity";
 
 type PentacleHarnessApi = {
@@ -35,6 +37,11 @@ declare global {
 }
 
 let installed = false;
+
+function seedTypedQuestionFixture(fixture: import('./screenshotFixtures').HarnessFixture) {
+  Object.entries(fixture.questionPictures ?? {}).forEach(([sha, uri]) => seedQuestionPicture(sha, uri));
+  setSeededQuestionDrafts(fixture.questionDrafts ?? {});
+}
 
 export function installScreenshotHarness() {
   if (installed) return;
@@ -56,6 +63,7 @@ export function installScreenshotHarness() {
   if (defaultFixtureKey === 'session:text_selection') installSelectionAppend(defaultFixture);
   seedScreenshotWorkLaneShows(defaultFixture.workLaneShows);
   seedDashboardRenderFixture(defaultFixture.dashboard);
+  seedTypedQuestionFixture(defaultFixture);
   harnessSeedReports(
     defaultFixture.assets?.streamId || "",
     defaultFixture.assets?.reports,
@@ -80,6 +88,7 @@ export function installScreenshotHarness() {
       harnessSeedSnapshot(fixture.snapshot, fixture.opts);
       seedScreenshotWorkLaneShows(fixture.workLaneShows);
       seedDashboardRenderFixture(fixture.dashboard);
+      seedTypedQuestionFixture(fixture);
       harnessSeedReports(
         fixture.assets?.streamId || "",
         fixture.assets?.reports,

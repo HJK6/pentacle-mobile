@@ -555,6 +555,7 @@ const NAV_ALLOWLIST: { file: string; argExpression: string; count: number; reaso
   { file: "app/(tabs)/dashboards.tsx", argExpression: "designDashboardHref()", count: 1, reason: "product: Design selection opens the fixed native dashboard route at Home" },
   { file: "app/(tabs)/dashboards.tsx", argExpression: "snowReportHref()", count: 1, reason: "product: Snow Report selection opens the fixed native dashboard route by typed id only" },
   { file: "app/pentacle/session/[streamId].tsx", argExpression: "designDashboardHref(target)", count: 1, reason: "product: a typed Design preview opens the fixed native dashboard route with target parameters" },
+  { file: "src/components/questions/QuestionDeckCard.tsx", argExpression: "designDashboardHref(target)", count: 1, reason: "product: a design review card opens its tapped screen in the fixed native Design dashboard route with target parameters (typed question cards)" },
   { file: "src/components/personal/ListsIndex.tsx", argExpression: "{ pathname: '/pentacle/personal/list/[id]', params: { id } }", count: 1, reason: "product: Personal list detail (non-session route; id is a fixed Cosmo list name); granted by integration owner (S5)" },
 ];
 

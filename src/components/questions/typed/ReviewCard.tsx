@@ -1,0 +1,277 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import type { PentacleQuestionCard } from 'pentacle-chat-core';
+import { Fonts, Tokens } from '../../../../constants/Colors';
+import { themedStyles } from '../../../../constants/themes';
+import type { MobileQuestionDraft, MobileQuestionItem } from '../../MobileQuestions';
+import { dictationMessage, productionDictation, type Dictation } from '../../../services/questionDictation';
+import { CardBlocks, CardIntro } from './TypedBlocks';
+import { ChevronLeftIcon, ChevronRightIcon, ExpandIcon, MicIcon, CheckIcon } from './TypedIcons';
+import QuestionPicture from './QuestionPicture';
+import { introBody, typedCardOf } from './typedAnswer';
+
+export type ReviewTarget = { project_id: string; design_id: string; view_id?: string };
+
+export type ReviewCardProps = {
+  question: MobileQuestionItem;
+  accent: string;
+  disabled?: boolean;
+  testPrefix: string;
+  draft: MobileQuestionDraft;
+  onChange: (draft: MobileQuestionDraft) => void;
+  // The card's own question, so its picture index survives a trip into Design.
+  questionId: string;
+  // Opens a screen, or the board when the view is left out, in Design.
+  openDesign: (target: ReviewTarget) => void;
+  // Reads this question again and returns the fresh design.current (undefined when it cannot be read).
+  refreshCurrent: () => Promise<boolean | null | undefined>;
+  // Where the answer goes, for the result line ("Altum CRM · GovCon has been told.").
+  source: string;
+  // Set once the card was answered and is still on screen; 'sending' until the answer is stored.
+  result: 'approved' | 'feedback' | 'sending' | null;
+  // The answer is stored on this phone but not yet delivered (offline): the result line says so.
+  queued?: boolean;
+  dictation?: Dictation;
+};
+
+// Which screen each review card showed last, so Back from Design returns to the tapped screen.
+const shown = new Map<string, number>();
+export const resetReviewIndexForTests = () => shown.clear();
+
+// A sideways drag steps one screen: left goes forward, right goes back. Mostly-vertical drags scroll the card.
+export function swipeStep(dx: number, dy: number): 1 | -1 | 0 {
+  if (Math.abs(dx) < 40 || Math.abs(dx) <= Math.abs(dy) * 1.5) return 0;
+  return dx < 0 ? 1 : -1;
+}
+
+const clock = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
+
+export default function ReviewCard(props: ReviewCardProps) {
+  const { question, accent, disabled, testPrefix, draft, onChange, questionId, openDesign, refreshCurrent, source, result } = props;
+  const card = typedCardOf(question) as PentacleQuestionCard;
+  const title = question.header || question.prompt;
+  const design = card.design!;
+  const screens = design.screens;
+  const [index, setIndexState] = useState(() => Math.min(shown.get(questionId) ?? 0, screens.length - 1));
+  // Set while a tap is looking up the current revision: the card stays on the tapped screen until it opens.
+  const opening = useRef<string | null>(null);
+  const alive = useRef(true);
+  const idRef = useRef(questionId);
+  idRef.current = questionId;
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const setIndex = (next: number) => { if (opening.current === questionId) return; const wrapped = (next + screens.length) % screens.length; shown.set(questionId, wrapped); setIndexState(wrapped); };
+  const screen = screens[index];
+
+  // design.current as last delivered, and as last read when the picture was tapped.
+  const [fresh, setFresh] = useState<boolean | null | undefined>(undefined);
+  useEffect(() => { setFresh(undefined); }, [design.current]);
+  const current = fresh !== undefined ? fresh : design.current;
+  const stale = current === false;
+  // While the feedback box is open it replaces the change list and note, as drawn.
+  const writing = draft.customOpen && !result;
+
+  const tap = async () => {
+    if (opening.current === questionId) return;
+    opening.current = questionId;
+    const tapped = { id: questionId, view: screen.view_id };
+    shown.set(questionId, index);
+    try {
+      let latest = current;
+      try {
+        const read = await refreshCurrent();
+        if (read !== undefined) { latest = read; if (alive.current && idRef.current === tapped.id) setFresh(read); }
+      } catch { /* the last known value stands */ }
+      // The card may have changed or gone while the question was read: then there is nothing to open.
+      if (!alive.current || idRef.current !== tapped.id) return;
+      openDesign(latest === false
+        ? { project_id: design.project_id, design_id: design.design_id }
+        : { project_id: design.project_id, design_id: design.design_id, view_id: tapped.view });
+    } finally {
+      if (opening.current === tapped.id) opening.current = null;
+    }
+  };
+
+  const swipe = useMemo(() => PanResponder.create({
+    onMoveShouldSetPanResponder: (_event, gesture) => Math.abs(gesture.dx) > 16 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
+    onPanResponderRelease: (_event, gesture) => {
+      const step = swipeStep(gesture.dx, gesture.dy);
+      if (step) swipeRef.current(step);
+    },
+  }), []);
+  const swipeRef = useRef((_direction: 1 | -1) => undefined as void);
+  swipeRef.current = (direction) => setIndex(index + direction);
+
+  return (
+    <View testID={`${testPrefix}-review`} style={styles.stack}>
+      <Text testID={`${testPrefix}-prompt`} style={styles.prompt}>{title}</Text>
+      <CardIntro deadline={card.deadline} body={introBody(card, question, title)} testPrefix={testPrefix} />
+      {stale ? (
+        <Text testID={`${testPrefix}-review-stale`} style={styles.stale}>{`A newer version has been published. These pictures are ${design.label}.`}</Text>
+      ) : null}
+      <View {...swipe.panHandlers}>
+        <Pressable testID={`${testPrefix}-review-picture`} accessibilityRole="button" accessibilityLabel={`${screen.title}. ${stale ? 'Open the newer version' : 'Open in Design'}`}
+          disabled={disabled} onPress={() => { void tap(); }} style={styles.pictureWrap}>
+          <QuestionPicture blob={screen.blob} alt={screen.title} title={screen.title} aspect={screen.w / screen.h} testID={`${testPrefix}-review-screen`} />
+          <View style={styles.open} pointerEvents="none">
+            <ExpandIcon color={Tokens.palette.text} />
+            <Text testID={`${testPrefix}-review-open`} style={styles.openText}>{stale ? 'OPEN THE NEWER VERSION' : 'OPEN IN DESIGN'}</Text>
+          </View>
+        </Pressable>
+      </View>
+      <View style={styles.nav}>
+        <Pressable testID={`${testPrefix}-review-prev`} accessibilityRole="button" accessibilityLabel="Previous screen" onPress={() => setIndex(index - 1)} style={styles.arrow}>
+          <ChevronLeftIcon color={Tokens.palette.text} />
+        </Pressable>
+        <Text testID={`${testPrefix}-review-name`} style={styles.name}>
+          {screen.title.toUpperCase()}<Text style={styles.count}>{`  ·  ${index + 1} / ${screens.length}`}</Text>
+        </Text>
+        <Pressable testID={`${testPrefix}-review-next`} accessibilityRole="button" accessibilityLabel="Next screen" onPress={() => setIndex(index + 1)} style={styles.arrow}>
+          <ChevronRightIcon color={Tokens.palette.text} size={18} />
+        </Pressable>
+      </View>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} testID={`${testPrefix}-review-strip`} contentContainerStyle={styles.strip}>
+        {screens.map((item, position) => (
+          <Pressable key={item.view_id} testID={`${testPrefix}-review-thumb-${position}`} accessibilityRole="button" accessibilityLabel={item.title}
+            accessibilityState={{ selected: position === index }} onPress={() => setIndex(position)}
+            style={[styles.thumb, position === index && { borderColor: accent, borderWidth: 2 }]}>
+            <QuestionPicture blob={item.blob} alt={item.title} title={item.title} aspect={item.w / item.h} />
+          </Pressable>
+        ))}
+      </ScrollView>
+      {writing ? null : (
+        <>
+          <CardBlocks blocks={card.blocks} accent={accent} testPrefix={testPrefix} />
+          <CardBlocks blocks={card.blocks_after} accent={accent} testPrefix={`${testPrefix}-after`} />
+        </>
+      )}
+      {result ? (
+        <View testID={`${testPrefix}-review-result`} style={[styles.result, { borderColor: `${accent}66` }]}>
+          <CheckIcon color={accent} />
+          <View style={styles.resultCopy}>
+            <Text style={styles.resultTitle}>{result === 'sending' ? 'Sending…' : result === 'approved' ? 'Approved' : 'Feedback sent'}</Text>
+            {result === 'sending' ? null : <Text style={styles.resultText}>{props.queued ? `${source} will be told when you are back online.` : `${source} has been told.`}</Text>}
+          </View>
+        </View>
+      ) : writing ? (
+        <FeedbackBox {...props} />
+      ) : null}
+    </View>
+  );
+}
+
+function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, source, dictation }: ReviewCardProps) {
+  const [phase, setPhase] = useState<'idle' | 'starting' | 'listening' | 'transcribing'>('idle');
+  const [elapsed, setElapsed] = useState(0);
+  const [error, setError] = useState('');
+  const engine = useRef<Dictation | null>(dictation ?? null);
+  const latest = useRef(draft);
+  latest.current = draft;
+  const alive = useRef(true);
+  const dictate = () => (engine.current ??= productionDictation());
+
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; void engine.current?.cancel(); };
+  }, []);
+  useEffect(() => {
+    if (phase !== 'listening') return undefined;
+    const timer = setInterval(() => setElapsed(dictate().elapsedMs()), 250);
+    return () => clearInterval(timer);
+  }, [phase]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const toggleMic = async () => {
+    setError('');
+    if (phase === 'listening') {
+      setPhase('transcribing');
+      try {
+        const words = await dictate().stop();
+        if (!alive.current) return;
+        const base = latest.current;
+        onChange({ ...base, note: [base.note.trimEnd(), words].filter(Boolean).join(base.note.trim() ? ' ' : '') });
+      } catch (failure) {
+        if ((failure as { code?: string })?.code !== 'voice_cancelled' && alive.current) setError(dictationMessage(failure));
+      } finally {
+        if (alive.current) setPhase('idle');
+      }
+      return;
+    }
+    if (phase !== 'idle') return;
+    setPhase('starting');
+    try {
+      await dictate().start();
+      if (!alive.current) { await dictate().cancel(); return; }
+      setElapsed(0);
+      setPhase('listening');
+    } catch (failure) {
+      if (alive.current) { setError(dictationMessage(failure)); setPhase('idle'); }
+    }
+  };
+
+  const listening = phase === 'listening';
+  return (
+    <View testID={`${testPrefix}-feedback`} style={styles.feedback}>
+      <Text style={styles.label}>Your feedback</Text>
+      <View style={[styles.box, { borderColor: `${accent}99` }]}>
+        <TextInput
+          testID={`${testPrefix}-feedback-input`}
+          value={draft.note}
+          onChangeText={(note) => onChange({ ...draft, note })}
+          placeholder="Say or type what to change…"
+          placeholderTextColor={Tokens.palette.faint}
+          editable={!disabled}
+          multiline
+          style={styles.boxInput}
+        />
+        <Pressable testID={`${testPrefix}-feedback-mic`} accessibilityRole="button" accessibilityLabel={listening ? 'Stop recording' : 'Record feedback'}
+          accessibilityState={{ busy: phase === 'starting' || phase === 'transcribing' }} disabled={disabled || phase === 'starting' || phase === 'transcribing'}
+          onPress={() => { void toggleMic(); }}
+          style={[styles.mic, listening ? { backgroundColor: Tokens.palette.red, borderColor: Tokens.palette.red } : { borderColor: `${accent}99` }]}>
+          <MicIcon color={listening ? Tokens.palette.onMedia : accent} />
+        </Pressable>
+      </View>
+      {listening ? (
+        <View style={styles.status}>
+          <View style={styles.dot} />
+          <Text testID={`${testPrefix}-feedback-listening`} style={styles.statusText}>{`Listening · ${clock(elapsed)}`}</Text>
+          <Text style={styles.statusHint}>Tap the mic to stop</Text>
+        </View>
+      ) : phase === 'transcribing' ? (
+        <Text testID={`${testPrefix}-feedback-transcribing`} style={styles.statusHint}>Transcribing…</Text>
+      ) : error ? (
+        <Text testID={`${testPrefix}-feedback-error`} accessibilityLiveRegion="polite" style={styles.error}>{error}</Text>
+      ) : (
+        <Text style={styles.hint}>{`Goes to ${source}. The card comes back when the next revision is ready.`}</Text>
+      )}
+    </View>
+  );
+}
+
+const styles = themedStyles(() => ({
+  stack: { gap: 12 },
+  prompt: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 19, lineHeight: 24 },
+  stale: { color: Tokens.palette.amber, fontFamily: Fonts.rajdhani.medium, fontSize: 13.5, lineHeight: 18 },
+  pictureWrap: { borderRadius: 3, overflow: 'hidden' },
+  open: { position: 'absolute', right: 8, bottom: 8, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 4, backgroundColor: Tokens.palette.shadeDeep },
+  openText: { color: Tokens.palette.text, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 10.5, letterSpacing: 1 },
+  nav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  arrow: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4 },
+  name: { flex: 1, textAlign: 'center', color: Tokens.palette.text, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 11, letterSpacing: 1.5 },
+  count: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.medium },
+  strip: { gap: 6 },
+  thumb: { width: 64, borderRadius: 3, borderWidth: 1, borderColor: Tokens.palette.line, overflow: 'hidden' },
+  label: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 9.5, lineHeight: 12, letterSpacing: 1.3, textTransform: 'uppercase' },
+  feedback: { gap: 8 },
+  box: { minHeight: 96, borderWidth: 1, borderRadius: 4, backgroundColor: Tokens.palette.codePanel },
+  boxInput: { minHeight: 94, paddingLeft: 14, paddingRight: 64, paddingTop: 12, paddingBottom: 12, color: Tokens.palette.text, fontFamily: Fonts.rajdhani.medium, fontSize: 17, lineHeight: 23, textAlignVertical: 'top' },
+  mic: { position: 'absolute', right: 10, bottom: 10, width: 40, height: 40, borderRadius: 20, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  status: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: Tokens.palette.red },
+  statusText: { color: Tokens.palette.text, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 11.5 },
+  statusHint: { marginLeft: 'auto', color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 11 },
+  hint: { color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.medium, fontSize: 13.5, lineHeight: 19 },
+  error: { color: Tokens.palette.amber, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 11, lineHeight: 15 },
+  result: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderWidth: 1, borderRadius: 4, backgroundColor: Tokens.palette.panel },
+  resultCopy: { flex: 1, gap: 2 },
+  resultTitle: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.bold, fontSize: 15 },
+  resultText: { color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.medium, fontSize: 13.5 },
+}));

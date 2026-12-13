@@ -148,6 +148,7 @@ import {
   agentQuestionMatchesSessionQuestion,
   agentQuestionSurfaceStreamId,
   durableQuestionCardModel,
+  isTypedQuestionModel,
   durableQuestionDisplaySelections,
   fullyCoveredOptimisticQuestionNotificationIds,
   isAgentQuestionNotification,
@@ -1625,7 +1626,7 @@ export function SessionScreen(props: SessionScreenProps) {
     () => durableQuestionNotifications
       .filter((notification) => !locallyResolvedNotificationIds.has(notification.notification_id))
       .map(durableQuestionCardModel)
-      .filter((model): model is DurableQuestionCardModel => !!model),
+      .filter((model): model is DurableQuestionCardModel => !!model && !isTypedQuestionModel(model)),
     [durableQuestionNotifications, locallyResolvedNotificationIds],
   );
   const visibleDurableQuestionCards = useMemo(
