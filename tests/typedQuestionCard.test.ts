@@ -67,6 +67,9 @@ describe('parseQuestionCard', () => {
     ['link url with whitespace', 'send', (card) => { card.card.blocks[1].url = 'https://example.com/a b'; }],
     ['link url with a tab', 'send', (card) => { card.card.blocks[1].url = 'https://example.com/a\tb'; }],
     ['repeated design screen view_id', 'review', (card) => { card.card.design.screens.push(clone(card.card.design.screens[0])); }],
+    ['meter proposed null', 'limit', (card) => { card.card.blocks[0].proposed = null; }],
+    ['unknown option key', 'spend', (card) => { card.options[0].color = 'red'; }],
+    ['duplicate option values', 'spend', (card) => { card.options[1].value = card.options[0].value; }],
     ['recommended on multi choice', 'decision', (card) => { card.response_mode = 'multi_choice'; }],
   ];
   it.each(malformed)('reads nothing from a card with %s', (_name, id, mutate) => {

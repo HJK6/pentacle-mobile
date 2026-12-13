@@ -60,18 +60,17 @@ export default function TypedCardBody(props: TypedCardBodyProps) {
       {card.kind === 'input' ? <InputField card={card} draft={draft} accent={accent} disabled={disabled} onChange={onChange} onFocus={onInputFocus} testPrefix={testPrefix} /> : null}
       {card.kind === 'action' && card.input ? (
         <>
-          <CodeField draft={draft} accent={accent} disabled={disabled} placeholder={card.input.placeholder ?? 'Paste the code'} onChange={onChange} onFocus={onInputFocus} testPrefix={testPrefix} />
-          <View style={styles.chips}>
-            {options.map((option) => (
-              <Pressable key={option.index} testID={`${testPrefix}-chip-${option.index}`} accessibilityRole="button" disabled={disabled}
-                onPress={() => onSendAnswer(optionAnswer(question, draft, option.index, false))} style={styles.chip}>
-                <Text style={styles.chipText}>{option.label}</Text>
-              </Pressable>
-            ))}
-          </View>
+          {card.input.type === 'code'
+            ? <CodeField draft={draft} accent={accent} disabled={disabled} placeholder={card.input.placeholder ?? 'Paste the code'} onChange={onChange} onFocus={onInputFocus} testPrefix={testPrefix} />
+            : <InputField card={card} draft={draft} accent={accent} disabled={disabled} onChange={onChange} onFocus={onInputFocus} testPrefix={testPrefix} />}
+          <OptionChips options={options} question={question} draft={draft} disabled={disabled} withNote={false} onSendAnswer={onSendAnswer} testPrefix={testPrefix} />
         </>
       ) : null}
       {card.kind === 'action' && !card.input ? <LaterChips state={later} accent={accent} disabled={disabled} testPrefix={testPrefix} /> : null}
+      {/* Without a code the first option is the footer's primary. The others, and the first once an own answer is typed, are chips. */}
+      {card.kind === 'action' && !card.input
+        ? <OptionChips options={draft.note.trim() ? options : options.slice(1)} question={question} draft={draft} disabled={disabled} withNote onSendAnswer={onSendAnswer} testPrefix={testPrefix} />
+        : null}
       <CardBlocks blocks={card.blocks_after} accent={accent} heading={card.kind === 'decision'} testPrefix={`${testPrefix}-after`} />
       {placeholder ? (
         <TextInput
@@ -87,6 +86,23 @@ export default function TypedCardBody(props: TypedCardBodyProps) {
           style={styles.own}
         />
       ) : null}
+    </View>
+  );
+}
+
+function OptionChips({ options, question, draft, disabled, withNote, onSendAnswer, testPrefix }: {
+  options: ReturnType<typeof typedOptions>; question: TypedCardBodyProps['question']; draft: MobileQuestionDraft; disabled?: boolean;
+  withNote: boolean; onSendAnswer: (answer: MobileQuestionAnswer) => void; testPrefix: string;
+}) {
+  if (options.length === 0) return null;
+  return (
+    <View style={styles.chips}>
+      {options.map((option) => (
+        <Pressable key={option.index} testID={`${testPrefix}-chip-${option.index}`} accessibilityRole="button" disabled={disabled}
+          onPress={() => onSendAnswer(optionAnswer(question, draft, option.index, withNote))} style={styles.chip}>
+          <Text style={styles.chipText}>{option.label}</Text>
+        </Pressable>
+      ))}
     </View>
   );
 }
@@ -166,7 +182,7 @@ const styles = themedStyles(() => ({
   field: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 56, paddingHorizontal: 12, borderWidth: 1, borderRadius: 4, backgroundColor: Tokens.palette.codePanel },
   fieldInput: { flex: 1, color: Tokens.palette.text, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 24, lineHeight: 28 },
   code: { gap: 12 },
-  codeInput: { fontSize: 13, letterSpacing: 1.5 },
+  codeInput: { fontSize: 13, lineHeight: 17, letterSpacing: 1.5, paddingVertical: 0 },
   paste: { fontFamily: Fonts.jetBrainsMono.bold, fontSize: 11, letterSpacing: 1 },
   seg: { flexDirection: 'row', borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4, overflow: 'hidden' },
   segItem: { paddingHorizontal: 13, paddingVertical: 7 },

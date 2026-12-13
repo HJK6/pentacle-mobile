@@ -251,6 +251,35 @@ describe('speech to text in the feedback box', () => {
     await act(async () => { release('late words'); await flush(); });
     expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
   });
+  it('a cancelled take that settles late does not discard the take started after it', async () => {
+    const { dictation, calls, release } = controlled();
+    await dictation.start();
+    const first = dictation.stop();
+    first.catch(() => undefined);
+    await act(async () => { await flush(); });
+    await dictation.cancel();
+    await dictation.start();
+    const discards = () => calls.filter((call) => call === 'discard').length;
+    const before = discards();
+    release('late words');
+    await expect(first).rejects.toMatchObject({ code: 'voice_cancelled' });
+    expect(discards()).toBe(before);
+    expect(dictation.listening).toBe(true);
+  });
+  it('discards the recording when stopping or inspecting it fails', async () => {
+    for (const fail of ['stop', 'inspect'] as const) {
+      const { dictation, calls } = controlled();
+      await dictation.start();
+      if (fail === 'inspect') (dictation as any).seams.inspect = async () => { throw new Error('inspect_failed'); };
+      else (dictation as any).seams.engine = () => ({
+        mime: 'audio/mp4', requestPermission: async () => 'granted', start: async () => undefined,
+        stop: async () => { throw new Error('stop_failed'); },
+        discard: async () => { calls.push('discard'); }, poll: () => ({ level: 0, durationMs: 0 }),
+      });
+      await expect(dictation.stop()).rejects.toThrow(fail === 'stop' ? 'stop_failed' : 'inspect_failed');
+      expect(calls).toContain('discard');
+    }
+  });
   it('leaves typed text intact and shows an error when transcription fails', async () => {
     const { dictation } = controlled();
     (dictation as any).seams.transcribe = async () => { throw Object.assign(new Error('x'), { code: 'transcribe_failed' }); };

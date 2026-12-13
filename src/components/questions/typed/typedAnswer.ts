@@ -55,14 +55,18 @@ export function inputText(card: PentacleQuestionCard, draft: MobileQuestionDraft
   return unit ? `${value} ${unit}` : value;
 }
 
+// A typed value is sendable once it is non-empty, and a number must be one.
+const inputReady = (card: PentacleQuestionCard, draft: MobileQuestionDraft) =>
+  draft.text.trim().length > 0 && (card.input?.type !== 'number' || Number.isFinite(Number(draft.text)));
+
 const withNote = (first: string, note: string) => [first, note.trim()].filter(Boolean).join('\n');
 
 // Counts toward the deck's answered marks: a recommendation alone does not.
 export function typedAnswered(question: MobileQuestionItem, draft: MobileQuestionDraft) {
   const card = typedCardOf(question);
   if (!card) return false;
-  if (card.kind === 'input') return draft.text.trim().length > 0 && (card.input?.type !== 'number' || Number.isFinite(Number(draft.text)));
-  if (card.input && draft.text.trim()) return true;
+  if (card.kind === 'input') return inputReady(card, draft);
+  if (card.input && inputReady(card, draft)) return true;
   return draft.selectedIndices.length > 0 || draft.note.trim().length > 0;
 }
 
@@ -71,7 +75,7 @@ export function typedCanSend(question: MobileQuestionItem, draft: MobileQuestion
   const card = typedCardOf(question);
   if (!card) return false;
   if (card.kind === 'input') return typedAnswered(question, draft);
-  if (card.input) return draft.text.trim().length > 0;
+  if (card.input) return inputReady(card, draft);
   return typedSelection(question, draft, hasDraft).length > 0 || draft.note.trim().length > 0;
 }
 
@@ -79,7 +83,7 @@ export function serializeTypedAnswer(question: MobileQuestionItem, draft: Mobile
   const card = typedCardOf(question);
   const note = draft.note.trim();
   if (card?.kind === 'input') return { text: withNote(inputText(card, draft), note) };
-  if (card?.input && draft.text.trim()) return { customText: draft.text.trim() };
+  if (card?.input && draft.text.trim()) return { customText: inputText(card, draft) };
   const selected = [...typedSelection(question, draft, hasDraft)].sort((a, b) => a - b);
   if (selected.length === 0) return note ? { customText: note } : {};
   const entry = entryOption(question);
@@ -90,10 +94,18 @@ export function serializeTypedAnswer(question: MobileQuestionItem, draft: Mobile
   };
 }
 
+// Decimal places a number needs to be written exactly (1e-7 needs 7, 0.25 needs 2).
+function places(value: number) {
+  const [mantissa, exponent = '0'] = String(Math.abs(value)).split('e');
+  return Math.max(0, (mantissa.split('.')[1] ?? '').length - Number(exponent));
+}
+
 export function stepEntry(option: TypedOption, draft: MobileQuestionDraft, direction: 1 | -1) {
   const entry = option.entry;
   if (!entry) return draft.entry ?? 0;
-  const next = Math.round((entryValue(option, draft) + direction * entry.step) * 1e6) / 1e6;
+  const current = entryValue(option, draft);
+  const digits = Math.min(15, Math.max(places(entry.step), places(current)));
+  const next = Number((current + direction * entry.step).toFixed(digits));
   return Math.min(entry.max, Math.max(entry.min, next));
 }
 
@@ -106,6 +118,8 @@ export type TypedFooter =
 export function typedFooter(card: PentacleQuestionCard, draft: MobileQuestionDraft): TypedFooter {
   if (card.kind === 'review') return { variant: 'review' };
   if (card.subkind === 'routine') return { variant: 'routine' };
+  // An own answer typed on an action card is sent alone, like on any card; the done option is then a chip.
+  if (card.kind === 'action' && !card.input && draft.note.trim()) return { variant: 'default', sendLabel: 'Send' };
   if (card.kind === 'action') return { variant: 'action', hasInput: !!card.input };
   if (card.kind === 'input') {
     const text = inputText(card, draft);

@@ -90,7 +90,8 @@ export default function LaterChips({ state, accent, disabled, testPrefix }: { st
       <View style={styles.chips}>
         {laterChips(now).map((chip) => (
           <Pressable key={chip.id} testID={`${testPrefix}-later-${chip.id}`} accessibilityRole="button" disabled={off}
-            onPress={() => state.onChoose(chip.at)} style={[styles.chip, off && styles.off]}>
+            // The time is taken when the chip is pressed: the card may have been on screen for a while.
+            onPress={() => state.onChoose((laterChips(state.now()).find((item) => item.id === chip.id) ?? chip).at)} style={[styles.chip, off && styles.off]}>
             <Text style={styles.chipText}>{chip.label}</Text>
           </Pressable>
         ))}

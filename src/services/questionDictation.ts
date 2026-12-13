@@ -35,6 +35,7 @@ export class Dictation {
   private startedAt = 0;
   private epoch = 0;
   private live = false;
+  private pending: number | null = null;
   constructor(private seams: DictationSeams) {}
 
   get listening() { return this.live; }
@@ -60,44 +61,45 @@ export class Dictation {
     const epoch = this.epoch;
     const engine = this.seams.engine();
     this.live = false;
-    const finished = await engine.stop();
-    this.guard(epoch);
-    const context = this.seams.context();
-    const audio = await this.seams.inspect(finished.uri);
-    this.guard(epoch);
-    const recordingId = this.seams.uuid();
-    const manifest: VoiceTakeManifest = {
-      version: 1,
-      scopeHash: voiceScopeHash({ serverIdentity: context.serverIdentity, credentialId: context.credentialId }),
-      recordingId,
-      createdAt: this.seams.now(),
-      sendRequestedAt: this.seams.now(),
-      epoch,
-      storage: 'finalized',
-      origin: context.origin,
-      draft: { textPrefix: '', images: [] },
-      operation: {
-        version: 1,
-        operation_id: recordingId,
-        origin_stream_id: context.origin.streamId,
-        origin_generation: context.origin.generation,
-        operation_kind: 'voice_chat',
-        client_build: 'question-dictation',
-      },
-      capturedAudioMs: finished.durationMs,
-      levels: [],
-      audio: { path: finished.uri, mime: engine.mime as 'audio/mp4', bytes: audio.bytes, sha256: audio.sha256, uploadId: this.seams.uuid() },
-      delivery: { phase: 'uploading', retryCount: 0, retryAt: null },
-      sequence: 1,
-    };
-    // A one-take store: the same acknowledged-upload contract, never persisted, never queued.
-    const store = {
-      get: (id: string) => (id === recordingId ? manifest : undefined),
-      isCurrent: (id: string, at: number) => id === recordingId && at === epoch && this.epoch === epoch,
-      audioUri: () => finished.uri,
-      checkpointUpload: async (_id: string, progress: NonNullable<VoiceTakeManifest['upload']>) => { manifest.upload = progress; return manifest; },
-    };
+    this.pending = epoch;
     try {
+      const finished = await engine.stop();
+      this.guard(epoch);
+      const context = this.seams.context();
+      const audio = await this.seams.inspect(finished.uri);
+      this.guard(epoch);
+      const recordingId = this.seams.uuid();
+      const manifest: VoiceTakeManifest = {
+        version: 1,
+        scopeHash: voiceScopeHash({ serverIdentity: context.serverIdentity, credentialId: context.credentialId }),
+        recordingId,
+        createdAt: this.seams.now(),
+        sendRequestedAt: this.seams.now(),
+        epoch,
+        storage: 'finalized',
+        origin: context.origin,
+        draft: { textPrefix: '', images: [] },
+        operation: {
+          version: 1,
+          operation_id: recordingId,
+          origin_stream_id: context.origin.streamId,
+          origin_generation: context.origin.generation,
+          operation_kind: 'voice_chat',
+          client_build: 'question-dictation',
+        },
+        capturedAudioMs: finished.durationMs,
+        levels: [],
+        audio: { path: finished.uri, mime: engine.mime as 'audio/mp4', bytes: audio.bytes, sha256: audio.sha256, uploadId: this.seams.uuid() },
+        delivery: { phase: 'uploading', retryCount: 0, retryAt: null },
+        sequence: 1,
+      };
+      // A one-take store: the same acknowledged-upload contract, never persisted, never queued.
+      const store = {
+        get: (id: string) => (id === recordingId ? manifest : undefined),
+        isCurrent: (id: string, at: number) => id === recordingId && at === epoch && this.epoch === epoch,
+        audioUri: () => finished.uri,
+        checkpointUpload: async (_id: string, progress: NonNullable<VoiceTakeManifest['upload']>) => { manifest.upload = progress; return manifest; },
+      };
       const result = await runVoiceUploadTranscribe({
         recording: { uri: finished.uri, mime: engine.mime, durationS: Math.round(finished.durationMs / 1000), bytes: audio.bytes },
         take: manifest,
@@ -110,16 +112,21 @@ export class Dictation {
       if (isEmptyTranscript(result.transcript)) throw Object.assign(new Error(NOTHING_RECOGNIZED_MESSAGE), { code: 'nothing_recognized' });
       return result.transcript.text.trim();
     } finally {
-      void engine.discard().catch(() => undefined);
+      if (this.pending === epoch) this.pending = null;
+      // The engine is shared: once a cancel or a newer take has moved the epoch on, whatever it holds is
+      // not this take's, so only a take still current discards the recording on its way out.
+      if (this.epoch === epoch) void engine.discard().catch(() => undefined);
     }
   }
 
-  // Cancel: stop listening and make a transcript still on its way arrive nowhere.
+  // Cancel: stop listening and make a transcript still on its way arrive nowhere. A take still being
+  // transcribed is discarded here, since its own cleanup will see it was cancelled and leave the engine alone.
   async cancel(): Promise<void> {
     this.epoch += 1;
-    const wasLive = this.live;
+    const owned = this.live || this.pending !== null;
     this.live = false;
-    if (wasLive) await this.seams.engine().discard().catch(() => undefined);
+    this.pending = null;
+    if (owned) await this.seams.engine().discard().catch(() => undefined);
   }
 
   private guard(epoch: number) {

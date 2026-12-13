@@ -1,9 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Image, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import type { PentacleQuestionBlob } from 'pentacle-chat-core';
 import { Fonts, Tokens } from '../../../../constants/Colors';
 import { themedStyles } from '../../../../constants/themes';
-import { useQuestionPicture } from './useQuestionPicture';
+import { forgetQuestionPicture, useQuestionPicture } from './useQuestionPicture';
 
 // A card picture with a neutral placeholder (carrying the picture's title) while it loads or
 // after it failed. It never blocks answering.
@@ -16,14 +16,19 @@ export default function QuestionPicture({ blob, alt, title, aspect, style, testI
   testID?: string;
 }) {
   const { uri, failed } = useQuestionPicture(blob);
+  // Bytes that arrived but do not decode as a picture: fall back to the placeholder and do not keep them.
+  const [undecodable, setUndecodable] = useState<string | null>(null);
+  const shown = uri && undecodable !== uri ? uri : null;
+  const unavailable = failed || (uri != null && undecodable === uri);
   return (
     <View testID={testID} style={[styles.frame, { aspectRatio: aspect }, style]}>
-      {uri ? (
-        <Image testID={testID ? `${testID}-image` : undefined} source={{ uri }} accessibilityLabel={alt} resizeMode="cover" style={styles.image} />
+      {shown ? (
+        <Image testID={testID ? `${testID}-image` : undefined} source={{ uri: shown }} accessibilityLabel={alt} resizeMode="cover" style={styles.image}
+          onError={() => { forgetQuestionPicture(blob.sha); setUndecodable(shown); }} />
       ) : (
         <View testID={testID ? `${testID}-placeholder` : undefined} accessibilityLabel={alt} style={styles.placeholder}>
           <Text numberOfLines={2} style={styles.placeholderText}>{title || alt}</Text>
-          {failed ? <Text style={styles.placeholderNote}>Picture unavailable</Text> : null}
+          {unavailable ? <Text style={styles.placeholderNote}>Picture unavailable</Text> : null}
         </View>
       )}
     </View>

@@ -173,6 +173,20 @@ describe('options', () => {
     await press('questions-typed-send');
     expect(answered()).toEqual([{ questionId: 'q-decision-pictures', selections: ['steps_bars'] }]);
   });
+  it('draws the placeholder when a returned picture cannot be decoded', async () => {
+    harness.blobs.mockResolvedValue({ content_b64: 'bm90IGFuIGltYWdl' });
+    open('decision-pictures');
+    await act(async () => { await flush(); });
+    const images = screen.getAllByTestId(/-image$/);
+    expect(images.length).toBeGreaterThan(0);
+    expect(screen.queryAllByText('Picture unavailable')).toHaveLength(0);
+    images.forEach((image) => fireEvent(image, 'error'));
+    expect(screen.queryAllByTestId(/-image$/)).toHaveLength(0);
+    expect(screen.getAllByText('Picture unavailable').length).toBeGreaterThan(0);
+    fireEvent.press(screen.getByTestId('questions-option-2'));
+    await press('questions-typed-send');
+    expect(answered()).toEqual([{ questionId: 'q-decision-pictures', selections: ['steps_bars'] }]);
+  });
 });
 
 describe('footers', () => {
@@ -204,6 +218,41 @@ describe('footers', () => {
     fireEvent.changeText(screen.getByTestId('questions-code'), 'half typed');
     await press('questions-chip-1');
     expect(answered()).toEqual([{ questionId: 'q-action-code', selections: ['no_code'] }]);
+  });
+  it('action: typing an own answer sends the text alone, and the done option becomes a chip that sends it as a note', async () => {
+    open('action');
+    fireEvent.changeText(screen.getByTestId('questions-own'), 'Still locked');
+    expect(screen.queryByTestId('questions-typed-primary')).toBeNull();
+    expect(screen.getByTestId('questions-typed-send')).toHaveTextContent('Send');
+    await press('questions-typed-send');
+    expect(answered()).toEqual([{ questionId: 'q-action', text: 'Still locked' }]);
+  });
+  it('action: with an own answer typed, the done chip sends the option with the text as its note', async () => {
+    open('action');
+    fireEvent.changeText(screen.getByTestId('questions-own'), 'Unlocked, but only for ten minutes');
+    await press(screen.getAllByTestId(/^questions-chip-/)[0].props.testID);
+    expect(answered()).toEqual([{ questionId: 'q-action', selections: ['done'], text: 'Unlocked, but only for ten minutes' }]);
+  });
+  it('action without a code: options after the done option are chips that send the option alone', async () => {
+    const source = fixtureCard('action');
+    source.options.push({ label: 'Not yet', value: 'not_yet' });
+    deckOf([source]);
+    render(<QuestionDeckCard embedded />);
+    expect(screen.queryAllByTestId(/^questions-chip-/)).toHaveLength(1);
+    expect(screen.getByText('Not yet')).toBeTruthy();
+    await press(screen.getAllByTestId(/^questions-chip-/)[0].props.testID);
+    expect(answered()).toEqual([{ questionId: 'q-action', selections: ['not_yet'] }]);
+  });
+  it('action with a number input: the unit goes with the value', async () => {
+    const source = fixtureCard('action-code');
+    source.card.input = { type: 'number', units: ['mm', 'in'] };
+    deckOf([source]);
+    render(<QuestionDeckCard embedded />);
+    expect(screen.queryByTestId('questions-code')).toBeNull();
+    fireEvent.changeText(screen.getByTestId('questions-input'), '8');
+    await press('questions-unit-in');
+    await press('questions-typed-primary');
+    expect(answered()).toEqual([{ questionId: 'q-action-code', text: '8 in' }]);
   });
   it('input: the button repeats the value and unit, and a note goes on a second line', async () => {
     open('input');
@@ -285,6 +334,34 @@ describe('Later on an action card', () => {
     ]);
     expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
     expect(harness.actions.beginOptimisticQuestionAnswer).not.toHaveBeenCalled();
+  });
+  it('takes the time when the chip is pressed, not when the card was drawn', async () => {
+    open('action');
+    jest.setSystemTime(new Date(NOW.getTime() + 10 * 60_000));
+    await press('questions-later-hour');
+    expect(harness.actions.snoozePrompt.mock.calls).toEqual([['q-action', new Date(NOW.getTime() + 70 * 60_000).toISOString()]]);
+  });
+  it('keeps the primary from answering while a snooze is on its way', async () => {
+    harness.actions.snoozePrompt.mockReturnValue(new Promise(() => undefined));
+    open('action');
+    await press('questions-later-hour');
+    expect(screen.getByTestId('questions-typed-primary').props.accessibilityState.disabled).toBe(true);
+    await press('questions-typed-primary');
+    expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
+    expect(harness.actions.beginOptimisticQuestionAnswer).not.toHaveBeenCalled();
+  });
+  it('does not show one card\'s snooze error on the next card', async () => {
+    let fail!: (error: Error) => void;
+    harness.actions.snoozePrompt.mockReturnValue(new Promise((_resolve, reject) => { fail = reject; }));
+    const second = fixtureCard('action');
+    second.id = 'action-b';
+    deckOf([fixtureCard('action'), second]);
+    render(<QuestionDeckCard embedded />);
+    await press('questions-later-hour');
+    await press('questions-next');
+    await act(async () => { fail(new Error('Daemon is busy')); await flush(); });
+    expect(screen.queryByTestId('questions-later-error')).toBeNull();
+    expect(screen.getByTestId('questions-later-hour').props.accessibilityState?.disabled ?? false).toBe(false);
   });
   it('hides Tonight from 8 PM', () => {
     jest.setSystemTime(new Date(2026, 11, 12, 20, 5));

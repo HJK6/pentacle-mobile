@@ -296,24 +296,27 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
   }, [embedded, deck.length, sending, inFlight, outcome, legacyErrors.length]);
 
   // Typed card plumbing for the current page: Later (snooze), the review's answer in flight and its Design hand-off.
-  const [laterBusy, setLaterBusy] = useState(false);
-  const [laterError, setLaterError] = useState('');
+  const [snoozing, setSnoozing] = useState<string[]>([]);
+  const [laterFailure, setLaterFailure] = useState<{ key: string; message: string } | null>(null);
   const [reviewAnswered, setReviewAnswered] = useState<{ key: string; kind: 'approve' | 'feedback' } | null>(null);
-  const laterRef = useRef(false);
-  useEffect(() => { setLaterBusy(false); setLaterError(''); laterRef.current = false; }, [current?.key]);
+  const snoozingRef = useRef(new Set<string>());
+  // Tracked by question: a snooze left running on one card never locks, or reports its error on, another.
+  const laterBusy = !!current && snoozing.includes(current.key);
+  const laterError = laterFailure && current && laterFailure.key === current.key ? laterFailure.message : '';
   const snoozeCurrent = async (at: Date) => {
-    if (!current?.questionId || laterRef.current) return;
-    laterRef.current = true;
-    setLaterBusy(true);
-    setLaterError('');
+    if (!current?.questionId || sending || snoozingRef.current.has(current.key)) return;
+    const key = current.key;
+    snoozingRef.current.add(key);
+    setSnoozing((keys) => [...keys, key]);
+    setLaterFailure(null);
     try {
       // Later sends the snooze and nothing else: no selection, no text.
       await actions.snoozePrompt(current.questionId, at.toISOString());
     } catch (failure) {
-      setLaterError(failure instanceof Error && failure.message ? failure.message : 'Could not snooze this question.');
+      if (mounted.current) setLaterFailure({ key, message: failure instanceof Error && failure.message ? failure.message : 'Could not snooze this question.' });
     } finally {
-      laterRef.current = false;
-      if (mounted.current) setLaterBusy(false);
+      snoozingRef.current.delete(key);
+      if (mounted.current) setSnoozing((keys) => keys.filter((item) => item !== key));
     }
   };
   const later: LaterState = { now: () => new Date(), busy: laterBusy, error: laterError, onChoose: (at) => { void snoozeCurrent(at); } };
@@ -475,7 +478,7 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
                 draft={flow.draftFor(current.key)}
                 hasDraft={flow.hasDraft(current.key)}
                 accent={accent}
-                disabled={current.locked || sending}
+                disabled={current.locked || sending || laterBusy}
                 onChange={(draft) => flow.setDraft(current.key, draft)}
                 onInputFocus={() => requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }))}
                 onSendAnswer={(answer) => { void sendTyped(answer); }}
@@ -537,7 +540,7 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
               draft={flow.draftFor(current.key)}
               hasDraft={flow.hasDraft(current.key)}
               accent={accent}
-              sending={sending}
+              sending={sending || laterBusy}
               answered={reviewAnswered?.key === current.key}
               canSkip={!!current.questionId && !current.locked && current.action.kind === 'durable'}
               onSkip={() => { void submit(true); }}

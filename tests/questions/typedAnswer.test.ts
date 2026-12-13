@@ -114,6 +114,15 @@ describe('send rules', () => {
     expect(stepEntry(option, draftOf({ entry: 80 }), -1)).toBe(80);
     expect(stepEntry(option, draftOf(), -1)).toBe(80);
   });
+  it('a fine step is not rounded away', () => {
+    const { item } = itemFor(fixtureCard('limit'));
+    const option = { ...entryOption(item)!, entry: { type: 'number' as const, unit: '', min: 0, max: 1, step: 1e-7, initial: 0 } };
+    expect(stepEntry(option, draftOf({ entry: 0 }), 1)).toBe(1e-7);
+    expect(stepEntry(option, draftOf({ entry: 1e-7 }), 1)).toBe(2e-7);
+    const tenth = { ...option, entry: { ...option.entry, step: 0.1, max: 10 } };
+    expect(stepEntry(tenth, draftOf({ entry: 0.1 }), 1)).toBe(0.2);
+    expect(stepEntry(tenth, draftOf({ entry: 0.7 }), 1)).toBe(0.8);
+  });
 });
 
 describe('later chips', () => {

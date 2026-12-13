@@ -16,6 +16,7 @@ const KINDS: readonly PentacleQuestionCardKind[] = ['approval', 'decision', 'act
 const APPROVAL_SUBKINDS = ['spend', 'send', 'limit', 'permission', 'routine'];
 const DESIGN_ID = /^[a-z0-9][a-z0-9-]{0,79}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
+const OPTION_KEYS = new Set(['label', 'value', 'description', 'group', 'chip', 'entry', 'image']);
 
 const isObj = (value: unknown): value is Obj => !!value && typeof value === 'object' && !Array.isArray(value);
 const isNum = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
@@ -51,7 +52,8 @@ function block(value: unknown): value is PentacleQuestionCardBlock {
     case 'text': return keysOf(['text'], ['label']) && line(value.text, 300) && (value.label === undefined || line(value.label, 24));
     case 'flag': return keysOf(['text']) && line(value.text, 160);
     case 'meter': return keysOf(['value', 'cap', 'caption'], ['proposed'])
-      && [value.value, value.cap, value.proposed ?? 0].every((n) => isNum(n) && n >= 0 && n <= 100) && line(value.caption, 80);
+      && [value.value, value.cap, ...(Object.hasOwn(value, 'proposed') ? [value.proposed] : [])].every((n) => isNum(n) && n >= 0 && n <= 100)
+      && line(value.caption, 80);
     case 'steps': return keysOf(['items']) && list(value.items, 1, 5, (item): item is string => line(item, 80));
     case 'list': return keysOf(['style', 'label', 'items']) && (value.style === 'check' || value.style === 'bullet')
       && line(value.label, 40) && list(value.items, 1, 5, (item): item is string => line(item, 80));
@@ -105,7 +107,8 @@ function entry(value: unknown) {
 
 function optionsValid(raw: readonly unknown[]): raw is PentacleAgentQuestionOption[] {
   const rows = raw as Obj[];
-  if (!rows.every((option) => isObj(option) && typeof option.value === 'string')) return false;
+  if (!rows.every((option) => isObj(option) && typeof option.value === 'string' && Object.keys(option).every((key) => OPTION_KEYS.has(key)))) return false;
+  if (new Set(rows.map((option) => option.value)).size !== rows.length) return false;
   const extras = (option: Obj) => ['group', 'entry', 'image'].filter((key) => option[key] !== undefined);
   if (rows.some((option) => extras(option).length > 1)) return false;
   if (rows.some((option) => (option.group === undefined) !== (option.chip === undefined))) return false;
