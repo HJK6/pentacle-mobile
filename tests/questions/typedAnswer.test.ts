@@ -7,7 +7,7 @@ import {
 const send = (id: string, draft = draftOf(), hasDraft = true) => {
   const card = fixtureCard(id);
   const { item } = itemFor(card);
-  return answerBody(card, serializeMobileQuestionAnswer(item, draft, hasDraft));
+  return answerBody(card, serializeMobileQuestionAnswer(item, draft, hasDraft, true));
 };
 
 describe('recommended option', () => {
@@ -15,7 +15,7 @@ describe('recommended option', () => {
     const { item } = itemFor(fixtureCard('spend'));
     expect(recommendedIndex(item)).toBe(1);
     expect(typedSelection(item, draftOf(), false)).toEqual([1]);
-    expect(mobileQuestionAnswered(item, draftOf())).toBe(false);
+    expect(mobileQuestionAnswered(item, draftOf(), true)).toBe(false);
     expect(typedCanSend(item, draftOf(), false)).toBe(true);
   });
   it('is not shown again once the card has a draft', () => {
@@ -85,7 +85,7 @@ describe('send rules', () => {
     expect(typedCanSend(item, draftOf(), false)).toBe(false);
     expect(typedCanSend(item, draftOf({ text: 'abc' }), true)).toBe(false);
     expect(typedCanSend(item, draftOf({ text: '8' }), true)).toBe(true);
-    expect(mobileQuestionAnswered(item, draftOf({ text: '8' }))).toBe(true);
+    expect(mobileQuestionAnswered(item, draftOf({ text: '8' }), true)).toBe(true);
   });
   it('the footer repeats the value, and the action with a code says Send code', () => {
     const input = typedCardOf(itemFor(fixtureCard('input')).item)!;

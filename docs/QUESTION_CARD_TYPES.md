@@ -48,6 +48,13 @@ Typed cards are drawn in the theme's green.
 - **One text field.** Typing clears the selection; choosing an option afterwards keeps the
   text as a note. Encoding: input `8 mm` (+ `\nnote`), entry `85%` (+ `\nnote`), note on an
   option, own answer with no selection, the code as text.
+- **Action card.** Without an input, the first option is the footer's primary and the others
+  are chips that answer by themselves (a typed own answer is sent alone, and then every option
+  is a chip that sends with it as the note). With an input, the value is sent as text (a number
+  with its unit), and the options are chips.
+- **Only the deck card draws typed controls.** The session question overlay, Later → Open card
+  and the chat and unified lists draw and send a typed card as the ordinary question its options
+  describe (`useMobileQuestionFlow(…, typed)` is true only in `QuestionDeckCard`).
 - **Later** sends `prompt.snooze` only. The card leaves when the daemon reports `snoozed_until`
   in the future and comes back when it is due; a failed snooze keeps the card with an inline error.
   "Pick a time" is an in-app sheet (day, hour, minute): the build carries no native date picker module.
@@ -55,8 +62,10 @@ Typed cards are drawn in the theme's green.
   question (`notification.list`) and opens that screen in Design; if `design.current` is false
   the card says "A newer version has been published…" and opens the board. Give feedback opens a
   box with a mic (record, upload, transcribe with chat voice's `runVoiceUpload`/`transcribeBlob`
-  into `Dictation` in `questionDictation.ts`); the mic never delivers to a chat or answers. There
-  is no Undo.
+  into `Dictation` in `questionDictation.ts`); the mic never delivers to a chat or answers. The
+  card reads "Sending…" while the answer is on its way and "Approved" / "Feedback sent" only once
+  it is stored; a failed send brings the controls back. A Design lookup that finishes after the
+  card changed opens nothing, and the arrows are inert while it runs. There is no Undo.
 
 ## Tests
 

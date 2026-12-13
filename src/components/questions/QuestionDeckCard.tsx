@@ -135,7 +135,7 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
     locked: entry.locked,
   })), [deck]);
   const drafts = useQuestionCardField<Record<string, MobileQuestionDraft>>('drafts', {}, embedded, cardStore);
-  const flow = useMobileQuestionFlow(flowEntries, embedded ? drafts : undefined);
+  const flow = useMobileQuestionFlow(flowEntries, embedded ? drafts : undefined, true);
 
   // The current page is tracked by key so a question vanishing or arriving elsewhere never moves it.
   const [localPageKey, setLocalPageKey] = useState<string | null>(() => initialPageKey(deck, notificationId));

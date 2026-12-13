@@ -142,8 +142,10 @@ export function mobileQuestionConstraint(question: MobileQuestionItem, draft: Mo
   return null;
 }
 
-export function mobileQuestionAnswered(question: MobileQuestionItem, draft: MobileQuestionDraft) {
-  if (typedCardOf(question)) return typedAnswered(question, draft);
+// `typed` is true only where the typed card's own controls are drawn (the question deck card). Anywhere else
+// a typed card is drawn, answered and sent as the ordinary question its options describe.
+export function mobileQuestionAnswered(question: MobileQuestionItem, draft: MobileQuestionDraft, typed = false) {
+  if (typed && typedCardOf(question)) return typedAnswered(question, draft);
   if (mobileQuestionIsFreeText(question)) return draft.text.trim().length > 0;
   return draft.selectedIndices.length > 0
     || (mobileQuestionAllowsCustom(question) && draft.customText.trim().length > 0);
@@ -153,8 +155,9 @@ export function serializeMobileQuestionAnswer(
   question: MobileQuestionItem,
   draft: MobileQuestionDraft,
   hasDraft = true,
+  typed = false,
 ): MobileQuestionAnswer {
-  if (typedCardOf(question)) return serializeTypedAnswer(question, draft, hasDraft);
+  if (typed && typedCardOf(question)) return serializeTypedAnswer(question, draft, hasDraft);
   const note = draft.note.trim();
   const customText = mobileQuestionAllowsCustom(question) ? draft.customText.trim() : '';
   if (mobileQuestionIsFreeText(question)) {
@@ -175,7 +178,7 @@ export function serializeMobileQuestionAnswer(
   };
 }
 
-export function useMobileQuestionFlow<T>(entries: readonly MobileQuestionEntry<T>[], controlledDrafts?: [Record<string, MobileQuestionDraft>, React.Dispatch<React.SetStateAction<Record<string, MobileQuestionDraft>>>]) {
+export function useMobileQuestionFlow<T>(entries: readonly MobileQuestionEntry<T>[], controlledDrafts?: [Record<string, MobileQuestionDraft>, React.Dispatch<React.SetStateAction<Record<string, MobileQuestionDraft>>>], typed = false) {
   const localDrafts = useState<Record<string, MobileQuestionDraft>>(() => (
     process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1'
       ? (require('../harness/questionDraftSeed') as typeof import('../harness/questionDraftSeed')).seededQuestionDrafts() : {}));
@@ -195,7 +198,7 @@ export function useMobileQuestionFlow<T>(entries: readonly MobileQuestionEntry<T
   };
   const resetDrafts = () => setDrafts({});
   const answered = useMemo(() => new Set(entries
-    .filter((entry) => entry.locked || (mobileQuestionAnswered(entry.question, drafts[entry.key] || EMPTY_DRAFT)
+    .filter((entry) => entry.locked || (mobileQuestionAnswered(entry.question, drafts[entry.key] || EMPTY_DRAFT, typed)
       && !mobileQuestionConstraint(entry.question, drafts[entry.key] || EMPTY_DRAFT)))
     .map((entry) => entry.key)), [entries, drafts]);
   const unansweredCount = Math.max(0, entries.length - answered.size);
@@ -207,7 +210,7 @@ export function useMobileQuestionFlow<T>(entries: readonly MobileQuestionEntry<T
     hasDraft,
     setDraft,
     resetDrafts,
-    answerFor: (entry: MobileQuestionEntry<T>) => serializeMobileQuestionAnswer(entry.question, draftFor(entry.key), hasDraft(entry.key)),
+    answerFor: (entry: MobileQuestionEntry<T>) => serializeMobileQuestionAnswer(entry.question, draftFor(entry.key), hasDraft(entry.key), typed),
   };
 }
 
