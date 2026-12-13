@@ -776,8 +776,9 @@ class Journey:
             require(handle is not None, "PRODUCT_FAIL", "end_handle_not_visible_while_extending")
             mark = len(self.range_events(XM_EXTENDED))
             # Drag the end handle to the lowest filler line above the composer, then scroll that into the upper part.
+            # The composer starts at about 87% of the screen height.
             fillers = sorted((self.frame(row) for row in rows if str(row.get("AXValue") or "").startswith("Filler row")
-                              and self.frame(row)[1] < height * 0.75), key=lambda f: f[1])
+                              and self.frame(row)[1] < height * 0.85), key=lambda f: f[1])
             require(bool(fillers), "HARNESS_ERROR", "filler_rows_not_visible")
             low = fillers[-1]
             self.swipe(handle[0]+handle[2]/2, handle[1]+handle[3]/2, low[0]+low[2]-2, low[1]+low[3]/2+XM_HANDLE_LIFT)
