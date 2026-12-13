@@ -158,7 +158,7 @@ import {
   type DurableQuestionItemModel,
 } from '../../../src/services/agentQuestionNotifications';
 import { handleChatCopy, type ChatCopyKind } from '../../../src/utils/chatCopy';
-import MessageSelectableText, { MessageTextRow, proseGroupRuns } from '../../../src/components/MessageSelectableText';
+import MessageSelectableText, { MessageTextRow, messageTextRuns, proseGroupRuns } from '../../../src/components/MessageSelectableText';
 import type { MessageTextRun } from '../../../modules/pentacle-message-text';
 import CredentialRetry from '../../../src/components/CredentialRetry';
 import {
@@ -4145,6 +4145,29 @@ function userSendAffordance(
   return 'none';
 }
 
+// How TranscriptRow draws a row. rowSelectionBlocks uses the same function, so the
+// blocks that take part in a selection follow the rendered branch.
+export type TranscriptRowKind = 'hidden' | 'user' | 'lane-update' | 'agent' | 'divider' | 'turn-summary' | 'compacted'
+  | 'tool-preview' | 'tool-result' | 'code-row' | 'tool-batch' | 'tool-card' | 'activity' | 'assistant';
+
+export function transcriptRowKind(item: PentacleTranscriptItem, showTurnDuration = true): TranscriptRowKind {
+  if (!showTurnDuration && (item.displayRule === 'terminal:divider' || item.displayRule === 'activity:turn-summary')) return 'hidden';
+  if (item.isUser) return 'user';
+  if (item.laneUpdate) return 'lane-update';
+  if (item.displayRule === 'bubble:agent' || item.tone === 'agent') return 'agent';
+  if (item.displayRule === 'terminal:divider') return 'divider';
+  if (item.displayRule === 'activity:turn-summary') return 'turn-summary';
+  if (item.displayRule === 'system:compacted') return 'compacted';
+  if (item.disclosure?.mode === 'collapsed-preview' && item.tone === 'tool') return 'tool-preview';
+  if ((item.kind === 'TOOL_RESULT' || item.displayRule === 'activity:tool-output') && item.displayRule !== 'activity:question') return 'tool-result';
+  if (item.displayRule === 'activity:code-block') return 'code-row';
+  if (item.displayRule.startsWith('activity:')) {
+    if (item.displayRule === 'activity:tool-batch') return 'tool-batch';
+    return shouldRenderClaudePaneToolCard(item) ? 'tool-card' : 'activity';
+  }
+  return 'assistant';
+}
+
 export const TranscriptRow = memo(function TranscriptRow({
   item,
   chrome,
@@ -4191,8 +4214,8 @@ export const TranscriptRow = memo(function TranscriptRow({
 }) {
   const voiceState = useVoiceDelivery();
   const voiceTake = voiceState.takes.find(t => `voice:${t.recordingId}` === item.id);
-  const hidesTurnDuration = !showTurnDuration &&
-    (item.displayRule === 'terminal:divider' || item.displayRule === 'activity:turn-summary');
+  const rowKind = transcriptRowKind(item, showTurnDuration);
+  const hidesTurnDuration = rowKind === 'hidden';
   const shouldAnimate = !animatedRowIds.has(item.id);
   const fade = useRef(new Animated.Value(shouldAnimate ? 0 : 1)).current;
   const lift = useRef(new Animated.Value(shouldAnimate ? 6 : 0)).current;
@@ -4254,7 +4277,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     return null;
   }
 
-  if (item.isUser) {
+  if (rowKind === 'user') {
     const targetId = messageCopyTargetId(item.id);
     // Parser-primary, uniform detection: a USER row whose text is an Option-B
     // answer message (`Answering your question(s):` …) renders as a clean
@@ -4390,7 +4413,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     );
   }
 
-  if (item.laneUpdate) {
+  if (rowKind === 'lane-update' && item.laneUpdate) {
     return (
       <Animated.View testID={`lane-update-row-${item.id}`} style={[styles.agentRow, animatedStyle]}>
         <LaneUpdateCard update={item.laneUpdate} />
@@ -4398,7 +4421,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     );
   }
 
-  if (item.displayRule === 'bubble:agent' || item.tone === 'agent') {
+  if (rowKind === 'agent') {
     return (
       <Animated.View testID={`agent-message-row-${item.id}`} style={[styles.agentRow, animatedStyle]}>
         <AgentMessageCard item={item} chrome={chrome} onCopy={onCopy} directChild={directChild} onOpenDirectChildThread={onOpenDirectChildThread} />
@@ -4406,7 +4429,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     );
   }
 
-  if (item.displayRule === 'terminal:divider') {
+  if (rowKind === 'divider') {
     const hasLabel = Boolean(item.text.trim());
     return (
       <Animated.View testID="terminal-divider-row" style={[styles.terminalDividerRow, animatedStyle]}>
@@ -4417,7 +4440,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     );
   }
 
-  if (item.displayRule === 'activity:turn-summary') {
+  if (rowKind === 'turn-summary') {
     return (
       <Animated.View testID="turn-summary-divider-row" style={[styles.terminalDividerRow, animatedStyle]}>
         <View style={styles.terminalDividerLine} />
@@ -4427,7 +4450,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     );
   }
 
-  if (item.displayRule === 'system:compacted') {
+  if (rowKind === 'compacted') {
     return (
       <Animated.View style={[styles.compactedRow, animatedStyle]}>
         <View style={styles.compactedCard}>
@@ -4438,7 +4461,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     );
   }
 
-  if (item.disclosure?.mode === 'collapsed-preview' && item.tone === 'tool') {
+  if (rowKind === 'tool-preview') {
     return (
       <Animated.View style={animatedStyle}>
         <ToolResultCard item={item} text={item.text} chrome={chrome} />
@@ -4446,7 +4469,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     );
   }
 
-  if ((item.kind === 'TOOL_RESULT' || item.displayRule === 'activity:tool-output') && item.displayRule !== 'activity:question') {
+  if (rowKind === 'tool-result') {
     const toolResultText = stripClaudeExpandHint(item.text);
     if (!toolResultText || !toolResultText.trim()) return null;
     if (item.displayRule === 'activity:code-block') return null;
@@ -4457,7 +4480,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     );
   }
 
-  if (item.displayRule === 'activity:code-block') {
+  if (rowKind === 'code-row') {
     return (
       <Animated.View style={[styles.assistantRow, animatedStyle]}>
         <View style={styles.assistantCard}>
@@ -4469,8 +4492,8 @@ export const TranscriptRow = memo(function TranscriptRow({
     );
   }
 
-  if (item.displayRule.startsWith('activity:')) {
-    if (item.displayRule === 'activity:tool-batch') {
+  if (rowKind === 'tool-batch' || rowKind === 'tool-card' || rowKind === 'activity') {
+    if (rowKind === 'tool-batch') {
       return (
         <Animated.View style={[styles.toolBatchRow, animatedStyle]}>
           <Text {...NON_SELECTABLE_TEXT} style={[styles.toolBatchText, { color: chrome.accent }]}>
@@ -4479,7 +4502,7 @@ export const TranscriptRow = memo(function TranscriptRow({
         </Animated.View>
       );
     }
-    if (shouldRenderClaudePaneToolCard(item)) {
+    if (rowKind === 'tool-card') {
       const invocation = parseToolInvocation(item.text);
       return (
         <Animated.View style={[styles.toolUseRow, animatedStyle]}>
@@ -5822,7 +5845,7 @@ function renderMdTableGrid(block: unknown, key: string): React.ReactNode {
                         styles.tableCellText,
                       rowIndex === 0 && styles.tableHeaderText,
                       { textAlign: textAlignForTableCell(column.align) },
-                    ]} nodes={row[columnIndex] ?? []} blockId={`${key}-r${rowIndex}-c${columnIndex}`} />
+                    ]} nodes={row[columnIndex] ?? []} blockId={tableCellBlockId(key, rowIndex, columnIndex)} />
                 </View>
               ))}
             </View>
@@ -6018,9 +6041,24 @@ function renderTextBlockBreaker(block: Exclude<FormattedTextBlock, { type: 'list
   return (
     <View key={key} style={styles.codeBlock}>
       {block.type === 'code' && block.language ? <Text {...NON_SELECTABLE_TEXT} style={styles.codeLabel}>{block.language}</Text> : null}
-      <PreformattedScrollBlock text={block.text} textStyle={styles.codeText} nativeSelection blockId={`${selectionPrefix}:pre-${index}`} />
+      <PreformattedScrollBlock text={block.text} textStyle={styles.codeText} nativeSelection blockId={preformattedBlockId(selectionPrefix, index)} />
     </View>
   );
+}
+
+// Block id of a code or preformatted block of parseTextBlocks.
+export function preformattedBlockId(prefix: string, index: number): string {
+  return `${prefix}:pre-${index}`;
+}
+
+// Block id of one table cell; row 0 is the header.
+export function tableCellBlockId(key: string, row: number, column: number): string {
+  return `${key}-r${row}-c${column}`;
+}
+
+// The text a native preformatted block draws.
+export function preformattedBlockText(text: string): string {
+  return normalizePipeTable(String(text || '')) || ' ';
 }
 
 export type AssistantProseBlock =
@@ -6079,6 +6117,65 @@ export function assistantRenderUnits(text: string): AssistantRenderUnit[] {
     });
   });
   return units;
+}
+
+// Blocks of a row that take part in a selection across messages (spec rule 1), in reading
+// order: the native text views with explicit block ids that TranscriptRow mounts on iOS.
+// joinBefore is what a copy puts before the block when it follows another block.
+export type RowSelectionBlock = { blockId: string; text: string; joinBefore: string };
+
+const inlineText = (nodes: MdInline[]) => messageTextRuns(nodes, undefined).map(run => run.text).join('');
+
+function mdSelectionBlocks(block: RenderableMdBlock, key: string): Omit<RowSelectionBlock, 'joinBefore'>[] {
+  switch (block.type) {
+    case 'heading':
+    case 'paragraph':
+      return [{ blockId: key, text: inlineText(block.children ?? []) }];
+    case 'code_block':
+      return [{ blockId: key, text: preformattedBlockText(block.text ?? '') }];
+    case 'list':
+      return (block.items ?? []).map((item, j) => ({ blockId: `${key}-i${j}`, text: inlineText(item) }));
+    case 'blockquote': {
+      const quoteText = mdBlockPlainText(block);
+      return quoteText ? [{ blockId: key, text: inlineText(parseInline(quoteText)) }] : [];
+    }
+    case 'hr':
+      return [];
+    case 'table': {
+      const grid = deriveMdTableGrid(block);
+      if (!grid) return [];
+      return [grid.header, ...grid.rows].flatMap((row, rowIndex) => grid.columns.map((_, columnIndex) => ({
+        blockId: tableCellBlockId(key, rowIndex, columnIndex), text: inlineText(row[columnIndex] ?? []), tableRow: rowIndex })));
+    }
+    default: {
+      const fallbackText = mdBlockPlainText(block);
+      return fallbackText ? [{ blockId: key, text: fallbackText }] : [];
+    }
+  }
+}
+
+export function rowSelectionBlocks(item: PentacleTranscriptItem): RowSelectionBlock[] {
+  const kind = transcriptRowKind(item);
+  if (kind === 'user') {
+    if (!item.text.trim() || parsePentacleQuestionAnswerText(item.text)) return [];
+    return [{ blockId: 'user-body', text: item.text, joinBefore: '\n\n' }];
+  }
+  if (kind !== 'assistant') return [];
+  const blocks: (Omit<RowSelectionBlock, 'joinBefore'> & { tableRow?: number; table?: string })[] = [];
+  for (const unit of assistantRenderUnits(item.text)) {
+    if (unit.type === 'prose') {
+      blocks.push({ blockId: unit.blockId, text: assistantProseRuns(unit.blocks).map(run => run.text).join('') });
+    } else if (unit.type === 'text-block') {
+      if (unit.block.type !== 'divider') blocks.push({ blockId: preformattedBlockId(unit.prefix, unit.index), text: preformattedBlockText(unit.block.text) });
+    } else if (unit.type === 'md-block') {
+      blocks.push(...mdSelectionBlocks(unit.block, unit.key).map(block => ({ ...block, table: unit.key })));
+    }
+  }
+  return blocks.map(({ blockId, text, tableRow, table }, index) => {
+    const previous = blocks[index - 1];
+    const sameTableRow = tableRow !== undefined && previous?.table === table && previous?.tableRow === tableRow;
+    return { blockId, text, joinBefore: index === 0 ? '\n\n' : sameTableRow ? '\t' : '\n' };
+  });
 }
 
 // JetBrains Mono advances 0.6 em per character, so a marker's width follows its length.
@@ -6297,7 +6394,7 @@ export function PreformattedScrollBlock({ text, textStyle, nativeSelection = fal
       <View style={[styles.preformattedLines, { width: contentWidth }]}>
         {Platform.OS === 'ios' && nativeSelection ? (
           <MessageSelectableText style={[textStyle, styles.preformattedLineText]} blockId={blockId}>
-            {normalizedText || ' '}
+            {preformattedBlockText(text)}
           </MessageSelectableText>
         ) : lines.map((line, index) => (
           <Text key={`pre-line-${index}`} {...SELECTABLE_TEXT} numberOfLines={1} style={[textStyle, styles.preformattedLineText]}>
