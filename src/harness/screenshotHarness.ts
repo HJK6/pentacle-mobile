@@ -111,26 +111,40 @@ export function installScreenshotHarness() {
 
 /** Streaming proof for the native selection journey: once a selection is made in
  * the seeded streaming row, append text to that row through the same snapshot
- * reducers, without a socket. It fires once and logs when the append is applied.
+ * reducers, without a socket. It fires once per trigger and logs when the append is
+ * applied: once for a UIKit selection in the row (chat:message_selection_changed), and
+ * once for an extended selection with an end in the row (chat:message_selection_extended).
+ * Both seed the fixture with the append, so the second leaves an appended row as it is.
+ * Returns a function that removes it.
  */
-export function installSelectionAppend(fixture: HarnessFixture, delayMs = 1500) {
-  let fired = false;
+export function installSelectionAppend(fixture: HarnessFixture, delayMs = 1500): () => void {
+  const row = String(STREAMING_SELECTION_SEQ);
+  const triggers: Record<string, (data: Record<string, unknown>) => boolean> = {
+    'chat:message_selection_changed': (data) => data.row_id === row && Number(data.length) > 0,
+    'chat:message_selection_extended': (data) => data.active === true && (data.start_row_id === row || data.end_row_id === row),
+  };
+  const fired = new Set<string>();
+  let restore: (() => void) | undefined;
   // The harness telemetry sink is set after this module runs; tee it afterwards.
-  setTimeout(() => {
-    const restore = teeTelemetrySink((payload) => {
-      const data = payload.data as { row_id?: unknown; length?: unknown };
-      if (fired || String(payload.message) !== 'chat:message_selection_changed'
-        || data.row_id !== String(STREAMING_SELECTION_SEQ) || !(Number(data.length) > 0)) return;
-      fired = true;
-      restore();
+  const install = setTimeout(() => {
+    restore = teeTelemetrySink((payload) => {
+      const message = String(payload.message);
+      const data = (payload.data ?? {}) as Record<string, unknown>;
+      if (fired.has(message) || !triggers[message]?.(data)) return;
+      fired.add(message);
+      if (fired.size === Object.keys(triggers).length) restore?.();
       setTimeout(() => {
         const events = (fixture.snapshot.events ?? []).map(event => event.daemon_seq === STREAMING_SELECTION_SEQ
           ? { ...event, text: `${event.text}${STREAMING_SELECTION_APPEND}` } : event);
         harnessSeedSnapshot({ ...fixture.snapshot, events }, fixture.opts);
-        logTelemetry(MOBILE_TELEMETRY_EVENTS.HARNESS_SELECTION_APPEND_APPLIED as Parameters<typeof logTelemetry>[0], { row_id: data.row_id });
+        logTelemetry(MOBILE_TELEMETRY_EVENTS.HARNESS_SELECTION_APPEND_APPLIED as Parameters<typeof logTelemetry>[0], { row_id: row, trigger: message });
       }, delayMs);
     });
   }, 0);
+  return () => {
+    clearTimeout(install);
+    restore?.();
+  };
 }
 
 /** Render acceptance uses the real controller, recorder, store, upload and transport.
