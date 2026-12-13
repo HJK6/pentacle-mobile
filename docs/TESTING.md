@@ -289,10 +289,55 @@ joined by a newline and a list item starts with its shown marker and a tab, so
 UIKit's own Copy gives that text. Block spacing, the list indent and the tab stop
 are paragraph attributes set from the same styles as the per-block layout. A
 code block, preformatted block, table, divider, block quote, edit or command card
-ends a group. Selection does not span those, table cells, controls, attachments
-or two messages. A selection whose text is unchanged survives appended text.
+ends a group. A UIKit selection does not span those, table cells, controls or
+attachments. A selection whose text is unchanged survives appended text.
 Android/web keep the existing per-block renderer. Peer-agent and independent
 code-copy actions keep their existing behavior.
+
+### Selection across messages (iOS)
+
+One selection can also run from one message into later ones. Taking part are the
+native text views with an explicit block id: the user body (not an answered-question
+or photo-only row), assistant prose groups, code and preformatted blocks, table cells
+(empty ones too), block quotes and fallback text. `rowSelectionBlocks`
+(session screen) lists them per row from the same helpers and the same row-kind
+function (`transcriptRowKind`) as the renderer; agent bubbles, cards,
+tool/thinking/activity rows, timestamps, sender names and attachments are skipped.
+Each block view gets its row position, block position and row id
+(`MessageSelectableText`), and registers with `SelectionHostView`
+(`modules/pentacle-message-text/ios/`), a native view that wraps the transcript
+`FlatList` and adds no layout. Ends are stored as row id, block id, positions and a
+UTF-16 offset, so an end whose row has left the render window keeps its place.
+
+- Starts: a UIKit handle dragged 28 points or more outside its message is taken over in
+  the same touch; or "Select more", first in the UIKit menu of a transcript selection.
+- The host draws the highlight in each mounted block, two handles
+  (`selection-handle-start`, `selection-handle-end`) above the list and a Copy-only menu,
+  hidden while the list scrolls.
+- Copy composes plain text in JavaScript from the transcript data (`composeSelectionCopy`,
+  `src/utils/selectionCopyText.ts`):
+  a tab between cells of one table row, a newline between blocks of one message and a
+  blank line between messages; no timestamps or sender names.
+- `useTranscriptExtendedSelection` (rules in `selectionClearReason`) clears it when an end's row id, row position, block id,
+  block position or the text before its offset changes, and on composer focus; the host
+  clears it on a tap outside or a new UIKit selection.
+- Telemetry: `chat:message_selection_extended` (both ends, `mounted`, `active`, `phase`)
+  and `chat:message_selection_copied` (`rows`, `blocks`, `length`); no message text.
+
+```sh
+npm test -- --runTestsByPath tests/rowSelectionBlocks.test.tsx tests/extendedSelection.test.ts tests/useTranscriptExtendedSelection.test.ts tests/harnessSelectionAppend.test.ts --runInBand
+```
+
+The Release journey below covers it after the single-message cases: J1 drags the user
+message's handle across the timestamp label into the next assistant message (exact
+clipboard, no highlight on the label), J1b starts with "Select more" and drags the app
+handle, J2 spans three messages (list, code, table), J3 scrolls until the start row is
+unmounted, J4 starts in the streaming row while the harness appends to it, and J5 clears
+by a tap and by composer focus, then copies a single-message selection. In `--baseline`
+the runner stops at J1 (`baseline_cross_message_selection_stops_at_message`), before the
+looks; a look baseline for the same fixture is captured by running `look_case` alone on
+the unchanged-product build. Not covered by agents: real-device gestures, the software
+keyboard's height change and VoiceOver.
 
 Start with the rendered-row and component regressions:
 

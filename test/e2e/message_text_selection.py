@@ -722,6 +722,39 @@ class Journey:
         self.checks.append({"cross_message": "PASS", "ends": ended, "timestamp_frame": stamps[0], "timestamp_area_change": changed, "actual": actual, "verdict": "PASS"})
         self.xm_clear(rows_after)
 
+    def cross_message_select_more_case(self):
+        # J1b: the second start (rule 4). "Select more" in the UIKit menu of a word in the user
+        # message turns it into an extended selection with the same range; the app-drawn end
+        # handle (no lift) is then dragged onto the next assistant message, Copy.
+        self.seek(XM_ASSIST, "ASSIST")
+        self.seek(XM_USER, "USER")
+        rows, before, user, orchid = self.xm_word(XM_USER, "USER", "orchid", "xm-j1b-before")
+        lilac = self.word_box(before, "lilac", self.text_frame(rows, XM_ASSIST, "ASSIST"))
+        start = XM_USER.index("orchid")
+        self.sim("pbcopy", self.args.udid, input="F2_SENTINEL")
+        self.xm_long_press(orchid, "xm-j1b-word")
+        menu = [row for row in self.ax("xm-j1b-menu") if (row.get("AXLabel") or row.get("label")) == "Select more"]
+        require(bool(menu), "PRODUCT_FAIL", "select_more_missing_from_menu")
+        mark = len(self.range_events(XM_EXTENDED))
+        x, y, w, h = self.frame(menu[0])
+        self.tap(x + w / 2, y + h / 2)
+        started = self.xm_extended(mark, lambda e: e.get("phase") == "select_more" and e.get("active") is True)
+        require(started is not None and started.get("start_offset") == start and started.get("end_offset") == start + 6
+                and started.get("start_row_id") == started.get("end_row_id"), "PRODUCT_FAIL", f"select_more_range:{started!r}")
+        rows_more, _ = self.capture("xm-j1b-extended")
+        handle = self.xm_handle(rows_more, "selection-handle-end")
+        require(handle is not None and self.xm_handle(rows_more, "selection-handle-start") is not None, "PRODUCT_FAIL", "select_more_handles_missing")
+        mark = len(self.range_events(XM_EXTENDED))
+        self.swipe(handle[0]+handle[2]/2, handle[1]+handle[3]/2, lilac[0]+lilac[2]-1, lilac[1]+lilac[3]/2)
+        time.sleep(1)
+        rows_after, _ = self.capture("xm-j1b-dragged")
+        ended = self.xm_extended(mark, lambda e: e.get("active") is True and e.get("end_row_id") != e.get("start_row_id"))
+        require(ended is not None and ended.get("start_offset") == start, "PRODUCT_FAIL", "select_more_handle_drag_not_extended")
+        actual = self.copy_menu("xm-j1b-dragged")
+        require(actual == XM_J1, "PRODUCT_FAIL", f"select_more_clipboard:{actual!r}")
+        self.checks.append({"cross_message_select_more": "PASS", "started": started, "ends": ended, "actual": actual, "verdict": "PASS"})
+        self.xm_clear(rows_after)
+
     def gray(self, png, vision):
         raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(png), "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
         return (vision["width"], vision["height"], raw, vision["width"] / vision["screen_points"][0])
@@ -889,6 +922,7 @@ class Journey:
                 self.selection_case(role, text, start, expanded)
         self.cross_block_case()
         self.cross_message_case()
+        self.cross_message_select_more_case()
         self.cross_message_three_case()
         self.cross_message_far_case()
         self.streaming_case()
