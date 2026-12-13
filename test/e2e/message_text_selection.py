@@ -748,10 +748,16 @@ class Journey:
         self.swipe(handle[0]+handle[2]/2, handle[1]+handle[3]/2, lilac[0]+lilac[2]-1, lilac[1]+lilac[3]/2)
         time.sleep(1)
         rows_after, _ = self.capture("xm-j1b-dragged")
-        ended = self.xm_extended(mark, lambda e: e.get("active") is True and e.get("end_row_id") != e.get("start_row_id"))
+        ended = self.xm_extended(mark, lambda e: e.get("phase") == "handle_drag_end" and e.get("end_row_id") != e.get("start_row_id"))
         require(ended is not None and ended.get("start_offset") == start, "PRODUCT_FAIL", "select_more_handle_drag_not_extended")
+        # The app handle has no nudge (a pan needs about 10 pt to begin), so, as in drag_handle, the
+        # drop may land within one character of the end of "lilac"; the clipboard must then be
+        # exactly the text between the logged ends.
+        end = ended.get("end_offset")
+        require(isinstance(end, int) and abs(end - (XM_ASSIST.index("lilac") + 5)) <= 1, "PRODUCT_FAIL", f"select_more_drop_off_target:{end}")
+        expected = XM_USER[start:] + "\n\n" + XM_ASSIST[:end]
         actual = self.copy_menu("xm-j1b-dragged")
-        require(actual == XM_J1, "PRODUCT_FAIL", f"select_more_clipboard:{actual!r}")
+        require(actual == expected, "PRODUCT_FAIL", f"select_more_clipboard:{actual!r}")
         self.checks.append({"cross_message_select_more": "PASS", "started": started, "ends": ended, "actual": actual, "verdict": "PASS"})
         self.xm_clear(rows_after)
 
