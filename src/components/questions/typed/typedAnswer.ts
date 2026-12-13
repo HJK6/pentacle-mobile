@@ -36,6 +36,10 @@ export function typedSelection(question: MobileQuestionItem, draft: MobileQuesti
   return recommended === null ? [] : [recommended];
 }
 
+// The question's text under the title, unless blocks carry the card's content.
+export const introBody = (card: PentacleQuestionCard, question: MobileQuestionItem, title: string) =>
+  (card.blocks?.length ?? 0) === 0 && question.prompt && question.prompt !== title ? question.prompt : undefined;
+
 export function entryOption(question: MobileQuestionItem) {
   return typedOptions(question).find((option) => option.entry);
 }

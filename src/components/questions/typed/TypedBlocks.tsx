@@ -3,7 +3,7 @@ import { Linking, Pressable, Text, View } from 'react-native';
 import type { PentacleQuestionCardBlock } from 'pentacle-chat-core';
 import { Fonts, Tokens } from '../../../../constants/Colors';
 import { themedStyles } from '../../../../constants/themes';
-import { ChevronRightIcon, ExternalIcon, WarnIcon } from './TypedIcons';
+import { ChevronRightIcon, ClockIcon, ExternalIcon, WarnIcon } from './TypedIcons';
 import QuestionPicture from './QuestionPicture';
 
 type Block = PentacleQuestionCardBlock;
@@ -134,6 +134,21 @@ function Meter({ block, testPrefix }: { block: Extract<Block, { type: 'meter' }>
   );
 }
 
+// The deadline chip, and the question's text when no block carries it; shared by every card kind.
+export function CardIntro({ deadline, body, testPrefix }: { deadline?: string; body?: string; testPrefix: string }) {
+  return (
+    <>
+      {deadline ? (
+        <View testID={`${testPrefix}-deadline`} style={[styles.due, { borderColor: `${Tokens.palette.amber}73` }]}>
+          <ClockIcon color={Tokens.palette.amber} />
+          <Text style={styles.dueText}>{deadline}</Text>
+        </View>
+      ) : null}
+      {body ? <Text testID={`${testPrefix}-body`} style={styles.body}>{body}</Text> : null}
+    </>
+  );
+}
+
 export function CardBlocks({ blocks, accent, testPrefix, heading }: { blocks: readonly Block[] | undefined; accent: string; testPrefix: string; heading?: boolean }) {
   if (!blocks?.length) return null;
   return <>{blocks.map((block, index) => {
@@ -152,6 +167,9 @@ export function CardBlocks({ blocks, accent, testPrefix, heading }: { blocks: re
 }
 
 const styles = themedStyles(() => ({
+  body: { color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.medium, fontSize: 13.5, lineHeight: 19 },
+  due: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 9, paddingVertical: 4, borderWidth: 1, borderRadius: 4 },
+  dueText: { color: Tokens.palette.amber, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 10.5, lineHeight: 14, letterSpacing: 0.5 },
   pay: { borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4, backgroundColor: Tokens.palette.panel },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: 14, paddingHorizontal: 12, paddingVertical: 8 },
   rowRule: { borderTopWidth: 1, borderTopColor: Tokens.palette.rowLine },

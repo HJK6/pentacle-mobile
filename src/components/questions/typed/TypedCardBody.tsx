@@ -4,13 +4,12 @@ import { Pressable, Text, TextInput, View } from 'react-native';
 import { Fonts, Tokens } from '../../../../constants/Colors';
 import { themedStyles } from '../../../../constants/themes';
 import type { MobileQuestionDraft, MobileQuestionItem } from '../../MobileQuestions';
-import { ClockIcon } from './TypedIcons';
-import { CardBlocks } from './TypedBlocks';
+import { CardBlocks, CardIntro } from './TypedBlocks';
 import TypedOptions from './TypedOptions';
 import ReviewCard, { type ReviewCardProps } from './ReviewCard';
 import LaterChips, { type LaterState } from './LaterChips';
 import {
-  optionAnswer, ownFieldPlaceholder, typedCardOf, typedOptions, typedSelection,
+  introBody, optionAnswer, ownFieldPlaceholder, typedCardOf, typedOptions, typedSelection,
 } from './typedAnswer';
 import type { MobileQuestionAnswer } from '../../MobileQuestions';
 
@@ -45,14 +44,7 @@ export default function TypedCardBody(props: TypedCardBodyProps) {
   return (
     <View testID={`${testPrefix}-typed`} style={styles.stack}>
       <Text testID={`${testPrefix}-prompt`} style={styles.prompt}>{title}</Text>
-      {card.deadline ? (
-        <View testID={`${testPrefix}-deadline`} style={[styles.due, { borderColor: `${Tokens.palette.amber}73` }]}>
-          <ClockIcon color={Tokens.palette.amber} />
-          <Text style={styles.dueText}>{card.deadline}</Text>
-        </View>
-      ) : null}
-      {(card.blocks?.length ?? 0) === 0 && question.prompt && question.prompt !== title
-        ? <Text testID={`${testPrefix}-body`} style={styles.body}>{question.prompt}</Text> : null}
+      <CardIntro deadline={card.deadline} body={introBody(card, question, title)} testPrefix={testPrefix} />
       <CardBlocks blocks={card.blocks} accent={accent} heading={card.kind === 'decision'} testPrefix={testPrefix} />
       {rowsDrawn ? (
         <TypedOptions question={question} draft={draft} hasDraft={hasDraft} accent={accent} disabled={disabled} onChange={onChange} testPrefix={testPrefix} />
@@ -175,9 +167,6 @@ function CodeField({ draft, accent, disabled, placeholder, onChange, onFocus, te
 const styles = themedStyles(() => ({
   stack: { gap: 12 },
   prompt: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 19, lineHeight: 24 },
-  body: { color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.medium, fontSize: 13.5, lineHeight: 19 },
-  due: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 9, paddingVertical: 4, borderWidth: 1, borderRadius: 4 },
-  dueText: { color: Tokens.palette.amber, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 10.5, lineHeight: 14, letterSpacing: 0.5 },
   own: { minHeight: 44, borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4, paddingHorizontal: 14, paddingVertical: 11, color: Tokens.palette.text, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 12, lineHeight: 16 },
   field: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 56, paddingHorizontal: 12, borderWidth: 1, borderRadius: 4, backgroundColor: Tokens.palette.codePanel },
   fieldInput: { flex: 1, color: Tokens.palette.text, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 24, lineHeight: 28 },

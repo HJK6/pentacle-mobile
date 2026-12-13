@@ -224,8 +224,9 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
   });
 
   // `only` is the answer of the current typed card, sent alone.
-  const submit = async (skip = false, only?: MobileQuestionAnswer) => {
-    if (sending || sendingRef.current || (skip || only ? !current?.questionId || current.locked || current.action.kind !== 'durable' : sendCount === 0)) return;
+  // Resolves true when everything it sent was stored.
+  const submit = async (skip = false, only?: MobileQuestionAnswer): Promise<boolean> => {
+    if (sending || sendingRef.current || (skip || only ? !current?.questionId || current.locked || current.action.kind !== 'durable' : sendCount === 0)) return false;
     const selectedKeys = (skip || only) && current ? new Set([current.key]) : sendable;
     sendingRef.current = true;
     setSending(true);
@@ -240,7 +241,7 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
     flowEntries.forEach((entry) => { if (selectedKeys.has(entry.key)) answers.set(entry.key, skip ? { text: QUESTION_SKIP_TEXT } : only ?? flow.answerFor(entry)); });
     try {
       const result = await submitDeckAnswers({ actions, deck: snapshot, answers });
-      if (!embedded && !mounted.current) return;
+      if (!embedded && !mounted.current) return result.failed.length === 0 && result.legacyFailed.length === 0;
       if (result.failed.length > 0) {
         setItemErrors((previous) => ({
           ...previous,
@@ -265,6 +266,7 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
         clean: result.failed.length === 0 && result.legacyFailed.length === 0,
         firstFailedKey: firstFailed?.key ?? null,
       });
+      return result.failed.length === 0 && result.legacyFailed.length === 0;
     } finally {
       sendingRef.current = false;
       if (embedded || mounted.current) {
@@ -298,7 +300,7 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
   // Typed card plumbing for the current page: Later (snooze), the review's answer in flight and its Design hand-off.
   const [snoozing, setSnoozing] = useState<string[]>([]);
   const [laterFailure, setLaterFailure] = useState<{ key: string; message: string } | null>(null);
-  const [reviewAnswered, setReviewAnswered] = useState<{ key: string; kind: 'approve' | 'feedback' } | null>(null);
+  const [reviewAnswered, setReviewAnswered] = useState<{ key: string; kind: 'approve' | 'feedback'; phase: 'sending' | 'sent' } | null>(null);
   const snoozingRef = useRef(new Set<string>());
   // Tracked by question: a snooze left running on one card never locks, or reports its error on, another.
   const laterBusy = !!current && snoozing.includes(current.key);
@@ -322,9 +324,12 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
   const later: LaterState = { now: () => new Date(), busy: laterBusy, error: laterError, onChoose: (at) => { void snoozeCurrent(at); } };
   const sendTyped = async (answer: MobileQuestionAnswer, kind?: 'approve' | 'feedback') => {
     if (!current) return;
-    if (kind) setReviewAnswered({ key: current.key, kind });
-    await submit(false, answer);
-    if (mounted.current || embedded) setReviewAnswered(null);
+    const key = current.key;
+    if (kind) setReviewAnswered({ key, kind, phase: 'sending' });
+    const stored = await submit(false, answer);
+    if (!kind || !(mounted.current || embedded)) return;
+    // A stored answer reads as sent; a failed one gives the controls back.
+    setReviewAnswered(stored ? { key, kind, phase: 'sent' } : null);
   };
   const refreshCurrent = async () => {
     if (!current) return undefined;
@@ -490,7 +495,7 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
                   openDesign: (target) => router.push(designDashboardHref(target)),
                   refreshCurrent,
                   source: sourceText,
-                  result: reviewAnswered?.key === current.key ? reviewAnswered.kind === 'approve' ? 'approved' : 'feedback' : null,
+                  result: reviewAnswered?.key !== current.key ? null : reviewAnswered.phase === 'sending' ? 'sending' : reviewAnswered.kind === 'approve' ? 'approved' : 'feedback',
                 }}
                 testPrefix="questions"
               />

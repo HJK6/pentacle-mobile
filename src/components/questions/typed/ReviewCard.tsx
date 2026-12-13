@@ -5,10 +5,10 @@ import { Fonts, Tokens } from '../../../../constants/Colors';
 import { themedStyles } from '../../../../constants/themes';
 import type { MobileQuestionDraft, MobileQuestionItem } from '../../MobileQuestions';
 import { dictationMessage, productionDictation, type Dictation } from '../../../services/questionDictation';
-import { CardBlocks } from './TypedBlocks';
+import { CardBlocks, CardIntro } from './TypedBlocks';
 import { ChevronLeftIcon, ChevronRightIcon, ExpandIcon, MicIcon, CheckIcon } from './TypedIcons';
 import QuestionPicture from './QuestionPicture';
-import { typedCardOf } from './typedAnswer';
+import { introBody, typedCardOf } from './typedAnswer';
 
 export type ReviewTarget = { project_id: string; design_id: string; view_id?: string };
 
@@ -27,8 +27,8 @@ export type ReviewCardProps = {
   refreshCurrent: () => Promise<boolean | null | undefined>;
   // Where the answer goes, for the result line ("Altum CRM · GovCon has been told.").
   source: string;
-  // Set once the card was answered and is still on screen.
-  result: 'approved' | 'feedback' | null;
+  // Set once the card was answered and is still on screen; 'sending' until the answer is stored.
+  result: 'approved' | 'feedback' | 'sending' | null;
   dictation?: Dictation;
 };
 
@@ -47,10 +47,17 @@ const clock = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms 
 export default function ReviewCard(props: ReviewCardProps) {
   const { question, accent, disabled, testPrefix, draft, onChange, questionId, openDesign, refreshCurrent, source, result } = props;
   const card = typedCardOf(question) as PentacleQuestionCard;
+  const title = question.header || question.prompt;
   const design = card.design!;
   const screens = design.screens;
   const [index, setIndexState] = useState(() => Math.min(shown.get(questionId) ?? 0, screens.length - 1));
-  const setIndex = (next: number) => { const wrapped = (next + screens.length) % screens.length; shown.set(questionId, wrapped); setIndexState(wrapped); };
+  // Set while a tap is looking up the current revision: the card stays on the tapped screen until it opens.
+  const opening = useRef<string | null>(null);
+  const alive = useRef(true);
+  const idRef = useRef(questionId);
+  idRef.current = questionId;
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const setIndex = (next: number) => { if (opening.current === questionId) return; const wrapped = (next + screens.length) % screens.length; shown.set(questionId, wrapped); setIndexState(wrapped); };
   const screen = screens[index];
 
   // design.current as last delivered, and as last read when the picture was tapped.
@@ -62,14 +69,24 @@ export default function ReviewCard(props: ReviewCardProps) {
   const writing = draft.customOpen && !result;
 
   const tap = async () => {
-    let latest = current;
+    if (opening.current === questionId) return;
+    opening.current = questionId;
+    const tapped = { id: questionId, view: screen.view_id };
+    shown.set(questionId, index);
     try {
-      const read = await refreshCurrent();
-      if (read !== undefined) { latest = read; setFresh(read); }
-    } catch { /* the last known value stands */ }
-    openDesign(latest === false
-      ? { project_id: design.project_id, design_id: design.design_id }
-      : { project_id: design.project_id, design_id: design.design_id, view_id: screen.view_id });
+      let latest = current;
+      try {
+        const read = await refreshCurrent();
+        if (read !== undefined) { latest = read; if (alive.current && idRef.current === tapped.id) setFresh(read); }
+      } catch { /* the last known value stands */ }
+      // The card may have changed or gone while the question was read: then there is nothing to open.
+      if (!alive.current || idRef.current !== tapped.id) return;
+      openDesign(latest === false
+        ? { project_id: design.project_id, design_id: design.design_id }
+        : { project_id: design.project_id, design_id: design.design_id, view_id: tapped.view });
+    } finally {
+      if (opening.current === tapped.id) opening.current = null;
+    }
   };
 
   const swipe = useMemo(() => PanResponder.create({
@@ -84,7 +101,8 @@ export default function ReviewCard(props: ReviewCardProps) {
 
   return (
     <View testID={`${testPrefix}-review`} style={styles.stack}>
-      <Text testID={`${testPrefix}-prompt`} style={styles.prompt}>{question.header || question.prompt}</Text>
+      <Text testID={`${testPrefix}-prompt`} style={styles.prompt}>{title}</Text>
+      <CardIntro deadline={card.deadline} body={introBody(card, question, title)} testPrefix={testPrefix} />
       {stale ? (
         <Text testID={`${testPrefix}-review-stale`} style={styles.stale}>{`A newer version has been published. These pictures are ${design.label}.`}</Text>
       ) : null}
@@ -128,8 +146,8 @@ export default function ReviewCard(props: ReviewCardProps) {
         <View testID={`${testPrefix}-review-result`} style={[styles.result, { borderColor: `${accent}66` }]}>
           <CheckIcon color={accent} />
           <View style={styles.resultCopy}>
-            <Text style={styles.resultTitle}>{result === 'approved' ? 'Approved' : 'Feedback sent'}</Text>
-            <Text style={styles.resultText}>{`${source} has been told.`}</Text>
+            <Text style={styles.resultTitle}>{result === 'sending' ? 'Sending…' : result === 'approved' ? 'Approved' : 'Feedback sent'}</Text>
+            {result === 'sending' ? null : <Text style={styles.resultText}>{`${source} has been told.`}</Text>}
           </View>
         </View>
       ) : writing ? (

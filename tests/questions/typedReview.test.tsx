@@ -180,16 +180,101 @@ describe('answers', () => {
     expect(screen.getByTestId('questions-feedback-input').props.value).toBe('');
     expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
   });
-  it('shows the result line while the answer is on its way', async () => {
+  it('says Sending, not Approved, while the answer is on its way', async () => {
     let finish!: () => void;
     harness.actions.answerPrompt.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
     deckWith(reviewCard());
     await press('questions-review-approve');
     expect(screen.getByTestId('questions-review-result')).toBeTruthy();
-    expect(joined()).toContain('Approved');
-    expect(joined()).toContain('has been told.');
+    expect(joined()).toContain('Sending');
+    expect(joined()).not.toContain('Approved');
+    expect(joined()).not.toContain('has been told.');
     expect(screen.queryByText('Undo')).toBeNull();
     await act(async () => { finish(); await flush(); });
+  });
+  it('says Feedback is sending, not sent, until the send succeeds', async () => {
+    let finish!: () => void;
+    harness.actions.answerPrompt.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+    deckWith(reviewCard());
+    await press('questions-feedback-open');
+    fireEvent.changeText(screen.getByTestId('questions-feedback-input'), 'Hide Price to beat.');
+    await press('questions-feedback-send');
+    expect(joined()).toContain('Sending');
+    expect(joined()).not.toContain('Feedback sent');
+    expect(joined()).not.toContain('has been told.');
+    await act(async () => { finish(); await flush(); });
+  });
+  it('a send that fails brings the controls back with no success line', async () => {
+    harness.actions.answerPrompt.mockRejectedValue(new Error('offline'));
+    // The failed send puts the card back, as the store does when an optimistic answer is discarded.
+    harness.actions.beginOptimisticQuestionAnswer = jest.fn(() => 'optimistic');
+    deckWith(reviewCard());
+    await press('questions-review-approve');
+    expect(joined()).not.toContain('Approved');
+    expect(joined()).not.toContain('has been told.');
+    expect(joined()).not.toContain('Sending');
+    expect(screen.queryByTestId('questions-review-result')).toBeNull();
+    expect(screen.getByTestId('questions-review-approve').props.accessibilityState?.disabled).not.toBe(true);
+    expect(screen.queryByTestId('questions-feedback-open')).not.toBeNull();
+  });
+});
+
+describe('Design hand-off while the lookup is pending', () => {
+  const pendingLookup = () => {
+    let finish!: (rows: unknown[]) => void;
+    harness.actions.listNotifications.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    return (rows: unknown[] = []) => act(async () => { finish(rows); await flush(); });
+  };
+  it('does not open the old card\'s screen after the deck moved on', async () => {
+    deckOf([reviewCard(), fixtureCard('spend')]);
+    render(<QuestionDeckCard embedded />);
+    const finish = pendingLookup();
+    await press('questions-review-picture');
+    await press('questions-next');
+    await finish();
+    expect(harness.router.push).not.toHaveBeenCalled();
+  });
+  it('does not open anything once the card is gone', async () => {
+    const view = deckWith(reviewCard());
+    const finish = pendingLookup();
+    await press('questions-review-picture');
+    view.unmount();
+    await finish();
+    expect(harness.router.push).not.toHaveBeenCalled();
+  });
+  it('stays on the tapped screen and opens once while the lookup runs', async () => {
+    deckWith(reviewCard());
+    fireEvent.press(screen.getByTestId('questions-review-thumb-2'));
+    const finish = pendingLookup();
+    await press('questions-review-picture');
+    await press('questions-review-picture');
+    await press('questions-review-next');
+    await press('questions-review-prev');
+    fireEvent.press(screen.getByTestId('questions-review-thumb-0'));
+    expect(name()).toContain('REQUIREMENTS');
+    await finish();
+    expect(harness.router.push).toHaveBeenCalledTimes(1);
+    expect(harness.router.push.mock.calls[0][0].params.viewId).toBe('requirements');
+    expect(harness.actions.listNotifications).toHaveBeenCalledTimes(1);
+    // Back remounts on the tapped screen, and the arrows work again.
+    fireEvent.press(screen.getByTestId('questions-review-next'));
+    expect(name()).toContain('4 / 8');
+  });
+});
+
+describe('a review with no blocks', () => {
+  it('still shows its deadline and body', () => {
+    const source = reviewCard();
+    source.card.blocks = [];
+    delete source.card.blocks_after;
+    source.card.deadline = 'Due tonight';
+    source.title = 'Review South Park baseline';
+    source.body = 'Eight screens changed since revision 2.';
+    deckWith(source);
+    expect(screen.getByTestId('questions-deadline')).toBeTruthy();
+    expect(joined()).toContain('Due tonight');
+    expect(screen.getByTestId('questions-body')).toBeTruthy();
+    expect(joined()).toContain('Eight screens changed since revision 2.');
   });
 });
 
