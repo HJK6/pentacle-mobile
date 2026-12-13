@@ -704,6 +704,9 @@ class Journey:
             rows = self.ax(f"same-row-rerender-{attempt}")
             changed = next((item for item in rows if identity and (item.get("AXUniqueId") or item.get("identifier")) == identity), None) \
                 or next(iter(self.locate(rows, "Copper silver", "USER")), None)
+            if changed is None and attempt == 3:
+                # The larger text reflows the transcript and can move the row out of view.
+                changed = self.seek("Copper silver", "USER")
             if changed and abs(self.frame(changed)[3] - before[3]) >= 1:
                 break
             time.sleep(0.1)
