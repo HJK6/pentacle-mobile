@@ -1,11 +1,15 @@
 import React, { createContext, useContext, useId, useMemo, useState } from 'react';
-import { Linking, Platform, StyleSheet, Text, useWindowDimensions, type StyleProp, type TextStyle } from 'react-native';
+import { Linking, Platform, StyleSheet, Text, View, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { logTelemetry, type MdInline } from 'pentacle-chat-core';
 import { Tokens } from '../../constants/Colors';
 import { MOBILE_TELEMETRY_EVENTS } from '../services/mobileTelemetryEvents';
-import type { MessageTextNativeProps, MessageTextRun } from '../../modules/pentacle-message-text';
+import type { MessageTextNativeProps, MessageTextRun, SelectionHostNativeProps } from '../../modules/pentacle-message-text';
 
 export const MessageTextRow = createContext('message');
+// A transcript row's position (oldest loaded row is 0) and the positions of its blocks
+// (rowSelectionBlocks). Absent outside the transcript, where text has no order.
+export type MessageSelectionOrderValue = { rowPosition: number; blockPositions: ReadonlyMap<string, number> };
+export const MessageSelectionOrder = createContext<MessageSelectionOrderValue | null>(null);
 type InlineStyles = Partial<Record<'strong' | 'em' | 'code' | 'link', StyleProp<TextStyle>>>;
 
 type Props = {
@@ -106,6 +110,17 @@ export function estimatedRunsHeight(runs: MessageTextRun[]): number {
   return height || 22;
 }
 
+// The transcript's selection host on iOS; elsewhere the children alone.
+export function TranscriptSelectionHost({ style, children, clearRequest, onExtendedSelection, onExtendedSelectionCopy }: Pick<SelectionHostNativeProps, 'clearRequest' | 'onExtendedSelection' | 'onExtendedSelectionCopy'> & {
+  style?: StyleProp<ViewStyle>; children?: React.ReactNode;
+}) {
+  // Android and web keep the list exactly as it was: no wrapper.
+  if (Platform.OS !== 'ios') return <>{children}</>;
+  const Host = (require('../../modules/pentacle-message-text') as typeof import('../../modules/pentacle-message-text')).selectionHostView();
+  return <Host style={style} testID="transcript-selection-host" clearRequest={clearRequest}
+    onExtendedSelection={onExtendedSelection} onExtendedSelectionCopy={onExtendedSelectionCopy}>{children}</Host>;
+}
+
 let nativeView: React.ComponentType<MessageTextNativeProps> | undefined;
 function nativeMessageText(): React.ComponentType<MessageTextNativeProps> {
   // Web/Android must never require the Apple-only view manager.
@@ -115,6 +130,8 @@ function nativeMessageText(): React.ComponentType<MessageTextNativeProps> {
 
 export default function MessageSelectableText({ children, nodes, runs: groupRuns, style, inlineStyles, testID, blockId, shrinkToFit = false, fallbackSelectable = true }: Props) {
   const rowId = useContext(MessageTextRow);
+  const order = useContext(MessageSelectionOrder);
+  const blockPosition = blockId === undefined ? undefined : order?.blockPositions.get(blockId);
   const { fontScale } = useWindowDimensions();
   const localId = useId();
   const identity = `${rowId}:${blockId ?? localId}`;
@@ -132,6 +149,9 @@ export default function MessageSelectableText({ children, nodes, runs: groupRuns
     runs={runs}
     contentIdentity={identity}
     textIdentifier={testID ?? `message-text-${identity}`}
+    selectionRowId={blockPosition === undefined ? undefined : rowId}
+    selectionRowPosition={blockPosition === undefined ? undefined : order?.rowPosition}
+    selectionBlockPosition={blockPosition}
     testID={testID ?? `message-text-${identity}`}
     style={[style, { height, minHeight: (base.lineHeight ?? 22) * fontScale, alignSelf: 'stretch' }, shrinkToFit && { alignSelf: 'flex-start', minWidth: 1, width: measurement?.contentKey === contentKey ? measurement.naturalWidth : undefined, maxWidth: '100%' }]}
     onContentSize={({ nativeEvent }) => {

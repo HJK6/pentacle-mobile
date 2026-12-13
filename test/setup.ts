@@ -50,13 +50,17 @@ jest.mock('expo-sharing', () => ({
 // Word selection, handles and Copy require the dedicated native Release journey.
 jest.mock('../modules/pentacle-message-text', () => {
   const React = require('react');
-  const { Text } = require('react-native');
+  const { Text, View } = require('react-native');
+  const mockSelectionHost = ({ children, ...props }: any) => React.createElement(View, props, children);
   return { __esModule: true, default: ({ runs, ...props }: any) => React.createElement(Text, props,
     ...runs.map((run: any, index: number) => React.createElement(Text, { key: index, style: {
       fontFamily: run.fontFamily, color: run.color, fontSize: run.fontSize,
       fontStyle: run.italic ? 'italic' : 'normal', backgroundColor: run.backgroundColor,
       textAlign: run.alignment, lineHeight: run.lineHeight,
-    } }, run.text))) };
+    } }, run.text))),
+    // The transcript selection host lays out its children only; extended selection is native.
+    // One component for every call, as the real module caches it, so the list is never remounted.
+    selectionHostView: () => mockSelectionHost };
 });
 
 // Documents writes are part of the send boundary. Model the native filesystem,

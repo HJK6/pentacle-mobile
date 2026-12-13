@@ -26,6 +26,13 @@ public class PentacleMessageTextModule: Module {
       Prop("runs") { (view: MessageTextView, runs: [MessageTextRun]) in view.setRuns(runs) }
       Prop("contentIdentity") { (view: MessageTextView, identity: String) in view.setContentIdentity(identity) }
       Prop("textIdentifier") { (view: MessageTextView, value: String) in view.textView.accessibilityIdentifier = value }
+      Prop("selectionRowId") { (view: MessageTextView, value: String?) in view.selectionRowId = value }
+      Prop("selectionRowPosition") { (view: MessageTextView, value: Int?) in view.selectionRowPosition = value }
+      Prop("selectionBlockPosition") { (view: MessageTextView, value: Int?) in view.selectionBlockPosition = value }
+    }
+    View(SelectionHostView.self) {
+      Events("onExtendedSelection", "onExtendedSelectionCopy")
+      Prop("clearRequest") { (view: SelectionHostView, value: Int) in view.setClearRequest(value) }
     }
   }
 }

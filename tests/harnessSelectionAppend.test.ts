@@ -13,7 +13,7 @@ test('a selection in the streaming row appends its text once, without a socket',
   const stop = teeTelemetrySink(payload => seen.push(String(payload.message)));
   try {
     const fixture = getFixture('session', 'text_selection')!;
-    installSelectionAppend(fixture, 100);
+    const uninstall = installSelectionAppend(fixture, 100);
     jest.advanceTimersByTime(0);
     selection('2', 6);
     selection(String(STREAMING_SELECTION_SEQ), 0);
@@ -26,6 +26,37 @@ test('a selection in the streaming row appends its text once, without a socket',
     selection(String(STREAMING_SELECTION_SEQ), 6);
     jest.advanceTimersByTime(500);
     expect(seen.filter(name => name === 'harness:selection_append_applied')).toHaveLength(1);
+    uninstall();
+  } finally {
+    stop();
+    jest.useRealTimers();
+  }
+});
+
+test('an extended selection with an end in the streaming row fires its own append once', () => {
+  jest.useFakeTimers();
+  const seen: string[] = [];
+  const stop = teeTelemetrySink(payload => seen.push(String(payload.message)));
+  const extended = (start: string, active = true) => logTelemetry('chat:message_selection_extended' as Parameters<typeof logTelemetry>[0],
+    { active, start_row_id: start, end_row_id: '99', start_block_id: 'b', end_block_id: 'b', start_offset: 0, end_offset: 1 });
+  try {
+    const uninstall = installSelectionAppend(getFixture('session', 'text_selection')!, 100);
+    jest.advanceTimersByTime(0);
+    selection(String(STREAMING_SELECTION_SEQ), 6);
+    jest.advanceTimersByTime(100);
+    expect(seen.filter(name => name === 'harness:selection_append_applied')).toHaveLength(1);
+    extended('2');
+    extended(String(STREAMING_SELECTION_SEQ), false);
+    jest.advanceTimersByTime(500);
+    expect(seen.filter(name => name === 'harness:selection_append_applied')).toHaveLength(1);
+    extended(String(STREAMING_SELECTION_SEQ));
+    jest.advanceTimersByTime(100);
+    expect(streamingText()).toBe(`${STREAMING_SELECTION_TEXT}${STREAMING_SELECTION_APPEND}`);
+    expect(seen.filter(name => name === 'harness:selection_append_applied')).toHaveLength(2);
+    extended(String(STREAMING_SELECTION_SEQ));
+    jest.advanceTimersByTime(500);
+    expect(seen.filter(name => name === 'harness:selection_append_applied')).toHaveLength(2);
+    uninstall();
   } finally {
     stop();
     jest.useRealTimers();
