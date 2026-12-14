@@ -12,6 +12,11 @@ keep intentional native changes in config plugins before using --clean.
 For an iPhone, set your own bundle identifier and signing team in Xcode, enable
 Developer Mode on the paired device, then run
 npx expo run:ios --configuration Release --device.
+Manual device signing names a profile per target: pass the build settings
+PENTACLE_APP_PROVISIONING_PROFILE (the app) and PENTACLE_NSE_PROVISIONING_PROFILE
+(the `NotificationService` push extension, bundle id `<app id>.NotificationService`)
+to xcodebuild instead of one PROVISIONING_PROFILE_SPECIFIER, which would put the
+app's profile on the extension.
 For production builds set PENTACLE_PROD_BUILD=1 and a positive
 PENTACLE_BUILD_NUMBER; see [Versioning](VERSIONING.md). Releases to the operator
 phone follow the [phone release guard](#phone-release-guard) instead.

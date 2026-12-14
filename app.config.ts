@@ -178,6 +178,7 @@ export default function defineConfig(context: ConfigContext): ExpoConfig {
       // launch options first, then defer the bound factory to the scene.
       './plugins/withSceneLifecycle',
       './plugins/withHarnessLaunchUrl',
+      './plugins/withNotificationServiceExtension',
       'expo-router',
       'expo-updates',
       ['expo-secure-store', { configureAndroidBackup: true }],
