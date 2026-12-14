@@ -153,7 +153,14 @@ bubble converts its body. Markup splits a line into nodes, so each text node
 is converted with the line's earlier text in front of it (`localizeInlineNodes`),
 so a time split from its date by markup (`Dec 15 at **02:00 UTC**`) is never
 converted against the message date; it stays as written because the date's own
-node is not rewritten, while `**Dec 15 at 02:00 UTC**` converts. Inline code, links, code and preformatted blocks,
+node is not rewritten, while `**Dec 15 at 02:00 UTC**` converts.
+
+The chat-list row preview (also used by the assistant drawer) and in-app
+notification cards use the same converter: the preview converts the latest
+message's markdown before it is flattened, so code spans keep UTC, resolved
+against the chat's latest event time; a question row built from its
+notification, and a notification card's title and body, resolve against the
+notification's `created_at`. Inline code, links, code and preformatted blocks,
 tables, cards and tool rows keep what was written, as does a row without a
 timestamp. Selection blocks use the same converted text, so offsets from the
 native views stay aligned; a partial selection copies the converted time, while
