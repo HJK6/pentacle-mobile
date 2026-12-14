@@ -153,5 +153,7 @@ timestamp. Selection blocks use the same converted text, so offsets from the
 native views stay aligned; a partial selection copies the converted time, while
 whole-message copy and Copy conversation keep the original UTC text.
 
-Labels are formatted when a row is derived, so a zone change shows on rows
-derived after it; relaunching the app shows every row in the new zone.
+After the device zone changes, relaunching the app shows every row in the new
+zone (verified on the simulator). Whether an app left open picks up the new zone
+without a relaunch has not been measured; rows already drawn may keep the old
+zone until the app is relaunched.
