@@ -1,0 +1,178 @@
+// Chat times follow the device zone (spec_pentacle__mobile_chat_time_zone_2026_12):
+// UTC times in message prose are shown in the zone of the phone, clocks and relative
+// labels follow that zone, and code, links, quotes, tables and copy payloads keep the
+// original text. withDeviceZone stands in for the phone's zone (see tests/helpers/deviceZone.ts).
+import React from 'react';
+import { fireEvent, render } from '@testing-library/react-native';
+import { Platform } from 'react-native';
+import { applyPentacleEvent, applyPentacleSessionSummary, initialPentacleStreamState, localizeUtcInText, selectChatList, selectSessionDetail, type MdInline, type PentacleStreamState } from 'pentacle-chat-core';
+
+import { rowSelectionBlocks, sessionQuestionProjectionItem, TranscriptRow } from '../app/pentacle/session/[streamId]';
+import { formatClock as unifiedClock } from '../app/(tabs)/unified';
+import { formatRelativeTime } from '../src/components/NotificationCard';
+import { localizeInlineNodes } from '../src/utils/localizeInlineNodes';
+import { formatInZone, withDeviceZone as inZone } from './helpers/deviceZone';
+
+jest.mock('../modules/pentacle-message-text', () => ({ __esModule: true, default: 'MessageTextNativeBoundary', selectionHostView: () => 'SelectionHostBoundary' }));
+
+const CHICAGO = 'America/Chicago';
+const KOLKATA = 'Asia/Kolkata';
+const AT = '2026-12-14T20:00:00Z';
+
+const chrome = { header: '#102a4a', accent: '#4da3ff', surface: '#0c1827', border: '#2f6ca5', title: 'Host' };
+const assistant = (text: string, extra: object = {}) => ({ id: '8', timestampLabel: '', label: 'Claude', tone: 'assistant', provider: 'claude',
+  source: 'claude-jsonl', text, kind: 'ASSIST', isUser: false, eventCase: 'assistant-message', displayRule: 'bubble:assistant', timestamp: AT, ...extra }) as any;
+const user = (text: string, extra: object = {}) => ({ id: '7', timestampLabel: '', label: 'You', tone: 'user', provider: 'claude',
+  text, kind: 'USER', isUser: true, eventCase: 'user-message', displayRule: 'bubble:user', timestamp: AT, ...extra }) as any;
+
+function mounted(item: any): [string, string][] {
+  const view = render(<TranscriptRow item={item} chrome={chrome} />);
+  return view.UNSAFE_queryAllByType('MessageTextNativeBoundary' as any)
+    .map(node => [String(node.props.contentIdentity).slice(item.id.length + 1), node.props.runs.map((run: { text: string }) => run.text).join('')] as [string, string])
+    .filter(([blockId]) => !/[«»]|^:r/.test(blockId));
+}
+const listed = (item: any) => rowSelectionBlocks(item).map(block => [block.blockId, block.text]);
+
+describe('localizeInlineNodes', () => {
+  const nodes: MdInline[] = [
+    { type: 'text', value: 'Deploy at 18:30 UTC, ' },
+    { type: 'strong', children: [{ type: 'em', children: [{ type: 'text', value: 'by 18:30 UTC' }] }] },
+    { type: 'code', value: '18:30 UTC' },
+    { type: 'link', href: 'https://example.test/18:30Z', children: [{ type: 'text', value: '18:30 UTC' }] },
+    { type: 'break' },
+  ];
+
+  test('text inside strong and em converts; code, link label and target and breaks do not', () => {
+    expect(localizeInlineNodes(nodes, AT, CHICAGO)).toEqual([
+      { type: 'text', value: 'Deploy at 12:30 PM CST, ' },
+      { type: 'strong', children: [{ type: 'em', children: [{ type: 'text', value: 'by 12:30 PM CST' }] }] },
+      nodes[2], nodes[3], nodes[4],
+    ]);
+  });
+
+  test('a missing or invalid context returns the same array', () => {
+    expect(localizeInlineNodes(nodes, undefined, CHICAGO)).toBe(nodes);
+    expect(localizeInlineNodes(nodes, 'not a time', CHICAGO)).toBe(nodes);
+  });
+
+  // A time split from its date by markup reads the same as the joined text.
+  test.each([
+    ['Dec 15 at ', '02:00 UTC'],
+    ['On 2026-12-15 at ', '02:00 UTC'],
+    ['Window ', '18:30 UTC'],
+  ])('%s**%s** converts as the plain text does', (before, time) => {
+    const split: MdInline[] = [{ type: 'text', value: before }, { type: 'strong', children: [{ type: 'text', value: time }] }];
+    const plain = (items: MdInline[]): string => items.map(n => n.type === 'text' || n.type === 'code' ? n.value : n.type === 'break' ? '\n' : plain(n.children)).join('');
+    for (const zone of [CHICAGO, KOLKATA]) {
+      expect(plain(localizeInlineNodes(split, AT, zone))).toBe(localizeUtcInText(before + time, AT, zone));
+    }
+  });
+
+  test('ambiguous times stay as written', () => {
+    const plain: MdInline[] = [{ type: 'text', value: 'at 18:30 and 1:15 PM CT' }];
+    expect(localizeInlineNodes(plain, AT, CHICAGO)).toEqual(plain);
+  });
+});
+
+describe('message rows show UTC times in the device zone', () => {
+  const TEXT = 'Deploy at 18:30 UTC.\n\n- window `18:30 UTC` ends [18:30 UTC](https://example.test/x)\n\n```\nrun 18:30 UTC\n```\n\n> quoted 18:30 UTC';
+
+  test.each([
+    [CHICAGO, '12:30 PM CST'],
+    [KOLKATA, '12:00 AM GMT+5:30'],
+  ])('assistant prose in %s', (zone, local) => inZone(zone, () => {
+    const item = assistant(TEXT);
+    const views = mounted(item);
+    expect(views[0][1]).toBe(`Deploy at ${local}.\n◦\twindow 18:30 UTC ends 18:30 UTC`);
+    // Code keeps what was written; a quote line is drawn as prose and converts with it.
+    expect(views.slice(1).map(([, text]) => text)).toEqual(['run 18:30 UTC', `> quoted ${local}`]);
+    // A copy across messages reads these texts with offsets from the native views.
+    expect(listed(item)).toEqual(views);
+  }));
+
+  test.each([
+    [CHICAGO, '12:30 PM CST'],
+    [KOLKATA, '12:00 AM GMT+5:30'],
+  ])('user bubble in %s', (zone, local) => inZone(zone, () => {
+    const item = user('Ping me at 2026-12-14T18:30:00Z');
+    expect(mounted(item)).toEqual([['user-body', `Ping me at ${local}`]]);
+    expect(listed(item)).toEqual(mounted(item));
+  }));
+
+  test('a bold time after a written date reads as the plain text does', () => inZone(KOLKATA, () => {
+    const item = assistant('Freeze Dec 15 at **02:00 UTC**, deploy at **18:30 UTC**.');
+    expect(mounted(item)[0][1]).toBe(localizeUtcInText('Freeze Dec 15 at 02:00 UTC, deploy at 18:30 UTC.', AT));
+    expect(listed(item)).toEqual(mounted(item));
+  }));
+
+  test('table cells keep what was written', () => inZone(KOLKATA, () => {
+    const item = assistant('| Date | Time |\n| --- | --- |\n| Dec 15 | 02:00 UTC |\n| today | 18:30 UTC |');
+    const cells = mounted(item).map(([, text]) => text);
+    expect(cells).toEqual(expect.arrayContaining(['02:00 UTC', '18:30 UTC']));
+    expect(listed(item)).toEqual(mounted(item));
+  }));
+
+  test('a row without a timestamp is shown as written', () => inZone(CHICAGO, () => {
+    const item = assistant('Deploy at 18:30 UTC.', { timestamp: undefined });
+    expect(mounted(item)[0][1]).toBe('Deploy at 18:30 UTC.');
+    expect(listed(item)).toEqual(mounted(item));
+  }));
+
+  test('whole-message copy keeps the original UTC text', () => inZone(CHICAGO, () => {
+    const os = Platform.OS;
+    Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+    try {
+      const onCopy = jest.fn();
+      const view = render(<TranscriptRow item={assistant('Deploy at 18:30 UTC.')} chrome={chrome} onCopy={onCopy} />);
+      fireEvent(view.getByTestId('message-card-8'), 'longPress');
+      expect(onCopy).toHaveBeenCalledWith(expect.objectContaining({ text: 'Deploy at 18:30 UTC.' }));
+    } finally {
+      Object.defineProperty(Platform, 'OS', { configurable: true, get: () => os });
+    }
+  }));
+});
+
+describe('clocks and relative labels follow the device zone', () => {
+  const both = <T,>(fn: () => T) => [inZone(CHICAGO, fn), inZone(KOLKATA, fn)];
+  const expected = (date: string, options: Intl.DateTimeFormatOptions, method?: 'toLocaleDateString' | 'toLocaleTimeString') =>
+    [formatInZone(CHICAGO, date, options, method), formatInZone(KOLKATA, date, options, method)];
+  const CLOCK = { hour: '2-digit', minute: '2-digit' } as const;
+  const EARLY = '2026-12-01T03:00:00Z';
+
+  test('the two zones give different clocks and dates', () => {
+    const [chicago, kolkata] = expected(AT, CLOCK, 'toLocaleTimeString');
+    expect(chicago).not.toBe(kolkata);
+  });
+
+  test('message clock', () => {
+    const label = () => {
+      const base = applyPentacleSessionSummary({ ...initialPentacleStreamState, connected: true, hasHydrated: true }, {
+        stream_id: 'h:s', host: 'h', provider: 'claude', session_name: 's', last_event_at: AT, last_text: '', last_kind: '',
+        draft: '', pending: false, working: false, online: true } as any);
+      const state = applyPentacleEvent(base, { daemon_seq: 1, host: 'h', provider: 'claude', session_id: 'h:s', session_name: 's',
+        stream_id: 'h:s', timestamp: AT, kind: 'ASSIST', text: 'hi' } as any);
+      return selectSessionDetail(state, 'h:s', { visibleCount: 'all' })?.transcriptItems.find(item => item.text === 'hi')?.timestampLabel;
+    };
+    expect(both(label)).toEqual(expected(AT, CLOCK, 'toLocaleTimeString'));
+  });
+
+  test('answer clock', () => {
+    const label = () => sessionQuestionProjectionItem({ key: 'q', text: 'Answering your question(s):', pending: false, answeredAt: AT }).timestampLabel;
+    expect(both(label)).toEqual(expected(AT, CLOCK, 'toLocaleTimeString'));
+  });
+
+  test('unified feed clock', () => {
+    expect(both(() => unifiedClock(AT))).toEqual(expected(AT, CLOCK, 'toLocaleTimeString'));
+  });
+
+  test('chat list relative date', () => {
+    const state = { ...initialPentacleStreamState, sessions: [{ stream_id: 'h:s', host: 'h', provider: 'claude', session_name: 's',
+      last_event_at: EARLY, last_text: '', last_kind: '', draft: '', pending: false, working: false, online: true }] } as unknown as PentacleStreamState;
+    const label = () => selectChatList(state, 'all').find(chat => chat.streamId === 'h:s')?.updatedLabel;
+    expect(both(label)).toEqual(expected(EARLY, { month: 'short', day: 'numeric' }));
+  });
+
+  test('notification date', () => {
+    expect(both(() => formatRelativeTime(EARLY))).toEqual(expected(EARLY, {}, 'toLocaleDateString'));
+  });
+});

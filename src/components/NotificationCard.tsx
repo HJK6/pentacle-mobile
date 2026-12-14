@@ -25,7 +25,7 @@ function severityColor(severity: NotificationSeverity): string {
   return SEV[severity] ?? Tokens.palette.green;
 }
 
-function formatRelativeTime(iso: string): string {
+export function formatRelativeTime(iso: string): string {
   const ts = Date.parse(iso || '');
   if (!Number.isFinite(ts)) return '';
   const diff = Date.now() - ts;

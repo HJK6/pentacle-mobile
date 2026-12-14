@@ -74,6 +74,7 @@ import { WandCastSendIcon } from '../../../src/components/SendGlyphs';
 import ChatActionSheet from '../../../src/components/ChatActionSheet';
 import ConversationSelectionOverlay from '../../../src/components/ConversationSelectionOverlay';
 import { conversationSelectionText } from '../../../src/utils/conversationSelectionText';
+import { localizeInlineNodes } from '../../../src/utils/localizeInlineNodes';
 import RenameChatModal from '../../../src/components/RenameChatModal';
 import { AgentThreadHistoryModal, type AgentThreadHistoryTarget } from '../../../src/components/AgentThreadHistoryModal';
 import { Spinner } from '../../../src/components/ArcaneAtoms';
@@ -130,7 +131,7 @@ import { isPentacleSessionSendEligible } from '../../../src/services/sessionInpu
 import { useUserPreference } from '../../../src/services/userPreferences';
 import { getAssistantRole, getHostTheme, getChatMachineName } from '../../../src/config/local';
 import { interpretPentacleEvent, peekEventsForStream, invalidateSessionDetailCache, MAX_CHAT_ATTACHMENTS, SESSION_SENDING_VISIBLE_AFTER_MS, parsePeerAgentMessage, type ChatAttachment, type ChildAgent, type DesignTarget, type PentacleTranscriptItem } from 'pentacle-chat-core';
-import { parseMarkdown, parseInline, type MdInline, type MdBlock } from 'pentacle-chat-core';
+import { localizeUtcInText, parseMarkdown, parseInline, type MdInline, type MdBlock } from 'pentacle-chat-core';
 import { stripClaudeExpandHint } from 'pentacle-chat-core';
 import { MISSING_SESSION_REDIRECT_MS, shouldArmRedirectTimer } from '../../../src/services/sessionScreenRedirect';
 import { autoscrollTelemetryReason, planScroll } from '../../../src/services/sessionScreenScroll';
@@ -4371,7 +4372,7 @@ export const TranscriptRow = memo(function TranscriptRow({
                 <MessageSelectionOrder.Provider value={selectionOrder}>
                   {answer
                     ? <AnswerBubble answer={answer} />
-                    : <MessageSelectableText shrinkToFit style={styles.userText} blockId="user-body">{item.text}</MessageSelectableText>}
+                    : <MessageSelectableText shrinkToFit style={styles.userText} blockId="user-body">{localizeUtcInText(item.text, item.timestamp)}</MessageSelectableText>}
                 </MessageSelectionOrder.Provider>
               </MessageTextRow.Provider>
             </Bevel>
@@ -4604,7 +4605,7 @@ export const TranscriptRow = memo(function TranscriptRow({
         <MessageTextRow.Provider value={item.id}>
         <MessageSelectionOrder.Provider value={selectionOrder}>
         {/* iOS draws consecutive prose of the row in one native view, so a selection can cross blocks. */}
-        {Platform.OS === 'ios' ? assistantRenderUnits(item.text).map((unit) => {
+        {Platform.OS === 'ios' ? assistantRenderUnits(item.text, item.timestamp).map((unit) => {
           if (unit.type === 'prose') return <ProseGroupText key={unit.blockId} blocks={unit.blocks} blockId={unit.blockId} />;
           if (unit.type === 'text-block') return renderTextBlockBreaker(unit.block, unit.index, unit.prefix, unit.key);
           if (unit.type === 'md-block') return renderMdBlock(unit.block, unit.key);
@@ -6100,13 +6101,14 @@ export type AssistantRenderUnit =
 // (parseTextBlocks) and markdown blocks (parseMarkdown). Consecutive paragraphs,
 // headings and list items form one prose group; every other block ends the group and
 // renders as FormattedAssistantText draws it. A group's id is its first chunk and
-// block, so it stays the same while text is appended.
-export function assistantRenderUnits(text: string): AssistantRenderUnit[] {
+// block, so it stays the same while text is appended. Prose shows UTC times in the
+// device zone when the message timestamp is given; other blocks keep what was written.
+export function assistantRenderUnits(text: string, contextTimestamp?: string): AssistantRenderUnit[] {
   const units: AssistantRenderUnit[] = [];
   let group: Extract<AssistantRenderUnit, { type: 'prose' }> | undefined;
   const prose = (blockId: string, block: AssistantProseBlock) => {
     if (!group) units.push(group = { type: 'prose', blockId, blocks: [] });
-    group.blocks.push(block);
+    group.blocks.push({ ...block, nodes: localizeInlineNodes(block.nodes, contextTimestamp) });
   };
   const other = (unit: AssistantRenderUnit) => {
     group = undefined;
@@ -6189,22 +6191,24 @@ export function rowSelectionBlocks(item: PentacleTranscriptItem): RowSelectionBl
   const kind = transcriptRowKind(item);
   if (kind === 'user') {
     if (!item.text.trim() || parsePentacleQuestionAnswerText(item.text)) return [];
-    return [{ blockId: 'user-body', text: item.text, joinBefore: '\n\n' }];
+    return [{ blockId: 'user-body', text: localizeUtcInText(item.text, item.timestamp), joinBefore: '\n\n' }];
   }
   if (kind !== 'assistant') return [];
-  return assistantSelectionBlocks(item.text);
+  return assistantSelectionBlocks(item.text, item.timestamp);
 }
 
-// Assistant blocks depend on the text alone. The list data changes on every streaming
-// update, so the parse is kept per text and only a changed message is parsed again.
+// Assistant blocks depend on the text, its timestamp and the device zone. The list data
+// changes on every streaming update, so the parse is kept per message and only a changed
+// message is parsed again.
 const assistantBlocksByText = new Map<string, RowSelectionBlock[]>();
 const ASSISTANT_BLOCKS_CACHE_SIZE = 512;
 
-function assistantSelectionBlocks(text: string): RowSelectionBlock[] {
-  const cached = assistantBlocksByText.get(text);
+function assistantSelectionBlocks(text: string, contextTimestamp?: string): RowSelectionBlock[] {
+  const cacheKey = `${Intl.DateTimeFormat().resolvedOptions().timeZone}\u0000${contextTimestamp ?? ''}\u0000${text}`;
+  const cached = assistantBlocksByText.get(cacheKey);
   if (cached) return cached;
   const blocks: (Omit<RowSelectionBlock, 'joinBefore'> & { tableRow?: number; table?: string })[] = [];
-  for (const unit of assistantRenderUnits(text)) {
+  for (const unit of assistantRenderUnits(text, contextTimestamp)) {
     if (unit.type === 'prose') {
       blocks.push({ blockId: unit.blockId, text: assistantProseRuns(unit.blocks).map(run => run.text).join('') });
     } else if (unit.type === 'text-block') {
@@ -6219,7 +6223,7 @@ function assistantSelectionBlocks(text: string): RowSelectionBlock[] {
     return { blockId, text: blockText, joinBefore: index === 0 ? '\n\n' : sameTableRow ? '\t' : '\n' };
   });
   if (assistantBlocksByText.size >= ASSISTANT_BLOCKS_CACHE_SIZE) assistantBlocksByText.delete(assistantBlocksByText.keys().next().value!);
-  assistantBlocksByText.set(text, joined);
+  assistantBlocksByText.set(cacheKey, joined);
   return joined;
 }
 

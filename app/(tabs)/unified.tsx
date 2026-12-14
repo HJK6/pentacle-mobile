@@ -125,7 +125,7 @@ function eventMs(event: PentacleEvent) {
   return Number.isFinite(ms) ? ms : 0;
 }
 
-function formatClock(timestamp?: string) {
+export function formatClock(timestamp?: string) {
   if (!timestamp) return '';
   const date = new Date(timestamp);
   if (Number.isNaN(date.getTime())) return '';
