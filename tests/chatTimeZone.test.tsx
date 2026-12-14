@@ -55,9 +55,18 @@ describe('localizeInlineNodes', () => {
     expect(localizeInlineNodes(nodes, 'not a time', CHICAGO)).toBe(nodes);
   });
 
-  // A time split from its date by markup reads the same as the joined text.
+  // A time split from its date by markup is never converted against the message date. The
+  // joined text converts the whole date phrase; the split one keeps the date's node, so it
+  // stays as written rather than pair the written day with a shifted clock.
   test.each([
     ['Dec 15 at ', '02:00 UTC'],
+    ['Tue ', 'Dec 15 at 02:00 UTC'],
+  ])('%s**%s** stays as written', (before, time) => {
+    const split: MdInline[] = [{ type: 'text', value: before }, { type: 'strong', children: [{ type: 'text', value: time }] }];
+    for (const zone of [CHICAGO, KOLKATA]) expect(localizeInlineNodes(split, AT, zone)).toEqual(split);
+  });
+
+  test.each([
     ['On 2026-12-15 at ', '02:00 UTC'],
     ['Window ', '18:30 UTC'],
   ])('%s**%s** converts as the plain text does', (before, time) => {
@@ -99,11 +108,19 @@ describe('message rows show UTC times in the device zone', () => {
     expect(listed(item)).toEqual(mounted(item));
   }));
 
-  test('a bold time after a written date reads as the plain text does', () => inZone(KOLKATA, () => {
-    const item = assistant('Freeze Dec 15 at **02:00 UTC**, deploy at **18:30 UTC**.');
-    expect(mounted(item)[0][1]).toBe(localizeUtcInText('Freeze Dec 15 at 02:00 UTC, deploy at 18:30 UTC.', AT));
-    expect(listed(item)).toEqual(mounted(item));
+  test('a bold time after a written date stays as written; a whole bold date phrase converts', () => inZone(KOLKATA, () => {
+    const split = assistant('Freeze Dec 15 at **02:00 UTC**, deploy at **18:30 UTC**.');
+    expect(mounted(split)[0][1]).toBe('Freeze Dec 15 at 02:00 UTC, deploy at 18:30 UTC.');
+    expect(listed(split)).toEqual(mounted(split));
+    const whole = assistant('Freeze **Dec 15 at 02:00 UTC**.');
+    expect(mounted(whole)[0][1]).toBe('Freeze Dec 15, 7:30 AM GMT+5:30.');
+    expect(listed(whole)).toEqual(mounted(whole));
   }));
+
+  test('a written date and UTC clock in prose convert as one instant under each device zone', () => {
+    inZone(CHICAGO, () => expect(mounted(assistant('Freeze Dec 15 at 02:00 UTC.'))[0][1]).toBe('Freeze Dec 14, 8:00 PM CST.'));
+    inZone(KOLKATA, () => expect(mounted(assistant('Freeze Dec 15 at 02:00 UTC.'))[0][1]).toBe('Freeze Dec 15, 7:30 AM GMT+5:30.'));
+  });
 
   test('table cells keep what was written', () => inZone(KOLKATA, () => {
     const item = assistant('| Date | Time |\n| --- | --- |\n| Dec 15 | 02:00 UTC |\n| today | 18:30 UTC |');

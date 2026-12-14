@@ -8,7 +8,7 @@ import { Fonts, SEV, Tokens } from '@/constants/Colors';
 import { themedStyles } from '@/constants/themes';
 import SevTag from './SevTag';
 import { resolveNotification } from '../services/pentacleStream';
-import { logTelemetry, TELEMETRY_EVENTS } from 'pentacle-chat-core';
+import { localizeUtcInText, logTelemetry, TELEMETRY_EVENTS } from 'pentacle-chat-core';
 import type {
   NotificationActionKind,
   NotificationSeverity,
@@ -329,11 +329,11 @@ function OrdinaryNotificationCard({ notification, informational = false }: Props
           </Text>
         </View>
         <Text style={[styles.title, !isOpen && styles.dimmed]} numberOfLines={2}>
-          {notification.title}
+          {localizeUtcInText(notification.title, notification.created_at)}
         </Text>
         {notification.body ? (
           <Text selectable style={[styles.body, !isOpen && styles.dimmed]}>
-            {notification.body}
+            {localizeUtcInText(notification.body, notification.created_at)}
           </Text>
         ) : null}
         {isOpen && !informational && freeTextQuestion ? (

@@ -1,5 +1,5 @@
 import { protocolMismatchMessage } from '../../src/services/clientProtocolRange';
-import { QUESTION_SKIP_TEXT } from 'pentacle-chat-core';
+import { QUESTION_SKIP_TEXT, localizeUtcInText } from 'pentacle-chat-core';
 import HeaderVoiceMic from '../../src/components/voice/HeaderVoiceMic';
 import { useVoiceSurface } from '../../src/services/voicePresentation';
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -225,7 +225,7 @@ function synthesizeQuestionChatItem(
     provider: agentQuestionProvider(notification).toUpperCase(),
     sessionName: parts.at(-1) || streamId,
     title: notification.title || 'Agent question',
-    previewText: notification.body || 'Waiting for your answer…',
+    previewText: localizeUtcInText(notification.body, notification.created_at) || 'Waiting for your answer…',
     status: 'idle',
     statusLabel: getPentacleSessionStatusLabel('idle'),
     workingElapsedSeconds: null,
@@ -496,7 +496,10 @@ export function selectSmartChatList(
     .map((chat) => {
       const session = sessionsByStream.get(chat.streamId);
       const machineName = getChatMachineName(chat.host, chat.sessionKind ?? session?.session_kind ?? null);
-      const previewText = plainInlineMarkdown(chat.previewText) || chat.previewText;
+      // UTC times show in the device zone, as in the transcript. The converter reads the markdown
+      // (so code spans keep UTC) before it is flattened, against the chat's latest event time.
+      const localized = localizeUtcInText(chat.previewText, session?.last_event_at || undefined);
+      const previewText = plainInlineMarkdown(localized) || localized;
       const candidate: SmartChatListItem = {
         ...chat,
         previewText,
