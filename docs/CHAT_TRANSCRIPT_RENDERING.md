@@ -166,6 +166,15 @@ timestamp. Selection blocks use the same converted text, so offsets from the
 native views stay aligned; a partial selection copies the converted time, while
 whole-message copy and Copy conversation keep the original UTC text.
 
+Push notifications convert on the phone when they arrive. The iOS Notification
+Service Extension (`plugins/withNotificationServiceExtension.js`, added at
+prebuild) runs the same vendored `utcProse.ts`, built into `utcProse.js` for
+JavaScriptCore, on the title, subtitle and body, resolved against the arrival
+time. Senders opt in with `mutableContent: true` on the Expo push; a push without
+it, or any failure in the extension, shows the text as sent. Simulated pushes
+(`xcrun simctl push`) do not run service extensions, so prove it with a real push
+to a device.
+
 After the device zone changes, relaunching the app shows every row in the new
 zone (verified on the simulator). Whether an app left open picks up the new zone
 without a relaunch has not been measured; rows already drawn may keep the old
