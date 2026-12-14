@@ -145,7 +145,9 @@ default. UTC times written in message prose (`18:30 UTC`, `18:30Z`,
 
 `assistantRenderUnits(text, timestamp)` converts the text nodes of prose groups
 (paragraphs, headings, list items and `>` lines drawn as prose), and the user
-bubble converts its body. Inline code, links, code and preformatted blocks,
+bubble converts its body. Markup splits a line into nodes, so each text node
+is converted with the line's earlier text in front of it (`localizeInlineNodes`)
+and a bold time after a written date reads as the plain text would. Inline code, links, code and preformatted blocks,
 tables, cards and tool rows keep what was written, as does a row without a
 timestamp. Selection blocks use the same converted text, so offsets from the
 native views stay aligned; a partial selection copies the converted time, while

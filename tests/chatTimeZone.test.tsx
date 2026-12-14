@@ -5,7 +5,7 @@
 import React from 'react';
 import { fireEvent, render } from '@testing-library/react-native';
 import { Platform } from 'react-native';
-import { applyPentacleEvent, applyPentacleSessionSummary, initialPentacleStreamState, selectChatList, selectSessionDetail, type MdInline, type PentacleStreamState } from 'pentacle-chat-core';
+import { applyPentacleEvent, applyPentacleSessionSummary, initialPentacleStreamState, localizeUtcInText, selectChatList, selectSessionDetail, type MdInline, type PentacleStreamState } from 'pentacle-chat-core';
 
 import { rowSelectionBlocks, sessionQuestionProjectionItem, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import { formatClock as unifiedClock } from '../app/(tabs)/unified';
@@ -55,6 +55,19 @@ describe('localizeInlineNodes', () => {
     expect(localizeInlineNodes(nodes, 'not a time', CHICAGO)).toBe(nodes);
   });
 
+  // A time split from its date by markup reads the same as the joined text.
+  test.each([
+    ['Dec 15 at ', '02:00 UTC'],
+    ['On 2026-12-15 at ', '02:00 UTC'],
+    ['Window ', '18:30 UTC'],
+  ])('%s**%s** converts as the plain text does', (before, time) => {
+    const split: MdInline[] = [{ type: 'text', value: before }, { type: 'strong', children: [{ type: 'text', value: time }] }];
+    const plain = (items: MdInline[]): string => items.map(n => n.type === 'text' || n.type === 'code' ? n.value : n.type === 'break' ? '\n' : plain(n.children)).join('');
+    for (const zone of [CHICAGO, KOLKATA]) {
+      expect(plain(localizeInlineNodes(split, AT, zone))).toBe(localizeUtcInText(before + time, AT, zone));
+    }
+  });
+
   test('ambiguous times stay as written', () => {
     const plain: MdInline[] = [{ type: 'text', value: 'at 18:30 and 1:15 PM CT' }];
     expect(localizeInlineNodes(plain, AT, CHICAGO)).toEqual(plain);
@@ -83,6 +96,12 @@ describe('message rows show UTC times in the device zone', () => {
   ])('user bubble in %s', (zone, local) => inZone(zone, () => {
     const item = user('Ping me at 2026-12-14T18:30:00Z');
     expect(mounted(item)).toEqual([['user-body', `Ping me at ${local}`]]);
+    expect(listed(item)).toEqual(mounted(item));
+  }));
+
+  test('a bold time after a written date reads as the plain text does', () => inZone(KOLKATA, () => {
+    const item = assistant('Freeze Dec 15 at **02:00 UTC**, deploy at **18:30 UTC**.');
+    expect(mounted(item)[0][1]).toBe(localizeUtcInText('Freeze Dec 15 at 02:00 UTC, deploy at 18:30 UTC.', AT));
     expect(listed(item)).toEqual(mounted(item));
   }));
 

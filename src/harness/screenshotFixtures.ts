@@ -942,7 +942,7 @@ const TEXT_SELECTION_SNAPSHOT: HarnessSnapshot = {
 
 // UTC times in message text show in the device zone; code keeps what was written.
 export const TIME_ZONE_USER_TEXT = 'Can the deploy start at 2026-12-14T18:30:00Z?';
-export const TIME_ZONE_ASSIST_TEXT = 'Deploy window opens at 18:30 UTC and closes at 19:15 UTC.\n\n- Freeze starts 18:00Z\n\n```text\ncron 18:30 UTC\n```';
+export const TIME_ZONE_ASSIST_TEXT = 'Deploy window opens at 18:30 UTC and closes at 19:15 UTC.\n\n- Freeze starts 18:00Z\n- Rollback cutoff Dec 15 at **02:00 UTC**\n\n```text\ncron 18:30 UTC\n```';
 const TIME_ZONE_SNAPSHOT: HarnessSnapshot = {
   hosts: POPULATED_HOSTS,
   sessions: POPULATED_SESSIONS.filter(s => s.stream_id === SESSION_STREAM_ID).map(s => ({ ...s, title: 'Time zone fixture', last_text: '', draft: '', working: false })),
