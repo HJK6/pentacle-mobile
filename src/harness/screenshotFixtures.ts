@@ -93,7 +93,8 @@ export type HarnessVariant =
   | 'offline'
   | 'native_question'
   | 'status_card'
-  | 'text_selection';
+  | 'text_selection'
+  | 'time_zone';
 
 // ---------------------------------------------------------------------------
 // Shared building blocks (fixed timestamps for deterministic renders).
@@ -939,6 +940,18 @@ const TEXT_SELECTION_SNAPSHOT: HarnessSnapshot = {
   events: TEXT_SELECTION_EVENTS,
 };
 
+// UTC times in message text show in the device zone; code keeps what was written.
+export const TIME_ZONE_USER_TEXT = 'Can the deploy start at 2026-12-14T18:30:00Z?';
+export const TIME_ZONE_ASSIST_TEXT = 'Deploy window opens at 18:30 UTC and closes at 19:15 UTC.\n\n- Freeze starts 18:00Z\n\n```text\ncron 18:30 UTC\n```';
+const TIME_ZONE_SNAPSHOT: HarnessSnapshot = {
+  hosts: POPULATED_HOSTS,
+  sessions: POPULATED_SESSIONS.filter(s => s.stream_id === SESSION_STREAM_ID).map(s => ({ ...s, title: 'Time zone fixture', last_text: '', draft: '', working: false })),
+  events: [
+    userEvent(SESSION_STREAM_ID, 'hosta', 'claude', 'analysis-sample', 1, TIME_ZONE_USER_TEXT, '2026-12-14T17:00:00.000Z'),
+    assistEvent(SESSION_STREAM_ID, 'hosta', 'claude', 'analysis-sample', 2, TIME_ZONE_ASSIST_TEXT, '2026-12-14T17:01:00.000Z'),
+  ],
+};
+
 const WIDE_TABLE_TEXT = [
   "Mobile table repro:",
   "",
@@ -1335,6 +1348,7 @@ export const FIXTURES: Record<string, HarnessFixture> = {
     },
   },
   "session:text_selection": { snapshot: TEXT_SELECTION_SNAPSHOT, opts: SEEDED },
+  "session:time_zone": { snapshot: TIME_ZONE_SNAPSHOT, opts: SEEDED },
   "session:populated": { snapshot: POPULATED_SNAPSHOT, opts: SEEDED },
   "session:loading": { snapshot: {}, opts: LOADING },
   // session:question — the FAB/overlay AskUserQuestion flow (question_flow feature).
