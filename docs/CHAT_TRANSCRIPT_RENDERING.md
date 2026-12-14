@@ -141,13 +141,19 @@ Every time the transcript shows is in the phone's own zone; there is no zone
 setting. Clocks, relative labels and the answer clock format with the device
 default. UTC times written in message prose (`18:30 UTC`, `18:30Z`,
 `2026-12-14T18:30:00Z`) are shown in the device zone by the vendored chat-core
-`localizeUtcInText`, resolved against the message's own timestamp.
+`localizeUtcInText`, resolved against the message's own timestamp. A written
+month-name date and its UTC clock are one instant, and the whole phrase is
+rewritten with its date (`Dec 15 at 02:00 UTC` reads `Dec 14, 8:00 PM CST` in
+Chicago); the accepted shapes and the forms left as written are listed in
+pentacle `docs/desktop_chat_ui_shared_core.md`.
 
 `assistantRenderUnits(text, timestamp)` converts the text nodes of prose groups
 (paragraphs, headings, list items and `>` lines drawn as prose), and the user
 bubble converts its body. Markup splits a line into nodes, so each text node
-is converted with the line's earlier text in front of it (`localizeInlineNodes`)
-and a bold time after a written date reads as the plain text would. Inline code, links, code and preformatted blocks,
+is converted with the line's earlier text in front of it (`localizeInlineNodes`),
+so a time split from its date by markup (`Dec 15 at **02:00 UTC**`) is never
+converted against the message date; it stays as written because the date's own
+node is not rewritten, while `**Dec 15 at 02:00 UTC**` converts. Inline code, links, code and preformatted blocks,
 tables, cards and tool rows keep what was written, as does a row without a
 timestamp. Selection blocks use the same converted text, so offsets from the
 native views stay aligned; a partial selection copies the converted time, while
