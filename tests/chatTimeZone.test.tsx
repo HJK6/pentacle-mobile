@@ -105,6 +105,13 @@ describe('message rows show UTC times in the device zone', () => {
     expect(listed(item)).toEqual(mounted(item));
   }));
 
+  test('table cells keep what was written', () => inZone(KOLKATA, () => {
+    const item = assistant('| Date | Time |\n| --- | --- |\n| Dec 15 | 02:00 UTC |\n| today | 18:30 UTC |');
+    const cells = mounted(item).map(([, text]) => text);
+    expect(cells).toEqual(expect.arrayContaining(['02:00 UTC', '18:30 UTC']));
+    expect(listed(item)).toEqual(mounted(item));
+  }));
+
   test('a row without a timestamp is shown as written', () => inZone(CHICAGO, () => {
     const item = assistant('Deploy at 18:30 UTC.', { timestamp: undefined });
     expect(mounted(item)[0][1]).toBe('Deploy at 18:30 UTC.');
