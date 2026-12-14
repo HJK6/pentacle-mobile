@@ -2,7 +2,9 @@
 // JavaScriptCore (spec_pentacle__chat_date_phrase_utc_convert_2026_12). These tests pin
 // that the bundled script is the same converter and that prebuild wires the extension
 // into the app with signing left to build settings.
+import { execFileSync } from 'child_process';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { localizeUtcInText } from 'pentacle-chat-core';
 
@@ -17,8 +19,20 @@ function scriptConverter(): typeof localizeUtcInText {
   return new Function(`${plugin.buildConverterScript(ROOT)}\nreturn PentacleUtcProse.localizeUtcInText;`)();
 }
 
+// The committed native project, not the working tree: a local prebuild has already added
+// the extension there. A checkout without Git history has only the committed file.
 function project() {
-  return IOSConfig.XcodeUtils.getPbxproj(ROOT);
+  const rel = 'ios/Pentacle.xcodeproj/project.pbxproj';
+  let text: string;
+  try {
+    text = execFileSync('git', ['show', `HEAD:${rel}`], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  }
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nse-pbxproj-'));
+  fs.mkdirSync(path.join(root, 'ios/Pentacle.xcodeproj'), { recursive: true });
+  fs.writeFileSync(path.join(root, rel), text);
+  return IOSConfig.XcodeUtils.getPbxproj(root);
 }
 
 const unquote = (value: unknown) => String(value).replace(/^"|"$/g, '');
