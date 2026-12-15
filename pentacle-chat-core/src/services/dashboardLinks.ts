@@ -2,6 +2,9 @@ export interface DesignTarget {
   project_id: string;
   design_id: string;
   view_id?: string;
+  // A review set: 1 to 12 distinct screen ids, written as the address's one query `?set=a,b`.
+  // Only builders take it; a chat link target that carries it is refused.
+  view_ids?: string[];
 }
 
 export type DesignPresentation = 'workspace' | 'embed';
@@ -47,6 +50,22 @@ function parseDesignTarget(value: unknown): DesignTarget | null {
   return isDesignId(view) ? { project_id: project, design_id: design, view_id: view } : null;
 }
 
+const MAX_SET = 12;
+
+/** A set is 1 to 12 distinct ids in the Design id grammar. */
+export function isDesignViewSet(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length >= 1 && value.length <= MAX_SET
+    && value.every(isDesignId) && new Set(value).size === value.length;
+}
+
+// The builder's own check: the link target's keys plus a valid `view_ids`.
+function parseBuildTarget(value: unknown): DesignTarget | null {
+  if (!isRecord(value) || !hasOwn(value, 'view_ids')) return parseDesignTarget(value);
+  const { view_ids: viewIds, ...rest } = value;
+  const target = parseDesignTarget(rest);
+  return target && isDesignViewSet(viewIds) ? { ...target, view_ids: [...viewIds] } : null;
+}
+
 function displayText(value: unknown): string | undefined {
   return typeof value === 'string' ? value.trim() || undefined : undefined;
 }
@@ -81,8 +100,9 @@ export function buildDesignPath(target: DesignTarget | undefined, presentation: 
   const prefix = presentation === 'workspace' ? '/next/design' : '/next/embed/design';
   if (target === undefined) return prefix;
 
-  const parsed = parseDesignTarget(target);
+  const parsed = parseBuildTarget(target);
   if (!parsed) return null;
   const board = `${prefix}/${parsed.project_id}/${parsed.design_id}`;
-  return parsed.view_id === undefined ? board : `${board}/${parsed.view_id}`;
+  const path = parsed.view_id === undefined ? board : `${board}/${parsed.view_id}`;
+  return parsed.view_ids ? `${path}?set=${parsed.view_ids.join(',')}` : path;
 }

@@ -67,6 +67,24 @@ only. The last glance read in this run of the app shows while a newer one loads.
 These reads use the device's Tailscale identity like the web views, with no
 app credentials.
 
+### A review opens as its screens
+
+Tapping the large picture on a current design review card opens Design with
+the card's screens as a set and the tapped screen current:
+`/next/embed/design/<project>/<board>/<screen>?set=<id>,<id>,…`, the ids in
+the card's order. `DesignTarget` carries the set as `view_ids` (1 to 12
+distinct ids in the Design id grammar); `buildDesignPath` checks it with its
+own rule and builds nothing for a set that breaks it, in which case the card
+opens the screen without a set. The reader of chat link targets still refuses
+any `view_ids`, so a link in a chat cannot carry a set. The route passes the
+set as `viewIds` (comma-joined) and remounts the web view when it changes; the
+navigation guard admits a query only when it is exactly `set=` and the address
+rebuilt from it equals the raw one. A stale card opens the board as before.
+
+The set address needs the web release that serves it (a web build without it
+answers 404 for any Design address with a query), so this part ships to a phone
+only after that web release is live.
+
 ## Snow Report
 
 Snow Report is listed second only for a visible catalog `hosted-view` with
