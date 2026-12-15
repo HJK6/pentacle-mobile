@@ -1,4 +1,6 @@
-import { futureQuestionSnooze, QUESTION_SKIP_TEXT, questionSnoozeSupported } from 'pentacle-chat-core';
+import {
+  futureQuestionSnooze, localizeQuestionCard, localizeQuestionOptions, QUESTION_SKIP_TEXT, questionSnoozeSupported, utcLocalizer,
+} from 'pentacle-chat-core';
 import type {
   PentacleAgentQuestionPayload,
   PentacleNotification,
@@ -194,6 +196,7 @@ export function terminalAgentQuestionMatchesSessionQuestion(
 export function fullyCoveredOptimisticQuestionNotificationIds(
   notifications: readonly PentacleNotification[],
   optimisticAnswers: readonly { notificationId: string; questionId?: string }[],
+  zone = deviceTimeZone(),
 ) {
   const answersByNotification = new Map<string, Set<string>>();
   for (const answer of optimisticAnswers) {
@@ -204,7 +207,7 @@ export function fullyCoveredOptimisticQuestionNotificationIds(
   const covered = new Set<string>();
   for (const notification of notifications) {
     if (!isAgentQuestionNotification(notification) || !isOpenAgentQuestionNotification(notification)) continue;
-    const model = durableQuestionCardModel(notification);
+    const model = durableQuestionCardModel(notification, zone);
     if (!model) continue;
     const optimisticQuestionIds = answersByNotification.get(notification.notification_id);
     const clientPending = (notification as PentacleNotification & { client_resolution_pending?: boolean })
@@ -300,21 +303,24 @@ type ExtendedAgentQuestionPayload = PentacleAgentQuestionPayload & {
   questions?: ExtendedAgentQuestionPayload[];
 };
 
-function optionsForQuestion(question: ExtendedAgentQuestionPayload, typed = false) {
+// Label and description are drawn in the device zone by the chat converter, against the time the
+// question was asked; each `value` (what an answer selects) stays as delivered.
+function optionsForQuestion(question: ExtendedAgentQuestionPayload, createdAt: string | undefined, typed = false) {
   if (String(question.response_mode) === 'free_text') {
     return { options: [], optionValues: new Map<number, string>() };
   }
   const sourceOptions = question.options.length > 0
     ? question.options
     : [{ label: 'Acknowledge', value: 'ack' }];
+  const drawn = localizeQuestionOptions(sourceOptions, createdAt);
   const optionValues = new Map<number, string>();
   const options = sourceOptions.map((option, index) => {
-    const typedOption = option as typeof option & { description?: string };
+    const typedOption = drawn[index] as typeof option & { description?: string };
     const cardIndex = index + 1;
     optionValues.set(cardIndex, option.value);
     return {
       index: cardIndex,
-      label: option.label || option.value,
+      label: typedOption.label || option.value,
       ...(typeof typedOption.description === 'string' && typedOption.description.trim()
         ? { description: typedOption.description }
         : {}),
@@ -336,10 +342,29 @@ function optionsForQuestion(question: ExtendedAgentQuestionPayload, typed = fals
 export const isTypedQuestionModel = (model: DurableQuestionCardModel) =>
   model.items.some((item) => !!(item.question as { typed_card?: unknown }).typed_card);
 
+// The device zone the drawn texts are in. A caller that builds many models reads it once per pass.
+export function deviceTimeZone() {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+
+// Converting a question's words to the device zone costs more than the Chats list and deck passes that
+// ask for its model, so a model is built once per notification object and zone and reused until either changes.
+const builtModels = new WeakMap<PentacleNotification, { zone: string; model: DurableQuestionCardModel | null }>();
+
 export function durableQuestionCardModel(
   notification: PentacleNotification,
+  zone = deviceTimeZone(),
 ): DurableQuestionCardModel | null {
+  const held = builtModels.get(notification);
+  if (held?.zone === zone) return held.model;
+  const model = buildDurableQuestionCardModel(notification);
+  builtModels.set(notification, { zone, model });
+  return model;
+}
+
+function buildDurableQuestionCardModel(notification: PentacleNotification): DurableQuestionCardModel | null {
   const agentQuestion = notification.question;
+  const localize = utcLocalizer(notification.created_at);
   if (!agentQuestion) return null;
   const contractQuestion = agentQuestion as ExtendedAgentQuestionPayload;
   const rawItems = Array.isArray(contractQuestion.questions) && contractQuestion.questions.length > 0
@@ -353,13 +378,16 @@ export function durableQuestionCardModel(
       options: Array.isArray(raw.options) ? raw.options : contractQuestion.options,
     } as ExtendedAgentQuestionPayload;
     // The card of a question this build cannot read is dropped whole: the generic card shows.
-    const card = parseQuestionCard(raw.card, { responseMode, options: normalized.options });
-    const { options, optionValues } = optionsForQuestion(normalized, card !== null);
+    // Its text is converted after the card is read, so the reader's length limits apply to the words as delivered.
+    const card = localizeQuestionCard(parseQuestionCard(raw.card, { responseMode, options: normalized.options }), notification.created_at);
+    const { options, optionValues } = optionsForQuestion(normalized, notification.created_at, card !== null);
     // A typed card always takes his own answer as text (its kinds that draw no field never send one).
     const allowCustom = raw.allow_custom === true || contractQuestion.allow_custom === true || card !== null;
+    const askedHeader = raw.header || raw.title || notification.title || 'Agent question';
     const question: PentacleQuestion = {
-      header: raw.header || raw.title || notification.title || 'Agent question',
-      prompt: raw.prompt || raw.body || (rawItems.length === 1 ? notification.body : '') || `Question ${index + 1}`,
+      header: localize(askedHeader),
+      asked_header: askedHeader,
+      prompt: localize(raw.prompt || raw.body || (rawItems.length === 1 ? notification.body : '') || `Question ${index + 1}`),
       options,
       multiSelect: responseMode === 'multi_choice',
       free_text: responseMode === 'free_text',
@@ -383,8 +411,9 @@ export function durableQuestionCardModel(
   const question: PentacleQuestion = items.length === 1
     ? first.question
     : ({
-      header: notification.title || 'Agent questions',
-      prompt: notification.body || 'Answer each question.',
+      header: localize(notification.title || 'Agent questions'),
+      asked_header: notification.title || 'Agent questions',
+      prompt: localize(notification.body || 'Answer each question.'),
       options: [],
       multi: true,
       questions: items.map((item, index) => ({ ...item.question, index })),

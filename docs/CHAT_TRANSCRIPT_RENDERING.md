@@ -145,7 +145,7 @@ default. UTC times written in message prose (`18:30 UTC`, `18:30Z`,
 month-name date and its UTC clock are one instant, and the whole phrase is
 rewritten with its date (`Dec 15 at 02:00 UTC` reads `Dec 14, 8:00 PM CST` in
 Chicago); the accepted shapes and the forms left as written are listed in
-pentacle `docs/desktop_chat_ui_shared_core.md`.
+pentacle `docs/desktop_chat_ui_shared_core.md`. An undated range whose last end carries the marker converts both ends on the same day rule a single bare clock uses (`15:00–16:00Z`, `16:25-17:45 UTC`, `15:00 to 16:00 UTC`, `15:00Z-16:00Z`), with the same guards; the end carries a date only when its device-zone day differs from the start's. A marked clock whose far end is a bare clock (`15:00Z – 16:00`) is left as written; one followed by any other number (`12:00Z – 79%`) converts.
 
 `assistantRenderUnits(text, timestamp)` converts the text nodes of prose groups
 (paragraphs, headings, list items and `>` lines drawn as prose), and the user
@@ -160,8 +160,16 @@ notification cards use the same converter: the preview converts the latest
 message's markdown before it is flattened, so code spans keep UTC, resolved
 against the chat's latest event time; a question row built from its
 notification, and a notification card's title and body, resolve against the
-notification's `created_at`. Inline code, links, code and preformatted blocks,
-tables, cards and tool rows keep what was written, as does a row without a
+notification's `created_at`. Question cards use this same converter and no
+converter of their own: `durableQuestionCardModel` passes the card's title, body,
+block text, deadline, and option labels and descriptions through
+`localizeUtcInText` with the notification's `created_at` (the typed card is
+converted after `parseQuestionCard` has checked its limits, by the vendored
+`questionCardTime.ts`, which only finds those texts), and the Later list row and
+the synthesized question chat row convert their titles; an option's `value`, a
+link's `url` and everything sent stay as delivered (Later quotes the title as the agent wrote it, `asked_header`). A question's model is built once per notification object and device zone and reused by the Chats list, the deck and the other question surfaces until either changes. A parity test pins that a card
+text and the same text in chat convert identically in two zones. Inline code, links, code and preformatted blocks,
+tables, transcript cards and tool rows keep what was written, as does a row without a
 timestamp. Selection blocks use the same converted text, so offsets from the
 native views stay aligned; a partial selection copies the converted time, while
 whole-message copy and Copy conversation keep the original UTC text.

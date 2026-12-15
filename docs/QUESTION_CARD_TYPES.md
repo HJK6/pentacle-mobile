@@ -71,6 +71,10 @@ Typed cards are drawn in the theme's green.
   are back online" when the answer is only in the outbox. A failed send brings the controls back. A Design lookup that finishes after the
   card changed opens nothing, and the arrows are inert while it runs. There is no Undo.
 
+## Times in card text
+
+Times written in UTC on a card (`around 13:30 UTC`, `15:00–16:00Z`) are drawn in the phone's zone with the zone shown, by the chat converter `localizeUtcInText` and no converter of its own; the card's notification `created_at` is the context, so an undated time means the day the question was asked. `durableQuestionCardModel` converts the title, body, every block's text, `deadline`, and option `label` and `description`; `questionCardTime.ts` (vendored from pentacle) only finds those texts, after `parseQuestionCard` has checked the card's limits on the words as delivered. Option `value`s, link `url`s, image `alt`, `group`, `chip` and everything sent stay as delivered. `tests/chatTimeZone.test.tsx` pins that a card text and the same text in chat read the same; `tests/questions/typedCardTimeZone.test.tsx` draws a card in two zones. See `docs/CHAT_TRANSCRIPT_RENDERING.md`.
+
 ## Tests
 
 `tests/typedQuestionCard.test.ts`, `tests/questions/typed*.test.ts(x)`, and the

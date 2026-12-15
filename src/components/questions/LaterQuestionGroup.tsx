@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import { QUESTION_SKIP_TEXT, type PentacleNotification } from 'pentacle-chat-core';
+import { localizeUtcInText, QUESTION_SKIP_TEXT, type PentacleNotification } from 'pentacle-chat-core';
 import { Tokens } from '../../../constants/Colors';
 import { themedStyles } from '../../../constants/themes';
 import { agentQuestionSurfaceStreamId, durableQuestionCardModel, snoozedAgentQuestionUntil } from '../../services/agentQuestionNotifications';
@@ -36,7 +36,7 @@ function LaterQuestion({ notification, until }: { notification: PentacleNotifica
   }
 
   return <View style={styles.row}>
-    <Text style={styles.title}>{notification.title}</Text>
+    <Text style={styles.title}>{localizeUtcInText(notification.title, notification.created_at)}</Text>
     <Text accessibilityLabel={`Returns ${new Date(until).toLocaleString()}`} style={styles.time}>{new Date(until).toLocaleString()}</Text>
     <View style={styles.actions}>
       <Pressable accessibilityRole="button" disabled={busy} style={styles.button}

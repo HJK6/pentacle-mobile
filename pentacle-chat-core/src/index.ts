@@ -19,6 +19,7 @@ export * from './services/markdown';
 export * from './services/utcProse';
 export * from './services/questionAnswerFormat';
 export * from './services/questionSnooze';
+export * from './services/questionCardTime';
 export * from './services/questionAnswerFormat.examples';
 export * from './services/questionPager';
 export * from './services/dashboardLinks';

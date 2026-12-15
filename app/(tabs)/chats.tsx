@@ -95,6 +95,7 @@ import {
   agentQuestionSurfaceStreamId,
   agentQuestionProvider,
   agentQuestionMatchesSessionQuestion,
+  deviceTimeZone,
   durableQuestionCardModel,
   fullyCoveredOptimisticQuestionNotificationIds,
   isAgentQuestionNotification,
@@ -224,7 +225,7 @@ function synthesizeQuestionChatItem(
     hostTitle: host,
     provider: agentQuestionProvider(notification).toUpperCase(),
     sessionName: parts.at(-1) || streamId,
-    title: notification.title || 'Agent question',
+    title: localizeUtcInText(notification.title, notification.created_at) || 'Agent question',
     previewText: localizeUtcInText(notification.body, notification.created_at) || 'Waiting for your answer…',
     status: 'idle',
     statusLabel: getPentacleSessionStatusLabel('idle'),
@@ -347,6 +348,7 @@ function latestMessagesForStream(index: Map<string, string[]>, streamId: string,
 
 let openQuestionNotificationSource: readonly PentacleNotification[] | null = null;
 let openQuestionOptimisticSignature = '';
+let openQuestionZone = '';
 let openQuestionIndex = {
   streamIds: new Set<string>(),
   actions: new Map<string, SmartQuestionAction[]>(),
@@ -368,12 +370,14 @@ function indexOpenQuestions(
     (answer) => `${answer.notificationId}:${answer.questionId ?? ''}`,
   ).join('\n');
   const now = Date.now();
+  // Question models are drawn in the device zone: a new zone rebuilds them.
+  const zone = deviceTimeZone();
   if (notifications === openQuestionNotificationSource && optimisticSignature === openQuestionOptimisticSignature
-    && now < nextQuestionReturn) {
+    && zone === openQuestionZone && now < nextQuestionReturn) {
     return openQuestionIndex;
   }
   nextQuestionReturn = Infinity;
-  const fullyPendingIds = fullyCoveredOptimisticQuestionNotificationIds(notifications, optimisticAnswers);
+  const fullyPendingIds = fullyCoveredOptimisticQuestionNotificationIds(notifications, optimisticAnswers, zone);
   const streamIds = new Set<string>();
   const actions = new Map<string, SmartQuestionAction[]>();
   const terminalByStream = new Map<string, PentacleNotification[]>();
@@ -398,7 +402,7 @@ function indexOpenQuestions(
       terminalByStream.set(streamId, [...(terminalByStream.get(streamId) ?? []), notification]);
       continue;
     }
-    const model = durableQuestionCardModel(notification);
+    const model = durableQuestionCardModel(notification, zone);
     if (!model) continue;
     const streamActions = actions.get(streamId) || [];
     streamActions.push({ kind: 'durable', id: notification.notification_id, model });
@@ -406,6 +410,7 @@ function indexOpenQuestions(
   }
   openQuestionNotificationSource = notifications;
   openQuestionOptimisticSignature = optimisticSignature;
+  openQuestionZone = zone;
   openQuestionIndex = { streamIds, actions, terminalByStream, pendingByStream, openNotificationByStream };
   return openQuestionIndex;
 }
