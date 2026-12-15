@@ -75,6 +75,15 @@ export type ThemePalette = {
   partner: string;
   stageRunning: string;
   attachmentFill: string;
+  // The Snow Report glance: the mock's own palette, the same in every theme, like a picture.
+  snowTop: string;
+  snowBottom: string;
+  snowLabel: string;
+  snowDim: string;
+  snowTotal: string;
+  snowBar: string;
+  snowBarZero: string;
+  snowRule: string;
   attachmentText: string;
   attachmentDim: string;
   attachmentLink: string;

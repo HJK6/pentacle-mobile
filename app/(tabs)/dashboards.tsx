@@ -16,8 +16,17 @@ import { useDashboardHub } from '../../src/features/dashboards/useDashboardHub';
 import { logFocusedTab } from '../../src/services/mobileTabsTelemetry';
 import { createCatalogLoader, getCatalogSpecId, validateHostedDashboardUrl, type CatalogBoard } from '../../src/features/dashboards/catalogLoader';
 import { designDashboardHref } from '../../src/features/dashboards/designEmbed';
-import { findSnowReportBoard, snowReportHref } from '../../src/features/dashboards/snowReport';
+import { findSnowReportBoard, snowReportHref, snowReportUrl } from '../../src/features/dashboards/snowReport';
 import { getParam, useHarnessReady } from '../../src/utils/harnessRuntime';
+import { useDashboardsStream } from '../../src/features/dashboards/useDashboardsStream';
+import { hostedDashboardOrigin } from '../../src/features/dashboards/catalogLoader';
+import { createDesignGlanceReader, designChangedSince, readDesignOpenedAt, type DesignGlance } from '../../src/features/dashboards/designGlance';
+import { createSnowGlanceReader, type SnowGlance } from '../../src/features/dashboards/snowGlance';
+import { ageLabel, reviewQuestionHref, reviewTilesFromDeck } from '../../src/features/dashboards/reviewTiles';
+import {
+  clockTime, DashboardCard, DESIGN_GLANCE_HEIGHT, DesignGlanceView, GlancePending, GroupLabel, InReviewRow,
+  SNOW_GLANCE_HEIGHT, SnowGlanceView, type GlanceState,
+} from '../../src/features/dashboards/DashboardsHome';
 
 type CatalogResult = Awaited<ReturnType<ReturnType<typeof createCatalogLoader>['refresh']>>;
 type BrowserBoard = Extract<CatalogBoard, { kind: 'hosted-view' | 'built-in' }>;
@@ -25,6 +34,9 @@ type BrowserBoard = Extract<CatalogBoard, { kind: 'hosted-view' | 'built-in' }>;
 function browserBoard(board?: CatalogBoard): BrowserBoard | null {
   return board && (board.kind === 'hosted-view' || (board.kind === 'built-in' && board.id === 'ui-review')) ? board : null;
 }
+
+const hostedPolicy = () => (require('../../src/services/pentacleStream') as typeof import('../../src/services/pentacleStream')).getHostedDashboardPolicy();
+const initialGlance = <T,>(last: T | null): GlanceState<T> => last ? { status: 'ready', glance: last } : { status: 'loading' };
 
 function cacheAge(milliseconds: number) {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000));
@@ -51,6 +63,17 @@ export default function DashboardsScreen() {
   const harnessReady = useHarnessReady();
   const ready = process.env.EXPO_PUBLIC_HARNESS !== '1' || harnessReady;
   const designSelection = Platform.OS === 'ios';
+  // iPhone home: open design reviews first (the question deck's list), then a card per dashboard with its glance.
+  const { deck, connected } = useDashboardsStream();
+  const reviewTiles = useMemo(() => designSelection ? reviewTilesFromDeck(deck) : [], [deck, designSelection]);
+  const [designReader] = useState(() => createDesignGlanceReader());
+  const [snowReader] = useState(() => createSnowGlanceReader());
+  const [designGlance, setDesignGlance] = useState<GlanceState<DesignGlance>>(() => initialGlance(designReader.last()));
+  const [snowGlance, setSnowGlance] = useState<GlanceState<SnowGlance>>(() => initialGlance(snowReader.last()));
+  const [designOpenedAt, setDesignOpenedAt] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const designRead = useRef(0);
+  const snowRead = useRef(0);
   const { registry, order } = useMemo(() => {
     const catalog = catalogResult.catalog;
     if (!catalog) return { registry: {}, order: [] };
@@ -152,6 +175,39 @@ export default function DashboardsScreen() {
     if (refreshTimer.current) clearTimeout(refreshTimer.current);
   }, []);
 
+  // The hosted policy is only there while connected; a disconnect keeps the glance shown (or pending)
+  // rather than removing it, and the connected read replaces it.
+  const connectedRef = useRef(connected);
+  connectedRef.current = connected;
+
+  const readDesignGlance = useCallback(async () => {
+    if (!connectedRef.current) return;
+    const generation = ++designRead.current;
+    setNow(Date.now());
+    void readDesignOpenedAt().then((at) => { if (generation === designRead.current) setDesignOpenedAt(at); });
+    let origin: string;
+    try { origin = hostedDashboardOrigin(hostedPolicy()).origin; } catch { setDesignGlance({ status: 'failed' }); return; }
+    const glance = await designReader.read(origin);
+    if (generation === designRead.current) setDesignGlance(glance ? { status: 'ready', glance } : { status: 'failed' });
+  }, [designReader]);
+
+  // The listing is read when the tab gains focus (and again once connected) and on pull to refresh.
+  useEffect(() => {
+    if (designSelection && isFocused && ready) void readDesignGlance();
+  }, [connected, designSelection, isFocused, ready, readDesignGlance]);
+
+  // Snow Report's data.json is read with each catalog read and once connected (the address needs the live policy),
+  // at the page address the catalog admits today.
+  useEffect(() => {
+    if (!designSelection || !isFocused || !connected) return;
+    const generation = ++snowRead.current;
+    const page = snowReportUrl(findSnowReportBoard(catalogResult.catalog), hostedPolicy());
+    if (!page) { if (catalogResult.catalog) setSnowGlance({ status: 'failed' }); return; }
+    void snowReader.read(page).then((glance) => {
+      if (generation === snowRead.current) setSnowGlance(glance ? { status: 'ready', glance } : { status: 'failed' });
+    });
+  }, [catalogResult, connected, designSelection, isFocused, snowReader]);
+
   useEffect(() => {
     if (activeId !== selectedId) setActiveId(selectedId);
   }, [activeId, selectedId]);
@@ -165,6 +221,7 @@ export default function DashboardsScreen() {
     if (!ready) return;
     setRefreshing(true);
     if (definition && !definition.catalogBoard) refresh(definition.hubKey);
+    if (designSelection) void readDesignGlance();
     if (getCatalogSpecId() && ready) {
       const generation = catalogGeneration.current + 1;
       void refreshCatalog().finally(() => {
@@ -175,7 +232,7 @@ export default function DashboardsScreen() {
       if (refreshTimer.current) clearTimeout(refreshTimer.current);
       refreshTimer.current = setTimeout(() => setRefreshing(false), 350);
     }
-  }, [definition, ready, refresh, refreshCatalog]);
+  }, [definition, designSelection, ready, readDesignGlance, refresh, refreshCatalog]);
 
   const openHosted = useCallback(async (board: BrowserBoard) => {
     const generation = ++handoffGeneration.current;
@@ -212,6 +269,39 @@ export default function DashboardsScreen() {
   }, [designSelection, registry, openHosted]);
   const hostedBoard = browserBoard(definition?.catalogBoard);
 
+  const designCard = useMemo(() => {
+    const glance = designGlance.status === 'ready' ? designGlance.glance : null;
+    const changed = glance ? designChangedSince(glance, designOpenedAt) : 0;
+    return (
+      <DashboardCard
+        id="design"
+        name="Design"
+        mark={changed > 0 ? `${changed} changed` : undefined}
+        line={glance ? `${glance.boardCount} BOARDS · ${glance.projectCount} PROJECTS${glance.newest ? ` · ${ageLabel(glance.newest, now)}` : ''}` : undefined}
+        glance={designGlance.status === 'loading' ? <GlancePending height={DESIGN_GLANCE_HEIGHT} testID="dashboard-card-design-pending" />
+          : glance?.boards.length ? <DesignGlanceView glance={glance} /> : null}
+        onOpen={() => router.push(designDashboardHref())}
+      />
+    );
+  }, [designGlance, designOpenedAt, now]);
+
+  const cards = useMemo(() => order.map((id) => {
+    const item = registry[id];
+    const snow = id === findSnowReportBoard(catalogResult.catalog)?.id;
+    const glance = snow && snowGlance.status === 'ready' ? snowGlance.glance : null;
+    return (
+      <DashboardCard
+        key={id}
+        id={id}
+        name={item.label}
+        line={glance ? `${glance.count} RESORTS · UPDATED ${clockTime(glance.generatedAt)}` : undefined}
+        glance={!snow ? null : snowGlance.status === 'loading' ? <GlancePending height={SNOW_GLANCE_HEIGHT} testID={`dashboard-card-${id}-pending`} />
+          : glance ? <SnowGlanceView glance={glance} /> : null}
+        onOpen={() => selectBoard(id)}
+      />
+    );
+  }), [catalogResult.catalog, order, registry, selectBoard, snowGlance]);
+
   const selector = useMemo(() => order.map((id) => {
     const item = registry[id];
     const selected = selectedId === id;
@@ -237,8 +327,9 @@ export default function DashboardsScreen() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={Tokens.palette.green} testID="dashboards-refresh-control" />}
         testID="dashboards-scroll"
       >
-        <View style={styles.topRow}>
-          {!designSelection ? <Text numberOfLines={1} style={[styles.screenTitle, { flexShrink: 1 }]}>DASHBOARDS</Text> : null}
+        <View style={[styles.topRow, designSelection && styles.homeTopRow]}>
+          {!designSelection ? <Text numberOfLines={1} style={[styles.screenTitle, { flexShrink: 1 }]}>DASHBOARDS</Text>
+            : <Text accessibilityRole="header" numberOfLines={1} style={styles.homeTitle} testID="dashboards-title">Dashboards</Text>}
           <HeaderVoiceMic /><View style={{ flex: 1 }} />
           {hasHubBoards ? <Text style={styles.connection}>{connectionState.toUpperCase()}</Text> : null}
         </View>
@@ -248,16 +339,18 @@ export default function DashboardsScreen() {
         {catalogResult.catalog && !designSelection ? <View accessible accessibilityLabel={catalogResult.catalog.catalog_version} testID="dashboard-catalog-version">
           <Text style={styles.catalogVersion}>{catalogResult.catalog.catalog_version}</Text>
         </View> : null}
-        {catalogResult.cached ? <Text style={styles.catalogVersion} testID="dashboard-catalog-cached">catalog cached {cacheAge(catalogResult.age ?? 0)}</Text> : null}
-        {catalogBusy ? <Text style={styles.catalogVersion}>Loading dashboard catalog…</Text> : null}
+        {catalogResult.cached && !designSelection ? <Text style={styles.catalogVersion} testID="dashboard-catalog-cached">catalog cached {cacheAge(catalogResult.age ?? 0)}</Text> : null}
+        {catalogBusy && !designSelection ? <Text style={styles.catalogVersion}>Loading dashboard catalog…</Text> : null}
         {designSelection ? (
           // Design is fixed on iPhone, whatever the catalog holds or whether it loaded.
-          <View style={styles.selector} testID="dashboard-selector">
-            <Pressable accessibilityRole="button" onPress={() => router.push(designDashboardHref())} style={[styles.selectorButton, styles.designButton]} testID="dashboard-selector-design">
-              <Text style={[styles.selectorText, styles.designText]}>Design</Text>
-            </Pressable>
-            {selector}
-          </View>
+          <>
+            <InReviewRow tiles={reviewTiles} now={now} onOpen={(tile) => router.push(reviewQuestionHref(tile))} />
+            <GroupLabel testID="dashboards-cards-label">{`DASHBOARDS · ${1 + order.length}`}</GroupLabel>
+            <View testID="dashboard-selector">
+              {designCard}
+              {cards}
+            </View>
+          </>
         ) : hasBoards ? (
           <ScrollView horizontal contentContainerStyle={styles.selector} showsHorizontalScrollIndicator={false} testID="dashboard-selector">
             {selector}
@@ -287,6 +380,8 @@ const styles = themedStyles(() => ({
   container: { backgroundColor: Tokens.palette.ink, flex: 1 },
   content: { paddingHorizontal: 14 },
   topRow: { alignItems: 'center', flexDirection: 'row', gap: 8, justifyContent: 'space-between', marginBottom: 12 },
+  homeTopRow: { gap: 10, justifyContent: 'flex-start', marginBottom: 4 },
+  homeTitle: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.bold, fontSize: 26, flexShrink: 1 },
   screenTitle: { color: Tokens.palette.text, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 12, letterSpacing: 1.7 },
   connection: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 9 },
   statusCard: { backgroundColor: Tokens.palette.panel, borderColor: Tokens.palette.line, borderRadius: 8, borderWidth: 1, padding: 12, marginBottom: 12 },

@@ -518,6 +518,25 @@ describe('empty state and entry param (C5)', () => {
     expect(counter()).toBe('QUESTION 1 / 6');
   });
 
+  test('an item opens on that item of its notification, also when it is not the first', () => {
+    mockState = fixtureState();
+    render(<QuestionsScreen notificationId="n-deploy" item={1} />);
+    expect(counter()).toBe('QUESTION 2 / 6');
+  });
+
+  test('an item the notification does not have opens its first item', () => {
+    mockState = fixtureState();
+    render(<QuestionsScreen notificationId="n-deploy" item={9} />);
+    expect(counter()).toBe('QUESTION 1 / 6');
+  });
+
+  test('the route reads the item from the route params', () => {
+    mockState = fixtureState();
+    mockParams = { notificationId: 'n-deploy', item: '1' };
+    render(<QuestionsRoute />);
+    expect(counter()).toBe('QUESTION 2 / 6');
+  });
+
   test('an unknown notificationId opens page 1', () => {
     render(<QuestionsScreen notificationId="n-does-not-exist" />);
     expect(counter()).toBe('QUESTION 1 / 3');

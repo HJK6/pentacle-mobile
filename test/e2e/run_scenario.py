@@ -37,6 +37,8 @@ REPORT_MODULES = {
     "report_viewer_horizontal_scroll": "e2e.scenarios.report_viewer_horizontal_scroll",
     "report_viewer_runtime_sentinel": "e2e.scenarios.report_viewer_runtime_sentinel",
     "report_viewer_comments_keyboard": "e2e.scenarios.report_viewer_comments_keyboard",
+    "dashboards_home": "e2e.scenarios.dashboards_home",
+    "dashboards_home_quiet": "e2e.scenarios.dashboards_home_quiet",
 }
 
 

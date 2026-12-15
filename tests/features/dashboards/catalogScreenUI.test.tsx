@@ -18,6 +18,7 @@ let mockSpec: string | undefined = 'example__dashboard_catalog';
 let mockReady = true;
 let mockDashboardParams: { dashboardId: string } = { dashboardId: 'design' };
 const mockDashboardBack = jest.fn();
+jest.mock('../../../src/features/dashboards/useDashboardsStream', () => ({ useDashboardsStream: () => ({ deck: [], connected: true }) }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }) }));
 jest.mock('expo-constants', () => ({ __esModule: true, default: { expoConfig: { extra: { get dashboardCatalogSpecId() { return mockSpec; } } } } }));
@@ -412,7 +413,8 @@ test('iOS refresh keeps Design, keeps Snow from valid cache on a read failure an
     await screen.findByTestId('dashboard-selector-snow-report');
     list.mockRejectedValueOnce(new Error('synthetic read failure'));
     await act(async () => refresh());
-    expect(screen.getByTestId('dashboard-catalog-cached')).toBeVisible();
+    // The cache still decides membership; iPhone just does not say so (no "catalog cached" line).
+    expect(screen.queryByTestId('dashboard-catalog-cached')).toBeNull();
     expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-snow-report']);
     currentCatalog = { ...catalog(), boards: [hostedBoards[1]] };
     await act(async () => refresh());

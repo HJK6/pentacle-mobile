@@ -64,14 +64,16 @@ function Chevron({ color, flip = false }: { color: string; flip?: boolean }) {
   );
 }
 
-function initialPageKey(deck: readonly QuestionDeckEntry[], notificationId?: string) {
+// The entry param opens on that notification's item when it is still pending, else its first item.
+function initialPageKey(deck: readonly QuestionDeckEntry[], notificationId?: string, item?: number) {
   if (!notificationId) return null;
-  return deck.find((entry) => entry.action.kind === 'durable' && entry.action.id === notificationId)?.key ?? null;
+  const pages = deck.filter((entry) => entry.action.kind === 'durable' && entry.action.id === notificationId);
+  return (pages.find((entry) => entry.itemIndex === item) ?? pages[0])?.key ?? null;
 }
 
 // P4 Questions overlay (README §5 / AssistantQuestionsOverlay): one pending question per page over
 // every open durable question (the assistant and sessions), with partial submit.
-type CardProps = { notificationId?: string; navigation?: RemovalGuardNavigation; embedded?: boolean; laneId?: string; laneStreams?: string[]; laneQuestionIds?: string[] };
+type CardProps = { notificationId?: string; item?: number; navigation?: RemovalGuardNavigation; embedded?: boolean; laneId?: string; laneStreams?: string[]; laneQuestionIds?: string[] };
 const useNoAnswerVoice = (): ReturnType<typeof useVoiceAnswers> => ({
   available: false, phase: 'idle', recording: false, confirming: false, finishing: false,
   progress: { k: 0, n: 0 }, pageState: () => null,
@@ -88,7 +90,7 @@ export default function QuestionDeckCard(props: CardProps) {
 }
 function EmbeddedDeck(props: CardProps) { return <DeckContent {...props} useAnswerVoice={useNoAnswerVoice} />; }
 function OverlayDeck(props: CardProps) { return <DeckContent {...props} useAnswerVoice={useVoiceAnswers} />; }
-function DeckContent({ notificationId, navigation, embedded = false, laneId, laneStreams, laneQuestionIds, useAnswerVoice }: CardProps & { useAnswerVoice: typeof useVoiceAnswers }) {
+function DeckContent({ notificationId, item, navigation, embedded = false, laneId, laneStreams, laneQuestionIds, useAnswerVoice }: CardProps & { useAnswerVoice: typeof useVoiceAnswers }) {
   const cardStore = laneId ? laneQuestionCardStore(laneId) : questionCardStore;
   const visibility = useQuestionCardVisibility(cardStore);
   const router = useRouter();
@@ -141,7 +143,7 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
   const flow = useMobileQuestionFlow(flowEntries, embedded ? drafts : undefined, true);
 
   // The current page is tracked by key so a question vanishing or arriving elsewhere never moves it.
-  const [localPageKey, setLocalPageKey] = useState<string | null>(() => initialPageKey(deck, notificationId));
+  const [localPageKey, setLocalPageKey] = useState<string | null>(() => initialPageKey(deck, notificationId, item));
   const pageKey = embedded ? visibility.pageKey : localPageKey;
   const setPageKey = embedded ? cardStore.setPageKey : setLocalPageKey;
   useEffect(() => { if (embedded) cardStore.observeDeck(liveDeck.map((entry) => entry.key)); }, [embedded, cardStore, liveDeck]);
@@ -157,11 +159,11 @@ function DeckContent({ notificationId, navigation, embedded = false, laneId, lan
     // The deck can load after mount (notification backfill): honour the entry param once.
     if (!seededRef.current && deck.length > 0) {
       seededRef.current = true;
-      const key = initialPageKey(deck, notificationId);
+      const key = initialPageKey(deck, notificationId, item);
       if (key) { setPageKey(key); return; }
     }
     if (found < 0 && current) setPageKey(current.key);
-  }, [deck, found, current, notificationId]);
+  }, [deck, found, current, notificationId, item]);
 
   const [sending, setSending] = useQuestionCardField('sending', false, embedded, cardStore);
   // The send result is applied once the pins are released, against the live deck at that render, so

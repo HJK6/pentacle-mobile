@@ -39,6 +39,7 @@ import { questionsEmbeddedFixture } from './questionsEmbeddedFixture';
 import { typedQuestionsFixture } from './typedQuestionsFixture';
 import { lanesPagingFixture } from './lanesPagingFixture';
 import type { DashboardRenderFixture } from './dashboardRenderFixture';
+import { dashboardsHomeFixture } from './dashboardsHomeFixture';
 
 export type HarnessSnapshot = {
   events?: PentacleEvent[];
@@ -1150,6 +1151,9 @@ function overflowFrame(): LaneFrame {
 export const FIXTURES: Record<string, HarnessFixture> = {
   'dashboards:mockups': { snapshot: EMPTY_SNAPSHOT, opts: SEEDED, dashboard: 'mockups' },
   'dashboards:empty': { snapshot: EMPTY_SNAPSHOT, opts: SEEDED, dashboard: 'empty' },
+  // dashboards:home — the iPhone Dashboards home: three open design reviews (one of phone screens), Design and Snow Report glances.
+  'dashboards:home': dashboardsHomeFixture(),
+  'dashboards:home_quiet': { snapshot: EMPTY_SNAPSHOT, opts: SEEDED, dashboard: 'home' },
   "enroll:default": { snapshot: POPULATED_SNAPSHOT, opts: SEEDED },
   'chats:populated': { snapshot: POPULATED_SNAPSHOT, opts: SEEDED },
   'chats:tool_call_latest': { snapshot: TOOL_CALL_LATEST_SNAPSHOT, opts: SEEDED },

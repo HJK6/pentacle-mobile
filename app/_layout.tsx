@@ -564,6 +564,13 @@ if (process.env.EXPO_PUBLIC_HARNESS === '1') {
     composeFlowDispatched.add('tab_navigation');
     void harnessActions.runTabNavigation({ router: expoRouter.router });
   };
+  // dashboards_home_quiet: the Dashboards home with nothing in review (screenshot harness build only).
+  const dispatchDashboardsQuiet = () => {
+    if (composeFlowDispatched.has('dashboards_quiet')) return;
+    if (!harnessRuntime.hasAction('dashboards_quiet')) return;
+    composeFlowDispatched.add('dashboards_quiet');
+    (globalThis as { __pentacleHarness?: { seed(screen: string, variant: string): boolean } }).__pentacleHarness?.seed('dashboards', 'home_quiet');
+  };
   const dispatchAllChatsRegression = () => {
     if (composeFlowDispatched.has('list_fixture')) return;
     if (!harnessRuntime.hasAction('list_fixture')) return;
@@ -929,6 +936,7 @@ if (process.env.EXPO_PUBLIC_HARNESS === '1') {
       // Notifications L3 (public_behavior_spec).
       dispatchOpenUpdates();
       dispatchTabNavigation();
+      dispatchDashboardsQuiet();
       dispatchAllChatsRegression();
       dispatchResolveNotification();
       // Agent-question L3 (public_behavior_spec).
