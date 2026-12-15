@@ -207,9 +207,9 @@ export function ringedMapLayout(innerLanes: MapName[], extra: MapName[], quiet: 
     outer, outerRadius: seats.length ? outerRadius : 0 };
 }
 
-import { workLaneProjectGroups } from './workLanes';
+import { workLaneProjectGroups } from './laneProjects';
 import { readableByActivity, readableLastActivity, type LaneClass } from './readableLanes';
-import type { WorkLane, WorkLanesInventory, WorkProject } from '../types/pentacle';
+import type { LaneViewInventory as WorkLanesInventory, LaneViewLane as WorkLane, LaneViewProject as WorkProject } from '../types/laneViewTypes';
 type EntryLane = { lane: WorkLane; cls: LaneClass; question: boolean; stamp?: string | null };
 export type ReadableLaneEntry<T extends EntryLane = EntryLane> = { id: string; title: string; project: WorkProject | null; lanes: T[]; cls: Exclude<LaneClass, 'parked'>; question: boolean; stamp: string | null };
 const classRank = { working: 0, moving: 1, idle: 2, paused: 3 } as const;

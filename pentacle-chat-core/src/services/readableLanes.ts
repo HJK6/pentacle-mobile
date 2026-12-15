@@ -1,4 +1,4 @@
-import type { WorkLane, WorkLaneDefaultGoal, WorkLaneMember } from '../types/pentacle';
+import type { LaneViewDefaultGoal as WorkLaneDefaultGoal, LaneViewLane as WorkLane, LaneViewMember as WorkLaneMember } from '../types/laneViewTypes';
 
 export type GoalClass = 'working' | 'moving' | 'blocked' | 'queued' | 'done';
 export type LaneClass = 'parked' | 'paused' | 'working' | 'moving' | 'idle';
@@ -177,7 +177,7 @@ export function readableItemKind(member: WorkLaneMember): ItemKind {
   return 'later';
 }
 export const ITEM_KIND_ORDER: readonly ItemKind[] = ['needs', 'working', 'in_progress', 'blocked', 'next', 'later', 'done'];
-export function readableItemOrder(members: WorkLaneMember[]) {
+export function readableItemOrder<M extends WorkLaneMember>(members: M[]) {
   return members.filter(m => !readableDeprecated(m)).map((member, i) => ({ member, kind: readableItemKind(member), i }))
     .sort((a, b) => ITEM_KIND_ORDER.indexOf(a.kind) - ITEM_KIND_ORDER.indexOf(b.kind) || a.i - b.i);
 }
