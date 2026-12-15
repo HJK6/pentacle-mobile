@@ -1627,7 +1627,7 @@ export function SessionScreen(props: SessionScreenProps) {
   const durableQuestionCards = useMemo(
     () => durableQuestionNotifications
       .filter((notification) => !locallyResolvedNotificationIds.has(notification.notification_id))
-      .map(durableQuestionCardModel)
+      .map((notification) => durableQuestionCardModel(notification))
       .filter((model): model is DurableQuestionCardModel => !!model && !isTypedQuestionModel(model)),
     [durableQuestionNotifications, locallyResolvedNotificationIds],
   );
