@@ -132,6 +132,10 @@ describe('message rows show UTC times in the device zone', () => {
     ['15:00Z-16:00Z today', '9:00 AM CST-10:00 AM CST today', 'Dec 14, 8:30 PM GMT+5:30-9:30 PM GMT+5:30 today'],
     ['reset at 16:00Z', 'reset at 10:00 AM CST', 'reset at Dec 14, 9:30 PM GMT+5:30'],
     ['reset at 16:00 UTC', 'reset at 10:00 AM CST', 'reset at Dec 14, 9:30 PM GMT+5:30'],
+    ['15:00–16:00Z', '9:00 AM CST–10:00 AM CST', 'Dec 14, 8:30 PM GMT+5:30–9:30 PM GMT+5:30'],
+    // A marked clock before a number that is not a clock is a single time, as before; one before a bare clock is a range left as written.
+    ['12:00Z – 79%, 13:00Z – 81%', '6:00 AM CST – 79%, 7:00 AM CST – 81%', 'Dec 14, 5:30 PM GMT+5:30 – 79%, Dec 14, 6:30 PM GMT+5:30 – 81%'],
+    ['15:00Z – 16:00', '15:00Z – 16:00', '15:00Z – 16:00'],
   ])('chat prose %j converts an undated marked range in the device zone', (text, chicago, kolkata) => {
     inZone(CHICAGO, () => expect(mounted(assistant(text))[0][1]).toBe(chicago));
     inZone(KOLKATA, () => expect(mounted(assistant(text))[0][1]).toBe(kolkata));
