@@ -6,6 +6,7 @@ import { DASHBOARD_ORDER, DASHBOARD_REGISTRY } from '../../../src/features/dashb
 import { dashboardHubClient } from '../../../src/features/dashboards/dashboardHubClient';
 import { loadDashboardHubRuntime } from '../../../src/features/dashboards/dashboardHubRuntime';
 
+jest.mock('../../../src/features/dashboards/useDashboardsStream', () => ({ useDashboardsStream: () => ({ deck: [], connected: true }) }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('expo-router', () => require('../../helpers/mocks/expoRouter').makeMock());
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }) }));

@@ -1,0 +1,224 @@
+{
+ "schema": "design-catalog.v1",
+ "authority": "Claude Design",
+ "projects": [
+  {
+   "id": "alpha",
+   "title": "Alpha",
+   "sync": "verified",
+   "revision_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "manifest": {
+    "project_id": "alpha",
+    "revision_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "views": [
+     {
+      "id": "web-home",
+      "title": "web-home",
+      "kind": "view",
+      "entry": "x/web-home.html",
+      "viewport": {
+       "width": 1440,
+       "height": 900
+      },
+      "screenshots": [
+       {
+        "name": "web-home",
+        "path": "screenshots/web-home.png"
+       }
+      ],
+      "thumbnail": {
+       "path": "thumbnails/web-home.webp",
+       "width": 640,
+       "height": 400,
+       "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+     },
+     {
+      "id": "web-list",
+      "title": "web-list",
+      "kind": "view",
+      "entry": "x/web-list.html",
+      "viewport": {
+       "width": 1440,
+       "height": 900
+      },
+      "screenshots": [
+       {
+        "name": "web-list",
+        "path": "screenshots/web-list.png"
+       }
+      ]
+     },
+     {
+      "id": "phone-chat",
+      "title": "phone-chat",
+      "kind": "view",
+      "entry": "x/phone-chat.html",
+      "viewport": {
+       "width": 390,
+       "height": 844
+      },
+      "screenshots": [
+       {
+        "name": "phone-chat",
+        "path": "screenshots/phone-chat.png"
+       }
+      ],
+      "thumbnail": {
+       "path": "thumbnails/phone-chat.webp",
+       "width": 390,
+       "height": 844,
+       "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      }
+     },
+     {
+      "id": "phone-old",
+      "title": "phone-old",
+      "kind": "view",
+      "entry": "x/phone-old.html",
+      "viewport": {
+       "width": 390,
+       "height": 844
+      },
+      "screenshots": [
+       {
+        "name": "phone-old",
+        "path": "screenshots/phone-old.png"
+       }
+      ]
+     }
+    ]
+   },
+   "designs": [
+    {
+     "id": "web",
+     "title": "Web",
+     "changed_at": "2026-12-15T03:00:00.000Z",
+     "nodes": [
+      {
+       "type": "section",
+       "title": "S",
+       "x": 0,
+       "y": 0,
+       "w": 1,
+       "h": 1
+      },
+      {
+       "type": "note",
+       "text": "n"
+      },
+      {
+       "type": "screen",
+       "view": "web-home",
+       "x": 0,
+       "y": 0,
+       "w": 10,
+       "h": 10
+      },
+      {
+       "type": "screen",
+       "view": "web-list",
+       "x": 0,
+       "y": 0,
+       "w": 10,
+       "h": 10
+      }
+     ]
+    },
+    {
+     "id": "mobile",
+     "title": "Mobile",
+     "changed_at": "2026-12-15T03:30:00.000Z",
+     "nodes": [
+      {
+       "type": "screen",
+       "view": "phone-chat",
+       "x": 0,
+       "y": 0,
+       "w": 10,
+       "h": 10
+      }
+     ]
+    },
+    {
+     "id": "old",
+     "title": "Old",
+     "changed_at": "2026-12-01T00:00:00.000Z",
+     "nodes": [
+      {
+       "type": "screen",
+       "view": "phone-old",
+       "x": 0,
+       "y": 0,
+       "w": 10,
+       "h": 10
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "beta",
+   "title": "Beta",
+   "sync": "verified",
+   "revision_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "manifest": {
+    "project_id": "beta",
+    "revision_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "views": [
+     {
+      "id": "leads",
+      "title": "leads",
+      "kind": "view",
+      "entry": "x/leads.html",
+      "viewport": {
+       "width": 1440,
+       "height": 900
+      },
+      "screenshots": [
+       {
+        "name": "leads",
+        "path": "screenshots/leads.png"
+       }
+      ]
+     }
+    ]
+   },
+   "designs": [
+    {
+     "id": "leads",
+     "title": "Leads",
+     "changed_at": "2026-12-14T22:00:00.000Z",
+     "nodes": [
+      {
+       "type": "screen",
+       "view": "leads",
+       "x": 0,
+       "y": 0,
+       "w": 10,
+       "h": 10
+      }
+     ]
+    },
+    {
+     "id": "empty",
+     "title": "Empty",
+     "changed_at": "2026-12-15T04:00:00.000Z",
+     "nodes": []
+    }
+   ]
+  },
+  {
+   "id": "gamma",
+   "title": "Gamma",
+   "sync": "verified",
+   "revision_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+   "manifest": {
+    "project_id": "gamma",
+    "revision_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "views": []
+   },
+   "designs": []
+  }
+ ]
+}

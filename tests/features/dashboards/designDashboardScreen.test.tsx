@@ -130,3 +130,24 @@ test('unsupported dashboard IDs do not mount a WebView', () => {
   expect(screen.getByText('Dashboard unavailable')).toBeVisible();
   expect(screen.queryByTestId('design-webview')).toBeNull();
 });
+
+test('every open of Design, from its card, a chat preview or a review card, keeps the time on the phone', async () => {
+  const AsyncStorage = require('@react-native-async-storage/async-storage').default ?? require('@react-native-async-storage/async-storage');
+  const { readDesignOpenedAt } = jest.requireActual('../../../src/features/dashboards/designGlance');
+  // The Dashboards card opens Home; a chat preview and a review card open a target.
+  const opens: Record<string, string>[] = [{ dashboardId: 'design' }, { dashboardId: 'design', projectId: 'altum', designId: 'govcon' }, { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewId: 'south-park-leads' }];
+  for (const params of opens) {
+    await AsyncStorage.clear();
+    mockParams = params;
+    const before = Date.now();
+    const view = render(<DashboardScreen />);
+    await act(async () => { await Promise.resolve(); });
+    expect(await readDesignOpenedAt()).toBeGreaterThanOrEqual(before);
+    view.unmount();
+  }
+  await AsyncStorage.clear();
+  mockParams = { dashboardId: 'snow-report' };
+  render(<DashboardScreen />);
+  await act(async () => { await Promise.resolve(); });
+  expect(await readDesignOpenedAt()).toBeNull();
+});

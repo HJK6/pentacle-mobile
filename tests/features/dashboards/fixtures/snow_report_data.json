@@ -1,0 +1,359 @@
+{
+ "generated_at": "2026-12-15T02:40:00+00:00",
+ "resorts": [
+  {
+   "id": "resort-1",
+   "name": "Example Peak",
+   "url": "https://resort-1.example/report",
+   "season_in": 110.0,
+   "region": "Region A",
+   "d1_in": 6.0,
+   "d3_in": 17.0,
+   "d7_in": 20.0,
+   "base_in": 56.0,
+   "trails_open": 108,
+   "trails_total": 201,
+   "lifts_open": 0,
+   "lifts_total": 14,
+   "report_time": "2026-12-14T20:00:00Z",
+   "report_at": "2026-12-14T09:00-07:00",
+   "estimated": [],
+   "stale": false,
+   "snowing": false,
+   "forecast": [
+    {
+     "date": "2026-12-14",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-15",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-16",
+     "snow_in": 3.75
+    },
+    {
+     "date": "2026-12-17",
+     "snow_in": 7
+    },
+    {
+     "date": "2026-12-18",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-19",
+     "snow_in": 7.5
+    },
+    {
+     "date": "2026-12-20",
+     "snow_in": 0.4
+    }
+   ]
+  },
+  {
+   "id": "resort-2",
+   "name": "Sample Ridge",
+   "url": "https://resort-2.example/report",
+   "season_in": 112.0,
+   "region": "Region B",
+   "d1_in": 2.0,
+   "d3_in": 0.0,
+   "d7_in": 15.0,
+   "base_in": 45.0,
+   "trails_open": 52,
+   "trails_total": 76,
+   "lifts_open": 6,
+   "lifts_total": 8,
+   "report_time": "2026-12-14T20:00:00Z",
+   "report_at": "2026-12-14T09:00-07:00",
+   "estimated": [],
+   "stale": false,
+   "snowing": false,
+   "forecast": [
+    {
+     "date": "2026-12-14",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-15",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-16",
+     "snow_in": 1.4
+    },
+    {
+     "date": "2026-12-17",
+     "snow_in": 2.2
+    },
+    {
+     "date": "2026-12-18",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-19",
+     "snow_in": 1.4
+    },
+    {
+     "date": "2026-12-20",
+     "snow_in": 0
+    }
+   ]
+  },
+  {
+   "id": "resort-3",
+   "name": "Fixture Bowl",
+   "url": "https://resort-3.example/report",
+   "season_in": 118.0,
+   "region": "Region C",
+   "d1_in": 0.0,
+   "d3_in": 0.0,
+   "d7_in": null,
+   "base_in": 48.0,
+   "trails_open": 169,
+   "trails_total": 181,
+   "lifts_open": 0,
+   "lifts_total": 25,
+   "report_time": "2026-12-14T20:00:00Z",
+   "report_at": "2026-12-14T09:00-07:00",
+   "estimated": [],
+   "stale": false,
+   "snowing": false,
+   "forecast": [
+    {
+     "date": "2026-12-14",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-15",
+     "snow_in": 0.4
+    },
+    {
+     "date": "2026-12-16",
+     "snow_in": 4.3
+    },
+    {
+     "date": "2026-12-17",
+     "snow_in": 8.1
+    },
+    {
+     "date": "2026-12-18",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-19",
+     "snow_in": 7.8
+    },
+    {
+     "date": "2026-12-20",
+     "snow_in": 1.1
+    }
+   ]
+  },
+  {
+   "id": "resort-4",
+   "name": "Test Summit",
+   "url": "https://resort-4.example/report",
+   "season_in": 88.0,
+   "region": "Region A",
+   "d1_in": 0.0,
+   "d3_in": 0.0,
+   "d7_in": 0.0,
+   "base_in": 32.0,
+   "trails_open": 112,
+   "trails_total": 296,
+   "lifts_open": 19,
+   "lifts_total": 39,
+   "report_time": "2026-12-14T20:00:00Z",
+   "report_at": "2026-12-14T09:00-07:00",
+   "estimated": [],
+   "stale": false,
+   "snowing": false,
+   "forecast": [
+    {
+     "date": "2026-12-14",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-15",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-16",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-17",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-18",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-19",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-20",
+     "snow_in": 0
+    }
+   ]
+  },
+  {
+   "id": "resort-5",
+   "name": "Demo Basin",
+   "url": "https://resort-5.example/report",
+   "season_in": null,
+   "region": "Region B",
+   "d1_in": 1.0,
+   "d3_in": 4.0,
+   "d7_in": 9.0,
+   "base_in": 18.0,
+   "trails_open": 8,
+   "trails_total": 147,
+   "lifts_open": 4,
+   "lifts_total": 9,
+   "report_time": "2026-12-14T20:00:00Z",
+   "report_at": "2026-12-14T09:00-07:00",
+   "estimated": [],
+   "stale": false,
+   "snowing": false,
+   "forecast": [
+    {
+     "date": "2026-12-14",
+     "snow_in": 0.2
+    },
+    {
+     "date": "2026-12-15",
+     "snow_in": 0.8
+    },
+    {
+     "date": "2026-12-16",
+     "snow_in": 1
+    },
+    {
+     "date": "2026-12-17",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-18",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-19",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-20",
+     "snow_in": 0
+    }
+   ]
+  },
+  {
+   "id": "resort-6",
+   "name": "Mock Valley",
+   "url": "https://resort-6.example/report",
+   "season_in": 40.6,
+   "region": "Region C",
+   "d1_in": 4.0,
+   "d3_in": 15.0,
+   "d7_in": 21.0,
+   "base_in": 35.0,
+   "trails_open": 201,
+   "trails_total": 318,
+   "lifts_open": 0,
+   "lifts_total": 40,
+   "report_time": "2026-12-14T20:00:00Z",
+   "report_at": "2026-12-14T09:00-07:00",
+   "estimated": [
+    "season_in"
+   ],
+   "stale": false,
+   "snowing": false,
+   "forecast": [
+    {
+     "date": "2026-12-14",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-15",
+     "snow_in": 0.9
+    },
+    {
+     "date": "2026-12-16",
+     "snow_in": 1
+    },
+    {
+     "date": "2026-12-17",
+     "snow_in": 1
+    },
+    {
+     "date": "2026-12-18",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-19",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-20",
+     "snow_in": 0
+    }
+   ]
+  },
+  {
+   "id": "resort-7",
+   "name": "Stub Mountain",
+   "url": "https://resort-7.example/report",
+   "season_in": 60.6,
+   "region": "Region A",
+   "d1_in": 0.0,
+   "d3_in": 12.2,
+   "d7_in": 31.5,
+   "base_in": 27.6,
+   "trails_open": 31,
+   "trails_total": 171,
+   "lifts_open": 11,
+   "lifts_total": 13,
+   "report_time": "2026-12-14T20:00:00Z",
+   "report_at": "2026-12-14T09:00-07:00",
+   "estimated": [
+    "d3_in"
+   ],
+   "stale": false,
+   "snowing": false,
+   "forecast": [
+    {
+     "date": "2026-12-14",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-15",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-16",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-17",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-18",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-19",
+     "snow_in": 0
+    },
+    {
+     "date": "2026-12-20",
+     "snow_in": 0
+    }
+   ]
+  }
+ ]
+}

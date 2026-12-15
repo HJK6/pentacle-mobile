@@ -8,6 +8,7 @@ import { themedStyles } from '@/constants/themes';
 import { createDesignEmbed, isDesignEmbedNavigationAllowed, type DesignWebViewRequest } from '../../../src/features/dashboards/designEmbed';
 import { createSnowReportResolver, isSnowNavigationAllowed, snowReportUrl, SNOW_REPORT_ID, type SnowWebViewRequest } from '../../../src/features/dashboards/snowReport';
 import { getHostedDashboardPolicy } from '../../../src/services/pentacleStream';
+import { markDesignOpened } from '../../../src/features/dashboards/designGlance';
 
 type RouteParams = {
   dashboardId?: string | string[];
@@ -29,6 +30,7 @@ export default function DashboardScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Back"
+          testID="dashboard-back"
           onPress={() => router.canGoBack() ? router.back() : router.replace('/dashboards')}
           style={styles.back}
         >
@@ -56,6 +58,8 @@ export default function DashboardScreen() {
 function DesignEmbed(target: Omit<RouteParams, 'dashboardId'>) {
   const resolve = () => createDesignEmbed(getHostedDashboardPolicy(), target);
   const [source, setSource] = useState(resolve);
+  // Every open of Design (its card, a chat preview, a review card) moves the Dashboards tab's "changed" mark.
+  useEffect(() => { void markDesignOpened(); }, []);
 
   if (!source) {
     return (

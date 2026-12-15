@@ -6,6 +6,7 @@ import { dashboardHubClient } from '../../../src/features/dashboards/dashboardHu
 import { loadDashboardHubRuntime } from '../../../src/features/dashboards/dashboardHubRuntime';
 
 // Only native built-ins referenced by the catalog bring back hub behavior.
+jest.mock('../../../src/features/dashboards/useDashboardsStream', () => ({ useDashboardsStream: () => ({ deck: [], connected: true }) }));
 jest.mock('../../../src/features/dashboards/dashboardRegistry', () => {
   const { Text: RNText } = require('react-native');
   const board = (id: string, label: string) => ({

@@ -19,6 +19,54 @@ injected headers or browser login cookies. The viewer requires the device's
 Tailscale identity. If the policy, authentication or main document fails, the
 screen offers **Try again** and reads the current policy again.
 
+## The Dashboards tab on iPhone
+
+The tab is headed **Dashboards** with the voice button beside it. It shows
+no catalog version, loading line or cache age; the card for an unavailable or
+malformed catalog stays.
+
+**In review** comes first while a design review question is open: one tile
+per review question in the question deck, newest first by its notification's
+`created_at` (ties keep the deck's order). A tile draws the review's first
+screen from the card's own blob, or its first three screens when the first is
+taller than wide, the screen count, the question title and `BOARD · AGE`.
+Tapping it pushes `/pentacle/questions?notificationId=<id>&item=<n>`; `item`
+opens that item of a multi-item notification, and an item the notification no
+longer has falls back to its first. A review without a durable notification is
+not listed. An answered, snoozed or dismissed question leaves the row with the
+deck, and with none open the group is absent.
+
+**Dashboards** then lists one card per dashboard the tab listed before, in the
+same order (Design, then Snow Report when the catalog admits it). Tapping a
+card opens the dashboard exactly as its button did. A card has a glance, its
+name, a line and a chevron. While a glance loads its area is an empty panel of
+the same height; a glance that cannot be read leaves the card with its name
+only. The last glance read in this run of the app shows while a newer one loads.
+
+- **Design** reads `GET /api/designs` on the hosted dashboard policy's origin
+  when the tab gains focus, once connected, and on pull to refresh, sending the
+  last `ETag` as `If-None-Match`; a 304 keeps the glance. It draws the first
+  screen node of the three boards changed last (a phone screen at phone
+  proportions), from the view's `thumbnail` by hash at
+  `/design-media/<project>/sha256/<hash>.<ext>` when the listing names one and
+  its PNG at `/design-media/<project>/<revision>/<path>` otherwise. The line is
+  `n BOARDS · m PROJECTS · AGE` of the newest change. A green `k changed`
+  counts boards changed after Design was last opened in this app; the time is
+  kept in AsyncStorage and set whenever the Design route mounts, whether from
+  the card, a chat preview or a review card.
+- **Snow Report** requests exactly the admitted page address with `data.json`
+  appended and discards any response from another address (React Native's
+  fetch follows a redirect inside the transport, so the app cannot stop the
+  redirected request itself, only refuse its body). It draws the first three resorts
+  in file order: season total (a dash when null), up to seven forecast bars and
+  their sum as `x″ this week` (left out when the forecast is empty). The line
+  is `n RESORTS · UPDATED <local time of generated_at>`. Its colours are the
+  mock's own, kept as the `snow*` theme tokens with the same values in every
+  theme.
+
+These reads use the device's Tailscale identity like the web views, with no
+app credentials.
+
 ## Snow Report
 
 Snow Report is listed second only for a visible catalog `hosted-view` with
