@@ -578,7 +578,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
         <View style={styles.actions}>
             {current.questionId && current.action.kind === 'durable' && questionSnoozeSupported(current.question) && !current.locked
               ? <QuestionLaterAction key={current.key} questionId={current.questionId}
-                title={current.question.header || current.action.model.notification.title} accent={accent} disabled={sending} /> : null}
+                title={current.question.asked_header || current.question.header || current.action.model.notification.title} accent={accent} disabled={sending} /> : null}
             {current?.questionId && current.action.kind === 'durable' && !current.locked ? <Pressable
               testID="questions-skip" accessibilityRole="button" accessibilityState={{ disabled: sending }} disabled={sending}
               onPress={() => { void submit(true); }} style={[styles.navButton, { borderColor: `${accent}55` }]}>

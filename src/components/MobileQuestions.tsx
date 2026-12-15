@@ -27,6 +27,8 @@ import QuestionLaterAction from './questions/QuestionLaterAction';
 import { serializeTypedAnswer, typedAnswered, typedCardOf } from './questions/typed/typedAnswer';
 
 type ExtendedQuestion = (PentacleQuestion | PentacleQuestionItem) & {
+  // The header as the agent wrote it, for what is sent back (Later); `header` is drawn in the device zone.
+  asked_header?: string;
   index?: number;
   id?: string;
   question_id?: string;
@@ -560,7 +562,7 @@ export function QuestionOverlay<T>({ entries, activeIndex, flow, accent, machine
           <Pressable testID="question-cancel" onPress={onCancel} style={styles.secondaryButton}><Text style={styles.secondaryText}>Cancel</Text></Pressable>
           {entry.question.question_id && questionSnoozeSupported(entry.question) && !entry.locked
             ? <QuestionLaterAction key={entry.key} questionId={entry.question.question_id}
-              title={entry.question.header || title} accent={accent} disabled={submitting} /> : null}
+              title={entry.question.asked_header || entry.question.header || title} accent={accent} disabled={submitting} /> : null}
           {onSkip && entry.question.question_id && !entry.locked ? <Pressable testID="question-skip" accessibilityRole="button" disabled={!!submitting} accessibilityState={{ disabled: !!submitting }} onPress={onSkip} style={styles.secondaryButton}><Text style={styles.secondaryText}>Skip</Text></Pressable> : null}
           {activeIndex > 0 ? (
             <Pressable testID="question-page-prev" onPress={() => onIndexChange(activeIndex - 1)} style={styles.secondaryButton}><Text style={styles.secondaryText}>Back</Text></Pressable>
@@ -633,7 +635,7 @@ export function QuestionCardSurface<T>({ entries, activeIndex, flow, accent, sub
       <View style={styles.cardActions}>
         {entry.question.question_id && questionSnoozeSupported(entry.question) && !entry.locked
           ? <QuestionLaterAction key={entry.key} questionId={entry.question.question_id}
-            title={entry.question.header || 'Question'} accent={accent} disabled={submitting} /> : null}
+            title={entry.question.asked_header || entry.question.header || 'Question'} accent={accent} disabled={submitting} /> : null}
         {onSkip && entry.question.question_id && !entry.locked ? <Pressable testID="smart-question-skip" accessibilityRole="button" disabled={!!submitting} accessibilityState={{ disabled: !!submitting }} onPress={onSkip} style={styles.cardSkipButton}><Text style={styles.secondaryText}>Skip</Text></Pressable> : null}
         {multi ? (
           <Pressable

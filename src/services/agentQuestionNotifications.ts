@@ -363,8 +363,10 @@ export function durableQuestionCardModel(
     const { options, optionValues } = optionsForQuestion(normalized, notification.created_at, card !== null);
     // A typed card always takes his own answer as text (its kinds that draw no field never send one).
     const allowCustom = raw.allow_custom === true || contractQuestion.allow_custom === true || card !== null;
+    const askedHeader = raw.header || raw.title || notification.title || 'Agent question';
     const question: PentacleQuestion = {
-      header: localizeUtcInText(raw.header || raw.title || notification.title || 'Agent question', notification.created_at),
+      header: localizeUtcInText(askedHeader, notification.created_at),
+      asked_header: askedHeader,
       prompt: localizeUtcInText(raw.prompt || raw.body || (rawItems.length === 1 ? notification.body : '') || `Question ${index + 1}`, notification.created_at),
       options,
       multiSelect: responseMode === 'multi_choice',
@@ -390,6 +392,7 @@ export function durableQuestionCardModel(
     ? first.question
     : ({
       header: localizeUtcInText(notification.title || 'Agent questions', notification.created_at),
+      asked_header: notification.title || 'Agent questions',
       prompt: localizeUtcInText(notification.body || 'Answer each question.', notification.created_at),
       options: [],
       multi: true,

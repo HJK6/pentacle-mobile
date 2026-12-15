@@ -264,6 +264,26 @@ test('mobile Something else sends to the assistant and retries the same optimist
   expect(screen.getByTestId('questions-counter')).toHaveTextContent('QUESTION 1 / 1');
 });
 
+test('mobile Something else quotes the question title to the agent as written, not in the device zone', async () => {
+  const record = snoozable('timed', null);
+  mockState = baseState({ sessions: [session(SESSION_B, 'Review')], notifications: [{ ...record, title: 'Our Claude hits 90% around 13:30 UTC' }] });
+  mockActions.snoozePrompt = jest.fn();
+  mockActions.appendOptimisticUserMessage = jest.fn(() => 'later-message');
+  mockActions.markOptimisticFailed = jest.fn();
+  mockActions.sendMessage = jest.fn().mockResolvedValue(true);
+  render(<QuestionDeckCard />);
+  // The card itself draws the time in the device zone.
+  expect(screen.queryByText(/13:30 UTC/)).toBeNull();
+  await press('question-later');
+  fireEvent.press(screen.getByText('Something else'));
+  fireEvent.changeText(screen.getByLabelText('When should this question return?'), 'After 16:00 UTC');
+  fireEvent.press(screen.getByText('Send to front desk'));
+  await act(flush);
+  expect(mockActions.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+    text: 'Later for question q-timed "Our Claude hits 90% around 13:30 UTC": After 16:00 UTC',
+  }));
+});
+
 test('a mobile Later card answers through the ordinary durable prompt route', async () => {
   mockState = baseState({ sessions: [session(SESSION_B, 'Review')], notifications: [snoozable('answer', snoozesThrough)] });
   render(<QuestionDeckCard />);
