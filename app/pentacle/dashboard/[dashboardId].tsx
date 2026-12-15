@@ -15,12 +15,13 @@ type RouteParams = {
   projectId?: string | string[];
   designId?: string | string[];
   viewId?: string | string[];
+  viewIds?: string | string[];
 };
 
 export default function DashboardScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { dashboardId, projectId, designId, viewId } = useLocalSearchParams<RouteParams>();
+  const { dashboardId, projectId, designId, viewId, viewIds } = useLocalSearchParams<RouteParams>();
 
   const showDesign = Platform.OS === 'ios' && dashboardId === 'design';
   const showSnow = Platform.OS === 'ios' && dashboardId === SNOW_REPORT_ID;
@@ -41,10 +42,11 @@ export default function DashboardScreen() {
       </View>
       {showDesign ? (
         <DesignEmbed
-          key={JSON.stringify([projectId, designId, viewId])}
+          key={JSON.stringify([projectId, designId, viewId, viewIds])}
           projectId={projectId}
           designId={designId}
           viewId={viewId}
+          viewIds={viewIds}
         />
       ) : showSnow ? (
         <SnowReportEmbed />

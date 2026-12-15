@@ -3,7 +3,7 @@ import {
   designDashboardHref,
   isDesignEmbedNavigationAllowed,
 } from '../../../src/features/dashboards/designEmbed';
-import { parseDashboardLinkEvent } from 'pentacle-chat-core';
+import { buildDesignPath, parseDashboardLinkEvent } from 'pentacle-chat-core';
 import sharedFixtures from '../../../pentacle-chat-core/tests/fixtures/dashboard_links_v1.json';
 
 const policy = {
@@ -103,4 +103,61 @@ test('admits opaque prepared frames only as children and refuses new windows', (
   expect(isDesignEmbedNavigationAllowed(origin, { url: 'about:blank', isTopFrame: false })).toBe(true);
   expect(isDesignEmbedNavigationAllowed(origin, { url: 'https://elsewhere.example.test/frame', isTopFrame: false })).toBe(false);
   expect(isDesignEmbedNavigationAllowed(origin, { url: origin + home, hasTargetFrame: false })).toBe(false);
+});
+
+describe('a review set (U6)', () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, index) => `screen-${index + 1}`);
+
+  test("builds the set from a review card's screens in order, with the tapped screen current", () => {
+    const route = designDashboardHref({ project_id: 'p', design_id: 'd', view_id: 'screen-2', view_ids: ids(3) });
+    expect(route.params).toEqual({ dashboardId: 'design', projectId: 'p', designId: 'd', viewId: 'screen-2', viewIds: 'screen-1,screen-2,screen-3' });
+    const source = createDesignEmbed(policy, route.params);
+    expect(source?.uri).toBe(`${origin}${home}/p/d/screen-2?set=screen-1,screen-2,screen-3`);
+    expect(isDesignEmbedNavigationAllowed(origin, { url: source!.uri })).toBe(true);
+  });
+
+  test('a set without a current screen keeps the board address', () => {
+    const uri = createDesignEmbed(policy, designDashboardHref({ project_id: 'p', design_id: 'd', view_ids: ['a'] }).params)?.uri;
+    expect(uri).toBe(`${origin}${home}/p/d?set=a`);
+    expect(isDesignEmbedNavigationAllowed(origin, { url: uri! })).toBe(true);
+  });
+
+  test.each([
+    ['empty', []],
+    ['thirteen ids', ids(13)],
+    ['a repeated id', ['a', 'b', 'a']],
+    ['an id outside the grammar', ['a', 'B']],
+    ['an id with a comma', ['a,b']],
+  ])('is not built from %s, and the screen opens without it', (_name, viewIds) => {
+    const target = { project_id: 'p', design_id: 'd', view_id: 'a', view_ids: viewIds as string[] };
+    expect(buildDesignPath(target, 'embed')).toBeNull();
+    const route = designDashboardHref(target);
+    expect(route.params).toEqual({ dashboardId: 'design', projectId: 'p', designId: 'd', viewId: 'a' });
+    expect(createDesignEmbed(policy, route.params)?.uri).toBe(`${origin}${home}/p/d/a`);
+  });
+
+  test.each(['', 'a,,b', 'a,a', 'A', 'a%2Cb', ids(13).join(','), ['a']])('refuses a malformed set route parameter %j', viewIds => {
+    expect(createDesignEmbed(policy, { projectId: 'p', designId: 'd', viewIds })).toBeNull();
+  });
+
+  test.each([
+    `${home}/p/d?set=`,
+    `${home}/p/d?set=a,a`,
+    `${home}/p/d?set=a&x=1`,
+    `${home}/p/d?set=a&set=b`,
+    `${home}/p/d?x=1`,
+    `${home}/p/d?set=a%2Cb`,
+    `${home}/p/d?set=a#`,
+    `${home}/p/d??set=a`,
+    `${home}?set=a`,
+    `${home}/p/d/?set=a`,
+    `${home}/p/d/v/x?set=a`,
+    `${home}/p/d?set=${ids(13).join(',')}`,
+  ])('refuses navigation to %s', path => {
+    expect(isDesignEmbedNavigationAllowed(origin, { url: origin + path })).toBe(false);
+  });
+
+  test('a chat link target carrying view_ids is still refused', () => {
+    expect(parseDashboardLinkEvent({ raw: { dashboard_link: { dashboard: 'design', target: { project_id: 'p', design_id: 'd', view_ids: ['a'] } } } })).toBeNull();
+  });
 });

@@ -42,6 +42,8 @@ const deckWith = (source: any) => { deckOf([source]); return render(<QuestionDec
 const name = () => { const out: string[] = []; const walk = (n: any) => { if (typeof n === 'string') out.push(n); else if (n?.children) n.children.forEach(walk); }; walk(screen.getByTestId('questions-review-name')); return out.join(''); };
 const answered = () => harness.actions.answerPrompt.mock.calls.map(([args]) => args);
 const SCREENS = ['LEADS', 'OVERVIEW', 'REQUIREMENTS'];
+// The card's screens in its order: a current review opens as this set.
+const SET = fixtureCard('review').card.design.screens.map((screen: any) => screen.view_id).join(',');
 
 beforeEach(() => { resetHarness(); resetReviewIndexForTests(); });
 afterEach(() => { delete (globalThis as any).__PENTACLE_EXPO_CONFIG__; });
@@ -89,7 +91,7 @@ describe('Design hand-off', () => {
     expect(harness.router.push).toHaveBeenCalledTimes(1);
     expect(harness.router.push.mock.calls[0][0]).toEqual({
       pathname: '/pentacle/dashboard/[dashboardId]',
-      params: { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewId: 'requirements' },
+      params: { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewId: 'requirements', viewIds: SET },
     });
     // Back remounts the card: it returns on the tapped screen.
     view.unmount();
@@ -108,6 +110,7 @@ describe('Design hand-off', () => {
     expect(joined()).toContain('A newer version has been published. These pictures are revision 3.');
     expect(screen.getByTestId('questions-review-open')).toHaveTextContent('OPEN THE NEWER VERSION');
     await press('questions-review-picture');
+    // A stale card opens the board as before, without a set.
     expect(harness.router.push.mock.calls[0][0].params).toEqual({ dashboardId: 'design', projectId: 'altum', designId: 'govcon' });
   });
   it('treats true and null as current', async () => {
@@ -117,6 +120,7 @@ describe('Design hand-off', () => {
       expect(joined()).not.toContain('A newer version');
       await press('questions-review-picture');
       expect(harness.router.push.mock.calls[0][0].params.viewId).toBe('leads'.replace('leads', 'south-park-leads'));
+      expect(harness.router.push.mock.calls[0][0].params.viewIds).toBe(SET);
       view.unmount();
     }
   });

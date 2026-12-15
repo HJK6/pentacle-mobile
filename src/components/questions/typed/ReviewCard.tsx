@@ -10,7 +10,7 @@ import { ChevronLeftIcon, ChevronRightIcon, ExpandIcon, MicIcon, CheckIcon } fro
 import QuestionPicture from './QuestionPicture';
 import { introBody, typedCardOf } from './typedAnswer';
 
-export type ReviewTarget = { project_id: string; design_id: string; view_id?: string };
+export type ReviewTarget = { project_id: string; design_id: string; view_id?: string; view_ids?: string[] };
 
 export type ReviewCardProps = {
   question: MobileQuestionItem;
@@ -21,7 +21,7 @@ export type ReviewCardProps = {
   onChange: (draft: MobileQuestionDraft) => void;
   // The card's own question, so its picture index survives a trip into Design.
   questionId: string;
-  // Opens a screen, or the board when the view is left out, in Design.
+  // Opens the card's screens as a set with one current, or the board when the card is stale, in Design.
   openDesign: (target: ReviewTarget) => void;
   // Reads this question again and returns the fresh design.current (undefined when it cannot be read).
   refreshCurrent: () => Promise<boolean | null | undefined>;
@@ -85,7 +85,7 @@ export default function ReviewCard(props: ReviewCardProps) {
       if (!alive.current || idRef.current !== tapped.id) return;
       openDesign(latest === false
         ? { project_id: design.project_id, design_id: design.design_id }
-        : { project_id: design.project_id, design_id: design.design_id, view_id: tapped.view });
+        : { project_id: design.project_id, design_id: design.design_id, view_id: tapped.view, view_ids: screens.map((item) => item.view_id) });
     } finally {
       if (opening.current === tapped.id) opening.current = null;
     }
