@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { WorkLane, WorkProject } from '../src/types/pentacle';
+import type { LaneViewLane as WorkLane, LaneViewProject as WorkProject } from '../src/types/laneViewTypes';
 import { mapLayout, innerBox, outerBox, ringedMapLayout } from '../src/services/lanesMap';
 
 test('geometry: single ring preserves mobile constants and link distances', () => {

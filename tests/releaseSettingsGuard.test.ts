@@ -154,7 +154,8 @@ describe('release settings check', () => {
     expect(prodBuild.BASE_ENV_ALLOWLIST).toContain('PENTACLE_RELEASE_BUILD');
     expect(prodBuild.buildCleanProductionEnv({ PENTACLE_RELEASE_BUILD: '1' }).PENTACLE_RELEASE_BUILD).toBe('1');
     expect(prodBuild.RELEASE_MINIMUM_KEYS).toEqual(['features.assistantStreamId', 'backend.wsUrl', 'hosts']);
-    expect(prodBuild.releaseHomeDir('/home/fixture')).toBe('/home/fixture/.local/share/pentacle/mobile-release');
+    const fixtureHome = path.join(path.sep, 'home', 'fixture');
+    expect(prodBuild.releaseHomeDir(fixtureHome)).toBe(path.join(fixtureHome, '.local', 'share', 'pentacle', 'mobile-release'));
   });
 
   test('the manifest folder follows the account home, not HOME', () => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readableAge, readableByActivity, readableGoalClass, readableLastActivity, readableMapLanes, readableHours, readableLaneClass, readableLeadGoals, readableSeatCount, readableSentence, readableTrouble } from '../src/services/readableLanes';
-import type { WorkLane, WorkLaneMember, WorkLaneSeat } from '../src/types/pentacle';
+import type { LaneViewLane as WorkLane, LaneViewMember as WorkLaneMember, LaneViewSeat as WorkLaneSeat } from '../src/types/laneViewTypes';
 import type { LaneClass } from '../src/services/readableLanes';
 
 const goal = { state: 'in_progress' as const, done: 0, total: 2 };
