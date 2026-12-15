@@ -7,6 +7,7 @@ import { fireEvent, render } from '@testing-library/react-native';
 import { Platform } from 'react-native';
 import { applyPentacleEvent, applyPentacleSessionSummary, initialPentacleStreamState, localizeUtcInText, selectChatList, selectSessionDetail, type MdInline, type PentacleStreamState } from 'pentacle-chat-core';
 
+import { durableQuestionCardModel } from '../src/services/agentQuestionNotifications';
 import { rowSelectionBlocks, sessionQuestionProjectionItem, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import { formatClock as unifiedClock } from '../app/(tabs)/unified';
 import { formatRelativeTime } from '../src/components/NotificationCard';
@@ -120,6 +121,49 @@ describe('message rows show UTC times in the device zone', () => {
   test('a written date and UTC clock in prose convert as one instant under each device zone', () => {
     inZone(CHICAGO, () => expect(mounted(assistant('Freeze Dec 15 at 02:00 UTC.'))[0][1]).toBe('Freeze Dec 14, 8:00 PM CST.'));
     inZone(KOLKATA, () => expect(mounted(assistant('Freeze Dec 15 at 02:00 UTC.'))[0][1]).toBe('Freeze Dec 15, 7:30 AM GMT+5:30.'));
+  });
+
+  // The operator's own forms: an undated range whose last end is marked, with the zone shown.
+  test.each([
+    ['no heavy work 15:00–16:00Z today', 'no heavy work 9:00 AM CST–10:00 AM CST today', 'no heavy work Dec 14, 8:30 PM GMT+5:30–9:30 PM GMT+5:30 today'],
+    ['drill window 16:25-17:45Z', 'drill window 10:25 AM CST-11:45 AM CST', 'drill window Dec 14, 9:55 PM GMT+5:30-11:15 PM GMT+5:30'],
+    ['drill window 16:25–17:45 UTC', 'drill window 10:25 AM CST–11:45 AM CST', 'drill window Dec 14, 9:55 PM GMT+5:30–11:15 PM GMT+5:30'],
+    ['from 15:00 to 16:00 UTC', 'from 9:00 AM CST to 10:00 AM CST', 'from Dec 14, 8:30 PM GMT+5:30 to 9:30 PM GMT+5:30'],
+    ['15:00Z-16:00Z today', '9:00 AM CST-10:00 AM CST today', 'Dec 14, 8:30 PM GMT+5:30-9:30 PM GMT+5:30 today'],
+    ['reset at 16:00Z', 'reset at 10:00 AM CST', 'reset at Dec 14, 9:30 PM GMT+5:30'],
+    ['reset at 16:00 UTC', 'reset at 10:00 AM CST', 'reset at Dec 14, 9:30 PM GMT+5:30'],
+  ])('chat prose %j converts an undated marked range in the device zone', (text, chicago, kolkata) => {
+    inZone(CHICAGO, () => expect(mounted(assistant(text))[0][1]).toBe(chicago));
+    inZone(KOLKATA, () => expect(mounted(assistant(text))[0][1]).toBe(kolkata));
+  });
+
+  // Cards use the chat converter and nothing else: the same words must read the same in a chat
+  // message and on every text a question card draws, in every zone.
+  test('a question card draws the same words as chat for the same text, in two zones', () => {
+    const texts = [
+      'around 13:30 UTC', 'around 08:30Z', 'no heavy work 15:00–16:00Z today', 'drill window 16:25-17:45Z', 'drill window 16:25Z-17:45Z',
+      'from 15:00 to 16:00 UTC', 'Dec 15 at 16:25–17:45 UTC', 'Dec 15 at 02:00 UTC', 'restart at 2026-12-15T12:20Z',
+      'between 15:00 and 16:00 UTC', 'tomorrow 02:00 UTC', 'Tue 02:00 UTC', 'ends 23:00–01:00Z', 'plain words',
+    ];
+    for (const zone of [CHICAGO, KOLKATA]) for (const text of texts) {
+      const chat = inZone(zone, () => mounted(assistant(text))[0][1]);
+      inZone(zone, () => {
+        const model = durableQuestionCardModel({
+          notification_id: 'n', created_at: AT, updated_at: AT, producer: 'agent_question.v1', answer_to_stream_id: 'h:c:s', severity: 'info',
+          title: text, body: text, dedup_key: 'q', state: 'open', actions: [], resolution: null, ttl_seconds: 3600, expires_at: AT, resolved_at: null,
+          question: {
+            question_id: 'q', producer_stream_id: 'h:c:s', response_mode: 'single_choice', state: 'open', answer: null,
+            options: [{ label: text, value: 'v', description: text }],
+            card: { v: 1, kind: 'decision', deadline: text, blocks: [{ type: 'text', text }, { type: 'facts', rows: [{ label: 'When', value: text }] }], blocks_after: [{ type: 'text', text }] },
+          },
+        } as any)!;
+        const question = model.question as any;
+        const card = question.typed_card;
+        for (const drawn of [question.header, question.prompt, question.options[0].label, question.options[0].description,
+          card.deadline, card.blocks[0].text, card.blocks[1].rows[0].value, card.blocks_after[0].text]) expect(drawn).toBe(chat);
+        expect(model.optionValues.get(1)).toBe('v');
+      });
+    }
   });
 
   test('table cells keep what was written', () => inZone(KOLKATA, () => {

@@ -1,4 +1,6 @@
-import { futureQuestionSnooze, QUESTION_SKIP_TEXT, questionSnoozeSupported } from 'pentacle-chat-core';
+import {
+  futureQuestionSnooze, localizeQuestionCard, localizeQuestionOptions, localizeUtcInText, QUESTION_SKIP_TEXT, questionSnoozeSupported,
+} from 'pentacle-chat-core';
 import type {
   PentacleAgentQuestionPayload,
   PentacleNotification,
@@ -300,21 +302,24 @@ type ExtendedAgentQuestionPayload = PentacleAgentQuestionPayload & {
   questions?: ExtendedAgentQuestionPayload[];
 };
 
-function optionsForQuestion(question: ExtendedAgentQuestionPayload, typed = false) {
+// Label and description are drawn in the device zone by the chat converter, against the time the
+// question was asked; each `value` (what an answer selects) stays as delivered.
+function optionsForQuestion(question: ExtendedAgentQuestionPayload, createdAt: string | undefined, typed = false) {
   if (String(question.response_mode) === 'free_text') {
     return { options: [], optionValues: new Map<number, string>() };
   }
   const sourceOptions = question.options.length > 0
     ? question.options
     : [{ label: 'Acknowledge', value: 'ack' }];
+  const drawn = localizeQuestionOptions(sourceOptions, createdAt);
   const optionValues = new Map<number, string>();
   const options = sourceOptions.map((option, index) => {
-    const typedOption = option as typeof option & { description?: string };
+    const typedOption = drawn[index] as typeof option & { description?: string };
     const cardIndex = index + 1;
     optionValues.set(cardIndex, option.value);
     return {
       index: cardIndex,
-      label: option.label || option.value,
+      label: typedOption.label || option.value,
       ...(typeof typedOption.description === 'string' && typedOption.description.trim()
         ? { description: typedOption.description }
         : {}),
@@ -353,13 +358,14 @@ export function durableQuestionCardModel(
       options: Array.isArray(raw.options) ? raw.options : contractQuestion.options,
     } as ExtendedAgentQuestionPayload;
     // The card of a question this build cannot read is dropped whole: the generic card shows.
-    const card = parseQuestionCard(raw.card, { responseMode, options: normalized.options });
-    const { options, optionValues } = optionsForQuestion(normalized, card !== null);
+    // Its text is converted after the card is read, so the reader's length limits apply to the words as delivered.
+    const card = localizeQuestionCard(parseQuestionCard(raw.card, { responseMode, options: normalized.options }), notification.created_at);
+    const { options, optionValues } = optionsForQuestion(normalized, notification.created_at, card !== null);
     // A typed card always takes his own answer as text (its kinds that draw no field never send one).
     const allowCustom = raw.allow_custom === true || contractQuestion.allow_custom === true || card !== null;
     const question: PentacleQuestion = {
-      header: raw.header || raw.title || notification.title || 'Agent question',
-      prompt: raw.prompt || raw.body || (rawItems.length === 1 ? notification.body : '') || `Question ${index + 1}`,
+      header: localizeUtcInText(raw.header || raw.title || notification.title || 'Agent question', notification.created_at),
+      prompt: localizeUtcInText(raw.prompt || raw.body || (rawItems.length === 1 ? notification.body : '') || `Question ${index + 1}`, notification.created_at),
       options,
       multiSelect: responseMode === 'multi_choice',
       free_text: responseMode === 'free_text',
@@ -383,8 +389,8 @@ export function durableQuestionCardModel(
   const question: PentacleQuestion = items.length === 1
     ? first.question
     : ({
-      header: notification.title || 'Agent questions',
-      prompt: notification.body || 'Answer each question.',
+      header: localizeUtcInText(notification.title || 'Agent questions', notification.created_at),
+      prompt: localizeUtcInText(notification.body || 'Answer each question.', notification.created_at),
       options: [],
       multi: true,
       questions: items.map((item, index) => ({ ...item.question, index })),

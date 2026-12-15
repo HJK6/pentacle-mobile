@@ -224,7 +224,7 @@ function synthesizeQuestionChatItem(
     hostTitle: host,
     provider: agentQuestionProvider(notification).toUpperCase(),
     sessionName: parts.at(-1) || streamId,
-    title: notification.title || 'Agent question',
+    title: localizeUtcInText(notification.title, notification.created_at) || 'Agent question',
     previewText: localizeUtcInText(notification.body, notification.created_at) || 'Waiting for your answer…',
     status: 'idle',
     statusLabel: getPentacleSessionStatusLabel('idle'),
