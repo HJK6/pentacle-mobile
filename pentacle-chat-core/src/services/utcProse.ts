@@ -22,9 +22,11 @@ const ISO_UTC = new RegExp(`(?<![\\w.:/-])(?:(${anyCase(WEEKDAY)})\\.?,?\\s+)?(\
 const RANGE_JOIN = '\\s*(?:–|—|-{1,2}|~|→)\\s*|\\s+(?:to|until|till|through|thru)\\s+';
 // A bare clock time with a UTC marker, or an undated range whose last end carries the marker
 // (`15:00–16:00Z`, `15:00 to 16:00 UTC`, `15:00Z-16:00Z`): the first end may carry its own marker
-// or none. Whether the text before it makes the conversion unsafe is decided in `unsafeBefore`.
+// or none. A marked clock that starts a range whose far end is a bare clock (`15:00Z – 16:00`) is
+// not converted alone; one followed by any other number (`12:00Z – 79%`) is. Whether the text
+// before it makes the conversion unsafe is decided in `unsafeBefore`.
 const CLOCK_MARK = '(?:\\s?UTC|Z)';
-const CLOCK_UTC = new RegExp(`(?<![\\w.:-])(\\d{1,2}):(\\d{2})(?::[0-5]\\d)?(?:${CLOCK_MARK}?(${RANGE_JOIN})(\\d{1,2}):(\\d{2})(?::[0-5]\\d)?${CLOCK_MARK}(?![\\w:+-]|\\s[+-]\\d|\\.\\d)|${CLOCK_MARK}(?![\\w:+-]|\\s[+-]\\d|\\.\\d))`, 'g');
+const CLOCK_UTC = new RegExp(`(?<![\\w.:-])(\\d{1,2}):(\\d{2})(?::[0-5]\\d)?(?:${CLOCK_MARK}?(${RANGE_JOIN})(\\d{1,2}):(\\d{2})(?::[0-5]\\d)?${CLOCK_MARK}(?![\\w:+-]|\\s[+-]\\d|\\.\\d)|${CLOCK_MARK}(?![\\w:+-]|\\s[+-]\\d|\\.\\d)(?!(?:${RANGE_JOIN})\\d{1,2}:\\d{2}))`, 'g');
 const DATE_PHRASE_UTC = new RegExp([
   `(?<![\\w.:/-])${WEEKDAY_PREFIX}`,
   `(?:(${MONTH})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?|(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH})\\.?)`,
@@ -87,26 +89,28 @@ function validZone(timeZone?: string): string | undefined {
   }
 }
 
-// Built per call, never cached: a device that changes zone while the app runs
-// must not keep formatting in the previous zone.
+// Built per conversion (one call, or one card's texts through `utcLocalizer`), never cached:
+// a device that changes zone while the app runs must not keep formatting in the previous zone.
 function makeFormatter(timeZone?: string): ZoneFormatter {
   const zone = validZone(timeZone);
   const clock = new Intl.DateTimeFormat('en-US', {
     timeZone: zone, hour: 'numeric', minute: '2-digit', hour12: true, timeZoneName: 'short',
   });
   const day = new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: 'short', day: 'numeric' });
-  const weekday = new Intl.DateTimeFormat('en-US', { timeZone: zone, weekday: 'short' });
+  // Building a formatter costs more than formatting a time, so the two that few texts need are built on first use.
+  const later = (options: Intl.DateTimeFormatOptions) => {
+    let built: Intl.DateTimeFormat | undefined;
+    return () => (built ||= new Intl.DateTimeFormat('en-US', { timeZone: zone, ...options }));
+  };
+  const weekday = later({ weekday: 'short' });
   // The zone's wall clock, to the second, read without relying on a zone name.
-  const wall = new Intl.DateTimeFormat('en-US', {
-    timeZone: zone, hour12: false, year: 'numeric', month: 'numeric', day: 'numeric',
-    hour: 'numeric', minute: 'numeric', second: 'numeric',
-  });
+  const wall = later({ hour12: false, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
   // Hermes and JavaScriptCore name a zone without a US abbreviation just "GMT"
   // (Node says "GMT+5:30"). Fill the real offset in when the name carries none.
   const zoneName = (instant: number, name: string) => {
     if (name !== 'GMT' && name !== 'UTC') return name;
     const fields: Record<string, number> = {};
-    for (const part of wall.formatToParts(instant)) if (part.type !== 'literal') fields[part.type] = Number(part.value);
+    for (const part of wall().formatToParts(instant)) if (part.type !== 'literal') fields[part.type] = Number(part.value);
     const seconds = Math.floor(instant / 1000) * 1000;
     const local = Date.UTC(fields.year, fields.month - 1, fields.day, fields.hour % 24, fields.minute, fields.second);
     const minutes = Math.round((local - seconds) / 60000);
@@ -127,7 +131,7 @@ function makeFormatter(timeZone?: string): ZoneFormatter {
     if (!show.dated && dayKey(instant) === dayKey(contextInstant)) return time;
     const dayParts = day.formatToParts(instant);
     const dayPart = (type: string) => dayParts.find((p) => p.type === type)?.value || '';
-    const name = show.weekday ? `${weekday.formatToParts(instant).find((p) => p.type === 'weekday')?.value || ''}, ` : '';
+    const name = show.weekday ? `${weekday().formatToParts(instant).find((p) => p.type === 'weekday')?.value || ''}, ` : '';
     return `${name}${dayPart('month')} ${dayPart('day')}${show.year ? `, ${dayPart('year')}` : ''}, ${time}`;
   };
 }
@@ -236,22 +240,31 @@ function convertSegment(text: string, before: string, contextInstant: number, fo
  * splits a line into pieces; it informs the date and range checks only.
  */
 export function localizeUtcInText(text: string, contextTimestamp?: string, timeZone?: string, before = ''): string {
+  return utcLocalizer(contextTimestamp, timeZone)(text, before);
+}
+
+// `localizeUtcInText` for many texts with one context, such as the texts of one question card:
+// the zone's formatters are built once, when a text first needs them, and serve the rest.
+export function utcLocalizer(contextTimestamp?: string, timeZone?: string): (text: string, before?: string) => string {
   const contextInstant = Date.parse(String(contextTimestamp || ''));
-  if (!text || !Number.isFinite(contextInstant)) return text;
   let formatter: ZoneFormatter | null = null;
   const format = () => (formatter ||= makeFormatter(timeZone));
-  let out = '';
-  let last = 0;
-  const pieceBefore = (upTo: number) => (before + text.slice(0, upTo)).slice(-LOOKBACK * 2);
-  // Whether a date phrase sits earlier on the current line, however far back.
-  const heldBefore = (upTo: number) => {
-    const line = before + text.slice(0, upTo);
-    return line.slice(line.lastIndexOf('\n') + 1).search(DATE_PHRASE_UTC) >= 0;
+  return (text, before = '') => {
+    // Every form rewritten here has a clock (`H:MM`): text without one is returned before any other work.
+    if (!text || !/\d:\d\d/.test(text) || !Number.isFinite(contextInstant)) return text;
+    let out = '';
+    let last = 0;
+    const pieceBefore = (upTo: number) => (before + text.slice(0, upTo)).slice(-LOOKBACK * 2);
+    // Whether a date phrase sits earlier on the current line, however far back.
+    const heldBefore = (upTo: number) => {
+      const line = before + text.slice(0, upTo);
+      return line.slice(line.lastIndexOf('\n') + 1).search(DATE_PHRASE_UTC) >= 0;
+    };
+    for (const match of text.matchAll(PROTECTED)) {
+      const at = match.index ?? 0;
+      out += convertSegment(text.slice(last, at), pieceBefore(last), contextInstant, format, heldBefore(last)) + match[0];
+      last = at + match[0].length;
+    }
+    return out + convertSegment(text.slice(last), pieceBefore(last), contextInstant, format, heldBefore(last));
   };
-  for (const match of text.matchAll(PROTECTED)) {
-    const at = match.index ?? 0;
-    out += convertSegment(text.slice(last, at), pieceBefore(last), contextInstant, format, heldBefore(last)) + match[0];
-    last = at + match[0].length;
-  }
-  return out + convertSegment(text.slice(last), pieceBefore(last), contextInstant, format, heldBefore(last));
 }
