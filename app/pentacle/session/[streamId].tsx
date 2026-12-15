@@ -3756,7 +3756,9 @@ export function SessionScreen(props: SessionScreenProps) {
               </Text>
               {chatOpenLoadState.status === 'syncing' ? <Text {...NON_SELECTABLE_TEXT} style={styles.loadingLabel}>Syncing chat…</Text> : null}
             </View>
-          ) : chatOpenLoadState.spinner ? (
+          ) : chatOpenLoadState.spinner || chatOpenLoadState.list === 'authoritative' ? (
+            // Retained rows whose transcript is still deferred to the interaction
+            // flush are loading, never "No messages yet."
             <View style={[styles.transcriptLoading, { marginBottom: composerHeight + keyboardHeight }]} testID="transcript-loading">
               <Spinner size={34} color={chrome.accent} />
               <Text {...NON_SELECTABLE_TEXT} style={styles.loadingLabel}>LOADING CHAT…</Text>
