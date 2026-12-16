@@ -365,6 +365,39 @@ describe('leaving the screen or the app forgets the values (QA c2 A2-2)', () => 
     expect(screen.queryByTestId('questions-secret-error')).toBeNull();
     expect(field().props.value).toBe('');
   });
+  // QA c3 C3-1: the deck can go without a render that forgets (the transcript host recycled): the reply that
+  // comes after must find no value to read.
+  it('leaves no value for a late refusal to read when the deck is unmounted mid-save', async () => {
+    const original = React.useRef;
+    const reads: string[] = [];
+    let after = false;
+    jest.spyOn(React, 'useRef').mockImplementation((initial: any) => {
+      const ref = original(initial);
+      if (initial?.values instanceof Map && initial?.shown instanceof Set && !Object.getOwnPropertyDescriptor(ref, 'current')?.get) {
+        let held = ref.current;
+        Object.defineProperty(ref, 'current', { configurable: true, get() { if (after && held.values.get('token') === VALUE) reads.push('late reply read the value'); return held; }, set(next) { held = next; } });
+      }
+      return ref;
+    });
+    const view = overlay();
+    type(VALUE);
+    await press('questions-secret-save');
+    view.unmount();
+    after = true;
+    await act(async () => { resolvePut({ ok: false, error_code: 'secret_write_failed' }); await flush(); });
+    expect(reads).toEqual([]);
+    expect(require('../../src/components/questions/typed/secretEntry').secretSaves.has('q-secret')).toBe(false);
+  });
+  it('keeps the value-free save marker after an unmount until the reply comes', async () => {
+    const { secretSaves } = require('../../src/components/questions/typed/secretEntry');
+    const view = overlay();
+    type(VALUE);
+    await press('questions-secret-save');
+    view.unmount();
+    expect(secretSaves.has('q-secret')).toBe(true);
+    await act(async () => { resolvePut({ ok: true }); await flush(); });
+    expect(secretSaves.has('q-secret')).toBe(false);
+  });
   it('keeps no value in the card once the save is sent', async () => {
     open('secret');
     type(VALUE);

@@ -114,6 +114,9 @@ export function useSecretEntry(key: string | null, questionId: string | null | u
   const held = useSecretSaving(key ? questionId : null);
   const stale = state.key !== key || !open;
   useEffect(() => { if (stale) { pending.current = null; update(empty(open ? key : null)); } }, [stale, key, open]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Unmounted with no render that forgets (the host recycled): drop the values a late reply could reach.
+  // The value-free save marker stays until the reply.
+  useEffect(() => () => { pending.current = null; live.current = empty(null); }, []);
   const entry = { ...(stale ? empty(key) : state), held };
 
   return {
