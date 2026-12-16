@@ -6,11 +6,13 @@ import { themedStyles } from '../../../constants/themes';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import { usePentacleStreamActions } from '../../services/pentacleStream';
 
-export default function QuestionLaterAction({ questionId, title, accent, disabled }: {
+export default function QuestionLaterAction({ questionId, title, accent, disabled, offerOwnTime = true }: {
   questionId: string;
   title: string;
   accent: string;
   disabled?: boolean;
+  // "Something else" takes typed words; a secret card does not offer it.
+  offerOwnTime?: boolean;
 }) {
   const actions = usePentacleStreamActions();
   const [open, setOpen] = useState(false);
@@ -90,9 +92,9 @@ export default function QuestionLaterAction({ questionId, title, accent, disable
                     <Text style={styles.copy}>{label}</Text>
                   </Pressable>
                 ))}
-                <Pressable accessibilityRole="button" disabled={busy} onPress={() => { setCustom(true); setError(''); }} style={styles.option}>
+                {offerOwnTime ? <Pressable accessibilityRole="button" disabled={busy} onPress={() => { setCustom(true); setError(''); }} style={styles.option}>
                   <Text style={[styles.copy, { color: accent }]}>Something else</Text>
-                </Pressable>
+                </Pressable> : null}
               </>}
             {error ? <Text accessibilityLiveRegion="polite" style={[styles.copy, { color: Tokens.palette.yellow }]}>{error}</Text> : null}
           </ScrollView>

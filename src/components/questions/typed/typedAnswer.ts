@@ -19,6 +19,10 @@ export type TypedOption = MobileQuestionItem['options'][number] & {
 export const typedCardOf = (question: Pick<MobileQuestionItem, 'options'>): PentacleQuestionCard | null =>
   ((question as { typed_card?: PentacleQuestionCard }).typed_card) ?? null;
 
+// A secret entry card: drawn with its own fields only on the deck's card; anywhere else it is its body and
+// the decline, with no field a value could be typed into, no "Something else" and no voice.
+export const isSecretQuestion = (question: Pick<MobileQuestionItem, 'options'>) => typedCardOf(question)?.subkind === 'secret';
+
 export const typedOptions = (question: Pick<MobileQuestionItem, 'options'>) =>
   (question.options || []).filter((option) => !option.meta) as TypedOption[];
 

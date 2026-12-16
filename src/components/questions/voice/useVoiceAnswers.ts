@@ -6,6 +6,7 @@ import { voiceRecorder, sendVoiceTake, discardVoiceTake } from '../../../service
 import { getPentacleStreamState, voiceTransportSnapshot } from '../../../services/pentacleStream';
 import { ASSISTANT_STREAM_ID } from '../../../services/assistantIdentity';
 import type { QuestionDeckEntry } from '../questionSelectors';
+import { isSecretQuestion } from '../typed/typedAnswer';
 import {
   isVoiceAnswersCarrierInstalled, createVoiceQuestionSnapshot, activeVoiceQuestionSession,
   voiceQuestionSessionRevision, subscribeVoiceQuestionSession, subscribeVoiceQuestionCompletion,
@@ -32,7 +33,8 @@ function producerOf(entry: QuestionDeckEntry) {
 // Voice scope (v1): durable items with a resolver id and an asker. Legacy keyed pages are
 // answered by tap only.
 export function isVoiceEligible(entry: QuestionDeckEntry) {
-  return entry.action.kind === 'durable' && !!entry.questionId && !!producerOf(entry);
+  // A secret card takes no part in voice answers.
+  return entry.action.kind === 'durable' && !!entry.questionId && !!producerOf(entry) && !isSecretQuestion(entry.question);
 }
 
 function bindingItem(entry: QuestionDeckEntry, segment: VoiceAnswersItem['segment']): VoiceAnswersItem {

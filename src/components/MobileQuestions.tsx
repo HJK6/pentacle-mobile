@@ -24,7 +24,7 @@ import type { MachineName } from '../../constants/Colors';
 import ArcaneRingFrame from './ArcaneRingFrame';
 import Starfield from './Starfield';
 import QuestionLaterAction from './questions/QuestionLaterAction';
-import { serializeTypedAnswer, typedAnswered, typedCardOf } from './questions/typed/typedAnswer';
+import { isSecretQuestion, serializeTypedAnswer, typedAnswered, typedCardOf } from './questions/typed/typedAnswer';
 
 type ExtendedQuestion = (PentacleQuestion | PentacleQuestionItem) & {
   // The header as the agent wrote it, for what is sent back (Later); `header` is drawn in the device zone.
@@ -117,7 +117,7 @@ export function mobileQuestionItems(question: PentacleQuestion): MobileQuestionI
 }
 
 export function mobileQuestionAllowsCustom(question: MobileQuestionItem) {
-  return question.allow_custom === true && selectableMobileOptions(question).length > 0;
+  return question.allow_custom === true && selectableMobileOptions(question).length > 0 && !isSecretQuestion(question);
 }
 
 export function mobileQuestionIsFreeText(question: MobileQuestionItem) {
@@ -353,7 +353,7 @@ export function MobileQuestionOne({ entry, draft, accent, disabled, onChange, on
                 ) : null}
               </View>
             </Pressable>
-            {selected && !draft.customOpen && option.index === noteOptionIndex ? (
+            {selected && !draft.customOpen && option.index === noteOptionIndex && !isSecretQuestion(question) ? (
               <View testID={`${testPrefix}-selected-note-${option.index}`} style={styles.optionNoteRow}>
                 <Text style={[styles.noteGlyph, { color: accent }]}>⌁</Text>
                 <TextInput
@@ -562,7 +562,8 @@ export function QuestionOverlay<T>({ entries, activeIndex, flow, accent, machine
           <Pressable testID="question-cancel" onPress={onCancel} style={styles.secondaryButton}><Text style={styles.secondaryText}>Cancel</Text></Pressable>
           {entry.question.question_id && questionSnoozeSupported(entry.question) && !entry.locked
             ? <QuestionLaterAction key={entry.key} questionId={entry.question.question_id}
-              title={entry.question.asked_header || entry.question.header || title} accent={accent} disabled={submitting} /> : null}
+              title={entry.question.asked_header || entry.question.header || title} accent={accent} disabled={submitting}
+              offerOwnTime={!isSecretQuestion(entry.question)} /> : null}
           {onSkip && entry.question.question_id && !entry.locked ? <Pressable testID="question-skip" accessibilityRole="button" disabled={!!submitting} accessibilityState={{ disabled: !!submitting }} onPress={onSkip} style={styles.secondaryButton}><Text style={styles.secondaryText}>Skip</Text></Pressable> : null}
           {activeIndex > 0 ? (
             <Pressable testID="question-page-prev" onPress={() => onIndexChange(activeIndex - 1)} style={styles.secondaryButton}><Text style={styles.secondaryText}>Back</Text></Pressable>
@@ -635,7 +636,8 @@ export function QuestionCardSurface<T>({ entries, activeIndex, flow, accent, sub
       <View style={styles.cardActions}>
         {entry.question.question_id && questionSnoozeSupported(entry.question) && !entry.locked
           ? <QuestionLaterAction key={entry.key} questionId={entry.question.question_id}
-            title={entry.question.asked_header || entry.question.header || 'Question'} accent={accent} disabled={submitting} /> : null}
+            title={entry.question.asked_header || entry.question.header || 'Question'} accent={accent} disabled={submitting}
+            offerOwnTime={!isSecretQuestion(entry.question)} /> : null}
         {onSkip && entry.question.question_id && !entry.locked ? <Pressable testID="smart-question-skip" accessibilityRole="button" disabled={!!submitting} accessibilityState={{ disabled: !!submitting }} onPress={onSkip} style={styles.cardSkipButton}><Text style={styles.secondaryText}>Skip</Text></Pressable> : null}
         {multi ? (
           <Pressable
