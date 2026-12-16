@@ -470,16 +470,10 @@ test('finished goals start folded, open for inspection and can be hidden again',
   expect(view.queryByTestId(finished)).toBeNull();
 });
 test('a valid expected wait moves its item to Waiting beside the raw reason; a returned wait reads as review', async () => {
-  const fixture = readableLanesFixture('full');
-  const show = fixture.shows['sample-lane-4'];
-  const member = show.members.find(m => m.spec_id === 'spec_sample__flow_2')!;
+  // A seat attending the item would rank it In progress; the fixture's valid wait holds no seat.
+  const fixture = readableLanesFixture('wait');
+  const member = fixture.shows['sample-lane-4'].members.find(m => m.spec_id === 'spec_sample__flow_2')!;
   expect(member.status).toBe('blocked');
-  const until = '2027-01-08T19:00:00Z';
-  member.next_line = 'Compare wake counts.';
-  member.expected_wait = { state: 'waiting', until, reason: 'Thirty-day comparison.', by: 'the operator', registered_at: '2026-12-16T19:00:00Z' };
-  member.shipped = { report_id: 'release-fixture' };
-  // A seat attending the item would rank it In progress; a valid wait holds no seat.
-  delete member.lead_seat; member.seats = [];
   const view = setup('full', fixture);
   fireEvent.press(view.getByTestId('lane-row-sample-lane-4'));
   await act(async () => {});
@@ -494,7 +488,7 @@ test('a valid expected wait moves its item to Waiting beside the raw reason; a r
   expect(view.queryByTestId('spec-fact-review')).toBeNull();
   view.unmount();
 
-  member.expected_wait = { ...member.expected_wait, state: 'due' };
+  member.expected_wait = { ...member.expected_wait!, state: 'due' };
   const due = setup('full', fixture);
   fireEvent.press(due.getByTestId('lane-row-sample-lane-4'));
   await act(async () => {});

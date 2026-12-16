@@ -77,7 +77,17 @@ describe('screenshot harness fixtures', () => {
     expect(selectWorkLanes(state).some((lane) => lane.visible_chat.available === 'history')).toBe(true);
   });
 
-  it.each(['full', 'sparse', 'old', 'dot'])('readable %s fixture survives the production reducer', (variant) => {
+  it('readable wait fixture carries one valid wait through the production reducer', () => {
+    const lane = selectWorkLanes(seed('lanes:readable_wait')).find(item => item.lane_id === 'sample-lane-4')!;
+    expect(lane.waiting).toEqual({ items: 1, next_check: '2027-01-08T19:00:00Z', activity: lane.activity ?? null });
+    expect(lane.goal_waiting).toBe(0);
+    const show = parseWorkLaneShow(FIXTURES['lanes:readable_wait'].workLaneShows!['sample-lane-4'])!;
+    const member = show.members.find(item => item.spec_id === 'spec_sample__flow_2')!;
+    expect(member.expected_wait?.state).toBe('waiting');
+    expect(readableItemKind(member)).toBe('waiting');
+  });
+
+  it.each(['full', 'sparse', 'old', 'dot', 'wait'])('readable %s fixture survives the production reducer', (variant) => {
     const state = seed(`lanes:readable_${variant}`);
     const lanes = selectWorkLanes(state);
     expect(lanes).toHaveLength(13);
