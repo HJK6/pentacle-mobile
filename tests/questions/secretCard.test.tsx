@@ -447,15 +447,21 @@ describe('a save in flight holds its card until it settles (QA c2 A2-4)', () => 
     await press('questions-close');
     act(() => { questionCardStore.show(); });
     expect(field().props.value).toBe('');
-    type(OTHER);
-    for (const id of ['questions-skip', 'questions-secret-decline', 'questions-secret-save']) expect(disabled(id)).toBe(true);
+    // QA c3 C3-3: the field and the eye rest too until the first save settles.
+    expect(field().props.editable).toBe(false);
+    for (const id of ['questions-skip', 'questions-secret-decline', 'questions-secret-save', 'questions-secret-eye-token']) expect(disabled(id)).toBe(true);
     await press('questions-secret-save');
     await press('questions-skip');
     await press('questions-secret-decline');
+    await press('questions-secret-eye-token');
+    expect(field().props.secureTextEntry).toBe(true);
     expect(harness.actions.secretPut).toHaveBeenCalledTimes(1);
     expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
     await act(async () => { resolvePut({ ok: false, error_code: 'secret_disabled' }); await flush(); });
     expect(screen.queryByTestId('questions-secret-error')).toBeNull();
+    expect(field().props.editable).toBe(true);
+    expect(disabled('questions-secret-eye-token')).toBe(false);
+    type(OTHER);
     expect(field().props.value).toBe(OTHER);
     expect(disabled('questions-secret-save')).toBe(false);
     await press('questions-secret-save');

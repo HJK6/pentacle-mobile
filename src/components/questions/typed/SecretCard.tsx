@@ -42,8 +42,9 @@ export default function SecretCard({ secret, controls, declineLabel, accent, dis
       </View>
     );
   }
-  // While this card saves, its fields and the decline rest; a save left in flight from before holds the decline only.
-  const off = disabled || entry.saving;
+  // While a save of this question is in flight, from this card or one left or closed since, its fields, eyes
+  // and the decline rest.
+  const off = disabled || entry.saving || entry.held;
   return (
     <>
       {secret.fields.map((field) => (
@@ -61,7 +62,7 @@ export default function SecretCard({ secret, controls, declineLabel, accent, dis
         </View>
       </View>
       <View style={styles.chips}>
-        <Pressable testID={`${testPrefix}-secret-decline`} accessibilityRole="button" accessibilityState={{ disabled: off || entry.held }} disabled={off || entry.held}
+        <Pressable testID={`${testPrefix}-secret-decline`} accessibilityRole="button" accessibilityState={{ disabled: !!off }} disabled={off}
           onPress={onDecline} style={styles.chip}>
           <Text style={styles.chipText}>{declineLabel}</Text>
         </Pressable>

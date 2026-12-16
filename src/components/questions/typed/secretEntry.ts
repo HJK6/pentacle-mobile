@@ -122,11 +122,11 @@ export function useSecretEntry(key: string | null, questionId: string | null | u
   return {
     entry,
     setValue(id: string, value: string) {
-      if (entry.saving || entry.saved) return;
+      if (entry.saving || entry.held || entry.saved) return;
       update({ ...entry, values: new Map(entry.values).set(id, value) });
     },
     toggleShown(id: string) {
-      if (entry.saving || entry.saved) return;
+      if (entry.saving || entry.held || entry.saved) return;
       const shown = new Set(entry.shown);
       if (!shown.delete(id)) shown.add(id);
       update({ ...entry, shown });
