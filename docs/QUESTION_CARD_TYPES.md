@@ -86,7 +86,11 @@ the value is kept, 1 to 4 `/`-separated parts of `[a-z0-9][a-z0-9-]{0,39}`), `us
 `constructor`; `label` ≤ 40; `secret` true or false; optional `placeholder` ≤ 40; at least one secret field). It is
 single choice with exactly the one decline `{label: "I don’t have it", value: "none"}`, and no `input`,
 `recommended` or `design`. These lengths count characters, as the web reader and the daemon do; the other kinds'
-limits are unchanged. Same rules as `pentacle-chat-core/src/services/questionCard.ts` on pentacle.
+limits are unchanged. Same rules as `pentacle-chat-core/src/services/questionCard.ts` on pentacle. The name parts,
+`used_by`, and each field's `label` and `placeholder` may not begin or end with a whitespace, U+0085, U+2028, U+2029
+or U+FEFF character (one explicit set, the same on the phone, the web and the daemon). The card's other text (title,
+deadline, flag, blocks) is outside that rule, so a reader can differ on such a character there; a secret card one
+reader refuses is still drawn as a secret question that takes no typed answer, never as a plain one.
 
 - **Face.** `INPUT · SECRET`, the title, the body or blocks, one field per entry (with two, each labelled above),
   "Saved as" with the name in mono and "Used by", the decline as a chip, then Skip and Save with the lock. Save is
@@ -103,18 +107,19 @@ limits are unchanged. Same rules as `pentacle-chat-core/src/services/questionCar
   never written to the outbox or replayed, 90 s wait). It is never an answer: the daemon answers the card itself.
   While it is in flight Skip, the decline, the fields, the eye and the page arrows are inactive. The question id
   (only the id) is marked as saving until the reply comes (`secretSaves`), so after a page change, a close and
-  reopen, or on another surface, Skip, the decline, Later, Send and a second Save stay inactive until then.
-  Saved, the card reads "Saved" and "Saved as <name>" for at least 1.5 s and until the daemon's answer has taken it
-  off the deck, then the deck moves on (a deck it empties closes). The daemon answers before it replies, so the
-  deck holds the card's entry (no value) on its page when the answer comes first.
+  reopen, or on another surface, Skip, the decline, Later, Send, a second Save, the fields and the eye stay
+  inactive until then. Saved, the card reads "Saved" and "Saved as <name>" for at least 1.5 s and until the daemon's
+  answer has taken it off the deck, then the deck moves on (a deck it empties closes). The daemon answers before it
+  replies, so the deck holds the card's entry on its page when the answer comes first; the values and what is shown
+  are forgotten at that answer, and the receipt follows the reply.
   A refusal keeps the card and the values with fixed words per rule (the web's words); no reply, or a lost
   connection, reads "No reply came back, so it may or may not be saved…". A reply's or error's own text is never shown.
 - **Nothing kept.** The values live in the deck's `useSecretEntry` (a `Map`, and a `Set` for what is shown), never in
   the shared question draft, app storage, a log or analytics; they are forgotten on another page, on close, on
   Skip, on the decline, once saved, when the embedded card is hidden, when the screen is left (a chat, another
   tab) and when the app goes to the background. While the app is not in front a cover hides the card, so the
-  app switcher never pictures it. A reply that comes back after leaving is dropped; what waits for it holds only
-  the question id, the card's key and a value-free token. The phone's exposure map is in the build's evidence (`exposure-map.md`).
+  app switcher never pictures it. A reply that comes back after leaving, or after the deck is unmounted, is
+  dropped; what waits for it holds only the question id, the card's key and a value-free token. The phone's exposure map is in the build's evidence (`exposure-map.md`).
 - **Elsewhere.** Where a typed card is drawn as a plain question (Chats, unified, session screen, Later group), a
   secret card is its body and the decline only: no Custom field, no note, and Later offers its presets without
   "Something else". Voice answers leave it out (`isVoiceEligible`). A question marked input/secret whose card
