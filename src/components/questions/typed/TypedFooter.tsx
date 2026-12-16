@@ -4,6 +4,7 @@ import { Fonts, Tokens } from '../../../../constants/Colors';
 import { themedStyles } from '../../../../constants/themes';
 import type { MobileQuestionAnswer, MobileQuestionDraft, MobileQuestionItem } from '../../MobileQuestions';
 import { CheckIcon } from './TypedIcons';
+import { LockIcon } from './SecretCard';
 import { optionAnswer, primaryOption, typedCanSend, typedCardOf, typedFooter, typedOptions, serializeTypedAnswer } from './typedAnswer';
 
 export type TypedFooterProps = {
@@ -18,10 +19,12 @@ export type TypedFooterProps = {
   onSkip: () => void;
   onSend: (answer: MobileQuestionAnswer, kind?: 'approve' | 'feedback') => void;
   onChange: (draft: MobileQuestionDraft) => void;
+  // A secret entry card's Save: sends the values to the store, not an answer.
+  secret?: { canSave: boolean; saving: boolean; saved: boolean; onSave: () => void };
 };
 
 // The footer of a typed card. Send answers this card only; it is never a send-all.
-export default function TypedFooter({ question, draft, hasDraft, accent, sending, answered, canSkip, onSkip, onSend, onChange }: TypedFooterProps) {
+export default function TypedFooter({ question, draft, hasDraft, accent, sending, answered, canSkip, onSkip, onSend, onChange, secret }: TypedFooterProps) {
   const card = typedCardOf(question)!;
   const footer = typedFooter(card, draft);
   const options = typedOptions(question);
@@ -34,6 +37,21 @@ export default function TypedFooter({ question, draft, hasDraft, accent, sending
       <Text style={styles.secondaryText}>Skip</Text>
     </Pressable>
   ) : null;
+
+  if (secret) {
+    if (secret.saved) return null;
+    const ready = secret.canSave && !sending;
+    return (
+      <View testID="questions-typed-footer" style={styles.row}>
+        {skip}
+        <Pressable testID="questions-secret-save" accessibilityRole="button" accessibilityState={{ disabled: !ready }} disabled={!ready}
+          onPress={secret.onSave} style={[ready ? primaryStyle : styles.disabledPrimary, styles.withIcon, secret.saving && styles.off]}>
+          <LockIcon color={ready ? Tokens.palette.onAccent : Tokens.palette.muted} size={15} />
+          <Text style={ready ? primaryText : styles.disabledText}>{secret.saving ? 'Saving' : 'Save'}</Text>
+        </Pressable>
+      </View>
+    );
+  }
 
   if (footer.variant === 'routine') {
     const [first, second] = options;

@@ -45,6 +45,7 @@ import TypedCardBody from './typed/TypedCardBody';
 import TypedFooter from './typed/TypedFooter';
 import { KindIcon } from './typed/TypedIcons';
 import { typedCardOf } from './typed/typedAnswer';
+import { secretCardOf, secretValues, useSecretEntry } from './typed/secretEntry';
 import type { LaterState } from './typed/LaterChips';
 import { designDashboardHref } from '../../features/dashboards/designEmbed';
 
@@ -153,6 +154,18 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   const index = found >= 0 ? found : Math.min(lastIndexRef.current, Math.max(0, deck.length - 1));
   lastIndexRef.current = index;
   const current: QuestionDeckEntry | undefined = deck[index];
+  // What is typed on a secret card on screen lives in this entry only; another page or a closed card forgets it.
+  const currentSecret = current ? secretCardOf(typedCardOf(current.question)) : null;
+  const secret = useSecretEntry(currentSecret ? current!.key : null, !embedded || visibility.shown);
+  const secretSaving = !!currentSecret && secret.entry.saving;
+  // Once saved, the daemon answers the card and it leaves the deck; the deck it emptied closes, as a send does.
+  const savedKey = useRef<string | null>(null);
+  if (currentSecret && secret.entry.saved) savedKey.current = current!.key;
+  useEffect(() => {
+    if (!savedKey.current || liveDeck.some((entry) => entry.key === savedKey.current)) return;
+    savedKey.current = null;
+    if (liveDeck.length === 0) close();
+  }, [liveDeck]); // eslint-disable-line react-hooks/exhaustive-deps
   useVoiceSurface({ page_id: 'questions', title: 'Questions', ...(current?.questionId ? { question_id: current.questionId } : {}) }, isFocused && !embedded, { priority: 1, bottom: current ? footerClearance ?? 112 + insets.bottom : Math.max(insets.bottom, 14) + 10, top: Math.max(insets.top, 12) + 80 });
 
   useEffect(() => {
@@ -406,7 +419,8 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
       onDiscard={() => { void voice.confirmDiscard(); }}
     />
   ) : null;
-  const voiceAccessory = embedded ? null : <HeaderVoiceMic testID="questions-voice-mic" />;
+  // A secret card takes no part in voice: no mic on it.
+  const voiceAccessory = embedded || currentSecret ? null : <HeaderVoiceMic testID="questions-voice-mic" />;
 
   const closeButton = (
     <Pressable
@@ -471,7 +485,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
               {typedCard?.kind === 'review' && typedCard.design ? `${sourceText} · ${typedCard.design.label}` : sourceText}
             </Text>
             {/* A typed card keeps its whole kind line: the mic moves down beside the source. */}
-            {typedCard ? <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View> : null}
+            {typedCard && !currentSecret ? <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View> : null}
           </View>
         </View>
         {embedded || current.isAssistant ? null : (
@@ -503,7 +517,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
                 draft={flow.draftFor(current.key)}
                 hasDraft={flow.hasDraft(current.key)}
                 accent={accent}
-                disabled={current.locked || sending || laterBusy}
+                disabled={current.locked || sending || laterBusy || secretSaving}
                 onChange={(draft) => flow.setDraft(current.key, draft)}
                 onInputFocus={() => requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }))}
                 onSendAnswer={(answer) => { void sendTyped(answer); }}
@@ -518,6 +532,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
                   queued: reviewAnswered?.key === current.key && !!reviewAnswered.queued,
                   result: reviewAnswered?.key !== current.key ? null : reviewAnswered.phase === 'sending' ? 'sending' : reviewAnswered.kind === 'approve' ? 'approved' : 'feedback',
                 }}
+                secret={currentSecret ? secret : undefined}
                 testPrefix="questions"
               />
             ) : (
@@ -550,13 +565,13 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
           <>
             {total > 1 ? (
               <View style={styles.typedNav}>
-                <Pressable testID="questions-back" accessibilityRole="button" accessibilityLabel="Back" disabled={index === 0}
-                  onPress={() => setPageKey(deck[index - 1].key)} style={[styles.typedNavButton, index === 0 && styles.sending]}>
+                <Pressable testID="questions-back" accessibilityRole="button" accessibilityLabel="Back" accessibilityState={{ disabled: index === 0 || secretSaving }}
+                  disabled={index === 0 || secretSaving} onPress={() => setPageKey(deck[index - 1].key)} style={[styles.typedNavButton, (index === 0 || secretSaving) && styles.sending]}>
                   <Chevron color={accent} flip />
                 </Pressable>
                 <Text testID="questions-typed-position" style={styles.typedPosition}>{`${index + 1} / ${total}`}</Text>
-                <Pressable testID="questions-next" accessibilityRole="button" accessibilityLabel="Next" disabled={isLast}
-                  onPress={() => setPageKey(deck[index + 1].key)} style={[styles.typedNavButton, isLast && styles.sending]}>
+                <Pressable testID="questions-next" accessibilityRole="button" accessibilityLabel="Next" accessibilityState={{ disabled: isLast || secretSaving }}
+                  disabled={isLast || secretSaving} onPress={() => setPageKey(deck[index + 1].key)} style={[styles.typedNavButton, (isLast || secretSaving) && styles.sending]}>
                   <Chevron color={accent} />
                 </Pressable>
               </View>
@@ -566,12 +581,18 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
               draft={flow.draftFor(current.key)}
               hasDraft={flow.hasDraft(current.key)}
               accent={accent}
-              sending={sending || laterBusy}
+              sending={sending || laterBusy || secretSaving}
               answered={reviewAnswered?.key === current.key}
               canSkip={!!current.questionId && !current.locked && current.action.kind === 'durable'}
-              onSkip={() => { void submit(true); }}
+              onSkip={() => { if (currentSecret) secret.forget(); void submit(true); }}
               onSend={(answer, kind) => { void sendTyped(answer, kind); }}
               onChange={(draft) => flow.setDraft(current.key, draft)}
+              secret={currentSecret ? {
+                canSave: !current.locked && !!current.questionId && secretValues(currentSecret.secret, secret.entry.values) !== null,
+                saving: secret.entry.saving,
+                saved: secret.entry.saved,
+                onSave: () => { if (current.questionId && !sending) void secret.save(currentSecret.secret, current.questionId, actions.secretPut); },
+              } : undefined}
             />
           </>
         ) : (

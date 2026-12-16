@@ -1,0 +1,242 @@
+import React from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import QuestionDeckCard from '../../src/components/questions/QuestionDeckCard';
+import { questionCardStore } from '../../src/components/questions/questionCardStore';
+import { act, deckOf, fireEvent, fixtureCard, flush, harness, inOrder, joined, notify, press, render, resetHarness, screen } from './typedHarness';
+import { clone } from './typedFixture';
+import secrets from '../fixtures/secret_card_v1.json';
+
+// The secret entry card on the phone (spec_pentacle__secure_input_question_card_2026_12 items 13 to 18;
+// stills qtypes-secret and qtypes-secret-shown). Every value here is invented.
+
+jest.mock('expo-constants', () => require('../helpers/stubs/expoConstants.cjs'));
+jest.mock('expo-router', () => ({ useRouter: () => require('./typedHarness').harness.router }));
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
+jest.mock('../../src/services/chatOpenNavigation', () => ({ performChatOpenNavigation: jest.fn() }));
+jest.mock('../../src/services/voicePresentation', () => ({ useVoiceSurface: jest.fn() }));
+jest.mock('../../src/components/voice/HeaderVoiceMic', () => ({ __esModule: true, default: () => null }));
+jest.mock('expo-clipboard', () => ({ getStringAsync: jest.fn(async () => 'clipboard-text') }));
+jest.mock('../../src/services/pentacleStream', () => {
+  const h = () => require('./typedHarness').harness;
+  return {
+    ...jest.requireActual('../../src/services/pentacleStream'),
+    fetchBlobBase64: (...args: unknown[]) => h().blobs(...args),
+    usePentacleStreamActions: () => h().actions,
+    usePentacleStreamSelector: (selector: (state: any) => unknown) => {
+      const ReactActual = require('react');
+      const [, update] = ReactActual.useReducer((n: number) => n + 1, 0);
+      ReactActual.useEffect(() => { h().listeners.add(update); return () => { h().listeners.delete(update); }; }, []);
+      return selector(h().state);
+    },
+    usePentacleStreamSelectorWhen: (_enabled: boolean, selector: (state: any) => unknown) => selector(h().state),
+  };
+});
+
+const VALUE = 'example-value-1';
+const OTHER = 'example-value-2';
+const secretSource = (id = 'secret') => clone((secrets.cards as any[]).find((card) => card.id === id));
+let resolvePut: (reply: unknown) => void = () => undefined;
+let rejectPut: (error: unknown) => void = () => undefined;
+
+beforeEach(() => {
+  resetHarness();
+  harness.actions.secretPut = jest.fn(() => new Promise((resolve, reject) => { resolvePut = resolve; rejectPut = reject; }));
+});
+afterEach(() => { delete (globalThis as any).__PENTACLE_EXPO_CONFIG__; jest.restoreAllMocks(); });
+
+const open = (...ids: string[]) => {
+  deckOf(ids.map((id) => (id.startsWith('secret') ? secretSource(id) : fixtureCard(id))));
+  return render(<QuestionDeckCard embedded />);
+};
+const field = (id = 'token') => screen.getByTestId(`questions-secret-${id}`);
+const type = (value: string, id = 'token') => act(() => { fireEvent.changeText(field(id), value); });
+const disabled = (id: string) => screen.getByTestId(id).props.accessibilityState?.disabled === true;
+// Everything the rendered tree holds: text, values and props.
+const tree = () => JSON.stringify(screen.toJSON());
+// The daemon answers the card itself once the store write is done: the question leaves the deck.
+const answeredByDaemon = () => act(() => { harness.state = { ...harness.state, notifications: [] }; notify(); });
+
+describe('secret card face', () => {
+  it('shows its parts in the order of qtypes-secret', () => {
+    open('secret');
+    inOrder(['INPUT · SECRET', 'Cloudflare: please enter the DNS API token', 'The agent needs the Cloudflare API token',
+      'Paste the token', 'Saved as', 'cloudflare/api-token', 'Used by', 'DNS updates for example.org', 'I don’t have it', 'Skip', 'Save']);
+  });
+  it('has no free text field, no Paste button, no mic and no Later', () => {
+    open('secret');
+    for (const id of ['questions-own', 'questions-input', 'questions-code', 'questions-paste', 'questions-header-accessory', 'questions-later-hour'])
+      expect(screen.queryByTestId(id)).toBeNull();
+    expect(joined()).not.toMatch(/PASTE|Something else|In 1 hour/);
+  });
+  it('hides a secret field with secure text entry and keeps it out of keyboard learning and autofill', () => {
+    open('secret');
+    expect(field().props).toMatchObject({ secureTextEntry: true, autoCorrect: false, autoCapitalize: 'none', spellCheck: false,
+      autoComplete: 'off', textContentType: 'none', importantForAutofill: 'no', multiline: false });
+  });
+  it('shows and hides the value with the eye, keeping it, and a shown value wraps', () => {
+    open('secret');
+    type(VALUE);
+    fireEvent.press(screen.getByTestId('questions-secret-eye-token'));
+    expect(field().props).toMatchObject({ secureTextEntry: false, multiline: true, value: VALUE });
+    expect(screen.getByTestId('questions-secret-eye-token').props.accessibilityState).toMatchObject({ checked: true });
+    fireEvent.press(screen.getByTestId('questions-secret-eye-token'));
+    expect(field().props).toMatchObject({ secureTextEntry: true, multiline: false, value: VALUE });
+  });
+  it('draws two fields with their labels, the plain one as an ordinary one-line field', () => {
+    open('secret-login');
+    inOrder(['User name', 'Password', 'Saved as', 'portal/bids']);
+    expect(field('user').props).toMatchObject({ secureTextEntry: false, multiline: false, autoCorrect: false });
+    expect(screen.queryByTestId('questions-secret-eye-user')).toBeNull();
+    expect(field('password').props.secureTextEntry).toBe(true);
+    expect(screen.getByTestId('questions-secret-eye-password')).toBeTruthy();
+  });
+  it('enables Save only once every field has a value', () => {
+    open('secret-login');
+    expect(disabled('questions-secret-save')).toBe(true);
+    type('example-user', 'user');
+    expect(disabled('questions-secret-save')).toBe(true);
+    type('   ', 'password');
+    expect(disabled('questions-secret-save')).toBe(true);
+    type(VALUE, 'password');
+    expect(disabled('questions-secret-save')).toBe(false);
+  });
+});
+
+describe('saving', () => {
+  it('sends secret.put with the values, never an answer', async () => {
+    open('secret');
+    type(VALUE);
+    await press('questions-secret-save');
+    expect(harness.actions.secretPut).toHaveBeenCalledTimes(1);
+    const [args] = harness.actions.secretPut.mock.calls[0] as any[];
+    expect(args).toEqual({ question_id: 'q-secret', values: { token: VALUE } });
+    expect(Object.getPrototypeOf(args.values)).toBeNull();
+    expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
+    expect(harness.actions.beginOptimisticQuestionAnswer).not.toHaveBeenCalled();
+  });
+  it('makes Skip, the decline, Save, the fields and the page arrows inactive while saving', async () => {
+    open('secret', 'check');
+    type(VALUE);
+    await press('questions-secret-save');
+    for (const id of ['questions-skip', 'questions-secret-decline', 'questions-secret-save', 'questions-secret-eye-token', 'questions-next'])
+      expect(disabled(id)).toBe(true);
+    expect(field().props.editable).toBe(false);
+    expect(joined()).toContain('Saving');
+    await press('questions-skip');
+    await press('questions-secret-decline');
+    await press('questions-secret-save');
+    expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
+    expect(harness.actions.secretPut).toHaveBeenCalledTimes(1);
+  });
+  it('shows "Saved" and "Saved as <name>" and no value, then moves on when the daemon answers', async () => {
+    open('secret', 'check');
+    type(VALUE);
+    await press('questions-secret-save');
+    await act(async () => { resolvePut({ ok: true }); await flush(); });
+    expect(joined()).toContain('Saved');
+    expect(joined()).toContain('Saved as cloudflare/api-token');
+    expect(tree()).not.toContain(VALUE);
+    expect(screen.queryByTestId('questions-secret-token')).toBeNull();
+    act(() => {
+      harness.state = { ...harness.state, notifications: harness.state.notifications.filter((n: any) => n.question.question_id !== 'q-secret') };
+      notify();
+    });
+    expect(joined()).toContain('Did the daemon-health test push reach your phone?');
+  });
+  it('closes when the saved card was the last one', async () => {
+    open('secret');
+    type(VALUE);
+    await press('questions-secret-save');
+    await act(async () => { resolvePut({ ok: true }); await flush(); });
+    answeredByDaemon();
+    expect(questionCardStore.getSnapshot().shown).toBe(false);
+  });
+  it.each([
+    ['secret_question_closed', 'This card is no longer open.'],
+    ['secret_disabled', 'Secret cards are not turned on yet.'],
+    ['secret_write_failed', 'The secret store did not take it. Nothing was saved; try again.'],
+    ['secret_unknown_rule', 'No reply came back, so it may or may not be saved. If the card stays open, try again.'],
+  ])('a refusal (%s) keeps the card and the values, with fixed words', async (code, words) => {
+    open('secret');
+    type(VALUE);
+    await press('questions-secret-save');
+    await act(async () => { resolvePut({ ok: false, error_code: code, error: code, message: 'words from the daemon' }); await flush(); });
+    expect(screen.getByTestId('questions-secret-error').props.children).toBe(words);
+    expect(joined()).not.toContain('words from the daemon');
+    expect(field().props.value).toBe(VALUE);
+    expect(disabled('questions-secret-save')).toBe(false);
+    expect(disabled('questions-skip')).toBe(false);
+  });
+  it('no reply or a lost connection keeps the values and never shows the error’s own text', async () => {
+    open('secret');
+    type(VALUE);
+    await press('questions-secret-save');
+    await act(async () => { rejectPut(new Error('Pentacle stream is not connected')); await flush(); });
+    expect(screen.getByTestId('questions-secret-error').props.children)
+      .toBe('No reply came back, so it may or may not be saved. If the card stays open, try again.');
+    expect(joined()).not.toContain('not connected');
+    expect(field().props.value).toBe(VALUE);
+  });
+});
+
+describe('declining and skipping', () => {
+  it('"I don’t have it" answers with the decline at once and sends no value', async () => {
+    open('secret');
+    type(VALUE);
+    await press('questions-secret-decline');
+    expect(harness.actions.answerPrompt.mock.calls.map(([args]) => args)).toEqual([{ questionId: 'q-secret', selections: ['none'] }]);
+    expect(JSON.stringify(harness.actions.answerPrompt.mock.calls)).not.toContain(VALUE);
+    expect(harness.actions.secretPut).not.toHaveBeenCalled();
+  });
+  it('Skip sends the shared skip text and no value', async () => {
+    open('secret');
+    type(VALUE);
+    await press('questions-skip');
+    const calls = harness.actions.answerPrompt.mock.calls.map(([args]) => args);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].questionId).toBe('q-secret');
+    expect(JSON.stringify(calls)).not.toContain(VALUE);
+  });
+});
+
+describe('nothing is kept', () => {
+  it('never writes a value to the shared draft or app storage', async () => {
+    const setItem = jest.spyOn(AsyncStorage, 'setItem');
+    open('secret-login');
+    type('example-user', 'user');
+    type(VALUE, 'password');
+    fireEvent.press(screen.getByTestId('questions-secret-eye-password'));
+    expect(JSON.stringify(questionCardStore.field('drafts', {}))).not.toMatch(/example-user|example-value/);
+    expect(JSON.stringify(harness.state)).not.toMatch(/example-user|example-value/);
+    await act(async () => { await flush(); });
+    expect(JSON.stringify(setItem.mock.calls)).not.toMatch(/example-user|example-value/);
+  });
+  it('clears the values when the card is left and come back to', () => {
+    open('secret', 'check');
+    type(VALUE);
+    fireEvent.press(screen.getByTestId('questions-secret-eye-token'));
+    fireEvent.press(screen.getByTestId('questions-next'));
+    fireEvent.press(screen.getByTestId('questions-back'));
+    expect(field().props.value).toBe('');
+    expect(field().props.secureTextEntry).toBe(true);
+    expect(tree()).not.toContain(VALUE);
+  });
+  it('clears the values when the card is closed and opened again', () => {
+    open('secret');
+    type(VALUE);
+    fireEvent.press(screen.getByTestId('questions-close'));
+    act(() => { questionCardStore.show(); });
+    expect(field().props.value).toBe('');
+  });
+  it('clears the values on a refusal followed by leaving, and ignores a reply that comes after leaving', async () => {
+    open('secret', 'check');
+    type(VALUE);
+    await press('questions-secret-save');
+    await act(async () => { rejectPut(new Error('x')); await flush(); });
+    fireEvent.press(screen.getByTestId('questions-next'));
+    fireEvent.press(screen.getByTestId('questions-back'));
+    expect(field().props.value).toBe('');
+    expect(screen.queryByTestId('questions-secret-error')).toBeNull();
+  });
+});
