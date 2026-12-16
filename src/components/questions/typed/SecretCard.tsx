@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { Fonts, Tokens } from '../../../../constants/Colors';
 import { themedStyles } from '../../../../constants/themes';
@@ -84,6 +84,20 @@ function SecretField({ field, labelled, controls, accent, disabled, onFocus, tes
   const focused = useRef(false);
   const cursor = useRef<{ start: number; end: number } | null>(null);
   const toggled = useRef(false);
+  // iOS empties a secure field on the first edit after it gets the focus, reporting only what was typed
+  // (nothing for delete). That edit is applied to the end of the kept value instead.
+  const refocused = useRef(false);
+  const change = (text: string) => {
+    // An edit that kept the value (no clearing happened) is taken as it is.
+    const kept = text.startsWith(value) || value.startsWith(text) && text.length === value.length - 1;
+    if (refocused.current && value !== '' && !kept) {
+      refocused.current = false;
+      controls.setValue(field.id, text === '' ? value.slice(0, -1) : value + text);
+      return;
+    }
+    refocused.current = false;
+    controls.setValue(field.id, text);
+  };
   useEffect(() => {
     if (!toggled.current) return;
     toggled.current = false;
@@ -102,8 +116,8 @@ function SecretField({ field, labelled, controls, accent, disabled, onFocus, tes
           testID={`${testPrefix}-secret-${field.id}`}
           accessibilityLabel={field.label}
           value={value}
-          onChangeText={(text) => controls.setValue(field.id, text)}
-          onFocus={() => { focused.current = true; onFocus?.(); }}
+          onChangeText={change}
+          onFocus={() => { focused.current = true; refocused.current = Platform.OS === 'ios' && !shown; onFocus?.(); }}
           onBlur={() => { if (!toggled.current) focused.current = false; }}
           onSelectionChange={(event) => { cursor.current = event.nativeEvent.selection; }}
           placeholder={field.placeholder ?? ''}

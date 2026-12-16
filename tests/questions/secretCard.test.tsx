@@ -94,6 +94,27 @@ describe('secret card face', () => {
     fireEvent.press(screen.getByTestId('questions-secret-eye-token'));
     expect(field().props).toMatchObject({ secureTextEntry: true, multiline: false, value: VALUE });
   });
+  // iOS empties a secure field on the first edit after it gets the focus back, and reports only the new
+  // character (or nothing, for delete): the value is kept and the edit applied to its end instead.
+  it('keeps a hidden value when it is typed into again after the focus comes back', () => {
+    open('secret');
+    type(VALUE);
+    act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
+    type('X');
+    expect(field().props.value).toBe(`${VALUE}X`);
+    type(`${VALUE}XY`);
+    expect(field().props.value).toBe(`${VALUE}XY`);
+    act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
+    type('');
+    expect(field().props.value).toBe(`${VALUE}X`);
+    // A keyboard that does not empty the field sends the whole value: taken as it is.
+    act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
+    type(`${VALUE}XZ`);
+    expect(field().props.value).toBe(`${VALUE}XZ`);
+    act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
+    type(`${VALUE}X`);
+    expect(field().props.value).toBe(`${VALUE}X`);
+  });
   it('draws two fields with their labels, the plain one as an ordinary one-line field', () => {
     open('secret-login');
     inOrder(['User name', 'Password', 'Saved as', 'portal/bids']);
