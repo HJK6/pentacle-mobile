@@ -12,7 +12,8 @@ import { applyNotificationFrame } from 'pentacle-chat-core';
 
 jest.mock('expo-constants', () => require('../helpers/stubs/expoConstants.cjs'));
 jest.mock('expo-router', () => ({ useRouter: () => require('./typedHarness').harness.router }));
-jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+let mockFocused = true;
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 jest.mock('../../src/services/chatOpenNavigation', () => ({ performChatOpenNavigation: jest.fn() }));
 jest.mock('../../src/services/voicePresentation', () => ({ useVoiceSurface: jest.fn() }));
@@ -42,6 +43,7 @@ let rejectPut: (error: unknown) => void = () => undefined;
 
 beforeEach(() => {
   resetHarness();
+  mockFocused = true;
   harness.actions.secretPut = jest.fn(() => new Promise((resolve, reject) => { resolvePut = resolve; rejectPut = reject; }));
 });
 afterEach(() => { delete (globalThis as any).__PENTACLE_EXPO_CONFIG__; jest.restoreAllMocks(); });
@@ -277,6 +279,78 @@ describe('the "Saved" receipt, whichever comes first: the daemon\u2019s answer o
     await act(async () => { resolvePut({ ok: false, error_code: 'secret_question_closed' }); await flush(); });
     expect(screen.queryByTestId('questions-secret-token')).toBeNull();
     expect(joined()).toContain('Did the daemon-health test push reach your phone?');
+  });
+});
+
+// QA cycle 2, A2-2: what is typed (and shown) goes when the screen is left or the app goes to the background,
+// and the app switcher never sees the card.
+describe('leaving the screen or the app forgets the values (QA c2 A2-2)', () => {
+  const { AppState } = require('react-native');
+  const overlay = () => { deckOf([secretSource()]); return render(<QuestionDeckCard />); };
+  const away = (view: ReturnType<typeof render>) => { mockFocused = false; view.rerender(<QuestionDeckCard />); mockFocused = true; view.rerender(<QuestionDeckCard />); };
+  const app = (state: string) => act(async () => {
+    for (const [type, handle] of AppState.addEventListener.mock.calls) if (type === 'change') handle(state);
+    await flush();
+  });
+  beforeEach(() => { AppState.currentState = 'active'; AppState.addEventListener.mockClear(); });
+  it('forgets the values and the shown state when the overlay is left for a chat and come back to', async () => {
+    const view = overlay();
+    type(VALUE);
+    await press('questions-secret-eye-token');
+    await press('questions-see-chat');
+    away(view);
+    expect(field().props.value).toBe('');
+    expect(field().props.secureTextEntry).toBe(true);
+    expect(tree()).not.toContain(VALUE);
+  });
+  it('drops a refusal that comes after the overlay was left', async () => {
+    const view = overlay();
+    type(VALUE);
+    await press('questions-secret-save');
+    mockFocused = false;
+    view.rerender(<QuestionDeckCard />);
+    await act(async () => { resolvePut({ ok: false, error_code: 'secret_disabled' }); await flush(); });
+    mockFocused = true;
+    view.rerender(<QuestionDeckCard />);
+    expect(field().props.value).toBe('');
+    expect(screen.queryByTestId('questions-secret-error')).toBeNull();
+  });
+  it('covers the card while the app is not in front, and forgets the values once it is in the background', async () => {
+    open('secret');
+    type(VALUE);
+    await press('questions-secret-eye-token');
+    expect(screen.queryByTestId('questions-secret-mask')).toBeNull();
+    await app('inactive');
+    expect(screen.getByTestId('questions-secret-mask')).toBeTruthy();
+    await app('active');
+    expect(screen.queryByTestId('questions-secret-mask')).toBeNull();
+    expect(field().props.value).toBe(VALUE);
+    await app('inactive');
+    await app('background');
+    expect(tree()).not.toContain(VALUE);
+    await app('active');
+    expect(screen.queryByTestId('questions-secret-mask')).toBeNull();
+    expect(field().props.value).toBe('');
+    expect(field().props.secureTextEntry).toBe(true);
+  });
+  it('drops a reply that comes after the app went to the background', async () => {
+    open('secret');
+    type(VALUE);
+    await press('questions-secret-save');
+    await app('background');
+    await act(async () => { resolvePut({ ok: false, error_code: 'secret_disabled' }); await flush(); });
+    await app('active');
+    expect(screen.queryByTestId('questions-secret-error')).toBeNull();
+    expect(field().props.value).toBe('');
+  });
+  it('keeps no value in the card once the save is sent', async () => {
+    open('secret');
+    type(VALUE);
+    await press('questions-secret-save');
+    await press('questions-close');
+    expect(tree()).not.toContain(VALUE);
+    act(() => { questionCardStore.show(); });
+    expect(tree()).not.toContain(VALUE);
   });
 });
 

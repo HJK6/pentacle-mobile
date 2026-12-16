@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { AppState, type AppStateStatus } from 'react-native';
 import type { PentacleQuestionCardSecret, ReadQuestionCard } from '../../../services/typedQuestionCard';
 
 // What is typed on a secret entry card (spec_pentacle__secure_input_question_card_2026_12 items 14 to 16).
@@ -70,7 +71,37 @@ export function useSecretSaving(...questionIds: (string | null | undefined)[]) {
   return questionIds.some(secretSaves.has);
 }
 
+// The app's state, for the card on screen: covered while not in front (the app switcher's picture),
+// forgotten once in the background.
+export function useAppState(): AppStateStatus {
+  const [state, setState] = useState<AppStateStatus>(() => AppState.currentState ?? 'active');
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', setState);
+    return () => sub?.remove?.();
+  }, []);
+  return state;
+}
+
 const empty = (key: string | null): SecretEntry => ({ key, values: new Map(), shown: new Set(), saving: false, held: false, error: '', saved: false });
+
+type SecretReply = Awaited<ReturnType<SecretPut>>;
+// Sends the values once. The send is all that sees them: nothing waiting on the reply holds them.
+function sendValues(put: SecretPut, questionId: string, values: Record<string, string>): Promise<SecretReply> {
+  try { return put({ question_id: questionId, values }).catch(() => null); } catch { return Promise.resolve(null); }
+}
+// What a reply does to the card that sent it. Made outside the card's render, so it holds only the question
+// id, the card's key and the save's value-free token; a reply to a card since left or forgotten does nothing.
+function onReply(questionId: string, key: string | null, mine: object, pending: { current: object | null },
+  live: { current: SecretEntry }, set: (next: SecretEntry) => void) {
+  return (reply: SecretReply) => {
+    secretSaves.end(questionId);
+    if (pending.current !== mine) return;
+    pending.current = null;
+    const next = reply?.ok === true ? { ...empty(key), saved: true } : { ...live.current, saving: false, error: secretErrorWords(reply?.error_code) };
+    live.current = next;
+    set(next);
+  };
+}
 
 // The entry of the secret card on screen. `key` is that card's deck key (null when none is shown);
 // a new key or `open` false forgets what was typed, and a reply that comes back after that is dropped.
@@ -100,7 +131,7 @@ export function useSecretEntry(key: string | null, questionId: string | null | u
     forget() { pending.current = null; update(empty(key)); },
     // Save: the values go to the store with secret.put, never as an answer. The daemon answers the card
     // itself once every value is written; a refusal keeps the card and its values.
-    async save(secret: PentacleQuestionCardSecret, questionId: string, put: SecretPut) {
+    save(secret: PentacleQuestionCardSecret, questionId: string, put: SecretPut) {
       if (entry.saving || entry.saved || secretSaves.has(questionId)) return;
       const values = secretValues(secret, entry.values);
       if (!values) return;
@@ -108,12 +139,7 @@ export function useSecretEntry(key: string | null, questionId: string | null | u
       pending.current = mine;
       secretSaves.begin(questionId);
       update({ ...entry, saving: true, error: '' });
-      let reply: Awaited<ReturnType<SecretPut>> = null;
-      try { reply = await put({ question_id: questionId, values }); } catch { reply = null; } finally { secretSaves.end(questionId); }
-      if (pending.current !== mine) return;
-      pending.current = null;
-      if (reply?.ok !== true) { update({ ...live.current, saving: false, error: secretErrorWords(reply?.error_code) }); return; }
-      update({ ...empty(key), saved: true });
+      void sendValues(put, questionId, values).then(onReply(questionId, key, mine, pending, live, setState));
     },
   };
 }

@@ -45,7 +45,7 @@ import TypedCardBody from './typed/TypedCardBody';
 import TypedFooter from './typed/TypedFooter';
 import { KindIcon } from './typed/TypedIcons';
 import { isSecretQuestion, typedCardOf } from './typed/typedAnswer';
-import { secretCardOf, secretValues, useSecretEntry } from './typed/secretEntry';
+import { secretCardOf, secretValues, useAppState, useSecretEntry } from './typed/secretEntry';
 import type { LaterState } from './typed/LaterChips';
 import { designDashboardHref } from '../../features/dashboards/designEmbed';
 
@@ -161,7 +161,10 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   const current: QuestionDeckEntry | undefined = deck[index];
   // What is typed on a secret card on screen lives in this entry only; another page or a closed card forgets it.
   const currentSecret = current ? secretCardOf(typedCardOf(current.question)) : null;
-  const secret = useSecretEntry(currentSecret ? current!.key : null, current?.questionId, !embedded || visibility.shown);
+  // Leaving the screen (a chat, another tab) or the app going to the background forgets it too.
+  const appState = useAppState();
+  const secret = useSecretEntry(currentSecret ? current!.key : null, current?.questionId,
+    (!embedded || visibility.shown) && isFocused && appState !== 'background');
   // A save of this question still in flight, even from before a page change or a close, holds its answers.
   const secretSaving = !!currentSecret && (secret.entry.saving || secret.entry.held);
   // The held card goes when its save is refused or left, or once its receipt has shown for a moment and the
@@ -681,11 +684,14 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
           </View>
         )}
       </View>
+      {/* The app switcher's picture of a secret card is this cover, never the card. */}
+      {currentSecret && appState !== 'active' ? <View testID="questions-secret-mask" style={styles.secretMask} /> : null}
     </Animated.View>
   );
 }
 
 const styles = themedStyles(() => ({
+  secretMask: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 10, backgroundColor: Tokens.palette.ink },
   card: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4, overflow: 'hidden' },
   cardBody: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },
   cardScroll: { maxHeight: 330 },
