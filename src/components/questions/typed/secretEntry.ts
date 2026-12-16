@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { PentacleQuestionCardSecret, ReadQuestionCard } from '../../../services/typedQuestionCard';
 
 // What is typed on a secret entry card (spec_pentacle__secure_input_question_card_2026_12 items 14 to 16).
@@ -10,7 +10,10 @@ export type SecretEntry = {
   key: string | null;
   values: ReadonlyMap<string, string>;
   shown: ReadonlySet<string>;
+  // This card's own save is in flight.
   saving: boolean;
+  // A save of this question is in flight, from this card or one left or closed since.
+  held: boolean;
   error: string;
   saved: boolean;
 };
@@ -46,17 +49,41 @@ export function secretValues(secret: PentacleQuestionCardSecret, values: Readonl
   return out;
 }
 
-const empty = (key: string | null): SecretEntry => ({ key, values: new Map(), shown: new Set(), saving: false, error: '', saved: false });
+// The question ids whose secret.put has not settled: ids only, no value. Kept outside any card, so a page
+// change, a closed and reopened deck or another surface cannot start a second save or answer the question
+// (Skip, the decline, Later) while one is in flight.
+const busy = new Set<string>();
+const listeners = new Set<() => void>();
+let version = 0;
+const changed = () => { version += 1; listeners.forEach((listener) => listener()); };
+export const secretSaves = {
+  has: (questionId: string | null | undefined) => !!questionId && busy.has(questionId),
+  begin(questionId: string) { busy.add(questionId); changed(); },
+  end(questionId: string) { if (busy.delete(questionId)) changed(); },
+  reset() { if (busy.size) { busy.clear(); changed(); } },
+  subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+};
+const savesVersion = () => version;
+// Whether any of these questions has a save in flight.
+export function useSecretSaving(...questionIds: (string | null | undefined)[]) {
+  useSyncExternalStore(secretSaves.subscribe, savesVersion);
+  return questionIds.some(secretSaves.has);
+}
+
+const empty = (key: string | null): SecretEntry => ({ key, values: new Map(), shown: new Set(), saving: false, held: false, error: '', saved: false });
 
 // The entry of the secret card on screen. `key` is that card's deck key (null when none is shown);
 // a new key or `open` false forgets what was typed, and a reply that comes back after that is dropped.
-export function useSecretEntry(key: string | null, open: boolean) {
+export function useSecretEntry(key: string | null, questionId: string | null | undefined, open: boolean) {
   const [state, setState] = useState<SecretEntry>(() => empty(key));
   const live = useRef(state);
+  // The save this card is waiting on: a value-free token, dropped when the card is left or forgotten.
+  const pending = useRef<object | null>(null);
   const update = (next: SecretEntry) => { live.current = next; setState(next); };
+  const held = useSecretSaving(key ? questionId : null);
   const stale = state.key !== key || !open;
-  useEffect(() => { if (stale) update(empty(open ? key : null)); }, [stale, key, open]); // eslint-disable-line react-hooks/exhaustive-deps
-  const entry = stale ? empty(key) : state;
+  useEffect(() => { if (stale) { pending.current = null; update(empty(open ? key : null)); } }, [stale, key, open]); // eslint-disable-line react-hooks/exhaustive-deps
+  const entry = { ...(stale ? empty(key) : state), held };
 
   return {
     entry,
@@ -70,19 +97,22 @@ export function useSecretEntry(key: string | null, open: boolean) {
       if (!shown.delete(id)) shown.add(id);
       update({ ...entry, shown });
     },
-    forget() { update(empty(key)); },
+    forget() { pending.current = null; update(empty(key)); },
     // Save: the values go to the store with secret.put, never as an answer. The daemon answers the card
     // itself once every value is written; a refusal keeps the card and its values.
     async save(secret: PentacleQuestionCardSecret, questionId: string, put: SecretPut) {
-      if (entry.saving || entry.saved) return;
+      if (entry.saving || entry.saved || secretSaves.has(questionId)) return;
       const values = secretValues(secret, entry.values);
       if (!values) return;
-      const started = { ...entry, saving: true, error: '' };
-      update(started);
+      const mine = {};
+      pending.current = mine;
+      secretSaves.begin(questionId);
+      update({ ...entry, saving: true, error: '' });
       let reply: Awaited<ReturnType<SecretPut>> = null;
-      try { reply = await put({ question_id: questionId, values }); } catch { reply = null; }
-      if (live.current !== started) return;
-      if (reply?.ok !== true) { update({ ...started, saving: false, error: secretErrorWords(reply?.error_code) }); return; }
+      try { reply = await put({ question_id: questionId, values }); } catch { reply = null; } finally { secretSaves.end(questionId); }
+      if (pending.current !== mine) return;
+      pending.current = null;
+      if (reply?.ok !== true) { update({ ...live.current, saving: false, error: secretErrorWords(reply?.error_code) }); return; }
       update({ ...empty(key), saved: true });
     },
   };

@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { MobileQuestionOne, QuestionCardSurface, mobileQuestionAllowsCustom, serializeMobileQuestionAnswer, useMobileQuestionFlow, type MobileQuestionEntry } from '../../src/components/MobileQuestions';
 import { isSecretQuestion } from '../../src/components/questions/typed/typedAnswer';
 import QuestionLaterAction from '../../src/components/questions/QuestionLaterAction';
@@ -100,6 +100,29 @@ describe('a secret card this build cannot read', () => {
     expect(screen.queryByText('Something else')).toBeNull();
     const deck = selectQuestionDeck(baseState({ sessions: [session(SESSION_B, 'Review')], notifications: [notificationFor(broken())] }));
     expect(deck.map(isVoiceEligible)).toEqual([false]);
+  });
+});
+
+// QA cycle 2, A2-4: a save in flight on the deck holds the question on every other surface too.
+describe('a secret card with a save in flight', () => {
+  const { secretSaves } = require('../../src/components/questions/typed/secretEntry');
+  afterEach(() => secretSaves.reset());
+  it('makes the decline, Later, Skip and Send inactive on the Chats card until it settles', () => {
+    const { item } = itemFor(secretSource(), { snoozed_until: null });
+    const Surface = () => {
+      const entries: MobileQuestionEntry[] = [{ key: 'k', question: item, source: null }];
+      const flow = useMobileQuestionFlow(entries);
+      return <QuestionCardSurface entries={entries} activeIndex={0} flow={flow} accent="#0f0" onIndexChange={jest.fn()} onSend={jest.fn()} onSkip={jest.fn()} />;
+    };
+    render(<Surface />);
+    fireEvent.press(screen.getByTestId('smart-question-option-1'));
+    const off = (id: string) => screen.getByTestId(id).props.accessibilityState?.disabled === true;
+    const ids = ['smart-question-option-1', 'question-later', 'smart-question-skip', 'smart-question-submit'];
+    expect(ids.map(off)).toEqual([false, false, false, false]);
+    act(() => secretSaves.begin(item.question_id));
+    expect(ids.map(off)).toEqual([true, true, true, true]);
+    act(() => secretSaves.end(item.question_id));
+    expect(ids.map(off)).toEqual([false, false, false, false]);
   });
 });
 

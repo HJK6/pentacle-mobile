@@ -156,8 +156,9 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   const current: QuestionDeckEntry | undefined = deck[index];
   // What is typed on a secret card on screen lives in this entry only; another page or a closed card forgets it.
   const currentSecret = current ? secretCardOf(typedCardOf(current.question)) : null;
-  const secret = useSecretEntry(currentSecret ? current!.key : null, !embedded || visibility.shown);
-  const secretSaving = !!currentSecret && secret.entry.saving;
+  const secret = useSecretEntry(currentSecret ? current!.key : null, current?.questionId, !embedded || visibility.shown);
+  // A save of this question still in flight, even from before a page change or a close, holds its answers.
+  const secretSaving = !!currentSecret && (secret.entry.saving || secret.entry.held);
   // Once saved, the daemon answers the card and it leaves the deck; the deck it emptied closes, as a send does.
   const savedKey = useRef<string | null>(null);
   if (currentSecret && secret.entry.saved) savedKey.current = current!.key;
@@ -518,7 +519,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
                 draft={flow.draftFor(current.key)}
                 hasDraft={flow.hasDraft(current.key)}
                 accent={accent}
-                disabled={current.locked || sending || laterBusy || secretSaving}
+                disabled={current.locked || sending || laterBusy}
                 onChange={(draft) => flow.setDraft(current.key, draft)}
                 onInputFocus={() => requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }))}
                 onSendAnswer={(answer) => { void sendTyped(answer); }}

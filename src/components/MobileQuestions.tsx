@@ -25,6 +25,7 @@ import ArcaneRingFrame from './ArcaneRingFrame';
 import Starfield from './Starfield';
 import QuestionLaterAction from './questions/QuestionLaterAction';
 import { isSecretQuestion, serializeTypedAnswer, typedAnswered, typedCardOf } from './questions/typed/typedAnswer';
+import { useSecretSaving } from './questions/typed/secretEntry';
 
 type ExtendedQuestion = (PentacleQuestion | PentacleQuestionItem) & {
   // The header as the agent wrote it, for what is sent back (Later); `header` is drawn in the device zone.
@@ -287,7 +288,7 @@ export function splitSentences(description: string) {
   return (description.match(/[\s\S]*?[.!?]+(?=\s|$)|[\s\S]+$/g) || []).map(sentence => sentence.trim()).filter(Boolean);
 }
 
-export function MobileQuestionOne({ entry, draft, accent, disabled, onChange, onInputFocus, compact = false, testPrefix = 'question' }: {
+export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp, onChange, onInputFocus, compact = false, testPrefix = 'question' }: {
   entry: MobileQuestionEntry;
   draft: MobileQuestionDraft;
   accent: string;
@@ -298,6 +299,9 @@ export function MobileQuestionOne({ entry, draft, accent, disabled, onChange, on
   testPrefix?: string;
 }) {
   const { question } = entry;
+  // A secret card's save in flight holds the question here too: nothing on it answers until it settles.
+  const held = useSecretSaving(question.question_id);
+  const disabled = disabledProp || held;
   const { head, context } = splitPromptHead(question.prompt);
   const options = selectableMobileOptions(question);
   const freeText = mobileQuestionIsFreeText(question);
@@ -522,6 +526,8 @@ export function QuestionOverlay<T>({ entries, activeIndex, flow, accent, machine
     };
   }, [keyboardClearance]); // Re-scroll after the keyboard clearance has affected layout.
   useEffect(() => { measureFooter(); }, [keyboardClearance, activeIndex]);
+  const skipHeld = useSecretSaving(entry?.question.question_id);
+  const sendHeld = useSecretSaving(...entries.map((one) => one.question.question_id));
   if (!entry) return null;
   const last = activeIndex === entries.length - 1;
   const revealFocusedInput = (target: number, alignEnd = false) => {
@@ -566,7 +572,7 @@ export function QuestionOverlay<T>({ entries, activeIndex, flow, accent, machine
             ? <QuestionLaterAction key={entry.key} questionId={entry.question.question_id}
               title={entry.question.asked_header || entry.question.header || title} accent={accent} disabled={submitting}
               offerOwnTime={!isSecretQuestion(entry.question)} /> : null}
-          {onSkip && entry.question.question_id && !entry.locked ? <Pressable testID="question-skip" accessibilityRole="button" disabled={!!submitting} accessibilityState={{ disabled: !!submitting }} onPress={onSkip} style={styles.secondaryButton}><Text style={styles.secondaryText}>Skip</Text></Pressable> : null}
+          {onSkip && entry.question.question_id && !entry.locked ? <Pressable testID="question-skip" accessibilityRole="button" disabled={!!submitting || skipHeld} accessibilityState={{ disabled: !!submitting || skipHeld }} onPress={onSkip} style={styles.secondaryButton}><Text style={styles.secondaryText}>Skip</Text></Pressable> : null}
           {activeIndex > 0 ? (
             <Pressable testID="question-page-prev" onPress={() => onIndexChange(activeIndex - 1)} style={styles.secondaryButton}><Text style={styles.secondaryText}>Back</Text></Pressable>
           ) : null}
@@ -576,8 +582,8 @@ export function QuestionOverlay<T>({ entries, activeIndex, flow, accent, machine
             <Pressable
               testID="question-submit"
               accessibilityRole="button"
-              accessibilityState={{ disabled: !flow.allAnswered || !!submitting }}
-              disabled={!flow.allAnswered || submitting}
+              accessibilityState={{ disabled: !flow.allAnswered || !!submitting || sendHeld }}
+              disabled={!flow.allAnswered || submitting || sendHeld}
               onPress={onSend}
               style={[styles.primaryButton, { backgroundColor: accent }, (!flow.allAnswered || submitting) && styles.disabledPrimary]}
             >
@@ -603,10 +609,12 @@ export function QuestionCardSurface<T>({ entries, activeIndex, flow, accent, sub
   onSkip?: () => void;
 }) {
   const entry = entries[Math.min(activeIndex, Math.max(0, entries.length - 1))];
+  const skipHeld = useSecretSaving(entry?.question.question_id);
+  const sendHeld = useSecretSaving(...entries.map((one) => one.question.question_id));
   if (!entry) return null;
   const multi = entries.length > 1;
   const isLast = activeIndex >= entries.length - 1;
-  const submitDisabled = !flow.allAnswered || !!submitting;
+  const submitDisabled = !flow.allAnswered || !!submitting || sendHeld;
   const currentAnswered = flow.answered.has(entry.key);
   const icon = (kind: 'previous' | 'next' | 'send', color: string) => (
     <Svg width={17} height={17} viewBox="0 0 24 24" fill="none">
@@ -640,7 +648,7 @@ export function QuestionCardSurface<T>({ entries, activeIndex, flow, accent, sub
           ? <QuestionLaterAction key={entry.key} questionId={entry.question.question_id}
             title={entry.question.asked_header || entry.question.header || 'Question'} accent={accent} disabled={submitting}
             offerOwnTime={!isSecretQuestion(entry.question)} /> : null}
-        {onSkip && entry.question.question_id && !entry.locked ? <Pressable testID="smart-question-skip" accessibilityRole="button" disabled={!!submitting} accessibilityState={{ disabled: !!submitting }} onPress={onSkip} style={styles.cardSkipButton}><Text style={styles.secondaryText}>Skip</Text></Pressable> : null}
+        {onSkip && entry.question.question_id && !entry.locked ? <Pressable testID="smart-question-skip" accessibilityRole="button" disabled={!!submitting || skipHeld} accessibilityState={{ disabled: !!submitting || skipHeld }} onPress={onSkip} style={styles.cardSkipButton}><Text style={styles.secondaryText}>Skip</Text></Pressable> : null}
         {multi ? (
           <Pressable
             testID="smart-question-previous"

@@ -230,6 +230,43 @@ describe('saving', () => {
   });
 });
 
+describe('a save in flight holds its card until it settles (QA c2 A2-4)', () => {
+  it('keeps Skip and the decline inactive after the page dots go away and back', async () => {
+    open('secret', 'check');
+    type(VALUE);
+    await press('questions-secret-save');
+    await press('questions-dot-1');
+    await press('questions-dot-0');
+    expect(disabled('questions-skip')).toBe(true);
+    expect(disabled('questions-secret-decline')).toBe(true);
+    await press('questions-skip');
+    await press('questions-secret-decline');
+    expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
+    expect(harness.actions.beginOptimisticQuestionAnswer).not.toHaveBeenCalled();
+  });
+  it('starts no second save and answers nothing after closing and opening again, until the first settles', async () => {
+    open('secret');
+    type(VALUE);
+    await press('questions-secret-save');
+    await press('questions-close');
+    act(() => { questionCardStore.show(); });
+    expect(field().props.value).toBe('');
+    type(OTHER);
+    for (const id of ['questions-skip', 'questions-secret-decline', 'questions-secret-save']) expect(disabled(id)).toBe(true);
+    await press('questions-secret-save');
+    await press('questions-skip');
+    await press('questions-secret-decline');
+    expect(harness.actions.secretPut).toHaveBeenCalledTimes(1);
+    expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
+    await act(async () => { resolvePut({ ok: false, error_code: 'secret_disabled' }); await flush(); });
+    expect(screen.queryByTestId('questions-secret-error')).toBeNull();
+    expect(field().props.value).toBe(OTHER);
+    expect(disabled('questions-secret-save')).toBe(false);
+    await press('questions-secret-save');
+    expect(harness.actions.secretPut).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('a secret card this build cannot read (QA c2 A2-1)', () => {
   it('is drawn on the deck as its body and the decline: no note, no Something else, no mic, nothing typed is sent', async () => {
     const q = secretSource();

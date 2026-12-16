@@ -23,6 +23,7 @@ export function deckOf(cards: any[]) {
 export function resetHarness() {
   require('../../src/components/questions/typed/useQuestionPicture').clearQuestionPictures();
   questionCardStore.reset();
+  require('../../src/components/questions/typed/secretEntry').secretSaves.reset();
   harness.listeners.clear();
   (globalThis as any).__PENTACLE_EXPO_CONFIG__ = HOSTS_CONFIG;
   harness.router.push.mockReset();
