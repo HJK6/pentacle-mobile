@@ -5361,8 +5361,6 @@ function connect() {
         work_lanes_v1: true,
         consent_enrollment_offer_v1: true,
         consent_open_v1: true,
-        // This build reads the secret entry card; the daemon serves one only to clients that say so.
-        secret_cards_v1: true,
       },
       // Narrowed fleet scope: the app renders only default-visible sessions and
       // filters hidden/nested/subagent seats client-side, so include_subagents:false
