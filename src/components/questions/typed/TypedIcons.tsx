@@ -7,7 +7,14 @@ const base = { fill: 'none', strokeWidth: 2, strokeLinecap: 'round', strokeLinej
 export function KindIcon({ kind, subkind, color, size = 15 }: {
   kind: PentacleQuestionCardKind; subkind?: string; color: string; size?: number;
 }) {
-  void subkind;
+  // A secret entry card is marked with the lock (qtypes-secret).
+  if (kind === 'input' && subkind === 'secret') {
+    return (
+      <Svg testID="questions-kind-lock" width={size} height={size} viewBox="0 0 24 24" {...base} stroke={color}>
+        <Rect x="5" y="11" width="14" height="10" rx="2" /><Path d="M8 11V8a4 4 0 0 1 8 0v3" />
+      </Svg>
+    );
+  }
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" {...base} stroke={color}>
       {kind === 'approval' ? <><Circle cx="12" cy="12" r="9" /><Path d="M8 12.5l2.8 2.8L16 9.5" /></> : null}

@@ -1447,6 +1447,7 @@ const streamActions = Object.freeze({
   resolveNotification,
   answerPrompt: answerDaemonPrompt,
   snoozePrompt: snoozeDaemonPrompt,
+  secretPut,
   dismissQuestion,
   persistLegacyAnswer,
   readThread: readPentacleThread,
@@ -4224,6 +4225,11 @@ function handleMessageInner(raw: string) {
     return;
   }
 
+  if ((message.type === 'secret.put.ok' || message.type === 'secret.put.error') && typeof message.request_id === 'string') {
+    if (pendingRequests.get(message.request_id)?.requestPrefix === 'secret.put') settlePendingRequest(message.request_id)?.resolve(message);
+    return;
+  }
+
   // Scheduled screen: lifecycle pushes (no request_id) and the replies to the recurring commands.
   if (typeof message.type === 'string' && message.type.startsWith('schedule.')) {
     if (message.type === 'schedule.lifecycle') {
@@ -5784,6 +5790,14 @@ export function sendConsentCommand<T = Record<string, unknown>>(verb: string, fi
 
 // Personal household store RPCs (docs/assistant_home_contracts.md). Ordinary RPCs: they
 // fail on disconnect and are never replayed.
+// secret.put: the values of a secret entry card, to the daemon's store on the operator connection.
+// An ordinary RPC: never written to the outbox, never replayed, and nothing here logs the payload.
+// The reply, ok or refused, resolves; the card reads its rule. The store writes can be slow.
+export type SecretPutReply = { ok: boolean; error_code?: string };
+export function secretPut({ question_id, values }: { question_id: string; values: Record<string, string> }): Promise<SecretPutReply> {
+  return sendCommand<SecretPutReply>({ type: 'secret.put', question_id, values }, 'secret.put', { timeoutMs: 90_000 });
+}
+
 export function sendHouseholdCommand<T = Record<string, unknown>>(verb: string, fields: Record<string, unknown>): Promise<T> {
   if (!verb.startsWith('household.')) throw new Error('Invalid household verb');
   // type is set last so a caller field can never escape the household namespace.

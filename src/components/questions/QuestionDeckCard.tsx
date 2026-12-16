@@ -44,7 +44,8 @@ import { useVoiceAnswers, type RemovalGuardNavigation } from './voice/useVoiceAn
 import TypedCardBody from './typed/TypedCardBody';
 import TypedFooter from './typed/TypedFooter';
 import { KindIcon } from './typed/TypedIcons';
-import { typedCardOf } from './typed/typedAnswer';
+import { isSecretQuestion, typedCardOf } from './typed/typedAnswer';
+import { secretCardOf, secretValues, useAppState, useSecretEntry } from './typed/secretEntry';
 import type { LaterState } from './typed/LaterChips';
 import { designDashboardHref } from '../../features/dashboards/designEmbed';
 
@@ -81,7 +82,7 @@ const useNoAnswerVoice = (): ReturnType<typeof useVoiceAnswers> => ({
   keepRecording: () => undefined, confirmDiscard: async () => undefined,
 });
 
-// How long the review card's result line stays up before the card is let go.
+// How long the review card's result line, or a secret card's "Saved" receipt, stays up before the card is let go.
 const RESULT_HOLD_MS = 1500;
 
 export default function QuestionDeckCard(props: CardProps) {
@@ -121,17 +122,22 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   // with its draft intact because it stayed pinned. Everything else stays live, so a question that
   // arrives during the send shows at once.
   const [inFlight, setInFlight] = useQuestionCardField<{ snapshot: QuestionDeckEntry[]; pinned: Set<string> } | null>('inFlight', null, embedded, cardStore);
+  // A secret card being saved keeps its page though the daemon answers it (and it leaves the live deck)
+  // before replying: only its deck entry is held, never a value, until its "Saved" receipt has shown.
+  const [heldSecret, setHeldSecret] = useState<{ entry: QuestionDeckEntry; at: number; shown: boolean } | null>(null);
   const deck = useMemo(() => {
-    if (!inFlight) return liveDeck;
-    const live = new Set(liveDeck.map((entry) => entry.key));
+    const held = heldSecret && !liveDeck.some((entry) => entry.key === heldSecret.entry.key) ? heldSecret : null;
+    const base = held ? [...liveDeck.slice(0, held.at), held.entry, ...liveDeck.slice(held.at)] : liveDeck;
+    if (!inFlight) return base;
+    const live = new Set(base.map((entry) => entry.key));
     const kept = inFlight.snapshot.filter((entry) => live.has(entry.key) || inFlight.pinned.has(entry.key));
     const keptKeys = new Set(kept.map((entry) => entry.key));
-    const liveByKey = new Map(liveDeck.map((entry) => [entry.key, entry]));
+    const liveByKey = new Map(base.map((entry) => [entry.key, entry]));
     return [
       ...kept.map((entry) => liveByKey.get(entry.key) ?? entry),
-      ...liveDeck.filter((entry) => !keptKeys.has(entry.key)),
+      ...base.filter((entry) => !keptKeys.has(entry.key)),
     ];
-  }, [inFlight, liveDeck]);
+  }, [inFlight, liveDeck, heldSecret]);
 
   const flowEntries = useMemo<MobileQuestionEntry<QuestionDeckEntry>[]>(() => deck.map((entry) => ({
     key: entry.key,
@@ -153,6 +159,33 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   const index = found >= 0 ? found : Math.min(lastIndexRef.current, Math.max(0, deck.length - 1));
   lastIndexRef.current = index;
   const current: QuestionDeckEntry | undefined = deck[index];
+  // What is typed on a secret card on screen lives in this entry only; another page or a closed card forgets it.
+  const currentSecret = current ? secretCardOf(typedCardOf(current.question)) : null;
+  // Leaving the screen (a chat, another tab) or the app going to the background forgets it too.
+  const appState = useAppState();
+  const secret = useSecretEntry(currentSecret ? current!.key : null, current?.questionId,
+    (!embedded || visibility.shown) && isFocused && appState !== 'background');
+  // A save of this question still in flight, even from before a page change or a close, holds its answers.
+  const secretSaving = !!currentSecret && (secret.entry.saving || secret.entry.held);
+  // The held card goes when its save is refused or left, or once its receipt has shown for a moment and the
+  // daemon has answered it; the deck it emptied closes, as a send does.
+  const heldKey = heldSecret?.entry.key ?? null;
+  const heldSaved = !!heldKey && current?.key === heldKey && secret.entry.saved;
+  useEffect(() => {
+    if (!heldSaved) return;
+    const timer = setTimeout(() => setHeldSecret((held) => held && held.entry.key === heldKey ? { ...held, shown: true } : held), RESULT_HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [heldSaved, heldKey]);
+  useEffect(() => {
+    if (!heldSecret) return;
+    const here = current?.key === heldSecret.entry.key;
+    if (!here || (!secret.entry.saving && !secret.entry.saved)) { setHeldSecret(null); return; }
+    if (liveDeck.some((entry) => entry.key === heldSecret.entry.key)) return;
+    secret.dropValues();
+    if (!heldSecret.shown) return;
+    setHeldSecret(null);
+    if (liveDeck.length === 0) close();
+  }, [heldSecret, current?.key, liveDeck, secret.entry.saving, secret.entry.saved]); // eslint-disable-line react-hooks/exhaustive-deps
   useVoiceSurface({ page_id: 'questions', title: 'Questions', ...(current?.questionId ? { question_id: current.questionId } : {}) }, isFocused && !embedded, { priority: 1, bottom: current ? footerClearance ?? 112 + insets.bottom : Math.max(insets.bottom, 14) + 10, top: Math.max(insets.top, 12) + 80 });
 
   useEffect(() => {
@@ -406,7 +439,9 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
       onDiscard={() => { void voice.confirmDiscard(); }}
     />
   ) : null;
-  const voiceAccessory = embedded ? null : <HeaderVoiceMic testID="questions-voice-mic" />;
+  // A secret card takes no part in voice: no mic on it.
+  const secretQuestion = !!current && isSecretQuestion(current.question);
+  const voiceAccessory = embedded || secretQuestion ? null : <HeaderVoiceMic testID="questions-voice-mic" />;
 
   const closeButton = (
     <Pressable
@@ -464,14 +499,14 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
                 </Text>
               </View>
             ) : <Text testID="questions-counter" numberOfLines={1} style={[styles.counter, { color: accent }, { flexShrink: 1 }]}>{`QUESTION ${index + 1} / ${total}`}</Text>}
-            {typedCard ? null : <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View>}
+            {typedCard || secretQuestion ? null : <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View>}
           </View>
           <View style={styles.titleRow}>
             <Text testID="questions-subtitle" numberOfLines={1} style={[styles.subtitle, { flexShrink: 1 }]}>
               {typedCard?.kind === 'review' && typedCard.design ? `${sourceText} · ${typedCard.design.label}` : sourceText}
             </Text>
             {/* A typed card keeps its whole kind line: the mic moves down beside the source. */}
-            {typedCard ? <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View> : null}
+            {typedCard && !currentSecret ? <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View> : null}
           </View>
         </View>
         {embedded || current.isAssistant ? null : (
@@ -518,6 +553,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
                   queued: reviewAnswered?.key === current.key && !!reviewAnswered.queued,
                   result: reviewAnswered?.key !== current.key ? null : reviewAnswered.phase === 'sending' ? 'sending' : reviewAnswered.kind === 'approve' ? 'approved' : 'feedback',
                 }}
+                secret={currentSecret ? secret : undefined}
                 testPrefix="questions"
               />
             ) : (
@@ -550,13 +586,13 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
           <>
             {total > 1 ? (
               <View style={styles.typedNav}>
-                <Pressable testID="questions-back" accessibilityRole="button" accessibilityLabel="Back" disabled={index === 0}
-                  onPress={() => setPageKey(deck[index - 1].key)} style={[styles.typedNavButton, index === 0 && styles.sending]}>
+                <Pressable testID="questions-back" accessibilityRole="button" accessibilityLabel="Back" accessibilityState={{ disabled: index === 0 || secretSaving }}
+                  disabled={index === 0 || secretSaving} onPress={() => setPageKey(deck[index - 1].key)} style={[styles.typedNavButton, (index === 0 || secretSaving) && styles.sending]}>
                   <Chevron color={accent} flip />
                 </Pressable>
                 <Text testID="questions-typed-position" style={styles.typedPosition}>{`${index + 1} / ${total}`}</Text>
-                <Pressable testID="questions-next" accessibilityRole="button" accessibilityLabel="Next" disabled={isLast}
-                  onPress={() => setPageKey(deck[index + 1].key)} style={[styles.typedNavButton, isLast && styles.sending]}>
+                <Pressable testID="questions-next" accessibilityRole="button" accessibilityLabel="Next" accessibilityState={{ disabled: isLast || secretSaving }}
+                  disabled={isLast || secretSaving} onPress={() => setPageKey(deck[index + 1].key)} style={[styles.typedNavButton, (isLast || secretSaving) && styles.sending]}>
                   <Chevron color={accent} />
                 </Pressable>
               </View>
@@ -566,19 +602,30 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
               draft={flow.draftFor(current.key)}
               hasDraft={flow.hasDraft(current.key)}
               accent={accent}
-              sending={sending || laterBusy}
+              sending={sending || laterBusy || secretSaving}
               answered={reviewAnswered?.key === current.key}
               canSkip={!!current.questionId && !current.locked && current.action.kind === 'durable'}
-              onSkip={() => { void submit(true); }}
+              onSkip={() => { if (currentSecret) secret.forget(); void submit(true); }}
               onSend={(answer, kind) => { void sendTyped(answer, kind); }}
               onChange={(draft) => flow.setDraft(current.key, draft)}
+              secret={currentSecret ? {
+                canSave: !current.locked && !!current.questionId && secretValues(currentSecret.secret, secret.entry.values) !== null,
+                saving: secret.entry.saving,
+                saved: secret.entry.saved,
+                onSave: () => {
+                  if (!current.questionId || sending) return;
+                  setHeldSecret({ entry: current, at: Math.max(0, liveDeck.findIndex((entry) => entry.key === current.key)), shown: false });
+                  void secret.save(currentSecret.secret, current.questionId, actions.secretPut);
+                },
+              } : undefined}
             />
           </>
         ) : (
         <View style={styles.actions}>
             {current.questionId && current.action.kind === 'durable' && questionSnoozeSupported(current.question) && !current.locked
               ? <QuestionLaterAction key={current.key} questionId={current.questionId}
-                title={current.question.asked_header || current.question.header || current.action.model.notification.title} accent={accent} disabled={sending} /> : null}
+                title={current.question.asked_header || current.question.header || current.action.model.notification.title} accent={accent} disabled={sending}
+                offerOwnTime={!secretQuestion} /> : null}
             {current?.questionId && current.action.kind === 'durable' && !current.locked ? <Pressable
               testID="questions-skip" accessibilityRole="button" accessibilityState={{ disabled: sending }} disabled={sending}
               onPress={() => { void submit(true); }} style={[styles.navButton, { borderColor: `${accent}55` }]}>
@@ -639,11 +686,14 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
           </View>
         )}
       </View>
+      {/* The app switcher's picture of a secret card is this cover, never the card. */}
+      {currentSecret && appState !== 'active' ? <View testID="questions-secret-mask" style={styles.secretMask} /> : null}
     </Animated.View>
   );
 }
 
 const styles = themedStyles(() => ({
+  secretMask: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 10, backgroundColor: Tokens.palette.ink },
   card: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4, overflow: 'hidden' },
   cardBody: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },
   cardScroll: { maxHeight: 330 },

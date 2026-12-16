@@ -381,8 +381,13 @@ function buildDurableQuestionCardModel(notification: PentacleNotification): Dura
     // Its text is converted after the card is read, so the reader's length limits apply to the words as delivered.
     const card = localizeQuestionCard(parseQuestionCard(raw.card, { responseMode, options: normalized.options }), notification.created_at);
     const { options, optionValues } = optionsForQuestion(normalized, notification.created_at, card !== null);
+    // A secret question stays one when its card cannot be read here: it is never a plain answerable question.
+    const rawCard = raw.card as { kind?: unknown; subkind?: unknown } | null | undefined;
+    const secretKind = card?.subkind === 'secret' || (!!rawCard && typeof rawCard === 'object' && rawCard.kind === 'input' && rawCard.subkind === 'secret');
     // A typed card always takes his own answer as text (its kinds that draw no field never send one).
-    const allowCustom = raw.allow_custom === true || contractQuestion.allow_custom === true || card !== null;
+    // A secret card never does: a value typed as an answer would be sent and kept as one.
+    const allowCustom = secretKind ? false
+      : raw.allow_custom === true || contractQuestion.allow_custom === true || card !== null;
     const askedHeader = raw.header || raw.title || notification.title || 'Agent question';
     const question: PentacleQuestion = {
       header: localize(askedHeader),
@@ -398,6 +403,7 @@ function buildDurableQuestionCardModel(notification: PentacleNotification): Dura
         : questionSnoozeSupported(contractQuestion) ? { snoozed_until: contractQuestion.snoozed_until } : {}),
       min_select: 1,
       ...(card ? { typed_card: card } : {}),
+      ...(secretKind ? { secret_kind: true } : {}),
     } as PentacleQuestion;
     return {
       question,

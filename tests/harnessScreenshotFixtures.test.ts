@@ -240,6 +240,13 @@ describe('session:typed_cards fixture', () => {
     expect(kinds.every(Boolean)).toBe(true);
     expect(new Set(kinds)).toEqual(new Set(['approval', 'decision', 'action', 'input', 'check', 'review']));
   });
+  it('seeds the two invented secret cards, read as secret cards, with nothing typed', () => {
+    const state = seed('session:secret_cards');
+    const { durableQuestionCardModel } = require('../src/services/agentQuestionNotifications');
+    const open = state.notifications.filter((row: any) => row.producer === 'agent_question.v1');
+    expect(open.map((row: any) => (durableQuestionCardModel(row).question as any).typed_card?.subkind)).toEqual(['secret', 'secret']);
+    expect(FIXTURES['session:secret_cards'].questionDrafts).toBeUndefined();
+  });
   it('hands the pictures its blobs stand for to the cards and starts the input card with 8', () => {
     const fixture = FIXTURES['session:typed_cards'];
     expect(Object.keys(fixture.questionPictures ?? {})).toHaveLength(1 + 3 + 8);

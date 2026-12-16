@@ -22,10 +22,10 @@ const hex = (n: number) => `${'c'.repeat(62)}${n.toString(16).padStart(2, '0')}`
 const SOURCES: Record<string, string> = {
   spend: 'Bulletproofing', send: 'Foreclosure lists', limit: 'Front desk', permission: 'Proposals', routine: 'P2S',
   decision: 'Lanes', 'decision-pictures': 'Lanes', action: 'Voice-text fix', 'action-code': 'Claude sign-in',
-  input: 'Coupling nut', check: 'Daemon alerts', review: 'GovCon',
+  input: 'Coupling nut', check: 'Daemon alerts', review: 'GovCon', secret: 'Client site domains', 'secret-login': 'Bid portal',
 };
 
-export function typedQuestionsFixture(): HarnessFixture {
+export function typedQuestionsFixture(sources: readonly unknown[] = cards.cards): HarnessFixture {
   const now = new Date().toISOString();
   const pictures: Record<string, string> = {};
   let serial = 0;
@@ -40,7 +40,7 @@ export function typedQuestionsFixture(): HarnessFixture {
     online: true, working: false, draft: '', pending: false, last_event_at: now, last_kind: 'ASSIST_TEXT', last_text: 'Waiting for you.',
   });
   const sessions = [session(ASSISTANT_STREAM_ID, 'Assistant')];
-  const notifications = (cards.cards as any[]).map((source): PentacleNotification => {
+  const notifications = (sources as any[]).map((source): PentacleNotification => {
     const card = JSON.parse(JSON.stringify(source.card));
     const options = JSON.parse(JSON.stringify(source.options));
     if (source.id === 'routine') card.blocks[0].blob = blob(PLATE);
@@ -67,6 +67,6 @@ export function typedQuestionsFixture(): HarnessFixture {
     opts: { hasHydrated: true, connected: true, connecting: false },
     questionPictures: pictures,
     // The input card starts with the original's typed 8.
-    questionDrafts: { 'typed-input:0': { selectedIndices: [], note: '', customText: '', text: '8', customOpen: false } },
+    ...(sources === cards.cards ? { questionDrafts: { 'typed-input:0': { selectedIndices: [], note: '', customText: '', text: '8', customOpen: false } } } : {}),
   };
 }

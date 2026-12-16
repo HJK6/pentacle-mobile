@@ -5,14 +5,19 @@ import { Fonts, Tokens } from '../../../constants/Colors';
 import { themedStyles } from '../../../constants/themes';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import { usePentacleStreamActions } from '../../services/pentacleStream';
+import { secretSaves, useSecretSaving } from './typed/secretEntry';
 
-export default function QuestionLaterAction({ questionId, title, accent, disabled }: {
+export default function QuestionLaterAction({ questionId, title, accent, disabled, offerOwnTime = true }: {
   questionId: string;
   title: string;
   accent: string;
   disabled?: boolean;
+  // "Something else" takes typed words; a secret card does not offer it.
+  offerOwnTime?: boolean;
 }) {
   const actions = usePentacleStreamActions();
+  // A secret card's save in flight holds the question: no Later until it settles.
+  const held = useSecretSaving(questionId);
   const [open, setOpen] = useState(false);
   const [custom, setCustom] = useState(false);
   const [draft, setDraft] = useState('');
@@ -42,6 +47,7 @@ export default function QuestionLaterAction({ questionId, title, accent, disable
   }
 
   const choosePreset = (durationMs: number) => run(async () => {
+    if (secretSaves.has(questionId)) return;
     await actions.snoozePrompt(questionId, new Date(Date.now() + durationMs).toISOString());
     setOpen(false);
   });
@@ -67,7 +73,7 @@ export default function QuestionLaterAction({ questionId, title, accent, disable
   });
 
   return <>
-    <Pressable testID="question-later" accessibilityRole="button" disabled={disabled} onPress={() => setOpen(true)}
+    <Pressable testID="question-later" accessibilityRole="button" disabled={disabled || held} onPress={() => setOpen(true)}
       style={[styles.button, { borderColor: accent }]}>
       <Text style={[styles.buttonText, { color: accent }]}>Later</Text>
     </Pressable>
@@ -90,9 +96,9 @@ export default function QuestionLaterAction({ questionId, title, accent, disable
                     <Text style={styles.copy}>{label}</Text>
                   </Pressable>
                 ))}
-                <Pressable accessibilityRole="button" disabled={busy} onPress={() => { setCustom(true); setError(''); }} style={styles.option}>
+                {offerOwnTime ? <Pressable accessibilityRole="button" disabled={busy} onPress={() => { setCustom(true); setError(''); }} style={styles.option}>
                   <Text style={[styles.copy, { color: accent }]}>Something else</Text>
-                </Pressable>
+                </Pressable> : null}
               </>}
             {error ? <Text accessibilityLiveRegion="polite" style={[styles.copy, { color: Tokens.palette.yellow }]}>{error}</Text> : null}
           </ScrollView>

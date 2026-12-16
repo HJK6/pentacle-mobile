@@ -8,6 +8,8 @@ import { CardBlocks, CardIntro } from './TypedBlocks';
 import TypedOptions from './TypedOptions';
 import ReviewCard, { type ReviewCardProps } from './ReviewCard';
 import LaterChips, { type LaterState } from './LaterChips';
+import SecretCard from './SecretCard';
+import { secretCardOf, type SecretEntryControls } from './secretEntry';
 import {
   introBody, optionAnswer, ownFieldPlaceholder, primaryOption, typedCardOf, typedOptions, typedSelection,
 } from './typedAnswer';
@@ -25,14 +27,31 @@ export type TypedCardBodyProps = {
   onSendAnswer: (answer: MobileQuestionAnswer) => void;
   later: LaterState;
   review: Omit<ReviewCardProps, 'question' | 'accent' | 'disabled' | 'testPrefix'>;
+  // A secret entry card: what is typed on it lives here, never in `draft`.
+  secret?: SecretEntryControls;
   testPrefix: string;
 };
 
 export default function TypedCardBody(props: TypedCardBodyProps) {
-  const { question, draft, hasDraft, accent, disabled, onChange, onInputFocus, onSendAnswer, later, review, testPrefix } = props;
+  const { question, draft, hasDraft, accent, disabled, onChange, onInputFocus, onSendAnswer, later, review, secret, testPrefix } = props;
   const card = typedCardOf(question)!;
   if (card.kind === 'review') {
     return <ReviewCard {...review} question={question} accent={accent} disabled={disabled} testPrefix={testPrefix} />;
+  }
+  const secretCard = secretCardOf(card);
+  if (secretCard && secret) {
+    const decline = typedOptions(question)[0];
+    const title = question.header || question.prompt;
+    return (
+      <View testID={`${testPrefix}-typed`} style={styles.stack}>
+        <Text testID={`${testPrefix}-prompt`} style={styles.prompt}>{title}</Text>
+        <CardIntro deadline={card.deadline} body={introBody(card, question, title)} testPrefix={testPrefix} />
+        <CardBlocks blocks={card.blocks} accent={accent} testPrefix={testPrefix} />
+        <SecretCard secret={secretCard.secret} controls={secret} declineLabel={decline.label} accent={accent} disabled={disabled}
+          onDecline={() => { secret.forget(); onSendAnswer({ selectedOptionIndex: decline.index }); }} onFocus={onInputFocus} testPrefix={testPrefix} />
+        <CardBlocks blocks={card.blocks_after} accent={accent} testPrefix={`${testPrefix}-after`} />
+      </View>
+    );
   }
   const selected = typedSelection(question, draft, hasDraft);
   // A recommendation nobody touched is a suggestion, not a selection: the field still reads as an own answer.

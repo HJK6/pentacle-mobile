@@ -37,6 +37,7 @@ import { lanesRoadmapFixture, MAP_VARIANTS, type RoadmapVariant } from './lanesR
 import { lanesProjectsFixture } from './lanesProjectsFixture';
 import { questionsEmbeddedFixture } from './questionsEmbeddedFixture';
 import { typedQuestionsFixture } from './typedQuestionsFixture';
+import secretCards from '../../tests/fixtures/secret_card_v1.json';
 import { lanesPagingFixture } from './lanesPagingFixture';
 import type { DashboardRenderFixture } from './dashboardRenderFixture';
 import { dashboardsHomeFixture } from './dashboardsHomeFixture';
@@ -88,6 +89,7 @@ export type HarnessVariant =
   | 'default'
   | 'question'
   | 'typed_cards'
+  | 'secret_cards'
   | 'rich_markdown'
   | 'wide_table'
   | 'tool_call_latest'
@@ -1359,6 +1361,9 @@ export const FIXTURES: Record<string, HarnessFixture> = {
   "session:question": { snapshot: QUESTION_SNAPSHOT, opts: SEEDED },
   // session:typed_cards — the twelve approved typed question cards (open /pentacle/questions?notificationId=typed-<id>).
   "session:typed_cards": typedQuestionsFixture(),
+  // session:secret_cards — the two invented secret entry cards (typed-secret, typed-secret-login). The harness
+  // never connects, so Save there shows the no-reply words.
+  "session:secret_cards": typedQuestionsFixture(secretCards.cards),
   "session:question_formatting": { snapshot: {
     ...POPULATED_SNAPSHOT,
     notifications: [notification({
