@@ -42,6 +42,9 @@ import { sendableKeys, submitDeckAnswers } from './submitDeckAnswers';
 import VoiceAnswerBar, { VoicePageLabel } from './voice/VoiceAnswerBar';
 import { useVoiceAnswers, type RemovalGuardNavigation } from './voice/useVoiceAnswers';
 import TypedCardBody from './typed/TypedCardBody';
+import { ReportCard, ReportButtons, type ReviewControls } from './typed/ReportReview';
+import { useReportReview, type ReportDecision } from './typed/useReportReview';
+import { typedOptions } from './typed/typedAnswer';
 import TypedFooter from './typed/TypedFooter';
 import { KindIcon } from './typed/TypedIcons';
 import { isSecretQuestion, typedCardOf } from './typed/typedAnswer';
@@ -344,9 +347,11 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   // Typed card plumbing for the current page: Later (snooze), the review's answer in flight and its Design hand-off.
   const [snoozing, setSnoozing] = useState<string[]>([]);
   const [laterFailure, setLaterFailure] = useState<{ key: string; message: string } | null>(null);
-  const [reviewAnswered, setReviewAnswered] = useState<{ key: string; kind: 'approve' | 'feedback'; phase: 'sending' | 'sent'; queued?: boolean } | null>(null);
+  const [reviewAnswered, setReviewAnswered] = useState<{ key: string; kind: 'approve' | ReportDecision; receipt?: string; phase: 'sending' | 'sent'; queued?: boolean } | null>(null);
   const snoozingRef = useRef(new Set<string>());
   const connected = usePentacleStreamSelector((state) => state.connected);
+  const report = useReportReview(current?.key, current && typedCardOf(current.question)?.report,
+    connected, (!embedded || visibility.shown) && isFocused && appState !== 'background');
   const connectedRef = useRef(connected);
   connectedRef.current = connected;
   // Tracked by question: a snooze left running on one card never locks, or reports its error on, another.
@@ -369,14 +374,14 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
     }
   };
   const later: LaterState = { now: () => new Date(), busy: laterBusy, error: laterError, onChoose: (at) => { void snoozeCurrent(at); } };
-  const sendTyped = async (answer: MobileQuestionAnswer, kind?: 'approve' | 'feedback') => {
+  const sendTyped = async (answer: MobileQuestionAnswer, kind?: 'approve' | ReportDecision, receipt?: string) => {
     if (!current) return;
     const key = current.key;
     if (kind) setReviewAnswered({ key, kind, phase: 'sending' });
     const stored = await submit(false, answer, kind ? async () => {
       if (!(mounted.current || embedded)) return;
       // Offline, the answer is in the outbox: it is stored, but nobody has been told yet.
-      setReviewAnswered({ key, kind, phase: 'sent', queued: connectedRef.current === false });
+      setReviewAnswered({ key, kind, receipt, phase: 'sent', queued: connectedRef.current === false });
       await new Promise<void>((resolve) => {
         resultHold.current = { timer: setTimeout(() => { resultHold.current = null; resolve(); }, RESULT_HOLD_MS), release: resolve };
       });
@@ -441,7 +446,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   ) : null;
   // A secret card takes no part in voice: no mic on it.
   const secretQuestion = !!current && isSecretQuestion(current.question);
-  const voiceAccessory = embedded || secretQuestion ? null : <HeaderVoiceMic testID="questions-voice-mic" />;
+  const voiceAccessory = embedded || secretQuestion || report ? null : <HeaderVoiceMic testID="questions-voice-mic" />;
 
   const closeButton = (
     <Pressable
@@ -481,6 +486,16 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   const entry = flowEntries[index];
   const sourceText = current.isAssistant ? assistant.name : `${current.machineLabel} · ${current.sessionTitle}`;
   const error = itemErrors[current.key];
+  const pendingReview = reviewAnswered?.key === current.key ? reviewAnswered : null;
+  const reportControls: ReviewControls | null = report && {
+    review: report, disabled: current.locked || sending || laterBusy || !!pendingReview,
+    answer: async (decision, note) => {
+      const option = typedOptions(current.question).find(row => row.value === decision);
+      if (!report.ready || !option || sending || laterBusy || pendingReview || current.locked) return;
+      const receipt = decision === 'accept' ? 'Accepted' : (decision === 'reject' ? 'Rejected' : 'Feedback sent') + ' · ' + note;
+      await sendTyped({ selectedOptionIndex: option.index, note }, decision, receipt);
+    },
+  };
   const outlineSubmit = !(allDone || isLast);
   const voicePageState = voice.pageState(current.key);
   return (
@@ -494,7 +509,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
               <View testID="questions-kind" style={styles.kindLine}>
                 <KindIcon kind={typedCard.kind} subkind={typedCard.subkind} color={accent} />
                 <Text testID="questions-counter" numberOfLines={1} style={[styles.counter, { color: accent }, { flexShrink: 1 }]}>
-                  {[KIND_NAMES[typedCard.kind], typedCard.kind === 'review' ? 'Design' : typedCard.subkind ? typedCard.subkind[0].toUpperCase() + typedCard.subkind.slice(1) : '']
+                  {[KIND_NAMES[typedCard.kind], typedCard.kind === 'review' && !report ? 'Design' : typedCard.subkind ? typedCard.subkind[0].toUpperCase() + typedCard.subkind.slice(1) : '']
                     .filter(Boolean).join(' · ').toUpperCase()}
                 </Text>
               </View>
@@ -532,7 +547,10 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
             nestedScrollEnabled
             keyboardShouldPersistTaps="handled"
           >
-            {typedCard ? (
+            {reportControls ? (
+              <ReportCard key={reportControls.review.key} question={current.question} controls={reportControls} error={error} sending={pendingReview?.phase === 'sending'}
+                result={pendingReview?.phase === 'sending' ? 'Sending…' : pendingReview?.queued ? 'Queued until you are back online' : pendingReview?.receipt} />
+            ) : typedCard ? (
               <TypedCardBody
                 question={current.question}
                 draft={flow.draftFor(current.key)}
@@ -597,7 +615,12 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
                 </Pressable>
               </View>
             ) : null}
-            <TypedFooter
+            {reportControls ? (pendingReview ? null : <>
+              {current.questionId && questionSnoozeSupported(current.question) && !current.locked ?
+                <QuestionLaterAction key={current.key} questionId={current.questionId} title={current.question.header || current.question.prompt}
+                  accent={accent} disabled={sending} /> : null}
+              <ReportButtons {...reportControls} />
+            </>) : <TypedFooter
               question={current.question}
               draft={flow.draftFor(current.key)}
               hasDraft={flow.hasDraft(current.key)}
@@ -618,7 +641,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
                   void secret.save(currentSecret.secret, current.questionId, actions.secretPut);
                 },
               } : undefined}
-            />
+            />}
           </>
         ) : (
         <View style={styles.actions}>

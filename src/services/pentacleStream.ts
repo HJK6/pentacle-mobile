@@ -4273,7 +4273,11 @@ function handleMessageInner(raw: string) {
       if (pending) {
         settlePendingRequest(message.request_id);
         if (message.type === 'asset.error' || message.type.endsWith('.error')) {
-          pending.reject(new Error(String(message.error || message.error_code || 'asset command failed')));
+          const openCard = (message.error_code || message.error) === 'report_card_open';
+          const title = typeof message.title === 'string' ? message.title.trim() : '';
+          pending.reject(new Error(openCard
+            ? `Answer the open question${title ? ` “${title}”` : ''} before deleting this report.`
+            : String(message.error || message.error_code || 'asset command failed')));
         } else if (message.type.endsWith('.ok')) {
           pending.resolve(message);
         }

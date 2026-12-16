@@ -5,7 +5,7 @@ import { runVoiceUploadTranscribe, voiceTranscribeFailureMessage, isEmptyTranscr
 import { voiceScopeHash, type VoiceTakeManifest } from './voiceTakeStore';
 import type { RecordingEngine, VoicePermission } from './voiceRecording';
 
-// Speech to text for the feedback box of a design review. It records, uploads and transcribes
+// Speech to text for design and report reviews. It records, uploads and transcribes
 // with the same pieces chat voice uses (runVoiceUpload, transcribeBlob) and returns the words.
 // It never enqueues the take for delivery: nothing reaches a chat and no question is answered.
 
@@ -41,16 +41,20 @@ export class Dictation {
   get listening() { return this.live; }
   elapsedMs() { return this.live ? Math.max(0, this.seams.now() - this.startedAt) : 0; }
 
+  poll() { return this.seams.engine().poll(); }
+
   async start(): Promise<void> {
     if (this.live) return;
     if (this.seams.recorderBusy()) throw new Error('a_recording_is_already_active');
     const engine = this.seams.engine();
-    const permission: VoicePermission = await engine.requestPermission();
-    if (permission !== 'granted') throw new Error('microphone_permission_denied');
     const epoch = ++this.epoch;
+    const permission: VoicePermission = await engine.requestPermission();
+    this.guard(epoch);
+    if (permission !== 'granted') throw new Error('microphone_permission_denied');
     this.seams.context();
     try {
       await engine.start(() => this.epoch === epoch);
+      this.guard(epoch);
     } catch (failure) {
       // A cancel while the recorder was still starting leaves its take held: let it go, unless a newer take owns the engine now.
       if (this.epoch !== epoch && !this.live && this.pending === null) await engine.discard().catch(() => undefined);
