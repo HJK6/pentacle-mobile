@@ -79,6 +79,7 @@ test('road: lead goals expand, stop words follow the rules, numbers skip done go
   fireEvent.press(view.getByTestId(`lane-row-${lane(1)}`));
   await settle();
   const word = (g: number) => view.getByTestId(`stop-word-g_road_views_1_${g}`).props.children;
+  fireEvent.press(view.getByTestId('finished-goals'));
   expect([1, 2].map(word)).toEqual([expect.stringMatching(/^done [A-Z][a-z]{2} \d+$/), expect.stringMatching(/^done [A-Z][a-z]{2} \d+$/)]);
   expect(word(3)).toMatch(/^(now|\d+[mhd])$/);
   expect([5, 6, 7, 8].map(word)).toEqual(['2 blocked · 1/4', 'no items yet', 'later · 0/3', 'later · 0/2']);

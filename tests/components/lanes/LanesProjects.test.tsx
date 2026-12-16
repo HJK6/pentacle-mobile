@@ -253,6 +253,14 @@ test('a project whose first lane is parked is placed at its first unparked lane'
 test('opening a project lights its ring stretch and places a title only in a free gap', () => {
   const view=setup(); fireEvent.press(view.getByTestId('lanes-map-project-p'));
   const arc=view.getByTestId('lanes-map-project-arc'); expect(arc.props.strokeWidth).toBe(1.5);
+  const states = (core.lanesMapStates as jest.Mock).mock.results.at(-1)!.value;
+  const [a, b] = states.dots.p.map((id: string) => states.at.p[id]);
+  const { cx, cy } = states.plans.p;
+  const coords = arc.props.d.split(' ').map(Number);
+  expect(coords[1]).toBeCloseTo(cx + a.x);
+  expect(coords[2]).toBeCloseTo(cy + a.y);
+  expect(coords.at(-2)).toBeCloseTo(cx + b.x);
+  expect(coords.at(-1)).toBeCloseTo(cy + b.y);
   const name=view.queryByTestId('lanes-map-project-name'); if(name) {expect(name).toHaveTextContent('Product');expect(StyleSheet.flatten(name.props.style).backgroundColor).toBeTruthy();}
 });
 test('a project counts once towards the six inner places', () => {
