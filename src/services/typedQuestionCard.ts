@@ -79,34 +79,35 @@ function blob(value: unknown): value is PentacleQuestionBlob {
     && (value.mime === 'image/png' || value.mime === 'image/jpeg') && isPosInt(value.bytes);
 }
 
-function block(value: unknown): value is PentacleQuestionCardBlock {
+// `text` is the length rule: UTF-16 units (`line`), or characters on a secret card (`chars`).
+function block(value: unknown, text: typeof line = line): value is PentacleQuestionCardBlock {
   if (!isObj(value) || typeof value.type !== 'string') return false;
   const { type } = value;
   const keysOf = (required: string[], optional: string[] = []) => keys(value, ['type', ...required], optional);
   switch (type) {
-    case 'amount': return keysOf(['value', 'caption']) && line(value.value, 24) && line(value.caption, 60);
+    case 'amount': return keysOf(['value', 'caption']) && text(value.value, 24) && text(value.caption, 60);
     case 'facts': return keysOf(['rows']) && list(value.rows, 1, 5, (row): row is Obj => isObj(row)
-      && keys(row, ['label', 'value']) && line(row.label, 24) && line(row.value, 80));
-    case 'text': return keysOf(['text'], ['label']) && line(value.text, 300) && (value.label === undefined || line(value.label, 24));
-    case 'flag': return keysOf(['text']) && line(value.text, 160);
+      && keys(row, ['label', 'value']) && text(row.label, 24) && text(row.value, 80));
+    case 'text': return keysOf(['text'], ['label']) && text(value.text, 300) && (value.label === undefined || text(value.label, 24));
+    case 'flag': return keysOf(['text']) && text(value.text, 160);
     case 'meter': return keysOf(['value', 'cap', 'caption'], ['proposed'])
       && [value.value, value.cap, ...(Object.hasOwn(value, 'proposed') ? [value.proposed] : [])].every((n) => isNum(n) && n >= 0 && n <= 100)
-      && line(value.caption, 80);
-    case 'steps': return keysOf(['items']) && list(value.items, 1, 5, (item): item is string => line(item, 80));
+      && text(value.caption, 80);
+    case 'steps': return keysOf(['items']) && list(value.items, 1, 5, (item): item is string => text(item, 80));
     case 'list': return keysOf(['style', 'label', 'items']) && (value.style === 'check' || value.style === 'bullet')
-      && line(value.label, 40) && list(value.items, 1, 5, (item): item is string => line(item, 80));
-    case 'link': return keysOf(['label', 'url']) && line(value.label, 40) && line(value.url, 500) && (value.url as string).startsWith('https://') && !/\s/.test(value.url as string);
-    case 'image': return keysOf(['blob', 'alt'], ['title', 'lines']) && blob(value.blob) && line(value.alt, 80)
-      && (value.title === undefined || line(value.title, 40))
-      && (value.lines === undefined || list(value.lines, 0, 3, (item): item is string => line(item, 40)));
-    case 'preview': return keysOf(['title', 'body'], ['meta', 'label']) && line(value.title, 60) && line(value.body, 160)
-      && (value.meta === undefined || line(value.meta, 24)) && (value.label === undefined || line(value.label, 40));
+      && text(value.label, 40) && list(value.items, 1, 5, (item): item is string => text(item, 80));
+    case 'link': return keysOf(['label', 'url']) && text(value.label, 40) && text(value.url, 500) && (value.url as string).startsWith('https://') && !/\s/.test(value.url as string);
+    case 'image': return keysOf(['blob', 'alt'], ['title', 'lines']) && blob(value.blob) && text(value.alt, 80)
+      && (value.title === undefined || text(value.title, 40))
+      && (value.lines === undefined || list(value.lines, 0, 3, (item): item is string => text(item, 40)));
+    case 'preview': return keysOf(['title', 'body'], ['meta', 'label']) && text(value.title, 60) && text(value.body, 160)
+      && (value.meta === undefined || text(value.meta, 24)) && (value.label === undefined || text(value.label, 40));
     default: return false;
   }
 }
 
-function blocks(value: unknown, max: number, only?: string): value is PentacleQuestionCardBlock[] {
-  return list(value, 0, max, (item): item is PentacleQuestionCardBlock => block(item) && (!only || (item as Obj).type === only));
+function blocks(value: unknown, max: number, only?: string, text: typeof line = line): value is PentacleQuestionCardBlock[] {
+  return list(value, 0, max, (item): item is PentacleQuestionCardBlock => block(item, text) && (!only || (item as Obj).type === only));
 }
 
 function input(value: unknown) {
@@ -197,9 +198,11 @@ export function parseQuestionCard(
       || (kind === 'input' && raw.subkind === 'secret');
     if (!ok) return null;
   }
-  if (raw.deadline !== undefined && !line(raw.deadline, 60)) return null;
-  if (raw.blocks !== undefined && !blocks(raw.blocks, 6)) return null;
-  if (raw.blocks_after !== undefined && !blocks(raw.blocks_after, 2, 'text')) return null;
+  // Every length on a secret card counts characters, as the web reader and the daemon do; other kinds keep UTF-16 units.
+  const text = kind === 'input' && raw.subkind === 'secret' ? chars : line;
+  if (raw.deadline !== undefined && !text(raw.deadline, 60)) return null;
+  if (raw.blocks !== undefined && !blocks(raw.blocks, 6, undefined, text)) return null;
+  if (raw.blocks_after !== undefined && !blocks(raw.blocks_after, 2, 'text', text)) return null;
   if (raw.recommended !== undefined) {
     if (question.responseMode !== 'single_choice' || kind === 'check' || kind === 'review' || raw.subkind === 'routine') return null;
     if (typeof raw.recommended !== 'string' || !values.includes(raw.recommended)) return null;

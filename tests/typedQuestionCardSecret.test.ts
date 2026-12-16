@@ -108,6 +108,26 @@ describe('parseQuestionCard: secret entry cards', () => {
     for (const card of secretEdges.cards) expect(parseQuestionCard(card.card, { responseMode: card.response_mode, options: card.options })).toBeNull();
   });
 
+  // QA cycle 2, A2-1: every length on a secret card counts characters, so the phone reads what the web and daemon read.
+  it('counts the whole secret card in characters: deadline, blocks and blocks after', () => {
+    const smile = '\u{1F600}';
+    expect(parse(secretCard('secret', (q) => { q.card.deadline = smile.repeat(31); }))).not.toBeNull();
+    expect(parse(secretCard('secret', (q) => { q.card.deadline = smile.repeat(60); }))).not.toBeNull();
+    expect(parse(secretCard('secret', (q) => { q.card.deadline = smile.repeat(61); }))).toBeNull();
+    expect(parse(secretCard('secret', (q) => { q.card.blocks = [{ type: 'flag', text: smile.repeat(81) }]; }))).not.toBeNull();
+    expect(parse(secretCard('secret', (q) => { q.card.blocks = [{ type: 'flag', text: smile.repeat(161) }]; }))).toBeNull();
+    expect(parse(secretCard('secret', (q) => { q.card.blocks_after = [{ type: 'text', text: smile.repeat(300) }]; }))).not.toBeNull();
+  });
+  it('keeps UTF-16 lengths on the other kinds: the same flag and deadline are refused there', () => {
+    const smile = '\u{1F600}';
+    const decision = clone((fixture.cards as any[]).find((card) => card.id === 'decision'));
+    decision.card.deadline = smile.repeat(31);
+    expect(parse(decision)).toBeNull();
+    const send = clone((fixture.cards as any[]).find((card) => card.id === 'send'));
+    send.card.blocks = [{ type: 'flag', text: smile.repeat(81) }];
+    expect(parse(send)).toBeNull();
+  });
+
   it('leaves the other kinds’ length rules as they were', () => {
     const spend = clone((fixture.cards as any[]).find((card) => card.id === 'spend'));
     spend.card.blocks[0].value = '\u{1F600}'.repeat(13); // 13 characters, 26 UTF-16 units: over 24 as before

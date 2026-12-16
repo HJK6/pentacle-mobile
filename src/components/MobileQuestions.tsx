@@ -121,6 +121,7 @@ export function mobileQuestionAllowsCustom(question: MobileQuestionItem) {
 }
 
 export function mobileQuestionIsFreeText(question: MobileQuestionItem) {
+  if (isSecretQuestion(question)) return false;
   return question.response_mode === 'free_text'
     || (question.free_text === true && selectableMobileOptions(question).length === 0);
 }
@@ -160,7 +161,8 @@ export function serializeMobileQuestionAnswer(
   typed = false,
 ): MobileQuestionAnswer {
   if (typed && typedCardOf(question)) return serializeTypedAnswer(question, draft, hasDraft);
-  const note = draft.note.trim();
+  // A secret question never sends typed words, only its decline.
+  const note = isSecretQuestion(question) ? '' : draft.note.trim();
   const customText = mobileQuestionAllowsCustom(question) ? draft.customText.trim() : '';
   if (mobileQuestionIsFreeText(question)) {
     return {

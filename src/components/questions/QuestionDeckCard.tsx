@@ -44,7 +44,7 @@ import { useVoiceAnswers, type RemovalGuardNavigation } from './voice/useVoiceAn
 import TypedCardBody from './typed/TypedCardBody';
 import TypedFooter from './typed/TypedFooter';
 import { KindIcon } from './typed/TypedIcons';
-import { typedCardOf } from './typed/typedAnswer';
+import { isSecretQuestion, typedCardOf } from './typed/typedAnswer';
 import { secretCardOf, secretValues, useSecretEntry } from './typed/secretEntry';
 import type { LaterState } from './typed/LaterChips';
 import { designDashboardHref } from '../../features/dashboards/designEmbed';
@@ -420,7 +420,8 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
     />
   ) : null;
   // A secret card takes no part in voice: no mic on it.
-  const voiceAccessory = embedded || currentSecret ? null : <HeaderVoiceMic testID="questions-voice-mic" />;
+  const secretQuestion = !!current && isSecretQuestion(current.question);
+  const voiceAccessory = embedded || secretQuestion ? null : <HeaderVoiceMic testID="questions-voice-mic" />;
 
   const closeButton = (
     <Pressable
@@ -478,7 +479,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
                 </Text>
               </View>
             ) : <Text testID="questions-counter" numberOfLines={1} style={[styles.counter, { color: accent }, { flexShrink: 1 }]}>{`QUESTION ${index + 1} / ${total}`}</Text>}
-            {typedCard ? null : <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View>}
+            {typedCard || secretQuestion ? null : <View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View>}
           </View>
           <View style={styles.titleRow}>
             <Text testID="questions-subtitle" numberOfLines={1} style={[styles.subtitle, { flexShrink: 1 }]}>
@@ -599,7 +600,8 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
         <View style={styles.actions}>
             {current.questionId && current.action.kind === 'durable' && questionSnoozeSupported(current.question) && !current.locked
               ? <QuestionLaterAction key={current.key} questionId={current.questionId}
-                title={current.question.asked_header || current.question.header || current.action.model.notification.title} accent={accent} disabled={sending} /> : null}
+                title={current.question.asked_header || current.question.header || current.action.model.notification.title} accent={accent} disabled={sending}
+                offerOwnTime={!secretQuestion} /> : null}
             {current?.questionId && current.action.kind === 'durable' && !current.locked ? <Pressable
               testID="questions-skip" accessibilityRole="button" accessibilityState={{ disabled: sending }} disabled={sending}
               onPress={() => { void submit(true); }} style={[styles.navButton, { borderColor: `${accent}55` }]}>

@@ -1,6 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react-native';
-import { MobileQuestionOne, QuestionCardSurface, mobileQuestionAllowsCustom, useMobileQuestionFlow, type MobileQuestionEntry } from '../../src/components/MobileQuestions';
+import { MobileQuestionOne, QuestionCardSurface, mobileQuestionAllowsCustom, serializeMobileQuestionAnswer, useMobileQuestionFlow, type MobileQuestionEntry } from '../../src/components/MobileQuestions';
+import { isSecretQuestion } from '../../src/components/questions/typed/typedAnswer';
 import QuestionLaterAction from '../../src/components/questions/QuestionLaterAction';
 import { selectQuestionDeck } from '../../src/components/questions/questionSelectors';
 import { isVoiceEligible } from '../../src/components/questions/voice/useVoiceAnswers';
@@ -59,6 +60,46 @@ describe('a secret card drawn as a plain question', () => {
     expect(screen.getByText('1 hour')).toBeTruthy();
     expect(screen.queryByText('Something else')).toBeNull();
     expect(screen.UNSAFE_queryAllByType(require('react-native').TextInput)).toHaveLength(0);
+  });
+});
+
+// QA cycle 2, A2-1(b): a secret question whose card this build cannot read is still a secret question: never a
+// plain answerable one. Body, the decline and Skip only (the phone analog of the daemon withholding it).
+describe('a secret card this build cannot read', () => {
+  const broken = (change: (q: any) => void = (q) => { q.card.secret.fields[0].id = 'Bad id'; }) => { const q = secretSource(); change(q); return q; };
+  it('keeps the secret marker and takes no own answer', () => {
+    const { model, item } = itemFor(broken(), { snoozed_until: null });
+    expect((model.items[0].question as any).typed_card).toBeUndefined();
+    expect((model.items[0].question as any).allow_custom).toBe(false);
+    expect(isSecretQuestion(item)).toBe(true);
+    expect(mobileQuestionAllowsCustom(item)).toBe(false);
+  });
+  it('draws no field, no note and no free text box, even as free text', () => {
+    for (const q of [broken(), broken((x) => { x.response_mode = 'free_text'; x.options = []; x.card.deadline = 'x'.repeat(61); })]) {
+      const { item } = itemFor(q, { snoozed_until: null });
+      const entry: MobileQuestionEntry = { key: 'k', question: item, source: null };
+      const view = render(<MobileQuestionOne entry={entry} draft={draftOf({ selectedIndices: [0] })} accent="#0f0" onChange={jest.fn()} testPrefix="questions" />);
+      expect(screen.UNSAFE_queryAllByType(require('react-native').TextInput)).toHaveLength(0);
+      view.unmount();
+    }
+  });
+  it('sends no typed words even from a draft that holds some', () => {
+    const { item } = itemFor(broken((x) => { x.response_mode = 'free_text'; x.options = []; x.card.deadline = 'x'.repeat(61); }));
+    const answer = serializeMobileQuestionAnswer(item, draftOf({ text: 'example-value-1', note: 'example-value-1', customText: 'example-value-1' }));
+    expect(JSON.stringify(answer)).not.toContain('example-value-1');
+  });
+  it('offers Later without "Something else", and takes no part in voice', () => {
+    const { item } = itemFor(broken(), { snoozed_until: null });
+    const Surface = () => {
+      const entries: MobileQuestionEntry[] = [{ key: 'k', question: item, source: null }];
+      const flow = useMobileQuestionFlow(entries);
+      return <QuestionCardSurface entries={entries} activeIndex={0} flow={flow} accent="#0f0" onIndexChange={jest.fn()} onSend={jest.fn()} onSkip={jest.fn()} />;
+    };
+    render(<Surface />);
+    fireEvent.press(screen.getByTestId('question-later'));
+    expect(screen.queryByText('Something else')).toBeNull();
+    const deck = selectQuestionDeck(baseState({ sessions: [session(SESSION_B, 'Review')], notifications: [notificationFor(broken())] }));
+    expect(deck.map(isVoiceEligible)).toEqual([false]);
   });
 });
 

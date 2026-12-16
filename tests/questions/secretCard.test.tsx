@@ -230,6 +230,25 @@ describe('saving', () => {
   });
 });
 
+describe('a secret card this build cannot read (QA c2 A2-1)', () => {
+  it('is drawn on the deck as its body and the decline: no note, no Something else, no mic, nothing typed is sent', async () => {
+    const q = secretSource();
+    q.card.secret.fields[0].id = 'Bad id';
+    deckOf([require('./typedFixture').notificationFor(q, { snoozed_until: null })]);
+    render(<QuestionDeckCard embedded />);
+    expect(screen.queryByTestId('questions-secret-token')).toBeNull();
+    await press('questions-option-1');
+    expect(screen.UNSAFE_queryAllByType(require('react-native').TextInput)).toHaveLength(0);
+    expect(screen.queryByTestId('questions-header-accessory')).toBeNull();
+    await press('question-later');
+    expect(screen.queryByText('Something else')).toBeNull();
+    fireEvent(screen.UNSAFE_getByType(require('react-native').Modal), 'requestClose');
+    await press('questions-submit');
+    expect(harness.actions.answerPrompt.mock.calls.map(([args]) => args)).toEqual([{ questionId: 'q-secret', selections: ['none'] }]);
+    expect(JSON.stringify(questionCardStore.field('drafts', {}))).not.toContain('example-value');
+  });
+});
+
 describe('declining and skipping', () => {
   it('"I don’t have it" answers with the decline at once and sends no value', async () => {
     open('secret');

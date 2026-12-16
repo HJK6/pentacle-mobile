@@ -21,7 +21,9 @@ export const typedCardOf = (question: Pick<MobileQuestionItem, 'options'>): Pent
 
 // A secret entry card: drawn with its own fields only on the deck's card; anywhere else it is its body and
 // the decline, with no field a value could be typed into, no "Something else" and no voice.
-export const isSecretQuestion = (question: Pick<MobileQuestionItem, 'options'>) => typedCardOf(question)?.subkind === 'secret';
+// `secret_kind` marks one whose card this build cannot read: still no field, note, voice or "Something else".
+export const isSecretQuestion = (question: Pick<MobileQuestionItem, 'options'>) =>
+  typedCardOf(question)?.subkind === 'secret' || (question as { secret_kind?: boolean }).secret_kind === true;
 
 export const typedOptions = (question: Pick<MobileQuestionItem, 'options'>) =>
   (question.options || []).filter((option) => !option.meta) as TypedOption[];
