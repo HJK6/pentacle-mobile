@@ -728,3 +728,15 @@ test("delete report requires destructive confirmation", async () => {
     expect.objectContaining({ asset_id: "report-1" }),
   );
 });
+
+test("delete refusal keeps the report open and identifies the outstanding question", async () => {
+  const message = 'Answer “Ready for launch?” before deleting this report.';
+  mockDeleteReport.mockRejectedValueOnce(new Error(message));
+  renderViewer();
+  await waitFor(() => expect(screen.getByTestId("report-delete")).toBeTruthy());
+  fireEvent.press(screen.getByTestId("report-delete"));
+  await act(async () => fireEvent.press(screen.getByTestId("report-delete-confirm")));
+  expect(Alert.alert).toHaveBeenCalledWith("Report not deleted", message);
+  expect(screen.getByTestId("report-delete")).toBeTruthy();
+  expect(screen.queryByTestId("report-delete-confirm")).toBeNull();
+});

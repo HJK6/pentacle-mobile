@@ -360,6 +360,13 @@ describe('speech to text in the feedback box', () => {
     await act(async () => { release('late words'); await flush(); });
     expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
   });
+  it('does not start recording when dismissed before permission resolves', async () => {
+    const { dictation, calls } = controlled();
+    const first = dictation.start();
+    await dictation.cancel();
+    await expect(first).rejects.toMatchObject({ code: 'voice_cancelled' });
+    expect(calls).not.toContain('start');
+  });
   it('a cancelled take that settles late does not discard the take started after it', async () => {
     const { dictation, calls, release } = controlled();
     await dictation.start();

@@ -2,6 +2,7 @@ import type {
   PentacleQuestionCard,
   PentacleQuestionCardBlock,
 } from 'pentacle-chat-core';
+import type { ReadQuestionCard } from '../../../services/typedQuestionCard';
 import type { MobileQuestionAnswer, MobileQuestionDraft, MobileQuestionItem } from '../../MobileQuestions';
 
 // What a typed question card shows as selected, when it can be sent and what it sends. Pure, so
@@ -16,8 +17,8 @@ export type TypedOption = MobileQuestionItem['options'][number] & {
   image?: { blob: { sha: string; mime: string; bytes: number }; alt: string };
 };
 
-export const typedCardOf = (question: Pick<MobileQuestionItem, 'options'>): PentacleQuestionCard | null =>
-  ((question as { typed_card?: PentacleQuestionCard }).typed_card) ?? null;
+export const typedCardOf = (question: Pick<MobileQuestionItem, 'options'>): ReadQuestionCard | null =>
+  ((question as { typed_card?: ReadQuestionCard }).typed_card) ?? null;
 
 // A secret entry card: drawn with its own fields only on the deck's card; anywhere else it is its body and
 // the decline, with no field a value could be typed into, no "Something else" and no voice.

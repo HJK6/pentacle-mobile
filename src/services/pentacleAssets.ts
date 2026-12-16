@@ -42,6 +42,7 @@ export type ReportBody = {
 };
 
 export type PentacleReport = {
+  revision?: number;
   asset_id: string;
   title: string;
   content_type: string;
@@ -57,6 +58,7 @@ export type PentacleReport = {
 };
 
 export type AssetComment = {
+  resolved?: boolean;
   comment_id: string;
   asset_id: string;
   section_id: string;
@@ -160,6 +162,7 @@ function reportFromUpdateFrame(
   if (typeof message.asset_id !== "string") return undefined;
   return {
     asset_id: message.asset_id,
+    revision: typeof message.revision === "number" ? message.revision : undefined,
     title: String(message.title || "Untitled report"),
     content_type: String(message.content_type || ""),
     tags: Array.isArray(message.tags) ? message.tags.map(String) : undefined,
@@ -337,6 +340,7 @@ export async function getReport(streamId: string, report: PentacleReport) {
 export async function listReportComments(
   streamId: string,
   report: PentacleReport,
+  expectedRevision?: number,
 ) {
   if (isHarnessAssetMode()) {
     if (harnessAssetError) throw new Error(harnessAssetError);
@@ -348,6 +352,9 @@ export async function listReportComments(
     asset_id: report.asset_id,
     ...(report.spec_id ? { spec_id: report.spec_id } : {}),
   });
+  if (expectedRevision !== undefined && (!Array.isArray(reply.comments)
+    || reply.asset?.revision !== expectedRevision || reply.asset.stream_id !== streamId
+    || reply.asset.asset_id !== report.asset_id)) throw new Error("Could not verify comments for this publication.");
   return Array.isArray(reply.comments) ? reply.comments : [];
 }
 

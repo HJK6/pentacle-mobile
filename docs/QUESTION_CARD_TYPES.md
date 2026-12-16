@@ -11,10 +11,10 @@ shows the generic card unchanged and stays answerable.
   is the strict reader: version, kind, subkind, every block type and its limits, option
   extras (`group`/`chip`, `entry`, `image`), `input`, `design`, and the kind rules (`recommended`
   only on single choice and never on check, review or routine; `routine` has two options; a
-  review has one; a link `url` is `https://` with no whitespace; a review's `design.screens`
+  design review has one option and a report review has three; a link `url` is `https://` with no whitespace; a review's `design.screens`
   never repeats a `view_id`). Anything unreadable returns `null`. Subkinds: `spend`, `send`,
   `limit`, `permission`, `routine` on approval; `code` on action; `secret` on input (below). A
-  report review (`review`/`report`) is not read on the phone and shows the generic card.
+  report review uses `review` with subkind `report` (below).
 - `durableQuestionCardModel` (`agentQuestionNotifications.ts`) stores the card as
   `question.typed_card` and carries each option's `value` and extras. A typed card is always
   allowed his own answer text, except a secret card, which never is.
@@ -76,6 +76,35 @@ Typed cards are drawn in the theme's green.
   it is stored; the line stays up for 1.5 s before the card leaves, and reads "will be told when you
   are back online" when the answer is only in the outbox. A failed send brings the controls back. A Design lookup that finishes after the
   card changed opens nothing, and the arrows are inert while it runs. There is no Undo.
+
+## Report review
+
+A report card uses the publisher's `stream_id`, `asset_id`, positive `revision` and a
+title of at most 80 Unicode code points. Its three single-choice options, in order,
+are `accept`, `reject` and `feedback`. It has no design or recommended option.
+An unreadable card keeps the ordinary answer form.
+
+The question deck and lane cards share `ReportCard` and `useReportReview`. Decisions
+wait for matching report and comment reads. An asset update for the same publisher
+and report refreshes both, even when the revision stays the same. Unresolved comments
+replace Accept and Reject with Submit feedback on both surfaces. A failed read
+offers Retry. A new publication cannot inherit the old decision.
+
+The tile opens `ReportViewerModal` on that publication alone. Tap a block to select
+it and its plus to comment. Tap a numbered block to follow up or delete a comment.
+The ordinary viewer retains its report switcher and chat actions. If an open
+question prevents deletion, the viewer stays open and names the question.
+
+Reject opens the reason field above the scrolling report. Its mic and the comment
+sheet use the existing dictation and recording strip. The send button transcribes
+the take and submits the result directly. Leaving the field cancels the take.
+Report cards are excluded from multi-question voice answers.
+
+All three decisions use the existing `prompt.answer` helper. Accept sends the
+selection alone. Reject includes the reason in `text`. Feedback includes the
+unresolved count as `1 comment` or `n comments` in `text`. The daemon maps this to
+the stored choice answer's `custom_text`. Comments stay on the report. Answering
+does not change the report's review status or send comments to chat.
 
 ## Secret entry card
 

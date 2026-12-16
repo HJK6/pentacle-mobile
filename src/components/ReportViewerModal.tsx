@@ -1,3 +1,5 @@
+import ReportEntry from './questions/typed/ReportEntry';
+import type { ReportReview, ReportPart } from './questions/typed/useReportReview';
 import HeaderVoiceMic from './voice/HeaderVoiceMic';
 import { useVoiceSurface } from '../services/voicePresentation';
 import { reportIdentity } from '../utils/reportIdentity';
@@ -47,6 +49,8 @@ type Props = {
   streamId: string;
   onClose: () => void;
   onShow?: () => void;
+  review?: ReportReview;
+  reviewBar?: React.ReactNode;
   accent?: string;
   e2eTableTargets?: boolean;
 };
@@ -131,7 +135,7 @@ const STATUS: Record<string, [string, Tone]> = {
   attention: ["Review", "warn"],
 };
 
-function reportAge(value?: string) {
+export function reportAge(value?: string) {
   const time = value ? Date.parse(value) : NaN;
   if (!Number.isFinite(time)) return "unknown age";
   const mins = Math.max(0, Math.floor((Date.now() - time) / 60_000));
@@ -455,7 +459,7 @@ function ThreadSheet({
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         enabled={Platform.OS === "ios"}
       >
-        <View style={styles.sheetModal} testID="report-comment-sheet">
+        <View style={styles.sheetModal} accessibilityViewIsModal testID="report-comment-sheet">
         <Pressable style={styles.sheetBackdrop} onPress={onClose} />
         <View style={styles.threadSheet}>
           <View style={styles.threadHeader}>
@@ -613,31 +617,71 @@ function ThreadSheet({
   );
 }
 
+function ReviewSheet({ review, part, onClose }: { review: ReportReview; part: ReportPart; onClose: () => void }) {
+  const [error, setError] = useState("");
+  const comments = review.comments.filter(c => c.section_id === part.sectionId && c.block_id === part.block.id);
+  const remove = async (id: string) => {
+    setError("");
+    try { await review.remove(id); }
+    catch { setError("Could not delete the comment. Try again."); }
+  };
+  return (
+    <KeyboardAvoidingView style={styles.modalLayer} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+      <View style={styles.sheetModal} accessibilityViewIsModal testID="report-comment-sheet">
+        <Pressable style={styles.sheetBackdrop} accessibilityLabel="Close comments" onPress={onClose} />
+        <View style={[styles.threadSheet, styles.reviewSheet]}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Dismiss comments" hitSlop={10} onPress={onClose} style={styles.grab} />
+          {comments.length ? <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 8 }}>
+            {comments.map(comment => (
+              <View key={comment.comment_id} style={styles.commentCard}>
+                <View style={styles.commentHeader}>
+                  <Text style={styles.commentAuthorYou}>{comment.author?.startsWith("operator") ? "You" : comment.author}</Text>
+                  <Text style={styles.commentTime}>{reportAge(comment.created_at)}</Text>
+                  <Pressable testID={'report-delete-comment-' + comment.comment_id} hitSlop={8} disabled={!review.ready}
+                    onPress={() => void remove(comment.comment_id)}><Text style={styles.deleteComment}>delete</Text></Pressable>
+                </View>
+                <Text style={styles.commentBody}>{comment.body}</Text>
+              </View>
+            ))}
+          </ScrollView> : null}
+          {error ? <Text style={styles.errorText}>{error}</Text> : null}
+          <ReportEntry disabled={!review.ready} onCancel={onClose}
+            onSend={async text => { await review.add(part, text); onClose(); }} />
+        </View>
+      </View>
+    </KeyboardAvoidingView>
+  );
+}
+
 export default function ReportViewerModal({
   visible,
   streamId,
   onClose,
   accent = Tokens.palette.green,
   e2eTableTargets = false,
+  review, reviewBar,
   onShow,
 }: Props) {
   const reports = useSessionReports(streamId);
-  const sessionClosed = isReportSessionClosed(streamId);
+  const sessionClosed = !review && isReportSessionClosed(streamId);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [fullReport, setFullReport] = useState<PentacleReport | null>(null);
-  const [comments, setComments] = useState<AssetComment[]>([]);
+  const [loadedReport, setFullReport] = useState<PentacleReport | null>(null);
+  const [loadedComments, setComments] = useState<AssetComment[]>([]);
+  const [picked, setPicked] = useState<string>();
+  const fullReport = review ? review.report : loadedReport;
+  const comments = review ? review.comments : loadedComments;
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [activeBlock, setActiveBlock] = useState<ActiveBlock | null>(null);
   const [deleteConfirmVisible, setDeleteConfirmVisible] = useState(false);
-  useVoiceSurface({ page_id: 'report', title: fullReport?.title || 'Reports', ...(activeId ? { entity_id: activeId } : {}) }, visible, { priority: 2, bottom: 24 });
+  useVoiceSurface({ page_id: 'report', title: fullReport?.title || 'Reports', ...(activeId ? { entity_id: activeId } : {}) }, visible && !review, { priority: 2, bottom: 24 });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const activeMeta =
+  const activeMeta = review ? review.report :
     reports.find((report) => reportIdentity(streamId, report) === activeId) ||
     reports[0] ||
     null;
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || review) return;
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -664,9 +708,10 @@ export default function ReportViewerModal({
     };
   }, [visible, streamId]);
   useEffect(() => {
-    if (activeBlock && activeBlock.assetId !== activeId) setActiveBlock(null);
+    if (!review && activeBlock && activeBlock.assetId !== activeId) setActiveBlock(null);
   }, [activeBlock, activeId]);
   useEffect(() => {
+    if (review) return;
     if (!visible || !activeMeta) {
       if (visible && reports.length === 0) setFullReport(null);
       return;
@@ -698,6 +743,7 @@ export default function ReportViewerModal({
     };
   }, [visible, streamId, activeMeta?.stream_id, activeMeta?.asset_id, activeMeta?.updated_at]);
   useEffect(() => {
+    if (review) return;
     if (
       visible &&
       reports.length > 0 &&
@@ -842,7 +888,7 @@ export default function ReportViewerModal({
                 numberOfLines={1}
               >
                 {body?.title || fullReport?.title || "Reports"}
-              </Text><HeaderVoiceMic /></View>
+              </Text>{review ? null : <HeaderVoiceMic />}</View>
               {fullReport ? (
                 <Text
                   testID="report-header-meta"
@@ -854,7 +900,7 @@ export default function ReportViewerModal({
                 </Text>
               ) : null}
             </View>
-            {fullReport && !sessionClosed ? (
+            {review ? null : fullReport && !sessionClosed ? (
               <Pressable
                 testID="report-delete"
                 onPress={() => setDeleteConfirmVisible(true)}
@@ -866,7 +912,7 @@ export default function ReportViewerModal({
               <View style={styles.deleteButton} />
             )}
           </View>
-          <ScrollView
+          {review ? reviewBar : <ScrollView
             testID="report-chip-rail"
             horizontal
             style={[styles.rail, { borderBottomColor: `${accent}22` }]}
@@ -925,7 +971,7 @@ export default function ReportViewerModal({
                 </Pressable>
               );
             })}
-          </ScrollView>
+          </ScrollView>}
           {loading && !body ? (
             <ActivityIndicator testID="report-body-loading" style={styles.loader} color={RPT.ok} />
           ) : null}
@@ -933,7 +979,7 @@ export default function ReportViewerModal({
           {sessionClosed ? (
             <Text style={styles.closedText}>Session closed · read only</Text>
           ) : null}
-          {!loading && reports.length === 0 ? (
+          {!review && !loading && reports.length === 0 ? (
             <Text style={styles.emptyText}>
               No reports from child agents yet.
             </Text>
@@ -941,6 +987,9 @@ export default function ReportViewerModal({
           {body ? (
             <ScrollView
               key={fullReport?.asset_id}
+              testID={review ? "report-review-document" : undefined}
+              keyboardShouldPersistTaps={review ? "handled" : undefined}
+              automaticallyAdjustKeyboardInsets={review ? true : undefined}
               style={styles.document}
               contentContainerStyle={styles.documentContent}
             >
@@ -992,6 +1041,23 @@ export default function ReportViewerModal({
                             sectionId: section.id,
                             block,
                           });
+                        if (review) {
+                          const key = JSON.stringify([section.id, block.id]);
+                          const selected = !review.rejecting && picked === key;
+                          return (
+                            <View key={block.id} style={[styles.block, selected && styles.picked, count > 0 && styles.commentedBlock]}>
+                              <Pressable testID={'report-block-' + block.id} disabled={!review.ready || review.rejecting}
+                                onPress={() => count ? openThread() : setPicked(selected ? undefined : key)}>
+                                <BlockBody block={block} />
+                              </Pressable>
+                              {selected || count ? <Pressable accessibilityRole="button" accessibilityLabel={count ? count + (count === 1 ? " comment" : " comments") : "Add comment"}
+                                testID={(count ? "report-count-" : "report-plus-") + block.id} style={styles.reviewBadge}
+                                hitSlop={8} disabled={!review.ready || review.rejecting} onPress={openThread}>
+                                <Text style={[styles.commentBadge, styles.reviewBadgeText, !count && styles.plus]}>{count || "+"}</Text>
+                              </Pressable> : null}
+                            </View>
+                          );
+                        }
                         if (block.type === "table") {
                           return (
                             <View
@@ -1118,7 +1184,9 @@ export default function ReportViewerModal({
             </View>
           </View>
         ) : null}
-        <ThreadSheet
+        {review ? (activeBlock && fullReport ? (
+          <ReviewSheet review={review} part={activeBlock} onClose={() => setActiveBlock(null)} />
+        ) : null) : <ThreadSheet
           active={activeBlock}
           comments={comments}
           accent={accent}
@@ -1128,9 +1196,9 @@ export default function ReportViewerModal({
           onDelete={removeComment}
           onSend={sendComments}
           readOnly={sessionClosed}
-        />
+        />}
       </View>
-    <VoiceRecordingOverlay visible={visible} priority={2} onReturn={onClose} hostName="report-viewer" />
+    {review ? null : <VoiceRecordingOverlay visible={visible} priority={2} onReturn={onClose} hostName="report-viewer" />}
     </Modal>
   );
 }
@@ -1300,6 +1368,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     borderRadius: 9,
   },
+  picked: { paddingRight: 38, backgroundColor: "rgba(106,168,255,0.08)" },
+  reviewBadge: { position: "absolute", top: 5, right: 8 },
+  reviewBadgeText: { position: "relative", top: 0, right: 0 },
+  plus: { backgroundColor: RPT.info, color: RPT.bg, fontSize: 16, paddingTop: 0, minWidth: 32 },
+  reviewSheet: { paddingTop: 9, paddingHorizontal: 18, paddingBottom: 28, gap: 14 },
+  grab: { height: 4, width: 38, borderRadius: 2, backgroundColor: RPT.soft, alignSelf: "center" },
   commentedBlock: {
     paddingRight: 38,
     backgroundColor: "rgba(106,168,255,0.05)",

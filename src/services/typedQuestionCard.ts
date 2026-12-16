@@ -27,7 +27,8 @@ export interface PentacleQuestionCardSecret {
   fields: PentacleQuestionCardSecretField[];
 }
 
-export type ReadQuestionCard = PentacleQuestionCard & { secret?: PentacleQuestionCardSecret };
+export type ReportReference = { asset_id: string; stream_id: string; revision: number; title: string };
+export type ReadQuestionCard = PentacleQuestionCard & { secret?: PentacleQuestionCardSecret; report?: ReportReference };
 
 type Obj = Record<string, unknown>;
 
@@ -186,7 +187,7 @@ export function parseQuestionCard(
   question: { responseMode: string; options: readonly unknown[] },
 ): ReadQuestionCard | null {
   if (!isObj(raw)) return null;
-  if (!keys(raw, ['v', 'kind'], ['subkind', 'recommended', 'deadline', 'blocks', 'blocks_after', 'input', 'design', 'secret'])) return null;
+  if (!keys(raw, ['v', 'kind'], ['subkind', 'recommended', 'deadline', 'blocks', 'blocks_after', 'input', 'design', 'secret', 'report'])) return null;
   if (raw.v !== 1 || typeof raw.kind !== 'string' || !KINDS.includes(raw.kind as PentacleQuestionCardKind)) return null;
   const kind = raw.kind as PentacleQuestionCardKind;
   const options = question.options;
@@ -195,11 +196,20 @@ export function parseQuestionCard(
   if (raw.subkind !== undefined) {
     const ok = (kind === 'approval' && APPROVAL_SUBKINDS.includes(raw.subkind as string))
       || (kind === 'action' && raw.subkind === 'code')
+      || (kind === 'review' && raw.subkind === 'report')
       || (kind === 'input' && raw.subkind === 'secret');
     if (!ok) return null;
   }
-  // Every length on a secret card counts characters, as the web reader and the daemon do; other kinds keep UTF-16 units.
-  const text = kind === 'input' && raw.subkind === 'secret' ? chars : line;
+  const isReport = kind === 'review' && raw.subkind === 'report';
+  if (isReport !== (raw.report !== undefined)) return null;
+  if (isReport) {
+    const ref = raw.report;
+    if (!isObj(ref) || !keys(ref, ['asset_id', 'stream_id', 'revision', 'title'])
+      || !chars(ref.asset_id, 512) || !chars(ref.title, 80) || !isPosInt(ref.revision)
+      || typeof ref.stream_id !== 'string' || !/^[^\s:]+:[^\s:]+$/.test(ref.stream_id)) return null;
+    if (values.length !== 3 || values[0] !== 'accept' || values[1] !== 'reject' || values[2] !== 'feedback') return null;
+  }
+  const text = isReport || raw.subkind === 'secret' ? chars : line;
   if (raw.deadline !== undefined && !text(raw.deadline, 60)) return null;
   if (raw.blocks !== undefined && !blocks(raw.blocks, 6, undefined, text)) return null;
   if (raw.blocks_after !== undefined && !blocks(raw.blocks_after, 2, 'text', text)) return null;
@@ -220,11 +230,11 @@ export function parseQuestionCard(
   if (raw.input !== undefined) {
     if (!(kind === 'input' || (kind === 'action' && raw.subkind === 'code')) || !input(raw.input)) return null;
   } else if (kind === 'input') return null;
-  if ((kind === 'review') !== (raw.design !== undefined)) return null;
+  if ((kind === 'review' && !isReport) !== (raw.design !== undefined)) return null;
   if (raw.design !== undefined && !design(raw.design)) return null;
   if (kind === 'input' && (question.responseMode !== 'free_text' || options.length > 0)) return null;
   if (kind !== 'input' && question.responseMode !== 'single_choice' && !(kind === 'decision' && question.responseMode === 'multi_choice')) return null;
-  if (kind === 'review' && options.length !== 1) return null;
+  if (kind === 'review' && !isReport && options.length !== 1) return null;
   if (raw.subkind === 'routine' && options.length !== 2) return null;
   return raw as unknown as ReadQuestionCard;
 }

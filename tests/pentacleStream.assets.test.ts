@@ -70,3 +70,12 @@ test('live asset frames fan out without touching the transcript state', () => {
   unsubscribeAssets();
   unsubscribe();
 });
+
+test('an open report card refuses delete with its question title', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  const result = stream.sendPentacleAssetCommand({ type: 'asset.delete', stream_id: 'host:seat', asset_id: 'document' });
+  const payload = JSON.parse(socket.sent.at(-1) || '{}');
+  socket.message({ type: 'asset.error', request_id: payload.request_id, error_code: 'report_card_open', title: 'Ship the change?' });
+  await expect(result).rejects.toThrow('Ship the change?');
+  unsubscribe();
+});
