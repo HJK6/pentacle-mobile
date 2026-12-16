@@ -9,6 +9,25 @@ import type {
 // Strict reader of the optional `card` object of a question envelope. Anything this build
 // cannot read (unknown version, kind, block type, a missing or mistyped value, a limit
 // breach) yields null and the generic question card is shown, still answerable.
+// A secret entry card (input, subkind `secret`) is read with the rules of
+// pentacle-chat-core/src/services/questionCard.ts on HJK6/pentacle, so both clients read the same cards.
+
+// What a secret entry card asks for: where the value is kept and its one or two fields. Names only,
+// never a value. Same shape as the web's types (the phone's vendored chat-core does not carry them).
+export interface PentacleQuestionCardSecretField {
+  id: string;
+  label: string;
+  secret: boolean;
+  placeholder?: string;
+}
+
+export interface PentacleQuestionCardSecret {
+  name: string;
+  used_by: string;
+  fields: PentacleQuestionCardSecretField[];
+}
+
+export type ReadQuestionCard = PentacleQuestionCard & { secret?: PentacleQuestionCardSecret };
 
 type Obj = Record<string, unknown>;
 
@@ -16,6 +35,13 @@ const KINDS: readonly PentacleQuestionCardKind[] = ['approval', 'decision', 'act
 const APPROVAL_SUBKINDS = ['spend', 'send', 'limit', 'permission', 'routine'];
 const DESIGN_ID = /^[a-z0-9][a-z0-9-]{0,79}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
+const SECRET_NAME_PART = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const SECRET_FIELD_ID = /^[a-z0-9][a-z0-9-]{0,23}$/;
+// Names every plain object already has; a field id among them is refused (same rule as the web reader and the daemon's checker).
+export const SECRET_FIELD_ID_RESERVED: ReadonlySet<string> = new Set(['constructor', '__proto__', '__defineGetter__', '__defineSetter__',
+  '__lookupGetter__', '__lookupSetter__', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString', 'toString', 'valueOf']);
+export const SECRET_DECLINE_VALUE = 'none';
+export const SECRET_DECLINE_LABEL = 'I don\u2019t have it';
 const OPTION_KEYS = new Set(['label', 'value', 'description', 'group', 'chip', 'entry', 'image']);
 
 const isObj = (value: unknown): value is Obj => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -29,6 +55,11 @@ function keys(value: Obj, required: readonly string[], optional: readonly string
 
 function line(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= max && !/[\r\n]/.test(value);
+}
+
+// A secret card's lengths count characters (code points), as the web reader and the daemon do.
+function chars(value: unknown, max: number): value is string {
+  return typeof value === 'string' && value.trim() === value && value.length > 0 && [...value].length <= max && !/[\r\n]/.test(value);
 }
 
 function list<T>(value: unknown, min: number, max: number, each: (item: unknown) => item is T): value is T[] {
@@ -77,6 +108,18 @@ function input(value: unknown) {
   if (value.placeholder !== undefined && !line(value.placeholder, 40)) return false;
   if (value.units === undefined) return true;
   return value.type === 'number' && list(value.units, 1, 3, (unit): unit is string => line(unit, 6));
+}
+
+function secret(value: unknown): value is PentacleQuestionCardSecret {
+  if (!isObj(value) || !keys(value, ['name', 'used_by', 'fields'])) return false;
+  const parts = typeof value.name === 'string' ? value.name.split('/') : [];
+  if (parts.length < 1 || parts.length > 4 || !parts.every((part) => SECRET_NAME_PART.test(part))) return false;
+  if (!chars(value.used_by, 60)) return false;
+  if (!list(value.fields, 1, 2, (field): field is Obj => isObj(field) && keys(field, ['id', 'label', 'secret'], ['placeholder'])
+    && typeof field.id === 'string' && SECRET_FIELD_ID.test(field.id) && !SECRET_FIELD_ID_RESERVED.has(field.id) && chars(field.label, 40)
+    && typeof field.secret === 'boolean' && (field.placeholder === undefined || chars(field.placeholder, 40)))) return false;
+  const fields = value.fields as Obj[];
+  return new Set(fields.map((field) => field.id)).size === fields.length && fields.some((field) => field.secret === true);
 }
 
 function uniqueViews(screens: unknown) {
@@ -133,9 +176,9 @@ function optionsValid(raw: readonly unknown[]): raw is PentacleAgentQuestionOpti
 export function parseQuestionCard(
   raw: unknown,
   question: { responseMode: string; options: readonly unknown[] },
-): PentacleQuestionCard | null {
+): ReadQuestionCard | null {
   if (!isObj(raw)) return null;
-  if (!keys(raw, ['v', 'kind'], ['subkind', 'recommended', 'deadline', 'blocks', 'blocks_after', 'input', 'design'])) return null;
+  if (!keys(raw, ['v', 'kind'], ['subkind', 'recommended', 'deadline', 'blocks', 'blocks_after', 'input', 'design', 'secret'])) return null;
   if (raw.v !== 1 || typeof raw.kind !== 'string' || !KINDS.includes(raw.kind as PentacleQuestionCardKind)) return null;
   const kind = raw.kind as PentacleQuestionCardKind;
   const options = question.options;
@@ -143,7 +186,8 @@ export function parseQuestionCard(
   const values = options.map((option) => option.value);
   if (raw.subkind !== undefined) {
     const ok = (kind === 'approval' && APPROVAL_SUBKINDS.includes(raw.subkind as string))
-      || (kind === 'action' && raw.subkind === 'code');
+      || (kind === 'action' && raw.subkind === 'code')
+      || (kind === 'input' && raw.subkind === 'secret');
     if (!ok) return null;
   }
   if (raw.deadline !== undefined && !line(raw.deadline, 60)) return null;
@@ -152,6 +196,16 @@ export function parseQuestionCard(
   if (raw.recommended !== undefined) {
     if (question.responseMode !== 'single_choice' || kind === 'check' || kind === 'review' || raw.subkind === 'routine') return null;
     if (typeof raw.recommended !== 'string' || !values.includes(raw.recommended)) return null;
+  }
+  // A secret entry card is never a text box: its own fields, a single choice of the one decline, no input.
+  const isSecret = kind === 'input' && raw.subkind === 'secret';
+  if (isSecret !== (raw.secret !== undefined)) return null;
+  if (isSecret) {
+    if (!secret(raw.secret) || raw.input !== undefined || raw.recommended !== undefined || raw.design !== undefined) return null;
+    if (question.responseMode !== 'single_choice' || options.length !== 1) return null;
+    const decline = options[0] as unknown as Obj;
+    if (!keys(decline, ['label', 'value']) || decline.value !== SECRET_DECLINE_VALUE || decline.label !== SECRET_DECLINE_LABEL) return null;
+    return raw as unknown as ReadQuestionCard;
   }
   if (raw.input !== undefined) {
     if (!(kind === 'input' || (kind === 'action' && raw.subkind === 'code')) || !input(raw.input)) return null;
@@ -162,5 +216,5 @@ export function parseQuestionCard(
   if (kind !== 'input' && question.responseMode !== 'single_choice' && !(kind === 'decision' && question.responseMode === 'multi_choice')) return null;
   if (kind === 'review' && options.length !== 1) return null;
   if (raw.subkind === 'routine' && options.length !== 2) return null;
-  return raw as unknown as PentacleQuestionCard;
+  return raw as unknown as ReadQuestionCard;
 }
