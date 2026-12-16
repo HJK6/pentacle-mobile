@@ -84,19 +84,20 @@ function SecretField({ field, labelled, controls, accent, disabled, onFocus, tes
   const focused = useRef(false);
   const cursor = useRef<{ start: number; end: number } | null>(null);
   const toggled = useRef(false);
-  // iOS empties a secure field on the first edit after it gets the focus, reporting only what was typed
-  // (nothing for delete). That edit is applied to the end of the kept value instead.
+  // iOS empties a secure field on the first edit after it gets the focus: it reports the field emptied, then
+  // what was typed (or only the emptying, for delete). That edit is applied to the end of the kept value
+  // instead; the key pressed (onKeyPress comes first on iOS) tells a delete from the emptying.
   const refocused = useRef(false);
+  const deleting = useRef(false);
   const change = (text: string) => {
-    // An edit that kept the value (no clearing happened) is taken as it is.
-    const kept = text.startsWith(value) || value.startsWith(text) && text.length === value.length - 1;
-    if (refocused.current && value !== '' && !kept) {
-      refocused.current = false;
-      controls.setValue(field.id, text === '' ? value.slice(0, -1) : value + text);
-      return;
-    }
+    const backspace = deleting.current;
+    deleting.current = false;
+    // An edit that kept the value (no emptying happened) is taken as it is.
+    const kept = text.startsWith(value) || (value.startsWith(text) && text.length === value.length - 1);
+    if (!refocused.current || value === '' || kept) { refocused.current = false; controls.setValue(field.id, text); return; }
+    if (text === '' && !backspace) return; // the emptying: what was typed follows
     refocused.current = false;
-    controls.setValue(field.id, text);
+    controls.setValue(field.id, text === '' ? value.slice(0, -1) : value + text);
   };
   useEffect(() => {
     if (!toggled.current) return;
@@ -117,6 +118,7 @@ function SecretField({ field, labelled, controls, accent, disabled, onFocus, tes
           accessibilityLabel={field.label}
           value={value}
           onChangeText={change}
+          onKeyPress={(event) => { deleting.current = event.nativeEvent.key === 'Backspace'; }}
           onFocus={() => { focused.current = true; refocused.current = Platform.OS === 'ios' && !shown; onFocus?.(); }}
           onBlur={() => { if (!toggled.current) focused.current = false; }}
           onSelectionChange={(event) => { cursor.current = event.nativeEvent.selection; }}

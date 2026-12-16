@@ -99,21 +99,28 @@ describe('secret card face', () => {
   it('keeps a hidden value when it is typed into again after the focus comes back', () => {
     open('secret');
     type(VALUE);
+    const key = (name: string) => act(() => { fireEvent(field(), 'keyPress', { nativeEvent: { key: name } }); });
+    // A key: the field reports itself emptied, then the key.
     act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
-    type('X');
+    key('X'); type(''); type('X');
     expect(field().props.value).toBe(`${VALUE}X`);
-    type(`${VALUE}XY`);
+    key('Y'); type(`${VALUE}XY`);
     expect(field().props.value).toBe(`${VALUE}XY`);
+    // Delete: the field reports itself emptied only.
     act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
-    type('');
+    key('Backspace'); type('');
     expect(field().props.value).toBe(`${VALUE}X`);
+    // A paste (no key): emptied, then the pasted text.
+    act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
+    type(''); type('-pasted');
+    expect(field().props.value).toBe(`${VALUE}X-pasted`);
     // A keyboard that does not empty the field sends the whole value: taken as it is.
     act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
-    type(`${VALUE}XZ`);
-    expect(field().props.value).toBe(`${VALUE}XZ`);
+    type(`${VALUE}X-pastedZ`);
+    expect(field().props.value).toBe(`${VALUE}X-pastedZ`);
     act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
-    type(`${VALUE}X`);
-    expect(field().props.value).toBe(`${VALUE}X`);
+    type(`${VALUE}X-pasted`);
+    expect(field().props.value).toBe(`${VALUE}X-pasted`);
   });
   it('draws two fields with their labels, the plain one as an ordinary one-line field', () => {
     open('secret-login');
