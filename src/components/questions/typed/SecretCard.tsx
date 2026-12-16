@@ -85,19 +85,28 @@ function SecretField({ field, labelled, controls, accent, disabled, onFocus, tes
   const cursor = useRef<{ start: number; end: number } | null>(null);
   const toggled = useRef(false);
   // iOS empties a secure field on the first edit after it gets the focus: it reports the field emptied, then
-  // what was typed (or only the emptying, for delete). That edit is applied to the end of the kept value
-  // instead; the key pressed (onKeyPress comes first on iOS) tells a delete from the emptying.
+  // what was typed (or only the emptying, for delete). The kept value then leads every edit until the field
+  // holds it again; the key pressed (onKeyPress comes first on iOS) tells a delete from the emptying.
   const refocused = useRef(false);
   const deleting = useRef(false);
+  const lead = useRef<string | null>(null);
   const change = (text: string) => {
     const backspace = deleting.current;
     deleting.current = false;
-    // An edit that kept the value (no emptying happened) is taken as it is.
-    const kept = text.startsWith(value) || (value.startsWith(text) && text.length === value.length - 1);
-    if (!refocused.current || value === '' || kept) { refocused.current = false; controls.setValue(field.id, text); return; }
-    if (text === '' && !backspace) return; // the emptying: what was typed follows
-    refocused.current = false;
-    controls.setValue(field.id, text === '' ? value.slice(0, -1) : value + text);
+    if (refocused.current) {
+      refocused.current = false;
+      // An edit that kept the value (no emptying happened) is taken as it is.
+      const kept = text.startsWith(value) || (value.startsWith(text) && text.length === value.length - 1);
+      if (value !== '' && !kept) {
+        if (text === '' && backspace) { controls.setValue(field.id, value.slice(0, -1)); return; }
+        lead.current = value;
+        if (text !== '') controls.setValue(field.id, value + text);
+        return;
+      }
+    }
+    if (lead.current !== null && !text.startsWith(lead.current)) { controls.setValue(field.id, lead.current + text); return; }
+    lead.current = null;
+    controls.setValue(field.id, text);
   };
   useEffect(() => {
     if (!toggled.current) return;
@@ -119,7 +128,7 @@ function SecretField({ field, labelled, controls, accent, disabled, onFocus, tes
           value={value}
           onChangeText={change}
           onKeyPress={(event) => { deleting.current = event.nativeEvent.key === 'Backspace'; }}
-          onFocus={() => { focused.current = true; refocused.current = Platform.OS === 'ios' && !shown; onFocus?.(); }}
+          onFocus={() => { focused.current = true; refocused.current = Platform.OS === 'ios' && !shown; lead.current = null; onFocus?.(); }}
           onBlur={() => { if (!toggled.current) focused.current = false; }}
           onSelectionChange={(event) => { cursor.current = event.nativeEvent.selection; }}
           placeholder={field.placeholder ?? ''}

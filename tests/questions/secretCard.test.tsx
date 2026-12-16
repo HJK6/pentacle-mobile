@@ -114,9 +114,20 @@ describe('secret card face', () => {
     act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
     type(''); type('-pasted');
     expect(field().props.value).toBe(`${VALUE}X-pasted`);
+    // Fast typing: the field reports only what was typed since it was emptied until it holds the value again.
+    act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
+    key('a'); type(''); type('a'); key('b'); type('ab'); key('c'); type('abc');
+    expect(field().props.value).toBe(`${VALUE}X-pastedabc`);
+    key('d'); type(`${VALUE}X-pastedabcd`);
+    expect(field().props.value).toBe(`${VALUE}X-pastedabcd`);
+    key('Backspace'); type(`${VALUE}X-pastedabc`);
+    expect(field().props.value).toBe(`${VALUE}X-pastedabc`);
+    act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
+    key('Backspace'); type(''); key('Backspace'); type(`${VALUE}X-pasteda`); key('Backspace'); type(`${VALUE}X-pasted`);
+    expect(field().props.value).toBe(`${VALUE}X-pasted`);
     // A keyboard that does not empty the field sends the whole value: taken as it is.
     act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
-    type(`${VALUE}X-pastedZ`);
+    key('Z'); type(`${VALUE}X-pastedZ`);
     expect(field().props.value).toBe(`${VALUE}X-pastedZ`);
     act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
     type(`${VALUE}X-pasted`);
