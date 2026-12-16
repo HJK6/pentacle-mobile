@@ -95,6 +95,10 @@ limits are unchanged. Same rules as `pentacle-chat-core/src/services/questionCar
 - **Field.** A secret field is a secure text entry (dots, no keyboard learning) with an eye that shows and hides the
   value and keeps it; shown, the value wraps. A field with `secret` false is an ordinary one-line field. All of
   them have autocorrect, autocapitalize, spell check and autofill off. Pasting is the system's own paste.
+  iOS draws a hidden and a shown field as different inputs, so the eye puts the focus and the cursor back
+  after the toggle. iOS also empties a secure field on the first edit after it gets the focus (reporting the
+  emptying and then the key); `SecretCard.tsx` keeps the value and adds the key or paste to its end, and a
+  Backspace deletes one character.
 - **Save** calls `secretPut` (`secret.put {question_id, values}` on the operator connection, an ordinary RPC that is
   never written to the outbox or replayed, 90 s wait). It is never an answer: the daemon answers the card itself.
   While it is in flight Skip, the decline, the fields, the eye and the page arrows are inactive. Saved, the card
