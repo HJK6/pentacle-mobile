@@ -95,23 +95,31 @@ limits are unchanged. Same rules as `pentacle-chat-core/src/services/questionCar
 - **Field.** A secret field is a secure text entry (dots, no keyboard learning) with an eye that shows and hides the
   value and keeps it; shown, the value wraps. A field with `secret` false is an ordinary one-line field. All of
   them have autocorrect, autocapitalize, spell check and autofill off. Pasting is the system's own paste.
-  iOS draws a hidden and a shown field as different inputs, so the eye puts the focus and the cursor back
-  after the toggle. iOS also empties a secure field on the first edit after it gets the focus (reporting the
-  emptying and then the key); `SecretCard.tsx` keeps the value and adds the key or paste to its end, and a
-  Backspace deletes one character.
+  iOS draws a hidden and a shown field as different inputs: showing puts the focus and the cursor back,
+  hiding ends the editing (the keyboard goes down); either way the value is kept. The value is always what
+  the field itself holds. As in any iOS password field, the first key typed into a hidden field after it gets
+  the focus again replaces what it held: this is intended, so what is saved is what the dots stand for.
 - **Save** calls `secretPut` (`secret.put {question_id, values}` on the operator connection, an ordinary RPC that is
   never written to the outbox or replayed, 90 s wait). It is never an answer: the daemon answers the card itself.
-  While it is in flight Skip, the decline, the fields, the eye and the page arrows are inactive. Saved, the card
-  reads "Saved" and "Saved as <name>" until the daemon's answer takes it off the deck (a deck it empties closes).
+  While it is in flight Skip, the decline, the fields, the eye and the page arrows are inactive. The question id
+  (only the id) is marked as saving until the reply comes (`secretSaves`), so after a page change, a close and
+  reopen, or on another surface, Skip, the decline, Later, Send and a second Save stay inactive until then.
+  Saved, the card reads "Saved" and "Saved as <name>" for at least 1.5 s and until the daemon's answer has taken it
+  off the deck, then the deck moves on (a deck it empties closes). The daemon answers before it replies, so the
+  deck holds the card's entry (no value) on its page when the answer comes first.
   A refusal keeps the card and the values with fixed words per rule (the web's words); no reply, or a lost
   connection, reads "No reply came back, so it may or may not be saved…". A reply's or error's own text is never shown.
 - **Nothing kept.** The values live in the deck's `useSecretEntry` (a `Map`, and a `Set` for what is shown), never in
   the shared question draft, app storage, a log or analytics; they are forgotten on another page, on close, on
-  Skip, on the decline, once saved, and when the embedded card is hidden. A reply that comes back after that is
-  dropped. The phone's exposure map is in the build's evidence (`exposure-map.md`).
+  Skip, on the decline, once saved, when the embedded card is hidden, when the screen is left (a chat, another
+  tab) and when the app goes to the background. While the app is not in front a cover hides the card, so the
+  app switcher never pictures it. A reply that comes back after leaving is dropped; what waits for it holds only
+  the question id, the card's key and a value-free token. The phone's exposure map is in the build's evidence (`exposure-map.md`).
 - **Elsewhere.** Where a typed card is drawn as a plain question (Chats, unified, session screen, Later group), a
   secret card is its body and the decline only: no Custom field, no note, and Later offers its presets without
-  "Something else". Voice answers leave it out (`isVoiceEligible`).
+  "Something else". Voice answers leave it out (`isVoiceEligible`). A question marked input/secret whose card
+  this build cannot read keeps that mark (`secret_kind`) and is drawn the same way: never a plain answerable
+  question.
 
 ## Times in card text
 
