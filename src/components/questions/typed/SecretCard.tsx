@@ -100,7 +100,7 @@ function SecretField({ field, labelled, controls, accent, disabled, onFocus, tes
           textContentType="none"
           importantForAutofill="no"
           editable={!disabled}
-          style={[styles.input, field.secret && !shown && styles.hidden, wraps && styles.open]}
+          style={[styles.input, field.secret && !shown && value !== '' && styles.hidden, wraps && styles.open]}
         />
         {field.secret ? (
           <Pressable testID={`${testPrefix}-secret-eye-${field.id}`} accessibilityRole="switch"

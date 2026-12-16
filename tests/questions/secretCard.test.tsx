@@ -63,6 +63,17 @@ describe('secret card face', () => {
     inOrder(['INPUT · SECRET', 'Cloudflare: please enter the DNS API token', 'The agent needs the Cloudflare API token',
       'Paste the token', 'Saved as', 'cloudflare/api-token', 'Used by', 'DNS updates for example.org', 'I don’t have it', 'Skip', 'Save']);
   });
+  it('marks the kind line with the lock', () => {
+    open('secret');
+    expect(screen.getByTestId('questions-kind-lock')).toBeTruthy();
+  });
+  it('draws the placeholder plainly and only typed dots large', () => {
+    open('secret');
+    const size = () => [field().props.style].flat(3).filter(Boolean).reduce((all: any, one: any) => ({ ...all, ...one }), {}).fontSize;
+    expect(size()).toBe(15);
+    type(VALUE);
+    expect(size()).toBe(20);
+  });
   it('has no free text field, no Paste button, no mic and no Later', () => {
     open('secret');
     for (const id of ['questions-own', 'questions-input', 'questions-code', 'questions-paste', 'questions-header-accessory', 'questions-later-hour'])
