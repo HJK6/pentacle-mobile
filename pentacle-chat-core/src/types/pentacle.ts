@@ -853,6 +853,9 @@ export interface WorkLaneMember {
   next_line?: string | null;
   blocked_line?: string | null;
   summary_line?: string | null;
+  expected_wait?: WorkLaneExpectedWait;
+  /** The release item's verified per-spec shipment fact, passed through when known. */
+  shipped?: Record<string, unknown>;
   progress_at?: string | null;
   estimate_first?: WorkLaneEstimate | null;
   unblocks?: Array<{ spec_id: string; title: string }>;
@@ -891,12 +894,28 @@ export interface WorkIndex {
 }
 
 export type WorkLaneGoalState = 'in_progress' | 'not_started' | 'done';
+export interface WorkLaneWait {
+  items: number;
+  next_check: string;
+}
+/** A blocked item's registered observation. Only `waiting` is Waiting; the others return it as Blocked. */
+export interface WorkLaneExpectedWait {
+  state: 'waiting' | 'due' | 'ended' | 'question' | 'unverified';
+  until: string;
+  reason: string;
+  by: string | null;
+  registered_at: string | null;
+  ended_reason?: string | null;
+}
 export interface WorkLaneDefaultGoal {
   state: WorkLaneGoalState;
   done: number;
   total: number;
   moving?: number;
   blocked?: number;
+  /** Blocked members with a valid expected wait; `blocked` stays the raw count. */
+  waiting?: number;
+  wait?: WorkLaneWait;
   working?: boolean;
   left_h?: number | null;
   progress_at?: string | null;
@@ -951,8 +970,12 @@ export interface WorkLane extends WorkLaneAggregates {
   freshness_at?: string | null;
   goal_classes?: string;
   goal_counts?: [number, number, number, number];
+  /** Goals whose open work all waits; set only from the daemon's wait-aware view counts. */
+  goal_waiting?: number;
   /** One class letter per named goal of the lane, in goal order, excluding the default goal. */
   goal_road?: string;
+  /** Expected waits over the full membership; activity says whether they alone would have shown Blocked. */
+  waiting?: WorkLaneWait & { activity?: string | null };
   parked?: WorkLaneParked;
   progress_at?: string | null;
   state_at?: string | null;

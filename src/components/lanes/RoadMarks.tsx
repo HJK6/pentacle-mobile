@@ -92,8 +92,8 @@ export function GoalDots({ dots, more, testID }: { dots: GoalDot[]; more: number
         : <Svg width={dot === 'working' || dot === 'moving' ? 10 : 8} height={dot === 'working' || dot === 'moving' ? 10 : 8} viewBox="0 0 10 10">
           <Circle cx={5} cy={5} r={dot === 'done' || dot === 'working' ? 5 : 4.25}
             fill={dot === 'done' || dot === 'working' ? p.green : 'none'} fillOpacity={dot === 'done' ? 0.55 : 1}
-            stroke={dot === 'done' || dot === 'working' ? 'none' : dot === 'moving' ? p.green : dot === 'next' ? p.muted : p.faint} strokeWidth={1.5}
-            strokeDasharray={dot === 'later' ? '1.4 2' : undefined} />
+            stroke={dot === 'done' || dot === 'working' ? 'none' : dot === 'moving' ? p.green : dot === 'next' || dot === 'waiting' ? p.muted : p.faint} strokeWidth={1.5}
+            strokeDasharray={dot === 'later' ? '1.4 2' : dot === 'waiting' ? '3 1.6' : undefined} />
         </Svg>}</View>
     </React.Fragment>)}
     {more ? <Text style={{ ...mono, fontSize: 8.5, marginLeft: 7 }}>+{more}</Text> : null}

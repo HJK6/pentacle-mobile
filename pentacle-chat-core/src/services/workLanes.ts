@@ -13,6 +13,8 @@ import type {
   WorkLaneLead,
   WorkLaneEstimate,
   WorkLaneDefaultGoal,
+  WorkLaneExpectedWait,
+  WorkLaneWait,
   WorkLaneGoal,
   WorkLaneLogEvent,
   WorkLaneLogUpdate,
@@ -170,6 +172,9 @@ function normalizeMember(value: unknown): WorkLaneMember | null {
     if (nullableString(raw[key])) member[key] = raw[key];
   }
   if (nullableTimestamp(raw.progress_at)) member.progress_at = raw.progress_at;
+  const expectedWait = normalizeExpectedWait(raw.expected_wait);
+  if (expectedWait) member.expected_wait = expectedWait;
+  if (obj(raw.shipped)) member.shipped = raw.shipped as Record<string, unknown>;
   if (str(raw.status)) member.status = String(raw.status);
   if (raw.terminal === null || raw.terminal === 'completed' || raw.terminal === 'deprecated') member.terminal = raw.terminal;
   for (const key of ['ac_checked', 'ac_total'] as const) {
@@ -246,6 +251,21 @@ function normalizeWorkIndex(value: unknown): WorkIndex | undefined {
   return index;
 }
 
+function normalizeWait(value: unknown): WorkLaneWait | undefined {
+  const raw = obj(value);
+  return raw && count(raw.items) && raw.items > 0 && timestamp(raw.next_check)
+    ? { items: raw.items, next_check: raw.next_check } : undefined;
+}
+
+const WAIT_STATES: readonly WorkLaneExpectedWait['state'][] = ['waiting', 'due', 'ended', 'question', 'unverified'];
+
+function normalizeExpectedWait(value: unknown): WorkLaneExpectedWait | undefined {
+  const raw = obj(value), state = WAIT_STATES.find(item => item === raw?.state);
+  if (!raw || !state || !timestamp(raw.until) || typeof raw.reason !== 'string') return undefined;
+  return { state, until: raw.until, reason: raw.reason, by: str(raw.by), registered_at: str(raw.registered_at),
+    ...('ended_reason' in raw ? { ended_reason: str(raw.ended_reason) } : {}) };
+}
+
 function normalizeDefaultGoal(value: unknown): WorkLaneDefaultGoal | undefined {
   const raw = obj(value);
   if (!raw || !['in_progress', 'not_started', 'done'].includes(String(raw.state))
@@ -253,6 +273,9 @@ function normalizeDefaultGoal(value: unknown): WorkLaneDefaultGoal | undefined {
   const goal: WorkLaneDefaultGoal = { state: raw.state as WorkLaneDefaultGoal['state'], done: raw.done, total: raw.total };
   if (count(raw.moving) && raw.moving <= raw.total) goal.moving = raw.moving;
   if (count(raw.blocked) && raw.blocked <= raw.total) goal.blocked = raw.blocked;
+  if (count(raw.waiting) && raw.waiting <= raw.total) goal.waiting = raw.waiting;
+  const wait = normalizeWait(raw.wait);
+  if (wait) goal.wait = wait;
   if (typeof raw.working === 'boolean') goal.working = raw.working;
   if (raw.left_h === null || (typeof raw.left_h === 'number' && Number.isFinite(raw.left_h) && raw.left_h >= 0)) goal.left_h = raw.left_h;
   if (nullableTimestamp(raw.progress_at)) goal.progress_at = raw.progress_at;
@@ -293,22 +316,36 @@ function normalizeSelectedGoal(value: unknown): WorkLane['selected_goal'] {
 }
 
 // Valid only as a whole: one letter per goal of the lane and a distinct in-range `pos` on every sent goal.
-function normalizeGoalRoad(raw: Obj, goals: WorkLaneGoal[] | undefined): { letters: string; pos: number[] } | null {
-  const letters = raw.goal_road, rawGoals = raw.goals;
-  if (!goals || !Array.isArray(rawGoals) || typeof letters !== 'string' || !/^[dwmbq]*$/.test(letters)
+function normalizeGoalRoad(raw: Obj, goals: WorkLaneGoal[] | undefined, view = false): { letters: string; pos: number[] } | null {
+  const letters = view ? raw.goal_view_road : raw.goal_road, rawGoals = raw.goals;
+  if (!goals || !Array.isArray(rawGoals) || typeof letters !== 'string' || !(view ? /^[dwmbqx]*$/ : /^[dwmbq]*$/).test(letters)
     || letters.length !== raw.goals_total) return null;
-  const pos = rawGoals.map(goal => obj(goal)?.pos);
+  const pos = rawGoals.map(goal => obj(goal)?.[view ? 'view_pos' : 'pos']);
   if (!pos.every((at): at is number => count(at) && at < letters.length) || new Set(pos).size !== pos.length) return null;
   return { letters, pos };
 }
 
 function normalizeProgress(raw: Obj): Partial<WorkLane> {
   const progress: Partial<WorkLane> = {};
-  if (typeof raw.goal_classes === 'string' && Array.isArray(raw.goals)
-    && raw.goal_classes.length === raw.goals.length + 1
-    && /^[dwmbq]*[dwmbq-]$/.test(raw.goal_classes)) progress.goal_classes = raw.goal_classes;
-  if (Array.isArray(raw.goal_counts) && raw.goal_counts.length === 4 && raw.goal_counts.every(count))
-    progress.goal_counts = raw.goal_counts as [number, number, number, number];
+  // While a wait is valid the daemon also sends wait-aware view fields; this model shows them, raw stays on the wire.
+  const view = typeof raw.goal_view_classes === 'string' && Array.isArray(raw.goals)
+    && raw.goal_view_classes.length === raw.goals.length + 1 && /^[dwmbqx]*[dwmbqx-]$/.test(raw.goal_view_classes)
+    && Array.isArray(raw.goal_view_counts) && raw.goal_view_counts.length === 5 && raw.goal_view_counts.every(count);
+  if (view) {
+    progress.goal_classes = raw.goal_view_classes as string;
+    const counts = raw.goal_view_counts as number[];
+    progress.goal_counts = [counts[0]!, counts[1]!, counts[2]!, counts[3]!];
+    progress.goal_waiting = counts[4]!;
+  } else {
+    if (typeof raw.goal_classes === 'string' && Array.isArray(raw.goals)
+      && raw.goal_classes.length === raw.goals.length + 1
+      && /^[dwmbq]*[dwmbq-]$/.test(raw.goal_classes)) progress.goal_classes = raw.goal_classes;
+    if (Array.isArray(raw.goal_counts) && raw.goal_counts.length === 4 && raw.goal_counts.every(count))
+      progress.goal_counts = raw.goal_counts as [number, number, number, number];
+  }
+  const waiting = normalizeWait(raw.waiting);
+  const waitingRaw = obj(raw.waiting);
+  if (waiting && waitingRaw) progress.waiting = { ...waiting, ...('activity' in waitingRaw ? { activity: str(waitingRaw.activity) } : {}) };
   if (nullableTimestamp(raw.progress_at)) progress.progress_at = raw.progress_at;
   if (nullableTimestamp(raw.state_at)) progress.state_at = raw.state_at;
   const recent = normalizeRecent(raw.recent);
@@ -321,7 +358,7 @@ function normalizeProgress(raw: Obj): Partial<WorkLane> {
   if (count(raw.goals_total)) progress.goals_total = raw.goals_total;
   const selectedGoal = normalizeSelectedGoal(raw.selected_goal);
   if (selectedGoal) progress.selected_goal = selectedGoal;
-  const road = normalizeGoalRoad(raw, progress.goals);
+  const road = (view && normalizeGoalRoad(raw, progress.goals, true)) || normalizeGoalRoad(raw, progress.goals);
   if (road) {
     progress.goal_road = road.letters;
     progress.goals = progress.goals!.map((goal, i) => ({ ...goal, pos: road.pos[i] }));

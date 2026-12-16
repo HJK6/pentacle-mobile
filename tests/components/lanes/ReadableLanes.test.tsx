@@ -469,3 +469,42 @@ test('finished goals start folded, open for inspection and can be hidden again',
   fireEvent.press(view.getByText('Finished goals · 1'));
   expect(view.queryByTestId(finished)).toBeNull();
 });
+test('a valid expected wait moves its item to Waiting beside the raw reason; a returned wait reads as review', async () => {
+  const fixture = readableLanesFixture('full');
+  const show = fixture.shows['sample-lane-4'];
+  const member = show.members.find((item: { spec_id: string }) => item.spec_id === 'spec_sample__flow_2');
+  expect(member.status).toBe('blocked');
+  const until = '2027-01-08T19:00:00Z';
+  member.next_line = 'Compare wake counts.';
+  member.expected_wait = { state: 'waiting', until, reason: 'Thirty-day comparison.', by: 'the operator', registered_at: '2026-12-16T19:00:00Z' };
+  member.shipped = { report_id: 'release-fixture' };
+  // A seat attending the item would rank it In progress; a valid wait holds no seat.
+  delete member.lead_seat; member.seats = [];
+  const ended = show.members.find((item: { spec_id: string; status?: string }) => item.spec_id !== member.spec_id && item.goal_id === member.goal_id);
+  const view = setup('full', fixture);
+  fireEvent.press(view.getByTestId('lane-row-sample-lane-4'));
+  await act(async () => {});
+  fireEvent.press(view.getByTestId('goal-head-g_sample_3_0'));
+  await act(async () => {});
+  expect(view.getByTestId('readable-section-waiting')).toHaveTextContent(/Waiting/);
+  expect(view.queryByTestId('readable-section-blocked')).toBeNull();
+  fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_2'));
+  expect(view.getByTestId('spec-fact-waiting')).toHaveTextContent(/Until Jan \d+ · Thirty-day comparison\./);
+  expect(view.getAllByText('the review window').length).toBeGreaterThan(0);
+  expect(view.getByTestId('spec-fact-shipped')).toHaveTextContent(/release-fixture/);
+  expect(view.queryByTestId('spec-fact-review')).toBeNull();
+  expect(ended).toBeTruthy();
+  view.unmount();
+
+  member.expected_wait = { ...member.expected_wait, state: 'due' };
+  const due = setup('full', fixture);
+  fireEvent.press(due.getByTestId('lane-row-sample-lane-4'));
+  await act(async () => {});
+  fireEvent.press(due.getByTestId('goal-head-g_sample_3_0'));
+  await act(async () => {});
+  expect(due.queryByTestId('readable-section-waiting')).toBeNull();
+  expect(due.getByTestId('readable-section-blocked')).toBeTruthy();
+  fireEvent.press(due.getByTestId('spec-row-spec_sample__flow_2'));
+  expect(due.getByTestId('spec-fact-review')).toHaveTextContent(/Wait due · was until Jan \d+/);
+  expect(due.queryByTestId('spec-fact-waiting')).toBeNull();
+});
