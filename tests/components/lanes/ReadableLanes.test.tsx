@@ -9,12 +9,13 @@ jest.mock('../../../src/components/questions/QuestionDeckCard', () => {
 });
 import React from 'react';
 import type { ReactTestRendererJSON } from 'react-test-renderer';
-import { AccessibilityInfo, Text } from 'react-native';
+import { AccessibilityInfo, StyleSheet, Text } from 'react-native';
 import { act, fireEvent, render, within } from '@testing-library/react-native';
 import { applyWorkLanesInventory, initialPentacleStreamState, parseWorkLaneShow } from 'pentacle-chat-core';
 import LanesOverlay from '../../../src/components/lanes/LanesOverlay';
 import { selectLaneCardViewModels } from '../../../src/services/workLanes';
 import { readableLanesFixture } from '../../../src/harness/readableLanesFixture';
+import { p } from '../../../src/components/lanes/LaneAtoms';
 
 beforeEach(() => jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true));
 afterEach(() => jest.restoreAllMocks());
@@ -469,6 +470,12 @@ test('finished goals start folded, open for inspection and can be hidden again',
   fireEvent.press(view.getByText('Finished goals · 1'));
   expect(view.queryByTestId(finished)).toBeNull();
 });
+/** The item's stage chip: the one bordered text with exactly this word on the item screen. */
+const stageChip = (view: ReturnType<typeof render>, word: string) => {
+  const chips = within(view.getByTestId('readable-spec')).getAllByText(word).filter(node => StyleSheet.flatten(node.props.style)?.borderWidth === 1);
+  expect(chips).toHaveLength(1);
+  return chips[0]!;
+};
 test('a valid expected wait moves its item to Waiting beside the raw reason; a returned wait reads as review', async () => {
   // A seat attending the item would rank it In progress; the fixture's valid wait holds no seat.
   const fixture = readableLanesFixture('wait');
@@ -486,6 +493,9 @@ test('a valid expected wait moves its item to Waiting beside the raw reason; a r
   expect(view.getAllByText('the review window').length).toBeGreaterThan(0);
   expect(view.getByTestId('spec-fact-shipped')).toHaveTextContent(/release-fixture/);
   expect(view.queryByTestId('spec-fact-review')).toBeNull();
+  // The item's own chip and bar say Waiting, not Blocked.
+  expect(stageChip(view, 'Waiting')).toHaveStyle({ color: p.green });
+  expect(view.queryByTestId('spec-bar-hatch')).toBeNull();
   view.unmount();
 
   member.expected_wait = { ...member.expected_wait!, state: 'due' };
@@ -499,4 +509,7 @@ test('a valid expected wait moves its item to Waiting beside the raw reason; a r
   fireEvent.press(due.getByTestId('spec-row-spec_sample__flow_2'));
   expect(due.getByTestId('spec-fact-review')).toHaveTextContent(/Wait due · was until Jan \d+/);
   expect(due.queryByTestId('spec-fact-waiting')).toBeNull();
+  // A returned wait is a real blocker again: Blocked, yellow and hatched.
+  expect(stageChip(due, 'Blocked')).toHaveStyle({ color: p.yellow });
+  expect(due.getByTestId('spec-bar-hatch')).toBeTruthy();
 });
