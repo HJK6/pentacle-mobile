@@ -180,7 +180,9 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
     if (!heldSecret) return;
     const here = current?.key === heldSecret.entry.key;
     if (!here || (!secret.entry.saving && !secret.entry.saved)) { setHeldSecret(null); return; }
-    if (!heldSecret.shown || liveDeck.some((entry) => entry.key === heldSecret.entry.key)) return;
+    if (liveDeck.some((entry) => entry.key === heldSecret.entry.key)) return;
+    secret.dropValues();
+    if (!heldSecret.shown) return;
     setHeldSecret(null);
     if (liveDeck.length === 0) close();
   }, [heldSecret, current?.key, liveDeck, secret.entry.saving, secret.entry.saved]); // eslint-disable-line react-hooks/exhaustive-deps

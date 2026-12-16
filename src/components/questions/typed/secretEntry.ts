@@ -132,6 +132,12 @@ export function useSecretEntry(key: string | null, questionId: string | null | u
       update({ ...entry, shown });
     },
     forget() { pending.current = null; update(empty(key)); },
+    // The card was answered or taken away while its save is in flight: what was typed and shown goes at
+    // once; the save and its receipt still follow the reply.
+    dropValues() {
+      if (!entry.values.size && !entry.shown.size) return;
+      update({ ...live.current, values: new Map(), shown: new Set() });
+    },
     // Save: the values go to the store with secret.put, never as an answer. The daemon answers the card
     // itself once every value is written; a refusal keeps the card and its values.
     save(secret: PentacleQuestionCardSecret, questionId: string, put: SecretPut) {

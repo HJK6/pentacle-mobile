@@ -283,6 +283,23 @@ describe('the "Saved" receipt, whichever comes first: the daemon\u2019s answer o
     moment();
     expect(questionCardStore.getSnapshot().shown).toBe(false);
   });
+  // QA c3 C3-2: the daemon's answer ends the card, so the held page keeps no value or shown state while it waits.
+  it.each([['hidden', false], ['shown', true]])('the answer first forgets the %s value at once; the receipt still follows the reply', async (_name, reveal) => {
+    open('secret', 'check');
+    type(VALUE);
+    if (reveal) await press('questions-secret-eye-token');
+    await press('questions-secret-save');
+    resolvedByDaemon();
+    expect(field().props.value).toBe('');
+    expect(field().props.secureTextEntry).toBe(true);
+    expect(tree()).not.toContain(VALUE);
+    act(() => { jest.advanceTimersByTime(60000); });
+    expect(tree()).not.toContain(VALUE);
+    await replied();
+    expect(receipt()).toBe(true);
+    moment();
+    expect(joined()).toContain('Did the daemon-health test push reach your phone?');
+  });
   it('keeps the receipt until the daemon\u2019s answer comes, however long', async () => {
     open('secret', 'check');
     type(VALUE);
