@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { Fonts, Tokens } from '../../../../constants/Colors';
@@ -78,17 +78,34 @@ function SecretField({ field, labelled, controls, accent, disabled, onFocus, tes
   const shown = !field.secret || controls.entry.shown.has(field.id);
   // Shown, a secret value wraps onto as many lines as it needs; hidden it is one line of dots.
   const wraps = field.secret && shown;
+  // iOS draws a hidden (secure) and a wrapping field as different inputs, so the toggle rebuilds it: put the
+  // focus and the cursor back where they were. Only positions are kept here, never the value.
+  const input = useRef<TextInput>(null);
+  const focused = useRef(false);
+  const cursor = useRef<{ start: number; end: number } | null>(null);
+  const toggled = useRef(false);
+  useEffect(() => {
+    if (!toggled.current) return;
+    toggled.current = false;
+    if (!focused.current) return;
+    input.current?.focus();
+    const at = cursor.current;
+    if (at) input.current?.setSelection?.(at.start, at.end);
+  }, [shown]);
   return (
     <View style={styles.fieldBlock}>
       {labelled ? <Text testID={`${testPrefix}-secret-label-${field.id}`} style={styles.fieldLabel}>{field.label}</Text> : null}
       <View style={[styles.field, { borderColor: `${accent}66` }]}>
         {field.secret ? <LockIcon color={accent} /> : null}
         <TextInput
+          ref={input}
           testID={`${testPrefix}-secret-${field.id}`}
           accessibilityLabel={field.label}
           value={value}
           onChangeText={(text) => controls.setValue(field.id, text)}
-          onFocus={onFocus}
+          onFocus={() => { focused.current = true; onFocus?.(); }}
+          onBlur={() => { if (!toggled.current) focused.current = false; }}
+          onSelectionChange={(event) => { cursor.current = event.nativeEvent.selection; }}
           placeholder={field.placeholder ?? ''}
           placeholderTextColor={Tokens.palette.faint}
           secureTextEntry={!shown}
@@ -106,6 +123,7 @@ function SecretField({ field, labelled, controls, accent, disabled, onFocus, tes
           <Pressable testID={`${testPrefix}-secret-eye-${field.id}`} accessibilityRole="switch"
             accessibilityLabel={shown ? `Hide ${field.label}` : `Show ${field.label}`}
             accessibilityState={{ checked: shown, disabled: !!disabled }} disabled={disabled}
+            onPressIn={() => { toggled.current = true; }}
             onPress={() => controls.toggleShown(field.id)} style={styles.eye}>
             <EyeIcon color={shown ? accent : Tokens.palette.dim} open={shown} />
           </Pressable>
