@@ -30,7 +30,7 @@ SourceMark without extra fetching. Other session transcripts do not embed this c
 
 A durable card offers **Later** when the daemon includes `snoozed_until`.
 Presets run from one hour to 30 days. **Something else** sends a message to
-the assistant chat and confirms delivery there. Snoozed questions are absent
+the assistant chat and confirms delivery there; a secret entry card does not offer it. Snoozed questions are absent
 from pending counts and inline cards. The Questions screen shows them under
 **Later · N**, with their local return time, **Bring back now** and the usual
 answer actions. A recorded snooze clears that card's presentation history so
@@ -152,7 +152,7 @@ The mic answers many durable questions with **one take** and never answers anyth
 - **Mic** (`questions-voice-mic`, in `questions-header-accessory`): shown only when at least one durable page can
   be bound (it has a resolver id and an asker) **and** the voice send leg declares that it carries
   `meta.voice_answers` (`installVoiceAnswersCarrier`, see Shared dependencies). A deck with no durable page, or a build
-  without that leg, shows no mic. Tapping it while recording is Done.
+  without that leg, shows no mic. A secret entry card is never bound and draws no mic. Tapping it while recording is Done.
 - **Recording** is the app's ordinary voice recording (`voiceRecorder.start(ASSISTANT_STREAM_ID)`): the take belongs to the
   assistant thread, and upload, transcription and send are the existing voice unit. A busy recorder or a
   denied microphone shows a toast and starts nothing. There is no live transcription.
