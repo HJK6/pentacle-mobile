@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Platform, Pressable, Text, TextInput, View } from 'react-native';
+import { Pressable, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { Fonts, Tokens } from '../../../../constants/Colors';
 import { themedStyles } from '../../../../constants/themes';
@@ -79,44 +79,23 @@ function SecretField({ field, labelled, controls, accent, disabled, onFocus, tes
   const shown = !field.secret || controls.entry.shown.has(field.id);
   // Shown, a secret value wraps onto as many lines as it needs; hidden it is one line of dots.
   const wraps = field.secret && shown;
-  // iOS draws a hidden (secure) and a wrapping field as different inputs, so the toggle rebuilds it: put the
-  // focus and the cursor back where they were. Only positions are kept here, never the value.
+  // iOS draws a hidden (secure) and a wrapping field as different inputs, so the toggle rebuilds it. Showing
+  // puts the focus and the cursor back where they were; hiding ends the editing, the value kept. Only
+  // positions are kept here, never the value. The value is always what the field itself holds: iOS's own
+  // rule that the first key into a hidden field that gets the focus again replaces what it held is kept.
   const input = useRef<TextInput>(null);
   const focused = useRef(false);
   const cursor = useRef<{ start: number; end: number } | null>(null);
   const toggled = useRef(false);
-  // iOS empties a secure field on the first edit after it gets the focus: it reports the field emptied, then
-  // what was typed (or only the emptying, for delete). The kept value then leads every edit until the field
-  // holds it again; the key pressed (onKeyPress comes first on iOS) tells a delete from the emptying.
-  const refocused = useRef(false);
-  const deleting = useRef(false);
-  const lead = useRef<string | null>(null);
-  const change = (text: string) => {
-    const backspace = deleting.current;
-    deleting.current = false;
-    if (refocused.current) {
-      refocused.current = false;
-      // An edit that kept the value (no emptying happened) is taken as it is.
-      const kept = text.startsWith(value) || (value.startsWith(text) && text.length === value.length - 1);
-      if (value !== '' && !kept) {
-        if (text === '' && backspace) { controls.setValue(field.id, value.slice(0, -1)); return; }
-        lead.current = value;
-        if (text !== '') controls.setValue(field.id, value + text);
-        return;
-      }
-    }
-    if (lead.current !== null && !text.startsWith(lead.current)) { controls.setValue(field.id, lead.current + text); return; }
-    lead.current = null;
-    controls.setValue(field.id, text);
-  };
   useEffect(() => {
     if (!toggled.current) return;
     toggled.current = false;
     if (!focused.current) return;
+    if (!shown) { focused.current = false; input.current?.blur(); return; }
     input.current?.focus();
     const at = cursor.current;
-    if (at) input.current?.setSelection?.(at.start, at.end);
-  }, [shown]);
+    if (at) input.current?.setSelection?.(Math.min(at.start, value.length), Math.min(at.end, value.length));
+  }, [shown]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <View style={styles.fieldBlock}>
       {labelled ? <Text testID={`${testPrefix}-secret-label-${field.id}`} style={styles.fieldLabel}>{field.label}</Text> : null}
@@ -127,9 +106,8 @@ function SecretField({ field, labelled, controls, accent, disabled, onFocus, tes
           testID={`${testPrefix}-secret-${field.id}`}
           accessibilityLabel={field.label}
           value={value}
-          onChangeText={change}
-          onKeyPress={(event) => { deleting.current = event.nativeEvent.key === 'Backspace'; }}
-          onFocus={() => { focused.current = true; refocused.current = Platform.OS === 'ios' && !shown; lead.current = null; onFocus?.(); }}
+          onChangeText={(text) => controls.setValue(field.id, text)}
+          onFocus={() => { focused.current = true; onFocus?.(); }}
           onBlur={() => { if (!toggled.current) focused.current = false; }}
           onSelectionChange={(event) => { cursor.current = event.nativeEvent.selection; }}
           placeholder={field.placeholder ?? ''}

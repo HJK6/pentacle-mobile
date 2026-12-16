@@ -95,44 +95,66 @@ describe('secret card face', () => {
     fireEvent.press(screen.getByTestId('questions-secret-eye-token'));
     expect(field().props).toMatchObject({ secureTextEntry: true, multiline: false, value: VALUE });
   });
-  // iOS empties a secure field on the first edit after it gets the focus back, and reports only the new
-  // character (or nothing, for delete): the value is kept and the edit applied to its end instead.
-  it('keeps a hidden value when it is typed into again after the focus comes back', () => {
+  // iOS empties a hidden field on the first edit after it gets the focus again, and reports what it then
+  // holds. The value is always what the field holds (QA c2 A2-5, lead ruling): that first key replaces it,
+  // as in any iOS password field, and what is saved is what the field shows as dots.
+  const refocus = () => act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
+  const key = (name: string) => act(() => { fireEvent(field(), 'keyPress', { nativeEvent: { key: name } }); });
+  const at = (start: number) => act(() => { fireEvent(field(), 'selectionChange', { nativeEvent: { selection: { start, end: start } } }); });
+  it('holds what the field holds when a hidden field is typed into again after the focus comes back', () => {
     open('secret');
     type(VALUE);
-    const key = (name: string) => act(() => { fireEvent(field(), 'keyPress', { nativeEvent: { key: name } }); });
     // A key: the field reports itself emptied, then the key.
-    act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
-    key('X'); type(''); type('X');
-    expect(field().props.value).toBe(`${VALUE}X`);
-    key('Y'); type(`${VALUE}XY`);
-    expect(field().props.value).toBe(`${VALUE}XY`);
-    // Delete: the field reports itself emptied only.
-    act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
-    key('Backspace'); type('');
-    expect(field().props.value).toBe(`${VALUE}X`);
-    // A paste (no key): emptied, then the pasted text.
-    act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
-    type(''); type('-pasted');
-    expect(field().props.value).toBe(`${VALUE}X-pasted`);
-    // Fast typing: the field reports only what was typed since it was emptied until it holds the value again.
-    act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
-    key('a'); type(''); type('a'); key('b'); type('ab'); key('c'); type('abc');
-    expect(field().props.value).toBe(`${VALUE}X-pastedabc`);
-    key('d'); type(`${VALUE}X-pastedabcd`);
-    expect(field().props.value).toBe(`${VALUE}X-pastedabcd`);
-    key('Backspace'); type(`${VALUE}X-pastedabc`);
-    expect(field().props.value).toBe(`${VALUE}X-pastedabc`);
-    act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
-    key('Backspace'); type(''); key('Backspace'); type(`${VALUE}X-pasteda`); key('Backspace'); type(`${VALUE}X-pasted`);
-    expect(field().props.value).toBe(`${VALUE}X-pasted`);
+    refocus(); key('X'); type(''); type('X');
+    expect(field().props.value).toBe('X');
+    // Delete: the field reports itself emptied.
+    type(VALUE);
+    refocus(); key('Backspace'); type('');
+    expect(field().props.value).toBe('');
     // A keyboard that does not empty the field sends the whole value: taken as it is.
-    act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
-    key('Z'); type(`${VALUE}X-pastedZ`);
-    expect(field().props.value).toBe(`${VALUE}X-pastedZ`);
-    act(() => { fireEvent(field(), 'blur'); fireEvent(field(), 'focus'); });
-    type(`${VALUE}X-pasted`);
-    expect(field().props.value).toBe(`${VALUE}X-pasted`);
+    type(VALUE);
+    refocus(); key('Z'); type(`${VALUE}Z`);
+    expect(field().props.value).toBe(`${VALUE}Z`);
+  });
+  it.each([
+    ['the same character again', 'a', () => { key('a'); type(''); type('a'); }, 'a'],
+    ['a key at the cursor after an emptying', 'abc', () => { at(1); key('x'); type(''); type('x'); }, 'x'],
+    ['a key at the cursor with no emptying', 'abc', () => { at(1); key('x'); type('axbc'); }, 'axbc'],
+    ['Backspace after an astral character', 'a\u{1F600}', () => { key('Backspace'); type(''); }, ''],
+  ])('after the focus comes back, %s leaves exactly what the field reports', (_name, before, edit, after) => {
+    open('secret');
+    type(before);
+    refocus();
+    edit();
+    expect(field().props.value).toBe(after);
+    if (after) expect(field().props.value).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+  it('starts empty after a failed decline and takes the next key as it is', async () => {
+    harness.actions.answerPrompt.mockRejectedValueOnce(new Error('test'));
+    harness.actions.beginOptimisticQuestionAnswer.mockImplementation(() => null);
+    open('secret');
+    type(VALUE);
+    refocus(); key('x'); type(''); type('x');
+    await press('questions-secret-decline');
+    expect(field().props.value).toBe('');
+    type('b');
+    expect(field().props.value).toBe('b');
+  });
+  it('ends the editing when a shown value is hidden, keeping the value, and keeps the focus when it is shown', () => {
+    const native = require('react-native').TextInput.prototype;
+    open('secret');
+    type(VALUE);
+    act(() => { fireEvent(field(), 'focus'); });
+    native.focus.mockClear();
+    native.blur.mockClear();
+    act(() => { fireEvent(screen.getByTestId('questions-secret-eye-token'), 'pressIn'); fireEvent.press(screen.getByTestId('questions-secret-eye-token')); });
+    expect(field().props.secureTextEntry).toBe(false);
+    expect(native.focus).toHaveBeenCalled();
+    expect(native.blur).not.toHaveBeenCalled();
+    act(() => { fireEvent(screen.getByTestId('questions-secret-eye-token'), 'pressIn'); fireEvent.press(screen.getByTestId('questions-secret-eye-token')); });
+    expect(field().props.secureTextEntry).toBe(true);
+    expect(native.blur).toHaveBeenCalled();
+    expect(field().props.value).toBe(VALUE);
   });
   it('draws two fields with their labels, the plain one as an ordinary one-line field', () => {
     open('secret-login');
