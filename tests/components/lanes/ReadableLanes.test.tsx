@@ -18,8 +18,7 @@ import { readableLanesFixture } from '../../../src/harness/readableLanesFixture'
 
 beforeEach(() => jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true));
 afterEach(() => jest.restoreAllMocks());
-function setup(variant: 'full' | 'sparse' | 'old' | 'dot' = 'full') {
-  const fixture = readableLanesFixture(variant);
+function setup(variant: 'full' | 'sparse' | 'old' | 'dot' = 'full', fixture = readableLanesFixture(variant)) {
   const state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
   const readShow = jest.fn(async (id: string) => fixture.shows[id]);
   const view = render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={readShow} />);
@@ -131,7 +130,9 @@ test('full fixture renders blocked facts and recent entries while ordinary specs
   expect(view.getByTestId('lane-road')).toBeTruthy();
   fireEvent.press(view.getByTestId('goal-head-g_sample_3_0'));
   await act(async () => {});
-  fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_2'));
+  const row = view.getByTestId('spec-row-spec_sample__flow_2');
+  expect(within(row).getByText('the review window')).toBeTruthy();
+  fireEvent.press(row);
   expect(view.getByText('the review window')).toBeTruthy();
   expect(view.getByText(/2 checks passed/)).toBeTruthy();
   fireEvent.press(view.getByLabelText('Back'));
@@ -446,4 +447,25 @@ test('done lane is absent from the open board', () => {
   const lane = { ...fixture.inventory.lanes[3], state: 'done' };
   const state = applyWorkLanesInventory(initialPentacleStreamState, { ...fixture.inventory, lanes: [lane] });
   expect(selectLaneCardViewModels(state)).toHaveLength(0);
+});
+
+test('finished goals start folded, open for inspection and can be hidden again', async () => {
+  const fixture = readableLanesFixture('full');
+  const lane = fixture.inventory.lanes[3];
+  lane.goal_classes = 'wqqdqqqqq';
+  lane.goal_counts = [1, 0, 6, 1];
+  const view = setup('full', fixture);
+  fireEvent.press(view.getByTestId('lane-row-sample-lane-4'));
+  await act(async () => {});
+  const finished = 'goal-head-g_sample_3_3';
+  expect(view.getByTestId('goal-head-g_sample_3_4')).toBeTruthy();
+  expect(view.queryByTestId(finished)).toBeNull();
+  fireEvent.press(view.getByText('Finished goals · 1'));
+  fireEvent.press(view.getByTestId(finished));
+  await act(async () => {});
+  expect(view.getByTestId('readable-goal')).toBeTruthy();
+  fireEvent.press(view.getByLabelText('Back'));
+  expect(view.getByTestId(finished)).toBeTruthy();
+  fireEvent.press(view.getByText('Finished goals · 1'));
+  expect(view.queryByTestId(finished)).toBeNull();
 });

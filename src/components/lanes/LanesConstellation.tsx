@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Easing, Pressable, Text, View, type GestureResponderEvent } from "react-native";
 import Svg, { Circle, Ellipse, Path } from "react-native-svg";
-import { lanesMapStates, mapSwing, projectDotAt, readableAge, type ReadableLaneEntry, type LaneClass, type WorkLane } from "pentacle-chat-core";
+import { lanesMapStates, mapSwing, projectConnector, projectDotAt, readableAge, type ReadableLaneEntry, type LaneClass, type WorkLane } from "pentacle-chat-core";
 import { Fonts, type MachineSigilKind } from "@/constants/Colors";
 import MachineSigil from "../MachineSigil";
 import LaneIcon from "./LaneIcon";
@@ -215,23 +215,18 @@ function ProjectsMap({width, entries, nodes, assistantName, assistantSigil = 'dj
       })()}
     </Animated.View>;
   });
-  const arcFor = (id: string) => {
-    const opened = id && states.at[id], entry = entries.find(e=>e.id===id), statePlan=states.plans[id];
-    const points = entry && opened ? (states.dots[id] ?? []).map(laneId=>opened[laneId]).filter(Boolean) : [];
-    if (!points.length || !statePlan) return null;
-    const first=points[0],last=points[points.length-1],r=Math.hypot(first.x,first.y), a=Math.atan2(first.y,first.x)-(statePlan.size/2+9)/r,b=Math.atan2(last.y,last.x)+(statePlan.size/2+9)/r;
-    return `M ${plan.cx+r*Math.cos(a)} ${plan.cy+r*Math.sin(a)} A ${r} ${r} 0 ${Math.abs(b-a)>Math.PI?1:0} 1 ${plan.cx+r*Math.cos(b)} ${plan.cy+r*Math.sin(b)}`;
-  };
+  const positions = new Map<string, MapPoint>();
   const arcIds = [...new Set([transition.from,transition.to])].filter(Boolean);
   const fadeIn=value.interpolate({inputRange:[0.2,0.8],outputRange:[0,0.7],extrapolate:'clamp'}), fadeOut=value.interpolate({inputRange:[0.2,0.8],outputRange:[0.7,0],extrapolate:'clamp'});
   const nameIn=value.interpolate({inputRange:[0.6,1],outputRange:[0,1],extrapolate:'clamp'}), nameOut=value.interpolate({inputRange:[0,0.4],outputRange:[1,0],extrapolate:'clamp'});
   const linksInMotion = [...ids].flatMap(id => {
     const a=A[id], b=B[id], current=b ?? a;
     if (!current || (!b && (reduceMotion !== false || progress >= 1))) return [];
-    if (current.ring === 'out' && current.node.entry.cls !== 'working') return [];
     const source=a ?? (b?.node.group ? A[b.node.group] : b), target=b ?? (a?.node.group ? B[a.node.group] : a);
     if (!source || !target) return [];
     const from=!a && b ? atDot(source,id) : source, to=!b && a ? atDot(target,id) : target, point=mapSwing(from,to,progress);
+    positions.set(id, point);
+    if (current.ring === 'out' && current.node.entry.cls !== 'working') return [];
     const distance=Math.hypot(point.x,point.y), ux=point.x/distance, uy=point.y/distance, half=plan.size/2;
     if (!distance) return [];
     const tone=current.node.entry.cls==='working'?'working':current.node.entry.cls==='moving'?'moving':'quiet';
@@ -245,7 +240,7 @@ function ProjectsMap({width, entries, nodes, assistantName, assistantSigil = 'dj
       <Svg pointerEvents="none" width={width} height={plan.height} style={{position:'absolute'}}>
         <Circle cx={plan.cx} cy={plan.cy} r={plan.radius} stroke={p.green} strokeOpacity={0.16} strokeWidth={1} strokeDasharray="2 4" fill="none" />
         {plan.outerRadius ? <Circle testID="lanes-map-outer-circle" cx={plan.cx} cy={plan.cy} r={plan.outerRadius} stroke={p.green} strokeOpacity={0.13} strokeWidth={1} strokeDasharray="2 4" fill="none" /> : null}
-        {arcIds.map(id => { const arc=arcFor(id); return arc ? <AnimatedPath key={id} testID="lanes-map-project-arc" d={arc} stroke={p.green} strokeWidth={1.5} opacity={id===transition.to?fadeIn:fadeOut} fill="none" /> : null; })}
+        {arcIds.map(id => { const arc = projectConnector(states.dots[id] ?? [], positions, plan.cx, plan.cy); return arc ? <AnimatedPath key={id} testID="lanes-map-project-arc" d={arc} stroke={p.green} strokeWidth={1.5} opacity={id===transition.to?fadeIn:fadeOut} fill="none" /> : null; })}
       </Svg>
       {arcIds.map(id=>{const name=states.names[id];return name ? <Animated.Text key={id} testID="lanes-map-project-name" style={{...label,position:'absolute',left:plan.cx+name.x-40,top:plan.cy+name.y-7,width:80,textAlign:'center',backgroundColor:p.ink,opacity:id===transition.to?nameIn:nameOut}}>{name.title}</Animated.Text> : null;})}
       {linksInMotion}

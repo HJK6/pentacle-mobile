@@ -68,9 +68,10 @@ function Section({ name, count, tone = p.muted }: { name: string; count?: number
     <View style={{ flex: 1, height: 1, backgroundColor: p.line }} />
   </View>;
 }
-function Fold({ id, text, onPress, divider = true }: { id: string; text: string; onPress(): void; divider?: boolean }) {
-  return <Pressable testID={id} accessibilityRole="button" onPress={onPress} style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', borderTopWidth: divider ? 1 : 0, borderColor: p.line }}>
-    <Text style={{ ...body, fontSize: 14.5, color: p.muted, flex: 1 }}>{text}</Text><Icon kind="chevron" size={13} color={p.muted} />
+function Fold({ id, text, onPress, divider = true, expanded }: { id: string; text: string; onPress(): void; divider?: boolean; expanded?: boolean }) {
+  const chevron = <Icon kind="chevron" size={13} color={p.muted} />;
+  return <Pressable testID={id} accessibilityRole="button" accessibilityState={expanded === undefined ? undefined : { expanded }} onPress={onPress} style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', borderTopWidth: divider ? 1 : 0, borderColor: p.line }}>
+    <Text style={{ ...body, fontSize: 14.5, color: p.muted, flex: 1 }}>{text}</Text>{expanded ? <View style={{ transform: [{ rotate: '90deg' }] }}>{chevron}</View> : chevron}
   </Pressable>;
 }
 /** The one row: mark, title, age, one sentence. Small rows add only queued external-work prose. */
@@ -102,7 +103,7 @@ function Recent({ entries, members }: { entries?: WorkLaneRecent[]; members: Wor
   if (!entries?.length) return null;
   return <><Section name="Recent" />{entries.map((entry, index) => {
     const member = members.find(m => m.spec_id === entry.spec_id);
-    const text = entry.kind === 'note' ? entry.text : entry.kind === 'checks' ? `${entry.count ?? 0} checks passed` : entry.kind === 'done' ? member ? `✓ ${memberTitle(member)}` : null : entry.text ? `Blocked on ${entry.text}` : 'Blocked';
+    const text = entry.kind === 'note' ? entry.text : entry.kind === 'checks' ? `${entry.count ?? 0} checks passed` : entry.kind === 'done' ? member ? `✓ ${memberTitle(member)}` : null : entry.text ? `Blocked · ${entry.text}` : 'Blocked';
     if (!text) return null;
     return <Text key={`${entry.at}-${entry.spec_id}-${index}`} style={{ ...body, paddingVertical: 4 }}>{text}{readableAge(entry.at) ? ` · ${readableAge(entry.at)}` : ''}</Text>;
   })}</>;
@@ -290,7 +291,16 @@ function LaneScreen({ model, data, show, connected, active, rise, onOpen, onBack
   const age = parkedDay ? `${laneWord.toLowerCase()} ${parkedDay}` : lane.state === 'paused'
     ? [laneWord.toLowerCase(), readableAge(lane.state_at)].filter(Boolean).join(' · ') : ago(lane.progress_at);
   const sub = [laneWord, readableLaneWord(lane), age].filter(Boolean).join(' · ');
+  const [finishedOpen, setFinishedOpen] = useState(false);
+  const current = data?.road.filter(stop => stop.goalClass !== 'done') ?? [];
+  const finished = data?.road.filter(stop => stop.goalClass === 'done') ?? [];
   const goalMembers = (goalId: string | null) => members.filter(m => (m.goal_id ?? null) === goalId);
+  const stops = (group: LiveRoadStop[], animate: boolean) => group.map((stop, i) => {
+    const items = goalMembers(stop.goal.goal_id);
+    return <Stop key={goalKey(stop.goal.goal_id)} stop={stop} index={i} last={i === group.length - 1}
+      expanded={lead.has(goalKey(stop.goal.goal_id))} members={items} complete={!!data?.complete} needsYou={items.some(hasQuestion)}
+      muted={muted} motion={{ rail, pulse }} rise={animate} onOpen={onOpen} laneId={lane.lane_id} />;
+  });
   return <>
     <Header hero={<LaneMark lane={lane} quiet={quietClass(cls)} size={34} />} title={lane.title} crumb={projectTitle} sub={sub} subTone={cls === 'working' ? p.green : undefined} onBack={onBack} onClose={onClose} onHero={onHero} heroHidden={heroHidden} />
     <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 56 }}>
@@ -301,9 +311,11 @@ function LaneScreen({ model, data, show, connected, active, rise, onOpen, onBack
               laneQuestionIds={members.flatMap(m => m.open_questions?.first_question_id ? [m.open_questions.first_question_id] : [])} />
             {lane.parked?.reason ? <Text testID="lane-parked-reason" style={{ ...body, fontSize: 16, lineHeight: 21, marginTop: 14 }}>{lane.parked.reason}</Text> : null}
             {!data.complete ? <LeafLoading id="lanes-members-paging" text="Loading more specs" /> : null}
-            <View testID="lane-road" style={{ marginTop: 18 }}>{data.road.map((stop, i) => <Stop key={goalKey(stop.goal.goal_id)} stop={stop} index={i} last={i === data.road.length - 1}
-              expanded={lead.has(goalKey(stop.goal.goal_id))} members={goalMembers(stop.goal.goal_id)} complete={data.complete} needsYou={goalMembers(stop.goal.goal_id).some(hasQuestion)}
-              muted={muted} motion={{ rail, pulse }} rise={rise} onOpen={onOpen} laneId={lane.lane_id} />)}</View>
+            <View testID="lane-road" style={{ marginTop: 18 }}>{stops(current, rise)}
+              {finished.length ? <Fold id="finished-goals" text={`Finished goals · ${finished.length}`} expanded={finishedOpen}
+                onPress={() => setFinishedOpen(open => !open)} /> : null}
+              {finishedOpen ? stops(finished, false) : null}
+            </View>
             {data.finished.length ? <><Section name="Finished earlier" count={data.finished.length} />
               <ItemList id="finished-earlier" members={data.finished} cap={6} small closed="finished" pulse={pulse} onItem={(m, e) => onOpen({ kind: 'item', laneId: lane.lane_id, goalId: null, memberId: m.spec_id }, e)} /></> : null}
           </View>}
@@ -377,7 +389,7 @@ function ItemScreen({ member, members, crumb, onQuestion, onBack, onClose, onHer
         {member.ac_total != null && member.ac_checked != null ? <RoadBar testID="spec-bar" done={member.ac_checked} total={member.ac_total} hatch={member.status === 'blocked'} label={` checks${readableHours(member.estimate?.median) ? ` · ${readableHours(member.estimate?.median)}` : ''}`} /> : null}
         {trouble.length ? <Text style={{ ...body, color: p.yellow, marginTop: 8 }}>{trouble.join(' · ')}</Text> : null}
         {hasQuestion(member) ? <Pressable testID="spec-open-question" accessibilityRole="button" onPress={onQuestion} style={{ paddingVertical: 14 }}><Text style={{ ...titleStyle, color: p.yellow }}>●  {member.open_questions?.count} open {member.open_questions?.count === 1 ? 'question' : 'questions'}  ›</Text></Pressable> : null}
-        {([['now', 'Now', member.status_line], ['latest', 'Latest', latest], ['blocked', 'Blocked on', member.status === 'blocked' ? member.blocked_line : null], ['unblocks', 'Unblocks', member.unblocks?.map(x => x.title).join(', ')], ['next', 'Next', member.next_line]] as const).map(([key, name, value]) => value ? <View key={key} style={{ marginTop: 14, flexDirection: 'row', gap: 12 }}><Text style={{ ...label, width: 80, color: name === 'Blocked on' ? p.yellow : p.green }}>{name}</Text><Text style={{ ...body, flex: 1, color: p.text }}>{value}</Text></View> : null)}
+        {([['now', 'Now', member.status_line], ['latest', 'Latest', latest], ['blocked', 'Reason', member.status === 'blocked' ? member.blocked_line : null], ['unblocks', 'Unblocks', member.unblocks?.map(x => x.title).join(', ')], ['next', 'Next', member.next_line]] as const).map(([key, name, value]) => value ? <View key={key} style={{ marginTop: 14, flexDirection: 'row', gap: 12 }}><Text style={{ ...label, width: 80, color: key === 'blocked' ? p.yellow : p.green }}>{name}</Text><Text style={{ ...body, flex: 1, color: p.text }}>{value}</Text></View> : null)}
         {member.ac_total ? <><Section name="Checks left" count={open.length} tone={p.green} />{open.map((c, i) => <Text key={i} style={{ ...body, color: p.text, paddingVertical: 6 }}>○  {c.title}</Text>)}
           {passed.length ? passedOpen ? passed.map((c, i) => <Text key={i} style={{ ...body, color: p.muted, paddingVertical: 6 }}>✓  {c.title}</Text>)
             : <Fold id="spec-passed-open" text={`Show ${passed.length} passed`} onPress={() => setPassedOpen(true)} /> : null}</> : null}
