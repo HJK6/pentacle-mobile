@@ -5,6 +5,7 @@ import { questionCardStore } from '../../src/components/questions/questionCardSt
 import { act, deckOf, fireEvent, fixtureCard, flush, harness, inOrder, joined, notify, press, render, resetHarness, screen } from './typedHarness';
 import { clone } from './typedFixture';
 import secrets from '../fixtures/secret_card_v1.json';
+import { applyNotificationFrame } from 'pentacle-chat-core';
 
 // The secret entry card on the phone (spec_pentacle__secure_input_question_card_2026_12 items 13 to 18;
 // stills qtypes-secret and qtypes-secret-shown). Every value here is invented.
@@ -54,8 +55,6 @@ const type = (value: string, id = 'token') => act(() => { fireEvent.changeText(f
 const disabled = (id: string) => screen.getByTestId(id).props.accessibilityState?.disabled === true;
 // Everything the rendered tree holds: text, values and props.
 const tree = () => JSON.stringify(screen.toJSON());
-// The daemon answers the card itself once the store write is done: the question leaves the deck.
-const answeredByDaemon = () => act(() => { harness.state = { ...harness.state, notifications: [] }; notify(); });
 
 describe('secret card face', () => {
   it('shows its parts in the order of qtypes-secret', () => {
@@ -179,7 +178,7 @@ describe('saving', () => {
     expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
     expect(harness.actions.secretPut).toHaveBeenCalledTimes(1);
   });
-  it('shows "Saved" and "Saved as <name>" and no value, then moves on when the daemon answers', async () => {
+  it('shows "Saved" and "Saved as <name>" and no value (moving on: QA c2 A2-3 below)', async () => {
     open('secret', 'check');
     type(VALUE);
     await press('questions-secret-save');
@@ -188,19 +187,6 @@ describe('saving', () => {
     expect(joined()).toContain('Saved as cloudflare/api-token');
     expect(tree()).not.toContain(VALUE);
     expect(screen.queryByTestId('questions-secret-token')).toBeNull();
-    act(() => {
-      harness.state = { ...harness.state, notifications: harness.state.notifications.filter((n: any) => n.question.question_id !== 'q-secret') };
-      notify();
-    });
-    expect(joined()).toContain('Did the daemon-health test push reach your phone?');
-  });
-  it('closes when the saved card was the last one', async () => {
-    open('secret');
-    type(VALUE);
-    await press('questions-secret-save');
-    await act(async () => { resolvePut({ ok: true }); await flush(); });
-    answeredByDaemon();
-    expect(questionCardStore.getSnapshot().shown).toBe(false);
   });
   it.each([
     ['secret_question_closed', 'This card is no longer open.'],
@@ -227,6 +213,70 @@ describe('saving', () => {
       .toBe('No reply came back, so it may or may not be saved. If the card stays open, try again.');
     expect(joined()).not.toContain('not connected');
     expect(field().props.value).toBe(VALUE);
+  });
+});
+
+// The daemon answers the card (its resolution broadcast) before it replies to secret.put, and the two can
+// arrive in either order: the receipt shows either way, for a moment, then the deck moves on.
+describe('the "Saved" receipt, whichever comes first: the daemon\u2019s answer or its reply (QA c2 A2-3)', () => {
+  beforeEach(() => { jest.useFakeTimers(); });
+  afterEach(() => { jest.useRealTimers(); });
+  const resolvedByDaemon = () => act(() => {
+    const n = harness.state.notifications.find((one: any) => one.question.question_id === 'q-secret');
+    const answer = { selections: [], text: 'Saved as cloudflare/api-token' };
+    harness.state = applyNotificationFrame(harness.state, { ...n, state: 'resolved', resolution: answer, question: { ...n.question, state: 'answered', answer } });
+    notify();
+  });
+  const replied = () => act(async () => { resolvePut({ ok: true }); await flush(); });
+  const receipt = () => !!screen.queryByTestId('questions-secret-receipt') && joined().includes('Saved as cloudflare/api-token');
+  const moment = () => act(() => { jest.advanceTimersByTime(2000); });
+  it.each([['the answer first', true], ['the reply first', false]])('%s: shows the receipt, then the next card', async (_name, answerFirst) => {
+    open('secret', 'check');
+    type(VALUE);
+    await press('questions-secret-save');
+    if (answerFirst) {
+      resolvedByDaemon();
+      expect(screen.queryByTestId('questions-empty')).toBeNull();
+      expect(field()).toBeTruthy();
+      await replied();
+    } else {
+      await replied();
+      resolvedByDaemon();
+    }
+    expect(receipt()).toBe(true);
+    expect(tree()).not.toContain(VALUE);
+    moment();
+    expect(receipt()).toBe(false);
+    expect(joined()).toContain('Did the daemon-health test push reach your phone?');
+  });
+  it.each([['the answer first', true], ['the reply first', false]])('%s, on the last card: shows the receipt, then closes', async (_name, answerFirst) => {
+    open('secret');
+    type(VALUE);
+    await press('questions-secret-save');
+    if (answerFirst) { resolvedByDaemon(); await replied(); } else { await replied(); resolvedByDaemon(); }
+    expect(receipt()).toBe(true);
+    expect(questionCardStore.getSnapshot().shown).toBe(true);
+    moment();
+    expect(questionCardStore.getSnapshot().shown).toBe(false);
+  });
+  it('keeps the receipt until the daemon\u2019s answer comes, however long', async () => {
+    open('secret', 'check');
+    type(VALUE);
+    await press('questions-secret-save');
+    await replied();
+    moment();
+    expect(receipt()).toBe(true);
+    resolvedByDaemon();
+    expect(joined()).toContain('Did the daemon-health test push reach your phone?');
+  });
+  it('drops the held card on a refusal that comes after the daemon\u2019s answer', async () => {
+    open('secret', 'check');
+    type(VALUE);
+    await press('questions-secret-save');
+    resolvedByDaemon();
+    await act(async () => { resolvePut({ ok: false, error_code: 'secret_question_closed' }); await flush(); });
+    expect(screen.queryByTestId('questions-secret-token')).toBeNull();
+    expect(joined()).toContain('Did the daemon-health test push reach your phone?');
   });
 });
 

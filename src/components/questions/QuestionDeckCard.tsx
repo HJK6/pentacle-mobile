@@ -82,7 +82,7 @@ const useNoAnswerVoice = (): ReturnType<typeof useVoiceAnswers> => ({
   keepRecording: () => undefined, confirmDiscard: async () => undefined,
 });
 
-// How long the review card's result line stays up before the card is let go.
+// How long the review card's result line, or a secret card's "Saved" receipt, stays up before the card is let go.
 const RESULT_HOLD_MS = 1500;
 
 export default function QuestionDeckCard(props: CardProps) {
@@ -122,17 +122,22 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   // with its draft intact because it stayed pinned. Everything else stays live, so a question that
   // arrives during the send shows at once.
   const [inFlight, setInFlight] = useQuestionCardField<{ snapshot: QuestionDeckEntry[]; pinned: Set<string> } | null>('inFlight', null, embedded, cardStore);
+  // A secret card being saved keeps its page though the daemon answers it (and it leaves the live deck)
+  // before replying: only its deck entry is held, never a value, until its "Saved" receipt has shown.
+  const [heldSecret, setHeldSecret] = useState<{ entry: QuestionDeckEntry; at: number; shown: boolean } | null>(null);
   const deck = useMemo(() => {
-    if (!inFlight) return liveDeck;
-    const live = new Set(liveDeck.map((entry) => entry.key));
+    const held = heldSecret && !liveDeck.some((entry) => entry.key === heldSecret.entry.key) ? heldSecret : null;
+    const base = held ? [...liveDeck.slice(0, held.at), held.entry, ...liveDeck.slice(held.at)] : liveDeck;
+    if (!inFlight) return base;
+    const live = new Set(base.map((entry) => entry.key));
     const kept = inFlight.snapshot.filter((entry) => live.has(entry.key) || inFlight.pinned.has(entry.key));
     const keptKeys = new Set(kept.map((entry) => entry.key));
-    const liveByKey = new Map(liveDeck.map((entry) => [entry.key, entry]));
+    const liveByKey = new Map(base.map((entry) => [entry.key, entry]));
     return [
       ...kept.map((entry) => liveByKey.get(entry.key) ?? entry),
-      ...liveDeck.filter((entry) => !keptKeys.has(entry.key)),
+      ...base.filter((entry) => !keptKeys.has(entry.key)),
     ];
-  }, [inFlight, liveDeck]);
+  }, [inFlight, liveDeck, heldSecret]);
 
   const flowEntries = useMemo<MobileQuestionEntry<QuestionDeckEntry>[]>(() => deck.map((entry) => ({
     key: entry.key,
@@ -159,14 +164,23 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   const secret = useSecretEntry(currentSecret ? current!.key : null, current?.questionId, !embedded || visibility.shown);
   // A save of this question still in flight, even from before a page change or a close, holds its answers.
   const secretSaving = !!currentSecret && (secret.entry.saving || secret.entry.held);
-  // Once saved, the daemon answers the card and it leaves the deck; the deck it emptied closes, as a send does.
-  const savedKey = useRef<string | null>(null);
-  if (currentSecret && secret.entry.saved) savedKey.current = current!.key;
+  // The held card goes when its save is refused or left, or once its receipt has shown for a moment and the
+  // daemon has answered it; the deck it emptied closes, as a send does.
+  const heldKey = heldSecret?.entry.key ?? null;
+  const heldSaved = !!heldKey && current?.key === heldKey && secret.entry.saved;
   useEffect(() => {
-    if (!savedKey.current || liveDeck.some((entry) => entry.key === savedKey.current)) return;
-    savedKey.current = null;
+    if (!heldSaved) return;
+    const timer = setTimeout(() => setHeldSecret((held) => held && held.entry.key === heldKey ? { ...held, shown: true } : held), RESULT_HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [heldSaved, heldKey]);
+  useEffect(() => {
+    if (!heldSecret) return;
+    const here = current?.key === heldSecret.entry.key;
+    if (!here || (!secret.entry.saving && !secret.entry.saved)) { setHeldSecret(null); return; }
+    if (!heldSecret.shown || liveDeck.some((entry) => entry.key === heldSecret.entry.key)) return;
+    setHeldSecret(null);
     if (liveDeck.length === 0) close();
-  }, [liveDeck]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [heldSecret, current?.key, liveDeck, secret.entry.saving, secret.entry.saved]); // eslint-disable-line react-hooks/exhaustive-deps
   useVoiceSurface({ page_id: 'questions', title: 'Questions', ...(current?.questionId ? { question_id: current.questionId } : {}) }, isFocused && !embedded, { priority: 1, bottom: current ? footerClearance ?? 112 + insets.bottom : Math.max(insets.bottom, 14) + 10, top: Math.max(insets.top, 12) + 80 });
 
   useEffect(() => {
@@ -593,7 +607,11 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
                 canSave: !current.locked && !!current.questionId && secretValues(currentSecret.secret, secret.entry.values) !== null,
                 saving: secret.entry.saving,
                 saved: secret.entry.saved,
-                onSave: () => { if (current.questionId && !sending) void secret.save(currentSecret.secret, current.questionId, actions.secretPut); },
+                onSave: () => {
+                  if (!current.questionId || sending) return;
+                  setHeldSecret({ entry: current, at: Math.max(0, liveDeck.findIndex((entry) => entry.key === current.key)), shown: false });
+                  void secret.save(currentSecret.secret, current.questionId, actions.secretPut);
+                },
               } : undefined}
             />
           </>
