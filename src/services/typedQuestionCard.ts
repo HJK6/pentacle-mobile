@@ -62,6 +62,13 @@ function chars(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.trim() === value && value.length > 0 && [...value].length <= max && !/[\r\n]/.test(value);
 }
 
+// The characters a secret card's own strings may not begin or end with: one explicit set, the same in the web
+// reader and the daemon's checker (JS trim and Python strip differ). ASCII and Unicode whitespace, U+001C to
+// U+001F, U+0085, U+2028, U+2029 and U+FEFF.
+const SECRET_EDGE = '\\t\\n\\v\\f\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff';
+const SECRET_EDGES = new RegExp(`^[${SECRET_EDGE}]|[${SECRET_EDGE}]$`);
+const secretText = (value: unknown, max: number): value is string => chars(value, max) && !SECRET_EDGES.test(value);
+
 function list<T>(value: unknown, min: number, max: number, each: (item: unknown) => item is T): value is T[] {
   return Array.isArray(value) && value.length >= min && value.length <= max && value.every(each);
 }
@@ -114,10 +121,10 @@ function secret(value: unknown): value is PentacleQuestionCardSecret {
   if (!isObj(value) || !keys(value, ['name', 'used_by', 'fields'])) return false;
   const parts = typeof value.name === 'string' ? value.name.split('/') : [];
   if (parts.length < 1 || parts.length > 4 || !parts.every((part) => SECRET_NAME_PART.test(part))) return false;
-  if (!chars(value.used_by, 60)) return false;
+  if (!secretText(value.used_by, 60)) return false;
   if (!list(value.fields, 1, 2, (field): field is Obj => isObj(field) && keys(field, ['id', 'label', 'secret'], ['placeholder'])
-    && typeof field.id === 'string' && SECRET_FIELD_ID.test(field.id) && !SECRET_FIELD_ID_RESERVED.has(field.id) && chars(field.label, 40)
-    && typeof field.secret === 'boolean' && (field.placeholder === undefined || chars(field.placeholder, 40)))) return false;
+    && typeof field.id === 'string' && SECRET_FIELD_ID.test(field.id) && !SECRET_FIELD_ID_RESERVED.has(field.id) && secretText(field.label, 40)
+    && typeof field.secret === 'boolean' && (field.placeholder === undefined || secretText(field.placeholder, 40)))) return false;
   const fields = value.fields as Obj[];
   return new Set(fields.map((field) => field.id)).size === fields.length && fields.some((field) => field.secret === true);
 }

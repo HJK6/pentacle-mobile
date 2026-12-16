@@ -1,5 +1,6 @@
 import fixture from './fixtures/typed_cards_v1.json';
 import secrets from './fixtures/secret_card_v1.json';
+import secretEdges from './fixtures/secret_card_edges_v1.json';
 import { parseQuestionCard, SECRET_FIELD_ID_RESERVED } from '../src/services/typedQuestionCard';
 
 // Secret entry cards (spec_pentacle__secure_input_question_card_2026_12 items 4, 5, 13 and 19), read with
@@ -87,6 +88,26 @@ describe('parseQuestionCard: secret entry cards', () => {
     expect(parse(secretCard('secret', (q) => { q.card.secret.used_by = smile.repeat(60); }))).not.toBeNull();
     expect(parse(secretCard('secret', (q) => { q.card.secret.fields[0].placeholder = smile.repeat(40); }))).not.toBeNull();
   });
+  // QA cycle 2, A2-7: a secret card's own strings may not begin or end with any character of one explicit set,
+  // the same on the phone, the web reader and the daemon's checker (not each language's trim).
+  const EDGE = ['\t', '\n', '\v', '\f', '\r', '\x1c', '\x1d', '\x1e', '\x1f', ' ', '\x85', '\xa0', '\u1680',
+    '\u2000', '\u2001', '\u2002', '\u2003', '\u2004', '\u2005', '\u2006', '\u2007', '\u2008', '\u2009', '\u200a',
+    '\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff'];
+  it.each(EDGE.map((c) => [c.codePointAt(0)!.toString(16).padStart(4, '0'), c]))('refuses U+%s at either edge of a label, used_by or placeholder', (_hex, c) => {
+    for (const at of [(s: string) => c + s, (s: string) => s + c]) {
+      expect(parse(secretCard('secret', (q) => { q.card.secret.fields[0].label = at('API token'); }))).toBeNull();
+      expect(parse(secretCard('secret', (q) => { q.card.secret.used_by = at('DNS updates'); }))).toBeNull();
+      expect(parse(secretCard('secret', (q) => { q.card.secret.fields[0].placeholder = at('Paste it'); }))).toBeNull();
+    }
+  });
+  it('still reads such a character inside a label, and an edge character that is not in the set', () => {
+    expect(parse(secretCard('secret', (q) => { q.card.secret.fields[0].label = 'API\ufefftoken'; }))).not.toBeNull();
+    expect(parse(secretCard('secret', (q) => { q.card.secret.fields[0].label = '\u200bAPI token'; }))).not.toBeNull();
+  });
+  it('refuses the shared fixtures: a U+FEFF- and a U+0085-prefixed label', () => {
+    for (const card of secretEdges.cards) expect(parseQuestionCard(card.card, { responseMode: card.response_mode, options: card.options })).toBeNull();
+  });
+
   it('leaves the other kinds’ length rules as they were', () => {
     const spend = clone((fixture.cards as any[]).find((card) => card.id === 'spend'));
     spend.card.blocks[0].value = '\u{1F600}'.repeat(13); // 13 characters, 26 UTF-16 units: over 24 as before
