@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
-import { Fonts, Tokens } from '../../../../constants/Colors';
-import { themedStyles } from '../../../../constants/themes';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Fonts } from '../../../../constants/Colors';
+import { cosmic } from '../../../../constants/themes';
 import { dictationMessage, productionDictation, type Dictation } from '../../../services/questionDictation';
 import RecordingStrip from '../../voice/RecordingStrip';
 import { MicIcon } from './TypedIcons';
@@ -98,14 +98,14 @@ export default function ReportEntry({ reject, disabled, onCancel, onSend }: Prop
       {recording ? <View style={s.recording}>
         <RecordingStrip displayLevels={samples.levels} sampleCount={samples.count} durationS={samples.seconds} onDiscard={discard} />
       </View> : <TextInput testID="report-review-field" multiline style={s.input} value={draft}
-        placeholder={reject ? 'Why you are rejecting it' : 'Add a comment'} placeholderTextColor={Tokens.palette.muted}
+        placeholder={reject ? 'Why you are rejecting it' : 'Add a comment'} placeholderTextColor={cosmic.palette.muted}
         editable={phase === 'idle'} onChangeText={setDraft} />}
       {error ? <Text accessibilityRole="alert" style={s.error}>{error}</Text> : null}
       <View style={s.row}>
         {reject ? <Pressable testID="report-review-cancel" onPress={onCancel} hitSlop={8}><Text style={s.cancel}>Cancel</Text></Pressable> : null}
         <View style={{ flex: 1 }} />
         {phase === 'idle' ? <Pressable testID="report-review-mic" accessibilityLabel="Record" accessibilityRole="button"
-          disabled={disabled} onPress={start} style={s.mic}><MicIcon color={Tokens.palette.green} /></Pressable> : null}
+          disabled={disabled} onPress={start} style={s.mic}><MicIcon color={cosmic.palette.green} /></Pressable> : null}
         <Pressable testID="report-review-send" accessibilityRole="button" disabled={!canSend} onPress={send}
           style={[s.button, reject && s.reject, !canSend && s.off]}>
           <Text style={[s.label, reject && s.rejectText]}>{phase === 'sending' ? 'Sending…' : reject ? 'Reject' : 'Comment'}</Text>
@@ -114,18 +114,19 @@ export default function ReportEntry({ reject, disabled, onCancel, onSend }: Prop
     </View>
   );
 }
-const s = themedStyles(() => ({
+// The report viewer always uses Cosmic, even when its parent card uses the light theme.
+const s = StyleSheet.create({
   stack: { gap: 9 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  input: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.medium, fontSize: 16, paddingHorizontal: 12,
-    paddingVertical: 10, minHeight: 46, maxHeight: 112, borderRadius: 10, borderColor: Tokens.palette.line, borderWidth: 1 },
-  recording: { height: 46, flexDirection: 'row', borderWidth: 1, borderColor: Tokens.palette.green, paddingRight: 10 },
-  mic: { width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: Tokens.palette.green, justifyContent: 'center', alignItems: 'center' },
-  button: { backgroundColor: Tokens.palette.green, borderRadius: 8, paddingHorizontal: 16, minHeight: 40, justifyContent: 'center' },
-  reject: { backgroundColor: Tokens.palette.red },
-  label: { fontFamily: Fonts.rajdhani.bold, fontSize: 16, color: Tokens.palette.onAccent },
-  rejectText: { color: Tokens.palette.onMedia },
-  cancel: { color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.bold, fontSize: 16 },
-  error: { color: Tokens.palette.red, fontSize: 14 },
+  input: { color: cosmic.palette.text, fontFamily: Fonts.rajdhani.medium, fontSize: 16, paddingHorizontal: 12,
+    paddingVertical: 10, minHeight: 46, maxHeight: 112, borderRadius: 10, borderColor: cosmic.palette.line, borderWidth: 1 },
+  recording: { height: 46, flexDirection: 'row', borderWidth: 1, borderColor: cosmic.palette.green, paddingRight: 10 },
+  mic: { width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: cosmic.palette.green, justifyContent: 'center', alignItems: 'center' },
+  button: { backgroundColor: cosmic.palette.green, borderRadius: 8, paddingHorizontal: 16, minHeight: 40, justifyContent: 'center' },
+  reject: { backgroundColor: cosmic.palette.red },
+  label: { fontFamily: Fonts.rajdhani.bold, fontSize: 16, color: cosmic.palette.onAccent },
+  rejectText: { color: cosmic.palette.onMedia },
+  cancel: { color: cosmic.palette.muted, fontFamily: Fonts.rajdhani.bold, fontSize: 16 },
+  error: { color: cosmic.palette.red, fontSize: 14 },
   off: { opacity: 0.4 },
-}));
+});

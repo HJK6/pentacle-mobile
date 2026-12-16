@@ -1,4 +1,5 @@
 import React from 'react';
+import { cosmic, getActiveTheme, light, setActiveTheme } from '../../constants/themes';
 import QuestionDeckCard from '../../src/components/questions/QuestionDeckCard';
 import { cards } from '../fixtures/typed_cards_report_v1.json';
 import { isVoiceEligible } from '../../src/components/questions/voice/useVoiceAnswers';
@@ -291,4 +292,17 @@ it('retains a typed reason after a failed submission and keeps dictation in one 
   await press('report-block-b');
   expect(screen.queryByTestId('report-plus-b')).toBeNull();
   expect(screen.getByTestId('voice-recording-strip')).toBeTruthy();
+});
+
+it('keeps the report viewer legible when the card is in the light theme', async () => {
+  const original = getActiveTheme();
+  try {
+    setActiveTheme(light.name);
+    await open();
+    expect(screen.getByTestId('report-accept')).toHaveStyle({ backgroundColor: light.palette.green });
+    await press('report-reject');
+    expect(screen.getByTestId('report-review-field')).toHaveStyle({ color: cosmic.palette.text });
+  } finally {
+    act(() => { setActiveTheme(original.name); });
+  }
 });

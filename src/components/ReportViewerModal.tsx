@@ -76,6 +76,7 @@ const RPT = {
   info: "#6aa8ff",
   infoText: "#a9c9ff",
 };
+export const reportActionColor = RPT.ok;
 const T = {
   ink: "#080b0a",
   panel: "#0d1411",

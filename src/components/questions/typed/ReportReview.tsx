@@ -1,9 +1,9 @@
 import React from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { Fonts, Tokens } from '../../../../constants/Colors';
-import { themedStyles } from '../../../../constants/themes';
+import { cosmic, themedFor, themedStyles } from '../../../../constants/themes';
 import type { MobileQuestionItem } from '../../MobileQuestions';
-import ReportViewerModal, { reportAge } from '../../ReportViewerModal';
+import ReportViewerModal, { reportActionColor, reportAge } from '../../ReportViewerModal';
 import { CardBlocks, CardIntro } from './TypedBlocks';
 import { CheckIcon, KindIcon } from './TypedIcons';
 import { introBody, typedCardOf } from './typedAnswer';
@@ -20,7 +20,9 @@ export function ReportButtons({ review, disabled, answer, bar = false }: ReviewC
   const prefix = bar ? 'report-bar' : 'report';
   const count = review.comments.length;
   const off = !review.ready || disabled;
-  const color = bar ? '#4ee38a' : Tokens.palette.green;
+  const s = bar ? viewerStyles : cardStyles;
+  const palette = bar ? cosmic.palette : Tokens.palette;
+  const color = bar ? reportActionColor : palette.green;
   return (
     <View style={s.stack}>
       {review.error ? <View style={s.row}>
@@ -36,7 +38,7 @@ export function ReportButtons({ review, disabled, answer, bar = false }: ReviewC
           <Pressable testID={prefix + (count ? '-feedback' : '-accept')} accessibilityRole="button"
             disabled={off} style={[s.primary, { backgroundColor: color }]}
             onPress={() => count ? answer('feedback', count + (count === 1 ? ' comment' : ' comments')) : answer('accept')}>
-            {count ? null : <CheckIcon color={Tokens.palette.onAccent} />}
+            {count ? null : <CheckIcon color={palette.onAccent} />}
             <Text style={s.primaryLabel}>{count ? 'Submit feedback' : 'Accept'}</Text>
             {count ? <Text style={[s.primaryLabel, s.count]}>{count}</Text> : null}
           </Pressable>
@@ -49,6 +51,7 @@ export function ReportButtons({ review, disabled, answer, bar = false }: ReviewC
 export function ReportCard({ question, controls, result, error, sending }: {
   question: MobileQuestionItem; controls: ReviewControls; result?: string; error?: string; sending: boolean;
 }) {
+  const s = cardStyles;
   const { review, disabled } = controls;
   const { ref, report } = review;
   const card = typedCardOf(question)!;
@@ -72,31 +75,32 @@ export function ReportCard({ question, controls, result, error, sending }: {
       </Pressable>
       {result ? <Text testID="report-receipt" style={s.label}>{result}</Text> : null}
       {review.open && (!result || sending) ? <ReportViewerModal visible streamId={ref.stream_id} onClose={review.close}
-        review={review} reviewBar={<View style={s.bar}>
+        review={review} reviewBar={<View style={viewerStyles.bar}>
           <ReportButtons {...controls} bar />
-          {error ? <Text style={s.error}>{error}</Text> : null}
+          {error ? <Text style={viewerStyles.error}>{error}</Text> : null}
         </View>} /> : null}
     </View>
   );
 }
 
-const s = themedStyles(() => ({
+const cardStyles = themedStyles(({ palette }) => ({
   stack: { gap: 12 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  bar: { paddingHorizontal: 14, paddingVertical: 10, borderBottomWidth: 1, borderColor: Tokens.palette.line },
+  bar: { paddingHorizontal: 14, paddingVertical: 10, borderBottomWidth: 1, borderColor: palette.line },
   tile: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderWidth: 1, borderRadius: 5,
-    borderColor: Tokens.palette.line, backgroundColor: Tokens.palette.green + '08' },
-  icon: { padding: 7, borderRadius: 4, borderWidth: 1, borderColor: Tokens.palette.line },
-  title: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.bold, fontSize: 20 },
-  label: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.bold, fontSize: 16 },
-  meta: { color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.medium, fontSize: 14 },
-  error: { color: Tokens.palette.red, fontSize: 14 },
-  open: { fontFamily: Fonts.jetBrainsMono.bold, color: Tokens.palette.green, fontSize: 11,
-    borderWidth: 1, borderRadius: 4, borderColor: Tokens.palette.lineStrong, paddingHorizontal: 9, paddingVertical: 6 },
-  secondary: { borderWidth: 1, borderColor: Tokens.palette.lineStrong, paddingHorizontal: 18, borderRadius: 4,
+    borderColor: palette.line, backgroundColor: palette.green + '08' },
+  icon: { padding: 7, borderRadius: 4, borderWidth: 1, borderColor: palette.line },
+  title: { color: palette.text, fontFamily: Fonts.rajdhani.bold, fontSize: 20 },
+  label: { color: palette.text, fontFamily: Fonts.rajdhani.bold, fontSize: 16 },
+  meta: { color: palette.muted, fontFamily: Fonts.rajdhani.medium, fontSize: 14 },
+  error: { color: palette.red, fontSize: 14 },
+  open: { fontFamily: Fonts.jetBrainsMono.bold, color: palette.green, fontSize: 11,
+    borderWidth: 1, borderRadius: 4, borderColor: palette.lineStrong, paddingHorizontal: 9, paddingVertical: 6 },
+  secondary: { borderWidth: 1, borderColor: palette.lineStrong, paddingHorizontal: 18, borderRadius: 4,
     minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   primary: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 44, borderRadius: 4 },
-  primaryLabel: { fontFamily: Fonts.rajdhani.bold, color: Tokens.palette.onAccent, fontSize: 16 },
-  count: { minWidth: 21, borderRadius: 11, textAlign: 'center', backgroundColor: '#00000026', overflow: 'hidden' },
+  primaryLabel: { fontFamily: Fonts.rajdhani.bold, color: palette.onAccent, fontSize: 16 },
+  count: { minWidth: 21, borderRadius: 11, textAlign: 'center', backgroundColor: palette.shadow + '26', overflow: 'hidden' },
   off: { opacity: 0.4 },
 }));
+const viewerStyles = themedFor(cardStyles, cosmic);
