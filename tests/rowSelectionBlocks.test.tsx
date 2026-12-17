@@ -43,7 +43,7 @@ const ANSWER = buildPentacleQuestionAnswerText({
 
 describe('rowSelectionBlocks equals the mounted native text views', () => {
   test.each(['ASSIST', 'USER'])('%s retains fenced code in its own selectable block', kind => {
-    const code = '  <b>literal</b>\n\n  Working (3s)';
+    const code = '  <b>literal</b>\n\n  Working (3s)\n| a | b |\n|---|---|\n| longer | value |';
     const text = ['Sample', '```html', code, '```', 'End'].join('\n');
     const message = interpretPentacleEvent({ kind, text, provider: 'codex' } as PentacleEvent);
     const item = kind === 'USER' ? user(message.text) : assistant(message.text, { source: '' });

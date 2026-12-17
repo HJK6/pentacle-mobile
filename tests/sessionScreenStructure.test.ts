@@ -124,7 +124,7 @@ test('session screen keeps preformatted and thinking polish helpers wired', () =
 
   expect(source.includes('export function normalizePipeTable')).toBe(true);
   expect(source.includes('normalizePipeTableRun')).toBe(true);
-  expect(source.includes('const normalizedText = normalizePipeTable')).toBe(true);
+  expect(source.includes('const normalizedText = literal ? text : normalizePipeTable(')).toBe(true);
   expect(source.includes('export function computeActiveThinkingRowId')).toBe(true);
   expect(source.includes('latestThinkingRowId')).toBe(true);
   expect(source.includes('isLatestThinking={item.id === latestThinkingRowId}')).toBe(true);
