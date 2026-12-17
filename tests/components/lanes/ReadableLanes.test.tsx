@@ -9,12 +9,13 @@ jest.mock('../../../src/components/questions/QuestionDeckCard', () => {
 });
 import React from 'react';
 import type { ReactTestRendererJSON } from 'react-test-renderer';
-import { AccessibilityInfo, Text } from 'react-native';
+import { AccessibilityInfo, StyleSheet, Text } from 'react-native';
 import { act, fireEvent, render, within } from '@testing-library/react-native';
 import { applyWorkLanesInventory, initialPentacleStreamState, parseWorkLaneShow } from 'pentacle-chat-core';
 import LanesOverlay from '../../../src/components/lanes/LanesOverlay';
 import { selectLaneCardViewModels } from '../../../src/services/workLanes';
 import { readableLanesFixture } from '../../../src/harness/readableLanesFixture';
+import { p } from '../../../src/components/lanes/LaneAtoms';
 
 beforeEach(() => jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true));
 afterEach(() => jest.restoreAllMocks());
@@ -468,4 +469,82 @@ test('finished goals start folded, open for inspection and can be hidden again',
   expect(view.getByTestId(finished)).toBeTruthy();
   fireEvent.press(view.getByText('Finished goals · 1'));
   expect(view.queryByTestId(finished)).toBeNull();
+});
+/** The item's stage chip: the one bordered text with exactly this word on the item screen. */
+const stageChip = (view: ReturnType<typeof render>, word: string) => {
+  const chips = within(view.getByTestId('readable-spec')).getAllByText(word).filter(node => StyleSheet.flatten(node.props.style)?.borderWidth === 1);
+  expect(chips).toHaveLength(1);
+  return chips[0]!;
+};
+test('an open off-preview waiting item refreshes to Blocked and Review when an inventory revision follows its expiry', async () => {
+  // The daemon folds wait states into detail_revision; the next inventory after expiry carries a new one.
+  const offPreview = (variant: 'wait' | 'wait_due', revision: string) => {
+    const fixture = readableLanesFixture(variant);
+    const lane = fixture.inventory.lanes[3];
+    lane.members = (lane.members ?? []).filter(m => m.spec_id !== 'spec_sample__flow_2');
+    lane.detail_revision = revision;
+    return fixture;
+  };
+  const before = offPreview('wait', 'a'.repeat(64)), after = offPreview('wait_due', 'b'.repeat(64));
+  let current = before;
+  const readShow = jest.fn(async (id: string) => current.shows[id]);
+  const props = (fixture: typeof before) => {
+    const state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
+    return { lanes: selectLaneCardViewModels(state), inventory: state.workLanes, assistantName: 'Assistant', connected: true,
+      updates: [], top: 0, bottom: 0, onChat: jest.fn(), onClose: jest.fn(), readShow };
+  };
+  const view = render(<LanesOverlay {...props(before)} />);
+  fireEvent.press(view.getByTestId('lane-row-sample-lane-4'));
+  await act(async () => {});
+  fireEvent.press(view.getByTestId('goal-head-g_sample_3_0'));
+  await act(async () => {});
+  fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_2'));
+  expect(view.getByTestId('spec-fact-waiting')).toBeTruthy();
+  const reads = readShow.mock.calls.length;
+  current = after;
+  view.rerender(<LanesOverlay {...props(after)} />);
+  await act(async () => {});
+  // Same root (rerender, no remount): the open item reloads on the new revision and stays open.
+  expect(readShow.mock.calls.length).toBeGreaterThan(reads);
+  expect(view.getByTestId('readable-spec')).toBeTruthy();
+  expect(view.getByTestId('spec-fact-review')).toHaveTextContent(/Wait due · was until Jan \d+/);
+  expect(view.queryByTestId('spec-fact-waiting')).toBeNull();
+  expect(stageChip(view, 'Blocked')).toHaveStyle({ color: p.yellow });
+});
+test('a valid expected wait moves its item to Waiting beside the raw reason; a returned wait reads as review', async () => {
+  // A seat attending the item would rank it In progress; the fixture's valid wait holds no seat.
+  const fixture = readableLanesFixture('wait');
+  const member = fixture.shows['sample-lane-4'].members.find(m => m.spec_id === 'spec_sample__flow_2')!;
+  expect(member.status).toBe('blocked');
+  const view = setup('full', fixture);
+  fireEvent.press(view.getByTestId('lane-row-sample-lane-4'));
+  await act(async () => {});
+  fireEvent.press(view.getByTestId('goal-head-g_sample_3_0'));
+  await act(async () => {});
+  expect(view.getByTestId('readable-section-waiting')).toHaveTextContent(/Waiting/);
+  expect(view.queryByTestId('readable-section-blocked')).toBeNull();
+  fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_2'));
+  expect(view.getByTestId('spec-fact-waiting')).toHaveTextContent(/Until Jan \d+ · Thirty-day comparison\./);
+  expect(view.getAllByText('the review window').length).toBeGreaterThan(0);
+  expect(view.getByTestId('spec-fact-shipped')).toHaveTextContent(/release-fixture/);
+  expect(view.queryByTestId('spec-fact-review')).toBeNull();
+  // The item's own chip and bar say Waiting, not Blocked.
+  expect(stageChip(view, 'Waiting')).toHaveStyle({ color: p.green });
+  expect(view.queryByTestId('spec-bar-hatch')).toBeNull();
+  view.unmount();
+
+  member.expected_wait = { ...member.expected_wait!, state: 'due' };
+  const due = setup('full', fixture);
+  fireEvent.press(due.getByTestId('lane-row-sample-lane-4'));
+  await act(async () => {});
+  fireEvent.press(due.getByTestId('goal-head-g_sample_3_0'));
+  await act(async () => {});
+  expect(due.queryByTestId('readable-section-waiting')).toBeNull();
+  expect(due.getByTestId('readable-section-blocked')).toBeTruthy();
+  fireEvent.press(due.getByTestId('spec-row-spec_sample__flow_2'));
+  expect(due.getByTestId('spec-fact-review')).toHaveTextContent(/Wait due · was until Jan \d+/);
+  expect(due.queryByTestId('spec-fact-waiting')).toBeNull();
+  // A returned wait is a real blocker again: Blocked, yellow and hatched.
+  expect(stageChip(due, 'Blocked')).toHaveStyle({ color: p.yellow });
+  expect(due.getByTestId('spec-bar-hatch')).toBeTruthy();
 });

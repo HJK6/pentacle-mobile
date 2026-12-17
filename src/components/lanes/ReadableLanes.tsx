@@ -4,7 +4,7 @@ import Svg, { Circle } from 'react-native-svg';
 import {
   derivedDefaultGoal, readableAge, readableByActivity, readableDay, readableDots, readableHomeCounts, readableHours, readableItemKind, readableItemOrder, readableItemStage, readableLaneClass,
   projectDotAt, readableLastActivity, readableMapLanes, readableLaneEntries, readableLaneSections, readableLaneWord, readableQueuedLine,
-  readableCardGoals, readableLeadGoals, readableRoad, readableSeatCount, readableSentence, readableStopWord, readableTrouble,
+  readableCardGoals, readableLeadGoals, readableRoad, readableSeatCount, readableSentence, readableStopWord, readableTrouble, readableWaiting,
   type ItemKind, type LaneClass, type RoadStop, type WorkLane, type WorkLaneMember, type WorkLaneRecent, type WorkLanesInventory,
 } from 'pentacle-chat-core';
 import { Fonts } from '@/constants/Colors';
@@ -35,6 +35,11 @@ const hasQuestion = (member: WorkLaneMember) => (member.open_questions?.count ??
 const ago = (at: string | null | undefined) => { const age = readableAge(at); return age ? `${age} ago` : null; };
 const goalKey = (goalId: string | null) => goalId ?? 'default';
 const yellowKind = (kind: ItemKind) => kind === 'blocked' || kind === 'needs';
+/** A valid expected wait beside the raw Blocked reason; a wait that returned for review reads as attention. */
+const waitText = (member: WorkLaneMember) => readableWaiting(member) && member.expected_wait
+  ? `Until ${readableDay(member.expected_wait.until)} · ${member.expected_wait.reason}` : null;
+const reviewText = (member: WorkLaneMember) => member.expected_wait && !readableWaiting(member)
+  ? `Wait ${member.expected_wait.state} · was until ${readableDay(member.expected_wait.until)} · ${member.expected_wait.reason}` : null;
 const quietClass = (cls: LaneClass) => cls === 'idle' || cls === 'paused' || cls === 'parked';
 /** A fresh nonworking goal rules out stale member execution from an older detail page. */
 function memberForGoal(member: WorkLaneMember, working: boolean): WorkLaneMember {
@@ -135,7 +140,7 @@ function LaneCard({ model, cls, spark, expanded, first, onToggle, onOpen, questi
   const line = (stop: RoadStop) => { const blocked = stop.goalClass === 'blocked'; return <View key={goalKey(stop.goal.goal_id)} testID={`lane-goal-line-${lane.lane_id}-${goalKey(stop.goal.goal_id)}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 7 }}>
     <GoalRing stop={stop} size={18} spark={stop.goalClass === 'working' ? spark : null} />
     <Text numberOfLines={1} style={{ ...body, fontSize: 15, flex: 1, color: stop.goalClass === 'working' ? p.text : p.dim }}>{stop.goal.title}</Text>
-    <Text style={{ ...mono, color: blocked ? p.yellow : p.muted }}>{blocked ? 'blocked · ' : ''}{stop.goal.done}/{stop.goal.total}</Text>
+    <Text style={{ ...mono, color: blocked ? p.yellow : p.muted }}>{blocked ? 'blocked · ' : stop.goalClass === 'waiting' ? 'waiting · ' : ''}{stop.goal.done}/{stop.goal.total}</Text>
   </View>; };
   const open = (e: GestureResponderEvent) => onOpen({ kind: 'lane', laneId: lane.lane_id }, e, { ref: mark, node: <LaneMark lane={lane} quiet={quiet} size={34} /> });
   return <View testID={`lane-card-${lane.lane_id}`} onLayout={e => onLayout?.(e.nativeEvent.layout.y)} style={{ borderTopWidth: first ? 0 : 1, borderColor: p.line }}>
@@ -359,6 +364,7 @@ function GoalScreen({ lane, stop, members, complete, show, goalShow, active, onO
         {GOAL_SECTIONS().map(([name, kind, tone]) => of(kind).length ? <View key={name}><Section name={name} count={of(kind).length} tone={tone} />
           <ItemList id={`goal-${kind}`} members={of(kind)} cap={6} pulse={pulse} onItem={open} /></View> : null)}
         {of('later').length ? <><Section name="Later" count={of('later').length} /><ItemList id="goal-later" members={of('later')} cap={6} small pulse={pulse} onItem={open} /></> : null}
+        {of('waiting').length ? <><Section name="Waiting" count={of('waiting').length} /><ItemList id="goal-waiting" members={of('waiting')} cap={6} small pulse={pulse} onItem={open} /></> : null}
         {of('done').length ? <><Section name="Done" count={of('done').length} /><ItemList id="goal-done" members={of('done')} cap={8} small closed="finished" pulse={pulse} onItem={open} /></> : null}
       </View>
     </ScrollView>
@@ -375,7 +381,8 @@ function ItemScreen({ member, members, crumb, onQuestion, onBack, onClose, onHer
   const open = (member.criteria ?? []).filter(c => c.disposition === 'open'), passed = (member.criteria ?? []).filter(c => c.disposition === 'done');
   const stage = readableItemStage(member);
   const sub = kind === 'done' ? [stage?.toLowerCase(), readableDay(member.progress_at)].filter(Boolean).join(' ') : ago(member.progress_at);
-  const stageTone = member.status === 'blocked' ? p.yellow : p.green;
+  const blocked = member.status === 'blocked' && !readableWaiting(member);
+  const stageTone = blocked ? p.yellow : p.green;
   const event = member.latest_event;
   const latest = event && (!member.progress_at || Date.parse(event.at) > Date.parse(member.progress_at))
     ? `${({ review_passed: 'Review passed', review_failed: 'Review failed', reported_done: 'Lead reported done' })[event.kind]} · ${readableAge(event.at)} ago` : null;
@@ -386,10 +393,10 @@ function ItemScreen({ member, members, crumb, onQuestion, onBack, onClose, onHer
       <View testID="readable-spec">
         {member.summary_line ? <Text style={{ ...body, fontSize: 16, lineHeight: 21, color: p.text, marginTop: 14 }}>{member.summary_line}</Text> : null}
         <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center', marginTop: 14 }}>{stage ? <Text style={{ ...label, color: stageTone, borderWidth: 1, borderColor: stageTone, borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2 }}>{stage}</Text> : null}{meta ? <Text style={mono}>{meta}</Text> : null}</View>
-        {member.ac_total != null && member.ac_checked != null ? <RoadBar testID="spec-bar" done={member.ac_checked} total={member.ac_total} hatch={member.status === 'blocked'} label={` checks${readableHours(member.estimate?.median) ? ` · ${readableHours(member.estimate?.median)}` : ''}`} /> : null}
+        {member.ac_total != null && member.ac_checked != null ? <RoadBar testID="spec-bar" done={member.ac_checked} total={member.ac_total} hatch={blocked} label={` checks${readableHours(member.estimate?.median) ? ` · ${readableHours(member.estimate?.median)}` : ''}`} /> : null}
         {trouble.length ? <Text style={{ ...body, color: p.yellow, marginTop: 8 }}>{trouble.join(' · ')}</Text> : null}
         {hasQuestion(member) ? <Pressable testID="spec-open-question" accessibilityRole="button" onPress={onQuestion} style={{ paddingVertical: 14 }}><Text style={{ ...titleStyle, color: p.yellow }}>●  {member.open_questions?.count} open {member.open_questions?.count === 1 ? 'question' : 'questions'}  ›</Text></Pressable> : null}
-        {([['now', 'Now', member.status_line], ['latest', 'Latest', latest], ['blocked', 'Reason', member.status === 'blocked' ? member.blocked_line : null], ['unblocks', 'Unblocks', member.unblocks?.map(x => x.title).join(', ')], ['next', 'Next', member.next_line]] as const).map(([key, name, value]) => value ? <View key={key} style={{ marginTop: 14, flexDirection: 'row', gap: 12 }}><Text style={{ ...label, width: 80, color: key === 'blocked' ? p.yellow : p.green }}>{name}</Text><Text style={{ ...body, flex: 1, color: p.text }}>{value}</Text></View> : null)}
+        {([['now', 'Now', member.status_line], ['latest', 'Latest', latest], ['waiting', 'Waiting', waitText(member)], ['review', 'Review', reviewText(member)], ['blocked', 'Reason', member.status === 'blocked' ? member.blocked_line : null], ['unblocks', 'Unblocks', member.unblocks?.map(x => x.title).join(', ')], ['next', 'Next', member.next_line], ['shipped', 'Shipped', member.shipped ? String(member.shipped.report_id ?? 'Verified') : null]] as const).map(([key, name, value]) => value ? <View key={key} testID={key === 'waiting' || key === 'review' || key === 'shipped' ? `spec-fact-${key}` : undefined} style={{ marginTop: 14, flexDirection: 'row', gap: 12 }}><Text style={{ ...label, width: 80, color: (key === 'blocked' && !readableWaiting(member)) || key === 'review' ? p.yellow : p.green }}>{name}</Text><Text style={{ ...body, flex: 1, color: p.text }}>{value}</Text></View> : null)}
         {member.ac_total ? <><Section name="Checks left" count={open.length} tone={p.green} />{open.map((c, i) => <Text key={i} style={{ ...body, color: p.text, paddingVertical: 6 }}>○  {c.title}</Text>)}
           {passed.length ? passedOpen ? passed.map((c, i) => <Text key={i} style={{ ...body, color: p.muted, paddingVertical: 6 }}>✓  {c.title}</Text>)
             : <Fold id="spec-passed-open" text={`Show ${passed.length} passed`} onPress={() => setPassedOpen(true)} /> : null}</> : null}
