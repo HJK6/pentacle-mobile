@@ -476,6 +476,41 @@ const stageChip = (view: ReturnType<typeof render>, word: string) => {
   expect(chips).toHaveLength(1);
   return chips[0]!;
 };
+test('an open off-preview waiting item refreshes to Blocked and Review when an inventory revision follows its expiry', async () => {
+  // The daemon folds wait states into detail_revision; the next inventory after expiry carries a new one.
+  const offPreview = (variant: 'wait' | 'wait_due', revision: string) => {
+    const fixture = readableLanesFixture(variant);
+    const lane = fixture.inventory.lanes[3];
+    lane.members = (lane.members ?? []).filter(m => m.spec_id !== 'spec_sample__flow_2');
+    lane.detail_revision = revision;
+    return fixture;
+  };
+  const before = offPreview('wait', 'a'.repeat(64)), after = offPreview('wait_due', 'b'.repeat(64));
+  let current = before;
+  const readShow = jest.fn(async (id: string) => current.shows[id]);
+  const props = (fixture: typeof before) => {
+    const state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
+    return { lanes: selectLaneCardViewModels(state), inventory: state.workLanes, assistantName: 'Assistant', connected: true,
+      updates: [], top: 0, bottom: 0, onChat: jest.fn(), onClose: jest.fn(), readShow };
+  };
+  const view = render(<LanesOverlay {...props(before)} />);
+  fireEvent.press(view.getByTestId('lane-row-sample-lane-4'));
+  await act(async () => {});
+  fireEvent.press(view.getByTestId('goal-head-g_sample_3_0'));
+  await act(async () => {});
+  fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_2'));
+  expect(view.getByTestId('spec-fact-waiting')).toBeTruthy();
+  const reads = readShow.mock.calls.length;
+  current = after;
+  view.rerender(<LanesOverlay {...props(after)} />);
+  await act(async () => {});
+  // Same root (rerender, no remount): the open item reloads on the new revision and stays open.
+  expect(readShow.mock.calls.length).toBeGreaterThan(reads);
+  expect(view.getByTestId('readable-spec')).toBeTruthy();
+  expect(view.getByTestId('spec-fact-review')).toHaveTextContent(/Wait due · was until Jan \d+/);
+  expect(view.queryByTestId('spec-fact-waiting')).toBeNull();
+  expect(stageChip(view, 'Blocked')).toHaveStyle({ color: p.yellow });
+});
 test('a valid expected wait moves its item to Waiting beside the raw reason; a returned wait reads as review', async () => {
   // A seat attending the item would rank it In progress; the fixture's valid wait holds no seat.
   const fixture = readableLanesFixture('wait');
