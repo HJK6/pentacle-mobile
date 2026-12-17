@@ -3,7 +3,7 @@
 import React from 'react';
 import { render } from '@testing-library/react-native';
 import { Platform, Text, View } from 'react-native';
-import { buildPentacleQuestionAnswerText } from 'pentacle-chat-core';
+import { buildPentacleQuestionAnswerText, interpretPentacleEvent, type PentacleEvent } from 'pentacle-chat-core';
 
 import { rowSelectionBlocks, TranscriptRow, transcriptRowKind, transcriptSelectionRows } from '../app/pentacle/session/[streamId]';
 import { TranscriptSelectionHost } from '../src/components/MessageSelectableText';
@@ -42,6 +42,15 @@ const ANSWER = buildPentacleQuestionAnswerText({
 });
 
 describe('rowSelectionBlocks equals the mounted native text views', () => {
+  test.each(['ASSIST', 'USER'])('%s retains fenced code in its own selectable block', kind => {
+    const code = '  <b>literal</b>\n\n  Working (3s)';
+    const text = ['Sample', '```html', code, '```', 'End'].join('\n');
+    const message = interpretPentacleEvent({ kind, text, provider: 'codex' } as PentacleEvent);
+    const item = kind === 'USER' ? user(message.text) : assistant(message.text, { source: '' });
+    expect(mounted(item).map(([, value]) => value)).toEqual(['Sample', code, 'End']);
+    expect(listed(item)).toEqual(mounted(item));
+  });
+
   test.each([
     ['user message', user('Ruby question ends with orchid words')],
     ['assistant prose, list, code, empty code, table with an empty cell', assistant(RICH)],

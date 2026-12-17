@@ -1075,24 +1075,8 @@ class Journey:
         landmarks_after = self.transcript_landmarks(rows_after, height)
         movement = self.require_transcript_moved(landmarks_before, landmarks_after)
         # Horizontal table/code proof uses OCR of visible marker text, never full AX labels.
-        code_horizontal = True
         for prefix, marker in (("table", "FAR_TABLE_MARKER"), ("code", "END_CODE_MARKER")):
-            try:
-                surface = self.seek(marker)
-            except JourneyError as error:
-                # Known failure: the fixture's link row is a plain ASSIST event, whose fenced
-                # code the interpreter shows as "[code hidden]", on main too
-                # (spec_pentacle_mobile__selection_journey_code_fixture_hidden_2026_12). Any other missing surface fails.
-                if prefix != "code" or not error.predicate.startswith("fixture_surface_not_visible"):
-                    raise
-                try:
-                    self.seek("[code hidden]")
-                except JourneyError:
-                    raise error
-                code_horizontal = False
-                self.known_failures.append({"step": "code_horizontal", "observed": "the code block is shown as [code hidden]; END_CODE_MARKER is never on screen",
-                                            "spec": "spec_pentacle_mobile__selection_journey_code_fixture_hidden_2026_12"})
-                continue
+            surface = self.seek(marker)
             x,y,w,h = self.frame(surface)
             rows, before = self.capture(prefix+"-before")
             normalize = lambda value: re.sub(r"[^A-Za-z0-9]", "", value).lower()
@@ -1110,7 +1094,7 @@ class Journey:
         rerender = self.same_row_rerender()
         self.require_draft("draft-final-after-scrolling-and-rerender")
         self.checks.append({"links_exactly_once": True, "linked_word_selection": not self.known_failures, "attachment_viewer": True,
-                            "unsent_draft": True, "vertical_scroll": movement, "table_horizontal": True, "code_horizontal": code_horizontal,
+                            "unsent_draft": True, "vertical_scroll": movement, "table_horizontal": True, "code_horizontal": True,
                             "same_row_rerender": rerender, "draft_checked_after_all_scrolling_and_rerender": True})
 
     def still(self, row, text, seconds=5):

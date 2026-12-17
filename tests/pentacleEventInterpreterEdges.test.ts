@@ -1,7 +1,6 @@
 import {
   cleanClaudePaneText,
   coalesceInterpretedEvents,
-  collapseCodeBlocks,
   displayTextForEvent,
   findCoalescibleTerminalDividerIndex,
   interpretPentacleEvent,
@@ -63,13 +62,20 @@ test('Claude pane cleanup removes only transient chrome and preserves durable ou
   expect(displayTextForEvent(' plain ')).toBe('plain');
 });
 
+test('plain messages preserve fenced content and only strip activity outside code', () => {
+  const code = ['```txt', '  indented', '', '', 'Working (3s)', '```'].join('\n');
+  for (const kind of ['ASSIST', 'USER']) {
+    expect(interpretPentacleEvent(event({ kind, text: 'Example\n' + code + '\nWorking (3s)' })).text)
+      .toBe('Example\n' + code);
+  }
+});
+
 test('working and divider helpers classify boundary variants without hiding normal transcript text', () => {
   expect(normalizeWorkingLabel('Working (3s)')).toBe('Working (3s)');
   expect(normalizeWorkingLabel('✢ Compiling… (4s · esc to interrupt)')).toBe('Compiling 4s');
   expect(normalizeWorkingLabel('✽ Rendered for 8s')).toBe('Rendered 8s');
   expect(normalizeWorkingLabel('· Waiting')).toBe('Waiting');
   expect(normalizeWorkingLabel('ordinary')).toBe('ordinary');
-  expect(collapseCodeBlocks('before ```ts\nconst x = 1\n``` after')).toBe('before [code hidden] after');
 
   for (const value of [
     'Working (3s)',
