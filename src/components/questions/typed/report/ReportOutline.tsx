@@ -93,7 +93,8 @@ export default function ReportOutline({ publication: { body, review }, controls,
             <Comments anchor={intro} />
             <Blocks section="intro" blocks={body.intro ?? []} />
           </View>
-          {asked.length ? progress : null}
+          {/* ScrollView moves its sticky child's style to an outer wrapper. Keep the row layout one level inside. */}
+          {asked.length ? <View>{progress}</View> : null}
           {body.sections.map((section, index) => {
             const { id, title, group, tag, detail, tone } = section;
             const start = group && group !== body.sections[index - 1]?.group;

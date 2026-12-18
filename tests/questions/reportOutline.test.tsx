@@ -7,7 +7,7 @@ import {
   act, deckOf, fireEvent, flush, harness, joined, inOrder, checked, notify, press, render, resetHarness, screen,
 } from './typedHarness';
 
-import { Alert, StyleSheet } from 'react-native';
+import { Alert, ScrollView, StyleSheet } from 'react-native';
 import { Text as SvgText, Line } from 'react-native-svg';
 import { readFileSync, readdirSync } from 'fs';
 import path from 'path';
@@ -345,6 +345,18 @@ it('27–28: records, cancels, recovers inline from transcription failure, sends
   await update();
   await act(async () => { finish('Late'); await flush(); });
   expect(messages('asset.comment.add')).toHaveLength(1);
+});
+
+it('29: keeps the horizontal progress layout inside the sticky child whose style React Native replaces', async () => {
+  await open();
+  const scroll = screen.UNSAFE_getAllByType(ScrollView).find(view => view.props.stickyHeaderIndices?.length)!;
+  const [index] = scroll.props.stickyHeaderIndices;
+  const sticky = React.Children.toArray(scroll.props.children)[index] as React.ReactElement<{ children: React.ReactNode }>;
+  const row = React.Children.only(sticky.props.children) as React.ReactElement<{ testID: string }>;
+  expect(row.props.testID).toBe('review-progress');
+  expect(screen.getByTestId('review-progress')).toHaveStyle({ flexDirection: 'row', alignItems: 'center' });
+  expect(screen.getByTestId('review-advance')).toHaveStyle({ marginLeft: 'auto' });
+  inOrder(['0', 'of', '1', 'Accept the rest']);
 });
 
 it('29: draws daemon states and accepts only open sections', async () => {
