@@ -120,13 +120,15 @@ test('list: live activity changes retain card order; returning from a lane sorts
   a.state='paused'; b.state='paused'; a.state_at='2026-01-03T00:00:00Z'; b.state_at='2026-01-01T00:00:00Z';
   const make=(input: typeof fixture.inventory) => {const state=applyWorkLanesInventory(initialPentacleStreamState,input); return {lanes:selectLaneCardViewModels(state),inventory:state.workLanes,assistantName:'Assistant',connected:true,updates:[],top:0,bottom:0,onChat:jest.fn(),onClose:jest.fn(),readShow:jest.fn(async(id:string)=>fixture.shows[id])};};
   const props=make(fixture.inventory), view=render(<LanesOverlay {...props}/>);
-  const order=()=>within(view.getByTestId('readable-group-paused')).getAllByTestId(/^lane-card-/).map(v=>v.props.testID);
-  expect(order().indexOf(`lane-card-${a.lane_id}`)).toBeLessThan(order().indexOf(`lane-card-${b.lane_id}`));
+  // Paused lanes are rows in the Quiet lanes fold, kept in the same live-stable order the cards had.
+  fireEvent.press(view.getByTestId('fold-quiet'));
+  const order=()=>within(view.getByTestId('fold-quiet-rows')).getAllByTestId(/^lane-fold-row-/).map(v=>v.props.testID);
+  expect(order().indexOf(`lane-fold-row-${a.lane_id}`)).toBeLessThan(order().indexOf(`lane-fold-row-${b.lane_id}`));
   const updated=structuredClone(fixture.inventory); updated.lanes[1].state_at='2026-02-01T00:00:00Z';
   view.rerender(<LanesOverlay {...make(updated)}/>);
-  expect(order().indexOf(`lane-card-${a.lane_id}`)).toBeLessThan(order().indexOf(`lane-card-${b.lane_id}`));
-  fireEvent.press(view.getByTestId(`lane-row-${a.lane_id}`)); await act(async()=>{}); fireEvent.press(view.getByLabelText('Back')); await act(async()=>{});
-  expect(order().indexOf(`lane-card-${b.lane_id}`)).toBeLessThan(order().indexOf(`lane-card-${a.lane_id}`));
+  expect(order().indexOf(`lane-fold-row-${a.lane_id}`)).toBeLessThan(order().indexOf(`lane-fold-row-${b.lane_id}`));
+  fireEvent.press(view.getByTestId(`lane-fold-row-${a.lane_id}`)); await act(async()=>{}); fireEvent.press(view.getByLabelText('Back')); await act(async()=>{});
+  expect(order().indexOf(`lane-fold-row-${b.lane_id}`)).toBeLessThan(order().indexOf(`lane-fold-row-${a.lane_id}`));
 });
 test('pressing the hub closes an open project', () => {
   const view=setup(); fireEvent.press(view.getByTestId('lanes-map-project-p')); fireEvent.press(view.getByTestId('lanes-map-assistant'));
@@ -218,25 +220,28 @@ test('a parked project lane only appears in Parked and a parked-only project is 
   const state=applyWorkLanesInventory(initialPentacleStreamState,{...fixture.inventory,projects:[{project_id:'p',title:'One',icon:'eye',version:1,lanes:[a.lane_id]},{project_id:'q',title:'Two',icon:'key',version:1,lanes:[b.lane_id]}]});
   const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
   expect(view.queryByTestId('readable-project-p')).toBeNull(); expect(view.queryByTestId('lanes-map-project-p')).toBeNull();
-  fireEvent.press(view.getByTestId('parked-button')); expect(view.getByTestId(`parked-lane-${a.lane_id}`)).toBeTruthy();
+  expect(view.queryByTestId('parked-button')).toBeNull();
+  fireEvent.press(view.getByTestId('fold-parked')); expect(view.getByTestId(`lane-fold-row-${a.lane_id}`)).toBeTruthy();
+  expect(view.getByTestId(`lane-fold-row-${b.lane_id}`)).toBeTruthy();
 });
-test('+N counts a folded project once and scrolls to its first lane card using group offsets', async () => {
+test('+N counts a folded project once and opens the Quiet lanes fold, where the project lanes are rows', async () => {
   const scrollTo=jest.spyOn(ScrollView.prototype as unknown as {scrollTo(o:unknown):void},'scrollTo');
   const fixture=lanesRoadmapFixture('map_a0_p40',Date.parse('2026-11-14T18:00:00Z'));
   const [a,b]=fixture.inventory.lanes.filter(l=>!l.parked).slice(-2); a.project_id='p'; b.project_id='p'; a.state_at='2020-01-01T00:00:00Z'; b.state_at='2020-01-01T00:00:00Z';
   const state=applyWorkLanesInventory(initialPentacleStreamState,{...fixture.inventory,projects:[{project_id:'p',title:'Last',icon:'eye',version:1,lanes:[a.lane_id,b.lane_id]}]});
   const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />); await act(async()=>{});
   const layout=(id:string,y:number)=>fireEvent(view.getByTestId(id),'layout',{nativeEvent:{layout:{x:0,y,width:400,height:80}}});
-  layout('readable-group-paused',600);
-  for(const card of view.queryAllByTestId(/^lane-card-/)) layout(card.props.testID,card.props.testID===`lane-card-${a.lane_id}`?30:2000);
-  layout('readable-project-p',900); layout('readable-project-cards-p',45);
+  // Every lane here is paused, so none has a card and the project has no group heading on home.
+  expect(view.queryAllByTestId(/^lane-card-/)).toHaveLength(0);
+  expect(view.queryByTestId('readable-project-p')).toBeNull();
   const more=view.getByTestId('lanes-map-more');
   const named=within(view.getByTestId('lanes-constellation')).queryAllByTestId(/^lanes-map-lane-/).length;
   const folded=Number(/^([0-9]+) more lanes$/.exec(more.props.accessibilityLabel)![1]);
   expect(named+folded+(view.queryByTestId('lanes-map-project-p')?1:0)).toBe(39);
   expect(view.queryByTestId('lanes-map-project-p')).toBeNull();
   scrollTo.mockClear(); fireEvent.press(more);
-  expect(scrollTo).toHaveBeenCalledWith({y:600+900+45+30-8,animated:true});
+  const rows=within(view.getByTestId('fold-quiet-rows')).getAllByTestId(/^lane-fold-row-/).map(n=>n.props.testID);
+  expect(rows).toEqual(expect.arrayContaining([`lane-fold-row-${a.lane_id}`,`lane-fold-row-${b.lane_id}`]));
 });
 test('a project whose first lane is parked is placed at its first unparked lane', () => {
   const fixture=readableLanesFixture('full'), [a,b,c]=fixture.inventory.lanes;
@@ -246,7 +251,9 @@ test('a project whose first lane is parked is placed at its first unparked lane'
   const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
   expect(view.queryByTestId(`lanes-map-project-dot-${a.lane_id}`)).toBeNull();
   expect(view.getByTestId(`lanes-map-project-dot-${c.lane_id}`)).toBeTruthy();
-  expect(view.getByTestId(`lane-row-${b.lane_id}`)).toBeTruthy();
+  // b is quiet, so it is a folded row rather than a card.
+  fireEvent.press(view.getByTestId('fold-quiet'));
+  expect(view.queryByTestId(`lane-row-${b.lane_id}`) ?? view.getByTestId(`lane-fold-row-${b.lane_id}`)).toBeTruthy();
   const ids=spy.mock.calls.at(-1)![0].map((entry:{id:string})=>entry.id);
   expect(ids.indexOf(b.lane_id)).toBeLessThan(ids.indexOf('p'));
 });
@@ -299,6 +306,10 @@ test('no projects: the map and list match the existing real-mix snapshot', () =>
   const fixture=lanesRoadmapFixture('map_real',Date.now()), state=applyWorkLanesInventory(initialPentacleStreamState,fixture.inventory);
   const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
   const find=(node:any):any => !node || typeof node==='string' ? undefined : Array.isArray(node) ? node.map(find).find(Boolean) : node.props.testID==='readable-home' ? node : find(node.children);
+  // The new home: graph, the two busy lanes as cards, then the quiet and parked lanes folded.
+  expect(view.queryAllByTestId(/^readable-section-/).map(n => n.props.children[0])).toEqual(['In progress']);
+  expect(view.getByTestId('fold-quiet')).toHaveTextContent(/Quiet lanes.*9/);
+  expect(view.getByTestId('fold-parked')).toHaveTextContent(/Parked lanes.*2/);
   expect(createHash('sha256').update(JSON.stringify(find(view.toJSON()))).digest('hex')).toMatchSnapshot('no projects real mix');
 });
 test('no projects: roadmap list uses relevance order, placing needs-you Web client above Test harness', () => {
@@ -392,15 +403,17 @@ test('project geometry uses the approved ring, dot, label, arc and list dimensio
   expect(StyleSheet.flatten(singleView.getByTestId('lanes-map-project-p-pentacle').props.style).width).toBe(52);
   expect(StyleSheet.flatten(singleView.getByTestId('lanes-map-project-label-p-pentacle').props.style).marginTop).toBe(14);
 });
-test('list sections put needs-you first and a project at its most recent lane time', () => {
+test('the Quiet lanes fold puts needs-you first and a project\'s lanes at its most recent lane time', () => {
   const fixture=readableLanesFixture('full'), [a,b,c,d]=fixture.inventory.lanes;
   for(const l of [a,b,c,d]) {l.state='paused';l.activity=null;for(const m of l.members ?? []) m.open_questions={count:0,first_question_id:null};}
   a.project_id=c.project_id='p';a.state_at='2026-01-02T00:00:00Z';b.state_at='2026-01-04T00:00:00Z';c.state_at='2026-01-08T00:00:00Z';d.state_at='2026-01-01T00:00:00Z';
   d.members![0].open_questions={count:1,first_question_id:'sample-question'};
   const state=applyWorkLanesInventory(initialPentacleStreamState,{...fixture.inventory,lanes:[a,b,c,d],projects:[{project_id:'p',title:'Product',icon:'eye',version:1,lanes:[c.lane_id,a.lane_id]}]});
   const view=render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async(id:string)=>fixture.shows[id])} />);
-  const section=view.getByTestId('readable-group-paused');
-  const ids=within(section).getAllByTestId(/^(lane-card-|readable-project-p$)/).map(node=>node.props.testID).filter(id=>id==='readable-project-p'||id===`lane-card-${b.lane_id}`||id===`lane-card-${d.lane_id}`);
-  expect(ids).toEqual([`lane-card-${d.lane_id}`,'readable-project-p',`lane-card-${b.lane_id}`]);
-  expect(within(view.getByTestId('readable-project-p')).getAllByTestId(/^lane-card-/).map(n=>n.props.testID)).toEqual([`lane-card-${c.lane_id}`,`lane-card-${a.lane_id}`]);
+  expect(view.queryByTestId('readable-group-paused')).toBeNull();
+  fireEvent.press(view.getByTestId('fold-quiet'));
+  // The section order is kept: needs-you first, then the project (its lanes in project order) at its most recent time.
+  const ids=within(view.getByTestId('fold-quiet-rows')).getAllByTestId(/^lane-fold-row-/).map(node=>node.props.testID);
+  expect(ids).toEqual([d,c,a,b].map(l=>`lane-fold-row-${l.lane_id}`));
+  expect(view.getByTestId(`lane-question-${d.lane_id}`)).toBeTruthy();
 });

@@ -20,129 +20,138 @@ import { lanesRoadmapFixture, type RoadmapVariant } from '../../../src/harness/l
 
 afterEach(() => { jest.restoreAllMocks(); jest.useRealTimers(); });
 const hidden = { includeHiddenElements: true };
-function setup(variant: RoadmapVariant = 'views', { reduce = true, edit, rejectDetail = false }: { reduce?: boolean; edit?(inventory: WorkLanesInventory, shows: ReturnType<typeof lanesRoadmapFixture>['shows']): void; rejectDetail?: boolean } = {}) {
+function setup(variant: RoadmapVariant = 'views', { reduce = true, edit, rejectDetail = false, feed = false }: { reduce?: boolean; edit?(inventory: WorkLanesInventory, shows: ReturnType<typeof lanesRoadmapFixture>['shows']): void; rejectDetail?: boolean; feed?: boolean } = {}) {
   jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(reduce);
   const fixture = lanesRoadmapFixture(variant, Date.parse('2026-11-14T18:00:00Z'));
   edit?.(fixture.inventory, fixture.shows);
   const models = (inventory: WorkLanesInventory) => selectLaneCardViewModels(applyWorkLanesInventory(initialPentacleStreamState, inventory));
   const readShow = jest.fn(async (id: string) => { if (rejectDetail) throw new Error('network failure'); return fixture.shows[id]; });
-  const props = { inventory: null, assistantName: 'Assistant', connected: true, updates: [], top: 0, bottom: 0, onChat: jest.fn(), onClose: jest.fn(), readShow };
+  // `feed`: the daemon advertised work_lane_updates_v1, so cards show lead goals from the previews.
+  const readUpdates = jest.fn(async () => ({ type: 'work_lanes.updates.ok' as const, rows: [], head: 0, next: null, new_total: 0 }));
+  const markUpdates = jest.fn(async () => ({ type: 'work_lanes.updates.seen.ok' as const, mark: 1, marked: 0 }));
+  const props = { inventory: null, assistantName: 'Assistant', connected: true, updates: [], top: 0, bottom: 0, onChat: jest.fn(), onClose: jest.fn(), readShow,
+    ...(feed ? { feedSupported: true, readUpdates, markUpdates } : {}) };
   const view = render(<LanesOverlay lanes={models(fixture.inventory)} {...props} />);
   const rerender = (inventory: WorkLanesInventory) => view.rerender(<LanesOverlay lanes={models(inventory)} {...props} />);
   return { ...view, fixture, readShow, rerender };
 }
 const lane = (n: number, variant = 'views') => `road-lane-${variant}-${n}`;
 const settle = () => act(async () => {});
+/** Quiet (idle and paused) and parked lanes are folded rows on home; open both folds. */
+const openFolds = (view: ReturnType<typeof render>) => { for (const id of ['fold-quiet', 'fold-parked']) { const f = view.queryByTestId(id); if (f && !f.props.accessibilityState?.expanded) fireEvent.press(f); } };
+const retired = /^(road-stop-|road-rail-|stop-word-|stop-tail-|goal-ring-|lane-dots-|lane-road$|parked-button$|lane-question-button-|lane-question-expanded-|lane-goals-state-|motion-rail-)/;
 
-test('home cards: the question button expands the shipped question card in place, one at a time', async () => {
+test('home cards: a lane with an open question carries a static mark, and home shows no question card', async () => {
   const view = setup();
   await settle();
-  const buttons = view.queryAllByTestId(/^lane-question-button-/).map(b => b.props.testID);
-  expect(buttons).toEqual([`lane-question-button-${lane(2)}`, `lane-question-button-${lane(4)}`]);
-  fireEvent.press(view.getByTestId(`lane-question-button-${lane(2)}`));
-  await settle();
-  expect(within(view.getByTestId(`lane-question-expanded-${lane(2)}`)).getByTestId(`lane-question-${lane(2)}`)).toBeTruthy();
-  expect(view.readShow.mock.calls.filter(([id]) => id === lane(2))).toHaveLength(1);
-  expect(view.getByTestId(`lane-question-${lane(2)}`)).toHaveTextContent(/hosta:road-lead-views-2/);
-  fireEvent.press(view.getByTestId(`lane-question-button-${lane(4)}`));
-  await settle();
-  expect(view.queryByTestId(`lane-question-expanded-${lane(2)}`)).toBeNull();
-  expect(view.getByTestId(`lane-question-expanded-${lane(4)}`)).toBeTruthy();
-  fireEvent.press(view.getByTestId(`lane-question-button-${lane(4)}`));
-  expect(view.queryByTestId(`lane-question-expanded-${lane(4)}`)).toBeNull();
-  fireEvent.press(view.getByTestId(`lane-question-button-${lane(2)}`));
-  await settle();
-  // Answering the last question clears the lane's signal: the card collapses and the button goes.
+  // The question card lives on the lane screen only; home keeps the mark on the card and the graph.
+  expect(view.queryAllByTestId(retired)).toHaveLength(0);
+  const marks = view.queryAllByTestId(/^lane-question-/).map(b => b.props.testID);
+  expect(marks).toEqual([`lane-question-${lane(2)}`, `lane-question-${lane(4)}`]);
+  expect(within(view.getByTestId(`lane-row-${lane(2)}`)).getByTestId(`lane-question-${lane(2)}`)).toHaveTextContent('?');
+  expect(view.readShow).not.toHaveBeenCalled();
+  // Answering the last question clears the lane's mark.
   const answered = structuredClone(view.fixture.inventory);
   for (const m of answered.lanes[1].members ?? []) m.open_questions = { count: 0, first_question_id: null };
   view.rerender(answered);
   await settle();
-  expect(view.queryByTestId(`lane-question-expanded-${lane(2)}`)).toBeNull();
-  expect(view.queryByTestId(`lane-question-button-${lane(2)}`)).toBeNull();
+  expect(view.queryByTestId(`lane-question-${lane(2)}`)).toBeNull();
+  expect(view.getByTestId(`lane-question-${lane(4)}`)).toBeTruthy();
   fireEvent.press(view.getByTestId(`lane-row-${lane(4)}`));
   await settle();
   expect(view.getByTestId('readable-lane')).toBeTruthy();
 }, 15_000);
 
-test('lane screen: the question card sits between the header and the first stop', async () => {
+test('lane screen: lead text, bar, counts, then the question card, then goals in groups', async () => {
   const view = setup();
   fireEvent.press(view.getByTestId(`lane-row-${lane(2)}`));
   await settle();
   const screen = view.getByTestId('readable-lane');
-  const order = within(screen).queryAllByTestId(/^(lane-question-|lane-road$)/).map(n => n.props.testID);
-  expect(order).toEqual([`lane-question-${lane(2)}`, 'lane-road']);
-  expect(view.getByTestId('stop-word-g_road_views_2_1')).toHaveTextContent('needs you');
+  const order = within(screen).queryAllByTestId(/^(lane-lead|lane-meter|lane-counts|lane-question-|lane-group-)/).map(n => n.props.testID as string)
+    .filter(id => /^(lane-lead|lane-meter|lane-counts|lane-question-.*|lane-group-[a-z]+)$/.test(id));
+  expect(order.slice(0, 2)).toEqual(['lane-lead', 'lane-meter']);
+  const question = order.indexOf(`lane-question-${lane(2)}`);
+  expect(question).toBeGreaterThan(order.indexOf('lane-meter'));
+  expect(question).toBeLessThan(order.findIndex(id => id.startsWith('lane-group-')));
+  expect(within(view.getByTestId('lane-group-moving')).getByTestId('goal-head-g_road_views_2_1')).toBeTruthy();
+  expect(view.queryAllByTestId(retired)).toHaveLength(0);
 }, 15_000);
 
-test('road: lead goals expand, stop words follow the rules, numbers skip done goals', async () => {
+test('lane groups: goals by class in the fixed order, finished goals folded, no numbers or rail', async () => {
   const view = setup();
   fireEvent.press(view.getByTestId(`lane-row-${lane(1)}`));
   await settle();
-  const word = (g: number) => view.getByTestId(`stop-word-g_road_views_1_${g}`).props.children;
-  fireEvent.press(view.getByTestId('finished-goals'));
-  expect([1, 2].map(word)).toEqual([expect.stringMatching(/^done [A-Z][a-z]{2} \d+$/), expect.stringMatching(/^done [A-Z][a-z]{2} \d+$/)]);
-  expect(word(3)).toMatch(/^(now|\d+[mhd])$/);
-  expect([5, 6, 7, 8].map(word)).toEqual(['2 blocked · 1/4', 'no items yet', 'later · 0/3', 'later · 0/2']);
-  expect(view.getByTestId('stop-tail-g_road_views_1_3')).toHaveTextContent('4 next up · 2 later');
-  expect(view.queryByTestId('stop-tail-g_road_views_1_5')).toBeNull();
-  expect(view.getByTestId('goal-ring-g_road_views_1_5-hatch')).toBeTruthy();
-  expect(view.getByTestId('road-rail-g_road_views_1_3-live')).toBeTruthy();
+  const groups = view.queryAllByTestId(/^lane-group-[a-z]+$/).map(n => n.props.testID);
+  expect(groups).toEqual(['lane-group-working', 'lane-group-moving', 'lane-group-blocked', 'lane-group-queued']);
+  const inGroup = (cls: string) => within(view.getByTestId(`lane-group-${cls}`)).queryAllByTestId(/^goal-head-/).map(n => String(n.props.testID).replace('goal-head-g_road_views_1_', ''));
+  expect([inGroup('working'), inGroup('moving'), inGroup('blocked'), inGroup('queued')]).toEqual([['3'], ['4'], ['5'], ['6', '7', '8', '9', '10']]);
+  // Blocked always carries its hatch; a goal with no items says so instead of drawing a bar.
+  expect(view.getByTestId('goal-meter-g_road_views_1_5-bar-hatch')).toBeTruthy();
+  expect(view.getByTestId('goal-meter-g_road_views_1_6-empty')).toHaveTextContent('no items yet');
+  expect(view.getByTestId('goal-meter-g_road_views_1_7-label')).toHaveTextContent(/^0\/3/);
+  expect(view.queryAllByTestId(retired)).toHaveLength(0);
+  expect(view.queryByTestId('goal-head-g_road_views_1_1')).toBeNull();
+  fireEvent.press(view.getByTestId('fold-finished-goals'));
+  for (const g of [1, 2]) expect(within(view.getByTestId(`fold-finished-goals-row-g_road_views_1_${g}`)).getByText(/^done [A-Z][a-z]{2} \d+$/)).toBeTruthy();
 }, 15_000);
 
-test('home: sections, counts, lines and dots follow the spec; no word "working", no needs-you, no blocked count', async () => {
-  const view = setup();
+test('home: busy lanes as cards in Working now and In progress, quiet and parked lanes folded; lead goals carry hours, never a count', async () => {
+  const view = setup('views', { feed: true });
   await settle();
   const sections = view.queryAllByTestId(/^readable-section-/).map(n => n.props.children[0]);
-  expect(sections).toEqual(['Working now', 'In progress', 'Idle', 'Paused']);
+  expect(sections).toEqual(['Working now', 'In progress']);
+  expect(view.getByTestId('fold-quiet')).toHaveTextContent(/Quiet lanes.*13/);
+  expect(view.getByTestId('fold-parked')).toHaveTextContent(/Parked lanes.*2/);
   expect(view.queryByText(/Stalled/)).toBeNull();
   const lines = view.queryAllByTestId(/^lane-goal-line-/);
   expect(lines.length).toBeGreaterThan(8);
-  for (const line of lines) expect(within(line).queryAllByText(/working|needs you|\d+ blocked/i)).toHaveLength(0);
-  expect(view.getByTestId(`lane-goal-line-${lane(9)}-g_road_views_9_1`)).toHaveTextContent(/blocked · 0\/2$/);
-  expect(view.getByTestId(`lane-dots-${lane(1)}-4-blocked`)).toBeTruthy();
-  expect(view.queryAllByTestId(new RegExp(`^lane-dots-${lane(1)}-\\d+-`))).toHaveLength(10);
-  expect(view.getByTestId(`lane-goal-line-${lane(1)}-g_road_views_1_3`)).toBeTruthy();
+  for (const line of lines) expect(within(line).queryAllByText(/working|needs you|\d+ blocked|\d+\/\d+/i)).toHaveLength(0);
+  // At most two lead goals per card: the first two previews that are neither finished nor parked.
+  expect(view.queryAllByTestId(new RegExp(`^lane-goal-line-${lane(1)}-`)).map(n => n.props.testID))
+    .toEqual([`lane-goal-line-${lane(1)}-g_road_views_1_3`, `lane-goal-line-${lane(1)}-g_road_views_1_4`]);
+  expect(view.getByTestId(`lane-goal-line-${lane(3)}-g_road_views_3_2`)).toHaveTextContent(/blocked$/);
+  expect(view.queryAllByTestId(retired)).toHaveLength(0);
 }, 15_000);
 
-test('more goals than the frame sends: detail fills all dots and the omitted in-progress goal', async () => {
-  const view = setup('overflow');
+test('more goals than the frame sends: home shows the previews only and makes no detail request', async () => {
+  const view = setup('overflow', { feed: true });
   await settle();
   const id = lane(1, 'overflow');
-  expect(view.queryAllByTestId(new RegExp(`^lane-dots-${id}-\\d+-`))).toHaveLength(11);
-  expect(view.queryByText('+3')).toBeNull();
-  expect(view.queryByText('+1 more in progress')).toBeNull();
+  expect(view.readShow).not.toHaveBeenCalled();
+  expect(view.queryAllByTestId(new RegExp(`^lane-goal-line-${id}-`)).map(n => n.props.testID))
+    .toEqual([`lane-goal-line-${id}-g_road_overflow_1_1`, `lane-goal-line-${id}-g_road_overflow_1_2`]);
+  expect(view.queryByText(/more in progress|more open/)).toBeNull();
   expect(view.getByTestId('readable-section-in-progress')).toBeTruthy();
 }, 15_000);
 
-test('parked: off the map and the sections, behind the button with reason and date; muted lane shows the reason', async () => {
+test('parked: off the map and the sections, behind the folded row with its date; the lane leads with the reason', async () => {
   const view = setup();
   await settle();
   for (const n of [21, 22]) {
     expect(view.queryByTestId(`lane-row-${lane(n)}`)).toBeNull();
     expect(view.queryByTestId(`lanes-map-lane-${lane(n)}`)).toBeNull();
   }
-  expect(view.getByText('1 working · 6 in progress · 13 quiet')).toBeTruthy();
-  fireEvent.press(view.getByTestId('parked-button'));
+  expect(view.getByTestId('readable-header-sub')).toHaveTextContent(/^1 working · 6 in progress · (\d+ needs you · )?13 quiet$/);
+  expect(view.queryByTestId('parked-button')).toBeNull();
+  fireEvent.press(view.getByTestId('fold-parked'));
+  expect(view.getByTestId(`lane-fold-row-${lane(21)}`)).toHaveTextContent(/Camera rig.*Nov 1/);
+  expect(view.getByTestId(`lane-fold-row-${lane(22)}`)).toHaveTextContent('Market review');
+  fireEvent.press(view.getByTestId(`lane-fold-row-${lane(21)}`));
   await settle();
-  expect(view.getByText('2 lanes on hold')).toBeTruthy();
-  expect(view.getByText('Waiting for the new lens to arrive.')).toBeTruthy();
-  expect(view.getByText(/^parked Nov 1 · 2 goals · 5 items$/)).toBeTruthy();
-  expect(view.getByText(/^1 goal · 2 items$/)).toBeTruthy();
-  fireEvent.press(view.getByTestId(`parked-lane-${lane(21)}`));
-  await settle();
-  expect(view.getByTestId('lane-parked-reason')).toHaveTextContent('Waiting for the new lens to arrive.');
+  expect(view.getByTestId('lane-lead')).toHaveTextContent('Waiting for the new lens to arrive.');
 }, 15_000);
 
-test('without a parked key there is no Parked button; malformed keys never reject a lane', async () => {
+test('without a parked key there is no Parked fold; malformed keys never reject a lane', async () => {
+  const count = (v: ReturnType<typeof setup>) => { openFolds(v); return v.queryAllByTestId(/^lane-(fold-)?row-/).length; };
   const plain = setup('views', { edit: inventory => { for (const l of inventory.lanes) delete (l as { parked?: unknown }).parked; } });
   await settle();
-  expect(plain.queryByTestId('parked-button')).toBeNull();
-  expect(plain.queryAllByTestId(/^lane-row-/)).toHaveLength(22);
+  expect(plain.queryByTestId('fold-parked')).toBeNull();
+  expect(count(plain)).toBe(22);
   plain.unmount();
   const malformed = setup('malformed');
   await settle();
-  expect(malformed.queryAllByTestId(/^lane-row-/)).toHaveLength(2);
-  expect(malformed.queryByTestId('parked-button')).toBeNull();
+  expect(malformed.queryByTestId('fold-parked')).toBeNull();
+  expect(count(malformed)).toBe(2);
 }, 15_000);
 
 test('reachability: every member of a lane with members under no goal opens in three taps and appears once', async () => {
@@ -177,14 +186,18 @@ test('reachability: every member of a lane with members under no goal opens in t
   }
 }, 15_000);
 
-test('every Show N more and Show N finished opens in place and every item row opens its item', async () => {
+test('every Show N more opens in place and every item row opens its item', async () => {
   const view = setup();
   fireEvent.press(view.getByTestId(`lane-row-${lane(1)}`));
   await settle();
   fireEvent.press(view.getByTestId('goal-head-g_road_views_1_3'));
   await settle();
-  expect(view.queryByTestId('spec-row-spec_road__views_1_17')).toBeNull();
-  fireEvent.press(view.getByTestId('goal-done-open'));
+  // Done shows its first three rows and opens the rest in place; there is no closed "Show N finished" list.
+  expect(view.queryByTestId('goal-done-open')).toBeNull();
+  const done = within(view.getByTestId('readable-goal')).queryAllByTestId(/^item-mark-.*-done$/);
+  expect(done.length).toBeLessThanOrEqual(3);
+  const more = view.queryByTestId('goal-done-more');
+  if (more) fireEvent.press(more);
   expect(view.getByTestId('spec-row-spec_road__views_1_17')).toBeTruthy();
   fireEvent.press(view.getByTestId('spec-row-spec_road__views_1_17'));
   await settle();
@@ -197,13 +210,15 @@ test('every Show N more and Show N finished opens in place and every item row op
   }
 }, 15_000);
 
-test('older daemon without class letters still renders the road with fallback classes', async () => {
+test('older daemon without class letters still groups the goals with fallback classes', async () => {
   const view = setup('no_classes');
   await settle();
   expect(view.getByTestId('readable-section-in-progress')).toBeTruthy();
   fireEvent.press(view.getByTestId(`lane-row-${lane(1, 'no_classes')}`));
   await settle();
-  expect(view.getByTestId('stop-word-g_road_no_classes_1_2')).toHaveTextContent('next · 0/2');
+  expect(within(view.getByTestId('lane-group-moving')).getByTestId('goal-head-g_road_no_classes_1_1')).toBeTruthy();
+  expect(within(view.getByTestId('lane-group-queued')).getByTestId('goal-head-g_road_no_classes_1_2')).toBeTruthy();
+  expect(view.getByTestId('goal-meter-g_road_no_classes_1_2-label')).toHaveTextContent(/^0\/2/);
 }, 15_000);
 
 test('motion: only the named loops run on each screen, never under the top, never with reduce motion', async () => {
@@ -211,14 +226,15 @@ test('motion: only the named loops run on each screen, never under the top, neve
     .map(n => String(n.props.testID).replace(/^(working-spoke|motion-spark|motion-rail|item-mark).*?(-pulse)?$/, '$1$2')).sort();
   const view = setup('views', { reduce: false });
   await settle();
-  expect([...new Set(loops(view))]).toEqual(['motion-spark', 'working-spoke']);
+  // Home keeps the graph's working spokes; cards, goal rows and badges are still (no spark, no rail).
+  expect([...new Set(loops(view))]).toEqual(['working-spoke']);
   fireEvent.press(view.getByTestId(`lane-row-${lane(1)}`));
   await settle();
   await act(async () => { jest.advanceTimersByTime?.(0); await new Promise(r => setTimeout(r, 600)); });
-  expect([...new Set(loops(view))]).toEqual(['item-mark-pulse', 'motion-rail']);
+  expect(loops(view)).toEqual([]);
   fireEvent.press(view.getByTestId('goal-head-g_road_views_1_3'));
   await act(async () => { await new Promise(r => setTimeout(r, 600)); });
-  expect([...new Set(loops(view))]).toEqual(['item-mark-pulse', 'motion-spark']);
+  expect([...new Set(loops(view))]).toEqual(['item-mark-pulse']);
   fireEvent.press(view.getByTestId('spec-row-spec_road__views_1_14'));
   await act(async () => { await new Promise(r => setTimeout(r, 600)); });
   expect(loops(view)).toEqual([]);
@@ -270,7 +286,7 @@ test('no lanes component references the amber token', () => {
   for (const file of fs.readdirSync(dir)) expect([file, /\bamber\b/.test(fs.readFileSync(path.join(dir, file), 'utf8'))]).toEqual([file, false]);
 });
 
-test('hero: the tapped lane icon flies into the lane header from a card, the map and the Parked list', async () => {
+test('hero: the tapped lane icon flies into the lane header from a card, the map and the folded Parked row', async () => {
   const MockNativeMethods = jest.requireActual('react-native/jest/MockNativeMethods').default;
   const measure = MockNativeMethods.measureInWindow as jest.Mock;
   measure.mockImplementation((done: (x: number, y: number, w: number, h: number) => void) => done(30, 300, 36, 36));
@@ -288,39 +304,38 @@ test('hero: the tapped lane icon flies into the lane header from a card, the map
     fireEvent.press(within(view.getByTestId('lanes-layer-top')).getByTestId('lanes-back'));
     await flies(`lanes-map-lane-${lane(2)}`);
     fireEvent.press(within(view.getByTestId('lanes-layer-top')).getByTestId('lanes-back'));
-    fireEvent.press(view.getByTestId('parked-button'));
+    fireEvent.press(view.getByTestId('fold-parked'));
     await settle();
-    await flies(`parked-lane-${lane(21)}`);
+    await flies(`lane-fold-row-${lane(21)}`);
     await act(async () => { await new Promise(r => setTimeout(r, 600)); });
     view.unmount();
   } finally { measure.mockReset(); }
 }, 15_000);
 
-test('dots: next is a grey ring and later a faint dotted ring; a bar label never shrinks', async () => {
+test('marks: an up-next goal is a grey ring, blocked is struck, and the goal bar label never shrinks', async () => {
   const view = setup();
-  await settle();
-  const circle = (id: RegExp) => view.UNSAFE_root.findAll(n => typeof n.props.testID === 'string' && id.test(n.props.testID))[0]
-    .findAll(n => n.props.r != null && n.props.stroke != null)[0].props;
-  expect(circle(/^lane-dots-.*-next$/).stroke).toBe('#7fa896');
-  expect(circle(/^lane-dots-.*-later$/)).toMatchObject({ stroke: '#557567', strokeDasharray: '1.4 2' });
   fireEvent.press(view.getByTestId(`lane-row-${lane(1)}`));
   await settle();
+  const ring = (testID: string) => view.UNSAFE_root.findAll(n => n.props.testID === testID)[0]
+    .findAll(n => n.props.style?.borderWidth === 1.5)[0].props.style;
+  expect(ring('goal-mark-g_road_views_1_7-queued').borderColor).toBe('#7fa896');
+  expect(view.getByTestId('goal-mark-g_road_views_1_5-blocked')).toBeTruthy();
   fireEvent.press(view.getByTestId('goal-head-g_road_views_1_5'));
   await settle();
-  const style = [view.getByTestId('goal-bar-label').props.style].flat();
-  expect(Object.assign({}, ...style)).toMatchObject({ flexShrink: 0 });
+  // The bar is the flexible part; the label keeps its natural width.
+  const label = Object.assign({}, ...[view.getByTestId('goal-bar-label').props.style].flat());
+  expect(label.flexShrink ?? 0).toBe(0);
+  expect(label.flex).toBeUndefined();
+  expect(view.getByTestId('goal-bar-bar')).toHaveStyle({ flex: 1, minWidth: 48 });
 }, 15_000);
 
-test('the question button is also an accessibility action on its lane row', async () => {
+test('a lane row with a question has no expand action; its mark is the only question affordance on home', async () => {
   const view = setup();
   await settle();
-  const row = view.getByTestId(`lane-row-${lane(2)}`);
-  expect(row.props.accessibilityActions).toEqual([{ name: 'question', label: 'Show question' }]);
+  expect(view.getByTestId(`lane-row-${lane(2)}`).props.accessibilityActions).toBeUndefined();
   expect(view.getByTestId(`lane-row-${lane(3)}`).props.accessibilityActions).toBeUndefined();
-  fireEvent(row, 'accessibilityAction', { nativeEvent: { actionName: 'question' } });
-  await settle();
-  expect(view.getByTestId(`lane-question-expanded-${lane(2)}`)).toBeTruthy();
-  expect(view.getByTestId(`lane-row-${lane(2)}`).props.accessibilityActions).toEqual([{ name: 'question', label: 'Hide question' }]);
+  expect(within(view.getByTestId(`lane-row-${lane(2)}`)).getByTestId(`lane-question-${lane(2)}`)).toBeTruthy();
+  expect(view.queryAllByTestId(/^lane-question-expanded-/)).toHaveLength(0);
 }, 15_000);
 
 test('hatch patterns draw their own diagonal instead of rotating the tile', () => {
@@ -363,7 +378,7 @@ test('real mix: two busy lanes inside and all nine quiet lanes named on one oute
   expect(view.readShow).toHaveBeenCalledWith(id(8), expect.anything());
 }, 15_000);
 
-test('Idle and Paused cards list lanes by last activity; Working now and In progress keep list order', async () => {
+test('the Quiet lanes fold lists idle lanes then paused lanes, each by last activity; In progress keeps list order', async () => {
   // Three paused lanes become idle, stamped by progress_at in the reverse of list order.
   const idle: [number, number][] = [[3, 10], [5, 5], [7, 1]];
   const view = setup('map_real', { edit: inventory => {
@@ -371,11 +386,12 @@ test('Idle and Paused cards list lanes by last activity; Working now and In prog
       progress_at: new Date(Date.parse('2026-11-14T18:00:00Z') - hours * 3600000).toISOString() });
   } });
   await settle();
-  const titles = (section: string) => within(view.getByTestId(`readable-group-${section}`)).queryAllByTestId(/^lane-row-/)
-    .map(n => view.fixture.inventory.lanes.find(l => `lane-row-${l.lane_id}` === n.props.testID)!.title);
-  expect(titles('idle')).toEqual(['Animation', 'Altum Automations', 'Business acquisition']);
-  expect(titles('paused')).toEqual(['Pentacle', '3D printing', 'Hosts and accounts', 'Altum CRM and phone', 'J3', 'Personal']);
-  expect(titles('in-progress')).toEqual(['Pentacle mobile', 'Government contracts']);
+  const title = (testID: string, prefix: string) => view.fixture.inventory.lanes.find(l => `${prefix}${l.lane_id}` === testID)!.title;
+  fireEvent.press(view.getByTestId('fold-quiet'));
+  expect(within(view.getByTestId('fold-quiet-rows')).queryAllByTestId(/^lane-fold-row-/).map(n => title(n.props.testID, 'lane-fold-row-')))
+    .toEqual(['Animation', 'Altum Automations', 'Business acquisition', 'Pentacle', '3D printing', 'Hosts and accounts', 'Altum CRM and phone', 'J3', 'Personal']);
+  expect(within(view.getByTestId('readable-group-in-progress')).queryAllByTestId(/^lane-row-/).map(n => title(n.props.testID, 'lane-row-')))
+    .toEqual(['Pentacle mobile', 'Government contracts']);
 }, 15_000);
 
 test('more than six busy lanes: six inside, the rest on the outer circle in the active styling before any quiet lane', async () => {
@@ -420,20 +436,19 @@ test('busy lanes that cannot fit fold into a green +N, quiet lanes into a muted 
   for (let i = 31; i <= 39; i++) expect(graph.queryByTestId(`lanes-map-lane-${lane(i, 'map_a30_p9')}`)).toBeNull();
 }, 15_000);
 
-test('pressing +N scrolls the home list to the top-most card it counts, with an 8 point margin', async () => {
+test('pressing a quiet +N opens the Quiet lanes fold and scrolls the list to it', async () => {
   const scrollTo = jest.spyOn(ScrollView.prototype as unknown as { scrollTo(o: unknown): void }, 'scrollTo');
   const view = setup('map_a0_p40');
   await settle();
-  const layout = (testID: string, y: number) => fireEvent(view.getByTestId(testID), 'layout', { nativeEvent: { layout: { x: 0, y, width: 400, height: 80 } } });
-  layout('readable-group-paused', 600);
-  const cards = view.queryAllByTestId(/^lane-card-/);
-  cards.forEach((card, i) => layout(card.props.testID, 20 + 90 * i));
+  // Every lane here is paused: no cards, all of them behind the Quiet lanes fold.
+  expect(view.queryAllByTestId(/^lane-card-/)).toHaveLength(0);
+  expect(view.queryByTestId('fold-quiet-rows')).toBeNull();
+  fireEvent(view.getByTestId('readable-home-folds'), 'layout', { nativeEvent: { layout: { x: 0, y: 640, width: 400, height: 80 } } });
   const more = within(view.getByTestId('lanes-constellation')).getByTestId('lanes-map-more');
-  const n = Number(/^(\d+) more lanes$/.exec(more.props.accessibilityLabel)![1]);
   scrollTo.mockClear();
   fireEvent.press(more);
-  // Paused cards are in last-activity order, so the folded (least recent) lanes are the last n cards.
-  expect(scrollTo).toHaveBeenCalledWith({ y: 600 + 20 + 90 * (cards.length - n) - 8, animated: true });
+  expect(view.getByTestId('fold-quiet-rows')).toBeTruthy();
+  expect(scrollTo).toHaveBeenCalledWith({ y: 640 - 8, animated: true });
 }, 15_000);
 
 test('with six busy lanes and no quiet lanes the map is the approved single ring', async () => {
@@ -455,23 +470,23 @@ test('with six busy lanes and no quiet lanes the map is the approved single ring
   for (const label of within(graph).queryAllByTestId(/^lanes-map-label-/)) expect(label.props.style).toMatchObject({ width: 124, height: 32 });
 }, 15_000);
 
-test('Finished earlier keeps the section rule without a second rule above the fold', async () => {
+test('Finished earlier is a fold with no rule above or inside it', async () => {
   const view = setup('loose_done');
   fireEvent.press(view.getByTestId(`lane-row-${lane(1, 'loose_done')}`));
   await settle();
-  expect(view.getByTestId('finished-earlier-open')).toHaveStyle({ borderTopWidth: 0 });
+  const border = (id: string) => Object.assign({}, ...[view.getByTestId(id).props.style].flat()).borderTopWidth ?? 0;
+  expect(border('finished-earlier-open')).toBe(0);
   fireEvent.press(view.getByTestId('finished-earlier-open'));
-  expect(view.getByTestId('finished-earlier-more')).toHaveStyle({ borderTopWidth: 1 });
+  expect(border('finished-earlier-more')).toBe(0);
 });
 
-
-test('home fills a working goal omitted from the bounded inventory using one detail page', async () => {
-  const view = setup('overflow');
+test('home lead goals come from the inventory previews alone, with no detail request', async () => {
+  const view = setup('overflow', { feed: true });
   await settle();
-  expect(view.getByTestId('lane-goal-line-road-lane-overflow-1-g_road_overflow_1_10')).toHaveTextContent(/Stage 10/);
-  expect(view.readShow).toHaveBeenCalledTimes(1);
+  expect(view.queryByTestId('lane-goal-line-road-lane-overflow-1-g_road_overflow_1_10')).toBeNull();
+  expect(view.getByTestId('lane-goal-line-road-lane-overflow-1-g_road_overflow_1_1')).toBeTruthy();
+  expect(view.readShow).not.toHaveBeenCalled();
 });
-
 
 test.each(['empty', 'completed'])('home preserves existing %s lane presentation', async state => {
   const view = setup('views', { edit: inventory => {
@@ -485,48 +500,59 @@ test.each(['empty', 'completed'])('home preserves existing %s lane presentation'
 });
 
 
-test('home does not load historical member pages just to fill missing goals', async () => {
-  const view = setup('overflow', { edit: (inventory, shows) => {
+test('home does not load member pages to fill missing goals, and without the feed shows no lead goals', async () => {
+  const edit = (inventory: WorkLanesInventory, shows: ReturnType<typeof lanesRoadmapFixture>['shows']) => {
     const show = shows['road-lane-overflow-1'];
     show.members_next = 'more-members'; show.members_total = 1000;
     show.detail_revision = 'a'.repeat(64); inventory.lanes[0].detail_revision = show.detail_revision;
-  } });
+  };
+  const view = setup('overflow', { edit, feed: true });
   await settle();
-  expect(view.readShow).toHaveBeenCalledTimes(1);
-  expect(view.getByTestId('lane-goal-line-road-lane-overflow-1-g_road_overflow_1_10')).toBeTruthy();
+  expect(view.readShow).not.toHaveBeenCalled();
+  expect(view.queryAllByTestId(/^lane-goal-line-road-lane-overflow-1-/)).toHaveLength(2);
+  view.unmount();
+  const old = setup('overflow', { edit });
+  await settle();
+  expect(old.readShow).not.toHaveBeenCalled();
+  expect(old.queryAllByTestId(/^lane-goal-line-/)).toHaveLength(0);
 });
 
-test('failed goal hydration tells the truth and keeps the lane available', async () => {
-  const view = setup('overflow', { rejectDetail: true });
+test('a failing detail read never touches home and keeps the lane available with a retry', async () => {
+  const view = setup('overflow', { rejectDetail: true, feed: true });
   await settle();
-  expect(view.getByTestId('lane-goals-state-road-lane-overflow-1')).toHaveTextContent(/Goals unavailable/);
+  expect(view.queryAllByTestId(retired)).toHaveLength(0);
+  expect(view.queryAllByTestId(/^lane-goal-line-road-lane-overflow-1-/)).toHaveLength(2);
   fireEvent.press(view.getByTestId('lane-row-road-lane-overflow-1'));
   await settle();
   expect(view.getByTestId('lanes-detail-retry')).toBeTruthy();
 });
 
-test('a new inventory revision cannot display stale hydrated goals', async () => {
-  const view = setup('overflow', { edit: (inventory, shows) => {
+test('a new inventory revision redraws the lead goals from its own previews', async () => {
+  const view = setup('overflow', { feed: true, edit: (inventory, shows) => {
     inventory.lanes[0].detail_revision = 'a'.repeat(64);
     shows['road-lane-overflow-1'].detail_revision = 'a'.repeat(64);
   } });
   await settle();
-  expect(view.getByTestId('lane-goal-line-road-lane-overflow-1-g_road_overflow_1_10')).toBeTruthy();
+  expect(view.getByTestId('lane-goal-line-road-lane-overflow-1-g_road_overflow_1_1')).toBeTruthy();
   const changed = structuredClone(view.fixture.inventory);
   changed.lanes[0].detail_revision = 'b'.repeat(64);
+  changed.lanes[0].goals = changed.lanes[0].goals!.slice(1);
+  changed.lanes[0].goal_classes = changed.lanes[0].goal_classes!.slice(1);
   view.rerender(changed);
   await settle();
-  expect(view.queryByTestId('lane-goal-line-road-lane-overflow-1-g_road_overflow_1_10')).toBeNull();
-  expect(view.getByTestId('lane-goals-state-road-lane-overflow-1')).toHaveTextContent(/Goals unavailable/);
+  expect(view.queryByTestId('lane-goal-line-road-lane-overflow-1-g_road_overflow_1_1')).toBeNull();
+  expect(view.getByTestId('lane-goal-line-road-lane-overflow-1-g_road_overflow_1_2')).toBeTruthy();
+  expect(view.readShow).not.toHaveBeenCalled();
 });
 
-
 test.each([
-  ['qqq', [1]], ['dqq', [2]], ['mqq', [1]], ['wqq', [1]], ['bqq', [1]],
-  ['qmq', [1, 2]], ['qbw', [2, 3]], ['bmw', [1, 2]], ['mwq', [1, 2]], ['ddd', []],
-])('home card follows lane priority for %s even when paused', async (letters, expected) => {
-  const view = setup('views', { edit: inventory => {
+  ['qqq', [1, 2]], ['dqq', [2, 3]], ['mqq', [1, 2]], ['wqq', [1, 2]], ['bqq', [1, 2]],
+  ['qmq', [1, 2]], ['qbw', [1, 2]], ['bmw', [1, 2]], ['mwq', [1, 2]], ['ddd', []],
+])('home card lead goals for %s are the first two previews that are not finished', async (letters, expected) => {
+  const view = setup('views', { feed: true, edit: inventory => {
     const l = inventory.lanes[7], base = l.goals![0];
+    // A working lane always has a card; the lead goals do not depend on the goal classes.
+    l.state = 'active'; l.activity = 'working';
     l.goals = [...letters].map((letter, i) => ({ ...base, goal_id: `choice-${i + 1}`, title: `Choice ${i + 1}`, pos: i, rank: i, done: letter === 'd' ? base.total : 0 }));
     l.goals_total = letters.length; l.goal_classes = `${letters}-`; l.goal_road = letters; l.goal_counts = [[...letters].filter(c => /[wm]/.test(c)).length, [...letters].filter(c => c === 'b').length, [...letters].filter(c => c === 'q').length, [...letters].filter(c => c === 'd').length];
   } });
@@ -534,9 +560,17 @@ test.each([
   expect(view.queryAllByTestId(new RegExp(`^lane-goal-line-${lane(8)}-`)).map(n => n.props.testID)).toEqual(expected.map(n => `lane-goal-line-${lane(8)}-choice-${n}`));
 });
 
+test('a paused lane is a folded quiet row with no lead goals', async () => {
+  const view = setup('views', { feed: true });
+  await settle();
+  expect(view.queryByTestId(`lane-row-${lane(8)}`)).toBeNull();
+  fireEvent.press(view.getByTestId('fold-quiet'));
+  expect(view.getByTestId(`lane-fold-row-${lane(8)}`)).toHaveTextContent(/^Paperwork/);
+  expect(view.queryAllByTestId(new RegExp(`^lane-goal-line-${lane(8)}-`))).toHaveLength(0);
+});
 
 // Synthetic Jest/React Native component journeys: these exercise live inventory reconciliation, not a native transport.
-test('an open road follows presence-only goal activity updates', async () => {
+test('an open lane regroups a goal when presence-only activity changes', async () => {
   const id = lane(1), key = 'g_road_views_1_3';
   const view = setup('views', { reduce: false, edit(inventory, shows) {
     inventory.lanes[0].detail_revision = 'a'.repeat(64);
@@ -544,7 +578,7 @@ test('an open road follows presence-only goal activity updates', async () => {
   }});
   await settle();
   fireEvent.press(view.getByTestId(`lane-row-${id}`));
-  await waitFor(() => expect(view.getByTestId(`motion-rail-${key}`)).toBeTruthy());
+  await waitFor(() => expect(within(view.getByTestId('lane-group-working')).getByTestId(`goal-head-${key}`)).toBeTruthy());
   const idle = structuredClone(view.fixture.inventory);
   const row = idle.lanes[0];
   row.goal_classes = row.goal_classes!.replace('w', 'm');
@@ -552,10 +586,11 @@ test('an open road follows presence-only goal activity updates', async () => {
   row.goals!.find(g => g.goal_id === key)!.working = false;
   view.rerender(idle);
   await settle();
-  expect(view.queryByTestId(`motion-rail-${key}`)).toBeNull();
+  expect(view.queryByTestId('lane-group-working')).toBeNull();
+  expect(within(view.getByTestId('lane-group-moving')).getByTestId(`goal-mark-${key}-moving`)).toBeTruthy();
   view.rerender(view.fixture.inventory);
   await settle();
-  expect(view.getByTestId(`motion-rail-${key}`)).toBeTruthy();
+  expect(within(view.getByTestId('lane-group-working')).getByTestId(`goal-mark-${key}-working`)).toBeTruthy();
 }, 15000);
 
 test('an open idle goal does not keep a stale member in Working now', async () => {
@@ -577,10 +612,11 @@ test('an open idle goal does not keep a stale member in Working now', async () =
   expect(view.queryByTestId('readable-section-working-now')).toBeNull();
 }, 15000);
 
-test('inventory activity drives the road when the detail reply has no projection', async () => {
+test('inventory activity groups the goals when the detail reply has no projection', async () => {
   const id = lane(1), key = 'g_road_views_1_3';
   const view = setup('views', { reduce: false, edit(_inventory, shows) { shows[id].projection = null; } });
   await settle();
   fireEvent.press(view.getByTestId(`lane-row-${id}`));
-  await waitFor(() => expect(view.getByTestId(`motion-rail-${key}`)).toBeTruthy());
+  await waitFor(() => expect(within(view.getByTestId('lane-group-working')).getByTestId(`goal-head-${key}`)).toBeTruthy());
 }, 15000);
+

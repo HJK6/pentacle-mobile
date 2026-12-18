@@ -155,9 +155,9 @@ function GoalBadge({ stop, size }: { stop: RoadStop; size: number }) {
 }
 
 /* ---------- home ---------- */
-function LaneCard({ model, cls, feed, onOpen }: { model: LaneCardViewModel; cls: LaneClass; feed: LaneFeed | null; onOpen: Open }) {
+function LaneCard({ model, cls, classWord, feed, onOpen }: { model: LaneCardViewModel; cls: LaneClass; classWord?: string; feed: LaneFeed | null; onOpen: Open }) {
   const lane = model.lane, quiet = quietClass(cls), mark = useRef<View>(null), segments = laneSegments(lane);
-  const age = [readableLaneWord(lane), readableAge(cls === 'paused' ? lane.state_at : lane.progress_at)].filter(Boolean).join(' · ');
+  const age = [classWord, readableLaneWord(lane), readableAge(cls === 'paused' ? lane.state_at : lane.progress_at)].filter(Boolean).join(' · ');
   // Lead goals come from the inventory previews alone; home makes no show request.
   const lead = feed ? cardLeadGoals(lane) : [];
   const open = (e: GestureResponderEvent) => onOpen({ kind: 'lane', laneId: lane.lane_id }, e, { ref: mark, node: <LaneBadge lane={lane} quiet={quiet} size={34} /> });
@@ -212,8 +212,8 @@ function Home({ lanes, classes, inventory, assistantName, connected, active, fee
       onPress: (e, ring) => onOpen({ kind: 'lane', laneId: model.lane.lane_id }, e, { ref: ring, node: <LaneMark lane={model.lane} quiet={quietClass(cls)} size={34} /> }) };
   };
   const [quietOpen, setQuietOpen] = useState(false), [parkedOpen, setParkedOpen] = useState(false);
-  // +N scrolls the list so the top-most card it counts sits at the top; a quiet lane opens its fold first.
-  const scroll = useRef<ScrollView>(null), sectionTop = useRef(new Map<string, number>()), groupTop = useRef(new Map<string, number>()), groupBodyTop = useRef(new Map<string, number>()), cardTop = useRef(new Map<string, { section: string; y: number; projectId?: string }>());
+  // +N scrolls the list so the top-most card it counts sits at the top; a quiet lane opens its fold and scrolls to it.
+  const scroll = useRef<ScrollView>(null), foldsTop = useRef<number | undefined>(undefined), sectionTop = useRef(new Map<string, number>()), groupTop = useRef(new Map<string, number>()), groupBodyTop = useRef(new Map<string, number>()), cardTop = useRef(new Map<string, { section: string; y: number; projectId?: string }>());
   const projectEntries = useMemo(() => readableLaneEntries({projects: inventory?.projects ?? []}, lanes.map(model => ({model, lane: model.lane, cls: classes.get(model.lane.lane_id)!, question: model.waitingOnYou > 0 || laneNeedsYou(model.lane)}))), [lanes, classes, inventory?.projects]);
   const held = useRef<ReturnType<typeof readableLaneSections<typeof projectEntries[number]['lanes'][number]>> | undefined>(undefined), wasActive = useRef(active);
   if (active && !wasActive.current) held.current = undefined;
@@ -221,13 +221,16 @@ function Home({ lanes, classes, inventory, assistantName, connected, active, fee
   const sections = readableLaneSections(projectEntries, held.current); held.current = sections;
   const quietLanes = [...sections[2].entries, ...sections[3].entries].flatMap(entry => entry.lanes);
   const toCards = (ids: string[]) => {
-    if (ids.some(id => quietLanes.some(m => m.lane.lane_id === id))) setQuietOpen(true);
-    const tops = ids.flatMap(id => { const c = cardTop.current.get(id), s = c && sectionTop.current.get(c.section); return c && s !== undefined ? [s + c.y + (c.projectId ? (groupTop.current.get(c.projectId) ?? 0) + (groupBodyTop.current.get(c.projectId) ?? 0) : 0)] : []; });
+    const quietHit = ids.some(id => quietLanes.some(m => m.lane.lane_id === id));
+    if (quietHit) setQuietOpen(true);
+    const tops = [...(quietHit && foldsTop.current !== undefined ? [foldsTop.current] : []), ...ids.flatMap(id => { const c = cardTop.current.get(id), s = c && sectionTop.current.get(c.section); return c && s !== undefined ? [s + c.y + (c.projectId ? (groupTop.current.get(c.projectId) ?? 0) + (groupBodyTop.current.get(c.projectId) ?? 0) : 0)] : []; })];
     if (tops.length) scroll.current?.scrollTo({ y: Math.max(0, Math.min(...tops) - 8), animated: true });
   };
-  const card = (member: typeof projectEntries[number]['lanes'][number], section: string, projectId?: string) =>
+  // Inside a project's group a lane whose class differs from the group's says its class first.
+  const words: Partial<Record<LaneClass, string>> = { working: 'working', moving: 'in progress', idle: 'idle', paused: 'paused' };
+  const card = (member: typeof projectEntries[number]['lanes'][number], section: string, projectId?: string, groupClass?: LaneClass) =>
     <View key={member.model.lane.lane_id} onLayout={e => cardTop.current.set(member.model.lane.lane_id, { section, y: e.nativeEvent.layout.y, projectId })}>
-      <LaneCard model={member.model} cls={member.cls} feed={feed} onOpen={onOpen} /></View>;
+      <LaneCard model={member.model} cls={member.cls} classWord={groupClass && groupClass !== member.cls ? words[member.cls] : undefined} feed={feed} onOpen={onOpen} /></View>;
   const cards = (group: typeof projectEntries, section: string) => group.map(entry => {
     if (!entry.project) return card(entry.lanes[0], section);
     const project = entry.project, tone = quietClass(entry.cls) ? p.muted : p.green;
@@ -242,7 +245,7 @@ function Home({ lanes, classes, inventory, assistantName, connected, active, fee
         <Text style={{...titleStyle,flex:1}}>{project.title}</Text><Text testID={`readable-project-age-${entry.id}`} style={mono}>{readableAge(entry.stamp)}</Text>
       </View>
       <View testID={`readable-project-cards-${entry.id}`} onLayout={e => groupBodyTop.current.set(entry.id,e.nativeEvent.layout.y)} style={{flexDirection:'row'}}><View testID={`readable-project-line-${entry.id}`} style={{width:2,opacity:0.3,backgroundColor:tone,marginLeft:9,marginRight:11}} />
-        <View style={{flex:1}}>{entry.lanes.map(member => card(member, section, entry.id))}</View></View>
+        <View style={{flex:1}}>{entry.lanes.map(member => card(member, section, entry.id, entry.cls))}</View></View>
     </View>;
   });
   const latest = inventory?.latest_update ?? null;
@@ -262,7 +265,7 @@ function Home({ lanes, classes, inventory, assistantName, connected, active, fee
         {([['Working now', sections[0].entries, p.green], ['In progress', sections[1].entries, p.muted]] as const)
           .map(([name, group, tone]) => group.length ? <View key={name} testID={`readable-group-${name.toLowerCase().replace(/\s+/g, '-')}`} onLayout={e => sectionTop.current.set(name, e.nativeEvent.layout.y)}>
             <Section name={name} count={group.length} tone={tone} />{cards(group, name)}</View> : null)}
-        <View testID="readable-home-folds" style={{ marginTop: 18 }}>
+        <View testID="readable-home-folds" onLayout={e => { foldsTop.current = e.nativeEvent.layout.y; }} style={{ marginTop: 18 }}>
           {quietLanes.length ? <><Fold id="fold-quiet" text="Quiet lanes" count={quietLanes.length} expanded={quietOpen} onPress={() => setQuietOpen(open => !open)} />
             {quietOpen ? <View testID="fold-quiet-rows" style={{ paddingBottom: 6 }}>{quietLanes.map(m => <LaneFoldRow key={m.lane.lane_id} lane={m.lane} cls={m.cls} onOpen={onOpen} />)}</View> : null}</> : null}
           {parked.length ? <><Fold id="fold-parked" text="Parked lanes" count={parked.length} expanded={parkedOpen} onPress={() => setParkedOpen(open => !open)} />

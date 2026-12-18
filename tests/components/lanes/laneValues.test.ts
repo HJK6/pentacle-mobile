@@ -1,0 +1,111 @@
+import type { RoadStop, WorkLane, WorkLaneMember } from 'pentacle-chat-core';
+import {
+  cardLeadGoals, dayWord, finishedFacts, goalDay, goalFacts, goalHours, goalMeta, goalSegments, laneCounts, laneHours, laneSegments,
+} from '../../../src/components/lanes/laneValues';
+
+// Every row of the spec's value table, with its null and edge cases. Days are read in a fixed zone at a fixed time.
+const TZ = process.env.TZ;
+beforeAll(() => { process.env.TZ = 'America/Chicago'; });
+afterAll(() => { process.env.TZ = TZ; });
+const NOW = Date.parse('2026-12-18T15:00:00Z'); // Friday Dec 18, 9:00 in Chicago
+
+const lane = (over: Partial<WorkLane>): WorkLane => ({ lane_id: 'wl-1', title: 'Bridge', state: 'active', ...over } as WorkLane);
+const stop = (goal: Partial<RoadStop['goal']> & Record<string, unknown>, goalClass: RoadStop['goalClass']): RoadStop =>
+  ({ goal: { goal_id: 'g_1', title: 'Goal', rank: 1, state: 'in_progress', done: 0, total: 1, ...goal }, goalClass, isDefault: false, number: 1, position: null } as RoadStop);
+const member = (over: Partial<WorkLaneMember>): WorkLaneMember => ({ spec_id: 'spec_x', status: 'in_progress', ...over });
+
+test('goal bar: blocked leaves out waiting, never below zero; empty goals have no stretch', () => {
+  expect(goalSegments({ done: 2, total: 8, moving: 3, blocked: 2, waiting: 1 })).toEqual({ done: 2, moving: 3, blocked: 1, total: 8 });
+  expect(goalSegments({ done: 0, total: 4, moving: 0, blocked: 1, waiting: 3 })).toEqual({ done: 0, moving: 0, blocked: 0, total: 4 });
+  expect(goalSegments({ done: 0, total: 0 })).toEqual({ done: 0, moving: 0, blocked: 0, total: 0 });
+});
+
+test('lane bar counts named goals by class from the road, and leaves the unplaced goal out of the four counts', () => {
+  expect(laneSegments(lane({ goal_road: 'dwmbqd', goals_total: 6 }))).toEqual({ done: 2, moving: 2, blocked: 1, total: 6 });
+  // Without a road: counts are [working+moving, blocked, queued, done] including the unplaced goal, whose letter ends goal_classes.
+  expect(laneSegments(lane({ goal_counts: [2, 1, 1, 3], goal_classes: 'wd-' }))).toEqual({ done: 3, moving: 2, blocked: 1, total: 7 });
+  expect(laneSegments(lane({ goal_counts: [2, 1, 1, 3], goal_classes: 'wdm' }))).toEqual({ done: 3, moving: 1, blocked: 1, total: 6 });
+  // With waits the view counts add waiting goals; an unplaced goal that waits leaves that count.
+  expect(laneSegments(lane({ goal_counts: [0, 0, 1, 0], goal_classes: 'qx', goal_waiting: 2 }))).toEqual({ done: 0, moving: 0, blocked: 0, total: 2 });
+  expect(laneSegments(lane({ goal_counts: [0, 0, 0, 0], goal_classes: 'b' }))).toEqual({ done: 0, moving: 0, blocked: 0, total: 0 });
+  expect(laneSegments(lane({}))).toBeNull();
+});
+
+test('lane hours: complete, partial and missing estimates', () => {
+  expect(laneHours(lane({ open_estimate_h: { p25: 50, median: 74.4, p75: 90 }, estimate_complete: true }))).toBe('~74h left');
+  expect(laneHours(lane({ open_estimate_h: { p25: 20, median: 30, p75: 40 }, estimate_complete: false }))).toBe('~30h+ left');
+  expect(laneHours(lane({ open_estimate_h: null }))).toBe('no estimate');
+  expect(laneHours(lane({}))).toBe('no estimate');
+});
+
+test('goal hours: left_h, no estimate with open items, nothing when finished or empty', () => {
+  expect(goalHours({ done: 5, total: 8, left_h: 6.2 })).toBe('~6h left');
+  expect(goalHours({ done: 5, total: 8, left_h: null })).toBe('no estimate');
+  expect(goalHours({ done: 8, total: 8, left_h: null })).toBeNull();
+  expect(goalHours({ done: 0, total: 0, left_h: null })).toBeNull();
+});
+
+test('goal day: a waiting goal shows its wait date, others their ETA, null shows nothing', () => {
+  expect(goalDay(stop({ wait: { items: 1, next_check: '2027-01-08T15:00:00Z' }, eta_at: '2026-12-18T20:00:00Z' }, 'waiting'), NOW)).toBe('Jan 8');
+  expect(goalDay(stop({ eta_at: '2026-12-18T20:00:00Z' }, 'working'), NOW)).toBe('Today');
+  expect(goalDay(stop({ eta_at: '2026-12-22T20:00:00Z' }, 'moving'), NOW)).toBe('Tue');
+  expect(goalDay(stop({ eta_at: null }, 'working'), NOW)).toBeNull();
+  // Midnight in the phone's zone, not UTC, decides the day.
+  expect(dayWord('2026-12-19T04:30:00Z', NOW)).toBe('Today');
+  expect(dayWord('2026-12-19T06:30:00Z', NOW)).toBe('Sat');
+});
+
+test('lead goals on a card come from previews alone: a parked or finished goal is never one', () => {
+  const goals = (parked: boolean) => [
+    { goal_id: 'g_1', title: 'Shipped', rank: 1, state: 'done', done: 2, total: 2 },
+    { goal_id: 'g_2', title: 'Held', rank: 2, state: 'in_progress', done: 0, total: 3, ...(parked ? { parked_at: '2026-12-01' } : {}) },
+  ];
+  expect(cardLeadGoals(lane({ goals: goals(true) as WorkLane['goals'], goal_classes: 'dm-' }))).toEqual([]);
+  expect(cardLeadGoals(lane({ goals: goals(false) as WorkLane['goals'], goal_classes: 'dm-' })).map(s => s.goal.title)).toEqual(['Held']);
+  const many = ['w', 'm', 'b'].map((_, i) => ({ goal_id: `g_${i}`, title: `G${i}`, rank: i, state: 'in_progress', done: 0, total: 1 }));
+  expect(cardLeadGoals(lane({ goals: many as WorkLane['goals'], goal_classes: 'wmb-' })).map(s => s.goal.title)).toEqual(['G0', 'G1']);
+});
+
+test('lane counts line: working, blocked, waiting and goals without an estimate', () => {
+  const road = [stop({ left_h: 2 }, 'working'), stop({ left_h: null }, 'working'), stop({ left_h: 3 }, 'blocked'),
+    stop({ left_h: 1 }, 'waiting'), stop({ left_h: null }, 'done'), stop({ left_h: null, parked_at: '2026-12-01' }, 'queued')];
+  expect(laneCounts(road)).toBe('2 working · 1 blocked · 1 waiting · 1 not estimated');
+  expect(laneCounts([])).toBe('');
+});
+
+test('goal meta: earliest start, worked hours with + when any is missing or censored, and the range only with left_h', () => {
+  const members = [
+    member({ spec_id: 'a', transitions: [{ status: 'in_progress', at: '2026-12-14T10:00:00Z' }], worked: { elapsed_h: 9, censored: false, active_h: 4.1, seats: 1, qa_rounds: 0, as_of: '' }, estimate: { p25: 1, median: 2, p75: 4 } }),
+    member({ spec_id: 'b', transitions: [{ status: 'in_progress', at: '2026-12-13T10:00:00Z' }], worked: { elapsed_h: 9, censored: false, active_h: 5.3, seats: 1, qa_rounds: 0, as_of: '' }, estimate: { p25: 3, median: 4, p75: 5 } }),
+    member({ spec_id: 'c', status: 'completed', worked: { elapsed_h: 1, censored: false, active_h: 0.5, seats: 1, qa_rounds: 0, as_of: '' }, estimate: { p25: 9, median: 9, p75: 9 } }),
+  ];
+  expect(goalMeta(members, 6)).toBe('Started Dec 13 · 9.9h worked · left 4–9h');
+  expect(goalMeta(members, null)).toBe('Started Dec 13 · 9.9h worked');
+  const censored = [...members, member({ spec_id: 'd', worked: { elapsed_h: 1, censored: true, active_h: 7, seats: 1, qa_rounds: 0, as_of: '' } })];
+  expect(goalMeta(censored, null)).toBe('Started Dec 13 · 9.9h+ worked');
+  expect(goalMeta([member({ spec_id: 'e' })], null)).toBe('');
+});
+
+test('goal facts in the originals order, each hidden without a value', () => {
+  const members = [
+    member({ spec_id: 'w', status: 'blocked', expected_wait: { state: 'waiting', until: '2027-01-08T15:00:00Z', reason: 'The comparison needs thirty days of data.', by: null, registered_at: null } }),
+    member({ spec_id: 'b', status: 'blocked', blocked_line: 'The new web release.' }),
+    member({ spec_id: 'p', status: 'in_progress', next_line: 'Ship the review screens.' }),
+    member({ spec_id: 'k', status: 'in_progress', seats: [{ stream_id: 's', activity: 'working' } as never], next_line: 'Run the two-task test.' }),
+  ];
+  expect(goalFacts(members, 'You can answer on your phone.')).toEqual([
+    { key: 'blocked', name: 'Blocked on', text: 'The new web release.' },
+    { key: 'waiting', name: 'Waiting', text: 'Until Jan 8. The comparison needs thirty days of data.' },
+    { key: 'when', name: 'Done when', text: 'You can answer on your phone.' },
+    { key: 'next', name: 'Next', text: 'Run the two-task test.' },
+  ]);
+  expect(goalFacts([members[2]!], null)).toEqual([{ key: 'next', name: 'Next', text: 'Ship the review screens.' }]);
+  expect(goalFacts([], null)).toEqual([]);
+});
+
+test('finished item: completion date and hours taken, each omitted when missing or censored', () => {
+  const done = (worked: WorkLaneMember['worked']) => member({ status: 'completed', transitions: [{ status: 'completed', at: '2026-12-15T12:00:00Z' }], worked });
+  expect(finishedFacts(done({ elapsed_h: 3, censored: false, active_h: 2.8, seats: 1, qa_rounds: 0, as_of: '' }))).toBe('Dec 15 · 2.8h');
+  expect(finishedFacts(done({ elapsed_h: 3, censored: true, active_h: 2.8, seats: 1, qa_rounds: 0, as_of: '' }))).toBe('Dec 15');
+  expect(finishedFacts(member({ status: 'completed' }))).toBeNull();
+});

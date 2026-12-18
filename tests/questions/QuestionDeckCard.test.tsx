@@ -295,3 +295,68 @@ test('a mobile Later card answers through the ordinary durable prompt route', as
   expect(mockActions.answerPrompt).toHaveBeenCalledWith(expect.objectContaining({ questionId: 'q-answer' }));
   expect(screen.queryByText('Later · 1')).toBeNull();
 });
+
+test('lane dismissal handles Skip and close without sending an answer', async () => {
+  const dismiss = jest.fn();
+  const view = render(<QuestionDeckCard embedded onLaneDismiss={dismiss} />);
+  await press('questions-skip');
+  expect(dismiss).toHaveBeenCalledTimes(1);
+  expect(mockActions.answerPrompt).not.toHaveBeenCalled();
+  view.unmount();
+  questionCardStore.reset();
+  render(<QuestionDeckCard embedded onLaneDismiss={dismiss} />);
+  await press('questions-close');
+  expect(dismiss).toHaveBeenCalledTimes(2);
+  expect(mockActions.answerPrompt).not.toHaveBeenCalled();
+});
+
+test('a lane question answer still submits exactly once', async () => {
+  const dismiss = jest.fn();
+  render(<QuestionDeckCard embedded onLaneDismiss={dismiss} />);
+  fireEvent.press(screen.getByTestId('questions-option-1'));
+  await press('questions-submit');
+  expect(mockActions.answerPrompt).toHaveBeenCalledTimes(1);
+  expect(dismiss).not.toHaveBeenCalled();
+});
+
+test('lane question fold reopens the same page and keeps the multi-question count', async () => {
+  const { laneQuestionCardStore } = require('../../src/components/questions/questionCardStore');
+  const { readableLanesFixture } = require('../../src/harness/readableLanesFixture');
+  const { applyWorkLanesInventory, initialPentacleStreamState } = require('pentacle-chat-core');
+  const { selectLaneCardViewModels } = require('../../src/services/workLanes');
+  const LanesOverlay = require('../../src/components/lanes/LanesOverlay').default;
+  const fixture = readableLanesFixture('full'), lane = fixture.inventory.lanes[3], show = fixture.shows[lane.lane_id];
+  laneQuestionCardStore(lane.lane_id).reset();
+  lane.lead.stream_id = SESSION_B;
+  for (const member of [...(lane.members ?? []), ...show.members]) member.open_questions = { count: 0, first_question_id: null };
+  lane.members[0].open_questions = { count: 2, first_question_id: 'q-one' };
+  show.members[0].open_questions = { count: 2, first_question_id: 'q-one' };
+  show.projection = lane;
+  mockState = baseState({ sessions: [session(SESSION_B, 'Review')], notifications: [durableQuestion(SESSION_B, 'one'), durableQuestion(SESSION_B, 'two')] });
+  const projected = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
+  mockState = { ...mockState, workLanes: projected.workLanes };
+  render(<LanesOverlay lanes={selectLaneCardViewModels(projected)} inventory={projected.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async (id: string) => fixture.shows[id])} />);
+  fireEvent.press(screen.getByTestId(`lane-row-${lane.lane_id}`)); await act(async () => { await flush(); });
+  expect(await screen.findByTestId('questions-counter')).toHaveTextContent('QUESTION 1 / 2');
+  await press('questions-skip');
+  expect(screen.getByTestId('lane-open-questions')).toHaveTextContent(/2 open questions/);
+  expect(mockActions.answerPrompt).not.toHaveBeenCalled();
+  await press('lane-open-questions');
+  expect(screen.getByTestId('questions-counter')).toHaveTextContent('QUESTION 1 / 2');
+  await press('questions-close');
+  expect(screen.getByTestId('lane-open-questions')).toHaveTextContent(/2 open questions/);
+  await press('lane-open-questions');
+  fireEvent.press(screen.getByTestId('questions-option-1')); await press('questions-submit');
+  expect(mockActions.answerPrompt).toHaveBeenCalledTimes(1);
+});
+
+test('the embedded lane question adds no horizontal separators', () => {
+  const { StyleSheet, View } = require('react-native');
+  render(<QuestionDeckCard embedded onLaneDismiss={() => {}} />);
+  const card = screen.getByTestId('question-deck-card');
+  const rules = card.findAllByType(View).filter((node: any) => {
+    const style = StyleSheet.flatten(node.props.style) ?? {};
+    return style.borderTopWidth > 0 || style.borderBottomWidth > 0;
+  });
+  expect(rules).toHaveLength(0);
+});

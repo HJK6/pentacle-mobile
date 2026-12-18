@@ -41,6 +41,8 @@ jest.mock("../../../src/services/pentacleStream", () => ({
   LANE_HISTORY_PAGE_LIMIT: 60,
   requestLaneHistory: jest.fn(),
   requestWorkLaneShow: jest.fn(),
+  requestWorkLaneUpdates: jest.fn(async () => ({ type: 'work_lanes.updates.ok', rows: [], head: 0, next: null, new_total: 0 })),
+  requestWorkLaneUpdatesSeen: jest.fn(async () => ({ type: 'work_lanes.updates.seen.ok', mark: 1, marked: 0 })),
   selectOptimisticQuestionAnswerIdentities: () => [],
 }));
 
@@ -58,23 +60,32 @@ beforeEach(() => {
   (requestWorkLaneShow as jest.Mock).mockImplementation(async (lane_id: string) => ({ lane_id, projection: null, members: [], updates: [], spec_changes: [], events: [] }));
 });
 afterEach(() => jest.restoreAllMocks());
+/** Idle and paused lanes sit behind the folded "Quiet lanes" row and parked lanes behind "Parked lanes"; open both. */
+function openFolds() {
+  for (const id of ['fold-quiet', 'fold-parked']) { const fold = screen.queryByTestId(id); if (fold) fireEvent.press(fold); }
+}
+const laneIds = () => [...screen.queryAllByTestId(/^lane-row-/), ...screen.queryAllByTestId(/^lane-fold-row-/)]
+  .map(row => String(row.props.testID).replace(/^lane-(fold-)?row-/, ''));
+
 test("renders each daemon lane in the grouped home list", async () => {
   render(<LanesRoute />);
   await act(async () => {});
-  expect(screen.getAllByTestId(/^lane-row-wl-/).map(row => row.props.testID).sort())
-    .toEqual(fixture.expected.order.map((id: string) => `lane-row-${id}`).sort());
+  // Lanes without goal classes are quiet and folded unless their activity is working; no lane is lost.
+  openFolds();
+  expect(laneIds().sort()).toEqual([...fixture.expected.order].sort());
 });
 
 test("opening a lane uses its detail and does not expose the retired chat action", async () => {
   render(<LanesRoute />);
-  fireEvent.press(screen.getByTestId('lane-row-wl-blocked-0001'));
+  openFolds();
+  fireEvent.press(screen.getByTestId('lane-fold-row-wl-blocked-0001'));
   await act(async () => {});
   expect(requestWorkLaneShow).toHaveBeenCalledWith('wl-blocked-0001', expect.any(Object));
   expect(screen.getByTestId('readable-lane')).toBeTruthy();
   expect(screen.queryByTestId('lane-zoom-open-chat')).toBeNull();
   expect(router().push).not.toHaveBeenCalled();
   fireEvent.press(screen.getByLabelText('Back'));
-  expect(screen.getByTestId('lane-row-wl-blocked-0001')).toBeTruthy();
+  expect(screen.getByTestId('lane-fold-row-wl-blocked-0001')).toBeTruthy();
 });
 
 test("close returns to the previous screen", async () => {
@@ -132,14 +143,15 @@ function parkingLane(goals: ReturnType<typeof parkingGoal>[], classes: string) {
   };
 }
 
-function setParkingFixture(full: ReturnType<typeof parkingLane>, selectedGoal?: ReturnType<typeof parkingGoal>, members: unknown[] = []) {
+function setParkingFixture(full: ReturnType<typeof parkingLane>, selectedGoal?: ReturnType<typeof parkingGoal>, members: unknown[] = [], capability = false) {
+  // A session with work_lane_updates_v1 receives parked_at on goal previews; an older session does not.
   const preview = {
     ...full,
-    goals: full.goals.slice(0, 8).map(({ parked_at, ...goal }) => goal),
+    goals: full.goals.slice(0, 8).map(({ parked_at, ...goal }) => capability && parked_at ? { ...goal, parked_at } : goal),
     goal_classes: full.goal_classes.slice(0, Math.min(full.goals.length, 8)) + '-',
   };
   mockState = applyWorkLanesInventory(
-    { ...initialPentacleStreamState, connected: true, hasHydrated: true },
+    { ...initialPentacleStreamState, connected: true, hasHydrated: true, workLaneUpdatesSupported: capability },
     { lanes: [preview] },
   );
   (requestWorkLaneShow as jest.Mock).mockImplementation(async (id: string, options: { goal_id?: string }) => {
@@ -160,34 +172,45 @@ test('the mobile lane lists all 65 goals in sent order and renders the parked go
   render(<LanesRoute />);
   await act(async () => {});
   expect(screen.queryByText(/Parked 2026-12-03/)).toBeNull();
-  fireEvent.press(screen.getByTestId('lane-row-' + fixtureLaneId));
+  openFolds();
+  fireEvent.press(screen.getByTestId('lane-fold-row-' + fixtureLaneId));
   await act(async () => {});
-  expect(screen.getAllByTestId(/^road-stop-/).map(node => node.props.testID))
-    .toEqual(goals.map(goal => 'road-stop-' + goal.goal_id));
-  expect(screen.getByTestId('stop-word-' + parked.goal_id)).toHaveTextContent('Parked ' + parkDate);
-  expect(screen.getByTestId('stop-word-' + goals[0].goal_id)).not.toHaveTextContent('Parked');
-  fireEvent.press(screen.getByTestId('goal-head-' + parked.goal_id));
+  // Open goals are grouped by state in sent order, without numbers; the parked goal sits in the folded Parked row.
+  expect(within(screen.getByTestId('lane-group-queued')).getAllByTestId(/^goal-head-/).map(node => node.props.testID))
+    .toEqual(goals.slice(0, 64).map(goal => 'goal-head-' + goal.goal_id));
+  expect(screen.queryByTestId('goal-head-' + parked.goal_id)).toBeNull();
+  expect(screen.queryAllByTestId(/^road-stop-|^road-rail-|^goal-ring-/)).toHaveLength(0);
+  fireEvent.press(screen.getByTestId('fold-parked-goals'));
+  expect(screen.getByTestId('fold-parked-goals-row-' + parked.goal_id)).toHaveTextContent(new RegExp('parked ' + parkDate));
+  fireEvent.press(screen.getByTestId('fold-parked-goals-row-' + parked.goal_id));
   await act(async () => {});
   expect(screen.getByText('Parked ' + parkDate + ' · ' + parkReason)).toBeTruthy();
   expect(screen.getByText('Review notes')).toBeTruthy();
 });
 
+const GROUP = { w: 'working', m: 'moving', q: 'queued' } as const;
 test.each([
-  ['www', [1, 2, 0], [1, 2], [1, 2]],
-  ['mw', [1, 0], [1, 0], [0, 1]],
-  ['qq', [1, 0], [1], []],
-  ['q', [0], [0], []],
-])('mobile activity picks retain their grouping for goal classes %s', async (classes, ranks, home, leads) => {
+  ['www', [1, 2, 0], [1, 2]],
+  ['mw', [1, 0], [1]],
+  ['qq', [1, 0], null],
+  ['q', [0], null],
+])('mobile lead goals and goal groups for goal classes %s', async (classes, ranks, home) => {
   const goals = ranks.map((rank, index) => parkingGoal(rank, classes[index], rank === 0));
-  setParkingFixture(parkingLane(goals, classes));
+  setParkingFixture(parkingLane(goals, classes), undefined, [], true);
   render(<LanesRoute />);
   await act(async () => {});
-  expect(screen.getAllByTestId(/^lane-goal-line-/).map(node => node.props.testID))
+  // A card's lead goals are the first two previews that are neither finished nor parked; a quiet lane has no card.
+  if (home) expect(screen.getAllByTestId(/^lane-goal-line-/).map(node => node.props.testID))
     .toEqual(home.map(rank => 'lane-goal-line-' + fixtureLaneId + '-' + fixtureGoalId(rank)));
-  fireEvent.press(screen.getByTestId('lane-row-' + fixtureLaneId));
+  else expect(screen.queryAllByTestId(/^lane-goal-line-/)).toHaveLength(0);
+  expect(requestWorkLaneShow).not.toHaveBeenCalled();
+  if (home) fireEvent.press(screen.getByTestId('lane-row-' + fixtureLaneId));
+  else { openFolds(); fireEvent.press(screen.getByTestId('lane-fold-row-' + fixtureLaneId)); }
   await act(async () => {});
   for (const goal of goals) {
-    const expanded = within(screen.getByTestId('road-stop-' + goal.goal_id)).queryByText('0/1') !== null;
-    expect(expanded).toBe(leads.includes(goal.rank));
+    const cls = GROUP[classes[ranks.indexOf(goal.rank)] as keyof typeof GROUP];
+    if (goal.rank === 0) expect(screen.queryByTestId('goal-head-' + goal.goal_id)).toBeNull();
+    else expect(within(screen.getByTestId('lane-group-' + cls)).getByTestId('goal-head-' + goal.goal_id)).toBeTruthy();
   }
+  expect(screen.getByTestId('fold-parked-goals')).toHaveTextContent(/Parked/);
 });

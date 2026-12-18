@@ -27,8 +27,8 @@ export function laneSegments(lane: WorkLane): Segments | null {
   if (!lane.goal_counts) return null;
   const [moving, blocked, queued, done] = lane.goal_counts, unplaced = lane.goal_classes?.slice(-1);
   const less = (letters: string) => unplaced && unplaced !== '-' && letters.includes(unplaced) ? 1 : 0;
-  const counts = { done: done - less('d'), moving: moving - less('wm'), blocked: blocked - less('b') };
-  return { ...counts, total: counts.done + counts.moving + counts.blocked + queued - less('q') + (lane.goal_waiting ?? 0) - less('x') };
+  const n = (count: number) => Math.max(0, count), counts = { done: n(done - less('d')), moving: n(moving - less('wm')), blocked: n(blocked - less('b')) };
+  return { ...counts, total: counts.done + counts.moving + counts.blocked + n(queued - less('q')) + n((lane.goal_waiting ?? 0) - less('x')) };
 }
 
 const left = (hours: number, plus: boolean) => `${hours < 1 ? '<1' : `~${Math.round(hours)}`}h${plus ? '+' : ''} left`;
