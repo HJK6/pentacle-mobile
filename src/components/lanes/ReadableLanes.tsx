@@ -174,7 +174,8 @@ function LaneCard({ model, cls, classWord, feed, onOpen }: { model: LaneCardView
       </View>
       <Text testID={`lane-line-${lane.lane_id}`} style={{ ...body, fontSize: 15.5, lineHeight: 19, marginTop: 2 }}>{lane.latest_update?.text ?? laneDisplayWord(lane)}</Text>
       {segments ? <Meter testID={`lane-meter-${lane.lane_id}`} segments={segments} unit="goals" hours={laneHours(lane)} /> : null}
-      {lead.map(stop => { const blocked = stop.goalClass === 'blocked', hours = goalHours(stop.goal)?.replace(/ left$/, ''), day = goalDay(stop); // the card's short form: "~6h · Today"
+      {lead.map(stop => { const blocked = stop.goalClass === 'blocked', left = goalHours(stop.goal), day = goalDay(stop);
+        const hours = left?.endsWith(' left') ? left.slice(0, -5) : left; // the card's short form: "~6h · Today"
         return <View key={goalKey(stop.goal.goal_id)} testID={`lane-goal-line-${lane.lane_id}-${goalKey(stop.goal.goal_id)}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 7 }}>
           <ItemMark kind={GOAL_MARK[stop.goalClass]} />
           <Text numberOfLines={1} style={{ ...body, fontSize: 15.5, flex: 1, color: stop.goalClass === 'working' ? p.text : p.dim }}>{stop.goal.title}</Text>

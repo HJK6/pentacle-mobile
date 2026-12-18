@@ -1166,7 +1166,7 @@ export const FIXTURES: Record<string, HarnessFixture> = {
     const f = laneUpdatesFixture(Date.now(), { question: !quiet }), rows = quiet ? f.rows.map(row => ({ ...row, seen_mark: row.seen_mark ?? 1 })) : f.rows;
     const { type: _type, ...inventory } = laneFeedDaemon(rows, f.inventory).inventory();
     // The assistant's session names the header; the open question is the one the Pentacle lane's member points at.
-    const { sessions, hosts, notifications: [asked] } = questionsEmbeddedFixture().snapshot;
+    const { sessions, hosts, notifications } = questionsEmbeddedFixture().snapshot, asked = notifications?.[0];
     const question = { ...asked!, notification_id: 'fixture-question', answer_to_stream_id: 'hosta:fixture-lead', title: 'Pentacle',
       body: 'Retire “Close out shipped work”? It names a kind of work, so it can never finish. Each of its seven open items belongs to another goal.',
       question: { ...asked!.question!, question_id: 'fixture-question', producer_stream_id: 'hosta:fixture-lead',
