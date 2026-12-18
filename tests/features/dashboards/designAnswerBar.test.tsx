@@ -216,6 +216,16 @@ describe('U3 answers', () => {
     expect(screen.queryByTestId('design-answer-feedback')).toBeNull();
     await act(async () => { finish(); await flush(); });
   });
+  it('a second tap before the bar re-renders sends nothing more', async () => {
+    let finish!: () => void;
+    harness.actions.answerPrompt.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+    openDesign();
+    await settle();
+    const approve = screen.getByTestId('design-answer-approve');
+    await act(async () => { fireEvent.press(approve); fireEvent.press(approve); await flush(); });
+    expect(harness.actions.answerPrompt).toHaveBeenCalledTimes(1);
+    await act(async () => { finish(); await flush(); });
+  });
   it('a queued answer shows the queued line', async () => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
     openDesign();

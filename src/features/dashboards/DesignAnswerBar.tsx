@@ -63,6 +63,8 @@ export default function DesignAnswerBar({ reviewKey, goBack, dictation }: {
   const [recording, setRecording] = useState(false);
   const finish = useRef<(() => Promise<void>) | null>(null);
   const sendOne = useAnswerSend();
+  // One send at a time, also for a second tap before the bar has re-rendered.
+  const busy = useRef(false);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
 
@@ -84,7 +86,8 @@ export default function DesignAnswerBar({ reviewKey, goBack, dictation }: {
   const changed = boardChangedSinceAsked(entry, board);
 
   const send = async (answer: MobileQuestionAnswer, kind: 'approve' | 'feedback') => {
-    if (sent) return;
+    if (busy.current) return;
+    busy.current = true;
     const at = entry;
     setPinned(at);
     setError('');
@@ -98,6 +101,7 @@ export default function DesignAnswerBar({ reviewKey, goBack, dictation }: {
         else { setSent(null); setPinned(null); setError(report.message); }
       },
     });
+    busy.current = false;
     // Left during the hold: nothing more to do, and no second navigation.
     if (!alive.current || result.sent.length === 0) return;
     noteDesignAnswer(at.key);
