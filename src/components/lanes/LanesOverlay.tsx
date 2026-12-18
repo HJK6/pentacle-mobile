@@ -3,6 +3,7 @@ import type { WorkLanesInventory } from 'pentacle-chat-core';
 import type { LaneCardViewModel, LaneUpdateEntry } from '../../services/workLanes';
 import type { ReadWorkLaneShow } from './useWorkLaneShow';
 import ReadableLanes from './ReadableLanes';
+import type { ReadLaneUpdates, MarkLaneUpdates } from "./useLaneUpdates";
 
 export default function LanesOverlay(props: {
   lanes: LaneCardViewModel[];
@@ -17,6 +18,9 @@ export default function LanesOverlay(props: {
   readShow?: ReadWorkLaneShow;
   listVariant?: 'current' | 'bars' | 'compact';
   active?: boolean;
+  feedSupported?: boolean;
+  readUpdates?: ReadLaneUpdates;
+  markUpdates?: MarkLaneUpdates;
 }) {
   return <ReadableLanes {...props} />;
 }

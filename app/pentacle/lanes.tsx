@@ -9,7 +9,7 @@ import Starfield from '../../src/components/Starfield';
 import VoiceRecordingOverlay from '../../src/components/voice/VoiceRecordingOverlay';
 import LanesOverlay from '../../src/components/lanes/LanesOverlay';
 import { selectAssistantIdentity } from '../../src/services/assistantIdentity';
-import { usePentacleStreamSelectorWhen } from '../../src/services/pentacleStream';
+import { requestWorkLaneUpdates, requestWorkLaneUpdatesSeen, usePentacleStreamSelectorWhen } from '../../src/services/pentacleStream';
 import { selectLaneCardViewModels, selectLaneUpdates } from '../../src/services/workLanes';
 
 export default function LanesRoute() {
@@ -30,7 +30,9 @@ export default function LanesRoute() {
   const close = useCallback(() => router.back(), [router]);
   return <View style={styles.root}>
     <Starfield />
-    <LanesOverlay active={isFocused} lanes={lanes} inventory={state.workLanes} assistantName={identity.name} connected={state.connected} updates={updates}
+    <LanesOverlay active={isFocused} lanes={lanes} inventory={state.workLanes} assistantName={identity.name} connected={state.connected} updates={updates} feedSupported={state.workLaneUpdatesSupported === true}
+      readUpdates={process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' ? require('../../src/harness/workLaneUpdates').readScreenshotLaneUpdates : requestWorkLaneUpdates}
+      markUpdates={process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' ? require('../../src/harness/workLaneUpdates').markScreenshotLaneUpdates : requestWorkLaneUpdatesSeen}
       readShow={process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' ? require('../../src/harness/workLaneShows').readScreenshotWorkLaneShow : undefined}
       top={Math.max(insets.top, TOP_INSET)} bottom={Math.max(insets.bottom, 18)} onChat={() => {}} onClose={close} />
     <VoiceRecordingOverlay visible={isFocused} priority={1} hostName="lanes" />
