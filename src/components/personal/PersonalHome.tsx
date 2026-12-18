@@ -1,6 +1,7 @@
 // README § 7 Personal tab (`PersonalHome`): TO-DO (critical items across lists), TODAY, UPCOMING.
 import React, { useMemo, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
+import PhoneAlarms from '../PhoneAlarms';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts } from '../../../constants/Colors';
@@ -74,7 +75,7 @@ export default function PersonalHome() {
 
   return (
     <View style={base.screen}>
-      <TabHeader top={insets.top} sub={snapshot ? personalHeaderLabel(snapshot.today) : undefined} title="Personal" />
+      <TabHeader top={insets.top} sub={snapshot ? personalHeaderLabel(snapshot.today) : undefined} title="Personal" right={<PhoneAlarms />} />
       <ScrollView
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={P.green} />}
