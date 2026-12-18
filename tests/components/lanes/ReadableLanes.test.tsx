@@ -25,6 +25,20 @@ function setup(variant: 'full' | 'sparse' | 'old' | 'dot' = 'full', fixture = re
   const view = render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={readShow} />);
   return { ...view, readShow };
 }
+/** Quiet (idle or paused) lanes sit behind the "Quiet lanes" fold and parked lanes behind "Parked lanes"; cards are only busy lanes. */
+function openLaneRow(view: ReturnType<typeof render>, laneId: string) {
+  if (!view.queryByTestId(`lane-row-${laneId}`)) for (const fold of ['fold-quiet', 'fold-parked']) {
+    if (view.queryByTestId(`lane-fold-row-${laneId}`)) break;
+    const button = view.queryByTestId(fold);
+    if (button && button.props.accessibilityState?.expanded !== true) fireEvent.press(button);
+  }
+  fireEvent.press(view.queryByTestId(`lane-row-${laneId}`) ?? view.getByTestId(`lane-fold-row-${laneId}`));
+}
+/** A goal screen shows the first rows of each item group; "Show N more" opens the rest in place. */
+function revealItem(view: ReturnType<typeof render>, id: string) {
+  for (const more of view.queryAllByTestId(/^goal-.*-more$/)) { if (view.queryByTestId(`spec-row-${id}`)) break; fireEvent.press(more); }
+  return view.getByTestId(`spec-row-${id}`);
+}
 test('the home hub label stays a complete word before the assistant name loads', () => {
   const fixture = readableLanesFixture('full');
   const state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
@@ -128,7 +142,8 @@ test('full fixture renders blocked facts and recent entries while ordinary specs
   const view = setup();
   fireEvent.press(view.getByTestId('lane-row-sample-lane-4'));
   await act(async () => {});
-  expect(view.getByTestId('lane-road')).toBeTruthy();
+  expect(view.getByTestId('readable-lane')).toBeTruthy();
+  expect(view.queryByTestId('lane-road')).toBeNull();
   fireEvent.press(view.getByTestId('goal-head-g_sample_3_0'));
   await act(async () => {});
   const row = view.getByTestId('spec-row-spec_sample__flow_2');
@@ -200,7 +215,7 @@ async function openDotItem(view: ReturnType<typeof render>, id = 'spec_sample__f
   fireEvent.press(view.getByTestId('goal-head-g_sample_3_0'));
   await act(async () => {});
   if (id === 'spec_sample__flow_1') expect(view.getByTestId('item-mark-spec_sample__flow_1-working')).toBeTruthy();
-  fireEvent.press(view.getByTestId(`spec-row-${id}`));
+  fireEvent.press(revealItem(view, id));
 }
 
 test('waiting word precedes card and header ages, and Dot-only work joins Working now', async () => {
@@ -250,17 +265,18 @@ test('a working Dot entry counts as one more agent on the item and its row is dr
   }
 });
 
-test('queued backlog small row shows only its waiting sentence; ordinary Later and Done rows stay terse', async () => {
+test('queued backlog row shows its waiting sentence, a not-started row keeps its line as in the originals, and Done rows stay terse', async () => {
   const view = setup('dot');
   fireEvent.press(view.getByTestId('lane-row-sample-lane-4'));
   await act(async () => {});
   fireEvent.press(view.getByTestId('goal-head-g_sample_3_0'));
   await act(async () => {});
-  expect(within(view.getByTestId('spec-row-spec_sample__flow_9')).getByText('Waiting for Dot')).toBeTruthy();
+  expect(within(revealItem(view, 'spec_sample__flow_9')).getByText('Waiting for Dot')).toBeTruthy();
   expect(view.getByTestId('item-mark-spec_sample__flow_9-later')).toBeTruthy();
-  expect(within(view.getByTestId('spec-row-spec_sample__flow_10')).queryByText('The screen is ready for review.')).toBeNull();
-  fireEvent.press(view.getByTestId('goal-done-open'));
-  expect(within(view.getByTestId('spec-row-spec_sample__flow_16')).queryByText('The screen is ready for review.')).toBeNull();
+  expect(within(revealItem(view, 'spec_sample__flow_10')).getByText('The screen is ready for review.')).toBeTruthy();
+  // Done rows show the date and hours taken, never a sentence; the first three show, the rest open in place.
+  expect(view.queryByTestId('goal-done-open')).toBeNull();
+  expect(within(revealItem(view, 'spec_sample__flow_16')).queryByText('The screen is ready for review.')).toBeNull();
 });
 
 test.each(['older', 'equal', 'newer', 'missing'] as const)('Latest visibility compares %s progress against the event', async relation => {
@@ -366,8 +382,9 @@ test.each(laneStates.flatMap(lane =>
     show.projection = { ...lane, state: laneState, members_total: 1 };
     const state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
     const view = render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async () => show)} />);
-    if (parked) fireEvent.press(view.getByTestId('parked-button'));
-    fireEvent.press(view.getByTestId(`${parked ? 'parked-lane' : 'lane-row'}-${lane.lane_id}`));
+    // Parked and paused lanes are reached through their folded rows; there is no Parked screen.
+    expect(view.queryByTestId('parked-button')).toBeNull();
+    openLaneRow(view, lane.lane_id);
     await act(async () => {});
     const top = within(view.getByTestId('lanes-layer-top'));
     expect(top.getByText(new RegExp(`^${laneWord} ·`))).toBeTruthy();
@@ -378,10 +395,10 @@ test.each(laneStates.flatMap(lane =>
       expect(view.queryByTestId(rowId)).toBeNull();
       return;
     }
-    if (status === 'completed' && !led) fireEvent.press(view.getByTestId('goal-done-open'));
-    const row = view.getByTestId(rowId);
+    const row = revealItem(view, 'spec_sample__flow_1');
     const expected = led ? 'In progress' : word;
-    expect(within(row).getByText(expected)).toBeTruthy();
+    // Goal-screen rows carry no stage word; the stage is the item screen's chip.
+    expect(within(row).queryByTestId(`spec-stage-spec_sample__flow_1`)).toBeNull();
     fireEvent.press(row);
     const detail = within(view.getByTestId('readable-spec'));
     expect(detail.getByText(expected)).toBeTruthy();
@@ -394,30 +411,49 @@ test.each(laneStates.flatMap(lane =>
 
 test.each([
   ['active', null, 'In progress'], ['paused', null, 'Paused'], ['blocked', null, 'Blocked'],
-] as const)('lane row displays stored state %s without lead-health words', (stateName, parked, expected) => {
+] as const)('lane row displays stored state %s without lead-health words', async (stateName, parked, expected) => {
   const fixture = readableLanesFixture();
   const lane = fixture.inventory.lanes.find(l => l.lane_id === 'sample-lane-4')!;
   Object.assign(lane, { state: stateName, parked, lead: null, state_reason: 'lead_lost' });
   const state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
   const view = render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async () => fixture.shows['sample-lane-4'])} />);
-  const row = within(view.getByTestId('lane-row-sample-lane-4'));
-  expect(row.getByText(expected)).toBeTruthy();
-  expect(row.queryByText(/lead lost|lead offline|recovering|no lead/i)).toBeNull();
+  // A busy lane's card line falls back to its stored state while it has no update; a paused lane is a quiet folded row.
+  if (stateName === 'paused') {
+    expect(view.queryByTestId('lane-row-sample-lane-4')).toBeNull();
+    fireEvent.press(view.getByTestId('fold-quiet'));
+    expect(within(view.getByTestId('lane-fold-row-sample-lane-4')).queryByText(/lead lost|lead offline|recovering|no lead/i)).toBeNull();
+  } else {
+    const row = within(view.getByTestId('lane-row-sample-lane-4'));
+    expect(row.getByTestId('lane-line-sample-lane-4')).toHaveTextContent(expected);
+    expect(row.queryByText(/lead lost|lead offline|recovering|no lead/i)).toBeNull();
+  }
+  openLaneRow(view, 'sample-lane-4');
+  await act(async () => {});
+  expect(view.getByTestId('readable-header-sub')).toHaveTextContent(new RegExp(`^${expected}`));
+  expect(view.getByTestId('readable-header-sub')).not.toHaveTextContent(/lead lost|lead offline|recovering|no lead/i);
 });
 
 test('parked lane row names its stored state', async () => {
   const fixture = readableLanesFixture();
-  Object.assign(fixture.inventory.lanes[3], { state: 'paused', parked: { at: '2026-01-01', reason: 'Later' } });
+  Object.assign(fixture.inventory.lanes[3], { state: 'paused', parked: { at: '2026-01-01T12:00:00Z', reason: 'Later' } });
   const state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
   const view = render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async () => fixture.shows['sample-lane-4'])} />);
-  fireEvent.press(view.getByTestId('parked-button'));
-  const row = view.getAllByTestId(/^parked-lane-/)[0];
-  expect(within(row).getByText('Parked')).toBeTruthy();
+  expect(view.queryByTestId('parked-button')).toBeNull();
+  expect(view.getByTestId('fold-parked')).toHaveTextContent(/Parked lanes/);
+  fireEvent.press(view.getByTestId('fold-parked'));
+  const row = view.getAllByTestId(/^lane-fold-row-/).find(node => node.props.testID === `lane-fold-row-${fixture.inventory.lanes[3].lane_id}`)!;
+  expect(row).toHaveTextContent(/Jan 1/);
+  fireEvent.press(row);
+  await act(async () => {});
+  expect(view.getByTestId('readable-header-sub')).toHaveTextContent(/^Parked/);
 });
 
-test('question badge names waiting on you', () => {
+test('a lane with an open question carries a static mark on its card and home shows no question card', () => {
   const view = setup();
-  expect(within(view.getByTestId('lane-row-sample-lane-4')).getByText('Waiting on you')).toBeTruthy();
+  const row = within(view.getByTestId('lane-row-sample-lane-4'));
+  expect(row.getByTestId('lane-question-sample-lane-4')).toHaveTextContent('?');
+  expect(view.queryByTestId('lane-question-button-sample-lane-4')).toBeNull();
+  expect(view.queryByTestId('lane-question')).toBeNull();
 });
 
 test('a seat-only inventory change refreshes an open item', async () => {
@@ -458,17 +494,18 @@ test('finished goals start folded, open for inspection and can be hidden again',
   const view = setup('full', fixture);
   fireEvent.press(view.getByTestId('lane-row-sample-lane-4'));
   await act(async () => {});
-  const finished = 'goal-head-g_sample_3_3';
+  const finished = 'goal-head-g_sample_3_3'; // a finished goal has no row among the open groups
   expect(view.getByTestId('goal-head-g_sample_3_4')).toBeTruthy();
   expect(view.queryByTestId(finished)).toBeNull();
-  fireEvent.press(view.getByText('Finished goals · 1'));
-  fireEvent.press(view.getByTestId(finished));
+  expect(view.getByTestId('fold-finished-goals')).toHaveTextContent(/Finished.*1/);
+  fireEvent.press(view.getByTestId('fold-finished-goals'));
+  fireEvent.press(view.getByTestId('fold-finished-goals-row-g_sample_3_3'));
   await act(async () => {});
   expect(view.getByTestId('readable-goal')).toBeTruthy();
   fireEvent.press(view.getByLabelText('Back'));
-  expect(view.getByTestId(finished)).toBeTruthy();
-  fireEvent.press(view.getByText('Finished goals · 1'));
-  expect(view.queryByTestId(finished)).toBeNull();
+  expect(view.getByTestId('fold-finished-goals-row-g_sample_3_3')).toBeTruthy();
+  fireEvent.press(view.getByTestId('fold-finished-goals'));
+  expect(view.queryByTestId('fold-finished-goals-row-g_sample_3_3')).toBeNull();
 });
 /** The item's stage chip: the one bordered text with exactly this word on the item screen. */
 const stageChip = (view: ReturnType<typeof render>, word: string) => {

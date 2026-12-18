@@ -63,7 +63,7 @@ function Node({ node, point, size, labelOpacity }: { node: ConstellationNode; po
           <Text accessible={false} numberOfLines={1} style={{ maxWidth: width, color: p.text, backgroundColor: p.ink, paddingHorizontal: 5, borderRadius: 4,
             fontFamily: Fonts.rajdhani.bold, fontSize: 14, lineHeight: 16 }}>{node.title}</Text>
           {node.state ? <Text accessible={false} numberOfLines={1} style={{ ...mono, maxWidth: width, color: node.kind === 'working' ? p.green : p.muted, backgroundColor: p.ink,
-            paddingHorizontal: 5, borderRadius: 4, fontSize: 9, lineHeight: 13 }}>{node.state}</Text> : null}
+            paddingHorizontal: 5, borderRadius: 4, fontSize: 9, lineHeight: 13, letterSpacing: 1, textTransform: 'uppercase' }}>{node.state}</Text> : null}
         </View>
       </Label>
     </View>
@@ -87,7 +87,7 @@ function RingedNode({ node, point, outer, labelOpacity }: { node: ConstellationN
         <Text accessible={false} numberOfLines={outer ? OUTER.lines : undefined} style={{ maxWidth: width, textAlign: "center", color: quiet ? p.muted : p.text,
           backgroundColor: p.ink, paddingHorizontal: outer ? 4 : 5, borderRadius: 4, fontFamily: Fonts.rajdhani.bold, fontSize: outer ? 12 : 13, lineHeight: outer ? OUTER.lh : INNER.lh }}>{node.title}</Text>
         {!outer && node.state ? <Text accessible={false} numberOfLines={1} style={{ ...mono, maxWidth: width, color: node.kind === 'working' ? p.green : p.muted, backgroundColor: p.ink,
-          paddingHorizontal: 5, borderRadius: 4, fontSize: 9, lineHeight: INNER.mono }}>{node.state}</Text> : null}
+          paddingHorizontal: 5, borderRadius: 4, fontSize: 9, lineHeight: INNER.mono, letterSpacing: 1, textTransform: 'uppercase' }}>{node.state}</Text> : null}
       </Label>
     </View>
   );

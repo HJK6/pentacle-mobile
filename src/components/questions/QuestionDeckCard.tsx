@@ -77,7 +77,7 @@ function initialPageKey(deck: readonly QuestionDeckEntry[], notificationId?: str
 
 // P4 Questions overlay (README §5 / AssistantQuestionsOverlay): one pending question per page over
 // every open durable question (the assistant and sessions), with partial submit.
-type CardProps = { notificationId?: string; item?: number; navigation?: RemovalGuardNavigation; embedded?: boolean; laneId?: string; laneStreams?: string[]; laneQuestionIds?: string[] };
+type CardProps = { notificationId?: string; item?: number; navigation?: RemovalGuardNavigation; embedded?: boolean; laneId?: string; laneStreams?: string[]; laneQuestionIds?: string[]; onLaneDismiss?(): void };
 const useNoAnswerVoice = (): ReturnType<typeof useVoiceAnswers> => ({
   available: false, phase: 'idle', recording: false, confirming: false, finishing: false,
   progress: { k: 0, n: 0 }, pageState: () => null,
@@ -94,7 +94,7 @@ export default function QuestionDeckCard(props: CardProps) {
 }
 function EmbeddedDeck(props: CardProps) { return <DeckContent {...props} useAnswerVoice={useNoAnswerVoice} />; }
 function OverlayDeck(props: CardProps) { return <DeckContent {...props} useAnswerVoice={useVoiceAnswers} />; }
-function DeckContent({ notificationId, item, navigation, embedded = false, laneId, laneStreams, laneQuestionIds, useAnswerVoice }: CardProps & { useAnswerVoice: typeof useVoiceAnswers }) {
+function DeckContent({ notificationId, item, navigation, embedded = false, laneId, laneStreams, laneQuestionIds, onLaneDismiss, useAnswerVoice }: CardProps & { useAnswerVoice: typeof useVoiceAnswers }) {
   const cardStore = laneId ? laneQuestionCardStore(laneId) : questionCardStore;
   const visibility = useQuestionCardVisibility(cardStore);
   const router = useRouter();
@@ -255,6 +255,8 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   const isLast = index === total - 1;
 
   const close = () => embedded ? cardStore.hide() : router.back();
+  const dismiss = () => { close(); onLaneDismiss?.(); };
+  const skip = () => { if (onLaneDismiss) dismiss(); else void submit(true); };
   const seeChat = (streamId: string) => performChatOpenNavigation(streamId, router);
   // P6 voice answers (docs/QUESTIONS_OVERLAY.md § Voice answers): one take across the durable
   // pages. Done and a confirmed discard both leave the overlay; neither answers anything.
@@ -453,7 +455,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
       testID="questions-close"
       accessibilityRole="button"
       accessibilityLabel="Close questions"
-      onPress={voice.recording ? voice.requestDiscard : close}
+      onPress={voice.recording ? voice.requestDiscard : dismiss}
       style={styles.closeButton}
     >
       <Text style={styles.closeText}>×</Text>
@@ -466,7 +468,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
     return (
       <View testID={embedded ? "question-deck-card" : "questions-overlay"} accessibilityViewIsModal={!embedded} style={[styles.root, embedded && styles.card]}>
         {embedded ? null : <Starfield />}
-        <View style={[styles.header, { paddingTop: topPad, borderBottomColor: Tokens.palette.line }]}>
+        <View style={[styles.header, { paddingTop: topPad, borderBottomColor: Tokens.palette.line }, onLaneDismiss && { borderBottomWidth: 0 }]}>
           <View style={styles.headerCopy}><View style={styles.titleRow}><Text numberOfLines={1} style={styles.subtitle}>Questions</Text><View testID="questions-header-accessory" style={styles.accessory}>{voiceAccessory}</View></View></View>
           {closeButton}
         </View>
@@ -501,7 +503,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   return (
     <Animated.View testID={embedded ? "question-deck-card" : "questions-overlay"} accessibilityViewIsModal={!embedded} style={[styles.root, embedded && styles.card, embedded && { borderColor: `${accent}88` }]}>
       {embedded ? null : <Starfield />}
-      <View style={[styles.header, { paddingTop: topPad, borderBottomColor: `${accent}33` }]}>
+      <View style={[styles.header, { paddingTop: topPad, borderBottomColor: `${accent}33` }, onLaneDismiss && { borderBottomWidth: 0 }]}>
         <QuestionSourceMark streamId={current.streamId} isAssistant={current.isAssistant} assistantSigil={assistant.sigilKind} machineName={current.machineName} accent={accent} size={32} />
         <View style={styles.headerCopy}>
           <View style={styles.titleRow}>
@@ -597,7 +599,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
           <Text testID="questions-toast" style={styles.toast}>{toast}</Text>
         </View>
       ) : null}
-      <View ref={footerRef} onLayout={measureFooter} style={[styles.footer, { borderTopColor: `${accent}22`, paddingBottom: embedded ? 14 : 26 + insets.bottom }]}>
+      <View ref={footerRef} onLayout={measureFooter} style={[styles.footer, { borderTopColor: `${accent}22`, paddingBottom: embedded ? 14 : 26 + insets.bottom }, onLaneDismiss && { borderTopWidth: 0 }]}>
         {voiceBar}
         {typedCard && total === 1 ? null : <DeckDots entries={deck} activeIndex={index} answered={answeredKeys} onChange={(next) => setPageKey(deck[next]?.key ?? null)} />}
         {typedCard ? (
@@ -628,7 +630,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
               sending={sending || laterBusy || secretSaving}
               answered={reviewAnswered?.key === current.key}
               canSkip={!!current.questionId && !current.locked && current.action.kind === 'durable'}
-              onSkip={() => { if (currentSecret) secret.forget(); void submit(true); }}
+              onSkip={() => { if (currentSecret) secret.forget(); skip(); }}
               onSend={(answer, kind) => { void sendTyped(answer, kind); }}
               onChange={(draft) => flow.setDraft(current.key, draft)}
               secret={currentSecret ? {
@@ -651,7 +653,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
                 offerOwnTime={!secretQuestion} /> : null}
             {current?.questionId && current.action.kind === 'durable' && !current.locked ? <Pressable
               testID="questions-skip" accessibilityRole="button" accessibilityState={{ disabled: sending }} disabled={sending}
-              onPress={() => { void submit(true); }} style={[styles.navButton, { borderColor: `${accent}55` }]}>
+              onPress={skip} style={[styles.navButton, { borderColor: `${accent}55` }]}>
               <Text style={[styles.navText, { color: accent }]}>Skip</Text>
             </Pressable> : null}
             {index > 0 ? (

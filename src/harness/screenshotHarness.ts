@@ -18,6 +18,7 @@ import { DEFAULT_FIXTURE, getFixture, STREAMING_SELECTION_APPEND, STREAMING_SELE
 import { logTelemetry, teeTelemetrySink } from 'pentacle-chat-core';
 import { MOBILE_TELEMETRY_EVENTS } from '../services/mobileTelemetryEvents';
 import { seedScreenshotWorkLaneShows } from './workLaneShows';
+import { seedScreenshotLaneUpdates } from './workLaneUpdates';
 import { seedDashboardRenderFixture } from './dashboardRenderFixture';
 import { harnessSeedReports } from "../services/pentacleAssets";
 import { seedQuestionPicture } from "../components/questions/typed/useQuestionPicture";
@@ -62,6 +63,7 @@ export function installScreenshotHarness() {
   harnessSeedSnapshot(defaultFixture.snapshot, defaultFixture.opts);
   if (defaultFixtureKey === 'session:text_selection') installSelectionAppend(defaultFixture);
   seedScreenshotWorkLaneShows(defaultFixture.workLaneShows);
+  seedScreenshotLaneUpdates(defaultFixture.laneUpdates);
   seedDashboardRenderFixture(defaultFixture.dashboard);
   seedTypedQuestionFixture(defaultFixture);
   harnessSeedReports(
@@ -87,6 +89,7 @@ export function installScreenshotHarness() {
       }
       harnessSeedSnapshot(fixture.snapshot, fixture.opts);
       seedScreenshotWorkLaneShows(fixture.workLaneShows);
+      seedScreenshotLaneUpdates(fixture.laneUpdates);
       seedDashboardRenderFixture(fixture.dashboard);
       seedTypedQuestionFixture(fixture);
       harnessSeedReports(

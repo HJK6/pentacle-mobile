@@ -158,6 +158,8 @@ async function checkDot(page) {
   await back(page);
   await open(page, 'lane-row-sample-lane-4', 'readable-lane');
   await open(page, 'goal-head-g_sample_3_0', 'readable-goal');
+  // The queued row sits past the first six of Up next.
+  if (await page.locator(tid('goal-next-more')).count()) await page.locator(tid('goal-next-more')).click();
   const queued = page.locator(tid('spec-row-spec_sample__flow_9'));
   await queued.getByText('Waiting for Dot', { exact: true }).waitFor();
   await queued.scrollIntoViewIfNeeded();
@@ -210,7 +212,7 @@ async function run() {
         await page.locator(tid('lanes-map-project-p-j3')).click();
         assert.equal(await page.locator(tid('lanes-map-open')).getAttribute('aria-label'), 'Open project: p-j3');
         await shot(page, 'projects-open-outer');
-        await page.locator(tid('readable-section-in-progress')).evaluate(node => node.scrollIntoView({block:'start'}));
+        await page.locator(tid('readable-group-in-progress')).evaluate(node => node.scrollIntoView({block:'start'}));
         await shot(page, 'projects-list');
         await open(page, 'lane-row-road-lane-map_real-2', 'readable-lane');
         await shot(page, 'projects-lane');
@@ -243,15 +245,12 @@ async function run() {
       await back(page);
       await seed(page, 'roadmap_views');
       await shot(page, 'home');
-      await page.locator(tid('readable-section-working-now')).evaluate(node => node.scrollIntoView());
+      await page.locator(tid('readable-group-working-now')).evaluate(node => node.scrollIntoView());
       await shot(page, 'home-list');
-      await page.locator(tid(`lane-question-button-${lane(2)}`)).click();
-      await page.locator(tid(`lane-question-expanded-${lane(2)}`)).waitFor();
-      await page.locator(tid(`lane-row-${lane(2)}`)).evaluate(node => node.scrollIntoView());
-      await shot(page, 'home-question-expanded');
-      await page.locator(tid(`lane-question-button-${lane(2)}`)).click();
-      await page.locator(tid('readable-section-idle')).evaluate(node => node.scrollIntoView());
+      await page.locator(tid('fold-quiet')).click();
+      await page.locator(tid('fold-quiet-rows')).evaluate(node => node.scrollIntoView());
       await shot(page, 'home-quiet');
+      await page.locator(tid('fold-quiet')).click();
       await open(page, `lane-row-${lane(1)}`, 'readable-lane');
       await shot(page, 'lane');
       await page.locator(tid('goal-head-g_road_views_1_5')).evaluate(node => node.scrollIntoView());
@@ -259,8 +258,8 @@ async function run() {
       await open(page, 'goal-head-g_road_views_1_3', 'readable-goal');
       await shot(page, 'goal');
       await checkLabel(page, 'goal-bar-label', width);
-      await page.locator(tid('goal-done-open')).click();
-      await page.locator(tid('readable-section-later')).evaluate(node => node.scrollIntoView());
+      if (await page.locator(tid('goal-done-more')).count()) await page.locator(tid('goal-done-more')).click();
+      await page.evaluate(() => { for (const node of document.querySelectorAll('[data-testid="lanes-layer-top"] [data-testid="readable-goal"]')) node.scrollIntoView({ block: 'end' }); });
       await shot(page, 'goal-later-done');
       await open(page, 'spec-row-spec_road__views_1_17', 'readable-spec');
       await shot(page, 'item-done');
@@ -276,11 +275,12 @@ async function run() {
       await open(page, `lane-row-${lane(2)}`, 'readable-lane');
       await shot(page, 'lane-question');
       await back(page);
-      await open(page, 'parked-button', 'readable-parked');
+      await page.locator(tid('fold-parked')).click();
+      await page.locator(tid('fold-parked-rows')).evaluate(node => node.scrollIntoView());
       await shot(page, 'parked');
-      await open(page, `parked-lane-${lane(21)}`, 'readable-lane');
+      await open(page, `lane-fold-row-${lane(21)}`, 'readable-lane');
       await shot(page, 'lane-parked');
-      await back(page); await back(page);
+      await back(page);
       for (const [variant, laneId] of [['roadmap_overflow', 'road-lane-overflow-1'], ['roadmap_loose', 'road-lane-loose-1'], ['roadmap_loose_done', 'road-lane-loose_done-1'], ['roadmap_no_classes', 'road-lane-no_classes-1']]) {
         await seed(page, variant);
         await shot(page, `${variant}-home`);

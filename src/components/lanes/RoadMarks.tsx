@@ -33,6 +33,17 @@ export type RingTone = 'now' | GoalPosition | 'done';
 export const ringTone = (goalClass: GoalClass, position: GoalPosition | null): RingTone =>
   goalClass === 'done' ? 'done' : goalClass === 'working' || goalClass === 'moving' ? 'now' : position ?? 'later';
 
+/** Waiting as a shape: a ring with a clock hand, never a hatch. */
+export function Clock({ size, color, testID }: { size: number; color: string; testID?: string }) {
+  return <Svg testID={testID} width={size} height={size} viewBox="0 0 24 24">
+    <Circle cx={12} cy={12} r={9.5} fill="none" stroke={color} strokeWidth={2.4} /><Path d="M12 6.5V12h4.5" fill="none" stroke={color} strokeWidth={2.4} strokeLinecap="round" />
+  </Svg>;
+}
+/** A decision as a shape: a diamond, so it is not read as a status. */
+export function Diamond({ size, color, testID }: { size: number; color: string; testID?: string }) {
+  return <Svg testID={testID} width={size} height={size} viewBox="0 0 24 24"><Path d="M12 3.5L20.5 12 12 20.5 3.5 12z" fill="none" stroke={color} strokeWidth={2.4} strokeLinejoin="round" /></Svg>;
+}
+
 /** A goal stop: the number is its place among unfinished goals, the arc is progress, a done goal shows a check. */
 export function NumRing({ n, tone, fraction = 0, size, yellow = false, hatch = false, muted = false, children, testID }: {
   n: number | null; tone: RingTone; fraction?: number; size: number; yellow?: boolean; hatch?: boolean; muted?: boolean; children?: React.ReactNode; testID?: string;
@@ -66,7 +77,7 @@ export function Spark({ size, phase, testID }: { size: number; phase: Animated.V
 }
 
 /** Item marks differ by shape as well as colour. Only a working item's mark pulses. */
-export function ItemMark({ kind, pulse, testID }: { kind: ItemKind; pulse?: Animated.Value | null; testID?: string }) {
+export function ItemMark({ kind, pulse, halo = false, testID }: { kind: ItemKind; pulse?: Animated.Value | null; halo?: boolean; testID?: string }) {
   const ring = (color: string) => <View style={{ width: 9, height: 9, borderRadius: 5, borderWidth: 1.5, borderColor: color }} />;
   return <View testID={testID} style={{ width: 14, height: 18, alignItems: 'center', justifyContent: 'center' }}>
     {kind === 'done' ? <Check size={11} color={p.muted} />
@@ -75,9 +86,11 @@ export function ItemMark({ kind, pulse, testID }: { kind: ItemKind; pulse?: Anim
       : kind === 'working' ? <>
         {pulse ? <Animated.View testID={testID ? `${testID}-pulse` : undefined} style={{ position: 'absolute', width: 15, height: 15, borderRadius: 8, backgroundColor: p.green,
           opacity: pulse.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0.18, 0.05, 0.18] }),
-          transform: [{ scale: pulse.interpolate({ inputRange: [0, 0.5, 1], outputRange: [1, 1.3, 1] }) }] }} /> : null}
+          transform: [{ scale: pulse.interpolate({ inputRange: [0, 0.5, 1], outputRange: [1, 1.3, 1] }) }] }} />
+          : halo ? <View testID={testID ? `${testID}-halo` : undefined} style={{ position: 'absolute', width: 15, height: 15, borderRadius: 8, backgroundColor: p.green, opacity: 0.18 }} /> : null}
         <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: p.green }} /></>
       : kind === 'blocked' ? <Struck size={12} />
+      : kind === 'waiting' ? <Clock size={12} color={p.muted} />
       : ring(kind === 'in_progress' ? p.green : kind === 'next' ? p.muted : p.faint)}
   </View>;
 }
@@ -101,10 +114,11 @@ export function GoalDots({ dots, more, testID }: { dots: GoalDot[]; more: number
 }
 
 /** The one bar. Blocked draws diagonal stripes in yellow. */
-export function RoadBar({ done, total, label, hatch = false, testID }: { done: number; total: number; label: string; hatch?: boolean; testID?: string }) {
+/** A checks bar; `width` gives the goal screen's short bar with its label after it in capitals. */
+export function RoadBar({ done, total, label, hatch = false, width, testID }: { done: number; total: number; label: string; hatch?: boolean; width?: number; testID?: string }) {
   const id = patternId(useId()), fill = total ? Math.max(0, Math.min(1, done / total)) : 0, h = hatch ? 6 : 4;
   return <View testID={testID} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 7 }}>
-    <View style={{ flex: 1, minWidth: 48, height: h }}>
+    <View style={width ? { width, height: h } : { flex: 1, minWidth: 48, height: h }}>
       {hatch ? <Svg width="100%" height={h}>
         <Hatch id={`${id}a`} gap={7} width={2.8} opacity={0.3} /><Hatch id={`${id}b`} gap={7} width={3.5} />
         <Rect testID={testID ? `${testID}-hatch` : undefined} x={0} y={0} width="100%" height={h} rx={3} fill={`url(#${id}a)`} />
@@ -112,6 +126,17 @@ export function RoadBar({ done, total, label, hatch = false, testID }: { done: n
       </Svg> : <View style={{ flex: 1, borderRadius: 2, backgroundColor: `${p.green}1f`, overflow: 'hidden' }}>
         <View style={{ width: `${fill * 100}%`, height: '100%', backgroundColor: p.green }} /></View>}
     </View>
-    <Text testID={testID ? `${testID}-label` : undefined} numberOfLines={1} style={{ ...mono, flexShrink: 0 }}><Text style={{ color: p.dim }}>{done}/{total}</Text>{label}</Text>
+    <Text testID={testID ? `${testID}-label` : undefined} numberOfLines={1} style={{ ...mono, flexShrink: 0, ...(width ? { fontSize: 10.5, letterSpacing: 0.8, textTransform: 'uppercase' as const } : {}) }}><Text style={{ color: p.dim }}>{done}/{total}</Text>{label}</Text>
+  </View>;
+}
+
+/** One bar in three stretches: finished, being worked on (lighter), blocked (hatched). A fixed `width` lines bars up down a list. */
+export function SegBar({ done, moving, blocked, total, width, testID }: { done: number; moving: number; blocked: number; total: number; width?: number; testID?: string }) {
+  const id = patternId(useId()), part = (n: number) => `${total ? Math.max(0, Math.min(1, n / total)) * 100 : 0}%` as const;
+  return <View testID={testID} style={{ height: 5, borderRadius: 2.5, overflow: 'hidden', flexDirection: 'row', gap: 1.5, backgroundColor: `${p.green}1f`, ...(width ? { width } : { flex: 1, minWidth: 48 }) }}>
+    {done > 0 ? <View testID={testID ? `${testID}-done` : undefined} style={{ width: part(done), backgroundColor: p.green }} /> : null}
+    {moving > 0 ? <View testID={testID ? `${testID}-moving` : undefined} style={{ width: part(moving), backgroundColor: p.green, opacity: 0.45 }} /> : null}
+    {blocked > 0 ? <View testID={testID ? `${testID}-blocked` : undefined} style={{ width: part(blocked) }}><Svg width="100%" height={5}><Hatch id={id} gap={4.5} width={2} />
+      <Rect testID={testID ? `${testID}-hatch` : undefined} x={0} y={0} width="100%" height={5} fill={`url(#${id})`} /></Svg></View> : null}
   </View>;
 }

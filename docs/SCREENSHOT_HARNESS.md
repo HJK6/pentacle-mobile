@@ -64,9 +64,20 @@ under no goal, older daemons and malformed keys. `lanes:readable_sparse` and
 `lanes:readable_old` still cover missing optional fields. `lanes:readable_dot`
 covers a lane waiting for external work, a lane working without live seats,
 queued backlog text, a working external entry counted on its item and the item table's Latest row.
+`lanes:updates_hours` seeds the updates feed (`work_lane_updates_v1` advertised):
+two working lanes, one with an open question, twelve quiet and two parked lanes,
+goals in every state and sixteen updates over four days. A fixture feed daemon
+answers list and seen requests, and each seen request pushes a fresh inventory.
+`lanes:updates_hours_quiet` is the same with every line seen and no question.
+
+`scripts/lanes-updates-render.cjs` renders the eight lanes design originals
+(today, lanes, lane, updates, goal, goals, feed, quiet) at 393×852 and 2× with
+the originals' clock, Thursday Dec 17 2026 at 1:09 pm in America/Chicago, and
+fails on any page error. `PENTACLE_RENDER_CHROME` optionally names a Chrome
+binary.
 
 The scoped Playwright driver `scripts/lanes-flow-v2-render.cjs` captures home,
-the expanded question card, lane, goal, item, Parked and a parked lane at
+the Quiet lanes fold, lane, goal, item, the Parked lanes fold and a parked lane at
 390×844, plus the other roadmap fixtures and one capture with motion on. It
 checks that no map labels overlap at 390 and 375 points and, at 375, 390 and 430,
 that the hub is the centre of the lane ring circle and every link ends on the
