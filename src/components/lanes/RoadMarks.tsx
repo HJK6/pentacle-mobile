@@ -113,10 +113,11 @@ export function GoalDots({ dots, more, testID }: { dots: GoalDot[]; more: number
 }
 
 /** The one bar. Blocked draws diagonal stripes in yellow. */
-export function RoadBar({ done, total, label, hatch = false, testID }: { done: number; total: number; label: string; hatch?: boolean; testID?: string }) {
+/** A checks bar; `width` gives the goal screen's short bar with its label after it in capitals. */
+export function RoadBar({ done, total, label, hatch = false, width, testID }: { done: number; total: number; label: string; hatch?: boolean; width?: number; testID?: string }) {
   const id = patternId(useId()), fill = total ? Math.max(0, Math.min(1, done / total)) : 0, h = hatch ? 6 : 4;
   return <View testID={testID} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 7 }}>
-    <View style={{ flex: 1, minWidth: 48, height: h }}>
+    <View style={width ? { width, height: h } : { flex: 1, minWidth: 48, height: h }}>
       {hatch ? <Svg width="100%" height={h}>
         <Hatch id={`${id}a`} gap={7} width={2.8} opacity={0.3} /><Hatch id={`${id}b`} gap={7} width={3.5} />
         <Rect testID={testID ? `${testID}-hatch` : undefined} x={0} y={0} width="100%" height={h} rx={3} fill={`url(#${id}a)`} />
@@ -124,7 +125,7 @@ export function RoadBar({ done, total, label, hatch = false, testID }: { done: n
       </Svg> : <View style={{ flex: 1, borderRadius: 2, backgroundColor: `${p.green}1f`, overflow: 'hidden' }}>
         <View style={{ width: `${fill * 100}%`, height: '100%', backgroundColor: p.green }} /></View>}
     </View>
-    <Text testID={testID ? `${testID}-label` : undefined} numberOfLines={1} style={{ ...mono, flexShrink: 0 }}><Text style={{ color: p.dim }}>{done}/{total}</Text>{label}</Text>
+    <Text testID={testID ? `${testID}-label` : undefined} numberOfLines={1} style={{ ...mono, flexShrink: 0, ...(width ? { fontSize: 10.5, letterSpacing: 0.8, textTransform: 'uppercase' as const } : {}) }}><Text style={{ color: p.dim }}>{done}/{total}</Text>{label}</Text>
   </View>;
 }
 

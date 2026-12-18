@@ -8910,6 +8910,11 @@ export function harnessSeedSnapshot(
   });
 }
 
+/** Screenshot harness only: a fresh inventory frame, as the daemon pushes after a seen request. */
+export function harnessUpdateWorkLanes(frame: unknown) {
+  if (process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1') setState(applyWorkLanesInventory(state, frame));
+}
+
 export function subscribePentacleStream(listener: () => void) {
   listeners.add(listener);
   void ensurePendingSessionClosesHydrated();

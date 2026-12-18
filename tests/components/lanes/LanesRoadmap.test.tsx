@@ -38,7 +38,7 @@ function setup(variant: RoadmapVariant = 'views', { reduce = true, edit, rejectD
 const lane = (n: number, variant = 'views') => `road-lane-${variant}-${n}`;
 const settle = () => act(async () => {});
 /** Quiet (idle and paused) and parked lanes are folded rows on home; open both folds. */
-const openFolds = (view: ReturnType<typeof render>) => { for (const id of ['fold-quiet', 'fold-parked']) { const f = view.queryByTestId(id); if (f && !f.props.accessibilityState?.expanded) fireEvent.press(f); } };
+const openFolds = (view: Pick<ReturnType<typeof render>, 'queryByTestId'>) => { for (const id of ['fold-quiet', 'fold-parked']) { const f = view.queryByTestId(id); if (f && !f.props.accessibilityState?.expanded) fireEvent.press(f); } };
 const retired = /^(road-stop-|road-rail-|stop-word-|stop-tail-|goal-ring-|lane-dots-|lane-road$|parked-button$|lane-question-button-|lane-question-expanded-|lane-goals-state-|motion-rail-)/;
 
 test('home cards: a lane with an open question carries a static mark, and home shows no question card', async () => {

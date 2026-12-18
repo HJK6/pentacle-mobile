@@ -67,13 +67,13 @@ function Header({ hero, title, crumb, sub, subTone, onBack, onClose, onHero, her
 }) {
   // The one horizontal rule on these screens, under the header where the page scrolls beneath it.
   return <View testID="lanes-header" style={{ paddingHorizontal: 14, paddingBottom: 12, borderBottomWidth: 1, borderColor: p.line, flexDirection: 'row', alignItems: 'center', gap: 9 }}>
-    {onBack ? <Pressable testID="lanes-back" accessibilityRole="button" accessibilityLabel="Back" onPress={onBack} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}><View style={{ width: 32, height: 32, borderRadius: 16, borderWidth: 1, borderColor: p.line, alignItems: 'center', justifyContent: 'center' }}><Icon kind="back" /></View></Pressable> : null}
+    {onBack ? <Pressable testID="lanes-back" accessibilityRole="button" accessibilityLabel="Back" onPress={onBack} hitSlop={6} style={{ width: 32, height: 44, alignItems: 'center', justifyContent: 'center' }}><View style={{ width: 32, height: 32, borderRadius: 16, borderWidth: 1, borderColor: p.line, alignItems: 'center', justifyContent: 'center' }}><Icon kind="back" /></View></Pressable> : null}
     <View testID="lanes-header-hero" onLayout={e => onHero?.(e.nativeEvent.layout)} style={{ opacity: heroHidden ? 0 : 1 }}>{hero}</View>
     <View style={{ flex: 1, minWidth: 0 }}>
       <Text testID="readable-header-title" numberOfLines={2} style={{ ...titleStyle, fontSize: 18, lineHeight: 21 }}>{title}</Text>
       {crumb || sub ? <Text testID="readable-header-sub" numberOfLines={1} style={{ ...mono, letterSpacing: 0.8, marginTop: 2, textTransform: 'uppercase' }}>{crumb ? <Text>{crumb}</Text> : null}{crumb && sub ? ' · ' : null}{sub ? <Text style={{ color: subTone ?? p.muted }}>{sub}</Text> : null}</Text> : null}
     </View>
-    <HeaderVoiceMic /><Pressable testID="lanes-close" accessibilityRole="button" accessibilityLabel="Close lanes" onPress={onClose} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}><View style={{ width: 32, height: 32, borderRadius: 16, borderWidth: 1, borderColor: p.line, alignItems: 'center', justifyContent: 'center' }}><Icon kind="close" /></View></Pressable>
+    <HeaderVoiceMic /><Pressable testID="lanes-close" accessibilityRole="button" accessibilityLabel="Close lanes" onPress={onClose} hitSlop={6} style={{ width: 32, height: 44, alignItems: 'center', justifyContent: 'center' }}><View style={{ width: 32, height: 32, borderRadius: 16, borderWidth: 1, borderColor: p.line, alignItems: 'center', justifyContent: 'center' }}><Icon kind="close" /></View></Pressable>
   </View>;
 }
 function Badge({ kind, tone }: { kind: 'spec' | 'home'; tone: string }) {
@@ -115,7 +115,9 @@ function Meter({ segments, unit, hours, day, cols, hatch, testID }: { segments: 
 }
 /** The goal screen's item row: mark, title, age or estimate, one sentence, and its checks while it is open. */
 function ItemRow({ member, pulse, onPress }: { member: WorkLaneMember; pulse: Motion; onPress(e: GestureResponderEvent): void }) {
-  const kind = readableItemKind(member), sentence = kind === 'later' || kind === 'waiting' ? readableQueuedLine(member) ?? member.status_line ?? null : readableSentence(member);
+  // A blocked row says where the item stands; its reason is the goal's Blocked on fact.
+  const kind = readableItemKind(member), sentence = kind === 'later' || kind === 'waiting' ? readableQueuedLine(member) ?? member.status_line ?? null
+    : kind === 'blocked' ? member.status_line || readableSentence(member) : readableSentence(member);
   const done = kind === 'done', notStarted = kind === 'next' || kind === 'later';
   const right = done ? finishedFacts(member) : notStarted ? readableHours(member.estimate?.median)?.replace(' left', '') ?? null : readableAge(member.progress_at);
   const checks = !done && !notStarted && member.ac_total ? member.ac_total : 0;
@@ -127,7 +129,7 @@ function ItemRow({ member, pulse, onPress }: { member: WorkLaneMember; pulse: Mo
         {right ? <Text testID={`spec-right-${member.spec_id}`} style={{ ...mono, letterSpacing: 0.6, textTransform: 'uppercase', color: kind === 'working' ? p.green : p.muted }}>{right}</Text> : null}
       </View>
       {!done && sentence ? <Text style={{ ...body, fontSize: 15, marginTop: 3, color: yellowKind(kind) ? p.yellow : p.dim }}>{sentence}</Text> : null}
-      {checks ? <RoadBar testID={`spec-checks-${member.spec_id}`} done={member.ac_checked ?? 0} total={checks} hatch={kind === 'blocked'}
+      {checks ? <RoadBar testID={`spec-checks-${member.spec_id}`} done={member.ac_checked ?? 0} total={checks} hatch={kind === 'blocked'} width={96}
         label={` checks${readableHours(member.estimate?.median) ? ` · ${readableHours(member.estimate?.median)}` : ''}`} /> : null}
     </View>
   </Pressable>;
@@ -172,7 +174,7 @@ function LaneCard({ model, cls, classWord, feed, onOpen }: { model: LaneCardView
       </View>
       <Text testID={`lane-line-${lane.lane_id}`} style={{ ...body, fontSize: 15.5, lineHeight: 19, marginTop: 2 }}>{lane.latest_update?.text ?? laneDisplayWord(lane)}</Text>
       {segments ? <Meter testID={`lane-meter-${lane.lane_id}`} segments={segments} unit="goals" hours={laneHours(lane)} /> : null}
-      {lead.map(stop => { const blocked = stop.goalClass === 'blocked', hours = goalHours(stop.goal), day = goalDay(stop);
+      {lead.map(stop => { const blocked = stop.goalClass === 'blocked', hours = goalHours(stop.goal)?.replace(/ left$/, ''), day = goalDay(stop); // the card's short form: "~6h · Today"
         return <View key={goalKey(stop.goal.goal_id)} testID={`lane-goal-line-${lane.lane_id}-${goalKey(stop.goal.goal_id)}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 7 }}>
           <ItemMark kind={GOAL_MARK[stop.goalClass]} />
           <Text numberOfLines={1} style={{ ...body, fontSize: 15.5, flex: 1, color: stop.goalClass === 'working' ? p.text : p.dim }}>{stop.goal.title}</Text>
@@ -327,7 +329,7 @@ function LaneScreen({ model, data, show, connected, feed, shown, dismissed, onDi
           : !data ? <LeafLoading id="lanes-map-members-loading" text="Loading lane" /> : <View testID="readable-lane">
             <Text testID="lane-lead" style={{ ...body, fontSize: 17, lineHeight: 22, color: p.text, marginTop: 14 }}>{lane.parked?.reason ?? listed.latest_update?.text ?? laneDisplayWord(listed)}</Text>
             {segments ? <Meter testID="lane-meter" segments={segments} unit="goals" hours={laneHours(listed)} /> : null}
-            {data.complete && laneCounts(road) ? <Text testID="lane-counts" style={{ ...mono, fontSize: 10.5, letterSpacing: 0.8, textTransform: 'uppercase', marginTop: 8 }}>{laneCounts(road)}</Text> : null}
+            {data.complete && laneCounts(road) ? <Text testID="lane-counts" style={{ ...mono, fontSize: 10.5, letterSpacing: 0.6, textTransform: 'uppercase', marginTop: 8 }}>{laneCounts(road)}</Text> : null}
             {!data.complete ? <LeafLoading id="lanes-members-paging" text="Loading more specs" /> : null}
             <View style={{ marginTop: 14 }}>
               {dismissed ? questions > 0 ? <Pressable testID="lane-open-questions" accessibilityRole="button" onPress={() => { store.show(); onReopen(); }}

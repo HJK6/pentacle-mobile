@@ -91,7 +91,7 @@ export function goalFacts(members: WorkLaneMember[], doneWhen: string | null | u
   const all = live(members).filter(open), kind = (m: WorkLaneMember) => readableItemKind(m);
   const blocked = all.find(m => kind(m) === 'blocked' && m.blocked_line)?.blocked_line;
   const waiting = all.find(m => readableWaiting(m) && m.expected_wait);
-  const next = (all.find(m => kind(m) === 'working') ?? all.find(m => kind(m) === 'in_progress' || m.status === 'in_progress'))?.next_line;
+  const next = (all.find(m => m.seats?.some(s => s.activity === 'working')) ?? all.find(m => kind(m) === 'in_progress' || m.status === 'in_progress'))?.next_line;
   return ([
     ['blocked', 'Blocked on', blocked],
     ['waiting', 'Waiting', waiting ? `Until ${readableDay(waiting.expected_wait!.until)}. ${waiting.expected_wait!.reason}` : null],

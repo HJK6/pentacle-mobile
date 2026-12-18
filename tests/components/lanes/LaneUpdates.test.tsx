@@ -106,7 +106,7 @@ test('lead goals come from the parsed inventory alone: a parked only-open goal s
   const { view } = setup(); await settle();
   const lines = view.getAllByTestId(/^lane-goal-line-wl-pentacle-/);
   expect(lines.map(l => l.props.testID)).toEqual([`lane-goal-line-wl-pentacle-${gid(1)}`, `lane-goal-line-wl-pentacle-${gid(2)}`]);
-  expect(lines[0]).toHaveTextContent(/~6h left · Today/);
+  expect(lines[0]).toHaveTextContent(/~6h · Today$/);
 });
 
 /* ---------- lists ---------- */

@@ -104,9 +104,9 @@ const FEED: Array<[string, number, WorkLaneFeedKind, string, number, boolean]> =
   ['wl-pentacle', 6, 'item_done', 'Reviews favor simple designs', 6, true],
   ['wl-pentacle', 1, 'item_done', 'The queue is built from specs and promises', 5.6, true],
   ['wl-pentacle', 2, 'item_done', 'Waits show when they end, on web and phone', 3.1, false],
-  ['wl-bids', 11, 'item_done', 'This week’s bids are collected', 2.4, false],
   ['wl-pentacle', -1, 'major_decision', 'The assistant parked Reusable pipeline dashboard. It had no items.', 2.5, false],
   ['wl-pentacle', 8, 'major_decision', 'The assistant closed New web replaces the old web. Three leftovers moved to Stabilize Pentacle.', 2.5, false],
+  ['wl-bids', 11, 'item_done', 'This week’s bids are collected', 2.4, false],
   ['wl-pentacle', 5, 'item_waiting', 'The pilot is waiting on data until Jan 8', 0.83, false],
   ['wl-pentacle', 1, 'item_done', 'Release items keep an owner through a handoff', 0, false],
 ];
@@ -163,9 +163,9 @@ export function laneUpdatesFixture(now = Date.now(), { question = true } = {}) {
   };
   const pentacle = lane('wl-pentacle', 'Pentacle', 'pentacle', PENTACLE), bids = lane('wl-bids', 'Public bids', 'columns', BIDS);
   if (question) {
-    const asked = pentacle.members.find(m => m.title === 'Reports close only the work they cover')!;
+    const asked = pentacle.members.find(m => m.title === 'Merges refuse changes during an open release')!;
     asked.open_questions = { count: 1, first_question_id: 'fixture-question' };
-    pentacle.lane.members = pentacle.members.slice(0, 8);
+    pentacle.lane.members = [...pentacle.members.slice(0, 8), asked];
   }
   const quiet = QUIET.map(([title, icon, hours, paused], i) => lane(`wl-quiet-${i + 1}`, title, icon, [], {
     state: paused ? 'paused' : 'active', activity: 'idle', state_reason: paused ? 'operator' : 'idle', progress_at: ago(hours), state_at: ago(hours),

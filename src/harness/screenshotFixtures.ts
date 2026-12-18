@@ -33,6 +33,7 @@ import type { AssetComment, PentacleReport } from "../services/pentacleAssets";
 import { lanesFlowFixture } from './lanesFlowFixture';
 import { lanesGoalsFixture } from './lanesGoalsFixture';
 import { readableLanesFixture } from './readableLanesFixture';
+import { laneFeedDaemon, laneUpdatesFixture } from './laneUpdatesFixture';
 import { lanesRoadmapFixture, MAP_VARIANTS, type RoadmapVariant } from './lanesRoadmapFixture';
 import { lanesProjectsFixture } from './lanesProjectsFixture';
 import { questionsEmbeddedFixture } from './questionsEmbeddedFixture';
@@ -59,12 +60,15 @@ export type HarnessSeedOpts = {
   connecting?: boolean;
   hasHydrated?: boolean;
   lastError?: string;
+  workLaneUpdatesSupported?: boolean;
 };
 
 export type HarnessFixture = {
   snapshot: HarnessSnapshot;
   opts?: HarnessSeedOpts;
   workLaneShows?: Record<string, WorkLaneShow>;
+  // The update feed the fixture daemon answers from, with the inventory its pushes rebuild.
+  laneUpdates?: { rows: import('pentacle-chat-core').WorkLaneFeedRow[]; inventory: import('pentacle-chat-core').WorkLanesInventory };
   dashboard?: DashboardRenderFixture;
   // Typed question cards: the pictures their blobs stand for, and drafts a card starts with.
   questionPictures?: Record<string, string>;
@@ -1157,6 +1161,20 @@ export const FIXTURES: Record<string, HarnessFixture> = {
   'lanes:populated': { snapshot: LANES_SNAPSHOT, opts: SEEDED },
   'lanes:empty': { snapshot: { ...EMPTY_SNAPSHOT, work_lanes: { type: 'work_lanes.inventory', lanes: [], counts: { open: 0, active: 0, paused: 0, blocked: 0 }, truncated: false, generated_at: T0 } }, opts: SEEDED },
   'assistant:lane_updates': { snapshot: ASSISTANT_LANE_UPDATES_SNAPSHOT, opts: SEEDED, workLaneShows: lanesFlowFixture().shows },
+  // The eight lanes originals: an open question and six new lines, or quiet with every line seen.
+  ...Object.fromEntries([false, true].map(quiet => {
+    const f = laneUpdatesFixture(Date.now(), { question: !quiet }), rows = quiet ? f.rows.map(row => ({ ...row, seen_mark: row.seen_mark ?? 1 })) : f.rows;
+    const { type: _type, ...inventory } = laneFeedDaemon(rows, f.inventory).inventory();
+    // The assistant's session names the header; the open question is the one the Pentacle lane's member points at.
+    const { sessions, hosts, notifications: [asked] } = questionsEmbeddedFixture().snapshot;
+    const question = { ...asked!, notification_id: 'fixture-question', answer_to_stream_id: 'hosta:fixture-lead', title: 'Pentacle',
+      body: 'Retire “Close out shipped work”? It names a kind of work, so it can never finish. Each of its seven open items belongs to another goal.',
+      question: { ...asked!.question!, question_id: 'fixture-question', producer_stream_id: 'hosta:fixture-lead',
+        options: [{ label: 'Move the seven items and retire it', value: 'move' }, { label: 'Keep it as it is', value: 'keep' }] } };
+    return [`lanes:updates_hours${quiet ? '_quiet' : ''}`, { snapshot: { ...EMPTY_SNAPSHOT, sessions, hosts, notifications: quiet ? [] : [question],
+      work_lanes: { type: 'work_lanes.inventory', ...inventory } },
+      opts: { ...SEEDED, workLaneUpdatesSupported: true }, workLaneShows: f.shows, laneUpdates: { rows, inventory } }];
+  })),
   'lanes:flow_v2': { snapshot: { ...EMPTY_SNAPSHOT, work_lanes: { type: 'work_lanes.inventory', ...lanesFlowFixture().inventory } }, opts: SEEDED, workLaneShows: lanesFlowFixture().shows },
   ...Object.fromEntries((['full', 'sparse', 'old', 'dot', 'wait', 'wait_due'] as const).map(variant => {
     const f = readableLanesFixture(variant);
