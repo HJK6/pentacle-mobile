@@ -1,4 +1,4 @@
-// QA cycle 1 boundary checks (thoth:v2-7b4a9bd8, report ed066336): the route's key against its target, the
+// QA cycle 1 boundary checks (report ed066336): the route's key against its target, the
 // feedback send's guards, the listing's 304 and the return after the hold. Their U9 checks live in designAnswerBar.test.tsx.
 import React from 'react';
 import DashboardScreen from '../../../app/pentacle/dashboard/[dashboardId]';
