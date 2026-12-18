@@ -5,6 +5,8 @@ import {
   TELEMETRY_EVENTS,
   applyFetchedStreamEvents,
   applyPentacleSnapshotMessage,
+  applyPentacleSessionInventory,
+  applyPentacleWorkingState,
   initialPentacleStreamState,
   invalidateSessionDetailCache,
   getSessionSendingState,
@@ -274,6 +276,26 @@ test('selectSessionDetail keeps pending optimistic rows visible beyond bounded r
   assert.equal(optimisticRow?.text, optimisticSend.text);
   assert.equal(optimisticRow?.sendState, 'queued');
   assert.equal(optimisticRow?.pending, true);
+});
+
+test('composite inventory starts a new timer before its elapsed frame arrives', (t) => {
+  const now = Date.parse('2026-06-10T12:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const composite = session(STREAM_A, { session_kind: 'assistant_composite', working: true });
+  const previous = applyPentacleWorkingState(state({ sessions: [composite] }), {
+    stream_id: STREAM_A, timestamp: new Date(now - 500).toISOString(),
+    tokens_input: 0, tokens_output: 0, tokens_cache_read: 0, tokens_cache_creation: 0,
+    tokens_phase: 'down', shell_count_started: 0, tasks: [],
+    task_summary: { total: 0, done: 0, in_progress: 0, open: 0 },
+    elapsed_ms: 12_000, working_turn_started_ms: now - 12_500,
+  });
+  const current = applyPentacleSessionInventory(previous, [{
+    ...composite, working_turn_started_ms: now - 1_000,
+  }]);
+  assert.equal(selectChatList(current)[0].workingElapsedSeconds, 1);
+  const ordinary = applyPentacleSessionInventory(previous, [session(STREAM_A, { working: true })]);
+  assert.equal(selectChatList(ordinary)[0].workingElapsedSeconds, 12);
+  assert.equal(selectChatList(ordinary)[0].workingTurnStartedMs, undefined);
 });
 
 test('selectChatList uses daemon working elapsed and optimistic sending status', () => {

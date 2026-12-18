@@ -16,6 +16,12 @@ Keep fixtures synthetic and preserve protocol fields, error messages, author
 prefixes and config keys: those values affect behavior even in synthetic data.
 The test host configuration uses hosta, hostb, and hostc.
 
+The chat list and open session replay the same synthetic mobile summaries
+in `tests/helpers/compositeWorkingTimer.tsx`. A composite's
+`working_turn_started_ms` identifies the turn across frames. A new start
+resets the displayed time even without an idle frame. Null means idle even
+with a stale draft, and an omitted field preserves legacy behavior.
+
 Sent-image recovery is covered by `tests/attachmentFetch.test.ts` and
 `tests/composerPhotoSend.test.tsx`. A delivered row can retain a preview URI
 after its outbox file or cache has been removed. The resolver checks local

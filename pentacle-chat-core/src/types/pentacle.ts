@@ -260,6 +260,8 @@ export interface PentacleSessionSummary {
   pending: boolean;
   working: boolean;
   working_label?: string;
+  // Composite turn start in epoch milliseconds. Null means idle, absent means legacy.
+  working_turn_started_ms?: number | null;
   eta_at?: string | null;
   eta_set_at?: string | null;
   // Canonical daemon lifecycle for newly admitted sessions. Older daemons and
@@ -549,6 +551,7 @@ export interface WorkingStateData {
   tasks: WorkingTaskData[];
   task_summary: WorkingTaskSummary;
   elapsed_ms: number;
+  working_turn_started_ms?: number | null;
 }
 
 export type TurnPhase = 'idle' | 'pending' | 'working';

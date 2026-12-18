@@ -1,5 +1,5 @@
 import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
-import { QUESTION_SKIP_TEXT } from 'pentacle-chat-core';
+import { QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart } from 'pentacle-chat-core';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
 import { useComposerDraft, draftRevision, restoreDraft } from '../../../src/services/composerDrafts';
 import { useStagedAttachments } from '../../../src/services/composerAttachments';
@@ -1480,21 +1480,20 @@ export function SessionScreen(props: SessionScreenProps) {
   );
   const turnBusy = turn.phase === 'pending' || turn.phase === 'working';
   const turnWorking = turn.phase === 'working';
-  const daemonWorkingElapsedSeconds = workingState
-    ? Math.floor(Math.max(0, workingState.elapsed_ms) / 1000)
-    : null;
+  const turnStart = workingTurnStart(session);
   // B1: keep the send-handler closure reading the live turn-busy state.
   isWorkingRef.current = turnBusy;
-  // Visual working signal only. `turnBusy` still gates the empty-state/loading
-  // paths and queue-vs-dispatch decisions; `showWorking` additionally
-  // trusts the daemon's authoritative `session.working` flag so the opened detail
-  // matches the all-chats list for EVERY working state — thinking / tool-running /
-  // pre-reply USER-only transcript — not just mid-response.
+  // A projected composite turn overrides stale local activity for display only.
+  // Dispatch and queue decisions still use turnBusy.
   const unresponsive = detail?.status === 'unresponsive';
-  const showWorking = !unresponsive && (Boolean(session?.working) || turnWorking);
+  const showWorking = !unresponsive && (turnStart === undefined
+    ? Boolean(session?.working) || turnWorking
+    : turnStart !== null);
   const headerStatus = unresponsive ? 'unresponsive' : showWorking ? 'working' : sending ? 'sending' : 'idle';
   const headerStatusLabel = unresponsive ? 'Session unresponsive — tmux did not answer' : undefined;
-  const fluidWorkingSeconds = useFluidWorkingSeconds(showWorking ? daemonWorkingElapsedSeconds ?? 0 : null);
+  const fluidWorkingSeconds = useFluidWorkingSeconds(
+    showWorking ? workingElapsedSeconds(turnStart, workingState) : null, turnStart,
+  );
   const workingIdentity = `${turn.optimisticId ?? ''}:${turn.sentAt ?? ''}`;
   const compositeSession = session?.session_kind === 'assistant_composite';
   // Queued rows are the ones the transcript marks queued while the agent works.
@@ -3845,8 +3844,7 @@ export function SessionScreen(props: SessionScreenProps) {
             }}
           />
           {/* B1/C (working cancel): visible whenever the session is working — gated on
-              showWorking (the daemon's authoritative session.working OR a local
-              turn) so a daemon-reported-working session with no local optimistic
+              showWorking so a daemon-reported-working session with no local optimistic
               turn (app reopened / turn started elsewhere) is still interruptible.
               One press interrupts via send.interrupt; repeat presses in the same
               working turn are debounced to a single effective interrupt. */}

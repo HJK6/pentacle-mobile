@@ -1932,8 +1932,20 @@ export function applyPentacleWorkingState(
   ) {
     return state;
   }
+  // Live mobile summaries can change turns without an intervening inventory.
+  const start = workingState.working_turn_started_ms;
+  let sessions = state.sessions;
+  if (start !== undefined) {
+    const index = sessions.findIndex(session => session.stream_id === workingState.stream_id &&
+      session.session_kind === 'assistant_composite');
+    if (index >= 0 && sessions[index].working_turn_started_ms !== start) {
+      sessions = sessions.slice();
+      sessions[index] = { ...sessions[index], working_turn_started_ms: start, working: start !== null };
+    }
+  }
   return {
     ...state,
+    sessions,
     workingStates: {
       ...state.workingStates,
       [workingState.stream_id]: workingState,
@@ -1976,6 +1988,7 @@ function sameWorkingStateData(a: WorkingStateData, b: WorkingStateData) {
     a.tokens_phase === b.tokens_phase &&
     a.shell_count_started === b.shell_count_started &&
     a.elapsed_ms === b.elapsed_ms &&
+    a.working_turn_started_ms === b.working_turn_started_ms &&
     sameWorkingTaskSummary(a.task_summary, b.task_summary) &&
     a.tasks.length === b.tasks.length &&
     a.tasks.every((task, index) => sameWorkingTaskData(task, b.tasks[index]))

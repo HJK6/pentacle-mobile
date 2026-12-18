@@ -1,4 +1,5 @@
 import React from 'react';
+import { replayCompositeTimer } from '../../helpers/compositeWorkingTimer';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import ChatsScreen, {
   isDefaultVisibleSession,
@@ -168,6 +169,11 @@ afterEach(() => {
 
 
 
+
+test('composite timer follows the current turn in the list', () => {
+  jest.useFakeTimers();
+  replayCompositeTimer(ChatsScreen, state => { mockState = state; }, ['status-tag-elapsed']);
+});
 
 test('default visibility guard mirrors desktop non-default visibility predicate', () => {
   expect(isDefaultVisibleSession({})).toBe(true);
