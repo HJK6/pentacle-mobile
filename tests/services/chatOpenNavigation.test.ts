@@ -554,9 +554,10 @@ const NAV_ALLOWLIST: { file: string; argExpression: string; count: number; reaso
   { file: "app/pentacle/session/[streamId].tsx", argExpression: "HOME_ROUTE as any", count: 2, reason: "product: session back and missing-session redirect return to the home tab (non-session)" },
   { file: "app/(tabs)/dashboards.tsx", argExpression: "designDashboardHref()", count: 1, reason: "product: Design selection opens the fixed native dashboard route at Home" },
   { file: "app/(tabs)/dashboards.tsx", argExpression: "snowReportHref()", count: 1, reason: "product: Snow Report selection opens the fixed native dashboard route by typed id only" },
-  { file: "app/(tabs)/dashboards.tsx", argExpression: "reviewQuestionHref(tile)", count: 1, reason: "product: an In review tile opens the fixed Questions route on that review's notification and item (non-session route)" },
+  { file: "app/(tabs)/dashboards.tsx", argExpression: "reviewDesignHref(tile)", count: 1, reason: "product: an In review tile opens the fixed native Design dashboard route on the review's screens as a set with its deck key (non-session route)" },
+  { file: "src/features/dashboards/DesignAnswerBar.tsx", argExpression: "reviewQuestionHref({ notificationId: entry.action.id, itemIndex: entry.itemIndex })", count: 1, reason: "product: Open question on Design's answer bar opens the fixed Questions route on that review's notification and item (non-session route)" },
   { file: "app/pentacle/session/[streamId].tsx", argExpression: "designDashboardHref(target)", count: 1, reason: "product: a typed Design preview opens the fixed native dashboard route with target parameters" },
-  { file: "src/components/questions/QuestionDeckCard.tsx", argExpression: "designDashboardHref(target)", count: 1, reason: "product: a design review card opens its tapped screen in the fixed native Design dashboard route with target parameters (typed question cards)" },
+  { file: "src/components/questions/QuestionDeckCard.tsx", argExpression: "designDashboardHref(target, current.key)", count: 1, reason: "product: a design review card opens its tapped screen in the fixed native Design dashboard route with target parameters (typed question cards)" },
   { file: "src/components/personal/ListsIndex.tsx", argExpression: "{ pathname: '/pentacle/personal/list/[id]', params: { id } }", count: 1, reason: "product: Personal list detail (non-session route; id is a fixed Cosmo list name); granted by integration owner (S5)" },
 ];
 

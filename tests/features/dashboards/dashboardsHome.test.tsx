@@ -159,7 +159,7 @@ describe('U2 In review', () => {
     expect(textOf('dashboards-review-tile-0-title')).toBe('Review n-new');
   });
 
-  it('opens the questions screen on that review, also when it is the second item of its notification', async () => {
+  it('opens Design on that review as its set with its key, also when it is the second item of its notification', async () => {
     const second = durableQuestion(SESSION_B, 'n-pair', {
       created_at: new Date().toISOString(),
       question: {
@@ -173,9 +173,13 @@ describe('U2 In review', () => {
     seed([review('n-one', new Date(Date.now() - 60_000).toISOString()), second]);
     await renderHome();
     fireEvent.press(screen.getByTestId('dashboards-review-tile-0'));
-    expect(push).toHaveBeenLastCalledWith({ pathname: '/pentacle/questions', params: { notificationId: 'n-pair', item: '1' } });
+    // The review's screens as the set, no screen current, the review's deck key; never the questions screen (U8).
+    const set = fixtureCard('review').card.design.screens.map((item: any) => item.view_id).join(',');
+    const design = (key: string) => ({ pathname: '/pentacle/dashboard/[dashboardId]', params: { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewIds: set, reviewKey: key } });
+    expect(push).toHaveBeenLastCalledWith(design('n-pair:1'));
     fireEvent.press(screen.getByTestId('dashboards-review-tile-1'));
-    expect(push).toHaveBeenLastCalledWith({ pathname: '/pentacle/questions', params: { notificationId: 'n-one', item: '0' } });
+    expect(push).toHaveBeenLastCalledWith(design('n-one:0'));
+    expect(push.mock.calls.some(([href]: any[]) => href.pathname === '/pentacle/questions')).toBe(false);
   });
 
   it('lists neither a question that is not a design review nor one without a durable id', async () => {
