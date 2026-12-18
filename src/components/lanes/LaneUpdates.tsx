@@ -52,8 +52,10 @@ export function UpdateRow({ row, fresh, sub, when, onPress }: { row: WorkLaneFee
     </View>
   </>;
   const style = { flexDirection: 'row' as const, gap: 10, paddingVertical: 8 };
-  return onPress ? <Pressable testID={`update-row-${row.update_id}`} accessibilityRole="button" onPress={onPress} style={style}>{content}</Pressable>
-    : <View testID={`update-row-${row.update_id}`} style={style}>{content}</View>;
+  // Screen readers hear newness too, since the dot is a shape alone.
+  const a11y = [row.text, sub, when, fresh ? 'new' : null].filter(Boolean).join(', ');
+  return onPress ? <Pressable testID={`update-row-${row.update_id}`} accessibilityRole="button" accessibilityLabel={a11y} onPress={onPress} style={style}>{content}</Pressable>
+    : <View testID={`update-row-${row.update_id}`} accessible accessibilityLabel={a11y} style={style}>{content}</View>;
 }
 
 /** The heading over a tile, a list or a goal's lines: "Updates", with the new count when there is one. */

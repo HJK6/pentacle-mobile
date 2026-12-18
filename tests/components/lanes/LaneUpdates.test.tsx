@@ -179,6 +179,8 @@ test('opening a list marks its scope through page one; unseen rows on every page
   expect(read.mock.calls[1]![0]).toEqual({ type: 'work_lanes.updates', limit: 30, before: 11 });
   expect(view.getAllByTestId(/^update-row-/)).toHaveLength(40);
   expect(dots(view)).toEqual(unseen);
+  // Newness is spoken too: exactly the dotted rows end their label with "new".
+  expect(view.getAllByTestId(/^update-row-/).filter(n => /, new$/.test(n.props.accessibilityLabel)).map(n => n.props.testID.slice(11)).sort()).toEqual(unseen);
   expect(daemon.rows().every(row => row.seen_mark !== null)).toBe(true);
 });
 
