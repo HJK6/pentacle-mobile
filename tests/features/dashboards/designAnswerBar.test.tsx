@@ -540,3 +540,66 @@ describe('U9 from the deck', () => {
     expect(router.back).toHaveBeenCalledTimes(2);
   });
 });
+
+// QA cycle 2: one answer is one run from its tap. Blur, Back, or another screen covering Design at any phase
+// marks it departed for good: a take still recording is dropped unsent, and the bar never navigates itself.
+describe('departure from the tap onward', () => {
+  type Phase = 'recording' | 'sending' | 'hold' | 'after hold';
+  type Way = 'blur' | 'Back' | 'cover then refocus';
+  const phases: Phase[] = ['recording', 'sending', 'hold', 'after hold'];
+  const ways: Way[] = ['blur', 'Back', 'cover then refocus'];
+  const cases = phases.flatMap((phase) => ways.map((way) => [phase, way] as const));
+
+  it.each(cases)('%s, then %s', async (phase, way) => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    const { dictation, say } = fakeDictation();
+    const engine = jest.spyOn(require('../../../src/services/questionDictation'), 'productionDictation').mockReturnValue(dictation);
+    let stored!: () => void;
+    if (phase === 'sending') harness.actions.answerPrompt.mockReturnValue(new Promise<void>((resolve) => { stored = resolve; }));
+    const view = openDesign();
+    await settle();
+    if (phase === 'recording') {
+      await press('design-answer-feedback');
+      fireEvent.changeText(screen.getByTestId('design-answer-feedback-input'), 'Partial.');
+      await press('design-answer-feedback-mic');
+      await press('design-answer-send');
+      expect(dictation.stop).toHaveBeenCalledTimes(1);
+    } else {
+      await press('design-answer-approve');
+      if (phase === 'sending') expect(text('design-answer-result')).toBe('Sending…');
+      if (phase === 'hold') await act(async () => { jest.advanceTimersByTime(700); await flush(); });
+      if (phase === 'after hold') await act(async () => { jest.advanceTimersByTime(1500); await flush(); });
+    }
+    const popsBefore = router.back.mock.calls.length;
+    let manual = 0;
+    if (way === 'Back') { await press('dashboard-back'); manual = 1; }
+    mockFocused = false;
+    view.rerender(<DashboardScreen />);
+    await settle();
+    // What was under way finishes: the take's words arrive, the send resolves, the hold runs out.
+    if (phase === 'recording') await act(async () => { say('Rest.'); await flush(); });
+    if (phase === 'sending') await act(async () => { stored(); await flush(); });
+    await act(async () => { jest.advanceTimersByTime(3000); await flush(); });
+    if (way === 'cover then refocus') {
+      mockFocused = true;
+      view.rerender(<DashboardScreen />);
+      await settle();
+    }
+    engine.mockRestore();
+
+    expect(answers()).toHaveLength(phase === 'recording' ? 0 : 1);
+    // The bar's own pops: one only when the hold ran out before the departure.
+    expect(router.back.mock.calls.length - manual).toBe(phase === 'after hold' ? 1 : 0);
+    expect(popsBefore).toBe(phase === 'after hold' ? 1 : 0);
+    expect(screen.getByTestId('design-webview')).toBeTruthy();
+    expect(screen.queryByTestId('design-answer-result')).toBeNull();
+    if (phase === 'recording') {
+      // The review is still open: the bar is back with the typed text and the take dropped.
+      expect(dictation.cancel).toHaveBeenCalled();
+      expect(screen.getByTestId('design-answer-feedback-input').props.value).toBe('Partial.');
+    } else {
+      // Answered: the entry has left the deck and the bar let go of it, so Design stays without a bar.
+      expect(screen.queryByTestId('design-answer')).toBeNull();
+    }
+  });
+});

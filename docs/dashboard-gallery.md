@@ -125,9 +125,14 @@ web view stays as private as before; nothing crosses into the page.
 - After a stored answer the bar shows the card's result line (**Approved** or
   **Feedback sent**, with `<source> has been told.` or `… will be told when you
   are back online.`) for 1500 ms, then goes back as the screen's Back does. A
-  questions screen that opened Design and is now empty closes as well. Leaving
-  during the hold, tapping Back or another screen covering Design ends the
-  automatic return, so there is one navigation. A failed send brings the buttons
+  questions screen that opened Design and is now empty closes as well. At the
+  hold's end the bar always lets go of the answered entry and its result line.
+- Each answer is one run from its tap. Back, or Design losing focus (another
+  screen over it, or leaving), at any point from the tap marks the run
+  departed, and nothing later in the run undoes that: a departed run never
+  navigates. Back or a cover while a take is still recording or transcribing
+  cancels the take and sends nothing; a send already under way completes. A
+  later return to Design finds the review answered and no bar. A failed send brings the buttons
   back with the deck's error text when the entry is in the deck again; when it
   is not, the bar leaves.
 - On opening with a known review the screen reads `GET /api/designs` with the

@@ -164,17 +164,26 @@ export type FeedbackBoxProps = Pick<ReviewCardProps, 'accent' | 'disabled' | 'te
   bare?: boolean;
   // Told whether a recording is under way (starting, listening or transcribing).
   onRecording?: (recording: boolean) => void;
-  // Set to a function that stops a recording under way and resolves true once its words are in the field, or
-  // with nothing recording; false when the take failed, was cancelled or closed, or is still starting.
-  finish?: MutableRefObject<(() => Promise<boolean>) | null>;
+  // Set to the recording's controls for Design's answer bar.
+  capture?: MutableRefObject<FeedbackCapture | null>;
+};
+
+export type FeedbackCapture = {
+  // Stops a recording under way and resolves true once its words are in the field, or with nothing recording;
+  // false when the take failed, was cancelled or closed, or is still starting.
+  finish: () => Promise<boolean>;
+  // Ends a recording under way, starting or transcribing, and drops its words.
+  cancel: () => void;
 };
 
 // The review's feedback field with dictation: on the card, and as Design's answer bar.
-export function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, source, dictation, bare, onRecording, finish }: FeedbackBoxProps) {
+export function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, source, dictation, bare, onRecording, capture }: FeedbackBoxProps) {
   const [phase, setPhaseState] = useState<'idle' | 'starting' | 'listening' | 'transcribing'>('idle');
   const phaseRef = useRef(phase);
   const setPhase = (next: typeof phase) => { phaseRef.current = next; setPhaseState(next); onRecording?.(next !== 'idle'); };
   const stopping = useRef<Promise<boolean> | null>(null);
+  // Each take; a cancelled take's start or words that arrive later are dropped.
+  const take = useRef(0);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState('');
   const engine = useRef<Dictation | null>(dictation ?? null);
@@ -195,26 +204,37 @@ export function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, sou
 
   // True once the take's words are in the field.
   const stop = () => (stopping.current ??= (async () => {
+    const mine = take.current;
     setPhase('transcribing');
     try {
       const words = await dictate().stop();
-      if (!alive.current) return false;
+      if (!alive.current || mine !== take.current) return false;
       const base = latest.current;
       const next = { ...base, note: [base.note.trimEnd(), words].filter(Boolean).join(base.note.trim() ? ' ' : '') };
       latest.current = next;
       onChange(next);
       return true;
     } catch (failure) {
-      if ((failure as { code?: string })?.code !== 'voice_cancelled' && alive.current) setError(dictationMessage(failure));
+      if ((failure as { code?: string })?.code !== 'voice_cancelled' && alive.current && mine === take.current) setError(dictationMessage(failure));
       return false;
     } finally {
-      stopping.current = null;
-      if (alive.current) setPhase('idle');
+      if (mine === take.current) {
+        stopping.current = null;
+        if (alive.current) setPhase('idle');
+      }
     }
   })());
-  if (finish) {
-    finish.current = async () => phaseRef.current === 'listening' || phaseRef.current === 'transcribing' ? stop()
-      : phaseRef.current === 'idle';
+  if (capture) {
+    capture.current = {
+      finish: async () => phaseRef.current === 'listening' || phaseRef.current === 'transcribing' ? stop() : phaseRef.current === 'idle',
+      cancel: () => {
+        if (phaseRef.current === 'idle') return;
+        take.current += 1;
+        stopping.current = null;
+        void dictate().cancel();
+        setPhase('idle');
+      },
+    };
   }
 
   const toggleMic = async () => {
@@ -225,13 +245,15 @@ export function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, sou
     }
     if (phase !== 'idle') return;
     setPhase('starting');
+    const mine = take.current;
     try {
       await dictate().start();
-      if (!alive.current) { await dictate().cancel(); return; }
+      // Closed or cancelled while starting: the engine started after all, so end it.
+      if (!alive.current || mine !== take.current) { await dictate().cancel(); return; }
       setElapsed(0);
       setPhase('listening');
     } catch (failure) {
-      if (alive.current) { setError(dictationMessage(failure)); setPhase('idle'); }
+      if (alive.current && mine === take.current) { setError(dictationMessage(failure)); setPhase('idle'); }
     }
   };
 

@@ -26,9 +26,8 @@ export default function DashboardScreen() {
   const insets = useSafeAreaInsets();
   const { dashboardId, projectId, designId, viewId, viewIds, reviewKey } = useLocalSearchParams<RouteParams>();
   const goBack = () => router.canGoBack() ? router.back() : router.replace('/dashboards');
-  // The answer bar's return after its hold, unless Back was already tapped: one pop either way.
-  const backTapped = useRef(false);
-  const returnFromAnswer = () => { if (!backTapped.current) goBack(); };
+  // Back tapped is a departure for an answer under way in the bar: it then never navigates itself.
+  const answerBack = useRef<(() => void) | null>(null);
 
   const showDesign = Platform.OS === 'ios' && dashboardId === 'design';
   const showSnow = Platform.OS === 'ios' && dashboardId === SNOW_REPORT_ID;
@@ -43,7 +42,7 @@ export default function DashboardScreen() {
           accessibilityRole="button"
           accessibilityLabel="Back"
           testID="dashboard-back"
-          onPress={() => { backTapped.current = true; goBack(); }}
+          onPress={() => { answerBack.current?.(); goBack(); }}
           style={styles.back}
         >
           <Text style={styles.backLabel}>‹</Text>
@@ -63,7 +62,7 @@ export default function DashboardScreen() {
           />
           {answer ? (
             <DesignAnswerBar key={JSON.stringify([answer.key, projectId, designId, viewIds, viewId])}
-              reviewKey={answer.key} target={answer.target} goBack={returnFromAnswer} />
+              reviewKey={answer.key} target={answer.target} goBack={goBack} backTapped={answerBack} />
           ) : null}
         </KeyboardAvoidingView>
       ) : showSnow ? (

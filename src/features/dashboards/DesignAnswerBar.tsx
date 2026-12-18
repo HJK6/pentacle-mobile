@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
@@ -8,7 +8,7 @@ import type { MobileQuestionAnswer, MobileQuestionDraft } from '../../components
 import { questionSourceText, selectQuestionDeck, type QuestionDeckEntry } from '../../components/questions/questionSelectors';
 import { useAnswerSend } from '../../components/questions/useAnswerSend';
 import { noteDesignAnswer } from '../../components/questions/designAnswerReturn';
-import { FeedbackBox } from '../../components/questions/typed/ReviewCard';
+import { FeedbackBox, type FeedbackCapture } from '../../components/questions/typed/ReviewCard';
 import { CheckIcon } from '../../components/questions/typed/TypedIcons';
 import { typedCardOf, typedOptions } from '../../components/questions/typed/typedAnswer';
 import { useAssistantIdentity } from '../../services/assistantIdentity';
@@ -55,12 +55,18 @@ const EMPTY_NOTE: MobileQuestionDraft = { selectedIndices: [], note: '', customT
 
 type Sent = { phase: 'sending' } | { phase: 'stored'; kind: 'approve' | 'feedback'; queued: boolean };
 
+// One answer from its tap through capture, send and hold. Back or Design losing focus at any point marks it
+// departed for good: it then never navigates, and a take still being captured is dropped unsent.
+type Run = { departed: boolean };
+
 // The screen mounts one bar per review key and target, so nothing (date, draft, send) carries to another review.
-export default function DesignAnswerBar({ reviewKey, target, goBack, dictation }: {
+export default function DesignAnswerBar({ reviewKey, target, goBack, backTapped, dictation }: {
   reviewKey: string;
   target: DesignAnswerTarget;
-  // Leaves the screen after an answer's hold; the screen makes it nothing once its Back was tapped.
+  // Leaves the screen after an answer's hold.
   goBack: () => void;
+  // Set by the bar; the screen calls it when its Back is tapped.
+  backTapped?: MutableRefObject<(() => void) | null>;
   dictation?: Dictation;
 }) {
   const router = useRouter();
@@ -82,7 +88,7 @@ export default function DesignAnswerBar({ reviewKey, target, goBack, dictation }
   const draftRef = useRef(draft);
   const setDraft = (next: MobileQuestionDraft) => { draftRef.current = next; setDraftState(next); };
   const [recording, setRecording] = useState(false);
-  const finish = useRef<(() => Promise<boolean>) | null>(null);
+  const capture = useRef<FeedbackCapture | null>(null);
   // Each Send feedback tap; Cancel ends the one under way.
   const feedbackTap = useRef(0);
   const sendOne = useAnswerSend();
@@ -90,14 +96,19 @@ export default function DesignAnswerBar({ reviewKey, target, goBack, dictation }
   const busy = useRef(false);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
-  // The screen losing focus during a send's hold (another screen over it) ends the automatic return.
+  const run = useRef<Run | null>(null);
+  const depart = () => {
+    capture.current?.cancel();
+    if (run.current) run.current.departed = true;
+  };
+  if (backTapped) backTapped.current = depart;
+  // Another screen over Design (or Design leaving) is a departure as much as Back.
   const focused = useIsFocused();
   const wasFocused = useRef(focused);
-  const blurred = useRef(false);
   useEffect(() => {
-    if (wasFocused.current && !focused) blurred.current = true;
+    if (wasFocused.current && !focused) depart();
     wasFocused.current = focused;
-  }, [focused]);
+  }, [focused]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The board's date from a fresh read of the listing, once the review is known.
   const [board, setBoard] = useState<number | null | 'failed' | 'pending'>('pending');
@@ -116,10 +127,9 @@ export default function DesignAnswerBar({ reviewKey, target, goBack, dictation }
   const source = questionSourceText(entry, assistant.name);
   const changed = boardChangedSinceAsked(entry, board);
 
-  const send = async (answer: MobileQuestionAnswer, kind: 'approve' | 'feedback') => {
+  const send = async (answer: MobileQuestionAnswer, kind: 'approve' | 'feedback', current: Run) => {
     if (busy.current) return;
     busy.current = true;
-    blurred.current = false;
     const at = entry;
     setPinned(at);
     setError('');
@@ -134,19 +144,29 @@ export default function DesignAnswerBar({ reviewKey, target, goBack, dictation }
       },
     });
     busy.current = false;
-    // Left or covered during the hold: nothing more to do, and no second navigation.
-    if (!alive.current || blurred.current || result.sent.length === 0) return;
+    // The hold is over: the bar lets go of the answered entry and its result line, gone back or not.
+    if (alive.current) { setSent(null); setPinned(null); }
+    // Left, Back tapped or covered since the tap: no navigation.
+    if (!alive.current || current.departed || result.sent.length === 0) return;
     noteDesignAnswer(at.key);
     goBack();
   };
+  const approveTapped = () => {
+    if (busy.current) return;
+    run.current = { departed: false };
+    void send({ selectedOptionIndex: approve.index }, 'approve', run.current);
+  };
   const sendFeedback = async () => {
+    if (busy.current) return;
     const tap = ++feedbackTap.current;
+    const current: Run = run.current = { departed: false };
     const at = entry;
-    const captured = finish.current ? await finish.current() : true;
-    // Nothing is sent after a failed, cancelled or still-starting take, Cancel, the review leaving or the bar closing.
-    if (!captured || !alive.current || tap !== feedbackTap.current || liveRef.current?.key !== at.key) return;
+    const captured = capture.current ? await capture.current.finish() : true;
+    // Nothing is sent after a failed, cancelled or still-starting take, a departure, Cancel, the review leaving
+    // or the bar closing.
+    if (!captured || current.departed || !alive.current || tap !== feedbackTap.current || liveRef.current?.key !== at.key) return;
     const text = draftRef.current.note.trim();
-    if (text) await send({ customText: text }, 'feedback');
+    if (text) await send({ customText: text }, 'feedback', current);
   };
 
   if (sent) {
@@ -170,7 +190,7 @@ export default function DesignAnswerBar({ reviewKey, target, goBack, dictation }
       <View testID="design-answer" style={[styles.bar, styles.write]}>
         {errorLine}
         <FeedbackBox bare accent={Tokens.palette.green} testPrefix="design-answer" draft={draft} onChange={setDraft} source={source}
-          dictation={dictation} onRecording={setRecording} finish={finish} />
+          dictation={dictation} onRecording={setRecording} capture={capture} />
         <View style={styles.row}>
           <Pressable testID="design-answer-cancel" accessibilityRole="button" onPress={() => { feedbackTap.current += 1; setWriting(false); setRecording(false); }} style={styles.button}>
             <Text style={styles.buttonText}>Cancel</Text>
@@ -209,7 +229,7 @@ export default function DesignAnswerBar({ reviewKey, target, goBack, dictation }
           </Pressable>
         ) : (
           <Pressable testID="design-answer-approve" accessibilityRole="button" accessibilityState={{ disabled: changed === undefined }}
-            disabled={changed === undefined} onPress={() => { void send({ selectedOptionIndex: approve.index }, 'approve'); }}
+            disabled={changed === undefined} onPress={approveTapped}
             style={[styles.button, styles.primary, changed === undefined && styles.off]}>
             <Text style={[styles.buttonText, styles.primaryText]}>{approve.label}</Text>
           </Pressable>
