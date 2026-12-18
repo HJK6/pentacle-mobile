@@ -3,11 +3,10 @@ import {
   cardLeadGoals, dayWord, finishedFacts, goalDay, goalFacts, goalHours, goalMeta, goalSegments, laneCounts, laneHours, laneSegments,
 } from '../../../src/components/lanes/laneValues';
 
-// Every row of the spec's value table, with its null and edge cases. Days are read in a fixed zone at a fixed time.
-const TZ = process.env.TZ;
-beforeAll(() => { process.env.TZ = 'America/Chicago'; });
-afterAll(() => { process.env.TZ = TZ; });
-const NOW = Date.parse('2026-12-18T15:00:00Z'); // Friday Dec 18, 9:00 in Chicago
+// Every row of the spec's value table, with its null and edge cases. Days are read in the phone's zone, so every instant is
+// built from local clock values and the tests hold in any zone (process.env.TZ set inside a test file changes nothing).
+const local = (month: number, day: number, hour: number, minute = 0, year = 2026) => new Date(year, month - 1, day, hour, minute).toISOString();
+const NOW = Date.parse(local(12, 18, 9)); // Friday Dec 18, 9:00 on the phone
 
 const lane = (over: Partial<WorkLane>): WorkLane => ({ lane_id: 'wl-1', title: 'Bridge', state: 'active', ...over } as WorkLane);
 const stop = (goal: Partial<RoadStop['goal']> & Record<string, unknown>, goalClass: RoadStop['goalClass']): RoadStop =>
@@ -46,13 +45,13 @@ test('goal hours: left_h, no estimate with open items, nothing when finished or 
 });
 
 test('goal day: a waiting goal shows its wait date, others their ETA, null shows nothing', () => {
-  expect(goalDay(stop({ wait: { items: 1, next_check: '2027-01-08T15:00:00Z' }, eta_at: '2026-12-18T20:00:00Z' }, 'waiting'), NOW)).toBe('Jan 8');
-  expect(goalDay(stop({ eta_at: '2026-12-18T20:00:00Z' }, 'working'), NOW)).toBe('Today');
-  expect(goalDay(stop({ eta_at: '2026-12-22T20:00:00Z' }, 'moving'), NOW)).toBe('Tue');
+  expect(goalDay(stop({ wait: { items: 1, next_check: local(1, 8, 9, 0, 2027) }, eta_at: local(12, 18, 14) }, 'waiting'), NOW)).toBe('Jan 8');
+  expect(goalDay(stop({ eta_at: local(12, 18, 14) }, 'working'), NOW)).toBe('Today');
+  expect(goalDay(stop({ eta_at: local(12, 22, 14) }, 'moving'), NOW)).toBe('Tue');
   expect(goalDay(stop({ eta_at: null }, 'working'), NOW)).toBeNull();
-  // Midnight in the phone's zone, not UTC, decides the day.
-  expect(dayWord('2026-12-19T04:30:00Z', NOW)).toBe('Today');
-  expect(dayWord('2026-12-19T06:30:00Z', NOW)).toBe('Sat');
+  // Midnight on the phone decides the day.
+  expect(dayWord(local(12, 18, 23, 30), NOW)).toBe('Today');
+  expect(dayWord(local(12, 19, 0, 30), NOW)).toBe('Sat');
 });
 
 test('lead goals on a card come from previews alone: a parked or finished goal is never one', () => {
@@ -88,7 +87,7 @@ test('goal meta: earliest start, worked hours with + when any is missing or cens
 
 test('goal facts in the originals order, each hidden without a value', () => {
   const members = [
-    member({ spec_id: 'w', status: 'blocked', expected_wait: { state: 'waiting', until: '2027-01-08T15:00:00Z', reason: 'The comparison needs thirty days of data.', by: null, registered_at: null } }),
+    member({ spec_id: 'w', status: 'blocked', expected_wait: { state: 'waiting', until: local(1, 8, 9, 0, 2027), reason: 'The comparison needs thirty days of data.', by: null, registered_at: null } }),
     member({ spec_id: 'b', status: 'blocked', blocked_line: 'The new web release.' }),
     member({ spec_id: 'p', status: 'in_progress', next_line: 'Ship the review screens.' }),
     member({ spec_id: 'k', status: 'in_progress', seats: [{ stream_id: 's', activity: 'working' } as never], next_line: 'Run the two-task test.' }),
@@ -112,7 +111,7 @@ test('calendar-date transitions keep their own day west of UTC', () => {
   expect(finishedFacts(member({ status: 'completed', transitions: [{ status: 'completed', at: '2026-12-17' }] }))).toBe('Dec 17');
   expect(goalMeta([member({ transitions: [{ status: 'in_progress', at: '2026-12-14' }] }), member({ spec_id: 'b', transitions: [{ status: 'in_progress', at: '2026-12-15' }] })], null)).toBe('Started Dec 14');
   // A full timestamp still reads in the phone's zone.
-  expect(finishedFacts(member({ status: 'completed', transitions: [{ status: 'completed', at: '2026-12-18T03:00:00Z' }] }))).toBe('Dec 17');
+  expect(finishedFacts(member({ status: 'completed', transitions: [{ status: 'completed', at: local(12, 17, 21) }] }))).toBe('Dec 17');
 });
 
 test('finished item: completion date and hours taken, each omitted when missing or censored', () => {

@@ -19,10 +19,10 @@ import { selectLaneCardViewModels } from '../../../src/services/workLanes';
 import { gid, laneFeedDaemon, laneUpdatesFixture } from '../../../src/harness/laneUpdatesFixture';
 import { setActiveTheme } from '../../../constants/themes';
 
-// Fixed clock and zone: Thursday Dec 17, 1:09 pm in Chicago.
-const NOW = Date.parse('2026-12-17T19:09:00Z'), TZ = process.env.TZ;
-beforeAll(() => { process.env.TZ = 'America/Chicago'; });
-afterAll(() => { process.env.TZ = TZ; });
+// Fixed clock: Thursday Dec 17, 1:09 pm on the phone. Instants are built from local clock values, so the tests hold in any
+// zone (process.env.TZ set inside a test file does not change the zone).
+const local = (month: number, day: number, hour: number, minute = 0) => new Date(2026, month - 1, day, hour, minute).toISOString();
+const NOW = Date.parse(local(12, 17, 13, 9));
 beforeEach(() => {
   jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
   jest.spyOn(Date, 'now').mockReturnValue(NOW);
@@ -117,11 +117,11 @@ test('lead goals come from the parsed inventory alone: a parked only-open goal s
 /* ---------- lists ---------- */
 test('rows group by day in the phone zone across midnight, newest first', () => {
   const at = (iso: string) => ({ ts: iso } as WorkLaneFeedRow);
-  const now = Date.parse('2026-12-18T15:00:00Z');
-  expect(updateDay('2026-12-18T06:10:00Z', now)).toBe('Today');      // 00:10 Dec 18 in Chicago
-  expect(updateDay('2026-12-18T05:50:00Z', now)).toBe('Yesterday');  // 23:50 Dec 17 in Chicago
-  expect(updateDay('2026-12-15T12:00:00Z', now)).toBe('Dec 15');
-  expect(groupByDay(['2026-12-18T06:10:00Z', '2026-12-18T05:50:00Z', '2026-12-17T06:00:00Z', '2026-12-15T12:00:00Z'].map(at), now).map(g => [g.day, g.rows.length]))
+  const now = Date.parse(local(12, 18, 9));
+  expect(updateDay(local(12, 18, 0, 10), now)).toBe('Today');      // just after midnight
+  expect(updateDay(local(12, 17, 23, 50), now)).toBe('Yesterday'); // just before it
+  expect(updateDay(local(12, 15, 6), now)).toBe('Dec 15');
+  expect(groupByDay([local(12, 18, 0, 10), local(12, 17, 23, 50), local(12, 17, 0, 10), local(12, 15, 6)].map(at), now).map(g => [g.day, g.rows.length]))
     .toEqual([['Today', 1], ['Yesterday', 2], ['Dec 15', 1]]);
 });
 

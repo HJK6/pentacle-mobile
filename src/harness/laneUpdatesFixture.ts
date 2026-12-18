@@ -112,7 +112,9 @@ const FEED: Array<[string, number, WorkLaneFeedKind, string, number, boolean]> =
 ];
 
 export function laneUpdatesFixture(now = Date.now(), { question = true } = {}) {
-  const ago = (hours: number) => new Date(now - hours * 3600000).toISOString(), day = (hours: number) => ago(hours).slice(0, 10);
+  const ago = (hours: number) => new Date(now - hours * 3600000).toISOString();
+  // A calendar date as the daemon writes it: the local day, not the UTC one.
+  const day = (hours: number) => { const d = new Date(now - hours * 3600000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
   let spec = 0;
   const member = (goal: GoalSpec, item: ItemSpec): WorkLaneMember => {
     const id = `spec_fixture__item_${++spec}`, working = item.st === 'working', open = item.st !== 'done';
