@@ -17,6 +17,8 @@ export type DesignGlance = {
   projectCount: number;
   newest: string | null;
   changes: number[];
+  // Each board's `changed_at` by `<project>/<board>`, for Design's answer bar.
+  changedAt: Record<string, number>;
 };
 
 type Fetch = (url: string, init?: { headers?: Record<string, string> }) => Promise<{
@@ -54,6 +56,7 @@ export function designGlanceFromListing(listing: unknown, origin: string): Desig
   if (!Array.isArray(projects) || projects.length === 0) return null;
   const boards: (DesignGlanceBoard & { changed: number })[] = [];
   const changes: number[] = [];
+  const changedAt: Record<string, number> = {};
   let boardCount = 0;
   let projectCount = 0;
   for (const raw of projects) {
@@ -72,6 +75,7 @@ export function designGlanceFromListing(listing: unknown, origin: string): Desig
       const changed = typeof board.changed_at === 'string' ? Date.parse(board.changed_at) : NaN;
       if (!Number.isFinite(changed)) continue;
       changes.push(changed);
+      changedAt[`${project.id}/${board.id}`] = changed;
       // A board's first screen is the first screen node in its nodes.
       const first = Array.isArray(board.nodes) ? board.nodes.find((node: any) => node?.type === 'screen' && typeof node.view === 'string') : undefined;
       const view = first ? views.get(first.view) : undefined;
@@ -88,6 +92,7 @@ export function designGlanceFromListing(listing: unknown, origin: string): Desig
     projectCount,
     newest,
     changes,
+    changedAt,
   };
 }
 
@@ -137,4 +142,22 @@ export function createDesignGlanceReader(fetcher: Fetch = fetch as unknown as Fe
       }
     },
   };
+}
+
+export const BOARD_DATE_TIMEOUT_MS = 10_000;
+
+// Design's answer bar: the board's `changed_at` from a fresh read of the listing (with the last ETag, into the
+// one stored listing the Dashboards tab shows). 'failed' when the read fails, or has not returned in 10 seconds;
+// null when the listing does not have the board.
+export async function readBoardChangedAt(origin: string, project: string, board: string,
+  reader = createDesignGlanceReader(), timeoutMs = BOARD_DATE_TIMEOUT_MS): Promise<number | null | 'failed'> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), timeoutMs); });
+  try {
+    const glance = await Promise.race([reader.read(origin), late]);
+    if (glance === 'late' || !glance) return 'failed';
+    return glance.changedAt[`${project}/${board}`] ?? null;
+  } finally {
+    clearTimeout(timer);
+  }
 }

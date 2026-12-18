@@ -17,7 +17,9 @@ export type DesignWebViewRequest = {
   hasTargetFrame?: boolean;
 };
 
-export function designDashboardHref(target?: DesignTarget) {
+// `reviewKey` is the deck key of the design review these screens are, written only together with a set:
+// Design then shows that review's answer bar (docs/dashboard-gallery.md § Answering a review in Design).
+export function designDashboardHref(target?: DesignTarget, reviewKey?: string) {
   // A set the builder refuses is left out, so the screen still opens as it would without one.
   const set = target?.view_ids !== undefined && buildDesignPath(target, 'embed') ? target.view_ids.join(',') : undefined;
   return {
@@ -28,7 +30,7 @@ export function designDashboardHref(target?: DesignTarget) {
         projectId: target.project_id,
         designId: target.design_id,
         ...(target.view_id === undefined ? {} : { viewId: target.view_id }),
-        ...(set === undefined ? {} : { viewIds: set }),
+        ...(set === undefined ? {} : { viewIds: set, ...(reviewKey ? { reviewKey } : {}) }),
       } : {}),
     },
   } as const;

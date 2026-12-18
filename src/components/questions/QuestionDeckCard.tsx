@@ -33,12 +33,14 @@ import Starfield from '../Starfield';
 import DeckDots from './DeckDots';
 import QuestionLaterAction from './QuestionLaterAction';
 import LaterQuestionGroup from './LaterQuestionGroup';
-import { selectQuestionDeck, type QuestionDeckEntry } from './questionSelectors';
+import { questionSourceText, selectQuestionDeck, type QuestionDeckEntry } from './questionSelectors';
 import { useAssistantIdentity } from '../../services/assistantIdentity';
 import QuestionSourceMark from './QuestionSourceMark';
 import { questionSourceLane } from './questionSourceLane';
 import { questionCardStore, laneQuestionCardStore, useQuestionCardField, useQuestionCardVisibility } from './questionCardStore';
 import { sendableKeys, submitDeckAnswers } from './submitDeckAnswers';
+import { FALLBACK_ERROR, RESULT_HOLD_MS, useAnswerSend, type AnswerSendReport } from './useAnswerSend';
+import { consumeDesignAnswerReturn } from './designAnswerReturn';
 import VoiceAnswerBar, { VoicePageLabel } from './voice/VoiceAnswerBar';
 import { useVoiceAnswers, type RemovalGuardNavigation } from './voice/useVoiceAnswers';
 import TypedCardBody from './typed/TypedCardBody';
@@ -53,7 +55,6 @@ import type { LaterState } from './typed/LaterChips';
 import { designDashboardHref } from '../../features/dashboards/designEmbed';
 
 const TOAST_MS = 2200;
-const FALLBACK_ERROR = 'Question answer could not be submitted.';
 const KIND_NAMES: Record<string, string> = { approval: 'Approval', decision: 'Decision', action: 'Action', input: 'Input', check: 'Check', review: 'Review' };
 
 type LegacyError = { actionId: string; streamId: string; title: string };
@@ -84,9 +85,6 @@ const useNoAnswerVoice = (): ReturnType<typeof useVoiceAnswers> => ({
   start: async () => undefined, done: async () => undefined, requestDiscard: () => undefined,
   keepRecording: () => undefined, confirmDiscard: async () => undefined,
 });
-
-// How long the review card's result line, or a secret card's "Saved" receipt, stays up before the card is let go.
-const RESULT_HOLD_MS = 1500;
 
 export default function QuestionDeckCard(props: CardProps) {
   // Distinct hosts keep the voice hook lifecycle entirely out of the embedded card.
@@ -211,12 +209,12 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(true);
-  // The review result line's hold: let go at once when this card goes away.
-  const resultHold = useRef<{ timer: ReturnType<typeof setTimeout>; release: () => void } | null>(null);
+  // A typed card's answer goes through the one-answer send Design's answer bar shares; its review result
+  // line's hold is let go at once when this card goes away.
+  const sendOne = useAnswerSend();
   useEffect(() => () => {
     mounted.current = false;
     if (toastTimer.current) clearTimeout(toastTimer.current);
-    if (resultHold.current) { clearTimeout(resultHold.current.timer); resultHold.current.release(); }
   }, []);
 
   const showToast = useCallback((message: string) => {
@@ -269,10 +267,10 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
     navigation,
   });
 
-  // `only` is the answer of the current typed card, sent alone.
+  // `only` is the answer of the current typed card, sent alone through the shared one-answer send.
   // Resolves true when everything it sent was stored.
-  // `afterStored` runs once the answers are stored and before the card is let go: the review's result line stays up through it.
-  const submit = async (skip = false, only?: MobileQuestionAnswer, afterStored?: () => Promise<void>): Promise<boolean> => {
+  // `review` reports that send's phases and holds its result line up before the card is let go.
+  const submit = async (skip = false, only?: MobileQuestionAnswer, review?: (report: AnswerSendReport) => void): Promise<boolean> => {
     if (sending || sendingRef.current || (skip || only ? !current?.questionId || current.locked || current.action.kind !== 'durable' : sendCount === 0)) return false;
     const selectedKeys = (skip || only) && current ? new Set([current.key]) : sendable;
     sendingRef.current = true;
@@ -287,7 +285,9 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
     const answers = new Map<string, MobileQuestionAnswer>();
     flowEntries.forEach((entry) => { if (selectedKeys.has(entry.key)) answers.set(entry.key, skip ? { text: QUESTION_SKIP_TEXT } : only ?? flow.answerFor(entry)); });
     try {
-      const result = await submitDeckAnswers({ actions, deck: snapshot, answers });
+      const result = only && current
+        ? await sendOne(current, only, { report: review, hold: !!review })
+        : await submitDeckAnswers({ actions, deck: snapshot, answers });
       if (!embedded && !mounted.current) return result.failed.length === 0 && result.legacyFailed.length === 0;
       if (result.failed.length > 0) {
         setItemErrors((previous) => ({
@@ -313,9 +313,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
         clean: result.failed.length === 0 && result.legacyFailed.length === 0,
         firstFailedKey: firstFailed?.key ?? null,
       });
-      const clean = result.failed.length === 0 && result.legacyFailed.length === 0;
-      if (clean && afterStored) await afterStored();
-      return clean;
+      return result.failed.length === 0 && result.legacyFailed.length === 0;
     } finally {
       sendingRef.current = false;
       if (embedded || mounted.current) {
@@ -346,6 +344,17 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
     if (embedded && deck.length === 0 && !sending && !inFlight && !outcome && legacyErrors.length === 0) cardStore.hide();
   }, [embedded, deck.length, sending, inFlight, outcome, legacyErrors.length]);
 
+  // The review this screen last opened in Design. Back from an answer there that left the deck empty closes
+  // this screen as well, as its own send does (docs/dashboard-gallery.md § Answering a review in Design).
+  const designOpened = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isFocused) return;
+    const answeredKey = consumeDesignAnswerReturn();
+    const opened = designOpened.current;
+    designOpened.current = null;
+    if (!embedded && opened && answeredKey === opened && liveDeck.length === 0) close();
+  }, [isFocused]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Typed card plumbing for the current page: Later (snooze), the review's answer in flight and its Design hand-off.
   const [snoozing, setSnoozing] = useState<string[]>([]);
   const [laterFailure, setLaterFailure] = useState<{ key: string; message: string } | null>(null);
@@ -354,8 +363,6 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   const connected = usePentacleStreamSelector((state) => state.connected);
   const report = useReportReview(current?.key, current && typedCardOf(current.question)?.report,
     connected, (!embedded || visibility.shown) && isFocused && appState !== 'background');
-  const connectedRef = useRef(connected);
-  connectedRef.current = connected;
   // Tracked by question: a snooze left running on one card never locks, or reports its error on, another.
   const laterBusy = !!current && snoozing.includes(current.key);
   const laterError = laterFailure && current && laterFailure.key === current.key ? laterFailure.message : '';
@@ -379,14 +386,10 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   const sendTyped = async (answer: MobileQuestionAnswer, kind?: 'approve' | ReportDecision, receipt?: string) => {
     if (!current) return;
     const key = current.key;
-    if (kind) setReviewAnswered({ key, kind, phase: 'sending' });
-    const stored = await submit(false, answer, kind ? async () => {
+    const stored = await submit(false, answer, kind ? (report) => {
       if (!(mounted.current || embedded)) return;
-      // Offline, the answer is in the outbox: it is stored, but nobody has been told yet.
-      setReviewAnswered({ key, kind, receipt, phase: 'sent', queued: connectedRef.current === false });
-      await new Promise<void>((resolve) => {
-        resultHold.current = { timer: setTimeout(() => { resultHold.current = null; resolve(); }, RESULT_HOLD_MS), release: resolve };
-      });
+      if (report.phase === 'sending') setReviewAnswered({ key, kind, phase: 'sending' });
+      else if (report.phase === 'stored') setReviewAnswered({ key, kind, receipt, phase: 'sent', queued: report.queued });
     } : undefined);
     // A failed send gives the controls back.
     if (kind && !stored && (mounted.current || embedded)) setReviewAnswered(null);
@@ -486,7 +489,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   // The approved typed cards are drawn in the theme's green whatever machine asked.
   const accent = typedCard ? Tokens.palette.green : current.accent;
   const entry = flowEntries[index];
-  const sourceText = current.isAssistant ? assistant.name : `${current.machineLabel} · ${current.sessionTitle}`;
+  const sourceText = questionSourceText(current, assistant.name);
   const error = itemErrors[current.key];
   const pendingReview = reviewAnswered?.key === current.key ? reviewAnswered : null;
   const reportControls: ReviewControls | null = report && {
@@ -567,7 +570,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
                   draft: flow.draftFor(current.key),
                   onChange: (draft) => flow.setDraft(current.key, draft),
                   questionId: current.questionId ?? current.key,
-                  openDesign: (target) => router.push(designDashboardHref(target)),
+                  openDesign: (target) => { designOpened.current = current.key; router.push(designDashboardHref(target, current.key)); },
                   refreshCurrent,
                   source: sourceText,
                   queued: reviewAnswered?.key === current.key && !!reviewAnswered.queued,

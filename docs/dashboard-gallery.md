@@ -30,10 +30,11 @@ per review question in the question deck, newest first by its notification's
 `created_at` (ties keep the deck's order). A tile draws the review's first
 screen from the card's own blob, or its first three screens when the first is
 taller than wide, the screen count, the question title and `BOARD · AGE`.
-Tapping it pushes `/pentacle/questions?notificationId=<id>&item=<n>`; `item`
-opens that item of a multi-item notification, and an item the notification no
-longer has falls back to its first. A review without a durable notification is
-not listed. An answered, snoozed or dismissed question leaves the row with the
+Tapping it opens Design on the review's screens as a set, no screen current,
+with the review's key, and not the questions screen (see
+[Answering a review in Design](#answering-a-review-in-design)); a review whose
+design is no longer current opens the same way. A review without a durable
+notification is not listed. An answered, snoozed or dismissed question leaves the row with the
 deck, and with none open the group is absent.
 
 **Dashboards** then lists one card per dashboard the tab listed before, in the
@@ -83,7 +84,55 @@ rebuilt from it equals the raw one. A stale card opens the board as before.
 
 The set address needs the web release that serves it (a web build without it
 answers 404 for any Design address with a query), so this part ships to a phone
-only after that web release is live.
+only after that web release is live. The tile's tap and the answer bar below
+ship with it.
+
+### Answering a review in Design
+
+The Design route takes one more param, `reviewKey`: the deck key
+(`<notification id>:<item>`) of the design review its screens are.
+`designDashboardHref(target, reviewKey)` writes it only together with a set, so
+an In review tile and a current review card pass it and a stale card, a chat
+link or the Design card do not. The screen uses it only while the question
+deck holds an open design review with that key; otherwise Design opens as it
+does without it.
+
+With a known review, an answer bar drawn by the app sits under the web view,
+which ends above it (pentacle design revision `0c4baa12…`, views
+`design-inreview-phone-set` and `design-inreview-phone-feedback`): an amber dot
+and `<source> asks · <label>` (`Review · <label>` without a source), then
+**Give feedback** and the approval option's own label sharing the width. The
+web view stays as private as before; nothing crosses into the page.
+
+- **Approve** sends the option alone, and **Send feedback** the text with no
+  selection, through the deck's one-answer send
+  ([QUESTIONS_OVERLAY.md](QUESTIONS_OVERLAY.md#one-answer-sent-alone)): the same
+  answer, offline queueing and error text as the card. While it sends the bar
+  reads **Sending…** with no buttons. It keeps its entry through its own send,
+  though the entry leaves the deck as the send begins.
+- **Give feedback** turns the bar into the card's feedback box: the field,
+  dictation with the card's recording states and error line, **Cancel** and
+  **Send feedback** (disabled while the field is empty and nothing records; a
+  send while recording stops the take and sends its words). The bar rises with
+  the keyboard. Cancel keeps the text, unlike the card. The text is the bar's
+  own, not the card's draft.
+- After a stored answer the bar shows the card's result line (**Approved** or
+  **Feedback sent**, with `<source> has been told.` or `… will be told when you
+  are back online.`) for 1500 ms, then goes back as the screen's Back does. A
+  questions screen that opened Design and is now empty closes as well. Leaving
+  during the hold makes no second navigation. A failed send brings the buttons
+  back with the deck's error text when the entry is in the deck again; when it
+  is not, the bar leaves.
+- On opening with a known review the screen reads `GET /api/designs` with the
+  last ETag, into the one listing the Dashboards tab keeps (a 304 reuses it).
+  Until that read returns, or for 10 seconds, the approval is disabled. When the
+  board's `changed_at` there is later than the question's `created_at`, or the
+  read fails or lacks the board and the card's `design.current` is `false`, the
+  bar reads **This board changed after the review was asked.**, keeps Give
+  feedback and offers **Open question** in place of the approval, which pushes
+  `/pentacle/questions?notificationId=<id>&item=<n>`.
+- When the question is answered, snoozed or dismissed elsewhere the bar leaves
+  and Design stays on its address.
 
 ## Snow Report
 

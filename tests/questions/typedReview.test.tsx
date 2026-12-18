@@ -91,7 +91,7 @@ describe('Design hand-off', () => {
     expect(harness.router.push).toHaveBeenCalledTimes(1);
     expect(harness.router.push.mock.calls[0][0]).toEqual({
       pathname: '/pentacle/dashboard/[dashboardId]',
-      params: { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewId: 'requirements', viewIds: SET },
+      params: { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewId: 'requirements', viewIds: SET, reviewKey: 'review:0' },
     });
     // Back remounts the card: it returns on the tapped screen.
     view.unmount();

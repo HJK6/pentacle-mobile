@@ -1,0 +1,521 @@
+import React from 'react';
+import { StyleSheet, View } from 'react-native';
+import DashboardScreen from '../../../app/pentacle/dashboard/[dashboardId]';
+import QuestionDeckCard from '../../../src/components/questions/QuestionDeckCard';
+import DesignAnswerBar from '../../../src/features/dashboards/DesignAnswerBar';
+import { designDashboardHref } from '../../../src/features/dashboards/designEmbed';
+import { createDesignGlanceReader, resetDesignGlanceForTests } from '../../../src/features/dashboards/designGlance';
+import { reviewDesignHref, reviewTilesFromDeck } from '../../../src/features/dashboards/reviewTiles';
+import { selectQuestionDeck } from '../../../src/components/questions/questionSelectors';
+import { ASSISTANT_STREAM_ID } from '../../../src/services/assistantIdentity';
+import { baseState, session, SESSION_B } from '../../questions/fixtures';
+import { act, fireEvent, fixtureCard, flush, harness, notificationFor, notify, press, render, resetHarness, screen } from '../../questions/typedHarness';
+import { resetReviewIndexForTests } from '../../../src/components/questions/typed/ReviewCard';
+
+let mockParams: Record<string, string> = {};
+let mockFocused = true;
+let mockPolicy: unknown;
+jest.mock('expo-constants', () => require('../../helpers/stubs/expoConstants.cjs'));
+jest.mock('expo-router', () => ({
+  useRouter: () => require('../../questions/typedHarness').harness.router,
+  useLocalSearchParams: () => mockParams,
+}));
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused }));
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
+jest.mock('react-native-webview', () => ({ WebView: require('react-native').View }));
+jest.mock('../../../src/services/chatOpenNavigation', () => ({ performChatOpenNavigation: jest.fn() }));
+jest.mock('../../../src/services/voicePresentation', () => ({ useVoiceSurface: jest.fn() }));
+jest.mock('../../../src/components/voice/HeaderVoiceMic', () => ({ __esModule: true, default: () => null }));
+jest.mock('../../../src/components/Starfield', () => () => null);
+jest.mock('../../../src/services/pentacleStream', () => {
+  const h = () => require('../../questions/typedHarness').harness;
+  return {
+    ...jest.requireActual('../../../src/services/pentacleStream'),
+    getHostedDashboardPolicy: () => mockPolicy,
+    fetchBlobBase64: (...args: unknown[]) => h().blobs(...args),
+    usePentacleStreamActions: () => h().actions,
+    usePentacleStreamSelector: (selector: (state: any) => unknown) => {
+      const ReactActual = require('react');
+      const [, update] = ReactActual.useReducer((n: number) => n + 1, 0);
+      ReactActual.useEffect(() => { h().listeners.add(update); return () => { h().listeners.delete(update); }; }, []);
+      return selector(h().state);
+    },
+    usePentacleStreamSelectorWhen: (_enabled: boolean, selector: (state: any) => unknown) => selector(h().state),
+  };
+});
+
+const ORIGIN = 'https://chat.example.ts.net';
+const LISTING = `${ORIGIN}/api/designs`;
+const ASKED = '2026-10-06T12:00:00.000Z';
+const LATER = '2026-10-07T09:00:00.000Z';
+const EARLIER = '2026-10-01T09:00:00.000Z';
+const SET = fixtureCard('review').card.design.screens.map((item: any) => item.view_id).join(',');
+const router = harness.router as any;
+
+type Reply = { status: number; changedAt?: string; etag?: string } | 'never';
+let replies: Reply[];
+const fetchMock = jest.fn((_url: string, _init?: any) => {
+  const reply = replies.shift() ?? { status: 503 };
+  if (reply === 'never') return new Promise(() => undefined);
+  const body = { projects: [{ id: 'altum', revision_id: null, manifest: { views: [] }, designs: reply.changedAt ? [{ id: 'govcon', changed_at: reply.changedAt }] : [{ id: 'other', changed_at: LATER }] }] };
+  return Promise.resolve({
+    ok: reply.status >= 200 && reply.status < 300, status: reply.status,
+    headers: { get: (name: string) => name.toLowerCase() === 'etag' ? reply.etag ?? null : null },
+    json: async () => body,
+  });
+});
+
+function review(id: string, patch: (source: any) => void = () => undefined, streamId = SESSION_B) {
+  const source = fixtureCard('review');
+  patch(source);
+  const notification = notificationFor(source);
+  return { ...notification, notification_id: id, dedup_key: id, answer_to_stream_id: streamId, created_at: ASKED, question: { ...notification.question, question_id: `q-${id}`, producer_stream_id: streamId } };
+}
+function seed(notifications: any[], extra: Record<string, unknown> = {}) {
+  harness.state = { ...baseState({ sessions: [session(SESSION_B, 'Review')], notifications }), ...extra };
+  notify();
+}
+const stale = (source: any) => { source.card.design.current = false; };
+const answers = () => harness.actions.answerPrompt.mock.calls.map(([args]: any[]) => args);
+const text = (id: string) => { const out: string[] = []; const walk = (n: any) => { if (typeof n === 'string') out.push(n); else n?.children?.forEach(walk); }; walk(screen.getByTestId(id)); return out.join(''); };
+function openDesign(key = 'n-one:0', extra: Record<string, string> = {}) {
+  mockParams = { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewIds: SET, reviewKey: key, ...extra };
+  return render(<DashboardScreen />);
+}
+const settle = () => act(async () => { await flush(); });
+const disabled = (id: string) => screen.getByTestId(id).props.accessibilityState?.disabled === true;
+
+beforeEach(() => {
+  resetHarness();
+  resetReviewIndexForTests();
+  resetDesignGlanceForTests();
+  mockFocused = true;
+  mockPolicy = { pentacleOrigin: ORIGIN, tailnetSuffix: 'example.ts.net' };
+  replies = [{ status: 200, changedAt: EARLIER, etag: '"e1"' }];
+  fetchMock.mockClear();
+  (globalThis as any).fetch = fetchMock;
+  router.back = jest.fn();
+  router.replace = jest.fn();
+  router.canGoBack = jest.fn(() => true);
+  seed([review('n-one')]);
+});
+afterEach(() => { jest.useRealTimers(); delete (globalThis as any).__PENTACLE_EXPO_CONFIG__; });
+
+describe('U1 the route', () => {
+  it('writes the key only together with a set', () => {
+    const target = { project_id: 'altum', design_id: 'govcon' };
+    expect(designDashboardHref({ ...target, view_ids: ['a', 'b'] }, 'n-one:0').params).toEqual({ dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewIds: 'a,b', reviewKey: 'n-one:0' });
+    expect(designDashboardHref({ ...target, view_id: 'a' }, 'n-one:0').params).toEqual({ dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewId: 'a' });
+    expect(designDashboardHref(target, 'n-one:0').params).not.toHaveProperty('reviewKey');
+    // A set the builder refuses is left out, and the key with it.
+    expect(designDashboardHref({ ...target, view_ids: ['BAD ID'] }, 'n-one:0').params).not.toHaveProperty('reviewKey');
+  });
+  it('shows the bar for an open design review with that key, carried by the route', async () => {
+    openDesign();
+    await settle();
+    expect(screen.getByTestId('design-answer')).toBeTruthy();
+  });
+  it('ignores the key when the deck has no such review, when it is another kind, and without a set', async () => {
+    const view = openDesign('n-missing:0');
+    await settle();
+    expect(screen.queryByTestId('design-answer')).toBeNull();
+    view.unmount();
+    seed([{ ...notificationFor(fixtureCard('spend')), notification_id: 'n-one' }]);
+    const other = openDesign();
+    await settle();
+    expect(screen.queryByTestId('design-answer')).toBeNull();
+    other.unmount();
+    seed([review('n-one')]);
+    mockParams = { dashboardId: 'design', projectId: 'altum', designId: 'govcon', reviewKey: 'n-one:0' };
+    render(<DashboardScreen />);
+    await settle();
+    expect(screen.queryByTestId('design-answer')).toBeNull();
+    expect(screen.getByTestId('design-webview')).toBeTruthy();
+  });
+});
+
+describe('U2 the bar at rest', () => {
+  it('reads "<source> asks · <label>" and offers Give feedback and the approval option by its own label', async () => {
+    openDesign();
+    await settle();
+    expect(text('design-answer-line')).toMatch(/^.+ · Review asks · revision 3$/);
+    expect(text('design-answer-feedback')).toBe('Give feedback');
+    expect(text('design-answer-approve')).toBe('Approve all 8 screens');
+  });
+  it('reads "Review · <label>" without a source', async () => {
+    seed([review('n-one', undefined, ASSISTANT_STREAM_ID)], {});
+    openDesign();
+    await settle();
+    expect(text('design-answer-line')).toBe('Review · revision 3');
+  });
+  it('shares the width between the two buttons, under the web view, which ends above the bar', async () => {
+    openDesign();
+    await settle();
+    const feedback = StyleSheet.flatten(screen.getByTestId('design-answer-feedback').props.style);
+    const approve = StyleSheet.flatten(screen.getByTestId('design-answer-approve').props.style);
+    expect(feedback.flex).toBe(1);
+    expect(approve.flex).toBe(1);
+    expect(StyleSheet.flatten(screen.getByTestId('design-answer-buttons').props.style).flexDirection).toBe('row');
+    // The web view and the bar are siblings in one column: the web view takes the space left above the bar.
+    let column: any = screen.getByTestId('design-webview');
+    while (column && !column.findAll((node: any) => node.props?.testID === 'design-answer').length) column = column.parent;
+    const order = column.children.map((child: any) => child.findAll?.((node: any) => node.props?.testID === 'design-webview' || node.props?.testID === 'design-answer')[0]?.props.testID);
+    expect(order.indexOf('design-webview')).toBeLessThan(order.indexOf('design-answer'));
+    expect(StyleSheet.flatten(screen.getByTestId('design-webview').props.style).flex).toBe(1);
+  });
+});
+
+// What the question card's own footer sends for the same question.
+async function cardSends(action: (card: () => void) => Promise<void>) {
+  const view = render(<QuestionDeckCard embedded />);
+  await action(() => undefined);
+  const sent = answers();
+  view.unmount();
+  resetHarness();
+  router.back = jest.fn(); router.canGoBack = jest.fn(() => true);
+  replies = [{ status: 200, changedAt: EARLIER }];
+  return sent;
+}
+
+describe('U3 answers', () => {
+  it('Approve sends exactly what the card footer sends: the option alone', async () => {
+    const expected = await cardSends(async () => { await press('questions-review-approve'); });
+    seed([review('n-one')]);
+    openDesign();
+    await settle();
+    await press('design-answer-approve');
+    expect(answers()).toHaveLength(1);
+    const { notificationId: _cardId, ...card } = expected[0];
+    const { notificationId: _barId, ...bar } = answers()[0];
+    expect(bar).toEqual(card);
+  });
+  it('Send feedback sends exactly what the card footer sends: the text with no selection', async () => {
+    const expected = await cardSends(async () => {
+      await press('questions-feedback-open');
+      fireEvent.changeText(screen.getByTestId('questions-feedback-input'), '  Hide Price to beat.  ');
+      await press('questions-feedback-send');
+    });
+    seed([review('n-one')]);
+    openDesign();
+    await settle();
+    await press('design-answer-feedback');
+    fireEvent.changeText(screen.getByTestId('design-answer-feedback-input'), '  Hide Price to beat.  ');
+    await press('design-answer-send');
+    const { notificationId: _a, ...card } = expected[0];
+    const { notificationId: _b, ...bar } = answers()[0];
+    expect(bar).toEqual(card);
+  });
+  it('says Sending… with no buttons while in flight', async () => {
+    let finish!: () => void;
+    harness.actions.answerPrompt.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+    openDesign();
+    await settle();
+    await press('design-answer-approve');
+    expect(text('design-answer-result')).toBe('Sending…');
+    expect(screen.queryByTestId('design-answer-approve')).toBeNull();
+    expect(screen.queryByTestId('design-answer-feedback')).toBeNull();
+    await act(async () => { finish(); await flush(); });
+  });
+  it('a queued answer shows the queued line', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    openDesign();
+    await settle();
+    act(() => { harness.state = { ...harness.state, connected: false }; notify(); });
+    await press('design-answer-approve');
+    expect(text('design-answer-result')).toMatch(/Approved.* · Review will be told when you are back online\.$/);
+    await act(async () => { jest.advanceTimersByTime(2000); await flush(); });
+  });
+  it('a failed send brings the buttons back with the deck\'s error text', async () => {
+    harness.actions.answerPrompt.mockRejectedValue(new Error('Daemon refused the answer.'));
+    // The failed send puts the question back, as the store does when an optimistic answer is discarded.
+    harness.actions.beginOptimisticQuestionAnswer = jest.fn(() => 'optimistic');
+    openDesign();
+    await settle();
+    await press('design-answer-approve');
+    expect(screen.queryByTestId('design-answer-result')).toBeNull();
+    expect(text('design-answer-error')).toBe('Daemon refused the answer.');
+    expect(disabled('design-answer-approve')).toBe(false);
+    expect(router.back).not.toHaveBeenCalled();
+  });
+});
+
+function fakeDictation() {
+  let release!: (words: string) => void;
+  let fail: Error | null = null;
+  const dictation = {
+    start: jest.fn(async () => undefined),
+    stop: jest.fn(() => fail ? Promise.reject(fail) : new Promise<string>((resolve) => { release = resolve; })),
+    cancel: jest.fn(async () => undefined),
+    elapsedMs: () => 0,
+  };
+  return { dictation: dictation as any, say: (words: string) => release(words), failWith: (error: Error) => { fail = error; } };
+}
+function bar(dictation?: any) {
+  return render(<DesignAnswerBar reviewKey="n-one:0" goBack={() => router.back()} dictation={dictation} />);
+}
+
+describe('U4 feedback', () => {
+  it('Send feedback is disabled while the field is empty and enabled while recording', async () => {
+    const { dictation, say } = fakeDictation();
+    bar(dictation);
+    await settle();
+    await press('design-answer-feedback');
+    expect(disabled('design-answer-send')).toBe(true);
+    await press('design-answer-feedback-mic');
+    expect(disabled('design-answer-send')).toBe(false);
+    // Send while recording stops the take and sends its words.
+    const sending = act(async () => { fireEvent.press(screen.getByTestId('design-answer-send')); await flush(); });
+    await act(async () => { say('Move the totals up.'); await flush(); });
+    await sending;
+    expect(answers()[0]).toMatchObject({ text: 'Move the totals up.' });
+    expect(answers()[0]).not.toHaveProperty('selectedOptionIndex');
+  });
+  it('joins dictated words to typed text as the card does', async () => {
+    const { dictation, say } = fakeDictation();
+    bar(dictation);
+    await settle();
+    await press('design-answer-feedback');
+    fireEvent.changeText(screen.getByTestId('design-answer-feedback-input'), 'Tighten the header.  ');
+    await press('design-answer-feedback-mic');
+    await press('design-answer-feedback-mic');
+    await act(async () => { say('And the footer.'); await flush(); });
+    expect(screen.getByTestId('design-answer-feedback-input').props.value).toBe('Tighten the header. And the footer.');
+  });
+  it('shows a dictation error and sends nothing', async () => {
+    const { dictation, failWith } = fakeDictation();
+    failWith(Object.assign(new Error('microphone_permission_denied')));
+    bar(dictation);
+    await settle();
+    await press('design-answer-feedback');
+    await press('design-answer-feedback-mic');
+    await press('design-answer-send');
+    expect(text('design-answer-feedback-error')).toContain('Microphone access is off');
+    expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
+  });
+  it('Cancel brings the buttons back and keeps the text; the card\'s own draft is untouched', async () => {
+    const view = bar();
+    await settle();
+    await press('design-answer-feedback');
+    fireEvent.changeText(screen.getByTestId('design-answer-feedback-input'), 'Keep me.');
+    await press('design-answer-cancel');
+    expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
+    await press('design-answer-feedback');
+    expect(screen.getByTestId('design-answer-feedback-input').props.value).toBe('Keep me.');
+    view.unmount();
+    render(<QuestionDeckCard embedded />);
+    await press('questions-feedback-open');
+    expect(screen.getByTestId('questions-feedback-input').props.value).toBe('');
+  });
+});
+
+describe('U5 after an answer', () => {
+  it.each([
+    ['approve', 'Approved'],
+    ['feedback', 'Feedback sent'],
+  ])('%s: the result line for the hold, then one router.back()', async (how, title) => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    openDesign();
+    await settle();
+    if (how === 'approve') await press('design-answer-approve');
+    else {
+      await press('design-answer-feedback');
+      fireEvent.changeText(screen.getByTestId('design-answer-feedback-input'), 'Change it.');
+      await press('design-answer-send');
+    }
+    expect(text('design-answer-result')).toMatch(new RegExp(`^${title}.+ · Review has been told\\.$`));
+    await act(async () => { jest.advanceTimersByTime(1499); await flush(); });
+    expect(router.back).not.toHaveBeenCalled();
+    await act(async () => { jest.advanceTimersByTime(1); await flush(); });
+    expect(router.back).toHaveBeenCalledTimes(1);
+    expect(router.push).not.toHaveBeenCalled();
+  });
+  it('makes no navigation when the screen is left during the hold', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    const view = openDesign();
+    await settle();
+    await press('design-answer-approve');
+    expect(text('design-answer-result')).toContain('Approved');
+    view.unmount();
+    await act(async () => { jest.advanceTimersByTime(5000); await flush(); });
+    expect(router.back).not.toHaveBeenCalled();
+    expect(router.replace).not.toHaveBeenCalled();
+  });
+});
+
+describe('U6 the changed board', () => {
+  it('reads the listing on opening, with the ETag, and holds the approval until it returns', async () => {
+    let answer!: (value: any) => void;
+    fetchMock.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const view = openDesign();
+    await settle();
+    expect(fetchMock).toHaveBeenCalledWith(LISTING, {});
+    expect(disabled('design-answer-approve')).toBe(true);
+    expect(disabled('design-answer-feedback')).toBe(false);
+    await act(async () => {
+      answer({ ok: true, status: 200, headers: { get: () => '"e1"' }, json: async () => ({ projects: [{ id: 'altum', manifest: { views: [] }, designs: [{ id: 'govcon', changed_at: EARLIER }] }] }) });
+      await flush();
+    });
+    expect(disabled('design-answer-approve')).toBe(false);
+    view.unmount();
+    // The next opening sends the ETag it stored; a 304 reuses the listing it has.
+    replies = [{ status: 304 }];
+    openDesign();
+    await settle();
+    expect(fetchMock).toHaveBeenLastCalledWith(LISTING, { headers: { 'If-None-Match': '"e1"' } });
+    expect(disabled('design-answer-approve')).toBe(false);
+  });
+  it('a later changed_at shows the line and Open question, which opens the questions screen on that review', async () => {
+    replies = [{ status: 200, changedAt: LATER }];
+    openDesign();
+    await settle();
+    expect(text('design-answer-line')).toBe('This board changed after the review was asked.');
+    expect(screen.queryByTestId('design-answer-approve')).toBeNull();
+    expect(screen.getByTestId('design-answer-feedback')).toBeTruthy();
+    await press('design-answer-open-question');
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/pentacle/questions', params: { notificationId: 'n-one', item: '0' } });
+  });
+  it('an older stored listing does not decide: the fresh read with a later date does', async () => {
+    replies = [{ status: 200, changedAt: EARLIER, etag: '"old"' }];
+    await createDesignGlanceReader(fetchMock as any).read(ORIGIN);
+    replies = [{ status: 200, changedAt: LATER, etag: '"new"' }];
+    openDesign();
+    await settle();
+    expect(fetchMock).toHaveBeenLastCalledWith(LISTING, { headers: { 'If-None-Match': '"old"' } });
+    expect(text('design-answer-line')).toBe('This board changed after the review was asked.');
+  });
+  it('a failed read with current false shows it', async () => {
+    seed([review('n-one', stale)]);
+    replies = [{ status: 500 }];
+    openDesign();
+    await settle();
+    expect(text('design-answer-line')).toBe('This board changed after the review was asked.');
+  });
+  it('a read still out after 10 seconds counts as failed', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    seed([review('n-one', stale)]);
+    replies = ['never'];
+    openDesign();
+    await settle();
+    expect(disabled('design-answer-approve')).toBe(true);
+    await act(async () => { jest.advanceTimersByTime(9_999); await flush(); });
+    expect(disabled('design-answer-approve')).toBe(true);
+    await act(async () => { jest.advanceTimersByTime(1); await flush(); });
+    expect(text('design-answer-line')).toBe('This board changed after the review was asked.');
+  });
+  it('a board missing from the listing falls back to current; current true then approves', async () => {
+    replies = [{ status: 200 }];
+    openDesign();
+    await settle();
+    expect(disabled('design-answer-approve')).toBe(false);
+  });
+  it('the read\'s result is what the Dashboards tab then holds', async () => {
+    replies = [{ status: 200, changedAt: LATER, etag: '"e2"' }];
+    openDesign();
+    await settle();
+    expect(createDesignGlanceReader(fetchMock as any).last()?.changedAt['altum/govcon']).toBe(Date.parse(LATER));
+  });
+  it('current false with a fresh date that is not later changes nothing in the bar', async () => {
+    seed([review('n-one', stale)]);
+    replies = [{ status: 200, changedAt: EARLIER }];
+    openDesign();
+    await settle();
+    expect(text('design-answer-line')).toMatch(/asks · revision 3$/);
+    expect(disabled('design-answer-approve')).toBe(false);
+  });
+});
+
+describe('U7 when the review goes', () => {
+  it('leaves when its question leaves the deck, and Design stays on the same address', async () => {
+    openDesign();
+    await settle();
+    const before = screen.getByTestId('design-webview');
+    const uri = before.props.source.uri;
+    act(() => { seed([]); });
+    await settle();
+    expect(screen.queryByTestId('design-answer')).toBeNull();
+    expect(screen.getByTestId('design-webview')).toBe(before);
+    expect(screen.getByTestId('design-webview').props.source.uri).toBe(uri);
+  });
+  it('its own send keeps the bar through Sending…, the result and the hold although the entry left the deck', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    let finish!: () => void;
+    harness.actions.answerPrompt.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+    openDesign();
+    await settle();
+    await press('design-answer-approve');
+    expect(selectQuestionDeck(harness.state)).toHaveLength(0);
+    expect(text('design-answer-result')).toBe('Sending…');
+    await act(async () => { finish(); await flush(); });
+    expect(text('design-answer-result')).toContain('Approved');
+    await act(async () => { jest.advanceTimersByTime(1000); await flush(); });
+    expect(screen.getByTestId('design-answer-result')).toBeTruthy();
+    await act(async () => { jest.advanceTimersByTime(500); await flush(); });
+    expect(router.back).toHaveBeenCalledTimes(1);
+  });
+  it('after a failed send the buttons return when the entry is back, and the bar leaves when it is not', async () => {
+    harness.actions.answerPrompt.mockRejectedValue(new Error('offline'));
+    openDesign();
+    await settle();
+    // The store drops the question for good here (it was answered elsewhere meanwhile).
+    await press('design-answer-approve');
+    expect(screen.queryByTestId('design-answer')).toBeNull();
+    act(() => { seed([review('n-one')]); });
+    await settle();
+    expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
+  });
+});
+
+describe('U8 the ways in', () => {
+  it('a tile pushes Design with the set, no screen and the key, also for a review whose current is false', () => {
+    seed([review('n-one', stale)]);
+    const [tile] = reviewTilesFromDeck(selectQuestionDeck(harness.state));
+    expect(reviewDesignHref(tile)).toEqual({ pathname: '/pentacle/dashboard/[dashboardId]', params: { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewIds: SET, reviewKey: 'n-one:0' } });
+  });
+});
+
+describe('U9 from the deck', () => {
+  // The questions screen with Design pushed over it; Back pops Design and the screen regains focus.
+  async function openFromDeck() {
+    const view = render(<View><QuestionDeckCard /></View>);
+    await settle();
+    await press('questions-review-picture');
+    const href = router.push.mock.calls.at(-1)[0];
+    expect(href.params.reviewKey).toBeDefined();
+    mockParams = href.params;
+    mockFocused = false;
+    view.rerender(<View><QuestionDeckCard /><DashboardScreen /></View>);
+    await settle();
+    return view;
+  }
+  async function approveAndReturn(view: ReturnType<typeof render>) {
+    // The questions screen is a modal under Design here, so its siblings count as hidden to the default queries.
+    await act(async () => { fireEvent.press(screen.UNSAFE_getByProps({ testID: 'design-answer-approve' })); await flush(); });
+    await act(async () => { jest.advanceTimersByTime(1500); await flush(); });
+    expect(router.back).toHaveBeenCalledTimes(1);
+    mockFocused = true;
+    view.rerender(<View><QuestionDeckCard /></View>);
+    await settle();
+  }
+  it('approving the first of two returns once to the deck, which shows the second', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    // Only the answered question leaves the store.
+    harness.actions.beginOptimisticQuestionAnswer = jest.fn(({ text: answer }: { text: string }) => {
+      harness.state = { ...harness.state, notifications: harness.state.notifications.filter((item: any) => !answer.includes(`"${item.notification_id}"`)) };
+      notify();
+      return 'optimistic';
+    });
+    seed([review('n-one'), { ...review('n-two'), title: 'Second review' }]);
+    const view = await openFromDeck();
+    await approveAndReturn(view);
+    expect(router.back).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('questions-overlay')).toBeTruthy();
+    expect(selectQuestionDeck(harness.state).map((entry) => entry.key)).toEqual(['n-two:0']);
+    expect(screen.queryByTestId('questions-empty')).toBeNull();
+  });
+  it('with one review only, the return also closes the questions screen', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    const view = await openFromDeck();
+    await approveAndReturn(view);
+    expect(router.back).toHaveBeenCalledTimes(2);
+  });
+});

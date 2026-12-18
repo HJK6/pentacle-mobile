@@ -22,7 +22,7 @@ import { useDashboardsStream } from '../../src/features/dashboards/useDashboards
 import { hostedDashboardOrigin } from '../../src/features/dashboards/catalogLoader';
 import { createDesignGlanceReader, designChangedSince, readDesignOpenedAt, type DesignGlance } from '../../src/features/dashboards/designGlance';
 import { createSnowGlanceReader, type SnowGlance } from '../../src/features/dashboards/snowGlance';
-import { ageLabel, reviewQuestionHref, reviewTilesFromDeck } from '../../src/features/dashboards/reviewTiles';
+import { ageLabel, reviewDesignHref, reviewTilesFromDeck } from '../../src/features/dashboards/reviewTiles';
 import {
   clockTime, DashboardCard, DESIGN_GLANCE_HEIGHT, DesignGlanceView, GlancePending, GroupLabel, InReviewRow,
   SNOW_GLANCE_HEIGHT, SnowGlanceView, type GlanceState,
@@ -344,7 +344,7 @@ export default function DashboardsScreen() {
         {designSelection ? (
           // Design is fixed on iPhone, whatever the catalog holds or whether it loaded.
           <>
-            <InReviewRow tiles={reviewTiles} now={now} onOpen={(tile) => router.push(reviewQuestionHref(tile))} />
+            <InReviewRow tiles={reviewTiles} now={now} onOpen={(tile) => router.push(reviewDesignHref(tile))} />
             <GroupLabel testID="dashboards-cards-label">{`DASHBOARDS · ${1 + order.length}`}</GroupLabel>
             <View testID="dashboard-selector">
               {designCard}

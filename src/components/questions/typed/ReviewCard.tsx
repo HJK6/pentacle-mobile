@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import type { PentacleQuestionCard } from 'pentacle-chat-core';
 import { Fonts, Tokens } from '../../../../constants/Colors';
@@ -159,8 +159,21 @@ export default function ReviewCard(props: ReviewCardProps) {
   );
 }
 
-function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, source, dictation }: ReviewCardProps) {
-  const [phase, setPhase] = useState<'idle' | 'starting' | 'listening' | 'transcribing'>('idle');
+export type FeedbackBoxProps = Pick<ReviewCardProps, 'accent' | 'disabled' | 'testPrefix' | 'draft' | 'onChange' | 'source' | 'dictation'> & {
+  // Design's answer bar: the field, the mic and its states, without the label and the idle hint.
+  bare?: boolean;
+  // Told whether a recording is under way (starting, listening or transcribing).
+  onRecording?: (recording: boolean) => void;
+  // Set to a function that stops a recording under way and resolves once its words are in the field.
+  finish?: MutableRefObject<(() => Promise<void>) | null>;
+};
+
+// The review's feedback field with dictation: on the card, and as Design's answer bar.
+export function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, source, dictation, bare, onRecording, finish }: FeedbackBoxProps) {
+  const [phase, setPhaseState] = useState<'idle' | 'starting' | 'listening' | 'transcribing'>('idle');
+  const phaseRef = useRef(phase);
+  const setPhase = (next: typeof phase) => { phaseRef.current = next; setPhaseState(next); onRecording?.(next !== 'idle'); };
+  const stopping = useRef<Promise<void> | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState('');
   const engine = useRef<Dictation | null>(dictation ?? null);
@@ -179,20 +192,28 @@ function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, source, di
     return () => clearInterval(timer);
   }, [phase]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const stop = () => (stopping.current ??= (async () => {
+    setPhase('transcribing');
+    try {
+      const words = await dictate().stop();
+      if (!alive.current) return;
+      const base = latest.current;
+      const next = { ...base, note: [base.note.trimEnd(), words].filter(Boolean).join(base.note.trim() ? ' ' : '') };
+      latest.current = next;
+      onChange(next);
+    } catch (failure) {
+      if ((failure as { code?: string })?.code !== 'voice_cancelled' && alive.current) setError(dictationMessage(failure));
+    } finally {
+      stopping.current = null;
+      if (alive.current) setPhase('idle');
+    }
+  })());
+  if (finish) finish.current = async () => { if (phaseRef.current === 'listening' || phaseRef.current === 'transcribing') await stop(); };
+
   const toggleMic = async () => {
     setError('');
     if (phase === 'listening') {
-      setPhase('transcribing');
-      try {
-        const words = await dictate().stop();
-        if (!alive.current) return;
-        const base = latest.current;
-        onChange({ ...base, note: [base.note.trimEnd(), words].filter(Boolean).join(base.note.trim() ? ' ' : '') });
-      } catch (failure) {
-        if ((failure as { code?: string })?.code !== 'voice_cancelled' && alive.current) setError(dictationMessage(failure));
-      } finally {
-        if (alive.current) setPhase('idle');
-      }
+      await stop();
       return;
     }
     if (phase !== 'idle') return;
@@ -210,7 +231,7 @@ function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, source, di
   const listening = phase === 'listening';
   return (
     <View testID={`${testPrefix}-feedback`} style={styles.feedback}>
-      <Text style={styles.label}>Your feedback</Text>
+      {bare ? null : <Text style={styles.label}>Your feedback</Text>}
       <View style={[styles.box, { borderColor: `${accent}99` }]}>
         <TextInput
           testID={`${testPrefix}-feedback-input`}
@@ -239,7 +260,7 @@ function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, source, di
         <Text testID={`${testPrefix}-feedback-transcribing`} style={styles.statusHint}>Transcribing…</Text>
       ) : error ? (
         <Text testID={`${testPrefix}-feedback-error`} accessibilityLiveRegion="polite" style={styles.error}>{error}</Text>
-      ) : (
+      ) : bare ? null : (
         <Text style={styles.hint}>{`Goes to ${source}. The card comes back when the next revision is ready.`}</Text>
       )}
     </View>
