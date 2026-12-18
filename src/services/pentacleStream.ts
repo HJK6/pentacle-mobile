@@ -1,3 +1,4 @@
+import { parseWorkLaneUpdatesReply, parseWorkLaneUpdatesRequest, type WorkLaneUpdatesRequest, type WorkLaneUpdatesReply } from 'pentacle-chat-core';
 import { classifyWelcomeRange } from './clientProtocolRange';
 import { uuid } from 'expo-modules-core';
 import { getAppIdentity } from '../config/appIdentity';
@@ -3027,7 +3028,7 @@ function forceCloseSocketForLiveness(
   livenessCloseGeneration = null;
   livenessCloseErrorMessage = 'Pentacle stream disconnected';
   failPendingRequests(new Error(pendingErrorMessage));
-  updateState({ connected: false, connecting: true });
+  updateState({ connected: false, connecting: true, workLaneUpdatesSupported: false });
   scheduleDisconnectBanner(generation, pendingErrorMessage);
   try {
     socket.close(4000, reason);
@@ -4174,6 +4175,18 @@ function handleMessageInner(raw: string) {
       return;
     }
   }
+  if (typeof message.request_id === 'string') {
+    const pending = pendingRequests.get(message.request_id);
+    const expected = pending?.requestPrefix === 'work_lanes_updates' ? 'work_lanes.updates' : pending?.requestPrefix === 'work_lanes_updates_seen' ? 'work_lanes.updates.seen' : null;
+    if (expected) {
+      if (message.type === `${expected}.ok` || message.type === `${expected}.error`) {
+        settlePendingRequest(message.request_id);
+        if (message.type.endsWith('.error')) pending!.reject(Object.assign(new Error(String(message.error || message.error_code || 'updates_failed')), { errorCode: message.error_code }));
+        else pending!.resolve(message);
+      }
+      return;
+    }
+  }
   if (message.type === 'work_lanes.show.ok' && typeof message.request_id === 'string') {
     const pending = pendingRequests.get(message.request_id);
     if (pending?.requestPrefix === 'work_lanes_show') {
@@ -4368,6 +4381,7 @@ function handleMessageInner(raw: string) {
     );
     const nextState = {
       ...reconciledSnapshot.next,
+      workLaneUpdatesSupported: capabilities?.work_lane_updates_v1 === true,
       sessions: snapshotState.sessions,
       drafts: snapshotState.drafts,
       workingByStream: snapshotState.workingByStream,
@@ -5363,6 +5377,7 @@ function connect() {
       capabilities: {
         assistant_composite_v1: true,
         work_lanes_v1: true,
+        work_lane_updates_v1: true,
         consent_enrollment_offer_v1: true,
         consent_open_v1: true,
       },
@@ -6184,6 +6199,23 @@ function recurringCommand(verb: 'pause' | 'resume' | 'update', recurringId: stri
 export const pauseRecurringSchedule = (recurringId: string) => recurringCommand('pause', recurringId);
 export const resumeRecurringSchedule = (recurringId: string) => recurringCommand('resume', recurringId);
 export const updateRecurringSchedule = (recurringId: string, edit: RecurringEdit) => recurringCommand('update', recurringId, edit);
+
+/** Feed RPCs are never sent until this connection advertises the contract. */
+function laneUpdatesCommand(request: WorkLaneUpdatesRequest, prefix: string): Promise<WorkLaneUpdatesReply> {
+  if (!state.workLaneUpdatesSupported || !state.connected) return Promise.reject(new Error('Lane updates unavailable'));
+  if (!parseWorkLaneUpdatesRequest(request)) return Promise.reject(new Error('Invalid lane updates request'));
+  return sendCommand<Record<string, unknown>>(request, prefix).then(raw => {
+    const result = parseWorkLaneUpdatesReply(raw);
+    if (!result) throw new Error('Invalid lane updates reply');
+    return result;
+  });
+}
+export function requestWorkLaneUpdates(request: Extract<WorkLaneUpdatesRequest, { type: 'work_lanes.updates' }>): Promise<WorkLaneUpdatesReply> {
+  return laneUpdatesCommand(request, 'work_lanes_updates');
+}
+export function requestWorkLaneUpdatesSeen(request: Extract<WorkLaneUpdatesRequest, { type: 'work_lanes.updates.seen' }>): Promise<WorkLaneUpdatesReply> {
+  return laneUpdatesCommand(request, 'work_lanes_updates_seen');
+}
 
 /** Read-only full lane projection and audit log; never writes chat or session state. */
 export function requestWorkLaneShow(laneId: string, options: import('pentacle-chat-core').WorkLaneShowOptions = {}): Promise<import('pentacle-chat-core').WorkLaneShow> {
@@ -8854,6 +8886,7 @@ export function harnessSeedSnapshot(
     connecting?: boolean;
     hasHydrated?: boolean;
     lastError?: string;
+    workLaneUpdatesSupported?: boolean;
   },
 ) {
   // Reuse the production reducers so seeded fixtures stay faithful to the wire
@@ -8869,6 +8902,7 @@ export function harnessSeedSnapshot(
   }
   setState({
     ...next,
+    workLaneUpdatesSupported: opts?.workLaneUpdatesSupported === true,
     connected: opts?.connected ?? true,
     connecting: opts?.connecting ?? false,
     hasHydrated: opts?.hasHydrated ?? true,

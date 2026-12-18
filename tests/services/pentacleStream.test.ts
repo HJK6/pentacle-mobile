@@ -160,7 +160,7 @@ test('v2 waits for the operator challenge and never exposes the bearer envelope'
   expect(hello).toEqual({
     type: 'hello',
     client: 'pentacle-mobile',
-    capabilities: { assistant_composite_v1: true, work_lanes_v1: true, consent_enrollment_offer_v1: true, consent_open_v1: true },
+    capabilities: { assistant_composite_v1: true, work_lanes_v1: true, work_lane_updates_v1: true, consent_enrollment_offer_v1: true, consent_open_v1: true },
     auth_v2: {
       scheme: 'hmac-sha256-v2',
       credential_id: '123e4567-e89b-12d3-a456-426614174000',
@@ -465,7 +465,7 @@ test('connects, opens, and dispatches snapshot messages to subscribers', () => {
   expect(JSON.parse(socket.sent[0])).toEqual({
     type: 'hello',
     client: 'pentacle-mobile',
-    capabilities: { assistant_composite_v1: true, work_lanes_v1: true, consent_enrollment_offer_v1: true, consent_open_v1: true },
+    capabilities: { assistant_composite_v1: true, work_lanes_v1: true, work_lane_updates_v1: true, consent_enrollment_offer_v1: true, consent_open_v1: true },
     subscribe: { events_mode: 'summary', include_subagents: false },
   });
   expect(sentFrames(socket, 'specs.capabilities')).toHaveLength(1);
@@ -2105,7 +2105,7 @@ test('stale onopen after await cannot mutate state, while current onopen still c
   expect(JSON.parse(second.sent[0])).toEqual({
     type: 'hello',
     client: 'pentacle-mobile',
-    capabilities: { assistant_composite_v1: true, work_lanes_v1: true, consent_enrollment_offer_v1: true, consent_open_v1: true },
+    capabilities: { assistant_composite_v1: true, work_lanes_v1: true, work_lane_updates_v1: true, consent_enrollment_offer_v1: true, consent_open_v1: true },
     subscribe: { events_mode: 'summary', include_subagents: false },
   });
   expect(stream.getPentacleStreamState().connected).toBe(true);
@@ -7548,5 +7548,26 @@ test('v2 protocol mismatch retries when the app returns to foreground', () => {
   retry.message({ ...operatorV2Welcome(), min_protocol_version: 2, max_protocol_version: 3 });
   expect(stream.getPentacleStreamState().connected).toBe(true);
   expect(stream.getPentacleStreamState().lastError).toBeUndefined();
+  unsubscribe();
+});
+
+test('lane feed negotiates capability and matches typed page and seen replies', async () => {
+  const stream = loadStream();
+  const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
+  socket.open();
+  expect((sentFrames(socket, 'hello')[0].capabilities as Record<string, boolean>).work_lane_updates_v1).toBe(true);
+  socket.message({ type: 'snapshot', sessions: [], events: [] });
+  await expect(stream.requestWorkLaneUpdates({ type: 'work_lanes.updates' })).rejects.toThrow();
+  expect(sentFrames(socket, 'work_lanes.updates')).toHaveLength(0);
+  socket.message({ type: 'snapshot', sessions: [], events: [], capabilities: { work_lane_updates_v1: true } });
+  expect(stream.getPentacleStreamState().workLaneUpdatesSupported).toBe(true);
+  const page = stream.requestWorkLaneUpdates({ type: 'work_lanes.updates', lane_id: 'lane-1' });
+  const request = sentFrames(socket, 'work_lanes.updates')[0];
+  socket.message({ type: 'work_lanes.updates.ok', request_id: request.request_id, rows: [], head: 0, next: null, new_total: 0 });
+  await expect(page).resolves.toMatchObject({ type: 'work_lanes.updates.ok', rows: [] });
+  const seen = stream.requestWorkLaneUpdatesSeen({ type: 'work_lanes.updates.seen', scope: 'lane-1', through: 0 });
+  const mark = sentFrames(socket, 'work_lanes.updates.seen')[0];
+  socket.message({ type: 'work_lanes.updates.seen.ok', request_id: mark.request_id, mark: 1, marked: 0 });
+  await expect(seen).resolves.toMatchObject({ mark: 1, marked: 0 });
   unsubscribe();
 });

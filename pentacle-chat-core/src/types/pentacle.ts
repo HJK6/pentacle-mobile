@@ -702,6 +702,8 @@ export interface PentacleEventBucket {
 }
 
 export interface PentacleStreamState {
+  /** The daemon advertised `work_lane_updates_v1` on this connection; feed requests are sent only while true. */
+  workLaneUpdatesSupported?: boolean;
   connected: boolean;
   connecting: boolean;
   hasHydrated?: boolean;
