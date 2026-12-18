@@ -177,7 +177,7 @@ function LaneCard({ model, cls, classWord, feed, onOpen }: { model: LaneCardView
       {lead.map(stop => { const blocked = stop.goalClass === 'blocked', left = goalHours(stop.goal), day = goalDay(stop);
         const hours = left?.endsWith(' left') ? left.slice(0, -5) : left; // the card's short form: "~6h · Today"
         return <View key={goalKey(stop.goal.goal_id)} testID={`lane-goal-line-${lane.lane_id}-${goalKey(stop.goal.goal_id)}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 7 }}>
-          <ItemMark kind={GOAL_MARK[stop.goalClass]} />
+          <ItemMark kind={GOAL_MARK[stop.goalClass]} halo />
           <Text numberOfLines={1} style={{ ...body, fontSize: 15.5, flex: 1, color: stop.goalClass === 'working' ? p.text : p.dim }}>{stop.goal.title}</Text>
           <Text style={{ ...mono, fontSize: 10.5, letterSpacing: 0.8, textTransform: 'uppercase', color: blocked ? p.yellow : p.muted }}>
             {blocked ? 'blocked' : <>{hours}{hours && day ? ' · ' : ''}{day ? <Text style={{ color: p.green }}>{day}</Text> : null}</>}</Text>
@@ -286,7 +286,7 @@ function GoalRow({ stop, onOpen, laneId }: { stop: LiveRoadStop; onOpen: Open; l
   const line = fullGoal(stop).latest_update?.text ?? fullGoal(stop).summary_line;
   return <Pressable testID={`goal-head-${key}`} accessibilityRole="button" style={{ flexDirection: 'row', gap: 10, paddingVertical: 12 }}
     onPress={e => onOpen({ kind: 'goal', laneId, goalId: goal.goal_id }, e, { ref: ring, node: <GoalBadge stop={stop} size={34} /> })}>
-    <View ref={ring} collapsable={false} style={{ paddingTop: 1 }}><ItemMark kind={GOAL_MARK[goalClass]} testID={`goal-mark-${key}-${goalClass}`} /></View>
+    <View ref={ring} collapsable={false} style={{ paddingTop: 1 }}><ItemMark kind={GOAL_MARK[goalClass]} halo testID={`goal-mark-${key}-${goalClass}`} /></View>
     <View style={{ flex: 1, minWidth: 0 }}>
       <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 10 }}>
         <Text numberOfLines={2} style={{ flex: 1, fontFamily: Fonts.rajdhani.bold, fontSize: 16.5, lineHeight: 20, color: goalClass === 'queued' ? p.dim : p.text }}>{goal.title}</Text>
@@ -321,7 +321,8 @@ function LaneScreen({ model, data, show, connected, feed, shown, dismissed, onDi
   const store = laneQuestionCardStore(listed.lane_id);
   // A dismissal lasts until the Lanes area closes; on every other visit the lane's open question shows again.
   useEffect(() => { if (!dismissed && questions > 0) store.show(); }, [dismissed, questions > 0]);
-  shown([listed.latest_update], listed.lane_id);
+  // Only a drawn tile's line counts as shown: not while the lane loads, waits or offers a retry.
+  shown(feed && data && !show.error ? [listed.latest_update] : [], listed.lane_id);
   return <>
     <Header hero={<LaneBadge lane={lane} quiet={quiet} size={34} />} title={lane.title} crumb={projectTitle} sub={sub} subTone={cls === 'working' ? p.green : undefined} onBack={onBack} onClose={onClose} onHero={onHero} heroHidden={heroHidden} />
     <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 56 }}>
@@ -439,14 +440,16 @@ function ItemScreen({ member, members, crumb, onQuestion, onBack, onClose, onHer
 }
 
 /* ---------- updates ---------- */
-function UpdatesScreen({ laneId, lane, feed, onOpen, onBack, onClose, onHero, heroHidden }: {
-  laneId: string | null; lane: WorkLane | undefined; feed: LaneFeed; onOpen: Open; onBack(): void; onClose(): void; onHero(b: Box): void; heroHidden: boolean;
+function UpdatesScreen({ laneId, lane, feed, laneOpen, onOpen, onBack, onClose, onHero, heroHidden }: {
+  laneId: string | null; lane: WorkLane | undefined; feed: LaneFeed | null; laneOpen(laneId: string): boolean; onOpen: Open; onBack(): void; onClose(): void; onHero(b: Box): void; heroHidden: boolean;
 }) {
-  return <UpdatesList feed={feed} laneId={laneId}
+  const header = (opened: number) => <Header hero={lane ? <LaneBadge lane={lane} size={34} /> : <Badge kind="home" tone={p.green} />} title="Updates" crumb={lane ? lane.title : 'All lanes'}
+    sub={opened ? `${opened} new` : null} subTone={p.green} onBack={onBack} onClose={onClose} onHero={onHero} heroHidden={heroHidden} />;
+  // The connection stopped advertising the feed while the list was open: keep the way out.
+  if (!feed) return <>{header(0)}<Text testID="updates-unavailable" style={{ ...body, marginTop: 18, paddingHorizontal: 16 }}>Updates are unavailable right now.</Text></>;
+  return <UpdatesList feed={feed} laneId={laneId} laneOpen={laneOpen} header={header}
     onGoal={(row, e) => onOpen({ kind: 'goal', laneId: row.lane_id, goalId: row.goal_id }, e)}
-    onLane={(row, e) => onOpen({ kind: 'lane', laneId: row.lane_id }, e)}
-    header={opened => <Header hero={lane ? <LaneBadge lane={lane} size={34} /> : <Badge kind="home" tone={p.green} />} title="Updates" crumb={lane ? lane.title : 'All lanes'}
-      sub={opened ? `${opened} new` : null} subTone={p.green} onBack={onBack} onClose={onClose} onHero={onHero} heroHidden={heroHidden} />} />;
+    onLane={(row, e) => onOpen({ kind: 'lane', laneId: row.lane_id }, e)} />;
 }
 
 export default function ReadableLanes({ lanes, inventory, assistantName, connected, top, bottom, onClose, readShow, active = true, feedSupported = false, readUpdates, markUpdates }: {
@@ -480,13 +483,15 @@ export default function ReadableLanes({ lanes, inventory, assistantName, connect
   const shownBy = useRef(new Map<number, { rows: ReadonlyArray<WorkLaneFeedRow | null | undefined>; list?: string }>());
   const feedRef = useRef(feed); feedRef.current = feed;
   /** The top screen stops being on top: its unseen shown lines become seen, unless it is opening its own tile's list. */
-  const leaveTop = (next?: Entry) => {
+  const leaveTop = (next?: Entry, forget = false) => {
     const shown = shownBy.current.get(stack.top.key);
     if (!shown || (next?.kind === 'updates' && shown.list !== undefined && (next.laneId ?? 'all') === shown.list)) return;
     markShown(feedRef.current, shown.rows);
+    // Sent once: the screen records its lines again when it next draws.
+    if (forget) shownBy.current.delete(stack.top.key);
   };
   const leaveRef = useRef(leaveTop); leaveRef.current = leaveTop;
-  useEffect(() => { if (!active) { leaveRef.current(); setDismissed(new Set()); } }, [active]);
+  useEffect(() => { if (!active) { leaveRef.current(undefined, true); setDismissed(new Set()); } }, [active]);
   useEffect(() => () => leaveRef.current(), []);
   useEffect(() => { if (laneId && !selected) stack.reset({ kind: 'home' }); }, [laneId, selected]);
   useEffect(() => {
@@ -502,10 +507,12 @@ export default function ReadableLanes({ lanes, inventory, assistantName, connect
   const close = () => { leaveTop(); shownBy.current.clear(); onClose(); };
   const render = (layer: { key: number; value: Entry; animateIn: boolean }, state: { top: boolean; heroHidden: boolean }) => {
     const entry = layer.value, live = active && connected && state.top, chrome = { onBack: back, onClose: close, onHero: (b: Box) => stack.heroAt(layer.key, { ...b, x: b.x + stack.offset.current.x, y: b.y + stack.offset.current.y }), heroHidden: state.heroHidden };
-    const shown: Shown = (rows, list) => { shownBy.current.set(layer.key, { rows, list }); };
+    // A screen hidden with the Lanes area records nothing, so its lines are not sent again on close.
+    const shown: Shown = (rows, list) => { if (active) shownBy.current.set(layer.key, { rows, list }); };
     if (entry.kind === 'home') return <Home reduceMotion={reduceMotion} lanes={lanes} classes={classes} inventory={inventory} assistantName={assistantName} connected={connected} active={live}
       feed={feed} shown={shown} onOpen={open} onClose={close} />;
-    if (entry.kind === 'updates') return feed ? <UpdatesScreen laneId={entry.laneId} lane={lanes.find(m => m.lane.lane_id === entry.laneId)?.lane} feed={feed} onOpen={open} {...chrome} /> : null;
+    if (entry.kind === 'updates') return <UpdatesScreen laneId={entry.laneId} lane={lanes.find(m => m.lane.lane_id === entry.laneId)?.lane} feed={feed}
+      laneOpen={id => lanes.some(m => m.lane.lane_id === id)} onOpen={open} {...chrome} />;
     if (!selected) return null;
     const project = inventory?.projects?.find(p => p.project_id === selected.lane.project_id && p.lanes.includes(selected.lane.lane_id))?.title;
     const laneScreen = (shownHere: Shown) => <LaneScreen projectTitle={project} model={selected} data={data} show={show} connected={connected} feed={feed} shown={shownHere}

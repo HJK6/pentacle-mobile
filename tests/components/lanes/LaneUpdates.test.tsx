@@ -29,26 +29,31 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-type Setup = { feed?: boolean; rows?: (rows: WorkLaneFeedRow[]) => WorkLaneFeedRow[]; change?: (inventory: WorkLanesInventory) => void; markFails?: boolean };
-function setup({ feed = true, rows, change, markFails = false }: Setup = {}) {
+type Setup = { feed?: boolean; rows?: (rows: WorkLaneFeedRow[]) => WorkLaneFeedRow[]; change?: (inventory: WorkLanesInventory) => void; markFails?: boolean; showPending?: boolean };
+function setup({ feed = true, rows, change, markFails = false, showPending = false }: Setup = {}) {
   const f = laneUpdatesFixture(NOW);
   change?.(f.inventory);
   const daemon = laneFeedDaemon(rows ? rows(f.rows) : f.rows, f.inventory);
   const read = jest.fn(daemon.read), mark = jest.fn(markFails ? async () => { throw new Error('offline'); } : daemon.mark);
-  const readShow = jest.fn(async (id: string) => f.shows[id]), onClose = jest.fn();
+  const readShow = jest.fn(showPending ? () => new Promise<never>(() => {}) : async (id: string) => f.shows[id]), onClose = jest.fn();
+  let supported = feed, active = true;
   const frame = () => {
-    if (feed) return daemon.inventory();
+    if (supported) return daemon.inventory();
     // A daemon without the capability sends none of the feed fields.
     const { latest_update, updates_new, ...rest } = daemon.inventory();
     return { ...rest, lanes: rest.lanes.map(({ latest_update: _l, updates_new: _n, ...lane }) => lane) };
   };
   const element = () => { const state = applyWorkLanesInventory(initialPentacleStreamState, frame());
-    return <LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0}
-      onChat={jest.fn()} onClose={onClose} readShow={readShow} feedSupported={feed} readUpdates={read} markUpdates={mark} />; };
+    return <LanesOverlay active={active} lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0}
+      onChat={jest.fn()} onClose={onClose} readShow={readShow} feedSupported={supported} readUpdates={read} markUpdates={mark} />; };
   const view = render(element());
   const push = () => view.rerender(element());
+  /** The connection stops advertising the feed. */
+  const drop = () => { supported = false; push(); };
+  /** Lanes loses focus. */
+  const hide = () => { active = false; push(); };
   const sent = () => mark.mock.calls.map(([request]) => request);
-  return { view, daemon, read, mark, sent, readShow, onClose, push, f };
+  return { view, daemon, read, mark, sent, readShow, onClose, push, drop, hide, f };
 }
 const settle = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
 const top = (view: ReturnType<typeof render>) => within(view.getByTestId('lanes-layer-top'));
@@ -134,6 +139,21 @@ test('all-lanes list: a row opens its goal, or its lane when it has no goal or t
     await press(view, `update-row-${row.update_id}`);
     expect(top(view).getByTestId('readable-lane')).toBeTruthy();
     await press(view, 'lanes-back');
+  }
+});
+
+test('all-lanes list: a row whose lane left the inventory opens nothing and keeps its lane as the second line', async () => {
+  const finished = (rows: WorkLaneFeedRow[]) => [
+    { ...rows[0]!, seq: 999, update_id: 'gone-lane', lane_id: 'wl-finished', lane_title: 'Finished lane', goal_id: null, goal_title: null, kind: 'lane_completed' as const, text: 'Finished lane is complete' },
+    { ...rows[0]!, seq: 998, update_id: 'gone-lane-goal', lane_id: 'wl-finished', lane_title: 'Finished lane', goal_id: 'g_finished', goal_title: 'Old goal', kind: 'item_done' as const, text: 'The last item shipped' },
+    ...rows];
+  const { view } = setup({ rows: finished }); await settle();
+  await press(view, 'updates-tile-all');
+  for (const id of ['gone-lane', 'gone-lane-goal']) {
+    expect(view.getByTestId(`update-row-${id}`).props.accessibilityRole).toBeUndefined();
+    expect(view.getByTestId(`update-sub-${id}`)).toHaveTextContent('Finished lane');
+    await press(view, `update-row-${id}`); await settle();
+    expect(top(view).getByTestId('updates-list-all')).toBeTruthy();
   }
 });
 
@@ -253,6 +273,22 @@ test('a lane sends its tile line on back, close and forward, never goal-row copy
   expect(s.sent()).toEqual([{ type: 'work_lanes.updates.seen', update_ids: [pentacleLatest(s)] }]);
 });
 
+test('losing focus sends the top screen\'s line once; closing afterwards sends it no more', async () => {
+  const s = setup(); await settle();
+  s.hide(); await settle();
+  expect(s.sent()).toEqual([{ type: 'work_lanes.updates.seen', update_ids: [s.f.rows[0]!.update_id] }]);
+  s.view.unmount();
+  expect(s.sent()).toHaveLength(1);
+});
+
+test('a lane still loading has drawn no tile, so leaving it sends nothing', async () => {
+  const s = setup({ showPending: true }); await settle();
+  await press(s.view, 'lane-row-wl-pentacle'); s.mark.mockClear();
+  expect(top(s.view).getByTestId('lanes-map-members-loading')).toBeTruthy();
+  await press(s.view, 'lanes-back');
+  expect(s.sent()).toEqual([]);
+});
+
 test('nothing is sent for a line already seen or absent', async () => {
   const seen = setup({ rows: rows => rows.map(row => ({ ...row, seen_mark: 1 })) }); await settle();
   await press(seen.view, 'lane-row-wl-pentacle'); await press(seen.view, 'lanes-back'); await press(seen.view, 'lanes-close');
@@ -307,6 +343,16 @@ test('without the capability nothing is read or marked and no tile or dot exists
   expect(view.queryAllByTestId(/^update-new-/)).toHaveLength(0);
   expect(read).not.toHaveBeenCalled();
   expect(mark).not.toHaveBeenCalled();
+});
+
+test('an open list keeps its header when the connection stops advertising the feed, and says updates are unavailable', async () => {
+  const s = setup(); await settle();
+  await press(s.view, 'updates-tile-all');
+  s.drop(); await settle();
+  expect(top(s.view).getByTestId('updates-unavailable')).toBeTruthy();
+  await press(s.view, 'lanes-back');
+  expect(top(s.view).queryByTestId('updates-unavailable')).toBeNull();
+  expect(s.view.queryByTestId('updates-tile-all')).toBeNull();
 });
 
 /* ---------- marks, rules ---------- */

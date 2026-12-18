@@ -68,6 +68,13 @@ export function laneCounts(road: RoadStop[]): string {
     .filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}`).join(' · ');
 }
 
+/** A transition's day. The daemon sends calendar dates ("2026-12-17"), which are read as written, never shifted by zone. */
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function calendarDay(at: string | null | undefined): string | null {
+  const date = at?.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return date ? `${MONTHS[Number(date[2]) - 1]} ${Number(date[3])}` : readableDay(at);
+}
+
 const live = (members: WorkLaneMember[]) => members.filter(m => !readableDeprecated(m));
 const open = (m: WorkLaneMember) => m.status !== 'completed' && m.terminal !== 'completed';
 const known = (m: WorkLaneMember) => m.worked && !m.worked.censored && m.worked.active_h != null ? m.worked.active_h : null;
@@ -83,7 +90,7 @@ export function goalMeta(members: WorkLaneMember[], leftH: number | null | undef
   const estimated = all.filter(m => open(m) && m.estimate);
   const range = leftH != null && estimated.length
     ? `left ${Math.round(estimated.reduce((a, m) => a + m.estimate!.p25, 0))}–${Math.round(estimated.reduce((a, m) => a + m.estimate!.p75, 0))}h` : null;
-  return [start ? `Started ${readableDay(start)}` : null, workedText, range].filter(Boolean).join(' · ');
+  return [start ? `Started ${calendarDay(start)}` : null, workedText, range].filter(Boolean).join(' · ');
 }
 
 /** The goal's facts, in the originals' order; a fact with no value is left out. */
@@ -91,7 +98,9 @@ export function goalFacts(members: WorkLaneMember[], doneWhen: string | null | u
   const all = live(members).filter(open), kind = (m: WorkLaneMember) => readableItemKind(m);
   const blocked = all.find(m => kind(m) === 'blocked' && m.blocked_line)?.blocked_line;
   const waiting = all.find(m => readableWaiting(m) && m.expected_wait);
-  const next = (all.find(m => m.seats?.some(s => s.activity === 'working')) ?? all.find(m => kind(m) === 'in_progress' || m.status === 'in_progress'))?.next_line;
+  // The working member's line, else the first in progress, else the first open member that has one (report 3640b315).
+  const next = all.find(m => m.seats?.some(s => s.activity === 'working'))?.next_line
+    ?? all.find(m => kind(m) === 'in_progress' || m.status === 'in_progress')?.next_line ?? all.find(m => m.next_line)?.next_line;
   return ([
     ['blocked', 'Blocked on', blocked],
     ['waiting', 'Waiting', waiting ? `Until ${readableDay(waiting.expected_wait!.until)}. ${waiting.expected_wait!.reason}` : null],
@@ -103,5 +112,5 @@ export function goalFacts(members: WorkLaneMember[], doneWhen: string | null | u
 /** A finished item's date and hours taken: its completion transition and its known worked hours. */
 export function finishedFacts(member: WorkLaneMember): string | null {
   const done = (member.transitions ?? []).filter(t => t.status === 'completed').at(-1)?.at;
-  return [readableDay(done), known(member) != null ? hours(known(member)!) : null].filter(Boolean).join(' · ') || null;
+  return [calendarDay(done), known(member) != null ? hours(known(member)!) : null].filter(Boolean).join(' · ') || null;
 }

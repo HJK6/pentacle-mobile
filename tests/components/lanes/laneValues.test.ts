@@ -75,8 +75,8 @@ test('lane counts line: working, blocked, waiting and goals without an estimate'
 
 test('goal meta: earliest start, worked hours with + when any is missing or censored, and the range only with left_h', () => {
   const members = [
-    member({ spec_id: 'a', transitions: [{ status: 'in_progress', at: '2026-12-14T10:00:00Z' }], worked: { elapsed_h: 9, censored: false, active_h: 4.1, seats: 1, qa_rounds: 0, as_of: '' }, estimate: { p25: 1, median: 2, p75: 4 } }),
-    member({ spec_id: 'b', transitions: [{ status: 'in_progress', at: '2026-12-13T10:00:00Z' }], worked: { elapsed_h: 9, censored: false, active_h: 5.3, seats: 1, qa_rounds: 0, as_of: '' }, estimate: { p25: 3, median: 4, p75: 5 } }),
+    member({ spec_id: 'a', transitions: [{ status: 'in_progress', at: '2026-12-14' }], worked: { elapsed_h: 9, censored: false, active_h: 4.1, seats: 1, qa_rounds: 0, as_of: '' }, estimate: { p25: 1, median: 2, p75: 4 } }),
+    member({ spec_id: 'b', transitions: [{ status: 'in_progress', at: '2026-12-13' }], worked: { elapsed_h: 9, censored: false, active_h: 5.3, seats: 1, qa_rounds: 0, as_of: '' }, estimate: { p25: 3, median: 4, p75: 5 } }),
     member({ spec_id: 'c', status: 'completed', worked: { elapsed_h: 1, censored: false, active_h: 0.5, seats: 1, qa_rounds: 0, as_of: '' }, estimate: { p25: 9, median: 9, p75: 9 } }),
   ];
   expect(goalMeta(members, 6)).toBe('Started Dec 13 · 9.9h worked · left 4–9h');
@@ -100,11 +100,23 @@ test('goal facts in the originals order, each hidden without a value', () => {
     { key: 'next', name: 'Next', text: 'Run the two-task test.' },
   ]);
   expect(goalFacts([members[2]!], null)).toEqual([{ key: 'next', name: 'Next', text: 'Ship the review screens.' }]);
+  // Nothing working or in progress: Next is the first open member, in member order, that has a line (report 3640b315).
+  const held = [member({ spec_id: 'x', status: 'blocked', blocked_line: 'The new web release.' }), member({ spec_id: 'y', status: 'blocked', next_line: 'Ship the review screens.' }),
+    member({ spec_id: 'z', status: 'ready_for_dev', next_line: 'Queued next.' }), member({ spec_id: 'c', status: 'completed', next_line: 'Already shipped.' })];
+  expect(goalFacts(held, null).find(f => f.key === 'next')?.text).toBe('Ship the review screens.');
+  expect(goalFacts([held[0]!, held[3]!], null).map(f => f.key)).toEqual(['blocked']);
   expect(goalFacts([], null)).toEqual([]);
 });
 
+test('calendar-date transitions keep their own day west of UTC', () => {
+  expect(finishedFacts(member({ status: 'completed', transitions: [{ status: 'completed', at: '2026-12-17' }] }))).toBe('Dec 17');
+  expect(goalMeta([member({ transitions: [{ status: 'in_progress', at: '2026-12-14' }] }), member({ spec_id: 'b', transitions: [{ status: 'in_progress', at: '2026-12-15' }] })], null)).toBe('Started Dec 14');
+  // A full timestamp still reads in the phone's zone.
+  expect(finishedFacts(member({ status: 'completed', transitions: [{ status: 'completed', at: '2026-12-18T03:00:00Z' }] }))).toBe('Dec 17');
+});
+
 test('finished item: completion date and hours taken, each omitted when missing or censored', () => {
-  const done = (worked: WorkLaneMember['worked']) => member({ status: 'completed', transitions: [{ status: 'completed', at: '2026-12-15T12:00:00Z' }], worked });
+  const done = (worked: WorkLaneMember['worked']) => member({ status: 'completed', transitions: [{ status: 'completed', at: '2026-12-15' }], worked });
   expect(finishedFacts(done({ elapsed_h: 3, censored: false, active_h: 2.8, seats: 1, qa_rounds: 0, as_of: '' }))).toBe('Dec 15 · 2.8h');
   expect(finishedFacts(done({ elapsed_h: 3, censored: true, active_h: 2.8, seats: 1, qa_rounds: 0, as_of: '' }))).toBe('Dec 15');
   expect(finishedFacts(member({ status: 'completed' }))).toBeNull();

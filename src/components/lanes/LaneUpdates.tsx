@@ -87,14 +87,15 @@ const nearEnd = ({ layoutMeasurement, contentOffset, contentSize }: NativeScroll
 /**
  * The updates list for all lanes (`laneId` null) or one lane. Opening it marks the scope seen through its first page; rows
  * keep their dot for the visit. A row opens its goal; in the all-lanes list a row without a live goal opens its lane, and in a
- * lane list it opens nothing.
+ * lane list it opens nothing. A row whose lane has left the inventory (a finished lane) opens nothing.
  */
-export function UpdatesList({ feed, laneId, onGoal, onLane, header, now }: {
+export function UpdatesList({ feed, laneId, onGoal, onLane, header, now, laneOpen = () => true }: {
   feed: LaneFeed; laneId: string | null; onGoal(row: WorkLaneFeedRow, e: GestureResponderEvent): void; onLane(row: WorkLaneFeedRow, e: GestureResponderEvent): void;
-  header(opened: number): React.ReactNode; now?: number;
+  header(opened: number): React.ReactNode; now?: number; laneOpen?(laneId: string): boolean;
 }) {
   const visit = useUpdatesVisit(feed, laneId);
-  const target = (row: WorkLaneFeedRow) => row.goal_id && row.goal_title !== null ? (e: GestureResponderEvent) => onGoal(row, e)
+  const target = (row: WorkLaneFeedRow) => !laneOpen(row.lane_id) ? undefined
+    : row.goal_id && row.goal_title !== null ? (e: GestureResponderEvent) => onGoal(row, e)
     : laneId === null ? (e: GestureResponderEvent) => onLane(row, e) : undefined;
   return <>
     {header(visit.opened)}

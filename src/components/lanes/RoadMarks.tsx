@@ -77,7 +77,7 @@ export function Spark({ size, phase, testID }: { size: number; phase: Animated.V
 }
 
 /** Item marks differ by shape as well as colour. Only a working item's mark pulses. */
-export function ItemMark({ kind, pulse, testID }: { kind: ItemKind; pulse?: Animated.Value | null; testID?: string }) {
+export function ItemMark({ kind, pulse, halo = false, testID }: { kind: ItemKind; pulse?: Animated.Value | null; halo?: boolean; testID?: string }) {
   const ring = (color: string) => <View style={{ width: 9, height: 9, borderRadius: 5, borderWidth: 1.5, borderColor: color }} />;
   return <View testID={testID} style={{ width: 14, height: 18, alignItems: 'center', justifyContent: 'center' }}>
     {kind === 'done' ? <Check size={11} color={p.muted} />
@@ -86,7 +86,8 @@ export function ItemMark({ kind, pulse, testID }: { kind: ItemKind; pulse?: Anim
       : kind === 'working' ? <>
         {pulse ? <Animated.View testID={testID ? `${testID}-pulse` : undefined} style={{ position: 'absolute', width: 15, height: 15, borderRadius: 8, backgroundColor: p.green,
           opacity: pulse.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0.18, 0.05, 0.18] }),
-          transform: [{ scale: pulse.interpolate({ inputRange: [0, 0.5, 1], outputRange: [1, 1.3, 1] }) }] }} /> : null}
+          transform: [{ scale: pulse.interpolate({ inputRange: [0, 0.5, 1], outputRange: [1, 1.3, 1] }) }] }} />
+          : halo ? <View testID={testID ? `${testID}-halo` : undefined} style={{ position: 'absolute', width: 15, height: 15, borderRadius: 8, backgroundColor: p.green, opacity: 0.18 }} /> : null}
         <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: p.green }} /></>
       : kind === 'blocked' ? <Struck size={12} />
       : kind === 'waiting' ? <Clock size={12} color={p.muted} />

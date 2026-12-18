@@ -143,7 +143,9 @@ else works from today's fields. The home tile shows the inventory's
 opens the matching list (all lanes, or one lane). Lists group rows by day in
 the phone's zone, page with `before` on reaching the end, and are the only
 place an update opens anything: a goal, or in the all-lanes list the lane when
-the row has no live goal. Rows mark finished with a check, blocked with a
+the row has no live goal. A row whose lane has left the inventory (a finished
+lane) opens nothing. If the daemon stops advertising the feed while a list is
+open, the list keeps its header and says updates are unavailable. Rows mark finished with a check, blocked with a
 struck ring, waiting with a clock and decisions with a diamond; a new row has a
 dot beside its time. Questions are never updates.
 
@@ -152,8 +154,10 @@ Seen state lives only on the daemon. Opening a list reads page one and sends one
 `seen_mark` is null or equals the returned `mark` keep their dot for the visit.
 A tile's line and a goal's hold and decision rows count as shown: when their
 screen stops being on top (back, close, or opening anything but the tile's own
-list), their unseen ids go in one request, at most 100. Hidden screens and app
-backgrounding send nothing, and a failed request is not retried.
+list), their unseen ids go in one request, at most 100. A lane's tile line
+counts only once the tile is drawn. Hidden screens and app backgrounding send
+nothing, a screen's lines go once when the Lanes area loses focus, and a failed
+request is not retried.
 
 Blocked is bright yellow and always carries a pattern: a hatched ring, a striped
 bar, or a struck circle for an item mark and a home dot. Something moves only

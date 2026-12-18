@@ -125,7 +125,8 @@ export function laneUpdatesFixture(now = Date.now(), { question = true } = {}) {
       seats_total: working ? 1 : 0, open_questions: { count: 0, first_question_id: null },
       status_line: item.line ?? null, next_line: item.next ?? null, blocked_line: item.blocked ?? null, summary_line: null,
       worked: item.worked != null ? { elapsed_h: item.worked * 2, censored: false, active_h: item.worked, seats: 1, qa_rounds: 0, as_of: ago(0) } : null,
-      transitions: [...(item.started != null ? [{ status: 'in_progress', at: ago(item.started) }] : []), ...(item.doneAgo != null ? [{ status: 'completed', at: ago(item.doneAgo) }] : [])],
+      // The daemon sends transitions as calendar dates.
+      transitions: [...(item.started != null ? [{ status: 'in_progress', at: day(item.started) }] : []), ...(item.doneAgo != null ? [{ status: 'completed', at: day(item.doneAgo) }] : [])],
       lead_seat: working || item.st === 'moving' ? { stream_id: 'hosta:fixture-lead', host: 'hosta', provider: null, activity: working ? 'working' : 'idle', eta_at: goal.etaHours != null ? new Date(now + goal.etaHours * 3600000).toISOString() : null, active_step: null } : null,
       ...(item.wait ? { expected_wait: { state: 'waiting' as const, until: new Date(now + item.wait.untilDays * 86400000).toISOString(), reason: item.wait.reason, by: 'the operator', registered_at: ago(5) } } : {}),
       progress_at: item.doneAgo != null ? ago(item.doneAgo) : ago(goal.age),
