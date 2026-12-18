@@ -10,6 +10,7 @@ import type {
   PentacleStreamState,
   OptimisticSendStatus,
   WorkLaneUpdate,
+  WorkingStateData,
 } from '../types/pentacle';
 import { getHostOrder, getHostTheme } from './hostConfig';
 import { logTelemetry } from '../utils/telemetry';
@@ -82,6 +83,7 @@ export type PentacleChatListItem = {
   status: PentacleSessionStatus;
   statusLabel: string;
   workingElapsedSeconds?: number | null;
+  workingTurnStartedMs?: number | null;
   sending: boolean;
   sendingImmediate: boolean;
   updatedLabel: string;
@@ -253,11 +255,25 @@ export function __resetInterpretMissCountForTests() {
   interpretMissCount = 0;
 }
 
+export function workingTurnStart(session: PentacleSessionSummary | null | undefined) {
+  return session?.session_kind === 'assistant_composite' ? session.working_turn_started_ms : undefined;
+}
+
+export function workingElapsedSeconds(start: number | null | undefined, frame?: WorkingStateData) {
+  // Inventory can arrive before the matching frame. Never seed a new floor
+  // with the previous turn's elapsed time.
+  const elapsed = typeof start === 'number' && frame?.working_turn_started_ms !== start
+    ? Date.now() - start
+    : frame?.elapsed_ms ?? 0;
+  return Math.floor(Math.max(0, elapsed) / 1000);
+}
+
 function resolveLiveFlags(
   session: PentacleSessionSummary | undefined,
   draftEvent?: PentacleEvent,
 ): { working: boolean; workingLabel: string } {
-  const working = Boolean(session?.working || draftEvent?.raw?.working);
+  const start = workingTurnStart(session);
+  const working = start === undefined ? Boolean(session?.working || draftEvent?.raw?.working) : start !== null;
   const rawWorkingLabel = String(session?.working_label || draftEvent?.raw?.working_label || '').trim();
   const workingLabel = working
     ? normalizeWorkingLabel(rawWorkingLabel)
@@ -697,6 +713,7 @@ function sameChatListItem(a: PentacleChatListItem, b: PentacleChatListItem) {
     a.status === b.status &&
     a.statusLabel === b.statusLabel &&
     a.workingElapsedSeconds === b.workingElapsedSeconds &&
+    a.workingTurnStartedMs === b.workingTurnStartedMs &&
     a.sending === b.sending &&
     a.sendingImmediate === b.sendingImmediate &&
     a.updatedLabel === b.updatedLabel &&
@@ -905,9 +922,7 @@ export function createChatListSelector(): PentacleChatListSelector {
                 : session.last_event_at
                   ? 'live'
                   : 'idle';
-        const workingElapsedSeconds = liveFlags.working
-          ? Math.floor(Math.max(0, state.workingStates?.[session.stream_id]?.elapsed_ms ?? 0) / 1000)
-          : null;
+        const workingTurnStartedMs = workingTurnStart(session);
         const candidate: PentacleChatListItem = {
           streamId: session.stream_id,
           host,
@@ -930,7 +945,10 @@ export function createChatListSelector(): PentacleChatListSelector {
           ),
           status,
           statusLabel: getPentacleSessionStatusLabel(status),
-          workingElapsedSeconds,
+          workingTurnStartedMs,
+          workingElapsedSeconds: liveFlags.working
+            ? workingElapsedSeconds(workingTurnStartedMs, state.workingStates?.[session.stream_id])
+            : null,
           sending: status === 'sending',
           sendingImmediate: status === 'sending' && sendingState.immediate,
           updatedLabel: formatRelative(session.last_event_at, dateFormatter),
@@ -1617,6 +1635,7 @@ function sessionDetailInputSignature(
       draft: session.draft || '',
       pending: Boolean(session.pending),
       working: Boolean(session.working),
+      working_turn_started_ms: workingTurnStart(session),
       working_label: session.working_label || '',
       online: Boolean(session.online),
       question: session.question ?? null,

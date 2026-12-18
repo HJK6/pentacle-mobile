@@ -13,6 +13,7 @@ import { setDraft } from '../src/services/composerDrafts';
 // Harness mirrors sessionScreenWorkingDock.test.tsx.
 
 import React from 'react';
+import { replayCompositeTimer, timerStreamId } from './helpers/compositeWorkingTimer';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import SessionScreen from '../app/pentacle/session/[streamId]';
 import usePentacleToken from '../src/hooks/usePentacleToken';
@@ -181,6 +182,13 @@ afterEach(() => {
 function typeDraft(text: string = 'hello') {
   fireEvent.changeText(screen.getByTestId('composer-input'), text);
 }
+
+test('composite timer follows the current turn in the header and working row', () => {
+  resetState(timerStreamId);
+  replayCompositeTimer(SessionScreen, state => { mockState = state; }, [
+    'status-tag-elapsed', 'working-indicator-timer',
+  ]);
+});
 
 test('session.working=true + turn idle (thinking / USER-only): indicator Working, composer NOT locked', () => {
   // Authoritative daemon flag says working; the local turn has no activity yet

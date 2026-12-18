@@ -588,6 +588,7 @@ function sameSmartChatItem(item: SmartChatListItem, other: SmartChatListItem | u
         item.status === other.status &&
         item.statusLabel === other.statusLabel &&
         item.workingElapsedSeconds === other.workingElapsedSeconds &&
+        item.workingTurnStartedMs === other.workingTurnStartedMs &&
         item.sending === other.sending &&
         item.sendingImmediate === other.sendingImmediate &&
         item.previewText === other.previewText &&
@@ -1419,7 +1420,9 @@ export const ChatRow = memo(function ChatRow({
   );
   const machine = MACHINES[machineName];
   const working = chat.status === 'working';
-  const fluidWorkingSeconds = useFluidWorkingSeconds(working ? chat.workingElapsedSeconds ?? null : null);
+  const fluidWorkingSeconds = useFluidWorkingSeconds(
+    working ? chat.workingElapsedSeconds ?? null : null, chat.workingTurnStartedMs,
+  );
   const swipeRef = useRef<Swipeable>(null);
   const previousSwipeSettleTokenRef = useRef(swipeSettleToken);
   const swipeSettleReasonRef = useRef<'threshold' | 'parent_scroll' | 'action'>('threshold');

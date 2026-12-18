@@ -1986,6 +1986,7 @@ function sameSessionSlice(a: PentacleSessionSummary | null, b: PentacleSessionSu
     a.pending === b.pending &&
     a.working === b.working &&
     a.working_label === b.working_label &&
+    a.working_turn_started_ms === b.working_turn_started_ms &&
     a.online === b.online &&
     a.pane_status === b.pane_status &&
     a.pane_status_reason === b.pane_status_reason &&
