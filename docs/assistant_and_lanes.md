@@ -68,8 +68,8 @@ stage supplies the label. An `in_progress` item shows **Ready**, while
 **Working now** reflects current activity, and **Waiting on you** marks an
 open question.
 
-The map draws every non-parked lane or its project; parked lanes remain behind
-the Parked button. A project takes one map place and one list entry, with its
+The map draws every non-parked lane or its project; parked lanes stay in the
+Parked lanes fold. A project takes one map place and one list entry, with its
 unparked lanes kept in the project's stored order. It is exactly the screen width, capped at 440 points (the operator's
 phone), never scrolls sideways and draws nothing outside its width.
 
@@ -89,7 +89,8 @@ phone), never scrolls sideways and draws nothing outside its width.
   lanes fold first, least recent first, into a muted `+N`; busy lanes fold only
   when they alone fill the circle, into a green `+N` with the muted one beside
   it. A folded project counts once. Tapping `+N` scrolls to the top-most lane card
-  of the entries it counts.
+  of the entries it counts; when it counts a quiet lane it opens the Quiet lanes
+  fold and scrolls to it.
 
 A project is placed at its first unparked lane in the frame. Its icon comes
 from the project, while its class, most recent activity and needs-you signal
@@ -110,39 +111,54 @@ lane's time. Last activity is `state_at` for a paused lane and `progress_at`
 otherwise. The core's `lanesMap.ts` owns grouping, ordering and map geometry;
 the outer search uses the app's coarser radius and angle steps.
 
-Home cards show at most two unfinished goals. Working, in-progress and blocked
-goals all count as started. If none has started, show the first unfinished goal.
-If exactly one has started, show it alone when it is first in lane order;
-otherwise show the first unstarted goal followed by that started goal. With two
-or more started goals, show the first two started goals in lane order. Paused
-cards follow the same rule. Lane-detail expansion keeps its existing behavior.
-
-Home cards fill missing goals from one lane-detail response when the bounded
-inventory omits goals. This does not page through historical members. A failed
-or stale response keeps an explicit unavailable state with lane navigation for
-retry. This change leaves empty and completed lane presentation unchanged.
-The collapsed Finished earlier list shares its section's single divider.
-
 Open `/pentacle/lanes` from the assistant header. The header counts lanes
-working, in progress and quiet (idle plus paused). The map is described above.
-The hub is the size of an inner lane ring and links run from edge to edge. The list below has Working now, In progress, Idle
-and Paused, then a `Parked · N` button. Cards show a dot per goal, the selected
-goals described above and a count of additional in-progress goals when present.
-A lane with an open question has a yellow `?` button that expands the shipped
-question card inside the card.
+working, in progress, needing an answer and quiet (idle plus paused). Home shows,
+in order, the map, one Updates tile, lane cards under Working now and In
+progress, then two collapsed rows: Quiet lanes and Parked lanes. A card has the
+lane's badge with its goals-done arc, a static `?` when the lane has an open
+question, the lane's newest update as its line, one bar of goals done, being
+worked on and blocked with hours left, and at most two lead goals with their
+hours and day. Lead goals come from the inventory's goal previews alone,
+skipping finished and parked ones; home makes no lane-detail request. Home
+never shows a question card.
 
-A lane screen draws the lane's goals as a road, one stop per goal in goal order.
-The two lead goals are expanded with their bar and up to three item rows; every
-other stop is one line with a state word. Done members under no goal appear
-under Finished earlier. A goal lists every item in Working now, Needs you, In
-progress, Blocked, Next up, Later and Done. The item screen is the shipped spec
-screen. Parked lanes are never on the map or in the sections.
+A lane screen shows the newest update as lead text, the lane bar, a counts line
+(working, blocked, waiting, not estimated), the open question card, the lane's
+Updates tile, then goals grouped as Working now, In progress, Blocked, Waiting
+and Up next, then Parked, Finished and Finished earlier folds. Goal rows carry
+no numbers and no rail. Skip and the card's close button dismiss the card
+locally and submit nothing; an "N open questions" row reopens it until the
+Lanes area closes. A goal screen shows its summary, its bar with hours left and
+day, its start date, hours worked and range left, the facts Blocked on, Waiting,
+Done when and Next, its items by state (Done capped at three) and up to five
+hold and decision updates. The item screen is the shipped spec screen.
+`laneValues.ts` holds each value's rule; the spec's value table is its source.
+
+### Updates and seen state
+
+The app asks for `work_lane_updates_v1` in its hello. Until the daemon
+advertises it, no feed request is sent and no tile or dot appears; everything
+else works from today's fields. The home tile shows the inventory's
+`updates_new` and `latest_update`; a lane's tile shows its own. The whole tile
+opens the matching list (all lanes, or one lane). Lists group rows by day in
+the phone's zone, page with `before` on reaching the end, and are the only
+place an update opens anything: a goal, or in the all-lanes list the lane when
+the row has no live goal. Rows mark finished with a check, blocked with a
+struck ring, waiting with a clock and decisions with a diamond; a new row has a
+dot beside its time. Questions are never updates.
+
+Seen state lives only on the daemon. Opening a list reads page one and sends one
+`work_lanes.updates.seen` for its scope through that page's `head`; rows whose
+`seen_mark` is null or equals the returned `mark` keep their dot for the visit.
+A tile's line and a goal's hold and decision rows count as shown: when their
+screen stops being on top (back, close, or opening anything but the tile's own
+list), their unseen ids go in one request, at most 100. Hidden screens and app
+backgrounding send nothing, and a failed request is not retried.
 
 Blocked is bright yellow and always carries a pattern: a hatched ring, a striped
 bar, or a struck circle for an item mark and a home dot. Something moves only
-where an agent is working now: the map link, a spark on the home goal ring, the
-dashed rail and the item mark on a lane, the header spark and item mark on a
-goal. Only the top screen animates. Screens open from the tapped point and back;
+where an agent is working now: the map link on home and the working item
+mark on a goal. Only the top screen animates. Screens open from the tapped point and back;
 with Reduce Motion they replace each other and nothing loops.
 
 The shared core (`readableLanes.ts`) owns goal order and numbers, next and
@@ -150,7 +166,9 @@ later, lane class, lead goals, dots, item kind and the stop state word. The
 normalizer reads the daemon's `parked` and `goal_road` lane keys; a missing or
 malformed value hides only the element that needs it.
 
-The `lanes:roadmap_*` fixtures follow the daemon wire contract; `roadmap_projects` exercises both a busy and a quiet project. The older
+The `lanes:updates_hours` fixtures (and `_quiet`, every line seen and no question)
+render the eight design originals over a fixture feed daemon whose seen
+requests push a fresh inventory. The `lanes:roadmap_*` fixtures follow the daemon wire contract; `roadmap_projects` exercises both a busy and a quiet project. The older
 `lanes:readable_*` fixtures still cover sparse and older wire shapes. The
 [screenshot harness](SCREENSHOT_HARNESS.md) captures the real components; native
 release validation remains separate.
