@@ -3148,6 +3148,7 @@ export function SessionScreen(props: SessionScreenProps) {
     optimisticAttachments?: ChatAttachment[],
     thumbs?: RenderAttachment[],
     upload?: StagedUpload,
+    onAdmitted?: () => void,
   ) => {
     const liveSession = pentacleStreamRuntime.getPentacleStreamState().sessions
       .find((item) => item.stream_id === streamId);
@@ -3164,6 +3165,7 @@ export function SessionScreen(props: SessionScreenProps) {
       working: isWorkingRef.current,
     });
     const afterSend = () => {
+      onAdmitted?.();
       actions.clearDraft(streamId);
       setUnreadCount(0);
       setAtBottom(true);
@@ -5164,6 +5166,7 @@ export function ComposerBar({
     optimisticAttachments?: ChatAttachment[],
     thumbs?: RenderAttachment[],
     upload?: StagedUpload,
+    onAdmitted?: () => void,
   ) => Promise<void>;
   onError: (message: string) => void;
   onRegisterSendHandler?: (fn: ((request: HarnessSendRequest) => Promise<void>) | null) => void;
@@ -5238,6 +5241,8 @@ export function ComposerBar({
   // Mirrors altum's `sendInFlightRef` (commit 8ad1987).
   const sendInFlightRef = useRef(false);
   const inputRef = useRef<TextInputInstance | null>(null);
+  const inputEpochRef = useRef(0);
+  const [inputEpoch, setInputEpoch] = useState(0);
   useEffect(() => { if (voiceHidesComposer) inputRef.current?.blur(); }, [voiceHidesComposer]);
   useVoiceChatStart(surfaceId, handleVoicePress, voiceBusy || disabled || submissionDisabled || !streamId || picking || sendInFlightRef.current);
 
@@ -5410,54 +5415,32 @@ export function ComposerBar({
     }
     sendInFlightRef.current = true;
 
-    // Clear the draft optimistically (snappy UX); restore it if the send fails
-    // so an all-or-nothing batch is never silently lost.
-    setComposer('');
-    const clearedRevision = streamId ? draftRevision(streamId) : 0;
-    const restoreText = () => {
-      if (streamId) restoreDraft(streamId, clearedRevision, text);
-      else setComposer(current => current || text);
+    const clearAdmittedDraft = () => {
+      // Only a queued or optimistic transcript row owns the attempted message.
+      // Retire its native input before dismissal: a delayed IME event from
+      // that input cannot write the submitted text back into the draft.
+      setInputEpoch(++inputEpochRef.current);
+      setComposer('');
+      setStagedAttachments([]);
+      inputRef.current?.clear();
+      Keyboard.dismiss();
+      inputRef.current?.clear();
     };
-    setStagedAttachments([]);
-    // composer_text_persists_after_send_2026_09: on iOS a multiline TextInput
-    // commits pending marked text (predictive/QuickType input, dictation,
-    // third-party keyboards) when it resigns
-    // first responder, which can re-populate the native view AFTER the
-    // controlled `value` went to '' — the message sends, but the text stays on
-    // screen and the next tap has nothing to send. Clear the native view
-    // imperatively on both sides of the keyboard dismissal so the state and
-    // the view agree, whatever the composition source.
-    inputRef.current?.clear();
-    Keyboard.dismiss();
-    inputRef.current?.clear();
-
-    // Text-only fast path — no upload, dispatch synchronously so the optimistic
-    // bubble lands immediately (preserves the pre-A1 send behavior exactly).
-    if (staged.length === 0) {
-      onSend(text)
-        .catch((error) => {
-          restoreText();
-          onError(error instanceof Error ? error.message : `Failed to send message to ${host}`);
-        })
-        .finally(() => {
-          sendInFlightRef.current = false;
-        });
-      return;
-    }
 
     void (async () => {
       try {
+        if (!staged.length) {
+          await onSend(text, undefined, undefined, undefined, clearAdmittedDraft);
+          return;
+        }
         const thumbs: RenderAttachment[] = staged.map((asset) => ({
           uri: asset.uri,
           width: asset.width ?? undefined,
           height: asset.height ?? undefined,
         }));
         const optimisticAttachments = optimisticAttachmentsForStaged(staged);
-        await onSend(text, optimisticAttachments, thumbs, beginStagedUpload(staged));
+        await onSend(text, optimisticAttachments, thumbs, beginStagedUpload(staged), clearAdmittedDraft);
       } catch (error) {
-        // Restore the draft so the user can retry the whole batch.
-        restoreText();
-        setStagedAttachments((current) => (current.length ? current : staged));
         onError(error instanceof Error ? error.message : `Failed to send message to ${host}`);
       } finally {
         sendInFlightRef.current = false;
@@ -5555,12 +5538,14 @@ export function ComposerBar({
           />
         ) : null}
         <TextInput
+          key={inputEpoch}
           testID="composer-input"
           accessibilityLabel="Message input"
           ref={inputRef}
           style={styles.composerInput}
           value={composer}
           onChangeText={(text) => {
+            if (inputEpoch !== inputEpochRef.current) return;
             if (moreExpanded) {
               collapseMore();
             }

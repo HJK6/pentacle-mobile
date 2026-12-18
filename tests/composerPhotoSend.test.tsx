@@ -480,6 +480,8 @@ test('a socket drop during the upload leg fails the row visibly and dispatches n
     'Pentacle stream disconnected',
   );
   expect(mockActions.sendMessage).not.toHaveBeenCalled();
+  expect(screen.getByTestId('composer-input').props.value).toBe('');
+  expect(screen.queryByTestId('composer-attachment-strip')).toBeNull();
   // The staged asset is retained for Retry (re-upload without re-picking).
   expect(mockActions.retainUploadForRetry).toHaveBeenCalledWith(
     'optimistic_hostc_codex_one_1',
@@ -621,7 +623,7 @@ test('a successful send clears the staged photo for later visits', async () => {
   expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
 });
 
-test('a send that fails before dispatch restores the photo to its chat', async () => {
+test('a send that fails before row admission keeps the staged photo in its chat', async () => {
   imageCapture.pickImagesFromLibrary.mockResolvedValueOnce([libraryAsset(0)]);
   mockActions.sendTurn.mockImplementationOnce(() => { throw new Error('send_failed'); });
   const b = openStream(STREAM_B);

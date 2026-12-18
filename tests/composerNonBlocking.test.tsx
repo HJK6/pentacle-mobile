@@ -15,9 +15,13 @@ const mockInputFocus = jest.fn();
 const mockInputBlur = jest.fn();
 const mockInputClear = jest.fn();
 const mockAlert = jest.fn();
+let mockNativeCommit: (text: string) => void;
 const mockActions = {
   sendMessage: jest.fn(),
   sendTurn: jest.fn(),
+  enqueueTurn: jest.fn(),
+  dispatchQueuedSendsByOptimisticId: jest.fn(),
+  retryOptimisticSend: jest.fn(),
   appendOptimisticUserMessage: jest.fn(),
   markOptimisticFailed: jest.fn(),
   clearDraft: jest.fn(),
@@ -29,6 +33,7 @@ jest.mock('react-native', () => {
   const ReactForMock = require('react');
   const actual = jest.requireActual('react-native');
   const MockTextInput = ReactForMock.forwardRef((props: any, ref: any) => {
+    mockNativeCommit = props.onChangeText;
     ReactForMock.useImperativeHandle(ref, () => ({
       focus: mockInputFocus,
       blur: mockInputBlur,
@@ -256,6 +261,63 @@ test('pressing Send clears the native input imperatively around the keyboard dis
   expect(mockActions.sendMessage).toHaveBeenCalledWith({ host: 'hostc', sessionName: 'one', text: 'teh autocorrected' });
 });
 
+test.each([false, true])('a late native commit cannot repopulate the composer after an accepted send (working=%s)', async (working) => {
+  const stream = session().stream_id;
+  if (working) {
+    mockState.workingByStream = {
+      [stream]: { phase: 'working', optimisticId: 'prior-turn', sentAt: Date.now() },
+    };
+  }
+  if (!working) mockActions.sendMessage.mockResolvedValueOnce(true);
+  mockActions.enqueueTurn.mockImplementationOnce(mockActions.sendTurn.getMockImplementation()!);
+  render(<SessionScreen />);
+  fireEvent.changeText(screen.getByTestId('composer-input'), 'old text');
+  const lateCommit = mockNativeCommit;
+  await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
+
+  if (working) {
+    expect(mockActions.enqueueTurn).toHaveBeenCalledWith(stream, 'old text', undefined);
+    expect(mockActions.dispatchQueuedSendsByOptimisticId).toHaveBeenCalledTimes(1);
+  } else {
+    expect(mockActions.sendMessage).toHaveBeenCalledTimes(1);
+  }
+  act(() => lateCommit('Old text'));
+  expect(screen.getByTestId('composer-input').props.value).toBe('');
+  fireEvent.changeText(screen.getByTestId('composer-input'), 'new draft');
+  act(() => lateCommit('Old text again'));
+  expect(screen.getByTestId('composer-input').props.value).toBe('new draft');
+});
+
+test('an RPC failure keeps the draft empty and routes transcript Retry to the failed send', async () => {
+  const core = require('pentacle-chat-core') as typeof import('pentacle-chat-core');
+  let reject!: (error: Error) => void;
+  mockActions.sendMessage.mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+  mockActions.retryOptimisticSend.mockResolvedValueOnce(true);
+  mockActions.markOptimisticFailed.mockImplementationOnce((id, reason) => {
+    mockState = core.markOptimisticFailedByOptimisticId(mockState, id, reason);
+  });
+  const rendered = render(<SessionScreen />);
+  fireEvent.changeText(screen.getByTestId('composer-input'), 'retry from transcript');
+  act(() => { fireEvent.press(screen.getByTestId('composer-send-button')); });
+  await act(async () => { reject(new Error('send rejected')); });
+  rendered.rerender(<SessionScreen />);
+  expect(screen.getByTestId('composer-input').props.value).toBe('');
+  expect(screen.getByText('retry from transcript')).toBeTruthy();
+  await act(async () => { fireEvent.press(screen.getByTestId('user-send-retry')); });
+  expect(mockActions.retryOptimisticSend).toHaveBeenCalledWith(mockActions.sendTurn.mock.results[0].value);
+  expect(screen.getByTestId('composer-input').props.value).toBe('');
+});
+
+test('a refused send with no optimistic row leaves the draft intact', async () => {
+  mockActions.sendTurn.mockReturnValueOnce(undefined);
+  render(<SessionScreen />);
+  fireEvent.changeText(screen.getByTestId('composer-input'), 'keep unsent text');
+  await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
+  expect(mockActions.sendTurn).toHaveBeenCalledTimes(1);
+  expect(mockActions.sendMessage).not.toHaveBeenCalled();
+  expect(screen.getByTestId('composer-input').props.value).toBe('keep unsent text');
+});
+
 test('a second non-empty tap surfaces feedback, retains its draft, and can send after settlement', async () => {
   let resolveFirst!: () => void;
   const first = new Promise<void>((resolve) => {
@@ -270,13 +332,13 @@ test('a second non-empty tap surfaces feedback, retains its draft, and can send 
   act(() => {
     fireEvent.press(screen.getByTestId('composer-send-button'));
   });
-  fireEvent.changeText(input, 'second message');
+  fireEvent.changeText(screen.getByTestId('composer-input'), 'second message');
   act(() => {
     fireEvent.press(screen.getByTestId('composer-send-button'));
   });
 
   expect(mockActions.sendMessage).toHaveBeenCalledTimes(1);
-  expect(input.props.value).toBe('second message');
+  expect(screen.getByTestId('composer-input').props.value).toBe('second message');
   expect(mockAlert).toHaveBeenCalledWith('Pentacle', 'A message is already sending. Please wait.');
 
   await act(async () => {
@@ -314,7 +376,7 @@ test('the in-flight modal is suppressed and the feedback outcome is recorded', (
   act(() => {
     fireEvent.press(screen.getByTestId('composer-send-button'));
   });
-  fireEvent.changeText(input, 'second message');
+  fireEvent.changeText(screen.getByTestId('composer-input'), 'second message');
   act(() => {
     fireEvent.press(screen.getByTestId('composer-send-button'));
   });

@@ -372,9 +372,12 @@ test('chat draft survives composer unmount and restores only in its origin', () 
   expect(returned.getByTestId('composer-input').props.value).toBe('Unsent origin draft');
 });
 
-test('draft failure after navigation restores only origin and cannot resurrect a newer cleared edit', async () => {
+test('an admitted draft stays cleared after navigation and a late failure preserves a newer edit', async () => {
   let reject!: (error: Error) => void;
-  const send = jest.fn(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
+  const send = jest.fn((_text, _attachments, _thumbs, _upload, onAdmitted) => {
+    onAdmitted();
+    return new Promise<void>((_resolve, fail) => { reject = fail; });
+  });
   const view = render(<ComposerBar {...props} onSend={send} streamId="hosta:failed-draft" />);
   fireEvent.changeText(view.getByTestId('composer-input'), 'old');
   fireEvent.press(view.getByTestId('composer-send-button'));
@@ -383,12 +386,12 @@ test('draft failure after navigation restores only origin and cannot resurrect a
   await act(async () => reject(new Error('definite failure')));
   expect(view.getByTestId('composer-input').props.value).toBe('other');
   view.rerender(<ComposerBar {...props} onSend={send} streamId="hosta:failed-draft" />);
-  expect(view.getByTestId('composer-input').props.value).toBe('old');
+  expect(view.getByTestId('composer-input').props.value).toBe('');
+  fireEvent.changeText(view.getByTestId('composer-input'), 'next send');
   fireEvent.press(view.getByTestId('composer-send-button'));
   fireEvent.changeText(view.getByTestId('composer-input'), 'new');
-  fireEvent.changeText(view.getByTestId('composer-input'), '');
   await act(async () => reject(new Error('late failure')));
-  expect(view.getByTestId('composer-input').props.value).toBe('');
+  expect(view.getByTestId('composer-input').props.value).toBe('new');
 });
 
 test('a replacement origin generation cannot receive an in-flight voice transcript', async () => {
