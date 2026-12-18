@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
@@ -9,21 +9,32 @@ import { createDesignEmbed, isDesignEmbedNavigationAllowed, type DesignWebViewRe
 import { createSnowReportResolver, isSnowNavigationAllowed, snowReportUrl, SNOW_REPORT_ID, type SnowWebViewRequest } from '../../../src/features/dashboards/snowReport';
 import { getHostedDashboardPolicy } from '../../../src/services/pentacleStream';
 import { markDesignOpened } from '../../../src/features/dashboards/designGlance';
+import DesignAnswerBar from '../../../src/features/dashboards/DesignAnswerBar';
 
 type RouteParams = {
   dashboardId?: string | string[];
   projectId?: string | string[];
   designId?: string | string[];
   viewId?: string | string[];
+  viewIds?: string | string[];
+  // The deck key of the design review these screens are; read only together with a set.
+  reviewKey?: string | string[];
 };
 
 export default function DashboardScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { dashboardId, projectId, designId, viewId } = useLocalSearchParams<RouteParams>();
+  const { dashboardId, projectId, designId, viewId, viewIds, reviewKey } = useLocalSearchParams<RouteParams>();
+  const goBack = () => router.canGoBack() ? router.back() : router.replace('/dashboards');
+  // Back tapped is a departure for an answer under way in the bar: it then never navigates itself.
+  const answerBack = useRef<(() => void) | null>(null);
 
   const showDesign = Platform.OS === 'ios' && dashboardId === 'design';
   const showSnow = Platform.OS === 'ios' && dashboardId === SNOW_REPORT_ID;
+  // The bar shows only when the key's open review is the board and set on screen (DesignAnswerBar checks it).
+  const answer = showDesign && typeof projectId === 'string' && typeof designId === 'string' && typeof viewIds === 'string' && viewIds
+    && typeof reviewKey === 'string' && (viewId === undefined || typeof viewId === 'string')
+    ? { key: reviewKey, target: { projectId, designId, viewIds, viewId } } : undefined;
   return (
     <View style={[styles.screen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
       <View style={styles.header}>
@@ -31,7 +42,7 @@ export default function DashboardScreen() {
           accessibilityRole="button"
           accessibilityLabel="Back"
           testID="dashboard-back"
-          onPress={() => router.canGoBack() ? router.back() : router.replace('/dashboards')}
+          onPress={() => { answerBack.current?.(); goBack(); }}
           style={styles.back}
         >
           <Text style={styles.backLabel}>‹</Text>
@@ -40,12 +51,20 @@ export default function DashboardScreen() {
         {!showDesign ? <Text accessibilityRole="header" style={styles.title}>{showSnow ? 'Snow Report' : 'Dashboard'}</Text> : null}
       </View>
       {showDesign ? (
-        <DesignEmbed
-          key={JSON.stringify([projectId, designId, viewId])}
-          projectId={projectId}
-          designId={designId}
-          viewId={viewId}
-        />
+        // With a review's key the answer bar sits under the web view, which ends above it, and rises with the keyboard.
+        <KeyboardAvoidingView style={styles.fill} behavior="padding" enabled={!!answer}>
+          <DesignEmbed
+            key={JSON.stringify([projectId, designId, viewId, viewIds])}
+            projectId={projectId}
+            designId={designId}
+            viewId={viewId}
+            viewIds={viewIds}
+          />
+          {answer ? (
+            <DesignAnswerBar key={JSON.stringify([answer.key, projectId, designId, viewIds, viewId])}
+              reviewKey={answer.key} target={answer.target} goBack={goBack} backTapped={answerBack} />
+          ) : null}
+        </KeyboardAvoidingView>
       ) : showSnow ? (
         <SnowReportEmbed />
       ) : (
@@ -200,6 +219,7 @@ const styles = themedStyles(() => ({
   back: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   backLabel: { color: Tokens.palette.text, fontSize: 28 },
   title: { color: Tokens.palette.text, fontSize: 18, fontWeight: '600' },
+  fill: { flex: 1 },
   webview: { flex: 1, backgroundColor: Tokens.palette.ink },
   status: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12, backgroundColor: Tokens.palette.ink },
   message: { color: Tokens.palette.text, fontSize: 16 },

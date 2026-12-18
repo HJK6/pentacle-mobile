@@ -105,6 +105,11 @@ let cachedDeck: QuestionDeckEntry[] = [];
 // Every open durable question item (the assistant and every session), in Chats order. Pure function of
 // state. The result keeps its reference while its content is unchanged, so it is safe as a
 // store selector (the Chats list rebuilds its rows more often than the deck changes).
+// Who asked, as a card's source line and a review's result line name it.
+export function questionSourceText(entry: QuestionDeckEntry, assistantName: string): string {
+  return entry.isAssistant ? assistantName : `${entry.machineLabel} · ${entry.sessionTitle}`;
+}
+
 export function selectQuestionDeck(state: PentacleStreamState): QuestionDeckEntry[] {
   const next = buildDeck(selectSmartChatList(state), selectOptimisticQuestionAnswerIdentities(state));
   if (sameDeck(cachedDeck, next)) return cachedDeck;

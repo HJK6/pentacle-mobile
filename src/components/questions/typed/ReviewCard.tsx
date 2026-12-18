@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import type { PentacleQuestionCard } from 'pentacle-chat-core';
 import { Fonts, Tokens } from '../../../../constants/Colors';
@@ -10,7 +10,7 @@ import { ChevronLeftIcon, ChevronRightIcon, ExpandIcon, MicIcon, CheckIcon } fro
 import QuestionPicture from './QuestionPicture';
 import { introBody, typedCardOf } from './typedAnswer';
 
-export type ReviewTarget = { project_id: string; design_id: string; view_id?: string };
+export type ReviewTarget = { project_id: string; design_id: string; view_id?: string; view_ids?: string[] };
 
 export type ReviewCardProps = {
   question: MobileQuestionItem;
@@ -21,7 +21,7 @@ export type ReviewCardProps = {
   onChange: (draft: MobileQuestionDraft) => void;
   // The card's own question, so its picture index survives a trip into Design.
   questionId: string;
-  // Opens a screen, or the board when the view is left out, in Design.
+  // Opens the card's screens as a set with one current, or the board when the card is stale, in Design.
   openDesign: (target: ReviewTarget) => void;
   // Reads this question again and returns the fresh design.current (undefined when it cannot be read).
   refreshCurrent: () => Promise<boolean | null | undefined>;
@@ -85,7 +85,7 @@ export default function ReviewCard(props: ReviewCardProps) {
       if (!alive.current || idRef.current !== tapped.id) return;
       openDesign(latest === false
         ? { project_id: design.project_id, design_id: design.design_id }
-        : { project_id: design.project_id, design_id: design.design_id, view_id: tapped.view });
+        : { project_id: design.project_id, design_id: design.design_id, view_id: tapped.view, view_ids: screens.map((item) => item.view_id) });
     } finally {
       if (opening.current === tapped.id) opening.current = null;
     }
@@ -159,8 +159,31 @@ export default function ReviewCard(props: ReviewCardProps) {
   );
 }
 
-function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, source, dictation }: ReviewCardProps) {
-  const [phase, setPhase] = useState<'idle' | 'starting' | 'listening' | 'transcribing'>('idle');
+export type FeedbackBoxProps = Pick<ReviewCardProps, 'accent' | 'disabled' | 'testPrefix' | 'draft' | 'onChange' | 'source' | 'dictation'> & {
+  // Design's answer bar: the field, the mic and its states, without the label and the idle hint.
+  bare?: boolean;
+  // Told whether a recording is under way (starting, listening or transcribing).
+  onRecording?: (recording: boolean) => void;
+  // Set to the recording's controls for Design's answer bar.
+  capture?: MutableRefObject<FeedbackCapture | null>;
+};
+
+export type FeedbackCapture = {
+  // Stops a recording under way and resolves true once its words are in the field, or with nothing recording;
+  // false when the take failed, was cancelled or closed, or is still starting.
+  finish: () => Promise<boolean>;
+  // Ends a recording under way, starting or transcribing, and drops its words.
+  cancel: () => void;
+};
+
+// The review's feedback field with dictation: on the card, and as Design's answer bar.
+export function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, source, dictation, bare, onRecording, capture }: FeedbackBoxProps) {
+  const [phase, setPhaseState] = useState<'idle' | 'starting' | 'listening' | 'transcribing'>('idle');
+  const phaseRef = useRef(phase);
+  const setPhase = (next: typeof phase) => { phaseRef.current = next; setPhaseState(next); onRecording?.(next !== 'idle'); };
+  const stopping = useRef<Promise<boolean> | null>(null);
+  // Each take; a cancelled take's start or words that arrive later are dropped.
+  const take = useRef(0);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState('');
   const engine = useRef<Dictation | null>(dictation ?? null);
@@ -179,38 +202,65 @@ function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, source, di
     return () => clearInterval(timer);
   }, [phase]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // True once the take's words are in the field.
+  const stop = () => (stopping.current ??= (async () => {
+    const mine = take.current;
+    setPhase('transcribing');
+    try {
+      const words = await dictate().stop();
+      if (!alive.current || mine !== take.current) return false;
+      const base = latest.current;
+      const next = { ...base, note: [base.note.trimEnd(), words].filter(Boolean).join(base.note.trim() ? ' ' : '') };
+      latest.current = next;
+      onChange(next);
+      return true;
+    } catch (failure) {
+      if ((failure as { code?: string })?.code !== 'voice_cancelled' && alive.current && mine === take.current) setError(dictationMessage(failure));
+      return false;
+    } finally {
+      if (mine === take.current) {
+        stopping.current = null;
+        if (alive.current) setPhase('idle');
+      }
+    }
+  })());
+  if (capture) {
+    capture.current = {
+      finish: async () => phaseRef.current === 'listening' || phaseRef.current === 'transcribing' ? stop() : phaseRef.current === 'idle',
+      cancel: () => {
+        if (phaseRef.current === 'idle') return;
+        take.current += 1;
+        stopping.current = null;
+        void dictate().cancel();
+        setPhase('idle');
+      },
+    };
+  }
+
   const toggleMic = async () => {
     setError('');
     if (phase === 'listening') {
-      setPhase('transcribing');
-      try {
-        const words = await dictate().stop();
-        if (!alive.current) return;
-        const base = latest.current;
-        onChange({ ...base, note: [base.note.trimEnd(), words].filter(Boolean).join(base.note.trim() ? ' ' : '') });
-      } catch (failure) {
-        if ((failure as { code?: string })?.code !== 'voice_cancelled' && alive.current) setError(dictationMessage(failure));
-      } finally {
-        if (alive.current) setPhase('idle');
-      }
+      await stop();
       return;
     }
     if (phase !== 'idle') return;
     setPhase('starting');
+    const mine = take.current;
     try {
       await dictate().start();
-      if (!alive.current) { await dictate().cancel(); return; }
+      // Closed or cancelled while starting: the engine started after all, so end it.
+      if (!alive.current || mine !== take.current) { await dictate().cancel(); return; }
       setElapsed(0);
       setPhase('listening');
     } catch (failure) {
-      if (alive.current) { setError(dictationMessage(failure)); setPhase('idle'); }
+      if (alive.current && mine === take.current) { setError(dictationMessage(failure)); setPhase('idle'); }
     }
   };
 
   const listening = phase === 'listening';
   return (
     <View testID={`${testPrefix}-feedback`} style={styles.feedback}>
-      <Text style={styles.label}>Your feedback</Text>
+      {bare ? null : <Text style={styles.label}>Your feedback</Text>}
       <View style={[styles.box, { borderColor: `${accent}99` }]}>
         <TextInput
           testID={`${testPrefix}-feedback-input`}
@@ -239,7 +289,7 @@ function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, source, di
         <Text testID={`${testPrefix}-feedback-transcribing`} style={styles.statusHint}>Transcribing…</Text>
       ) : error ? (
         <Text testID={`${testPrefix}-feedback-error`} accessibilityLiveRegion="polite" style={styles.error}>{error}</Text>
-      ) : (
+      ) : bare ? null : (
         <Text style={styles.hint}>{`Goes to ${source}. The card comes back when the next revision is ready.`}</Text>
       )}
     </View>

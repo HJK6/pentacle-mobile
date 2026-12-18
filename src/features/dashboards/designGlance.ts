@@ -17,6 +17,8 @@ export type DesignGlance = {
   projectCount: number;
   newest: string | null;
   changes: number[];
+  // Each board's `changed_at` by `<project>/<board>`, for Design's answer bar.
+  changedAt: Record<string, number>;
 };
 
 type Fetch = (url: string, init?: { headers?: Record<string, string> }) => Promise<{
@@ -54,6 +56,7 @@ export function designGlanceFromListing(listing: unknown, origin: string): Desig
   if (!Array.isArray(projects) || projects.length === 0) return null;
   const boards: (DesignGlanceBoard & { changed: number })[] = [];
   const changes: number[] = [];
+  const changedAt: Record<string, number> = {};
   let boardCount = 0;
   let projectCount = 0;
   for (const raw of projects) {
@@ -72,6 +75,7 @@ export function designGlanceFromListing(listing: unknown, origin: string): Desig
       const changed = typeof board.changed_at === 'string' ? Date.parse(board.changed_at) : NaN;
       if (!Number.isFinite(changed)) continue;
       changes.push(changed);
+      changedAt[`${project.id}/${board.id}`] = changed;
       // A board's first screen is the first screen node in its nodes.
       const first = Array.isArray(board.nodes) ? board.nodes.find((node: any) => node?.type === 'screen' && typeof node.view === 'string') : undefined;
       const view = first ? views.get(first.view) : undefined;
@@ -88,6 +92,7 @@ export function designGlanceFromListing(listing: unknown, origin: string): Desig
     projectCount,
     newest,
     changes,
+    changedAt,
   };
 }
 
@@ -111,30 +116,54 @@ export async function markDesignOpened(at = Date.now()): Promise<void> {
   try { await AsyncStorage.setItem(OPENED_KEY, String(at)); } catch { /* the mark is a convenience */ }
 }
 
-// The last glance read in this run of the app, shown until a newer one arrives.
-let lastGlance: DesignGlance | null = null;
-let lastEtag: string | null = null;
-export function resetDesignGlanceForTests() { lastGlance = null; lastEtag = null; }
+// The last glance read in this run of the app with its ETag, shown until a newer one arrives.
+type Snapshot = { glance: DesignGlance; etag: string | null };
+let stored: Snapshot | null = null;
+// Reads in the order they started: a read's result (or failure) is stored only when no later-started read
+// has stored one, so a slow older read never overwrites a newer listing.
+let started = 0;
+let storedBy = 0;
+export function resetDesignGlanceForTests() { stored = null; started = 0; storedBy = 0; }
 
 export function createDesignGlanceReader(fetcher: Fetch = fetch as unknown as Fetch) {
   return {
-    last: () => lastGlance,
+    last: () => stored?.glance ?? null,
     async read(origin: string): Promise<DesignGlance | null> {
+      const order = ++started;
+      // A 304 confirms the listing whose ETag this read sent, whatever is stored by the time it returns.
+      const sent = stored;
+      const store = (next: Snapshot | null) => { if (order > storedBy) { storedBy = order; stored = next; } };
       try {
-        const headers = lastEtag && lastGlance ? { 'If-None-Match': lastEtag } : undefined;
+        const headers = sent?.etag ? { 'If-None-Match': sent.etag } : undefined;
         const response = await fetcher(`${origin}/api/designs`, headers ? { headers } : {});
-        if (response.status === 304 && lastGlance) return lastGlance;
+        if (response.status === 304 && sent) { store(sent); return sent.glance; }
         if (!response.ok) throw new Error(`listing ${response.status}`);
         const glance = designGlanceFromListing(await response.json(), origin);
         if (!glance) throw new Error('listing unreadable');
-        lastGlance = glance;
-        lastEtag = response.headers.get('etag');
+        store({ glance, etag: response.headers.get('etag') });
         return glance;
       } catch {
-        lastGlance = null;
-        lastEtag = null;
+        store(null);
         return null;
       }
     },
   };
+}
+
+export const BOARD_DATE_TIMEOUT_MS = 10_000;
+
+// Design's answer bar: the board's `changed_at` from a fresh read of the listing (with the last ETag, into the
+// one stored listing the Dashboards tab shows). 'failed' when the read fails, or has not returned in 10 seconds;
+// null when the listing does not have the board.
+export async function readBoardChangedAt(origin: string, project: string, board: string,
+  reader = createDesignGlanceReader(), timeoutMs = BOARD_DATE_TIMEOUT_MS): Promise<number | null | 'failed'> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), timeoutMs); });
+  try {
+    const glance = await Promise.race([reader.read(origin), late]);
+    if (glance === 'late' || !glance) return 'failed';
+    return glance.changedAt[`${project}/${board}`] ?? null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
