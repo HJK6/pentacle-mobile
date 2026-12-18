@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
+import { useIsFocused } from '@react-navigation/native';
 import { Fonts, Tokens } from '../../../constants/Colors';
 import { themedStyles } from '../../../constants/themes';
 import type { MobileQuestionAnswer, MobileQuestionDraft } from '../../components/MobileQuestions';
@@ -28,6 +29,19 @@ export function openDesignReview(deck: readonly QuestionDeckEntry[], key: string
   return card?.kind === 'review' && card.design && !card.report ? entry : null;
 }
 
+// The route's Design target: the review's board and its screens as a set, with an optional current screen.
+export type DesignAnswerTarget = { projectId: string; designId: string; viewIds: string; viewId?: string };
+
+// The review is the one Design shows: same project and board, and its screens in the card's order as the
+// route's set, with distinct ids and the current screen, if any, one of them.
+export function reviewShowsTarget(entry: QuestionDeckEntry, target: DesignAnswerTarget): boolean {
+  const design = typedCardOf(entry.question)?.design;
+  const ids = target.viewIds.split(',');
+  return !!design && design.project_id === target.projectId && design.design_id === target.designId
+    && new Set(ids).size === ids.length && ids.join(',') === design.screens.map((screen) => screen.view_id).join(',')
+    && (target.viewId === undefined || ids.includes(target.viewId));
+}
+
 // The board changed after the review was asked: by the fresh listing's date when it has one for the board,
 // otherwise by the card's `design.current`. Undefined while that read is out.
 export function boardChangedSinceAsked(entry: QuestionDeckEntry, board: number | null | 'failed' | 'pending'): boolean | undefined {
@@ -41,16 +55,23 @@ const EMPTY_NOTE: MobileQuestionDraft = { selectedIndices: [], note: '', customT
 
 type Sent = { phase: 'sending' } | { phase: 'stored'; kind: 'approve' | 'feedback'; queued: boolean };
 
-export default function DesignAnswerBar({ reviewKey, goBack, dictation }: {
+// The screen mounts one bar per review key and target, so nothing (date, draft, send) carries to another review.
+export default function DesignAnswerBar({ reviewKey, target, goBack, dictation }: {
   reviewKey: string;
-  // The screen's own Back.
+  target: DesignAnswerTarget;
+  // Leaves the screen after an answer's hold; the screen makes it nothing once its Back was tapped.
   goBack: () => void;
   dictation?: Dictation;
 }) {
   const router = useRouter();
   const assistant = useAssistantIdentity();
   const deck = usePentacleStreamSelector(selectQuestionDeck);
-  const live = useMemo(() => openDesignReview(deck, reviewKey), [deck, reviewKey]);
+  const live = useMemo(() => {
+    const review = openDesignReview(deck, reviewKey);
+    return review && reviewShowsTarget(review, target) ? review : null;
+  }, [deck, reviewKey, target.projectId, target.designId, target.viewIds, target.viewId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const liveRef = useRef(live);
+  liveRef.current = live;
   // The bar's own send keeps the entry it had at the tap, though the entry leaves the deck as the send begins.
   const [pinned, setPinned] = useState<QuestionDeckEntry | null>(null);
   const entry = pinned ?? live;
@@ -61,12 +82,22 @@ export default function DesignAnswerBar({ reviewKey, goBack, dictation }: {
   const draftRef = useRef(draft);
   const setDraft = (next: MobileQuestionDraft) => { draftRef.current = next; setDraftState(next); };
   const [recording, setRecording] = useState(false);
-  const finish = useRef<(() => Promise<void>) | null>(null);
+  const finish = useRef<(() => Promise<boolean>) | null>(null);
+  // Each Send feedback tap; Cancel ends the one under way.
+  const feedbackTap = useRef(0);
   const sendOne = useAnswerSend();
   // One send at a time, also for a second tap before the bar has re-rendered.
   const busy = useRef(false);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
+  // The screen losing focus during a send's hold (another screen over it) ends the automatic return.
+  const focused = useIsFocused();
+  const wasFocused = useRef(focused);
+  const blurred = useRef(false);
+  useEffect(() => {
+    if (wasFocused.current && !focused) blurred.current = true;
+    wasFocused.current = focused;
+  }, [focused]);
 
   // The board's date from a fresh read of the listing, once the review is known.
   const [board, setBoard] = useState<number | null | 'failed' | 'pending'>('pending');
@@ -88,6 +119,7 @@ export default function DesignAnswerBar({ reviewKey, goBack, dictation }: {
   const send = async (answer: MobileQuestionAnswer, kind: 'approve' | 'feedback') => {
     if (busy.current) return;
     busy.current = true;
+    blurred.current = false;
     const at = entry;
     setPinned(at);
     setError('');
@@ -102,13 +134,17 @@ export default function DesignAnswerBar({ reviewKey, goBack, dictation }: {
       },
     });
     busy.current = false;
-    // Left during the hold: nothing more to do, and no second navigation.
-    if (!alive.current || result.sent.length === 0) return;
+    // Left or covered during the hold: nothing more to do, and no second navigation.
+    if (!alive.current || blurred.current || result.sent.length === 0) return;
     noteDesignAnswer(at.key);
     goBack();
   };
   const sendFeedback = async () => {
-    await finish.current?.();
+    const tap = ++feedbackTap.current;
+    const at = entry;
+    const captured = finish.current ? await finish.current() : true;
+    // Nothing is sent after a failed, cancelled or still-starting take, Cancel, the review leaving or the bar closing.
+    if (!captured || !alive.current || tap !== feedbackTap.current || liveRef.current?.key !== at.key) return;
     const text = draftRef.current.note.trim();
     if (text) await send({ customText: text }, 'feedback');
   };
@@ -136,7 +172,7 @@ export default function DesignAnswerBar({ reviewKey, goBack, dictation }: {
         <FeedbackBox bare accent={Tokens.palette.green} testPrefix="design-answer" draft={draft} onChange={setDraft} source={source}
           dictation={dictation} onRecording={setRecording} finish={finish} />
         <View style={styles.row}>
-          <Pressable testID="design-answer-cancel" accessibilityRole="button" onPress={() => { setWriting(false); setRecording(false); }} style={styles.button}>
+          <Pressable testID="design-answer-cancel" accessibilityRole="button" onPress={() => { feedbackTap.current += 1; setWriting(false); setRecording(false); }} style={styles.button}>
             <Text style={styles.buttonText}>Cancel</Text>
           </Pressable>
           <Pressable testID="design-answer-send" accessibilityRole="button" accessibilityState={{ disabled: empty }} disabled={empty}

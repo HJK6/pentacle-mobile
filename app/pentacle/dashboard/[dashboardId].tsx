@@ -26,10 +26,16 @@ export default function DashboardScreen() {
   const insets = useSafeAreaInsets();
   const { dashboardId, projectId, designId, viewId, viewIds, reviewKey } = useLocalSearchParams<RouteParams>();
   const goBack = () => router.canGoBack() ? router.back() : router.replace('/dashboards');
+  // The answer bar's return after its hold, unless Back was already tapped: one pop either way.
+  const backTapped = useRef(false);
+  const returnFromAnswer = () => { if (!backTapped.current) goBack(); };
 
   const showDesign = Platform.OS === 'ios' && dashboardId === 'design';
   const showSnow = Platform.OS === 'ios' && dashboardId === SNOW_REPORT_ID;
-  const answerKey = showDesign && typeof viewIds === 'string' && viewIds && typeof reviewKey === 'string' ? reviewKey : undefined;
+  // The bar shows only when the key's open review is the board and set on screen (DesignAnswerBar checks it).
+  const answer = showDesign && typeof projectId === 'string' && typeof designId === 'string' && typeof viewIds === 'string' && viewIds
+    && typeof reviewKey === 'string' && (viewId === undefined || typeof viewId === 'string')
+    ? { key: reviewKey, target: { projectId, designId, viewIds, viewId } } : undefined;
   return (
     <View style={[styles.screen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
       <View style={styles.header}>
@@ -37,7 +43,7 @@ export default function DashboardScreen() {
           accessibilityRole="button"
           accessibilityLabel="Back"
           testID="dashboard-back"
-          onPress={goBack}
+          onPress={() => { backTapped.current = true; goBack(); }}
           style={styles.back}
         >
           <Text style={styles.backLabel}>‹</Text>
@@ -47,7 +53,7 @@ export default function DashboardScreen() {
       </View>
       {showDesign ? (
         // With a review's key the answer bar sits under the web view, which ends above it, and rises with the keyboard.
-        <KeyboardAvoidingView style={styles.fill} behavior="padding" enabled={!!answerKey}>
+        <KeyboardAvoidingView style={styles.fill} behavior="padding" enabled={!!answer}>
           <DesignEmbed
             key={JSON.stringify([projectId, designId, viewId, viewIds])}
             projectId={projectId}
@@ -55,7 +61,10 @@ export default function DashboardScreen() {
             viewId={viewId}
             viewIds={viewIds}
           />
-          {answerKey ? <DesignAnswerBar reviewKey={answerKey} goBack={goBack} /> : null}
+          {answer ? (
+            <DesignAnswerBar key={JSON.stringify([answer.key, projectId, designId, viewIds, viewId])}
+              reviewKey={answer.key} target={answer.target} goBack={returnFromAnswer} />
+          ) : null}
         </KeyboardAvoidingView>
       ) : showSnow ? (
         <SnowReportEmbed />

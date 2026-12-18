@@ -94,8 +94,11 @@ The Design route takes one more param, `reviewKey`: the deck key
 `designDashboardHref(target, reviewKey)` writes it only together with a set, so
 an In review tile and a current review card pass it and a stale card, a chat
 link or the Design card do not. The screen uses it only while the question
-deck holds an open design review with that key; otherwise Design opens as it
-does without it.
+deck holds an open design review with that key whose project, board and
+screens, in the card's order, are the route's project, board and set (distinct
+ids, with the current screen, if any, one of them); otherwise Design opens as
+it does without it. The bar is mounted once per key and target, so a change of
+either in place starts it afresh: a new listing read, no draft, no send.
 
 With a known review, an answer bar drawn by the app sits under the web view,
 which ends above it (pentacle design revision `0c4baa12…`, views
@@ -113,18 +116,24 @@ web view stays as private as before; nothing crosses into the page.
 - **Give feedback** turns the bar into the card's feedback box: the field,
   dictation with the card's recording states and error line, **Cancel** and
   **Send feedback** (disabled while the field is empty and nothing records; a
-  send while recording stops the take and sends its words). The bar rises with
+  send while recording stops the take and sends its words). Nothing is sent
+  when the take fails or is still starting, or when Cancel is tapped, the
+  review leaves the deck or the screen closes before the take's words are in.
+  The bar rises with
   the keyboard. Cancel keeps the text, unlike the card. The text is the bar's
   own, not the card's draft.
 - After a stored answer the bar shows the card's result line (**Approved** or
   **Feedback sent**, with `<source> has been told.` or `… will be told when you
   are back online.`) for 1500 ms, then goes back as the screen's Back does. A
   questions screen that opened Design and is now empty closes as well. Leaving
-  during the hold makes no second navigation. A failed send brings the buttons
+  during the hold, tapping Back or another screen covering Design ends the
+  automatic return, so there is one navigation. A failed send brings the buttons
   back with the deck's error text when the entry is in the deck again; when it
   is not, the bar leaves.
 - On opening with a known review the screen reads `GET /api/designs` with the
-  last ETag, into the one listing the Dashboards tab keeps (a 304 reuses it).
+  last ETag, into the one listing the Dashboards tab keeps (a 304 reuses the
+  listing that ETag came with, and a read that started earlier never replaces
+  one stored by a later read).
   Until that read returns, or for 10 seconds, the approval is disabled. When the
   board's `changed_at` there is later than the question's `created_at`, or the
   read fails or lacks the board and the card's `design.current` is `false`, the

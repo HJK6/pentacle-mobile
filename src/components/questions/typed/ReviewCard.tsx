@@ -164,8 +164,9 @@ export type FeedbackBoxProps = Pick<ReviewCardProps, 'accent' | 'disabled' | 'te
   bare?: boolean;
   // Told whether a recording is under way (starting, listening or transcribing).
   onRecording?: (recording: boolean) => void;
-  // Set to a function that stops a recording under way and resolves once its words are in the field.
-  finish?: MutableRefObject<(() => Promise<void>) | null>;
+  // Set to a function that stops a recording under way and resolves true once its words are in the field, or
+  // with nothing recording; false when the take failed, was cancelled or closed, or is still starting.
+  finish?: MutableRefObject<(() => Promise<boolean>) | null>;
 };
 
 // The review's feedback field with dictation: on the card, and as Design's answer bar.
@@ -173,7 +174,7 @@ export function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, sou
   const [phase, setPhaseState] = useState<'idle' | 'starting' | 'listening' | 'transcribing'>('idle');
   const phaseRef = useRef(phase);
   const setPhase = (next: typeof phase) => { phaseRef.current = next; setPhaseState(next); onRecording?.(next !== 'idle'); };
-  const stopping = useRef<Promise<void> | null>(null);
+  const stopping = useRef<Promise<boolean> | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState('');
   const engine = useRef<Dictation | null>(dictation ?? null);
@@ -192,23 +193,29 @@ export function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, sou
     return () => clearInterval(timer);
   }, [phase]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // True once the take's words are in the field.
   const stop = () => (stopping.current ??= (async () => {
     setPhase('transcribing');
     try {
       const words = await dictate().stop();
-      if (!alive.current) return;
+      if (!alive.current) return false;
       const base = latest.current;
       const next = { ...base, note: [base.note.trimEnd(), words].filter(Boolean).join(base.note.trim() ? ' ' : '') };
       latest.current = next;
       onChange(next);
+      return true;
     } catch (failure) {
       if ((failure as { code?: string })?.code !== 'voice_cancelled' && alive.current) setError(dictationMessage(failure));
+      return false;
     } finally {
       stopping.current = null;
       if (alive.current) setPhase('idle');
     }
   })());
-  if (finish) finish.current = async () => { if (phaseRef.current === 'listening' || phaseRef.current === 'transcribing') await stop(); };
+  if (finish) {
+    finish.current = async () => phaseRef.current === 'listening' || phaseRef.current === 'transcribing' ? stop()
+      : phaseRef.current === 'idle';
+  }
 
   const toggleMic = async () => {
     setError('');

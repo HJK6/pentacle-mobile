@@ -156,6 +156,15 @@ describe('U2 the bar at rest', () => {
     expect(feedback.flex).toBe(1);
     expect(approve.flex).toBe(1);
     expect(StyleSheet.flatten(screen.getByTestId('design-answer-buttons').props.style).flexDirection).toBe('row');
+    // At the iPhone's 393 points the bar's padding and the row's gap leave each button 180 points, with no
+    // fixed width on either to push the row wider.
+    const barStyle = StyleSheet.flatten(screen.getByTestId('design-answer').props.style);
+    const row = StyleSheet.flatten(screen.getByTestId('design-answer-buttons').props.style);
+    for (const button of [feedback, approve]) {
+      expect(button.width ?? button.minWidth ?? button.flexBasis).toBeUndefined();
+    }
+    const inner = 393 - (barStyle.paddingLeft ?? barStyle.paddingHorizontal ?? 0) - (barStyle.paddingRight ?? barStyle.paddingHorizontal ?? 0);
+    expect((inner - row.gap) / 2).toBe(180);
     // The web view and the bar are siblings in one column: the web view takes the space left above the bar.
     let column: any = screen.getByTestId('design-webview');
     while (column && !column.findAll((node: any) => node.props?.testID === 'design-answer').length) column = column.parent;
@@ -261,7 +270,7 @@ function fakeDictation() {
   return { dictation: dictation as any, say: (words: string) => release(words), failWith: (error: Error) => { fail = error; } };
 }
 function bar(dictation?: any) {
-  return render(<DesignAnswerBar reviewKey="n-one:0" goBack={() => router.back()} dictation={dictation} />);
+  return render(<DesignAnswerBar reviewKey="n-one:0" target={{ projectId: 'altum', designId: 'govcon', viewIds: SET }} goBack={() => router.back()} dictation={dictation} />);
 }
 
 describe('U4 feedback', () => {
@@ -274,9 +283,9 @@ describe('U4 feedback', () => {
     await press('design-answer-feedback-mic');
     expect(disabled('design-answer-send')).toBe(false);
     // Send while recording stops the take and sends its words.
-    const sending = act(async () => { fireEvent.press(screen.getByTestId('design-answer-send')); await flush(); });
+    await act(async () => { fireEvent.press(screen.getByTestId('design-answer-send')); await flush(); });
+    expect(dictation.stop).toHaveBeenCalledTimes(1);
     await act(async () => { say('Move the totals up.'); await flush(); });
-    await sending;
     expect(answers()[0]).toMatchObject({ text: 'Move the totals up.' });
     expect(answers()[0]).not.toHaveProperty('selectedOptionIndex');
   });
@@ -514,11 +523,13 @@ describe('U9 from the deck', () => {
       notify();
       return 'optimistic';
     });
-    seed([review('n-one'), { ...review('n-two'), title: 'Second review' }]);
+    seed([review('n-one'), review('n-two', (source) => { source.card.design.screens[0].title = 'QA second'; })]);
     const view = await openFromDeck();
     await approveAndReturn(view);
     expect(router.back).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('questions-overlay')).toBeTruthy();
+    // The deck shows the second review's own card (QA boundary check, cycle 1).
+    expect(text('questions-review-name')).toContain('QA SECOND');
     expect(selectQuestionDeck(harness.state).map((entry) => entry.key)).toEqual(['n-two:0']);
     expect(screen.queryByTestId('questions-empty')).toBeNull();
   });

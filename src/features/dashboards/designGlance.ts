@@ -116,28 +116,34 @@ export async function markDesignOpened(at = Date.now()): Promise<void> {
   try { await AsyncStorage.setItem(OPENED_KEY, String(at)); } catch { /* the mark is a convenience */ }
 }
 
-// The last glance read in this run of the app, shown until a newer one arrives.
-let lastGlance: DesignGlance | null = null;
-let lastEtag: string | null = null;
-export function resetDesignGlanceForTests() { lastGlance = null; lastEtag = null; }
+// The last glance read in this run of the app with its ETag, shown until a newer one arrives.
+type Snapshot = { glance: DesignGlance; etag: string | null };
+let stored: Snapshot | null = null;
+// Reads in the order they started: a read's result (or failure) is stored only when no later-started read
+// has stored one, so a slow older read never overwrites a newer listing.
+let started = 0;
+let storedBy = 0;
+export function resetDesignGlanceForTests() { stored = null; started = 0; storedBy = 0; }
 
 export function createDesignGlanceReader(fetcher: Fetch = fetch as unknown as Fetch) {
   return {
-    last: () => lastGlance,
+    last: () => stored?.glance ?? null,
     async read(origin: string): Promise<DesignGlance | null> {
+      const order = ++started;
+      // A 304 confirms the listing whose ETag this read sent, whatever is stored by the time it returns.
+      const sent = stored;
+      const store = (next: Snapshot | null) => { if (order > storedBy) { storedBy = order; stored = next; } };
       try {
-        const headers = lastEtag && lastGlance ? { 'If-None-Match': lastEtag } : undefined;
+        const headers = sent?.etag ? { 'If-None-Match': sent.etag } : undefined;
         const response = await fetcher(`${origin}/api/designs`, headers ? { headers } : {});
-        if (response.status === 304 && lastGlance) return lastGlance;
+        if (response.status === 304 && sent) { store(sent); return sent.glance; }
         if (!response.ok) throw new Error(`listing ${response.status}`);
         const glance = designGlanceFromListing(await response.json(), origin);
         if (!glance) throw new Error('listing unreadable');
-        lastGlance = glance;
-        lastEtag = response.headers.get('etag');
+        store({ glance, etag: response.headers.get('etag') });
         return glance;
       } catch {
-        lastGlance = null;
-        lastEtag = null;
+        store(null);
         return null;
       }
     },
