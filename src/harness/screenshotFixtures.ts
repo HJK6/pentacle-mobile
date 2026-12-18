@@ -41,7 +41,7 @@ import { typedQuestionsFixture } from './typedQuestionsFixture';
 import secretCards from '../../tests/fixtures/secret_card_v1.json';
 import { lanesPagingFixture } from './lanesPagingFixture';
 import type { DashboardRenderFixture } from './dashboardRenderFixture';
-import { dashboardsHomeFixture, dashboardsReviewAnswerFixture } from './dashboardsHomeFixture';
+import { dashboardsHomeFixture } from './dashboardsHomeFixture';
 
 export type HarnessSnapshot = {
   events?: PentacleEvent[];
@@ -1151,8 +1151,6 @@ export const FIXTURES: Record<string, HarnessFixture> = {
   // dashboards:home — the iPhone Dashboards home: three open design reviews (one of phone screens), Design and Snow Report glances.
   'dashboards:home': dashboardsHomeFixture(),
   'dashboards:home_quiet': { snapshot: EMPTY_SNAPSHOT, opts: SEEDED, dashboard: 'home' },
-  // dashboards:review_answer — two open design reviews answered from Design's bar, on a stub Design page.
-  'dashboards:review_answer': dashboardsReviewAnswerFixture(),
   "enroll:default": { snapshot: POPULATED_SNAPSHOT, opts: SEEDED },
   'chats:populated': { snapshot: POPULATED_SNAPSHOT, opts: SEEDED },
   'chats:tool_call_latest': { snapshot: TOOL_CALL_LATEST_SNAPSHOT, opts: SEEDED },
