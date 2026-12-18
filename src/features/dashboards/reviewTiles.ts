@@ -1,6 +1,7 @@
 import type { PentacleQuestionBlob } from 'pentacle-chat-core';
 import type { QuestionDeckEntry } from '../../components/questions/questionSelectors';
 import { typedCardOf } from '../../components/questions/typed/typedAnswer';
+import { designDashboardHref } from './designEmbed';
 
 // One tile of the In review row on the iPhone Dashboards tab: an open design review question.
 export type ReviewTile = {
@@ -8,7 +9,10 @@ export type ReviewTile = {
   notificationId: string;
   itemIndex: number;
   title: string;
+  projectId: string;
   boardId: string;
+  // The review's screens in the card's order: Design opens them as the set.
+  viewIds: string[];
   createdAt: string;
   count: number;
   // The first screen, or the first three when that screen is taller than wide.
@@ -36,7 +40,9 @@ export function reviewTilesFromDeck(deck: readonly QuestionDeckEntry[]): ReviewT
       notificationId: entry.action.id,
       itemIndex: entry.itemIndex,
       title: entry.question.header || entry.question.prompt,
+      projectId: card!.design!.project_id,
       boardId: card!.design!.design_id,
+      viewIds: screens.map((screen) => screen.view_id),
       createdAt: createdAt(entry),
       count: screens.length,
       pictures: screens.slice(0, phone ? 3 : 1).map((screen) => ({ blob: screen.blob, title: screen.title, aspect: screen.w / screen.h })),
@@ -48,6 +54,11 @@ export function reviewTilesFromDeck(deck: readonly QuestionDeckEntry[]): ReviewT
   return tiles
     .sort((left, right) => right.at - left.at || left.order - right.order)
     .map(({ at: _at, order: _order, ...tile }) => tile);
+}
+
+// Design opened on the review's screens as a set, no screen current, with the review's answer bar.
+export function reviewDesignHref(tile: Pick<ReviewTile, 'key' | 'projectId' | 'boardId' | 'viewIds'>) {
+  return designDashboardHref({ project_id: tile.projectId, design_id: tile.boardId, view_ids: tile.viewIds }, tile.key);
 }
 
 // The Questions screen opened on that review's own page.

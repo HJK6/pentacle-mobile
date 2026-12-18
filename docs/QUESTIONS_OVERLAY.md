@@ -43,6 +43,8 @@ its return can present it again after an app relaunch.
 | `app/pentacle/questions.tsx` | Route. Reads `notificationId?`, sets `presentation: 'transparentModal'`, renders `QuestionsScreen` with the route's navigation (the live-take removal guard). |
 | `src/components/questions/questionSelectors.ts` | `selectQuestionDeck`, `selectPendingQuestionCount`, `QuestionDeckEntry`. |
 | `src/components/questions/submitDeckAnswers.ts` | `submitDeckAnswers`, `sendableKeys`: serial send orchestration over `submitQuestionSubmission`. |
+| `src/components/questions/useAnswerSend.ts` | `useAnswerSend`: one entry's answer sent alone, shared by a typed card's footer and Design's answer bar. |
+| `src/components/questions/designAnswerReturn.ts` | Closes the questions screen emptied by an answer sent from Design's bar. |
 | `src/components/questions/QuestionDeckCard.tsx` | Shared page body, dots, footer and errors, hosted by the transcript or overlay. |
 | `src/components/questions/QuestionsScreen.tsx` | Notification overlay wrapper, retaining its voice controls and See chat header. |
 | `src/components/questions/questionCardStore.ts` | Stored visibility and seen keys; process-local page, drafts, errors and in-flight pinned deck. |
@@ -96,6 +98,19 @@ It never throws. Its result is `{ sent, failed, legacyFailed }`:
   line "Answer to <session title> couldn't be sent — retry it from that chat" with **See chat ›**,
   until dismissed (`questions-legacy-dismiss`) or the overlay closes. The optimistic row with Retry
   stays in that chat's transcript, as on Chats.
+
+### One answer sent alone
+
+A typed card's footer and Design's answer bar
+([dashboard-gallery.md](dashboard-gallery.md#answering-a-review-in-design)) send one entry's answer through
+`useAnswerSend`. It calls `submitDeckAnswers` with that entry alone and reports `sending`, then `stored`
+(`queued` when the phone is not connected: the answer is in the outbox and nobody has been told) or
+`failed` with the deck's error text. With `hold`, a stored answer keeps its result line up for
+`RESULT_HOLD_MS` (1500 ms) before the send resolves; the hold is let go at once when its host unmounts.
+The deck keeps its own pinning, errors and outcome around the call.
+
+When Design's bar stores an answer for the review this questions screen opened and goes back, the
+screen closes as well if that left the deck empty, as a send from the deck does.
 
 ### Footer (T10–T15)
 
