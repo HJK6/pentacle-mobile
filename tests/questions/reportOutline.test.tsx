@@ -1,4 +1,5 @@
 import React from 'react';
+import { within } from '@testing-library/react-native';
 import { listThemes, setActiveTheme } from '../../constants/themes';
 import QuestionDeckCard from '../../src/components/questions/QuestionDeckCard';
 import { cards } from '../fixtures/typed_cards_report_v1.json';
@@ -13,6 +14,7 @@ import path from 'path';
 import ReportViewerModal from '../../src/components/ReportViewerModal';
 import { __resetPentacleAssetsForTests, reportRunText, type ReportBody } from '../../src/services/pentacleAssets';
 import type { Review, ReportDocument, Thread } from '../../src/services/reportV2';
+import legacyList from '../fixtures/report_comments_list_v2.json';
 import { body, read } from '../fixtures/report_v2.json';
 
 jest.mock('expo-constants', () => require('../helpers/stubs/expoConstants.cjs'));
@@ -190,6 +192,41 @@ it.each(examples)('B2 projects %s through both legacy surfaces', async name => {
   await act(flush);
   assertDocument();
   expect(messages('asset.get').at(-1)).toEqual({ type: 'asset.get', ...row });
+});
+
+it('B2 draws a projected report with the daemon’s flat list of whole, section, block, part and reply comments', async () => {
+  // Unmodified asset.comments.list from the schema 2 daemon at 714fe56e, after Submit and a seat reply.
+  const projection: ReportBody = example('all-options', 1);
+  const { asset } = legacyList;
+  mockCommand.mockImplementation(async msg => {
+    switch (msg.type) {
+      case 'asset.list': return { assets: [asset] };
+      case 'asset.get': return { asset: { ...asset, body: JSON.stringify(projection) }, body_projected: true };
+      case 'asset.comments.list': return legacyList;
+      case 'asset.read.set': return {};
+      default: throw new Error(msg.type);
+    }
+  });
+  render(<ReportViewerModal visible streamId={asset.stream_id} onClose={jest.fn()} />);
+  await act(flush);
+  expect(messages('asset.comments.list')).toHaveLength(1);
+  for (const section of projection.sections) {
+    expect(screen.getByTestId('report-section-' + section.id)).toHaveTextContent(section.title, { exact: false });
+    for (const block of section.blocks) expect(screen.getByTestId('report-block-' + block.id)).toBeTruthy();
+  }
+  expect(joined()).not.toMatch(/undefined|null|unsupported|placeholder|NaN|could not/i);
+  // The installed viewer only has block threads. Neither null anchor belongs on a block.
+  expect(screen.getByTestId('report-table-comment-totals')).toHaveTextContent('COMMENT');
+  expect(screen.getByTestId('report-table-comment-trend')).toHaveTextContent('COMMENTS 1');
+  expect(screen.getByTestId('report-table-comment-rates')).toHaveTextContent('COMMENTS 2');
+  await press('report-table-comment-trend');
+  expect(screen.getByTestId('report-comment-list')).toHaveTextContent('note block', { exact: false });
+  expect(joined()).not.toMatch(/note whole|note section|note part|undefined|null|NaN/);
+  await act(async () => { fireEvent.press(within(screen.getByTestId('report-comment-sheet')).getByText('✕')); await flush(); });
+  await press('report-table-comment-rates');
+  const list = screen.getByTestId('report-comment-list');
+  for (const text of ['note part', 'fixture:mate', 'answer']) expect(list).toHaveTextContent(text, { exact: false });
+  expect(joined()).not.toMatch(/note whole|note section|note block|undefined|null|NaN/);
 });
 
 it('B2 shows the old viewer refusal, rolls back the optimistic comment and keeps the draft', async () => {
