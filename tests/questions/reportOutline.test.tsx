@@ -517,7 +517,7 @@ it.each(listThemes())('34–35: draws numbers, charts, facts, change and a sorta
   expect(mockCommand.mock.calls.map(([m]) => m.type)).toEqual(['asset.get']);
 });
 
-it('35: sorts by raw values in both directions with published ties, nulls last, and comments anchored before sorting', async () => {
+it('35: sorts every type in both directions with stable ties, empty cells last and published comment anchors', async () => {
   const stored: ReportDocument = example('typed-table', 2);
   document = stored;
   const table = stored.sections[0].blocks[0];
@@ -525,12 +525,19 @@ it('35: sorts by raw values in both directions with published ties, nulls last, 
   table.rows = [
     [['zed'], 11, 20, { text: 'Beta' }], [[{ type: 'code', text: 'alpha' }], 2, 10, { text: 'alpha' }],
     [['Beta'], 2, 0, { text: 'ALPHA' }], [['Other'], null, null, null],
+    [[], null, null, null], [[''], null, null, null],
+    [['ALPHA'], 11, 20, { text: 'Beta' }],
   ];
   await open();
   await press('row-pool');
   const parts = () => screen.getAllByTestId(/^part-rates-/).map(r => r.props.testID.slice(-1)).join('');
-  expect(parts()).toBe('0123');
-  for (const [col, first, second] of [[0, '1230', '0321'], [1, '1203', '0123'], [2, '2103', '0123'], [3, '1203', '0123']]) {
+  expect(parts()).toBe('0123456');
+  for (const [col, first, second] of [
+    [0, '1623045', '0321645'], // Text, including an empty runs array and an empty string.
+    [1, '1206345', '0612345'], // Number
+    [2, '2106345', '0612345'], // Bar, including zero
+    [3, '1206345', '0612345'], // Status
+  ]) {
     await press('sort-rates-' + col);
     expect(parts()).toBe(first);
     await press('sort-rates-' + col);

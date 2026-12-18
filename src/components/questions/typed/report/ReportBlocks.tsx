@@ -21,9 +21,10 @@ function Runs({ runs }: { runs: ReportRun[] }) {
   })}</Text>;
 }
 
-function cellKey(cell: NonNullable<Cell>) {
-  if (typeof cell === 'number') return cell;
-  return (Array.isArray(cell) ? cell.map(reportRunText).join('') : cell.text).toLowerCase();
+function cellKey(cell: Cell) {
+  if (cell === null || typeof cell === 'number') return cell;
+  if (Array.isArray(cell)) return cell.map(reportRunText).join('').toLowerCase() || null;
+  return cell.text.toLowerCase();
 }
 
 function cellContent(cell: Cell, max?: number) {
@@ -49,9 +50,8 @@ function Table({ block, anchor }: { block: Extract<Block, { type: 'table' }>; an
     column_types?.[i] === 'bar' ? 208 : column_types?.[i] === 'number' ? 116 : 150));
   const ordered = rows.map((cells, part) => ({ cells, part }));
   if (sort) ordered.sort((a, b) => {
-    const av = a.cells[sort.col], bv = b.cells[sort.col];
-    if (av === null || bv === null) return av === bv ? a.part - b.part : av === null ? 1 : -1;
-    const left = cellKey(av), right = cellKey(bv);
+    const left = cellKey(a.cells[sort.col]), right = cellKey(b.cells[sort.col]);
+    if (left === null || right === null) return left === right ? a.part - b.part : left === null ? 1 : -1;
     const cmp = typeof left === 'number' && typeof right === 'number' ? left - right : String(left).localeCompare(String(right));
     return (sort.reverse ? -cmp : cmp) || a.part - b.part;
   });
