@@ -1,6 +1,6 @@
 import type { Catalog } from '../features/dashboards/catalogLoader';
 
-export type DashboardRenderFixture = 'mockups' | 'empty' | 'home';
+export type DashboardRenderFixture = 'mockups' | 'empty' | 'home' | 'review_answer';
 const HOME_SNOW_PAGE = 'https://boards.example.ts.net:8444/snow-report/';
 const catalog: Catalog = {
   schema_version: 1, catalog_version: '0.2.2+gallery-example',
@@ -17,14 +17,52 @@ export function seedDashboardRenderFixture(variant?: DashboardRenderFixture) {
   const loader = require('../features/dashboards/catalogLoader');
   const stream = require('../services/pentacleStream');
   const assets = require('../services/pentacleAssets');
-  Object.assign(loader, { getCatalogSpecId: () => variant === 'mockups' || variant === 'home' ? 'example__dashboard_catalog' : undefined });
+  const home = variant === 'home' || variant === 'review_answer';
+  Object.assign(loader, { getCatalogSpecId: () => variant === 'mockups' || home ? 'example__dashboard_catalog' : undefined });
   Object.assign(stream, { getHostedDashboardPolicy: () => ({ tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' }) });
   const meta = { asset_id: 'dashboard-catalog', content_type: 'dashboard-catalog', title: 'Example catalog', stream_id: 'hosta:example-catalog' };
   Object.assign(assets, {
     listReportsBySpec: async () => [meta],
-    getReportByOwner: async () => ({ ...meta, body: JSON.stringify(variant === 'home' ? homeCatalog : catalog) }),
+    getReportByOwner: async () => ({ ...meta, body: JSON.stringify(home ? homeCatalog : catalog) }),
   });
-  if (variant === 'home') stubHomeGlances();
+  if (home) stubHomeGlances();
+  if (variant === 'review_answer') stubReviewAnswers();
+}
+
+// Design's answer bar against no daemon and no web: the Design address loads a stub page naming the set it
+// was given, and an answer is stored by a stub that traces its question, selections and whether it had text.
+function stubReviewAnswers() {
+  const embed = require('../features/dashboards/designEmbed');
+  const stream = require('../services/pentacleStream');
+  const { logTelemetry } = require('pentacle-chat-core');
+  const { MOBILE_TELEMETRY_EVENTS } = require('../services/mobileTelemetryEvents');
+  const create = embed.createDesignEmbed;
+  const allowed = embed.isDesignEmbedNavigationAllowed;
+  const STUB = 'data:text/html;charset=utf-8,';
+  Object.assign(embed, {
+    createDesignEmbed: (policy: unknown, target: { projectId?: unknown; designId?: unknown; viewIds?: unknown }) => {
+      const real = create(policy, target);
+      if (!real) return real;
+      const ids = typeof target.viewIds === 'string' ? target.viewIds.split(',') : [];
+      const frames = ids.map((id) => `<div class="f"><b>${id}</b></div>`).join('');
+      const html = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>`
+        + 'body{margin:0;background:#0a0c0b;color:#a2aca7;font:13px -apple-system,sans-serif;padding:16px}'
+        + '.f{height:150px;margin:0 0 12px;border-radius:12px;background:#191d1b;display:flex;align-items:flex-end;padding:10px}'
+        + `b{color:#edf1ef;font-weight:550}</style><p>Stub Design page · ${String(target.projectId)}/${String(target.designId)} · ${ids.length} screens</p>${frames}`;
+      return { origin: real.origin, uri: STUB + encodeURIComponent(html) };
+    },
+    isDesignEmbedNavigationAllowed: (origin: string, request: { url: string }) => request.url.startsWith(STUB) || allowed(origin, request),
+  });
+  const actions = stream.usePentacleStreamActions();
+  Object.assign(actions, {
+    answerPrompt: async (args: { questionId: string; selections?: string[]; text?: string }) => {
+      logTelemetry(MOBILE_TELEMETRY_EVENTS.HARNESS_UI_TRACE, {
+        kind: 'review_answer_stored', question_id: args.questionId,
+        selections: args.selections ?? [], text_present: Boolean(args.text?.trim()),
+      });
+      return true;
+    },
+  });
 }
 
 // The iPhone home: the Snow Report row, and the two glance reads answered from the unit fixtures.
