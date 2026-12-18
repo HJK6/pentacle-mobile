@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Path } from 'react-native-svg';
@@ -12,6 +12,28 @@ import { Box, Comments, Hold, PartsProvider, type Editor } from './ReportParts';
 
 const intro = { section_id: 'intro' };
 type Props = { publication: Publication; controls: ReviewControls; bar: (editing: boolean) => React.ReactNode };
+
+function hasWords(text: string, editor?: Editor) {
+  return !!text.trim() && text !== editor?.edit?.text;
+}
+
+function hasTarget({ section_id, block_id, part, reply, edit }: Editor, { body, review }: Publication) {
+  const blocks = section_id === 'intro' ? body.intro ?? [] : body.sections.find(s => s.id === section_id)?.blocks;
+  if (!blocks) return false;
+  if (block_id !== undefined) {
+    const block = blocks.find(b => b.id === block_id);
+    if (!block) return false;
+    if (part !== undefined) {
+      const rows = block.type === 'list' ? block.items
+        : block.type === 'facts' || block.type === 'table' ? block.rows : [];
+      if (part >= rows.length) return false;
+    }
+  }
+  if (!reply && !edit) return true;
+  return review.comments.some(thread => thread.section_id === section_id
+    && thread.block_id === (block_id ?? null) && thread.part === (part ?? null)
+    && (reply ? thread.comment_id === reply : [thread, ...thread.replies].some(e => e.comment_id === edit?.comment_id)));
+}
 
 export default function ReportOutline({ publication: { body, review }, controls, bar }: Props) {
   useActiveTheme();
@@ -29,12 +51,26 @@ export default function ReportOutline({ publication: { body, review }, controls,
   const onDraft = (text: string, busy: boolean) => {
     draft.current = text;
     recordingOrSending.current = busy;
-    setEditing(!!text.trim() || busy);
+    setEditing(hasWords(text, editor) || busy);
   };
-  const occupied = () => !!draft.current.trim() || recordingOrSending.current;
+  const occupied = () => hasWords(draft.current, editor) || recordingOrSending.current;
+  useEffect(() => {
+    if (!editor || hasTarget(editor, { body, review })) return;
+    // A same-revision refresh can remove a thread while we are replying.
+    // Drop its address permanently, even if it reappears before Send.
+    const keep = hasWords(draft.current, editor);
+    if (!keep) draft.current = '';
+    recordingOrSending.current = false;
+    setEditing(keep);
+    const section = body.sections.find(s => s.id === editor.section_id);
+    setEditor(keep ? { section_id: section?.id ?? 'intro' } : undefined);
+  }, [body, review, editor]);
   const requestClose = () => {
-    if (occupied()) Alert.alert('Finish or clear your comment before closing the report.');
-    else close();
+    if (!occupied()) return close();
+    Alert.alert('Discard your unsaved comment?', undefined, [
+      { text: 'Keep editing', style: 'cancel' },
+      { text: 'Discard and close', style: 'destructive', onPress: close },
+    ]);
   };
   const finish = () => {
     onDraft('', false);

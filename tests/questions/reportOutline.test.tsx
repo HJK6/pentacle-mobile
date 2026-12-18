@@ -718,3 +718,117 @@ it('F8 opens a seeded legacy report without a network request', async () => {
   expect(screen.getByTestId('report-block-t')).toHaveTextContent(/West/);
   expect(mockCommand).not.toHaveBeenCalled();
 });
+
+it.each(['intro', 'pool', 'part'])('D1 recovers a reply after its %s thread is resolved elsewhere', async where => {
+  const section_id = where === 'intro' ? 'intro' : 'pool';
+  review.comments = [{ ...thread, section_id, ...(where === 'part' ? { block_id: 'notes', part: 0 } : {}) }];
+  await open();
+  if (where !== 'intro') await press('row-pool');
+  await press('reply-c1');
+  fireEvent.changeText(field(), 'Half a reply');
+  review.comments = [];
+  await update();
+  expect(field().props.value).toBe('Half a reply');
+  if (where === 'intro') inOrder(['Comment', 'Jobs', 'Workers']);
+  else inOrder(['Workers', 'Comment', 'Queue']);
+  await send('Half a reply, finished');
+  expect(messages('asset.comment.add')).toEqual([{ type: 'asset.comment.add', ...row, expected_revision: 3,
+    section_id, body: 'Half a reply, finished' }]);
+  expect(screen.queryByTestId('report-review-field')).toBeNull();
+  await press('report-close');
+  expect(screen.queryByTestId('report-outline')).toBeNull();
+});
+
+it.each(['row', 'block'])('D1 keeps the words as a section comment when the table %s disappears', async removed => {
+  const stored: ReportDocument = example('typed-table', 2);
+  const blocks = stored.sections[0].blocks;
+  const table = blocks[0];
+  if (table.type !== 'table') throw new Error('Expected table');
+  document = stored;
+  await open();
+  await press('row-pool');
+  hold('part-rates-1');
+  fireEvent.changeText(field(), 'Review West');
+  if (removed === 'row') table.rows.pop();
+  else blocks.pop();
+  await update();
+  expect(field().props.value).toBe('Review West');
+  await press('report-review-send');
+  expect(messages('asset.comment.add')).toEqual([{ type: 'asset.comment.add', ...row, expected_revision: 3,
+    section_id: 'pool', body: 'Review West' }]);
+});
+
+it('D1b and D2 keep or discard unsaved words from either close path and block Submit while editing', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  review = read.review as Review;
+  await open();
+  expect(screen.getByTestId('report-bar-submit')).toBeEnabled();
+  await press('comment-pool');
+  fireEvent.changeText(field(), 'Still typing');
+  expect(screen.getByTestId('report-bar-submit')).toBeDisabled();
+  await press('report-bar-submit');
+  expect(messages('asset.review.submit')).toHaveLength(0);
+  await press('report-close');
+  const [title, message, choices] = alert.mock.calls[0];
+  expect(choices?.map(button => button.text)).toEqual(['Keep editing', 'Discard and close']);
+  act(() => { choices![0].onPress?.(); });
+  expect(field().props.value).toBe('Still typing');
+  fireEvent(screen.getByTestId('report-outline'), 'requestClose');
+  const [otherTitle, otherMessage, otherChoices] = alert.mock.calls[1];
+  expect([otherTitle, otherMessage]).toEqual([title, message]);
+  expect(otherChoices?.map(button => button.text)).toEqual(['Keep editing', 'Discard and close']);
+  act(() => { otherChoices![1].onPress?.(); });
+  expect(screen.queryByTestId('report-outline')).toBeNull();
+  await press('report-open');
+  expect(screen.getByTestId('report-bar-submit')).toBeEnabled();
+  await press('comment-pool');
+  expect(field().props.value).toBe('');
+  expect(messages('asset.comment.add')).toHaveLength(0);
+});
+
+async function editSavedComment() {
+  document.sections.push({ id: 'extra', title: 'Other', blocks: [] });
+  const saved: Thread = { ...thread, comment_id: 'saved', text: 'Original', sent_revision: null,
+    replies: [], waits_on: 'author' };
+  review = { ...review, comments: [thread, saved], unsent: { accepts: 0, entries: 1 },
+    asked: [...review.asked, { section_id: 'extra', state: 'open' }], left: 2 };
+  await open();
+  await press('row-pool');
+  await press('edit-saved');
+  expect(field().props.value).toBe('Original');
+}
+
+it('D3 treats an unchanged or reverted edit as empty for outside touch, Submit and close', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  await editSavedComment();
+  fireEvent(screen.getByTestId('report-outline'), 'touchStart');
+  expect(screen.queryByTestId('report-review-field')).toBeNull();
+  await press('edit-saved');
+  expect(screen.getByTestId('report-bar-submit')).toBeEnabled();
+  fireEvent.changeText(field(), 'Revised');
+  expect(screen.getByTestId('report-bar-submit')).toBeDisabled();
+  fireEvent.changeText(field(), 'Original');
+  expect(screen.getByTestId('report-bar-submit')).toBeEnabled();
+  await press('report-close');
+  expect(alert).not.toHaveBeenCalled();
+  expect(screen.queryByTestId('report-outline')).toBeNull();
+  expect(messages('asset.comment.edit')).toHaveLength(0);
+});
+
+it.each(['row-pool', 'review-advance'])('D2 recording blocks %s until cancellation restores the unchanged edit', async id => {
+  await editSavedComment();
+  await press('report-review-mic');
+  expect(screen.getByTestId('review-advance')).toHaveTextContent(/Next/);
+  await press(id);
+  expect(screen.getByTestId('row-pool').props.accessibilityState.expanded).toBe(true);
+  expect(screen.getByTestId('row-extra').props.accessibilityState.expanded).toBe(false);
+  expect(screen.getByTestId('report-bar-submit')).toBeDisabled();
+  expect(mockMic.cancel).not.toHaveBeenCalled();
+  await press('voice-recording-strip-discard');
+  expect(field().props.value).toBe('Original');
+  await press(id);
+  expect(screen.getByTestId('row-pool').props.accessibilityState.expanded).toBe(false);
+  expect(screen.getByTestId('row-extra').props.accessibilityState.expanded).toBe(id === 'review-advance');
+  expect(screen.queryByTestId('report-review-field')).toBeNull();
+  expect(screen.getByTestId('report-bar-submit')).toBeEnabled();
+});
