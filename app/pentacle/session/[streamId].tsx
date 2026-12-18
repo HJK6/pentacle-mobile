@@ -131,7 +131,7 @@ import { isPentacleSessionSendEligible } from '../../../src/services/sessionInpu
 import { useUserPreference } from '../../../src/services/userPreferences';
 import { getAssistantRole, getHostTheme, getChatMachineName } from '../../../src/config/local';
 import { interpretPentacleEvent, peekEventsForStream, invalidateSessionDetailCache, MAX_CHAT_ATTACHMENTS, SESSION_SENDING_VISIBLE_AFTER_MS, parsePeerAgentMessage, type ChatAttachment, type ChildAgent, type DesignTarget, type PentacleTranscriptItem } from 'pentacle-chat-core';
-import { localizeUtcInText, parseMarkdown, parseInline, type MdInline, type MdBlock } from 'pentacle-chat-core';
+import { readMarkdownFence, splitFencedText, localizeUtcInText, parseMarkdown, parseInline, type MdInline, type MdBlock } from 'pentacle-chat-core';
 import { stripClaudeExpandHint } from 'pentacle-chat-core';
 import { MISSING_SESSION_REDIRECT_MS, shouldArmRedirectTimer } from '../../../src/services/sessionScreenRedirect';
 import { autoscrollTelemetryReason, planScroll } from '../../../src/services/sessionScreenScroll';
@@ -4374,7 +4374,11 @@ export const TranscriptRow = memo(function TranscriptRow({
                 <MessageSelectionOrder.Provider value={selectionOrder}>
                   {answer
                     ? <AnswerBubble answer={answer} />
-                    : <MessageSelectableText shrinkToFit style={styles.userText} blockId="user-body">{localizeUtcInText(item.text, item.timestamp)}</MessageSelectableText>}
+                    : userTextBlocks(item).map(({ blockId, text, code }) => code
+                      ? <View key={blockId} style={styles.codeBlock}>
+                          <PreformattedScrollBlock text={text} textStyle={styles.codeText} nativeSelection blockId={blockId} literal />
+                        </View>
+                      : <MessageSelectableText key={blockId} shrinkToFit style={styles.userText} blockId={blockId}>{text}</MessageSelectableText>)}
                 </MessageSelectionOrder.Provider>
               </MessageTextRow.Provider>
             </Bevel>
@@ -6068,7 +6072,7 @@ function renderTextBlockBreaker(block: Exclude<FormattedTextBlock, { type: 'list
   return (
     <View key={key} style={styles.codeBlock}>
       {block.type === 'code' && block.language ? <Text {...NON_SELECTABLE_TEXT} style={styles.codeLabel}>{block.language}</Text> : null}
-      <PreformattedScrollBlock text={block.text} textStyle={styles.codeText} nativeSelection blockId={preformattedBlockId(selectionPrefix, index)} />
+      <PreformattedScrollBlock text={block.text} textStyle={styles.codeText} nativeSelection blockId={preformattedBlockId(selectionPrefix, index)} literal={block.type === 'code'} />
     </View>
   );
 }
@@ -6189,11 +6193,20 @@ export function transcriptSelectionRows(newestFirst: PentacleTranscriptItem[]): 
   return [...newestFirst].reverse().map((item) => ({ rowId: item.id, blocks: rowSelectionBlocks(item) }));
 }
 
+function userTextBlocks(item: PentacleTranscriptItem) {
+  return splitFencedText(item.text).map(({ source, code }, index) => ({
+    blockId: index ? `user-body-${index}` : 'user-body',
+    text: code === null ? localizeUtcInText(source, item.timestamp) : code || ' ',
+    code: code !== null,
+    joinBefore: index ? '\n' : '\n\n',
+  }));
+}
+
 export function rowSelectionBlocks(item: PentacleTranscriptItem): RowSelectionBlock[] {
   const kind = transcriptRowKind(item);
   if (kind === 'user') {
     if (!item.text.trim() || parsePentacleQuestionAnswerText(item.text)) return [];
-    return [{ blockId: 'user-body', text: localizeUtcInText(item.text, item.timestamp), joinBefore: '\n\n' }];
+    return userTextBlocks(item).map(({ blockId, text, joinBefore }) => ({ blockId, text, joinBefore }));
   }
   if (kind !== 'assistant') return [];
   return assistantSelectionBlocks(item.text, item.timestamp);
@@ -6214,7 +6227,7 @@ function assistantSelectionBlocks(text: string, contextTimestamp?: string): RowS
     if (unit.type === 'prose') {
       blocks.push({ blockId: unit.blockId, text: assistantProseRuns(unit.blocks).map(run => run.text).join('') });
     } else if (unit.type === 'text-block') {
-      if (unit.block.type !== 'divider') blocks.push({ blockId: preformattedBlockId(unit.prefix, unit.index), text: preformattedBlockText(unit.block.text) });
+      if (unit.block.type !== 'divider') blocks.push({ blockId: preformattedBlockId(unit.prefix, unit.index), text: unit.block.type === 'code' ? unit.block.text || ' ' : preformattedBlockText(unit.block.text) });
     } else if (unit.type === 'md-block') {
       blocks.push(...mdSelectionBlocks(unit.block, unit.key).map(block => ({ ...block, table: unit.key })));
     }
@@ -6279,8 +6292,8 @@ function ProseGroupText({ blocks, blockId }: { blocks: AssistantProseBlock[]; bl
 }
 
 export function parseAssistantBlocks(text: string): AssistantBlock[] {
-  return text
-    .split(/\n{2,}/)
+  return splitFencedText(text)
+    .flatMap(({ source, code }) => code === null ? source.split(/\n{2,}/) : [source])
     .map((chunk) => chunk.trim())
     .filter(Boolean)
     .map((chunk) => {
@@ -6426,8 +6439,8 @@ function parsePipeTableRow(line: string) {
   return { cells, isSeparator };
 }
 
-export function PreformattedScrollBlock({ text, textStyle, nativeSelection = false, blockId }: { text: string; textStyle: any; nativeSelection?: boolean; blockId?: string }) {
-  const normalizedText = normalizePipeTable(String(text || ''));
+export function PreformattedScrollBlock({ text, textStyle, nativeSelection = false, blockId, literal = false }: { literal?: boolean; text: string; textStyle: any; nativeSelection?: boolean; blockId?: string }) {
+  const normalizedText = literal ? text : normalizePipeTable(String(text || ''));
   const lines = normalizedText.split('\n');
   const contentWidth = Math.max(
     1,
@@ -6445,7 +6458,7 @@ export function PreformattedScrollBlock({ text, textStyle, nativeSelection = fal
       <View style={[styles.preformattedLines, { width: contentWidth }]}>
         {Platform.OS === 'ios' && nativeSelection ? (
           <MessageSelectableText style={[textStyle, styles.preformattedLineText]} blockId={blockId}>
-            {preformattedBlockText(text)}
+            {normalizedText || ' '}
           </MessageSelectableText>
         ) : lines.map((line, index) => (
           <Text key={`pre-line-${index}`} {...SELECTABLE_TEXT} numberOfLines={1} style={[textStyle, styles.preformattedLineText]}>
@@ -6481,9 +6494,6 @@ export function parseTextBlocks(text: string): FormattedTextBlock[] {
   const blocks: FormattedTextBlock[] = [];
   let paragraph: string[] = [];
   let listItems: { marker: string; content: string; ordered: boolean }[] = [];
-  let codeLines: string[] = [];
-  let codeLanguage = '';
-  let inCodeBlock = false;
 
   const flushParagraph = () => {
     const value = paragraph.join('\n').trim();
@@ -6496,31 +6506,17 @@ export function parseTextBlocks(text: string): FormattedTextBlock[] {
     listItems = [];
   };
 
-  for (const rawLine of lines) {
-    const line = rawLine.trimEnd();
-    const fenceMatch = line.trim().match(/^```([A-Za-z0-9_-]*)\s*$/);
-
-    if (fenceMatch) {
-      if (inCodeBlock) {
-        blocks.push({ type: 'code', text: codeLines.join('\n').replace(/\s+$/g, ''), language: codeLanguage });
-        codeLines = [];
-        codeLanguage = '';
-        inCodeBlock = false;
-        continue;
-      }
+  for (let index = 0; index < lines.length;) {
+    const fence = readMarkdownFence(lines, index);
+    if (fence) {
       flushParagraph();
       flushList();
-      inCodeBlock = true;
-      codeLanguage = fenceMatch[1] || '';
-      codeLines = [];
+      blocks.push({ type: 'code', text: fence.block.text, language: fence.block.lang || '' });
+      index = fence.next;
       continue;
     }
-
-    if (inCodeBlock) {
-      codeLines.push(rawLine.replace(/\s+$/g, ''));
-      continue;
-    }
-
+    const rawLine = lines[index++];
+    const line = rawLine.trimEnd();
     if (!line.trim()) {
       flushParagraph();
       flushList();
@@ -6559,9 +6555,6 @@ export function parseTextBlocks(text: string): FormattedTextBlock[] {
 
   flushParagraph();
   flushList();
-  if (inCodeBlock) {
-    blocks.push({ type: 'code', text: codeLines.join('\n').replace(/\s+$/g, ''), language: codeLanguage });
-  }
   return blocks;
 }
 

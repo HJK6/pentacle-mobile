@@ -823,11 +823,7 @@ const RICH_MARKDOWN_TEXT = [
   "Net credit locked so far: `$221` (≈4.6%). Holding both legs into the print.",
 ].join("\n");
 
-// last_text is left empty so the chat model does NOT synthesize a
-// session-summary "fallback tail" row. The summary fallback is built through
-// the plain-ASSIST interpreter (which collapses fenced code to "[code hidden]"),
-// so any non-empty last_text would never match the rendered claude-jsonl bubble
-// and would append a duplicated, code-collapsed tail row below the real one.
+// Exercise the actual structured event without a summary fallback.
 const RICH_MARKDOWN_SESSIONS: PentacleSessionSummary[] = POPULATED_SESSIONS.map(
   (s) =>
     s.stream_id === SESSION_STREAM_ID
@@ -842,11 +838,6 @@ const RICH_MARKDOWN_SESSIONS: PentacleSessionSummary[] = POPULATED_SESSIONS.map(
       : s,
 );
 
-// The markdown bubble is seeded as a structured Claude (`claude-jsonl`)
-// ASSIST_TEXT event. Plain ASSIST text events have their fenced code blocks
-// collapsed to "[code hidden]" by the interpreter (collapseCodeBlocks); the
-// structured Claude path preserves them, which is the real wire shape for a
-// claude session and what lets the renderer paint the fenced code block.
 const richMarkdownEvent: PentacleEvent = {
   ...assistEvent(
     SESSION_STREAM_ID,

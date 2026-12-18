@@ -225,6 +225,40 @@ export function parseInline(src: string): MdInline[] {
   return out;
 }
 
+// Card composition uses this same token boundary before looking at blank lines
+// or terminal annotations. An unterminated fence consumes the rest of the input.
+export function readMarkdownFence(lines: string[], index: number): {
+  block: Extract<MdBlock, { type: 'code_block' }>;
+  next: number;
+} | null {
+  const fence = lines[index].trim().match(FENCE_RE);
+  if (!fence) return null;
+  let end = index + 1;
+  while (end < lines.length && lines[end].trim() !== '```') end++;
+  return {
+    block: { type: 'code_block', text: lines.slice(index + 1, end).join('\n'), lang: fence[1].trim() || null },
+    next: Math.min(end + 1, lines.length),
+  };
+}
+
+// Keep user prose literal and let transcript cleanup skip complete or streaming code.
+export function splitFencedText(text: string) {
+  if (!text.includes('```')) return [{ source: text, code: null }];
+  const lines = text.split('\n');
+  const parts: { source: string; code: string | null }[] = [];
+  let start = 0;
+  for (let i = 0; i < lines.length;) {
+    const fence = readMarkdownFence(lines, i);
+    if (!fence) { i++; continue; }
+    if (start < i) parts.push({ source: lines.slice(start, i).join('\n'), code: null });
+    parts.push({ source: lines.slice(i, fence.next).join('\n'), code: fence.block.text });
+    i = fence.next;
+    start = i;
+  }
+  if (start < lines.length) parts.push({ source: lines.slice(start).join('\n'), code: null });
+  return parts;
+}
+
 // Parse a prose chunk (possibly multi-line) into block tokens. The caller is
 // expected to have already stripped the chat-specific non-prose lines (tool
 // labels, tree-char logs, "Working (...)" noise, dividers) — markdown applies
@@ -242,18 +276,10 @@ export function parseMarkdown(input: string): MdBlock[] {
       continue;
     }
 
-    // Fenced code block.
-    const fence = trimmed.match(FENCE_RE);
+    const fence = readMarkdownFence(lines, i);
     if (fence) {
-      const lang = fence[1].trim() || null;
-      const buf: string[] = [];
-      i++;
-      while (i < lines.length && lines[i].trim() !== '```') {
-        buf.push(lines[i]);
-        i++;
-      }
-      i++; // consume the closing fence (or run past EOF if unterminated)
-      blocks.push({ type: 'code_block', text: buf.join('\n'), lang });
+      blocks.push(fence.block);
+      i = fence.next;
       continue;
     }
 
