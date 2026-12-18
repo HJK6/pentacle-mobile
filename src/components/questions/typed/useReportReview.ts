@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { uuid } from 'expo-modules-core';
+import {
+  readCardReport, submitReview, writeReview, type Publication, type ReviewWrite, type Submission,
+} from '../../../services/reportV2';
 import { subscribePentacleAssetFrames } from '../../../services/pentacleStream';
 import {
-  addReportComment, deleteReportComment, getReport, listReportComments, parseReportBody, reportBlockText,
+  addReportComment, deleteReportComment, listReportComments, reportBlockText,
   type AssetComment, type PentacleReport, type ReportBlock,
 } from '../../../services/pentacleAssets';
 import type { ReportReference } from '../../../services/typedQuestionCard';
 
-type Snapshot = { key: string; report?: PentacleReport; comments: AssetComment[]; loading: boolean; error?: string };
+type Snapshot = { key: string; report?: PentacleReport; v2?: Publication; comments: AssetComment[]; loading: boolean; error?: string };
 export type ReportPart = { sectionId: string; block: ReportBlock };
 export type ReportDecision = 'accept' | 'reject' | 'feedback';
 export type ReportReview = NonNullable<ReturnType<typeof useReportReview>>;
@@ -14,11 +18,15 @@ export type ReportReview = NonNullable<ReturnType<typeof useReportReview>>;
 // Both surfaces share one verified publication. An asset.update is also the notification
 // for a comment added, resolved or removed on another client, even at the same revision.
 export function useReportReview(questionKey: string | undefined, ref: ReportReference | undefined,
-  connected: boolean, enabled: boolean) {
+  connected: boolean, enabled: boolean, questionId?: string | null) {
   const key = ref && questionKey && enabled ? JSON.stringify([questionKey, ref.stream_id, ref.asset_id, ref.revision]) : '';
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [viewer, setViewer] = useState<{ key: string; reject: boolean }>();
   const [writing, setWriting] = useState(false);
+  const [sent, setSent] = useState<Submission>();
+  const [failure, setFailure] = useState('');
+  const pending = useRef<{ key: string; id: string } | null>(null);
+  const busy = useRef('');
   const generation = useRef(0);
   const active = useRef(key);
   active.current = key;
@@ -30,27 +38,30 @@ export function useReportReview(questionKey: string | undefined, ref: ReportRefe
     const epoch = ++generation.current;
     const current = () => active.current === key && epoch === generation.current;
     const empty = { key, comments: [], loading: false };
+    const failed = (error: string) => setSnapshot(old => ({
+      ...(old?.key === key && old.v2 ? old : empty), loading: false, error,
+    }));
     if (!connected) {
-      setSnapshot({ ...empty, error: 'Reconnect to review this report.' });
+      failed('Reconnect to review this report.');
       return;
     }
     setSnapshot(old => ({ ...(old?.key === key ? old : empty), loading: true, error: undefined }));
     let error = 'Could not load the report.';
     try {
       const target = { stream_id: owner, asset_id: id, title: '', content_type: 'report' };
-      const report = await getReport(owner, target);
+      const { report, v2 } = await readCardReport({ ...target, revision });
       if (!current()) return;
-      if (report.stream_id !== owner || report.asset_id !== id || report.content_type !== 'report'
-        || report.revision !== revision) {
-        setSnapshot({ ...empty, error: 'This report is no longer current.' });
+      if (v2) {
+        setSnapshot({ ...empty, report, v2 });
         return;
       }
-      parseReportBody(report);
       error = 'Could not load the report comments.';
       const comments = await listReportComments(owner, target, revision);
       if (current()) setSnapshot({ key, report, comments: comments.filter(c => !c.resolved), loading: false });
-    } catch {
-      if (current()) setSnapshot({ ...empty, error });
+    } catch (cause) {
+      if (cause instanceof Error && (cause.message === 'Could not load the report review.'
+        || cause.message === 'This report is no longer current.')) error = cause.message;
+      if (current()) failed(error);
     }
   }, [key, owner, id, revision, connected]);
 
@@ -65,24 +76,56 @@ export function useReportReview(questionKey: string | undefined, ref: ReportRefe
     });
     return () => { ++generation.current; unsubscribe(); };
   }, [key, refresh, owner, id]);
-  useEffect(() => { setViewer(undefined); setWriting(false); }, [key]);
+  useEffect(() => { setViewer(undefined); setWriting(false); setSent(undefined); setFailure(''); }, [key]);
 
   if (!ref) return null;
   const state = snapshot?.key === key ? snapshot : undefined;
   const report = state?.report;
-  const ready = !!report && connected && !state?.loading && !state?.error && !writing;
+  const v2 = state?.v2;
+  const stale = !!v2 && v2.review.revision !== ref.revision;
+  const final = !!sent && sent.outcome !== 'partial';
+  const ready = !stale && !final && !!report && connected && !state?.loading && !state?.error && !writing;
   const comments = state?.comments ?? [];
   const change = async (operation: (report: PentacleReport) => Promise<unknown>) => {
-    if (!ready || !report || active.current !== key) throw new Error('Wait for the report to load.');
+    if (!ready || !report || busy.current === key || active.current !== key) throw new Error('Wait for the report to load.');
+    busy.current = key;
+    setFailure('');
     setWriting(true);
     try {
       await operation(report);
-      await refresh();
     } finally {
+      // Also reconcile a refusal (including report_stale) or a lost acknowledgement.
+      if (active.current === key) await refresh();
+      if (busy.current === key) busy.current = '';
       if (active.current === key) setWriting(false);
     }
   };
+  const write = (changes: ReviewWrite[]) => change(async () => {
+    if (!v2) throw new Error('Review unavailable.');
+    pending.current = null;
+    for (const action of changes) {
+      if (active.current !== key) break;
+      await writeReview(ref, action);
+    }
+  });
+  const run = async (operation: () => Promise<void>) => {
+    try { await operation(); }
+    catch (cause) {
+      if (active.current === key) setFailure(cause instanceof Error ? cause.message : 'Please try again.');
+    }
+  };
+  const submit = () => run(() => change(async () => {
+    if (!v2 || !questionId) throw new Error('Review unavailable.');
+    // A dropped response is ambiguous. Keep this operation's id across reconnects.
+    if (pending.current?.key !== key) pending.current = { key, id: uuid.v4() };
+    const receipt = await submitReview(ref, questionId, pending.current.id);
+    if (active.current !== key) return;
+    pending.current = null;
+    setSent(receipt);
+    if (receipt.outcome !== 'partial') setViewer(undefined);
+  }));
   return {
+    v2, stale, failure, sent, submit, write, run,
     key, ref, report, comments, ready, error: state?.error, refresh,
     open: !!key && viewer?.key === key, rejecting: viewer?.key === key && viewer.reject && comments.length === 0,
     show: (reject = false) => setViewer({ key, reject }), close: () => setViewer(undefined),

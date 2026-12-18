@@ -1,0 +1,169 @@
+import React, { useRef, useState } from 'react';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Circle, Path } from 'react-native-svg';
+import { livePalette as p, themedStyles, useActiveTheme } from '../../../../../constants/themes';
+import type { Publication, ReviewWrite } from '../../../../services/reportV2';
+import { reportAge } from '../../../ReportViewerModal';
+import type { ReviewControls } from '../ReportReview';
+import { ChevronLeftIcon } from '../TypedIcons';
+import { Blocks, toneColor } from './ReportBlocks';
+import { Comments, Hold, PartsProvider, type Editor } from './ReportParts';
+
+const intro = { section_id: 'intro' };
+type Props = { publication: Publication; controls: ReviewControls; bar: React.ReactNode };
+
+export default function ReportOutline({ publication: { body, review }, controls, bar }: Props) {
+  useActiveTheme();
+  const { report, ref, close, ready, run, write } = controls.review;
+  const disabled = !ready || controls.disabled;
+  const act = (change: ReviewWrite) => void run(() => write([change]));
+  const insets = useSafeAreaInsets();
+  const [expanded, expand] = useState<string>();
+  const [editor, setEditor] = useState<Editor>();
+  const occupied = useRef(false);
+  const scroll = useRef<ScrollView>(null);
+  const offsets = useRef(new Map<string, number>());
+  const jump = useRef<string | undefined>(undefined);
+  const open = (target?: Editor) => {
+    occupied.current = false;
+    setEditor(target);
+    if (target?.section_id === 'intro' && !target.block_id) scroll.current?.scrollTo({ y: 0 });
+  };
+  const go = (id: string) => {
+    jump.current = id;
+    expand(id);
+    open();
+    // Layout can change above the target as the previous row collapses.
+    requestAnimationFrame(() => {
+      if (jump.current === id) {
+        scroll.current?.scrollTo({ y: offsets.current.get(id) ?? 0 });
+        jump.current = undefined;
+      }
+    });
+  };
+  const { asked, left, comments } = review;
+  const waiting = comments.some(c => c.waits_on === 'operator');
+  const order = ['intro', ...body.sections.map(s => s.id)];
+  const states = new Map(asked.map(a => [a.section_id, a.state]));
+  const advance = () => {
+    if (!waiting) {
+      void run(() => write(asked.filter(a => a.state === 'open' && a.section_id !== 'intro'
+        && !comments.some(c => c.section_id === a.section_id && c.waits_on === 'operator'))
+        .map(a => ({ type: 'asset.section.accept', section_id: a.section_id, accepted: true }))));
+      return;
+    }
+    const start = expanded ? order.indexOf(expanded) + 1 : 0;
+    const next = [...order.slice(start), ...order.slice(0, start)].find(id => states.get(id) === 'open');
+    if (next) go(next);
+  };
+  const progress = <View style={s.progress} testID="review-progress">
+    <View style={[s.segments, { gap: asked.length > 40 ? 0 : 2 }]}>
+      {asked.map(a => <View key={a.section_id} testID={'segment-' + a.section_id} accessibilityLabel={a.state}
+        style={[s.segment, { backgroundColor: a.state === 'open' ? p.lineStrong : a.state === 'accepted' ? p.green : p.partner }]} />)}
+    </View>
+    <Text style={s.count}>{asked.length - left} of {asked.length}</Text>
+    {left ? <Pressable testID="review-advance" disabled={disabled && !waiting} onPress={advance} style={s.advance}>
+      <Text style={s.link}>{waiting ? 'Next ﹀' : 'Accept the rest'}</Text>
+    </Pressable> : null}
+  </View>;
+  return <Modal visible onRequestClose={close} presentationStyle="fullScreen">
+    <PartsProvider value={{ review, editor, disabled, open, write, act, occupied: value => { occupied.current = value; } }}>
+      <KeyboardAvoidingView testID="report-outline" style={[s.screen, { paddingTop: insets.top }]}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        onTouchStart={() => { if (editor && !occupied.current) open(); }}>
+        <View style={s.heading}>
+          <Pressable accessibilityLabel="Close report" testID="report-close" onPress={close} style={s.mark}>
+            <ChevronLeftIcon color={p.muted} size={20} />
+          </Pressable>
+          <Hold anchor={intro} title testID="report-title">
+            <Text style={s.title}>{body.title}</Text>
+            <Text style={s.meta}>{report?.producer || ref.stream_id} · revision {review.revision} · {reportAge(report?.updated_at || report?.created_at)}</Text>
+          </Hold>
+        </View>
+        <ScrollView ref={scroll} stickyHeaderIndices={asked.length ? [1] : []} keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets={false} keyboardDismissMode="on-drag" contentContainerStyle={{ paddingBottom: 24 }}>
+          <View style={s.body}>
+            <Comments anchor={intro} />
+            <Blocks section="intro" blocks={body.intro ?? []} />
+          </View>
+          {asked.length ? progress : null}
+          {body.sections.map((section, index) => {
+            const { id, title, group, tag, detail, tone } = section;
+            const start = group && group !== body.sections[index - 1]?.group;
+            let end = index + 1;
+            if (start) while (body.sections[end]?.group === group) end++;
+            const accepted = review.accepts.find(a => a.section_id === id);
+            const threads = comments.filter(c => c.section_id === id);
+            const drafts = threads.flatMap(c => [c, ...c.replies]).filter(e => e.sent_revision === null).length;
+            const attention = threads.some(c => c.waits_on === 'operator');
+            const color = attention ? p.amber : drafts ? p.partner : p.muted;
+            const count = drafts || threads.length;
+            const shown = id === expanded;
+            return <View key={id} style={s.section} onLayout={e => {
+              const y = Math.max(0, e.nativeEvent.layout.y - 46);
+              offsets.current.set(id, y);
+              if (jump.current === id) scroll.current?.scrollTo({ y });
+            }}>
+              {start ? <Text style={s.group}>{group} · {end - index}</Text> : null}
+              <View style={s.row}>
+                {states.get(id) === 'open' ? <View testID={'dot-' + id} style={s.dot} /> : null}
+                <Pressable style={s.toggle} accessibilityRole="button" accessibilityState={{ expanded: shown }}
+                  testID={'row-' + id} onPress={() => { open(); expand(shown ? undefined : id); }}>
+                  <Text style={s.title}>{title}</Text>
+                  {tag ? <Text style={s.meta}><Text style={{ color: toneColor(tone) }}>{tag}</Text>{detail ? '  ' + detail : ''}</Text> : null}
+                </Pressable>
+                <Pressable style={[s.mark, !!count && !drafts && !attention && s.dim]} testID={'comment-' + id}
+                  accessibilityRole="button" accessibilityLabel={'Comment on ' + title + (count ? ', ' + count : '')}
+                  disabled={disabled} onPress={() => { expand(id); open({ section_id: id }); }}>
+                  <Svg width={20} height={20} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={1.8}>
+                    <Path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" />
+                  </Svg>
+                  {count ? <Text style={[s.count, { color }]}>{count}</Text> : null}
+                </Pressable>
+                <Pressable testID={'accept-' + id} accessibilityRole="checkbox" accessibilityLabel={'Accept ' + title}
+                  accessibilityState={{ checked: !!accepted }} style={[s.mark, accepted?.sent && s.dim]}
+                  disabled={disabled || accepted?.sent}
+                  onPress={() => act({ type: 'asset.section.accept', section_id: id, accepted: !accepted })}>
+                  <Svg width={23} height={23} viewBox="0 0 24 24" fill="none" strokeWidth={1.8}>
+                    <Circle cx={12} cy={12} r={9} stroke={accepted ? p.green : p.muted} fill={accepted ? p.green : 'none'} />
+                    <Path d="M8 12.4l2.8 2.8L16 9.6" stroke={accepted ? p.onAccent : p.muted} />
+                  </Svg>
+                </Pressable>
+              </View>
+              {shown ? <View style={s.body}>
+                <Comments anchor={{ section_id: id }} />
+                <Blocks section={id} blocks={section.blocks} />
+              </View> : null}
+            </View>;
+          })}
+        </ScrollView>
+        <View style={[s.bar, { paddingBottom: Math.max(10, insets.bottom) }]}>{bar}</View>
+      </KeyboardAvoidingView>
+    </PartsProvider>
+  </Modal>;
+}
+
+const s = themedStyles(({ palette }) => ({
+  screen: { flex: 1, backgroundColor: palette.ink },
+  heading: { flexDirection: 'row', alignItems: 'center', minHeight: 52, paddingRight: 12, paddingVertical: 6 },
+  bar: { backgroundColor: palette.panel, borderTopWidth: 1, borderColor: palette.line, paddingHorizontal: 16, paddingTop: 10 },
+  progress: { flexDirection: 'row', alignItems: 'center', gap: 10, height: 46, paddingHorizontal: 16,
+    backgroundColor: palette.ink, borderBottomWidth: 1, borderColor: palette.line },
+  segments: { flexDirection: 'row', flexShrink: 1 },
+  segment: { width: 7, height: 12, flexShrink: 1, borderRadius: 2 },
+  advance: { marginLeft: 'auto', minHeight: 44, justifyContent: 'center' },
+  count: { color: palette.text, fontWeight: '600', fontSize: 13 },
+  link: { color: palette.green, fontWeight: '600', fontSize: 13 },
+  section: { borderBottomWidth: 1, borderColor: palette.line },
+  group: { fontWeight: '600', fontSize: 12, textTransform: 'uppercase', letterSpacing: 0.8, color: palette.muted,
+    paddingHorizontal: 16, paddingTop: 16, paddingBottom: 5 },
+  row: { flexDirection: 'row', alignItems: 'center', paddingLeft: 18, paddingRight: 6, minHeight: 60 },
+  toggle: { flex: 1, minHeight: 48, justifyContent: 'center', paddingVertical: 10, gap: 3 },
+  dot: { position: 'absolute', left: 7, width: 6, height: 6, borderRadius: 3, backgroundColor: palette.amber },
+  mark: { flexDirection: 'row', gap: 3, minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  dim: { opacity: 0.55 },
+  title: { fontWeight: '600', fontSize: 15, lineHeight: 20, color: palette.text },
+  meta: { fontSize: 12, lineHeight: 17, color: palette.muted },
+  body: { paddingHorizontal: 16, paddingBottom: 10, gap: 8 },
+}));

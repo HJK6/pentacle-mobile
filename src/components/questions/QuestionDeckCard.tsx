@@ -353,7 +353,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   const snoozingRef = useRef(new Set<string>());
   const connected = usePentacleStreamSelector((state) => state.connected);
   const report = useReportReview(current?.key, current && typedCardOf(current.question)?.report,
-    connected, (!embedded || visibility.shown) && isFocused && appState !== 'background');
+    connected, (!embedded || visibility.shown) && isFocused && appState !== 'background', current?.questionId);
   const connectedRef = useRef(connected);
   connectedRef.current = connected;
   // Tracked by question: a snooze left running on one card never locks, or reports its error on, another.

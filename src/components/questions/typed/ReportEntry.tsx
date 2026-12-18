@@ -1,21 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Fonts } from '../../../../constants/Colors';
-import { cosmic } from '../../../../constants/themes';
+import { cosmic, livePalette, themedStyles } from '../../../../constants/themes';
 import { dictationMessage, productionDictation, type Dictation } from '../../../services/questionDictation';
 import RecordingStrip from '../../voice/RecordingStrip';
 import { MicIcon } from './TypedIcons';
 
 type Props = {
   reject?: boolean;
+  inline?: { initial?: string; onOccupied: (value: boolean) => void };
   disabled: boolean;
   onCancel: () => void;
   onSend: (text: string) => Promise<void>;
 };
 
 // A take belongs to this field. A transcript never enters the chat composer or a durable draft.
-export default function ReportEntry({ reject, disabled, onCancel, onSend }: Props) {
-  const [draft, setDraft] = useState('');
+export default function ReportEntry({ reject, disabled, onCancel, onSend, inline }: Props) {
+  const [draft, setDraft] = useState(inline?.initial ?? '');
   const [phase, setPhase] = useState<'idle' | 'starting' | 'recording' | 'sending'>('idle');
   const [error, setError] = useState('');
   const [samples, setSamples] = useState({ levels: [] as number[], count: 0, seconds: 0 });
@@ -69,6 +70,10 @@ export default function ReportEntry({ reject, disabled, onCancel, onSend }: Prop
       if (alive.current) { take.current = null; setError(dictationMessage(failure)); setPhase('idle'); }
     } finally { busy.current = false; }
   };
+  const onOccupied = inline?.onOccupied;
+  useEffect(() => {
+    onOccupied?.(!!draft.trim() || phase !== 'idle');
+  }, [draft, phase, onOccupied]);
   const recording = phase === 'recording';
   const canSend = !disabled && (recording || (phase === 'idle' && !!draft.trim()));
   const send = async () => {
@@ -93,6 +98,26 @@ export default function ReportEntry({ reject, disabled, onCancel, onSend }: Prop
       if (alive.current) setPhase('idle');
     }
   };
+  if (inline) return (
+    <View onTouchStart={e => e.stopPropagation()}>
+      <View style={entry.row}>
+        {recording ? <RecordingStrip displayLevels={samples.levels} sampleCount={samples.count}
+          durationS={samples.seconds} onDiscard={discard} /> :
+          <TextInput testID="report-review-field" multiline autoFocus style={entry.field} value={draft}
+            placeholder="Comment" placeholderTextColor={livePalette.muted} editable={phase === 'idle'}
+            onChangeText={setDraft} onKeyPress={e => {
+              if (e.nativeEvent.key === 'Escape' && !draft.trim() && phase === 'idle') onCancel();
+            }} />}
+        {phase === 'idle' ? <Pressable testID="report-review-mic" accessibilityLabel="Record" accessibilityRole="button"
+          disabled={disabled} onPress={start} style={entry.icon}><MicIcon size={17} color={livePalette.muted} /></Pressable> : null}
+        <Pressable testID="report-review-send" accessibilityRole="button" accessibilityLabel="Send comment"
+          disabled={!canSend} onPress={send} style={[entry.icon, entry.send, !canSend && s.off]}>
+          <Text style={entry.arrow}>{phase === 'sending' ? '…' : '↑'}</Text>
+        </Pressable>
+      </View>
+      {error ? <Text accessibilityRole="alert" style={entry.error}>{error}</Text> : null}
+    </View>
+  );
   return (
     <View style={s.stack}>
       {recording ? <View style={s.recording}>
@@ -130,3 +155,13 @@ const s = StyleSheet.create({
   error: { color: cosmic.palette.red, fontSize: 14 },
   off: { opacity: 0.4 },
 });
+
+const entry = themedStyles(({ palette: p }) => ({
+  row: { flexDirection: 'row', alignItems: 'center', borderRadius: 12, borderWidth: 1, borderColor: p.partner,
+    backgroundColor: p.panelAlt, marginVertical: 6, padding: 4 },
+  field: { flex: 1, fontSize: 15, color: p.text, minHeight: 40, maxHeight: 120, padding: 6 },
+  icon: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
+  send: { borderRadius: 20, backgroundColor: p.partner },
+  arrow: { color: p.ink, fontSize: 21 },
+  error: { color: p.errorText, fontSize: 14 },
+}));
