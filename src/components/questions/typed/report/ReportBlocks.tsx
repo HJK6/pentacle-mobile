@@ -60,11 +60,11 @@ function Table({ block, anchor }: { block: Extract<Block, { type: 'table' }>; an
       onScroll={Animated.event([{ nativeEvent: { contentOffset: { x: offset } } }], { useNativeDriver: true })}>
       <View>
         <View style={s.tableRow}>
-          {columns.map((name, i) => <Pressable key={i} style={[s.cell, { width: widths[i] }]}
-            accessibilityRole="button" testID={'sort-' + block.id + '-' + i}
+          {columns.map((name, i) => <Hold key={i} anchor={anchor} style={[s.cell, { width: widths[i] }]}
+            testID={'sort-' + block.id + '-' + i}
             onPress={() => setSort({ col: i, reverse: sort?.col === i && !sort.reverse })}>
             <Text style={s.head}>{name}{sort?.col === i ? sort.reverse ? ' ↓' : ' ↑' : ''}</Text>
-          </Pressable>)}
+          </Hold>)}
         </View>
         {(all ? ordered : ordered.slice(0, 20)).map(({ cells, part }) => {
           const target = { ...anchor, part };
@@ -153,7 +153,7 @@ const s = themedStyles(({ palette }) => ({
   head: { color: palette.text, fontSize: 14, fontWeight: '600', lineHeight: 20 },
   old: { color: palette.muted, textDecorationLine: 'line-through' },
   parts: { gap: 9, paddingVertical: 4 },
-  item: { flexDirection: 'row', alignItems: 'baseline', gap: 7, paddingVertical: 3 },
+  item: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, paddingVertical: 3 },
   tableRow: { flexDirection: 'row', borderBottomWidth: 1, borderColor: palette.line },
   cell: { flexDirection: 'row', alignItems: 'center', padding: 8, minHeight: 42, gap: 8 },
   number: { color: palette.text, fontSize: 13, fontVariant: ['tabular-nums'], flexShrink: 1 },

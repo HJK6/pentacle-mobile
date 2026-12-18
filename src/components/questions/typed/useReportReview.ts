@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { uuid } from 'expo-modules-core';
 import {
-  readCardReport, submitReview, writeReview, type Publication, type ReviewWrite, type Submission,
+  readCardReport, submitReview, writeReview, type Publication, type Review, type ReviewWrite, type Submission,
 } from '../../../services/reportV2';
 import { subscribePentacleAssetFrames } from '../../../services/pentacleStream';
 import {
@@ -10,10 +10,21 @@ import {
 } from '../../../services/pentacleAssets';
 import type { ReportReference } from '../../../services/typedQuestionCard';
 
-type Snapshot = { key: string; report?: PentacleReport; v2?: Publication; comments: AssetComment[]; loading: boolean; error?: string };
+type Snapshot = { key: string; legacy?: boolean; report?: PentacleReport; v2?: Publication; comments: AssetComment[]; loading: boolean; error?: string };
 export type ReportPart = { sectionId: string; block: ReportBlock };
 export type ReportDecision = 'accept' | 'reject' | 'feedback';
 export type ReportReview = NonNullable<ReturnType<typeof useReportReview>>;
+
+// A different batch staged on another client is a new operation, even if the
+// previous Submit response was lost and the counts happen to be the same.
+function sameDrafts(a: Review, b: Review) {
+  const drafts = (r: Review) => [
+    r.accepts.filter(x => !x.sent).map(x => x.section_id).sort(),
+    r.comments.flatMap(c => [c, ...c.replies]).filter(e => e.sent_revision === null)
+      .map(e => [e.comment_id, e.text]).sort(),
+  ];
+  return JSON.stringify(drafts(a)) === JSON.stringify(drafts(b));
+}
 
 // Both surfaces share one verified publication. An asset.update is also the notification
 // for a comment added, resolved or removed on another client, even at the same revision.
@@ -25,7 +36,7 @@ export function useReportReview(questionKey: string | undefined, ref: ReportRefe
   const [writing, setWriting] = useState(false);
   const [sent, setSent] = useState<Submission>();
   const [failure, setFailure] = useState('');
-  const pending = useRef<{ key: string; id: string } | null>(null);
+  const pending = useRef<{ key: string; id: string; review: Review } | null>(null);
   const busy = useRef('');
   const generation = useRef(0);
   const active = useRef(key);
@@ -38,8 +49,8 @@ export function useReportReview(questionKey: string | undefined, ref: ReportRefe
     const epoch = ++generation.current;
     const current = () => active.current === key && epoch === generation.current;
     const empty = { key, comments: [], loading: false };
-    const failed = (error: string) => setSnapshot(old => ({
-      ...(old?.key === key && old.v2 ? old : empty), loading: false, error,
+    const failed = (error: string, legacy = false) => setSnapshot(old => ({
+      ...(old?.key === key && old.v2 ? old : empty), legacy, loading: false, error,
     }));
     if (!connected) {
       failed('Reconnect to review this report.');
@@ -56,12 +67,13 @@ export function useReportReview(questionKey: string | undefined, ref: ReportRefe
         return;
       }
       error = 'Could not load the report comments.';
+      setSnapshot(old => old?.key === key ? { ...old, legacy: true } : old);
       const comments = await listReportComments(owner, target, revision);
       if (current()) setSnapshot({ key, report, comments: comments.filter(c => !c.resolved), loading: false });
     } catch (cause) {
       if (cause instanceof Error && (cause.message === 'Could not load the report review.'
         || cause.message === 'This report is no longer current.')) error = cause.message;
-      if (current()) failed(error);
+      if (current()) failed(error, error === 'Could not load the report comments.');
     }
   }, [key, owner, id, revision, connected]);
 
@@ -93,9 +105,10 @@ export function useReportReview(questionKey: string | undefined, ref: ReportRefe
     setWriting(true);
     try {
       await operation(report);
+      if (!v2) await refresh();
     } finally {
-      // Also reconcile a refusal (including report_stale) or a lost acknowledgement.
-      if (active.current === key) await refresh();
+      // Reconcile a version 2 refusal (including report_stale) or a lost acknowledgement too.
+      if (v2 && active.current === key) await refresh();
       if (busy.current === key) busy.current = '';
       if (active.current === key) setWriting(false);
     }
@@ -117,7 +130,9 @@ export function useReportReview(questionKey: string | undefined, ref: ReportRefe
   const submit = () => run(() => change(async () => {
     if (!v2 || !questionId) throw new Error('Review unavailable.');
     // A dropped response is ambiguous. Keep this operation's id across reconnects.
-    if (pending.current?.key !== key) pending.current = { key, id: uuid.v4() };
+    if (pending.current?.key !== key || !sameDrafts(pending.current.review, v2.review)) {
+      pending.current = { key, id: uuid.v4(), review: v2.review };
+    }
     const receipt = await submitReview(ref, questionId, pending.current.id);
     if (active.current !== key) return;
     pending.current = null;
@@ -125,7 +140,7 @@ export function useReportReview(questionKey: string | undefined, ref: ReportRefe
     if (receipt.outcome !== 'partial') setViewer(undefined);
   }));
   return {
-    v2, stale, failure, sent, submit, write, run,
+    v2, legacy: !!state?.legacy || (!!report && !v2), stale, failure, sent, submit, write, run,
     key, ref, report, comments, ready, error: state?.error, refresh,
     open: !!key && viewer?.key === key, rejecting: viewer?.key === key && viewer.reject && comments.length === 0,
     show: (reject = false) => setViewer({ key, reject }), close: () => setViewer(undefined),

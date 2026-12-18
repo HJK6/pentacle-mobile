@@ -1,5 +1,5 @@
-import React, { createContext, useContext, useRef } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import React, { createContext, useContext, useEffect, useRef } from 'react';
+import { Keyboard, Pressable, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { livePalette as p, themedStyles } from '../../../../../constants/themes';
 import type { Anchor, Entry, Review, ReviewWrite, Thread } from '../../../../services/reportV2';
 import ReportEntry from '../ReportEntry';
@@ -12,6 +12,7 @@ type Parts = {
   open: (editor?: Editor) => void;
   occupied: (value: boolean) => void;
   write: (changes: ReviewWrite[]) => Promise<void>;
+  reveal: (field: View) => void;
   act: (change: ReviewWrite) => void;
 };
 const Context = createContext<Parts | null>(null);
@@ -23,31 +24,40 @@ function matches(a: Anchor, b?: Editor) {
 
 // Native Pressability cancels the timer on responder termination (scroll). Also
 // disarm it on movement inside a large target, before a scroll takes ownership.
-export function Hold({ anchor, children, testID, title }: React.PropsWithChildren<{
-  anchor: Anchor; testID: string; title?: boolean;
+export function Hold({ anchor, children, testID, title, style, onPress }: React.PropsWithChildren<{
+  anchor: Anchor; testID: string; title?: boolean; style?: StyleProp<ViewStyle>; onPress?: () => void;
 }>) {
   const { disabled, editor, open } = useContext(Context)!;
   const moved = useRef(false);
   const selected = matches(anchor, editor);
-  return <Pressable testID={testID} accessibilityHint="Hold to comment" accessible={false}
-    style={[title && { flex: 1 }, selected && s.selected]}
+  return <Pressable testID={testID} accessibilityHint="Hold to comment" accessible={!!onPress || !!title}
+    accessibilityRole={onPress || title ? 'button' : undefined}
+    style={[style, title && { flex: 1 }, selected && s.selected]}
     onTouchStart={() => { moved.current = false; }} onTouchMove={() => { moved.current = true; }}
     delayLongPress={500} onLongPress={() => { if (!disabled && !moved.current) open(anchor); }}
-    onPress={() => { if (title && !disabled && !moved.current) open(anchor); }}>
+    onPress={onPress ?? (() => { if (title && !disabled && !moved.current) open(anchor); })}>
     {children}
   </Pressable>;
 }
 
 function Box({ editor }: { editor: Editor }) {
-  const { disabled, open, occupied, write } = useContext(Context)!;
+  const { disabled, open, occupied, write, reveal } = useContext(Context)!;
+  const field = useRef<View>(null);
+  useEffect(() => {
+    // The bottom of the scroll range changes again when the keyboard comes up.
+    const shown = Keyboard.addListener('keyboardDidShow', () => { if (field.current) reveal(field.current); });
+    return () => shown.remove();
+  }, [reveal]);
   const { reply, edit, ...anchor } = editor;
-  return <ReportEntry inline={{ initial: edit?.text, onOccupied: occupied }} disabled={disabled}
-    onCancel={() => open()} onSend={async body => {
-      await write([edit ? { type: 'asset.comment.edit', comment_id: edit.comment_id, body }
-        : reply ? { type: 'asset.comment.add', parent_comment_id: reply, body }
-          : { type: 'asset.comment.add', ...anchor, body }]);
-      open();
-    }} />;
+  return <View ref={field} collapsable={false} onLayout={() => { if (field.current) reveal(field.current); }}>
+    <ReportEntry inline={{ initial: edit?.text, onOccupied: occupied }} disabled={disabled}
+      onCancel={() => open()} onSend={async body => {
+        await write([edit ? { type: 'asset.comment.edit', comment_id: edit.comment_id, body }
+          : reply ? { type: 'asset.comment.add', parent_comment_id: reply, body }
+            : { type: 'asset.comment.add', ...anchor, body }]);
+        open();
+      }} />
+  </View>;
 }
 
 function Discussion({ thread, anchor }: { thread: Thread; anchor: Anchor }) {

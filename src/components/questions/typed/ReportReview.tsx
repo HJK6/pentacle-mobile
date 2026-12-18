@@ -61,13 +61,13 @@ export function ReportButtons({ review, disabled, answer, bar = false }: ReviewC
         <ReportEntry reject disabled={off} onCancel={() => review.show()} onSend={text => answer('reject', text)} />
       ) : (
         <View style={[s.row, off && s.off]}>
-          {review.report && count === 0 ? <Pressable testID={prefix + '-reject'} accessibilityRole="button" disabled={off}
+          {review.legacy && count === 0 ? <Pressable testID={prefix + '-reject'} accessibilityRole="button" disabled={off}
             onPress={() => review.show(true)} style={s.secondary}><Text style={s.label}>Reject</Text></Pressable> : null}
           <Pressable testID={prefix + (count ? '-feedback' : '-accept')} accessibilityRole="button"
             disabled={off} style={[s.primary, { backgroundColor: color }]}
             onPress={() => count ? answer('feedback', count + (count === 1 ? ' comment' : ' comments')) : answer('accept')}>
-            {count || !review.report ? null : <CheckIcon color={palette.onAccent} />}
-            <Text style={s.primaryLabel}>{!review.report ? 'Submit' : count ? 'Submit feedback' : 'Accept'}</Text>
+            {count || !review.legacy ? null : <CheckIcon color={palette.onAccent} />}
+            <Text style={s.primaryLabel}>{!review.legacy ? 'Submit' : count ? 'Submit feedback' : 'Accept'}</Text>
             {count ? <Text style={[s.primaryLabel, s.count]}>{count}</Text> : null}
           </Pressable>
         </View>

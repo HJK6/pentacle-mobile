@@ -23,6 +23,12 @@ export default function ReportOutline({ publication: { body, review }, controls,
   const [editor, setEditor] = useState<Editor>();
   const occupied = useRef(false);
   const scroll = useRef<ScrollView>(null);
+  const inner = useRef<View>(null!);
+  const reveal = (field: View) => {
+    if (inner.current) field.measureLayout(inner.current, (_x, y) => {
+      scroll.current?.scrollTo({ y: Math.max(0, y - 110) });
+    });
+  };
   const offsets = useRef(new Map<string, number>());
   const jump = useRef<string | undefined>(undefined);
   const open = (target?: Editor) => {
@@ -64,11 +70,11 @@ export default function ReportOutline({ publication: { body, review }, controls,
     </View>
     <Text style={s.count}>{asked.length - left} of {asked.length}</Text>
     {left ? <Pressable testID="review-advance" disabled={disabled && !waiting} onPress={advance} style={s.advance}>
-      <Text style={s.link}>{waiting ? 'Next ﹀' : 'Accept the rest'}</Text>
+      <Text style={s.link}>{waiting ? 'Next ⌄' : 'Accept the rest'}</Text>
     </Pressable> : null}
   </View>;
   return <Modal visible onRequestClose={close} presentationStyle="fullScreen">
-    <PartsProvider value={{ review, editor, disabled, open, write, act, occupied: value => { occupied.current = value; } }}>
+    <PartsProvider value={{ review, editor, disabled, open, write, act, reveal, occupied: value => { occupied.current = value; } }}>
       <KeyboardAvoidingView testID="report-outline" style={[s.screen, { paddingTop: insets.top }]}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         onTouchStart={() => { if (editor && !occupied.current) open(); }}>
@@ -77,12 +83,12 @@ export default function ReportOutline({ publication: { body, review }, controls,
             <ChevronLeftIcon color={p.muted} size={20} />
           </Pressable>
           <Hold anchor={intro} title testID="report-title">
-            <Text style={s.title}>{body.title}</Text>
+            <Text style={s.title} numberOfLines={2}>{body.title}</Text>
             <Text style={s.meta}>{report?.producer || ref.stream_id} · revision {review.revision} · {reportAge(report?.updated_at || report?.created_at)}</Text>
           </Hold>
         </View>
-        <ScrollView ref={scroll} stickyHeaderIndices={asked.length ? [1] : []} keyboardShouldPersistTaps="handled"
-          automaticallyAdjustKeyboardInsets={false} keyboardDismissMode="on-drag" contentContainerStyle={{ paddingBottom: 24 }}>
+        <ScrollView ref={scroll} innerViewRef={inner} stickyHeaderIndices={asked.length ? [1] : []} keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag" contentContainerStyle={{ paddingBottom: 24 }}>
           <View style={s.body}>
             <Comments anchor={intro} />
             <Blocks section="intro" blocks={body.intro ?? []} />

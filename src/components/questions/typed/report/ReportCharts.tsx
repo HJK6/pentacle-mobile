@@ -5,8 +5,8 @@ import { livePalette as p, themedStyles } from '../../../../../constants/themes'
 import type { Chart } from '../../../../services/reportV2';
 
 const decimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
-export const numberText = (n: number, unit = '') => decimal.format(n) + unit;
-const colors = () => [p.green, p.partner, p.amber, p.red, p.dim, p.stageRunning];
+export const numberText = (n: number, unit = '') => decimal.format(Math.abs(n) < 0.005 ? 0 : n) + unit;
+const colors = () => [p.green, p.partner, p.amber, p.red, p.dim, p.yellow];
 
 export function Bar({ value, max }: { value: number; max: number }) {
   return <View style={s.track}><View style={[s.fill, { width: max ? `${value / max * 100}%` : 0 }]} /></View>;
@@ -19,9 +19,9 @@ function LineChart({ chart }: { chart: Extract<Chart, { kind: 'line' }> }) {
   const values = series.flatMap(row => row.values);
   const min = Math.min(0, ...values);
   const max = Math.max(0, ...values);
-  const longest = Math.max(...labels.map(t => t.length), ...values.map(v => numberText(v, unit).length));
-  const slot = Math.max(48, longest * 8 + 14);
-  const width = Math.max(available, slot * labels.length, ...marks.map(m => m.text.length * 7 + 16));
+  const textWidth = (s: string) => Array.from(s).reduce((w, c) => w + (/[0-9., ]/.test(c) ? 7 : 11), 0);
+  const slot = Math.max(48, 10 + Math.max(...labels.map(textWidth), ...values.map(v => textWidth(numberText(v, unit)))));
+  const width = Math.max(available, slot * labels.length, ...marks.map(m => textWidth(m.text) + 16));
   const top = 20 + marks.length * 16 + (series.length - 1) * 14;
   const bottom = top + 140;
   const x = (i: number) => slot / 2 + i * (width - slot) / (labels.length - 1);
@@ -45,7 +45,7 @@ function LineChart({ chart }: { chart: Extract<Chart, { kind: 'line' }> }) {
           y1={top + i * 140 / 3} y2={top + i * 140 / 3} stroke={p.line} />)}
         {marks.map((m, i) => <React.Fragment key={i}>
           <Line x1={x(m.at)} x2={x(m.at)} y1={top - 5} y2={bottom} strokeDasharray="3 4" stroke={p.amber} />
-          <Label x={Math.max(3, Math.min(x(m.at), width - m.text.length * 7 - 3))} y={12 + i * 16}
+          <Label x={Math.max(3, Math.min(x(m.at), width - textWidth(m.text) - 3))} y={12 + i * 16}
             fill={p.amber} fontSize={11}>{m.text}</Label>
         </React.Fragment>)}
         {series.map((row, j) => {
@@ -72,7 +72,7 @@ export default function ReportChart({ chart }: { chart: Chart }) {
   const palette = colors();
   const bars = chart.kind === 'bar' ? chart.rows : [];
   const max = Math.max(0, ...bars.map(r => r.value));
-  const sum = bars.reduce((total, r) => total + r.value, 0);
+  const sum = (chart.kind === 'split' ? chart.parts : bars).reduce((total, r) => total + r.value, 0);
   return <View testID={'chart-' + chart.kind} style={s.figure}>
     <Text style={s.title}>{chart.title}</Text>
     {chart.kind === 'line' ? <LineChart chart={chart} /> : chart.kind === 'bar' ?
@@ -83,7 +83,7 @@ export default function ReportChart({ chart }: { chart: Chart }) {
         {chart.show_percent && sum > 0 ? <Text style={s.label}>{Math.round(100 * row.value / sum)}%</Text> : null}
       </View>) : <>
         <View style={s.split}>
-          {chart.parts.map((part, i) => <View key={i} style={{ flexGrow: part.value, backgroundColor: palette[i] }} />)}
+          {chart.parts.map((part, i) => <View key={i} style={{ width: `${part.value / sum * 100}%`, backgroundColor: palette[i] }} />)}
         </View>
         <View style={s.legend}>
           {chart.parts.map((part, i) => <Text key={i} style={s.label}>

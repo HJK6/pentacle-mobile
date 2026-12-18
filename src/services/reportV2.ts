@@ -121,6 +121,7 @@ export async function readCardReport(ref: ReportReference): Promise<{ report: Pe
   }
   const parsed = parseReportBody(report);
   if (parsed.schema_version !== 2) {
+    if (parsed.schema_version !== 1 && parsed.schema_version !== undefined) throw new Error('Could not load the report.');
     if (report.revision !== ref.revision) throw new Error('This report is no longer current.');
     return { report };
   }
