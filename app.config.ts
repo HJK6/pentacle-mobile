@@ -154,6 +154,7 @@ export default function defineConfig(context: ConfigContext): ExpoConfig {
       infoPlist: {
         UIBackgroundModes: ['audio'],
         ITSAppUsesNonExemptEncryption: false,
+        NSAlarmKitUsageDescription: 'Allow Pentacle to sound wake-up and nap alarms you set, even in Silent mode or Focus.',
         NSFaceIDUsageDescription: 'Pentacle uses Face ID to secure access to live machine sessions.',
         NSCameraUsageDescription: 'Pentacle uses the camera so you can take a photo to attach to a chat message.',
         NSPhotoLibraryUsageDescription: 'Pentacle uses your photo library so you can attach photos to a chat message.',
