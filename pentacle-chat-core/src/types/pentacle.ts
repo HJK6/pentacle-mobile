@@ -908,6 +908,9 @@ export interface WorkLaneExpectedWait {
   ended_reason?: string | null;
 }
 export interface WorkLaneDefaultGoal {
+  latest_update?: import('../services/workLanes').WorkLaneFeedRow | null;
+  done_when?: string | null;
+  eta_at?: string | null;
   state: WorkLaneGoalState;
   done: number;
   total: number;
@@ -940,6 +943,8 @@ export interface WorkLaneParked {
 }
 
 export interface WorkLane extends WorkLaneAggregates {
+  latest_update?: import('../services/workLanes').WorkLaneFeedRow | null;
+  updates_new?: number;
   activity?: WorkLaneActivity | null;
   external?: WorkLaneExternal;
   lane_id: string;
@@ -985,6 +990,8 @@ export interface WorkLane extends WorkLaneAggregates {
 export type WorkProject = { project_id: string; title: string; icon: import('../services/laneIcons').LaneIconKey; version: number | null; lanes: string[] };
 
 export interface WorkLanesInventory {
+  latest_update?: import('../services/workLanes').WorkLaneFeedRow | null;
+  updates_new?: number;
   projects?: WorkProject[];
   lanes: WorkLane[];
   counts: { open: number; active: number; paused: number; blocked: number };

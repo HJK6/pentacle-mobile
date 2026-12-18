@@ -42,6 +42,89 @@ const UPDATE_KINDS: readonly WorkLaneUpdateKind[] = [
   'major_decision', 'lane_started', 'lane_completed', 'lane_blocked', 'lane_unblocked', 'milestone',
 ];
 
+const UPDATE_MARKS = {
+  item_done: 'done', item_unblocked: 'done', milestone: 'done', lane_started: 'done',
+  lane_completed: 'done', lane_unblocked: 'done', item_blocked: 'blocked', lane_blocked: 'blocked',
+  item_waiting: 'waiting', major_decision: 'decision',
+} as const;
+
+export type WorkLaneFeedKind = keyof typeof UPDATE_MARKS;
+export const workLaneUpdateMark = (kind: WorkLaneFeedKind) => UPDATE_MARKS[kind];
+export type WorkLaneFeedRow = {
+  seq: number; update_id: string; lane_id: string; lane_title: string;
+  goal_id: string | null; goal_title: string | null; spec_id: string | null;
+  kind: WorkLaneFeedKind; text: string; ts: string; until: string | null; seen_mark: number | null;
+};
+export type WorkLaneUpdateSummary = { latest_update?: WorkLaneFeedRow | null; updates_new?: number };
+export type WorkLaneUpdatesRequest = { request_id?: string } & (
+  | { type: 'work_lanes.updates'; lane_id?: string; goal_id?: string; kinds?: WorkLaneFeedKind[];
+      limit?: number; before?: number }
+  | { type: 'work_lanes.updates.seen'; update_ids: string[]; scope?: never; through?: never }
+  | { type: 'work_lanes.updates.seen'; scope: string; through: number; update_ids?: never }
+);
+export type WorkLaneUpdatesReply = { request_id?: string } & (
+  | { type: 'work_lanes.updates.ok'; rows: WorkLaneFeedRow[]; next: number | null; head: number; new_total: number }
+  | { type: 'work_lanes.updates.seen.ok'; mark: number; marked: number }
+  | { type: 'work_lanes.updates.error' | 'work_lanes.updates.seen.error'; error_code: string; error?: string }
+);
+
+const isRec = (value: unknown): value is Obj => obj(value) !== null;
+const goalId = (v: unknown): boolean => typeof v === 'string' && /^g_[a-f0-9]{24}$/.test(v);
+const ordinal = (n: unknown, min = 1): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= min;
+const feedKind = (k: unknown): k is WorkLaneFeedKind =>
+  typeof k === 'string' && Object.prototype.hasOwnProperty.call(UPDATE_MARKS, k);
+
+export function parseWorkLaneFeedRow(row: unknown): WorkLaneFeedRow | null {
+  if (!isRec(row) || !ordinal(row.seq) || !feedKind(row.kind) || !nonEmpty(row.update_id)
+    || !nonEmpty(row.lane_id) || !nonEmpty(row.lane_title) || !nonEmpty(row.text) || !nonEmpty(row.ts)
+    || (row.goal_id !== null && !goalId(row.goal_id)) || (row.goal_title !== null && !nonEmpty(row.goal_title))
+    || (row.spec_id !== null && !nonEmpty(row.spec_id)) || (row.until !== null && !calendarDate(row.until))
+    || (row.seen_mark !== null && !ordinal(row.seen_mark))) return null;
+  return row as WorkLaneFeedRow;
+}
+
+export function parseWorkLaneUpdatesRequest(raw: unknown): WorkLaneUpdatesRequest | null {
+  if (!isRec(raw) || ('request_id' in raw && !nonEmpty(raw.request_id))) return null;
+  if (raw.type === 'work_lanes.updates') {
+    if (('lane_id' in raw && !nonEmpty(raw.lane_id)) || ('goal_id' in raw && (!raw.lane_id || !goalId(raw.goal_id)))
+      || ('limit' in raw && (!ordinal(raw.limit) || raw.limit > 50)) || ('before' in raw && !ordinal(raw.before))
+      || ('kinds' in raw && (!Array.isArray(raw.kinds) || raw.kinds.length > 10 || !raw.kinds.every(feedKind)))) return null;
+  } else if (raw.type === 'work_lanes.updates.seen') {
+    if ('update_ids' in raw) {
+      if ('scope' in raw || 'through' in raw || !Array.isArray(raw.update_ids)
+        || !raw.update_ids.length || raw.update_ids.length > 100 || !raw.update_ids.every(nonEmpty)) return null;
+    } else if (!nonEmpty(raw.scope) || !ordinal(raw.through, 0)) return null;
+  } else return null;
+  return raw as WorkLaneUpdatesRequest;
+}
+
+export function parseWorkLaneUpdatesReply(raw: unknown): WorkLaneUpdatesReply | null {
+  if (!isRec(raw) || ('request_id' in raw && !nonEmpty(raw.request_id))) return null;
+  switch (raw.type) {
+    case 'work_lanes.updates.ok':
+      if (!Array.isArray(raw.rows) || !raw.rows.every(parseWorkLaneFeedRow) || !ordinal(raw.head, 0)
+        || !ordinal(raw.new_total, 0) || (raw.next !== null && !ordinal(raw.next))) return null;
+      break;
+    case 'work_lanes.updates.seen.ok':
+      if (!ordinal(raw.mark) || !ordinal(raw.marked, 0)) return null;
+      break;
+    case 'work_lanes.updates.error':
+    case 'work_lanes.updates.seen.error':
+      if (!nonEmpty(raw.error_code) || ('error' in raw && !str(raw.error))) return null;
+      break;
+    default: return null;
+  }
+  return raw as WorkLaneUpdatesReply;
+}
+
+function updateSummary(raw: Obj): WorkLaneUpdateSummary {
+  return {
+    ...('latest_update' in raw ? { latest_update: parseWorkLaneFeedRow(raw.latest_update) } : {}),
+    ...(ordinal(raw.updates_new, 0) ? { updates_new: raw.updates_new } : {}),
+  };
+}
+
+
 export const LANE_UPDATE_PUBLISH_KIND = 'lane_update';
 const COUNT_KEYS = ['open', 'active', 'paused', 'blocked'] as const;
 
@@ -271,6 +354,9 @@ function normalizeDefaultGoal(value: unknown): WorkLaneDefaultGoal | undefined {
   if (!raw || !['in_progress', 'not_started', 'done'].includes(String(raw.state))
     || !count(raw.done) || !count(raw.total) || raw.done > raw.total) return undefined;
   const goal: WorkLaneDefaultGoal = { state: raw.state as WorkLaneDefaultGoal['state'], done: raw.done, total: raw.total };
+  if ('latest_update' in raw) goal.latest_update = parseWorkLaneFeedRow(raw.latest_update);
+  if ('done_when' in raw) goal.done_when = str(raw.done_when);
+  if ('eta_at' in raw) goal.eta_at = str(raw.eta_at);
   if (count(raw.moving) && raw.moving <= raw.total) goal.moving = raw.moving;
   if (count(raw.blocked) && raw.blocked <= raw.total) goal.blocked = raw.blocked;
   if (count(raw.waiting) && raw.waiting <= raw.total) goal.waiting = raw.waiting;
@@ -454,7 +540,7 @@ function normalizeLane(value: unknown): WorkLane | null {
   const activity = raw.activity === null ? null : LANE_ACTIVITIES.find(activity => activity === raw.activity);
   const external = normalizeLaneExternal(raw.external);
   return {
-    lane_id: String(raw.lane_id),
+    lane_id: String(raw.lane_id), ...updateSummary(raw),
     ...(nonEmpty(raw.project_id) ? { project_id: nonEmpty(raw.project_id)! } : {}),
     ...(activity !== undefined ? { activity } : {}),
     ...(external !== undefined ? { external } : {}),
@@ -519,7 +605,7 @@ export function normalizeWorkLanesInventory(value: unknown): (WorkLanesInventory
     projects.push({ project_id: id, title, icon: project.icon as LaneIconKey, version: typeof project.version === 'number' && Number.isFinite(project.version) ? project.version : null, lanes: Array.isArray(project.lanes) ? project.lanes.filter((id): id is string => typeof id === 'string') : [] });
   }
   return {
-    projects, lanes,
+    ...updateSummary(raw), projects, lanes,
     counts: { open: counts ? Number(counts.open) : active + paused + blocked, active, paused, blocked },
     truncated: raw.truncated === true,
     generated_at: typeof raw.generated_at === 'string' ? raw.generated_at : '',
