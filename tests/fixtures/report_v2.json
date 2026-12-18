@@ -1,0 +1,198 @@
+{
+  "body": {
+    "schema_version": 2,
+    "title": "Capacity",
+    "intro": [
+      {
+        "id": "totals",
+        "type": "stats",
+        "items": [
+          {
+            "label": "Jobs",
+            "value": "42",
+            "delta": "+2",
+            "delta_tone": "up"
+          }
+        ]
+      }
+    ],
+    "sections": [
+      {
+        "id": "pool",
+        "title": "Workers",
+        "group": "Fleet",
+        "summary": "Raise the limit by two.",
+        "tag": "Plan",
+        "tone": "change",
+        "detail": "This week",
+        "needs_decision": true,
+        "blocks": [
+          {
+            "id": "trend",
+            "type": "chart",
+            "kind": "line",
+            "title": "Queue",
+            "unit": "s",
+            "labels": [
+              "Mon",
+              "Tue"
+            ],
+            "series": [
+              {
+                "name": "Median",
+                "values": [
+                  3,
+                  6
+                ]
+              }
+            ],
+            "marks": [
+              {
+                "at": 0.5,
+                "text": "Release"
+              }
+            ]
+          },
+          {
+            "id": "load",
+            "type": "chart",
+            "kind": "bar",
+            "title": "Load",
+            "rows": [
+              {
+                "label": "Build",
+                "value": 12
+              }
+            ],
+            "show_percent": true
+          },
+          {
+            "id": "mix",
+            "type": "chart",
+            "kind": "split",
+            "title": "Mix",
+            "parts": [
+              {
+                "label": "Build",
+                "value": 12
+              },
+              {
+                "label": "Test",
+                "value": 30
+              }
+            ]
+          },
+          {
+            "id": "limit",
+            "type": "change",
+            "label": "Workers",
+            "from": "4",
+            "to": "6"
+          },
+          {
+            "id": "notes",
+            "type": "facts",
+            "rows": [
+              {
+                "label": "Owner",
+                "runs": [
+                  "Build team"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "rates",
+            "type": "table",
+            "columns": [
+              "Pool",
+              "Jobs",
+              "Seconds",
+              "State"
+            ],
+            "column_types": [
+              "text",
+              "number",
+              "bar",
+              "status"
+            ],
+            "rows": [
+              [
+                [
+                  "East"
+                ],
+                42,
+                6,
+                {
+                  "text": "Busy",
+                  "tone": "attention"
+                }
+              ],
+              [
+                [
+                  "West"
+                ],
+                null,
+                null,
+                null
+              ]
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "read": {
+    "type": "asset.get.ok",
+    "request_id": "g",
+    "asset": {
+      "asset_id": "plan",
+      "stream_id": "host:seat",
+      "revision": 3,
+      "body": "{\"schema_version\":2,\"title\":\"Capacity\",\"sections\":[{\"id\":\"pool\",\"title\":\"Workers\",\"needs_decision\":true,\"blocks\":[]}]}"
+    },
+    "review": {
+      "revision": 3,
+      "accepts": [
+        {
+          "section_id": "pool",
+          "sent": false
+        }
+      ],
+      "comments": [
+        {
+          "comment_id": "c1",
+          "section_id": "pool",
+          "block_id": null,
+          "part": null,
+          "excerpt": "Workers",
+          "text": "Why?",
+          "author": "operator",
+          "created_at": "2026-01-01T10:00:00Z",
+          "sent_revision": 2,
+          "waits_on": "operator",
+          "replies": [
+            {
+              "comment_id": "r1",
+              "author": "host:seat",
+              "text": "Peak load",
+              "created_at": "2026-01-01T11:00:00Z",
+              "sent_revision": 3
+            }
+          ]
+        }
+      ],
+      "unsent": {
+        "accepts": 1,
+        "entries": 0
+      },
+      "asked": [
+        {
+          "section_id": "pool",
+          "state": "open"
+        }
+      ],
+      "left": 1
+    }
+  }
+}
