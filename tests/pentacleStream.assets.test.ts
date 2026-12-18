@@ -79,3 +79,12 @@ test('an open report card refuses delete with its question title', async () => {
   await expect(result).rejects.toThrow('Ship the change?');
   unsubscribe();
 });
+
+test('F6 keeps the asset refusal code alongside a separate message', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  const promise = stream.sendPentacleAssetCommand({ type: 'asset.comment.add', stream_id: 'hostc:chat' });
+  const payload = JSON.parse(socket.sent.at(-1) || '{}');
+  socket.message({ type: 'asset.error', request_id: payload.request_id, error_code: 'comment_sent', error: 'Internal details' });
+  await expect(promise).rejects.toMatchObject({ errorCode: 'comment_sent' });
+  unsubscribe();
+});
