@@ -29,28 +29,34 @@ export function seedDashboardRenderFixture(variant?: DashboardRenderFixture) {
   if (variant === 'review_answer') stubReviewAnswers();
 }
 
-// Design's answer bar against no daemon and no web: the Design address loads a stub page naming the set it
-// was given, and an answer is stored by a stub that traces its question, selections and whether it had text.
+// Design's answer bar against no daemon and no web: the WebView loads a stub page naming the set as HTML under
+// the real Design address (WebKit loads a host-less data: address as a file URL and throws), and an answer is
+// stored by a stub that traces its question, selections and whether it had text.
 function stubReviewAnswers() {
+  const React = require('react');
   const embed = require('../features/dashboards/designEmbed');
+  const webView = require('react-native-webview/src/WebView');
   const { logTelemetry } = require('pentacle-chat-core');
   const { MOBILE_TELEMETRY_EVENTS } = require('../services/mobileTelemetryEvents');
   const create = embed.createDesignEmbed;
-  const allowed = embed.isDesignEmbedNavigationAllowed;
-  const STUB = 'data:text/html;charset=utf-8,';
+  const pages = new Map<string, string>();
   Object.assign(embed, {
     createDesignEmbed: (policy: unknown, target: { projectId?: unknown; designId?: unknown; viewIds?: unknown }) => {
       const real = create(policy, target);
       if (!real) return real;
       const ids = typeof target.viewIds === 'string' ? target.viewIds.split(',') : [];
       const frames = ids.map((id) => `<div class="f"><b>${id}</b></div>`).join('');
-      const html = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>`
+      pages.set(real.uri, `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>`
         + 'body{margin:0;background:#0a0c0b;color:#a2aca7;font:13px -apple-system,sans-serif;padding:16px}'
         + '.f{height:150px;margin:0 0 12px;border-radius:12px;background:#191d1b;display:flex;align-items:flex-end;padding:10px}'
-        + `b{color:#edf1ef;font-weight:550}</style><p>Stub Design page · ${String(target.projectId)}/${String(target.designId)} · ${ids.length} screens</p>${frames}`;
-      return { origin: real.origin, uri: STUB + encodeURIComponent(html) };
+        + `b{color:#edf1ef;font-weight:550}</style><p>Stub Design page · ${String(target.projectId)}/${String(target.designId)} · ${ids.length} screens</p>${frames}`);
+      return real;
     },
-    isDesignEmbedNavigationAllowed: (origin: string, request: { url: string }) => request.url.startsWith(STUB) || allowed(origin, request),
+  });
+  const Real = webView.default;
+  webView.default = React.forwardRef((props: { source?: { uri?: string } }, ref: unknown) => {
+    const html = props.source?.uri ? pages.get(props.source.uri) : undefined;
+    return React.createElement(Real, { ...props, ref, ...(html ? { source: { html, baseUrl: props.source!.uri } } : {}) });
   });
   // The stream's actions are frozen: the answer is stubbed at the submission seam, with the real optimistic path.
   const submit = require('../services/questionSubmit');
