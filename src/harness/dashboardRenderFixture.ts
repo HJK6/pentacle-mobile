@@ -33,7 +33,6 @@ export function seedDashboardRenderFixture(variant?: DashboardRenderFixture) {
 // was given, and an answer is stored by a stub that traces its question, selections and whether it had text.
 function stubReviewAnswers() {
   const embed = require('../features/dashboards/designEmbed');
-  const stream = require('../services/pentacleStream');
   const { logTelemetry } = require('pentacle-chat-core');
   const { MOBILE_TELEMETRY_EVENTS } = require('../services/mobileTelemetryEvents');
   const create = embed.createDesignEmbed;
@@ -53,15 +52,20 @@ function stubReviewAnswers() {
     },
     isDesignEmbedNavigationAllowed: (origin: string, request: { url: string }) => request.url.startsWith(STUB) || allowed(origin, request),
   });
-  const actions = stream.usePentacleStreamActions();
-  Object.assign(actions, {
-    answerPrompt: async (args: { questionId: string; selections?: string[]; text?: string }) => {
-      logTelemetry(MOBILE_TELEMETRY_EVENTS.HARNESS_UI_TRACE, {
-        kind: 'review_answer_stored', question_id: args.questionId,
-        selections: args.selections ?? [], text_present: Boolean(args.text?.trim()),
-      });
-      return true;
-    },
+  // The stream's actions are frozen: the answer is stubbed at the submission seam, with the real optimistic path.
+  const submit = require('../services/questionSubmit');
+  const real = submit.submitQuestionSubmission;
+  Object.assign(submit, {
+    submitQuestionSubmission: (actions: Record<string, unknown>, ...rest: unknown[]) => real({
+      ...actions,
+      answerPrompt: async (args: { questionId: string; selections?: string[]; text?: string }) => {
+        logTelemetry(MOBILE_TELEMETRY_EVENTS.HARNESS_UI_TRACE, {
+          kind: 'review_answer_stored', question_id: args.questionId,
+          selections: args.selections ?? [], text_present: Boolean(args.text?.trim()),
+        });
+        return true;
+      },
+    }, ...rest),
   });
 }
 
