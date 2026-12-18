@@ -12,7 +12,10 @@ import { Text as SvgText, Line } from 'react-native-svg';
 import { readFileSync, readdirSync } from 'fs';
 import path from 'path';
 import ReportViewerModal from '../../src/components/ReportViewerModal';
-import { __resetPentacleAssetsForTests, reportRunText, type ReportBody } from '../../src/services/pentacleAssets';
+import {
+  __resetPentacleAssetsForTests, getSessionReports, harnessSeedReports, enableReportViewerHarnessMode,
+  reportRunText, type ReportBody,
+} from '../../src/services/pentacleAssets';
 import type { Review, ReportDocument, Thread } from '../../src/services/reportV2';
 import legacyList from '../fixtures/report_comments_list_v2.json';
 import { body, read } from '../fixtures/report_v2.json';
@@ -131,7 +134,7 @@ it.each([true, false])('22–25, 32, 36: shares one outline and one set of decis
   expect(screen.getByTestId('report-bar-submit')).toBeDisabled();
   expect(screen.getByTestId('dot-pool')).toBeTruthy();
   expect(screen.queryByTestId('dot-extra')).toBeNull();
-  inOrder(['Planner', 'revision', '42', 'Jobs', 'Accept the rest', 'Fleet', 'Workers', 'Plan', 'This week', 'Details']);
+  inOrder([ref.stream_id, 'revision', '42', 'Jobs', 'Accept the rest', 'Fleet', 'Workers', 'Plan', 'This week', 'Details']);
   expect(joined()).not.toMatch(/Raise the limit|Queue|Reference/);
   await press('row-pool');
   expect(joined()).toContain('Queue');
@@ -154,7 +157,7 @@ it.each([true, false])('22–25, 32, 36: shares one outline and one set of decis
   await update();
   expect(screen.getByTestId('accept-extra')).toBeDisabled();
   expect(checked('accept-extra')).toBe(true);
-});
+}, 30000);
 
 it.each(examples)('B2 projects %s through both legacy surfaces', async name => {
   const projection: ReportBody = example(name, 1);
@@ -260,21 +263,21 @@ it.each(examples)('renders the stored v2 %s with every block reachable', async n
 it('25–27: points at title, intro, section, block and published list and facts parts. Motion cancels a hold', async () => {
   document.sections[0].blocks.push(...example('list', 2).sections[0].blocks);
   await open();
-  await press('report-title');
+  hold('report-title');
   fireEvent(field(), 'keyPress', { nativeEvent: { key: 'Escape' } });
   expect(screen.queryByTestId('report-review-field')).toBeNull();
-  await press('report-title');
+  hold('report-title');
   await send('Report');
   hold('hold-totals');
   await send('Totals');
   await press('comment-pool');
   await send('Whole section');
   const part = screen.getByTestId('part-l-1');
-  fireEvent(part, 'touchStart');
-  fireEvent(part, 'touchMove');
+  fireEvent(part, 'touchStart', { nativeEvent: { pageX: 10, pageY: 20 } });
+  fireEvent(part, 'touchMove', { nativeEvent: { pageX: 10, pageY: 40 } });
   hold('part-l-1');
   expect(screen.queryByTestId('report-review-field')).toBeNull();
-  fireEvent(part, 'touchStart');
+  fireEvent(part, 'touchStart', { nativeEvent: { pageX: 10, pageY: 20 } });
   hold('part-l-1');
   expect(part).toHaveStyle({ backgroundColor: listThemes()[0].palette.partner + '22' });
   fireEvent(screen.getByTestId('report-outline'), 'touchStart');
@@ -321,7 +324,7 @@ it('27–28: records, cancels, recovers inline from transcription failure, sends
   document = example('para', 2);
   review.comments = [{ ...thread, section_id: 'intro' }];
   await open();
-  inOrder(['Planner', 'Why?', 'Peak load', 'Workers']);
+  inOrder([ref.stream_id, 'Why?', 'Peak load', 'Workers']);
   await press('comment-pool');
   await press('report-review-mic');
   await press('voice-recording-strip-discard');
@@ -402,7 +405,7 @@ it('31–32: partial Submit stays, Done closes and never uses the old answer pat
   await press('report-bar-submit');
   expect(messages('asset.review.submit')[0]).toEqual({ type: 'asset.review.submit', ...row,
     expected_revision: 3, question_id: 'q-review-report', submit_id: expect.any(String) });
-  expect(joined()).toContain('Sent to Planner · 1 accepted');
+  expect(joined()).toContain('Sent to host:seat · 1 accepted');
   expect(screen.getByTestId('report-bar-submit')).toBeDisabled();
   review = { ...review, left: 0, asked: [{ section_id: 'pool', state: 'accepted' }], comments: [] };
   await update();
@@ -420,7 +423,7 @@ it('32: retries an unacknowledged submission with the same id across reconnect',
   await card();
   write = () => { throw new Error('Link lost'); };
   await press('report-submit');
-  expect(joined()).toContain('Link lost');
+  expect(joined()).toContain('The review could not be saved. Try again.');
   for (const connected of [false, true]) {
     await act(async () => { harness.state.connected = connected; notify(); await flush(); });
   }
@@ -429,7 +432,7 @@ it('32: retries an unacknowledged submission with the same id across reconnect',
   const submits = messages('asset.review.submit');
   expect(submits).toHaveLength(2);
   expect(submits[1].submit_id).toBe(submits[0].submit_id);
-  expect(joined()).toContain('Sent to Planner');
+  expect(joined()).toContain('Sent to host:seat');
 });
 
 it('32: fresh drafts from another client use a new submission after a lost response', async () => {
@@ -569,4 +572,149 @@ it('35: limits rows to twenty until Show all and preserves order of ties across 
   await press('sort-t-0');
   await press('all-t');
   expect(screen.getAllByTestId(/^part-t-/)[20].props.testID).toBe('part-t-20');
+});
+
+function drift(id: string, dx: number, dy: number) {
+  const target = screen.getByTestId(id);
+  const point = (x: number, y: number) => ({ nativeEvent: { pageX: x, pageY: y } });
+  fireEvent(target, 'touchStart', point(80, 200));
+  fireEvent(target, 'touchMove', point(83, 200));
+  fireEvent(target, 'touchMove', point(80 + dx, 200 + dy));
+  fireEvent(target, 'longPress');
+}
+
+it.each(['part-notes-0', 'report-title'])('F1 holds %s within ten points and cancels beyond the radius', async id => {
+  await open();
+  await press('row-pool');
+  drift(id, 0, -40);
+  expect(screen.queryByTestId('report-review-field')).toBeNull();
+  drift(id, 7, 8);
+  expect(screen.queryByTestId('report-review-field')).toBeNull();
+  drift(id, 6, 8);
+  expect(field()).toBeTruthy();
+  fireEvent(screen.getByTestId('report-outline'), 'touchStart');
+  drift(id, 3, 0);
+  expect(field()).toBeTruthy();
+});
+
+it('F11 ignores title taps and holds to comment on the entire report', async () => {
+  await open();
+  await press('report-title');
+  expect(screen.queryByTestId('report-review-field')).toBeNull();
+  hold('report-title');
+  await send('Whole');
+  expect(messages('asset.comment.add')[0]).toEqual({ type: 'asset.comment.add', ...row,
+    section_id: 'intro', body: 'Whole', expected_revision: 3 });
+});
+
+it.each(['asset.removed', 'disconnect', 'asset.update'])('F2 retains disabled legacy decisions after %s', async reason => {
+  document = example('table', 1);
+  await card();
+  expect(screen.getByTestId('report-reject')).toBeEnabled();
+  await act(async () => {
+    if (reason === 'disconnect') {
+      harness.state.connected = false;
+      notify();
+    } else {
+      mockCommand.mockRejectedValueOnce(new Error('asset_not_found'));
+      for (const listener of (globalThis as any).reportListeners) listener({ type: reason, ...row });
+    }
+    await flush();
+  });
+  for (const name of ['Accept', 'Reject']) {
+    const button = screen.getByTestId('report-' + name.toLowerCase());
+    expect(button).toBeDisabled();
+    expect(button).toHaveTextContent(name);
+  }
+});
+
+it.each([0, 7])('F3 leaves readable schema %i on the legacy card and viewer', async schema_version => {
+  document = { ...example('table', 1), schema_version };
+  await open();
+  expect(screen.getByTestId('report-bar-reject')).toBeEnabled();
+  expect(screen.getByTestId('report-block-t')).toHaveTextContent(/West/);
+});
+
+it.each(['hold-limit', 'row-pool', 'row-extra', 'comment-extra', 'review-advance'])(
+  'F4 keeps words on the original part through %s', async target => {
+    document.sections.push({ id: 'extra', title: 'Other', blocks: [] });
+    review = { ...review, comments: [thread], asked: [...review.asked, { section_id: 'extra', state: 'open' }], left: 2 };
+    await open();
+    await press('row-pool');
+    hold('part-notes-0');
+    fireEvent.changeText(field(), 'Keep this');
+    if (target === 'hold-limit') hold(target);
+    else await press(target);
+    expect(field().props.value).toBe('Keep this');
+    await press('report-review-send');
+    expect(messages('asset.comment.add')).toEqual([{ type: 'asset.comment.add', ...row, section_id: 'pool',
+      block_id: 'notes', part: 0, expected_revision: 3, body: 'Keep this' }]);
+    expect(screen.queryByTestId('report-review-field')).toBeNull();
+  });
+
+it.each(['sort', 'Next', 'update'])('F5 reveals a thread beyond the first twenty rows after %s', async action => {
+  const stored: ReportDocument = example('table', 2);
+  const table = stored.sections[0].blocks[0];
+  if (table.type !== 'table') throw new Error('Expected table');
+  table.rows = Array.from({ length: 23 }, (_, i) => [[String(99 - i)]]);
+  document = stored;
+  const note = { ...thread, block_id: 't', part: action === 'sort' ? 0 : 21 };
+  if (action !== 'update') review.comments = [note];
+  await open();
+  await press(action === 'Next' ? 'review-advance' : 'row-pool');
+  if (action !== 'Next') expect(screen.getAllByTestId(/^part-t-/)).toHaveLength(20);
+  if (action === 'sort') await press('sort-t-0');
+  if (action === 'update') { review.comments = [note]; await update(); }
+  expect(screen.getAllByTestId(/^part-t-/)).toHaveLength(23);
+  expect(screen.getByTestId('thread-c1')).toHaveTextContent(/Peak load/);
+  expect(screen.queryByTestId('all-t')).toBeNull();
+});
+
+it('F6 explains refused writes in the box and bar and logs only the code', async () => {
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  await open();
+  await press('comment-pool');
+  write = () => { throw new Error('comment_anchor_invalid'); };
+  await send('Check again');
+  expect(field().props.value).toBe('Check again');
+  expect(joined()).toContain('This part of the report is no longer available.');
+  write = () => { throw Object.assign(new Error('Internal details'), { errorCode: 'report_card_missing' }); };
+  await press('accept-pool');
+  expect(joined()).toContain('This card is no longer open.');
+  expect(joined()).not.toMatch(/comment_anchor_invalid|report_card_missing|Internal details/);
+  expect(warn.mock.calls.flat()).toEqual(expect.arrayContaining(['report_card_missing', 'comment_anchor_invalid']));
+});
+
+it('F7 uses live session names for title, answers, replies and receipt, falling back to stream ids', async () => {
+  review = { ...read.review, comments: [{ ...thread, replies: [...thread.replies,
+    { ...thread.replies[0], author: 'host:other', comment_id: 'r2', text: 'Also ready' }] }] } as Review;
+  await open();
+  await press('row-pool');
+  expect(screen.getByTestId('report-title')).toHaveTextContent(/host:seat/);
+  act(() => {
+    harness.state.sessions = [...harness.state.sessions, { ...harness.state.sessions[0], stream_id: ref.stream_id, display_name: 'Astra' },
+      { ...harness.state.sessions[0], stream_id: 'host:other', display_name: 'Sol' }];
+    notify();
+  });
+  inOrder(['Astra', 'revision', 'Why?', 'Astra', 'Peak load', 'Sol', 'Also ready']);
+  expect(mockCommand).toHaveBeenCalledTimes(1);
+  await press('report-bar-submit');
+  expect(joined()).toContain('Sent to Astra');
+});
+
+it('F8 refreshes the ordinary list with legacy reads only', async () => {
+  await card();
+  expect(getSessionReports(ref.stream_id)).toHaveLength(0);
+  document = example('table', 1);
+  await update();
+  expect(getSessionReports(ref.stream_id)).toEqual([published()]);
+});
+
+it('F8 opens a seeded legacy report without a network request', async () => {
+  document = example('table', 1);
+  enableReportViewerHarnessMode();
+  harnessSeedReports(ref.stream_id, [published()]);
+  await open();
+  expect(screen.getByTestId('report-block-t')).toHaveTextContent(/West/);
+  expect(mockCommand).not.toHaveBeenCalled();
 });

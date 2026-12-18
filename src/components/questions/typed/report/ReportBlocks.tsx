@@ -4,7 +4,7 @@ import { Fonts, livePalette as p, themedStyles } from '../../../../../constants/
 import { reportRunText, type ReportRun } from '../../../../services/pentacleAssets';
 import type { Anchor, Block, Cell, Tone } from '../../../../services/reportV2';
 import ReportChart, { Bar, numberText } from './ReportCharts';
-import { Comments, Hold } from './ReportParts';
+import { Comments, Hold, useTableExpanded } from './ReportParts';
 
 export function toneColor(tone?: Tone) {
   return tone === 'add' ? p.green : tone === 'attention' ? p.amber : tone === 'change' ? p.partner : p.dim;
@@ -55,6 +55,9 @@ function Table({ block, anchor }: { block: Extract<Block, { type: 'table' }>; an
     const cmp = typeof left === 'number' && typeof right === 'number' ? left - right : String(left).localeCompare(String(right));
     return (sort.reverse ? -cmp : cmp) || a.part - b.part;
   });
+  const first = ordered.slice(0, 20);
+  const reveal = useTableExpanded(anchor, new Set(first.map(row => row.part)));
+  const visible = all || reveal ? ordered : first;
   return <View onLayout={e => layout(e.nativeEvent.layout.width)}>
     <Animated.ScrollView horizontal testID={'table-' + block.id} keyboardShouldPersistTaps="handled" scrollEventThrottle={16}
       onScroll={Animated.event([{ nativeEvent: { contentOffset: { x: offset } } }], { useNativeDriver: true })}>
@@ -66,7 +69,7 @@ function Table({ block, anchor }: { block: Extract<Block, { type: 'table' }>; an
             <Text style={s.head}>{name}{sort?.col === i ? sort.reverse ? ' ↓' : ' ↑' : ''}</Text>
           </Hold>)}
         </View>
-        {(all ? ordered : ordered.slice(0, 20)).map(({ cells, part }) => {
+        {visible.map(({ cells, part }) => {
           const target = { ...anchor, part };
           return <View key={part}>
             <Hold testID={'part-' + block.id + '-' + part} anchor={target}>
@@ -82,7 +85,7 @@ function Table({ block, anchor }: { block: Extract<Block, { type: 'table' }>; an
         })}
       </View>
     </Animated.ScrollView>
-    {!all && rows.length > 20 ? <Pressable testID={'all-' + block.id} onPress={() => showAll(true)} style={s.more}>
+    {visible.length < rows.length ? <Pressable testID={'all-' + block.id} onPress={() => showAll(true)} style={s.more}>
       <Text style={s.link}>Show all</Text>
     </Pressable> : null}
   </View>;

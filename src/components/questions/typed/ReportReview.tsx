@@ -20,7 +20,7 @@ export type ReviewControls = {
 export function ReportButtons({ review, disabled, answer, bar = false }: ReviewControls & { bar?: boolean }) {
   if (review.v2) {
     const { unsent, left } = review.v2.review;
-    const { sent, stale, report } = review;
+    const { sent, stale } = review;
     const counts = (accepted: number, comments: number) => [
       accepted && accepted + ' accepted', comments && comments + (comments === 1 ? ' comment' : ' comments'),
     ].filter(Boolean).join(' · ');
@@ -37,7 +37,7 @@ export function ReportButtons({ review, disabled, answer, bar = false }: ReviewC
       {stale ? <Text style={s.meta}>New revision. Open its card to review it.</Text>
         : review.failure ? <Text accessibilityRole="alert" style={s.error}>{review.failure}</Text> : null}
       {sent && !stale ? <Text style={s.meta}>
-        {['Sent to ' + (report?.producer || review.ref.stream_id), counts(sent.accepted, sent.comments)].filter(Boolean).join(' · ')}
+        {['Sent to ' + review.authorName(review.ref.stream_id), counts(sent.accepted, sent.comments)].filter(Boolean).join(' · ')}
       </Text> : null}
       <Pressable accessibilityRole="button" testID={prefix + '-submit'} disabled={off} onPress={review.submit}
         style={[s.submit, off && s.inactive]}>
@@ -103,7 +103,7 @@ export function ReportCard({ question, controls, result, error, sending }: {
       </Pressable>
       {result ? <Text testID="report-receipt" style={s.label}>{result}</Text> : null}
       {review.open && review.v2 ? <ReportOutline key={review.v2.review.revision} publication={review.v2}
-        controls={controls} bar={<ReportButtons {...controls} bar />} /> :
+        controls={controls} bar={editing => <ReportButtons {...controls} disabled={disabled || editing} bar />} /> :
         review.open && (!result || sending) ? <ReportViewerModal visible streamId={ref.stream_id} onClose={review.close}
         review={review} reviewBar={<View style={viewerStyles.bar}>
           <ReportButtons {...controls} bar />

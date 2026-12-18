@@ -1,7 +1,7 @@
 // Only report cards negotiate schema 2. Never put these bodies in the ordinary viewer's cache.
 import { getAppIdentity } from '../config/appIdentity';
 import { sendPentacleAssetCommand } from './pentacleStream';
-import { parseReportBody, type PentacleReport, type ReportRun } from './pentacleAssets';
+import { getReportReply, type PentacleReport, type ReportRun } from './pentacleAssets';
 import type { ReportReference } from './typedQuestionCard';
 
 export type Tone = 'plain' | 'add' | 'change' | 'attention';
@@ -113,15 +113,14 @@ function validReview(r: Review, body: ReportDocument, revision: number) {
 
 export async function readCardReport(ref: ReportReference): Promise<{ report: PentacleReport; v2?: Publication }> {
   const { stream_id, asset_id } = ref;
-  const { asset: report, review } = await sendPentacleAssetCommand<{ asset: PentacleReport; review?: Review }>({
-    type: 'asset.get', stream_id, asset_id, report_schema: 2, client_name: 'phone', client_build: getAppIdentity().buildNumber,
-  });
+  const reply = await getReportReply(stream_id, { ...ref, content_type: 'report' },
+    { report_schema: 2, client_name: 'phone', client_build: getAppIdentity().buildNumber });
+  const { asset: report, body: parsed } = reply;
+  const review = reply.review as Review | undefined;
   if (report?.stream_id !== stream_id || report.asset_id !== asset_id || report.content_type !== 'report') {
     throw new Error('Could not load the report.');
   }
-  const parsed = parseReportBody(report);
-  if (parsed.schema_version !== 2) {
-    if (parsed.schema_version !== 1 && parsed.schema_version !== undefined) throw new Error('Could not load the report.');
+  if (parsed?.schema_version !== 2) {
     if (report.revision !== ref.revision) throw new Error('This report is no longer current.');
     return { report };
   }

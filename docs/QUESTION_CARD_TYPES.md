@@ -84,7 +84,18 @@ title of at most 80 Unicode code points. Its three single-choice options, in ord
 are `accept`, `reject` and `feedback`. It has no design or recommended option.
 An unreadable card keeps the ordinary answer form.
 
-The question deck and lane cards share `ReportCard` and `useReportReview`. Decisions
+The question deck and lane cards share `ReportCard` and `useReportReview`. Their
+`asset.get` sends `report_schema: 2`, `client_name: "phone"` and the phone build
+as `client_build`. Until the format is known, Submit is disabled and a failed
+read offers Retry.
+
+**Version 2.** The tile opens the outline. Tap a row to expand it. The comment
+mark opens a section comment and the check mark toggles acceptance. Hold the
+title or a part for half a second to comment there. Submit sends staged accepts,
+comments and replies with `asset.review.submit`. A partial submission leaves
+the card open. Version 2 has no Reject.
+
+**Version 1.** The existing card and viewer are unchanged. Decisions
 wait for matching report and comment reads. An asset update for the same publisher
 and report refreshes both, even when the revision stays the same. Unresolved comments
 replace Accept and Reject with Submit feedback on both surfaces. A failed read

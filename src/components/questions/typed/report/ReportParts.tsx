@@ -10,13 +10,24 @@ type Parts = {
   disabled: boolean;
   editor?: Editor;
   open: (editor?: Editor) => void;
-  occupied: (value: boolean) => void;
+  draft: string;
+  onDraft: (text: string, busy: boolean) => void;
+  finish: () => void;
+  authorName: (id: string) => string;
   write: (changes: ReviewWrite[]) => Promise<void>;
   reveal: (field: View) => void;
   act: (change: ReviewWrite) => void;
 };
 const Context = createContext<Parts | null>(null);
 export const PartsProvider = Context.Provider;
+
+export function useTableExpanded(anchor: Anchor, first: Set<number>) {
+  const { review, editor } = useContext(Context)!;
+  const hidden = (target: { section_id: string; block_id?: string | null; part?: number | null }) =>
+    target.section_id === anchor.section_id && target.block_id === anchor.block_id
+      && target.part != null && !first.has(target.part);
+  return !!(editor && hidden(editor)) || review.comments.some(hidden);
+}
 
 function matches(a: Anchor, b?: Editor) {
   return a.section_id === b?.section_id && a.block_id === b.block_id && a.part === b.part;
@@ -28,20 +39,28 @@ export function Hold({ anchor, children, testID, title, style, onPress }: React.
   anchor: Anchor; testID: string; title?: boolean; style?: StyleProp<ViewStyle>; onPress?: () => void;
 }>) {
   const { disabled, editor, open } = useContext(Context)!;
+  const start = useRef<{ x: number; y: number } | null>(null);
   const moved = useRef(false);
   const selected = matches(anchor, editor);
   return <Pressable testID={testID} accessibilityHint="Hold to comment" accessible={!!onPress || !!title}
     accessibilityRole={onPress || title ? 'button' : undefined}
     style={[style, title && { flex: 1 }, selected && s.selected]}
-    onTouchStart={() => { moved.current = false; }} onTouchMove={() => { moved.current = true; }}
+    onTouchStart={({ nativeEvent }) => {
+      start.current = { x: nativeEvent.pageX, y: nativeEvent.pageY };
+      moved.current = false;
+    }}
+    onTouchMove={({ nativeEvent }) => {
+      const origin = start.current;
+      if (origin && Math.hypot(nativeEvent.pageX - origin.x, nativeEvent.pageY - origin.y) > 10) moved.current = true;
+    }}
     delayLongPress={500} onLongPress={() => { if (!disabled && !moved.current) open(anchor); }}
-    onPress={onPress ?? (() => { if (title && !disabled && !moved.current) open(anchor); })}>
+    onPress={onPress}>
     {children}
   </Pressable>;
 }
 
-function Box({ editor }: { editor: Editor }) {
-  const { disabled, open, occupied, write, reveal } = useContext(Context)!;
+export function Box({ editor }: { editor: Editor }) {
+  const { disabled, finish, draft, onDraft, write, reveal } = useContext(Context)!;
   const field = useRef<View>(null);
   useEffect(() => {
     // The bottom of the scroll range changes again when the keyboard comes up.
@@ -50,18 +69,18 @@ function Box({ editor }: { editor: Editor }) {
   }, [reveal]);
   const { reply, edit, ...anchor } = editor;
   return <View ref={field} collapsable={false} onLayout={() => { if (field.current) reveal(field.current); }}>
-    <ReportEntry inline={{ initial: edit?.text, onOccupied: occupied }} disabled={disabled}
-      onCancel={() => open()} onSend={async body => {
+    <ReportEntry inline={{ initial: draft, onDraft }} disabled={disabled}
+      onCancel={finish} onSend={async body => {
         await write([edit ? { type: 'asset.comment.edit', comment_id: edit.comment_id, body }
           : reply ? { type: 'asset.comment.add', parent_comment_id: reply, body }
             : { type: 'asset.comment.add', ...anchor, body }]);
-        open();
+        finish();
       }} />
   </View>;
 }
 
 function Discussion({ thread, anchor }: { thread: Thread; anchor: Anchor }) {
-  const { disabled, open, act } = useContext(Context)!;
+  const { disabled, open, act, authorName } = useContext(Context)!;
   const waiting = thread.waits_on === 'operator';
   const id = thread.comment_id;
   const color = waiting ? p.amber : p.partner;
@@ -71,7 +90,7 @@ function Discussion({ thread, anchor }: { thread: Thread; anchor: Anchor }) {
       const editable = own && entry.sent_revision === null;
       return <View key={entry.comment_id} style={s.entry}>
         <View style={{ flex: 1 }}>
-          {index > 0 ? <Text style={[s.name, { color: own ? p.partner : p.amber }]}>{own ? 'You' : entry.author}</Text> : null}
+          {index > 0 ? <Text style={[s.name, { color: own ? p.partner : p.amber }]}>{own ? 'You' : authorName(entry.author)}</Text> : null}
           <Text style={[s.text, !own && { color: p.dim }]}>{entry.text}</Text>
         </View>
         {editable ? <>

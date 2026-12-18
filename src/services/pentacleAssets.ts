@@ -314,13 +314,19 @@ export async function listReports(streamId: string) {
 }
 
 export async function getReport(streamId: string, report: PentacleReport) {
+  return (await getReportReply(streamId, report)).asset;
+}
+
+// Card reads share the ordinary reader's harness, scope and list epoch. Only
+// legacy bodies can be reused by the ordinary viewer.
+export async function getReportReply(streamId: string, report: PentacleReport,
+  card?: { report_schema: 2; client_name: 'phone'; client_build: string }) {
   if (isHarnessAssetMode()) {
     if (harnessAssetError) throw new Error(harnessAssetError);
-    return (
-      getSessionReports(streamId).find(
-        (item) => reportIdentity(streamId, item) === reportIdentity(streamId, report),
-      ) || report
-    );
+    const asset = getSessionReports(streamId).find(
+      (item) => reportIdentity(streamId, item) === reportIdentity(streamId, report),
+    ) || report;
+    return { asset, review: undefined, body: card && parseReportBody(asset) };
   }
   const epoch = listEpochs.get(streamId);
   const reply = await command({
@@ -328,13 +334,15 @@ export async function getReport(streamId: string, report: PentacleReport) {
     stream_id: report.stream_id || streamId,
     asset_id: report.asset_id,
     ...(report.spec_id ? { spec_id: report.spec_id } : {}),
+    ...card,
   });
   if (!reply.asset) throw new Error("Report was not returned");
-  if (listEpochs.get(streamId) === epoch
+  const body = card && parseReportBody(reply.asset);
+  if (body?.schema_version !== 2 && listEpochs.get(streamId) === epoch
     && (scopeByStream.get(streamId) || [streamId]).includes(reply.asset.stream_id || streamId)) {
     mergeReport(streamId, reply.asset);
   }
-  return reply.asset;
+  return { asset: reply.asset, review: reply.review, body };
 }
 
 export async function listReportComments(

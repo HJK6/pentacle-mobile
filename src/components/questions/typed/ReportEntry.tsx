@@ -8,7 +8,7 @@ import { MicIcon } from './TypedIcons';
 
 type Props = {
   reject?: boolean;
-  inline?: { initial?: string; onOccupied: (value: boolean) => void };
+  inline?: { initial?: string; onDraft: (text: string, busy: boolean) => void };
   disabled: boolean;
   onCancel: () => void;
   onSend: (text: string) => Promise<void>;
@@ -70,10 +70,10 @@ export default function ReportEntry({ reject, disabled, onCancel, onSend, inline
       if (alive.current) { take.current = null; setError(dictationMessage(failure)); setPhase('idle'); }
     } finally { busy.current = false; }
   };
-  const onOccupied = inline?.onOccupied;
+  const onDraft = inline?.onDraft;
   useEffect(() => {
-    onOccupied?.(!!draft.trim() || phase !== 'idle');
-  }, [draft, phase, onOccupied]);
+    onDraft?.(draft, phase !== 'idle');
+  }, [draft, phase, onDraft]);
   const recording = phase === 'recording';
   const canSend = !disabled && (recording || (phase === 'idle' && !!draft.trim()));
   const send = async () => {

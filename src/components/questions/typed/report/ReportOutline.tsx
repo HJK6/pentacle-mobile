@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { livePalette as p, themedStyles, useActiveTheme } from '../../../../../constants/themes';
@@ -8,20 +8,38 @@ import { reportAge } from '../../../ReportViewerModal';
 import type { ReviewControls } from '../ReportReview';
 import { ChevronLeftIcon } from '../TypedIcons';
 import { Blocks, toneColor } from './ReportBlocks';
-import { Comments, Hold, PartsProvider, type Editor } from './ReportParts';
+import { Box, Comments, Hold, PartsProvider, type Editor } from './ReportParts';
 
 const intro = { section_id: 'intro' };
-type Props = { publication: Publication; controls: ReviewControls; bar: React.ReactNode };
+type Props = { publication: Publication; controls: ReviewControls; bar: (editing: boolean) => React.ReactNode };
 
 export default function ReportOutline({ publication: { body, review }, controls, bar }: Props) {
   useActiveTheme();
-  const { report, ref, close, ready, run, write } = controls.review;
+  const { report, ref, close, ready, run, write, authorName } = controls.review;
   const disabled = !ready || controls.disabled;
   const act = (change: ReviewWrite) => void run(() => write([change]));
   const insets = useSafeAreaInsets();
   const [expanded, expand] = useState<string>();
   const [editor, setEditor] = useState<Editor>();
-  const occupied = useRef(false);
+  // Keep the publication anchor and draft when its row folds and the field
+  // remounts under the same header. Never move an active recording.
+  const draft = useRef('');
+  const [editing, setEditing] = useState(false);
+  const recordingOrSending = useRef(false);
+  const onDraft = (text: string, busy: boolean) => {
+    draft.current = text;
+    recordingOrSending.current = busy;
+    setEditing(!!text.trim() || busy);
+  };
+  const occupied = () => !!draft.current.trim() || recordingOrSending.current;
+  const requestClose = () => {
+    if (occupied()) Alert.alert('Finish or clear your comment before closing the report.');
+    else close();
+  };
+  const finish = () => {
+    onDraft('', false);
+    setEditor(undefined);
+  };
   const scroll = useRef<ScrollView>(null);
   const inner = useRef<View>(null!);
   const reveal = (field: View) => {
@@ -32,11 +50,13 @@ export default function ReportOutline({ publication: { body, review }, controls,
   const offsets = useRef(new Map<string, number>());
   const jump = useRef<string | undefined>(undefined);
   const open = (target?: Editor) => {
-    occupied.current = false;
+    if (occupied()) return;
+    draft.current = target?.edit?.text ?? '';
     setEditor(target);
     if (target?.section_id === 'intro' && !target.block_id) scroll.current?.scrollTo({ y: 0 });
   };
   const go = (id: string) => {
+    if (recordingOrSending.current) return;
     jump.current = id;
     expand(id);
     open();
@@ -73,18 +93,18 @@ export default function ReportOutline({ publication: { body, review }, controls,
       <Text style={s.link}>{waiting ? 'Next ⌄' : 'Accept the rest'}</Text>
     </Pressable> : null}
   </View>;
-  return <Modal visible onRequestClose={close} presentationStyle="fullScreen">
-    <PartsProvider value={{ review, editor, disabled, open, write, act, reveal, occupied: value => { occupied.current = value; } }}>
+  return <Modal visible onRequestClose={requestClose} presentationStyle="fullScreen">
+    <PartsProvider value={{ review, editor, disabled, open, write, act, reveal, authorName, draft: draft.current, onDraft, finish }}>
       <KeyboardAvoidingView testID="report-outline" style={[s.screen, { paddingTop: insets.top }]}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        onTouchStart={() => { if (editor && !occupied.current) open(); }}>
+        onTouchStart={() => { if (editor) open(); }}>
         <View style={s.heading}>
-          <Pressable accessibilityLabel="Close report" testID="report-close" onPress={close} style={s.mark}>
+          <Pressable accessibilityLabel="Close report" testID="report-close" onPress={requestClose} style={s.mark}>
             <ChevronLeftIcon color={p.muted} size={20} />
           </Pressable>
           <Hold anchor={intro} title testID="report-title">
             <Text style={s.title} numberOfLines={2}>{body.title}</Text>
-            <Text style={s.meta}>{report?.producer || ref.stream_id} · revision {review.revision} · {reportAge(report?.updated_at || report?.created_at)}</Text>
+            <Text style={s.meta}>{authorName(ref.stream_id)} · revision {review.revision} · {reportAge(report?.updated_at || report?.created_at)}</Text>
           </Hold>
         </View>
         <ScrollView ref={scroll} innerViewRef={inner} stickyHeaderIndices={asked.length ? [1] : []} keyboardShouldPersistTaps="handled"
@@ -116,13 +136,13 @@ export default function ReportOutline({ publication: { body, review }, controls,
               <View style={s.row}>
                 {states.get(id) === 'open' ? <View testID={'dot-' + id} style={s.dot} /> : null}
                 <Pressable style={s.toggle} accessibilityRole="button" accessibilityState={{ expanded: shown }}
-                  testID={'row-' + id} onPress={() => { open(); expand(shown ? undefined : id); }}>
+                  testID={'row-' + id} onPress={() => { if (!recordingOrSending.current) { open(); expand(shown ? undefined : id); } }}>
                   <Text style={s.title}>{title}</Text>
                   {tag ? <Text style={s.meta}><Text style={{ color: toneColor(tone) }}>{tag}</Text>{detail ? '  ' + detail : ''}</Text> : null}
                 </Pressable>
                 <Pressable style={[s.mark, !!count && !drafts && !attention && s.dim]} testID={'comment-' + id}
                   accessibilityRole="button" accessibilityLabel={'Comment on ' + title + (count ? ', ' + count : '')}
-                  disabled={disabled} onPress={() => { expand(id); open({ section_id: id }); }}>
+                  disabled={disabled} onPress={() => { if (!occupied()) { expand(id); open({ section_id: id }); } }}>
                   <Svg width={20} height={20} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={1.8}>
                     <Path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" />
                   </Svg>
@@ -141,11 +161,11 @@ export default function ReportOutline({ publication: { body, review }, controls,
               {shown ? <View style={s.body}>
                 <Comments anchor={{ section_id: id }} />
                 <Blocks section={id} blocks={section.blocks} />
-              </View> : null}
+              </View> : editor?.section_id === id ? <View style={s.body}><Box editor={editor} /></View> : null}
             </View>;
           })}
         </ScrollView>
-        <View style={[s.bar, { paddingBottom: Math.max(10, insets.bottom) }]}>{bar}</View>
+        <View style={[s.bar, { paddingBottom: Math.max(10, insets.bottom) }]}>{bar(editing)}</View>
       </KeyboardAvoidingView>
     </PartsProvider>
   </Modal>;
