@@ -266,6 +266,7 @@ function fakeDictation() {
     stop: jest.fn(() => fail ? Promise.reject(fail) : new Promise<string>((resolve) => { release = resolve; })),
     cancel: jest.fn(async () => undefined),
     elapsedMs: () => 0,
+    poll: jest.fn(() => ({ level: 0.2, durationMs: 0 })),
   };
   return { dictation: dictation as any, say: (words: string) => release(words), failWith: (error: Error) => { fail = error; } };
 }
@@ -274,6 +275,25 @@ function bar(dictation?: any) {
 }
 
 describe('U4 feedback', () => {
+  it('shows live waveform levels and stops sampling when feedback is cancelled', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    const { dictation } = fakeDictation();
+    bar(dictation);
+    await settle();
+    await press('design-answer-feedback');
+    await press('design-answer-feedback-mic');
+    act(() => { jest.advanceTimersByTime(80); });
+    const before = screen.getByTestId('design-answer-feedback-wave-bar-0').props.style.height;
+    dictation.poll.mockReturnValue({ level: 0.9, durationMs: 160 });
+    act(() => { jest.advanceTimersByTime(80); });
+    expect(screen.getByTestId('design-answer-feedback-wave-bar-1').props.style.height).toBeGreaterThan(before);
+    await press('design-answer-cancel');
+    expect(screen.queryByTestId('design-answer-feedback-wave')).toBeNull();
+    const count = dictation.poll.mock.calls.length;
+    act(() => { jest.advanceTimersByTime(400); });
+    expect(dictation.poll).toHaveBeenCalledTimes(count);
+    expect(dictation.cancel).toHaveBeenCalled();
+  });
   it('Send feedback is disabled while the field is empty and enabled while recording', async () => {
     const { dictation, say } = fakeDictation();
     bar(dictation);
