@@ -1,0 +1,83 @@
+import React, { useMemo, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Fonts } from '../../../constants/Colors';
+import { useActiveTheme } from '../../../constants/themes';
+
+/** View data is supplied by the caller. It is not an authorization or wire contract. */
+export type ThreadMessageView = { id: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string };
+export type ThreadView = {
+  id: string;
+  title: string;
+  lane: string | null;
+  mark: string;
+  color: string;
+  lightColor: string;
+  preview: string;
+  activity: string;
+  activityOrder: number;
+  unread?: boolean;
+  messages: readonly ThreadMessageView[];
+};
+
+type Props = { threads: readonly ThreadView[] };
+
+/** The base view deliberately performs no network requests or sends. */
+export function ThreadBrowser({ threads }: Props) {
+  const { palette: p, scheme } = useActiveTheme();
+  const [order, setOrder] = useState<'lane' | 'recent'>('lane');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selected = threads.find((thread) => thread.id === selectedId);
+  const groups = useMemo(() => {
+    const sorted = [...threads].sort((a, b) => b.activityOrder - a.activityOrder || a.id.localeCompare(b.id));
+    if (order === 'recent') return [{ title: 'RECENT', threads: sorted }];
+    const grouped = new Map<string, ThreadView[]>();
+    for (const thread of sorted) {
+      const label = thread.lane || 'No lane';
+      const group = grouped.get(label) || [];
+      group.push(thread);
+      grouped.set(label, group);
+    }
+    return [...grouped.entries()]
+      .sort(([a], [b]) => a === 'No lane' ? -1 : b === 'No lane' ? 1 : a.localeCompare(b))
+      .map(([title, rows]) => ({ title: title.toUpperCase(), threads: rows }));
+  }, [threads, order]);
+  const color = (thread: ThreadView) => scheme === 'light' ? thread.lightColor : thread.color;
+  const mark = (thread: ThreadView) => <View style={[styles.mark, { backgroundColor: color(thread) }]}><Text style={[styles.markText, { color: scheme === 'light' ? '#ffffff' : '#101713' }]}>{thread.mark}</Text></View>;
+
+  if (selected) return <View style={[styles.screen, { backgroundColor: p.ink }]}>
+    <View style={[styles.header, { borderBottomColor: p.line }]}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Back to threads" onPress={() => setSelectedId(null)} style={[styles.back, { borderColor: p.lineStrong }]}><Text style={[styles.backText, { color: p.dim }]}>‹</Text></Pressable>
+      {mark(selected)}
+      <View style={styles.headerTitle}><Text style={[styles.title, { color: p.text }]}>{selected.title}</Text><Text style={[styles.meta, { color: p.muted }]}>{(selected.lane || 'No lane').toUpperCase()}</Text></View>
+    </View>
+    <ScrollView accessibilityLabel={`${selected.title} history`} contentContainerStyle={styles.history}>
+      {selected.messages.map((message) => <View key={message.id} style={[styles.message, message.kind === 'input' && [styles.input, { borderColor: p.greenBorder, backgroundColor: p.greenWash }]]}>
+        {message.label ? <Text style={[styles.meta, { color: p.muted }]}>{message.label.toUpperCase()}</Text> : null}
+        <Text selectable style={[message.kind === 'input' ? styles.inputText : styles.messageText, { color: message.kind === 'input' ? p.text : p.dim }]}>{message.text}</Text>
+      </View>)}
+    </ScrollView>
+  </View>;
+
+  return <View style={[styles.screen, { backgroundColor: p.ink }]}>
+    <View style={[styles.header, { borderBottomColor: p.line }]}>
+      <Text accessibilityRole="header" style={[styles.heading, { color: p.text }]}>Threads</Text>
+      <View style={[styles.toggle, { borderColor: p.lineStrong }]}>
+        {(['lane', 'recent'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: order === value }} onPress={() => setOrder(value)} style={[styles.toggleButton, order === value && { backgroundColor: p.greenWash }]}><Text style={[styles.toggleText, { color: order === value ? p.green : p.muted }]}>{value === 'lane' ? 'BY LANE' : 'RECENT'}</Text></Pressable>)}
+      </View>
+    </View>
+    <ScrollView contentContainerStyle={styles.list}>
+      {groups.map((group) => <View key={group.title}>
+        <Text style={[styles.group, { color: p.muted }]}>{group.title}</Text>
+        {group.threads.map((thread) => <Pressable key={thread.id} accessibilityRole="button" accessibilityLabel={`Open ${thread.title}`} onPress={() => setSelectedId(thread.id)} style={[styles.row, { borderBottomColor: p.rowLine }]}>
+          {mark(thread)}
+          <View style={styles.rowText}><Text numberOfLines={1} style={[styles.title, { color: p.text }]}>{thread.title}</Text><Text numberOfLines={2} style={[styles.preview, { color: p.dim }]}>{thread.preview}</Text></View>
+          <View style={styles.rowEnd}><Text style={[styles.meta, { color: p.muted }]}>{thread.activity}</Text>{thread.unread ? <View accessibilityLabel="Unread" style={[styles.dot, { backgroundColor: color(thread) }]} /> : null}</View>
+        </Pressable>)}
+      </View>)}
+    </ScrollView>
+  </View>;
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1 }, header: { minHeight: 64, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: StyleSheet.hairlineWidth }, heading: { fontFamily: Fonts.rajdhani.bold, fontSize: 21, flex: 1 }, headerTitle: { flex: 1 }, title: { fontFamily: Fonts.rajdhani.bold, fontSize: 17 }, meta: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 9, letterSpacing: 0.3 }, toggle: { flexDirection: 'row', borderWidth: 1, borderRadius: 3 }, toggleButton: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 10 }, toggleText: { fontFamily: Fonts.jetBrainsMono.bold, fontSize: 9 }, list: { paddingHorizontal: 14, paddingBottom: 24 }, group: { fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10, letterSpacing: 1.5, marginTop: 20, marginBottom: 4 }, row: { flexDirection: 'row', alignItems: 'center', minHeight: 68, gap: 11, borderBottomWidth: StyleSheet.hairlineWidth }, mark: { width: 36, height: 36, justifyContent: 'center', alignItems: 'center', borderTopLeftRadius: 6, borderBottomRightRadius: 6 }, markText: { color: '#101713', fontFamily: Fonts.rajdhani.bold, fontSize: 20 }, rowText: { flex: 1 }, preview: { fontFamily: Fonts.rajdhani.medium, fontSize: 14, lineHeight: 17 }, rowEnd: { alignSelf: 'stretch', alignItems: 'flex-end', justifyContent: 'center', gap: 9 }, dot: { width: 7, height: 7, borderRadius: 4 }, back: { width: 40, height: 40, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' }, backText: { fontSize: 28, lineHeight: 30 }, history: { paddingHorizontal: 20, paddingVertical: 16, gap: 15 }, message: { alignSelf: 'stretch' }, messageText: { fontFamily: Fonts.rajdhani.medium, fontSize: 16, lineHeight: 22 }, input: { alignSelf: 'flex-end', maxWidth: '88%', borderWidth: 1, paddingHorizontal: 14, paddingVertical: 10 }, inputText: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 12, lineHeight: 19 },
+});
