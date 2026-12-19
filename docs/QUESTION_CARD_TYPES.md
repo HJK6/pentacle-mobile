@@ -71,7 +71,10 @@ Typed cards are drawn in the theme's green.
   question (`notification.list`) and opens that screen in Design; if `design.current` is false
   the card says "A newer version has been published…" and opens the board. Give feedback opens a
   box with a mic (record, upload, transcribe with chat voice's `runVoiceUpload`/`transcribeBlob`
-  into `Dictation` in `questionDictation.ts`); the mic never delivers to a chat or answers. The
+  into `Dictation` in `questionDictation.ts`); the mic never delivers to a chat or answers.
+  During capture the shared feedback box shows the voice recording strip, sampling the normalized
+  meter until stop, cancellation or unmount. A recorder reset, interruption or cap discards the
+  take and shows an error while preserving typed feedback. Design’s answer bar uses the same box. The
   card reads "Sending…" while the answer is on its way and "Approved" / "Feedback sent" only once
   it is stored; the line stays up for 1.5 s before the card leaves, and reads "will be told when you
   are back online" when the answer is only in the outbox. A failed send brings the controls back. A Design lookup that finishes after the

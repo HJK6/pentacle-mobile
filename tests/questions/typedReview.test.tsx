@@ -311,6 +311,8 @@ describe('speech to text in the feedback box', () => {
     const calls: string[] = [];
     let release!: (text: string) => void;
     let now = 1000;
+    let level = 0.15;
+    const poll = jest.fn(() => ({ level, durationMs: now - 1000 }));
     const dictation = new Dictation({
       engine: () => ({
         mime: 'audio/mp4',
@@ -318,7 +320,7 @@ describe('speech to text in the feedback box', () => {
         start: async () => { calls.push('start'); },
         stop: async () => { calls.push('stop'); return { uri: 'file:///take.m4a', durationMs: 7000 }; },
         discard: async () => { calls.push('discard'); },
-        poll: () => ({ level: 0, durationMs: 0 }),
+        poll,
       }),
       context: () => ({ serverIdentity: 'srv', credentialId: 'cred', origin: { streamId: 'home:assistant', generation: 'g1', label: 'Assistant' } }),
       recorderBusy: () => false,
@@ -332,7 +334,7 @@ describe('speech to text in the feedback box', () => {
       now: () => now,
       uuid: () => '11111111-1111-4111-8111-111111111111',
     });
-    return { dictation, calls, release: (text: string) => release(text), tick: (ms: number) => { now += ms; } };
+    return { dictation, calls, poll, setLevel: (value: number) => { level = value; }, release: (text: string) => release(text), tick: (ms: number) => { now += ms; } };
   }
   function Harness({ dictation, onChange, initial }: any) {
     const [draft, setDraft] = React.useState<MobileQuestionDraft>({ selectedIndices: [], note: initial ?? '', customText: '', text: '', customOpen: true });
@@ -341,12 +343,76 @@ describe('speech to text in the feedback box', () => {
       questionId="q-review" openDesign={() => undefined} refreshCurrent={async () => undefined} source="Altum CRM · GovCon" result={null} dictation={dictation} />;
   }
 
-  it('records, shows Listening, and appends the transcript to typed text where it stays editable', async () => {
+  it('samples the live microphone meter while recording review feedback', async () => {
+    jest.useFakeTimers();
+    try {
+      const { dictation, calls, poll, tick } = controlled();
+      render(<Harness dictation={dictation} onChange={jest.fn()} />);
+      await press('q-feedback-mic');
+      expect(calls).toContain('start');
+      act(() => { tick(250); jest.advanceTimersByTime(250); });
+      expect(poll).toHaveBeenCalled();
+    } finally { jest.useRealTimers(); }
+  });
+  it('shows a waveform that changes with live review feedback meter levels', async () => {
+    jest.useFakeTimers();
+    try {
+      const { dictation, setLevel, tick } = controlled();
+      const view = render(<Harness dictation={dictation} onChange={jest.fn()} />);
+      await press('q-feedback-mic');
+      act(() => { tick(250); jest.advanceTimersByTime(250); });
+      const before = view.getByTestId('q-feedback-wave-bar-0').props.style.height;
+      setLevel(0.9);
+      act(() => { tick(250); jest.advanceTimersByTime(250); });
+      expect(view.getByTestId('q-feedback-wave-bar-3').props.style.height).toBeGreaterThan(before);
+    } finally { jest.useRealTimers(); }
+  });
+  it.each(['throw', 'interrupted', 'capped'])('stops polling and preserves typed text when the meter reports %s', async (failure) => {
+    jest.useFakeTimers();
+    try {
+      const { dictation, calls, poll } = controlled();
+      const view = render(<Harness dictation={dictation} onChange={jest.fn()} initial="keep me" />);
+      await press('q-feedback-mic');
+      if (failure === 'throw') poll.mockImplementationOnce(() => { throw new Error('recorder_reset'); });
+      else poll.mockReturnValueOnce({ level: 0.5, durationMs: 80, [failure]: true } as any);
+      act(() => { jest.advanceTimersByTime(80); });
+      expect(screen.queryByTestId('q-feedback-wave')).toBeNull();
+      expect(screen.getByTestId('q-feedback-error')).toHaveTextContent('Recording stopped. Try again.');
+      expect(screen.getByTestId('q-feedback-input').props.value).toBe('keep me');
+      expect(calls).toContain('discard');
+      const count = poll.mock.calls.length;
+      act(() => { jest.advanceTimersByTime(400); });
+      expect(poll).toHaveBeenCalledTimes(count);
+      view.unmount();
+    } finally { jest.useRealTimers(); }
+  });
+  it('stops sampling on stop and unmount and starts each take with an empty waveform', async () => {
+    jest.useFakeTimers();
+    try {
+      const { dictation, poll, release } = controlled();
+      const view = render(<Harness dictation={dictation} onChange={jest.fn()} />);
+      await press('q-feedback-mic');
+      act(() => { jest.advanceTimersByTime(80); });
+      expect(screen.getByTestId('q-feedback-wave-bar-0')).toBeTruthy();
+      await press('q-feedback-mic');
+      expect(screen.queryByTestId('q-feedback-wave')).toBeNull();
+      const count = poll.mock.calls.length;
+      act(() => { jest.advanceTimersByTime(400); });
+      expect(poll).toHaveBeenCalledTimes(count);
+      await act(async () => { release('words'); await flush(); });
+      await press('q-feedback-mic');
+      expect(screen.queryByTestId('q-feedback-wave-bar-0')).toBeNull();
+      view.unmount();
+      act(() => { jest.advanceTimersByTime(400); });
+      expect(poll).toHaveBeenCalledTimes(count);
+    } finally { jest.useRealTimers(); }
+  });
+  it('records and appends the transcript to typed text where it stays editable', async () => {
     const { dictation, calls, release } = controlled();
     const onChange = jest.fn();
     render(<Harness dictation={dictation} onChange={onChange} initial="On the Leads list," />);
     await press('q-feedback-mic');
-    expect(screen.getByTestId('q-feedback-listening')).toHaveTextContent('Listening · 0:00');
+    expect(screen.getByTestId('q-feedback-wave-timer')).toHaveTextContent('0:00');
     await press('q-feedback-mic');
     expect(screen.getByTestId('q-feedback-transcribing')).toBeTruthy();
     await act(async () => { release('hide Price to beat.'); await flush(); });

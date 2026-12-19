@@ -8,6 +8,7 @@ import { dictationMessage, productionDictation, type Dictation } from '../../../
 import { CardBlocks, CardIntro } from './TypedBlocks';
 import { ChevronLeftIcon, ChevronRightIcon, ExpandIcon, MicIcon, CheckIcon } from './TypedIcons';
 import QuestionPicture from './QuestionPicture';
+import RecordingStrip from '../../voice/RecordingStrip';
 import { introBody, typedCardOf } from './typedAnswer';
 
 export type ReviewTarget = { project_id: string; design_id: string; view_id?: string; view_ids?: string[] };
@@ -44,7 +45,6 @@ export function swipeStep(dx: number, dy: number): 1 | -1 | 0 {
   return dx < 0 ? 1 : -1;
 }
 
-const clock = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
 
 export default function ReviewCard(props: ReviewCardProps) {
   const { question, accent, disabled, testPrefix, draft, onChange, questionId, openDesign, refreshCurrent, source, result } = props;
@@ -184,7 +184,7 @@ export function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, sou
   const stopping = useRef<Promise<boolean> | null>(null);
   // Each take; a cancelled take's start or words that arrive later are dropped.
   const take = useRef(0);
-  const [elapsed, setElapsed] = useState(0);
+  const [samples, setSamples] = useState({ levels: [] as number[], count: 0, seconds: 0 });
   const [error, setError] = useState('');
   const engine = useRef<Dictation | null>(dictation ?? null);
   const latest = useRef(draft);
@@ -198,7 +198,21 @@ export function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, sou
   }, []);
   useEffect(() => {
     if (phase !== 'listening') return undefined;
-    const timer = setInterval(() => setElapsed(dictate().elapsedMs()), 250);
+    const timer = setInterval(() => {
+      if (!alive.current || phaseRef.current !== 'listening') return;
+      try {
+        const status = dictate().poll();
+        if (status.interrupted || status.capped) throw new Error('Recording stopped');
+        const seconds = Math.floor(dictate().elapsedMs() / 1000);
+        setSamples((s) => ({ levels: [...s.levels.slice(-45), status.level], count: s.count + 1, seconds }));
+      } catch {
+        take.current += 1;
+        void dictate().cancel();
+        setSamples({ levels: [], count: 0, seconds: 0 });
+        setError('Recording stopped. Try again.');
+        setPhase('idle');
+      }
+    }, 80);
     return () => clearInterval(timer);
   }, [phase]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -250,7 +264,7 @@ export function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, sou
       await dictate().start();
       // Closed or cancelled while starting: the engine started after all, so end it.
       if (!alive.current || mine !== take.current) { await dictate().cancel(); return; }
-      setElapsed(0);
+      setSamples({ levels: [], count: 0, seconds: 0 });
       setPhase('listening');
     } catch (failure) {
       if (alive.current && mine === take.current) { setError(dictationMessage(failure)); setPhase('idle'); }
@@ -280,11 +294,8 @@ export function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, sou
         </Pressable>
       </View>
       {listening ? (
-        <View style={styles.status}>
-          <View style={styles.dot} />
-          <Text testID={`${testPrefix}-feedback-listening`} style={styles.statusText}>{`Listening · ${clock(elapsed)}`}</Text>
-          <Text style={styles.statusHint}>Tap the mic to stop</Text>
-        </View>
+        <RecordingStrip testID={`${testPrefix}-feedback-wave`} displayLevels={samples.levels} sampleCount={samples.count}
+          durationS={samples.seconds} onDiscard={() => undefined} showDiscard={false} />
       ) : phase === 'transcribing' ? (
         <Text testID={`${testPrefix}-feedback-transcribing`} style={styles.statusHint}>Transcribing…</Text>
       ) : error ? (
@@ -314,9 +325,6 @@ const styles = themedStyles(() => ({
   box: { minHeight: 96, borderWidth: 1, borderRadius: 4, backgroundColor: Tokens.palette.codePanel },
   boxInput: { minHeight: 94, paddingLeft: 14, paddingRight: 64, paddingTop: 12, paddingBottom: 12, color: Tokens.palette.text, fontFamily: Fonts.rajdhani.medium, fontSize: 17, lineHeight: 23, textAlignVertical: 'top' },
   mic: { position: 'absolute', right: 10, bottom: 10, width: 40, height: 40, borderRadius: 20, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  status: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: Tokens.palette.red },
-  statusText: { color: Tokens.palette.text, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 11.5 },
   statusHint: { marginLeft: 'auto', color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 11 },
   hint: { color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.medium, fontSize: 13.5, lineHeight: 19 },
   error: { color: Tokens.palette.amber, fontFamily: Fonts.jetBrainsMono.medium, fontSize: 11, lineHeight: 15 },
