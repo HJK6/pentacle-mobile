@@ -1,3 +1,4 @@
+import Foundation
 import ExpoModulesCore
 
 struct MessageTextRun: Record {
@@ -19,8 +20,20 @@ struct MessageTextRun: Record {
 }
 
 public class PentacleMessageTextModule: Module {
+  @objc private func timeZoneChanged(_ notification: Notification) {
+    sendEvent("onTimeZoneChange")
+  }
+
   public func definition() -> ModuleDefinition {
     Name("PentacleMessageText")
+    Events("onTimeZoneChange")
+    OnStartObserving("onTimeZoneChange") {
+      NotificationCenter.default.addObserver(self, selector: #selector(self.timeZoneChanged(_:)),
+                                             name: .NSSystemTimeZoneDidChange, object: nil)
+    }
+    OnStopObserving("onTimeZoneChange") {
+      NotificationCenter.default.removeObserver(self, name: .NSSystemTimeZoneDidChange, object: nil)
+    }
     View(MessageTextView.self) {
       Events("onContentSize", "onLinkPress", "onSelectionChange", "onFontError")
       Prop("runs") { (view: MessageTextView, runs: [MessageTextRun]) in view.setRuns(runs) }

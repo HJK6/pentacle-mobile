@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, View } from 'react-native';
+import { useChatTimeZone } from '../../src/services/chatTimeZone';
 import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -30,6 +31,8 @@ export default function AssistantScreen() {
   const state = usePentacleStreamSelectorWhen(isFocused, (snapshot) => snapshot);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const lanesOpening = useRef(false);
+  // Re-select localized previews and dates even when the stream snapshot is unchanged.
+  useChatTimeZone();
   const groups = selectDrawerGroups(state);
   const machines = useMemo(() => selectMachineStatusList(state).filter((machine) => !isIdentityHost(machine.host))
     .map(({ host, title, online }) => ({ host, title, online })), [state]);

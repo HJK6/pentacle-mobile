@@ -1082,6 +1082,7 @@ function cachedSessionDetailAppendPreview(
       draftText: '',
     },
     draftEvent,
+    dateFormatter,
   );
   if (unchangedContentSignature !== cachedInputSignature) return null;
 
@@ -1452,6 +1453,7 @@ function selectSessionDetailFromStreamEvents(
       draftText,
     },
     draftEvent,
+    dateFormatter,
   );
   if (
     previousDetail &&
@@ -1604,6 +1606,7 @@ function sessionDetailInputSignature(
     draftText: string;
   },
   draftEvent?: PentacleEvent,
+  dateFormatter = new Intl.DateTimeFormat(),
 ) {
   const optimisticSendSignature = Object.values(state.optimisticSends ?? {})
     .filter((send) => send.stream_id === streamId)
@@ -1617,6 +1620,8 @@ function sessionDetailInputSignature(
     .join('|');
   return JSON.stringify({
     contentVersion: currentContentVersion,
+    // Absolute row clocks can change even when the relative summary is identical.
+    timeZone: dateFormatter.resolvedOptions().timeZone,
     session: {
       stream_id: session.stream_id,
       host: session.host,

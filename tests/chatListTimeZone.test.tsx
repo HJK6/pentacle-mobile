@@ -2,15 +2,28 @@
 // the same vendored converter the transcript uses (spec_pentacle__chat_date_phrase_utc_convert_2026_12).
 // withDeviceZone stands in for the phone's zone (see tests/helpers/deviceZone.ts).
 import React from 'react';
-import { render, screen } from '@testing-library/react-native';
+import { act, render, screen } from '@testing-library/react-native';
 import { initialPentacleStreamState, type PentacleNotification } from 'pentacle-chat-core';
 
-import { selectSmartChatList } from '../app/(tabs)/chats';
+import { refreshChatTimeZone } from '../src/services/chatTimeZone';
+import ChatsScreen, { selectSmartChatList } from '../app/(tabs)/chats';
 import NotificationCard from '../src/components/NotificationCard';
 import { withDeviceZone as inZone } from './helpers/deviceZone';
 
 jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
-jest.mock('../src/services/pentacleStream', () => ({ ...jest.requireActual('../src/services/pentacleStream'), resolveNotification: jest.fn().mockResolvedValue(true) }));
+jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
+jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }) }));
+jest.mock('../src/hooks/usePentacleToken', () => () => ({ isReady: true, token: 'example' }));
+jest.mock('../src/services/pentacleAssets', () => ({ useSessionReports: () => [], reportUnreadCount: () => 0 }));
+let mockSnapshot: typeof initialPentacleStreamState;
+jest.mock('../src/services/pentacleStream', () => ({
+  ...jest.requireActual('../src/services/pentacleStream'),
+  usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: typeof mockSnapshot) => unknown) => select(mockSnapshot),
+  usePentacleStreamActions: () => ({ prefetchSettledStreams: jest.fn() }),
+  resolveNotification: jest.fn().mockResolvedValue(true),
+}));
 
 const CHICAGO = 'America/Chicago';
 const KOLKATA = 'Asia/Kolkata';
@@ -78,4 +91,27 @@ test('an in-app notification card shows its title and body in each device zone',
     expect(screen.getByText('Deploy at 12:00 AM GMT+5:30')).toBeTruthy();
     expect(screen.getByText('Freeze Dec 15, 7:30 AM GMT+5:30, see `18:30 UTC`.')).toBeTruthy();
   });
+});
+
+test('an open Chats list updates the preview and local date without a new snapshot', () => {
+  const instant = '2020-12-18T07:30:00Z';
+  const localDate = () => new Intl.DateTimeFormat([], { month: 'short', day: 'numeric' }).format(new Date(instant));
+  const session = {
+    stream_id: 'hostc:claude:travel', host: 'hostc', provider: 'claude', session_name: 'travel', title: 'Travel',
+    last_event_at: instant, last_text: 'At 07:30 UTC', last_kind: 'ASSIST',
+    draft: '', pending: false, working: false, online: true,
+  };
+  mockSnapshot = { ...initialPentacleStreamState, sessions: [session], connected: true, hasHydrated: true };
+  inZone(CHICAGO, () => {
+    render(<ChatsScreen />);
+    expect(screen.getByText('At 1:30 AM CST')).toBeTruthy();
+    expect(screen.getByText(localDate())).toBeTruthy();
+  });
+  inZone('America/Los_Angeles', () => {
+    act(refreshChatTimeZone);
+    expect(screen.getByText('At 11:30 PM PST')).toBeTruthy();
+    expect(screen.getByText(localDate())).toBeTruthy();
+  });
+  expect(mockSnapshot.sessions[0]).toBe(session);
+  expect(session.last_text).toBe('At 07:30 UTC');
 });

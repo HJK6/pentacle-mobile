@@ -1,4 +1,5 @@
 import { parseWorkLaneUpdatesReply, parseWorkLaneUpdatesRequest, type WorkLaneUpdatesRequest, type WorkLaneUpdatesReply } from 'pentacle-chat-core';
+import { refreshChatTimeZone } from './chatTimeZone';
 import { classifyWelcomeRange } from './clientProtocolRange';
 import { uuid } from 'expo-modules-core';
 import { getAppIdentity } from '../config/appIdentity';
@@ -3262,6 +3263,7 @@ function handlePentacleAppStateChange(nextState: AppStateStatus) {
   lastAppState = nextState;
   refreshHeartbeatTimer();
   if (nextState !== 'active') return;
+  refreshChatTimeZone();
   if (previous === 'active') return;
   if (state.lastError === 'app_too_old' || state.lastError === 'daemon_too_old') {
     reconnectPentacleStream();

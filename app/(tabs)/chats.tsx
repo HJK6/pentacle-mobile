@@ -14,6 +14,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useChatTimeZone } from '../../src/services/chatTimeZone';
 import { useIsFocused } from '@react-navigation/native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Swipeable } from 'react-native-gesture-handler';
@@ -702,6 +703,8 @@ export default function ChatsScreen() {
   // Host-list surfaces (roster, spawn picker, active-machine gating) show real
   // fleet machines only — never the assistant identity host.
   const machines = useMemo(() => machinesAll.filter((machine) => !isIdentityHost(machine.host)), [machinesAll]);
+  // Re-select localized previews and dates even when the stream snapshot is unchanged.
+  useChatTimeZone();
   const chats = usePentacleStreamSelectorWhen(
     isFocused,
     (state) => selectSmartChatList(

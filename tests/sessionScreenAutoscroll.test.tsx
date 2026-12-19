@@ -21,6 +21,8 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 
+import { withDeviceZone, formatInZone } from './helpers/deviceZone';
+import { refreshChatTimeZone } from '../src/services/chatTimeZone';
 import usePentacleToken from '../src/hooks/usePentacleToken';
 import { useUserPreference } from '../src/services/userPreferences';
 import type { PentacleEvent, PentacleSessionSummary } from 'pentacle-chat-core';
@@ -554,4 +556,37 @@ test('the arrow still goes to the bottom after focusing the composer while scrol
   expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
   expect(listIsAnchored()).toBe(false);
   expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+});
+
+test('a zone change keeps the scrolled transcript, stream data and unsent draft in place', async () => {
+  await mountAtBottom();
+  fireEvent.changeText(screen.getByTestId('composer-input'), 'Keep this draft');
+  await scrollTo(SCROLLED_UP_OFFSET);
+  const stream = require('../src/services/pentacleStream');
+  const snapshot = stream.getPentacleStreamState();
+  const list = screen.getByTestId('transcript-list');
+  const ids = () => lastFlatListProps.data.map((row: { id: string }) => row.id);
+  const before = ids();
+  const first = () => lastFlatListProps.data.find((row: { id: string }) => row.id === '1');
+  mockScrollToOffset.mockClear();
+  for (const zone of ['America/Chicago', 'America/Los_Angeles']) {
+    withDeviceZone(zone, () => {
+      act(refreshChatTimeZone);
+      expect(first().timestampLabel).toBe(formatInZone(zone, event(1, '').timestamp,
+        { hour: '2-digit', minute: '2-digit' }, 'toLocaleTimeString'));
+      act(() => lastFlatListProps.onContentSizeChange());
+      expect(listIsAnchored()).toBe(true);
+      expect(screen.getByTestId('transcript-list')).toBe(list);
+      expect(ids()).toEqual(before);
+      expect(screen.getByTestId('composer-input').props.value).toBe('Keep this draft');
+      // The normal render touch advances access metadata only.
+      const current = stream.getPentacleStreamState();
+      expect(current.sessions).toBe(snapshot.sessions);
+      expect(current.eventBucketsByStream[STREAM_ID].events).toBe(snapshot.eventBucketsByStream[STREAM_ID].events);
+      expect(current.eventBucketsByStream[STREAM_ID].contentVersion).toBe(snapshot.eventBucketsByStream[STREAM_ID].contentVersion);
+    });
+  }
+  await settle();
+  expect(mockScrollToOffset).not.toHaveBeenCalled();
+  fireEvent.changeText(screen.getByTestId('composer-input'), '');
 });
