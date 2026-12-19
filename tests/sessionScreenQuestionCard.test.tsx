@@ -8,6 +8,8 @@
 import React from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
 import { FlatList, StyleSheet, View } from 'react-native';
+import { refreshChatTimeZone } from '../src/services/chatTimeZone';
+import { withDeviceZone } from './helpers/deviceZone';
 import SessionScreen, { SESSION_QUESTION_SUBMISSION_TIMEOUT_MS } from '../app/pentacle/session/[streamId]';
 import usePentacleToken from '../src/hooks/usePentacleToken';
 import { usePentacleStreamActions, usePentacleStreamSelectorWhen } from '../src/services/pentacleStream';
@@ -1451,6 +1453,14 @@ test('resolved answer stays at its receipt between messages after backfill and l
   const rows = () => screen.UNSAFE_getByType(FlatList).props.data as Array<{ id: string; text: string; timestampLabel: string }>;
   expect(rows().map((row) => row.text)).toEqual(['After answer', 'Operator answered: Proceed with the checks', 'Before answer']);
   expect(rows()[1].timestampLabel).toBe(new Date('2026-05-25T12:01:00Z').toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+  const before = rows().map(row => row.id);
+  for (const zone of ['America/Chicago', 'America/Los_Angeles']) {
+    withDeviceZone(zone, () => {
+      act(refreshChatTimeZone);
+      expect(rows().map(row => row.id)).toEqual(before);
+      expect(rows()[1].timestampLabel).toBe(new Date(answeredAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    });
+  }
   // Reopening without the echo uses immutable resolution time, never updated_at.
   view.unmount();
   mockState.events = mockState.events.filter((row) => row.daemon_seq !== 509);
