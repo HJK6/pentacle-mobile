@@ -1,6 +1,7 @@
 import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
 import { QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart } from 'pentacle-chat-core';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
+import { useChatTimeZone } from '../../../src/services/chatTimeZone';
 import { useComposerDraft, draftRevision, restoreDraft } from '../../../src/services/composerDrafts';
 import { useStagedAttachments } from '../../../src/services/composerAttachments';
 import { getPentacleStreamState, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
@@ -1113,6 +1114,7 @@ export function SessionScreen(props: SessionScreenProps) {
     activeHarnessRuntime.hasAction('open_report_viewer');
   const { token, isReady, reload: reloadToken } = usePentacleToken();
   const actions = usePentacleStreamActions();
+  const timeZone = useChatTimeZone();
   const [isDragging, setIsDragging] = useState(false);
   const [menuVisible, setMenuVisible] = useState(false);
   const [reportsVisible, setReportsVisible] = useState(false);
@@ -2141,10 +2143,10 @@ export function SessionScreen(props: SessionScreenProps) {
       voiceState.takes.filter(t => t.streamId === streamId).map(voiceTakeRow),
     ),
     [authoritativeQuestionAnswerProjections, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
-      questionAnswerProjections, questionEventTimestamps, voiceState, streamId],
+      questionAnswerProjections, questionEventTimestamps, voiceState, streamId, timeZone],
   );
   // Only the iOS host reports an extended selection, so Android and web skip the block lists.
-  const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(transcriptData) : NO_SELECTION_ROWS, [transcriptData]);
+  const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(transcriptData) : NO_SELECTION_ROWS, [transcriptData, timeZone]);
   const extendedSelection = useTranscriptExtendedSelection(selectionRows);
   const openImageViewer = useCallback((rowId: string, attachmentIndex: number) => {
     setViewerGallery(createImageGallery(transcriptData, rowId, attachmentIndex));
@@ -4232,10 +4234,11 @@ export const TranscriptRow = memo(function TranscriptRow({
   selectionRowPosition?: number;
 }) {
   const voiceState = useVoiceDelivery();
+  const timeZone = useChatTimeZone();
   const selectionOrder = useMemo(() => selectionRowPosition === undefined ? null : {
     rowPosition: selectionRowPosition,
     blockPositions: new Map(rowSelectionBlocks(item).map((block, index) => [block.blockId, index] as const)),
-  }, [item, selectionRowPosition]);
+  }, [item, selectionRowPosition, timeZone]);
   const voiceTake = voiceState.takes.find(t => `voice:${t.recordingId}` === item.id);
   const rowKind = transcriptRowKind(item, showTurnDuration);
   const hidesTurnDuration = rowKind === 'hidden';

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { isDateOrRangeStartText, localizeUtcInText } from '../src/index.ts';
+import { applyPentacleEvent, initialPentacleStreamState, isDateOrRangeStartText, localizeUtcInText, selectSessionDetail, type PentacleStreamState } from '../src/index.ts';
 
 const CT = 'America/Chicago';
 const AT = '2026-12-14T20:00:00Z';
@@ -426,4 +426,50 @@ test('ISO date-times stay case-sensitive; a weekday before them matches in any c
   for (const text of ['2026-12-15 02:00 utc', '2026-12-15t02:00z']) assert.equal(localizeUtcInText(text, AT, CT), text, text);
   assert.equal(localizeUtcInText('TUE 2026-12-15T02:00Z', AT, CT), 'Mon, Dec 14, 8:00 PM CST');
   assert.equal(localizeUtcInText('tuesday 2026-12-15T02:00Z', AT, CT), 'Mon, Dec 14, 8:00 PM CST');
+});
+
+test('cached chat clocks follow travel with the same sessions, events and content versions', () => {
+  const saved = process.env.TZ;
+  const ids = ['host:trip-a', 'host:trip-b'];
+  const timestamp = '2026-12-18T04:00:00Z';
+  const text = 'At 2026-12-18T04:00Z';
+  let state: PentacleStreamState = { ...initialPentacleStreamState, sessions: ids.map(stream_id => ({
+    stream_id, session_name: stream_id, host: 'host', provider: 'claude', last_event_at: timestamp,
+    last_text: '', last_kind: '', draft: '', pending: false, working: false, online: true,
+  })) };
+  const message = (stream_id: string, daemon_seq: number, at = timestamp) => ({
+    stream_id, daemon_seq, timestamp: at, session_name: stream_id, session_id: stream_id,
+    host: 'host', provider: 'claude', kind: 'ASSIST', text,
+  });
+  ids.forEach((id, index) => { state = applyPentacleEvent(state, message(id, index + 1)); });
+  const read = (id: string) => selectSessionDetail(state, id, { visibleCount: 'all' })!;
+  const clock = (at: string) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const { sessions, events, eventContentVersionByStream: versions } = state;
+  const versionsBefore = { ...versions };
+  try {
+    process.env.TZ = CT;
+    const chicago = ids.map(read);
+    const original = clock(timestamp);
+    for (const [i, id] of ids.entries()) {
+      assert.equal(read(id), chicago[i]);
+      assert.equal(read(id).transcriptItems[0].timestampLabel, original);
+    }
+    process.env.TZ = 'America/Los_Angeles';
+    assert.notEqual(clock(timestamp), original);
+    for (const [i, id] of ids.entries()) {
+      const detail = read(id);
+      assert.equal(detail.transcriptItems[0].timestampLabel, clock(timestamp));
+      assert.equal(detail.transcriptItems[0].id, chicago[i].transcriptItems[0].id);
+      assert.equal(detail.transcriptItems[0].text, text);
+      assert.equal(read(id), detail);
+    }
+    assert.equal(state.sessions, sessions);
+    assert.equal(state.events, events);
+    assert.deepEqual(state.eventContentVersionByStream, versionsBefore);
+    const later = '2026-12-18T04:05:00Z';
+    state = applyPentacleEvent(state, message(ids[0], 3, later));
+    assert.deepEqual(read(ids[0]).transcriptItems.map(row => row.timestampLabel), [clock(timestamp), clock(later)]);
+  } finally {
+    if (saved === undefined) delete process.env.TZ; else process.env.TZ = saved;
+  }
 });

@@ -3,14 +3,16 @@
 // labels follow that zone, and code, links, quotes, tables and copy payloads keep the
 // original text. withDeviceZone stands in for the phone's zone (see tests/helpers/deviceZone.ts).
 import React from 'react';
-import { fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
 import { Platform } from 'react-native';
 import { applyPentacleEvent, applyPentacleSessionSummary, initialPentacleStreamState, localizeUtcInText, selectChatList, selectSessionDetail, type MdInline, type PentacleStreamState } from 'pentacle-chat-core';
 
+import { __handlePentacleAppStateChangeForTests as appStateChange } from '../src/services/pentacleStream';
 import { durableQuestionCardModel } from '../src/services/agentQuestionNotifications';
 import { rowSelectionBlocks, sessionQuestionProjectionItem, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import { formatClock as unifiedClock } from '../app/(tabs)/unified';
 import { formatRelativeTime } from '../src/components/NotificationCard';
+import { conversationSelectionText } from '../src/utils/conversationSelectionText';
 import { localizeInlineNodes } from '../src/utils/localizeInlineNodes';
 import { formatInZone, withDeviceZone as inZone } from './helpers/deviceZone';
 
@@ -240,4 +242,51 @@ describe('clocks and relative labels follow the device zone', () => {
   test('notification date', () => {
     expect(both(() => formatRelativeTime(EARLY))).toEqual(expected(EARLY, {}, 'toLocaleDateString'));
   });
+});
+
+test('a stable mounted row follows the native signal and activation without a parent render', () => {
+  const item = assistant('At 20:30 UTC');
+  const remove = jest.fn();
+  const addListener = jest.fn((_event: string, _listener: () => void) => ({ remove }));
+  const modules = require('expo-modules-core');
+  const original = modules.requireOptionalNativeModule;
+  const lookup = jest.spyOn(modules, 'requireOptionalNativeModule').mockImplementation(name =>
+    name === 'PentacleMessageText' ? { addListener } : original(name));
+  jest.useFakeTimers();
+  try {
+    const view = inZone(CHICAGO, () => render(<TranscriptRow item={item} chrome={chrome} selectionRowPosition={0} />));
+    const second = user('At 20:30 UTC');
+    const userView = inZone(CHICAGO, () => render(<TranscriptRow item={second} chrome={chrome} selectionRowPosition={1} />));
+    const native = () => view.UNSAFE_getByType('MessageTextNativeBoundary' as any);
+    const text = () => native().props.runs.map((run: { text: string }) => run.text).join('');
+    expect(text()).toBe('At 2:30 PM CST');
+    expect(addListener).toHaveBeenCalledWith('onTimeZoneChange', expect.any(Function));
+    const signal = addListener.mock.calls[0][1];
+    const identity = native().props.contentIdentity;
+    inZone('America/Los_Angeles', () => {
+      act(signal);
+      expect(text()).toBe('At 12:30 PM PST');
+      expect(userView.UNSAFE_getByType('MessageTextNativeBoundary' as any).props.runs[0].text).toBe(text());
+      expect(listed(item)[0][1]).toBe(text());
+      const runs = native().props.runs;
+      act(signal);
+      expect(native().props.runs).toBe(runs);
+      act(() => appStateChange('background'));
+    });
+    inZone(KOLKATA, () => {
+      act(() => appStateChange('active'));
+      expect(text()).toBe('At 2:00 AM GMT+5:30');
+      expect(listed(item)[0][1]).toBe(text());
+    });
+    expect(native().props.contentIdentity).toBe(identity);
+    expect(conversationSelectionText([item, second])).toBe('Claude: At 20:30 UTC\n\nYou: At 20:30 UTC');
+    expect(addListener).toHaveBeenCalledTimes(1);
+    view.unmount();
+    expect(remove).not.toHaveBeenCalled();
+    userView.unmount();
+    expect(remove).toHaveBeenCalledTimes(1);
+  } finally {
+    lookup.mockRestore();
+    jest.useRealTimers();
+  }
 });

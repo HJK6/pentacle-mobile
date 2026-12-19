@@ -183,7 +183,16 @@ it, or any failure in the extension, shows the text as sent. Simulated pushes
 (`xcrun simctl push`) do not run service extensions, so prove it with a real push
 to a device.
 
-After the device zone changes, relaunching the app shows every row in the new
-zone (verified on the simulator). Whether an app left open picks up the new zone
-without a relaunch has not been measured; rows already drawn may keep the old
-zone until the app is relaunched.
+On iOS, the message text module forwards the system time zone change notification.
+While chat views are mounted they share one listener. That signal and the stream's
+return to the foreground both check the zone with a fresh Intl formatter. A changed
+identifier refreshes open transcript rows, answer clocks, selection text, the Chats
+list and the assistant drawer. Session details include the zone in their cache
+signature, so a previously visited chat also refreshes on its next selection.
+An unchanged zone preserves cached rows. A selection whose endpoints no longer
+match the text is cleared before we accept another copy.
+
+The simulator check changes the zone in one Hermes process and injects the change
+and activation signals. It covers the mounted React row with a test renderer and
+the shared model. Automatic delivery of a real system change on a phone remains
+unverified.
