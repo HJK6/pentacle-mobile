@@ -14,6 +14,7 @@ test('opens the selected existing thread and returns to the list', () => {
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
   expect(screen.getByText('How is the garden?')).toBeTruthy();
   expect(screen.getByText('The plants are ready.')).toBeTruthy();
+  expect(screen.getByLabelText('Message Garden notes').props.editable).toBe(false);
   expect(screen.queryByText('The tickets are ready.')).toBeNull();
   fireEvent.press(screen.getByLabelText('Back to threads'));
   fireEvent.press(screen.getByLabelText('Open Travel notes'));

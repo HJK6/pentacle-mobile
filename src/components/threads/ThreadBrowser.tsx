@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
+import { MicGlyph } from '../voice/VoiceGlyphs';
 
 /** View data is supplied by the caller. It is not an authorization or wire contract. */
 export type ThreadMessageView = { id: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string };
@@ -56,6 +57,13 @@ export function ThreadBrowser({ threads }: Props) {
         <Text selectable style={[message.kind === 'input' ? styles.inputText : styles.messageText, { color: message.kind === 'input' ? p.text : p.dim }]}>{message.text}</Text>
       </View>)}
     </ScrollView>
+    <View style={[styles.composer, { borderTopColor: p.line }]}>
+      <View style={[styles.composerBox, { borderColor: p.greenBorder, backgroundColor: p.composer }]}>
+        <Text style={[styles.composerMark, { color: color(selected) }]}>{selected.mark}</Text>
+        <TextInput accessibilityLabel={`Message ${selected.title}`} accessibilityState={{ disabled: true }} editable={false} placeholder={`Message ${selected.title}...`} placeholderTextColor={p.muted} style={[styles.composerText, { color: p.text }]} />
+      </View>
+      <View accessibilityLabel="Voice unavailable" accessibilityState={{ disabled: true }} style={[styles.voice, { borderColor: p.greenBorder }]}><MicGlyph color={p.green} /></View>
+    </View>
   </View>;
 
   return <View style={[styles.screen, { backgroundColor: p.ink }]}>
@@ -79,5 +87,5 @@ export function ThreadBrowser({ threads }: Props) {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1 }, header: { minHeight: 64, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: StyleSheet.hairlineWidth }, heading: { fontFamily: Fonts.rajdhani.bold, fontSize: 21, flex: 1 }, headerTitle: { flex: 1 }, title: { fontFamily: Fonts.rajdhani.bold, fontSize: 17 }, meta: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 9, letterSpacing: 0.3 }, toggle: { flexDirection: 'row', borderWidth: 1, borderRadius: 3 }, toggleButton: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 10 }, toggleText: { fontFamily: Fonts.jetBrainsMono.bold, fontSize: 9 }, list: { paddingHorizontal: 14, paddingBottom: 24 }, group: { fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10, letterSpacing: 1.5, marginTop: 20, marginBottom: 4 }, row: { flexDirection: 'row', alignItems: 'center', minHeight: 68, gap: 11, borderBottomWidth: StyleSheet.hairlineWidth }, mark: { width: 36, height: 36, justifyContent: 'center', alignItems: 'center', borderTopLeftRadius: 6, borderBottomRightRadius: 6 }, markText: { color: '#101713', fontFamily: Fonts.rajdhani.bold, fontSize: 20 }, rowText: { flex: 1 }, preview: { fontFamily: Fonts.rajdhani.medium, fontSize: 14, lineHeight: 17 }, rowEnd: { alignSelf: 'stretch', alignItems: 'flex-end', justifyContent: 'center', gap: 9 }, dot: { width: 7, height: 7, borderRadius: 4 }, back: { width: 40, height: 40, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' }, backText: { fontSize: 28, lineHeight: 30 }, history: { paddingHorizontal: 20, paddingVertical: 16, gap: 15 }, message: { alignSelf: 'stretch' }, messageText: { fontFamily: Fonts.rajdhani.medium, fontSize: 16, lineHeight: 22 }, input: { alignSelf: 'flex-end', maxWidth: '88%', borderWidth: 1, paddingHorizontal: 14, paddingVertical: 10 }, inputText: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 12, lineHeight: 19 },
+  screen: { flex: 1 }, header: { minHeight: 64, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: StyleSheet.hairlineWidth }, heading: { fontFamily: Fonts.rajdhani.bold, fontSize: 21, flex: 1 }, headerTitle: { flex: 1 }, title: { fontFamily: Fonts.rajdhani.bold, fontSize: 17 }, meta: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 9, letterSpacing: 0.3 }, toggle: { flexDirection: 'row', borderWidth: 1, borderRadius: 3 }, toggleButton: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 10 }, toggleText: { fontFamily: Fonts.jetBrainsMono.bold, fontSize: 9 }, list: { paddingHorizontal: 14, paddingBottom: 24 }, group: { fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10, letterSpacing: 1.5, marginTop: 20, marginBottom: 4 }, row: { flexDirection: 'row', alignItems: 'center', minHeight: 68, gap: 11, borderBottomWidth: StyleSheet.hairlineWidth }, mark: { width: 36, height: 36, justifyContent: 'center', alignItems: 'center', borderTopLeftRadius: 6, borderBottomRightRadius: 6 }, markText: { color: '#101713', fontFamily: Fonts.rajdhani.bold, fontSize: 20 }, rowText: { flex: 1 }, preview: { fontFamily: Fonts.rajdhani.medium, fontSize: 14, lineHeight: 17 }, rowEnd: { alignSelf: 'stretch', alignItems: 'flex-end', justifyContent: 'center', gap: 9 }, dot: { width: 7, height: 7, borderRadius: 4 }, back: { width: 40, height: 40, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' }, backText: { fontSize: 28, lineHeight: 30 }, history: { paddingHorizontal: 20, paddingVertical: 16, gap: 15 }, message: { alignSelf: 'stretch' }, messageText: { fontFamily: Fonts.rajdhani.medium, fontSize: 16, lineHeight: 22 }, input: { alignSelf: 'flex-end', maxWidth: '88%', borderWidth: 1, paddingHorizontal: 14, paddingVertical: 10 }, inputText: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 12, lineHeight: 19 }, composer: { flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderTopWidth: StyleSheet.hairlineWidth }, composerBox: { flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 4, paddingHorizontal: 10 }, composerMark: { fontFamily: Fonts.rajdhani.bold, fontSize: 18 }, composerText: { flex: 1, fontFamily: Fonts.rajdhani.medium, fontSize: 15, paddingVertical: 0 }, voice: { width: 44, height: 44, borderWidth: 1, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
 });
