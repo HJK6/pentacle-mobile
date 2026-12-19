@@ -23,6 +23,7 @@ const mockActions = {
   sendMessage: jest.fn(),
   sendTurn: jest.fn(),
   enqueueTurn: jest.fn(() => 'optimistic_queued_1'),
+  dispatchQueuedSendsByOptimisticId: jest.fn(),
   flushQueuedSends: jest.fn(),
   interruptSend: jest.fn(() => Promise.resolve(true)),
   appendOptimisticUserMessage: jest.fn(() => 'optimistic_test_1'),
@@ -164,7 +165,7 @@ test('B1: send stays enabled while working; empty-input guard holds; idle send d
   expect(mockActions.enqueueTurn).not.toHaveBeenCalled();
 
   // Phase = pending: send STAYS enabled with text (B1 send-while-working).
-  fireEvent.changeText(input, 'mid-pending');
+  fireEvent.changeText(screen.getByTestId('composer-input'), 'mid-pending');
   setTurn({ phase: 'pending', optimisticId: 'optimistic_test_1', sentAt: Date.now() });
   await act(async () => {
     rendered.rerender(<SessionScreen />);
@@ -173,7 +174,7 @@ test('B1: send stays enabled while working; empty-input guard holds; idle send d
 
   // Phase = working: still enabled. Pressing now QUEUES via enqueueTurn (not
   // sendTurn) — the message must not begin/dispatch a turn while one is in flight.
-  fireEvent.changeText(input, 'queued while working');
+  fireEvent.changeText(screen.getByTestId('composer-input'), 'queued while working');
   setTurn({
     phase: 'working',
     optimisticId: 'optimistic_test_1',
@@ -192,7 +193,7 @@ test('B1: send stays enabled while working; empty-input guard holds; idle send d
   expect(mockActions.sendTurn).not.toHaveBeenCalled();
 
   // Empty composer while working offers voice without sending empty text.
-  fireEvent.changeText(input, '');
+  expect(screen.getByTestId('composer-input').props.value).toBe('');
   expect(screen.queryByTestId('composer-send-button')).toBeNull();
   expect(screen.getByTestId('composer-mic-button')).toBeTruthy();
 });
