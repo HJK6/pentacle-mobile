@@ -40,3 +40,11 @@ test('history pagination retains stable subjects once in chronological display o
     { entries: [row('middle'), row('old')], nextKey: null },
   ]).map((entry) => entry.id)).toEqual(['old', 'middle', 'new']);
 });
+
+test('read requests name the selected thread and never request a general session history', () => {
+  const { threadListRequest, threadShowRequest, threadTimelineRequest } = require('../src/services/threadLedger') as typeof import('../src/services/threadLedger');
+  expect(threadListRequest()).toEqual({ type: 'thread_ledger.thread.list' });
+  expect(threadShowRequest('thread-a')).toEqual({ type: 'thread_ledger.thread.show', thread_id: 'thread-a', include_context: true });
+  expect(threadTimelineRequest('thread-a', ['cursor'])).toEqual({ type: 'thread_ledger.timeline', thread: 'thread-a', full: true, after_key: ['cursor'] });
+  expect(() => threadTimelineRequest('')).toThrow();
+});

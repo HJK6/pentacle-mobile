@@ -73,3 +73,16 @@ export function mergeThreadTimelinePages(pages: readonly ThreadTimeline[]): Thre
   }
   return entries.reverse();
 }
+
+/** These request values do not dispatch or confer authority. */
+export function threadListRequest() {
+  return { type: 'thread_ledger.thread.list' } as const;
+}
+export function threadShowRequest(threadId: string) {
+  if (!nonempty(threadId)) throw new Error('Thread ID required');
+  return { type: 'thread_ledger.thread.show', thread_id: threadId, include_context: true } as const;
+}
+export function threadTimelineRequest(threadId: string, afterKey?: unknown) {
+  if (!nonempty(threadId)) throw new Error('Thread ID required');
+  return { type: 'thread_ledger.timeline', thread: threadId, full: true, ...(afterKey == null ? {} : { after_key: afterKey }) } as const;
+}
