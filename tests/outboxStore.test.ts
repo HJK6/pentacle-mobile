@@ -1,5 +1,6 @@
 import { OutboxStore, OUTBOX_MAX_BYTES, type OutboxEntry } from '../src/services/outboxStore';
 import type { VoiceTakeIO } from '../src/services/voiceTakeStore';
+import { ThreadSendCoordinator, type ThreadReadStatus, type ThreadAdmission } from '../src/services/threadSendCoordinator';
 const scope = {
   serverIdentity: 'wss://synthetic.invalid/ws',
   credentialId: 'operator-a',
@@ -72,6 +73,56 @@ const text = {
     text: 'Synthetic message',
   },
 };
+
+test('an interrupted retry resumes after restart with a fresh predecessor proof and the original successor frame', async () => {
+  const f = disk(), original = { threadId: 'thread-a', requestId: 'original', input: 'Saved input', expectedLead: { stream_id: 'fixture:lead', generation: 'g1' } };
+  const initial = new OutboxStore(f.io); await initial.setScope(scope);
+  await initial.prepareThreadIntent(original); await initial.beginThreadDispatch('original', 'thread-a');
+  await initial.recordThreadDelivery('original', 'thread-a', 'not_delivered', 'route-a');
+  const proof = { threadId: 'thread-a', originalRequestId: 'original', readRequestId: 'old-read', state: 'not_delivered', dispatchId: 'route-a' };
+  const successor = await initial.prepareThreadRetry('original', 'successor', proof);
+  const restarted = new OutboxStore(f.io); await restarted.setScope(scope);
+  await restarted.restoreThreadIntentDraft('thread-a', 'successor', 'resume-revision');
+  const frames: Record<string, unknown>[] = [];
+  const transport = jest.fn(async (frame: Record<string, unknown>) => { frames.push(frame); return frame.type === 'thread_ledger.thread.append.status' ? { ...proof, readRequestId: frame.request_id } : { threadId: 'thread-a', requestId: 'successor', state: 'admitted', dispatchId: 'route-b' }; });
+  const engine = new ThreadSendCoordinator({ outbox: restarted, transport, isScopeAuthorized: () => true, isTargetCurrent: () => true, newReadRequestId: () => 'fresh-read', decodeStatus: (raw) => raw as ThreadReadStatus, decodeAdmission: (raw) => raw as ThreadAdmission });
+  const consume = jest.fn(async () => {
+    expect(frames).toHaveLength(1);
+    expect(restarted.snapshot().threadIntents.find((item) => item.intent.requestId === 'successor')?.transportStarted).toBeFalsy();
+    return restarted.clearThreadDraftIfRevision('thread-a', 'resume-revision', 'successor');
+  });
+  await engine.resumeUnstarted(successor.intent, undefined, consume);
+  expect(consume).toHaveBeenCalledTimes(1);
+  expect(restarted.snapshot().threadDrafts['thread-a']).toBe('');
+  expect(frames).toHaveLength(2);
+  expect(frames[0]).toMatchObject({ type: 'thread_ledger.thread.append.status', original_request_id: 'original', request_id: 'fresh-read' });
+  expect(frames[1]).toMatchObject({ type: 'thread_ledger.thread.append.v1', thread_id: 'thread-a', request_id: 'successor', retry_of: 'original', input: 'Saved input', expected_lead: original.expectedLead });
+});
+
+test.each(['unknown', 'changed-revision', 'stale-target'] as const)('interrupted retry with %s preserves draft and successor claim', async (condition) => {
+  const f = disk(), original = { threadId: 'thread-a', requestId: 'original', input: 'Saved input', expectedLead: { stream_id: 'fixture:lead', generation: 'g1' } };
+  const first = new OutboxStore(f.io); await first.setScope(scope);
+  await first.prepareThreadIntent(original); await first.beginThreadDispatch('original', 'thread-a');
+  await first.recordThreadDelivery('original', 'thread-a', 'not_delivered', 'route-a');
+  const proof = { threadId: 'thread-a', originalRequestId: 'original', readRequestId: 'old-read', state: 'not_delivered', dispatchId: 'route-a' };
+  const successor = await first.prepareThreadRetry('original', 'successor', proof);
+  const store = new OutboxStore(f.io); await store.setScope(scope);
+  await store.restoreThreadIntentDraft('thread-a', 'successor', 'resume-revision');
+  let targetCurrent = true;
+  const transport = jest.fn(async (frame: Record<string, unknown>) => {
+    if (condition === 'stale-target') targetCurrent = false;
+    if (condition === 'changed-revision') await store.setThreadDraft('thread-a', 'Newer edit', 'newer-revision');
+    return { ...proof, readRequestId: frame.request_id, ...(condition === 'unknown' ? { state: 'unknown', dispatchId: null } : {}) };
+  });
+  const engine = new ThreadSendCoordinator({ outbox: store, transport, isScopeAuthorized: () => true, isTargetCurrent: () => targetCurrent, newReadRequestId: () => 'fresh-read', decodeStatus: (raw) => raw as ThreadReadStatus, decodeAdmission: (raw) => raw as ThreadAdmission });
+  const consume = jest.fn(() => store.clearThreadDraftIfRevision('thread-a', 'resume-revision', 'successor'));
+  await expect(engine.resumeUnstarted(successor.intent, undefined, consume)).rejects.toThrow();
+  expect(transport).toHaveBeenCalledTimes(1);
+  expect(transport.mock.calls[0][0]).toMatchObject({ type: 'thread_ledger.thread.append.status', original_request_id: 'original' });
+  expect(store.snapshot().threadIntents.find((item) => item.intent.requestId === 'successor')?.transportStarted).toBeFalsy();
+  expect(store.snapshot().threadDrafts['thread-a']).toBe(condition === 'changed-revision' ? 'Newer edit' : 'Saved input');
+  if (condition !== 'changed-revision') expect(consume).not.toHaveBeenCalled();
+});
 test('U9 atomic outbox write restores exact identities and drafts after process death', async () => {
   const f = disk(),
     s = new OutboxStore(f.io);

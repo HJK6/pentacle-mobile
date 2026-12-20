@@ -35,6 +35,9 @@ export class ThreadSendCoordinator {
   private checkTarget(intent: ThreadOutboxIntent): void {
     if (!this.deps.isTargetCurrent(intent)) throw new Error('Thread destination unavailable');
   }
+  private checkActive(intent: ThreadOutboxIntent): void {
+    if (this.deps.outbox.snapshot().threadIntents.some((entry) => entry.intent.threadId === intent.threadId && entry.intent.retryOf === intent.requestId)) throw new Error('Thread intent superseded');
+  }
   async send(intent: ThreadOutboxIntent, onPrepared?: (entry: ThreadIntentEntry) => void) {
     const scope = this.scope();
     this.checkTarget(intent);
@@ -47,16 +50,33 @@ export class ThreadSendCoordinator {
     return this.dispatch(entry, scope, undefined, onPrepared);
   }
   /** A persisted intent without a transport claim can only resume on explicit action. */
-  async resumeUnstarted(intent: ThreadOutboxIntent, onClaimed?: (entry: ThreadIntentEntry) => void) {
+  async resumeUnstarted(intent: ThreadOutboxIntent, onClaimed?: (entry: ThreadIntentEntry) => void, beforeClaim?: () => Promise<boolean>) {
     const scope = this.scope();
     const entry = this.savedIntent(intent);
     if (entry.transportStarted || entry.refusalCode) throw new Error('Thread intent already attempted');
+    this.checkActive(intent);
     this.checkTarget(intent);
-    return this.dispatch(entry, scope, undefined, onClaimed);
+    let proof: ThreadReadStatus | undefined;
+    if (intent.retryOf) {
+      const predecessor = this.deps.outbox.snapshot().threadIntents.find((item) => item.intent.threadId === intent.threadId && item.intent.requestId === intent.retryOf);
+      if (!predecessor) throw new Error('Retry predecessor unavailable');
+      proof = await this.status(predecessor.intent);
+      this.checkScope(scope);
+      this.checkTarget(intent);
+      this.checkActive(intent);
+      // Validate the actual frame before a draft is consumed or a one-shot claim is made.
+      threadAppendFrame(intent, proof);
+    }
+    if (beforeClaim && !await beforeClaim()) throw new Error('Draft changed before send');
+    this.checkScope(scope);
+    this.checkTarget(intent);
+    this.checkActive(intent);
+    return this.dispatch(entry, scope, proof, onClaimed);
   }
   private async dispatch(entry: ThreadIntentEntry, scope: string, proof?: ThreadReadStatus, onClaimed?: (entry: ThreadIntentEntry) => void) {
     this.checkScope(scope);
     this.checkTarget(entry.intent);
+    const frame = threadAppendFrame(entry.intent, proof);
     const claim = await this.deps.outbox.beginThreadDispatch(entry.intent.requestId, entry.intent.threadId);
     this.checkScope(scope);
     if (!claim) return { kind: 'existing' as const, entry };
@@ -67,7 +87,6 @@ export class ThreadSendCoordinator {
       this.checkScope(scope);
       throw error;
     }
-    const frame = threadAppendFrame(claim.intent, proof);
     let raw: unknown;
     try { raw = await this.deps.transport(frame, { requestId: claim.intent.requestId }); }
     catch (error) {

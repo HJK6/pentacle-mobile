@@ -15,6 +15,10 @@ import type { ThreadReadStatus } from '../../src/services/threadSendCoordinator'
 
 type Binding = Awaited<ReturnType<typeof createThreadSendBinding>>;
 type StampedShow = { show: ThreadShow; socketGeneration: number; scopeGeneration: number };
+const activeIntents = (entries: readonly ThreadIntentEntry[]) => {
+  const retired = new Set(entries.flatMap((entry) => entry.intent.retryOf ? [JSON.stringify([entry.intent.threadId, entry.intent.retryOf])] : []));
+  return entries.filter((entry) => !retired.has(JSON.stringify([entry.intent.threadId, entry.intent.requestId])));
+};
 const newId = () => `thread-${uuid.v4()}`;
 
 export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: string } = {}) {
@@ -90,9 +94,10 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
         setDrafts((old) => ({ ...old, [id]: updated?.threadDrafts[id] ?? '' }));
       }
     }
-    const pending = state.threadIntents.filter((entry) => entry.intent.threadId === id && entry.transportStarted && !entry.refusalCode && (!entry.state || entry.state === 'admitted' || entry.state === 'delivered' || entry.state === 'not_delivered'));
+    const pending = activeIntents(state.threadIntents).filter((entry) => entry.intent.threadId === id && entry.transportStarted && !entry.refusalCode && (!entry.state || entry.state === 'admitted' || entry.state === 'delivered' || entry.state === 'not_delivered'));
     for (const entry of pending) {
       if (!current.isCurrent() || bindingRef.current !== current || selectedRef.current !== id) return;
+      if (!activeIntents(current.snapshot()?.threadIntents ?? []).some((item) => item.intent.requestId === entry.intent.requestId && item.intent.threadId === id)) continue;
       const key = entry.intent.requestId;
       if (statusInFlight.current.has(key)) continue;
       statusInFlight.current.add(key);
@@ -160,16 +165,19 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
     busyRef.current = true; setBusy(true); setError('');
     void (async () => {
       if (resumed) {
-        const cleared = await current.consumeResumedDraft(resumed.intent.requestId, revision);
-        if (!cleared || !current.isCurrent() || bindingRef.current !== current) throw new Error('Draft changed before send');
-        if (draftRevisions.current[id] === revision && draftResumeIds.current[id] === resumed.intent.requestId) {
-          const snapshot = current.snapshot();
-          draftRevisions.current[id] = snapshot?.threadDraftRevisions?.[id] ?? newId(); delete draftResumeIds.current[id];
-          setDrafts((old) => ({ ...old, [id]: snapshot?.threadDrafts[id] ?? '' }));
-        }
         return current.coordinator.resumeUnstarted(resumed.intent, () => {
           updateIntents(current, id);
           if (sendToken.current === token) { busyRef.current = false; setBusy(false); }
+        }, async () => {
+          if (!current.isCurrent() || bindingRef.current !== current || selectedRef.current !== id || draftRevisions.current[id] !== revision || draftResumeIds.current[id] !== resumed.intent.requestId) return false;
+          const cleared = await current.consumeResumedDraft(resumed.intent.requestId, revision);
+          if (!cleared || !current.isCurrent() || bindingRef.current !== current || selectedRef.current !== id) return false;
+          if (draftRevisions.current[id] === revision && draftResumeIds.current[id] === resumed.intent.requestId) {
+            const snapshot = current.snapshot();
+            draftRevisions.current[id] = snapshot?.threadDraftRevisions?.[id] ?? newId(); delete draftResumeIds.current[id];
+            setDrafts((old) => ({ ...old, [id]: snapshot?.threadDrafts[id] ?? '' }));
+          }
+          return true;
         });
       }
       await current.setDraft(text, revision);
@@ -197,7 +205,7 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
   }, [updateIntents]);
   const checkStatus = useCallback((entry: ThreadIntentEntry) => {
     const current = bindingRef.current, id = selectedRef.current;
-    if (!current?.isCurrent() || !id || entry.intent.threadId !== id || statusInFlight.current.has(entry.intent.requestId)) return;
+    if (!current?.isCurrent() || !id || entry.intent.threadId !== id || statusInFlight.current.has(entry.intent.requestId) || !activeIntents(current.snapshot()?.threadIntents ?? []).some((item) => item.intent.threadId === id && item.intent.requestId === entry.intent.requestId)) return;
     statusInFlight.current.add(entry.intent.requestId);
     void current.coordinator.status(entry.intent).then((status) => {
       if (!current.isCurrent() || bindingRef.current !== current || selectedRef.current !== id) return;
@@ -208,7 +216,7 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
   }, [updateIntents]);
   const retry = useCallback((entry: ThreadIntentEntry) => {
     const current = bindingRef.current, id = selectedRef.current, proof = retryProofs[entry.intent.requestId];
-    if (!current?.isCurrent() || !id || !proof || proof.state !== 'not_delivered' || statusInFlight.current.has(entry.intent.requestId)) return;
+    if (!current?.isCurrent() || !id || !proof || proof.state !== 'not_delivered' || statusInFlight.current.has(entry.intent.requestId) || !activeIntents(current.snapshot()?.threadIntents ?? []).some((item) => item.intent.threadId === id && item.intent.requestId === entry.intent.requestId)) return;
     statusInFlight.current.add(entry.intent.requestId);
     setRetryProofs((old) => { const next = { ...old }; delete next[entry.intent.requestId]; return next; });
     void current.coordinator.retry(entry.intent, newId(), proof, () => updateIntents(current, id)).catch(() => { if (bindingRef.current === current) setError('Retry could not be confirmed'); }).finally(() => {
@@ -217,7 +225,7 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
   }, [retryProofs, updateIntents]);
   const resume = useCallback((entry: ThreadIntentEntry) => {
     const current = bindingRef.current, id = selectedRef.current;
-    if (!current?.isCurrent() || !id || entry.transportStarted || entry.refusalCode || statusInFlight.current.has(entry.intent.requestId)) return;
+    if (!current?.isCurrent() || !id || entry.transportStarted || entry.refusalCode || statusInFlight.current.has(entry.intent.requestId) || !activeIntents(current.snapshot()?.threadIntents ?? []).some((item) => item.intent.threadId === id && item.intent.requestId === entry.intent.requestId)) return;
     statusInFlight.current.add(entry.intent.requestId);
     const previousRevision = draftRevisions.current[id];
     const revision = newId();
@@ -250,6 +258,7 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
   return <View style={{ flex: 1 }}>
     {error ? <Text accessibilityRole="alert">{error}</Text> : null}
     <ThreadFixtureBrowser key={stamp} initialThreadId={initialThreadId} threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent} onSelection={select} onShow={onShow} onRefresh={refresh} drafts={drafts} onDraftChange={binding?.isCurrent() ? edit : undefined} intents={intents} onSend={send} sendEnabled={canSend} sendPending={busy} recovery={intents.map((entry, index) => {
+      if (!activeIntents(intents).includes(entry)) return null;
       const restored = draftResumeIds.current[selected ?? ''] === entry.intent.requestId;
       const title = restored ? 'Draft restored' : threadIntentStatus(entry);
       const detail = restored ? 'Unsent' : threadIntentDetail(entry, overviews.find((item) => item.thread_id === selected)?.title ?? 'Thread');

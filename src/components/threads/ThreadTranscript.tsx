@@ -34,7 +34,8 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, chrome, inten
       };
     }) : messages;
     const presentInputs = new Set(timeline.filter((row) => row.kind === 'input' && row.requestId).map((row) => row.requestId));
-    const local = intents.filter((entry) => entry.transportStarted && !presentInputs.has(entry.intent.requestId)).map((entry) => ({
+    const retired = new Set(intents.flatMap((entry) => entry.intent.retryOf ? [entry.intent.retryOf] : []));
+    const local = intents.filter((entry) => entry.transportStarted && !entry.refusalCode && !retired.has(entry.intent.requestId) && (!entry.state || entry.state === 'admitted' || entry.state === 'delivered') && !presentInputs.has(entry.intent.requestId)).map((entry) => ({
       id: `local-thread-intent-${entry.intent.requestId}`, text: entry.intent.input, kind: 'input' as const,
       author: 'You', requestId: entry.intent.requestId, localIntent: true,
     }));

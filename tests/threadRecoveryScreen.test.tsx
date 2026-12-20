@@ -125,7 +125,7 @@ test('Resume restores an unstarted draft without transport; explicit Send uses t
   await waitFor(() => expect(screen.getByLabelText('draft').props.children).toBe('First message'));
   expect(mockSend).not.toHaveBeenCalled(); expect(mockResume).not.toHaveBeenCalled();
   fireEvent.press(screen.getByLabelText('send'));
-  await waitFor(() => expect(mockResume).toHaveBeenCalledWith(mockEntries[0].intent, expect.any(Function)));
+  await waitFor(() => expect(mockResume).toHaveBeenCalledWith(mockEntries[0].intent, expect.any(Function), expect.any(Function)));
   expect(mockSend).not.toHaveBeenCalled();
 });
 
@@ -211,4 +211,30 @@ test('a refreshed closed target disables the send affordance immediately', async
   await act(async () => { mockChildProps.onShow(mockId, { ...mockWire.show, state: 'closed' }); await Promise.resolve(); });
   expect(mockChildProps.sendEnabled).toBe(false);
   expect(mockSend).not.toHaveBeenCalled();
+});
+
+test('a retry predecessor has no recovery actions or routine polls once its successor exists', async () => {
+  const predecessor = entry({ state: 'not_delivered', dispatchId: 'dispatch-a' });
+  const successor = entry({ id: 'thread-intent-successor', transportStarted: true, state: 'answered', dispatchId: 'dispatch-b', intent: { ...predecessor.intent, requestId: 'successor', retryOf: 'original' } });
+  mockEntries = [predecessor, successor];
+  mockStatus.mockImplementation(async (intent: any) => ({ state: 'not_delivered', threadId: mockId, originalRequestId: intent.requestId, readRequestId: 'read-a', dispatchId: 'dispatch-a' }));
+  await open();
+  await act(async () => { mockChildProps.onRefresh(mockId); await Promise.resolve(); });
+  expect(mockStatus).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText('Retry message 1')).toBeNull();
+  expect(screen.queryByLabelText('Check delivery status for message 1')).toBeNull();
+});
+
+test('only the active end of a multi-step retry chain is reconciled', async () => {
+  const first = entry({ state: 'not_delivered', dispatchId: 'dispatch-a' });
+  const second = entry({ id: 'thread-intent-second', state: 'not_delivered', dispatchId: 'dispatch-b', intent: { ...first.intent, requestId: 'second', retryOf: 'original' } });
+  const third = entry({ id: 'thread-intent-third', state: 'admitted', dispatchId: 'dispatch-c', intent: { ...first.intent, requestId: 'third', retryOf: 'second' } });
+  mockEntries = [first, second, third];
+  mockStatus.mockImplementation(async (intent: any) => ({ state: 'admitted', threadId: mockId, originalRequestId: intent.requestId, readRequestId: 'read-c', dispatchId: 'dispatch-c' }));
+  await open();
+  await waitFor(() => expect(mockStatus).toHaveBeenCalledTimes(1));
+  expect(mockStatus).toHaveBeenCalledWith(third.intent);
+  expect(screen.queryByLabelText('Retry message 1')).toBeNull();
+  expect(screen.queryByLabelText('Retry message 2')).toBeNull();
+  expect(screen.getByLabelText('Check delivery status for message 3')).toBeTruthy();
 });

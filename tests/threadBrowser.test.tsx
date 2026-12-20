@@ -193,3 +193,15 @@ test('a local pending turn does not make an absent authoritative input eligible 
   expect(screen.getByText('Unmatched reply')).toBeTruthy();
   expect(screen.queryByText('Reply to message 1')).toBeNull();
 });
+
+test('a settled older input appears only when its source page loads', () => {
+  const old = { ...sourceRow('old-input', 'direct_message', 'direct_message', 'Older settled message', true, false), request_id: 'old-request' };
+  const newer = sourceRow('new-input', 'direct_message', 'direct_message', 'Newer message', true, false);
+  const cursor = ['2026-01-01T00:00:00Z', 'new-input', 'direct_message', 'fixture:source'] as const;
+  const intent = { kind: 'thread_intent' as const, id: 'thread-intent-old', scopeHash: 'fixture', createdAt: 1, transportStarted: true, state: 'answered' as const, dispatchId: 'dispatch-old', intent: { threadId: 'thread-a', requestId: 'old-request', input: 'Older settled message', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } } };
+  const view = render(<ThreadBrowser threads={[{ ...threads[0], pages: [page([newer], cursor)] }]} intents={[intent]} />);
+  fireEvent.press(screen.getByLabelText('Open Garden notes'));
+  expect(screen.queryByText('Older settled message')).toBeNull();
+  view.rerender(<ThreadBrowser threads={[{ ...threads[0], pages: [page([newer], cursor), page([old])] }]} intents={[intent]} />);
+  expect(screen.getAllByText('Older settled message')).toHaveLength(1);
+});
