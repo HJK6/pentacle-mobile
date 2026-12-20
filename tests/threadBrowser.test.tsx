@@ -62,3 +62,19 @@ test('thread lifecycle events remain system events in the transcript', () => {
   expect(screen.getByLabelText('SYSTEM: Thread event').props.children).toBe('Thread renamed');
   expect(screen.queryByLabelText('ASSIST: Assistant')).toBeNull();
 });
+
+test('delivery remains activity and missing source takes precedence over preview labels', () => {
+  const fixture: ThreadView[] = [{ ...threads[0], pages: [{ entries: [
+    { id: 'delivery', kind: 'delivery', entryKind: 'delivery', happenedAt: '2026-01-01T00:00:03Z', text: 'Delivery pending', fullText: false, sourceMissing: false },
+    { id: 'input', kind: 'operator_message', entryKind: 'operator_message', happenedAt: '2026-01-01T00:00:02Z', text: 'Input preview', fullText: false, sourceMissing: false },
+    { id: 'publication', kind: 'publication', entryKind: 'publication', happenedAt: '2026-01-01T00:00:01Z', text: 'Publication preview', fullText: false, sourceMissing: false },
+    { id: 'missing', kind: 'publication', entryKind: 'publication', happenedAt: '2026-01-01T00:00:00Z', text: 'Unavailable', fullText: false, sourceMissing: true },
+  ], nextKey: null }] }];
+  render(<ThreadBrowser threads={fixture} />);
+  fireEvent.press(screen.getByLabelText('Open Garden notes'));
+  expect(screen.getByText('Delivery pending').props.accessibilityLabel).toBe('SYSTEM: Thread event');
+  expect(screen.getByText('Input preview').props.accessibilityLabel).toBe('USER: You');
+  expect(screen.getByText('Publication preview').props.accessibilityLabel).toBe('ASSIST: Assistant');
+  expect(screen.getAllByText('Preview')).toHaveLength(2);
+  expect(screen.getAllByText('Source unavailable')).toHaveLength(1);
+});
