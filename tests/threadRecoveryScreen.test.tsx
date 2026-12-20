@@ -1,0 +1,166 @@
+import React from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+const mockWire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
+const mockId = mockWire.show.thread_id;
+let mockListeners = new Set<() => void>();
+let mockChildProps: any;
+let mockEntries: any[] = [];
+let mockShow = mockWire.show;
+let mockDraft = 'First message';
+let mockRevision = 'draft-revision-1';
+const mockSend = jest.fn();
+const mockStatus = jest.fn();
+const mockResume = jest.fn();
+const mockClearDraft = jest.fn(async (revision: string) => {
+  if (revision !== mockRevision) return false;
+  mockDraft = ''; mockRevision = 'cleared-revision'; return true;
+});
+const mockBinding = {
+  isCurrent: () => true,
+  snapshot: () => ({ threadDrafts: { [mockId]: mockDraft }, threadDraftRevisions: { [mockId]: mockRevision }, threadIntents: mockEntries }),
+  setDraft: jest.fn(async (text: string, revision: string) => { mockDraft = text; mockRevision = revision; }),
+  clearDraftIfRevision: mockClearDraft,
+  coordinator: { send: mockSend, status: mockStatus, retry: jest.fn(), resumeUnstarted: mockResume },
+  subscribe: () => () => {},
+};
+const mockTransport = { ready: true, socketGeneration: 1, scopeGeneration: 1, credentialId: 'fixture', serverIdentity: 'ws://fixture', authNeeded: false, inventoryFresh: true, origins: [] };
+let mockCounter = 0;
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => `fixture-${++mockCounter}` } }));
+jest.mock('../src/services/pentacleStream', () => ({
+  voiceTransportSnapshot: () => mockTransport,
+  subscribeVoiceTransport: (fn: () => void) => { mockListeners.add(fn); return () => mockListeners.delete(fn); },
+  usePentacleStreamSelectorWhen: () => null, useThreadLaneInventoryCurrent: () => false,
+  readThreadLedger: async () => mockWire.list,
+  createThreadSendBinding: async () => mockBinding,
+}));
+jest.mock('../src/components/threads/ThreadFixtureBrowser', () => ({
+  ThreadFixtureBrowser: (props: any) => {
+    mockChildProps = props;
+    const React = require('react'); const { Text, Pressable, View } = require('react-native');
+    return React.createElement(View, null,
+      React.createElement(Text, { accessibilityLabel: 'draft' }, props.drafts[mockId] ?? ''),
+      React.createElement(Text, { accessibilityLabel: 'turns' }, JSON.stringify(props.intents ?? [])),
+      React.createElement(Pressable, { accessibilityLabel: 'select', onPress: () => props.onSelection(mockId) }),
+      React.createElement(Pressable, { accessibilityLabel: 'show', onPress: () => props.onShow(mockId, mockShow) }),
+      React.createElement(Pressable, { accessibilityLabel: 'edit', onPress: () => props.onDraftChange(mockId, 'Independent message') }),
+      React.createElement(Pressable, { accessibilityLabel: 'send', accessibilityState: { disabled: !props.sendEnabled || props.sendPending }, disabled: !props.sendEnabled || props.sendPending, onPress: () => props.onSend(mockId, props.drafts[mockId] ?? '') }));
+  },
+}));
+import ThreadsScreen from '../app/(tabs)/threads';
+const entry = (overrides: Record<string, unknown> = {}) => ({ kind: 'thread_intent', id: 'thread-intent-original', scopeHash: 'fixture-scope', createdAt: 1, transportStarted: true, intent: { threadId: mockId, requestId: 'original', input: 'First message', expectedLead: mockWire.show.append_target, draftRevision: 'draft-revision-1' }, ...overrides });
+async function open() {
+  render(<ThreadsScreen />);
+  await waitFor(() => expect(mockChildProps?.threads.length).toBe(2));
+  fireEvent.press(screen.getByLabelText('select'));
+  fireEvent.press(screen.getByLabelText('show'));
+  await waitFor(() => expect(screen.getByLabelText('draft').props.children).toBe(mockDraft));
+}
+beforeEach(() => { mockListeners = new Set(); mockEntries = []; mockShow = mockWire.show; mockDraft = 'First message'; mockRevision = 'draft-revision-1'; mockCounter = 0; mockSend.mockReset(); mockStatus.mockReset(); mockResume.mockReset(); mockClearDraft.mockClear(); mockChildProps = null; });
+
+test('a definitive stale-lead refusal does not block a separate new message', async () => {
+  mockSend.mockImplementationOnce(async (intent: any) => { mockEntries = [entry({ intent, refusalCode: 'thread_public_append_stale_lead' })]; throw Object.assign(new Error('refused'), { code: 'thread_public_append_stale_lead', definitive: true }); });
+  await open(); fireEvent.press(screen.getByLabelText('send'));
+  await waitFor(() => expect(mockSend).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.getByText('Message was not sent')).toBeTruthy());
+  await act(async () => { fireEvent.press(screen.getByLabelText('edit')); await Promise.resolve(); });
+  expect(screen.getByLabelText('send').props.accessibilityState.disabled).toBe(false);
+});
+
+test('recovery consumes only the submitted draft revision after admission', async () => {
+  mockEntries = [entry()];
+  mockStatus.mockImplementation(async () => { mockEntries = [entry({ state: 'answered', dispatchId: 'dispatch-a' })]; return { state: 'answered', threadId: mockId, originalRequestId: 'original', readRequestId: 'lookup', dispatchId: 'dispatch-a' }; });
+  await open();
+  await waitFor(() => expect(mockClearDraft).toHaveBeenCalledWith('draft-revision-1'));
+  expect(screen.getByLabelText('draft').props.children).toBe('');
+});
+
+test('refresh reconciles each unfinished turn and exposes per-request state', async () => {
+  mockEntries = [entry({ state: 'admitted', dispatchId: 'dispatch-a' }), entry({ id: 'thread-intent-second', intent: { ...entry().intent, requestId: 'second', input: 'Second message', draftRevision: 'draft-revision-2' }, state: 'delivered', dispatchId: 'dispatch-b' })];
+  mockStatus.mockImplementation(async (intent: any) => ({ state: 'delivered', threadId: mockId, originalRequestId: intent.requestId, readRequestId: 'lookup', dispatchId: intent.requestId === 'original' ? 'dispatch-a' : 'dispatch-b' }));
+  await open();
+  await waitFor(() => expect(mockStatus).toHaveBeenCalledTimes(2));
+  mockStatus.mockClear();
+  expect(mockChildProps.intents).toHaveLength(2);
+  expect(typeof mockChildProps.onRefresh).toBe('function');
+  await mockChildProps.onRefresh(mockId);
+  await waitFor(() => expect(mockStatus).toHaveBeenCalledTimes(2));
+});
+
+test('an identical newer draft remains after the original turn is reconciled', async () => {
+  mockEntries = [entry()]; mockRevision = 'draft-revision-newer';
+  mockStatus.mockImplementation(async () => { mockEntries = [entry({ state: 'answered', dispatchId: 'dispatch-a' })]; return { state: 'answered', threadId: mockId, originalRequestId: 'original', readRequestId: 'lookup', dispatchId: 'dispatch-a' }; });
+  await open();
+  await waitFor(() => expect(mockStatus).toHaveBeenCalledTimes(1));
+  expect(mockClearDraft).toHaveBeenCalledWith('draft-revision-1');
+  expect(screen.getByLabelText('draft').props.children).toBe('First message');
+  expect(screen.getByLabelText('send').props.accessibilityState.disabled).toBe(false);
+});
+
+
+test('an uncertain submitted turn stays visible while a new draft can be sent independently', async () => {
+  mockEntries = [entry()];
+  mockStatus.mockResolvedValue({ state: 'unknown', threadId: mockId, originalRequestId: 'original', readRequestId: 'lookup', dispatchId: null });
+  await open();
+  await waitFor(() => expect(mockStatus).toHaveBeenCalled());
+  expect(screen.getByText('Message 1 · Delivery unresolved')).toBeTruthy();
+  await act(async () => { fireEvent.press(screen.getByLabelText('edit')); await Promise.resolve(); });
+  await waitFor(() => expect(screen.getByLabelText('send').props.accessibilityState.disabled).toBe(false));
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+
+test('a saved unstarted intent is shown and resumes only after an explicit action', async () => {
+  mockEntries = [entry({ transportStarted: false })];
+  mockResume.mockResolvedValue({ kind: 'admitted' });
+  await open();
+  await waitFor(() => expect(screen.getByLabelText('Resume message 1')).toBeTruthy());
+  expect(mockSend).not.toHaveBeenCalled();
+  expect(mockResume).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByLabelText('Resume message 1'));
+  await waitFor(() => expect(mockResume).toHaveBeenCalledWith(mockEntries[0].intent, expect.any(Function)));
+});
+
+
+test('refresh distinguishes two independently failed turns and does not silently retry', async () => {
+  const first = entry({ state: 'admitted', dispatchId: 'dispatch-a' });
+  const second = entry({ id: 'thread-intent-second', intent: { ...entry().intent, requestId: 'second', input: 'Second', draftRevision: 'draft-revision-2' }, state: 'delivered', dispatchId: 'dispatch-b' });
+  mockEntries = [first, second];
+  let phase = 'waiting';
+  mockStatus.mockImplementation(async (intent: any) => {
+    const result = phase === 'waiting' ? (intent.requestId === 'original' ? 'admitted' : 'delivered') : (intent.requestId === 'original' ? 'not_delivered' : 'failed_after_delivery');
+    const dispatchId = intent.requestId === 'original' ? 'dispatch-a' : 'dispatch-b';
+    mockEntries = mockEntries.map((item) => item.intent.requestId === intent.requestId ? { ...item, state: result, dispatchId } : item);
+    return { state: result, threadId: mockId, originalRequestId: intent.requestId, readRequestId: `lookup-${intent.requestId}`, dispatchId };
+  });
+  await open(); await waitFor(() => expect(mockStatus).toHaveBeenCalledTimes(2));
+  phase = 'failed';
+  await act(async () => { mockChildProps.onRefresh(mockId); await Promise.resolve(); await Promise.resolve(); });
+  await waitFor(() => expect(screen.getByText('Message 1 · Not delivered')).toBeTruthy());
+  expect(screen.getByText('Message 2 · Delivery failed after sending')).toBeTruthy();
+  expect(mockSend).not.toHaveBeenCalled(); expect(mockResume).not.toHaveBeenCalled();
+});
+
+test('a not-delivered turn cannot retry against a replacement lead', async () => {
+  mockShow = { ...mockWire.show, append_target: { ...mockWire.show.append_target, generation: 'replacement-generation' } };
+  mockEntries = [entry({ state: 'not_delivered', dispatchId: 'dispatch-a' })];
+  mockStatus.mockResolvedValue({ state: 'not_delivered', threadId: mockId, originalRequestId: 'original', readRequestId: 'lookup', dispatchId: 'dispatch-a' });
+  await open();
+  fireEvent.press(screen.getByLabelText('Check delivery status for message 1'));
+  await waitFor(() => expect(screen.getByLabelText('Retry message 1')).toBeTruthy());
+  expect(screen.getByLabelText('Retry message 1').props.accessibilityState.disabled).toBe(true);
+});
+
+test('the composer stays disabled until submitted draft recovery completes', async () => {
+  mockEntries = [entry()];
+  let release!: (cleared: boolean) => void;
+  mockClearDraft.mockImplementationOnce(() => new Promise<boolean>((resolve) => { release = resolve; }));
+  mockStatus.mockResolvedValue({ state: 'unknown', threadId: mockId, originalRequestId: 'original', readRequestId: 'lookup', dispatchId: null });
+  render(<ThreadsScreen />);
+  await waitFor(() => expect(mockChildProps?.threads.length).toBe(2));
+  fireEvent.press(screen.getByLabelText('select')); fireEvent.press(screen.getByLabelText('show'));
+  await waitFor(() => expect(mockClearDraft).toHaveBeenCalled());
+  expect(mockChildProps.onDraftChange).toBeUndefined();
+  await act(async () => { release(false); await Promise.resolve(); });
+  await waitFor(() => expect(typeof mockChildProps.onDraftChange).toBe('function'));
+});

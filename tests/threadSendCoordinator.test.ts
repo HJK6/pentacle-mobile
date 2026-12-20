@@ -135,3 +135,17 @@ test('a not-delivered append response retains the request for fenced retry', asy
   await expect(h.engine.send(intent)).resolves.toMatchObject({ kind: 'not_delivered' });
   expect(h.outbox.recordThreadDelivery).toHaveBeenCalledWith('send-a', 'thread-a', 'not_delivered', 'route-a');
 });
+
+test('an unstarted original intent resumes only on explicit action and keeps its ID and lead', async () => {
+  const h = harness();
+  expect(h.transport).not.toHaveBeenCalled();
+  await h.engine.resumeUnstarted(intent);
+  expect(h.transport).toHaveBeenCalledTimes(1);
+  expect(h.transport).toHaveBeenCalledWith(expect.objectContaining({ type: 'thread_ledger.thread.append.v1', request_id: intent.requestId, thread_id: intent.threadId, expected_lead: intent.expectedLead, input: intent.input }), { requestId: intent.requestId });
+});
+
+test('an unstarted intent is not retargeted when its original lead is unavailable', async () => {
+  const h = harness(); h.target.mockReturnValue(false);
+  await expect(h.engine.resumeUnstarted(intent)).rejects.toThrow('Thread destination unavailable');
+  expect(h.transport).not.toHaveBeenCalled();
+});

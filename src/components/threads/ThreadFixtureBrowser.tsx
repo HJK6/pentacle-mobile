@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ThreadBrowser, type ThreadView } from './ThreadBrowser';
 import { decodeThreadShow, decodeThreadTimeline, type ThreadShow, type ThreadTimeline, type ThreadOverview } from '../../services/threadLedger';
 import { threadLaneLabel } from '../../services/threadViewModels';
+import type { ThreadIntentEntry } from '../../services/outboxStore';
 
 /** Injected fixture reads only; this component does not own a transport or credentials. */
 export type FixtureThreadReader = {
@@ -11,7 +12,7 @@ export type FixtureThreadReader = {
 
 type ReadState = { threadId: string; reader: FixtureThreadReader; show: ThreadShow | null; pages: ThreadTimeline[]; unavailable: boolean } | null;
 
-export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onSend, sendEnabled, sendPending, initialThreadId }: { threads: readonly ThreadView[]; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: { lanes: readonly { lane_id: string; title: string }[] } | null; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onSend?: (id: string, text: string) => void; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string }) {
+export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onSend, sendEnabled, sendPending, initialThreadId, intents, onRefresh }: { threads: readonly ThreadView[]; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: { lanes: readonly { lane_id: string; title: string }[] } | null; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onSend?: (id: string, text: string) => void; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string; intents?: readonly ThreadIntentEntry[]; onRefresh?: (id: string) => void }) {
   const [current, setCurrent] = useState<ReadState>(null);
   const epoch = useRef(0);
   const active = useRef<ReadState>(null);
@@ -114,6 +115,7 @@ export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, o
           const samePages = JSON.stringify(latest.pages) === JSON.stringify(pages);
           if (changed || !samePages || latest.unavailable) setRead({ ...latest, show, pages: samePages ? latest.pages : pages, unavailable: false });
           if (changed) onShow?.(id, show);
+          onRefresh?.(id);
         } catch {
           if (version === epoch.current && currentReader.current === reader) {
             setRead({ threadId: id, reader, show: null, pages: [], unavailable: true });
@@ -124,7 +126,7 @@ export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, o
       })();
     }, 15_000);
     return () => clearInterval(timer);
-  }, [current?.threadId, current?.reader, reader, setRead, onShow, onReadFailure]);
+  }, [current?.threadId, current?.reader, reader, setRead, onShow, onReadFailure, onRefresh]);
   const selected = current?.reader === reader ? current : null;
   const projected = threads.map((thread) => {
     const show = selected?.threadId === thread.id ? selected.show : null;
@@ -138,5 +140,5 @@ export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, o
     messages: [],
     pages: selected?.threadId === thread.id ? selected.pages : undefined,
   }; });
-  return <ThreadBrowser threads={projected} selectedThreadId={selected?.threadId ?? null} onSelectThread={select} onLoadEarlier={loadEarlier} drafts={drafts} onDraftChange={onDraftChange} onSend={onSend} sendEnabled={sendEnabled} sendPending={sendPending} />;
+  return <ThreadBrowser threads={projected} selectedThreadId={selected?.threadId ?? null} onSelectThread={select} onLoadEarlier={loadEarlier} drafts={drafts} onDraftChange={onDraftChange} onSend={onSend} intents={intents} sendEnabled={sendEnabled} sendPending={sendPending} />;
 }

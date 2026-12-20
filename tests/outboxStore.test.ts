@@ -448,3 +448,58 @@ test('racing different dispatch IDs pin only the first confirmed route', async (
   await reopened.setScope(scope);
   expect(reopened.snapshot().threadIntents[0]).toMatchObject({ state: 'admitted', dispatchId: 'route-a' });
 });
+
+test('submitted draft revisions survive restart and never clear a newer identical edit', async () => {
+  const f = disk(), store = new OutboxStore(f.io);
+  await store.setScope(scope);
+  await store.setThreadDraft('thread-a', 'Same text', 'revision-a');
+  await store.prepareThreadIntent({ threadId: 'thread-a', requestId: 'intent-revision', input: 'Same text', draftRevision: 'revision-a', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } });
+  await store.setThreadDraft('thread-a', 'Same text', 'revision-b');
+  expect(await store.clearThreadDraftIfRevision('thread-a', 'revision-a')).toBe(false);
+  const reopened = new OutboxStore(f.io); await reopened.setScope(scope);
+  expect(reopened.snapshot().threadDrafts['thread-a']).toBe('Same text');
+  expect(reopened.snapshot().threadDraftRevisions['thread-a']).toBe('revision-b');
+  expect(reopened.snapshot().threadIntents[0].intent.draftRevision).toBe('revision-a');
+});
+
+test('correlated pre-admission refusal is durable and never becomes a delivery receipt', async () => {
+  const f = disk(), store = new OutboxStore(f.io); await store.setScope(scope);
+  const intent = { threadId: 'thread-a', requestId: 'refused-a', input: 'Original', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
+  await store.prepareThreadIntent(intent); await store.beginThreadDispatch(intent.requestId, intent.threadId);
+  await store.recordThreadRefusal(intent.requestId, intent.threadId, 'thread_public_append_stale_lead');
+  await expect(store.recordThreadDelivery(intent.requestId, intent.threadId, 'admitted', 'dispatch-a')).rejects.toThrow();
+  const reopened = new OutboxStore(f.io); await reopened.setScope(scope);
+  expect(reopened.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_public_append_stale_lead', intent });
+  expect(await reopened.beginThreadDispatch(intent.requestId, intent.threadId)).toBeNull();
+});
+
+test('a final recorded before the admission receipt is never regressed by the later receipt', async () => {
+  const f = disk(), store = new OutboxStore(f.io); await store.setScope(scope);
+  const intent = { threadId: 'thread-a', requestId: 'final-first', input: 'Original', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
+  await store.prepareThreadIntent(intent); await store.beginThreadDispatch(intent.requestId, intent.threadId);
+  await store.recordThreadDelivery(intent.requestId, intent.threadId, 'answered', 'dispatch-a');
+  const receipt = await store.recordThreadDelivery(intent.requestId, intent.threadId, 'admitted', 'dispatch-a');
+  expect(receipt.state).toBe('answered');
+  expect(store.snapshot().threadIntents[0].state).toBe('answered');
+});
+
+test('a newer edit racing an in-flight revision clear remains durable', async () => {
+  const f = disk(), store = new OutboxStore(f.io); await store.setScope(scope);
+  await store.setThreadDraft('thread-a', 'Original', 'revision-a');
+  const write = f.io.write;
+  let release!: () => void, entered!: () => void;
+  const held = new Promise<void>((resolve) => { entered = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let first = true;
+  f.io.write = async (path, value) => {
+    if (first && path.endsWith('/manifest.tmp.json') && JSON.parse(value).revision === 'cleared-revision-a') { first = false; entered(); await gate; }
+    await write(path, value);
+  };
+  const clearing = store.clearThreadDraftIfRevision('thread-a', 'revision-a');
+  await held;
+  const editing = store.setThreadDraft('thread-a', 'Original', 'revision-b');
+  release(); await Promise.all([clearing, editing]);
+  const reopened = new OutboxStore(f.io); await reopened.setScope(scope);
+  expect(reopened.snapshot().threadDrafts['thread-a']).toBe('Original');
+  expect(reopened.snapshot().threadDraftRevisions['thread-a']).toBe('revision-b');
+});

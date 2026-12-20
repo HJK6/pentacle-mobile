@@ -8,6 +8,8 @@ jest.mock('../src/services/outboxStore', () => ({
     subscribe: () => () => {},
     prepareThreadIntent: async (intent: any) => { mockIntent = { kind: 'thread_intent', id: 'thread-intent-' + intent.requestId, scopeHash: mockScope, createdAt: 1, intent }; return mockIntent; },
     beginThreadDispatch: async () => { mockIntent = { ...mockIntent, transportStarted: true }; return mockIntent; },
+    clearThreadDraftIfRevision: async () => true,
+    recordThreadRefusal: async (_id: string, _thread: string, refusalCode: string) => { mockIntent = { ...mockIntent, refusalCode }; return mockIntent; },
     recordThreadDelivery: async (_id: string, _thread: string, state: string, dispatchId: string | null) => { if (state !== 'unknown') mockIntent = { ...mockIntent, state, dispatchId }; return mockIntent; },
   },
 }));
@@ -53,9 +55,12 @@ test('bound append persists before its exact socket frame and accepts only its c
   const target = { show: mockWire.show, socketGeneration: origin.socketGeneration, scopeGeneration: origin.scopeGeneration };
   const binding = await stream.createThreadSendBinding(() => target, mockWire.show.thread_id);
   const intent = { threadId: mockWire.show.thread_id, requestId: 'append-fixture', input: 'One line\n  two', expectedLead: mockWire.show.append_target };
-  const pending = binding.coordinator.send(intent);
+  const transition = jest.fn();
+  const pending = binding.coordinator.send(intent, transition);
   for (let i = 0; i < 30 && !socket.sent.some((frame) => frame.type === 'thread_ledger.thread.append.v1'); i++) await Promise.resolve();
   expect(mockIntent.transportStarted).toBe(true);
+  expect(transition).toHaveBeenCalledTimes(2);
+  expect(transition.mock.calls[1][0]).toMatchObject({ transportStarted: true });
   expect(socket.sent.at(-1)).toMatchObject({ type: 'thread_ledger.thread.append.v1', thread_id: intent.threadId, request_id: intent.requestId, input: intent.input, expected_lead: intent.expectedLead });
   socket.message({ ...mockWire.append, thread_id: intent.threadId, request_id: intent.requestId });
   await expect(pending).resolves.toMatchObject({ kind: 'admitted' });
@@ -101,5 +106,35 @@ test('after a lost append receipt, reconnect queries the original ID without dis
   replacement.message({ type: 'thread_ledger.thread.append.status.ok', thread_id: original.threadId, request_id: frame.request_id, original_request_id: original.requestId, state: 'unknown' });
   await expect(pending).resolves.toMatchObject({ state: 'unknown', originalRequestId: 'original-send' });
   expect(replacement.sent.some((item) => item.type === 'thread_ledger.thread.append.v1')).toBe(false);
+  unsubscribe();
+});
+
+test('only the exact correlated stale-lead error records definitive non-admission', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  const origin = stream.voiceTransportSnapshot();
+  const target = { show: mockWire.show, socketGeneration: origin.socketGeneration, scopeGeneration: origin.scopeGeneration };
+  const binding = await stream.createThreadSendBinding(() => target, mockWire.show.thread_id);
+  const intent = { threadId: mockWire.show.thread_id, requestId: 'stale-request', input: 'Original', expectedLead: mockWire.show.append_target };
+  const pending = binding.coordinator.send(intent);
+  for (let i = 0; i < 30 && !socket.sent.some((frame) => frame.type === 'thread_ledger.thread.append.v1'); i++) await Promise.resolve();
+  socket.message({ type: 'thread_ledger.thread.append.status.error', request_id: intent.requestId, error_code: 'thread_public_append_stale_lead' });
+  expect(mockIntent.refusalCode).toBeUndefined();
+  socket.message({ type: 'thread_ledger.thread.append.v1.error', request_id: intent.requestId, error_code: 'thread_public_append_stale_lead', error: 'Thread input is no longer eligible' });
+  await expect(pending).rejects.toMatchObject({ code: 'thread_public_append_stale_lead', definitive: true });
+  expect(mockIntent.refusalCode).toBe('thread_public_append_stale_lead');
+  unsubscribe();
+});
+
+test('an ambiguous internal error does not become a definitive refusal', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  const origin = stream.voiceTransportSnapshot();
+  const target = { show: mockWire.show, socketGeneration: origin.socketGeneration, scopeGeneration: origin.scopeGeneration };
+  const binding = await stream.createThreadSendBinding(() => target, mockWire.show.thread_id);
+  const intent = { threadId: mockWire.show.thread_id, requestId: 'ambiguous-request', input: 'Original', expectedLead: mockWire.show.append_target };
+  const pending = binding.coordinator.send(intent);
+  for (let i = 0; i < 30 && !socket.sent.some((frame) => frame.type === 'thread_ledger.thread.append.v1'); i++) await Promise.resolve();
+  socket.message({ type: 'thread_ledger.thread.append.v1.error', request_id: intent.requestId, error_code: 'internal_error' });
+  await expect(pending).rejects.toMatchObject({ code: 'internal_error', definitive: false });
+  expect(mockIntent.refusalCode).toBeUndefined();
   unsubscribe();
 });

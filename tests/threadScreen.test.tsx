@@ -12,7 +12,8 @@ const mockRetry = jest.fn();
 let mockBindingCurrent = true;
 const mockBinding = {
   isCurrent: () => mockBindingCurrent,
-  snapshot: () => ({ threadDrafts: { [mockWire.show.thread_id]: 'Draft text' }, threadIntents: [] }),
+  snapshot: () => ({ threadDrafts: { [mockWire.show.thread_id]: 'Draft text' }, threadDraftRevisions: { [mockWire.show.thread_id]: 'draft-fixture' }, threadIntents: [] }),
+  clearDraftIfRevision: jest.fn(async () => false),
   setDraft: mockSetDraft,
   coordinator: { send: mockSend, status: mockStatus, retry: mockRetry },
   subscribe: () => () => {},
@@ -61,9 +62,9 @@ test('explicit send uses the shown original thread and durable binding', async (
   fireEvent.press(screen.getByLabelText('select'));
   fireEvent.press(screen.getByLabelText('show'));
   await waitFor(() => expect(screen.getByLabelText('draft').props.children).toBe('Draft text'));
-  fireEvent.press(screen.getByLabelText('edit'));
+  await act(async () => { fireEvent.press(screen.getByLabelText('edit')); await Promise.resolve(); });
   fireEvent.press(screen.getByLabelText('send'));
-  await waitFor(() => expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ threadId: mockWire.show.thread_id, input: 'New text', requestId: 'thread-fixture-uuid', expectedLead: mockWire.show.append_target })));
+  await waitFor(() => expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ threadId: mockWire.show.thread_id, input: 'New text', requestId: 'thread-fixture-uuid', expectedLead: mockWire.show.append_target }), expect.any(Function)));
 });
 
 test('disconnect hides the selected view and an old reader refuses a new socket', async () => {

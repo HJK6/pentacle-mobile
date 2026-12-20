@@ -4184,8 +4184,11 @@ function handleMessageInner(raw: string) {
       const expected = pending.requestPrefix.slice('thread-rpc:'.length);
       if (message.type === `${expected}.ok` || message.type === `${expected}.error`) {
         settlePendingRequest(message.request_id);
-        if (message.type.endsWith('.error')) pending.reject(new Error('Thread read unavailable'));
-        else pending.resolve(message);
+        if (message.type.endsWith('.error')) {
+          const code = typeof message.error_code === 'string' ? message.error_code : 'thread_request_failed';
+          const definitive = expected === 'thread_ledger.thread.append.v1' && code === 'thread_public_append_stale_lead';
+          pending.reject(Object.assign(new Error('Thread request unavailable'), { code, definitive }));
+        } else pending.resolve(message);
       }
       return;
     }
@@ -5884,7 +5887,8 @@ export async function createThreadSendBinding(currentShow: () => { show: ThreadS
     },
   });
   return { coordinator, isCurrent: () => isCurrent(scope), snapshot: () => isCurrent(scope) ? outboxStore.snapshot() : null,
-    setDraft: async (text: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); await outboxStore.setThreadDraft(originalThreadId, text); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); },
+    setDraft: async (text: string, revision?: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); await outboxStore.setThreadDraft(originalThreadId, text, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); },
+    clearDraftIfRevision: async (revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(originalThreadId, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },
     subscribe: outboxStore.subscribe };
 }
 

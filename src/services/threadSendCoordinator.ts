@@ -29,29 +29,55 @@ export class ThreadSendCoordinator {
   }
   private savedIntent(intent: ThreadOutboxIntent): ThreadIntentEntry {
     const entry = this.deps.outbox.snapshot().threadIntents.find((item) => item.intent.requestId === intent.requestId && item.intent.threadId === intent.threadId);
-    if (!entry || entry.intent.input !== intent.input || entry.intent.expectedLead.stream_id !== intent.expectedLead.stream_id || entry.intent.expectedLead.generation !== intent.expectedLead.generation || entry.intent.retryOf !== intent.retryOf) throw new Error('Thread intent not found');
+    if (!entry || entry.intent.input !== intent.input || entry.intent.expectedLead.stream_id !== intent.expectedLead.stream_id || entry.intent.expectedLead.generation !== intent.expectedLead.generation || entry.intent.retryOf !== intent.retryOf || entry.intent.draftRevision !== intent.draftRevision) throw new Error('Thread intent not found');
     return entry;
   }
   private checkTarget(intent: ThreadOutboxIntent): void {
     if (!this.deps.isTargetCurrent(intent)) throw new Error('Thread destination unavailable');
   }
-  async send(intent: ThreadOutboxIntent) {
+  async send(intent: ThreadOutboxIntent, onPrepared?: (entry: ThreadIntentEntry) => void) {
     const scope = this.scope();
     this.checkTarget(intent);
     const entry = await this.deps.outbox.prepareThreadIntent(intent);
     this.checkScope(scope);
+    if (entry.intent.draftRevision) await this.deps.outbox.clearThreadDraftIfRevision(entry.intent.threadId, entry.intent.draftRevision);
+    this.checkScope(scope);
+    onPrepared?.(entry);
     this.checkTarget(entry.intent);
-    return this.dispatch(entry, scope);
+    return this.dispatch(entry, scope, undefined, onPrepared);
   }
-  private async dispatch(entry: ThreadIntentEntry, scope: string, proof?: ThreadReadStatus) {
+  /** A persisted intent without a transport claim can only resume on explicit action. */
+  async resumeUnstarted(intent: ThreadOutboxIntent, onClaimed?: (entry: ThreadIntentEntry) => void) {
+    const scope = this.scope();
+    const entry = this.savedIntent(intent);
+    if (entry.transportStarted || entry.refusalCode) throw new Error('Thread intent already attempted');
+    this.checkTarget(intent);
+    return this.dispatch(entry, scope, undefined, onClaimed);
+  }
+  private async dispatch(entry: ThreadIntentEntry, scope: string, proof?: ThreadReadStatus, onClaimed?: (entry: ThreadIntentEntry) => void) {
     this.checkScope(scope);
     this.checkTarget(entry.intent);
     const claim = await this.deps.outbox.beginThreadDispatch(entry.intent.requestId, entry.intent.threadId);
     this.checkScope(scope);
     if (!claim) return { kind: 'existing' as const, entry };
-    this.checkTarget(claim.intent);
+    onClaimed?.(claim);
+    try { this.checkTarget(claim.intent); }
+    catch (error) {
+      await this.deps.outbox.recordThreadRefusal(claim.intent.requestId, claim.intent.threadId, 'local_destination_changed');
+      this.checkScope(scope);
+      throw error;
+    }
     const frame = threadAppendFrame(claim.intent, proof);
-    const raw = await this.deps.transport(frame, { requestId: claim.intent.requestId });
+    let raw: unknown;
+    try { raw = await this.deps.transport(frame, { requestId: claim.intent.requestId }); }
+    catch (error) {
+      this.checkScope(scope);
+      if ((error as { code?: string; definitive?: boolean })?.definitive === true && (error as { code?: string }).code === 'thread_public_append_stale_lead') {
+        await this.deps.outbox.recordThreadRefusal(claim.intent.requestId, claim.intent.threadId, 'thread_public_append_stale_lead');
+        this.checkScope(scope);
+      }
+      throw error;
+    }
     this.checkScope(scope);
     const expectedDispatchId = this.savedIntent(claim.intent).dispatchId;
     const admission = this.deps.decodeAdmission(raw, claim.intent, expectedDispatchId);
@@ -78,7 +104,7 @@ export class ThreadSendCoordinator {
     return status;
   }
   /** Only an explicit user retry after a validated not-delivered lookup creates a successor. */
-  async retry(intent: ThreadOutboxIntent, requestId: string, proof: ThreadReadStatus) {
+  async retry(intent: ThreadOutboxIntent, requestId: string, proof: ThreadReadStatus, onClaimed?: (entry: ThreadIntentEntry) => void) {
     const scope = this.scope();
     this.savedIntent(intent);
     if (proof.state !== 'not_delivered' || proof.threadId !== intent.threadId || proof.originalRequestId !== intent.requestId) throw new Error('Retry requires confirmed non-delivery');
@@ -86,6 +112,6 @@ export class ThreadSendCoordinator {
     const successor = await this.deps.outbox.prepareThreadRetry(intent.requestId, requestId, proof);
     this.checkScope(scope);
     this.checkTarget(successor.intent);
-    return this.dispatch(successor, scope, proof);
+    return this.dispatch(successor, scope, proof, onClaimed);
   }
 }

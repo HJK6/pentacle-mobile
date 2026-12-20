@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { fireEvent, render, screen, within } from '@testing-library/react-native';
 import { ThreadBrowser, type ThreadView } from '../src/components/threads/ThreadBrowser';
 
 jest.mock('../app/pentacle/session/[streamId]', () => ({
@@ -131,4 +131,31 @@ test('timeline activity retains a server-supplied author', () => {
   render(<ThreadBrowser threads={[{ ...threads[0], pages: [page([row])] }]} />);
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
   expect(screen.getByText('A thread update').props.accessibilityLabel).toBe('SYSTEM: Fixture editor');
+});
+
+test('keyboard show raises the composer while keeping input and send available', () => {
+  const { Keyboard, Platform, StyleSheet } = require('react-native');
+  const callbacks: Record<string, (event: any) => void> = {};
+  const spy = jest.spyOn(Keyboard, 'addListener').mockImplementation((...args: unknown[]) => { const [name, listener] = args as [string, (event: any) => void]; callbacks[name] = listener; return { remove: jest.fn() }; });
+  const view = render(<ThreadBrowser threads={threads} selectedThreadId="thread-a" drafts={{ 'thread-a': 'Ready to send' }} onDraftChange={jest.fn()} onSend={jest.fn()} sendEnabled />);
+  const eventName = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+  require('@testing-library/react-native').act(() => callbacks[eventName]({ endCoordinates: { height: 300 } }));
+  expect(StyleSheet.flatten(screen.getByTestId('thread-composer-wrap').props.style).bottom).toBe(300);
+  expect(screen.getByLabelText('Message Garden notes').props.editable).toBe(true);
+  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(false);
+  view.unmount(); spy.mockRestore();
+});
+
+test('overlapping replies are labeled only by their matching request IDs', () => {
+  const first = { ...sourceRow('input-a', 'direct_message', 'direct_message', 'Question A', true, false), request_id: 'request-a' };
+  const second = { ...sourceRow('input-b', 'direct_message', 'direct_message', 'Question B', true, false), request_id: 'request-b' };
+  const answerB = { ...sourceRow('reply-b', 'direct_reply', 'direct_reply', 'Answer B', true, false), request_id: 'request-b' };
+  const answerA = { ...sourceRow('reply-a', 'direct_reply', 'direct_reply', 'Answer A', true, false), request_id: 'request-a' };
+  const intent = (requestId: string, input: string, createdAt: number) => ({ kind: 'thread_intent' as const, id: `thread-intent-${requestId}`, scopeHash: 'fixture', createdAt, transportStarted: true, state: 'answered' as const, dispatchId: `dispatch-${requestId}`, intent: { threadId: 'thread-a', requestId, input, expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } } });
+  render(<ThreadBrowser threads={[{ ...threads[0], pages: [page([answerA, answerB, second, first])] }]} intents={[intent('request-a', 'Question A', 1), intent('request-b', 'Question B', 2)]} />);
+  fireEvent.press(screen.getByLabelText('Open Garden notes'));
+  expect(within(screen.getByText('Reply to message 1').parent!.parent!).getByText('Answer A')).toBeTruthy();
+  expect(within(screen.getByText('Reply to message 2').parent!.parent!).getByText('Answer B')).toBeTruthy();
+  expect(screen.getByText('Message 1 · Answered')).toBeTruthy();
+  expect(screen.getByText('Message 2 · Answered')).toBeTruthy();
 });
