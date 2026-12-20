@@ -56,9 +56,14 @@ export class ThreadSendCoordinator {
     return this.dispatch(entry, scope, undefined, onPrepared);
   }
   /** A persisted intent without a transport claim can only resume on explicit action. */
-  async resumeUnstarted(intent: ThreadOutboxIntent, onClaimed?: (entry: ThreadIntentEntry) => void, beforeClaim?: () => Promise<boolean>) {
+  async resumeUnstarted(intent: ThreadOutboxIntent, onClaimed?: (entry: ThreadIntentEntry) => void, beforeClaim?: () => Promise<boolean>,
+                        decision?: ThreadOutboxIntent['closedDecision']) {
     const scope = this.scope();
-    const entry = this.savedIntent(intent);
+    let entry = this.savedIntent(intent);
+    if (beforeClaim && entry.refusalCode && intent.protocol === 'composite_v2') {
+      intent = {...intent, closedDecision: decision};
+      entry = {...entry, intent};
+    }
     if ((entry.transportStarted || entry.refusalCode) && !(intent.protocol === 'composite_v2' && entry.refusalCode && beforeClaim)) throw new Error('Thread intent already attempted');
     this.checkActive(intent);
     this.checkTarget(intent);
@@ -85,7 +90,7 @@ export class ThreadSendCoordinator {
     const frame = threadAppendFrame(entry.intent, proof);
     const claim = entry.intent.protocol === 'composite_v2'
       ? await this.deps.outbox.beginThreadDispatch(entry.intent.requestId, entry.intent.threadId, {
-          resumeRefused,
+          resumeRefused, decision: entry.intent.closedDecision,
           stillCurrent: () => this.deps.isScopeAuthorized(scope) && this.deps.isTargetCurrent(entry.intent),
         })
       : await this.deps.outbox.beginThreadDispatch(entry.intent.requestId, entry.intent.threadId);
@@ -115,7 +120,7 @@ export class ThreadSendCoordinator {
     if (frame.type === 'thread_ledger.thread.append.v2') {
       const receipt = decodeThreadRecord(raw, frame, expectedDispatchId);
       if (!receipt || receipt.state === 'unknown') throw new Error('Invalid thread receipt');
-      const saved = await this.deps.outbox.recordThreadDelivery(frame.request_id, frame.thread_id, receipt.state, receipt.dispatch_id);
+      const saved = await this.deps.outbox.recordThreadDelivery(frame.request_id, frame.thread_id, receipt.state, receipt.dispatch_id, receipt.destination_thread_id);
       this.checkScope(scope);
       return { kind: 'admitted' as const, entry: saved };
     }
@@ -141,10 +146,10 @@ export class ThreadSendCoordinator {
     this.checkScope(scope);
     const expectedDispatchId = this.savedIntent(intent).dispatchId;
     if (frame.type === 'thread_ledger.thread.append.status.v2') {
-      const result = decodeThreadRecord(raw, frame, expectedDispatchId);
+      const result = decodeThreadRecord(raw, frame, expectedDispatchId, intent.closedDecision);
       if (!result || !this.deps.canReadRecords?.(intent.threadId)) throw new Error('Invalid record lookup');
       const saved = await this.deps.outbox.recordThreadDelivery(intent.requestId, intent.threadId, result.state,
-        result.state === 'unknown' ? null : result.dispatch_id);
+        result.state === 'unknown' ? null : result.dispatch_id, result.state === 'unknown' ? undefined : result.destination_thread_id);
       this.checkScope(scope);
       return { threadId: intent.threadId, originalRequestId: intent.requestId, readRequestId,
         state: saved.state ?? 'unknown', dispatchId: saved.dispatchId ?? null };
@@ -183,7 +188,7 @@ export class ThreadSendCoordinator {
     const local = new Map(this.deps.outbox.snapshot().threadIntents.map((item) => [item.intent.requestId, item]));
     for (const item of scan.items.values()) {
       const entry = local.get(item.request_id);
-      if (entry?.intent.protocol !== 'composite_v2' || entry.intent.threadId !== threadId
+      if (entry?.intent.protocol !== 'composite_v2' || entry.intent.closedDecision || entry.intent.threadId !== threadId
           || !entry.transportStarted || entry.refusalCode || entry.state) continue;
       check();
       await this.deps.outbox.recordThreadDelivery(item.request_id, threadId, 'saved', item.dispatch_id);

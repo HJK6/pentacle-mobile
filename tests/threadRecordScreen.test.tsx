@@ -124,6 +124,59 @@ function send(text: string) {
   fireEvent.press(button);
 }
 
+test('closed send requires an explicit authorized choice on the original revision', async () => {
+  show = { ...capable, state: 'finished', append_protocol: 'composite_v1', revision: 'rev',
+    closed_protocol: 'composite_v2' } as typeof capable;
+  receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved', destination_thread_id: thread_id };
+  await open();
+  fireEvent.changeText(composer(), 'Resume');
+  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(true);
+  fireEvent.press(screen.getByLabelText('Reopen this thread'));
+  fireEvent.press(screen.getByLabelText('Send message'));
+  await waitFor(() => expect(frames(append)).toHaveLength(1));
+  expect(frames(append)[0]).toMatchObject({ thread_id, input: 'Resume',
+    closed_decision: { route: 'reopen', expected_revision: 'rev' } });
+});
+
+test('closed send after a refusal keeps the original ID and stores the chosen destination', async () => {
+  receipt = { type: append + '.error', error_code: 'thread_transition_invalid' };
+  await open();
+  send('Resume');
+  await waitFor(() => expect(screen.getByText('Draft · Message 1')).toBeTruthy());
+  const { request_id } = frames(append)[0];
+  show = { ...capable, state: 'finished', append_protocol: 'composite_v1', revision: 'rev',
+    closed_protocol: 'composite_v2' } as typeof capable;
+  receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved', destination_thread_id: 'dest' };
+  await restart();
+  fireEvent.press(screen.getByLabelText('Start a new thread'));
+  fireEvent.press(screen.getByLabelText('Send message'));
+  await waitFor(() => expect(frames(append)).toHaveLength(1));
+  expect(frames(append)[0]).toMatchObject({ thread_id, request_id, input: 'Resume',
+    closed_decision: { route: 'new', expected_revision: 'rev' } });
+  await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ destinationThreadId: 'dest' }));
+});
+
+test('closed send to an existing thread recovers by source after restart with writes off', async () => {
+  const destination = 'thr-' + '1'.repeat(32);
+  list = { ...wire.list, threads: [...wire.list.threads, { ...wire.list.threads[0], title: 'Follow-up',
+    thread_id: destination, canonical_thread_id: destination, state: 'open', merged_into: null }] };
+  show = { ...capable, state: 'finished', append_protocol: 'composite_v1', revision: 'rev',
+    closed_protocol: 'composite_v2' } as typeof capable;
+  receipt = undefined;
+  await open();
+  fireEvent.press(await screen.findByLabelText('Post in Follow-up'));
+  send('Continue');
+  await waitFor(() => expect(frames(append)).toHaveLength(1));
+  const first = frames(append)[0];
+  expect(first.closed_decision).toEqual({route:'existing', expected_revision:'rev', destination_id:destination});
+  show = {...wire.show, state:'finished', pending_protocol:'composite_v2'};
+  lookup = {state:'saved',dispatch_id:'r',destination_thread_id:destination};
+  await restart();
+  await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({destinationThreadId: destination}));
+  expect(frames(status)[0]).toMatchObject({thread_id, original_request_id:first.request_id});
+  expect(frames(append)).toHaveLength(0);
+});
+
 test('blank composer first send survives lost thread ID and rollback without resubmitting', async () => {
   list = { ...wire.list, threads: [], start_protocol: 'composite_v2' };
   render(<ThreadsScreen />);

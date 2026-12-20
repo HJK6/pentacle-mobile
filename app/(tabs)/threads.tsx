@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Fonts } from '../../constants/Colors';
 import { useActiveTheme } from '../../constants/themes';
 import { useIsFocused } from '@react-navigation/native';
-import { canWriteThreadRecord } from 'pentacle-chat-core';
+import { canWriteThreadRecord, closedRevision, type ClosedDecision } from 'pentacle-chat-core';
 import { threadTargetMatches } from '../../src/services/threadSendProtocol';
 import { uuid } from 'expo-modules-core';
 import { ThreadFixtureBrowser, type FixtureThreadReader } from '../../src/components/threads/ThreadFixtureBrowser';
@@ -36,6 +36,7 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
   const [opening, setOpening] = useState<{stamp: string; enabled: boolean} | null>(null);
   const [listVersion, setListVersion] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
+  const [choice, setChoice] = useState<ClosedDecision>();
   const selectedRef = useRef<string | null>(null);
   const showRef = useRef<StampedShow | null>(null);
   const [, setShowVersion] = useState(0);
@@ -63,7 +64,7 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
     setOpening(null);
     showRef.current = null; bindingRef.current = null; selectedRef.current = null; busyRef.current = false;
     draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1; appliedStamp.current = stamp;
-    setBinding(null); setSelected(null); setDrafts({}); setIntents([]); setRemote([]); setOverviews([]); setBusy(false); setError(''); setRetryProofs({});
+    setChoice(undefined); setBinding(null); setSelected(null); setDrafts({}); setIntents([]); setRemote([]); setOverviews([]); setBusy(false); setError(''); setRetryProofs({});
     if (focused && transport.ready) void readThreadLedger(threadListRequest(), newId()).then((raw) => {
       if (!active) return;
       const result = decodeThreadList(raw);
@@ -86,6 +87,7 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
   }, [stamp]);
   const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, () => ({ mark: '∿', color: machines.hostd, lightColor: machines.hostd })), [overviews, inventory, inventoryCurrent, machines.hostd]);
   const select = useCallback((id: string | null) => {
+    setChoice(undefined);
     selectedRef.current = id; setSelected(id); showRef.current = null; bindingRef.current = null; busyRef.current = false;
     draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1;
     setBusy(false); setBinding(null); setDrafts({}); setIntents([]); setRemote([]); setError(''); setRetryProofs({});
@@ -229,14 +231,18 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
   const send = useCallback((id: string, text: string) => {
     const current = bindingRef.current, target = showRef.current;
     if (busyRef.current || !current?.isCurrent() || selectedRef.current !== id || !target || !text.trim()) return;
-    const record = canWriteThreadRecord(target.show, id, true);
+    const closed = closedRevision(target.show, id);
+    if (closed && choice?.expected_revision !== closed) return;
+    const record = !!closed || canWriteThreadRecord(target.show, id, true);
     if (!record && !hasThreadAppendTarget(target.show, id, true)) return;
     const revision = draftRevisions.current[id] ?? newId(); draftRevisions.current[id] = revision;
     const resumedId = draftResumeIds.current[id];
     const resumed = resumedId ? current.snapshot()?.threadIntents.find((entry) => entry.intent.requestId === resumedId && entry.intent.threadId === id && resumable(entry) && entry.intent.input === text) : undefined;
-    if (resumedId && (!resumed || !threadTargetMatches(resumed.intent, target.show, true))) { setError('Original message is unavailable'); return; }
+    if (resumedId && (!resumed || !threadTargetMatches(resumed.refusalCode && record
+      ? {...resumed.intent, closedDecision: closed ? choice : undefined} : resumed.intent, target.show, true))) { setError('Original message is unavailable'); return; }
     const intent: ThreadOutboxIntent = resumed?.intent ?? {
       threadId: id, requestId: newId(), input: text, draftRevision: revision,
+      ...(closed && choice ? {closedDecision: choice} : {}),
       ...(record ? { protocol: 'composite_v2' as const } : { expectedLead: { ...target.show.append_target! } }),
     };
     const token = ++sendToken.current;
@@ -256,7 +262,7 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
             setDrafts((old) => ({ ...old, [id]: snapshot?.threadDrafts[id] ?? '' }));
           }
           return true;
-        });
+        }, ...(closed && choice ? [choice] as const : []));
       }
       await current.setDraft(text, revision);
       if (!current.isCurrent() || bindingRef.current !== current) throw new Error('Thread authorization changed');
@@ -275,7 +281,8 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
       updateIntents(current, id);
       if (sendToken.current === token) { busyRef.current = false; setBusy(false); }
     });
-  }, [updateIntents, failedSend]);
+    setChoice(undefined);
+  }, [updateIntents, failedSend, choice]);
   const checkStatus = useCallback((entry: ThreadIntentEntry) => {
     const current = bindingRef.current, id = selectedRef.current;
     if (!current?.isCurrent() || !id || entry.intent.threadId !== id || statusInFlight.current.has(entry.intent.requestId) || !activeIntents(current.snapshot()?.threadIntents ?? []).some((item) => item.intent.threadId === id && item.intent.requestId === entry.intent.requestId)) return;
@@ -335,8 +342,11 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
   const resumedId = selected ? draftResumeIds.current[selected] : undefined;
   const submittedRevision = !resumedId && !!selected && !!draftRevisions.current[selected] && intents.some((entry) => entry.intent.draftRevision === draftRevisions.current[selected]);
   const resumedEntry = resumedId ? intents.find((entry) => entry.intent.requestId === resumedId && resumable(entry)) : undefined;
-  const resumedTargetReady = !resumedId || (!!resumedEntry && targetMatches(resumedEntry));
-  const recordEnabled = !!selected && canWriteThreadRecord(showRef.current?.show ?? null, selected, !!binding?.isCurrent());
+  const closed = selected && closedRevision(showRef.current?.show ?? null, selected);
+  const recordEnabled = !!selected && (canWriteThreadRecord(showRef.current?.show ?? null, selected, !!binding?.isCurrent())
+    || !!closed && choice?.expected_revision === closed);
+  const resumedTargetReady = !resumedId || (!!resumedEntry && (resumedEntry.refusalCode
+    && resumedEntry.intent.protocol === 'composite_v2' ? recordEnabled : targetMatches(resumedEntry)));
   const canSend = !!binding?.isCurrent() && !!selected && !!showRef.current
     && (recordEnabled || hasThreadAppendTarget(showRef.current.show, selected, true))
     && !submittedRevision && resumedTargetReady && error !== 'Draft could not be saved';
@@ -369,6 +379,24 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
   });
   if (recordEnabled && selected && drafts[selected]?.trim() && !resumedId && !submittedRevision) {
     recovery.push(<Text key="draft" style={[styles.recoveryDetail, { color: palette.dim }]}>Draft</Text>);
+  }
+  if (closed && binding?.isCurrent()) {
+    const option = (label: string, decision: ClosedDecision) => {
+      const active = choice?.route === decision.route && choice.destination_id === decision.destination_id
+        && choice.expected_revision === closed;
+      return <Pressable key={decision.destination_id ?? decision.route} accessibilityRole="radio"
+        accessibilityLabel={label} accessibilityState={{checked: active, disabled: busy}} disabled={busy}
+        onPress={() => setChoice(decision)} style={{paddingVertical: 10}}>
+        <Text style={{color: active ? palette.green : palette.text}}>{active ? '● ' : '○ '}{label}</Text>
+      </Pressable>;
+    };
+    recovery.push(<View key="destination">
+      <Text style={{color: palette.dim}}>Choose a destination</Text>
+      {option('Reopen this thread', {route:'reopen', expected_revision:closed})}
+      {option('Start a new thread', {route:'new', expected_revision:closed})}
+      {overviews.filter(row => row.thread_id !== selected && !row.merged_into && row.state !== 'finished').map(row =>
+        option('Post in ' + row.title, {route:'existing', expected_revision:closed, destination_id:row.thread_id}))}
+    </View>);
   }
   return <View style={{ flex: 1 }}>
     {error ? <Text accessibilityRole="alert">{error}</Text> : null}

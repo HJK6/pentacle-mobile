@@ -1,7 +1,7 @@
-import { canWriteThreadRecord, hasThreadAppendTarget, threadRecordAppend, type ThreadShow } from 'pentacle-chat-core';
+import { matchesRecordTarget, hasThreadAppendTarget, threadRecordAppend, type ThreadShow } from 'pentacle-chat-core';
 import type { ThreadOutboxIntent } from './outboxStore';
 
-const recordRefusals = ['thread_transition_invalid', 'thread_public_append_unauthorized',
+const recordRefusals = ['thread_transition_invalid', 'thread_public_append_unauthorized', 'thread_revision_conflict', 'thread_evolution_disabled',
   'thread_direct_unauthorized', 'thread_public_append_audience_unavailable', 'thread_append_v2_disabled'] as const;
 export type RecordRefusal = typeof recordRefusals[number];
 export function isRecordRefusal(code: unknown): code is RecordRefusal {
@@ -10,11 +10,13 @@ export function isRecordRefusal(code: unknown): code is RecordRefusal {
 export function sameThreadIntent(a: ThreadOutboxIntent, b: ThreadOutboxIntent) {
   return a.threadId === b.threadId && a.requestId === b.requestId && a.input === b.input
     && a.protocol === b.protocol && a.draftRevision === b.draftRevision && a.retryOf === b.retryOf
+    && a.closedDecision?.route === b.closedDecision?.route && a.closedDecision?.destination_id === b.closedDecision?.destination_id
+    && a.closedDecision?.expected_revision === b.closedDecision?.expected_revision
     && a.expectedLead?.stream_id === b.expectedLead?.stream_id && a.expectedLead?.generation === b.expectedLead?.generation;
 }
 
 export function threadTargetMatches(intent: ThreadOutboxIntent, show: ThreadShow | null, fresh: boolean) {
-  if (intent.protocol === 'composite_v2') return canWriteThreadRecord(show, intent.threadId, fresh);
+  if (intent.protocol === 'composite_v2') return matchesRecordTarget(show, intent.threadId, fresh, intent.closedDecision);
   return hasThreadAppendTarget(show, intent.threadId, fresh)
     && show?.append_target?.stream_id === intent.expectedLead.stream_id && show.append_target.generation === intent.expectedLead.generation;
 }
@@ -25,7 +27,7 @@ export function threadRecordIdentity(intent: ThreadOutboxIntent) {
 
 /** The transport must pass the same request ID via its requestId option. */
 export function threadAppendFrame(intent: ThreadOutboxIntent, retryProof?: { threadId: string; originalRequestId: string; readRequestId: string; state: string; dispatchId: string | null }) {
-  if (intent.protocol === 'composite_v2') return threadRecordAppend({ ...threadRecordIdentity(intent), input: intent.input });
+  if (intent.protocol === 'composite_v2') return threadRecordAppend({ ...threadRecordIdentity(intent), input: intent.input, closed_decision: intent.closedDecision });
   if (intent.retryOf && (!retryProof || retryProof.state !== 'not_delivered' || !retryProof.dispatchId || retryProof.threadId !== intent.threadId || retryProof.originalRequestId !== intent.retryOf || !retryProof.readRequestId || retryProof.readRequestId === intent.retryOf || retryProof.readRequestId === intent.requestId)) throw new Error('Retry requires confirmed non-delivery');
   return { type: 'thread_ledger.thread.append.v1', thread_id: intent.threadId, request_id: intent.requestId, input: intent.input, expected_lead: { ...intent.expectedLead }, ...(intent.retryOf ? { retry_of: intent.retryOf } : {}) } as const;
 }

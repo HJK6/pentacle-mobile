@@ -1,5 +1,5 @@
 import { isRecordRefusal, sameThreadIntent, type RecordRefusal } from './threadSendProtocol';
-import { logTelemetry, validThreadOpening, type ThreadOpening, type OpeningChange } from 'pentacle-chat-core';
+import { logTelemetry, validThreadOpening, validDecision, type ClosedDecision, type ThreadOpening, type OpeningChange } from 'pentacle-chat-core';
 import { MOBILE_TELEMETRY_EVENTS } from './mobileTelemetryEvents';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
@@ -45,6 +45,7 @@ export type OutboxPhoto = Omit<OutboxText, 'kind'> & {
   }>;
 };
 export type ThreadOutboxIntent = {
+  closedDecision?: ClosedDecision;
   threadId: string;
   requestId: string;
   input: string;
@@ -68,7 +69,7 @@ function validRefusal(intent: ThreadOutboxIntent, code: string) {
 export type OutboxEntry =
   | (Base & { kind: 'thread_opening'; opening: ThreadOpening })
   | (Base & { kind: 'thread_draft'; threadId: string; text: string; revision?: string; resumeRequestId?: string })
-  | (Base & { kind: 'thread_intent'; intent: ThreadOutboxIntent; transportStarted?: boolean; refusalCode?: ThreadRefusal; state?: ThreadDelivery; dispatchId?: string })
+  | (Base & { kind: 'thread_intent'; intent: ThreadOutboxIntent; destinationThreadId?: string; transportStarted?: boolean; refusalCode?: ThreadRefusal; state?: ThreadDelivery; dispatchId?: string })
   | OutboxText
   | OutboxPhoto
   | (Base & {
@@ -116,6 +117,7 @@ function validThreadIntent(value: unknown): value is ThreadOutboxIntent {
   if (typeof item.threadId !== 'string' || !item.threadId.trim() || typeof item.requestId !== 'string' || !item.requestId.trim()
       || typeof item.input !== 'string' || !item.input.trim()
       || (item.draftRevision !== undefined && (typeof item.draftRevision !== 'string' || !item.draftRevision))) return false;
+  if (item.closedDecision !== undefined && (item.protocol !== 'composite_v2' || !validDecision(item.closedDecision, item.threadId!))) return false;
   if (item.protocol === 'composite_v2') return item.expectedLead === undefined && item.retryOf === undefined;
   return item.protocol === undefined && typeof item.expectedLead?.stream_id === 'string' && !!item.expectedLead.stream_id &&
     typeof item.expectedLead?.generation === 'string' && !!item.expectedLead.generation &&
@@ -515,6 +517,7 @@ export class OutboxStore {
   /** Claim the one initial transport attempt before touching the socket. */
   async beginThreadDispatch(requestId: string, threadId: string, record?: {
     resumeRefused: boolean;
+    decision?: ClosedDecision;
     stillCurrent: () => boolean;
   }): Promise<ThreadIntentEntry | null> {
     const scopeHash = this.scope;
@@ -527,7 +530,9 @@ export class OutboxStore {
       if (!previous || previous.removed || previous.kind !== 'thread_intent' || previous.intent.threadId !== threadId) throw new Error('Thread intent not found');
       const retry = record?.resumeRefused && previous.intent.protocol === 'composite_v2' && !!previous.refusalCode;
       if (!retry && (previous.transportStarted || previous.refusalCode)) return null;
-      const saved = await this.commit({ ...previous, transportStarted: true, refusalCode: undefined }) as ThreadIntentEntry;
+      const intent = retry ? { ...previous.intent, closedDecision: record?.decision } : previous.intent;
+      if (!validThreadIntent(intent)) throw new Error('Invalid thread intent');
+      const saved = await this.commit({ ...previous, intent, transportStarted: true, refusalCode: undefined }) as ThreadIntentEntry;
       // No transport can have observed this claim yet. Restore its original scoped
       // manifest under the same lock if authorization changed during the write.
       if (record && previous.intent.protocol === 'composite_v2' && (scopeHash !== this.scope || !record.stillCurrent())) {
@@ -556,7 +561,7 @@ export class OutboxStore {
     });
   }
   /** Retain a validated admission or read-only status without changing the Send intent. */
-  async recordThreadDelivery(requestId: string, threadId: string, state: 'unknown' | ThreadDelivery, dispatchId: string | null): Promise<ThreadIntentEntry> {
+  async recordThreadDelivery(requestId: string, threadId: string, state: 'unknown' | ThreadDelivery, dispatchId: string | null, destinationThreadId?: string): Promise<ThreadIntentEntry> {
     const scopeHash = this.scope;
     if (!scopeHash) throw new VoiceStorageError('auth_needed');
     const key = this.key(scopeHash, leaf(`thread-intent-${requestId}`));
@@ -577,7 +582,8 @@ export class OutboxStore {
       if ((terminal && previous.state !== state) || (previous.state === 'delivered' && state === 'not_delivered')) throw new Error('Thread status conflict');
       if (previous.state === 'delivered' && state === 'admitted') return previous;
       if (previous.state === state && previous.dispatchId === dispatchId) return previous;
-      const saved = await this.commit({ ...previous, state, dispatchId }) as ThreadIntentEntry;
+      if (previous.destinationThreadId && previous.destinationThreadId !== destinationThreadId) throw new Error('Destination changed');
+      const saved = await this.commit({ ...previous, state, dispatchId, ...(destinationThreadId && {destinationThreadId}) }) as ThreadIntentEntry;
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       return saved;
     });
