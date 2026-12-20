@@ -1,0 +1,42 @@
+import { decodeThreadAppend, decodeThreadList, decodeThreadShow, decodeThreadTimeline } from '../src/services/threadLedger';
+
+const intent = { thread_id: 'thread-a', request_id: 'request-a', input: 'Follow up', expected_lead: { stream_id: 'example:lead', generation: 'generation-a' } };
+
+test('show only exposes a target explicitly returned for the selected thread', () => {
+  expect(decodeThreadShow({ thread_id: 'thread-a', title: 'Example', lead: intent.expected_lead }, 'thread-a').appendTarget).toBeNull();
+  expect(decodeThreadShow({ thread_id: 'thread-a', title: 'Example', append_target: intent.expected_lead }, 'thread-a').appendTarget).toEqual(intent.expected_lead);
+  expect(() => decodeThreadShow({ thread_id: 'thread-b', title: 'Other', append_target: intent.expected_lead }, 'thread-a')).toThrow();
+  expect(decodeThreadList({ threads: [{ thread_id: 'thread-a', title: 'Example', state: 'open' }] })[0].id).toBe('thread-a');
+});
+
+test('timeline retains full text and whitespace only for confirmed full direct entries', () => {
+  const body = 'First line\n  indented line\n' + 'x'.repeat(200);
+  const nextKey = ['timestamp', 'direct_message', 'message-a'];
+  const page = decodeThreadTimeline({ entries: [
+    { subject_kind: 'direct_message', subject_id: 'message-a', text: body, full_text: true, opening_words: 'First line' },
+    { subject_kind: 'direct_reply', subject_id: 'reply-a', text: 'hidden body', full_text: true, opening_words: 'Preview only', source_missing: true },
+    { subject_kind: 'publication', subject_id: 'publication-a', text: 'unverified', full_text: true, opening_words: 'Published preview' },
+  ], next_key: nextKey });
+  expect(page.entries[0]).toEqual({ id: 'direct_message:message-a', kind: 'direct_message', text: body, fullText: true, sourceMissing: false });
+  expect(page.entries[1]).toMatchObject({ text: 'Preview only', fullText: false, sourceMissing: true });
+  expect(page.entries[2]).toMatchObject({ text: 'Published preview', fullText: false });
+  expect(page.nextKey).toEqual(nextKey);
+});
+
+test('only the response bound to the original request and thread can report its reply', () => {
+  const response = { thread_id: 'thread-a', request_id: 'request-a', state: 'landed', reply: { stream_id: 'example:lead', event_id: 4, source_missing: true } };
+  expect(decodeThreadAppend(response, intent)).toEqual({ threadId: 'thread-a', requestId: 'request-a', state: 'landed', reply: { streamId: 'example:lead', eventId: '4', sourceMissing: true } });
+  expect(() => decodeThreadAppend({ ...response, thread_id: 'thread-b' }, intent)).toThrow();
+  expect(() => decodeThreadAppend({ ...response, request_id: 'request-b' }, intent)).toThrow();
+  expect(() => decodeThreadAppend({ ...response, reply: { event_id: 4 } }, intent)).toThrow();
+  expect(decodeThreadAppend({ thread_id: 'thread-a', request_id: 'request-a', state: 'unresolved' }, intent).reply).toBeNull();
+});
+
+test('history pagination retains stable subjects once in chronological display order', () => {
+  const { mergeThreadTimelinePages } = require('../src/services/threadLedger') as typeof import('../src/services/threadLedger');
+  const row = (id: string) => ({ id, kind: 'direct_reply', text: id, fullText: true, sourceMissing: false });
+  expect(mergeThreadTimelinePages([
+    { entries: [row('new'), row('middle')], nextKey: ['cursor'] },
+    { entries: [row('middle'), row('old')], nextKey: null },
+  ]).map((entry) => entry.id)).toEqual(['old', 'middle', 'new']);
+});

@@ -1,0 +1,75 @@
+/** Read-only projections for the existing public-thread client. */
+export type ThreadLead = { stream_id: string; generation: string };
+export type ThreadSummary = { id: string; title: string; state: string; lane: string | null };
+export type ThreadShow = { id: string; title: string; appendTarget: ThreadLead | null };
+export type ThreadTimelineEntry = {
+  id: string;
+  kind: string;
+  text: string;
+  fullText: boolean;
+  sourceMissing: boolean;
+};
+export type ThreadTimeline = { entries: ThreadTimelineEntry[]; nextKey: unknown | null };
+export type ThreadAppendIntent = {
+  thread_id: string;
+  request_id: string;
+  input: string;
+  expected_lead: ThreadLead;
+};
+export type ThreadAppendResult = {
+  threadId: string;
+  requestId: string;
+  state: 'landed' | 'unresolved';
+  reply: { eventId: string; streamId: string; sourceMissing: boolean } | null;
+};
+const object = (value: unknown): Record<string, unknown> | null => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+const nonempty = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+
+export function decodeThreadList(value: unknown): ThreadSummary[] {
+  const response = object(value);
+  if (!response || !Array.isArray(response.threads)) throw new Error('Invalid thread list');
+  return response.threads.map((item) => {
+    const row = object(item), filing = object(row?.filing);
+    if (!row || !nonempty(row.thread_id) || !nonempty(row.title) || !nonempty(row.state)) throw new Error('Invalid thread list');
+    return { id: row.thread_id, title: row.title, state: row.state, lane: nonempty(filing?.home_lane) ? filing.home_lane : null };
+  });
+}
+export function decodeThreadShow(value: unknown, threadId: string): ThreadShow {
+  const row = object(value);
+  if (!row || row.thread_id !== threadId || !nonempty(row.title)) throw new Error('Invalid thread details');
+  const target = object(row.append_target);
+  return { id: threadId, title: row.title, appendTarget: target && nonempty(target.stream_id) && nonempty(target.generation) ? { stream_id: target.stream_id, generation: target.generation } : null };
+}
+export function decodeThreadTimeline(value: unknown): ThreadTimeline {
+  const result = object(value);
+  if (!result || !Array.isArray(result.entries)) throw new Error('Invalid thread timeline');
+  return {
+    entries: result.entries.map((value) => {
+      const row = object(value);
+      if (!row || !nonempty(row.subject_kind) || !nonempty(row.subject_id)) throw new Error('Invalid thread timeline');
+      const fullText = (row.subject_kind === 'direct_message' || row.subject_kind === 'direct_reply') && row.source_missing !== true && row.full_text === true && typeof row.text === 'string';
+      return { id: `${row.subject_kind}:${row.subject_id}`, kind: row.subject_kind, text: fullText ? row.text as string : typeof row.opening_words === 'string' ? row.opening_words : '', fullText, sourceMissing: row.source_missing === true };
+    }),
+    nextKey: result.next_key ?? null,
+  };
+}
+export function decodeThreadAppend(value: unknown, intent: ThreadAppendIntent): ThreadAppendResult {
+  const row = object(value);
+  if (!row || row.thread_id !== intent.thread_id || row.request_id !== intent.request_id || (row.state !== 'landed' && row.state !== 'unresolved')) throw new Error('Invalid append response');
+  const raw = row.reply === undefined || row.reply === null ? null : object(row.reply);
+  if (row.reply != null && (!raw || !nonempty(raw.stream_id) || !(nonempty(raw.event_id) || typeof raw.event_id === 'number' && Number.isSafeInteger(raw.event_id)) || typeof raw.source_missing !== 'boolean')) throw new Error('Invalid append reply');
+  return { threadId: intent.thread_id, requestId: intent.request_id, state: row.state, reply: raw ? { eventId: String(raw.event_id), streamId: raw.stream_id as string, sourceMissing: raw.source_missing as boolean } : null };
+}
+
+/** Pages arrive newest first; keep stable subjects once and present oldest first. */
+export function mergeThreadTimelinePages(pages: readonly ThreadTimeline[]): ThreadTimelineEntry[] {
+  const seen = new Set<string>();
+  const entries: ThreadTimelineEntry[] = [];
+  for (const page of pages) for (const entry of page.entries) {
+    if (!seen.has(entry.id)) {
+      seen.add(entry.id);
+      entries.push(entry);
+    }
+  }
+  return entries.reverse();
+}
