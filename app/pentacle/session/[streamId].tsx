@@ -133,6 +133,7 @@ import { isPentacleSessionSendEligible } from '../../../src/services/sessionInpu
 import { useUserPreference } from '../../../src/services/userPreferences';
 import { getAssistantRole, getHostTheme, getChatMachineName } from '../../../src/config/local';
 import { interpretPentacleEvent, peekEventsForStream, invalidateSessionDetailCache, MAX_CHAT_ATTACHMENTS, SESSION_SENDING_VISIBLE_AFTER_MS, parsePeerAgentMessage, type ChatAttachment, type ChildAgent, type DesignTarget, type PentacleTranscriptItem } from 'pentacle-chat-core';
+import PhoneAlarms from '../../../src/components/PhoneAlarms';
 import { readMarkdownFence, splitFencedText, localizeUtcInText, parseMarkdown, parseInline, type MdInline, type MdBlock } from 'pentacle-chat-core';
 import { stripClaudeExpandHint } from 'pentacle-chat-core';
 import { MISSING_SESSION_REDIRECT_MS, shouldArmRedirectTimer } from '../../../src/services/sessionScreenRedirect';
@@ -6063,6 +6064,7 @@ function renderTextBlockBreaker(block: Exclude<FormattedTextBlock, { type: 'list
     <View key={key} style={styles.codeBlock}>
       {block.type === 'code' && block.language ? <Text {...NON_SELECTABLE_TEXT} style={styles.codeLabel}>{block.language}</Text> : null}
       <PreformattedScrollBlock text={block.text} textStyle={styles.codeText} nativeSelection blockId={preformattedBlockId(selectionPrefix, index)} literal={block.type === 'code'} />
+      {block.type === 'code' && block.alarmSuggestion && <PhoneAlarms key={block.text} suggestion={block.text} />}
     </View>
   );
 }
@@ -6476,7 +6478,7 @@ function parseBulletLine(line: string) {
 
 type FormattedTextBlock =
   | { type: 'paragraph'; text: string }
-  | { type: 'code'; text: string; language: string }
+  | { type: 'code'; text: string; language: string; alarmSuggestion?: boolean }
   | { type: 'list'; items: { marker: string; content: string; ordered: boolean }[] }
   | { type: 'divider' };
 
@@ -6502,7 +6504,9 @@ export function parseTextBlocks(text: string): FormattedTextBlock[] {
     if (fence) {
       flushParagraph();
       flushList();
-      blocks.push({ type: 'code', text: fence.block.text, language: fence.block.lang || '' });
+      blocks.push({ type: 'code', text: fence.block.text, language: fence.block.lang || '',
+        ...(fence.block.lang === 'pentacle-alarm' && lines[fence.next - 1].trim() === '```' ? { alarmSuggestion: true } : {}),
+      });
       index = fence.next;
       continue;
     }
