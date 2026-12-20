@@ -17,9 +17,9 @@ test('timeline retains full text and whitespace only for confirmed full direct e
     { subject_kind: 'direct_reply', subject_id: 'reply-a', text: 'hidden body', full_text: true, opening_words: 'Preview only', source_missing: true },
     { subject_kind: 'publication', subject_id: 'publication-a', text: 'unverified', full_text: true, opening_words: 'Published preview' },
   ], next_key: nextKey });
-  expect(page.entries[0]).toEqual({ id: 'direct_message:message-a', kind: 'direct_message', text: body, fullText: true, sourceMissing: false });
+  expect(page.entries[0]).toEqual({ id: '[\"direct_message\",\"message-a\",\"\"]', kind: 'direct_message', text: body, fullText: true, sourceMissing: false });
   expect(page.entries[1]).toMatchObject({ text: 'Preview only', fullText: false, sourceMissing: true });
-  expect(page.entries[2]).toMatchObject({ text: 'Published preview', fullText: false });
+  expect(page.entries[2]).toMatchObject({ text: 'unverified', fullText: true });
   expect(page.nextKey).toEqual(nextKey);
 });
 
@@ -47,4 +47,13 @@ test('read requests name the selected thread and never request a general session
   expect(threadShowRequest('thread-a')).toEqual({ type: 'thread_ledger.thread.show', thread_id: 'thread-a', include_context: true });
   expect(threadTimelineRequest('thread-a', ['cursor'])).toEqual({ type: 'thread_ledger.timeline', thread: 'thread-a', full: true, after_key: ['cursor'] });
   expect(() => threadTimelineRequest('')).toThrow();
+});
+
+
+test('the same subject ID on different streams stays distinct', () => {
+  const page = decodeThreadTimeline({ entries: [
+    { subject_kind: 'publication', subject_id: 'same', subject_stream: 'example:a', opening_words: 'A' },
+    { subject_kind: 'publication', subject_id: 'same', subject_stream: 'example:b', opening_words: 'B' },
+  ] });
+  expect(new Set(page.entries.map(entry => entry.id)).size).toBe(2);
 });

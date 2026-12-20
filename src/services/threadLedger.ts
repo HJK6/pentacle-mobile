@@ -47,8 +47,8 @@ export function decodeThreadTimeline(value: unknown): ThreadTimeline {
     entries: result.entries.map((value) => {
       const row = object(value);
       if (!row || !nonempty(row.subject_kind) || !nonempty(row.subject_id)) throw new Error('Invalid thread timeline');
-      const fullText = (row.subject_kind === 'direct_message' || row.subject_kind === 'direct_reply') && row.source_missing !== true && row.full_text === true && typeof row.text === 'string';
-      return { id: `${row.subject_kind}:${row.subject_id}`, kind: row.subject_kind, text: fullText ? row.text as string : typeof row.opening_words === 'string' ? row.opening_words : '', fullText, sourceMissing: row.source_missing === true };
+      const fullText = ['direct_message', 'direct_reply', 'operator_message', 'publication'].includes(row.subject_kind) && row.source_missing !== true && row.full_text === true && typeof row.text === 'string';
+      return { id: JSON.stringify([row.subject_kind, row.subject_id, typeof row.subject_stream === 'string' ? row.subject_stream : '']), kind: row.subject_kind, text: fullText ? row.text as string : typeof row.opening_words === 'string' ? row.opening_words : '', fullText, sourceMissing: row.source_missing === true };
     }),
     nextKey: result.next_key ?? null,
   };
