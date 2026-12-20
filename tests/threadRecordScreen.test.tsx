@@ -502,3 +502,69 @@ test('a local V2 draft is labeled and remains editable after restart without sta
   await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
   expect(screen.queryByText('Draft')).toBeNull();
 });
+
+const deferred = { ...capable, state: 'parked', return: { return_id: 12, due_at: '2099-01-01T00:00:00Z' } };
+
+test('Deferred without a lead sends once, stays Working while Active and returns to Deferred after the answer', async () => {
+  show = deferred;
+  await open();
+  send('Quick question');
+  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  const [entry] = mockStore.snapshot().threadIntents;
+  const request_id = entry.intent.requestId;
+  expect(frames(append)).toEqual([{ type: append, request_id, thread_id, input: 'Quick question' }]);
+
+  show = capable;
+  lookup = { state: 'saved', dispatch_id: 'route' };
+  page = () => ({ pending: [{ thread_id, request_id, ...lookup }], next_key: null });
+  await refresh();
+  expect(screen.getByText('Working')).toBeTruthy();
+
+  show = deferred;
+  lookup = { state: 'answered', dispatch_id: 'route' };
+  page = () => ({ pending: [], next_key: null });
+  await refresh();
+  expect(screen.queryByText('Working')).toBeNull();
+  expect(screen.getByText('Sent · Message 1')).toBeTruthy();
+  expect(mockStore.snapshot().threadIntents).toEqual([expect.objectContaining({ state: 'answered', intent: entry.intent })]);
+  expect(frames('thread_ledger.thread.show')).toHaveLength(3);
+  expect(frames(status).map((frame) => frame.original_request_id)).toEqual([request_id, request_id]);
+  await act(async () => { fireEvent.changeText(composer(), 'Another draft'); });
+  expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Another draft');
+  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(false);
+  expect(frames(append)).toHaveLength(1);
+  expect(frames(legacy)).toHaveLength(0);
+});
+
+test.each([
+  ['Deferred with reads only', { ...deferred, append_protocol: undefined }],
+  ['legacy parked with a lead', { ...wire.show, state: 'parked' }],
+  ['Closed with an invalid write advertisement', { ...capable, state: 'finished' }],
+] as const)('%s keeps the draft and disallows both sends', async (_, detail) => {
+  show = detail;
+  await open();
+  fireEvent.changeText(composer(), 'Keep this draft');
+  const button = screen.getByLabelText('Send message');
+  expect(button.props.accessibilityState.disabled).toBe(true);
+  fireEvent.press(button);
+  await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Keep this draft'));
+  if (detail.pending_protocol) expect(frames(pending)).toHaveLength(1);
+  expect(frames(append)).toHaveLength(0);
+  expect(frames(legacy)).toHaveLength(0);
+});
+
+test('a stale Deferred show cannot authorize a send once the fresh show only permits reads', async () => {
+  show = deferred;
+  await open();
+  fireEvent.changeText(composer(), 'Keep after refresh');
+  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(false);
+  show = { ...deferred, append_protocol: undefined };
+  await refresh();
+  const button = screen.getByLabelText('Send message');
+  expect(button.props.accessibilityState.disabled).toBe(true);
+  fireEvent.press(button);
+  expect(composer().props.value).toBe('Keep after refresh');
+  expect(frames(pending)).toHaveLength(2);
+  expect(frames(append)).toHaveLength(0);
+  expect(frames(legacy)).toHaveLength(0);
+});
