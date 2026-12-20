@@ -43,7 +43,16 @@ export type OutboxPhoto = Omit<OutboxText, 'kind'> & {
     staged_path: string;
   }>;
 };
+export type ThreadOutboxIntent = {
+  threadId: string;
+  requestId: string;
+  input: string;
+  expectedLead: { stream_id: string; generation: string };
+  retryOf?: string;
+};
 export type OutboxEntry =
+  | (Base & { kind: 'thread_draft'; threadId: string; text: string })
+  | (Base & { kind: 'thread_intent'; intent: ThreadOutboxIntent; transportStarted?: boolean; state?: 'admitted' | 'delivered' | 'answered' | 'failed_after_delivery' | 'not_delivered'; dispatchId?: string })
   | OutboxText
   | OutboxPhoto
   | (Base & {
@@ -65,8 +74,12 @@ export type OutboxEntry =
     })
   | (Base & { kind: 'draft'; streamId: string; text: string });
 type Input<T> = T extends OutboxEntry ? Omit<T, 'scopeHash'> : never;
+type GenericOutboxEntry = Exclude<OutboxEntry, { kind: 'draft' | 'thread_draft' | 'thread_intent' }>;
+export type ThreadIntentEntry = Extract<OutboxEntry, { kind: 'thread_intent' }>;
 export type OutboxSnapshot = {
-  entries: readonly Exclude<OutboxEntry, { kind: 'draft' }>[];
+  entries: readonly GenericOutboxEntry[];
+  threadIntents: readonly ThreadIntentEntry[];
+  threadDrafts: Readonly<Record<string, string>>;
   drafts: Readonly<Record<string, string>>;
   heldCount: number;
   ready: boolean;
@@ -79,6 +92,14 @@ const immutable = <T>(value: T): T => {
   }
   return value;
 };
+function validThreadIntent(value: unknown): value is ThreadOutboxIntent {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const item = value as Partial<ThreadOutboxIntent>;
+  return typeof item.threadId === 'string' && !!item.threadId && typeof item.requestId === 'string' && !!item.requestId &&
+    typeof item.input === 'string' && !!item.input.trim() && typeof item.expectedLead?.stream_id === 'string' && !!item.expectedLead.stream_id &&
+    typeof item.expectedLead?.generation === 'string' && !!item.expectedLead.generation &&
+    (item.retryOf === undefined || typeof item.retryOf === 'string' && !!item.retryOf && item.retryOf !== item.requestId);
+}
 const hashPattern = /^[a-f0-9]{64}$/;
 const leaf = (v: string) => {
   if (!/^[a-zA-Z0-9_-]{1,256}$/.test(v)) throw new VoiceStorageError('invalid_owned_path');
@@ -91,11 +112,14 @@ export class OutboxStore {
   private listeners = new Set<() => void>();
   private writes = new Map<string, Promise<unknown>>();
   private pendingDrafts = new Map<string, Extract<OutboxEntry, { kind: 'draft' }>>();
+  private pendingThreadDrafts = new Map<string, Extract<OutboxEntry, { kind: 'thread_draft' }>>();
   private admission: Promise<unknown> = Promise.resolve();
   private loading?: Promise<void>;
   private loaded = false;
   private state: OutboxSnapshot = {
     entries: [],
+    threadIntents: [],
+    threadDrafts: {},
     drafts: {},
     heldCount: 0,
     ready: false,
@@ -143,12 +167,14 @@ export class OutboxStore {
     );
     this.state = {
       entries: visible
-        .filter((e): e is Exclude<OutboxEntry, { kind: 'draft' }> => e.kind !== 'draft')
+        .filter((e): e is GenericOutboxEntry => e.kind !== 'draft' && e.kind !== 'thread_draft' && e.kind !== 'thread_intent')
         .sort((a, b) => a.createdAt - b.createdAt),
+      threadIntents: visible.filter((e): e is ThreadIntentEntry => e.kind === 'thread_intent').sort((a, b) => a.createdAt - b.createdAt),
+      threadDrafts: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, { kind: 'thread_draft' }> => e.kind === 'thread_draft').map((e) => [e.threadId, e.text])),
       drafts: Object.fromEntries(
         visible.filter((e) => e.kind === 'draft').map((e) => [e.streamId, e.text]),
       ),
-      heldCount: [...this.records.values()].filter((e) => !e.removed && e.scopeHash !== this.scope)
+      heldCount: [...this.records.values()].filter((e) => !e.removed && e.scopeHash !== this.scope && e.kind !== 'thread_draft' && e.kind !== 'thread_intent')
         .length,
       ready: this.loaded,
     };
@@ -185,7 +211,7 @@ export class OutboxStore {
     } else await this.io.move(dir + 'manifest.tmp.json', dir + 'manifest.json');
     this.records.set(this.key(e.scopeHash, e.id), immutable(value));
     this.publish();
-    if (e.kind !== 'draft')
+    if (e.kind !== 'draft' && e.kind !== 'thread_draft')
       logTelemetry(
         MOBILE_TELEMETRY_EVENTS.OUTBOX_DELIVERY_LIFECYCLE as Parameters<typeof logTelemetry>[0],
         {
@@ -219,6 +245,8 @@ export class OutboxStore {
             ![
               'text',
               'photo',
+              'thread_draft',
+              'thread_intent',
               'draft',
               'prompt_answer',
               'prompt_snooze',
@@ -227,6 +255,8 @@ export class OutboxStore {
             ].includes(e.kind)
           )
             continue;
+          if (e.kind === 'thread_draft' && (typeof e.threadId !== 'string' || !e.threadId || typeof e.text !== 'string' || e.id !== 'thread-draft-' + voiceScopeHash({ serverIdentity: e.threadId, credentialId: 'thread-draft' }))) continue;
+          if (e.kind === 'thread_intent' && (!validThreadIntent(e.intent) || e.id !== `thread-intent-${e.intent.requestId}` || (e.transportStarted !== undefined && typeof e.transportStarted !== 'boolean') || (e.state !== undefined && (!['admitted', 'delivered', 'answered', 'failed_after_delivery', 'not_delivered'].includes(e.state) || e.transportStarted !== true || typeof e.dispatchId !== 'string' || !e.dispatchId)) || (e.dispatchId !== undefined && (typeof e.dispatchId !== 'string' || !e.dispatchId)))) continue;
           if (
             e.kind === 'photo' &&
             e.attachments.some(
@@ -350,6 +380,107 @@ export class OutboxStore {
       if (this.pendingDrafts.get(key) === latest) this.pendingDrafts.delete(key);
     });
   }
+  /** Separate from stream drafts and scoped to the current installation and credential. */
+  async setThreadDraft(threadId: string, text: string) {
+    const scopeHash = this.scope;
+    if (!scopeHash) throw new VoiceStorageError('auth_needed');
+    if (!threadId || typeof text !== 'string') throw new Error('Invalid thread draft');
+    const id = 'thread-draft-' + voiceScopeHash({ serverIdentity: threadId, credentialId: 'thread-draft' });
+    const key = this.key(scopeHash, id);
+    this.pendingThreadDrafts.set(key, { kind: 'thread_draft', id, scopeHash, createdAt: this.io.now(), threadId, text });
+    await this.restore();
+    await this.serial(key, async () => {
+      const latest = this.pendingThreadDrafts.get(key);
+      if (!latest) return;
+      if (scopeHash !== this.scope) { this.pendingThreadDrafts.delete(key); throw new VoiceStorageError('auth_needed'); }
+      await this.commit(latest);
+      if (scopeHash !== this.scope) { this.pendingThreadDrafts.delete(key); throw new VoiceStorageError('auth_needed'); }
+      if (this.pendingThreadDrafts.get(key) === latest) this.pendingThreadDrafts.delete(key);
+    });
+  }
+  /** Persist an immutable Send intent; a duplicate key cannot change any field. */
+  async prepareThreadIntent(intent: ThreadOutboxIntent): Promise<ThreadIntentEntry> {
+    const scopeHash = this.scope;
+    if (!scopeHash) throw new VoiceStorageError('auth_needed');
+    const frozen = clone(intent);
+    if (!validThreadIntent(frozen)) throw new Error('Invalid thread intent');
+    if (frozen.retryOf !== undefined) throw new Error('Retry requires confirmed non-delivery');
+    const id = leaf(`thread-intent-${frozen.requestId}`);
+    const key = this.key(scopeHash, id);
+    await this.restore();
+    return this.serial(this.key(scopeHash, 'thread-intent-admission'), async () => {
+      if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      const previous = this.records.get(key);
+      if (previous) {
+        if (previous.removed || previous.kind !== 'thread_intent' || previous.intent.threadId !== frozen.threadId || previous.intent.requestId !== frozen.requestId || previous.intent.input !== frozen.input || previous.intent.expectedLead.stream_id !== frozen.expectedLead.stream_id || previous.intent.expectedLead.generation !== frozen.expectedLead.generation || previous.intent.retryOf !== frozen.retryOf) throw new Error('Thread intent conflict');
+        return previous;
+      }
+      const saved = await this.commit({ kind: 'thread_intent', id, scopeHash, createdAt: this.io.now(), intent: frozen }) as ThreadIntentEntry;
+      if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      return saved;
+    });
+  }
+  /** Claim the one initial transport attempt before touching the socket. */
+  async beginThreadDispatch(requestId: string, threadId: string): Promise<ThreadIntentEntry | null> {
+    const scopeHash = this.scope;
+    if (!scopeHash) throw new VoiceStorageError('auth_needed');
+    const key = this.key(scopeHash, leaf(`thread-intent-${requestId}`));
+    await this.restore();
+    return this.serial(key, async () => {
+      if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      const previous = this.records.get(key);
+      if (!previous || previous.removed || previous.kind !== 'thread_intent' || previous.intent.threadId !== threadId) throw new Error('Thread intent not found');
+      if (previous.transportStarted) return null;
+      const saved = await this.commit({ ...previous, transportStarted: true }) as ThreadIntentEntry;
+      if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      return saved;
+    });
+  }
+  /** Retain a validated v1 admission or read-only status without changing the Send intent. */
+  async recordThreadDelivery(requestId: string, threadId: string, state: 'unknown' | 'admitted' | 'delivered' | 'answered' | 'failed_after_delivery' | 'not_delivered', dispatchId: string | null): Promise<ThreadIntentEntry> {
+    const scopeHash = this.scope;
+    if (!scopeHash) throw new VoiceStorageError('auth_needed');
+    if (!['unknown', 'admitted', 'delivered', 'answered', 'failed_after_delivery', 'not_delivered'].includes(state)) throw new Error('Invalid thread status');
+    const key = this.key(scopeHash, leaf(`thread-intent-${requestId}`));
+    await this.restore();
+    return this.serial(key, async () => {
+      if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      const previous = this.records.get(key);
+      if (!previous || previous.removed || previous.kind !== 'thread_intent' || previous.intent.threadId !== threadId) throw new Error('Thread intent not found');
+      if (state === 'unknown') return previous;
+      if (!previous.transportStarted) throw new Error('Thread dispatch not started');
+      if (!dispatchId || (previous.dispatchId && previous.dispatchId !== dispatchId)) throw new Error('Thread dispatch conflict');
+      const terminal = previous.state === 'answered' || previous.state === 'failed_after_delivery' || previous.state === 'not_delivered';
+      if ((terminal && previous.state !== state) || (previous.state === 'delivered' && state === 'not_delivered')) throw new Error('Thread status conflict');
+      if (previous.state === 'delivered' && state === 'admitted') return previous;
+      if (previous.state === state && previous.dispatchId === dispatchId) return previous;
+      const saved = await this.commit({ ...previous, state, dispatchId }) as ThreadIntentEntry;
+      if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      return saved;
+    });
+  }
+  /** An explicit retry must carry a matching read-only not-delivered result. */
+  async prepareThreadRetry(originalRequestId: string, requestId: string, proof: { threadId: string; originalRequestId: string; readRequestId: string; state: string }): Promise<ThreadIntentEntry> {
+    const scopeHash = this.scope;
+    if (!scopeHash) throw new VoiceStorageError('auth_needed');
+    if (!originalRequestId || !requestId || requestId === originalRequestId || proof.state !== 'not_delivered' || proof.originalRequestId !== originalRequestId || !proof.readRequestId || proof.readRequestId === originalRequestId || proof.readRequestId === requestId) throw new Error('Retry requires confirmed non-delivery');
+    const originalId = leaf(`thread-intent-${originalRequestId}`);
+    const successorId = leaf(`thread-intent-${requestId}`);
+    const lock = this.key(scopeHash, 'thread-intent-admission');
+    await this.restore();
+    return this.serial(lock, async () => {
+      if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      const original = this.records.get(this.key(scopeHash, originalId));
+      if (!original || original.removed || original.kind !== 'thread_intent' || original.intent.threadId !== proof.threadId || original.state !== 'not_delivered') throw new Error('Retry request not found or not confirmed');
+      const existing = [...this.records.values()].find((entry): entry is ThreadIntentEntry => entry.kind === 'thread_intent' && !entry.removed && entry.scopeHash === scopeHash && entry.intent.retryOf === originalRequestId);
+      if (existing) return existing;
+      if (this.records.has(this.key(scopeHash, successorId))) throw new Error('Thread intent conflict');
+      const intent: ThreadOutboxIntent = { ...clone(original.intent), requestId, retryOf: originalRequestId };
+      const saved = await this.commit({ kind: 'thread_intent', id: successorId, scopeHash, createdAt: this.io.now(), intent }) as ThreadIntentEntry;
+      if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      return saved;
+    });
+  }
   async remove(id: string) {
     const e = this.get(id);
     if (!e) return;
@@ -365,7 +496,7 @@ export class OutboxStore {
     this.publish();
   }
   async discardHeld() {
-    const selected = [...this.records.values()].filter((e) => e.scopeHash !== this.scope);
+    const selected = [...this.records.values()].filter((e) => e.scopeHash !== this.scope && e.kind !== 'thread_draft' && e.kind !== 'thread_intent');
     for (const e of selected)
       await this.serial(this.key(e.scopeHash, e.id), async () =>
         this.cleanup(await this.commit({ ...e, removed: true })),

@@ -264,3 +264,169 @@ test('U9 pending edits never cross the credential scope while an older save comp
   await recovered.setScope(scope);
   expect(recovered.snapshot().drafts['hosta:chat']).toBe('Old account');
 });
+
+test('thread drafts and immutable intents restore only under the original credential and thread', async () => {
+  const f = disk(), store = new OutboxStore(f.io);
+  const intent = { threadId: 'thread-a', requestId: 'intent-a', input: 'First line\n  second', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
+  await store.setScope(scope);
+  await store.setThreadDraft('thread-a', 'Draft A');
+  await store.setThreadDraft('thread-b', 'Draft B');
+  await store.prepareThreadIntent(intent);
+  const reopened = new OutboxStore(f.io);
+  await reopened.setScope(scope);
+  expect(reopened.snapshot().threadDrafts).toEqual({ 'thread-a': 'Draft A', 'thread-b': 'Draft B' });
+  expect(reopened.snapshot().threadIntents).toEqual([expect.objectContaining({ intent })]);
+  expect(reopened.snapshot().entries).toEqual([]);
+  expect(reopened.snapshot().drafts).toEqual({});
+  await reopened.setScope({ ...scope, credentialId: 'operator-b' });
+  expect(reopened.snapshot().threadDrafts).toEqual({});
+  expect(reopened.snapshot().threadIntents).toEqual([]);
+  expect(reopened.snapshot().heldCount).toBe(0);
+  await reopened.discardHeld();
+  await reopened.setScope(scope);
+  expect(reopened.snapshot().threadDrafts['thread-a']).toBe('Draft A');
+  expect(reopened.snapshot().threadIntents).toHaveLength(1);
+  await reopened.setScope(null);
+  expect(reopened.snapshot().threadDrafts).toEqual({});
+});
+
+test('duplicate thread intent must preserve the exact request, body, thread and lead', async () => {
+  const f = disk(), store = new OutboxStore(f.io);
+  const intent = { threadId: 'thread-a', requestId: 'intent-a', input: 'Original\n body', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
+  await store.setScope(scope);
+  const first = await store.prepareThreadIntent(intent);
+  expect(await store.prepareThreadIntent({ ...intent, expectedLead: { ...intent.expectedLead } })).toEqual(first);
+  for (const changed of [
+    { ...intent, input: 'Changed' }, { ...intent, threadId: 'thread-b' },
+    { ...intent, expectedLead: { ...intent.expectedLead, generation: 'generation-b' } },
+  ]) await expect(store.prepareThreadIntent(changed)).rejects.toThrow('Thread intent conflict');
+  expect(store.snapshot().threadIntents).toHaveLength(1);
+  expect(store.snapshot().threadIntents[0].intent).toEqual(intent);
+});
+
+test('failed durable intent write retains the original draft and never restores an intent', async () => {
+  const f = disk(), store = new OutboxStore(f.io);
+  const intent = { threadId: 'thread-a', requestId: 'intent-a', input: 'Keep draft', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
+  await store.setScope(scope);
+  await store.setThreadDraft('thread-a', 'Keep draft');
+  const write = f.io.write;
+  f.io.write = async (path, value) => { if (path.includes('thread-intent-') && path.endsWith('/manifest.tmp.json')) throw new Error('disk unavailable'); return write(path, value); };
+  await expect(store.prepareThreadIntent(intent)).rejects.toThrow();
+  expect(store.snapshot().threadDrafts['thread-a']).toBe('Keep draft');
+  expect(store.snapshot().threadIntents).toEqual([]);
+  const reopened = new OutboxStore(f.io);
+  await reopened.setScope(scope);
+  expect(reopened.snapshot().threadDrafts['thread-a']).toBe('Keep draft');
+  expect(reopened.snapshot().threadIntents).toEqual([]);
+});
+
+test('only explicit confirmed non-delivery permits one scoped immutable successor', async () => {
+  const f = disk(), store = new OutboxStore(f.io);
+  const intent = { threadId: 'thread-a', requestId: 'intent-a', input: 'Original\n body', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
+  await store.setScope(scope);
+  await store.prepareThreadIntent(intent);
+  const proof = { threadId: 'thread-a', originalRequestId: 'intent-a', readRequestId: 'read-a', state: 'not_delivered' };
+  await expect(store.prepareThreadRetry('intent-a', 'retry-a', { ...proof, state: 'unknown' })).rejects.toThrow();
+  await expect(store.prepareThreadRetry('intent-a', 'retry-a', { ...proof, threadId: 'thread-b' })).rejects.toThrow();
+  await expect(store.prepareThreadIntent({ ...intent, requestId: 'retry-direct', retryOf: 'intent-a' })).rejects.toThrow();
+  await expect(store.prepareThreadRetry('intent-a', 'retry-a', proof)).rejects.toThrow();
+  await store.beginThreadDispatch('intent-a', 'thread-a');
+  await store.recordThreadDelivery('intent-a', 'thread-a', 'not_delivered', 'route-a');
+  const [first, second] = await Promise.all([store.prepareThreadRetry('intent-a', 'retry-a', proof), store.prepareThreadRetry('intent-a', 'retry-b', proof)]);
+  expect(second).toEqual(first);
+  expect(first.intent).toEqual({ ...intent, requestId: 'retry-a', retryOf: 'intent-a' });
+  const claims = await Promise.all([store.beginThreadDispatch(first.intent.requestId, 'thread-a'), store.beginThreadDispatch(second.intent.requestId, 'thread-a')]);
+  expect(claims.filter(Boolean)).toHaveLength(1);
+  const reopened = new OutboxStore(f.io);
+  await reopened.setScope(scope);
+  expect(reopened.snapshot().threadIntents).toHaveLength(2);
+  expect(reopened.snapshot().threadIntents.find((entry) => entry.intent.retryOf === 'intent-a')?.intent).toEqual(first.intent);
+});
+
+test('scope loss during intent persistence blocks the caller and hides the old scope', async () => {
+  const f = disk(), store = new OutboxStore(f.io);
+  const intent = { threadId: 'thread-a', requestId: 'intent-a', input: 'Private input', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
+  await store.setScope(scope);
+  const write = f.io.write;
+  let release!: () => void, started!: () => void;
+  const paused = new Promise<void>((resolve) => { release = resolve; });
+  const entered = new Promise<void>((resolve) => { started = resolve; });
+  f.io.write = async (path, value) => { if (path.includes('thread-intent-') && path.endsWith('/manifest.tmp.json')) { started(); await paused; } return write(path, value); };
+  const pending = store.prepareThreadIntent(intent);
+  await entered;
+  await store.setScope({ ...scope, credentialId: 'operator-b' });
+  release();
+  await expect(pending).rejects.toMatchObject({ code: 'auth_needed' });
+  expect(store.snapshot().threadIntents).toEqual([]);
+  await store.setScope(scope);
+  expect(store.snapshot().threadIntents[0].intent).toEqual(intent);
+});
+
+
+test('unknown stays pending and delivery evidence cannot regress or cross a thread', async () => {
+  const f = disk(), store = new OutboxStore(f.io);
+  const intent = { threadId: 'thread-a', requestId: 'intent-a', input: 'Original', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
+  await store.setScope(scope);
+  await store.prepareThreadIntent(intent);
+  expect((await store.recordThreadDelivery('intent-a', 'thread-a', 'unknown', null)).state).toBeUndefined();
+  await expect(store.recordThreadDelivery('intent-a', 'thread-b', 'admitted', 'route-a')).rejects.toThrow();
+  await store.beginThreadDispatch('intent-a', 'thread-a');
+  await store.recordThreadDelivery('intent-a', 'thread-a', 'admitted', 'route-a');
+  await store.recordThreadDelivery('intent-a', 'thread-a', 'delivered', 'route-a');
+  expect((await store.recordThreadDelivery('intent-a', 'thread-a', 'admitted', 'route-a')).state).toBe('delivered');
+  await expect(store.recordThreadDelivery('intent-a', 'thread-a', 'not_delivered', 'route-a')).rejects.toThrow();
+  await expect(store.recordThreadDelivery('intent-a', 'thread-a', 'answered', 'route-b')).rejects.toThrow();
+  await store.recordThreadDelivery('intent-a', 'thread-a', 'answered', 'route-a');
+  const reopened = new OutboxStore(f.io);
+  await reopened.setScope(scope);
+  expect(reopened.snapshot().threadIntents[0]).toMatchObject({ state: 'answered', dispatchId: 'route-a', intent });
+});
+
+test('racing uses of one request ID cannot overwrite an admitted thread intent', async () => {
+  const f = disk(), store = new OutboxStore(f.io);
+  const intent = { threadId: 'thread-a', requestId: 'intent-a', input: 'First body', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
+  await store.setScope(scope);
+  const [first, second] = await Promise.allSettled([store.prepareThreadIntent(intent), store.prepareThreadIntent({ ...intent, input: 'Changed body' })]);
+  expect(first.status).toBe('fulfilled');
+  expect(second.status).toBe('rejected');
+  expect(store.snapshot().threadIntents).toHaveLength(1);
+  expect(store.snapshot().threadIntents[0].intent).toEqual(intent);
+});
+
+
+test('only one durable transport claim is possible across concurrent calls and restart', async () => {
+  const f = disk(), store = new OutboxStore(f.io);
+  const intent = { threadId: 'thread-a', requestId: 'intent-a', input: 'Once', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
+  await store.setScope(scope);
+  await store.prepareThreadIntent(intent);
+  const claims = await Promise.all([store.beginThreadDispatch('intent-a', 'thread-a'), store.beginThreadDispatch('intent-a', 'thread-a')]);
+  expect(claims.filter(Boolean)).toHaveLength(1);
+  const reopened = new OutboxStore(f.io);
+  await reopened.setScope(scope);
+  expect(reopened.snapshot().threadIntents[0].transportStarted).toBe(true);
+  expect(await reopened.beginThreadDispatch('intent-a', 'thread-a')).toBeNull();
+  await expect(reopened.beginThreadDispatch('intent-a', 'thread-b')).rejects.toThrow();
+});
+
+test('two explicit sends keep independent durable IDs and exact bodies', async () => {
+  const f = disk(), store = new OutboxStore(f.io);
+  const first = { threadId: 'thread-a', requestId: 'intent-a', input: 'One', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
+  const second = { ...first, requestId: 'intent-b', input: 'Two\n lines' };
+  await store.setScope(scope);
+  await Promise.all([store.prepareThreadIntent(first), store.prepareThreadIntent(second)]);
+  expect((await store.beginThreadDispatch('intent-a', 'thread-a'))?.intent).toEqual(first);
+  expect((await store.beginThreadDispatch('intent-b', 'thread-a'))?.intent).toEqual(second);
+  expect(store.snapshot().threadIntents.map((entry) => entry.intent.requestId).sort()).toEqual(['intent-a', 'intent-b']);
+});
+
+
+test('a delivered terminal failure is never eligible for an unsent retry', async () => {
+  const f = disk(), store = new OutboxStore(f.io);
+  const intent = { threadId: 'thread-a', requestId: 'intent-a', input: 'Original', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
+  await store.setScope(scope);
+  await store.prepareThreadIntent(intent);
+  await store.beginThreadDispatch('intent-a', 'thread-a');
+  await store.recordThreadDelivery('intent-a', 'thread-a', 'failed_after_delivery', 'route-a');
+  await expect(store.prepareThreadRetry('intent-a', 'retry-a', { threadId: 'thread-a', originalRequestId: 'intent-a', readRequestId: 'read-a', state: 'not_delivered' })).rejects.toThrow();
+  expect(store.snapshot().threadIntents).toHaveLength(1);
+});
