@@ -23,7 +23,7 @@ const newId = () => `thread-${uuid.v4()}`;
 
 export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: string } = {}) {
   const focused = useIsFocused();
-  const { palette } = useActiveTheme();
+  const { palette, machines } = useActiveTheme();
   const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
   const inventory = usePentacleStreamSelectorWhen(focused, (state) => state.workLanes ?? null);
   const inventoryCurrent = useThreadLaneInventoryCurrent();
@@ -70,7 +70,7 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
     };
     return { show: (id) => read(threadShowRequest(id)), timeline: (id, cursor) => read(threadTimelineRequest(id, cursor)) };
   }, [stamp]);
-  const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, () => ({ mark: '∿', color: '#baa0ff', lightColor: '#960ee7' })), [overviews, inventory, inventoryCurrent]);
+  const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, () => ({ mark: '∿', color: machines.hostd, lightColor: machines.hostd })), [overviews, inventory, inventoryCurrent, machines.hostd]);
   const select = useCallback((id: string | null) => {
     selectedRef.current = id; setSelected(id); showRef.current = null; bindingRef.current = null; busyRef.current = false;
     draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); sendToken.current += 1;
