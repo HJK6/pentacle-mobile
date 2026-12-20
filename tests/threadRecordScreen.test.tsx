@@ -56,6 +56,9 @@ const status = 'thread_ledger.thread.append.status.v2';
 const legacy = 'thread_ledger.thread.append.v1';
 const pending = 'thread_ledger.thread.pending.v2';
 let show = capable;
+const start = 'thread_ledger.thread.start.v2';
+const startStatus = 'thread_ledger.thread.start.status.v2';
+let list = wire.list;
 let timeline: typeof wire.timeline;
 let receipt: Record<string, unknown> | undefined;
 let lookup: Record<string, unknown>;
@@ -63,7 +66,8 @@ let page: (after?: number) => Record<string, unknown>;
 let socket: ThreadSocket;
 function respond(frame: Record<string, any>) {
   switch (frame.type) {
-    case 'thread_ledger.thread.list': return wire.list;
+    case 'thread_ledger.thread.list': return list;
+    case startStatus: return { type: startStatus + '.ok', original_request_id: frame.original_request_id, thread_id, state: 'saved', dispatch_id: 'route' };
     case 'thread_ledger.thread.show': return show;
     case 'thread_ledger.timeline': return timeline;
     case legacy: return { ...wire.append, request_id: frame.request_id };
@@ -94,6 +98,7 @@ beforeEach(() => {
   storage = disk();
   mockStore = new Store(storage.io);
   show = capable;
+  list = wire.list;
   timeline = { ...wire.timeline, entries: [], next_key: null };
   receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved' };
   lookup = { state: 'unknown' };
@@ -118,6 +123,31 @@ function send(text: string) {
   expect(button.props.accessibilityState.disabled).toBe(false);
   fireEvent.press(button);
 }
+
+test('blank composer first send survives lost thread ID and rollback without resubmitting', async () => {
+  list = { ...wire.list, threads: [], start_protocol: 'composite_v2' };
+  render(<ThreadsScreen />);
+  fireEvent.press(await screen.findByLabelText('New thread'));
+  const input = '  First message\n  exact';
+  fireEvent.changeText(await screen.findByLabelText('First message'), input);
+  fireEvent.press(screen.getByLabelText('Send first message'));
+  await waitFor(() => expect(frames(start)).toHaveLength(1));
+  const [first] = frames(start);
+  expect(first).toEqual({ type: start, request_id: expect.any(String), input });
+  await cleanupAsync();
+  unsubscribe();
+  stream.setPentacleAuthToken(null);
+  mockStore = new Store(storage.io);
+  list = wire.list;
+  connect();
+  render(<ThreadsScreen />);
+  await waitFor(() => expect(frames(startStatus)).toHaveLength(1));
+  const [read] = frames(startStatus);
+  expect(read.original_request_id).toBe(first.request_id);
+  expect(read.request_id).not.toBe(first.request_id);
+  expect(frames(start)).toHaveLength(0);
+  expect(screen.queryByLabelText('New thread')).toBeNull();
+});
 
 test('mounted composer saves without a lead through the opted-in socket and keeps the original text', async () => {
   await open();

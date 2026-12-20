@@ -8,6 +8,7 @@ import { threadTargetMatches } from '../../src/services/threadSendProtocol';
 import { uuid } from 'expo-modules-core';
 import { ThreadFixtureBrowser, type FixtureThreadReader } from '../../src/components/threads/ThreadFixtureBrowser';
 import Bevel from '../../src/components/Bevel';
+import { ThreadOpeningComposer } from '../../src/components/threads/ThreadOpeningComposer';
 import { decodeThreadList, hasThreadAppendTarget, threadListRequest, threadShowRequest, threadTimelineRequest, type ThreadOverview, type ThreadShow } from '../../src/services/threadLedger';
 import { threadOverviewViews } from '../../src/services/threadViewModels';
 import { mergeRemoteTurns, threadIntentDetail, threadIntentStatus, type RemoteTurn } from '../../src/services/threadTurnPresentation';
@@ -32,6 +33,8 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
   const inventory = usePentacleStreamSelectorWhen(focused, (state) => state.workLanes ?? null);
   const inventoryCurrent = useThreadLaneInventoryCurrent();
   const [overviews, setOverviews] = useState<readonly ThreadOverview[]>([]);
+  const [opening, setOpening] = useState<{stamp: string; enabled: boolean} | null>(null);
+  const [listVersion, setListVersion] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const selectedRef = useRef<string | null>(null);
   const showRef = useRef<StampedShow | null>(null);
@@ -54,8 +57,10 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
   const [error, setError] = useState('');
   const [retryProofs, setRetryProofs] = useState<Readonly<Record<string, ThreadReadStatus>>>({});
   const stamp = `${transport.scopeGeneration}:${transport.socketGeneration}`;
+  const reload = useCallback(() => setListVersion(v => v + 1), []);
   useEffect(() => {
     let active = true;
+    setOpening(null);
     showRef.current = null; bindingRef.current = null; selectedRef.current = null; busyRef.current = false;
     draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1; appliedStamp.current = stamp;
     setBinding(null); setSelected(null); setDrafts({}); setIntents([]); setRemote([]); setOverviews([]); setBusy(false); setError(''); setRetryProofs({});
@@ -63,10 +68,11 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
       if (!active) return;
       const result = decodeThreadList(raw);
       if (!result) throw new Error('Invalid thread list');
+      setOpening({ stamp, enabled: (raw as {start_protocol?: string}).start_protocol === 'composite_v2' });
       setOverviews(result.threads);
     }).catch(() => { if (active) setError('Threads unavailable'); });
     return () => { active = false; showRef.current = null; bindingRef.current = null; selectedRef.current = null; };
-  }, [focused, stamp, transport.ready]);
+  }, [focused, stamp, transport.ready, listVersion]);
   const reader = useMemo<FixtureThreadReader>(() => {
     const socketGeneration = transport.socketGeneration, scopeGeneration = transport.scopeGeneration;
     const read = async (payload: Record<string, unknown>) => {
@@ -366,6 +372,8 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
   }
   return <View style={{ flex: 1 }}>
     {error ? <Text accessibilityRole="alert">{error}</Text> : null}
+    {focused && transport.ready && !selected && opening?.stamp === stamp
+      ? <ThreadOpeningComposer key={stamp} enabled={opening.enabled} onSaved={reload} /> : null}
     <ThreadFixtureBrowser key={stamp} initialThreadId={initialThreadId} threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent} onSelection={select} onShow={onShow} onRefresh={refresh} drafts={drafts} onDraftChange={binding?.isCurrent() ? edit : undefined} intents={turns} onSend={send} sendEnabled={canSend} sendPending={busy} recovery={recovery} />
   </View>;
 }

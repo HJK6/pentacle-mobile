@@ -6,6 +6,7 @@ import { getAppIdentity } from '../config/appIdentity';
 import { observeSnoozedQuestionCards } from '../components/questions/questionCardStore';
 import { isOpenDurableNotification, mergeCappedNotificationRead, mergeCompleteQuestionRead, type OpenQuestionRow } from './questionNotificationReads';
 import { outboxStore, type OutboxEntry, type OutboxPhoto, type OutboxText, type ThreadOutboxIntent } from './outboxStore';
+import { createThreadOpening } from 'pentacle-chat-core';
 import { isRecordRefusal, threadTargetMatches } from './threadSendProtocol';
 import { ThreadSendCoordinator } from './threadSendCoordinator';
 import { decodeThreadAppend, decodeThreadAppendStatus, type ThreadShow } from './threadLedger';
@@ -5845,6 +5846,7 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string): Pr
   const type = payload.type;
   if (typeof id !== 'string' || !id.trim() || (payload.request_id !== undefined && payload.request_id !== id)) throw new Error('Invalid thread request ID');
   if (type !== 'thread_ledger.thread.list' && type !== 'thread_ledger.thread.show' && type !== 'thread_ledger.timeline' && type !== 'thread_ledger.thread.append.v1' && type !== 'thread_ledger.thread.append.status'
+      && type !== 'thread_ledger.thread.start.v2' && type !== 'thread_ledger.thread.start.status.v2'
       && type !== 'thread_ledger.thread.append.v2' && type !== 'thread_ledger.thread.append.status.v2' && type !== 'thread_ledger.thread.pending.v2') throw new Error('Invalid thread request');
   const snapshot = voiceTransportSnapshot();
   if (!snapshot.ready) throw new Error('Thread authorization unavailable');
@@ -5860,8 +5862,7 @@ export function readThreadLedger(payload: Record<string, unknown>, id: string): 
   return threadLedgerRpc(payload, id);
 }
 
-/** Recreate after reconnect: a previous show or outbox binding is never fresh on a new socket. */
-export async function createThreadSendBinding(currentShow: () => { show: ThreadShow; socketGeneration: number; scopeGeneration: number } | null, originalThreadId: string) {
+async function threadScope() {
   const origin = voiceTransportSnapshot();
   if (!origin.ready || !origin.credentialId || !origin.serverIdentity) throw new Error('Thread authorization unavailable');
   await synchronizeOutbox();
@@ -5871,6 +5872,27 @@ export async function createThreadSendBinding(currentShow: () => { show: ThreadS
     return !!scope && candidate === scope && outboxStore.scopeHash() === scope && now.ready && now.serverIdentity === origin.serverIdentity && now.credentialId === origin.credentialId && now.scopeGeneration === origin.scopeGeneration && now.socketGeneration === origin.socketGeneration;
   };
   if (!scope || !isCurrent(scope)) throw new Error('Thread authorization changed');
+  return { origin, scope, isCurrent };
+}
+
+export async function bindThreadOpening(enabled: boolean) {
+  const { scope, isCurrent } = await threadScope();
+  return createThreadOpening({
+    nextId: () => `thread-${uuid.v4()}`, online: () => isCurrent(scope) && enabled,
+    update: change => {
+      if (!isCurrent(scope)) throw new Error('Thread authorization changed');
+      return outboxStore.changeOpening(scope, change);
+    },
+    async transport(frame) {
+      if (!isCurrent(scope) || ('input' in frame && !enabled)) throw new Error('Opening unavailable');
+      return threadLedgerRpc(frame, frame.request_id);
+    },
+  });
+}
+
+/** Recreate after reconnect: a previous show or outbox binding is never fresh on a new socket. */
+export async function createThreadSendBinding(currentShow: () => { show: ThreadShow; socketGeneration: number; scopeGeneration: number } | null, originalThreadId: string) {
+  const { origin, scope, isCurrent } = await threadScope();
   const coordinator = new ThreadSendCoordinator({
     outbox: outboxStore,
     transport: (frame, options) => threadLedgerRpc(frame, options.requestId),

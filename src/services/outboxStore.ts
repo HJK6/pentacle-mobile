@@ -1,5 +1,5 @@
 import { isRecordRefusal, sameThreadIntent, type RecordRefusal } from './threadSendProtocol';
-import { logTelemetry } from 'pentacle-chat-core';
+import { logTelemetry, validThreadOpening, type ThreadOpening, type OpeningChange } from 'pentacle-chat-core';
 import { MOBILE_TELEMETRY_EVENTS } from './mobileTelemetryEvents';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
@@ -66,6 +66,7 @@ function validRefusal(intent: ThreadOutboxIntent, code: string) {
     : code === 'thread_public_append_stale_lead' || code === 'local_destination_changed';
 }
 export type OutboxEntry =
+  | (Base & { kind: 'thread_opening'; opening: ThreadOpening })
   | (Base & { kind: 'thread_draft'; threadId: string; text: string; revision?: string; resumeRequestId?: string })
   | (Base & { kind: 'thread_intent'; intent: ThreadOutboxIntent; transportStarted?: boolean; refusalCode?: ThreadRefusal; state?: ThreadDelivery; dispatchId?: string })
   | OutboxText
@@ -89,7 +90,7 @@ export type OutboxEntry =
     })
   | (Base & { kind: 'draft'; streamId: string; text: string });
 type Input<T> = T extends OutboxEntry ? Omit<T, 'scopeHash'> : never;
-type GenericOutboxEntry = Exclude<OutboxEntry, { kind: 'draft' | 'thread_draft' | 'thread_intent' }>;
+type GenericOutboxEntry = Exclude<OutboxEntry, { kind: 'draft' | 'thread_draft' | 'thread_intent' | 'thread_opening' }>;
 export type ThreadIntentEntry = Extract<OutboxEntry, { kind: 'thread_intent' }>;
 export type OutboxSnapshot = {
   entries: readonly GenericOutboxEntry[];
@@ -189,7 +190,7 @@ export class OutboxStore {
     );
     this.state = {
       entries: visible
-        .filter((e): e is GenericOutboxEntry => e.kind !== 'draft' && e.kind !== 'thread_draft' && e.kind !== 'thread_intent')
+        .filter((e): e is GenericOutboxEntry => e.kind !== 'draft' && e.kind !== 'thread_draft' && e.kind !== 'thread_intent' && e.kind !== 'thread_opening')
         .sort((a, b) => a.createdAt - b.createdAt),
       threadIntents: visible.filter((e): e is ThreadIntentEntry => e.kind === 'thread_intent').sort((a, b) => a.createdAt - b.createdAt),
       threadDrafts: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, { kind: 'thread_draft' }> => e.kind === 'thread_draft').map((e) => [e.threadId, e.text])),
@@ -198,7 +199,7 @@ export class OutboxStore {
       drafts: Object.fromEntries(
         visible.filter((e) => e.kind === 'draft').map((e) => [e.streamId, e.text]),
       ),
-      heldCount: [...this.records.values()].filter((e) => !e.removed && e.scopeHash !== this.scope && e.kind !== 'thread_draft' && e.kind !== 'thread_intent')
+      heldCount: [...this.records.values()].filter((e) => !e.removed && e.scopeHash !== this.scope && e.kind !== 'thread_draft' && e.kind !== 'thread_intent' && e.kind !== 'thread_opening')
         .length,
       ready: this.loaded,
     };
@@ -235,7 +236,7 @@ export class OutboxStore {
     } else await this.io.move(dir + 'manifest.tmp.json', dir + 'manifest.json');
     this.records.set(this.key(e.scopeHash, e.id), immutable(value));
     this.publish();
-    if (e.kind !== 'draft' && e.kind !== 'thread_draft')
+    if (e.kind !== 'draft' && e.kind !== 'thread_draft' && e.kind !== 'thread_opening')
       logTelemetry(
         MOBILE_TELEMETRY_EVENTS.OUTBOX_DELIVERY_LIFECYCLE as Parameters<typeof logTelemetry>[0],
         {
@@ -271,6 +272,7 @@ export class OutboxStore {
               'photo',
               'thread_draft',
               'thread_intent',
+              'thread_opening',
               'draft',
               'prompt_answer',
               'prompt_snooze',
@@ -280,6 +282,7 @@ export class OutboxStore {
           )
             continue;
           if (e.kind === 'thread_draft' && (typeof e.threadId !== 'string' || !e.threadId || typeof e.text !== 'string' || (e.revision !== undefined && (typeof e.revision !== 'string' || !e.revision)) || (e.resumeRequestId !== undefined && (typeof e.resumeRequestId !== 'string' || !e.resumeRequestId || !e.revision)) || e.id !== 'thread-draft-' + voiceScopeHash({ serverIdentity: e.threadId, credentialId: 'thread-draft' }))) continue;
+          if (e.kind === 'thread_opening' && (e.id !== 'thread-opening-v2' || !validThreadOpening(e.opening))) continue;
           if (e.kind === 'thread_intent' && (!validThreadIntent(e.intent) || e.id !== `thread-intent-${e.intent.requestId}`
               || (e.transportStarted !== undefined && typeof e.transportStarted !== 'boolean')
               || (e.state !== undefined && (!validDelivery(e.intent, e.state) || e.transportStarted !== true || typeof e.dispatchId !== 'string' || !e.dispatchId.trim()))
@@ -406,6 +409,20 @@ export class OutboxStore {
       }
       await this.commit(latest);
       if (this.pendingDrafts.get(key) === latest) this.pendingDrafts.delete(key);
+    });
+  }
+  async changeOpening(scopeHash: string, change: OpeningChange) {
+    const id = 'thread-opening-v2';
+    await this.restore();
+    return this.serial(this.key(scopeHash, id), async () => {
+      if (!scopeHash || scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      const saved = this.get(id);
+      if (saved && saved.kind !== 'thread_opening') throw new Error('Opening unavailable');
+      const previous = saved?.opening ?? { draft: '' };
+      const opening = change(previous);
+      if (opening !== previous) await this.commit({ kind: 'thread_opening', id, scopeHash, opening, createdAt: this.io.now() });
+      if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      return opening;
     });
   }
   /** Separate from stream drafts and scoped to the current installation and credential. */
@@ -602,7 +619,7 @@ export class OutboxStore {
     this.publish();
   }
   async discardHeld() {
-    const selected = [...this.records.values()].filter((e) => e.scopeHash !== this.scope && e.kind !== 'thread_draft' && e.kind !== 'thread_intent');
+    const selected = [...this.records.values()].filter((e) => e.scopeHash !== this.scope && e.kind !== 'thread_draft' && e.kind !== 'thread_intent' && e.kind !== 'thread_opening');
     for (const e of selected)
       await this.serial(this.key(e.scopeHash, e.id), async () =>
         this.cleanup(await this.commit({ ...e, removed: true })),
