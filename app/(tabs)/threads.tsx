@@ -27,6 +27,7 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
   const [selected, setSelected] = useState<string | null>(null);
   const selectedRef = useRef<string | null>(null);
   const showRef = useRef<StampedShow | null>(null);
+  const [, setShowVersion] = useState(0);
   const bindingRef = useRef<Binding | null>(null);
   const [binding, setBinding] = useState<Binding | null>(null);
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
@@ -110,6 +111,7 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
     if (!current.ready) { showRef.current = null; setBinding(null); return; }
     const target = show ? { show, socketGeneration: current.socketGeneration, scopeGeneration: current.scopeGeneration } : null;
     showRef.current = target;
+    setShowVersion((version) => version + 1);
     if (bindingRef.current?.isCurrent()) return;
     let attempt: Binding | undefined;
     void createThreadSendBinding(() => showRef.current, id).then(async (next) => {

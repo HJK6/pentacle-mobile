@@ -204,3 +204,11 @@ test('Resume is local even after lead replacement, while Send remains disabled f
   expect(screen.getByLabelText('send').props.accessibilityState.disabled).toBe(true);
   expect(mockSend).not.toHaveBeenCalled(); expect(mockResume).not.toHaveBeenCalled();
 });
+
+test('a refreshed closed target disables the send affordance immediately', async () => {
+  await open();
+  await waitFor(() => expect(mockChildProps.sendEnabled).toBe(true));
+  await act(async () => { mockChildProps.onShow(mockId, { ...mockWire.show, state: 'closed' }); await Promise.resolve(); });
+  expect(mockChildProps.sendEnabled).toBe(false);
+  expect(mockSend).not.toHaveBeenCalled();
+});
