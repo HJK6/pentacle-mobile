@@ -14,6 +14,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useChatTimeZone } from '../../src/services/chatTimeZone';
 import { useIsFocused } from '@react-navigation/native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Swipeable } from 'react-native-gesture-handler';
@@ -588,6 +589,7 @@ function sameSmartChatItem(item: SmartChatListItem, other: SmartChatListItem | u
         item.status === other.status &&
         item.statusLabel === other.statusLabel &&
         item.workingElapsedSeconds === other.workingElapsedSeconds &&
+        item.workingTurnStartedMs === other.workingTurnStartedMs &&
         item.sending === other.sending &&
         item.sendingImmediate === other.sendingImmediate &&
         item.previewText === other.previewText &&
@@ -701,6 +703,8 @@ export default function ChatsScreen() {
   // Host-list surfaces (roster, spawn picker, active-machine gating) show real
   // fleet machines only — never the assistant identity host.
   const machines = useMemo(() => machinesAll.filter((machine) => !isIdentityHost(machine.host)), [machinesAll]);
+  // Re-select localized previews and dates even when the stream snapshot is unchanged.
+  useChatTimeZone();
   const chats = usePentacleStreamSelectorWhen(
     isFocused,
     (state) => selectSmartChatList(
@@ -1419,7 +1423,9 @@ export const ChatRow = memo(function ChatRow({
   );
   const machine = MACHINES[machineName];
   const working = chat.status === 'working';
-  const fluidWorkingSeconds = useFluidWorkingSeconds(working ? chat.workingElapsedSeconds ?? null : null);
+  const fluidWorkingSeconds = useFluidWorkingSeconds(
+    working ? chat.workingElapsedSeconds ?? null : null, chat.workingTurnStartedMs,
+  );
   const swipeRef = useRef<Swipeable>(null);
   const previousSwipeSettleTokenRef = useRef(swipeSettleToken);
   const swipeSettleReasonRef = useRef<'threshold' | 'parent_scroll' | 'action'>('threshold');

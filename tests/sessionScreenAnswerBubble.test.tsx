@@ -1,7 +1,7 @@
 import React from 'react';
-import { Text } from 'react-native';
+import { Platform, Text } from 'react-native';
 import { act, fireEvent, render, type RenderAPI } from '@testing-library/react-native';
-import { sessionQuestionProjectionItem, TranscriptRow } from '../app/pentacle/session/[streamId]';
+import { sessionQuestionProjectionItem, TranscriptRow, rowSelectionBlocks, transcriptSelectionRows } from '../app/pentacle/session/[streamId]';
 import { buildDurableQuestionAnswerText } from '../src/services/agentQuestionNotifications';
 import { buildPentacleQuestionAnswerText } from 'pentacle-chat-core';
 import type { PentacleTranscriptItem } from 'pentacle-chat-core';
@@ -257,4 +257,28 @@ test('renders a question-tool prompt result as a question activity row', () => {
   expect(texts).not.toContain('⎿');
 
   act(() => { rendered.unmount(); });
+});
+
+
+test('literal thread selection retains full whitespace and stable row identity', () => {
+  const exact = 'First line\n  second line\n' + 'x'.repeat(200);
+  const row = { ...userItem(exact), id: 'thread-subject' };
+  expect(rowSelectionBlocks(row, true)).toEqual([{ blockId: 'thread-body', text: exact, joinBefore: '\n\n' }]);
+  expect(transcriptSelectionRows([row], true)).toEqual([{ rowId: 'thread-subject', blocks: [{ blockId: 'thread-body', text: exact, joinBefore: '\n\n' }] }]);
+});
+
+
+test('mounted literal user and assistant rows preserve exact long multiline bodies', () => {
+  const originalOS = Platform.OS;
+  Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
+  try {
+    const exact = 'First line\n  second line\n' + 'x'.repeat(200);
+    const input = userItem(exact);
+    const reply: PentacleTranscriptItem = { ...input, id: 'thread-reply', label: 'Assistant', tone: 'assistant', kind: 'ASSIST', isUser: false, eventCase: 'assistant-message', displayRule: 'bubble:assistant' };
+    const view = render(<><TranscriptRow item={input} literalText chrome={chrome} /><TranscriptRow item={reply} literalText chrome={chrome} /></>);
+    expect(view.getAllByText(exact)).toHaveLength(2);
+    view.unmount();
+  } finally {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: originalOS });
+  }
 });

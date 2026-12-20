@@ -856,6 +856,10 @@ export function interpretPentacleEvent(
   const transport = String(event.raw?.transport || '');
   const userText = kind === 'USER' ? stripTerminalPromptPrefix(text) : text;
 
+  if (kind === 'SYSTEM' && event.raw?.subtype === 'handoff-initial-prompt') {
+    return interpreted(event, 'daemon-notice', 'bubble:agent', 'agent', 'Daemon', `Handoff\n${text}`, false, 'Initial prompt delivered to a handoff successor.');
+  }
+
   const hasEnvelopeField = kind === 'USER' && Object.prototype.hasOwnProperty.call(event, 'message_envelope');
   const taggedEnvelope = hasEnvelopeField ? validMessageEnvelope(event) : null;
   if (hasEnvelopeField && !taggedEnvelope) {

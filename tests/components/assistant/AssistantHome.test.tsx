@@ -1,5 +1,7 @@
 // The assistant home mount contract (docs/assistant_home_contracts.md): the session screen embeds with a caller header.
 import React from 'react';
+import { refreshChatTimeZone } from '../../../src/services/chatTimeZone';
+import { withDeviceZone } from '../../helpers/deviceZone';
 import { assistantAccent } from '../../../src/components/assistant/assistantIdentity';
 import { Modal } from 'react-native';
 import ChatsDrawer from '../../../src/components/assistant/ChatsDrawer';
@@ -488,4 +490,25 @@ test('opening the assistant drawer after a return time groups the question under
   const groups = view.UNSAFE_getByType(ChatsDrawer).props.groups;
   expect(groups[0].title).toBe('NEEDS YOU');
   expect(groups[0].chats.map((chat: { streamId: string }) => chat.streamId)).toEqual([other]);
+});
+
+test('the open drawer refreshes a preview and its calendar date across midnight', () => {
+  const instant = '2020-07-16T06:30:00Z';
+  const localDate = () => new Intl.DateTimeFormat([], { month: 'short', day: 'numeric' }).format(new Date(instant));
+  const other = 'hostc:claude:drawer';
+  mockState.sessions = [session(), assistantSession(other, {
+    last_event_at: instant, last_text: 'At 06:30 UTC',
+  })];
+  const row = () => within(screen.getByTestId(`assistant-drawer-row-${other}`));
+  withDeviceZone('America/Chicago', () => {
+    render(<AssistantScreen />);
+    fireEvent.press(screen.getByLabelText('Sessions, 0 need you'));
+    expect(row().getByText('At 1:30 AM CDT')).toBeTruthy();
+    expect(row().getByText(localDate())).toBeTruthy();
+  });
+  withDeviceZone('America/Los_Angeles', () => {
+    act(refreshChatTimeZone);
+    expect(row().getByText('At 11:30 PM PDT')).toBeTruthy();
+    expect(row().getByText(localDate())).toBeTruthy();
+  });
 });

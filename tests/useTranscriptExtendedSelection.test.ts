@@ -67,3 +67,19 @@ test('composer focus clears an extended selection, and only when there is one', 
   act(() => result.current.clear());
   expect(result.current.clearRequest).toBe(1);
 });
+
+test('a changed local clock invalidates old offsets before a queued copy can use them', async () => {
+  const localized = (text: string) => [{ rowId: '11', blocks: [{ blockId: 'user-body', text, joinBefore: '' }] }];
+  const { result, rerender } = renderHook(({ text }: { text: string }) => useTranscriptExtendedSelection(localized(text)),
+    { initialProps: { text: 'At 10:00 PM CST today' } });
+  const range = { ...extended, start_offset: 3, end_row_id: '11', end_block_id: 'user-body', end_offset: 15 };
+  act(() => result.current.onExtendedSelection(event(range)));
+  rerender({ text: 'At 8:00 PM PST today' });
+  expect(result.current.clearRequest).toBe(1);
+  await act(async () => result.current.onExtendedSelectionCopy(event(range)));
+  expect(mockSetStringAsync).not.toHaveBeenCalled();
+  const next = { ...range, end_offset: 14 };
+  act(() => result.current.onExtendedSelection(event(next)));
+  await act(async () => result.current.onExtendedSelectionCopy(event(next)));
+  expect(mockSetStringAsync).toHaveBeenCalledWith('8:00 PM PST');
+});

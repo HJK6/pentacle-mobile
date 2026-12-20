@@ -71,7 +71,10 @@ Typed cards are drawn in the theme's green.
   question (`notification.list`) and opens that screen in Design; if `design.current` is false
   the card says "A newer version has been published…" and opens the board. Give feedback opens a
   box with a mic (record, upload, transcribe with chat voice's `runVoiceUpload`/`transcribeBlob`
-  into `Dictation` in `questionDictation.ts`); the mic never delivers to a chat or answers. The
+  into `Dictation` in `questionDictation.ts`); the mic never delivers to a chat or answers.
+  During capture the shared feedback box shows the voice recording strip, sampling the normalized
+  meter until stop, cancellation or unmount. A recorder reset, interruption or cap discards the
+  take and shows an error while preserving typed feedback. Design’s answer bar uses the same box. The
   card reads "Sending…" while the answer is on its way and "Approved" / "Feedback sent" only once
   it is stored; the line stays up for 1.5 s before the card leaves, and reads "will be told when you
   are back online" when the answer is only in the outbox. A failed send brings the controls back. A Design lookup that finishes after the
@@ -84,7 +87,18 @@ title of at most 80 Unicode code points. Its three single-choice options, in ord
 are `accept`, `reject` and `feedback`. It has no design or recommended option.
 An unreadable card keeps the ordinary answer form.
 
-The question deck and lane cards share `ReportCard` and `useReportReview`. Decisions
+The question deck and lane cards share `ReportCard` and `useReportReview`. Their
+`asset.get` sends `report_schema: 2`, `client_name: "phone"` and the phone build
+as `client_build`. Until the format is known, Submit is disabled and a failed
+read offers Retry.
+
+**Version 2.** The tile opens the outline. Tap a row to expand it. The comment
+mark opens a section comment and the check mark toggles acceptance. Hold the
+title or a part for half a second to comment there. Submit sends staged accepts,
+comments and replies with `asset.review.submit`. A partial submission leaves
+the card open. Version 2 has no Reject.
+
+**Version 1.** The existing card and viewer are unchanged. Decisions
 wait for matching report and comment reads. An asset update for the same publisher
 and report refreshes both, even when the revision stays the same. Unresolved comments
 replace Accept and Reject with Submit feedback on both surfaces. A failed read

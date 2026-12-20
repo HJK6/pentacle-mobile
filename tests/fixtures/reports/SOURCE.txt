@@ -1,0 +1,1 @@
+Synthetic reports and their daemon projections, copied unchanged from services/chat-stream-v2/tests/fixtures/reports at 4e2bc15db69188eddced46153135ed1c575c16ec.

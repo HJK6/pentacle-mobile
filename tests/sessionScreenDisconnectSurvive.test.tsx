@@ -271,9 +271,9 @@ test('offline send stays queued and dispatches exactly once after reconnect', as
   expect(replayedSends).toHaveLength(1);
 });
 
-test('definitive daemon rejection restores the composer and exposes retry', async () => {
+test('definitive daemon rejection keeps the composer empty and exposes retry in the transcript', async () => {
   const streamId = 'hostc:codex:definitive-send-failure';
-  const text = 'restore me after rejection';
+  const text = 'retry me after rejection';
   const { socket } = await mountConnectedSession(streamId);
 
   fireEvent.changeText(screen.getByTestId('composer-input'), text);
@@ -287,8 +287,9 @@ test('definitive daemon rejection restores the composer and exposes retry', asyn
     socket.message({ type: 'send.error', request_id: sendPayload?.request_id, error: 'send rejected' });
   });
 
-  await waitFor(() => expect(screen.getByTestId('composer-input').props.value).toBe(text));
-  expect(screen.getByTestId('user-send-failed')).toBeTruthy();
+  expect(await screen.findByTestId('user-send-failed')).toBeTruthy();
+  expect(screen.getByTestId('composer-input').props.value).toBe('');
+  expect(screen.getByText(text)).toBeTruthy();
   expect(screen.getByTestId('user-send-retry')).toBeTruthy();
 });
 

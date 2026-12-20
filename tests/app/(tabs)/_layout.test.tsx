@@ -30,12 +30,12 @@ const visible = () => config().filter((screen: any) => screen.options.href !== n
 
 beforeEach(() => { mockIdentityState = { sessions: [{ stream_id: 'home:assistant', host: 'hostc' }] }; require('expo-router').__mock.tabScreens.mockClear(); });
 
-test('The assistant is the initial tab and the four visible tabs have the contract order and labels', () => {
+test('The assistant is the initial tab and the five visible tabs have the contract order and labels', () => {
   render(<TabLayout />);
   const initialRouteName = mockTabs.mock.calls[0][0].initialRouteName;
   expect(mockTabs).toHaveBeenCalledWith(expect.objectContaining({ initialRouteName: 'assistant' }));
   expect(visible().map((screen: any) => [screen.name, screen.options.title, screen.options.tabBarLabel])).toEqual([
-    [initialRouteName, 'Zephyr', 'ZEPHYR'], ['personal', 'Personal', 'PERSONAL'],
+    [initialRouteName, 'Zephyr', 'ZEPHYR'], ['personal', 'Personal', 'PERSONAL'], ['threads', 'Threads', 'THREADS'],
     ['dashboards', 'Dashboards', 'DASHBOARDS'], ['settings', 'Settings', 'SETTINGS'],
   ]);
 });
@@ -46,20 +46,22 @@ test('old surfaces stay registered as hidden route destinations', () => {
     .toEqual(['chats', 'unified', 'updates']);
 });
 
-test('tab icons reuse the lamp and render outlined person, four tiles, and settings glyph', () => {
+test('tab icons render the lamp, person, threads, four tiles, and settings glyph', () => {
   render(<TabLayout />);
-  const [assistant, personal, dashboards, settings] = visible();
+  const [assistant, personal, threads, dashboards, settings] = visible();
   const lamp = render(assistant.options.tabBarIcon({ color: '#3dff66' }));
   expect(lamp.UNSAFE_getByType(MachineSigil).props).toMatchObject({ kind: 'djinni', size: 22, color: '#3dff66' });
   expect(lamp.queryByTestId('updates-unread-dot')).toBeNull();
   expect(render(personal.options.tabBarIcon({ color: '#7fa896' })).getByTestId('assistant-tab-person')).toBeTruthy();
+  expect(render(threads.options.tabBarIcon({ color: '#7fa896' })).getByText('∿')).toBeTruthy();
   expect(render(dashboards.options.tabBarIcon({ color: '#7fa896' })).getByTestId('assistant-tab-grid')).toBeTruthy();
   expect(render(settings.options.tabBarIcon({ color: '#7fa896' })).getByText('⊹')).toBeTruthy();
 });
 
-test('every visible tab logs its route name without marking notifications read', () => {
+test('existing tab listeners log their routes while Threads has no listener and none mark notifications read', () => {
   render(<TabLayout />);
-  visible().forEach((screen: any) => screen.listeners.tabPress());
+  expect(visible().find((screen: any) => screen.name === 'threads').listeners).toBeUndefined();
+  visible().filter((screen: any) => screen.name !== 'threads').forEach((screen: any) => screen.listeners.tabPress());
   expect(require('../../../src/services/mobileTabsTelemetry').logTabPressed.mock.calls)
     .toEqual([['assistant'], ['personal'], ['dashboards'], ['settings']]);
   expect(require('../../../src/hooks/useUnreadNotifications').markRead).not.toHaveBeenCalled();

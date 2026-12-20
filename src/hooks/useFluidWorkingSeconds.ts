@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 
 type AnchorState = {
+  turnStart?: number | null;
   base: number;
   baseWall: number;
   floor: number;
@@ -10,13 +11,13 @@ function sanitizeSeconds(value: number) {
   return Math.max(0, Math.floor(value));
 }
 
-export function useFluidWorkingSeconds(anchorSeconds: number | null): number | null {
+export function useFluidWorkingSeconds(anchorSeconds: number | null, turnStart?: number | null): number | null {
   const anchorRef = useRef<AnchorState | null>(null);
   const [shownSeconds, setShownSeconds] = useState<number | null>(() => (
     anchorSeconds === null ? null : sanitizeSeconds(anchorSeconds)
   ));
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (anchorSeconds === null) {
       anchorRef.current = null;
       setShownSeconds(null);
@@ -25,11 +26,12 @@ export function useFluidWorkingSeconds(anchorSeconds: number | null): number | n
 
     const nextBase = sanitizeSeconds(anchorSeconds);
     const now = Date.now();
-    const previous = anchorRef.current;
+    const previous = anchorRef.current?.turnStart === turnStart ? anchorRef.current : null;
     const nextFloor = previous === null ? nextBase : Math.max(previous.floor, nextBase);
     const effectiveBase = previous !== null && nextBase < previous.floor - 2 ? previous.floor : nextBase;
 
     anchorRef.current = {
+      turnStart,
       base: effectiveBase,
       baseWall: now,
       floor: nextFloor,
@@ -48,7 +50,7 @@ export function useFluidWorkingSeconds(anchorSeconds: number | null): number | n
     tick();
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
-  }, [anchorSeconds]);
+  }, [anchorSeconds, turnStart]);
 
   return shownSeconds;
 }

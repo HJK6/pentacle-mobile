@@ -1,6 +1,8 @@
+import { threadLiteralLinkNodes } from '../../../src/services/threadLiteralLinks';
 import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
-import { QUESTION_SKIP_TEXT } from 'pentacle-chat-core';
+import { QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart } from 'pentacle-chat-core';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
+import { useChatTimeZone } from '../../../src/services/chatTimeZone';
 import { useComposerDraft, draftRevision, restoreDraft } from '../../../src/services/composerDrafts';
 import { useStagedAttachments } from '../../../src/services/composerAttachments';
 import { getPentacleStreamState, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
@@ -1114,6 +1116,7 @@ export function SessionScreen(props: SessionScreenProps) {
     activeHarnessRuntime.hasAction('open_report_viewer');
   const { token, isReady, reload: reloadToken } = usePentacleToken();
   const actions = usePentacleStreamActions();
+  const timeZone = useChatTimeZone();
   const [isDragging, setIsDragging] = useState(false);
   const [menuVisible, setMenuVisible] = useState(false);
   const [reportsVisible, setReportsVisible] = useState(false);
@@ -1481,21 +1484,20 @@ export function SessionScreen(props: SessionScreenProps) {
   );
   const turnBusy = turn.phase === 'pending' || turn.phase === 'working';
   const turnWorking = turn.phase === 'working';
-  const daemonWorkingElapsedSeconds = workingState
-    ? Math.floor(Math.max(0, workingState.elapsed_ms) / 1000)
-    : null;
+  const turnStart = workingTurnStart(session);
   // B1: keep the send-handler closure reading the live turn-busy state.
   isWorkingRef.current = turnBusy;
-  // Visual working signal only. `turnBusy` still gates the empty-state/loading
-  // paths and queue-vs-dispatch decisions; `showWorking` additionally
-  // trusts the daemon's authoritative `session.working` flag so the opened detail
-  // matches the all-chats list for EVERY working state — thinking / tool-running /
-  // pre-reply USER-only transcript — not just mid-response.
+  // A projected composite turn overrides stale local activity for display only.
+  // Dispatch and queue decisions still use turnBusy.
   const unresponsive = detail?.status === 'unresponsive';
-  const showWorking = !unresponsive && (Boolean(session?.working) || turnWorking);
+  const showWorking = !unresponsive && (turnStart === undefined
+    ? Boolean(session?.working) || turnWorking
+    : turnStart !== null);
   const headerStatus = unresponsive ? 'unresponsive' : showWorking ? 'working' : sending ? 'sending' : 'idle';
   const headerStatusLabel = unresponsive ? 'Session unresponsive — tmux did not answer' : undefined;
-  const fluidWorkingSeconds = useFluidWorkingSeconds(showWorking ? daemonWorkingElapsedSeconds ?? 0 : null);
+  const fluidWorkingSeconds = useFluidWorkingSeconds(
+    showWorking ? workingElapsedSeconds(turnStart, workingState) : null, turnStart,
+  );
   const workingIdentity = `${turn.optimisticId ?? ''}:${turn.sentAt ?? ''}`;
   const compositeSession = session?.session_kind === 'assistant_composite';
   // Queued rows are the ones the transcript marks queued while the agent works.
@@ -2143,10 +2145,10 @@ export function SessionScreen(props: SessionScreenProps) {
       voiceState.takes.filter(t => t.streamId === streamId).map(voiceTakeRow),
     ),
     [authoritativeQuestionAnswerProjections, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
-      questionAnswerProjections, questionEventTimestamps, voiceState, streamId],
+      questionAnswerProjections, questionEventTimestamps, voiceState, streamId, timeZone],
   );
   // Only the iOS host reports an extended selection, so Android and web skip the block lists.
-  const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(transcriptData) : NO_SELECTION_ROWS, [transcriptData]);
+  const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(transcriptData) : NO_SELECTION_ROWS, [transcriptData, timeZone]);
   const extendedSelection = useTranscriptExtendedSelection(selectionRows);
   const openImageViewer = useCallback((rowId: string, attachmentIndex: number) => {
     setViewerGallery(createImageGallery(transcriptData, rowId, attachmentIndex));
@@ -3150,6 +3152,7 @@ export function SessionScreen(props: SessionScreenProps) {
     optimisticAttachments?: ChatAttachment[],
     thumbs?: RenderAttachment[],
     upload?: StagedUpload,
+    onAdmitted?: () => void,
   ) => {
     const liveSession = pentacleStreamRuntime.getPentacleStreamState().sessions
       .find((item) => item.stream_id === streamId);
@@ -3166,6 +3169,7 @@ export function SessionScreen(props: SessionScreenProps) {
       working: isWorkingRef.current,
     });
     const afterSend = () => {
+      onAdmitted?.();
       actions.clearDraft(streamId);
       setUnreadCount(0);
       setAtBottom(true);
@@ -3846,8 +3850,7 @@ export function SessionScreen(props: SessionScreenProps) {
             }}
           />
           {/* B1/C (working cancel): visible whenever the session is working — gated on
-              showWorking (the daemon's authoritative session.working OR a local
-              turn) so a daemon-reported-working session with no local optimistic
+              showWorking so a daemon-reported-working session with no local optimistic
               turn (app reopened / turn started elsewhere) is still interruptible.
               One press interrupts via send.interrupt; repeat presses in the same
               working turn are debounced to a single effective interrupt. */}
@@ -4205,6 +4208,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   directChild,
   onOpenDirectChildThread,
   selectionRowPosition,
+  literalText = false,
 }: {
   item: PentacleTranscriptItem;
   chrome: HostChrome;
@@ -4231,12 +4235,15 @@ export const TranscriptRow = memo(function TranscriptRow({
   onOpenDirectChildThread?: (child: ChildAgent) => void;
   // Position in the transcript counted from the oldest loaded row (spec rule 2).
   selectionRowPosition?: number;
+  // A thread timeline supplies an already-authorized exact body.
+  literalText?: boolean;
 }) {
   const voiceState = useVoiceDelivery();
+  const timeZone = useChatTimeZone();
   const selectionOrder = useMemo(() => selectionRowPosition === undefined ? null : {
     rowPosition: selectionRowPosition,
-    blockPositions: new Map(rowSelectionBlocks(item).map((block, index) => [block.blockId, index] as const)),
-  }, [item, selectionRowPosition]);
+    blockPositions: new Map(rowSelectionBlocks(item, literalText).map((block, index) => [block.blockId, index] as const)),
+  }, [item, selectionRowPosition, timeZone, literalText]);
   const voiceTake = voiceState.takes.find(t => `voice:${t.recordingId}` === item.id);
   const rowKind = transcriptRowKind(item, showTurnDuration);
   const hidesTurnDuration = rowKind === 'hidden';
@@ -4308,7 +4315,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     // structured block instead of the raw AI-targeted grammar. Works for
     // optimistic, ingested, and history rows alike; malformed / non-answer
     // text returns null and falls back to the plain bubble below.
-    const answer = parsePentacleQuestionAnswerText(item.text);
+    const answer = literalText ? null : parsePentacleQuestionAnswerText(item.text);
     // B3 (chat_send_turn_lifecycle_batch2): drive the user-send affordance off
     // the chat-core optimistic lifecycle (`sendState`) rather than only the
     // event's pending flag. A CANCELLED send (user interrupted it before it
@@ -4373,7 +4380,7 @@ export const TranscriptRow = memo(function TranscriptRow({
             >
               <MessageTextRow.Provider value={item.id}>
                 <MessageSelectionOrder.Provider value={selectionOrder}>
-                  {answer
+                  {literalText ? <MessageSelectableText shrinkToFit style={styles.userText} blockId="thread-body" nodes={threadLiteralLinkNodes(item.text)}>{item.text}</MessageSelectableText> : answer
                     ? <AnswerBubble answer={answer} />
                     : userTextBlocks(item).map(({ blockId, text, code }) => code
                       ? <View key={blockId} style={styles.codeBlock}>
@@ -4612,7 +4619,7 @@ export const TranscriptRow = memo(function TranscriptRow({
         <MessageTextRow.Provider value={item.id}>
         <MessageSelectionOrder.Provider value={selectionOrder}>
         {/* iOS draws consecutive prose of the row in one native view, so a selection can cross blocks. */}
-        {Platform.OS === 'ios' ? assistantRenderUnits(item.text, item.timestamp).map((unit) => {
+        {literalText ? <MessageSelectableText style={styles.assistantText} blockId="thread-body" nodes={threadLiteralLinkNodes(item.text)}>{item.text}</MessageSelectableText> : Platform.OS === 'ios' ? assistantRenderUnits(item.text, item.timestamp).map((unit) => {
           if (unit.type === 'prose') return <ProseGroupText key={unit.blockId} blocks={unit.blocks} blockId={unit.blockId} />;
           if (unit.type === 'text-block') return renderTextBlockBreaker(unit.block, unit.index, unit.prefix, unit.key);
           if (unit.type === 'md-block') return renderMdBlock(unit.block, unit.key);
@@ -5167,6 +5174,7 @@ export function ComposerBar({
     optimisticAttachments?: ChatAttachment[],
     thumbs?: RenderAttachment[],
     upload?: StagedUpload,
+    onAdmitted?: () => void,
   ) => Promise<void>;
   onError: (message: string) => void;
   onRegisterSendHandler?: (fn: ((request: HarnessSendRequest) => Promise<void>) | null) => void;
@@ -5241,6 +5249,8 @@ export function ComposerBar({
   // Mirrors altum's `sendInFlightRef` (commit 8ad1987).
   const sendInFlightRef = useRef(false);
   const inputRef = useRef<TextInputInstance | null>(null);
+  const inputEpochRef = useRef(0);
+  const [inputEpoch, setInputEpoch] = useState(0);
   useEffect(() => { if (voiceHidesComposer) inputRef.current?.blur(); }, [voiceHidesComposer]);
   useVoiceChatStart(surfaceId, handleVoicePress, voiceBusy || disabled || submissionDisabled || !streamId || picking || sendInFlightRef.current);
 
@@ -5413,54 +5423,32 @@ export function ComposerBar({
     }
     sendInFlightRef.current = true;
 
-    // Clear the draft optimistically (snappy UX); restore it if the send fails
-    // so an all-or-nothing batch is never silently lost.
-    setComposer('');
-    const clearedRevision = streamId ? draftRevision(streamId) : 0;
-    const restoreText = () => {
-      if (streamId) restoreDraft(streamId, clearedRevision, text);
-      else setComposer(current => current || text);
+    const clearAdmittedDraft = () => {
+      // Only a queued or optimistic transcript row owns the attempted message.
+      // Retire its native input before dismissal: a delayed IME event from
+      // that input cannot write the submitted text back into the draft.
+      setInputEpoch(++inputEpochRef.current);
+      setComposer('');
+      setStagedAttachments([]);
+      inputRef.current?.clear();
+      Keyboard.dismiss();
+      inputRef.current?.clear();
     };
-    setStagedAttachments([]);
-    // composer_text_persists_after_send_2026_09: on iOS a multiline TextInput
-    // commits pending marked text (predictive/QuickType input, dictation,
-    // third-party keyboards) when it resigns
-    // first responder, which can re-populate the native view AFTER the
-    // controlled `value` went to '' — the message sends, but the text stays on
-    // screen and the next tap has nothing to send. Clear the native view
-    // imperatively on both sides of the keyboard dismissal so the state and
-    // the view agree, whatever the composition source.
-    inputRef.current?.clear();
-    Keyboard.dismiss();
-    inputRef.current?.clear();
-
-    // Text-only fast path — no upload, dispatch synchronously so the optimistic
-    // bubble lands immediately (preserves the pre-A1 send behavior exactly).
-    if (staged.length === 0) {
-      onSend(text)
-        .catch((error) => {
-          restoreText();
-          onError(error instanceof Error ? error.message : `Failed to send message to ${host}`);
-        })
-        .finally(() => {
-          sendInFlightRef.current = false;
-        });
-      return;
-    }
 
     void (async () => {
       try {
+        if (!staged.length) {
+          await onSend(text, undefined, undefined, undefined, clearAdmittedDraft);
+          return;
+        }
         const thumbs: RenderAttachment[] = staged.map((asset) => ({
           uri: asset.uri,
           width: asset.width ?? undefined,
           height: asset.height ?? undefined,
         }));
         const optimisticAttachments = optimisticAttachmentsForStaged(staged);
-        await onSend(text, optimisticAttachments, thumbs, beginStagedUpload(staged));
+        await onSend(text, optimisticAttachments, thumbs, beginStagedUpload(staged), clearAdmittedDraft);
       } catch (error) {
-        // Restore the draft so the user can retry the whole batch.
-        restoreText();
-        setStagedAttachments((current) => (current.length ? current : staged));
         onError(error instanceof Error ? error.message : `Failed to send message to ${host}`);
       } finally {
         sendInFlightRef.current = false;
@@ -5558,12 +5546,14 @@ export function ComposerBar({
           />
         ) : null}
         <TextInput
+          key={inputEpoch}
           testID="composer-input"
           accessibilityLabel="Message input"
           ref={inputRef}
           style={styles.composerInput}
           value={composer}
           onChangeText={(text) => {
+            if (inputEpoch !== inputEpochRef.current) return;
             if (moreExpanded) {
               collapseMore();
             }
@@ -6191,8 +6181,8 @@ function mdSelectionBlocks(block: RenderableMdBlock, key: string): Omit<RowSelec
 const NO_SELECTION_ROWS: { rowId: string; blocks: RowSelectionBlock[] }[] = [];
 
 // Selection rows of the transcript, oldest loaded row first (the list's data is newest first).
-export function transcriptSelectionRows(newestFirst: PentacleTranscriptItem[]): { rowId: string; blocks: RowSelectionBlock[] }[] {
-  return [...newestFirst].reverse().map((item) => ({ rowId: item.id, blocks: rowSelectionBlocks(item) }));
+export function transcriptSelectionRows(newestFirst: PentacleTranscriptItem[], literalText = false): { rowId: string; blocks: RowSelectionBlock[] }[] {
+  return [...newestFirst].reverse().map((item) => ({ rowId: item.id, blocks: rowSelectionBlocks(item, literalText) }));
 }
 
 function userTextBlocks(item: PentacleTranscriptItem) {
@@ -6204,7 +6194,8 @@ function userTextBlocks(item: PentacleTranscriptItem) {
   }));
 }
 
-export function rowSelectionBlocks(item: PentacleTranscriptItem): RowSelectionBlock[] {
+export function rowSelectionBlocks(item: PentacleTranscriptItem, literalText = false): RowSelectionBlock[] {
+  if (literalText && (item.isUser || item.displayRule === 'bubble:assistant' || item.displayRule === 'bubble:agent')) return [{ blockId: 'thread-body', text: item.text, joinBefore: '\n\n' }];
   const kind = transcriptRowKind(item);
   if (kind === 'user') {
     if (!item.text.trim() || parsePentacleQuestionAnswerText(item.text)) return [];
