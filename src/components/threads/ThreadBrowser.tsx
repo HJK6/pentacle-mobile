@@ -23,10 +23,10 @@ export type ThreadView = {
   pages?: readonly ThreadTimeline[];
 };
 
-type Props = { threads: readonly ThreadView[]; onLoadEarlier?: (threadId: string, cursor: unknown) => void };
+type Props = { threads: readonly ThreadView[]; onSelectThread?: (threadId: string | null) => void; onLoadEarlier?: (threadId: string, cursor: unknown) => void };
 
 /** The base view deliberately performs no network requests or sends. */
-export function ThreadBrowser({ threads, onLoadEarlier }: Props) {
+export function ThreadBrowser({ threads, onSelectThread, onLoadEarlier }: Props) {
   const { palette: p, scheme } = useActiveTheme();
   const [order, setOrder] = useState<'lane' | 'recent'>('lane');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -50,7 +50,7 @@ export function ThreadBrowser({ threads, onLoadEarlier }: Props) {
 
   if (selected) return <View style={[styles.screen, { backgroundColor: p.ink }]}>
     <View style={[styles.header, { borderBottomColor: p.line }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel="Back to threads" onPress={() => setSelectedId(null)} style={[styles.back, { borderColor: p.lineStrong }]}><Text style={[styles.backText, { color: p.dim }]}>‹</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Back to threads" onPress={() => { onSelectThread?.(null); setSelectedId(null); }} style={[styles.back, { borderColor: p.lineStrong }]}><Text style={[styles.backText, { color: p.dim }]}>‹</Text></Pressable>
       {mark(selected)}
       <View style={styles.headerTitle}><Text style={[styles.title, { color: p.text }]}>{selected.title}</Text><Text style={[styles.meta, { color: p.muted }]}>{(selected.lane || 'No lane').toUpperCase()}</Text></View>
     </View>
@@ -74,7 +74,7 @@ export function ThreadBrowser({ threads, onLoadEarlier }: Props) {
     <ScrollView contentContainerStyle={styles.list}>
       {groups.map((group) => <View key={group.title}>
         <Text style={[styles.group, { color: p.muted }]}>{group.title}</Text>
-        {group.threads.map((thread) => <Pressable key={thread.id} accessibilityRole="button" accessibilityLabel={`Open ${thread.title}`} onPress={() => setSelectedId(thread.id)} style={[styles.row, { borderBottomColor: p.rowLine }]}>
+        {group.threads.map((thread) => <Pressable key={thread.id} accessibilityRole="button" accessibilityLabel={`Open ${thread.title}`} onPress={() => { onSelectThread?.(thread.id); setSelectedId(thread.id); }} style={[styles.row, { borderBottomColor: p.rowLine }]}>
           {mark(thread)}
           <View style={styles.rowText}><Text numberOfLines={1} style={[styles.title, { color: p.text }]}>{thread.title}</Text><Text numberOfLines={2} style={[styles.preview, { color: p.dim }]}>{thread.preview}</Text></View>
           <View style={styles.rowEnd}><Text style={[styles.meta, { color: p.muted }]}>{thread.activity}</Text>{thread.unread ? <View accessibilityLabel="Unread" style={[styles.dot, { backgroundColor: color(thread) }]} /> : null}</View>

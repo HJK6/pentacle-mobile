@@ -29,7 +29,7 @@ const nonempty = (value: unknown): value is string => typeof value === 'string' 
 
 export function decodeThreadList(value: unknown): ThreadSummary[] {
   const response = object(value);
-  if (!response || !Array.isArray(response.threads)) throw new Error('Invalid thread list');
+  if (!response || response.type !== 'thread_ledger.thread.list.ok' || !Array.isArray(response.threads)) throw new Error('Invalid thread list');
   return response.threads.map((item) => {
     const row = object(item), filing = object(row?.filing);
     if (!row || !nonempty(row.thread_id) || !nonempty(row.title) || !nonempty(row.state)) throw new Error('Invalid thread list');
@@ -38,7 +38,7 @@ export function decodeThreadList(value: unknown): ThreadSummary[] {
 }
 export function decodeThreadShow(value: unknown, threadId: string): ThreadShow {
   const row = object(value);
-  if (!row || row.thread_id !== threadId || !nonempty(row.title)) throw new Error('Invalid thread details');
+  if (!row || row.type !== 'thread_ledger.thread.show.ok' || row.thread_id !== threadId || !nonempty(row.title)) throw new Error('Invalid thread details');
   const target = object(row.append_target), filing = object(row.filing);
   return { id: threadId, title: row.title, lane: nonempty(filing?.home_lane) ? filing.home_lane : null, appendTarget: target && nonempty(target.stream_id) && nonempty(target.generation) ? { stream_id: target.stream_id, generation: target.generation } : null };
 }

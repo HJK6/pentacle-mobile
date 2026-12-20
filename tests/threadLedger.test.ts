@@ -6,10 +6,10 @@ const entryEnvelope = { entry_kind: 'message', author: '', detail: '', opening_w
 const intent = { thread_id: 'thread-a', request_id: 'request-a', input: 'Follow up', expected_lead: { stream_id: 'example:lead', generation: 'generation-a' } };
 
 test('show only exposes a target explicitly returned for the selected thread', () => {
-  expect(decodeThreadShow({ thread_id: 'thread-a', title: 'Example', lead: intent.expected_lead }, 'thread-a').appendTarget).toBeNull();
-  expect(decodeThreadShow({ thread_id: 'thread-a', title: 'Example', filing: { home_lane: 'lane-a' }, append_target: intent.expected_lead }, 'thread-a')).toMatchObject({ lane: 'lane-a', appendTarget: intent.expected_lead });
-  expect(() => decodeThreadShow({ thread_id: 'thread-b', title: 'Other', append_target: intent.expected_lead }, 'thread-a')).toThrow();
-  expect(decodeThreadList({ threads: [{ thread_id: 'thread-a', title: 'Example', state: 'open' }] })[0].id).toBe('thread-a');
+  expect(decodeThreadShow({ type: 'thread_ledger.thread.show.ok', thread_id: 'thread-a', title: 'Example', lead: intent.expected_lead }, 'thread-a').appendTarget).toBeNull();
+  expect(decodeThreadShow({ type: 'thread_ledger.thread.show.ok', thread_id: 'thread-a', title: 'Example', filing: { home_lane: 'lane-a' }, append_target: intent.expected_lead }, 'thread-a')).toMatchObject({ lane: 'lane-a', appendTarget: intent.expected_lead });
+  expect(() => decodeThreadShow({ type: 'thread_ledger.thread.show.ok', thread_id: 'thread-b', title: 'Other', append_target: intent.expected_lead }, 'thread-a')).toThrow();
+  expect(decodeThreadList({ type: 'thread_ledger.thread.list.ok', threads: [{ thread_id: 'thread-a', title: 'Example', state: 'open' }] })[0].id).toBe('thread-a');
 });
 
 test('timeline retains full text and whitespace only for confirmed full direct entries', () => {
@@ -72,6 +72,11 @@ test('cursor is the last raw source row, and an empty page ends pagination', () 
 
 test('list filing follows the returned context projection', () => {
   const thread = { thread_id: 'thread-a', title: 'Example', state: 'open' };
-  expect(decodeThreadList({ threads: [{ ...thread, filing: { home_lane: 'lane-synthetic' } }] })[0].lane).toBe('lane-synthetic');
-  expect(decodeThreadList({ threads: [thread] })[0].lane).toBeNull();
+  expect(decodeThreadList({ type: 'thread_ledger.thread.list.ok', threads: [{ ...thread, filing: { home_lane: 'lane-synthetic' } }] })[0].lane).toBe('lane-synthetic');
+  expect(decodeThreadList({ type: 'thread_ledger.thread.list.ok', threads: [thread] })[0].lane).toBeNull();
+});
+
+test('list and show reject unrelated response types even when fields resemble a thread', () => {
+  expect(() => decodeThreadList({ type: 'thread_ledger.timeline.ok', threads: [] })).toThrow();
+  expect(() => decodeThreadShow({ type: 'thread_ledger.thread.list.ok', thread_id: 'thread-a', title: 'Example' }, 'thread-a')).toThrow();
 });
