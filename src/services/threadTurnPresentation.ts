@@ -1,7 +1,40 @@
+import { threadRecordPresentation } from 'pentacle-chat-core';
+import type { PendingRecord } from './threadSendCoordinator';
 import type { ThreadIntentEntry } from './outboxStore';
 
+// A pending read supplies identity and state, never an invented body or a local send intent.
+export type RemoteTurn = { kind: 'remote'; intent: { requestId: string; retryOf?: never }; dispatchId: string; working: boolean };
+export type ThreadTurn = ThreadIntentEntry | RemoteTurn;
+
+export function mergeRemoteTurns(previous: RemoteTurn[], local: Set<string>, pending: PendingRecord[], complete: boolean) {
+  const next = new Map(previous.map((row) => [row.intent.requestId, row]));
+  const seen = new Set<string>();
+  for (const { request_id: requestId, dispatch_id: dispatchId } of pending) {
+    if (local.has(requestId)) continue;
+    const prior = next.get(requestId);
+    if (prior && prior.dispatchId !== dispatchId) return previous;
+    seen.add(requestId);
+    // A later stale page cannot revive a resolved turn.
+    if (!prior) next.set(requestId, { kind: 'remote', intent: { requestId }, dispatchId, working: true });
+  }
+  if (complete) for (const [key, row] of next) {
+    if (row.working && !seen.has(key)) next.set(key, { ...row, working: false });
+  }
+  return [...next.values()];
+}
+
+function recordPresentation(entry: ThreadIntentEntry) {
+  if (entry.intent.protocol !== 'composite_v2') return null;
+  const state = entry.state === 'saved' || entry.state === 'answered' || entry.state === 'dropped'
+    ? entry.state : entry.refusalCode ? 'draft' : entry.transportStarted ? 'unknown' : 'not_submitted';
+  return threadRecordPresentation(state);
+}
+
 /** Use the approved recovery labels for this request's evidence. */
-export function threadIntentStatus(entry: ThreadIntentEntry): string {
+export function threadIntentStatus(entry: ThreadTurn): string {
+  if (entry.kind === 'remote') return 'Sent';
+  const record = recordPresentation(entry);
+  if (record) return { sent: 'Sent', draft: 'Draft', sending: 'Sending', failed: 'Failed' }[record.state];
   if (entry.refusalCode) return 'Refused';
   if (!entry.transportStarted) return 'Unsent draft';
   switch (entry.state) {
@@ -13,7 +46,14 @@ export function threadIntentStatus(entry: ThreadIntentEntry): string {
     default: return 'Pending';
   }
 }
-export function threadIntentDetail(entry: ThreadIntentEntry, title: string): string {
+export function threadIntentDetail(entry: ThreadTurn, title: string): string {
+  if (entry.kind === 'remote') return entry.working ? 'Working' : '';
+  const record = recordPresentation(entry);
+  if (record) {
+    if (record.working) return 'Working';
+    if (record.state === 'draft' || record.retry) return entry.intent.input;
+    return '';
+  }
   if (entry.refusalCode) return 'Request declined';
   if (!entry.transportStarted) return 'Saved on this device';
   switch (entry.state) {

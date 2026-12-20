@@ -5,7 +5,7 @@ import { useActiveTheme } from '../../../constants/themes';
 import { MicGlyph } from '../voice/VoiceGlyphs';
 import { ThreadTranscript } from './ThreadTranscript';
 import type { ThreadTimeline } from '../../services/threadLedger';
-import type { ThreadIntentEntry } from '../../services/outboxStore';
+import type { ThreadTurn } from '../../services/threadTurnPresentation';
 
 /** View data is supplied by the caller. It is not an authorization or wire contract. */
 export type ThreadMessageView = { id: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string; author?: string; source?: Readonly<Record<string, unknown>>; requestId?: string; localIntent?: boolean };
@@ -25,7 +25,7 @@ export type ThreadView = {
   pages?: readonly ThreadTimeline[];
 };
 
-type Props = { threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (threadId: string, text: string) => void; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadIntentEntry[]; recovery?: React.ReactNode };
+type Props = { threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (threadId: string, text: string) => void; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; recovery?: React.ReactNode };
 
 /** The base view deliberately performs no network requests or sends. */
 export function ThreadBrowser({ threads, selectedThreadId, onSelectThread, onLoadEarlier, drafts, onDraftChange, onSend, sendEnabled = false, sendPending = false, intents = [], recovery }: Props) {

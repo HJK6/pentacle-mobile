@@ -1,7 +1,7 @@
 import { ThreadSendCoordinator, type ThreadAdmission, type ThreadReadStatus } from '../src/services/threadSendCoordinator';
 import type { OutboxStore, ThreadIntentEntry, ThreadOutboxIntent } from '../src/services/outboxStore';
 
-const intent: ThreadOutboxIntent = { threadId: 'thread-a', requestId: 'send-a', input: 'First line\n second', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
+const intent = { threadId: 'thread-a', requestId: 'send-a', input: 'First line\n second', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } } satisfies ThreadOutboxIntent;
 function harness() {
   let scope = 'scope-a';
   let claimed = false;

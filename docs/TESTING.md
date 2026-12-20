@@ -16,6 +16,15 @@ Keep fixtures synthetic and preserve protocol fields, error messages, author
 prefixes and config keys: those values affect behavior even in synthetic data.
 The test host configuration uses hosta, hostb, and hostc.
 
+Run `npm test -- --runInBand --runTestsByPath tests/threadRecordScreen.test.tsx`
+to exercise the mounted Threads composer with a synthetic socket and an in-memory
+filesystem. The suite replaces the outbox instance on restart and keeps the
+same manifests. An empty disk models a second device. V2 writes require a
+fresh, open thread advertising `append_protocol: composite_v2`. Recovery follows
+`pending_protocol` independently, including when writes are disabled. A missing
+receipt permits a status lookup only. Retry keeps the original ID after a proven
+local failure. An explicit refusal preserves the text alongside any newer draft.
+
 The chat list and open session replay the same synthetic mobile summaries
 in `tests/helpers/compositeWorkingTimer.tsx`. A composite's
 `working_turn_started_ms` identifies the turn across frames. A new start

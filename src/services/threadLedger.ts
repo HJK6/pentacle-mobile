@@ -19,7 +19,7 @@ export function threadListRequest() {
 }
 export function threadShowRequest(threadId: string) {
   if (typeof threadId !== 'string' || !threadId.trim()) throw new Error('Thread ID required');
-  return { type: 'thread_ledger.thread.show', thread_id: threadId, include_context: true } as const;
+  return { type: 'thread_ledger.thread.show', thread_id: threadId, include_context: true, append_protocol: 'composite_v2' } as const;
 }
 export function threadTimelineRequest(threadId: string, afterKey?: unknown) {
   if (typeof threadId !== 'string' || !threadId.trim()) throw new Error('Thread ID required');

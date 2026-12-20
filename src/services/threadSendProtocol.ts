@@ -1,7 +1,31 @@
+import { canWriteThreadRecord, hasThreadAppendTarget, threadRecordAppend, type ThreadShow } from 'pentacle-chat-core';
 import type { ThreadOutboxIntent } from './outboxStore';
+
+const recordRefusals = ['thread_transition_invalid', 'thread_public_append_unauthorized',
+  'thread_direct_unauthorized', 'thread_public_append_audience_unavailable', 'thread_append_v2_disabled'] as const;
+export type RecordRefusal = typeof recordRefusals[number];
+export function isRecordRefusal(code: unknown): code is RecordRefusal {
+  return recordRefusals.some((value) => value === code);
+}
+export function sameThreadIntent(a: ThreadOutboxIntent, b: ThreadOutboxIntent) {
+  return a.threadId === b.threadId && a.requestId === b.requestId && a.input === b.input
+    && a.protocol === b.protocol && a.draftRevision === b.draftRevision && a.retryOf === b.retryOf
+    && a.expectedLead?.stream_id === b.expectedLead?.stream_id && a.expectedLead?.generation === b.expectedLead?.generation;
+}
+
+export function threadTargetMatches(intent: ThreadOutboxIntent, show: ThreadShow | null, fresh: boolean) {
+  if (intent.protocol === 'composite_v2') return canWriteThreadRecord(show, intent.threadId, fresh);
+  return hasThreadAppendTarget(show, intent.threadId, fresh)
+    && show?.append_target?.stream_id === intent.expectedLead.stream_id && show.append_target.generation === intent.expectedLead.generation;
+}
+
+export function threadRecordIdentity(intent: ThreadOutboxIntent) {
+  return { thread_id: intent.threadId, request_id: intent.requestId };
+}
 
 /** The transport must pass the same request ID via its requestId option. */
 export function threadAppendFrame(intent: ThreadOutboxIntent, retryProof?: { threadId: string; originalRequestId: string; readRequestId: string; state: string; dispatchId: string | null }) {
+  if (intent.protocol === 'composite_v2') return threadRecordAppend({ ...threadRecordIdentity(intent), input: intent.input });
   if (intent.retryOf && (!retryProof || retryProof.state !== 'not_delivered' || !retryProof.dispatchId || retryProof.threadId !== intent.threadId || retryProof.originalRequestId !== intent.retryOf || !retryProof.readRequestId || retryProof.readRequestId === intent.retryOf || retryProof.readRequestId === intent.requestId)) throw new Error('Retry requires confirmed non-delivery');
   return { type: 'thread_ledger.thread.append.v1', thread_id: intent.threadId, request_id: intent.requestId, input: intent.input, expected_lead: { ...intent.expectedLead }, ...(intent.retryOf ? { retry_of: intent.retryOf } : {}) } as const;
 }

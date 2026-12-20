@@ -7,13 +7,12 @@ import { TranscriptSelectionHost } from '../MessageSelectableText';
 import { useTranscriptExtendedSelection } from '../../hooks/useTranscriptExtendedSelection';
 import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline } from '../../services/threadLedger';
 import type { ThreadMessageView } from './ThreadBrowser';
-import type { ThreadIntentEntry } from '../../services/outboxStore';
-import { threadIntentStatus } from '../../services/threadTurnPresentation';
+import { threadIntentStatus, type ThreadTurn } from '../../services/threadTurnPresentation';
 
 /** Fixture-fed presentation only. This component never fetches a session or sends. */
 export function ThreadTranscript({ messages, pages, onLoadEarlier, chrome, intents = [], recovery }: {
   messages: readonly ThreadMessageView[];
-  intents?: readonly ThreadIntentEntry[];
+  intents?: readonly ThreadTurn[];
   recovery?: React.ReactNode;
   pages?: readonly ThreadTimeline[];
   onLoadEarlier?: (cursor: unknown) => void;
@@ -35,7 +34,11 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, chrome, inten
     }) : messages;
     const presentInputs = new Set(timeline.filter((row) => row.kind === 'input' && row.requestId).map((row) => row.requestId));
     const retired = new Set(intents.flatMap((entry) => entry.intent.retryOf ? [entry.intent.retryOf] : []));
-    const local = intents.filter((entry) => entry.transportStarted && !entry.refusalCode && !retired.has(entry.intent.requestId) && (!entry.state || entry.state === 'admitted' || entry.state === 'delivered') && !presentInputs.has(entry.intent.requestId)).map((entry) => ({
+    const local = intents.filter((entry) => entry.kind === 'thread_intent')
+      .filter((entry) => entry.transportStarted && !entry.refusalCode && !retired.has(entry.intent.requestId)
+        && (entry.intent.protocol === 'composite_v2' || !entry.state || entry.state === 'admitted' || entry.state === 'delivered')
+        && !presentInputs.has(entry.intent.requestId))
+      .map((entry) => ({
       id: `local-thread-intent-${entry.intent.requestId}`, text: entry.intent.input, kind: 'input' as const,
       author: 'You', requestId: entry.intent.requestId, localIntent: true,
     }));
