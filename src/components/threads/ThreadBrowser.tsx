@@ -3,6 +3,8 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
 import { MicGlyph } from '../voice/VoiceGlyphs';
+import { ThreadTranscript } from './ThreadTranscript';
+import type { ThreadTimeline } from '../../services/threadLedger';
 
 /** View data is supplied by the caller. It is not an authorization or wire contract. */
 export type ThreadMessageView = { id: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string };
@@ -18,12 +20,13 @@ export type ThreadView = {
   activityOrder: number;
   unread?: boolean;
   messages: readonly ThreadMessageView[];
+  pages?: readonly ThreadTimeline[];
 };
 
-type Props = { threads: readonly ThreadView[] };
+type Props = { threads: readonly ThreadView[]; onLoadEarlier?: (threadId: string, cursor: unknown) => void };
 
 /** The base view deliberately performs no network requests or sends. */
-export function ThreadBrowser({ threads }: Props) {
+export function ThreadBrowser({ threads, onLoadEarlier }: Props) {
   const { palette: p, scheme } = useActiveTheme();
   const [order, setOrder] = useState<'lane' | 'recent'>('lane');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -51,12 +54,7 @@ export function ThreadBrowser({ threads }: Props) {
       {mark(selected)}
       <View style={styles.headerTitle}><Text style={[styles.title, { color: p.text }]}>{selected.title}</Text><Text style={[styles.meta, { color: p.muted }]}>{(selected.lane || 'No lane').toUpperCase()}</Text></View>
     </View>
-    <ScrollView accessibilityLabel={`${selected.title} history`} contentContainerStyle={styles.history}>
-      {selected.messages.map((message) => <View key={message.id} style={[styles.message, message.kind === 'input' && [styles.input, { borderColor: p.greenBorder, backgroundColor: p.greenWash }]]}>
-        {message.label ? <Text style={[styles.meta, { color: p.muted }]}>{message.label.toUpperCase()}</Text> : null}
-        <Text selectable style={[message.kind === 'input' ? styles.inputText : styles.messageText, { color: message.kind === 'input' ? p.text : p.dim }]}>{message.text}</Text>
-      </View>)}
-    </ScrollView>
+    <ThreadTranscript key={selected.id} messages={selected.messages} pages={selected.pages} onLoadEarlier={onLoadEarlier ? (cursor) => onLoadEarlier(selected.id, cursor) : undefined} chrome={{ header: p.ink, accent: p.green, surface: p.panel, border: p.line, title: selected.title }} />
     <View style={[styles.composer, { borderTopColor: p.line }]}>
       <View style={[styles.composerBox, { borderColor: p.greenBorder, backgroundColor: p.composer }]}>
         <Text style={[styles.composerMark, { color: color(selected) }]}>{selected.mark}</Text>

@@ -2,6 +2,13 @@ import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react-native';
 import { ThreadBrowser, type ThreadView } from '../src/components/threads/ThreadBrowser';
 
+jest.mock('../app/pentacle/session/[streamId]', () => ({
+  TranscriptRow: ({ item }: { item: { text: string } }) => require('react').createElement(require('react-native').Text, null, item.text),
+  transcriptSelectionRows: () => [],
+}));
+jest.mock('../src/components/MessageSelectableText', () => ({ TranscriptSelectionHost: ({ children }: { children: React.ReactNode }) => children }));
+jest.mock('../src/hooks/useTranscriptExtendedSelection', () => ({ useTranscriptExtendedSelection: () => ({ clearRequest: 0, onExtendedSelection: jest.fn(), onExtendedSelectionCopy: jest.fn() }) }));
+
 const threads: ThreadView[] = [
   { id: 'thread-a', title: 'Garden notes', lane: 'Projects', mark: '∿', color: '#baa0ff', lightColor: '#960ee7', preview: 'Plants are ready.', activity: '10:00', activityOrder: 1, unread: true, messages: [{ id: 'a1', kind: 'input', text: 'How is the garden?' }, { id: 'a2', kind: 'reply', text: 'The plants are ready.' }] },
   { id: 'thread-b', title: 'Travel notes', lane: null, mark: '⌃', color: '#fd962c', lightColor: '#753f30', preview: 'Tickets are ready.', activity: '11:00', activityOrder: 2, messages: [{ id: 'b1', kind: 'reply', text: 'The tickets are ready.' }] },
@@ -30,4 +37,19 @@ test('switches grouping and stops displaying a thread removed by its caller', ()
   view.rerender(<ThreadBrowser threads={[threads[1]]} />);
   expect(screen.queryByText('The plants are ready.')).toBeNull();
   expect(screen.getByLabelText('Open Travel notes')).toBeTruthy();
+});
+
+
+test('older page requests retain the selected thread and its service cursor', () => {
+  const nextKey = ['2026-01-01T00:00:00Z', 'subject-a', 'direct_message', 'fixture:source'];
+  const onLoadEarlier = jest.fn();
+  const fixture: ThreadView[] = [{ ...threads[0], pages: [{ entries: [{ id: 'subject-a', kind: 'direct_message', happenedAt: '2026-01-01T00:00:00Z', text: 'First page', fullText: true, sourceMissing: false }], nextKey }] }, threads[1]];
+  const view = render(<ThreadBrowser threads={fixture} onLoadEarlier={onLoadEarlier} />);
+  fireEvent.press(screen.getByLabelText('Open Garden notes'));
+  fireEvent.press(screen.getByText('Load earlier messages'));
+  expect(onLoadEarlier).toHaveBeenCalledWith('thread-a', nextKey);
+  view.rerender(<ThreadBrowser threads={[{ ...fixture[0], pages: [...fixture[0].pages!, { entries: [{ id: 'old', kind: 'direct_reply', happenedAt: '2025-01-01T00:00:00Z', text: 'Earlier', fullText: true, sourceMissing: false }], nextKey: null }] }, fixture[1]]} onLoadEarlier={onLoadEarlier} />);
+  expect(screen.getByText('First page')).toBeTruthy();
+  expect(screen.getByText('Earlier')).toBeTruthy();
+  expect(screen.queryByText('Load earlier messages')).toBeNull();
 });

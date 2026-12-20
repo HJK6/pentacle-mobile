@@ -1,10 +1,11 @@
 /** Read-only projections for the existing public-thread client. */
 export type ThreadLead = { stream_id: string; generation: string };
 export type ThreadSummary = { id: string; title: string; state: string; lane: string | null };
-export type ThreadShow = { id: string; title: string; appendTarget: ThreadLead | null };
+export type ThreadShow = { id: string; title: string; lane: string | null; appendTarget: ThreadLead | null };
 export type ThreadTimelineEntry = {
   id: string;
   kind: string;
+  happenedAt: string;
   text: string;
   fullText: boolean;
   sourceMissing: boolean;
@@ -37,20 +38,25 @@ export function decodeThreadList(value: unknown): ThreadSummary[] {
 export function decodeThreadShow(value: unknown, threadId: string): ThreadShow {
   const row = object(value);
   if (!row || row.thread_id !== threadId || !nonempty(row.title)) throw new Error('Invalid thread details');
-  const target = object(row.append_target);
-  return { id: threadId, title: row.title, appendTarget: target && nonempty(target.stream_id) && nonempty(target.generation) ? { stream_id: target.stream_id, generation: target.generation } : null };
+  const target = object(row.append_target), filing = object(row.filing);
+  return { id: threadId, title: row.title, lane: nonempty(filing?.home_lane) ? filing.home_lane : null, appendTarget: target && nonempty(target.stream_id) && nonempty(target.generation) ? { stream_id: target.stream_id, generation: target.generation } : null };
 }
 export function decodeThreadTimeline(value: unknown): ThreadTimeline {
   const result = object(value);
-  if (!result || !Array.isArray(result.entries)) throw new Error('Invalid thread timeline');
+  if (!result || result.type !== 'thread_ledger.timeline.ok' || !Array.isArray(result.entries) || typeof result.paused !== 'boolean' || !object(result.reached) || typeof result.text !== 'string') throw new Error('Invalid thread timeline');
+  const rows = result.entries.map(object);
+  if (rows.some((row) => !row || !nonempty(row.happened_at) || !nonempty(row.subject_kind) || !nonempty(row.subject_id) || !nonempty(row.entry_kind) || typeof row.subject_stream !== 'string' || typeof row.author !== 'string' || typeof row.opening_words !== 'string' || typeof row.detail !== 'string' || typeof row.source_missing !== 'boolean' || !object(row.pointer) || (row.full_text !== undefined && (typeof row.full_text !== 'boolean' || typeof row.text !== 'string')))) throw new Error('Invalid thread timeline');
+  const last = rows.at(-1);
+  const expected = last ? [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream] : null;
+  const next = result.next_key;
+  if (JSON.stringify(next) !== JSON.stringify(expected)) throw new Error('Invalid thread timeline cursor');
   return {
-    entries: result.entries.map((value) => {
-      const row = object(value);
-      if (!row || !nonempty(row.subject_kind) || !nonempty(row.subject_id)) throw new Error('Invalid thread timeline');
+    entries: rows.map((row) => {
+      if (!row || !nonempty(row.happened_at) || !nonempty(row.subject_kind) || !nonempty(row.subject_id) || typeof row.subject_stream !== 'string') throw new Error('Invalid thread timeline');
       const fullText = ['direct_message', 'direct_reply', 'operator_message', 'publication'].includes(row.subject_kind) && row.source_missing !== true && row.full_text === true && typeof row.text === 'string';
-      return { id: JSON.stringify([row.subject_kind, row.subject_id, typeof row.subject_stream === 'string' ? row.subject_stream : '']), kind: row.subject_kind, text: fullText ? row.text as string : typeof row.opening_words === 'string' ? row.opening_words : '', fullText, sourceMissing: row.source_missing === true };
+      return { id: JSON.stringify([row.subject_kind, row.subject_id, row.subject_stream]), kind: row.subject_kind, happenedAt: row.happened_at, text: fullText ? row.text as string : typeof row.opening_words === 'string' ? row.opening_words : '', fullText, sourceMissing: row.source_missing === true };
     }),
-    nextKey: result.next_key ?? null,
+    nextKey: next,
   };
 }
 export function decodeThreadAppend(value: unknown, intent: ThreadAppendIntent): ThreadAppendResult {
