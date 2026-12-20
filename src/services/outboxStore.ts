@@ -447,7 +447,7 @@ export class OutboxStore {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       const previous = this.records.get(key);
       if (!previous || previous.removed || previous.kind !== 'thread_intent' || previous.intent.threadId !== threadId) throw new Error('Thread intent not found');
-      if (state === 'unknown') return previous;
+      if (state === 'unknown') { if (dispatchId !== null) throw new Error('Thread dispatch conflict'); return previous; }
       if (!previous.transportStarted) throw new Error('Thread dispatch not started');
       if (!dispatchId || (previous.dispatchId && previous.dispatchId !== dispatchId)) throw new Error('Thread dispatch conflict');
       const terminal = previous.state === 'answered' || previous.state === 'failed_after_delivery' || previous.state === 'not_delivered';
@@ -460,7 +460,7 @@ export class OutboxStore {
     });
   }
   /** An explicit retry must carry a matching read-only not-delivered result. */
-  async prepareThreadRetry(originalRequestId: string, requestId: string, proof: { threadId: string; originalRequestId: string; readRequestId: string; state: string }): Promise<ThreadIntentEntry> {
+  async prepareThreadRetry(originalRequestId: string, requestId: string, proof: { threadId: string; originalRequestId: string; readRequestId: string; state: string; dispatchId: string | null }): Promise<ThreadIntentEntry> {
     const scopeHash = this.scope;
     if (!scopeHash) throw new VoiceStorageError('auth_needed');
     if (!originalRequestId || !requestId || requestId === originalRequestId || proof.state !== 'not_delivered' || proof.originalRequestId !== originalRequestId || !proof.readRequestId || proof.readRequestId === originalRequestId || proof.readRequestId === requestId) throw new Error('Retry requires confirmed non-delivery');
@@ -471,7 +471,7 @@ export class OutboxStore {
     return this.serial(lock, async () => {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       const original = this.records.get(this.key(scopeHash, originalId));
-      if (!original || original.removed || original.kind !== 'thread_intent' || original.intent.threadId !== proof.threadId || original.state !== 'not_delivered') throw new Error('Retry request not found or not confirmed');
+      if (!original || original.removed || original.kind !== 'thread_intent' || original.intent.threadId !== proof.threadId || original.state !== 'not_delivered' || !original.dispatchId || original.dispatchId !== proof.dispatchId) throw new Error('Retry request not found or not confirmed');
       const existing = [...this.records.values()].find((entry): entry is ThreadIntentEntry => entry.kind === 'thread_intent' && !entry.removed && entry.scopeHash === scopeHash && entry.intent.retryOf === originalRequestId);
       if (existing) return existing;
       if (this.records.has(this.key(scopeHash, successorId))) throw new Error('Thread intent conflict');

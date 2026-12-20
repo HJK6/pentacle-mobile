@@ -7,7 +7,7 @@ test('append preserves immutable wire fields and status uses a different read re
 });
 test('a retry frame requires matching explicit non-delivery evidence', () => {
   const retry = { ...intent, requestId: 'retry-a', retryOf: 'send-a' };
-  const proof = { threadId: 'thread-a', originalRequestId: 'send-a', readRequestId: 'read-a', state: 'not_delivered' as const };
+  const proof = { threadId: 'thread-a', originalRequestId: 'send-a', readRequestId: 'read-a', state: 'not_delivered', dispatchId: 'route-a' as const };
   expect(() => threadAppendFrame(retry)).toThrow();
   expect(() => threadAppendFrame(retry, { ...proof, state: 'unknown' })).toThrow();
   expect(() => threadAppendFrame(retry, { ...proof, threadId: 'thread-b' })).toThrow();

@@ -325,7 +325,7 @@ test('only explicit confirmed non-delivery permits one scoped immutable successo
   const intent = { threadId: 'thread-a', requestId: 'intent-a', input: 'Original\n body', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
   await store.setScope(scope);
   await store.prepareThreadIntent(intent);
-  const proof = { threadId: 'thread-a', originalRequestId: 'intent-a', readRequestId: 'read-a', state: 'not_delivered' };
+  const proof = { threadId: 'thread-a', originalRequestId: 'intent-a', readRequestId: 'read-a', state: 'not_delivered', dispatchId: 'route-a' };
   await expect(store.prepareThreadRetry('intent-a', 'retry-a', { ...proof, state: 'unknown' })).rejects.toThrow();
   await expect(store.prepareThreadRetry('intent-a', 'retry-a', { ...proof, threadId: 'thread-b' })).rejects.toThrow();
   await expect(store.prepareThreadIntent({ ...intent, requestId: 'retry-direct', retryOf: 'intent-a' })).rejects.toThrow();
@@ -427,6 +427,24 @@ test('a delivered terminal failure is never eligible for an unsent retry', async
   await store.prepareThreadIntent(intent);
   await store.beginThreadDispatch('intent-a', 'thread-a');
   await store.recordThreadDelivery('intent-a', 'thread-a', 'failed_after_delivery', 'route-a');
-  await expect(store.prepareThreadRetry('intent-a', 'retry-a', { threadId: 'thread-a', originalRequestId: 'intent-a', readRequestId: 'read-a', state: 'not_delivered' })).rejects.toThrow();
+  await expect(store.prepareThreadRetry('intent-a', 'retry-a', { threadId: 'thread-a', originalRequestId: 'intent-a', readRequestId: 'read-a', state: 'not_delivered', dispatchId: 'route-a' })).rejects.toThrow();
   expect(store.snapshot().threadIntents).toHaveLength(1);
+});
+
+test('racing different dispatch IDs pin only the first confirmed route', async () => {
+  const f = disk(), store = new OutboxStore(f.io);
+  const intent = { threadId: 'thread-a', requestId: 'intent-a', input: 'Original', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
+  await store.setScope(scope);
+  await store.prepareThreadIntent(intent);
+  await store.beginThreadDispatch('intent-a', 'thread-a');
+  const [first, second] = await Promise.allSettled([
+    store.recordThreadDelivery('intent-a', 'thread-a', 'admitted', 'route-a'),
+    store.recordThreadDelivery('intent-a', 'thread-a', 'delivered', 'route-b'),
+  ]);
+  expect(first.status).toBe('fulfilled');
+  expect(second.status).toBe('rejected');
+  await expect(store.recordThreadDelivery('intent-a', 'thread-a', 'unknown', 'route-b')).rejects.toThrow();
+  const reopened = new OutboxStore(f.io);
+  await reopened.setScope(scope);
+  expect(reopened.snapshot().threadIntents[0]).toMatchObject({ state: 'admitted', dispatchId: 'route-a' });
 });

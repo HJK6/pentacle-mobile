@@ -83,3 +83,15 @@ test('status mismatch is rejected before recording any recovery result', async (
   expect(h.outbox.recordThreadDelivery).toHaveBeenCalledTimes(1);
   expect(h.outbox.prepareThreadRetry).not.toHaveBeenCalled();
 });
+
+test('missing or conflicting dispatch evidence does not advance a pinned intent', async () => {
+  const h = harness();
+  await h.engine.send(intent);
+  const writeCount = h.outbox.recordThreadDelivery.mock.calls.length;
+  h.transport.mockResolvedValueOnce({ threadId: 'thread-a', originalRequestId: 'send-a', readRequestId: 'read-1', state: 'delivered', dispatchId: null });
+  await expect(h.engine.status(intent)).rejects.toThrow('Invalid thread status');
+  h.transport.mockResolvedValueOnce({ threadId: 'thread-a', originalRequestId: 'send-a', readRequestId: 'read-2', state: 'not_delivered', dispatchId: 'route-b' });
+  await expect(h.engine.status(intent)).rejects.toThrow('Invalid thread status');
+  expect(h.outbox.recordThreadDelivery).toHaveBeenCalledTimes(writeCount);
+  expect(h.outbox.prepareThreadRetry).not.toHaveBeenCalled();
+});

@@ -11,8 +11,8 @@ type Dependencies = {
   isScopeAuthorized: (scopeHash: string) => boolean;
   isTargetCurrent: (intent: ThreadOutboxIntent) => boolean;
   newReadRequestId: () => string;
-  decodeAdmission: (raw: unknown, intent: ThreadOutboxIntent) => ThreadAdmission;
-  decodeStatus: (raw: unknown, threadId: string, originalRequestId: string, readRequestId: string) => ThreadReadStatus;
+  decodeAdmission: (raw: unknown, intent: ThreadOutboxIntent, expectedDispatchId?: string) => ThreadAdmission;
+  decodeStatus: (raw: unknown, threadId: string, originalRequestId: string, readRequestId: string, expectedDispatchId?: string) => ThreadReadStatus;
 };
 
 /** No socket binding is supplied here. Resume calls status only, never append. */
@@ -53,8 +53,9 @@ export class ThreadSendCoordinator {
     const frame = threadAppendFrame(claim.intent, proof);
     const raw = await this.deps.transport(frame, { requestId: claim.intent.requestId });
     this.checkScope(scope);
-    const admission = this.deps.decodeAdmission(raw, claim.intent);
-    if (admission.threadId !== claim.intent.threadId || admission.requestId !== claim.intent.requestId || admission.state !== 'admitted' || !admission.dispatchId) throw new Error('Invalid thread admission');
+    const expectedDispatchId = this.savedIntent(claim.intent).dispatchId;
+    const admission = this.deps.decodeAdmission(raw, claim.intent, expectedDispatchId);
+    if (admission.threadId !== claim.intent.threadId || admission.requestId !== claim.intent.requestId || admission.state !== 'admitted' || !admission.dispatchId || (expectedDispatchId && admission.dispatchId !== expectedDispatchId)) throw new Error('Invalid thread admission');
     const saved = await this.deps.outbox.recordThreadDelivery(claim.intent.requestId, claim.intent.threadId, 'admitted', admission.dispatchId);
     this.checkScope(scope);
     return { kind: 'admitted' as const, entry: saved };
@@ -68,8 +69,9 @@ export class ThreadSendCoordinator {
     this.readIds.add(readRequestId);
     const raw = await this.deps.transport(threadStatusFrame(intent.threadId, intent.requestId, readRequestId), { requestId: readRequestId });
     this.checkScope(scope);
-    const status = this.deps.decodeStatus(raw, intent.threadId, intent.requestId, readRequestId);
-    if (status.threadId !== intent.threadId || status.originalRequestId !== intent.requestId || status.readRequestId !== readRequestId) throw new Error('Invalid thread status');
+    const expectedDispatchId = this.savedIntent(intent).dispatchId;
+    const status = this.deps.decodeStatus(raw, intent.threadId, intent.requestId, readRequestId, expectedDispatchId);
+    if (status.threadId !== intent.threadId || status.originalRequestId !== intent.requestId || status.readRequestId !== readRequestId || (status.state === 'unknown' ? status.dispatchId !== null : !status.dispatchId || !!expectedDispatchId && status.dispatchId !== expectedDispatchId)) throw new Error('Invalid thread status');
     await this.deps.outbox.recordThreadDelivery(intent.requestId, intent.threadId, status.state, status.dispatchId);
     this.checkScope(scope);
     return status;
