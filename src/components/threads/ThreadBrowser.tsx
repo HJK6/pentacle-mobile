@@ -23,13 +23,15 @@ export type ThreadView = {
   pages?: readonly ThreadTimeline[];
 };
 
-type Props = { threads: readonly ThreadView[]; onSelectThread?: (threadId: string | null) => void; onLoadEarlier?: (threadId: string, cursor: unknown) => void };
+type Props = { threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void };
 
 /** The base view deliberately performs no network requests or sends. */
-export function ThreadBrowser({ threads, onSelectThread, onLoadEarlier }: Props) {
+export function ThreadBrowser({ threads, selectedThreadId, onSelectThread, onLoadEarlier, drafts, onDraftChange }: Props) {
   const { palette: p, scheme } = useActiveTheme();
   const [order, setOrder] = useState<'lane' | 'recent'>('lane');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
+  const selectedId = selectedThreadId === undefined ? localSelectedId : selectedThreadId;
+  const select = (id: string | null) => { if (selectedThreadId === undefined) setLocalSelectedId(id); onSelectThread?.(id); };
   const selected = threads.find((thread) => thread.id === selectedId);
   const groups = useMemo(() => {
     const sorted = [...threads].sort((a, b) => b.activityOrder - a.activityOrder || a.id.localeCompare(b.id));
@@ -50,7 +52,7 @@ export function ThreadBrowser({ threads, onSelectThread, onLoadEarlier }: Props)
 
   if (selected) return <View style={[styles.screen, { backgroundColor: p.ink }]}>
     <View style={[styles.header, { borderBottomColor: p.line }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel="Back to threads" onPress={() => { onSelectThread?.(null); setSelectedId(null); }} style={[styles.back, { borderColor: p.lineStrong }]}><Text style={[styles.backText, { color: p.dim }]}>‹</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Back to threads" onPress={() => select(null)} style={[styles.back, { borderColor: p.lineStrong }]}><Text style={[styles.backText, { color: p.dim }]}>‹</Text></Pressable>
       {mark(selected)}
       <View style={styles.headerTitle}><Text style={[styles.title, { color: p.text }]}>{selected.title}</Text><Text style={[styles.meta, { color: p.muted }]}>{(selected.lane || 'No lane').toUpperCase()}</Text></View>
     </View>
@@ -58,7 +60,7 @@ export function ThreadBrowser({ threads, onSelectThread, onLoadEarlier }: Props)
     <View style={[styles.composer, { borderTopColor: p.line }]}>
       <View style={[styles.composerBox, { borderColor: p.greenBorder, backgroundColor: p.composer }]}>
         <Text style={[styles.composerMark, { color: color(selected) }]}>{selected.mark}</Text>
-        <TextInput accessibilityLabel={`Message ${selected.title}`} accessibilityState={{ disabled: true }} editable={false} placeholder={`Message ${selected.title}...`} placeholderTextColor={p.muted} style={[styles.composerText, { color: p.text }]} />
+        <TextInput accessibilityLabel={`Message ${selected.title}`} accessibilityState={{ disabled: !onDraftChange }} editable={!!onDraftChange} value={drafts?.[selected.id] ?? ''} onChangeText={(text) => onDraftChange?.(selected.id, text)} placeholder={`Message ${selected.title}...`} placeholderTextColor={p.muted} multiline style={[styles.composerText, { color: p.text }]} />
       </View>
       <View accessibilityLabel="Voice unavailable" accessibilityState={{ disabled: true }} style={[styles.voice, { borderColor: p.greenBorder }]}><MicGlyph color={p.green} /></View>
     </View>
@@ -74,7 +76,7 @@ export function ThreadBrowser({ threads, onSelectThread, onLoadEarlier }: Props)
     <ScrollView contentContainerStyle={styles.list}>
       {groups.map((group) => <View key={group.title}>
         <Text style={[styles.group, { color: p.muted }]}>{group.title}</Text>
-        {group.threads.map((thread) => <Pressable key={thread.id} accessibilityRole="button" accessibilityLabel={`Open ${thread.title}`} onPress={() => { onSelectThread?.(thread.id); setSelectedId(thread.id); }} style={[styles.row, { borderBottomColor: p.rowLine }]}>
+        {group.threads.map((thread) => <Pressable key={thread.id} accessibilityRole="button" accessibilityLabel={`Open ${thread.title}`} onPress={() => select(thread.id)} style={[styles.row, { borderBottomColor: p.rowLine }]}>
           {mark(thread)}
           <View style={styles.rowText}><Text numberOfLines={1} style={[styles.title, { color: p.text }]}>{thread.title}</Text><Text numberOfLines={2} style={[styles.preview, { color: p.dim }]}>{thread.preview}</Text></View>
           <View style={styles.rowEnd}><Text style={[styles.meta, { color: p.muted }]}>{thread.activity}</Text>{thread.unread ? <View accessibilityLabel="Unread" style={[styles.dot, { backgroundColor: color(thread) }]} /> : null}</View>

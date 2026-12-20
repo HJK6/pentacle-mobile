@@ -80,3 +80,30 @@ test('delivery remains activity and missing source takes precedence over preview
   expect(screen.getAllByText('Preview')).toHaveLength(2);
   expect(screen.getAllByText('Source unavailable')).toHaveLength(1);
 });
+
+
+test('controlled navigation keeps the original thread identity through refresh and back', () => {
+  const onSelectThread = jest.fn();
+  const view = render(<ThreadBrowser threads={threads} selectedThreadId="thread-a" onSelectThread={onSelectThread} />);
+  expect(screen.getByText('How is the garden?')).toBeTruthy();
+  view.rerender(<ThreadBrowser threads={[{ ...threads[0], title: 'Renamed garden' }, threads[1]]} selectedThreadId="thread-a" onSelectThread={onSelectThread} />);
+  expect(screen.getByText('How is the garden?')).toBeTruthy();
+  expect(screen.getByLabelText('Message Renamed garden')).toBeTruthy();
+  fireEvent.press(screen.getByLabelText('Back to threads'));
+  expect(onSelectThread).toHaveBeenCalledWith(null);
+  view.rerender(<ThreadBrowser threads={threads} selectedThreadId={null} onSelectThread={onSelectThread} />);
+  expect(screen.getByLabelText('Open Garden notes')).toBeTruthy();
+});
+
+
+test('controlled drafts stay bound to their selected thread and never submit on navigation', () => {
+  const onDraftChange = jest.fn();
+  const drafts = { 'thread-a': 'Private A', 'thread-b': 'Private B' };
+  const view = render(<ThreadBrowser threads={threads} selectedThreadId="thread-a" drafts={drafts} onDraftChange={onDraftChange} />);
+  expect(screen.getByLabelText('Message Garden notes').props.value).toBe('Private A');
+  fireEvent.changeText(screen.getByLabelText('Message Garden notes'), 'Edited A');
+  expect(onDraftChange).toHaveBeenCalledWith('thread-a', 'Edited A');
+  view.rerender(<ThreadBrowser threads={threads} selectedThreadId="thread-b" drafts={drafts} onDraftChange={onDraftChange} />);
+  expect(screen.getByLabelText('Message Travel notes').props.value).toBe('Private B');
+  expect(onDraftChange).toHaveBeenCalledTimes(1);
+});
