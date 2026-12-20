@@ -52,7 +52,7 @@ export type ThreadOutboxIntent = {
   draftRevision?: string;
 };
 export type OutboxEntry =
-  | (Base & { kind: 'thread_draft'; threadId: string; text: string; revision?: string })
+  | (Base & { kind: 'thread_draft'; threadId: string; text: string; revision?: string; resumeRequestId?: string })
   | (Base & { kind: 'thread_intent'; intent: ThreadOutboxIntent; transportStarted?: boolean; refusalCode?: 'thread_public_append_stale_lead' | 'local_destination_changed'; state?: 'admitted' | 'delivered' | 'answered' | 'failed_after_delivery' | 'not_delivered'; dispatchId?: string })
   | OutboxText
   | OutboxPhoto
@@ -82,6 +82,7 @@ export type OutboxSnapshot = {
   threadIntents: readonly ThreadIntentEntry[];
   threadDrafts: Readonly<Record<string, string>>;
   threadDraftRevisions: Readonly<Record<string, string>>;
+  threadDraftResumeIds: Readonly<Record<string, string>>;
   drafts: Readonly<Record<string, string>>;
   heldCount: number;
   ready: boolean;
@@ -124,6 +125,7 @@ export class OutboxStore {
     threadIntents: [],
     threadDrafts: {},
     threadDraftRevisions: {},
+    threadDraftResumeIds: {},
     drafts: {},
     heldCount: 0,
     ready: false,
@@ -176,6 +178,7 @@ export class OutboxStore {
       threadIntents: visible.filter((e): e is ThreadIntentEntry => e.kind === 'thread_intent').sort((a, b) => a.createdAt - b.createdAt),
       threadDrafts: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, { kind: 'thread_draft' }> => e.kind === 'thread_draft').map((e) => [e.threadId, e.text])),
       threadDraftRevisions: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, { kind: 'thread_draft' }> => e.kind === 'thread_draft' && typeof e.revision === 'string').map((e) => [e.threadId, e.revision!])),
+      threadDraftResumeIds: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, { kind: 'thread_draft' }> => e.kind === 'thread_draft' && typeof e.resumeRequestId === 'string').map((e) => [e.threadId, e.resumeRequestId!])),
       drafts: Object.fromEntries(
         visible.filter((e) => e.kind === 'draft').map((e) => [e.streamId, e.text]),
       ),
@@ -260,7 +263,7 @@ export class OutboxStore {
             ].includes(e.kind)
           )
             continue;
-          if (e.kind === 'thread_draft' && (typeof e.threadId !== 'string' || !e.threadId || typeof e.text !== 'string' || (e.revision !== undefined && (typeof e.revision !== 'string' || !e.revision)) || e.id !== 'thread-draft-' + voiceScopeHash({ serverIdentity: e.threadId, credentialId: 'thread-draft' }))) continue;
+          if (e.kind === 'thread_draft' && (typeof e.threadId !== 'string' || !e.threadId || typeof e.text !== 'string' || (e.revision !== undefined && (typeof e.revision !== 'string' || !e.revision)) || (e.resumeRequestId !== undefined && (typeof e.resumeRequestId !== 'string' || !e.resumeRequestId || !e.revision)) || e.id !== 'thread-draft-' + voiceScopeHash({ serverIdentity: e.threadId, credentialId: 'thread-draft' }))) continue;
           if (e.kind === 'thread_intent' && (!validThreadIntent(e.intent) || e.id !== `thread-intent-${e.intent.requestId}` || (e.transportStarted !== undefined && typeof e.transportStarted !== 'boolean') || (e.state !== undefined && (!['admitted', 'delivered', 'answered', 'failed_after_delivery', 'not_delivered'].includes(e.state) || e.transportStarted !== true || typeof e.dispatchId !== 'string' || !e.dispatchId)) || (e.dispatchId !== undefined && (typeof e.dispatchId !== 'string' || !e.dispatchId)) || (e.refusalCode !== undefined && (!['thread_public_append_stale_lead', 'local_destination_changed'].includes(e.refusalCode) || !e.transportStarted || !!e.state || !!e.dispatchId)))) continue;
           if (
             e.kind === 'photo' &&
@@ -404,7 +407,7 @@ export class OutboxStore {
     });
   }
   /** Clear only the precise persisted edit submitted by this intent, never a newer edit. */
-  async clearThreadDraftIfRevision(threadId: string, revision: string): Promise<boolean> {
+  async clearThreadDraftIfRevision(threadId: string, revision: string, resumeRequestId?: string): Promise<boolean> {
     const scopeHash = this.scope;
     if (!scopeHash) throw new VoiceStorageError('auth_needed');
     if (!threadId || !revision) return false;
@@ -415,8 +418,33 @@ export class OutboxStore {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       const pending = this.pendingThreadDrafts.get(key);
       const previous = this.records.get(key);
-      if (pending || !previous || previous.kind !== 'thread_draft' || previous.removed || previous.revision !== revision) return false;
-      await this.commit({ ...previous, text: '', revision: `cleared-${revision}` });
+      if (pending || !previous || previous.kind !== 'thread_draft' || previous.removed || previous.revision !== revision || previous.resumeRequestId !== resumeRequestId) return false;
+      const { resumeRequestId: _resumeRequestId, ...rest } = previous;
+      await this.commit({ ...rest, text: '', revision: `cleared-${revision}` });
+      if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      return true;
+    });
+  }
+  /** Resume restores locally; it never starts transport or replaces a newer draft. */
+  async restoreThreadIntentDraft(threadId: string, requestId: string, revision: string): Promise<boolean> {
+    const scopeHash = this.scope;
+    if (!scopeHash) throw new VoiceStorageError('auth_needed');
+    if (!threadId || !requestId || !revision) return false;
+    const draftId = 'thread-draft-' + voiceScopeHash({ serverIdentity: threadId, credentialId: 'thread-draft' });
+    const key = this.key(scopeHash, draftId);
+    await this.restore();
+    return this.serial(key, async () => {
+      if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      const intent = this.records.get(this.key(scopeHash, leaf(`thread-intent-${requestId}`)));
+      if (!intent || intent.removed || intent.kind !== 'thread_intent' || intent.intent.threadId !== threadId || intent.transportStarted || intent.refusalCode) return false;
+      const pending = this.pendingThreadDrafts.get(key);
+      const previous = this.records.get(key);
+      if (pending || (previous && previous.kind !== 'thread_draft')) return false;
+      if (previous && previous.kind === 'thread_draft' && !previous.removed) {
+        if (previous.resumeRequestId === requestId && previous.text === intent.intent.input) return true;
+        if (previous.text || (previous.revision && !previous.revision.startsWith('cleared-'))) return false;
+      }
+      await this.commit({ kind: 'thread_draft', id: draftId, scopeHash, createdAt: this.io.now(), threadId, text: intent.intent.input, revision, resumeRequestId: requestId });
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       return true;
     });
@@ -461,6 +489,7 @@ export class OutboxStore {
   }
   /** A correlated stale-lead rejection, or a local pre-send target change, proves no dispatch. */
   async recordThreadRefusal(requestId: string, threadId: string, refusalCode: 'thread_public_append_stale_lead' | 'local_destination_changed'): Promise<ThreadIntentEntry> {
+    if (refusalCode !== 'thread_public_append_stale_lead' && refusalCode !== 'local_destination_changed') throw new Error('Invalid thread refusal');
     const scopeHash = this.scope;
     if (!scopeHash) throw new VoiceStorageError('auth_needed');
     const key = this.key(scopeHash, leaf(`thread-intent-${requestId}`));

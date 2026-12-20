@@ -156,6 +156,40 @@ test('overlapping replies are labeled only by their matching request IDs', () =>
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
   expect(within(screen.getByText('Reply to message 1').parent!.parent!).getByText('Answer A')).toBeTruthy();
   expect(within(screen.getByText('Reply to message 2').parent!.parent!).getByText('Answer B')).toBeTruthy();
-  expect(screen.getByText('Message 1 · Answered')).toBeTruthy();
-  expect(screen.getByText('Message 2 · Answered')).toBeTruthy();
+  expect(screen.getByText('Message 1 · Settled')).toBeTruthy();
+  expect(screen.getByText('Message 2 · Settled')).toBeTruthy();
+});
+
+test('cross-client replies correlate only to unique matching input IDs, even out of order', () => {
+  const a = { ...sourceRow('external-a', 'direct_message', 'direct_message', 'External A', true, false), request_id: 'external-request-a' };
+  const b = { ...sourceRow('external-b', 'direct_message', 'direct_message', 'External B', true, false), request_id: 'external-request-b' };
+  const answerA = { ...sourceRow('external-answer-a', 'direct_reply', 'direct_reply', 'External answer A', true, false), request_id: 'external-request-a' };
+  const answerB = { ...sourceRow('external-answer-b', 'direct_reply', 'direct_reply', 'External answer B', true, false), request_id: 'external-request-b' };
+  const orphan = { ...sourceRow('orphan', 'direct_reply', 'direct_reply', 'Unmatched answer', true, false), request_id: 'absent-input' };
+  const duplicate = { ...sourceRow('duplicate', 'direct_message', 'direct_message', 'Duplicate input', true, false), request_id: 'duplicate-request' };
+  const duplicate2 = { ...sourceRow('duplicate-2', 'direct_message', 'direct_message', 'Other duplicate', true, false), request_id: 'duplicate-request' };
+  const ambiguous = { ...sourceRow('ambiguous', 'direct_reply', 'direct_reply', 'Ambiguous answer', true, false), request_id: 'duplicate-request' };
+  render(<ThreadBrowser threads={[{ ...threads[0], pages: [page([ambiguous, duplicate2, duplicate, orphan, answerA, answerB, b, a])] }]} />);
+  fireEvent.press(screen.getByLabelText('Open Garden notes'));
+  expect(within(screen.getByText('Reply to message 1').parent!.parent!).getByText('External answer A')).toBeTruthy();
+  expect(within(screen.getByText('Reply to message 2').parent!.parent!).getByText('External answer B')).toBeTruthy();
+  expect(screen.queryByText('Reply to message 3')).toBeNull();
+});
+
+test('an unstarted saved intent appears in recovery controls but not as a sent transcript bubble', () => {
+  const intent = { kind: 'thread_intent' as const, id: 'thread-intent-saved', scopeHash: 'fixture', createdAt: 1, intent: { threadId: 'thread-a', requestId: 'saved', input: 'Unsent original', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } } };
+  const view = render(<ThreadBrowser threads={[{ ...threads[0], messages: [] }]} intents={[intent]} />);
+  fireEvent.press(screen.getByLabelText('Open Garden notes'));
+  expect(screen.queryByText('Unsent original')).toBeNull();
+  view.rerender(<ThreadBrowser threads={[{ ...threads[0], messages: [] }]} intents={[{ ...intent, transportStarted: true }]} />);
+  expect(screen.getByText('Unsent original')).toBeTruthy();
+});
+
+test('a local pending turn does not make an absent authoritative input eligible for reply correlation', () => {
+  const reply = { ...sourceRow('only-reply', 'direct_reply', 'direct_reply', 'Unmatched reply', true, false), request_id: 'local-missing' };
+  const intent = { kind: 'thread_intent' as const, id: 'thread-intent-local', scopeHash: 'fixture', createdAt: 1, transportStarted: true, state: 'answered' as const, dispatchId: 'dispatch-local', intent: { threadId: 'thread-a', requestId: 'local-missing', input: 'Local input', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } } };
+  render(<ThreadBrowser threads={[{ ...threads[0], pages: [page([reply])] }]} intents={[intent]} />);
+  fireEvent.press(screen.getByLabelText('Open Garden notes'));
+  expect(screen.getByText('Unmatched reply')).toBeTruthy();
+  expect(screen.queryByText('Reply to message 1')).toBeNull();
 });

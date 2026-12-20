@@ -503,3 +503,30 @@ test('a newer edit racing an in-flight revision clear remains durable', async ()
   expect(reopened.snapshot().threadDrafts['thread-a']).toBe('Original');
   expect(reopened.snapshot().threadDraftRevisions['thread-a']).toBe('revision-b');
 });
+
+test('Resume restores a saved unstarted turn locally and preserves the association across restart', async () => {
+  const f = disk(), store = new OutboxStore(f.io); await store.setScope(scope);
+  const intent = { threadId: 'thread-a', requestId: 'resume-a', input: 'Exact\n original', draftRevision: 'revision-a', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
+  await store.setThreadDraft(intent.threadId, intent.input, intent.draftRevision);
+  await store.prepareThreadIntent(intent);
+  expect(await store.clearThreadDraftIfRevision(intent.threadId, intent.draftRevision)).toBe(true);
+  expect(await store.restoreThreadIntentDraft(intent.threadId, intent.requestId, 'revision-resumed')).toBe(true);
+  expect(await store.clearThreadDraftIfRevision(intent.threadId, 'revision-resumed')).toBe(false);
+  const reopened = new OutboxStore(f.io); await reopened.setScope(scope);
+  expect(reopened.snapshot().threadDrafts['thread-a']).toBe(intent.input);
+  expect(reopened.snapshot().threadDraftResumeIds['thread-a']).toBe(intent.requestId);
+  expect(reopened.snapshot().threadIntents[0].transportStarted).toBeUndefined();
+  expect(await reopened.clearThreadDraftIfRevision(intent.threadId, 'revision-resumed', intent.requestId)).toBe(true);
+  expect(reopened.snapshot().threadIntents[0].intent).toEqual(intent);
+});
+
+test('Resume does not replace a newer draft, including an intentional empty edit', async () => {
+  const f = disk(), store = new OutboxStore(f.io); await store.setScope(scope);
+  const intent = { threadId: 'thread-a', requestId: 'resume-newer', input: 'Original', draftRevision: 'revision-a', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
+  await store.prepareThreadIntent(intent);
+  await store.setThreadDraft(intent.threadId, 'Newer text', 'revision-b');
+  expect(await store.restoreThreadIntentDraft(intent.threadId, intent.requestId, 'restore-a')).toBe(false);
+  await store.setThreadDraft(intent.threadId, '', 'revision-c');
+  expect(await store.restoreThreadIntentDraft(intent.threadId, intent.requestId, 'restore-b')).toBe(false);
+  expect(store.snapshot().threadDraftRevisions[intent.threadId]).toBe('revision-c');
+});

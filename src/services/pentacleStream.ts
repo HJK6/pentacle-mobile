@@ -5889,6 +5889,8 @@ export async function createThreadSendBinding(currentShow: () => { show: ThreadS
   return { coordinator, isCurrent: () => isCurrent(scope), snapshot: () => isCurrent(scope) ? outboxStore.snapshot() : null,
     setDraft: async (text: string, revision?: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); await outboxStore.setThreadDraft(originalThreadId, text, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); },
     clearDraftIfRevision: async (revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(originalThreadId, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },
+    restoreDraft: async (requestId: string, revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const restored = await outboxStore.restoreThreadIntentDraft(originalThreadId, requestId, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return restored; },
+    consumeResumedDraft: async (requestId: string, revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(originalThreadId, revision, requestId); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },
     subscribe: outboxStore.subscribe };
 }
 

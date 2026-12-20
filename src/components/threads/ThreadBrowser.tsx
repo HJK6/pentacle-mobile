@@ -8,7 +8,7 @@ import type { ThreadTimeline } from '../../services/threadLedger';
 import type { ThreadIntentEntry } from '../../services/outboxStore';
 
 /** View data is supplied by the caller. It is not an authorization or wire contract. */
-export type ThreadMessageView = { id: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string; author?: string; source?: Readonly<Record<string, unknown>>; requestId?: string };
+export type ThreadMessageView = { id: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string; author?: string; source?: Readonly<Record<string, unknown>>; requestId?: string; localIntent?: boolean };
 export type ThreadView = {
   id: string;
   title: string;
@@ -25,10 +25,10 @@ export type ThreadView = {
   pages?: readonly ThreadTimeline[];
 };
 
-type Props = { threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (threadId: string, text: string) => void; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadIntentEntry[] };
+type Props = { threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (threadId: string, text: string) => void; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadIntentEntry[]; recovery?: React.ReactNode };
 
 /** The base view deliberately performs no network requests or sends. */
-export function ThreadBrowser({ threads, selectedThreadId, onSelectThread, onLoadEarlier, drafts, onDraftChange, onSend, sendEnabled = false, sendPending = false, intents = [] }: Props) {
+export function ThreadBrowser({ threads, selectedThreadId, onSelectThread, onLoadEarlier, drafts, onDraftChange, onSend, sendEnabled = false, sendPending = false, intents = [], recovery }: Props) {
   const { palette: p, scheme } = useActiveTheme();
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [composerHeight, setComposerHeight] = useState(64);
@@ -66,7 +66,7 @@ export function ThreadBrowser({ threads, selectedThreadId, onSelectThread, onLoa
       <View style={styles.headerTitle}><Text style={[styles.title, { color: p.text }]}>{selected.title}</Text><Text style={[styles.meta, { color: p.muted }]}>{(selected.lane || 'No lane').toUpperCase()}</Text></View>
     </View>
     {selected.unavailable ? <Text accessibilityRole="alert" style={{ color: p.muted, padding: 14 }}>Thread unavailable</Text> : null}
-    <View style={{ flex: 1, marginBottom: composerHeight + keyboardHeight }}><ThreadTranscript key={selected.id} intents={intents} messages={selected.messages} pages={selected.pages} onLoadEarlier={onLoadEarlier ? (cursor) => onLoadEarlier(selected.id, cursor) : undefined} chrome={{ header: p.ink, accent: p.green, surface: p.panel, border: p.line, title: selected.title }} /></View>
+    <View style={{ flex: 1, marginBottom: composerHeight + keyboardHeight }}><ThreadTranscript key={selected.id} recovery={recovery} intents={intents} messages={selected.messages} pages={selected.pages} onLoadEarlier={onLoadEarlier ? (cursor) => onLoadEarlier(selected.id, cursor) : undefined} chrome={{ header: p.ink, accent: p.green, surface: p.panel, border: p.line, title: selected.title }} /></View>
     <View testID="thread-composer-wrap" onLayout={(event) => { const height = Math.ceil(event.nativeEvent.layout.height); setComposerHeight((old) => Math.abs(old - height) > 1 ? height : old); }} style={[styles.composer, { borderTopColor: p.line, bottom: keyboardHeight, paddingBottom: keyboardHeight > 0 ? 8 : 24 }]}>
       <View style={[styles.composerBox, { borderColor: p.greenBorder, backgroundColor: p.composer }]}>
         <Text style={[styles.composerMark, { color: color(selected) }]}>{selected.mark}</Text>

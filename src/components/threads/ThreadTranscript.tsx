@@ -11,9 +11,10 @@ import type { ThreadIntentEntry } from '../../services/outboxStore';
 import { threadIntentStatus } from '../../services/threadTurnPresentation';
 
 /** Fixture-fed presentation only. This component never fetches a session or sends. */
-export function ThreadTranscript({ messages, pages, onLoadEarlier, chrome, intents = [] }: {
+export function ThreadTranscript({ messages, pages, onLoadEarlier, chrome, intents = [], recovery }: {
   messages: readonly ThreadMessageView[];
   intents?: readonly ThreadIntentEntry[];
+  recovery?: React.ReactNode;
   pages?: readonly ThreadTimeline[];
   onLoadEarlier?: (cursor: unknown) => void;
   chrome: HostChrome;
@@ -33,14 +34,28 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, chrome, inten
       };
     }) : messages;
     const presentInputs = new Set(timeline.filter((row) => row.kind === 'input' && row.requestId).map((row) => row.requestId));
-    const local = intents.filter((entry) => !presentInputs.has(entry.intent.requestId)).map((entry) => ({
+    const local = intents.filter((entry) => entry.transportStarted && !presentInputs.has(entry.intent.requestId)).map((entry) => ({
       id: `local-thread-intent-${entry.intent.requestId}`, text: entry.intent.input, kind: 'input' as const,
-      author: 'You', requestId: entry.intent.requestId,
+      author: 'You', requestId: entry.intent.requestId, localIntent: true,
     }));
     return [...timeline, ...local];
   }, [messages, pages, intents]);
-  const turnNumbers = useMemo(() => new Map(intents.map((entry, index) => [entry.intent.requestId, index + 1])), [intents]);
+  const turnNumbers = useMemo(() => {
+    const inputCounts = new Map<string, number>();
+    for (const row of visible) if (row.kind === 'input' && row.requestId) inputCounts.set(row.requestId, (inputCounts.get(row.requestId) ?? 0) + 1);
+    const numbers = new Map<string, number>();
+    intents.forEach((entry, index) => { if (inputCounts.get(entry.intent.requestId) === 1) numbers.set(entry.intent.requestId, index + 1); });
+    let next = intents.length + 1;
+    for (const row of visible) if (row.kind === 'input' && row.requestId && inputCounts.get(row.requestId) === 1 && !numbers.has(row.requestId)) numbers.set(row.requestId, next++);
+    return numbers;
+  }, [intents, visible]);
   const turnStates = useMemo(() => new Map(intents.map((entry) => [entry.intent.requestId, threadIntentStatus(entry)])), [intents]);
+  const authoritativeInputs = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of visible) if (row.kind === 'input' && row.requestId && !row.localIntent) counts.set(row.requestId, (counts.get(row.requestId) ?? 0) + 1);
+    return counts;
+  }, [visible]);
+
   const rows = useMemo<(PentacleTranscriptItem & { threadSourcePointer?: Readonly<Record<string, unknown>> })[]>(() => [...visible].reverse().map((message) => ({
     id: message.id, timestampLabel: '', label: message.author || (message.kind === 'event' ? 'Thread event' : 'Unknown'),
     tone: message.kind === 'input' ? 'user' : message.kind === 'event' ? 'system' : 'assistant', provider: '', source: 'thread-timeline',
@@ -54,12 +69,13 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, chrome, inten
   const labels = useMemo(() => new Map(visible.map((message) => {
     const number = message.requestId ? turnNumbers.get(message.requestId) : undefined;
     const state = message.requestId ? turnStates.get(message.requestId) : undefined;
-    const correlation = number && message.kind === 'input' ? `Message ${number} · ${state}` : number && message.kind === 'reply' ? `Reply to message ${number}` : undefined;
+    const correlation = number && message.kind === 'input' ? state ? `Message ${number} · ${state}` : `Message ${number}` : number && message.kind === 'reply' && message.requestId && authoritativeInputs.get(message.requestId) === 1 ? `Reply to message ${number}` : undefined;
     return [message.id, [message.label, correlation].filter(Boolean).join(' · ')];
-  })), [visible, turnNumbers, turnStates]);
+  })), [visible, turnNumbers, turnStates, authoritativeInputs]);
   return <TranscriptSelectionHost style={{ flex: 1 }} clearRequest={selection.clearRequest} onExtendedSelection={selection.onExtendedSelection} onExtendedSelectionCopy={selection.onExtendedSelectionCopy}>
     <FlatList
       accessibilityLabel="Thread history"
+      ListHeaderComponent={recovery ? <View style={{ paddingHorizontal: 14 }}>{recovery}</View> : null}
       data={rows}
       inverted
       keyExtractor={(item) => item.id}
