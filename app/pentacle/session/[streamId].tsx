@@ -1,3 +1,4 @@
+import { threadLiteralLinkNodes } from '../../../src/services/threadLiteralLinks';
 import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
 import { QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart } from 'pentacle-chat-core';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
@@ -4378,7 +4379,7 @@ export const TranscriptRow = memo(function TranscriptRow({
             >
               <MessageTextRow.Provider value={item.id}>
                 <MessageSelectionOrder.Provider value={selectionOrder}>
-                  {literalText ? <MessageSelectableText shrinkToFit style={styles.userText} blockId="thread-body">{item.text}</MessageSelectableText> : answer
+                  {literalText ? <MessageSelectableText shrinkToFit style={styles.userText} blockId="thread-body" nodes={threadLiteralLinkNodes(item.text)}>{item.text}</MessageSelectableText> : answer
                     ? <AnswerBubble answer={answer} />
                     : userTextBlocks(item).map(({ blockId, text, code }) => code
                       ? <View key={blockId} style={styles.codeBlock}>
@@ -4617,7 +4618,7 @@ export const TranscriptRow = memo(function TranscriptRow({
         <MessageTextRow.Provider value={item.id}>
         <MessageSelectionOrder.Provider value={selectionOrder}>
         {/* iOS draws consecutive prose of the row in one native view, so a selection can cross blocks. */}
-        {literalText ? <MessageSelectableText style={styles.assistantText} blockId="thread-body">{item.text}</MessageSelectableText> : Platform.OS === 'ios' ? assistantRenderUnits(item.text, item.timestamp).map((unit) => {
+        {literalText ? <MessageSelectableText style={styles.assistantText} blockId="thread-body" nodes={threadLiteralLinkNodes(item.text)}>{item.text}</MessageSelectableText> : Platform.OS === 'ios' ? assistantRenderUnits(item.text, item.timestamp).map((unit) => {
           if (unit.type === 'prose') return <ProseGroupText key={unit.blockId} blocks={unit.blocks} blockId={unit.blockId} />;
           if (unit.type === 'text-block') return renderTextBlockBreaker(unit.block, unit.index, unit.prefix, unit.key);
           if (unit.type === 'md-block') return renderMdBlock(unit.block, unit.key);

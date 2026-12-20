@@ -7,7 +7,7 @@ import { ThreadTranscript } from './ThreadTranscript';
 import type { ThreadTimeline } from '../../services/threadLedger';
 
 /** View data is supplied by the caller. It is not an authorization or wire contract. */
-export type ThreadMessageView = { id: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string };
+export type ThreadMessageView = { id: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string; author?: string; source?: Readonly<Record<string, unknown>> };
 export type ThreadView = {
   id: string;
   title: string;
@@ -19,14 +19,15 @@ export type ThreadView = {
   activity: string;
   activityOrder: number;
   unread?: boolean;
+  unavailable?: boolean;
   messages: readonly ThreadMessageView[];
   pages?: readonly ThreadTimeline[];
 };
 
-type Props = { threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void };
+type Props = { threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (threadId: string, text: string) => void; sendEnabled?: boolean; sendPending?: boolean };
 
 /** The base view deliberately performs no network requests or sends. */
-export function ThreadBrowser({ threads, selectedThreadId, onSelectThread, onLoadEarlier, drafts, onDraftChange }: Props) {
+export function ThreadBrowser({ threads, selectedThreadId, onSelectThread, onLoadEarlier, drafts, onDraftChange, onSend, sendEnabled = false, sendPending = false }: Props) {
   const { palette: p, scheme } = useActiveTheme();
   const [order, setOrder] = useState<'lane' | 'recent'>('lane');
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
@@ -56,13 +57,14 @@ export function ThreadBrowser({ threads, selectedThreadId, onSelectThread, onLoa
       {mark(selected)}
       <View style={styles.headerTitle}><Text style={[styles.title, { color: p.text }]}>{selected.title}</Text><Text style={[styles.meta, { color: p.muted }]}>{(selected.lane || 'No lane').toUpperCase()}</Text></View>
     </View>
+    {selected.unavailable ? <Text accessibilityRole="alert" style={{ color: p.muted, padding: 14 }}>Thread unavailable</Text> : null}
     <ThreadTranscript key={selected.id} messages={selected.messages} pages={selected.pages} onLoadEarlier={onLoadEarlier ? (cursor) => onLoadEarlier(selected.id, cursor) : undefined} chrome={{ header: p.ink, accent: p.green, surface: p.panel, border: p.line, title: selected.title }} />
     <View style={[styles.composer, { borderTopColor: p.line }]}>
       <View style={[styles.composerBox, { borderColor: p.greenBorder, backgroundColor: p.composer }]}>
         <Text style={[styles.composerMark, { color: color(selected) }]}>{selected.mark}</Text>
         <TextInput accessibilityLabel={`Message ${selected.title}`} accessibilityState={{ disabled: !onDraftChange }} editable={!!onDraftChange} value={drafts?.[selected.id] ?? ''} onChangeText={(text) => onDraftChange?.(selected.id, text)} placeholder={`Message ${selected.title}...`} placeholderTextColor={p.muted} multiline style={[styles.composerText, { color: p.text }]} />
       </View>
-      <View accessibilityLabel="Voice unavailable" accessibilityState={{ disabled: true }} style={[styles.voice, { borderColor: p.greenBorder }]}><MicGlyph color={p.green} /></View>
+      {onSend && (drafts?.[selected.id] ?? '').trim() ? <Pressable accessibilityRole="button" accessibilityLabel="Send message" accessibilityState={{ disabled: !sendEnabled || sendPending }} disabled={!sendEnabled || sendPending} onPress={() => onSend(selected.id, drafts?.[selected.id] ?? '')} style={[styles.voice, { borderColor: p.greenBorder, opacity: sendEnabled && !sendPending ? 1 : 0.45 }]}><Text style={{ color: p.green, fontSize: 20 }}>↑</Text></Pressable> : <View accessibilityLabel="Voice unavailable" accessibilityState={{ disabled: true }} style={[styles.voice, { borderColor: p.greenBorder }]}><MicGlyph color={p.green} /></View>}
     </View>
   </View>;
 

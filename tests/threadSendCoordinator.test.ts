@@ -95,3 +95,43 @@ test('missing or conflicting dispatch evidence does not advance a pinned intent'
   expect(h.outbox.recordThreadDelivery).toHaveBeenCalledTimes(writeCount);
   expect(h.outbox.prepareThreadRetry).not.toHaveBeenCalled();
 });
+
+test('an authorization change while an append reply is in flight never advances the saved intent', async () => {
+  const h = harness();
+  let resolve!: (value: unknown) => void;
+  h.transport.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  const pending = h.engine.send(intent);
+  while (!resolve) await Promise.resolve();
+  h.changeScope();
+  resolve({ threadId: 'thread-a', requestId: 'send-a', state: 'admitted', dispatchId: 'route-a' });
+  await expect(pending).rejects.toThrow('Thread authorization changed');
+  expect(h.outbox.recordThreadDelivery).not.toHaveBeenCalled();
+});
+
+test('an authorization change during a status read does not record or retry', async () => {
+  const h = harness();
+  await h.engine.send(intent);
+  let resolve!: (value: unknown) => void;
+  h.transport.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  const pending = h.engine.status(intent);
+  while (!resolve) await Promise.resolve();
+  h.changeScope();
+  resolve({ threadId: 'thread-a', originalRequestId: 'send-a', readRequestId: 'read-1', state: 'not_delivered', dispatchId: 'route-a' });
+  await expect(pending).rejects.toThrow('Thread authorization changed');
+  expect(h.outbox.recordThreadDelivery).toHaveBeenCalledTimes(1);
+  expect(h.outbox.prepareThreadRetry).not.toHaveBeenCalled();
+});
+
+test('a first response that has already reached answered records that authoritative state', async () => {
+  const h = harness();
+  h.transport.mockResolvedValueOnce({ threadId: 'thread-a', requestId: 'send-a', state: 'answered', dispatchId: 'route-a' });
+  await expect(h.engine.send(intent)).resolves.toMatchObject({ kind: 'admitted' });
+  expect(h.outbox.recordThreadDelivery).toHaveBeenCalledWith('send-a', 'thread-a', 'answered', 'route-a');
+});
+
+test('a not-delivered append response retains the request for fenced retry', async () => {
+  const h = harness();
+  h.transport.mockResolvedValueOnce({ threadId: 'thread-a', requestId: 'send-a', state: 'not_delivered', dispatchId: 'route-a' });
+  await expect(h.engine.send(intent)).resolves.toMatchObject({ kind: 'not_delivered' });
+  expect(h.outbox.recordThreadDelivery).toHaveBeenCalledWith('send-a', 'thread-a', 'not_delivered', 'route-a');
+});

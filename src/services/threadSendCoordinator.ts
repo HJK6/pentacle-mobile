@@ -2,7 +2,7 @@ import type { OutboxStore, ThreadIntentEntry, ThreadOutboxIntent } from './outbo
 import { threadAppendFrame, threadStatusFrame } from './threadSendProtocol';
 
 /** Normalized outputs must come from the reviewed shared decoder, not this module. */
-export type ThreadAdmission = { threadId: string; requestId: string; state: 'admitted'; dispatchId: string };
+export type ThreadAdmission = { threadId: string; requestId: string; state: 'unknown' | 'admitted' | 'delivered' | 'answered' | 'failed_after_delivery' | 'not_delivered'; dispatchId: string | null };
 export type ThreadReadStatus = { threadId: string; originalRequestId: string; readRequestId: string; state: 'unknown' | 'admitted' | 'delivered' | 'answered' | 'failed_after_delivery' | 'not_delivered'; dispatchId: string | null };
 type Transport = (frame: Record<string, unknown>, options: { requestId: string }) => Promise<unknown>;
 type Dependencies = {
@@ -55,10 +55,11 @@ export class ThreadSendCoordinator {
     this.checkScope(scope);
     const expectedDispatchId = this.savedIntent(claim.intent).dispatchId;
     const admission = this.deps.decodeAdmission(raw, claim.intent, expectedDispatchId);
-    if (admission.threadId !== claim.intent.threadId || admission.requestId !== claim.intent.requestId || admission.state !== 'admitted' || !admission.dispatchId || (expectedDispatchId && admission.dispatchId !== expectedDispatchId)) throw new Error('Invalid thread admission');
-    const saved = await this.deps.outbox.recordThreadDelivery(claim.intent.requestId, claim.intent.threadId, 'admitted', admission.dispatchId);
+    if (admission.threadId !== claim.intent.threadId || admission.requestId !== claim.intent.requestId || (admission.state === 'unknown' ? admission.dispatchId !== null : !admission.dispatchId || !!expectedDispatchId && admission.dispatchId !== expectedDispatchId)) throw new Error('Invalid thread admission');
+    if (admission.state === 'unknown') return { kind: 'pending' as const, entry: claim };
+    const saved = await this.deps.outbox.recordThreadDelivery(claim.intent.requestId, claim.intent.threadId, admission.state, admission.dispatchId);
     this.checkScope(scope);
-    return { kind: 'admitted' as const, entry: saved };
+    return { kind: admission.state === 'not_delivered' ? 'not_delivered' as const : 'admitted' as const, entry: saved };
   }
   /** A fresh read correlation never resubmits the original input. */
   async status(intent: ThreadOutboxIntent): Promise<ThreadReadStatus> {

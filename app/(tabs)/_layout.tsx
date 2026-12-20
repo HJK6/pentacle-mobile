@@ -48,6 +48,10 @@ export default function TabLayout() {
       title: 'Personal', tabBarLabel: 'PERSONAL', tabBarButtonTestID: 'personal-tab-button',
       tabBarIcon: ({ color }) => <PersonIcon color={color} />,
     }} />
+    <Tabs.Screen name="threads" options={{
+      title: 'Threads', tabBarLabel: 'THREADS', tabBarButtonTestID: 'threads-tab-button',
+      tabBarIcon: ({ color }) => <Text style={{ color, fontSize: 20 }}>∿</Text>,
+    }} />
     <Tabs.Screen name="dashboards" listeners={{ tabPress: () => logTabPressed('dashboards') }} options={{
       title: 'Dashboards', tabBarLabel: 'DASHBOARDS', tabBarButtonTestID: 'dashboards-tab-button',
       tabBarIcon: ({ color }) => <GridIcon color={color} />,

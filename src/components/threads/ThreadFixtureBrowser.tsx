@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ThreadBrowser, type ThreadView } from './ThreadBrowser';
-import { decodeThreadShow, decodeThreadTimeline, type ThreadShow, type ThreadTimeline } from '../../services/threadLedger';
+import { decodeThreadShow, decodeThreadTimeline, type ThreadShow, type ThreadTimeline, type ThreadOverview } from '../../services/threadLedger';
+import { threadLaneLabel } from '../../services/threadViewModels';
 
 /** Injected fixture reads only; this component does not own a transport or credentials. */
 export type FixtureThreadReader = {
@@ -8,9 +9,9 @@ export type FixtureThreadReader = {
   timeline: (threadId: string, cursor?: unknown) => Promise<unknown>;
 };
 
-type ReadState = { threadId: string; reader: FixtureThreadReader; show: ThreadShow | null; pages: ThreadTimeline[] } | null;
+type ReadState = { threadId: string; reader: FixtureThreadReader; show: ThreadShow | null; pages: ThreadTimeline[]; unavailable: boolean } | null;
 
-export function ThreadFixtureBrowser({ threads, reader, onReadFailure }: { threads: readonly ThreadView[]; reader: FixtureThreadReader; onReadFailure?: (threadId: string) => void }) {
+export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onSend, sendEnabled, sendPending, initialThreadId }: { threads: readonly ThreadView[]; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: { lanes: readonly { lane_id: string; title: string }[] } | null; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onSend?: (id: string, text: string) => void; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string }) {
   const [current, setCurrent] = useState<ReadState>(null);
   const epoch = useRef(0);
   const active = useRef<ReadState>(null);
@@ -35,31 +36,42 @@ export function ThreadFixtureBrowser({ threads, reader, onReadFailure }: { threa
   }, [threads, setRead]);
   const select = useCallback((threadId: string | null) => {
     const version = ++epoch.current;
+    onSelection?.(threadId);
     loading.current = false;
     if (!threadId) { setRead(null); return; }
-    setRead({ threadId, reader, show: null, pages: [] });
+    setRead({ threadId, reader, show: null, pages: [], unavailable: false });
     void (async () => {
       try {
         const show = decodeThreadShow(await reader.show(threadId), threadId);
         if (version !== epoch.current || currentReader.current !== reader) return;
+        if (!show || show.state === 'unregistered') throw new Error('Thread unavailable');
         const page = decodeThreadTimeline(await reader.timeline(threadId));
         if (version !== epoch.current || currentReader.current !== reader) return;
-        setRead({ threadId, reader, show, pages: [page] });
+        if (!page) throw new Error('Thread unavailable');
+        setRead({ threadId, reader, show, pages: [page], unavailable: false });
+        onShow?.(threadId, show);
       } catch {
-        if (version === epoch.current && currentReader.current === reader) { setRead({ threadId, reader, show: null, pages: [] }); onReadFailure?.(threadId); }
+        if (version === epoch.current && currentReader.current === reader) { setRead({ threadId, reader, show: null, pages: [], unavailable: true }); onShow?.(threadId, null); onReadFailure?.(threadId); }
       }
     })();
-  }, [reader, setRead, onReadFailure]);
+  }, [reader, setRead, onReadFailure, onSelection, onShow]);
+  const openedInitial = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!initialThreadId || openedInitial.current === initialThreadId || !threads.some((thread) => thread.id === initialThreadId)) return;
+    openedInitial.current = initialThreadId;
+    select(initialThreadId);
+  }, [initialThreadId, threads, select]);
   const loadEarlier = useCallback((threadId: string, cursor: unknown) => {
     const snapshot = active.current;
-    if (!snapshot || snapshot.reader !== reader || snapshot.threadId !== threadId || loading.current || !snapshot.pages.length || JSON.stringify(snapshot.pages.at(-1)?.nextKey) !== JSON.stringify(cursor) || cursor === null) return;
+    if (!snapshot || snapshot.reader !== reader || snapshot.threadId !== threadId || loading.current || !snapshot.pages.length || JSON.stringify(snapshot.pages.at(-1)?.next_key) !== JSON.stringify(cursor) || cursor === null) return;
     const version = epoch.current;
     loading.current = true;
     void (async () => {
       try {
         const page = decodeThreadTimeline(await reader.timeline(threadId, cursor));
+        if (!page) throw new Error('Thread unavailable');
         const latest = active.current;
-        if (version !== epoch.current || currentReader.current !== reader || !latest || latest.threadId !== threadId || JSON.stringify(latest.pages.at(-1)?.nextKey) !== JSON.stringify(cursor)) return;
+        if (version !== epoch.current || currentReader.current !== reader || !latest || latest.threadId !== threadId || JSON.stringify(latest.pages.at(-1)?.next_key) !== JSON.stringify(cursor)) return;
         setRead({ ...latest, pages: [...latest.pages, page] });
       } catch {
         if (version === epoch.current && currentReader.current === reader) onReadFailure?.(threadId);
@@ -68,13 +80,63 @@ export function ThreadFixtureBrowser({ threads, reader, onReadFailure }: { threa
       }
     })();
   }, [reader, setRead, onReadFailure]);
+  // Refresh the selected history only; retain older pages and their last source cursor.
+  useEffect(() => {
+    if (!current?.threadId || current.reader !== reader) return;
+    const id = current.threadId;
+    let inFlight = false;
+    const timer = setInterval(() => {
+      if (inFlight) return;
+      const version = epoch.current;
+      inFlight = true;
+      void (async () => {
+        try {
+          const show = decodeThreadShow(await reader.show(id), id);
+          if (version !== epoch.current || currentReader.current !== reader) return;
+          if (!show || show.state === 'unregistered') {
+            setRead({ threadId: id, reader, show: null, pages: [], unavailable: true });
+            onShow?.(id, null);
+            return;
+          }
+          const prior = active.current;
+          if (!prior || prior.threadId !== id) return;
+          const pages: ThreadTimeline[] = [];
+          let cursor: unknown = undefined;
+          do {
+            const page = decodeThreadTimeline(await reader.timeline(id, cursor));
+            if (!page) throw new Error('Thread unavailable');
+            pages.push(page);
+            cursor = page.next_key;
+          } while (cursor !== null && pages.length < Math.max(1, prior.pages.length));
+          const latest = active.current;
+          if (version !== epoch.current || currentReader.current !== reader || !latest || latest.threadId !== id || latest.pages !== prior.pages) return;
+          const changed = JSON.stringify(latest.show) !== JSON.stringify(show);
+          const samePages = JSON.stringify(latest.pages) === JSON.stringify(pages);
+          if (changed || !samePages || latest.unavailable) setRead({ ...latest, show, pages: samePages ? latest.pages : pages, unavailable: false });
+          if (changed) onShow?.(id, show);
+        } catch {
+          if (version === epoch.current && currentReader.current === reader) {
+            setRead({ threadId: id, reader, show: null, pages: [], unavailable: true });
+            onShow?.(id, null);
+            onReadFailure?.(id);
+          }
+        } finally { inFlight = false; }
+      })();
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [current?.threadId, current?.reader, reader, setRead, onShow, onReadFailure]);
   const selected = current?.reader === reader ? current : null;
-  const projected = threads.map((thread) => ({
+  const projected = threads.map((thread) => {
+    const show = selected?.threadId === thread.id ? selected.show : null;
+    const overview = overviews.find((item) => item.thread_id === thread.id);
+    const lane = threadLaneLabel(show ?? overview ?? {}, laneInventory ?? null, laneInventoryCurrent);
+    return {
     ...thread,
-    lane: selected?.threadId === thread.id && selected.show ? selected.show.lane : thread.lane,
+    lane,
     title: selected?.threadId === thread.id && selected.show ? selected.show.title ?? thread.title : thread.title,
+    unavailable: selected?.threadId === thread.id && selected.unavailable,
     messages: [],
     pages: selected?.threadId === thread.id ? selected.pages : undefined,
-  }));
-  return <ThreadBrowser threads={projected} onSelectThread={select} onLoadEarlier={loadEarlier} />;
+  }; });
+  return <ThreadBrowser threads={projected} selectedThreadId={selected?.threadId ?? null} onSelectThread={select} onLoadEarlier={loadEarlier} drafts={drafts} onDraftChange={onDraftChange} onSend={onSend} sendEnabled={sendEnabled} sendPending={sendPending} />;
 }
