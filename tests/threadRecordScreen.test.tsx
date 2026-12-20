@@ -598,3 +598,53 @@ test('a stale Deferred show cannot authorize a send once the fresh show only per
   expect(frames(append)).toHaveLength(0);
   expect(frames(legacy)).toHaveLength(0);
 });
+
+async function startWithMissingReply(text: string) {
+  list = { ...wire.list, threads: [], start_protocol: 'composite_v2' };
+  render(<ThreadsScreen />);
+  fireEvent.press(await screen.findByLabelText('New thread'));
+  fireEvent.changeText(await screen.findByLabelText('First message'), text);
+  fireEvent.press(screen.getByLabelText('Send first message'));
+  await waitFor(() => expect(frames(start)).toHaveLength(1));
+  return frames(start)[0];
+}
+
+test('an interrupted opening never leaks across account changes', async () => {
+  const first = await startWithMissingReply('Account A only');
+  expect(mockStore.snapshot().entries).toHaveLength(0);
+  await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+  expect(screen.queryByLabelText('First message')).toBeNull();
+  await act(async () => { welcome(); });
+  await screen.findByLabelText('New thread');
+  expect(frames(startStatus)).toHaveLength(0);
+  expect(frames(start)).toHaveLength(0);
+  expect(screen.queryByText('Account A only')).toBeNull();
+  await act(async () => { stream.setPentacleAuthToken(credential(id)); });
+  await act(async () => { welcome(); });
+  await waitFor(() => expect(frames(startStatus)).toHaveLength(1));
+  expect(frames(startStatus)[0].original_request_id).toBe(first.request_id);
+  expect(frames(start)).toHaveLength(0);
+});
+
+test('disabled first send keeps both drafts after restart and never schedules a lookup', async () => {
+  const first = await startWithMissingReply('Original public opening');
+  fireEvent.changeText(screen.getByLabelText('First message'), 'Newer draft');
+  await act(async () => { socket.message({ type: start + '.error', request_id: first.request_id,
+    error_code: 'thread_append_v2_disabled' }); });
+  await waitFor(() => expect(screen.getByText('Original public opening', {exact: false})).toBeTruthy());
+  await cleanupAsync();
+  unsubscribe();
+  stream.setPentacleAuthToken(null);
+  mockStore = new Store(storage.io);
+  connect();
+  render(<ThreadsScreen />);
+  await waitFor(() => expect(screen.getByLabelText('First message').props.value).toBe('Newer draft'));
+  expect(screen.getByText('Original public opening', {exact: false})).toBeTruthy();
+  expect(screen.queryByLabelText('Retry')).toBeNull();
+  expect(frames(startStatus)).toHaveLength(0);
+  expect(screen.getByLabelText('Resume').props.accessibilityState.disabled).toBe(true);
+  fireEvent.changeText(screen.getByLabelText('First message'), '');
+  fireEvent.press(screen.getByLabelText('Resume'));
+  await waitFor(() => expect(screen.getByLabelText('First message').props.value).toBe('Original public opening'));
+  expect(frames(start)).toHaveLength(0);
+});

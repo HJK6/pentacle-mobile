@@ -6,7 +6,7 @@ import { getAppIdentity } from '../config/appIdentity';
 import { observeSnoozedQuestionCards } from '../components/questions/questionCardStore';
 import { isOpenDurableNotification, mergeCappedNotificationRead, mergeCompleteQuestionRead, type OpenQuestionRow } from './questionNotificationReads';
 import { outboxStore, type OutboxEntry, type OutboxPhoto, type OutboxText, type ThreadOutboxIntent } from './outboxStore';
-import { createThreadOpening } from 'pentacle-chat-core';
+import { createThreadOpening, openingRefusal } from 'pentacle-chat-core';
 import { isRecordRefusal, threadTargetMatches } from './threadSendProtocol';
 import { ThreadSendCoordinator } from './threadSendCoordinator';
 import { decodeThreadAppend, decodeThreadAppendStatus, type ThreadShow } from './threadLedger';
@@ -4188,6 +4188,8 @@ function handleMessageInner(raw: string) {
       if (message.type === `${expected}.ok` || message.type === `${expected}.error`) {
         settlePendingRequest(message.request_id);
         if (message.type.endsWith('.error')) {
+          const refused = openingRefusal(message, message.request_id);
+          if (refused) { pending.resolve(refused); return; }
           const code = typeof message.error_code === 'string' ? message.error_code : 'thread_request_failed';
           const definitive = (expected === 'thread_ledger.thread.append.v1' && code === 'thread_public_append_stale_lead')
             || (expected === 'thread_ledger.thread.append.v2' && isRecordRefusal(code)
