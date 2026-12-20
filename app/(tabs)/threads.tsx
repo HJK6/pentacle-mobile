@@ -150,9 +150,10 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
       if (statusInFlight.current.has(key)) continue;
       statusInFlight.current.add(key);
       try {
-        const status = await current.coordinator.status(entry.intent);
+        const status = entry.intent.protocol === 'composite_v2'
+          ? await current.coordinator.recover(entry.intent) : await current.coordinator.status(entry.intent);
         if (status.state === 'not_delivered' && current.isCurrent() && bindingRef.current === current && selectedRef.current === id) setRetryProofs((old) => ({ ...old, [key]: status }));
-      } catch { /* Unknown stays pending; no resend. */ }
+      } catch { /* Keep the durable intent for the next refresh. */ }
       finally { statusInFlight.current.delete(key); }
       updateIntents(current, id);
     }

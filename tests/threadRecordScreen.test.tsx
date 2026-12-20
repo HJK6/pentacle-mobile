@@ -63,6 +63,7 @@ const pending = 'thread_ledger.thread.pending.v2';
 let show = capable;
 const start = 'thread_ledger.thread.start.v2';
 const startStatus = 'thread_ledger.thread.start.status.v2';
+let missingStart = false;
 let list = wire.list;
 let timeline: typeof wire.timeline;
 let receipt: Record<string, unknown> | undefined;
@@ -72,7 +73,8 @@ let socket: ThreadSocket;
 function respond(frame: Record<string, any>) {
   switch (frame.type) {
     case 'thread_ledger.thread.list': return list;
-    case startStatus: return { type: startStatus + '.ok', original_request_id: frame.original_request_id, thread_id, state: 'saved', dispatch_id: 'route' };
+    case startStatus: if (missingStart) return {type: startStatus + '.ok', original_request_id: frame.original_request_id, state:'unknown'};
+      return { type: startStatus + '.ok', original_request_id: frame.original_request_id, thread_id, state: 'saved', dispatch_id: 'route' };
     case 'thread_ledger.thread.show': return show;
     case 'thread_ledger.timeline': return timeline;
     case legacy: return { ...wire.append, request_id: frame.request_id };
@@ -103,6 +105,7 @@ beforeEach(() => {
   storage = disk();
   mockStore = new Store(storage.io);
   mockTop = 0;
+  missingStart = false;
   show = capable;
   list = wire.list;
   timeline = { ...wire.timeline, entries: [], next_key: null };
@@ -320,6 +323,42 @@ test('legacy discovery still submits the exact lead-bound V1 frame and never pro
     input: 'Legacy text', expected_lead: wire.show.append_target }]);
   expect(frames(pending)).toEqual([]);
   expect(frames(append)).toEqual([]);
+});
+
+test('a missing append replays the exact persisted frame after backoff, preserving a newer draft', async () => {
+  receipt = undefined;
+  await open();
+  send('Original');
+  await waitFor(() => expect(frames(append)).toHaveLength(1));
+  const original = frames(append)[0];
+  receipt = { type: append + '.ok', thread_id, dispatch_id: 'one', state: 'saved' };
+  await restart();
+  await waitFor(() => expect(frames(status)).toHaveLength(1));
+  expect(frames(append)).toHaveLength(0);
+  fireEvent.changeText(composer(), 'Keep this');
+  await refresh();
+  await waitFor(() => expect(frames(append)).toEqual([original]));
+  expect(composer().props.value).toBe('Keep this');
+  await refresh();
+  expect(frames(append)).toHaveLength(1);
+  expect(frames(legacy)).toHaveLength(0);
+});
+
+test.each(['rev', 'different'])('missing Closed reply checks the exact decision against revision %s', async revision => {
+  show = finished('rev');
+  receipt = undefined;
+  await open();
+  fireEvent.press(screen.getByLabelText('Start a new thread'));
+  send('One opening only');
+  await waitFor(() => expect(frames(append)).toHaveLength(1));
+  const original = frames(append)[0];
+  show = finished(revision);
+  receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved', destination_thread_id: 'dest' };
+  await restart();
+  await waitFor(() => expect(frames(status)).toHaveLength(1));
+  await refresh();
+  expect(frames(append)).toEqual(revision === 'rev' ? [original] : []);
+  expect(frames(start)).toHaveLength(0);
 });
 
 test('lost receipt across restart uses only fresh status reads even after rollback and unknown', async () => {
@@ -541,7 +580,8 @@ test('switching account while mounted clears local text and remote work before t
   expect(frames(append)).toHaveLength(0);
 });
 
-test('a cold backlog rotates status reads and never sends a stored message', async () => {
+test.each([false, true])('a cold backlog rotates status reads and paces missing frames with writes enabled %s', async enabled => {
+  if (!enabled) show = { ...wire.show, pending_protocol: 'composite_v2' };
   await stream.synchronizeOutbox();
   for (let i = 0; i < 10; i++) {
     const intent = { threadId: thread_id, requestId: 'out-' + i, input: 'Question ' + i, protocol: 'composite_v2' as const };
@@ -552,7 +592,8 @@ test('a cold backlog rotates status reads and never sends a stored message', asy
   await waitFor(() => expect(frames(status)).toHaveLength(8));
   await refresh();
   expect(new Set(frames(status).map((frame) => frame.original_request_id)).size).toBe(10);
-  expect(frames(append)).toHaveLength(0);
+  expect(frames(append)).toHaveLength(enabled ? 1 : 0);
+  if (enabled) expect(frames(append)[0]).toMatchObject({request_id: 'out-0', input: 'Question 0'});
   expect(frames(legacy)).toHaveLength(0);
 });
 
@@ -734,6 +775,24 @@ async function startWithMissingReply(text: string) {
   await waitFor(() => expect(frames(start)).toHaveLength(1));
   return frames(start)[0];
 }
+
+test('a missing first message reuses the original ID on a writable restart', async () => {
+  const first = await startWithMissingReply('Original opening');
+  await cleanupAsync();
+  missingStart = true;
+  unsubscribe();
+  stream.setPentacleAuthToken(null);
+  mockStore = new Store(storage.io);
+  connect();
+  render(<ThreadsScreen />);
+  await waitFor(() => expect(frames(startStatus)).toHaveLength(1));
+  expect(frames(start)).toHaveLength(0);
+  await act(async () => { jest.advanceTimersByTime(5000); });
+  await waitFor(() => expect(frames(start)).toEqual([first]));
+  await act(async () => { socket.message({ type: start + '.ok', request_id: first.request_id,
+    thread_id, dispatch_id: 'first', state: 'saved' }); });
+  await waitFor(() => expect(screen.getByLabelText('New thread')).toBeTruthy());
+});
 
 test('an interrupted opening never leaks across account changes', async () => {
   const first = await startWithMissingReply('Account A only');

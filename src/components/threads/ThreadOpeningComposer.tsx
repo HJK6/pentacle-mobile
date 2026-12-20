@@ -57,6 +57,12 @@ export function ThreadOpeningComposer({ enabled, onSaved }: { enabled: boolean; 
     } catch { setError(true); }
     finally { setBusy(false); }
   }
+  useEffect(() => {
+    if (!enabled || !ready || busy || pending?.state !== 'sending') return;
+    const timer = setTimeout(() => { void submit(); }, 5000);
+    return () => clearTimeout(timer);
+  }, [enabled, ready, busy, pending]);
+
   if (!ready && error) return <Text accessibilityRole="alert" style={{ color: palette.text }}>Could not access the saved draft.</Text>;
   if (!ready || (!enabled && !pending && !refused.length)) return null;
   async function resume(id: string) {

@@ -1,5 +1,5 @@
 import type { OutboxStore, ThreadIntentEntry, ThreadOutboxIntent } from './outboxStore';
-import { decodeThreadRecord, threadRecordLookup, decodeThreadPending, threadPendingLookup, type ThreadRecordResult } from 'pentacle-chat-core';
+import { createThreadReplayBackoff, decodeThreadRecord, threadRecordLookup, decodeThreadPending, threadPendingLookup, type ThreadRecordResult } from 'pentacle-chat-core';
 import { isRecordRefusal, sameThreadIntent, threadAppendFrame, threadRecordIdentity, threadStatusFrame } from './threadSendProtocol';
 
 /** Normalized outputs must come from the reviewed shared decoder, not this module. */
@@ -20,9 +20,10 @@ type Dependencies = {
 const pagesPerRefresh = 4;
 export type PendingRecord = NonNullable<ReturnType<typeof decodeThreadPending>>['pending'][number];
 
-/** No socket binding is supplied here. Resume calls status only, never append. */
+/** A recovered write must match the original authenticated binding and durable intent. */
 export class ThreadSendCoordinator {
   private readonly readIds = new Set<string>();
+  private readonly replayDue = createThreadReplayBackoff();
   constructor(private readonly deps: Dependencies) {}
   private scope(): string {
     const scope = this.deps.outbox.scopeHash();
@@ -103,6 +104,9 @@ export class ThreadSendCoordinator {
       this.checkScope(scope);
       throw error;
     }
+    return this.transmit(claim, frame, scope);
+  }
+  private async transmit(claim: ThreadIntentEntry, frame: ReturnType<typeof threadAppendFrame>, scope: string) {
     let raw: unknown;
     try { raw = await this.deps.transport(frame, { requestId: claim.intent.requestId }); }
     catch (error) {
@@ -130,6 +134,18 @@ export class ThreadSendCoordinator {
     const saved = await this.deps.outbox.recordThreadDelivery(claim.intent.requestId, claim.intent.threadId, admission.state, admission.dispatchId);
     this.checkScope(scope);
     return { kind: admission.state === 'not_delivered' ? 'not_delivered' as const : 'admitted' as const, entry: saved };
+  }
+  async recover(intent: ThreadOutboxIntent) {
+    const scope = this.scope();
+    const status = await this.status(intent);
+    this.checkScope(scope);
+    if (intent.protocol === 'composite_v2' && this.replayDue(intent.requestId, status.state === 'unknown')) {
+      const current = this.savedIntent(intent);
+      if (!current.state && !current.refusalCode && current.transportStarted && this.deps.isTargetCurrent(current.intent)) {
+        await this.transmit(current, threadAppendFrame(current.intent), scope);
+      }
+    }
+    return status;
   }
   /** A fresh read correlation never resubmits the original input. */
   async status(intent: ThreadOutboxIntent): Promise<ThreadReadStatus> {
