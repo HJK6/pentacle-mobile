@@ -5,6 +5,7 @@ export type ThreadShow = { id: string; title: string; lane: string | null; appen
 export type ThreadTimelineEntry = {
   id: string;
   kind: string;
+  entryKind: string;
   happenedAt: string;
   text: string;
   fullText: boolean;
@@ -52,9 +53,9 @@ export function decodeThreadTimeline(value: unknown): ThreadTimeline {
   if (JSON.stringify(next) !== JSON.stringify(expected)) throw new Error('Invalid thread timeline cursor');
   return {
     entries: rows.map((row) => {
-      if (!row || !nonempty(row.happened_at) || !nonempty(row.subject_kind) || !nonempty(row.subject_id) || typeof row.subject_stream !== 'string') throw new Error('Invalid thread timeline');
-      const fullText = ['direct_message', 'direct_reply', 'operator_message', 'publication'].includes(row.subject_kind) && row.source_missing !== true && row.full_text === true && typeof row.text === 'string';
-      return { id: JSON.stringify([row.subject_kind, row.subject_id, row.subject_stream]), kind: row.subject_kind, happenedAt: row.happened_at, text: fullText ? row.text as string : typeof row.opening_words === 'string' ? row.opening_words : '', fullText, sourceMissing: row.source_missing === true };
+      if (!row || !nonempty(row.happened_at) || !nonempty(row.subject_kind) || !nonempty(row.subject_id) || !nonempty(row.entry_kind) || typeof row.subject_stream !== 'string') throw new Error('Invalid thread timeline');
+      const fullText = (['direct_message', 'direct_reply', 'operator_message'].includes(row.subject_kind) || (row.subject_kind === 'publication' && row.entry_kind === 'publication')) && row.source_missing !== true && row.full_text === true && typeof row.text === 'string';
+      return { id: JSON.stringify([row.subject_kind, row.subject_id, row.subject_stream]), kind: row.subject_kind, entryKind: row.entry_kind, happenedAt: row.happened_at, text: fullText ? row.text as string : typeof row.opening_words === 'string' ? row.opening_words : '', fullText, sourceMissing: row.source_missing === true };
     }),
     nextKey: next,
   };

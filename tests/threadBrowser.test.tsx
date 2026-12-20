@@ -43,12 +43,12 @@ test('switches grouping and stops displaying a thread removed by its caller', ()
 test('older page requests retain the selected thread and its service cursor', () => {
   const nextKey = ['2026-01-01T00:00:00Z', 'subject-a', 'direct_message', 'fixture:source'];
   const onLoadEarlier = jest.fn();
-  const fixture: ThreadView[] = [{ ...threads[0], pages: [{ entries: [{ id: 'subject-a', kind: 'direct_message', happenedAt: '2026-01-01T00:00:00Z', text: 'First page', fullText: true, sourceMissing: false }], nextKey }] }, threads[1]];
+  const fixture: ThreadView[] = [{ ...threads[0], pages: [{ entries: [{ id: 'subject-a', kind: 'direct_message', entryKind: 'direct_message', happenedAt: '2026-01-01T00:00:00Z', text: 'First page', fullText: true, sourceMissing: false }], nextKey }] }, threads[1]];
   const view = render(<ThreadBrowser threads={fixture} onLoadEarlier={onLoadEarlier} />);
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
   fireEvent.press(screen.getByText('Load earlier messages'));
   expect(onLoadEarlier).toHaveBeenCalledWith('thread-a', nextKey);
-  view.rerender(<ThreadBrowser threads={[{ ...fixture[0], pages: [...fixture[0].pages!, { entries: [{ id: 'old', kind: 'direct_reply', happenedAt: '2025-01-01T00:00:00Z', text: 'Earlier', fullText: true, sourceMissing: false }], nextKey: null }] }, fixture[1]]} onLoadEarlier={onLoadEarlier} />);
+  view.rerender(<ThreadBrowser threads={[{ ...fixture[0], pages: [...fixture[0].pages!, { entries: [{ id: 'old', kind: 'direct_reply', entryKind: 'direct_reply', happenedAt: '2025-01-01T00:00:00Z', text: 'Earlier', fullText: true, sourceMissing: false }], nextKey: null }] }, fixture[1]]} onLoadEarlier={onLoadEarlier} />);
   expect(screen.getByText('First page')).toBeTruthy();
   expect(screen.getByText('Earlier')).toBeTruthy();
   expect(screen.queryByText('Load earlier messages')).toBeNull();
@@ -56,7 +56,7 @@ test('older page requests retain the selected thread and its service cursor', ()
 
 
 test('thread lifecycle events remain system events in the transcript', () => {
-  const fixture: ThreadView[] = [{ ...threads[0], pages: [{ entries: [{ id: 'event-a', kind: 'thread_event', happenedAt: '2026-01-01T00:00:00Z', text: 'Thread renamed', fullText: false, sourceMissing: false }], nextKey: null }] }];
+  const fixture: ThreadView[] = [{ ...threads[0], pages: [{ entries: [{ id: 'event-a', kind: 'thread_event', entryKind: 'thread_event', happenedAt: '2026-01-01T00:00:00Z', text: 'Thread renamed', fullText: false, sourceMissing: false }], nextKey: null }] }];
   render(<ThreadBrowser threads={fixture} />);
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
   expect(screen.getByLabelText('SYSTEM: Thread event').props.children).toBe('Thread renamed');
@@ -65,6 +65,7 @@ test('thread lifecycle events remain system events in the transcript', () => {
 
 test('delivery remains activity and missing source takes precedence over preview labels', () => {
   const fixture: ThreadView[] = [{ ...threads[0], pages: [{ entries: [
+    { id: 'other', kind: 'publication', entryKind: 'delivery', happenedAt: '2026-01-01T00:00:04Z', text: 'Publication activity', fullText: false, sourceMissing: false },
     { id: 'delivery', kind: 'delivery', entryKind: 'delivery', happenedAt: '2026-01-01T00:00:03Z', text: 'Delivery pending', fullText: false, sourceMissing: false },
     { id: 'input', kind: 'operator_message', entryKind: 'operator_message', happenedAt: '2026-01-01T00:00:02Z', text: 'Input preview', fullText: false, sourceMissing: false },
     { id: 'publication', kind: 'publication', entryKind: 'publication', happenedAt: '2026-01-01T00:00:01Z', text: 'Publication preview', fullText: false, sourceMissing: false },
@@ -73,6 +74,7 @@ test('delivery remains activity and missing source takes precedence over preview
   render(<ThreadBrowser threads={fixture} />);
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
   expect(screen.getByText('Delivery pending').props.accessibilityLabel).toBe('SYSTEM: Thread event');
+  expect(screen.getByText('Publication activity').props.accessibilityLabel).toBe('SYSTEM: Thread event');
   expect(screen.getByText('Input preview').props.accessibilityLabel).toBe('USER: You');
   expect(screen.getByText('Publication preview').props.accessibilityLabel).toBe('ASSIST: Assistant');
   expect(screen.getAllByText('Preview')).toHaveLength(2);

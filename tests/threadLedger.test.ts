@@ -18,9 +18,9 @@ test('timeline retains full text and whitespace only for confirmed full direct e
   const page = decodeThreadTimeline({ ...pageEnvelope, entries: [
     { ...entryEnvelope, happened_at: '2026-01-01T00:00:00Z', subject_stream: '', subject_kind: 'direct_message', subject_id: 'message-a', text: body, full_text: true, opening_words: 'First line' },
     { ...entryEnvelope, happened_at: '2026-01-01T00:00:00Z', subject_stream: '', subject_kind: 'direct_reply', subject_id: 'reply-a', text: 'hidden body', full_text: true, opening_words: 'Preview only', source_missing: true },
-    { ...entryEnvelope, happened_at: '2026-01-01T00:00:00Z', subject_stream: '', subject_kind: 'publication', subject_id: 'publication-a', text: 'unverified', full_text: true, opening_words: 'Published preview' },
+    { ...entryEnvelope, happened_at: '2026-01-01T00:00:00Z', subject_stream: '', subject_kind: 'publication', subject_id: 'publication-a', entry_kind: 'publication', text: 'unverified', full_text: true, opening_words: 'Published preview' },
   ], next_key: nextKey });
-  expect(page.entries[0]).toEqual({ id: '[\"direct_message\",\"message-a\",\"\"]', kind: 'direct_message', happenedAt: '2026-01-01T00:00:00Z', text: body, fullText: true, sourceMissing: false });
+  expect(page.entries[0]).toEqual({ id: '[\"direct_message\",\"message-a\",\"\"]', kind: 'direct_message', entryKind: 'message', happenedAt: '2026-01-01T00:00:00Z', text: body, fullText: true, sourceMissing: false });
   expect(page.entries[1]).toMatchObject({ text: 'Preview only', fullText: false, sourceMissing: true });
   expect(page.entries[2]).toMatchObject({ text: 'unverified', fullText: true });
   expect(page.nextKey).toEqual(nextKey);
@@ -37,7 +37,7 @@ test('only the response bound to the original request and thread can report its 
 
 test('history pagination retains stable subjects once in chronological display order', () => {
   const { mergeThreadTimelinePages } = require('../src/services/threadLedger') as typeof import('../src/services/threadLedger');
-  const row = (id: string) => ({ id, kind: 'direct_reply', happenedAt: '2026-01-01T00:00:00Z', text: id, fullText: true, sourceMissing: false });
+  const row = (id: string) => ({ id, kind: 'direct_reply', entryKind: 'direct_reply', happenedAt: '2026-01-01T00:00:00Z', text: id, fullText: true, sourceMissing: false });
   expect(mergeThreadTimelinePages([
     { entries: [row('new'), row('middle')], nextKey: ['cursor'] },
     { entries: [row('middle'), row('old')], nextKey: null },

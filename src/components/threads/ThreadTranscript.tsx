@@ -17,8 +17,8 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, chrome }: {
 }) {
   const visible = useMemo(() => pages ? mergeThreadTimelinePages(pages).map((entry) => ({
     id: entry.id, text: entry.text,
-    kind: entry.kind === 'thread_event' ? 'event' as const : entry.kind === 'operator_message' || entry.kind === 'direct_message' ? 'input' as const : 'reply' as const,
-    label: entry.sourceMissing ? 'Source unavailable' : !entry.fullText && (entry.kind === 'direct_message' || entry.kind === 'direct_reply') ? 'Preview' : undefined,
+    kind: entry.kind === 'operator_message' || entry.kind === 'direct_message' ? 'input' as const : entry.kind === 'direct_reply' || (entry.kind === 'publication' && entry.entryKind === 'publication') ? 'reply' as const : 'event' as const,
+    label: entry.sourceMissing ? 'Source unavailable' : !entry.fullText && (entry.kind === 'operator_message' || entry.kind === 'direct_message' || entry.kind === 'direct_reply' || (entry.kind === 'publication' && entry.entryKind === 'publication')) ? 'Preview' : undefined,
   })) : messages, [messages, pages]);
   const rows = useMemo<PentacleTranscriptItem[]>(() => [...visible].reverse().map((message) => ({
     id: message.id, timestampLabel: '', label: message.kind === 'input' ? 'You' : message.kind === 'event' ? 'Thread event' : 'Assistant',
