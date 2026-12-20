@@ -16,7 +16,7 @@ jest.mock('../src/components/threads/ThreadTranscript', () => ({
 
 const thread = (id: string): ThreadView => ({ id, title: id, lane: null, mark: '∿', color: '#baa0ff', lightColor: '#960ee7', preview: '', activity: '', activityOrder: 1, messages: [] });
 const threads = [thread('thread-a'), thread('thread-b')];
-const show = (id: string) => ({ type: 'thread_ledger.thread.show.ok', thread_id: id, title: id, filing: { home_lane: 'lane-fixture' } });
+const show = (id: string) => ({ type: 'thread_ledger.thread.show.ok', thread_id: id, title: id, state: 'open', filing: { home_lane: 'lane-fixture' } });
 const page = (id: string, withRow = true) => {
   const stamp = '2026-01-01T00:00:00Z';
   const row = { happened_at: stamp, subject_id: id, subject_kind: 'direct_message', subject_stream: 'fixture:source', entry_kind: 'direct_message', author: '', opening_words: id, detail: '', source_missing: false, pointer: {}, full_text: true, text: `history ${id}` };
@@ -61,4 +61,17 @@ test('changing fixture sources hides the previous source history immediately', a
   await waitFor(() => expect(screen.getByText('history thread-a')).toBeTruthy());
   view.rerender(<ThreadFixtureBrowser threads={threads} reader={replacement} />);
   expect(screen.queryByText('history thread-a')).toBeNull();
+});
+
+test('merged context retains the selected thread and does not fetch the canonical destination', async () => {
+  const reader: FixtureThreadReader = {
+    show: jest.fn(async () => ({ ...show('thread-a'), canonical_thread_id: 'thread-b', merged_into: 'thread-b' })),
+    timeline: jest.fn(async (id) => page(id)),
+  };
+  render(<ThreadFixtureBrowser threads={threads} reader={reader} />);
+  fireEvent.press(screen.getByLabelText('Open thread-a'));
+  await waitFor(() => expect(screen.getByText('history thread-a')).toBeTruthy());
+  expect(reader.timeline).toHaveBeenCalledWith('thread-a');
+  expect(reader.timeline).not.toHaveBeenCalledWith('thread-b');
+  expect(screen.getByLabelText('Message thread-a').props.editable).toBe(false);
 });

@@ -1,7 +1,7 @@
 /** Read-only projections for the existing public-thread client. */
 export type ThreadLead = { stream_id: string; generation: string };
-export type ThreadSummary = { id: string; title: string; state: string; lane: string | null };
-export type ThreadShow = { id: string; title: string; lane: string | null; appendTarget: ThreadLead | null };
+export type ThreadSummary = { id: string; title: string; state: string; lane: string | null; canonicalThreadId: string | null; mergedInto: string | null };
+export type ThreadShow = { id: string; title: string | null; state: string; lane: string | null; canonicalThreadId: string | null; mergedInto: string | null; appendTarget: ThreadLead | null };
 export type ThreadTimelineEntry = {
   id: string;
   kind: string;
@@ -33,14 +33,19 @@ export function decodeThreadList(value: unknown): ThreadSummary[] {
   return response.threads.map((item) => {
     const row = object(item), filing = object(row?.filing);
     if (!row || !nonempty(row.thread_id) || !nonempty(row.title) || !nonempty(row.state)) throw new Error('Invalid thread list');
-    return { id: row.thread_id, title: row.title, state: row.state, lane: nonempty(filing?.home_lane) ? filing.home_lane : null };
+    return { id: row.thread_id, title: row.title, state: row.state, lane: nonempty(filing?.home_lane) ? filing.home_lane : null, canonicalThreadId: nonempty(row.canonical_thread_id) ? row.canonical_thread_id : null, mergedInto: nonempty(row.merged_into) ? row.merged_into : null };
   });
 }
 export function decodeThreadShow(value: unknown, threadId: string): ThreadShow {
   const row = object(value);
-  if (!row || row.type !== 'thread_ledger.thread.show.ok' || row.thread_id !== threadId || !nonempty(row.title)) throw new Error('Invalid thread details');
+  if (!row || row.type !== 'thread_ledger.thread.show.ok' || row.thread_id !== threadId || !nonempty(row.state) || (row.state !== 'unregistered' && !nonempty(row.title))) throw new Error('Invalid thread details');
   const target = object(row.append_target), filing = object(row.filing);
-  return { id: threadId, title: row.title, lane: nonempty(filing?.home_lane) ? filing.home_lane : null, appendTarget: target && nonempty(target.stream_id) && nonempty(target.generation) ? { stream_id: target.stream_id, generation: target.generation } : null };
+  const canonicalThreadId = nonempty(row.canonical_thread_id) ? row.canonical_thread_id : null;
+  const mergedInto = nonempty(row.merged_into) ? row.merged_into : null;
+  const eligible = row.state === 'open' && !mergedInto && (!canonicalThreadId || canonicalThreadId === threadId);
+  return { id: threadId, title: nonempty(row.title) ? row.title : null, state: row.state,
+    lane: nonempty(filing?.home_lane) ? filing.home_lane : null, canonicalThreadId, mergedInto,
+    appendTarget: eligible && target && nonempty(target.stream_id) && nonempty(target.generation) ? { stream_id: target.stream_id, generation: target.generation } : null };
 }
 export function decodeThreadTimeline(value: unknown): ThreadTimeline {
   const result = object(value);
@@ -92,4 +97,13 @@ export function threadShowRequest(threadId: string) {
 export function threadTimelineRequest(threadId: string, afterKey?: unknown) {
   if (!nonempty(threadId)) throw new Error('Thread ID required');
   return { type: 'thread_ledger.timeline', thread: threadId, full: true, ...(afterKey == null ? {} : { after_key: afterKey }) } as const;
+}
+
+
+/** Inventory freshness is supplied by the owner; missing or stale lanes are never "No lane". */
+export type ThreadLaneResolution = { kind: 'none' } | { kind: 'resolved'; laneId: string; title: string } | { kind: 'unavailable'; laneId: string };
+export function resolveThreadLane(laneId: string | null, inventory: { lanes: readonly { lane_id: string; title: string }[] } | null, current: boolean): ThreadLaneResolution {
+  if (laneId === null) return { kind: 'none' };
+  const lane = current ? inventory?.lanes.find((item) => item.lane_id === laneId) : undefined;
+  return lane && nonempty(lane.title) ? { kind: 'resolved', laneId, title: lane.title } : { kind: 'unavailable', laneId };
 }

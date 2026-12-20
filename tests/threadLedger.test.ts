@@ -6,9 +6,9 @@ const entryEnvelope = { entry_kind: 'message', author: '', detail: '', opening_w
 const intent = { thread_id: 'thread-a', request_id: 'request-a', input: 'Follow up', expected_lead: { stream_id: 'example:lead', generation: 'generation-a' } };
 
 test('show only exposes a target explicitly returned for the selected thread', () => {
-  expect(decodeThreadShow({ type: 'thread_ledger.thread.show.ok', thread_id: 'thread-a', title: 'Example', lead: intent.expected_lead }, 'thread-a').appendTarget).toBeNull();
-  expect(decodeThreadShow({ type: 'thread_ledger.thread.show.ok', thread_id: 'thread-a', title: 'Example', filing: { home_lane: 'lane-a' }, append_target: intent.expected_lead }, 'thread-a')).toMatchObject({ lane: 'lane-a', appendTarget: intent.expected_lead });
-  expect(() => decodeThreadShow({ type: 'thread_ledger.thread.show.ok', thread_id: 'thread-b', title: 'Other', append_target: intent.expected_lead }, 'thread-a')).toThrow();
+  expect(decodeThreadShow({ type: 'thread_ledger.thread.show.ok', state: 'open', thread_id: 'thread-a', title: 'Example', lead: intent.expected_lead }, 'thread-a').appendTarget).toBeNull();
+  expect(decodeThreadShow({ type: 'thread_ledger.thread.show.ok', state: 'open', thread_id: 'thread-a', title: 'Example', filing: { home_lane: 'lane-a' }, append_target: intent.expected_lead }, 'thread-a')).toMatchObject({ lane: 'lane-a', appendTarget: intent.expected_lead });
+  expect(() => decodeThreadShow({ type: 'thread_ledger.thread.show.ok', state: 'open', thread_id: 'thread-b', title: 'Other', append_target: intent.expected_lead }, 'thread-a')).toThrow();
   expect(decodeThreadList({ type: 'thread_ledger.thread.list.ok', threads: [{ thread_id: 'thread-a', title: 'Example', state: 'open' }] })[0].id).toBe('thread-a');
 });
 
@@ -79,4 +79,26 @@ test('list filing follows the returned context projection', () => {
 test('list and show reject unrelated response types even when fields resemble a thread', () => {
   expect(() => decodeThreadList({ type: 'thread_ledger.timeline.ok', threads: [] })).toThrow();
   expect(() => decodeThreadShow({ type: 'thread_ledger.thread.list.ok', thread_id: 'thread-a', title: 'Example' }, 'thread-a')).toThrow();
+});
+
+
+test('merged and unregistered show responses keep the original target and never authorize a retarget', () => {
+  const merged = decodeThreadShow({ type: 'thread_ledger.thread.show.ok', thread_id: 'thread-a', title: 'Example', state: 'open', canonical_thread_id: 'thread-b', merged_into: 'thread-b', append_target: intent.expected_lead }, 'thread-a');
+  expect(merged).toMatchObject({ id: 'thread-a', canonicalThreadId: 'thread-b', mergedInto: 'thread-b', appendTarget: null });
+  const unregistered = decodeThreadShow({ type: 'thread_ledger.thread.show.ok', thread_id: 'thread-a', state: 'unregistered' }, 'thread-a');
+  expect(unregistered).toMatchObject({ id: 'thread-a', state: 'unregistered', title: null, appendTarget: null });
+});
+
+test('lane inventory distinguishes no filing from missing or stale lane data', () => {
+  const { resolveThreadLane } = require('../src/services/threadLedger') as typeof import('../src/services/threadLedger');
+  const inventory = { lanes: [{ lane_id: 'lane-a', title: 'Projects' }] };
+  expect(resolveThreadLane(null, null, false)).toEqual({ kind: 'none' });
+  expect(resolveThreadLane('lane-a', inventory, true)).toEqual({ kind: 'resolved', laneId: 'lane-a', title: 'Projects' });
+  expect(resolveThreadLane('lane-a', inventory, false)).toEqual({ kind: 'unavailable', laneId: 'lane-a' });
+  expect(resolveThreadLane('lane-other', inventory, true)).toEqual({ kind: 'unavailable', laneId: 'lane-other' });
+});
+
+test('list retains the original and canonical identities without changing selection', () => {
+  const rows = decodeThreadList({ type: 'thread_ledger.thread.list.ok', threads: [{ thread_id: 'thread-a', title: 'Example', state: 'open', canonical_thread_id: 'thread-b', merged_into: 'thread-b' }] });
+  expect(rows[0]).toMatchObject({ id: 'thread-a', canonicalThreadId: 'thread-b', mergedInto: 'thread-b' });
 });

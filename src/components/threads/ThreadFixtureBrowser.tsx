@@ -72,7 +72,7 @@ export function ThreadFixtureBrowser({ threads, reader, onReadFailure }: { threa
   const projected = threads.map((thread) => ({
     ...thread,
     lane: selected?.threadId === thread.id && selected.show ? selected.show.lane : thread.lane,
-    title: selected?.threadId === thread.id && selected.show ? selected.show.title : thread.title,
+    title: selected?.threadId === thread.id && selected.show ? selected.show.title ?? thread.title : thread.title,
     messages: [],
     pages: selected?.threadId === thread.id ? selected.pages : undefined,
   }));
