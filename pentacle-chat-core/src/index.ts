@@ -44,3 +44,5 @@ export * from './services/readableLanes';
 
 export * from './services/lanesMap';
 export type { LaneViewDefaultGoal, LaneViewExternal, LaneViewGoal, LaneViewGoalState, LaneViewInventory, LaneViewLane, LaneViewLaneRef, LaneViewMember, LaneViewProject, LaneViewProjectRef, LaneViewSeat } from './types/laneViewTypes';
+
+export * from './services/threadTimeline';

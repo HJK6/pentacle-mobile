@@ -1,3 +1,4 @@
+import { threadLiteralLinkNodes } from '../../../src/services/threadLiteralLinks';
 import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
 import { QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart } from 'pentacle-chat-core';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
@@ -4206,6 +4207,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   directChild,
   onOpenDirectChildThread,
   selectionRowPosition,
+  literalText = false,
 }: {
   item: PentacleTranscriptItem;
   chrome: HostChrome;
@@ -4232,13 +4234,15 @@ export const TranscriptRow = memo(function TranscriptRow({
   onOpenDirectChildThread?: (child: ChildAgent) => void;
   // Position in the transcript counted from the oldest loaded row (spec rule 2).
   selectionRowPosition?: number;
+  // A thread timeline supplies an already-authorized exact body.
+  literalText?: boolean;
 }) {
   const voiceState = useVoiceDelivery();
   const timeZone = useChatTimeZone();
   const selectionOrder = useMemo(() => selectionRowPosition === undefined ? null : {
     rowPosition: selectionRowPosition,
-    blockPositions: new Map(rowSelectionBlocks(item).map((block, index) => [block.blockId, index] as const)),
-  }, [item, selectionRowPosition, timeZone]);
+    blockPositions: new Map(rowSelectionBlocks(item, literalText).map((block, index) => [block.blockId, index] as const)),
+  }, [item, selectionRowPosition, timeZone, literalText]);
   const voiceTake = voiceState.takes.find(t => `voice:${t.recordingId}` === item.id);
   const rowKind = transcriptRowKind(item, showTurnDuration);
   const hidesTurnDuration = rowKind === 'hidden';
@@ -4310,7 +4314,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     // structured block instead of the raw AI-targeted grammar. Works for
     // optimistic, ingested, and history rows alike; malformed / non-answer
     // text returns null and falls back to the plain bubble below.
-    const answer = parsePentacleQuestionAnswerText(item.text);
+    const answer = literalText ? null : parsePentacleQuestionAnswerText(item.text);
     // B3 (chat_send_turn_lifecycle_batch2): drive the user-send affordance off
     // the chat-core optimistic lifecycle (`sendState`) rather than only the
     // event's pending flag. A CANCELLED send (user interrupted it before it
@@ -4375,7 +4379,7 @@ export const TranscriptRow = memo(function TranscriptRow({
             >
               <MessageTextRow.Provider value={item.id}>
                 <MessageSelectionOrder.Provider value={selectionOrder}>
-                  {answer
+                  {literalText ? <MessageSelectableText shrinkToFit style={styles.userText} blockId="thread-body" nodes={threadLiteralLinkNodes(item.text)}>{item.text}</MessageSelectableText> : answer
                     ? <AnswerBubble answer={answer} />
                     : userTextBlocks(item).map(({ blockId, text, code }) => code
                       ? <View key={blockId} style={styles.codeBlock}>
@@ -4614,7 +4618,7 @@ export const TranscriptRow = memo(function TranscriptRow({
         <MessageTextRow.Provider value={item.id}>
         <MessageSelectionOrder.Provider value={selectionOrder}>
         {/* iOS draws consecutive prose of the row in one native view, so a selection can cross blocks. */}
-        {Platform.OS === 'ios' ? assistantRenderUnits(item.text, item.timestamp).map((unit) => {
+        {literalText ? <MessageSelectableText style={styles.assistantText} blockId="thread-body" nodes={threadLiteralLinkNodes(item.text)}>{item.text}</MessageSelectableText> : Platform.OS === 'ios' ? assistantRenderUnits(item.text, item.timestamp).map((unit) => {
           if (unit.type === 'prose') return <ProseGroupText key={unit.blockId} blocks={unit.blocks} blockId={unit.blockId} />;
           if (unit.type === 'text-block') return renderTextBlockBreaker(unit.block, unit.index, unit.prefix, unit.key);
           if (unit.type === 'md-block') return renderMdBlock(unit.block, unit.key);
@@ -6175,8 +6179,8 @@ function mdSelectionBlocks(block: RenderableMdBlock, key: string): Omit<RowSelec
 const NO_SELECTION_ROWS: { rowId: string; blocks: RowSelectionBlock[] }[] = [];
 
 // Selection rows of the transcript, oldest loaded row first (the list's data is newest first).
-export function transcriptSelectionRows(newestFirst: PentacleTranscriptItem[]): { rowId: string; blocks: RowSelectionBlock[] }[] {
-  return [...newestFirst].reverse().map((item) => ({ rowId: item.id, blocks: rowSelectionBlocks(item) }));
+export function transcriptSelectionRows(newestFirst: PentacleTranscriptItem[], literalText = false): { rowId: string; blocks: RowSelectionBlock[] }[] {
+  return [...newestFirst].reverse().map((item) => ({ rowId: item.id, blocks: rowSelectionBlocks(item, literalText) }));
 }
 
 function userTextBlocks(item: PentacleTranscriptItem) {
@@ -6188,7 +6192,8 @@ function userTextBlocks(item: PentacleTranscriptItem) {
   }));
 }
 
-export function rowSelectionBlocks(item: PentacleTranscriptItem): RowSelectionBlock[] {
+export function rowSelectionBlocks(item: PentacleTranscriptItem, literalText = false): RowSelectionBlock[] {
+  if (literalText && (item.isUser || item.displayRule === 'bubble:assistant' || item.displayRule === 'bubble:agent')) return [{ blockId: 'thread-body', text: item.text, joinBefore: '\n\n' }];
   const kind = transcriptRowKind(item);
   if (kind === 'user') {
     if (!item.text.trim() || parsePentacleQuestionAnswerText(item.text)) return [];
