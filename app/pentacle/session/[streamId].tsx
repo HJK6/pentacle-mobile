@@ -6192,7 +6192,7 @@ function userTextBlocks(item: PentacleTranscriptItem) {
 }
 
 export function rowSelectionBlocks(item: PentacleTranscriptItem, literalText = false): RowSelectionBlock[] {
-  if (literalText) return [{ blockId: 'thread-body', text: item.text, joinBefore: '\n\n' }];
+  if (literalText && (item.isUser || item.displayRule === 'bubble:assistant' || item.displayRule === 'bubble:agent')) return [{ blockId: 'thread-body', text: item.text, joinBefore: '\n\n' }];
   const kind = transcriptRowKind(item);
   if (kind === 'user') {
     if (!item.text.trim() || parsePentacleQuestionAnswerText(item.text)) return [];

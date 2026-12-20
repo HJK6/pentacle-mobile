@@ -82,7 +82,7 @@ export function mergeThreadTimelinePages(pages: readonly ThreadTimeline[]): Thre
 
 /** These request values do not dispatch or confer authority. */
 export function threadListRequest() {
-  return { type: 'thread_ledger.thread.list' } as const;
+  return { type: 'thread_ledger.thread.list', include_context: true } as const;
 }
 export function threadShowRequest(threadId: string) {
   if (!nonempty(threadId)) throw new Error('Thread ID required');

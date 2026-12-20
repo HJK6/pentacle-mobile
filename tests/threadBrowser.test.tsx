@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react-native';
 import { ThreadBrowser, type ThreadView } from '../src/components/threads/ThreadBrowser';
 
 jest.mock('../app/pentacle/session/[streamId]', () => ({
-  TranscriptRow: ({ item }: { item: { text: string } }) => require('react').createElement(require('react-native').Text, null, item.text),
+  TranscriptRow: ({ item }: { item: { text: string; kind: string; label: string } }) => require('react').createElement(require('react-native').Text, { accessibilityLabel: `${item.kind}: ${item.label}` }, item.text),
   transcriptSelectionRows: () => [],
 }));
 jest.mock('../src/components/MessageSelectableText', () => ({ TranscriptSelectionHost: ({ children }: { children: React.ReactNode }) => children }));
@@ -52,4 +52,13 @@ test('older page requests retain the selected thread and its service cursor', ()
   expect(screen.getByText('First page')).toBeTruthy();
   expect(screen.getByText('Earlier')).toBeTruthy();
   expect(screen.queryByText('Load earlier messages')).toBeNull();
+});
+
+
+test('thread lifecycle events remain system events in the transcript', () => {
+  const fixture: ThreadView[] = [{ ...threads[0], pages: [{ entries: [{ id: 'event-a', kind: 'thread_event', happenedAt: '2026-01-01T00:00:00Z', text: 'Thread renamed', fullText: false, sourceMissing: false }], nextKey: null }] }];
+  render(<ThreadBrowser threads={fixture} />);
+  fireEvent.press(screen.getByLabelText('Open Garden notes'));
+  expect(screen.getByLabelText('SYSTEM: Thread event').props.children).toBe('Thread renamed');
+  expect(screen.queryByLabelText('ASSIST: Assistant')).toBeNull();
 });

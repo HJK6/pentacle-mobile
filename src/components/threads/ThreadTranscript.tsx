@@ -17,15 +17,15 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, chrome }: {
 }) {
   const visible = useMemo(() => pages ? mergeThreadTimelinePages(pages).map((entry) => ({
     id: entry.id, text: entry.text,
-    kind: entry.kind === 'operator_message' || entry.kind === 'direct_message' ? 'input' as const : 'reply' as const,
+    kind: entry.kind === 'thread_event' ? 'event' as const : entry.kind === 'operator_message' || entry.kind === 'direct_message' ? 'input' as const : 'reply' as const,
     label: entry.sourceMissing ? 'Source unavailable' : !entry.fullText && (entry.kind === 'direct_message' || entry.kind === 'direct_reply') ? 'Preview' : undefined,
   })) : messages, [messages, pages]);
   const rows = useMemo<PentacleTranscriptItem[]>(() => [...visible].reverse().map((message) => ({
-    id: message.id, timestampLabel: '', label: message.kind === 'input' ? 'You' : 'Assistant',
-    tone: message.kind === 'input' ? 'user' : 'assistant', provider: '', source: 'thread-timeline',
-    text: message.text, kind: message.kind === 'input' ? 'USER' : 'ASSIST',
-    isUser: message.kind === 'input', eventCase: message.kind === 'input' ? 'user-message' : 'assistant-message',
-    displayRule: message.kind === 'input' ? 'bubble:user' : 'bubble:assistant',
+    id: message.id, timestampLabel: '', label: message.kind === 'input' ? 'You' : message.kind === 'event' ? 'Thread event' : 'Assistant',
+    tone: message.kind === 'input' ? 'user' : message.kind === 'event' ? 'system' : 'assistant', provider: '', source: 'thread-timeline',
+    text: message.text, kind: message.kind === 'input' ? 'USER' : message.kind === 'event' ? 'SYSTEM' : 'ASSIST',
+    isUser: message.kind === 'input', eventCase: message.kind === 'input' ? 'user-message' : message.kind === 'event' ? 'unknown' : 'assistant-message',
+    displayRule: message.kind === 'input' ? 'bubble:user' : message.kind === 'event' ? 'activity:system' : 'bubble:assistant',
   })), [visible]);
   const selectionRows = useMemo(() => transcriptSelectionRows(rows, true), [rows]);
   const selection = useTranscriptExtendedSelection(selectionRows);

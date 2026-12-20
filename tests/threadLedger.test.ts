@@ -46,7 +46,7 @@ test('history pagination retains stable subjects once in chronological display o
 
 test('read requests name the selected thread and never request a general session history', () => {
   const { threadListRequest, threadShowRequest, threadTimelineRequest } = require('../src/services/threadLedger') as typeof import('../src/services/threadLedger');
-  expect(threadListRequest()).toEqual({ type: 'thread_ledger.thread.list' });
+  expect(threadListRequest()).toEqual({ type: 'thread_ledger.thread.list', include_context: true });
   expect(threadShowRequest('thread-a')).toEqual({ type: 'thread_ledger.thread.show', thread_id: 'thread-a', include_context: true });
   expect(threadTimelineRequest('thread-a', ['cursor'])).toEqual({ type: 'thread_ledger.timeline', thread: 'thread-a', full: true, after_key: ['cursor'] });
   expect(() => threadTimelineRequest('')).toThrow();
@@ -67,4 +67,11 @@ test('cursor is the last raw source row, and an empty page ends pagination', () 
   const entry = { ...entryEnvelope, happened_at: '2026-01-01T00:00:00Z', subject_id: 'one', subject_kind: 'publication', subject_stream: 'example:a' };
   expect(() => decodeThreadTimeline({ ...pageEnvelope, entries: [entry], next_key: ['wrong'] })).toThrow();
   expect(() => decodeThreadTimeline({ ...pageEnvelope, entries: [], next_key: ['stale'] })).toThrow();
+});
+
+
+test('list filing follows the returned context projection', () => {
+  const thread = { thread_id: 'thread-a', title: 'Example', state: 'open' };
+  expect(decodeThreadList({ threads: [{ ...thread, filing: { home_lane: 'lane-synthetic' } }] })[0].lane).toBe('lane-synthetic');
+  expect(decodeThreadList({ threads: [thread] })[0].lane).toBeNull();
 });
