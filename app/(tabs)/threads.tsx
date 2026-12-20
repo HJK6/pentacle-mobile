@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts } from '../../constants/Colors';
 import { useActiveTheme } from '../../constants/themes';
 import { useIsFocused } from '@react-navigation/native';
@@ -27,6 +28,7 @@ const resumable = (entry: ThreadIntentEntry) => (!entry.transportStarted && !ent
 const newId = () => `thread-${uuid.v4()}`;
 
 export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: string } = {}) {
+  const { top } = useSafeAreaInsets();
   const focused = useIsFocused();
   const { palette, machines } = useActiveTheme();
   const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
@@ -36,7 +38,11 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
   const [opening, setOpening] = useState<{stamp: string; enabled: boolean} | null>(null);
   const [listVersion, setListVersion] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
-  const [choice, setChoice] = useState<ClosedDecision>();
+  const [choices, setChoices] = useState(() => new Map<string, ClosedDecision>());
+  const destinations = overviews.filter(row => row.thread_id !== selected && !row.merged_into && row.state !== 'finished');
+  const savedChoice = selected ? choices.get(selected) : undefined;
+  const choice = savedChoice?.route === 'existing' && !destinations.some(row => row.thread_id === savedChoice.destination_id)
+    ? undefined : savedChoice;
   const selectedRef = useRef<string | null>(null);
   const showRef = useRef<StampedShow | null>(null);
   const [, setShowVersion] = useState(0);
@@ -64,7 +70,7 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
     setOpening(null);
     showRef.current = null; bindingRef.current = null; selectedRef.current = null; busyRef.current = false;
     draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1; appliedStamp.current = stamp;
-    setChoice(undefined); setBinding(null); setSelected(null); setDrafts({}); setIntents([]); setRemote([]); setOverviews([]); setBusy(false); setError(''); setRetryProofs({});
+    setChoices(new Map()); setBinding(null); setSelected(null); setDrafts({}); setIntents([]); setRemote([]); setOverviews([]); setBusy(false); setError(''); setRetryProofs({});
     if (focused && transport.ready) void readThreadLedger(threadListRequest(), newId()).then((raw) => {
       if (!active) return;
       const result = decodeThreadList(raw);
@@ -87,7 +93,6 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
   }, [stamp]);
   const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, () => ({ mark: '∿', color: machines.hostd, lightColor: machines.hostd })), [overviews, inventory, inventoryCurrent, machines.hostd]);
   const select = useCallback((id: string | null) => {
-    setChoice(undefined);
     selectedRef.current = id; setSelected(id); showRef.current = null; bindingRef.current = null; busyRef.current = false;
     draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1;
     setBusy(false); setBinding(null); setDrafts({}); setIntents([]); setRemote([]); setError(''); setRetryProofs({});
@@ -281,7 +286,11 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
       updateIntents(current, id);
       if (sendToken.current === token) { busyRef.current = false; setBusy(false); }
     });
-    setChoice(undefined);
+    if (choice) setChoices(previous => {
+      const next = new Map(previous);
+      next.delete(id);
+      return next;
+    });
   }, [updateIntents, failedSend, choice]);
   const checkStatus = useCallback((entry: ThreadIntentEntry) => {
     const current = bindingRef.current, id = selectedRef.current;
@@ -380,13 +389,13 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
   if (recordEnabled && selected && drafts[selected]?.trim() && !resumedId && !submittedRevision) {
     recovery.push(<Text key="draft" style={[styles.recoveryDetail, { color: palette.dim }]}>Draft</Text>);
   }
-  if (closed && binding?.isCurrent()) {
+  if (selected && closed && binding?.isCurrent()) {
     const option = (label: string, decision: ClosedDecision) => {
       const active = choice?.route === decision.route && choice.destination_id === decision.destination_id
         && choice.expected_revision === closed;
       return <Pressable key={decision.destination_id ?? decision.route} accessibilityRole="radio"
         accessibilityLabel={label} accessibilityState={{checked: active, disabled: busy}} disabled={busy}
-        onPress={() => setChoice(decision)} style={{paddingVertical: 10}}>
+        onPress={() => setChoices(previous => new Map(previous).set(selected, decision))} style={{paddingVertical: 10}}>
         <Text style={{color: active ? palette.green : palette.text}}>{active ? '● ' : '○ '}{label}</Text>
       </Pressable>;
     };
@@ -394,14 +403,14 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
       <Text style={{color: palette.dim}}>Choose a destination</Text>
       {option('Reopen this thread', {route:'reopen', expected_revision:closed})}
       {option('Start a new thread', {route:'new', expected_revision:closed})}
-      {overviews.filter(row => row.thread_id !== selected && !row.merged_into && row.state !== 'finished').map(row =>
+      {destinations.map(row =>
         option('Post in ' + row.title, {route:'existing', expected_revision:closed, destination_id:row.thread_id}))}
     </View>);
   }
-  return <View style={{ flex: 1 }}>
+  return <View style={{ flex: 1, paddingTop: top }}>
     {error ? <Text accessibilityRole="alert">{error}</Text> : null}
     {focused && transport.ready && !selected && opening?.stamp === stamp
-      ? <ThreadOpeningComposer key={stamp} enabled={opening.enabled} onSaved={reload} /> : null}
+      ? <ThreadOpeningComposer key={`opening-${stamp}`} enabled={opening.enabled} onSaved={reload} /> : null}
     <ThreadFixtureBrowser key={stamp} initialThreadId={initialThreadId} threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent} onSelection={select} onShow={onShow} onRefresh={refresh} drafts={drafts} onDraftChange={binding?.isCurrent() ? edit : undefined} intents={turns} onSend={send} sendEnabled={canSend} sendPending={busy} recovery={recovery} />
   </View>;
 }

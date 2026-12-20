@@ -1,5 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, cleanupAsync } from '@testing-library/react-native';
+import { StyleSheet } from 'react-native';
 import { disk } from './helpers/threadDisk';
 import type { OutboxStore } from '../src/services/outboxStore';
 import * as stream from '../src/services/pentacleStream';
@@ -12,6 +13,10 @@ jest.mock('../app/pentacle/session/[streamId]', () => ({
 }));
 jest.mock('../src/components/MessageSelectableText', () => ({ TranscriptSelectionHost: ({ children }: { children: React.ReactNode }) => children }));
 jest.mock('../src/hooks/useTranscriptExtendedSelection', () => ({ useTranscriptExtendedSelection: () => ({ clearRequest: 0 }) }));
+let mockTop = 0;
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: mockTop, left: 0, bottom: 0, right: 0 }),
+}));
 let mockStore: OutboxStore;
 jest.mock('../src/services/outboxStore', () => ({
   ...jest.requireActual('../src/services/outboxStore'),
@@ -97,6 +102,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   storage = disk();
   mockStore = new Store(storage.io);
+  mockTop = 0;
   show = capable;
   list = wire.list;
   timeline = { ...wire.timeline, entries: [], next_key: null };
@@ -123,6 +129,73 @@ function send(text: string) {
   expect(button.props.accessibilityState.disabled).toBe(false);
   fireEvent.press(button);
 }
+
+const back = () => act(async () => { fireEvent.press(screen.getByLabelText('Back to threads')); });
+test.each([59, 0])('header inset %i applies once on direct entry and after one Back press', async top => {
+  mockTop = top;
+  await open();
+  const padding = () => StyleSheet.flatten(screen.root.props.style)?.paddingTop ?? 0;
+  expect(padding()).toBe(top);
+  await back();
+  expect(screen.getByLabelText('Open Existing')).toBeTruthy();
+  expect(screen.queryByLabelText('Back to threads')).toBeNull();
+  expect(padding()).toBe(top);
+  expect(frames(append)).toHaveLength(0);
+});
+
+const finished = (revision: string) => ({ ...capable, state: 'finished', append_protocol: 'composite_v1',
+  revision, closed_protocol: 'composite_v2' } as typeof capable);
+test('Back restores separate drafts and destinations without sending', async () => {
+  const second = 'thr-' + '1'.repeat(32);
+  list = { ...wire.list, threads: [wire.list.threads[0], { ...wire.list.threads[0], title: 'Other',
+    thread_id: second, canonical_thread_id: second }] };
+  show = finished('rev');
+  await open();
+  fireEvent.changeText(composer(), 'One');
+  fireEvent.press(screen.getByLabelText('Post in Other'));
+  await back();
+  show = { ...finished('rev'), title: 'Other', thread_id: second, canonical_thread_id: second };
+  timeline = { ...timeline, thread_id: second };
+  fireEvent.press(screen.getByLabelText('Open Other'));
+  const other = () => screen.getByLabelText('Message Other');
+  await waitFor(() => expect(other().props.editable).toBe(true));
+  expect(other().props.value).toBe('');
+  fireEvent.changeText(other(), 'Two');
+  fireEvent.press(screen.getByLabelText('Start a new thread'));
+  await back();
+  show = finished('rev');
+  timeline = { ...timeline, thread_id };
+  fireEvent.press(screen.getByLabelText('Open Existing'));
+  await waitFor(() => expect(composer().props.value).toBe('One'));
+  expect(screen.getByLabelText('Post in Other').props.accessibilityState.checked).toBe(true);
+  expect(screen.getByLabelText('Start a new thread').props.accessibilityState.checked).toBe(false);
+  expect(mockStore.snapshot().threadDrafts[second]).toBe('Two');
+  for (const verb of [append, legacy, start]) expect(frames(verb)).toHaveLength(0);
+});
+
+test('navigation choices never follow a different account to the same thread', async () => {
+  show = finished('rev');
+  await open();
+  fireEvent.press(screen.getByLabelText('Reopen this thread'));
+  await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+  await act(async () => { welcome(); });
+  await waitFor(() => expect(composer().props.editable).toBe(true));
+  expect(screen.getByLabelText('Reopen this thread').props.accessibilityState.checked).toBe(false);
+  expect(frames(append)).toHaveLength(0);
+});
+
+test('changed closed revision requires a fresh choice after Back', async () => {
+  show = finished('rev');
+  await open();
+  fireEvent.changeText(composer(), 'Keep');
+  fireEvent.press(screen.getByLabelText('Reopen this thread'));
+  await back();
+  show = finished('changed');
+  fireEvent.press(screen.getByLabelText('Open Existing'));
+  await waitFor(() => expect(composer().props.value).toBe('Keep'));
+  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(true);
+  expect(frames(append)).toHaveLength(0);
+});
 
 test('closed send requires an explicit authorized choice on the original revision', async () => {
   show = { ...capable, state: 'finished', append_protocol: 'composite_v1', revision: 'rev',
