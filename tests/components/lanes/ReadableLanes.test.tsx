@@ -585,3 +585,17 @@ test('a valid expected wait moves its item to Waiting beside the raw reason; a r
   expect(stageChip(due, 'Blocked')).toHaveStyle({ color: p.yellow });
   expect(due.getByTestId('spec-bar-hatch')).toBeTruthy();
 });
+
+test('lane detail keeps its owning thread when the assigned agent changes', async () => {
+  const owner = 'thr-' + 'b'.repeat(32);
+  for (const executor of [null, { stream_id: 'hosta:replacement', generation: 'g2' }]) {
+    const fixture = readableLanesFixture('full');
+    Object.assign(fixture.inventory.lanes[3], { accountable_thread_id: owner, executor });
+    const view = setup('full', fixture);
+    openLaneRow(view, 'sample-lane-4');
+    await act(async () => {});
+    const row = view.getByTestId('lane-ownership');
+    expect(row).toHaveTextContent(`Thread ${owner} · ${executor?.stream_id ?? 'Unassigned'}`);
+    view.unmount();
+  }
+});

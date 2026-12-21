@@ -966,6 +966,8 @@ export interface WorkLane extends WorkLaneAggregates {
   updated_at: string;
   first_admitted_at: string | null;
   done_at: string | null;
+  accountable_thread_id?: string;
+  executor?: { stream_id: string; generation: string } | null;
   lead: WorkLaneLead | null;
   visible_chat: WorkLaneVisibleChat;
   last_update: { update_id: string; kind: WorkLaneUpdateKind; event_id: number; ts: string } | null;

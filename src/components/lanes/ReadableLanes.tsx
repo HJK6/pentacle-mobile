@@ -330,6 +330,9 @@ function LaneScreen({ model, data, show, connected, feed, shown, dismissed, onDi
         : show.error ? <Pressable testID="lanes-detail-retry" accessibilityRole="button" style={{ minHeight: 44, justifyContent: 'center' }} onPress={show.retry}><Text style={{ ...body, color: p.yellow }}>{show.error} · Retry</Text></Pressable>
           : !data ? <LeafLoading id="lanes-map-members-loading" text="Loading lane" /> : <View testID="readable-lane">
             <Text testID="lane-lead" style={{ ...body, fontSize: 17, lineHeight: 22, color: p.text, marginTop: 14 }}>{lane.parked?.reason ?? listed.latest_update?.text ?? laneDisplayWord(listed)}</Text>
+            {listed.accountable_thread_id ? <Text selectable testID="lane-ownership" style={{ ...body, color: p.muted, marginTop: 6 }}>
+              Thread {listed.accountable_thread_id} · {connected ? '' : 'Last known · '}{listed.executor === null ? 'Unassigned' : listed.executor?.stream_id ?? 'Assignment unavailable'}
+            </Text> : null}
             {segments ? <Meter testID="lane-meter" segments={segments} unit="goals" hours={laneHours(listed)} /> : null}
             {data.complete && laneCounts(road) ? <Text testID="lane-counts" style={{ ...mono, fontSize: 10.5, letterSpacing: 0.6, textTransform: 'uppercase', marginTop: 8 }}>{laneCounts(road)}</Text> : null}
             {!data.complete ? <LeafLoading id="lanes-members-paging" text="Loading more specs" /> : null}
