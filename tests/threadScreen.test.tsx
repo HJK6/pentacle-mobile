@@ -20,6 +20,7 @@ const mockBinding = {
   subscribe: () => () => {},
 };
 let mockSnapshot = { ready: true, socketGeneration: 1, scopeGeneration: 1, credentialId: 'fixture', serverIdentity: 'ws://fixture', authNeeded: false, inventoryFresh: true, origins: [] };
+let mockProtectedHome = false;
 const updateTransport = (ready: boolean, socketGeneration: number) => {
   mockSnapshot = { ...mockSnapshot, ready, socketGeneration };
   mockListeners.forEach((fn) => fn());
@@ -30,7 +31,10 @@ jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSnapshot,
   subscribeVoiceTransport: (fn: () => void) => { mockListeners.add(fn); return () => mockListeners.delete(fn); },
-  usePentacleStreamSelectorWhen: () => null,
+  usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: unknown) => unknown) => select({
+    sessions: [{ stream_id: require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID,
+      capabilities: { protected_home_v1: mockProtectedHome } }],
+  }),
   useThreadLaneInventoryCurrent: () => false,
   readThreadLedger: (...args: unknown[]) => mockRead(...args),
   createThreadSendBinding: async () => mockBinding,
@@ -52,6 +56,7 @@ jest.mock('../src/components/threads/ThreadFixtureBrowser', () => ({
 import ThreadsScreen from '../app/(tabs)/threads';
 
 beforeEach(() => {
+  mockProtectedHome = false;
   mockListeners = new Set(); mockBindingCurrent = true;
   mockSnapshot = { ready: true, socketGeneration: 1, scopeGeneration: 1, credentialId: 'fixture', serverIdentity: 'ws://fixture', authNeeded: false, inventoryFresh: true, origins: [] };
   mockRead.mockReset().mockResolvedValue(mockWire.list); mockSetDraft.mockClear(); mockSend.mockReset(); mockStatus.mockReset(); mockRetry.mockReset();
@@ -78,4 +83,16 @@ test('disconnect hides the selected view and an old reader refuses a new socket'
   const calls = mockRead.mock.calls.length;
   await expect(oldReader.show('thread-a')).rejects.toThrow('Thread authorization changed');
   expect(mockRead).toHaveBeenCalledTimes(calls);
+});
+
+test('protection changes retire the old cached list and reader on the same socket', async () => {
+  const mounted = render(<ThreadsScreen />);
+  await waitFor(() => expect(screen.getByText('Existing,Prior')).toBeTruthy());
+  const oldReader = mockChildProps.reader;
+  mockRead.mockResolvedValue({ ...mockWire.list, threads: mockWire.list.threads.slice(1) });
+  mockProtectedHome = true;
+  mounted.rerender(<ThreadsScreen />);
+  expect(screen.queryByText('Existing,Prior')).toBeNull();
+  await expect(oldReader.show(mockWire.show.thread_id)).rejects.toThrow('Thread authorization changed');
+  await waitFor(() => expect(screen.getByText('Prior')).toBeTruthy());
 });

@@ -27,6 +27,7 @@ const activeIntents = (entries: readonly ThreadIntentEntry[]) => {
 const resumable = (entry: ThreadIntentEntry) => (!entry.transportStarted && !entry.refusalCode)
   || (entry.intent.protocol === 'composite_v2' && !!entry.refusalCode);
 const newId = () => `thread-${uuid.v4()}`;
+const NO_OVERVIEWS: readonly ThreadOverview[] = [];
 
 function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const focused = useIsFocused();
@@ -34,9 +35,13 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
   const protectedHome = usePentacleStreamSelectorWhen(focused, state => state.sessions.some(
     session => session.stream_id === ASSISTANT_STREAM_ID && session.capabilities?.protected_home_v1 === true));
+  const stamp = `${transport.scopeGeneration}:${transport.socketGeneration}:${protectedHome === true}`;
+  const currentStamp = useRef(stamp);
+  currentStamp.current = stamp;
   const inventory = usePentacleStreamSelectorWhen(focused, (state) => state.workLanes ?? null);
   const inventoryCurrent = useThreadLaneInventoryCurrent();
-  const [overviews, setOverviews] = useState<readonly ThreadOverview[]>([]);
+  const [threadList, setThreadList] = useState<{ stamp: string; rows: readonly ThreadOverview[] } | null>(null);
+  const overviews = threadList?.stamp === stamp ? threadList.rows : NO_OVERVIEWS;
   const [opening, setOpening] = useState<{stamp: string; enabled: boolean} | null>(null);
   const [listVersion, setListVersion] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
@@ -74,27 +79,27 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const appliedStamp = useRef('');
   const [error, setError] = useState('');
   const [retryProofs, setRetryProofs] = useState<Readonly<Record<string, ThreadReadStatus>>>({});
-  const stamp = `${transport.scopeGeneration}:${transport.socketGeneration}:${protectedHome === true}`;
   const reload = useCallback(() => setListVersion(v => v + 1), []);
   useEffect(() => {
     let active = true;
     setOpening(null);
     showRef.current = null; bindingRef.current = null; selectedRef.current = null; busyRef.current = false;
     pendingInput.current = null; draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1; appliedStamp.current = stamp;
-    setChoices(new Map()); setBinding(null); setSelected(null); setDrafts({}); setIntents([]); setRemote([]); setOverviews([]); setBusy(false); setError(''); setRetryProofs({});
+    setChoices(new Map()); setBinding(null); setSelected(null); setDrafts({}); setIntents([]); setRemote([]); setThreadList(null); setBusy(false); setError(''); setRetryProofs({});
     if (focused && transport.ready) void readThreadLedger(threadListRequest(), newId()).then((raw) => {
       if (!active) return;
       const result = decodeThreadList(raw);
       if (!result) throw new Error('Invalid thread list');
       setOpening({ stamp, enabled: (raw as {start_protocol?: string}).start_protocol === 'composite_v2' });
-      setOverviews(result.threads);
+      setThreadList({ stamp, rows: result.threads });
     }).catch(() => { if (active) setError('Threads unavailable'); });
     return () => { active = false; showRef.current = null; bindingRef.current = null; selectedRef.current = null; };
   }, [focused, stamp, transport.ready, listVersion]);
   const reader = useMemo<FixtureThreadReader>(() => {
     const socketGeneration = transport.socketGeneration, scopeGeneration = transport.scopeGeneration;
     const read = async (payload: Record<string, unknown>) => {
-      const valid = () => { const now = voiceTransportSnapshot(); return now.ready && now.socketGeneration === socketGeneration && now.scopeGeneration === scopeGeneration; };
+      const valid = () => { const now = voiceTransportSnapshot(); return currentStamp.current === stamp
+        && now.ready && now.socketGeneration === socketGeneration && now.scopeGeneration === scopeGeneration; };
       if (!valid()) throw new Error('Thread authorization changed');
       const value = await readThreadLedger(payload, newId());
       if (!valid()) throw new Error('Thread authorization changed');
