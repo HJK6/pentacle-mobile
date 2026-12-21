@@ -7,6 +7,7 @@ const expoRouter = require('expo-router');
 import usePentacleToken from '../src/hooks/usePentacleToken';
 import { usePentacleStreamActions, usePentacleStreamSelectorWhen } from '../src/services/pentacleStream';
 import { useUserPreference } from '../src/services/userPreferences';
+import { ASSISTANT_STREAM_ID } from '../src/services/assistantIdentity';
 import type { PentacleSessionSummary, PentacleStreamState, PentacleTranscriptItem, TurnState } from 'pentacle-chat-core';
 
 const STREAM_ID = 'hostc:claude:one';
@@ -154,6 +155,24 @@ test('embedded SessionScreen renders the caller header instead of the combined h
   expect(screen.queryByTestId('combined-session-header')).toBeNull();
   expect(screen.queryByLabelText('Back to chats')).toBeNull();
   expect(screen.getByTestId('composer-input')).toBeTruthy();
+});
+
+test('an unavailable assistant anchor opens the independent earlier reader only while enabled', () => {
+  const missing = jest.fn();
+  mockParams = { homeMessageId: 'earlier-message', homeHistorySource: 'earlier-thread' };
+  const assistant = { ...session(), stream_id: ASSISTANT_STREAM_ID, session_kind: 'assistant_composite' as const };
+  mockState.sessions = [{ ...assistant, capabilities: { protected_home_v1: true } }];
+  const screenElement = <SessionScreen streamId={ASSISTANT_STREAM_ID} header={<Text>Assistant</Text>}
+    onHomeAnchorMissing={missing} />;
+  const mounted = render(screenElement);
+  act(() => { jest.advanceTimersToNextTimer(); });
+  expect(missing).not.toHaveBeenCalled();
+  mockState.sessions = [{ ...assistant, capabilities: { protected_home_v1: true, shared_home_history_v1: true } }];
+  mounted.rerender(React.cloneElement(screenElement));
+  expect(missing).toHaveBeenCalledTimes(1);
+  expect(missing).toHaveBeenCalledWith('earlier-thread', new Set());
+  mounted.rerender(React.cloneElement(screenElement));
+  expect(missing).toHaveBeenCalledTimes(1);
 });
 
 test('earlier local text is disclosed with the original failed-message controls', () => {
