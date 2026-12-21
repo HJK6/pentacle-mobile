@@ -1,64 +1,10 @@
-import { OutboxStore, OUTBOX_MAX_BYTES, type OutboxEntry } from '../src/services/outboxStore';
-import type { VoiceTakeIO } from '../src/services/voiceTakeStore';
+import { OutboxStore, type OutboxEntry } from '../src/services/outboxStore';
+import { disk } from './helpers/threadDisk';
 import { ThreadSendCoordinator, type ThreadReadStatus, type ThreadAdmission } from '../src/services/threadSendCoordinator';
 const scope = {
   serverIdentity: 'wss://synthetic.invalid/ws',
   credentialId: 'operator-a',
 };
-export function disk() {
-  let n = 0;
-  const files = new Map<string, string>(),
-    dirs = new Set<string>();
-  const io: VoiceTakeIO = {
-    root: 'file:///documents/outbox-v1/',
-    cacheRoot: 'file:///cache/',
-    now: () => 1000,
-    uuid: () => `123e4567-e89b-42d3-a456-${String(++n).padStart(12, '0')}`,
-    stat: async (p) => ({
-      exists: files.has(p) || dirs.has(p) || dirs.has(p + '/'),
-      size: files.get(p)?.length ?? 0,
-      directory: dirs.has(p) || dirs.has(p + '/'),
-    }),
-    list: async (p) => [
-      ...new Set(
-        [...files.keys(), ...dirs]
-          .filter((k) => k.startsWith(p) && k !== p)
-          .map((k) => k.slice(p.length).split('/')[0]),
-      ),
-    ],
-    mkdir: async (p) => {
-      for (let i = 8; i < p.length; i++) if (p[i] === '/') dirs.add(p.slice(0, i + 1));
-      dirs.add(p);
-    },
-    read: async (p) => {
-      if (!files.has(p)) throw Error('ENOENT');
-      return files.get(p)!;
-    },
-    write: async (p, s) => {
-      files.set(p, s);
-    },
-    move: async (a, b) => {
-      if (!files.has(a)) throw Error('ENOENT');
-      files.set(b, files.get(a)!);
-      files.delete(a);
-    },
-    copy: async (a, b) => {
-      if (!files.has(a)) throw Error('ENOENT');
-      files.set(b, files.get(a)!);
-    },
-    remove: async (p) => {
-      for (const k of [...files.keys()])
-        if (k === p || k.startsWith(p.endsWith('/') ? p : p + '/')) files.delete(k);
-      dirs.delete(p);
-    },
-    free: async () => OUTBOX_MAX_BYTES * 2,
-    inspect: async (p) => ({
-      bytes: files.get(p)!.length,
-      sha256: 'a'.repeat(64),
-    }),
-  };
-  return { io, files, dirs };
-}
 const text = {
   kind: 'text' as const,
   id: 'send-1',
@@ -580,4 +526,24 @@ test('Resume does not replace a newer draft, including an intentional empty edit
   await store.setThreadDraft(intent.threadId, '', 'revision-c');
   expect(await store.restoreThreadIntentDraft(intent.threadId, intent.requestId, 'restore-b')).toBe(false);
   expect(store.snapshot().threadDraftRevisions[intent.threadId]).toBe('revision-c');
+});
+
+test('a durable V2 request cannot change its body, thread, protocol or dispatch after restart', async () => {
+  const { io } = disk();
+  const first = new OutboxStore(io);
+  await first.setScope(scope);
+  const intent = { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'fixed-id', input: 'Exact\n  text' };
+  await first.prepareThreadIntent(intent);
+  await first.beginThreadDispatch(intent.requestId, intent.threadId);
+  await first.recordThreadDelivery(intent.requestId, intent.threadId, 'saved', 'route');
+  const next = new OutboxStore(io);
+  await next.setScope(scope);
+  await expect(next.prepareThreadIntent({ ...intent, input: 'Edited' })).rejects.toThrow('intent conflict');
+  await expect(next.prepareThreadIntent({ ...intent, threadId: 'thread-b' })).rejects.toThrow('intent conflict');
+  await expect(next.prepareThreadIntent({ ...intent, protocol: undefined, expectedLead: { stream_id: 'lead', generation: 'g1' } })).rejects.toThrow('intent conflict');
+  await expect(next.recordThreadDelivery('fixed-id', 'thread-a', 'not_delivered', 'route')).rejects.toThrow('Invalid thread status');
+  await expect(next.recordThreadDelivery('fixed-id', 'thread-a', 'answered', 'other')).rejects.toThrow('dispatch conflict');
+  expect(await next.beginThreadDispatch('fixed-id', 'thread-a')).toBeNull();
+  expect(next.snapshot().threadIntents).toEqual([expect.objectContaining({ intent, state: 'saved', dispatchId: 'route' })]);
+  expect(next.snapshot().entries).toHaveLength(0);
 });

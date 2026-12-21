@@ -1,3 +1,4 @@
+jest.mock('../src/components/threads/ThreadOpeningComposer', () => ({ ThreadOpeningComposer: () => null }));
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 const mockWire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');

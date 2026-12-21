@@ -5,7 +5,7 @@ import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
 import { ThreadTranscript } from './ThreadTranscript';
 import type { ThreadTimeline } from '../../services/threadLedger';
-import type { ThreadIntentEntry } from '../../services/outboxStore';
+import type { ThreadTurn } from '../../services/threadTurnPresentation';
 
 /** View data is supplied by the caller. It is not an authorization or wire contract. */
 export type ThreadMessageView = { id: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string; timestamp?: string; author?: string; source?: Readonly<Record<string, unknown>>; requestId?: string; localIntent?: boolean };
@@ -25,7 +25,7 @@ export type ThreadView = {
   pages?: readonly ThreadTimeline[];
 };
 
-type Props = { threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (threadId: string, text: string, onConsumed?: () => void) => void; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadIntentEntry[]; recovery?: React.ReactNode };
+type Props = { threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (threadId: string, text: string, onConsumed?: () => void) => void; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; recovery?: React.ReactNode };
 
 function ThreadMark({ path, color }: { path: string; color: string }) {
   return <Svg width={20} height={20} viewBox="0 0 16 16" accessible={false}>

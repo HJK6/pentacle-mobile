@@ -8,6 +8,7 @@ const mockSocket = { ready: true, socketGeneration: 1, scopeGeneration: 1 };
 const mockRead = jest.fn();
 let mockUuid = 0;
 const mockBind = jest.fn(async (): Promise<unknown> => ({ isCurrent: () => false }));
+const mockBindOpening = jest.fn(async (): Promise<unknown> => ({}));
 const mockTop = 59;
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: mockTop, bottom: 34, left: 0, right: 0 }) }));
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
@@ -17,6 +18,7 @@ jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {},
   usePentacleStreamSelectorWhen: () => null, useThreadLaneInventoryCurrent: () => false,
   readThreadLedger: (...args: unknown[]) => mockRead(...args), createThreadSendBinding: () => mockBind(),
+  bindThreadOpening: () => mockBindOpening(),
 }));
 jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
 jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
@@ -164,5 +166,90 @@ test.each(['send', 'resume', 'edited', 'refused'])('native input retirement foll
     await act(async () => { fireEvent.changeText(input(), 'New draft'); });
     act(() => staleIME('late commit'));
     expect(input().props.value).toBe('New draft');
+  } finally { dismiss.mockRestore(); }
+});
+
+
+test('opening consumes its durable revision before a delayed reply and keeps identical retyping', async () => {
+  let complete!: (value: unknown) => void;
+  const response = new Promise(resolve => { complete = resolve; });
+  let consume!: (saved: unknown) => void;
+  const service = { load: async () => ({ draft: '' }), edit: async () => ({}),
+    submit: jest.fn((_text, _id, onConsumed) => { consume = onConsumed; return response; }) };
+  mockBindOpening.mockResolvedValueOnce(service);
+  const { ThreadOpeningComposer } = require('../src/components/threads/ThreadOpeningComposer');
+  const saved = jest.fn();
+  render(<ThreadOpeningComposer enabled onSaved={saved} />);
+  fireEvent.press(await screen.findByLabelText('New thread'));
+  const input = () => screen.queryByTestId('composer-input') ?? screen.getByLabelText('First message');
+  fireEvent.changeText(input(), 'Same text');
+  fireEvent.press(screen.queryByTestId('composer-send-button') ?? screen.getByLabelText('Send first message'));
+  await waitFor(() => expect(service.submit).toHaveBeenCalledTimes(1));
+  act(() => { if (consume) consume({draft: '', pending: {request_id: 'r', input: 'Same text', state: 'sending'}}); });
+  expect(input().props.value).toBe('');
+  fireEvent.changeText(input(), 'Same text');
+  await act(async () => { complete({saved: {draft: '', pending: {request_id: 'r', input: 'Same text', state: 'sending'}}}); await response; });
+  expect(input().props.value).toBe('Same text');
+  expect(saved).not.toHaveBeenCalled();
+});
+
+test('opening local write failure keeps the draft and native input', async () => {
+  const service = { load: async () => ({draft: ''}), edit: async () => ({}), submit: jest.fn(async () => { throw Error('disk'); }) };
+  mockBindOpening.mockResolvedValueOnce(service);
+  const { ThreadOpeningComposer } = require('../src/components/threads/ThreadOpeningComposer');
+  render(<ThreadOpeningComposer enabled onSaved={jest.fn()} />);
+  fireEvent.press(await screen.findByLabelText('New thread'));
+  fireEvent.changeText(screen.getByTestId('composer-input'), 'Keep me');
+  fireEvent.press(screen.getByTestId('composer-send-button'));
+  await screen.findByRole('alert');
+  expect(screen.getByTestId('composer-input').props.value).toBe('Keep me');
+});
+
+test('an opening callback cannot clear identical text retyped before durable consumption', async () => {
+  let consume!: (saved: unknown) => void;
+  let complete!: (value: unknown) => void;
+  const response = new Promise(resolve => { complete = resolve; });
+  const service = { load: async () => ({draft: ''}), edit: async () => ({}),
+    submit: jest.fn((_text, _id, onConsumed) => { consume = onConsumed; return response; }) };
+  mockBindOpening.mockResolvedValueOnce(service);
+  const { ThreadOpeningComposer } = require('../src/components/threads/ThreadOpeningComposer');
+  render(<ThreadOpeningComposer enabled onSaved={jest.fn()} />);
+  fireEvent.press(await screen.findByLabelText('New thread'));
+  const input = () => screen.getByTestId('composer-input');
+  fireEvent.changeText(input(), 'Identical');
+  fireEvent.press(screen.getByTestId('composer-send-button'));
+  await waitFor(() => expect(service.submit).toHaveBeenCalledTimes(1));
+  fireEvent.changeText(input(), 'Changed');
+  fireEvent.changeText(input(), 'Identical');
+  act(() => consume({draft: '', pending: {request_id: 'r', input: 'Identical', state: 'sending'}}));
+  expect(input().props.value).toBe('Identical');
+  await act(async () => { complete({saved: {draft: '', pending: {request_id: 'r', input: 'Identical', state: 'sending'}}}); await response; });
+  expect(input().props.value).toBe('Identical');
+});
+
+test('a failed transport claim retires a durably consumed detail draft', async () => {
+  const id = mockData.show.thread_id;
+  let draft = 'Before claim';
+  let revision = 'initial';
+  let entry: any;
+  mockBind.mockResolvedValueOnce({
+    isCurrent: () => true, subscribe: () => () => {},
+    snapshot: () => ({ threadDrafts: { [id]: draft }, threadDraftRevisions: { [id]: revision }, threadIntents: entry ? [entry] : [] }),
+    setDraft: async (text: string, rev: string) => { draft = text; revision = rev; },
+    coordinator: { send: async (intent: any) => {
+      entry = {kind: 'thread_intent', intent: {...intent, protocol: 'composite_v2'}, transportStarted: false};
+      draft = ''; revision = `cleared-${intent.draftRevision}`;
+      throw new Error('claim failed');
+    } },
+  });
+  const dismiss = jest.spyOn(Keyboard, 'dismiss');
+  try {
+    await open();
+    await waitFor(() => expect(screen.getByTestId('composer-input').props.value).toBe('Before claim'));
+    dismiss.mockClear();
+    fireEvent.press(screen.getByTestId('composer-send-button'));
+    await waitFor(() => expect(screen.getByText('Message was not sent')).toBeTruthy());
+    expect(screen.getByTestId('composer-input').props.value).toBe('');
+    expect(dismiss).toHaveBeenCalledTimes(1);
   } finally { dismiss.mockRestore(); }
 });

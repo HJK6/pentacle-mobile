@@ -55,3 +55,22 @@ test('mismatched IDs and disconnected credentials do not dispatch thread reads',
   expect(socket.sent).toHaveLength(before);
   unsubscribe();
 });
+
+test('earlier assistant history uses its own scoped ledger response and cursor', async () => {
+  const { stream, socket, unsubscribe } = connect();
+  const type = 'thread_ledger.assistant.home.history';
+  const cursor = ['2026-12-21T00:00:00Z', 'entry-a', 'operator_message', 'test:assistant'];
+  const payload = { type, thread_id: 'thread-a', after_key: cursor };
+  const pending = stream.readThreadLedger(payload, 'home-history');
+  void pending.catch(() => {});
+  expect(socket.sent.at(-1)).toMatchObject({ ...payload, request_id: 'home-history' });
+  let settled = false;
+  void pending.then(() => { settled = true; }, () => { settled = true; });
+  socket.message({ type: 'thread_ledger.timeline.ok', request_id: 'home-history', entries: [] });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  const reply = { type: `${type}.ok`, request_id: 'home-history', source_thread_id: 'thread-a', entries: [], next_key: null };
+  socket.message(reply);
+  await expect(pending).resolves.toEqual(reply);
+  unsubscribe();
+});

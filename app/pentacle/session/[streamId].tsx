@@ -1,7 +1,7 @@
 import { LoadEarlierButton, historyStyles } from '../../../src/components/LoadEarlierButton';
 import { messageLinkNodes } from '../../../src/services/messageLinks';
 import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
-import { QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart } from 'pentacle-chat-core';
+import { decodeThreadTimelineKey, QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart, type ThreadTimelineKey } from 'pentacle-chat-core';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
 import { useChatTimeZone } from '../../../src/services/chatTimeZone';
 import { useComposerDraft, draftRevision, restoreDraft } from '../../../src/services/composerDrafts';
@@ -1091,6 +1091,7 @@ export type SessionScreenProps = {
   questionsInHeader?: boolean;
   // Newest transcript content: ListHeader is the composer edge of this inverted list.
   bottomItem?: React.ReactNode;
+  onHomeAnchorMissing?: (source: string, visibleMessageIds: ReadonlySet<string>, ledgerAnchor?: ThreadTimelineKey | null) => void;
 };
 
 export default function PentacleSessionScreen() {
@@ -1099,13 +1100,13 @@ export default function PentacleSessionScreen() {
 }
 
 export function SessionScreen(props: SessionScreenProps) {
-  const { streamId, header, questionsInHeader = false, bottomItem } = props;
+  const { streamId, header, questionsInHeader = false, bottomItem, onHomeAnchorMissing } = props;
   const embedded = header !== undefined;
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const windowDimensions = useWindowDimensions();
   const isFocused = useIsFocused();
-  const params = useLocalSearchParams<{ reports?: string; reportHarness?: string; openStatus?: string; agentHistory?: string; agentHistoryGeneration?: string }>();
+  const params = useLocalSearchParams<{ reports?: string; reportHarness?: string; openStatus?: string; agentHistory?: string; agentHistoryGeneration?: string; homeMessageId?: string; homeHistorySource?: string; homeHistoryAnchor?: string }>();
   const routeAgentHistoryId = decodeURIComponent(params.agentHistory || '');
   const activeHarnessRuntime = getHarnessRuntime();
   const reportViewerHarnessRunId = activeHarnessRuntime?.getParam('scenario_run_id') || '';
@@ -2239,6 +2240,46 @@ export function SessionScreen(props: SessionScreenProps) {
       });
   }, [detail?.remainingCount, hasOlderHistoryPage, loadingEarlier, logTranscriptAnchorSample, streamId]);
   handleLoadEarlierRef.current = handleLoadEarlier;
+  const homeAnchor = streamId === ASSISTANT_STREAM_ID && session?.capabilities?.protected_home_v1 === true
+    && typeof params.homeMessageId === 'string' ? params.homeMessageId : undefined;
+  const earlierSource = streamId === ASSISTANT_STREAM_ID && session?.capabilities?.shared_home_history_v1 === true
+    && typeof params.homeHistorySource === 'string' ? params.homeHistorySource : undefined;
+  const ledgerAnchor = useMemo(() => {
+    if (!earlierSource) return undefined;
+    if (typeof params.homeHistoryAnchor === 'string') {
+      try { return decodeThreadTimelineKey(JSON.parse(params.homeHistoryAnchor)); }
+      catch { return null; }
+    }
+    return homeAnchor ? null : undefined;
+  }, [earlierSource, homeAnchor, params.homeHistoryAnchor]);
+  const homeAnchorKey = JSON.stringify([streamId, params.homeMessageId, params.homeHistorySource, params.homeHistoryAnchor]);
+  const homeAnchorProgress = useRef<{ id?: string; oldest?: string; settled?: boolean }>({});
+  useEffect(() => {
+    if (homeAnchorProgress.current.id !== homeAnchorKey) homeAnchorProgress.current = { id: homeAnchorKey };
+    const progress = homeAnchorProgress.current;
+    if ((!homeAnchor && !earlierSource) || !isFocused || !transcriptReady || progress.settled || loadingEarlier) return;
+    const index = homeAnchor ? transcriptData.findIndex(item => item.messageId === homeAnchor) : -1;
+    if (index >= 0 && transcriptRef.current) {
+      const frame = requestAnimationFrame(() => {
+        if (homeAnchorProgress.current !== progress || !transcriptRef.current) return;
+        progress.settled = true;
+        setAtBottom(false);
+        transcriptRef.current.scrollToIndex({ index, viewPosition: 0.5, animated: false });
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    const oldest = transcriptData.at(-1)?.id;
+    if (homeAnchor && (detail?.remainingCount || hasOlderHistoryPage) && oldest !== progress.oldest) {
+      progress.oldest = oldest;
+      handleLoadEarlierRef.current();
+      return;
+    }
+    if (earlierSource && onHomeAnchorMissing) {
+      progress.settled = true;
+      onHomeAnchorMissing(earlierSource, new Set(transcriptData.flatMap(item => item.messageId ? [item.messageId] : [])), ledgerAnchor);
+    }
+  }, [detail?.remainingCount, earlierSource, hasOlderHistoryPage, homeAnchor, homeAnchorKey, isFocused, ledgerAnchor, loadingEarlier,
+    onHomeAnchorMissing, setAtBottom, transcriptData, transcriptReady, transcriptRef]);
   useEffect(() => {
     if (process.env.EXPO_PUBLIC_HARNESS !== '1' || !harnessRuntime?.isArmed() || !isFocused || !streamId) return;
     if (!harnessRuntime.hasAction('transcript_load_earlier_probe')) return;
@@ -4433,8 +4474,10 @@ export const TranscriptRow = memo(function TranscriptRow({
     ? (attachments?.findIndex(attachment => attachment.kind !== 'file' && Boolean(attachment.uri)) ?? -1)
     : -1;
   const hasOrdinaryAttachments = (attachments?.length ?? 0) > (previewIndex < 0 ? 0 : 1);
+  const response = item.assistantPublication?.responseState;
   return (
-    <Animated.View style={[styles.assistantRow, animatedStyle]}>
+    <Animated.View style={[styles.assistantRow, animatedStyle]}
+      accessibilityHint={response === 'acknowledged' ? 'Acknowledgment' : response === 'final' ? 'Final reply' : undefined}>
       {dashboardLink && onOpenDesign ? <DesignLinkPreview
         link={dashboardLink}
         caption={item.text}
@@ -5018,7 +5061,7 @@ type ChatSurfaceProps = {
   renderPlaceholder?: (bottomInset: number) => React.ReactNode;
   overlay?: React.ReactNode;
   children?: React.ReactNode;
-  composer: Omit<React.ComponentProps<typeof ComposerBar>, 'chrome' | 'dismissToken'>;
+  composer: Omit<React.ComponentProps<typeof ComposerBar>, 'chrome' | 'dismissToken'> | null;
   loadingEarlier: boolean;
   unreadCount?: number;
   onTouch?: () => void;
@@ -5075,10 +5118,13 @@ export function ChatSurface({
           <FlatList
             ref={transcriptRef}
             testID="transcript-list"
-            style={[styles.transcript, { marginBottom: composerHeight + keyboardHeight }]}
+            style={[styles.transcript, { marginBottom: composer ? composerHeight + keyboardHeight : 0 }]}
             data={transcriptData}
             keyExtractor={(item) => item.id}
             renderItem={renderTranscriptItem}
+            onScrollToIndexFailed={({ index, averageItemLength }) => {
+              transcriptRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
+            }}
             ListFooterComponent={renderTranscriptFooter}
             ListHeaderComponent={bottomContent}
             inverted
@@ -5162,7 +5208,7 @@ export function ChatSurface({
           </Pressable>
         ) : null}
       </View>
-      <View
+      {composer ? <View
         style={[styles.composerWrap, { bottom: keyboardHeight, paddingBottom: composerInset }]}
         testID="composer-wrap"
         collapsable={false}
@@ -5173,7 +5219,7 @@ export function ChatSurface({
       >
         {children}
         <ComposerBar {...composer} chrome={chrome} dismissToken={dismissComposerToken} />
-      </View>
+      </View> : null}
     </View>
   );
 }
@@ -5748,8 +5794,10 @@ const ACTION_PREFIX = /^(Edited|Added|Wrote|Created|Updated)\s+(.+?)(?:\s+\((.+)
 // Render a shared chat-core markdown inline token tree to RN <Text> children.
 // RN <Text> nests styles, so strong/em/code/link compose by nesting. Leaf
 // strings are passed straight to <Text> (inert — no escaping needed on RN).
-function MessageInlineText({ nodes, style, blockId }: { nodes: MdInline[]; style: any; blockId: string }) {
-  return <MessageSelectableText nodes={nodes} style={style} blockId={blockId}
+function MessageInlineText({ nodes, style, blockId, onNaturalWidth }: {
+  nodes: MdInline[]; style: any; blockId: string; onNaturalWidth?: (width: number) => void;
+}) {
+  return <MessageSelectableText nodes={nodes} style={style} blockId={blockId} onNaturalWidth={onNaturalWidth}
     inlineStyles={{ strong: styles.mdStrong, em: styles.mdEm, code: styles.mdCode, link: styles.mdLink }}>
     {renderMdInline(nodes, blockId)}
   </MessageSelectableText>;
@@ -5843,6 +5891,7 @@ const TABLE_CELL_MIN_WIDTH = 76;
 const TABLE_CELL_MAX_WIDTH = 220;
 const TABLE_CELL_CHAR_WIDTH = 7.5;
 const TABLE_CELL_HORIZONTAL_PADDING = 20;
+const TABLE_CELL_DIVIDER = 1;
 
 function isMdInlineCell(cell: unknown): cell is MdInline[] {
   return Array.isArray(cell);
@@ -5902,36 +5951,65 @@ function textAlignForTableCell(align: MdTableAlign): 'left' | 'center' | 'right'
 function renderMdTableGrid(block: unknown, key: string): React.ReactNode {
   const grid = deriveMdTableGrid(block);
   if (!grid) return null;
+  return <MarkdownTable key={key} grid={grid} blockKey={key} />;
+}
+
+function MarkdownTable({ grid, blockKey }: { grid: MdTableGrid; blockKey: string }) {
+  const [viewport, setViewport] = useState(0);
+  const [headers, setHeaders] = useState<number[]>([]);
   const rows = [grid.header, ...grid.rows];
+
+  // Body cells can wrap. Give headers their measured text width, then share
+  // any spare viewport space in the same proportions across every row.
+  const widths = grid.columns.map((column, index) => Math.max(column.minWidth,
+    (headers[index] ?? 0) + TABLE_CELL_HORIZONTAL_PADDING + (index < grid.columns.length - 1 ? TABLE_CELL_DIVIDER : 0)));
+  const minimum = widths.reduce((sum, width) => sum + width, 0);
+  const gridWidth = Math.max(minimum, viewport);
+
+  function measureHeader(index: number, width: number) {
+    if (!Number.isFinite(width) || width <= 0) return;
+    setHeaders(previous => {
+      if (previous[index] === width) return previous;
+      const next = previous.slice();
+      next[index] = width;
+      return next;
+    });
+  }
+
   return (
-    <View key={key} style={styles.tableBlock}>
+    <View style={styles.tableBlock}>
       <GestureScrollView
         horizontal
+        onLayout={event => setViewport(event.nativeEvent.layout.width)}
         showsHorizontalScrollIndicator
         nestedScrollEnabled
         directionalLockEnabled={false}
         keyboardShouldPersistTaps="always"
-        contentContainerStyle={styles.tableScrollContent}
       >
-        <View style={[styles.tableGrid, { width: grid.totalMinWidth }]}>
+        <View style={[styles.tableGrid, { width: gridWidth }]}>
           {rows.map((row, rowIndex) => (
-            <View key={`${key}-r${rowIndex}`} style={[styles.tableRow, rowIndex === 0 && styles.tableHeaderRow]}>
+            <View key={`${blockKey}-r${rowIndex}`} style={[styles.tableRow, rowIndex === 0 && styles.tableHeaderRow]}>
               {grid.columns.map((column, columnIndex) => (
                 <View
-                  key={`${key}-r${rowIndex}-c${columnIndex}`}
+                  key={`${blockKey}-r${rowIndex}-c${columnIndex}`}
                   style={[
                     styles.tableCell,
                     rowIndex === 0 && styles.tableHeaderCell,
                     columnIndex === grid.columns.length - 1 && styles.tableCellLast,
-                    { width: column.minWidth },
+                    { width: widths[columnIndex] * gridWidth / minimum },
                   ]}
-                  >
-                    <MessageInlineText style={[
-                        styles.assistantText,
-                        styles.tableCellText,
+                >
+                  <MessageInlineText
+                    style={[
+                      styles.assistantText,
+                      styles.tableCellText,
                       rowIndex === 0 && styles.tableHeaderText,
                       { textAlign: textAlignForTableCell(column.align) },
-                    ]} nodes={row[columnIndex] ?? []} blockId={tableCellBlockId(key, rowIndex, columnIndex)} />
+                    ]}
+                    nodes={row[columnIndex] ?? []}
+                    blockId={tableCellBlockId(blockKey, rowIndex, columnIndex)}
+                    onNaturalWidth={rowIndex === 0 ? width => measureHeader(columnIndex, width) : undefined}
+                  />
                 </View>
               ))}
             </View>
@@ -7409,9 +7487,6 @@ const styles = themedStyles(() => ({
     backgroundColor: P.commandBg,
     overflow: 'hidden',
   },
-  tableScrollContent: {
-    paddingRight: 16,
-  },
   tableGrid: {
     alignSelf: 'flex-start',
   },
@@ -7424,9 +7499,9 @@ const styles = themedStyles(() => ({
     backgroundColor: `${Tokens.palette.green}10`,
   },
   tableCell: {
-    borderRightWidth: 1,
+    borderRightWidth: TABLE_CELL_DIVIDER,
     borderRightColor: `${P.commandBorder}99`,
-    paddingHorizontal: 10,
+    paddingHorizontal: TABLE_CELL_HORIZONTAL_PADDING / 2,
     paddingVertical: 8,
     justifyContent: 'center',
   },

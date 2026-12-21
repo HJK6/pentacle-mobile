@@ -6,8 +6,10 @@ import { getAppIdentity } from '../config/appIdentity';
 import { observeSnoozedQuestionCards } from '../components/questions/questionCardStore';
 import { isOpenDurableNotification, mergeCappedNotificationRead, mergeCompleteQuestionRead, type OpenQuestionRow } from './questionNotificationReads';
 import { outboxStore, type OutboxEntry, type OutboxPhoto, type OutboxText, type ThreadOutboxIntent } from './outboxStore';
+import { createThreadOpening, openingRefusal } from 'pentacle-chat-core';
+import { isRecordRefusal, threadTargetMatches } from './threadSendProtocol';
 import { ThreadSendCoordinator } from './threadSendCoordinator';
-import { decodeThreadAppend, decodeThreadAppendStatus, hasThreadAppendTarget, type ThreadShow } from './threadLedger';
+import { decodeThreadAppend, decodeThreadAppendStatus, type ThreadShow } from './threadLedger';
 import {
   carryColdOutboxPreviews,
   earlierLocalMessageIds,
@@ -805,6 +807,7 @@ if (process.env.EXPO_PUBLIC_HARNESS === '1') {
 }
 
 type PendingRequest = {
+  threadRecordId?: string;
   voiceUploadId?: string;
   blobBudget?: BlobFetchBudget;
   resolve: (value: any) => void;
@@ -4185,8 +4188,12 @@ function handleMessageInner(raw: string) {
       if (message.type === `${expected}.ok` || message.type === `${expected}.error`) {
         settlePendingRequest(message.request_id);
         if (message.type.endsWith('.error')) {
+          const refused = openingRefusal(message, message.request_id);
+          if (refused) { pending.resolve(refused); return; }
           const code = typeof message.error_code === 'string' ? message.error_code : 'thread_request_failed';
-          const definitive = expected === 'thread_ledger.thread.append.v1' && code === 'thread_public_append_stale_lead';
+          const definitive = (expected === 'thread_ledger.thread.append.v1' && code === 'thread_public_append_stale_lead')
+            || (expected === 'thread_ledger.thread.append.v2' && isRecordRefusal(code)
+              && (message.thread_id === undefined || message.thread_id === pending.threadRecordId));
           pending.reject(Object.assign(new Error('Thread request unavailable'), { code, definitive }));
         } else pending.resolve(message);
       }
@@ -5809,6 +5816,8 @@ function sendCommandOnSocket<T>(
       generation: myGen,
       socket,
       requestPrefix,
+      ...(payload.type === 'thread_ledger.thread.append.v2' && typeof payload.thread_id === 'string'
+        ? { threadRecordId: payload.thread_id } : {}),
       ...(payload.type === 'notification.list' || payload.type === 'prompt.list'
         ? { notificationReadVersion: notificationMutationVersion } : {}),
       ...(payload.type === 'prompt.list' ? { openQuestionReadNumber: ++sentOpenQuestionRead } : {}),
@@ -5838,7 +5847,10 @@ function sendCommandOnSocket<T>(
 async function threadLedgerRpc(payload: Record<string, unknown>, id: string): Promise<unknown> {
   const type = payload.type;
   if (typeof id !== 'string' || !id.trim() || (payload.request_id !== undefined && payload.request_id !== id)) throw new Error('Invalid thread request ID');
-  if (type !== 'thread_ledger.thread.list' && type !== 'thread_ledger.thread.show' && type !== 'thread_ledger.timeline' && type !== 'thread_ledger.thread.append.v1' && type !== 'thread_ledger.thread.append.status') throw new Error('Invalid thread request');
+  if (type !== 'thread_ledger.thread.list' && type !== 'thread_ledger.thread.show' && type !== 'thread_ledger.timeline' && type !== 'thread_ledger.thread.append.v1' && type !== 'thread_ledger.thread.append.status'
+      && type !== 'thread_ledger.assistant.home.resolve' && type !== 'thread_ledger.assistant.home.history'
+      && type !== 'thread_ledger.thread.start.v2' && type !== 'thread_ledger.thread.start.status.v2'
+      && type !== 'thread_ledger.thread.append.v2' && type !== 'thread_ledger.thread.append.status.v2' && type !== 'thread_ledger.thread.pending.v2') throw new Error('Invalid thread request');
   const snapshot = voiceTransportSnapshot();
   if (!snapshot.ready) throw new Error('Thread authorization unavailable');
   if (pendingRequests.has(id)) throw new Error('Thread request ID already in use');
@@ -5849,12 +5861,13 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string): Pr
 }
 /** Read access never grants append authority. */
 export function readThreadLedger(payload: Record<string, unknown>, id: string): Promise<unknown> {
-  if (payload.type !== 'thread_ledger.thread.list' && payload.type !== 'thread_ledger.thread.show' && payload.type !== 'thread_ledger.timeline') return Promise.reject(new Error('Invalid thread read'));
+  if (payload.type !== 'thread_ledger.thread.list' && payload.type !== 'thread_ledger.thread.show'
+      && payload.type !== 'thread_ledger.timeline' && payload.type !== 'thread_ledger.assistant.home.resolve'
+      && payload.type !== 'thread_ledger.assistant.home.history') return Promise.reject(new Error('Invalid thread read'));
   return threadLedgerRpc(payload, id);
 }
 
-/** Recreate after reconnect: a previous show or outbox binding is never fresh on a new socket. */
-export async function createThreadSendBinding(currentShow: () => { show: ThreadShow; socketGeneration: number; scopeGeneration: number } | null, originalThreadId: string) {
+async function threadScope() {
   const origin = voiceTransportSnapshot();
   if (!origin.ready || !origin.credentialId || !origin.serverIdentity) throw new Error('Thread authorization unavailable');
   await synchronizeOutbox();
@@ -5864,6 +5877,27 @@ export async function createThreadSendBinding(currentShow: () => { show: ThreadS
     return !!scope && candidate === scope && outboxStore.scopeHash() === scope && now.ready && now.serverIdentity === origin.serverIdentity && now.credentialId === origin.credentialId && now.scopeGeneration === origin.scopeGeneration && now.socketGeneration === origin.socketGeneration;
   };
   if (!scope || !isCurrent(scope)) throw new Error('Thread authorization changed');
+  return { origin, scope, isCurrent };
+}
+
+export async function bindThreadOpening(enabled: boolean) {
+  const { scope, isCurrent } = await threadScope();
+  return createThreadOpening({
+    nextId: () => `thread-${uuid.v4()}`, online: () => isCurrent(scope) && enabled,
+    update: change => {
+      if (!isCurrent(scope)) throw new Error('Thread authorization changed');
+      return outboxStore.changeOpening(scope, change);
+    },
+    async transport(frame) {
+      if (!isCurrent(scope) || ('input' in frame && !enabled)) throw new Error('Opening unavailable');
+      return threadLedgerRpc(frame, frame.request_id);
+    },
+  });
+}
+
+/** Recreate after reconnect: a previous show or outbox binding is never fresh on a new socket. */
+export async function createThreadSendBinding(currentShow: () => { show: ThreadShow; socketGeneration: number; scopeGeneration: number } | null, originalThreadId: string) {
+  const { origin, scope, isCurrent } = await threadScope();
   const coordinator = new ThreadSendCoordinator({
     outbox: outboxStore,
     transport: (frame, options) => threadLedgerRpc(frame, options.requestId),
@@ -5872,7 +5906,12 @@ export async function createThreadSendBinding(currentShow: () => { show: ThreadS
       const target = currentShow();
       const show = target?.show ?? null;
       const fresh = !!target && target.socketGeneration === origin.socketGeneration && target.scopeGeneration === origin.scopeGeneration && isCurrent(scope);
-      return intent.threadId === originalThreadId && hasThreadAppendTarget(show, originalThreadId, fresh) && show?.append_target?.stream_id === intent.expectedLead.stream_id && show.append_target.generation === intent.expectedLead.generation;
+      return intent.threadId === originalThreadId && threadTargetMatches(intent, show, fresh);
+    },
+    canReadRecords: (id) => {
+      const target = currentShow();
+      return id === originalThreadId && target?.show.thread_id === id && target.show.pending_protocol === 'composite_v2'
+        && target.socketGeneration === origin.socketGeneration && target.scopeGeneration === origin.scopeGeneration && isCurrent(scope);
     },
     newReadRequestId: () => `thread-status-${uuid.v4()}`,
     decodeAdmission: (raw, intent, expected) => {
@@ -5889,7 +5928,7 @@ export async function createThreadSendBinding(currentShow: () => { show: ThreadS
   return { coordinator, isCurrent: () => isCurrent(scope), snapshot: () => isCurrent(scope) ? outboxStore.snapshot() : null,
     setDraft: async (text: string, revision?: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); await outboxStore.setThreadDraft(originalThreadId, text, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); },
     clearDraftIfRevision: async (revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(originalThreadId, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },
-    restoreDraft: async (requestId: string, revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const restored = await outboxStore.restoreThreadIntentDraft(originalThreadId, requestId, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return restored; },
+    restoreDraft: async (requestId: string, revision: string, automatic = false) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const restored = await outboxStore.restoreThreadIntentDraft(originalThreadId, requestId, revision, automatic); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return restored; },
     consumeResumedDraft: async (requestId: string, revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(originalThreadId, revision, requestId); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },
     subscribe: outboxStore.subscribe };
 }
@@ -6645,6 +6684,8 @@ function sendPayloadForSession(
       type: 'send',
       msg_id: fields.optimisticId,
       stream_id: session.stream_id,
+      ...(session.capabilities?.thread_home_v2 === true ? { thread_home_v2: true } : {}),
+      ...(session.capabilities?.protected_home_v1 === true ? { protected_home_v1: true } : {}),
       message: fields.text,
       ...(fields.attachments?.length ? { attachments: fields.attachments } : {}),
       ...reply,

@@ -1,0 +1,983 @@
+import React from 'react';
+import { act, fireEvent, render, screen, waitFor, cleanupAsync } from '@testing-library/react-native';
+import { StyleSheet } from 'react-native';
+import { TOP_INSET } from '../constants/Colors';
+import { disk } from './helpers/threadDisk';
+import type { OutboxStore } from '../src/services/outboxStore';
+import * as stream from '../src/services/pentacleStream';
+import ThreadsScreen from '../app/(tabs)/threads';
+
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+jest.mock('../app/pentacle/session/[streamId]', () => {
+  const React = require('react');
+  const { Text, TextInput, Pressable, View } = require('react-native');
+  const ComposerBar = ({ draft, chrome, disabled, submissionDisabled, onSend }: any) => React.createElement(View, null,
+    React.createElement(TextInput, { accessibilityLabel: chrome.title === 'New thread' ? 'First message' : `Message ${chrome.title}`,
+      value: draft.value, editable: !disabled, onChangeText: draft.onChange }),
+    React.createElement(Pressable, { accessibilityRole: 'button', accessibilityLabel: chrome.title === 'New thread' ? 'Send first message' : 'Send message',
+      accessibilityState: { disabled: disabled || submissionDisabled || !draft.value.trim() },
+      disabled: disabled || submissionDisabled || !draft.value.trim(), onPress: () => { void onSend(draft.value, undefined, undefined, undefined, () => {}); } }, React.createElement(Text, null, 'Send')));
+  return { ComposerBar, answerClock: () => '', useChatScroll: () => ({ jumpToLatest: () => {} }), transcriptSelectionRows: () => [],
+    ChatMessageRow: ({ item }: any) => React.createElement(Text, null, item.text),
+    ChatSurface: ({ transcriptData, renderTranscriptItem, renderTranscriptFooter, bottomContent, composer, chrome }: any) =>
+      React.createElement(View, null, bottomContent, transcriptData.map((item: any, index: number) => React.createElement(React.Fragment, { key: item.id }, renderTranscriptItem({ item, index }))), renderTranscriptFooter,
+        React.createElement(ComposerBar, { ...composer, chrome })) };
+});
+jest.mock('../src/components/MessageSelectableText', () => ({ TranscriptSelectionHost: ({ children }: { children: React.ReactNode }) => children }));
+jest.mock('../src/hooks/useTranscriptExtendedSelection', () => ({ useTranscriptExtendedSelection: () => ({ clearRequest: 0 }) }));
+let mockTop = 0;
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: mockTop, left: 0, bottom: 0, right: 0 }),
+}));
+let mockStore: OutboxStore;
+jest.mock('../src/services/outboxStore', () => ({
+  ...jest.requireActual('../src/services/outboxStore'),
+  // Replace only the process-local singleton on restart, keeping its disk and production implementation.
+  outboxStore: new Proxy({}, {
+    get(_, key) {
+      const value = Reflect.get(mockStore, key);
+      return typeof value === 'function' ? value.bind(mockStore) : value;
+    },
+  }),
+}));
+jest.mock('expo-notifications', () => ({}));
+jest.mock('../src/config/pentacle', () => ({ getDefaultPentacleWsUrl: () => 'ws://default.example/ws' }));
+
+class ThreadSocket {
+  static CONNECTING = 0; static OPEN = 1; static CLOSED = 3;
+  static instances: ThreadSocket[] = [];
+  readyState = ThreadSocket.CONNECTING;
+  sent: Record<string, unknown>[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: ((event?: { code?: number; reason?: string; wasClean?: boolean }) => void) | null = null;
+  constructor(public url: string) { ThreadSocket.instances.push(this); }
+  send(raw: string) {
+    const frame = JSON.parse(raw);
+    this.sent.push(frame);
+    const reply = respond(frame);
+    if (reply) void Promise.resolve().then(() => this.message({ request_id: frame.request_id, ...reply }));
+  }
+  open() { this.readyState = ThreadSocket.OPEN; this.onopen?.(); }
+  message(value: unknown) { this.onmessage?.({ data: JSON.stringify(value) }); }
+  close() { this.readyState = ThreadSocket.CLOSED; this.onclose?.({ code: 1006, wasClean: false }); }
+}
+const credential = (id: string) => 'pentacle-auth-v2:' + Buffer.from(JSON.stringify({ client_kind: 'pentacle-mobile', credential_id: id, proof_key: Buffer.alloc(32, 7).toString('base64url'), version: 2 })).toString('base64url');
+const id = '123e4567-e89b-12d3-a456-426614174000';
+const wire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
+const thread_id = wire.show.thread_id;
+const capable = { ...wire.show, append_protocol: 'composite_v2', pending_protocol: 'composite_v2', lead_qualifies: false, append_target: null };
+const append = 'thread_ledger.thread.append.v2';
+const status = 'thread_ledger.thread.append.status.v2';
+const legacy = 'thread_ledger.thread.append.v1';
+const pending = 'thread_ledger.thread.pending.v2';
+let show = capable;
+const start = 'thread_ledger.thread.start.v2';
+const startStatus = 'thread_ledger.thread.start.status.v2';
+let missingStart = false;
+let list = wire.list;
+let timeline: typeof wire.timeline;
+let receipt: Record<string, unknown> | undefined;
+let lookup: Record<string, unknown>;
+let page: (after?: number) => Record<string, unknown>;
+let socket: ThreadSocket;
+function respond(frame: Record<string, any>) {
+  switch (frame.type) {
+    case 'thread_ledger.thread.list': return list;
+    case startStatus: if (missingStart) return {type: startStatus + '.ok', original_request_id: frame.original_request_id, state:'unknown'};
+      return { type: startStatus + '.ok', original_request_id: frame.original_request_id, thread_id, state: 'saved', dispatch_id: 'route' };
+    case 'thread_ledger.thread.show': return show;
+    case 'thread_ledger.timeline': return timeline;
+    case legacy: return { ...wire.append, request_id: frame.request_id };
+    case status: return { type: status + '.ok', thread_id, original_request_id: frame.original_request_id, ...lookup };
+    case pending: return { type: pending + '.ok', thread_id, ...page(frame.after_key) };
+    case append: return receipt;
+  }
+}
+const frames = (type: string) => socket.sent.filter((frame) => frame.type === type);
+const originalSocket = global.WebSocket;
+const { OutboxStore: Store } = jest.requireActual('../src/services/outboxStore');
+let storage: ReturnType<typeof disk>;
+let unsubscribe: () => void;
+function connect(account = id) {
+  global.WebSocket = ThreadSocket as unknown as typeof WebSocket;
+  stream.setPentacleAuthToken(credential(account));
+  unsubscribe = stream.subscribePentacleStream(jest.fn());
+  jest.advanceTimersByTime(0);
+  welcome();
+}
+function welcome() {
+  socket = ThreadSocket.instances.at(-1)!;
+  socket.open(); socket.message({ type: 'welcome', auth: { operator: { protocol_version: 2, scheme: 'hmac-sha256-v2', nonce: 'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8', expires_at: Date.now() / 1000 + 10 } } });
+  socket.message({ type: 'snapshot', sessions: [], events: [] });
+}
+beforeEach(() => {
+  jest.useFakeTimers();
+  storage = disk();
+  mockStore = new Store(storage.io);
+  mockTop = 0;
+  missingStart = false;
+  show = capable;
+  list = wire.list;
+  timeline = { ...wire.timeline, entries: [], next_key: null };
+  receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved' };
+  lookup = { state: 'unknown' };
+  page = () => ({ pending: [], next_key: null });
+  connect();
+});
+afterEach(async () => {
+  await cleanupAsync();
+  unsubscribe();
+  stream.setPentacleAuthToken(null);
+  global.WebSocket = originalSocket;
+  jest.useRealTimers();
+});
+const composer = () => screen.getByLabelText('Message Existing');
+async function open() {
+  render(<ThreadsScreen initialThreadId={thread_id} />);
+  await waitFor(() => expect(composer().props.editable).toBe(true));
+}
+function send(text: string) {
+  fireEvent.changeText(composer(), text);
+  const button = screen.getByLabelText('Send message');
+  expect(button.props.accessibilityState.disabled).toBe(false);
+  fireEvent.press(button);
+}
+
+const back = () => act(async () => { fireEvent.press(screen.getByLabelText('Back to threads')); });
+test.each([59, 0])('header inset %i applies once on direct entry and after one Back press', async top => {
+  mockTop = top;
+  await open();
+  const checkInset = (label: string) => {
+    const wrapper = screen.getByTestId('tab-screen');
+    expect(StyleSheet.flatten(wrapper.props.style).paddingTop).toBe(Math.max(top, TOP_INSET));
+    // The tab wrapper owns the inset. A second screen-level inset pushes the header down twice.
+    let node = screen.getByLabelText(label).parent;
+    while (node && node !== wrapper) {
+      expect(StyleSheet.flatten(node.props.style)?.paddingTop ?? 0).toBe(0);
+      node = node.parent;
+    }
+    expect(node).toBe(wrapper);
+  };
+  checkInset('Back to threads');
+  await back();
+  expect(screen.getByLabelText('Open Existing')).toBeTruthy();
+  expect(screen.queryByLabelText('Back to threads')).toBeNull();
+  checkInset('Open Existing');
+  expect(frames(append)).toHaveLength(0);
+});
+
+const finished = (revision: string) => ({ ...capable, state: 'finished', append_protocol: 'composite_v1',
+  revision, closed_protocol: 'composite_v2' } as typeof capable);
+test('Back restores separate drafts and destinations without sending', async () => {
+  const second = 'thr-' + '1'.repeat(32);
+  list = { ...wire.list, threads: [wire.list.threads[0], { ...wire.list.threads[0], title: 'Other',
+    thread_id: second, canonical_thread_id: second }] };
+  show = finished('rev');
+  await open();
+  fireEvent.changeText(composer(), 'One');
+  fireEvent.press(screen.getByLabelText('Post in Other'));
+  await back();
+  show = { ...finished('rev'), title: 'Other', thread_id: second, canonical_thread_id: second };
+  timeline = { ...timeline, thread_id: second };
+  fireEvent.press(screen.getByLabelText('Open Other'));
+  const other = () => screen.getByLabelText('Message Other');
+  await waitFor(() => expect(other().props.editable).toBe(true));
+  expect(other().props.value).toBe('');
+  fireEvent.changeText(other(), 'Two');
+  fireEvent.press(screen.getByLabelText('Start a new thread'));
+  await back();
+  show = finished('rev');
+  timeline = { ...timeline, thread_id };
+  fireEvent.press(screen.getByLabelText('Open Existing'));
+  await waitFor(() => expect(composer().props.value).toBe('One'));
+  expect(screen.getByLabelText('Post in Other').props.accessibilityState.checked).toBe(true);
+  expect(screen.getByLabelText('Start a new thread').props.accessibilityState.checked).toBe(false);
+  expect(mockStore.snapshot().threadDrafts[second]).toBe('Two');
+  for (const verb of [append, legacy, start]) expect(frames(verb)).toHaveLength(0);
+});
+
+test('navigation choices never follow a different account to the same thread', async () => {
+  show = finished('rev');
+  await open();
+  fireEvent.press(screen.getByLabelText('Reopen this thread'));
+  await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+  await act(async () => { welcome(); });
+  await waitFor(() => expect(composer().props.editable).toBe(true));
+  expect(screen.getByLabelText('Reopen this thread').props.accessibilityState.checked).toBe(false);
+  expect(frames(append)).toHaveLength(0);
+});
+
+test('changed closed revision requires a fresh choice after Back', async () => {
+  show = finished('rev');
+  await open();
+  fireEvent.changeText(composer(), 'Keep');
+  fireEvent.press(screen.getByLabelText('Reopen this thread'));
+  await back();
+  show = finished('changed');
+  fireEvent.press(screen.getByLabelText('Open Existing'));
+  await waitFor(() => expect(composer().props.value).toBe('Keep'));
+  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(true);
+  expect(frames(append)).toHaveLength(0);
+});
+
+test('closed send requires an explicit authorized choice on the original revision', async () => {
+  show = { ...capable, state: 'finished', append_protocol: 'composite_v1', revision: 'rev',
+    closed_protocol: 'composite_v2' } as typeof capable;
+  receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved', destination_thread_id: thread_id };
+  await open();
+  fireEvent.changeText(composer(), 'Resume');
+  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(true);
+  fireEvent.press(screen.getByLabelText('Reopen this thread'));
+  fireEvent.press(screen.getByLabelText('Send message'));
+  await waitFor(() => expect(frames(append)).toHaveLength(1));
+  expect(frames(append)[0]).toMatchObject({ thread_id, input: 'Resume',
+    closed_decision: { route: 'reopen', expected_revision: 'rev' } });
+});
+
+test('closed send after a refusal keeps the original ID and stores the chosen destination', async () => {
+  receipt = { type: append + '.error', error_code: 'thread_transition_invalid' };
+  await open();
+  send('Resume');
+  await waitFor(() => expect(screen.getByText('Draft')).toBeTruthy());
+  const { request_id } = frames(append)[0];
+  show = { ...capable, state: 'finished', append_protocol: 'composite_v1', revision: 'rev',
+    closed_protocol: 'composite_v2' } as typeof capable;
+  receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved', destination_thread_id: 'dest' };
+  await restart();
+  fireEvent.press(screen.getByLabelText('Start a new thread'));
+  fireEvent.press(screen.getByLabelText('Send message'));
+  await waitFor(() => expect(frames(append)).toHaveLength(1));
+  expect(frames(append)[0]).toMatchObject({ thread_id, request_id, input: 'Resume',
+    closed_decision: { route: 'new', expected_revision: 'rev' } });
+  await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ destinationThreadId: 'dest' }));
+});
+
+test('closed send to an existing thread recovers by source after restart with writes off', async () => {
+  const destination = 'thr-' + '1'.repeat(32);
+  list = { ...wire.list, threads: [...wire.list.threads, { ...wire.list.threads[0], title: 'Follow-up',
+    thread_id: destination, canonical_thread_id: destination, state: 'open', merged_into: null }] };
+  show = { ...capable, state: 'finished', append_protocol: 'composite_v1', revision: 'rev',
+    closed_protocol: 'composite_v2' } as typeof capable;
+  receipt = undefined;
+  await open();
+  fireEvent.press(await screen.findByLabelText('Post in Follow-up'));
+  send('Continue');
+  await waitFor(() => expect(frames(append)).toHaveLength(1));
+  const first = frames(append)[0];
+  expect(first.closed_decision).toEqual({route:'existing', expected_revision:'rev', destination_id:destination});
+  show = {...wire.show, state:'finished', pending_protocol:'composite_v2'};
+  lookup = {state:'saved',dispatch_id:'r',destination_thread_id:destination};
+  await restart();
+  await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({destinationThreadId: destination}));
+  expect(frames(status)[0]).toMatchObject({thread_id, original_request_id:first.request_id});
+  expect(frames(append)).toHaveLength(0);
+});
+
+test('blank composer first send survives lost thread ID and rollback without resubmitting', async () => {
+  list = { ...wire.list, threads: [], start_protocol: 'composite_v2' };
+  render(<ThreadsScreen />);
+  fireEvent.press(await screen.findByLabelText('New thread'));
+  const input = '  First message\n  exact';
+  fireEvent.changeText(await screen.findByLabelText('First message'), input);
+  fireEvent.press(screen.getByLabelText('Send first message'));
+  await waitFor(() => expect(frames(start)).toHaveLength(1));
+  const [first] = frames(start);
+  expect(first).toEqual({ type: start, request_id: expect.any(String), input });
+  await cleanupAsync();
+  unsubscribe();
+  stream.setPentacleAuthToken(null);
+  mockStore = new Store(storage.io);
+  list = wire.list;
+  connect();
+  render(<ThreadsScreen />);
+  await waitFor(() => expect(frames(startStatus)).toHaveLength(1));
+  const [read] = frames(startStatus);
+  expect(read.original_request_id).toBe(first.request_id);
+  expect(read.request_id).not.toBe(first.request_id);
+  expect(frames(start)).toHaveLength(0);
+  expect(screen.queryByLabelText('New thread')).toBeNull();
+});
+
+test('mounted composer saves without a lead through the opted-in socket and keeps the original text', async () => {
+  await open();
+  const input = 'One line\n  two';
+  send(input);
+  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  expect(frames('thread_ledger.thread.show')[0]).toMatchObject({ include_context: true, append_protocol: 'composite_v2' });
+  const [entry] = mockStore.snapshot().threadIntents;
+  expect(entry.intent.input).toBe(input);
+  expect(frames(append)).toEqual([{ type: append, request_id: entry.intent.requestId, thread_id, input }]);
+  expect(screen.getByText('Sent')).toBeTruthy();
+  expect(composer().props.value).toBe('');
+});
+
+test('a second device without outbox data sees pending work beyond the first page with writes off', async () => {
+  show = { ...capable, append_protocol: undefined, state: 'finished' };
+  page = (after) => ({ pending: [{ thread_id, request_id: after ? 'b' : 'a', dispatch_id: after ? 'db' : 'da', state: 'saved' }], next_key: after ? null : 4 });
+  await open();
+  await waitFor(() => expect(frames(pending)).toHaveLength(2));
+  expect(frames(pending)[1]).toMatchObject({ thread_id, after_key: 4 });
+  expect(screen.getAllByText('Working')).toHaveLength(2);
+  expect(screen.getAllByText('Sent')).toHaveLength(2);
+  expect(mockStore.snapshot().threadIntents).toHaveLength(0);
+});
+
+async function restart(account = id) {
+  await cleanupAsync();
+  unsubscribe();
+  stream.setPentacleAuthToken(null);
+  mockStore = new Store(storage.io);
+  connect(account);
+  await open();
+}
+async function refresh() {
+  await act(async () => { jest.advanceTimersByTime(15_000); });
+}
+
+test('legacy discovery still submits the exact lead-bound V1 frame and never probes V2 reads', async () => {
+  show = wire.show;
+  await open();
+  send('Legacy text');
+  await waitFor(() => expect(screen.getByText('Pending')).toBeTruthy());
+  expect(frames(legacy)).toEqual([{ type: legacy, thread_id, request_id: expect.any(String),
+    input: 'Legacy text', expected_lead: wire.show.append_target }]);
+  expect(frames(pending)).toEqual([]);
+  expect(frames(append)).toEqual([]);
+});
+
+test('a missing append replays the exact persisted frame after backoff, preserving a newer draft', async () => {
+  receipt = undefined;
+  await open();
+  send('Original');
+  await waitFor(() => expect(frames(append)).toHaveLength(1));
+  const original = frames(append)[0];
+  receipt = { type: append + '.ok', thread_id, dispatch_id: 'one', state: 'saved' };
+  await restart();
+  await waitFor(() => expect(frames(status)).toHaveLength(1));
+  expect(frames(append)).toHaveLength(0);
+  fireEvent.changeText(composer(), 'Keep this');
+  await refresh();
+  await waitFor(() => expect(frames(append)).toEqual([original]));
+  expect(composer().props.value).toBe('Keep this');
+  await refresh();
+  expect(frames(append)).toHaveLength(1);
+  expect(frames(legacy)).toHaveLength(0);
+});
+
+test.each(['rev', 'different'])('missing Closed reply checks the exact decision against revision %s', async revision => {
+  show = finished('rev');
+  receipt = undefined;
+  await open();
+  fireEvent.press(screen.getByLabelText('Start a new thread'));
+  send('One opening only');
+  await waitFor(() => expect(frames(append)).toHaveLength(1));
+  const original = frames(append)[0];
+  show = finished(revision);
+  receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved', destination_thread_id: 'dest' };
+  await restart();
+  await waitFor(() => expect(frames(status)).toHaveLength(1));
+  await refresh();
+  expect(frames(append)).toEqual(revision === 'rev' ? [original] : []);
+  expect(frames(start)).toHaveLength(0);
+});
+
+test('lost receipt across restart uses only fresh status reads even after rollback and unknown', async () => {
+  receipt = undefined;
+  await open();
+  send('Keep this exact\n  original');
+  await waitFor(() => expect(frames(append)).toHaveLength(1));
+  const original = frames(append)[0];
+  expect(screen.getByText('Sending')).toBeTruthy();
+  show = { ...wire.show, pending_protocol: 'composite_v2' };
+  await restart();
+  await waitFor(() => expect(frames(status)).toHaveLength(1));
+  const first = frames(status)[0];
+  expect(first).toEqual({ type: status, thread_id, request_id: expect.any(String), original_request_id: original.request_id });
+  expect(first.request_id).not.toBe(original.request_id);
+  expect(mockStore.snapshot().threadIntents[0].intent).toMatchObject({ input: original.input, requestId: original.request_id });
+  expect(screen.queryByText('Retry')).toBeNull();
+  expect(screen.getByText('Sending')).toBeTruthy();
+  lookup = { state: 'saved', dispatch_id: 'route' };
+  fireEvent.press(screen.getByLabelText(/Check delivery status for message/));
+  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  expect(frames(status)[1].request_id).not.toBe(first.request_id);
+  expect(frames(append)).toEqual([]);
+  expect(frames(legacy)).toEqual([]);
+  expect(frames('thread_ledger.thread.append.status')).toEqual([]);
+});
+
+test.each(['answered', 'dropped'])('the %s status wins over a late save and an old pending page', async (state) => {
+  receipt = undefined;
+  await open();
+  send('A single message');
+  await waitFor(() => expect(frames(append)).toHaveLength(1));
+  const { request_id } = frames(append)[0];
+  lookup = { state, dispatch_id: 'route' };
+  fireEvent.press(screen.getByLabelText(/Check delivery status for message/));
+  await waitFor(() => expect(screen.getByText('Sent')).toBeTruthy());
+  await act(async () => { socket.message({ type: append + '.ok', thread_id, request_id, state: 'saved', dispatch_id: 'route' }); });
+  page = () => ({ pending: [{ thread_id, request_id, state: 'saved', dispatch_id: 'route' }], next_key: null });
+  await refresh();
+  expect(mockStore.snapshot().threadIntents[0].state).toBe(state);
+  expect(screen.queryByText('Working')).toBeNull();
+  expect(screen.getAllByText('Sent')).toHaveLength(1);
+  expect(screen.queryByText('Retry')).toBeNull();
+  await restart();
+  expect(screen.getByText('Sent')).toBeTruthy();
+  expect(screen.queryByText('Working')).toBeNull();
+  expect(frames(append)).toHaveLength(0);
+});
+
+test('a failed local claim can only retry explicitly with the same ID and unchanged body', async () => {
+  await open();
+  jest.spyOn(mockStore, 'beginThreadDispatch').mockRejectedValueOnce(new Error('local storage failed'));
+  send('Not yet submitted');
+  await waitFor(() => expect(screen.getByText('Failed')).toBeTruthy());
+  const [entry] = mockStore.snapshot().threadIntents;
+  expect(frames(append)).toHaveLength(0);
+  await restart();
+  expect(frames(status)).toHaveLength(0);
+  expect(frames(append)).toHaveLength(0);
+  fireEvent.press(screen.getByLabelText(/Retry message/));
+  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  expect(frames(append)).toEqual([{ type: append, thread_id, input: 'Not yet submitted', request_id: entry.intent.requestId }]);
+  expect(mockStore.snapshot().threadIntents).toHaveLength(1);
+  expect(screen.queryByText('Retry')).toBeNull();
+});
+
+test('a closed refusal racing a newer draft preserves both originals on restart and never replays', async () => {
+  receipt = undefined;
+  await open();
+  send('Original\n  kept');
+  await waitFor(() => expect(frames(append)).toHaveLength(1));
+  const { request_id } = frames(append)[0];
+  fireEvent.changeText(composer(), 'Newer draft');
+  await act(async () => { socket.message({ type: append + '.error', request_id, error_code: 'thread_transition_invalid' }); });
+  await waitFor(() => expect(screen.getAllByText('Draft')).toHaveLength(2));
+  expect(composer().props.value).toBe('Newer draft');
+  show = { ...capable, append_protocol: undefined, state: 'finished' };
+  await restart();
+  expect(composer().props.value).toBe('Newer draft');
+  expect(screen.getByText('Original\n  kept', { exact: false })).toBeTruthy();
+  expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_transition_invalid',
+    intent: { requestId: request_id, input: 'Original\n  kept' } });
+  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(true);
+  expect(frames(status)).toHaveLength(0);
+  expect(frames(append)).toHaveLength(0);
+});
+
+test.each(['thread_transition_invalid', 'thread_public_append_unauthorized'])('definitive %s restores the exact draft, and only explicit V2 send may consume it', async (error_code) => {
+  receipt = { type: append + '.error', error_code };
+  await open();
+  send('My unsent text');
+  await waitFor(() => expect(screen.getByText('Draft')).toBeTruthy());
+  const { request_id } = frames(append)[0];
+  expect(composer().props.value).toBe('My unsent text');
+  show = wire.show;
+  await restart();
+  expect(composer().props.value).toBe('My unsent text');
+  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(true);
+  expect(frames(legacy)).toHaveLength(0);
+  show = capable;
+  receipt = { type: append + '.ok', thread_id, state: 'saved', dispatch_id: 'route' };
+  await restart();
+  expect(frames(append)).toHaveLength(0);
+  fireEvent.press(screen.getByLabelText('Send message'));
+  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  expect(frames(append)).toEqual([{ type: append, request_id, thread_id, input: 'My unsent text' }]);
+  expect(mockStore.snapshot().threadIntents).toHaveLength(1);
+});
+
+test('account replacement cannot import another account’s draft, request or late receipt', async () => {
+  receipt = undefined;
+  await open();
+  send('Only on the original account');
+  await waitFor(() => expect(frames(append)).toHaveLength(1));
+  const old = socket;
+  const { request_id } = frames(append)[0];
+  fireEvent.changeText(composer(), 'Private draft');
+  await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Private draft'));
+  await restart('123e4567-e89b-12d3-a456-426614174001');
+  await act(async () => { old.message({ type: append + '.ok', request_id, thread_id, state: 'saved', dispatch_id: 'route' }); });
+  expect(mockStore.snapshot().threadIntents).toHaveLength(0);
+  expect(composer().props.value).toBe('');
+  expect(screen.queryByText('Working')).toBeNull();
+  expect(frames(status)).toHaveLength(0);
+  await restart();
+  expect(composer().props.value).toBe('Private draft');
+  expect(frames(status)[0]).toMatchObject({ original_request_id: request_id });
+  expect(screen.getByText('Sending')).toBeTruthy();
+});
+
+test.each([
+  { error_code: 'internal_error' },
+  { error_code: 'thread_transition_invalid', thread_id: 'another-thread' },
+  { error_code: 'thread_public_append_request_conflict' },
+])('an ambiguous or mismatched error stays lookup-only after handoff (%j)', async failure => {
+  receipt = { type: append + '.error', ...failure };
+  await open();
+  send('Unresolved message');
+  await waitFor(() => expect(screen.getByText('Delivery unresolved')).toBeTruthy());
+  expect(screen.getByText('Sending')).toBeTruthy();
+  expect(screen.queryByText('Retry')).toBeNull();
+  expect(composer().props.value).toBe('');
+  const { request_id } = frames(append)[0];
+  await restart();
+  expect(frames(status)[0]).toMatchObject({ original_request_id: request_id });
+  expect(frames(append)).toHaveLength(0);
+});
+
+test('a complete pending scan confirms a lost receipt and history renders the original exactly once', async () => {
+  receipt = undefined;
+  await open();
+  send('From this device');
+  await waitFor(() => expect(frames(append)).toHaveLength(1));
+  const { request_id } = frames(append)[0];
+  page = () => ({ pending: [{ request_id, thread_id, state: 'saved', dispatch_id: 'confirmed' }], next_key: null });
+  const row = { ...wire.timeline.entries[1], request_id, text: 'From this device' };
+  timeline = { ...wire.timeline, entries: [row], next_key: [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream] };
+  await restart();
+  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  expect(screen.getAllByText('From this device')).toHaveLength(1);
+  expect(screen.getByText('Sent')).toBeTruthy();
+  expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ state: 'saved', dispatchId: 'confirmed' });
+  expect(frames(append)).toHaveLength(0);
+  page = () => ({ pending: [], next_key: null });
+  lookup = { state: 'answered', dispatch_id: 'confirmed' };
+  await refresh();
+  await waitFor(() => expect(screen.queryByText('Working')).toBeNull());
+  expect(screen.getByText('Sent')).toBeTruthy();
+});
+
+test('replacing a history cursor keeps the draft and shows a pending message once', async () => {
+  timeline = wire.timeline;
+  await open();
+  send('Pending during paging');
+  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  const { request_id } = frames(append)[0];
+  page = () => ({ pending: [{ request_id, thread_id, state: 'saved', dispatch_id: 'route' }], next_key: null });
+  fireEvent.changeText(composer(), 'Next draft');
+  await act(async () => { jest.advanceTimersByTime(14_000); });
+  const load = async () => {
+    timeline = undefined; // Hold the older page on the socket until after refresh.
+    fireEvent.press(screen.getByText('Load earlier messages'));
+    await screen.findByText('Loading earlier messages');
+    return frames('thread_ledger.timeline').at(-1)!;
+  };
+  const stale = await load();
+  expect(stale.after_key).toEqual(wire.timeline.next_key);
+  const row = { ...wire.timeline.entries[1], request_id, text: 'Pending during paging' };
+  const cursor = [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream];
+  timeline = { ...wire.timeline, entries: [row], next_key: cursor };
+  await act(async () => { jest.advanceTimersByTime(1_000); });
+  const latest = await load();
+  expect(latest.after_key).toEqual(cursor);
+  const deliver = (request: Record<string, unknown>, entries: unknown[]) => act(async () => {
+    socket.message({ ...wire.timeline, request_id: request.request_id, entries, next_key: null });
+  });
+  await deliver(stale, [{ ...wire.timeline.entries[1], text: 'Stale page' }]);
+  expect(screen.getByText('Loading earlier messages')).toBeTruthy();
+  await deliver(latest, []);
+  expect(screen.queryByText(/earlier messages/)).toBeNull();
+  expect(screen.queryByText('Stale page')).toBeNull();
+  expect(screen.getAllByText('Pending during paging')).toHaveLength(1);
+  expect(screen.getByText('Working')).toBeTruthy();
+  expect(composer().props.value).toBe('Next draft');
+  expect(frames(append)).toHaveLength(1);
+});
+
+test('a bounded cold scan continues across refreshes, rejects corrupt pages and never revives resolved work', async () => {
+  const item = (key: number) => ({ thread_id, request_id: 'r-' + key, dispatch_id: 'd-' + key, state: 'saved' });
+  page = (after = 0) => ({ pending: [item(after)], next_key: after === 4 ? null : after + 1 });
+  await open();
+  await waitFor(() => expect(screen.getAllByText('Working')).toHaveLength(4));
+  expect(frames(pending)).toHaveLength(4);
+  await refresh();
+  expect(frames(pending)[4]).toMatchObject({ after_key: 4 });
+  expect(screen.getAllByText('Working')).toHaveLength(5);
+  page = (after) => ({ pending: [item(0)], next_key: after ? null : 2 });
+  await refresh();
+  expect(screen.getAllByText('Working')).toHaveLength(5);
+  page = () => ({ pending: [], next_key: null });
+  await refresh();
+  expect(screen.queryByText('Working')).toBeNull();
+  page = () => ({ pending: [item(0)], next_key: null });
+  await refresh();
+  expect(screen.queryByText('Working')).toBeNull();
+  expect(screen.getAllByText('Sent')).toHaveLength(5);
+});
+
+test('a prepared V1 receipt stays on the legacy status route after enabling V2', async () => {
+  show = wire.show;
+  await open();
+  send('Pre-upgrade');
+  await waitFor(() => expect(screen.getByText('Pending')).toBeTruthy());
+  const { request_id } = frames(legacy)[0];
+  show = capable;
+  await restart();
+  expect(frames('thread_ledger.thread.append.status')[0]).toMatchObject({ original_request_id: request_id });
+  expect(frames(status)).toHaveLength(0);
+  expect(frames(append)).toHaveLength(0);
+});
+
+test('switching account while mounted clears local text and remote work before the next snapshot', async () => {
+  page = () => ({ pending: [{ thread_id, request_id: 'other', dispatch_id: 'remote', state: 'saved' }], next_key: null });
+  await open();
+  expect(screen.getByText('Working')).toBeTruthy();
+  fireEvent.changeText(composer(), 'Draft for A');
+  await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Draft for A'));
+  await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+  expect(screen.queryByLabelText('Message Existing')).toBeNull();
+  expect(screen.queryByText('Working')).toBeNull();
+  page = () => ({ pending: [], next_key: null });
+  await act(async () => { welcome(); });
+  await waitFor(() => expect(composer().props.editable).toBe(true));
+  expect(composer().props.value).toBe('');
+  expect(screen.queryByText('Working')).toBeNull();
+  expect(frames(append)).toHaveLength(0);
+});
+
+test.each([false, true])('a cold backlog rotates status reads and paces missing frames with writes enabled %s', async enabled => {
+  if (!enabled) show = { ...wire.show, pending_protocol: 'composite_v2' };
+  await stream.synchronizeOutbox();
+  for (let i = 0; i < 10; i++) {
+    const intent = { threadId: thread_id, requestId: 'out-' + i, input: 'Question ' + i, protocol: 'composite_v2' as const };
+    await mockStore.prepareThreadIntent(intent);
+    await mockStore.beginThreadDispatch(intent.requestId, thread_id);
+  }
+  await open();
+  await waitFor(() => expect(frames(status)).toHaveLength(8));
+  await refresh();
+  expect(new Set(frames(status).map((frame) => frame.original_request_id)).size).toBe(10);
+  expect(frames(append)).toHaveLength(enabled ? 1 : 0);
+  if (enabled) expect(frames(append)[0]).toMatchObject({request_id: 'out-0', input: 'Question 0'});
+  expect(frames(legacy)).toHaveLength(0);
+});
+
+test('a saved dispatch cannot be reset to unknown or replaced by an unrelated dispatch', async () => {
+  await open();
+  send('Working until resolved');
+  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  for (const response of [{ state: 'unknown' }, { state: 'answered', dispatch_id: 'wrong' }]) {
+    lookup = response;
+    await refresh();
+    expect(screen.getByText('Working')).toBeTruthy();
+    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ state: 'saved', dispatchId: 'route' });
+  }
+  lookup = { state: 'dropped', dispatch_id: 'route' };
+  await refresh();
+  expect(screen.queryByText('Working')).toBeNull();
+  expect(screen.getByText('Sent')).toBeTruthy();
+  expect(screen.queryByText('Retry')).toBeNull();
+  expect(frames(append)).toHaveLength(1);
+});
+
+test('an account switch during the durable claim proves no socket submission and leaves explicit same-ID Retry', async () => {
+  await open();
+  const write = storage.io.write;
+  let release!: () => void;
+  const barrier = new Promise<void>((resolve) => { release = resolve; });
+  let blocked = false;
+  storage.io.write = async (path, contents) => {
+    if (!blocked && JSON.parse(contents).transportStarted === true) {
+      blocked = true;
+      await barrier;
+    }
+    await write(path, contents);
+  };
+  send('Before handoff');
+  await waitFor(() => expect(blocked).toBe(true));
+  const original = mockStore.snapshot().threadIntents[0].intent.requestId;
+  const previous = socket;
+  await act(async () => {
+    stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174003'));
+    welcome();
+    release();
+  });
+  expect(previous.sent.some((frame) => frame.type === append)).toBe(false);
+  expect(frames(append)).toHaveLength(0);
+  await restart();
+  expect(frames(status)).toHaveLength(0);
+  fireEvent.press(screen.getByLabelText(/Retry message/));
+  await waitFor(() => expect(frames(append)[0]).toMatchObject({ request_id: original, input: 'Before handoff' }));
+});
+
+test('after an ambiguous error a pending read confirms the original and clears the stale failure notice', async () => {
+  receipt = { type: append + '.error', error_code: 'internal_error' };
+  await open();
+  send('Read after uncertainty');
+  await waitFor(() => expect(screen.getByText('Delivery unresolved')).toBeTruthy());
+  const { request_id } = frames(append)[0];
+  page = () => ({ pending: [{ thread_id, request_id, state: 'saved', dispatch_id: 'confirmed' }], next_key: null });
+  await refresh();
+  expect(screen.getByText('Working')).toBeTruthy();
+  expect(screen.queryByText('Delivery unresolved')).toBeNull();
+  expect(frames(append)).toHaveLength(1);
+});
+
+test('rapid independent sends keep their own receipt and match a cold second-device timeline', async () => {
+  receipt = undefined;
+  await open();
+  send('First');
+  await waitFor(() => expect(frames(append)).toHaveLength(1));
+  send('Second');
+  await waitFor(() => expect(frames(append)).toHaveLength(2));
+  const [first, second] = frames(append);
+  expect(first.request_id).not.toBe(second.request_id);
+  await act(async () => {
+    socket.message({ type: append + '.ok', request_id: second.request_id, thread_id, state: 'answered', dispatch_id: 'second' });
+    socket.message({ type: append + '.ok', request_id: first.request_id, thread_id, state: 'saved', dispatch_id: 'first' });
+  });
+  expect(screen.getAllByText(/^Working/)).toHaveLength(1);
+  expect(mockStore.snapshot().threadIntents.map((entry) => entry.state)).toEqual(['saved', 'answered']);
+  storage = disk();
+  const row = { ...wire.timeline.entries[1], request_id: first.request_id, text: 'First' };
+  timeline = { ...wire.timeline, entries: [row], next_key: [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream] };
+  page = () => ({ pending: [{ thread_id, request_id: first.request_id, dispatch_id: 'first', state: 'saved' }], next_key: null });
+  await restart('123e4567-e89b-12d3-a456-426614174004');
+  expect(screen.getAllByText('First')).toHaveLength(1);
+  expect(screen.getByText('Sent')).toBeTruthy();
+  expect(screen.getByText('Working')).toBeTruthy();
+  expect(mockStore.snapshot().threadIntents).toHaveLength(0);
+  expect(frames(append)).toHaveLength(0);
+});
+
+test('a local V2 draft is labeled and remains editable after restart without starting an append', async () => {
+  await open();
+  fireEvent.changeText(composer(), 'Still drafting');
+  await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Still drafting'));
+  expect(screen.getByText('Draft')).toBeTruthy();
+  expect(frames(append)).toHaveLength(0);
+  await restart();
+  expect(screen.getByText('Draft')).toBeTruthy();
+  expect(composer().props.value).toBe('Still drafting');
+  expect(frames(append)).toHaveLength(0);
+  fireEvent.press(screen.getByLabelText('Send message'));
+  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  expect(screen.queryByText('Draft')).toBeNull();
+});
+
+const deferred = { ...capable, state: 'parked', return: { return_id: 12, due_at: '2099-01-01T00:00:00Z' } };
+
+test('Deferred without a lead sends once, stays Working while Active and returns to Deferred after the answer', async () => {
+  show = deferred;
+  await open();
+  send('Quick question');
+  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  const [entry] = mockStore.snapshot().threadIntents;
+  const request_id = entry.intent.requestId;
+  expect(frames(append)).toEqual([{ type: append, request_id, thread_id, input: 'Quick question' }]);
+
+  show = capable;
+  lookup = { state: 'saved', dispatch_id: 'route' };
+  page = () => ({ pending: [{ thread_id, request_id, ...lookup }], next_key: null });
+  await refresh();
+  expect(screen.getByText('Working')).toBeTruthy();
+
+  show = deferred;
+  lookup = { state: 'answered', dispatch_id: 'route' };
+  page = () => ({ pending: [], next_key: null });
+  await refresh();
+  expect(screen.queryByText('Working')).toBeNull();
+  expect(screen.getByText('Sent')).toBeTruthy();
+  expect(mockStore.snapshot().threadIntents).toEqual([expect.objectContaining({ state: 'answered', intent: entry.intent })]);
+  expect(frames('thread_ledger.thread.show')).toHaveLength(3);
+  expect(frames(status).map((frame) => frame.original_request_id)).toEqual([request_id, request_id]);
+  await act(async () => { fireEvent.changeText(composer(), 'Another draft'); });
+  expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Another draft');
+  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(false);
+  expect(frames(append)).toHaveLength(1);
+  expect(frames(legacy)).toHaveLength(0);
+});
+
+test.each([
+  ['Deferred with reads only', { ...deferred, append_protocol: undefined }],
+  ['legacy parked with a lead', { ...wire.show, state: 'parked' }],
+  ['Closed with an invalid write advertisement', { ...capable, state: 'finished' }],
+] as const)('%s keeps the draft and disallows both sends', async (_, detail) => {
+  show = detail;
+  await open();
+  fireEvent.changeText(composer(), 'Keep this draft');
+  const button = screen.getByLabelText('Send message');
+  expect(button.props.accessibilityState.disabled).toBe(true);
+  fireEvent.press(button);
+  await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Keep this draft'));
+  if (detail.pending_protocol) expect(frames(pending)).toHaveLength(1);
+  expect(frames(append)).toHaveLength(0);
+  expect(frames(legacy)).toHaveLength(0);
+});
+
+test('a stale Deferred show cannot authorize a send once the fresh show only permits reads', async () => {
+  show = deferred;
+  await open();
+  fireEvent.changeText(composer(), 'Keep after refresh');
+  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(false);
+  show = { ...deferred, append_protocol: undefined };
+  await refresh();
+  const button = screen.getByLabelText('Send message');
+  expect(button.props.accessibilityState.disabled).toBe(true);
+  fireEvent.press(button);
+  expect(composer().props.value).toBe('Keep after refresh');
+  expect(frames(pending)).toHaveLength(2);
+  expect(frames(append)).toHaveLength(0);
+  expect(frames(legacy)).toHaveLength(0);
+});
+
+async function startWithMissingReply(text: string) {
+  list = { ...wire.list, threads: [], start_protocol: 'composite_v2' };
+  render(<ThreadsScreen />);
+  fireEvent.press(await screen.findByLabelText('New thread'));
+  fireEvent.changeText(await screen.findByLabelText('First message'), text);
+  fireEvent.press(screen.getByLabelText('Send first message'));
+  await waitFor(() => expect(frames(start)).toHaveLength(1));
+  return frames(start)[0];
+}
+
+test('a missing first message reuses the original ID on a writable restart', async () => {
+  const first = await startWithMissingReply('Original opening');
+  await cleanupAsync();
+  missingStart = true;
+  unsubscribe();
+  stream.setPentacleAuthToken(null);
+  mockStore = new Store(storage.io);
+  connect();
+  render(<ThreadsScreen />);
+  await waitFor(() => expect(frames(startStatus)).toHaveLength(1));
+  expect(frames(start)).toHaveLength(0);
+  await act(async () => { jest.advanceTimersByTime(5000); });
+  await waitFor(() => expect(frames(start)).toEqual([first]));
+  await act(async () => { socket.message({ type: start + '.ok', request_id: first.request_id,
+    thread_id, dispatch_id: 'first', state: 'saved' }); });
+  await waitFor(() => expect(screen.getByLabelText('New thread')).toBeTruthy());
+});
+
+test('an interrupted opening never leaks across account changes', async () => {
+  const first = await startWithMissingReply('Account A only');
+  expect(mockStore.snapshot().entries).toHaveLength(0);
+  await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+  expect(screen.queryByLabelText('First message')).toBeNull();
+  await act(async () => { welcome(); });
+  await screen.findByLabelText('New thread');
+  expect(frames(startStatus)).toHaveLength(0);
+  expect(frames(start)).toHaveLength(0);
+  expect(screen.queryByText('Account A only')).toBeNull();
+  await act(async () => { stream.setPentacleAuthToken(credential(id)); });
+  await act(async () => { welcome(); });
+  await waitFor(() => expect(frames(startStatus)).toHaveLength(1));
+  expect(frames(startStatus)[0].original_request_id).toBe(first.request_id);
+  expect(frames(start)).toHaveLength(0);
+});
+
+test('disabled first send keeps both drafts after restart and never schedules a lookup', async () => {
+  const first = await startWithMissingReply('Original public opening');
+  fireEvent.changeText(screen.getByLabelText('First message'), 'Newer draft');
+  await act(async () => { socket.message({ type: start + '.error', request_id: first.request_id,
+    error_code: 'thread_append_v2_disabled' }); });
+  await waitFor(() => expect(screen.getByText('Original public opening', {exact: false})).toBeTruthy());
+  await cleanupAsync();
+  unsubscribe();
+  stream.setPentacleAuthToken(null);
+  mockStore = new Store(storage.io);
+  connect();
+  render(<ThreadsScreen />);
+  await waitFor(() => expect(screen.getByLabelText('First message').props.value).toBe('Newer draft'));
+  expect(screen.getByText('Original public opening', {exact: false})).toBeTruthy();
+  expect(screen.queryByLabelText('Retry')).toBeNull();
+  expect(frames(startStatus)).toHaveLength(0);
+  expect(screen.getByLabelText('Resume').props.accessibilityState.disabled).toBe(true);
+  fireEvent.changeText(screen.getByLabelText('First message'), '');
+  fireEvent.press(screen.getByLabelText('Resume'));
+  await waitFor(() => expect(screen.getByLabelText('First message').props.value).toBe('Original public opening'));
+  expect(frames(start)).toHaveLength(0);
+});
+
+test('a remote pending row is retired when the same request becomes local', () => {
+  const { mergeRemoteTurns } = require('../src/services/threadTurnPresentation');
+  const remote = [{kind: 'remote', intent: {requestId: 'same'}, dispatchId: 'dispatch', working: true}];
+  expect(mergeRemoteTurns(remote, new Set(['same']), [], false)).toEqual([]);
+});
+
+test('identical opening retyping survives a delayed refusal and restart', async () => {
+  const first = await startWithMissingReply('Same opening');
+  await waitFor(() => expect(screen.getByLabelText('First message').props.value).toBe(''));
+  fireEvent.changeText(screen.getByLabelText('First message'), 'Same opening');
+  await act(async () => { socket.message({ type: start + '.error', request_id: first.request_id,
+    error_code: 'thread_append_v2_disabled' }); });
+  await waitFor(() => expect(screen.getByText('Same opening', {exact: false})).toBeTruthy());
+  expect(screen.getByLabelText('First message').props.value).toBe('Same opening');
+  await cleanupAsync();
+  unsubscribe(); stream.setPentacleAuthToken(null);
+  mockStore = new Store(storage.io); connect(); render(<ThreadsScreen />);
+  await waitFor(() => expect(screen.getByLabelText('First message').props.value).toBe('Same opening'));
+  expect(frames(start)).toHaveLength(0);
+});
+
+test('a linked opening names its source and recovers the original request after restart', async () => {
+  list = { ...wire.list, start_protocol: 'composite_v2' };
+  await open();
+  fireEvent.changeText(composer(), 'Keep the source draft');
+  fireEvent.press(await screen.findByLabelText('New linked thread'));
+  await screen.findByLabelText('Remove link');
+  fireEvent.changeText(await screen.findByLabelText('First message'), 'Linked work');
+  fireEvent.press(screen.getByLabelText('Send first message'));
+  await waitFor(() => expect(frames(start)).toHaveLength(1));
+  const first = frames(start)[0];
+  expect(first).toMatchObject({ input: 'Linked work', linked_from: thread_id });
+  expect(frames(append)).toHaveLength(0);
+  await cleanupAsync();
+  missingStart = true;
+  unsubscribe();
+  stream.setPentacleAuthToken(null);
+  mockStore = new Store(storage.io);
+  connect();
+  render(<ThreadsScreen />);
+  await waitFor(() => expect(frames(startStatus)[0]?.original_request_id).toBe(first.request_id));
+  await act(async () => { jest.advanceTimersByTime(5000); });
+  await waitFor(() => expect(frames(start)).toEqual([first]));
+  fireEvent.press(screen.getByText('Existing'));
+  await waitFor(() => expect(composer().props.value).toBe('Keep the source draft'));
+});
+
+test('Open source follows the visible source from current detail only', async () => {
+  const prior = list.threads[1];
+  show = { ...capable, linked_from: prior.thread_id };
+  await open();
+  fireEvent.press(await screen.findByLabelText('Open source'));
+  await waitFor(() => expect(frames('thread_ledger.thread.show').at(-1)?.thread_id).toBe(prior.thread_id));
+});
+
+test('a source outside the current list is never offered', async () => {
+  show = { ...capable, linked_from: 'thr-' + 'c'.repeat(32) };
+  await open();
+  expect(screen.queryByLabelText('Open source')).toBeNull();
+});
+
+test('removing a link keeps the first message and sends it without a source', async () => {
+  list = { ...wire.list, start_protocol: 'composite_v2' };
+  await open();
+  fireEvent.press(await screen.findByLabelText('New linked thread'));
+  await screen.findByText('Linked to Existing');
+  fireEvent.changeText(await screen.findByLabelText('First message'), 'Separate work');
+  fireEvent.press(screen.getByLabelText('Remove link'));
+  await waitFor(() => expect(screen.queryByLabelText('Remove link')).toBeNull());
+  expect(screen.getByLabelText('First message').props.value).toBe('Separate work');
+  fireEvent.press(screen.getByLabelText('Send first message'));
+  await waitFor(() => expect(frames(start)).toHaveLength(1));
+  expect(frames(start)[0]).toEqual({ type: start, request_id: expect.any(String), input: 'Separate work' });
+});
+
+test('linking cannot silently claim a different opening draft', async () => {
+  list = { ...wire.list, start_protocol: 'composite_v2' };
+  render(<ThreadsScreen />);
+  fireEvent.press(await screen.findByLabelText('New thread'));
+  fireEvent.changeText(await screen.findByLabelText('First message'), 'Leave this alone');
+  fireEvent.press(screen.getByText('Existing'));
+  fireEvent.press(await screen.findByLabelText('New linked thread'));
+  await screen.findByText('Check the new thread draft before linking.');
+  await back();
+  expect((await screen.findByLabelText('First message')).props.value).toBe('Leave this alone');
+  expect(screen.queryByLabelText('Remove link')).toBeNull();
+  expect(frames(start)).toHaveLength(0);
+});

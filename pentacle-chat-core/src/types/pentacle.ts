@@ -33,6 +33,8 @@ export interface PentacleSessionCapabilities {
   terminal?: boolean;
   assistant_composite_v1?: boolean;
   reply_metadata_v1?: boolean;
+  protected_home_v1?: boolean;
+  shared_home_history_v1?: boolean;
   [key: string]: boolean | undefined;
 }
 
@@ -109,6 +111,7 @@ export interface PentacleEvent {
   event_id?: string | null;
   message_id?: string | null;
   reply_to_message_id?: string | null;
+  reply_to_message_ids?: string[];
   reply_to_question_id?: string | null;
   lane_id?: string | null;
   publish_kind?: PentacleAssistantPublishKind | null;
@@ -496,6 +499,7 @@ export interface PentacleAgentQuestionPayload {
   state: 'open' | 'answered' | 'expired' | string;
   answer: Record<string, unknown> | null;
   snoozed_until?: string | null;
+  assistant_home?: true;
   // Unvalidated as delivered; read it with `parseQuestionCard`.
   card?: unknown;
 }
@@ -966,6 +970,8 @@ export interface WorkLane extends WorkLaneAggregates {
   updated_at: string;
   first_admitted_at: string | null;
   done_at: string | null;
+  accountable_thread_id?: string;
+  executor?: { stream_id: string; generation: string } | null;
   lead: WorkLaneLead | null;
   visible_chat: WorkLaneVisibleChat;
   last_update: { update_id: string; kind: WorkLaneUpdateKind; event_id: number; ts: string } | null;

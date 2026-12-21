@@ -58,7 +58,7 @@ no shared edit to register. A route sets its own presentation (e.g. the Question
 
 | Route | File (owner) | Params | Behaviour |
 | --- | --- | --- | --- |
-| `/(tabs)/assistant` | `app/(tabs)/assistant.tsx` (P3) | none | Home tab; initial route of the tab navigator. |
+| `/(tabs)/assistant` | `app/(tabs)/assistant.tsx` (P3) | `homeMessageId?: string`, `homeHistorySource?: string`, `homeHistoryAnchor?: string` | Home tab and initial route. An authorized historical link can open its original assistant message or seek to a verified ledger anchor. |
 | `/(tabs)/personal` | `app/(tabs)/personal.tsx` (P5; P3 may ship a placeholder only if P5 has not landed) | none | Personal tab. |
 | `/pentacle/questions` | `app/pentacle/questions.tsx` (P4) | `notificationId?: string` | Full-screen overlay over the current screen. Opens on the first page of that notification when it is still pending, otherwise on page 1. Closing returns with `router.back()`. |
 | `/pentacle/personal/lists` | `app/pentacle/personal/lists.tsx` (P5) | none | Lists index; back chevron returns to Personal. |
@@ -66,6 +66,28 @@ no shared edit to register. A route sets its own presentation (e.g. the Question
 | `/pentacle/personal/calendar` | `app/pentacle/personal/calendar.tsx` (P5) | `date?: string` (`YYYY-MM-DD`, local day; default today) | Month grid with that day selected. |
 | `/pentacle/lanes` | `app/pentacle/lanes.tsx` (integration owner) | none | The daemon's open work lanes (§ Work lanes). Closing returns with `router.back()`. |
 | `/pentacle/session/[streamId]` | existing | unchanged | Opening a session from any new surface goes through `performChatOpenNavigation(streamId, router)` (`src/services/chatOpenNavigation.ts`); never push the href directly. |
+| `/pentacle/thread/[threadId]` | `app/pentacle/thread/[threadId].tsx` | `threadId: string` with optional `messageId: string` or `ledgerAnchor: string` | Resolves the original authorized source before opening the assistant or the ordinary Threads panel. |
+
+## Protected home
+
+The primary assistant session advertises `protected_home_v1` independently of
+`thread_home_v2`. Mobile echoes each offered capability when sending through
+the existing composer and keeps the logical message ID through retry. A
+capability change invalidates the Threads list and selected read before fetching
+again. A historical thread link resolves under the current authenticated
+operator scope before opening the assistant tab. Use `messageId` for a message
+in the assistant stream. For a ledger-only occurrence, pass `ledgerAnchor` as
+the JSON-encoded four-part ledger key. The route forwards the verified key as
+`homeHistoryAnchor`. If the original assistant message is unavailable, the
+earlier history reader starts at that ledger anchor and continues with its own
+cursor. Closing it returns to the same position in the assistant chat.
+
+Later presets still use the question service. On a verified home question,
+the custom discussion opens an editable draft in the assistant composer and
+leaves the original question pending. With `shared_home_history_v1` active,
+the shared Chat model preserves the original publication, responder and exact
+reply membership in assistant-stream order. The view can switch back using the
+existing assistant history and cursor.
 
 ## Selectors
 

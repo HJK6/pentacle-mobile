@@ -1,10 +1,12 @@
 import React, { useRef, useState } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
-import { QUESTION_SNOOZE_PRESETS, questionLaterMessage } from 'pentacle-chat-core';
+import { QUESTION_SNOOZE_PRESETS, questionLaterDraft, questionLaterMessage } from 'pentacle-chat-core';
 import { Fonts, Tokens } from '../../../constants/Colors';
 import { themedStyles } from '../../../constants/themes';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
-import { usePentacleStreamActions } from '../../services/pentacleStream';
+import { useRouter } from 'expo-router';
+import { usePentacleStreamActions, usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
+import { setDraft as setComposerDraft } from '../../services/composerDrafts';
 import { secretSaves, useSecretSaving } from './typed/secretEntry';
 
 export default function QuestionLaterAction({ questionId, title, accent, disabled, offerOwnTime = true }: {
@@ -19,6 +21,12 @@ export default function QuestionLaterAction({ questionId, title, accent, disable
   // A secret card's save in flight holds the question: no Later until it settles.
   const held = useSecretSaving(questionId);
   const [open, setOpen] = useState(false);
+  const router = useRouter();
+  const threadHome = usePentacleStreamSelectorWhen(open, (state) => state.sessions.some(
+    item => item.stream_id === ASSISTANT_STREAM_ID && item.capabilities?.thread_home_v2 === true));
+  const homeQuestion = usePentacleStreamSelectorWhen(open, (state) => state.sessions.some(
+    item => item.stream_id === ASSISTANT_STREAM_ID && item.capabilities?.protected_home_v1 === true)
+    && (state.notifications ?? []).some(item => item.question?.question_id === questionId && item.question.assistant_home === true));
   const [custom, setCustom] = useState(false);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
@@ -52,7 +60,18 @@ export default function QuestionLaterAction({ questionId, title, accent, disable
     setOpen(false);
   });
 
+  const openThreads = () => { close(); router.push('/(tabs)/threads'); };
+  const openHomeDiscussion = () => {
+    if (optimisticId.current) return;
+    const message = questionLaterDraft(questionId, draft);
+    setComposerDraft(ASSISTANT_STREAM_ID, previous => [previous, message].filter(Boolean).join('\n\n'));
+    setDraft('');
+    close();
+    router.push('/(tabs)/assistant');
+  };
+
   const sendLater = () => run(async () => {
+    if (threadHome) return;
     const message = questionLaterMessage(questionId, title, draft);
     if (optimisticId.current) {
       if (!await actions.retryOptimisticSend(optimisticId.current)) throw new Error('Message could not be sent.');
@@ -85,10 +104,11 @@ export default function QuestionLaterAction({ questionId, title, accent, disable
             {sent ? <Text accessibilityLiveRegion="polite" style={styles.copy}>Message sent</Text>
               : custom ? <>
                 <TextInput accessibilityLabel="When should this question return?" placeholder="When should this question return?"
-                  multiline value={draft} onChangeText={setDraft} editable={!busy && !optimisticId.current}
+                  multiline value={draft} onChangeText={setDraft} editable={!threadHome && !busy && !optimisticId.current}
                   placeholderTextColor={Tokens.palette.muted} style={styles.input} />
-                <Pressable accessibilityRole="button" disabled={busy || !draft.trim()} onPress={() => { void sendLater(); }} style={styles.option}>
-                  <Text style={[styles.copy, { color: accent }]}>{error ? 'Retry' : 'Send to front desk'}</Text>
+                <Pressable accessibilityRole="button" disabled={busy || (!homeQuestion && !threadHome && !draft.trim())}
+                  onPress={homeQuestion ? openHomeDiscussion : threadHome ? openThreads : () => { void sendLater(); }} style={styles.option}>
+                  <Text style={[styles.copy, { color: accent }]}>{homeQuestion ? 'Open Assistant' : threadHome ? 'Open Threads' : error ? 'Retry' : 'Send to front desk'}</Text>
                 </Pressable>
               </> : <>
                 {QUESTION_SNOOZE_PRESETS.map(({ label, durationMs }) => (
@@ -96,8 +116,9 @@ export default function QuestionLaterAction({ questionId, title, accent, disable
                     <Text style={styles.copy}>{label}</Text>
                   </Pressable>
                 ))}
-                {offerOwnTime ? <Pressable accessibilityRole="button" disabled={busy} onPress={() => { setCustom(true); setError(''); }} style={styles.option}>
-                  <Text style={[styles.copy, { color: accent }]}>Something else</Text>
+                {offerOwnTime ? <Pressable accessibilityRole="button" disabled={busy}
+                  onPress={homeQuestion ? openHomeDiscussion : threadHome ? openThreads : () => { setCustom(true); setError(''); }} style={styles.option}>
+                  <Text style={[styles.copy, { color: accent }]}>{homeQuestion ? 'Open Assistant' : threadHome ? 'Open Threads' : 'Something else'}</Text>
                 </Pressable> : null}
               </>}
             {error ? <Text accessibilityLiveRegion="polite" style={[styles.copy, { color: Tokens.palette.yellow }]}>{error}</Text> : null}

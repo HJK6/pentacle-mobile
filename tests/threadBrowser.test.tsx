@@ -147,12 +147,17 @@ test('keyboard show raises the composer while keeping input and send available',
   const { Keyboard, Platform, StyleSheet } = require('react-native');
   const callbacks: Record<string, (event: any) => void> = {};
   const spy = jest.spyOn(Keyboard, 'addListener').mockImplementation((...args: unknown[]) => { const [name, listener] = args as [string, (event: any) => void]; callbacks[name] = listener; return { remove: jest.fn() }; });
-  const view = render(<ThreadBrowser threads={threads} selectedThreadId="thread-a" drafts={{ 'thread-a': 'Ready to send' }} onDraftChange={jest.fn()} onSend={jest.fn()} sendEnabled />);
+  const select = jest.fn(), send = jest.fn();
+  const view = render(<ThreadBrowser threads={threads} selectedThreadId="thread-a" onSelectThread={select} drafts={{ 'thread-a': 'Ready to send' }} onDraftChange={jest.fn()} onSend={send} sendEnabled />);
   const eventName = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
   require('@testing-library/react-native').act(() => callbacks[eventName]({ endCoordinates: { height: 300 } }));
   expect(StyleSheet.flatten(screen.getByTestId('composer-wrap').props.style).bottom).toBe(300);
   expect(screen.getByLabelText('Message input').props.editable).toBe(true);
   expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(false);
+  fireEvent.press(screen.getByLabelText('Back to threads'));
+  expect(select).toHaveBeenCalledTimes(1);
+  expect(select).toHaveBeenCalledWith(null);
+  expect(send).not.toHaveBeenCalled();
   view.unmount(); spy.mockRestore();
 });
 
@@ -235,4 +240,15 @@ test('text-only threads send the exact controlled value once and leave subsequen
   expect(screen.getByTestId('composer-input').props.value).toBe('next');
   expect(screen.getByTestId('composer-send-button')).toBeDisabled();
   expect(onSend).toHaveBeenCalledTimes(1);
+});
+
+test('textless remote pending matches only a loaded authoritative input', () => {
+  const input = { ...sourceRow('remote-input', 'direct_message', 'direct_message', 'Remote input', true, false), request_id: 'remote' };
+  const reply = { ...sourceRow('remote-reply', 'direct_reply', 'direct_reply', 'Remote reply', true, false), request_id: 'remote' };
+  const remote = { kind: 'remote' as const, intent: { requestId: 'remote' }, dispatchId: 'dispatch', working: true };
+  const view = render(<ThreadBrowser threads={[{ ...threads[0], pages: [page([reply])] }]} selectedThreadId="thread-a" intents={[remote]} />);
+  expect(rendered('Remote reply').replyToInputId).toBeUndefined();
+  view.rerender(<ThreadBrowser threads={[{ ...threads[0], pages: [page([reply, input])] }]} selectedThreadId="thread-a" intents={[remote]} />);
+  expect(rendered('Remote reply').replyToInputId).toBe(rendered('Remote input').id);
+  expect(screen.getAllByText('Remote input')).toHaveLength(1);
 });

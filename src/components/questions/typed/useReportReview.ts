@@ -54,13 +54,22 @@ export type ReportReview = NonNullable<ReturnType<typeof useReportReview>>;
 
 // A different batch staged on another client is a new operation, even if the
 // previous Submit response was lost and the counts happen to be the same.
-function sameDrafts(a: Review, b: Review) {
-  const drafts = (r: Review) => [
-    r.accepts.filter(x => !x.sent).map(x => x.section_id).sort(),
-    r.comments.flatMap(c => [c, ...c.replies]).filter(e => e.sent_revision === null)
-      .map(e => [e.comment_id, e.text]).sort(),
+function sameSubmitBatch(original: Review, current: Review) {
+  const entries = (review: Review) => review.comments.flatMap(comment => [comment, ...comment.replies]);
+  const drafts = (review: Review) => [
+    review.accepts.filter(accept => !accept.sent).map(accept => accept.section_id).sort(),
+    entries(review).filter(entry => entry.sent_revision === null).map(entry => [entry.comment_id, entry.text]).sort(),
   ];
-  return JSON.stringify(drafts(a)) === JSON.stringify(drafts(b));
+  if (JSON.stringify(drafts(original)) === JSON.stringify(drafts(current))) return true;
+
+  // After a lost final response, refreshed drafts can be empty because the
+  // same batch was saved. Replay its ID to retrieve the authoritative receipt.
+  if (original.left || current.left || current.unsent.accepts || current.unsent.entries) return false;
+  const accepted = new Set(current.accepts.filter(accept => accept.sent).map(accept => accept.section_id));
+  const submitted = new Map(entries(current).filter(entry => entry.sent_revision === current.revision)
+    .map(entry => [entry.comment_id, entry.text]));
+  return original.accepts.every(accept => accept.sent || accepted.has(accept.section_id))
+    && entries(original).every(entry => entry.sent_revision !== null || submitted.get(entry.comment_id) === entry.text);
 }
 
 // Both surfaces share one verified publication. An asset.update is also the notification
@@ -134,7 +143,7 @@ export function useReportReview(questionKey: string | undefined, ref: ReportRefe
   const report = state?.report;
   const v2 = state?.v2;
   const stale = !!v2 && v2.review.revision !== ref.revision;
-  const final = !!sent && sent.outcome !== 'partial';
+  const final = !!sent && sent.outcome !== 'partial' && sent.delivery_status !== 'pending';
   const ready = !stale && !final && !!report && connected && !state?.loading && !state?.error && !writing;
   const comments = state?.comments ?? [];
   const change = async (operation: (report: PentacleReport) => Promise<unknown>) => {
@@ -156,10 +165,11 @@ export function useReportReview(questionKey: string | undefined, ref: ReportRefe
   };
   const write = (changes: ReviewWrite[]) => change(async () => {
     if (!v2) throw new Error('Review unavailable.');
-    pending.current = null;
     for (const action of changes) {
       if (active.current !== key) break;
       await writeReview(ref, action);
+      pending.current = null;
+      if (sent?.delivery_status === 'pending') setSent(undefined);
     }
   });
   const run = async (operation: () => Promise<void>) => {
@@ -171,14 +181,16 @@ export function useReportReview(questionKey: string | undefined, ref: ReportRefe
   const submit = () => run(() => change(async () => {
     if (!v2 || !questionId) throw new Error('Review unavailable.');
     // A dropped response is ambiguous. Keep this operation's id across reconnects.
-    if (pending.current?.key !== key || !sameDrafts(pending.current.review, v2.review)) {
+    if (pending.current?.key !== key || (sent?.delivery_status !== 'pending' && !sameSubmitBatch(pending.current.review, v2.review))) {
       pending.current = { key, id: uuid.v4(), review: v2.review };
     }
     const receipt = await submitReview(ref, questionId, pending.current.id);
     if (active.current !== key) return;
-    pending.current = null;
+    if (receipt.delivery_status !== 'pending') pending.current = null;
     setSent(receipt);
-    if (receipt.outcome !== 'partial') setViewer(undefined);
+    if (receipt.outcome !== 'partial' && (!receipt.delivery_status || receipt.delivery_status === 'delivered')) {
+      setViewer(undefined);
+    }
   }));
   return {
     v2, authorName, legacy: !!state?.legacy, stale, failure, sent, submit, write, run,

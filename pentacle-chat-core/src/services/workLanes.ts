@@ -527,6 +527,19 @@ function normalizeVisibleChat(value: unknown): WorkLaneVisibleChat {
   };
 }
 
+function laneOwnership(raw: Record<string, unknown>) {
+  const owner = nonEmpty(raw.accountable_thread_id);
+  if (!owner || !/^thr-[0-9a-f]{32}$/.test(owner)) return {};
+  const executor = obj(raw.executor);
+  const stream = nonEmpty(executor?.stream_id);
+  const generation = nonEmpty(executor?.generation);
+  return {
+    accountable_thread_id: owner,
+    ...(raw.executor === null ? { executor: null }
+      : stream && generation ? { executor: { stream_id: stream, generation } } : {}),
+  };
+}
+
 function normalizeLane(value: unknown): WorkLane | null {
   const raw = obj(value);
   if (!raw || !str(raw.lane_id)) return null;
@@ -556,6 +569,7 @@ function normalizeLane(value: unknown): WorkLane | null {
     first_admitted_at: str(raw.first_admitted_at),
     done_at: str(raw.done_at),
     lead,
+    ...laneOwnership(raw),
     visible_chat: visibleChat,
     last_update: lastRaw && lastKind && str(lastRaw.update_id)
       ? {

@@ -6,8 +6,8 @@
 // confirmation is the emulator smoke in the spec's validation plan).
 
 import React from 'react';
-import { render } from '@testing-library/react-native';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { fireEvent, render } from '@testing-library/react-native';
+import { Platform, ScrollView, StyleSheet, View } from 'react-native';
 import { parseMarkdown } from 'pentacle-chat-core';
 
 import { deriveMdTableGrid, FormattedAssistantText } from '../app/pentacle/session/[streamId]';
@@ -195,4 +195,70 @@ test('native boundary preserves parsed table text, alignment and strong styling'
   expect(StyleSheet.flatten(view.getByText('Name').props.style).textAlign).toBe('left');
   expect(StyleSheet.flatten(view.getByText('42').props.style).textAlign).toBe('right');
   expect(StyleSheet.flatten(view.getByText('Ada').props.style).fontFamily).toBe('Rajdhani_700Bold');
+});
+
+function tableCellStyle(text: ReturnType<typeof render>['root']) {
+  let parent = text.parent;
+  while (parent && parent.type !== View) parent = parent.parent;
+  return StyleSheet.flatten(parent!.props.style);
+}
+
+function renderChatTable(label = 'Component') {
+  const text = [
+    `| ${label} | Details |`,
+    '| :--- | ---: |',
+    '| Panel | Sets the brightness and contrast of the display |',
+    '| Dial | Adjusts the volume |',
+  ].join('\n');
+  const view = render(<FormattedAssistantText text={text} />);
+  const scroll = view.UNSAFE_getAllByType(ScrollView).find(node => node.props.horizontal)!;
+  const cell = (row: number, column: number) => view.getByTestId(new RegExp(`-r${row}-c${column}$`));
+  const cellStyle = (row: number, column: number) => tableCellStyle(cell(row, column));
+  const rowWidths = (row: number) => [cellStyle(row, 0).width, cellStyle(row, 1).width];
+  const resize = (width: number) => fireEvent(scroll, 'layout', { nativeEvent: { layout: { width } } });
+  return { cell, cellStyle, rowWidths, resize, scroll };
+}
+
+test('chat table fills the inner viewport on resize with aligned header and body columns', () => {
+  const { rowWidths, resize, scroll } = renderChatTable();
+  for (const width of [404, 531, 360]) {
+    resize(width);
+    const header = rowWidths(0);
+    expect(header[0] + header[1]).toBeCloseTo(width);
+    expect(rowWidths(1)).toEqual(header);
+    expect(rowWidths(2)).toEqual(header);
+  }
+  expect(StyleSheet.flatten(scroll.props.contentContainerStyle)?.paddingRight ?? 0).toBe(0);
+});
+
+test.each([['Component', 80], ['LongUnbrokenColumnHeading', 254]] as const)(
+  'chat table fits the measured bold word %s even when it must scroll',
+  (label, naturalWidth) => {
+    const { cell, cellStyle, rowWidths, resize } = renderChatTable(label);
+    resize(300);
+    const header = cell(0, 0);
+    fireEvent(header, 'contentSize', {
+      nativeEvent: { contentIdentity: header.props.contentIdentity, height: 36, width: 67, naturalWidth },
+    });
+    const style = cellStyle(0, 0);
+    expect(style.width - 2 * style.paddingHorizontal - style.borderRightWidth).toBeGreaterThanOrEqual(naturalWidth);
+    expect(rowWidths(1)).toEqual(rowWidths(0));
+    expect(rowWidths(0)[0] + rowWidths(0)[1]).toBeGreaterThan(300);
+  },
+);
+
+test('Android uses text line measurements to fit a header wider than its estimate', () => {
+  const original = Platform.OS;
+  Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+  try {
+    const view = render(<FormattedAssistantText text={'| Component | Size |\n| --- | --- |\n| Top | 1 |'} />);
+    const header = view.getByText('Component');
+    fireEvent(header, 'textLayout', { nativeEvent: { lines: [
+      { text: 'Compone', width: 63 }, { text: 'nt', width: 17 },
+    ] } });
+    const style = tableCellStyle(header);
+    expect(style.width - 2 * style.paddingHorizontal - style.borderRightWidth).toBeGreaterThanOrEqual(80);
+  } finally {
+    Object.defineProperty(Platform, 'OS', { value: original, configurable: true });
+  }
 });

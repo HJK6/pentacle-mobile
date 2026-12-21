@@ -8,7 +8,7 @@ import { ChatSurface, ChatMessageRow, useChatScroll, transcriptSelectionRows, an
 import { useTranscriptExtendedSelection } from '../../hooks/useTranscriptExtendedSelection';
 import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline } from '../../services/threadLedger';
 import type { ThreadMessageView } from './ThreadBrowser';
-import type { ThreadIntentEntry } from '../../services/outboxStore';
+import type { ThreadTurn } from '../../services/threadTurnPresentation';
 
 type ThreadRow = PentacleTranscriptItem & {
   threadSourcePointer?: Readonly<Record<string, unknown>>;
@@ -18,14 +18,15 @@ type ThreadRow = PentacleTranscriptItem & {
 };
 
 /** Adapt thread records to the same chat UI without opening a session transport. */
-export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery,
+export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery, readOnly,
   draft, onDraftChange, onSend, canSend }: {
   draft: string;
   onDraftChange?: (text: string) => void;
   onSend?: (text: string, onConsumed?: () => void) => void;
   canSend: boolean;
+  readOnly?: boolean;
   messages: readonly ThreadMessageView[];
-  intents?: readonly ThreadIntentEntry[];
+  intents?: readonly ThreadTurn[];
   recovery?: React.ReactNode;
   pages?: readonly ThreadTimeline[];
   loadingEarlier?: boolean;
@@ -49,7 +50,11 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
     }) : messages;
     const presentInputs = new Set(timeline.filter((row) => row.kind === 'input' && row.requestId).map((row) => row.requestId));
     const retired = new Set(intents.flatMap((entry) => entry.intent.retryOf ? [entry.intent.retryOf] : []));
-    const local = intents.filter((entry) => entry.transportStarted && !entry.refusalCode && !retired.has(entry.intent.requestId) && (!entry.state || entry.state === 'admitted' || entry.state === 'delivered') && !presentInputs.has(entry.intent.requestId)).map((entry) => ({
+    const local = intents.filter((entry) => entry.kind === 'thread_intent')
+      .filter((entry) => entry.transportStarted && !entry.refusalCode && !retired.has(entry.intent.requestId)
+        && (entry.intent.protocol === 'composite_v2' || !entry.state || entry.state === 'admitted' || entry.state === 'delivered')
+        && !presentInputs.has(entry.intent.requestId))
+      .map((entry) => ({
       id: `local-thread-intent-${entry.intent.requestId}`, text: entry.intent.input, kind: 'input' as const,
       timestamp: Number.isFinite(new Date(entry.createdAt).getTime()) ? new Date(entry.createdAt).toISOString() : undefined,
       author: 'You', requestId: entry.intent.requestId, localIntent: true,
@@ -107,7 +112,7 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
       renderTranscriptFooter={nextKey !== null && onLoadEarlier
         ? <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={() => onLoadEarlier(nextKey)} />
         : null}
-      composer={{
+      composer={readOnly ? null : {
         host: chrome.title,
         draft: { value: draft, onChange: (text) => onDraftChange?.(text) },
         disabled: !onDraftChange,

@@ -32,7 +32,7 @@ test('shared v1 decoder verifies both correlation IDs and pinned dispatch', () =
 
 test('read requests name the selected thread and request batched overview', () => {
   expect(threadListRequest()).toEqual({ type: 'thread_ledger.thread.list', include_context: true, overview: true });
-  expect(threadShowRequest('thread-a')).toEqual({ type: 'thread_ledger.thread.show', thread_id: 'thread-a', include_context: true });
+  expect(threadShowRequest('thread-a')).toEqual({ type: 'thread_ledger.thread.show', thread_id: 'thread-a', include_context: true, append_protocol: 'composite_v2' });
   expect(threadTimelineRequest('thread-a', ['cursor'])).toEqual({ type: 'thread_ledger.timeline', thread: 'thread-a', full: true, after_key: ['cursor'] });
   expect(() => threadTimelineRequest('')).toThrow();
 });

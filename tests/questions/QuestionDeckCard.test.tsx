@@ -360,3 +360,41 @@ test('the embedded lane question adds no horizontal separators', () => {
   });
   expect(rules).toHaveLength(0);
 });
+
+test('switched Later keeps presets and opens Threads without posting question text', async () => {
+  mockState = baseState({ sessions: [session(SESSION_B, 'Review'), session('home:assistant', 'Home', {
+    session_kind: 'assistant_composite', capabilities: { thread_home_v2: true },
+  })], notifications: [snoozable('review', null)] });
+  mockActions.sendMessage = jest.fn();
+  mockActions.snoozePrompt = jest.fn();
+  render(<QuestionDeckCard />);
+  await press('question-later');
+  expect(screen.getByText('1 hour')).toBeTruthy();
+  expect(screen.queryByText('Something else')).toBeNull();
+  fireEvent.press(screen.getByText('Open Threads'));
+  expect(require('expo-router').useRouter().push).toHaveBeenCalledWith('/(tabs)/threads');
+  expect(mockActions.sendMessage).not.toHaveBeenCalled();
+  expect(mockActions.snoozePrompt).not.toHaveBeenCalled();
+});
+
+test('Later opens an editable assistant draft for a verified home question without resolving it', async () => {
+  const { setDraft, useComposerDraft } = require('../../src/services/composerDrafts');
+  const { Text } = require('react-native');
+  const record = snoozable('home', null);
+  setDraft('home:assistant', 'Existing draft');
+  const Draft = () => <Text testID="assistant-draft">{useComposerDraft('home:assistant')[0]}</Text>;
+  mockState = baseState({ sessions: [session(SESSION_B, 'Review'), session('home:assistant', 'Home', {
+    session_kind: 'assistant_composite', capabilities: { thread_home_v2: true, protected_home_v1: true },
+  })], notifications: [{ ...record, question: { ...record.question, assistant_home: true } }] });
+  mockActions.sendMessage = jest.fn();
+  mockActions.snoozePrompt = jest.fn();
+  render(<><QuestionDeckCard /><Draft /></>);
+  await press('question-later');
+  expect(screen.getByText('1 hour')).toBeTruthy();
+  fireEvent.press(screen.getByText('Open Assistant'));
+  expect(require('expo-router').useRouter().push).toHaveBeenCalledWith('/(tabs)/assistant');
+  expect(screen.getByTestId('assistant-draft')).toHaveTextContent(/^Existing draft\s+Discuss when to revisit question q-home\.$/);
+  expect(mockActions.sendMessage).not.toHaveBeenCalled();
+  expect(mockActions.snoozePrompt).not.toHaveBeenCalled();
+  act(() => setDraft('home:assistant', ''));
+});
