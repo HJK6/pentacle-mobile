@@ -175,3 +175,22 @@ test('pending pages cannot mix conversations, repeat IDs, or loop through old cu
     assert.equal(decodeThreadPending({...page,...patch}, read), null);
   }
 });
+
+test('opening consumption follows durable transition and precedes transport; failed writes do not consume', async () => {
+  let saved: ThreadOpening = { draft: 'exact' };
+  const events: string[] = [];
+  const service = createThreadOpening({ nextId: () => 'opening', online: () => true,
+    update: async change => { saved = change(saved); events.push('stored'); return saved; },
+    transport: async () => { events.push('transport'); throw Error('offline'); } });
+  await service.submit('exact', undefined, state => {
+    events.push('consumed');
+    assert.equal(state.draft, '');
+    assert.equal(state.pending?.request_id, 'opening');
+  });
+  assert.deepEqual(events.slice(0, 3), ['stored', 'consumed', 'transport']);
+  let consumed = false;
+  const failed = createThreadOpening({ nextId: () => 'other', online: () => true,
+    update: async () => { throw Error('disk'); }, transport: async () => { throw Error('unexpected transport'); } });
+  await assert.rejects(failed.submit('exact', undefined, () => { consumed = true; }));
+  assert.equal(consumed, false);
+});

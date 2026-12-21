@@ -16,10 +16,12 @@ jest.mock('../src/services/pentacleStream', () => ({
   usePentacleStreamSelectorWhen: () => null, useThreadLaneInventoryCurrent: () => false,
   readThreadLedger: (...args: unknown[]) => mockRead(...args), createThreadSendBinding: async () => ({ isCurrent: () => false }),
 }));
-jest.mock('../app/pentacle/session/[streamId]', () => ({ TranscriptRow: () => null, transcriptSelectionRows: () => [] }));
-jest.mock('../src/components/MessageSelectableText', () => ({ TranscriptSelectionHost: ({ children }: any) => children }));
-jest.mock('../src/hooks/useTranscriptExtendedSelection', () => ({ useTranscriptExtendedSelection: () => ({}) }));
-
+jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
+jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
+jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
+jest.mock('expo-secure-store', () => ({
+  deleteItemAsync: jest.fn(), getItemAsync: jest.fn().mockResolvedValue(null), setItemAsync: jest.fn(),
+}));
 beforeEach(() => {
   mockTop = 59;
   mockRead.mockReset().mockResolvedValueOnce(mockData.list).mockResolvedValueOnce(mockData.show).mockResolvedValueOnce(mockData.timeline);
@@ -50,7 +52,7 @@ test('real overview mapping gives each thread its own mark across sorting and de
   fireEvent.press(screen.getByText('RECENT'));
   expect(paths().sort()).toEqual([...before].sort());
   fireEvent.press(screen.getByLabelText('Open Existing'));
-  await waitFor(() => expect(paths()).toEqual([before[0], before[0]]));
+  await waitFor(() => expect(paths()).toEqual([before[0]]));
 });
 
 test('history uses the chat pill, shows a busy state once and hides at the end', async () => {

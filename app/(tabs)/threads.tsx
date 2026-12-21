@@ -49,6 +49,15 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const [binding, setBinding] = useState<Binding | null>(null);
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   const draftRevisions = useRef<Record<string, string>>({});
+  // The send callback or a concurrent refresh can observe the same durable clear.
+  // Only the matching thread, binding and revision can retire the mounted input.
+  const pendingInput = useRef<{ binding: Binding; id: string; revision: string; retire: () => void } | null>(null);
+  const retireInput = useCallback((binding: Binding, id: string, revision: string) => {
+    const pending = pendingInput.current;
+    if (pending?.binding !== binding || pending.id !== id || pending.revision !== revision) return;
+    pendingInput.current = null;
+    pending.retire();
+  }, []);
   const draftResumeIds = useRef<Record<string, string>>({});
   const [intents, setIntents] = useState<readonly ThreadIntentEntry[]>([]);
   const [remote, setRemote] = useState<RemoteTurn[]>([]);
@@ -68,7 +77,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
     let active = true;
     setOpening(null);
     showRef.current = null; bindingRef.current = null; selectedRef.current = null; busyRef.current = false;
-    draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1; appliedStamp.current = stamp;
+    pendingInput.current = null; draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1; appliedStamp.current = stamp;
     setChoices(new Map()); setBinding(null); setSelected(null); setDrafts({}); setIntents([]); setRemote([]); setOverviews([]); setBusy(false); setError(''); setRetryProofs({});
     if (focused && transport.ready) void readThreadLedger(threadListRequest(), newId()).then((raw) => {
       if (!active) return;
@@ -93,7 +102,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, () => ({ color: machines.hostd, lightColor: machines.hostd })), [overviews, inventory, inventoryCurrent, machines.hostd]);
   const select = useCallback((id: string | null) => {
     selectedRef.current = id; setSelected(id); showRef.current = null; bindingRef.current = null; busyRef.current = false;
-    draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1;
+    pendingInput.current = null; draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1;
     setBusy(false); setBinding(null); setDrafts({}); setIntents([]); setRemote([]); setError(''); setRetryProofs({});
   }, []);
   const updateIntents = useCallback((current: Binding, id: string) => {
@@ -129,6 +138,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       if (!current.isCurrent() || bindingRef.current !== current || selectedRef.current !== id) return;
       if (cleared && draftRevisions.current[id] === revision) {
         const updated = current.snapshot();
+        if (!updated?.threadDrafts[id]) retireInput(current, id, revision);
         draftRevisions.current[id] = updated?.threadDraftRevisions?.[id] ?? newId();
         setDrafts((old) => ({ ...old, [id]: updated?.threadDrafts[id] ?? '' }));
       }
@@ -157,7 +167,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       updateIntents(current, id);
     }
     updateIntents(current, id);
-  }, [updateIntents, readPending]);
+  }, [updateIntents, readPending, retireInput]);
   const onShow = useCallback((id: string, show: ThreadShow | null) => {
     if (selectedRef.current !== id) return;
     const current = voiceTransportSnapshot();
@@ -204,6 +214,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const edit = useCallback((id: string, text: string) => {
     const current = bindingRef.current;
     if (!current?.isCurrent() || selectedRef.current !== id) return;
+    pendingInput.current = null;
     const revision = newId(); draftRevisions.current[id] = revision; delete draftResumeIds.current[id];
     setDrafts((old) => ({ ...old, [id]: text }));
     void current.setDraft(text, revision).then(() => { if (bindingRef.current === current) setError((prior) => prior === 'Draft could not be saved' ? '' : prior); }).catch(() => { if (bindingRef.current === current) setError('Draft could not be saved'); });
@@ -226,14 +237,15 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
         }
       } else if (revision && draftRevisions.current[id] === revision && snapshot?.threadDraftRevisions[id] === `cleared-${revision}`) {
         // The intent was durable and consumed the draft, but the transport claim failed.
+        retireInput(current, id, revision);
         draftRevisions.current[id] = snapshot.threadDraftRevisions[id];
         setDrafts((old) => ({ ...old, [id]: '' }));
       }
     }
     const notSent = (failure as { definitive?: boolean })?.definitive || !entry || !entry.transportStarted || !!entry.refusalCode;
     setError(notSent ? 'Message was not sent' : 'Delivery unresolved');
-  }, []);
-  const send = useCallback((id: string, text: string) => {
+  }, [retireInput]);
+  const send = useCallback((id: string, text: string, onConsumed?: () => void) => {
     const current = bindingRef.current, target = showRef.current;
     if (busyRef.current || !current?.isCurrent() || selectedRef.current !== id || !target || !text.trim()) return;
     const closed = closedRevision(target.show, id);
@@ -250,6 +262,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       ...(closed && choice ? {closedDecision: choice} : {}),
       ...(record ? { protocol: 'composite_v2' as const } : { expectedLead: { ...target.show.append_target! } }),
     };
+    pendingInput.current = onConsumed ? { binding: current, id, revision, retire: onConsumed } : null;
     const token = ++sendToken.current;
     busyRef.current = true; setBusy(true); setError('');
     void (async () => {
@@ -263,6 +276,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
           if (!cleared || !current.isCurrent() || bindingRef.current !== current || selectedRef.current !== id) return false;
           if (draftRevisions.current[id] === revision && draftResumeIds.current[id] === resumed.intent.requestId) {
             const snapshot = current.snapshot();
+            if (!snapshot?.threadDrafts[id]) retireInput(current, id, revision);
             draftRevisions.current[id] = snapshot?.threadDraftRevisions?.[id] ?? newId(); delete draftResumeIds.current[id];
             setDrafts((old) => ({ ...old, [id]: snapshot?.threadDrafts[id] ?? '' }));
           }
@@ -275,6 +289,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
         if (!current.isCurrent() || bindingRef.current !== current || selectedRef.current !== id) return;
         const snapshot = current.snapshot();
         if (snapshot && draftRevisions.current[id] === revision && snapshot.threadDraftRevisions?.[id] !== revision) {
+          if (!snapshot.threadDrafts[id]) retireInput(current, id, revision);
           draftRevisions.current[id] = snapshot.threadDraftRevisions?.[id] ?? newId();
           setDrafts((old) => ({ ...old, [id]: snapshot.threadDrafts[id] ?? '' }));
         }
@@ -291,7 +306,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       next.delete(id);
       return next;
     });
-  }, [updateIntents, failedSend, choice]);
+  }, [updateIntents, failedSend, choice, retireInput]);
   const checkStatus = useCallback((entry: ThreadIntentEntry) => {
     const current = bindingRef.current, id = selectedRef.current;
     if (!current?.isCurrent() || !id || entry.intent.threadId !== id || statusInFlight.current.has(entry.intent.requestId) || !activeIntents(current.snapshot()?.threadIntents ?? []).some((item) => item.intent.threadId === id && item.intent.requestId === entry.intent.requestId)) return;
@@ -363,14 +378,18 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const active = useMemo(() => new Set(activeIntents(intents)), [intents]);
   const threadTitle = overviews.find((item) => item.thread_id === selected)?.title ?? 'Thread';
   if (!focused || !transport.ready || appliedStamp.current !== stamp) return <View style={{ flex: 1 }} />;
-  const recovery = turns.map((entry, index) => {
+  const counts = new Map<string, number>();
+  for (const entry of intents) { const prefix = entry.intent.input.trim().replace(/\s+/g, ' ').slice(0, 64); counts.set(prefix, (counts.get(prefix) ?? 0) + 1); }
+  const recovery = turns.map((entry) => {
+    const prefix = entry.kind === 'remote' ? '' : entry.intent.input.trim().replace(/\s+/g, ' ').slice(0, 64);
+    const excerpt = entry.kind === 'remote' ? '' : (counts.get(prefix) ?? 0) > 1 ? entry.intent.input : prefix;
     const restored = draftResumeIds.current[selected ?? ''] === entry.intent.requestId;
     const legacyDraft = restored && entry.kind === 'thread_intent' && entry.intent.protocol !== 'composite_v2';
     const title = legacyDraft ? 'Draft restored' : threadIntentStatus(entry);
     const detail = legacyDraft ? 'Unsent' : threadIntentDetail(entry, threadTitle);
     const description = <View style={styles.recoveryText}>
-      <Text accessibilityRole="text" style={[styles.recoveryTitle, { color: palette.text }]}>{`${title} · Message ${index + 1}`}</Text>
-      {detail ? <Text style={[styles.recoveryDetail, { color: palette.dim }]}>{detail}</Text> : null}
+      <Text accessibilityRole="text" style={[styles.recoveryTitle, { color: palette.text }]}>{title}</Text>
+      {detail || (turns.length > 1 && excerpt) ? <Text style={[styles.recoveryDetail, { color: palette.dim }]}>{[detail, turns.length > 1 ? excerpt : ''].filter(Boolean).join(' · ')}</Text> : null}
     </View>;
     if (entry.kind === 'remote') return <View key={entry.intent.requestId} style={[styles.recovery, { borderColor: palette.line }]}>{description}</View>;
     if (!active.has(entry)) return null;
@@ -381,9 +400,9 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
     const canRetry = record ? !entry.transportStarted && !entry.refusalCode && !restored : entry.state === 'not_delivered' && retryProofs[entry.intent.requestId]?.state === 'not_delivered';
     return <View key={entry.intent.requestId} style={[styles.recovery, { borderColor: palette.line }]}>
       {description}
-      {canResume ? <Pressable accessibilityRole="button" accessibilityLabel={`Resume message ${index + 1}`} accessibilityState={{ disabled: !binding?.isCurrent() }} disabled={!binding?.isCurrent()} onPress={() => resume(entry)} style={{ opacity: binding?.isCurrent() ? 1 : 0.45 }}><Bevel cut={6} fill={palette.green} stroke={palette.green} contentStyle={styles.recoveryButton}><Text style={[styles.recoveryButtonText, { color: palette.ink }]}>Resume</Text></Bevel></Pressable> : null}
-      {canCheck ? <Pressable accessibilityRole="button" accessibilityLabel={`Check delivery status for message ${index + 1}`} onPress={() => checkStatus(entry)} style={{ opacity: 1 }}><Bevel cut={6} fill={palette.green} stroke={palette.green} contentStyle={styles.recoveryButton}><Text style={[styles.recoveryButtonText, { color: palette.ink }]}>Check status</Text></Bevel></Pressable> : null}
-      {canRetry ? <Pressable accessibilityRole="button" accessibilityLabel={`Retry message ${index + 1}`} accessibilityState={{ disabled: !targetMatches(entry) }} disabled={!targetMatches(entry)} onPress={() => retry(entry)} style={{ opacity: targetMatches(entry) ? 1 : 0.45 }}><Bevel cut={6} fill={palette.green} stroke={palette.green} contentStyle={styles.recoveryButton}><Text style={[styles.recoveryButtonText, { color: palette.ink }]}>Retry</Text></Bevel></Pressable> : null}
+      {canResume ? <Pressable accessibilityRole="button" accessibilityLabel={`Resume message “${excerpt}”`} accessibilityState={{ disabled: !binding?.isCurrent() }} disabled={!binding?.isCurrent()} onPress={() => resume(entry)} style={{ opacity: binding?.isCurrent() ? 1 : 0.45 }}><Bevel cut={6} fill={palette.green} stroke={palette.green} contentStyle={styles.recoveryButton}><Text style={[styles.recoveryButtonText, { color: palette.ink }]}>Resume</Text></Bevel></Pressable> : null}
+      {canCheck ? <Pressable accessibilityRole="button" accessibilityLabel={`Check delivery status for message “${excerpt}”`} onPress={() => checkStatus(entry)} style={{ opacity: 1 }}><Bevel cut={6} fill={palette.green} stroke={palette.green} contentStyle={styles.recoveryButton}><Text style={[styles.recoveryButtonText, { color: palette.ink }]}>Check status</Text></Bevel></Pressable> : null}
+      {canRetry ? <Pressable accessibilityRole="button" accessibilityLabel={`Retry message “${excerpt}”`} accessibilityState={{ disabled: !targetMatches(entry) }} disabled={!targetMatches(entry)} onPress={() => retry(entry)} style={{ opacity: targetMatches(entry) ? 1 : 0.45 }}><Bevel cut={6} fill={palette.green} stroke={palette.green} contentStyle={styles.recoveryButton}><Text style={[styles.recoveryButtonText, { color: palette.ink }]}>Retry</Text></Bevel></Pressable> : null}
     </View>;
   });
   if (recordEnabled && selected && drafts[selected]?.trim() && !resumedId && !submittedRevision) {

@@ -1,5 +1,5 @@
 import { LoadEarlierButton, historyStyles } from '../../../src/components/LoadEarlierButton';
-import { threadLiteralLinkNodes } from '../../../src/services/threadLiteralLinks';
+import { messageLinkNodes } from '../../../src/services/messageLinks';
 import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
 import { QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart } from 'pentacle-chat-core';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
@@ -885,7 +885,7 @@ export function resolvedDurableQuestionProjections(notification: PentacleNotific
 
 type QuestionTimelineItem = PentacleTranscriptItem & { answerTimestamp?: string };
 
-function answerClock(timestamp?: string) {
+export function answerClock(timestamp?: string) {
   const date = timestamp ? new Date(timestamp) : null;
   return date && Number.isFinite(date.getTime())
     ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
@@ -1125,15 +1125,13 @@ export function SessionScreen(props: SessionScreenProps) {
   const [agentThreadTarget, setAgentThreadTarget] = useState<AgentThreadHistoryTarget | null>(null);
   const [appState, setAppState] = useState<AppStateStatus | null>(() => AppState.currentState);
   const [renameVisible, setRenameVisible] = useState(false);
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [visibleRows, setVisibleRows] = useState(INITIAL_TRANSCRIPT_ROWS);
   const [expandedEarlierLocalScope, setExpandedEarlierLocalScope] = useState<string>();
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [transcriptReady, setTranscriptReady] = useState(false);
-  const [dismissComposerToken, setDismissComposerToken] = useState(0);
   const [refocusComposerToken, setRefocusComposerToken] = useState(0);
-  const [composerHeight, setComposerHeight] = useState(82);
-  const [isAtBottom, setIsAtBottom] = useState(true);
+  const scroll = useChatScroll();
+  const { isAtBottom, isAtBottomRef, setAtBottom, transcriptRef, jumpToLatest } = scroll;
   const [unreadCount, setUnreadCount] = useState(0);
   const [harnessExpandedRowId, setHarnessExpandedRowId] = useState<string | null>(null);
   const [copiedTargetId, setCopiedTargetId] = useState<string | null>(null);
@@ -1151,7 +1149,6 @@ export function SessionScreen(props: SessionScreenProps) {
   const [viewerGallery, setViewerGallery] = useState<ImageGallery | null>(null);
   useLayoutEffect(() => { setViewerGallery(null); }, [streamId]);
   const nextQuestionAnswerAttemptIdRef = useRef(0);
-  const transcriptRef = useRef<FlatList<PentacleTranscriptItem> | null>(null);
   const transcriptScrollOffsetRef = useRef(0);
   const transcriptVisibleAnchorRef = useRef<{ id: string | null; seq: number | null; index: number | null } | null>(null);
   const transcriptLiveAnchorSampleCountRef = useRef(0);
@@ -1184,16 +1181,6 @@ export function SessionScreen(props: SessionScreenProps) {
   const transcriptScrollAnchorReadyRef = useRef(false);
   const transcriptLiveVisibleSeqRef = useRef<number | null>(null);
   const loadEarlierAffordanceLoggedRef = useRef(false);
-  // Synchronous mirror of isAtBottom. onScroll updates React state asynchronously,
-  // so a message arriving immediately after the user scrolls up could read a
-  // stale isAtBottom=true and yank the view back to the bottom. The autoscroll
-  // effect reads this ref (kept in sync via setAtBottom) for its keep-position
-  // decision, while the state still drives rendering (the scroll-to-bottom pill).
-  const isAtBottomRef = useRef(true);
-  const setAtBottom = useCallback((value: boolean) => {
-    isAtBottomRef.current = value;
-    setIsAtBottom(value);
-  }, []);
   const openEntrySourceRef = useRef<StreamOpenEntrySource>('cold-jump');
   const openTelemetryRef = useRef<{ streamId: string; spinner: boolean; instant: boolean } | null>(null);
   const chatOpenCorrelationIdRef = useRef<string | null>(null);
@@ -2607,35 +2594,32 @@ export function SessionScreen(props: SessionScreenProps) {
     router.push(designDashboardHref(target));
   }, [router]);
   const renderTranscriptItem = useCallback(({ item, index }: { item: PentacleTranscriptItem; index: number }) => (
-	    <View style={[styles.machineGroup, harnessExpandedRowId === item.id && styles.harnessExpandedRow]}>
-      {item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{item.timestampLabel}</Text> : null}
-      <TranscriptRowWithFetchedAttachments
-        item={item}
-        chrome={chrome}
-        streamId={streamId}
-        isLatestThinking={item.id === latestThinkingRowId}
-        onCopy={copyFromChat}
-        showTurnDuration={showTurnDuration}
-        queuedWhileWorking={item.queuedWhileWorking === true}
-        onPressAttachment={(_uri, attachmentIndex) => openImageViewer(item.id, attachmentIndex)}
-        onOpenDesign={openDesign}
-        onRetry={retryFromChat}
-        onDiscard={discardFromChat}
-        canSendNow={item.queuedWhileWorking === true && Boolean(item.optimisticId) && (actions.canSendQueuedNow?.(streamId, item.optimisticId as string) ?? false)}
-        sendNowPending={Boolean(item.optimisticId) && (actions.isQueuedSendNowPending?.(streamId, item.optimisticId as string) ?? false)}
-        onSendNow={async (id) => {
-          // No notice: a covered row reads Sending, and a refused or failed request leaves it Queued.
-          try { await actions.sendQueuedNow(streamId, id); } catch { /* the row stays Queued */ }
-        }}
-        directChild={directChildForTranscript(item)}
-        selectionRowPosition={transcriptData.length - 1 - index}
-        onOpenDirectChildThread={(child) => setAgentThreadTarget({
-          parentStreamId: streamId,
-          parentGeneration: session?.session_generation ?? null,
-          child,
-        })}
-      />
-    </View>
+    <ChatMessageRow expanded={harnessExpandedRowId === item.id}
+      item={item}
+      chrome={chrome}
+      streamId={streamId}
+      isLatestThinking={item.id === latestThinkingRowId}
+      onCopy={copyFromChat}
+      showTurnDuration={showTurnDuration}
+      queuedWhileWorking={item.queuedWhileWorking === true}
+      onPressAttachment={(_uri, attachmentIndex) => openImageViewer(item.id, attachmentIndex)}
+      onOpenDesign={openDesign}
+      onRetry={retryFromChat}
+      onDiscard={discardFromChat}
+      canSendNow={item.queuedWhileWorking === true && Boolean(item.optimisticId) && (actions.canSendQueuedNow?.(streamId, item.optimisticId as string) ?? false)}
+      sendNowPending={Boolean(item.optimisticId) && (actions.isQueuedSendNowPending?.(streamId, item.optimisticId as string) ?? false)}
+      onSendNow={async (id) => {
+        // No notice: a covered row reads Sending, and a refused or failed request leaves it Queued.
+        try { await actions.sendQueuedNow(streamId, id); } catch { /* the row stays Queued */ }
+      }}
+      directChild={directChildForTranscript(item)}
+      selectionRowPosition={transcriptData.length - 1 - index}
+      onOpenDirectChildThread={(child) => setAgentThreadTarget({
+        parentStreamId: streamId,
+        parentGeneration: session?.session_generation ?? null,
+        child,
+      })}
+    />
 	  ), [openImageViewer, openDesign, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, session?.session_generation, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length]);
   const loadedEarlierRemaining = detail?.remainingCount || 0;
   const loadEarlierAvailable = loadedEarlierRemaining > 0 || hasOlderHistoryPage;
@@ -3103,22 +3087,6 @@ export function SessionScreen(props: SessionScreenProps) {
   }, [detail]);
 
   useEffect(() => {
-    if (!isFocused) return;
-    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
-    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
-    const onShow = Keyboard.addListener(showEvent, (event) => {
-      setKeyboardHeight(Math.max(0, event.endCoordinates.height));
-    });
-    const onHide = Keyboard.addListener(hideEvent, () => {
-      setKeyboardHeight(0);
-    });
-    return () => {
-      onShow.remove();
-      onHide.remove();
-    };
-  }, [insets.bottom, isFocused]);
-
-  useEffect(() => {
     const inputs = {
       isFocused,
       isReady,
@@ -3161,9 +3129,8 @@ export function SessionScreen(props: SessionScreenProps) {
       onAdmitted?.();
       actions.clearDraft(streamId);
       setUnreadCount(0);
-      setAtBottom(true);
       lastSeenIdRef.current = latestTopTranscriptIdRef.current;
-      transcriptRef.current?.scrollToOffset({ offset: 0, animated: true });
+      jumpToLatest();
     };
     const markFailedAndThrow = (optimisticId: string, error: unknown) => {
       logHarnessUiTrace('send_mark_failed', {
@@ -3271,7 +3238,7 @@ export function SessionScreen(props: SessionScreenProps) {
       }
       markFailedAndThrow(optimisticId, error);
     }
-  }, [actions, isFocused, session, streamId]);
+  }, [actions, isFocused, jumpToLatest, session, streamId]);
 
   const handleHarnessSend = useCallback(async (request: HarnessSendRequest) => {
     const text = typeof request === 'string' ? request : request.text ?? '';
@@ -3375,14 +3342,7 @@ export function SessionScreen(props: SessionScreenProps) {
     );
   }
 
-  const composerInset = keyboardHeight > 0
-    ? COMPOSER_KEYBOARD_BOTTOM_INSET
-    : COMPOSER_CLOSED_BOTTOM_INSET;
   const hostTitle = detail?.hostTitle || chrome.title;
-  const dismissComposer = () => {
-    setDismissComposerToken((current) => current + 1);
-    Keyboard.dismiss();
-  };
   const returnToChats = () => {
     Keyboard.dismiss();
     router.replace(HOME_ROUTE as any);
@@ -3636,112 +3596,70 @@ export function SessionScreen(props: SessionScreenProps) {
           })}
         /> : null}
       </StatusOverlay> : null}
-      <View style={styles.screenContent}>
-        <View style={styles.sessionBody}>
-          {shouldRenderTranscript || (streamId === ASSISTANT_STREAM_ID && bottomItem && emptyStateVisible) ? (
-            <TranscriptSelectionHost
-              style={styles.transcript}
-              clearRequest={extendedSelection.clearRequest}
-              onExtendedSelection={extendedSelection.onExtendedSelection}
-              onExtendedSelectionCopy={extendedSelection.onExtendedSelectionCopy}
-            >
-            <FlatList
-              ref={transcriptRef}
-              testID="transcript-list"
-              style={[styles.transcript, { marginBottom: composerHeight + keyboardHeight }]}
-              data={transcriptData}
-              keyExtractor={(item) => item.id}
-              renderItem={renderTranscriptItem}
-              ListFooterComponent={renderTranscriptFooter}
-              ListHeaderComponent={earlierLocalScope || (streamId === ASSISTANT_STREAM_ID && bottomItem) ? (
-                <>
-                  {earlierLocalScope && earlierLocalMessageIds ? (
-                    <Pressable
-                      testID="earlier-local-messages"
-                      accessibilityRole="button"
-                      accessibilityState={{ expanded: expandedEarlierLocalScope === earlierLocalScope }}
-                      onPress={() => setExpandedEarlierLocalScope(current => current === earlierLocalScope
-                        ? undefined : earlierLocalScope)}
-                      style={[historyStyles.loadEarlierButton, { borderColor: chrome.border, backgroundColor: chrome.surface }]}
-                    >
-                      <Text style={[historyStyles.loadEarlierText, { color: chrome.accent }]}>
-                        {'Earlier local messages (' + earlierLocalMessageIds.size + ')'}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                  {streamId === ASSISTANT_STREAM_ID && bottomItem ? <View testID="transcript-bottom-item">{bottomItem}</View> : null}
-                </>
-              ) : undefined}
-              inverted
-              keyboardShouldPersistTaps="always"
-              keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-              contentContainerStyle={styles.transcriptContent}
-              // Anchored ONLY while the user is scrolled up. The list is inverted, so a new
-              // row is data index 0 at content-layout y=0 and grows the content at its
-              // START — exactly what position maintenance holds still. Scrolled up that is
-              // the point (an incoming message must not yank the viewport). Pinned to the
-              // bottom it is the bug: the list bumps contentOffset by the new row's height,
-              // undoing the follow after layout, leaving the row off-screen and raising the
-              // scroll-to-bottom arrow the user never asked for. Un-anchored, an inverted
-              // list follows new content for free.
-              //
-              // Reads the REF, not `isAtBottom` state, and deliberately so. Native position
-              // maintenance captures its anchor child before mounting new children, so the
-              // prop must already be correct in the very commit that mounts a new row. The
-              // ref flips synchronously inside onScroll; the state trails it by a commit. If
-              // a scroll-up and a websocket append land in the SAME commit, a state-driven
-              // prop would still read "at bottom", no anchor would be captured, and the
-              // append would yank the viewport the user just scrolled — contract point 4.
-              // The state is still what re-renders us (it drives the pill below), so the ref
-              // read here always lands on a render the state change also schedules.
-	              maintainVisibleContentPosition={isAtBottomRef.current ? undefined : TRANSCRIPT_BOTTOM_ANCHOR}
-	              onContentSizeChange={() => {
-	                if (isAtBottomRef.current && !loadingEarlier) {
-	                  transcriptRef.current?.scrollToOffset({ offset: 0, animated: false });
-	                }
-	              }}
-              onTouchStart={() => probeFocusedLiveness('tap')}
-              onScrollBeginDrag={() => {
-                probeFocusedLiveness('scroll');
-                setIsDragging(true);
-                dismissComposer();
-              }}
-	              onScroll={(event) => {
-	                const y = event.nativeEvent.contentOffset.y;
-	                transcriptScrollOffsetRef.current = y;
-	                const atBottom = y <= NEAR_BOTTOM_OFFSET;
-                const telemetryKey = `${atBottom}:${isDragging}`;
-                if (lastScrollTelemetryRef.current !== telemetryKey) {
-                  lastScrollTelemetryRef.current = telemetryKey;
-                  logTelemetry(TELEMETRY_EVENTS.CHAT_USER_SCROLLED, {
-                    stream_id: streamId,
-                    offset: y,
-                    autoscroll_enabled: atBottom,
-                    is_dragging: isDragging,
-                    near_bottom_offset: NEAR_BOTTOM_OFFSET,
-                  });
-                }
-                setAtBottom(atBottom);
-                if (atBottom && unreadCount > 0) {
-                  setUnreadCount(0);
-                  lastSeenIdRef.current = transcriptData[0]?.id ?? null;
-                }
-	              }}
-	              onViewableItemsChanged={onTranscriptViewableItemsChanged}
-	              viewabilityConfig={transcriptViewabilityConfig}
-	              scrollEventThrottle={32}
-              onScrollEndDrag={() => setIsDragging(false)}
-              onMomentumScrollEnd={() => setIsDragging(false)}
-              maxToRenderPerBatch={TRANSCRIPT_RENDER_BATCH_ROWS}
-              initialNumToRender={INITIAL_RENDERED_TRANSCRIPT_ROWS}
-              windowSize={3}
-              removeClippedSubviews
-            />
-            </TranscriptSelectionHost>
-          ) : chatOpenLoadState.shell === 'preview' && shellSlice.preview ? (
+      <ChatSurface
+        scroll={scroll}
+        chrome={chrome}
+        transcriptData={transcriptData}
+        extendedSelection={extendedSelection}
+        renderTranscriptItem={renderTranscriptItem}
+        renderTranscriptFooter={renderTranscriptFooter}
+        loadingEarlier={loadingEarlier}
+        unreadCount={unreadCount}
+        onTouch={() => probeFocusedLiveness('tap')}
+        onDrag={(active) => {
+          if (active) probeFocusedLiveness('scroll');
+          setIsDragging(active);
+        }}
+        onOffset={(y, atBottom) => {
+          transcriptScrollOffsetRef.current = y;
+          const telemetryKey = `${atBottom}:${isDragging}`;
+          if (lastScrollTelemetryRef.current !== telemetryKey) {
+            lastScrollTelemetryRef.current = telemetryKey;
+            logTelemetry(TELEMETRY_EVENTS.CHAT_USER_SCROLLED, {
+              stream_id: streamId,
+              offset: y,
+              autoscroll_enabled: atBottom,
+              is_dragging: isDragging,
+              near_bottom_offset: NEAR_BOTTOM_OFFSET,
+            });
+          }
+          if (atBottom && unreadCount > 0) {
+            setUnreadCount(0);
+            lastSeenIdRef.current = transcriptData[0]?.id ?? null;
+          }
+        }}
+        onLatest={() => {
+          probeFocusedLiveness('tap');
+          setUnreadCount(0);
+          lastSeenIdRef.current = transcriptData[0]?.id ?? null;
+        }}
+        onViewableItemsChanged={onTranscriptViewableItemsChanged}
+        viewabilityConfig={transcriptViewabilityConfig}
+        overlay={<CopyConfirmationToast streamId={streamId} targetId={copiedTargetId} />}
+        bottomContent={earlierLocalScope || (streamId === ASSISTANT_STREAM_ID && bottomItem) ? (
+          <>
+            {earlierLocalScope && earlierLocalMessageIds ? (
+              <Pressable
+                testID="earlier-local-messages"
+                accessibilityRole="button"
+                accessibilityState={{ expanded: expandedEarlierLocalScope === earlierLocalScope }}
+                onPress={() => setExpandedEarlierLocalScope(current => current === earlierLocalScope
+                  ? undefined : earlierLocalScope)}
+                style={[historyStyles.loadEarlierButton, { borderColor: chrome.border, backgroundColor: chrome.surface }]}
+              >
+                <Text style={[historyStyles.loadEarlierText, { color: chrome.accent }]}>
+                  {'Earlier local messages (' + earlierLocalMessageIds.size + ')'}
+                </Text>
+              </Pressable>
+            ) : null}
+            {streamId === ASSISTANT_STREAM_ID && bottomItem ? <View testID="transcript-bottom-item">{bottomItem}</View> : null}
+          </>
+        ) : undefined}
+        renderPlaceholder={shouldRenderTranscript || (streamId === ASSISTANT_STREAM_ID && bottomItem && emptyStateVisible)
+          ? undefined : (bottomInset) => chatOpenLoadState.shell === 'preview' && shellSlice.preview ? (
             <View
               key={shellSlice.preview.key}
-              style={[styles.transcriptLoading, { marginBottom: composerHeight + keyboardHeight }]}
+              style={[styles.transcriptLoading, { marginBottom: bottomInset }]}
               testID="session-shell-preview"
             >
               {shellSlice.preview.label ? <Text {...NON_SELECTABLE_TEXT} style={styles.loadingLabel}>{shellSlice.preview.label}</Text> : null}
@@ -3753,7 +3671,7 @@ export function SessionScreen(props: SessionScreenProps) {
           ) : chatOpenLoadState.spinner || chatOpenLoadState.list === 'authoritative' ? (
             // Retained rows whose transcript is still deferred to the interaction
             // flush are loading, never "No messages yet."
-            <View style={[styles.transcriptLoading, { marginBottom: composerHeight + keyboardHeight }]} testID="transcript-loading">
+            <View style={[styles.transcriptLoading, { marginBottom: bottomInset }]} testID="transcript-loading">
               <Spinner size={34} color={chrome.accent} />
               <Text {...NON_SELECTABLE_TEXT} style={styles.loadingLabel}>LOADING CHAT…</Text>
               {reconnectingHintVisible ? (
@@ -3768,7 +3686,7 @@ export function SessionScreen(props: SessionScreenProps) {
             </View>
           ) : (
             <View
-              style={[styles.transcriptLoading, { marginBottom: composerHeight + keyboardHeight }]}
+              style={[styles.transcriptLoading, { marginBottom: bottomInset }]}
               testID={`session-shell-${chatOpenLoadState.status}`}
             >
               <Text {...NON_SELECTABLE_TEXT} style={styles.loadingLabel}>
@@ -3783,100 +3701,47 @@ export function SessionScreen(props: SessionScreenProps) {
                   <Text {...NON_SELECTABLE_TEXT} style={styles.loadingLabel}>Retry</Text>
                 </Pressable>
               ) : null}
-            </View>
-          )}
-          <CopyConfirmationToast streamId={streamId} targetId={copiedTargetId} />
-          {!isAtBottom ? (
-            // One-tap scroll-to-bottom shown whenever the user has scrolled up.
-            // When new messages have arrived while scrolled up, it also shows a
-            // minimal unread count; otherwise it is just the jump-to-latest arrow.
-            <Pressable
-              style={[styles.newMessagesPill, { bottom: composerHeight + keyboardHeight + 8 }]}
-              onPress={() => {
-                probeFocusedLiveness('tap');
-                transcriptRef.current?.scrollToOffset({ offset: 0, animated: true });
-                setUnreadCount(0);
-                setAtBottom(true);
-                lastSeenIdRef.current = transcriptData[0]?.id ?? null;
-              }}
-              accessibilityLabel={unreadCount > 0
-                ? `Scroll to ${unreadCount} new message${unreadCount === 1 ? '' : 's'}`
-                : 'Scroll to latest messages'}
-              accessibilityRole="button"
-              testID="new-messages-pill"
-            >
-              <FontAwesome name="arrow-down" size={11} color={chrome.accent} />
-              {unreadCount > 0 ? (
-                <Text
-                  {...NON_SELECTABLE_TEXT}
-                  style={[styles.newMessagesPillText, { color: chrome.accent }]}
-                  testID="new-messages-count"
-                >
-                  {unreadCount} new message{unreadCount === 1 ? '' : 's'}
-                </Text>
-              ) : null}
-            </Pressable>
-          ) : null}
-        </View>
-        <View
-          style={[styles.composerWrap, { bottom: keyboardHeight, paddingBottom: composerInset }]}
-          testID="composer-wrap"
-          collapsable={false}
-          onLayout={(event) => {
-            const nextHeight = Math.ceil(event.nativeEvent.layout.height);
-            setComposerHeight((current) => (Math.abs(current - nextHeight) > 1 ? nextHeight : current));
+            </View>)}
+        composer={{
+          streamId, voiceSurfaceId, voiceOriginLabel: title, host: hostTitle,
+          disabled: false, submissionDisabled: !sessionSendEligible,
+          refocusToken: refocusComposerToken, guardedPrefillText: returnedDraftPrefill?.text,
+          guardedPrefillToken: returnedDraftPrefill?.token, onFocus: handleComposerFocus,
+          onSend: handleComposerSend, onError: presentSendError,
+        }}
+      >
+        {/* Keep question controls inside the measured composer inset so they
+            cannot intercept a Retry or message in the transcript. */}
+        <QuestionFab
+          count={questionOverlayOpen || questionsInHeader ? 0 : visibleQuestionFlow.unansweredCount}
+          accent={chrome.accent}
+          onPress={() => {
+            setQuestionPageIndex(0);
+            setQuestionSubmitError(null);
+            setQuestionOverlayOpen(true);
           }}
-        >
-          {/* Keep question controls inside the measured composer inset so they
-              cannot intercept a Retry or message in the transcript. */}
-          <QuestionFab
-            count={questionOverlayOpen || questionsInHeader ? 0 : visibleQuestionFlow.unansweredCount}
-            accent={chrome.accent}
-            onPress={() => {
-              setQuestionPageIndex(0);
-              setQuestionSubmitError(null);
-              setQuestionOverlayOpen(true);
-            }}
-          />
-          {/* B1/C (working cancel): visible whenever the session is working — gated on
-              showWorking so a daemon-reported-working session with no local optimistic
-              turn (app reopened / turn started elsewhere) is still interruptible.
-              One press interrupts via send.interrupt; repeat presses in the same
-              working turn are debounced to a single effective interrupt. */}
-          {showWorking ? (
-            <WorkingIndicatorRow
-              chrome={chrome}
-              onCancel={handleInterruptPress}
-              streamId={streamId}
-              workingIdentity={workingIdentity}
-              elapsedSeconds={fluidWorkingSeconds}
-              retryNotice={interruptRetryIdentity === workingIdentity ? 'Stop did not take. Tap again to retry.' : null}
-            />
-          ) : null}
-          {composerNotice && (showWorking || hasQueuedRows) && !compositeSession ? (
-            <Text {...NON_SELECTABLE_TEXT} testID="composer-notice" style={styles.composerNotice}>
-              {composerNotice}
-            </Text>
-          ) : null}
-          <ComposerBar
-            streamId={streamId}
-            voiceSurfaceId={voiceSurfaceId}
-            voiceOriginLabel={title}
-            host={hostTitle}
+        />
+        {/* B1/C (working cancel): visible whenever the session is working — gated on
+            showWorking so a daemon-reported-working session with no local optimistic
+            turn (app reopened / turn started elsewhere) is still interruptible.
+            One press interrupts via send.interrupt; repeat presses in the same
+            working turn are debounced to a single effective interrupt. */}
+        {showWorking ? (
+          <WorkingIndicatorRow
             chrome={chrome}
-            disabled={false}
-            submissionDisabled={!sessionSendEligible}
-            dismissToken={dismissComposerToken}
-            refocusToken={refocusComposerToken}
-            guardedPrefillText={returnedDraftPrefill?.text}
-            guardedPrefillToken={returnedDraftPrefill?.token}
-            onFocus={handleComposerFocus}
-            onRegisterSendHandler={undefined}
-            onSend={handleComposerSend}
-            onError={presentSendError}
+            onCancel={handleInterruptPress}
+            streamId={streamId}
+            workingIdentity={workingIdentity}
+            elapsedSeconds={fluidWorkingSeconds}
+            retryNotice={interruptRetryIdentity === workingIdentity ? 'Stop did not take. Tap again to retry.' : null}
           />
-        </View>
-      </View>
+        ) : null}
+        {composerNotice && (showWorking || hasQueuedRows) && !compositeSession ? (
+          <Text {...NON_SELECTABLE_TEXT} testID="composer-notice" style={styles.composerNotice}>
+            {composerNotice}
+          </Text>
+        ) : null}
+      </ChatSurface>
       {questionOverlayOpen ? (
         <View testID="question-card" style={styles.questionOverlayHost}>
           <QuestionOverlay
@@ -4197,7 +4062,6 @@ export const TranscriptRow = memo(function TranscriptRow({
   directChild,
   onOpenDirectChildThread,
   selectionRowPosition,
-  literalText = false,
 }: {
   item: PentacleTranscriptItem;
   chrome: HostChrome;
@@ -4224,15 +4088,13 @@ export const TranscriptRow = memo(function TranscriptRow({
   onOpenDirectChildThread?: (child: ChildAgent) => void;
   // Position in the transcript counted from the oldest loaded row (spec rule 2).
   selectionRowPosition?: number;
-  // A thread timeline supplies an already-authorized exact body.
-  literalText?: boolean;
 }) {
   const voiceState = useVoiceDelivery();
   const timeZone = useChatTimeZone();
   const selectionOrder = useMemo(() => selectionRowPosition === undefined ? null : {
     rowPosition: selectionRowPosition,
-    blockPositions: new Map(rowSelectionBlocks(item, literalText).map((block, index) => [block.blockId, index] as const)),
-  }, [item, selectionRowPosition, timeZone, literalText]);
+    blockPositions: new Map(rowSelectionBlocks(item).map((block, index) => [block.blockId, index] as const)),
+  }, [item, selectionRowPosition, timeZone]);
   const voiceTake = voiceState.takes.find(t => `voice:${t.recordingId}` === item.id);
   const rowKind = transcriptRowKind(item, showTurnDuration);
   const hidesTurnDuration = rowKind === 'hidden';
@@ -4304,7 +4166,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     // structured block instead of the raw AI-targeted grammar. Works for
     // optimistic, ingested, and history rows alike; malformed / non-answer
     // text returns null and falls back to the plain bubble below.
-    const answer = literalText ? null : parsePentacleQuestionAnswerText(item.text);
+    const answer = parsePentacleQuestionAnswerText(item.text);
     // B3 (chat_send_turn_lifecycle_batch2): drive the user-send affordance off
     // the chat-core optimistic lifecycle (`sendState`) rather than only the
     // event's pending flag. A CANCELLED send (user interrupted it before it
@@ -4369,13 +4231,13 @@ export const TranscriptRow = memo(function TranscriptRow({
             >
               <MessageTextRow.Provider value={item.id}>
                 <MessageSelectionOrder.Provider value={selectionOrder}>
-                  {literalText ? <MessageSelectableText shrinkToFit style={styles.userText} blockId="thread-body" nodes={threadLiteralLinkNodes(item.text)}>{item.text}</MessageSelectableText> : answer
+                  {answer
                     ? <AnswerBubble answer={answer} />
                     : userTextBlocks(item).map(({ blockId, text, code }) => code
                       ? <View key={blockId} style={styles.codeBlock}>
                           <PreformattedScrollBlock text={text} textStyle={styles.codeText} nativeSelection blockId={blockId} literal />
                         </View>
-                      : <MessageSelectableText key={blockId} shrinkToFit style={styles.userText} blockId={blockId}>{text}</MessageSelectableText>)}
+                      : <MessageSelectableText key={blockId} shrinkToFit style={styles.userText} blockId={blockId} nodes={messageLinkNodes(text)}>{text}</MessageSelectableText>)}
                 </MessageSelectionOrder.Provider>
               </MessageTextRow.Provider>
             </Bevel>
@@ -4608,7 +4470,7 @@ export const TranscriptRow = memo(function TranscriptRow({
         <MessageTextRow.Provider value={item.id}>
         <MessageSelectionOrder.Provider value={selectionOrder}>
         {/* iOS draws consecutive prose of the row in one native view, so a selection can cross blocks. */}
-        {literalText ? <MessageSelectableText style={styles.assistantText} blockId="thread-body" nodes={threadLiteralLinkNodes(item.text)}>{item.text}</MessageSelectableText> : Platform.OS === 'ios' ? assistantRenderUnits(item.text, item.timestamp).map((unit) => {
+        {Platform.OS === 'ios' ? assistantRenderUnits(item.text, item.timestamp).map((unit) => {
           if (unit.type === 'prose') return <ProseGroupText key={unit.blockId} blocks={unit.blocks} blockId={unit.blockId} />;
           if (unit.type === 'text-block') return renderTextBlockBreaker(unit.block, unit.index, unit.prefix, unit.key);
           if (unit.type === 'md-block') return renderMdBlock(unit.block, unit.key);
@@ -5122,7 +4984,212 @@ export function AnimatedSpinnerGlyph({ style }: { style: any }) {
   return <Text {...NON_SELECTABLE_TEXT} style={style}>{SPINNER_GLYPHS[index]}</Text>;
 }
 
+
+/** Session and thread data have different owners. Their chat UI has one implementation. */
+export function useChatScroll() {
+  const [isAtBottom, setIsAtBottom] = useState(true);
+  const transcriptRef = useRef<FlatList<PentacleTranscriptItem> | null>(null);
+  // Synchronous mirror of isAtBottom. onScroll updates React state asynchronously,
+  // so a message arriving immediately after the user scrolls up could read a
+  // stale isAtBottom=true and yank the view back to the bottom. The autoscroll
+  // effect reads this ref (kept in sync via setAtBottom) for its keep-position
+  // decision, while the state still drives rendering (the scroll-to-bottom pill).
+  const isAtBottomRef = useRef(true);
+  const setAtBottom = useCallback((value: boolean) => {
+    isAtBottomRef.current = value;
+    setIsAtBottom(value);
+  }, []);
+  const jumpToLatest = useCallback(() => {
+    setAtBottom(true);
+    transcriptRef.current?.scrollToOffset({ offset: 0, animated: true });
+  }, [setAtBottom]);
+  return { isAtBottom, isAtBottomRef, setAtBottom, transcriptRef, jumpToLatest };
+}
+
+type ChatListProps = React.ComponentProps<typeof FlatList<PentacleTranscriptItem>>;
+type ChatSurfaceProps = {
+  scroll: ReturnType<typeof useChatScroll>;
+  chrome: HostChrome;
+  transcriptData: PentacleTranscriptItem[];
+  extendedSelection: ReturnType<typeof useTranscriptExtendedSelection>;
+  renderTranscriptItem: ChatListProps['renderItem'];
+  renderTranscriptFooter: ChatListProps['ListFooterComponent'];
+  bottomContent?: ChatListProps['ListHeaderComponent'];
+  renderPlaceholder?: (bottomInset: number) => React.ReactNode;
+  overlay?: React.ReactNode;
+  children?: React.ReactNode;
+  composer: Omit<React.ComponentProps<typeof ComposerBar>, 'chrome' | 'dismissToken'>;
+  loadingEarlier: boolean;
+  unreadCount?: number;
+  onTouch?: () => void;
+  onDrag?: (active: boolean) => void;
+  onOffset?: (y: number, atBottom: boolean) => void;
+  onLatest?: () => void;
+  onViewableItemsChanged?: ChatListProps['onViewableItemsChanged'];
+  viewabilityConfig?: ChatListProps['viewabilityConfig'];
+};
+
+export function ChatSurface({
+  scroll, chrome, transcriptData, extendedSelection, renderTranscriptItem,
+  renderTranscriptFooter, bottomContent, renderPlaceholder, overlay, children,
+  composer, loadingEarlier, unreadCount = 0, onTouch, onDrag, onOffset, onLatest,
+  onViewableItemsChanged, viewabilityConfig,
+}: ChatSurfaceProps) {
+  const { isAtBottom, isAtBottomRef, setAtBottom, transcriptRef } = scroll;
+  const isFocused = useIsFocused();
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [dismissComposerToken, setDismissComposerToken] = useState(0);
+  const [composerHeight, setComposerHeight] = useState(82);
+  const composerInset = keyboardHeight > 0
+    ? COMPOSER_KEYBOARD_BOTTOM_INSET
+    : COMPOSER_CLOSED_BOTTOM_INSET;
+  const dismissComposer = () => {
+    setDismissComposerToken((current) => current + 1);
+    Keyboard.dismiss();
+  };
+  useEffect(() => {
+    if (!isFocused) return;
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const onShow = Keyboard.addListener(showEvent, (event) => {
+      setKeyboardHeight(Math.max(0, event.endCoordinates.height));
+    });
+    const onHide = Keyboard.addListener(hideEvent, () => {
+      setKeyboardHeight(0);
+    });
+    return () => {
+      onShow.remove();
+      onHide.remove();
+    };
+  }, [isFocused]);
+  return (
+    <View style={styles.screenContent}>
+      <View style={styles.sessionBody}>
+        {renderPlaceholder ? renderPlaceholder(composerHeight + keyboardHeight) : (
+          <TranscriptSelectionHost
+            style={styles.transcript}
+            clearRequest={extendedSelection.clearRequest}
+            onExtendedSelection={extendedSelection.onExtendedSelection}
+            onExtendedSelectionCopy={extendedSelection.onExtendedSelectionCopy}
+          >
+          <FlatList
+            ref={transcriptRef}
+            testID="transcript-list"
+            style={[styles.transcript, { marginBottom: composerHeight + keyboardHeight }]}
+            data={transcriptData}
+            keyExtractor={(item) => item.id}
+            renderItem={renderTranscriptItem}
+            ListFooterComponent={renderTranscriptFooter}
+            ListHeaderComponent={bottomContent}
+            inverted
+            keyboardShouldPersistTaps="always"
+            keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+            contentContainerStyle={styles.transcriptContent}
+            // Anchored ONLY while the user is scrolled up. The list is inverted, so a new
+            // row is data index 0 at content-layout y=0 and grows the content at its
+            // START — exactly what position maintenance holds still. Scrolled up that is
+            // the point (an incoming message must not yank the viewport). Pinned to the
+            // bottom it is the bug: the list bumps contentOffset by the new row's height,
+            // undoing the follow after layout, leaving the row off-screen and raising the
+            // scroll-to-bottom arrow the user never asked for. Un-anchored, an inverted
+            // list follows new content for free.
+            //
+            // Reads the REF, not `isAtBottom` state, and deliberately so. Native position
+            // maintenance captures its anchor child before mounting new children, so the
+            // prop must already be correct in the very commit that mounts a new row. The
+            // ref flips synchronously inside onScroll; the state trails it by a commit. If
+            // a scroll-up and a websocket append land in the SAME commit, a state-driven
+            // prop would still read "at bottom", no anchor would be captured, and the
+            // append would yank the viewport the user just scrolled — contract point 4.
+            // The state is still what re-renders us (it drives the pill below), so the ref
+            // read here always lands on a render the state change also schedules.
+            maintainVisibleContentPosition={isAtBottomRef.current ? undefined : TRANSCRIPT_BOTTOM_ANCHOR}
+            onContentSizeChange={() => {
+              if (isAtBottomRef.current && !loadingEarlier) {
+                transcriptRef.current?.scrollToOffset({ offset: 0, animated: false });
+              }
+            }}
+            onTouchStart={onTouch}
+            onScrollBeginDrag={() => {
+              onDrag?.(true);
+              dismissComposer();
+            }}
+            onScroll={(event) => {
+              const y = event.nativeEvent.contentOffset.y;
+              const atBottom = y <= NEAR_BOTTOM_OFFSET;
+              setAtBottom(atBottom);
+              onOffset?.(y, atBottom);
+            }}
+            onViewableItemsChanged={onViewableItemsChanged}
+            viewabilityConfig={viewabilityConfig}
+            scrollEventThrottle={32}
+            onScrollEndDrag={() => onDrag?.(false)}
+            onMomentumScrollEnd={() => onDrag?.(false)}
+            maxToRenderPerBatch={TRANSCRIPT_RENDER_BATCH_ROWS}
+            initialNumToRender={INITIAL_RENDERED_TRANSCRIPT_ROWS}
+            windowSize={3}
+            removeClippedSubviews
+          />
+          </TranscriptSelectionHost>
+        )}
+        {overlay}
+        {!isAtBottom ? (
+          // One-tap scroll-to-bottom shown whenever the user has scrolled up.
+          // When new messages have arrived while scrolled up, it also shows a
+          // minimal unread count; otherwise it is just the jump-to-latest arrow.
+          <Pressable
+            style={[styles.newMessagesPill, { bottom: composerHeight + keyboardHeight + 8 }]}
+            onPress={() => {
+              onLatest?.();
+              scroll.jumpToLatest();
+            }}
+            accessibilityLabel={unreadCount > 0
+              ? `Scroll to ${unreadCount} new message${unreadCount === 1 ? '' : 's'}`
+              : 'Scroll to latest messages'}
+            accessibilityRole="button"
+            testID="new-messages-pill"
+          >
+            <FontAwesome name="arrow-down" size={11} color={chrome.accent} />
+            {unreadCount > 0 ? (
+              <Text
+                {...NON_SELECTABLE_TEXT}
+                style={[styles.newMessagesPillText, { color: chrome.accent }]}
+                testID="new-messages-count"
+              >
+                {unreadCount} new message{unreadCount === 1 ? '' : 's'}
+              </Text>
+            ) : null}
+          </Pressable>
+        ) : null}
+      </View>
+      <View
+        style={[styles.composerWrap, { bottom: keyboardHeight, paddingBottom: composerInset }]}
+        testID="composer-wrap"
+        collapsable={false}
+        onLayout={(event) => {
+          const nextHeight = Math.ceil(event.nativeEvent.layout.height);
+          setComposerHeight((current) => (Math.abs(current - nextHeight) > 1 ? nextHeight : current));
+        }}
+      >
+        {children}
+        <ComposerBar {...composer} chrome={chrome} dismissToken={dismissComposerToken} />
+      </View>
+    </View>
+  );
+}
+
+export function ChatMessageRow({ expanded, notice, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string }) {
+  return (
+    <View style={[styles.machineGroup, expanded && styles.harnessExpandedRow]}>
+      {props.item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{props.item.timestampLabel}</Text> : null}
+      {notice ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{notice}</Text> : null}
+      <TranscriptRowWithFetchedAttachments {...props} />
+    </View>
+  );
+}
+
 export function ComposerBar({
+  draft,
   streamId,
   voiceSurfaceId,
   voiceOriginLabel,
@@ -5141,6 +5208,8 @@ export function ComposerBar({
   onError,
   onRegisterSendHandler,
 }: {
+  /** A text-only owner keeps the exact draft revision until it observes admission. */
+  draft?: { value: string; onChange: (value: string) => void };
   streamId?: string;
   voiceSurfaceId?: string;
   voiceOriginLabel?: string;
@@ -5179,7 +5248,7 @@ export function ComposerBar({
   const [processRecording, setRecording] = useState<RecordingSnapshot | null>(() => voiceRecorder.snapshot());
   const recording = processRecording && voiceRecorder.isOwnedByCurrentScope(processRecording.recordingId) ? processRecording : null;
   const voiceBarOccupies = useVoiceBarOccupiesComposer(surfaceId);
-  const voiceHidesComposer = voiceBarOccupies || !!recording;
+  const voiceHidesComposer = !draft && (voiceBarOccupies || !!recording);
   const voiceBarDocked = voiceBarVisible && !voiceHidesComposer;
   const [microphoneDenied, setMicrophoneDenied] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
@@ -5224,7 +5293,8 @@ export function ComposerBar({
       else onError(error instanceof Error && /storage|save|take_limit|origin|auth_needed/i.test(error.message) ? 'Could not safely save this recording. Check storage and the original signed-in chat.' : 'Could not record audio. Try again.');
     } finally { voiceBusyRef.current = false; setVoiceBusy(false); }
   };
-  const [composer, setComposer] = useComposerDraft(streamId);
+  const [sessionDraft, setComposer] = useComposerDraft(streamId);
+  const composer = draft ? draft.value : sessionDraft;
   // Expanded state for the top-right "+" more-menu (photo + camera actions).
   const [moreExpanded, setMoreExpanded] = useState(false);
   // A1: images staged in the draft (compressed, pre-upload), FIFO. They preview
@@ -5399,13 +5469,13 @@ export function ComposerBar({
   }, [setStagedAttachments]);
 
   const handleSend = () => {
-    const text = composer.trim();
+    const text = draft ? draft.value : composer.trim();
     const staged = stagedAttachments;
     // Send when there is text OR at least one photo (photo-only is allowed). B1
     // removed the working-state block — the user may send while the agent works
     // (the parent queues it). The connection `disabled` gate, the empty-input
     // guard, and the synchronous double-send latch still hold.
-    if (disabled || submissionDisabled || voiceBusyRef.current || (!text && staged.length === 0)) return;
+    if (disabled || submissionDisabled || voiceBusyRef.current || (!text.trim() && staged.length === 0)) return;
     if (sendInFlightRef.current) {
       onError('A message is already sending. Please wait.');
       return;
@@ -5416,9 +5486,12 @@ export function ComposerBar({
       // Only a queued or optimistic transcript row owns the attempted message.
       // Retire its native input before dismissal: a delayed IME event from
       // that input cannot write the submitted text back into the draft.
+      if (inputEpochRef.current !== inputEpoch) return;
       setInputEpoch(++inputEpochRef.current);
-      setComposer('');
-      setStagedAttachments([]);
+      if (!draft) {
+        setComposer('');
+        setStagedAttachments([]);
+      }
       inputRef.current?.clear();
       Keyboard.dismiss();
       inputRef.current?.clear();
@@ -5546,7 +5619,8 @@ export function ComposerBar({
             if (moreExpanded) {
               collapseMore();
             }
-            setComposer(text);
+            if (draft) draft.onChange(text);
+            else setComposer(text);
           }}
           placeholder=""
           placeholderTextColor={P.muted}
@@ -5567,7 +5641,8 @@ export function ComposerBar({
             testID="composer-plus-button"
             accessibilityLabel="More actions"
             accessibilityRole="button"
-            accessibilityState={{ expanded: moreExpanded }}
+            disabled={!!draft}
+            accessibilityState={{ expanded: moreExpanded, disabled: !!draft }}
             onPress={toggleMore}
             style={styles.plusButton}
             hitSlop={8}
@@ -6170,8 +6245,8 @@ function mdSelectionBlocks(block: RenderableMdBlock, key: string): Omit<RowSelec
 const NO_SELECTION_ROWS: { rowId: string; blocks: RowSelectionBlock[] }[] = [];
 
 // Selection rows of the transcript, oldest loaded row first (the list's data is newest first).
-export function transcriptSelectionRows(newestFirst: PentacleTranscriptItem[], literalText = false): { rowId: string; blocks: RowSelectionBlock[] }[] {
-  return [...newestFirst].reverse().map((item) => ({ rowId: item.id, blocks: rowSelectionBlocks(item, literalText) }));
+export function transcriptSelectionRows(newestFirst: PentacleTranscriptItem[]): { rowId: string; blocks: RowSelectionBlock[] }[] {
+  return [...newestFirst].reverse().map((item) => ({ rowId: item.id, blocks: rowSelectionBlocks(item) }));
 }
 
 function userTextBlocks(item: PentacleTranscriptItem) {
@@ -6183,8 +6258,7 @@ function userTextBlocks(item: PentacleTranscriptItem) {
   }));
 }
 
-export function rowSelectionBlocks(item: PentacleTranscriptItem, literalText = false): RowSelectionBlock[] {
-  if (literalText && (item.isUser || item.displayRule === 'bubble:assistant' || item.displayRule === 'bubble:agent')) return [{ blockId: 'thread-body', text: item.text, joinBefore: '\n\n' }];
+export function rowSelectionBlocks(item: PentacleTranscriptItem): RowSelectionBlock[] {
   const kind = transcriptRowKind(item);
   if (kind === 'user') {
     if (!item.text.trim() || parsePentacleQuestionAnswerText(item.text)) return [];

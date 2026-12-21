@@ -260,22 +260,22 @@ test('renders a question-tool prompt result as a question activity row', () => {
 });
 
 
-test('literal thread selection retains full whitespace and stable row identity', () => {
+test('shared user selection retains full whitespace and stable row identity', () => {
   const exact = 'First line\n  second line\n' + 'x'.repeat(200);
   const row = { ...userItem(exact), id: 'thread-subject' };
-  expect(rowSelectionBlocks(row, true)).toEqual([{ blockId: 'thread-body', text: exact, joinBefore: '\n\n' }]);
-  expect(transcriptSelectionRows([row], true)).toEqual([{ rowId: 'thread-subject', blocks: [{ blockId: 'thread-body', text: exact, joinBefore: '\n\n' }] }]);
+  expect(rowSelectionBlocks(row)).toEqual([{ blockId: 'user-body', text: exact, joinBefore: '\n\n' }]);
+  expect(transcriptSelectionRows([row])).toEqual([{ rowId: 'thread-subject', blocks: [{ blockId: 'user-body', text: exact, joinBefore: '\n\n' }] }]);
 });
 
 
-test('mounted literal user and assistant rows preserve exact long multiline bodies', () => {
+test('mounted chat user and assistant rows preserve exact long multiline bodies', () => {
   const originalOS = Platform.OS;
   Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
   try {
     const exact = 'First line\n  second line\n' + 'x'.repeat(200);
     const input = userItem(exact);
     const reply: PentacleTranscriptItem = { ...input, id: 'thread-reply', label: 'Assistant', tone: 'assistant', kind: 'ASSIST', isUser: false, eventCase: 'assistant-message', displayRule: 'bubble:assistant' };
-    const view = render(<><TranscriptRow item={input} literalText chrome={chrome} /><TranscriptRow item={reply} literalText chrome={chrome} /></>);
+    const view = render(<><TranscriptRow item={input} chrome={chrome} /><TranscriptRow item={reply} chrome={chrome} /></>);
     expect(view.getAllByText(exact)).toHaveLength(2);
     view.unmount();
   } finally {

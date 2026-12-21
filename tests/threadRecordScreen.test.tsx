@@ -8,10 +8,21 @@ import * as stream from '../src/services/pentacleStream';
 import ThreadsScreen from '../app/(tabs)/threads';
 
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
-jest.mock('../app/pentacle/session/[streamId]', () => ({
-  TranscriptRow: ({ item }: { item: { text: string } }) => require('react').createElement(require('react-native').Text, null, item.text),
-  transcriptSelectionRows: () => [],
-}));
+jest.mock('../app/pentacle/session/[streamId]', () => {
+  const React = require('react');
+  const { Text, TextInput, Pressable, View } = require('react-native');
+  const ComposerBar = ({ draft, chrome, disabled, submissionDisabled, onSend }: any) => React.createElement(View, null,
+    React.createElement(TextInput, { accessibilityLabel: chrome.title === 'New thread' ? 'First message' : `Message ${chrome.title}`,
+      value: draft.value, editable: !disabled, onChangeText: draft.onChange }),
+    React.createElement(Pressable, { accessibilityRole: 'button', accessibilityLabel: chrome.title === 'New thread' ? 'Send first message' : 'Send message',
+      accessibilityState: { disabled: disabled || submissionDisabled || !draft.value.trim() },
+      disabled: disabled || submissionDisabled || !draft.value.trim(), onPress: () => { void onSend(draft.value, undefined, undefined, undefined, () => {}); } }, React.createElement(Text, null, 'Send')));
+  return { ComposerBar, answerClock: () => '', useChatScroll: () => ({ jumpToLatest: () => {} }), transcriptSelectionRows: () => [],
+    ChatMessageRow: ({ item }: any) => React.createElement(Text, null, item.text),
+    ChatSurface: ({ transcriptData, renderTranscriptItem, renderTranscriptFooter, bottomContent, composer, chrome }: any) =>
+      React.createElement(View, null, bottomContent, transcriptData.map((item: any, index: number) => React.createElement(React.Fragment, { key: item.id }, renderTranscriptItem({ item, index }))), renderTranscriptFooter,
+        React.createElement(ComposerBar, { ...composer, chrome })) };
+});
 jest.mock('../src/components/MessageSelectableText', () => ({ TranscriptSelectionHost: ({ children }: { children: React.ReactNode }) => children }));
 jest.mock('../src/hooks/useTranscriptExtendedSelection', () => ({ useTranscriptExtendedSelection: () => ({ clearRequest: 0 }) }));
 let mockTop = 0;
@@ -229,7 +240,7 @@ test('closed send after a refusal keeps the original ID and stores the chosen de
   receipt = { type: append + '.error', error_code: 'thread_transition_invalid' };
   await open();
   send('Resume');
-  await waitFor(() => expect(screen.getByText('Draft · Message 1')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('Draft')).toBeTruthy());
   const { request_id } = frames(append)[0];
   show = { ...capable, state: 'finished', append_protocol: 'composite_v1', revision: 'rev',
     closed_protocol: 'composite_v2' } as typeof capable;
@@ -298,7 +309,7 @@ test('mounted composer saves without a lead through the opted-in socket and keep
   const [entry] = mockStore.snapshot().threadIntents;
   expect(entry.intent.input).toBe(input);
   expect(frames(append)).toEqual([{ type: append, request_id: entry.intent.requestId, thread_id, input }]);
-  expect(screen.getByText('Sent · Message 1')).toBeTruthy();
+  expect(screen.getByText('Sent')).toBeTruthy();
   expect(composer().props.value).toBe('');
 });
 
@@ -309,7 +320,7 @@ test('a second device without outbox data sees pending work beyond the first pag
   await waitFor(() => expect(frames(pending)).toHaveLength(2));
   expect(frames(pending)[1]).toMatchObject({ thread_id, after_key: 4 });
   expect(screen.getAllByText('Working')).toHaveLength(2);
-  expect(screen.getByText('Sent · Message 2')).toBeTruthy();
+  expect(screen.getAllByText('Sent')).toHaveLength(2);
   expect(mockStore.snapshot().threadIntents).toHaveLength(0);
 });
 
@@ -329,7 +340,7 @@ test('legacy discovery still submits the exact lead-bound V1 frame and never pro
   show = wire.show;
   await open();
   send('Legacy text');
-  await waitFor(() => expect(screen.getByText('Pending · Message 1')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('Pending')).toBeTruthy());
   expect(frames(legacy)).toEqual([{ type: legacy, thread_id, request_id: expect.any(String),
     input: 'Legacy text', expected_lead: wire.show.append_target }]);
   expect(frames(pending)).toEqual([]);
@@ -378,7 +389,7 @@ test('lost receipt across restart uses only fresh status reads even after rollba
   send('Keep this exact\n  original');
   await waitFor(() => expect(frames(append)).toHaveLength(1));
   const original = frames(append)[0];
-  expect(screen.getByText('Sending · Message 1')).toBeTruthy();
+  expect(screen.getByText('Sending')).toBeTruthy();
   show = { ...wire.show, pending_protocol: 'composite_v2' };
   await restart();
   await waitFor(() => expect(frames(status)).toHaveLength(1));
@@ -387,9 +398,9 @@ test('lost receipt across restart uses only fresh status reads even after rollba
   expect(first.request_id).not.toBe(original.request_id);
   expect(mockStore.snapshot().threadIntents[0].intent).toMatchObject({ input: original.input, requestId: original.request_id });
   expect(screen.queryByText('Retry')).toBeNull();
-  expect(screen.getByText('Sending · Message 1')).toBeTruthy();
+  expect(screen.getByText('Sending')).toBeTruthy();
   lookup = { state: 'saved', dispatch_id: 'route' };
-  fireEvent.press(screen.getByLabelText('Check delivery status for message 1'));
+  fireEvent.press(screen.getByLabelText(/Check delivery status for message/));
   await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
   expect(frames(status)[1].request_id).not.toBe(first.request_id);
   expect(frames(append)).toEqual([]);
@@ -404,17 +415,17 @@ test.each(['answered', 'dropped'])('the %s status wins over a late save and an o
   await waitFor(() => expect(frames(append)).toHaveLength(1));
   const { request_id } = frames(append)[0];
   lookup = { state, dispatch_id: 'route' };
-  fireEvent.press(screen.getByLabelText('Check delivery status for message 1'));
-  await waitFor(() => expect(screen.getByText('Sent · Message 1')).toBeTruthy());
+  fireEvent.press(screen.getByLabelText(/Check delivery status for message/));
+  await waitFor(() => expect(screen.getByText('Sent')).toBeTruthy());
   await act(async () => { socket.message({ type: append + '.ok', thread_id, request_id, state: 'saved', dispatch_id: 'route' }); });
   page = () => ({ pending: [{ thread_id, request_id, state: 'saved', dispatch_id: 'route' }], next_key: null });
   await refresh();
   expect(mockStore.snapshot().threadIntents[0].state).toBe(state);
   expect(screen.queryByText('Working')).toBeNull();
-  expect(screen.getAllByText('Sent · Message 1')).toHaveLength(1);
+  expect(screen.getAllByText('Sent')).toHaveLength(1);
   expect(screen.queryByText('Retry')).toBeNull();
   await restart();
-  expect(screen.getByText('Sent · Message 1')).toBeTruthy();
+  expect(screen.getByText('Sent')).toBeTruthy();
   expect(screen.queryByText('Working')).toBeNull();
   expect(frames(append)).toHaveLength(0);
 });
@@ -423,13 +434,13 @@ test('a failed local claim can only retry explicitly with the same ID and unchan
   await open();
   jest.spyOn(mockStore, 'beginThreadDispatch').mockRejectedValueOnce(new Error('local storage failed'));
   send('Not yet submitted');
-  await waitFor(() => expect(screen.getByText('Failed · Message 1')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('Failed')).toBeTruthy());
   const [entry] = mockStore.snapshot().threadIntents;
   expect(frames(append)).toHaveLength(0);
   await restart();
   expect(frames(status)).toHaveLength(0);
   expect(frames(append)).toHaveLength(0);
-  fireEvent.press(screen.getByLabelText('Retry message 1'));
+  fireEvent.press(screen.getByLabelText(/Retry message/));
   await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
   expect(frames(append)).toEqual([{ type: append, thread_id, input: 'Not yet submitted', request_id: entry.intent.requestId }]);
   expect(mockStore.snapshot().threadIntents).toHaveLength(1);
@@ -444,7 +455,7 @@ test('a closed refusal racing a newer draft preserves both originals on restart 
   const { request_id } = frames(append)[0];
   fireEvent.changeText(composer(), 'Newer draft');
   await act(async () => { socket.message({ type: append + '.error', request_id, error_code: 'thread_transition_invalid' }); });
-  await waitFor(() => expect(screen.getByText('Draft · Message 1')).toBeTruthy());
+  await waitFor(() => expect(screen.getAllByText('Draft')).toHaveLength(2));
   expect(composer().props.value).toBe('Newer draft');
   show = { ...capable, append_protocol: undefined, state: 'finished' };
   await restart();
@@ -461,7 +472,7 @@ test.each(['thread_transition_invalid', 'thread_public_append_unauthorized'])('d
   receipt = { type: append + '.error', error_code };
   await open();
   send('My unsent text');
-  await waitFor(() => expect(screen.getByText('Draft · Message 1')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('Draft')).toBeTruthy());
   const { request_id } = frames(append)[0];
   expect(composer().props.value).toBe('My unsent text');
   show = wire.show;
@@ -497,7 +508,7 @@ test('account replacement cannot import another account’s draft, request or la
   await restart();
   expect(composer().props.value).toBe('Private draft');
   expect(frames(status)[0]).toMatchObject({ original_request_id: request_id });
-  expect(screen.getByText('Sending · Message 1')).toBeTruthy();
+  expect(screen.getByText('Sending')).toBeTruthy();
 });
 
 test.each([
@@ -509,7 +520,7 @@ test.each([
   await open();
   send('Unresolved message');
   await waitFor(() => expect(screen.getByText('Delivery unresolved')).toBeTruthy());
-  expect(screen.getByText('Sending · Message 1')).toBeTruthy();
+  expect(screen.getByText('Sending')).toBeTruthy();
   expect(screen.queryByText('Retry')).toBeNull();
   expect(composer().props.value).toBe('');
   const { request_id } = frames(append)[0];
@@ -530,14 +541,14 @@ test('a complete pending scan confirms a lost receipt and history renders the or
   await restart();
   await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
   expect(screen.getAllByText('From this device')).toHaveLength(1);
-  expect(screen.getByText('Message 1 · Sent')).toBeTruthy();
+  expect(screen.getByText('Sent')).toBeTruthy();
   expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ state: 'saved', dispatchId: 'confirmed' });
   expect(frames(append)).toHaveLength(0);
   page = () => ({ pending: [], next_key: null });
   lookup = { state: 'answered', dispatch_id: 'confirmed' };
   await refresh();
   await waitFor(() => expect(screen.queryByText('Working')).toBeNull());
-  expect(screen.getByText('Sent · Message 1')).toBeTruthy();
+  expect(screen.getByText('Sent')).toBeTruthy();
 });
 
 test('replacing a history cursor keeps the draft and shows a pending message once', async () => {
@@ -595,14 +606,14 @@ test('a bounded cold scan continues across refreshes, rejects corrupt pages and 
   page = () => ({ pending: [item(0)], next_key: null });
   await refresh();
   expect(screen.queryByText('Working')).toBeNull();
-  expect(screen.getByText('Sent · Message 1')).toBeTruthy();
+  expect(screen.getAllByText('Sent')).toHaveLength(5);
 });
 
 test('a prepared V1 receipt stays on the legacy status route after enabling V2', async () => {
   show = wire.show;
   await open();
   send('Pre-upgrade');
-  await waitFor(() => expect(screen.getByText('Pending · Message 1')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('Pending')).toBeTruthy());
   const { request_id } = frames(legacy)[0];
   show = capable;
   await restart();
@@ -658,7 +669,7 @@ test('a saved dispatch cannot be reset to unknown or replaced by an unrelated di
   lookup = { state: 'dropped', dispatch_id: 'route' };
   await refresh();
   expect(screen.queryByText('Working')).toBeNull();
-  expect(screen.getByText('Sent · Message 1')).toBeTruthy();
+  expect(screen.getByText('Sent')).toBeTruthy();
   expect(screen.queryByText('Retry')).toBeNull();
   expect(frames(append)).toHaveLength(1);
 });
@@ -689,7 +700,7 @@ test('an account switch during the durable claim proves no socket submission and
   expect(frames(append)).toHaveLength(0);
   await restart();
   expect(frames(status)).toHaveLength(0);
-  fireEvent.press(screen.getByLabelText('Retry message 1'));
+  fireEvent.press(screen.getByLabelText(/Retry message/));
   await waitFor(() => expect(frames(append)[0]).toMatchObject({ request_id: original, input: 'Before handoff' }));
 });
 
@@ -719,7 +730,7 @@ test('rapid independent sends keep their own receipt and match a cold second-dev
     socket.message({ type: append + '.ok', request_id: second.request_id, thread_id, state: 'answered', dispatch_id: 'second' });
     socket.message({ type: append + '.ok', request_id: first.request_id, thread_id, state: 'saved', dispatch_id: 'first' });
   });
-  expect(screen.getAllByText('Working')).toHaveLength(1);
+  expect(screen.getAllByText(/^Working/)).toHaveLength(1);
   expect(mockStore.snapshot().threadIntents.map((entry) => entry.state)).toEqual(['saved', 'answered']);
   storage = disk();
   const row = { ...wire.timeline.entries[1], request_id: first.request_id, text: 'First' };
@@ -727,7 +738,7 @@ test('rapid independent sends keep their own receipt and match a cold second-dev
   page = () => ({ pending: [{ thread_id, request_id: first.request_id, dispatch_id: 'first', state: 'saved' }], next_key: null });
   await restart('123e4567-e89b-12d3-a456-426614174004');
   expect(screen.getAllByText('First')).toHaveLength(1);
-  expect(screen.getByText('Message 1 · Sent')).toBeTruthy();
+  expect(screen.getByText('Sent')).toBeTruthy();
   expect(screen.getByText('Working')).toBeTruthy();
   expect(mockStore.snapshot().threadIntents).toHaveLength(0);
   expect(frames(append)).toHaveLength(0);
@@ -770,7 +781,7 @@ test('Deferred without a lead sends once, stays Working while Active and returns
   page = () => ({ pending: [], next_key: null });
   await refresh();
   expect(screen.queryByText('Working')).toBeNull();
-  expect(screen.getByText('Sent · Message 1')).toBeTruthy();
+  expect(screen.getByText('Sent')).toBeTruthy();
   expect(mockStore.snapshot().threadIntents).toEqual([expect.objectContaining({ state: 'answered', intent: entry.intent })]);
   expect(frames('thread_ledger.thread.show')).toHaveLength(3);
   expect(frames(status).map((frame) => frame.original_request_id)).toEqual([request_id, request_id]);
@@ -879,5 +890,26 @@ test('disabled first send keeps both drafts after restart and never schedules a 
   fireEvent.changeText(screen.getByLabelText('First message'), '');
   fireEvent.press(screen.getByLabelText('Resume'));
   await waitFor(() => expect(screen.getByLabelText('First message').props.value).toBe('Original public opening'));
+  expect(frames(start)).toHaveLength(0);
+});
+
+test('a remote pending row is retired when the same request becomes local', () => {
+  const { mergeRemoteTurns } = require('../src/services/threadTurnPresentation');
+  const remote = [{kind: 'remote', intent: {requestId: 'same'}, dispatchId: 'dispatch', working: true}];
+  expect(mergeRemoteTurns(remote, new Set(['same']), [], false)).toEqual([]);
+});
+
+test('identical opening retyping survives a delayed refusal and restart', async () => {
+  const first = await startWithMissingReply('Same opening');
+  await waitFor(() => expect(screen.getByLabelText('First message').props.value).toBe(''));
+  fireEvent.changeText(screen.getByLabelText('First message'), 'Same opening');
+  await act(async () => { socket.message({ type: start + '.error', request_id: first.request_id,
+    error_code: 'thread_append_v2_disabled' }); });
+  await waitFor(() => expect(screen.getByText('Same opening', {exact: false})).toBeTruthy());
+  expect(screen.getByLabelText('First message').props.value).toBe('Same opening');
+  await cleanupAsync();
+  unsubscribe(); stream.setPentacleAuthToken(null);
+  mockStore = new Store(storage.io); connect(); render(<ThreadsScreen />);
+  await waitFor(() => expect(screen.getByLabelText('First message').props.value).toBe('Same opening'));
   expect(frames(start)).toHaveLength(0);
 });

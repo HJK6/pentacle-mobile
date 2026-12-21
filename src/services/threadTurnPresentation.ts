@@ -7,7 +7,7 @@ export type RemoteTurn = { kind: 'remote'; intent: { requestId: string; retryOf?
 export type ThreadTurn = ThreadIntentEntry | RemoteTurn;
 
 export function mergeRemoteTurns(previous: RemoteTurn[], local: Set<string>, pending: PendingRecord[], complete: boolean) {
-  const next = new Map(previous.map((row) => [row.intent.requestId, row]));
+  const next = new Map(previous.filter((row) => !local.has(row.intent.requestId)).map((row) => [row.intent.requestId, row]));
   const seen = new Set<string>();
   for (const { request_id: requestId, dispatch_id: dispatchId } of pending) {
     if (local.has(requestId)) continue;

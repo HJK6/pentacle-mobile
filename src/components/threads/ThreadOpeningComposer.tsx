@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
+import { ComposerBar } from '../../../app/pentacle/session/[streamId]';
 import type { ThreadOpening } from 'pentacle-chat-core';
 import { useActiveTheme } from '../../../constants/themes';
 import { bindThreadOpening } from '../../services/pentacleStream';
@@ -8,6 +9,7 @@ type Binding = Awaited<ReturnType<typeof bindThreadOpening>>;
 export function ThreadOpeningComposer({ enabled, onSaved }: { enabled: boolean; onSaved: () => void }) {
   const { palette } = useActiveTheme();
   const binding = useRef<Binding | null>(null);
+  const revision = useRef(0);
   const [ready, setReady] = useState(false);
   const [expanded, expand] = useState(false);
   const [text, setText] = useState('');
@@ -42,20 +44,25 @@ export function ThreadOpeningComposer({ enabled, onSaved }: { enabled: boolean; 
     return () => { active = false; binding.current = null; };
   }, [enabled, onSaved]);
 
-  async function submit() {
+  async function submit(onConsumed?: () => void) {
     const service = binding.current;
     if (!service || busy) return;
     setBusy(true);
+    const submittedRevision = revision.current;
     try {
       const result = pending?.state === 'sending' ? await service.check(pending.request_id)
-        : await service.submit(pending?.input ?? text, pending?.request_id);
+        : await service.submit(pending?.input ?? text, pending?.request_id, saved => {
+          if (binding.current !== service || revision.current !== submittedRevision) return;
+          setText(saved.draft);
+          setPending(saved.pending);
+          onConsumed?.();
+        });
       if (binding.current !== service) return;
       setPending(result.saved.pending);
       setRefused(result.saved.refused ?? []);
-      if (!pending) setText(current => current === text ? result.saved.draft : current);
       if (result.threadId) onSaved();
-    } catch { setError(true); }
-    finally { setBusy(false); }
+    } catch { if (binding.current === service) setError(true); }
+    finally { if (binding.current === service) setBusy(false); }
   }
   useEffect(() => {
     if (!enabled || !ready || busy || pending?.state !== 'sending') return;
@@ -84,16 +91,16 @@ export function ThreadOpeningComposer({ enabled, onSaved }: { enabled: boolean; 
   return <View style={{ paddingHorizontal: 16, borderBottomWidth: 1, borderColor: palette.line }}>
     {error ? <Text accessibilityRole="alert" style={{ color: palette.text }}>Could not access the saved draft.</Text> : null}
     {enabled && !expanded && !pending ? button('New thread', () => expand(true)) : null}
-    {enabled && expanded ? <TextInput multiline editable={!resuming} accessibilityLabel="First message" value={text}
-      placeholder="First message in a public thread" placeholderTextColor={palette.dim}
-      style={{ color: palette.text, minHeight: 46, maxHeight: 130 }}
-      onChangeText={value => {
-        setText(value);
+    {enabled && expanded ? <ComposerBar host="New thread" chrome={{header: palette.ink, accent: palette.green, surface: palette.panel, border: palette.line, title: 'New thread'}}
+      draft={{ value: text, onChange: value => {
+        revision.current += 1; setText(value);
         void binding.current?.edit(value).catch(() => setError(true));
-      }} /> : null}
+      } }} disabled={resuming} submissionDisabled={busy || !!pending} dismissToken={0} refocusToken={0}
+      onFocus={() => {}} onSend={async (_text, _attachments, _thumbs, _upload, admitted) => { await submit(admitted); }}
+      onError={() => setError(true)} /> : null}
     {pending || busy ? <Text style={{ color: palette.dim }}>{pending?.state === 'failed' ? 'Failed' : 'Sending'}</Text> : null}
-    {pending || expanded ? button(pending ? pending.state === 'failed' ? 'Retry' : 'Check status' : 'Send first message',
-      submit, busy || resuming || (pending ? pending.state === 'failed' && !enabled : !enabled || !text.trim())) : null}
+    {pending ? button(pending.state === 'failed' ? 'Retry' : 'Check status',
+      () => { void submit(); }, busy || resuming || (pending.state === 'failed' && !enabled)) : null}
     {refused.map(item => <View key={item.request_id}>
       <Text selectable style={{ color: palette.text }}>{'Draft · ' + item.input}</Text>
       {button('Resume', () => resume(item.request_id), busy || resuming || !enabled || !!pending || !!text)}

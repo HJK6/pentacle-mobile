@@ -1,17 +1,29 @@
 import React, { useMemo } from 'react';
-import { FlatList, Text, View } from 'react-native';
+import { Alert, Platform } from 'react-native';
+import { useChatTimeZone } from '../../services/chatTimeZone';
 import { LoadEarlierButton } from '../LoadEarlierButton';
 import * as Clipboard from 'expo-clipboard';
 import type { PentacleTranscriptItem } from 'pentacle-chat-core';
-import { TranscriptRow, transcriptSelectionRows, type HostChrome } from '../../../app/pentacle/session/[streamId]';
-import { TranscriptSelectionHost } from '../MessageSelectableText';
+import { ChatSurface, ChatMessageRow, useChatScroll, transcriptSelectionRows, answerClock, type HostChrome } from '../../../app/pentacle/session/[streamId]';
 import { useTranscriptExtendedSelection } from '../../hooks/useTranscriptExtendedSelection';
 import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline } from '../../services/threadLedger';
 import type { ThreadMessageView } from './ThreadBrowser';
-import { threadIntentStatus, type ThreadTurn } from '../../services/threadTurnPresentation';
+import type { ThreadTurn } from '../../services/threadTurnPresentation';
 
-/** Fixture-fed presentation only. This component never fetches a session or sends. */
-export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery }: {
+type ThreadRow = PentacleTranscriptItem & {
+  threadSourcePointer?: Readonly<Record<string, unknown>>;
+  threadRequestId?: string;
+  replyToInputId?: string;
+  notice?: string;
+};
+
+/** Adapt thread records to the same chat UI without opening a session transport. */
+export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery,
+  draft, onDraftChange, onSend, canSend }: {
+  draft: string;
+  onDraftChange?: (text: string) => void;
+  onSend?: (text: string, onConsumed?: () => void) => void;
+  canSend: boolean;
   messages: readonly ThreadMessageView[];
   intents?: readonly ThreadTurn[];
   recovery?: React.ReactNode;
@@ -30,6 +42,7 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
         kind: presentation === 'activity' ? 'event' as const : presentation,
         label: body.sourceMissing ? 'Source unavailable' : !body.full && presentation !== 'activity' ? 'Preview' : undefined,
         author: entry.author,
+        timestamp: entry.happened_at,
         source: entry.pointer,
         requestId: entry.request_id,
       };
@@ -42,55 +55,75 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
         && !presentInputs.has(entry.intent.requestId))
       .map((entry) => ({
       id: `local-thread-intent-${entry.intent.requestId}`, text: entry.intent.input, kind: 'input' as const,
+      timestamp: Number.isFinite(new Date(entry.createdAt).getTime()) ? new Date(entry.createdAt).toISOString() : undefined,
       author: 'You', requestId: entry.intent.requestId, localIntent: true,
     }));
     return [...timeline, ...local];
   }, [messages, pages, intents]);
-  const turnNumbers = useMemo(() => {
-    const inputCounts = new Map<string, number>();
-    for (const row of visible) if (row.kind === 'input' && row.requestId) inputCounts.set(row.requestId, (inputCounts.get(row.requestId) ?? 0) + 1);
-    const numbers = new Map<string, number>();
-    intents.forEach((entry, index) => { if (inputCounts.get(entry.intent.requestId) === 1) numbers.set(entry.intent.requestId, index + 1); });
-    let next = intents.length + 1;
-    for (const row of visible) if (row.kind === 'input' && row.requestId && inputCounts.get(row.requestId) === 1 && !numbers.has(row.requestId)) numbers.set(row.requestId, next++);
-    return numbers;
-  }, [intents, visible]);
-  const turnStates = useMemo(() => new Map(intents.map((entry) => [entry.intent.requestId, threadIntentStatus(entry)])), [intents]);
-  const authoritativeInputs = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const row of visible) if (row.kind === 'input' && row.requestId && !row.localIntent) counts.set(row.requestId, (counts.get(row.requestId) ?? 0) + 1);
-    return counts;
-  }, [visible]);
-
-  const rows = useMemo<(PentacleTranscriptItem & { threadSourcePointer?: Readonly<Record<string, unknown>> })[]>(() => [...visible].reverse().map((message) => ({
-    id: message.id, timestampLabel: '', label: message.author || (message.kind === 'event' ? 'Thread event' : 'Unknown'),
-    tone: message.kind === 'input' ? 'user' : message.kind === 'event' ? 'system' : 'assistant', provider: '', source: 'thread-timeline',
-    threadSourcePointer: message.source, text: message.text, kind: message.kind === 'input' ? 'USER' : message.kind === 'event' ? 'SYSTEM' : 'ASSIST',
-    isUser: message.kind === 'input', eventCase: message.kind === 'input' ? 'user-message' : message.kind === 'event' ? 'unknown' : 'assistant-message',
-    displayRule: message.kind === 'input' ? 'bubble:user' : message.kind === 'event' ? 'activity:system' : 'bubble:assistant',
-  })), [visible]);
-  const selectionRows = useMemo(() => transcriptSelectionRows(rows, true), [rows]);
+  const scroll = useChatScroll();
+  const timeZone = useChatTimeZone();
+  const rows = useMemo<ThreadRow[]>(() => {
+    // Match a reply only to an unambiguous server input. Pairing is internal.
+    const inputs = new Map<string, string | null>();
+    for (const row of visible) {
+      if (row.kind !== 'input' || !row.requestId || row.localIntent) continue;
+      inputs.set(row.requestId, inputs.has(row.requestId) ? null : row.id);
+    }
+    let lastMinute: number | undefined;
+    return visible.map<ThreadRow>((message) => {
+      const minute = message.timestamp ? Math.floor(Date.parse(message.timestamp) / 60000) : NaN;
+      const timestampLabel = Number.isFinite(minute) && lastMinute !== minute ? answerClock(message.timestamp) : '';
+      if (Number.isFinite(minute)) lastMinute = minute;
+      const input = message.kind === 'input';
+      const event = message.kind === 'event';
+      return {
+        id: message.id, timestamp: message.timestamp, timestampLabel,
+        label: message.author || (event ? 'Thread event' : 'Unknown'),
+        tone: input ? 'user' : event ? 'system' : 'assistant', provider: '', source: 'thread-timeline',
+        threadSourcePointer: message.source, threadRequestId: message.requestId,
+        replyToInputId: message.kind === 'reply' && message.requestId ? inputs.get(message.requestId) ?? undefined : undefined,
+        notice: message.label, text: message.text, kind: input ? 'USER' : event ? 'SYSTEM' : 'ASSIST',
+        isUser: input, eventCase: input ? 'user-message' : event ? 'unknown' : 'assistant-message',
+        displayRule: input ? 'bubble:user' : event ? 'activity:system' : 'bubble:assistant',
+      };
+    }).reverse();
+  }, [visible, timeZone]);
+  const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(rows) : [], [rows]);
   const selection = useTranscriptExtendedSelection(selectionRows);
   const nextKey = pages?.at(-1)?.next_key ?? null;
-  const labels = useMemo(() => new Map(visible.map((message) => {
-    const number = message.requestId ? turnNumbers.get(message.requestId) : undefined;
-    const state = message.requestId ? turnStates.get(message.requestId) : undefined;
-    const correlation = number && message.kind === 'input' ? state ? `Message ${number} · ${state}` : `Message ${number}` : number && message.kind === 'reply' && message.requestId && authoritativeInputs.get(message.requestId) === 1 ? `Reply to message ${number}` : undefined;
-    return [message.id, [message.label, correlation].filter(Boolean).join(' · ')];
-  })), [visible, turnNumbers, turnStates, authoritativeInputs]);
-  return <TranscriptSelectionHost style={{ flex: 1 }} clearRequest={selection.clearRequest} onExtendedSelection={selection.onExtendedSelection} onExtendedSelectionCopy={selection.onExtendedSelectionCopy}>
-    <FlatList
-      accessibilityLabel="Thread history"
-      ListHeaderComponent={recovery ? <View style={{ paddingHorizontal: 14 }}>{recovery}</View> : null}
-      data={rows}
-      inverted
-      keyExtractor={(item) => item.id}
-      maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-      renderItem={({ item, index }) => <View>
-        {labels.get(item.id) ? <Text style={{ color: chrome.accent }}>{labels.get(item.id)}</Text> : null}
-        <TranscriptRow item={item} literalText chrome={chrome} selectionRowPosition={rows.length - 1 - index} onCopy={async ({ text }) => { await Clipboard.setStringAsync(text); }} />
-      </View>}
-      ListFooterComponent={nextKey !== null && onLoadEarlier ? <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={() => onLoadEarlier(nextKey)} /> : null}
+  return (
+    <ChatSurface
+      chrome={chrome}
+      scroll={scroll}
+      transcriptData={rows}
+      extendedSelection={selection}
+      loadingEarlier={loadingEarlier}
+      bottomContent={recovery ? <>{recovery}</> : null}
+      renderTranscriptItem={({ item, index }) => (
+        <ChatMessageRow
+          item={item}
+          chrome={chrome}
+          notice={rows[index].notice}
+          selectionRowPosition={rows.length - 1 - index}
+          onCopy={async ({ text }) => { await Clipboard.setStringAsync(text); }}
+        />
+      )}
+      renderTranscriptFooter={nextKey !== null && onLoadEarlier
+        ? <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={() => onLoadEarlier(nextKey)} />
+        : null}
+      composer={{
+        host: chrome.title,
+        draft: { value: draft, onChange: (text) => onDraftChange?.(text) },
+        disabled: !onDraftChange,
+        submissionDisabled: !canSend || !onSend,
+        refocusToken: 0,
+        onFocus: selection.clear,
+        onSend: async (text, _attachments, _thumbs, _upload, onAdmitted) => onSend?.(text, () => {
+          onAdmitted?.();
+          scroll.jumpToLatest();
+        }),
+        onError: (message) => Alert.alert(message),
+      }}
     />
-  </TranscriptSelectionHost>;
+  );
 }
