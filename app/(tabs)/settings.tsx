@@ -1,14 +1,13 @@
+import { withTabScreen, useTabInsets } from '../../src/components/TabScreen';
 import HeaderVoiceMic from '../../src/components/voice/HeaderVoiceMic';
 import { useVoiceSurface } from '../../src/services/voicePresentation';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, Switch, Text, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Fonts,
   MACHINES,
   SCREEN_PAD,
-  TOP_INSET,
   Tokens,
   type MachineName,
 } from '@/constants/Colors';
@@ -72,10 +71,10 @@ const MACHINE_STATS_STALE_MS = 90 * 1000;
 // path (coordinator ruling 2026-09-04); no sampler, poll, or cache is added.
 const MACHINE_STATS_STALE_REEVAL_MS = 30 * 1000;
 
-export default function SettingsScreen() {
-  const insets = useSafeAreaInsets();
+function SettingsScreen() {
+  const insets = useTabInsets();
   const isFocused = useIsFocused();
-  useVoiceSurface({ page_id: 'settings', title: 'Settings' }, isFocused, { bottom: 47 + Math.max(insets.bottom, 22) + 17, top: Math.max(insets.top, 10) + 72 });
+  useVoiceSurface({ page_id: 'settings', title: 'Settings' }, isFocused, { bottom: 47 + Math.max(insets.bottom, 22) + 17, top: insets.voiceTop });
   const { token, isReady, clearToken } = usePentacleToken();
   const [refreshing, setRefreshing] = useState(false);
   const [activeHost, setActiveHost] = useState<string>('');
@@ -149,7 +148,7 @@ export default function SettingsScreen() {
       <ScrollView
         contentContainerStyle={[
           styles.content,
-          { paddingTop: Math.max(insets.top, TOP_INSET), paddingBottom: Math.max(insets.bottom, 18) + 92 },
+          { paddingBottom: Math.max(insets.bottom, 18) + 92 },
         ]}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={P.green} />}
       >
@@ -842,3 +841,5 @@ const styles = themedStyles(() => ({
     textAlign: 'center',
   },
 }));
+
+export default withTabScreen(SettingsScreen);

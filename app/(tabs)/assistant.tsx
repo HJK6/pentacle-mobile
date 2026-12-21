@@ -1,9 +1,9 @@
+import { withTabScreen } from '../../src/components/TabScreen';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, View } from 'react-native';
 import { useChatTimeZone } from '../../src/services/chatTimeZone';
 import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SessionScreen } from '../pentacle/session/[streamId]';
 import { selectMachineStatusList } from 'pentacle-chat-core';
 import type { SummonMachine } from '../../src/components/SummonModal';
@@ -24,10 +24,9 @@ import { questionCardStore } from '../../src/components/questions/questionCardSt
 import { logFocusedTab } from '../../src/services/mobileTabsTelemetry';
 import { themedStyles } from '../../constants/themes';
 
-export default function AssistantScreen() {
+function AssistantScreen() {
   const isFocused = useIsFocused();
   const router = useRouter();
-  const insets = useSafeAreaInsets();
   const state = usePentacleStreamSelectorWhen(isFocused, (snapshot) => snapshot);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const lanesOpening = useRef(false);
@@ -65,7 +64,7 @@ export default function AssistantScreen() {
     else questionCardStore.toggle(header.pending);
   }, [isFocused, hasSnoozedQuestions, header.pending, router]);
   return <View style={styles.root}>
-    <AssistantThread {...header} top={insets.top} onDrawer={openDrawer} onStatus={openLanes} onQuestions={openQuestions} />
+    <AssistantThread {...header} onDrawer={openDrawer} onStatus={openLanes} onQuestions={openQuestions} />
     {isFocused ? <AssistantSessions open={drawerOpen} groups={groups} machines={machines} onClose={() => setDrawerOpen(false)} /> : null}
   </View>;
 }
@@ -95,3 +94,5 @@ function AssistantSessions({ open, groups, machines, onClose }: {
 }
 
 const styles = themedStyles(() => ({ root: { flex: 1 } }));
+
+export default withTabScreen(AssistantScreen);

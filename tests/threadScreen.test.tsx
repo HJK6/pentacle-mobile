@@ -1,7 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 
-jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 const mockWire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 let mockListeners = new Set<() => void>();
 let mockChildProps: any;
@@ -24,6 +23,7 @@ const updateTransport = (ready: boolean, socketGeneration: number) => {
   mockSnapshot = { ...mockSnapshot, ready, socketGeneration };
   mockListeners.forEach((fn) => fn());
 };
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 59, bottom: 34, left: 0, right: 0 }) }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => 'fixture-uuid' } }));
 jest.mock('../src/services/pentacleStream', () => ({

@@ -1,12 +1,14 @@
 import React from 'react';
 import { fireEvent, render } from '@testing-library/react-native';
 import { StyleSheet } from 'react-native';
+import { withTabScreen } from '../../../src/components/TabScreen';
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 60, bottom: 0 }) }));
 import AssistantHeader from '../../../src/components/assistant/AssistantHeader';
 import { assistantAccent } from '../../../src/components/assistant/assistantIdentity';
 import MachineSigil from '../../../src/components/MachineSigil';
 import { Fonts } from '../../../constants/Colors';
 
-const props = { identity: { streamId: 'home:assistant', name: 'Lews', hostId: 'hostc', sigilKind: 'djinni' as const }, others: 2, pending: 4, lanes: 3, working: true, top: 52,
+const props = { identity: { streamId: 'home:assistant', name: 'Lews', hostId: 'hostc', sigilKind: 'djinni' as const }, others: 2, pending: 4, lanes: 3, working: true,
   onDrawer: jest.fn(), onStatus: jest.fn(), onQuestions: jest.fn() };
 
 test('renders the assistant identity, lamp, lanes, authoritative counts and existing status tag', () => {
@@ -35,9 +37,12 @@ test('zero hides each badge without hiding the controls', () => {
 });
 
 test('header and badges retain approved geometry, safe top, and typography', () => {
-  const view = render(<AssistantHeader {...props} top={60} />);
+  const HeaderScreen = withTabScreen(AssistantHeader);
+  const view = render(<HeaderScreen {...props} />);
+  expect(StyleSheet.flatten(view.getByTestId('tab-screen').props.style).paddingTop).toBe(60);
+  expect(StyleSheet.flatten(view.getByTestId('assistant-header').props.style).paddingTop).toBeUndefined();
   expect(StyleSheet.flatten(view.getByTestId('assistant-header').props.style)).toMatchObject({
-    paddingTop: 60, paddingHorizontal: 12, paddingBottom: 12, borderBottomColor: '#3dff6633',
+    paddingHorizontal: 12, paddingBottom: 12, borderBottomColor: '#3dff6633',
   });
   expect(StyleSheet.flatten(view.getByLabelText('Sessions, 2 need you').props.style)).toMatchObject({
     width: 40, height: 40, borderRadius: 4, borderWidth: 1, backgroundColor: 'rgba(8,11,10,0.7)',

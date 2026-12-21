@@ -1,6 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, cleanupAsync } from '@testing-library/react-native';
 import { StyleSheet } from 'react-native';
+import { TOP_INSET } from '../constants/Colors';
 import { disk } from './helpers/threadDisk';
 import type { OutboxStore } from '../src/services/outboxStore';
 import * as stream from '../src/services/pentacleStream';
@@ -137,12 +138,22 @@ const back = () => act(async () => { fireEvent.press(screen.getByLabelText('Back
 test.each([59, 0])('header inset %i applies once on direct entry and after one Back press', async top => {
   mockTop = top;
   await open();
-  const padding = () => StyleSheet.flatten(screen.root.props.style)?.paddingTop ?? 0;
-  expect(padding()).toBe(top);
+  const checkInset = (label: string) => {
+    const wrapper = screen.getByTestId('tab-screen');
+    expect(StyleSheet.flatten(wrapper.props.style).paddingTop).toBe(Math.max(top, TOP_INSET));
+    // The tab wrapper owns the inset. A second screen-level inset pushes the header down twice.
+    let node = screen.getByLabelText(label).parent;
+    while (node && node !== wrapper) {
+      expect(StyleSheet.flatten(node.props.style)?.paddingTop ?? 0).toBe(0);
+      node = node.parent;
+    }
+    expect(node).toBe(wrapper);
+  };
+  checkInset('Back to threads');
   await back();
   expect(screen.getByLabelText('Open Existing')).toBeTruthy();
   expect(screen.queryByLabelText('Back to threads')).toBeNull();
-  expect(padding()).toBe(top);
+  checkInset('Open Existing');
   expect(frames(append)).toHaveLength(0);
 });
 
@@ -527,6 +538,43 @@ test('a complete pending scan confirms a lost receipt and history renders the or
   await refresh();
   await waitFor(() => expect(screen.queryByText('Working')).toBeNull());
   expect(screen.getByText('Sent · Message 1')).toBeTruthy();
+});
+
+test('replacing a history cursor keeps the draft and shows a pending message once', async () => {
+  timeline = wire.timeline;
+  await open();
+  send('Pending during paging');
+  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  const { request_id } = frames(append)[0];
+  page = () => ({ pending: [{ request_id, thread_id, state: 'saved', dispatch_id: 'route' }], next_key: null });
+  fireEvent.changeText(composer(), 'Next draft');
+  await act(async () => { jest.advanceTimersByTime(14_000); });
+  const load = async () => {
+    timeline = undefined; // Hold the older page on the socket until after refresh.
+    fireEvent.press(screen.getByText('Load earlier messages'));
+    await screen.findByText('Loading earlier messages');
+    return frames('thread_ledger.timeline').at(-1)!;
+  };
+  const stale = await load();
+  expect(stale.after_key).toEqual(wire.timeline.next_key);
+  const row = { ...wire.timeline.entries[1], request_id, text: 'Pending during paging' };
+  const cursor = [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream];
+  timeline = { ...wire.timeline, entries: [row], next_key: cursor };
+  await act(async () => { jest.advanceTimersByTime(1_000); });
+  const latest = await load();
+  expect(latest.after_key).toEqual(cursor);
+  const deliver = (request: Record<string, unknown>, entries: unknown[]) => act(async () => {
+    socket.message({ ...wire.timeline, request_id: request.request_id, entries, next_key: null });
+  });
+  await deliver(stale, [{ ...wire.timeline.entries[1], text: 'Stale page' }]);
+  expect(screen.getByText('Loading earlier messages')).toBeTruthy();
+  await deliver(latest, []);
+  expect(screen.queryByText(/earlier messages/)).toBeNull();
+  expect(screen.queryByText('Stale page')).toBeNull();
+  expect(screen.getAllByText('Pending during paging')).toHaveLength(1);
+  expect(screen.getByText('Working')).toBeTruthy();
+  expect(composer().props.value).toBe('Next draft');
+  expect(frames(append)).toHaveLength(1);
 });
 
 test('a bounded cold scan continues across refreshes, rejects corrupt pages and never revives resolved work', async () => {

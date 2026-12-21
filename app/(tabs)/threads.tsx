@@ -1,6 +1,6 @@
+import { withTabScreen } from '../../src/components/TabScreen';
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts } from '../../constants/Colors';
 import { useActiveTheme } from '../../constants/themes';
 import { useIsFocused } from '@react-navigation/native';
@@ -27,8 +27,7 @@ const resumable = (entry: ThreadIntentEntry) => (!entry.transportStarted && !ent
   || (entry.intent.protocol === 'composite_v2' && !!entry.refusalCode);
 const newId = () => `thread-${uuid.v4()}`;
 
-export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: string } = {}) {
-  const { top } = useSafeAreaInsets();
+function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const focused = useIsFocused();
   const { palette, machines } = useActiveTheme();
   const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
@@ -91,7 +90,7 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
     };
     return { show: (id) => read(threadShowRequest(id)), timeline: (id, cursor) => read(threadTimelineRequest(id, cursor)) };
   }, [stamp]);
-  const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, () => ({ mark: '∿', color: machines.hostd, lightColor: machines.hostd })), [overviews, inventory, inventoryCurrent, machines.hostd]);
+  const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, () => ({ color: machines.hostd, lightColor: machines.hostd })), [overviews, inventory, inventoryCurrent, machines.hostd]);
   const select = useCallback((id: string | null) => {
     selectedRef.current = id; setSelected(id); showRef.current = null; bindingRef.current = null; busyRef.current = false;
     draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1;
@@ -408,7 +407,7 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
         option('Post in ' + row.title, {route:'existing', expected_revision:closed, destination_id:row.thread_id}))}
     </View>);
   }
-  return <View style={{ flex: 1, paddingTop: top }}>
+  return <View style={{ flex: 1 }}>
     {error ? <Text accessibilityRole="alert">{error}</Text> : null}
     {focused && transport.ready && !selected && opening?.stamp === stamp
       ? <ThreadOpeningComposer key={`opening-${stamp}`} enabled={opening.enabled} onSaved={reload} /> : null}
@@ -424,3 +423,5 @@ const styles = StyleSheet.create({
   recoveryButton: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14 },
   recoveryButtonText: { fontFamily: Fonts.rajdhani.bold, fontSize: 15, lineHeight: 20 },
 });
+
+export default withTabScreen(ThreadsScreen);

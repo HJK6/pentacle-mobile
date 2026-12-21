@@ -14,7 +14,7 @@ jest.mock('../src/components/threads/ThreadTranscript', () => ({
   },
 }));
 
-const thread = (id: string): ThreadView => ({ id, title: id, lane: null, mark: '∿', color: '#baa0ff', lightColor: '#960ee7', preview: '', activity: '', activityOrder: 1, messages: [] });
+const thread = (id: string): ThreadView => ({ id, title: id, lane: null, mark: 'M2 10c2.5-6 4.5-6 6 0s3.5 6 6 0', color: '#baa0ff', lightColor: '#960ee7', preview: '', activity: '', activityOrder: 1, messages: [] });
 const threads = [thread('thread-a'), thread('thread-b')];
 const overviews = threads.map(({ id }) => ({ thread_id: id, title: id, state: 'open', canonical_thread_id: id, merged_into: null, filing: { home_lane: null, color_key: 'gray' } }));
 const show = (id: string) => ({ type: 'thread_ledger.thread.show.ok', thread_id: id, title: id, state: 'open', canonical_thread_id: id, merged_into: null, filing: { home_lane: 'lane-fixture', color_key: 'gray' } });

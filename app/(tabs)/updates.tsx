@@ -1,10 +1,10 @@
+import { withTabScreen, useTabInsets } from '../../src/components/TabScreen';
 import { useVoiceSurface } from '../../src/services/voicePresentation';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { TOP_INSET, Tokens } from '@/constants/Colors';
+import { Tokens } from '@/constants/Colors';
 import { themedStyles } from '@/constants/themes';
 import { peekEventsForStream } from 'pentacle-chat-core';
 import Starfield from '../../src/components/Starfield';
@@ -18,9 +18,9 @@ import {
 import { performChatOpenNavigation } from '../../src/services/chatOpenNavigation';
 import { logFocusedTab } from '../../src/services/mobileTabsTelemetry';
 
-export default function UpdatesScreen() {
+function UpdatesScreen() {
   const isFocused = useIsFocused();
-  const insets = useSafeAreaInsets();
+  const insets = useTabInsets();
   const router = useRouter();
   const state = usePentacleStreamSelectorWhen(isFocused, (snapshot) => snapshot);
   const updates = useMemo(() => selectStatusUpdates(state), [state]);
@@ -29,7 +29,7 @@ export default function UpdatesScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   const [showLog, setShowLog] = useState(false);
-  useVoiceSurface({ page_id: showLog ? 'updates' : 'status', title: showLog ? 'Update log' : 'Status' }, isFocused, { priority: 0, bottom: 47 + Math.max(insets.bottom, 22) + 17, top: Math.max(insets.top, TOP_INSET) + 72 });
+  useVoiceSurface({ page_id: showLog ? 'updates' : 'status', title: showLog ? 'Update log' : 'Status' }, isFocused, { priority: 0, bottom: 47 + Math.max(insets.bottom, 22) + 17, top: insets.voiceTop });
   const logActive = useRef(false);
   logActive.current = isFocused && state.connected && showLog;
   useEffect(() => () => { logActive.current = false; }, []);
@@ -111,7 +111,7 @@ export default function UpdatesScreen() {
     <Starfield />
     <StatusSurface updates={updates} lanes={lanes} now={now}
       working={state.sessions.find((session) => session.stream_id === ASSISTANT_STREAM_ID)?.working === true}
-      top={Math.max(insets.top, TOP_INSET)} bottom={Math.max(insets.bottom, 18) + 92}
+      top={0} bottom={Math.max(insets.bottom, 18) + 92}
       showLog={showLog} onShowLog={setShowLog} loading={loading} error={error} onOpen={openSession} onLoadEarlier={loadEarlier} />
   </View>;
 }
@@ -119,3 +119,5 @@ export default function UpdatesScreen() {
 const styles = themedStyles(() => ({
   container: { flex: 1, backgroundColor: Tokens.palette.ink, position: 'relative' },
 }));
+
+export default withTabScreen(UpdatesScreen);

@@ -11,7 +11,7 @@ import { spokenAssistantName, type AssistantIdentity } from '../../services/assi
 import StatusTag from '../StatusTag';
 
 type Props = {
-  identity: AssistantIdentity; others: number; pending: number; lanes: number; blocked?: number; working: boolean; top: number;
+  identity: AssistantIdentity; others: number; pending: number; lanes: number; blocked?: number; working: boolean;
   onDrawer(): void; onStatus(): void; onQuestions(): void;
 };
 
@@ -27,8 +27,8 @@ function HeaderButton({ kind, count, onPress }: { kind: 'sessions' | 'questions'
   </Pressable>;
 }
 
-export default function AssistantHeader({ identity, others, pending, lanes, blocked = 0, working, top, onDrawer, onStatus, onQuestions }: Props) {
-  return <View testID="assistant-header" style={[styles.header, { paddingTop: Math.max(top, 52) }]}>
+export default function AssistantHeader({ identity, others, pending, lanes, blocked = 0, working, onDrawer, onStatus, onQuestions }: Props) {
+  return <View testID="assistant-header" style={styles.header}>
     <HeaderButton kind="sessions" count={others} onPress={onDrawer} />
     <View style={styles.identity}>
       <Pressable accessibilityRole="button" accessibilityLabel={`${spokenAssistantName(identity.name)} status, ${lanes} open lanes${blocked > 0 ? `, ${blocked} blocked` : ''}`}

@@ -19,8 +19,8 @@ const page = (entries: ReturnType<typeof sourceRow>[], next_key: readonly [strin
   ({ type: 'thread_ledger.timeline.ok' as const, entries, next_key });
 
 const threads: ThreadView[] = [
-  { id: 'thread-a', title: 'Garden notes', lane: 'Projects', mark: '∿', color: '#baa0ff', lightColor: '#960ee7', preview: 'Plants are ready.', activity: '10:00', activityOrder: 1, unread: true, messages: [{ id: 'a1', kind: 'input', text: 'How is the garden?' }, { id: 'a2', kind: 'reply', text: 'The plants are ready.' }] },
-  { id: 'thread-b', title: 'Travel notes', lane: null, mark: '⌃', color: '#fd962c', lightColor: '#753f30', preview: 'Tickets are ready.', activity: '11:00', activityOrder: 2, messages: [{ id: 'b1', kind: 'reply', text: 'The tickets are ready.' }] },
+  { id: 'thread-a', title: 'Garden notes', lane: 'Projects', mark: 'M2 10c2.5-6 4.5-6 6 0s3.5 6 6 0', color: '#baa0ff', lightColor: '#960ee7', preview: 'Plants are ready.', activity: '10:00', activityOrder: 1, unread: true, messages: [{ id: 'a1', kind: 'input', text: 'How is the garden?' }, { id: 'a2', kind: 'reply', text: 'The plants are ready.' }] },
+  { id: 'thread-b', title: 'Travel notes', lane: null, mark: 'M2 11l3.5-6 3 5 3-5 2.5 4', color: '#fd962c', lightColor: '#753f30', preview: 'Tickets are ready.', activity: '11:00', activityOrder: 2, messages: [{ id: 'b1', kind: 'reply', text: 'The tickets are ready.' }] },
 ];
 
 test('opens the selected existing thread and returns to the list', () => {
@@ -137,12 +137,17 @@ test('keyboard show raises the composer while keeping input and send available',
   const { Keyboard, Platform, StyleSheet } = require('react-native');
   const callbacks: Record<string, (event: any) => void> = {};
   const spy = jest.spyOn(Keyboard, 'addListener').mockImplementation((...args: unknown[]) => { const [name, listener] = args as [string, (event: any) => void]; callbacks[name] = listener; return { remove: jest.fn() }; });
-  const view = render(<ThreadBrowser threads={threads} selectedThreadId="thread-a" drafts={{ 'thread-a': 'Ready to send' }} onDraftChange={jest.fn()} onSend={jest.fn()} sendEnabled />);
+  const select = jest.fn(), send = jest.fn();
+  const view = render(<ThreadBrowser threads={threads} selectedThreadId="thread-a" onSelectThread={select} drafts={{ 'thread-a': 'Ready to send' }} onDraftChange={jest.fn()} onSend={send} sendEnabled />);
   const eventName = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
   require('@testing-library/react-native').act(() => callbacks[eventName]({ endCoordinates: { height: 300 } }));
   expect(StyleSheet.flatten(screen.getByTestId('thread-composer-wrap').props.style).bottom).toBe(300);
   expect(screen.getByLabelText('Message Garden notes').props.editable).toBe(true);
   expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(false);
+  fireEvent.press(screen.getByLabelText('Back to threads'));
+  expect(select).toHaveBeenCalledTimes(1);
+  expect(select).toHaveBeenCalledWith(null);
+  expect(send).not.toHaveBeenCalled();
   view.unmount(); spy.mockRestore();
 });
 

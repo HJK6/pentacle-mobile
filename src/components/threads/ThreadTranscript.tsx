@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
-import { FlatList, Pressable, Text, View } from 'react-native';
+import { FlatList, Text, View } from 'react-native';
+import { LoadEarlierButton } from '../LoadEarlierButton';
 import * as Clipboard from 'expo-clipboard';
 import type { PentacleTranscriptItem } from 'pentacle-chat-core';
 import { TranscriptRow, transcriptSelectionRows, type HostChrome } from '../../../app/pentacle/session/[streamId]';
@@ -10,11 +11,12 @@ import type { ThreadMessageView } from './ThreadBrowser';
 import { threadIntentStatus, type ThreadTurn } from '../../services/threadTurnPresentation';
 
 /** Fixture-fed presentation only. This component never fetches a session or sends. */
-export function ThreadTranscript({ messages, pages, onLoadEarlier, chrome, intents = [], recovery }: {
+export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery }: {
   messages: readonly ThreadMessageView[];
   intents?: readonly ThreadTurn[];
   recovery?: React.ReactNode;
   pages?: readonly ThreadTimeline[];
+  loadingEarlier?: boolean;
   onLoadEarlier?: (cursor: unknown) => void;
   chrome: HostChrome;
 }) {
@@ -88,7 +90,7 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, chrome, inten
         {labels.get(item.id) ? <Text style={{ color: chrome.accent }}>{labels.get(item.id)}</Text> : null}
         <TranscriptRow item={item} literalText chrome={chrome} selectionRowPosition={rows.length - 1 - index} onCopy={async ({ text }) => { await Clipboard.setStringAsync(text); }} />
       </View>}
-      ListFooterComponent={nextKey !== null && onLoadEarlier ? <Pressable accessibilityRole="button" onPress={() => onLoadEarlier(nextKey)}><Text style={{ color: chrome.accent }}>Load earlier messages</Text></Pressable> : null}
+      ListFooterComponent={nextKey !== null && onLoadEarlier ? <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={() => onLoadEarlier(nextKey)} /> : null}
     />
   </TranscriptSelectionHost>;
 }

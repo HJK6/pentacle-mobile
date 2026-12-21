@@ -3,7 +3,6 @@ import React, { useMemo, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import PhoneAlarms from '../PhoneAlarms';
 import { router } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Fonts } from '../../../constants/Colors';
 import { themedStyles } from '../../../constants/themes';
 import { useHouseholdStore } from '../../services/household/householdStore';
@@ -53,7 +52,6 @@ function EventRow({ event, showDay, testID, partner }: {
 }
 
 export default function PersonalHome() {
-  const insets = useSafeAreaInsets();
   const state = useHouseholdStore();
   const [refreshing, setRefreshing] = useState(false);
   useHouseholdRefresh();
@@ -75,7 +73,7 @@ export default function PersonalHome() {
 
   return (
     <View style={base.screen}>
-      <TabHeader top={insets.top} sub={snapshot ? personalHeaderLabel(snapshot.today) : undefined} title="Personal" right={<PhoneAlarms />} />
+      <TabHeader top={0} sub={snapshot ? personalHeaderLabel(snapshot.today) : undefined} title="Personal" right={<PhoneAlarms />} />
       <ScrollView
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={P.green} />}

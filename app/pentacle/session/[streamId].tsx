@@ -1,3 +1,4 @@
+import { LoadEarlierButton, historyStyles } from '../../../src/components/LoadEarlierButton';
 import { threadLiteralLinkNodes } from '../../../src/services/threadLiteralLinks';
 import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
 import { QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart } from 'pentacle-chat-core';
@@ -2656,20 +2657,8 @@ export function SessionScreen(props: SessionScreenProps) {
         </View>
       ) : null}
       {loadEarlierAvailable ? (
-        <Pressable
-          style={[styles.loadEarlierButton, { borderColor: chrome.border, backgroundColor: chrome.surface }]}
-          onPress={handleLoadEarlier}
-          disabled={loadingEarlier}
-        >
-          {loadingEarlier ? <ActivityIndicator color={chrome.accent} size="small" /> : <FontAwesome name="chevron-up" size={11} color={chrome.accent} />}
-          <Text {...NON_SELECTABLE_TEXT} style={[styles.loadEarlierText, { color: chrome.accent }]}>
-            {loadingEarlier
-              ? 'Loading earlier messages'
-              : loadedEarlierRemaining > 0
-                ? `Load ${Math.min(TRANSCRIPT_PAGE_ROWS, loadedEarlierRemaining)} earlier messages`
-                : 'Load earlier messages'}
-          </Text>
-        </Pressable>
+        <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={handleLoadEarlier}
+          count={Math.min(TRANSCRIPT_PAGE_ROWS, loadedEarlierRemaining)} />
       ) : null}
     </>
   ), [emptyStateVisible, loadEarlierAvailable, loadedEarlierRemaining, loadingEarlier, chrome, handleLoadEarlier]);
@@ -3673,9 +3662,9 @@ export function SessionScreen(props: SessionScreenProps) {
                       accessibilityState={{ expanded: expandedEarlierLocalScope === earlierLocalScope }}
                       onPress={() => setExpandedEarlierLocalScope(current => current === earlierLocalScope
                         ? undefined : earlierLocalScope)}
-                      style={[styles.loadEarlierButton, { borderColor: chrome.border, backgroundColor: chrome.surface }]}
+                      style={[historyStyles.loadEarlierButton, { borderColor: chrome.border, backgroundColor: chrome.surface }]}
                     >
-                      <Text style={[styles.loadEarlierText, { color: chrome.accent }]}>
+                      <Text style={[historyStyles.loadEarlierText, { color: chrome.accent }]}>
                         {'Earlier local messages (' + earlierLocalMessageIds.size + ')'}
                       </Text>
                     </Pressable>
@@ -6995,24 +6984,6 @@ const styles = themedStyles(() => ({
     color: P.muted,
     fontSize: 14,
     lineHeight: 20,
-  },
-  loadEarlierButton: {
-    alignSelf: 'center',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    borderRadius: 999,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    marginTop: 4,
-    marginBottom: 8,
-  },
-  loadEarlierText: {
-    fontSize: 12,
-    lineHeight: 15,
-    fontWeight: '800',
   },
   timeline: {
     gap: 7,
