@@ -360,3 +360,19 @@ test('the embedded lane question adds no horizontal separators', () => {
   });
   expect(rules).toHaveLength(0);
 });
+
+test('switched Later keeps presets and opens Threads without posting question text', async () => {
+  mockState = baseState({ sessions: [session(SESSION_B, 'Review'), session('home:assistant', 'Home', {
+    session_kind: 'assistant_composite', capabilities: { thread_home_v2: true },
+  })], notifications: [snoozable('review', null)] });
+  mockActions.sendMessage = jest.fn();
+  mockActions.snoozePrompt = jest.fn();
+  render(<QuestionDeckCard />);
+  await press('question-later');
+  expect(screen.getByText('1 hour')).toBeTruthy();
+  expect(screen.queryByText('Something else')).toBeNull();
+  fireEvent.press(screen.getByText('Open Threads'));
+  expect(require('expo-router').useRouter().push).toHaveBeenCalledWith('/(tabs)/threads');
+  expect(mockActions.sendMessage).not.toHaveBeenCalled();
+  expect(mockActions.snoozePrompt).not.toHaveBeenCalled();
+});
