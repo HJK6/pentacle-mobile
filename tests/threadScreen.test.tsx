@@ -21,11 +21,13 @@ const mockBinding = {
 };
 let mockSnapshot = { ready: true, socketGeneration: 1, scopeGeneration: 1, credentialId: 'fixture', serverIdentity: 'ws://fixture', authNeeded: false, inventoryFresh: true, origins: [] };
 let mockProtectedHome = false;
+let mockRouteParams: Record<string, unknown> = {};
 const updateTransport = (ready: boolean, socketGeneration: number) => {
   mockSnapshot = { ...mockSnapshot, ready, socketGeneration };
   mockListeners.forEach((fn) => fn());
 };
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 59, bottom: 34, left: 0, right: 0 }) }));
+jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock({ getParams: () => mockRouteParams }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => 'fixture-uuid' } }));
 jest.mock('../src/services/pentacleStream', () => ({
@@ -54,12 +56,31 @@ jest.mock('../src/components/threads/ThreadFixtureBrowser', () => ({
   },
 }));
 import ThreadsScreen from '../app/(tabs)/threads';
+import ThreadRoute from '../app/pentacle/thread/[threadId]';
 
 beforeEach(() => {
   mockProtectedHome = false;
+  mockRouteParams = {};
   mockListeners = new Set(); mockBindingCurrent = true;
   mockSnapshot = { ready: true, socketGeneration: 1, scopeGeneration: 1, credentialId: 'fixture', serverIdentity: 'ws://fixture', authNeeded: false, inventoryFresh: true, origins: [] };
   mockRead.mockReset().mockResolvedValue(mockWire.list); mockSetDraft.mockClear(); mockSend.mockReset(); mockStatus.mockReset(); mockRetry.mockReset();
+});
+
+test('an earlier ledger link retains a verified ledger-only anchor across navigation', async () => {
+  const stream = require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID;
+  const replace = require('expo-router').__mock.replace;
+  replace.mockClear();
+  mockProtectedHome = true;
+  const threadId = mockWire.show.thread_id;
+  const ledgerAnchor = ['2026-12-21T08:00:00Z', '42', 'thread_event', ''];
+  mockRouteParams = { threadId, ledgerAnchor: JSON.stringify(ledgerAnchor) };
+  mockRead.mockResolvedValue({ type: 'thread_ledger.assistant.home.resolve.ok', stream_id: stream,
+    source_thread_id: threadId, earlier_history: true, ledger_anchor: ledgerAnchor });
+  render(<ThreadRoute />);
+  await waitFor(() => expect(replace).toHaveBeenCalledWith({ pathname: '/(tabs)/assistant',
+    params: { homeHistorySource: threadId, homeHistoryAnchor: JSON.stringify(ledgerAnchor) } }));
+  expect(mockRead).toHaveBeenCalledWith({ type: 'thread_ledger.assistant.home.resolve', thread_id: threadId,
+    ledger_anchor: ledgerAnchor }, expect.any(String));
 });
 
 test('explicit send uses the shown original thread and durable binding', async () => {

@@ -1,7 +1,7 @@
 import { LoadEarlierButton, historyStyles } from '../../../src/components/LoadEarlierButton';
 import { messageLinkNodes } from '../../../src/services/messageLinks';
 import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
-import { QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart } from 'pentacle-chat-core';
+import { decodeThreadTimelineKey, QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart, type ThreadTimelineKey } from 'pentacle-chat-core';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
 import { useChatTimeZone } from '../../../src/services/chatTimeZone';
 import { useComposerDraft, draftRevision, restoreDraft } from '../../../src/services/composerDrafts';
@@ -1091,7 +1091,7 @@ export type SessionScreenProps = {
   questionsInHeader?: boolean;
   // Newest transcript content: ListHeader is the composer edge of this inverted list.
   bottomItem?: React.ReactNode;
-  onHomeAnchorMissing?: (source: string, visibleMessageIds: ReadonlySet<string>) => void;
+  onHomeAnchorMissing?: (source: string, visibleMessageIds: ReadonlySet<string>, ledgerAnchor?: ThreadTimelineKey | null) => void;
 };
 
 export default function PentacleSessionScreen() {
@@ -1106,7 +1106,7 @@ export function SessionScreen(props: SessionScreenProps) {
   const insets = useSafeAreaInsets();
   const windowDimensions = useWindowDimensions();
   const isFocused = useIsFocused();
-  const params = useLocalSearchParams<{ reports?: string; reportHarness?: string; openStatus?: string; agentHistory?: string; agentHistoryGeneration?: string; homeMessageId?: string; homeHistorySource?: string }>();
+  const params = useLocalSearchParams<{ reports?: string; reportHarness?: string; openStatus?: string; agentHistory?: string; agentHistoryGeneration?: string; homeMessageId?: string; homeHistorySource?: string; homeHistoryAnchor?: string }>();
   const routeAgentHistoryId = decodeURIComponent(params.agentHistory || '');
   const activeHarnessRuntime = getHarnessRuntime();
   const reportViewerHarnessRunId = activeHarnessRuntime?.getParam('scenario_run_id') || '';
@@ -2244,7 +2244,15 @@ export function SessionScreen(props: SessionScreenProps) {
     && typeof params.homeMessageId === 'string' ? params.homeMessageId : undefined;
   const earlierSource = streamId === ASSISTANT_STREAM_ID && session?.capabilities?.shared_home_history_v1 === true
     && typeof params.homeHistorySource === 'string' ? params.homeHistorySource : undefined;
-  const homeAnchorKey = JSON.stringify([homeAnchor, earlierSource]);
+  const ledgerAnchor = useMemo(() => {
+    if (!earlierSource) return undefined;
+    if (typeof params.homeHistoryAnchor === 'string') {
+      try { return decodeThreadTimelineKey(JSON.parse(params.homeHistoryAnchor)); }
+      catch { return null; }
+    }
+    return homeAnchor ? null : undefined;
+  }, [earlierSource, homeAnchor, params.homeHistoryAnchor]);
+  const homeAnchorKey = JSON.stringify([streamId, params.homeMessageId, params.homeHistorySource, params.homeHistoryAnchor]);
   const homeAnchorProgress = useRef<{ id?: string; oldest?: string; settled?: boolean }>({});
   useEffect(() => {
     if (homeAnchorProgress.current.id !== homeAnchorKey) homeAnchorProgress.current = { id: homeAnchorKey };
@@ -2268,9 +2276,9 @@ export function SessionScreen(props: SessionScreenProps) {
     }
     if (earlierSource && onHomeAnchorMissing) {
       progress.settled = true;
-      onHomeAnchorMissing(earlierSource, new Set(transcriptData.flatMap(item => item.messageId ? [item.messageId] : [])));
+      onHomeAnchorMissing(earlierSource, new Set(transcriptData.flatMap(item => item.messageId ? [item.messageId] : [])), ledgerAnchor);
     }
-  }, [detail?.remainingCount, earlierSource, hasOlderHistoryPage, homeAnchor, homeAnchorKey, isFocused, loadingEarlier,
+  }, [detail?.remainingCount, earlierSource, hasOlderHistoryPage, homeAnchor, homeAnchorKey, isFocused, ledgerAnchor, loadingEarlier,
     onHomeAnchorMissing, setAtBottom, transcriptData, transcriptReady, transcriptRef]);
   useEffect(() => {
     if (process.env.EXPO_PUBLIC_HARNESS !== '1' || !harnessRuntime?.isArmed() || !isFocused || !streamId) return;

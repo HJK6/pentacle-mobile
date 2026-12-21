@@ -6,7 +6,7 @@ import { useChatTimeZone } from '../../src/services/chatTimeZone';
 import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import { SessionScreen, hostChrome, type SessionScreenProps } from '../pentacle/session/[streamId]';
-import { decodeAssistantHomeHistory, selectMachineStatusList, type ThreadTimelineKey, type ThreadTimelinePage } from 'pentacle-chat-core';
+import { decodeAssistantHomeHistory, selectMachineStatusList, selectSessionDetail, type ThreadTimelineKey, type ThreadTimelinePage } from 'pentacle-chat-core';
 import type { SummonMachine } from '../../src/components/SummonModal';
 import { useNewSessionFlow } from '../../src/components/useNewSessionFlow';
 import { performChatOpenNavigation } from '../../src/services/chatOpenNavigation';
@@ -31,8 +31,9 @@ function AssistantScreen() {
   const router = useRouter();
   const state = usePentacleStreamSelectorWhen(isFocused, (snapshot) => snapshot);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [earlier, setEarlier] = useState<{ source: string; visible: ReadonlySet<string> } | null>(null);
-  const showEarlier = useCallback((source: string, visible: ReadonlySet<string>) => setEarlier({ source, visible }), []);
+  const [earlier, setEarlier] = useState<{ source: string; visible: ReadonlySet<string>; anchor?: ThreadTimelineKey | null } | null>(null);
+  const showEarlier = useCallback((source: string, visible: ReadonlySet<string>, anchor?: ThreadTimelineKey | null) =>
+    setEarlier({ source, visible, anchor }), []);
   const closeEarlier = useCallback(() => setEarlier(null), []);
   const lanesOpening = useRef(false);
   // Re-select localized previews and dates even when the stream snapshot is unchanged.
@@ -41,6 +42,8 @@ function AssistantScreen() {
   const machines = useMemo(() => selectMachineStatusList(state).filter((machine) => !isIdentityHost(machine.host))
     .map(({ host, title, online }) => ({ host, title, online })), [state]);
   const assistantSession = state.sessions.find((session) => session.stream_id === ASSISTANT_STREAM_ID);
+  const sharedHistory = assistantSession?.capabilities?.shared_home_history_v1 === true;
+  useEffect(() => { if (!sharedHistory) setEarlier(null); }, [sharedHistory]);
   const header = {
     identity: selectAssistantIdentity(state),
     others: groups[0].chats.length, pending: selectPendingQuestionCount(state),
@@ -72,8 +75,8 @@ function AssistantScreen() {
   return <View style={styles.root}>
     <AssistantThread {...header} onDrawer={openDrawer} onStatus={openLanes} onQuestions={openQuestions} onHomeAnchorMissing={showEarlier} />
     {isFocused ? <AssistantSessions open={drawerOpen} groups={groups} machines={machines} onClose={() => setDrawerOpen(false)} /> : null}
-    {isFocused && earlier && assistantSession?.capabilities?.shared_home_history_v1 === true ? (
-      <AssistantEarlierHistory key={earlier.source} {...earlier} host={assistantSession.host} onClose={closeEarlier} />
+    {isFocused && earlier && sharedHistory && assistantSession ? (
+      <AssistantEarlierHistory key={JSON.stringify([earlier.source, earlier.anchor])} {...earlier} host={assistantSession.host} onClose={closeEarlier} />
     ) : null}
   </View>;
 }
@@ -84,8 +87,8 @@ const AssistantThread = React.memo(function AssistantThread({ onHomeAnchorMissin
   return <SessionScreen streamId={ASSISTANT_STREAM_ID} header={<AssistantHeader {...props} />} questionsInHeader bottomItem={<QuestionDeckCard embedded />} onHomeAnchorMissing={onHomeAnchorMissing} />;
 });
 
-function AssistantEarlierHistory({ source, visible, host, onClose }: {
-  source: string; visible: ReadonlySet<string>; host: string; onClose: () => void;
+function AssistantEarlierHistory({ source, visible, anchor, host, onClose }: {
+  source: string; visible: ReadonlySet<string>; anchor?: ThreadTimelineKey | null; host: string; onClose: () => void;
 }) {
   const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
   const initial = useRef(transport).current;
@@ -93,30 +96,38 @@ function AssistantEarlierHistory({ source, visible, host, onClose }: {
     && transport.socketGeneration === initial.socketGeneration;
   const [pages, setPages] = useState<ThreadTimelinePage[]>([]);
   const [loading, setLoading] = useState(false);
-  const [unavailable, setUnavailable] = useState(false);
+  const [unavailable, setUnavailable] = useState(anchor === null);
+  const transcript = usePentacleStreamSelectorWhen(current, state =>
+    selectSessionDetail(state, ASSISTANT_STREAM_ID, { visibleCount: 'all', includeDraft: false })?.transcriptItems);
+  const visiblePages = useMemo(() => {
+    const inline = new Set(visible);
+    for (const item of transcript ?? []) if (item.messageId) inline.add(item.messageId);
+    return pages.map(page => ({ ...page, entries: page.entries.filter(entry => {
+      const message = entry.subject_kind === 'publication' ? `publication:${entry.subject_id}` : entry.subject_id;
+      return entry.subject_stream !== ASSISTANT_STREAM_ID || !inline.has(message);
+    }) }));
+  }, [pages, transcript, visible]);
   const mounted = useRef(false);
   const inFlight = useRef(false);
   const load = useCallback(async (cursor?: ThreadTimelineKey) => {
-    if (!mounted.current || !current || inFlight.current) return;
+    if (!mounted.current || !current || inFlight.current || anchor === null) return;
     inFlight.current = true;
     setLoading(true);
     try {
       const payload = { type: 'thread_ledger.assistant.home.history', thread_id: source,
-        ...(cursor ? { after_key: cursor } : {}) };
+        ...(cursor ? { after_key: cursor } : anchor ? { anchor_key: anchor } : {}) };
       const value = await readThreadLedger(payload, `home-history-${uuid.v4()}`);
-      const page = decodeAssistantHomeHistory(value, source, ASSISTANT_STREAM_ID);
+      const page = decodeAssistantHomeHistory(value, source, ASSISTANT_STREAM_ID, cursor ? undefined : anchor);
       if (!page) throw new Error('Earlier history unavailable');
-      if (mounted.current) setPages(previous => [...previous, { ...page, entries: page.entries.filter(entry => {
-        const message = entry.subject_kind === 'publication' ? `publication:${entry.subject_id}` : entry.subject_id;
-        return entry.subject_stream !== ASSISTANT_STREAM_ID || !visible.has(message);
-      }) }]);
+      if (cursor && JSON.stringify(page.next_key) === JSON.stringify(cursor)) throw new Error('History cursor did not advance');
+      if (mounted.current) setPages(previous => [...previous, page]);
     } catch {
       if (mounted.current) { setPages([]); setUnavailable(true); }
     } finally {
       inFlight.current = false;
       if (mounted.current) setLoading(false);
     }
-  }, [current, source, visible]);
+  }, [anchor, current, source]);
   useEffect(() => {
     if (!current) { onClose(); return; }
     mounted.current = true;
@@ -128,7 +139,7 @@ function AssistantEarlierHistory({ source, visible, host, onClose }: {
     <View style={styles.earlier}>
       <Pressable accessibilityRole="button" onPress={onClose}><Text style={styles.historyBack}>Back to conversation</Text></Pressable>
       {unavailable ? <Text accessibilityRole="alert" style={styles.historyBack}>Earlier history unavailable</Text> : null}
-      <ThreadTranscript chrome={hostChrome(host)} draft="" canSend={false} readOnly messages={[]} pages={pages}
+      <ThreadTranscript chrome={hostChrome(host)} draft="" canSend={false} readOnly messages={[]} pages={visiblePages}
         loadingEarlier={loading} onLoadEarlier={() => { const cursor = pages.at(-1)?.next_key; if (cursor) void load(cursor); }} />
     </View>
   </Modal>;

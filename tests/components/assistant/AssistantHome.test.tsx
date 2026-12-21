@@ -26,6 +26,9 @@ let mockOptimistic: { notificationId: string; questionId: string }[] = [];
 
 let mockParams: Record<string, unknown> = { streamId: encodeURIComponent(STREAM_ID) };
 let mockState: PentacleStreamState;
+let mockVoiceTransport = { ready: true, scopeGeneration: 1, socketGeneration: 1 };
+const mockHistoryRead = jest.fn();
+const mockTransportListeners = new Set<() => void>();
 
 const mockActions = {
   getSpawnCatalog: jest.fn(), spawnSessionV2: jest.fn(),
@@ -73,6 +76,9 @@ jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockIsFocused
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }) }));
 jest.mock('../../../src/hooks/usePentacleToken', () => jest.fn());
 jest.mock('../../../src/services/pentacleStream', () => ({
+  readThreadLedger: (...args: unknown[]) => mockHistoryRead(...args),
+  voiceTransportSnapshot: () => mockVoiceTransport,
+  subscribeVoiceTransport: (fn: () => void) => { mockTransportListeners.add(fn); return () => mockTransportListeners.delete(fn); },
   usePentacleStreamActions: jest.fn(),
   usePentacleStreamSelector: (selector: (state: any) => unknown) => selector(mockState),
   usePentacleStreamSelectorWhen: jest.fn(),
@@ -122,6 +128,8 @@ function session(): PentacleSessionSummary {
 
 beforeEach(() => {
   questionCardStore.reset();
+  mockHistoryRead.mockReset();
+  mockVoiceTransport = { ready: true, scopeGeneration: 1, socketGeneration: 1 };
   mockIsFocused = true;
   mockOptimistic = [];
   jest.requireActual('../../../src/services/pentacleStream').__resetPentacleStreamForTests();
@@ -159,6 +167,55 @@ afterEach(() => {
   jest.clearAllMocks();
 });
 
+
+test.each(['credential revocation', 'view rollback'])('earlier assistant history starts at its ledger anchor and clears on %s', async (ending) => {
+  const source = 'thr-earlier', message = 'earlier-message';
+  const row = { subject_kind: 'operator_message', subject_stream: STREAM_ID, subject_id: message,
+    entry_kind: 'operator_message', happened_at: '2026-05-16T12:00:00Z', author: 'operator',
+    opening_words: 'Earlier ledger message', detail: '', source_missing: false, pointer: {},
+    full_text: true, text: 'Earlier ledger message' };
+  const anchor = [row.happened_at, message, row.subject_kind, STREAM_ID];
+  mockParams = { homeMessageId: message, homeHistorySource: source, homeHistoryAnchor: JSON.stringify(anchor) };
+  mockState.sessions = [{ ...session(), session_kind: 'assistant_composite',
+    capabilities: { protected_home_v1: true, shared_home_history_v1: true } }];
+  mockHistoryRead.mockResolvedValue({ type: 'thread_ledger.assistant.home.history.ok', stream_id: STREAM_ID,
+    source_thread_id: source, entries: [row], next_key: anchor });
+  const view = render(<AssistantScreen />);
+  await act(async () => { jest.advanceTimersToNextTimer(); });
+  expect(screen.getByText(row.text)).toBeTruthy();
+  expect(mockHistoryRead).toHaveBeenCalledWith(expect.objectContaining({ thread_id: source, anchor_key: anchor }), expect.any(String));
+  mockState = { ...mockState, events: [{ daemon_seq: 1, stream_id: STREAM_ID, host: 'hostc', provider: 'claude',
+    session_id: 'assistant', session_name: 'assistant', kind: 'USER', timestamp: row.happened_at,
+    message_id: message, text: 'Live assistant-stream occurrence' }] };
+  view.rerender(<AssistantScreen />);
+  expect(screen.queryByText(row.text)).toBeNull();
+  expect(screen.getByText('Back to conversation')).toBeTruthy();
+  if (ending === 'credential revocation') {
+    await act(async () => {
+      mockVoiceTransport = { ...mockVoiceTransport, ready: false };
+      mockTransportListeners.forEach(listener => listener());
+    });
+  } else {
+    const enabled = mockState.sessions;
+    mockState = { ...mockState, sessions: [{ ...enabled[0], capabilities: { protected_home_v1: true } }] };
+    view.rerender(<AssistantScreen />);
+    mockState = { ...mockState, sessions: enabled };
+    view.rerender(<AssistantScreen />);
+  }
+  expect(screen.queryByText(row.text)).toBeNull();
+  expect(screen.queryByText('Back to conversation')).toBeNull();
+  expect(mockHistoryRead).toHaveBeenCalledTimes(1);
+});
+
+test('an older daemon without a ledger anchor leaves a missing requested occurrence unavailable', async () => {
+  mockParams = { homeHistorySource: 'thr-earlier', homeMessageId: 'missing-occurrence' };
+  mockState.sessions = [{ ...session(), session_kind: 'assistant_composite',
+    capabilities: { protected_home_v1: true, shared_home_history_v1: true } }];
+  render(<AssistantScreen />);
+  await act(async () => { jest.advanceTimersToNextTimer(); });
+  expect(screen.getByText('Earlier history unavailable')).toBeTruthy();
+  expect(mockHistoryRead).not.toHaveBeenCalled();
+});
 
 test('The assistant renders its synthetic transcript and composer through the real embedded SessionScreen', async () => {
   mockState.events = [{ daemon_seq: 1, stream_id: STREAM_ID, host: 'hostc', provider: 'claude',

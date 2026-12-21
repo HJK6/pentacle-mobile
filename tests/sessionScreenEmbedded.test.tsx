@@ -170,7 +170,7 @@ test('an unavailable assistant anchor opens the independent earlier reader only 
   mockState.sessions = [{ ...assistant, capabilities: { protected_home_v1: true, shared_home_history_v1: true } }];
   mounted.rerender(React.cloneElement(screenElement));
   expect(missing).toHaveBeenCalledTimes(1);
-  expect(missing).toHaveBeenCalledWith('earlier-thread', new Set());
+  expect(missing).toHaveBeenCalledWith('earlier-thread', new Set(), null);
   mounted.rerender(React.cloneElement(screenElement));
   expect(missing).toHaveBeenCalledTimes(1);
 });
