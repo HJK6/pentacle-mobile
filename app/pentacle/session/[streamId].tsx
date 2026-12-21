@@ -1091,6 +1091,7 @@ export type SessionScreenProps = {
   questionsInHeader?: boolean;
   // Newest transcript content: ListHeader is the composer edge of this inverted list.
   bottomItem?: React.ReactNode;
+  onHomeAnchorMissing?: (source: string, visibleMessageIds: ReadonlySet<string>) => void;
 };
 
 export default function PentacleSessionScreen() {
@@ -1099,13 +1100,13 @@ export default function PentacleSessionScreen() {
 }
 
 export function SessionScreen(props: SessionScreenProps) {
-  const { streamId, header, questionsInHeader = false, bottomItem } = props;
+  const { streamId, header, questionsInHeader = false, bottomItem, onHomeAnchorMissing } = props;
   const embedded = header !== undefined;
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const windowDimensions = useWindowDimensions();
   const isFocused = useIsFocused();
-  const params = useLocalSearchParams<{ reports?: string; reportHarness?: string; openStatus?: string; agentHistory?: string; agentHistoryGeneration?: string; homeMessageId?: string }>();
+  const params = useLocalSearchParams<{ reports?: string; reportHarness?: string; openStatus?: string; agentHistory?: string; agentHistoryGeneration?: string; homeMessageId?: string; homeHistorySource?: string }>();
   const routeAgentHistoryId = decodeURIComponent(params.agentHistory || '');
   const activeHarnessRuntime = getHarnessRuntime();
   const reportViewerHarnessRunId = activeHarnessRuntime?.getParam('scenario_run_id') || '';
@@ -2241,12 +2242,15 @@ export function SessionScreen(props: SessionScreenProps) {
   handleLoadEarlierRef.current = handleLoadEarlier;
   const homeAnchor = streamId === ASSISTANT_STREAM_ID && session?.capabilities?.protected_home_v1 === true
     && typeof params.homeMessageId === 'string' ? params.homeMessageId : undefined;
+  const earlierSource = streamId === ASSISTANT_STREAM_ID && session?.capabilities?.shared_home_history_v1 === true
+    && typeof params.homeHistorySource === 'string' ? params.homeHistorySource : undefined;
+  const homeAnchorKey = JSON.stringify([homeAnchor, earlierSource]);
   const homeAnchorProgress = useRef<{ id?: string; oldest?: string; settled?: boolean }>({});
   useEffect(() => {
-    if (homeAnchorProgress.current.id !== homeAnchor) homeAnchorProgress.current = { id: homeAnchor };
+    if (homeAnchorProgress.current.id !== homeAnchorKey) homeAnchorProgress.current = { id: homeAnchorKey };
     const progress = homeAnchorProgress.current;
-    if (!homeAnchor || !isFocused || !transcriptReady || progress.settled || loadingEarlier) return;
-    const index = transcriptData.findIndex(item => item.messageId === homeAnchor);
+    if ((!homeAnchor && !earlierSource) || !isFocused || !transcriptReady || progress.settled || loadingEarlier) return;
+    const index = homeAnchor ? transcriptData.findIndex(item => item.messageId === homeAnchor) : -1;
     if (index >= 0 && transcriptRef.current) {
       const frame = requestAnimationFrame(() => {
         if (homeAnchorProgress.current !== progress || !transcriptRef.current) return;
@@ -2257,12 +2261,17 @@ export function SessionScreen(props: SessionScreenProps) {
       return () => cancelAnimationFrame(frame);
     }
     const oldest = transcriptData.at(-1)?.id;
-    if ((detail?.remainingCount || hasOlderHistoryPage) && oldest !== progress.oldest) {
+    if (homeAnchor && (detail?.remainingCount || hasOlderHistoryPage) && oldest !== progress.oldest) {
       progress.oldest = oldest;
       handleLoadEarlierRef.current();
+      return;
     }
-  }, [detail?.remainingCount, hasOlderHistoryPage, homeAnchor, isFocused, loadingEarlier, setAtBottom,
-    transcriptData, transcriptReady, transcriptRef]);
+    if (earlierSource && onHomeAnchorMissing) {
+      progress.settled = true;
+      onHomeAnchorMissing(earlierSource, new Set(transcriptData.flatMap(item => item.messageId ? [item.messageId] : [])));
+    }
+  }, [detail?.remainingCount, earlierSource, hasOlderHistoryPage, homeAnchor, homeAnchorKey, isFocused, loadingEarlier,
+    onHomeAnchorMissing, setAtBottom, transcriptData, transcriptReady, transcriptRef]);
   useEffect(() => {
     if (process.env.EXPO_PUBLIC_HARNESS !== '1' || !harnessRuntime?.isArmed() || !isFocused || !streamId) return;
     if (!harnessRuntime.hasAction('transcript_load_earlier_probe')) return;
@@ -5044,7 +5053,7 @@ type ChatSurfaceProps = {
   renderPlaceholder?: (bottomInset: number) => React.ReactNode;
   overlay?: React.ReactNode;
   children?: React.ReactNode;
-  composer: Omit<React.ComponentProps<typeof ComposerBar>, 'chrome' | 'dismissToken'>;
+  composer: Omit<React.ComponentProps<typeof ComposerBar>, 'chrome' | 'dismissToken'> | null;
   loadingEarlier: boolean;
   unreadCount?: number;
   onTouch?: () => void;
@@ -5101,7 +5110,7 @@ export function ChatSurface({
           <FlatList
             ref={transcriptRef}
             testID="transcript-list"
-            style={[styles.transcript, { marginBottom: composerHeight + keyboardHeight }]}
+            style={[styles.transcript, { marginBottom: composer ? composerHeight + keyboardHeight : 0 }]}
             data={transcriptData}
             keyExtractor={(item) => item.id}
             renderItem={renderTranscriptItem}
@@ -5191,7 +5200,7 @@ export function ChatSurface({
           </Pressable>
         ) : null}
       </View>
-      <View
+      {composer ? <View
         style={[styles.composerWrap, { bottom: keyboardHeight, paddingBottom: composerInset }]}
         testID="composer-wrap"
         collapsable={false}
@@ -5202,7 +5211,7 @@ export function ChatSurface({
       >
         {children}
         <ComposerBar {...composer} chrome={chrome} dismissToken={dismissComposerToken} />
-      </View>
+      </View> : null}
     </View>
   );
 }

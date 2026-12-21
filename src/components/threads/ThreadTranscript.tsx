@@ -18,12 +18,13 @@ type ThreadRow = PentacleTranscriptItem & {
 };
 
 /** Adapt thread records to the same chat UI without opening a session transport. */
-export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery,
+export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery, readOnly,
   draft, onDraftChange, onSend, canSend }: {
   draft: string;
   onDraftChange?: (text: string) => void;
   onSend?: (text: string, onConsumed?: () => void) => void;
   canSend: boolean;
+  readOnly?: boolean;
   messages: readonly ThreadMessageView[];
   intents?: readonly ThreadTurn[];
   recovery?: React.ReactNode;
@@ -111,7 +112,7 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
       renderTranscriptFooter={nextKey !== null && onLoadEarlier
         ? <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={() => onLoadEarlier(nextKey)} />
         : null}
-      composer={{
+      composer={readOnly ? null : {
         host: chrome.title,
         draft: { value: draft, onChange: (text) => onDraftChange?.(text) },
         disabled: !onDraftChange,

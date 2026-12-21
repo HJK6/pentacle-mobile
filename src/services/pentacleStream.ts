@@ -5848,7 +5848,7 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string): Pr
   const type = payload.type;
   if (typeof id !== 'string' || !id.trim() || (payload.request_id !== undefined && payload.request_id !== id)) throw new Error('Invalid thread request ID');
   if (type !== 'thread_ledger.thread.list' && type !== 'thread_ledger.thread.show' && type !== 'thread_ledger.timeline' && type !== 'thread_ledger.thread.append.v1' && type !== 'thread_ledger.thread.append.status'
-      && type !== 'thread_ledger.assistant.home.resolve'
+      && type !== 'thread_ledger.assistant.home.resolve' && type !== 'thread_ledger.assistant.home.history'
       && type !== 'thread_ledger.thread.start.v2' && type !== 'thread_ledger.thread.start.status.v2'
       && type !== 'thread_ledger.thread.append.v2' && type !== 'thread_ledger.thread.append.status.v2' && type !== 'thread_ledger.thread.pending.v2') throw new Error('Invalid thread request');
   const snapshot = voiceTransportSnapshot();
@@ -5862,7 +5862,8 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string): Pr
 /** Read access never grants append authority. */
 export function readThreadLedger(payload: Record<string, unknown>, id: string): Promise<unknown> {
   if (payload.type !== 'thread_ledger.thread.list' && payload.type !== 'thread_ledger.thread.show'
-      && payload.type !== 'thread_ledger.timeline' && payload.type !== 'thread_ledger.assistant.home.resolve') return Promise.reject(new Error('Invalid thread read'));
+      && payload.type !== 'thread_ledger.timeline' && payload.type !== 'thread_ledger.assistant.home.resolve'
+      && payload.type !== 'thread_ledger.assistant.home.history') return Promise.reject(new Error('Invalid thread read'));
   return threadLedgerRpc(payload, id);
 }
 

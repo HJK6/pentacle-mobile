@@ -30,7 +30,10 @@ export default function ThreadRoute() {
         return;
       }
       const anchor = typeof reply.message_id === 'string' ? reply.message_id : messageId;
-      router.replace({ pathname: '/(tabs)/assistant', params: anchor ? { homeMessageId: anchor } : {} });
+      router.replace({ pathname: '/(tabs)/assistant', params: {
+        ...(anchor ? { homeMessageId: anchor } : {}),
+        ...(reply.earlier_history === true ? { homeHistorySource: threadId } : {}),
+      } });
     }).catch(() => { if (current) setOrdinary(stamp); });
     return () => { current = false; };
   }, [messageId, router, stamp, supported, threadId, transport.ready]);
