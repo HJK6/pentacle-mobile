@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Fonts } from '../../constants/Colors';
 import { useActiveTheme } from '../../constants/themes';
 import { useIsFocused } from '@react-navigation/native';
+import { ASSISTANT_STREAM_ID } from '../../src/services/assistantIdentity';
 import { canWriteThreadRecord, closedRevision, type ClosedDecision } from 'pentacle-chat-core';
 import { threadTargetMatches } from '../../src/services/threadSendProtocol';
 import { uuid } from 'expo-modules-core';
@@ -31,6 +32,8 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const focused = useIsFocused();
   const { palette, machines } = useActiveTheme();
   const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
+  const protectedHome = usePentacleStreamSelectorWhen(focused, state => state.sessions.some(
+    session => session.stream_id === ASSISTANT_STREAM_ID && session.capabilities?.protected_home_v1 === true));
   const inventory = usePentacleStreamSelectorWhen(focused, (state) => state.workLanes ?? null);
   const inventoryCurrent = useThreadLaneInventoryCurrent();
   const [overviews, setOverviews] = useState<readonly ThreadOverview[]>([]);
@@ -71,7 +74,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const appliedStamp = useRef('');
   const [error, setError] = useState('');
   const [retryProofs, setRetryProofs] = useState<Readonly<Record<string, ThreadReadStatus>>>({});
-  const stamp = `${transport.scopeGeneration}:${transport.socketGeneration}`;
+  const stamp = `${transport.scopeGeneration}:${transport.socketGeneration}:${protectedHome === true}`;
   const reload = useCallback(() => setListVersion(v => v + 1), []);
   useEffect(() => {
     let active = true;
@@ -456,7 +459,11 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
     {error ? <Text accessibilityRole="alert">{error}</Text> : null}
     {focused && transport.ready && !selected && opening?.stamp === stamp
       ? <ThreadOpeningComposer key={`opening-${stamp}`} enabled={opening.enabled} threads={overviews} onSaved={reload} /> : null}
-    <ThreadFixtureBrowser key={stamp} initialThreadId={initialThreadId} threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent} onSelection={select} onShow={onShow} onRefresh={refresh} drafts={drafts} onDraftChange={binding?.isCurrent() ? edit : undefined} intents={turns} onSend={send} sendEnabled={canSend} sendPending={busy} recovery={recovery} renderLinks={renderLinks} />
+    {appliedStamp.current === stamp ? <ThreadFixtureBrowser key={stamp} initialThreadId={initialThreadId}
+      threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent}
+      onSelection={select} onShow={onShow} onRefresh={refresh} drafts={drafts}
+      onDraftChange={binding?.isCurrent() ? edit : undefined} intents={turns} onSend={send}
+      sendEnabled={canSend} sendPending={busy} recovery={recovery} renderLinks={renderLinks} /> : null}
   </View>;
 }
 

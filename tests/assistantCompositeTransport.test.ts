@@ -74,7 +74,7 @@ test.each([false, true])('composite send keeps identity and reply metadata throu
         pane: false,
         terminal: false,
         assistant_composite_v1: true,
-        ...(home ? { thread_home_v2: true } : {}),
+        ...(home ? { thread_home_v2: true, protected_home_v1: true } : {}),
         reply_metadata_v1: true,
       },
       last_event_at: '2026-09-19T12:00:00.000Z',
@@ -100,6 +100,7 @@ test.each([false, true])('composite send keeps identity and reply metadata throu
   });
   const firstPayload = JSON.parse(socket.sent.at(-1) || '{}');
   expect(firstPayload.thread_home_v2).toBe(home || undefined);
+  expect(firstPayload.protected_home_v1).toBe(home || undefined);
   expect(firstPayload).toMatchObject({
     type: 'send',
     msg_id: optimisticId,
@@ -135,6 +136,7 @@ test.each([false, true])('composite send keeps identity and reply metadata throu
   const retry = stream.retryOptimisticSend(optimisticId);
   const retryPayload = JSON.parse(socket.sent.at(-1) || '{}');
   expect(retryPayload.thread_home_v2).toBe(home || undefined);
+  expect(retryPayload.protected_home_v1).toBe(home || undefined);
   expect(retryPayload.msg_id).toBe(optimisticId);
   expect(retryPayload.request_id).not.toBe(firstPayload.request_id);
   expect(retryPayload.reply_to_message_id).toBe('message-1');

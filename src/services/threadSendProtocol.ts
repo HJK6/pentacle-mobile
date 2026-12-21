@@ -2,7 +2,8 @@ import { matchesRecordTarget, hasThreadAppendTarget, threadRecordAppend, type Th
 import type { ThreadOutboxIntent } from './outboxStore';
 
 const recordRefusals = ['thread_transition_invalid', 'thread_public_append_unauthorized', 'thread_revision_conflict', 'thread_evolution_disabled',
-  'thread_direct_unauthorized', 'thread_public_append_audience_unavailable', 'thread_append_v2_disabled'] as const;
+  'thread_direct_unauthorized', 'thread_public_append_audience_unavailable', 'thread_append_v2_disabled',
+  'thread_not_found'] as const;
 export type RecordRefusal = typeof recordRefusals[number];
 export function isRecordRefusal(code: unknown): code is RecordRefusal {
   return recordRefusals.some((value) => value === code);

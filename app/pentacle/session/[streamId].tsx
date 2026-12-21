@@ -1105,7 +1105,7 @@ export function SessionScreen(props: SessionScreenProps) {
   const insets = useSafeAreaInsets();
   const windowDimensions = useWindowDimensions();
   const isFocused = useIsFocused();
-  const params = useLocalSearchParams<{ reports?: string; reportHarness?: string; openStatus?: string; agentHistory?: string; agentHistoryGeneration?: string }>();
+  const params = useLocalSearchParams<{ reports?: string; reportHarness?: string; openStatus?: string; agentHistory?: string; agentHistoryGeneration?: string; homeMessageId?: string }>();
   const routeAgentHistoryId = decodeURIComponent(params.agentHistory || '');
   const activeHarnessRuntime = getHarnessRuntime();
   const reportViewerHarnessRunId = activeHarnessRuntime?.getParam('scenario_run_id') || '';
@@ -2239,6 +2239,30 @@ export function SessionScreen(props: SessionScreenProps) {
       });
   }, [detail?.remainingCount, hasOlderHistoryPage, loadingEarlier, logTranscriptAnchorSample, streamId]);
   handleLoadEarlierRef.current = handleLoadEarlier;
+  const homeAnchor = streamId === ASSISTANT_STREAM_ID && session?.capabilities?.protected_home_v1 === true
+    && typeof params.homeMessageId === 'string' ? params.homeMessageId : undefined;
+  const homeAnchorProgress = useRef<{ id?: string; oldest?: string; settled?: boolean }>({});
+  useEffect(() => {
+    if (homeAnchorProgress.current.id !== homeAnchor) homeAnchorProgress.current = { id: homeAnchor };
+    const progress = homeAnchorProgress.current;
+    if (!homeAnchor || !isFocused || !transcriptReady || progress.settled || loadingEarlier) return;
+    const index = transcriptData.findIndex(item => item.messageId === homeAnchor);
+    if (index >= 0 && transcriptRef.current) {
+      const frame = requestAnimationFrame(() => {
+        if (homeAnchorProgress.current !== progress || !transcriptRef.current) return;
+        progress.settled = true;
+        setAtBottom(false);
+        transcriptRef.current.scrollToIndex({ index, viewPosition: 0.5, animated: false });
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    const oldest = transcriptData.at(-1)?.id;
+    if ((detail?.remainingCount || hasOlderHistoryPage) && oldest !== progress.oldest) {
+      progress.oldest = oldest;
+      handleLoadEarlierRef.current();
+    }
+  }, [detail?.remainingCount, hasOlderHistoryPage, homeAnchor, isFocused, loadingEarlier, setAtBottom,
+    transcriptData, transcriptReady, transcriptRef]);
   useEffect(() => {
     if (process.env.EXPO_PUBLIC_HARNESS !== '1' || !harnessRuntime?.isArmed() || !isFocused || !streamId) return;
     if (!harnessRuntime.hasAction('transcript_load_earlier_probe')) return;
@@ -4433,8 +4457,10 @@ export const TranscriptRow = memo(function TranscriptRow({
     ? (attachments?.findIndex(attachment => attachment.kind !== 'file' && Boolean(attachment.uri)) ?? -1)
     : -1;
   const hasOrdinaryAttachments = (attachments?.length ?? 0) > (previewIndex < 0 ? 0 : 1);
+  const response = item.assistantPublication?.responseState;
   return (
-    <Animated.View style={[styles.assistantRow, animatedStyle]}>
+    <Animated.View style={[styles.assistantRow, animatedStyle]}
+      accessibilityHint={response === 'acknowledged' ? 'Acknowledgment' : response === 'final' ? 'Final reply' : undefined}>
       {dashboardLink && onOpenDesign ? <DesignLinkPreview
         link={dashboardLink}
         caption={item.text}
@@ -5079,6 +5105,9 @@ export function ChatSurface({
             data={transcriptData}
             keyExtractor={(item) => item.id}
             renderItem={renderTranscriptItem}
+            onScrollToIndexFailed={({ index, averageItemLength }) => {
+              transcriptRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
+            }}
             ListFooterComponent={renderTranscriptFooter}
             ListHeaderComponent={bottomContent}
             inverted

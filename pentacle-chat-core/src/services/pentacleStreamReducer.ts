@@ -1429,6 +1429,9 @@ function reconciledOptimisticEvent(
     ...(serverEvent.reply_to_message_id == null && priorEvent?.reply_to_message_id != null
       ? { reply_to_message_id: priorEvent.reply_to_message_id }
       : {}),
+    ...(serverEvent.reply_to_message_ids == null && priorEvent?.reply_to_message_ids != null
+      ? { reply_to_message_ids: priorEvent.reply_to_message_ids }
+      : {}),
     ...(serverEvent.reply_to_question_id == null && priorEvent?.reply_to_question_id != null
       ? { reply_to_question_id: priorEvent.reply_to_question_id }
       : {}),
