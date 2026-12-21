@@ -6681,6 +6681,7 @@ function sendPayloadForSession(
       type: 'send',
       msg_id: fields.optimisticId,
       stream_id: session.stream_id,
+      ...(session.capabilities?.thread_home_v2 === true ? { thread_home_v2: true } : {}),
       message: fields.text,
       ...(fields.attachments?.length ? { attachments: fields.attachments } : {}),
       ...reply,

@@ -54,7 +54,7 @@ function loadPentacleStreamForDismissQuestion() {
   return require('../src/services/pentacleStream') as typeof import('../src/services/pentacleStream');
 }
 
-test('composite hello/send keeps wire identity, reply metadata, acceptance, and retry identity', async () => {
+test.each([false, true])('composite send keeps identity and reply metadata through retry, home=%s', async home => {
   jest.useFakeTimers();
   const stream = loadPentacleStreamForDismissQuestion();
   const unsubscribe = stream.subscribePentacleStream(jest.fn());
@@ -74,6 +74,7 @@ test('composite hello/send keeps wire identity, reply metadata, acceptance, and 
         pane: false,
         terminal: false,
         assistant_composite_v1: true,
+        ...(home ? { thread_home_v2: true } : {}),
         reply_metadata_v1: true,
       },
       last_event_at: '2026-09-19T12:00:00.000Z',
@@ -98,6 +99,7 @@ test('composite hello/send keeps wire identity, reply metadata, acceptance, and 
     replyToQuestionId: 'question-1',
   });
   const firstPayload = JSON.parse(socket.sent.at(-1) || '{}');
+  expect(firstPayload.thread_home_v2).toBe(home || undefined);
   expect(firstPayload).toMatchObject({
     type: 'send',
     msg_id: optimisticId,
@@ -132,6 +134,7 @@ test('composite hello/send keeps wire identity, reply metadata, acceptance, and 
   stream.markOptimisticFailed(optimisticId, 'retryable');
   const retry = stream.retryOptimisticSend(optimisticId);
   const retryPayload = JSON.parse(socket.sent.at(-1) || '{}');
+  expect(retryPayload.thread_home_v2).toBe(home || undefined);
   expect(retryPayload.msg_id).toBe(optimisticId);
   expect(retryPayload.request_id).not.toBe(firstPayload.request_id);
   expect(retryPayload.reply_to_message_id).toBe('message-1');

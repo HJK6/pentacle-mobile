@@ -3355,7 +3355,6 @@ export function SessionScreen(props: SessionScreenProps) {
   const assistantRole = getAssistantRole();
   const assistantProtected = Boolean(assistantRole) && session.role === assistantRole;
   const compositeChat = session.session_kind === 'assistant_composite';
-  const threadHome = compositeChat && session.capabilities?.thread_home_v2 === true;
   const threadManagementProtected = assistantProtected || compositeChat;
   const pendingClose = (session as PentacleSessionSummary & { pending_close?: PendingSessionClose }).pending_close;
   const showDeleteActionError = (error: unknown) => {
@@ -3703,7 +3702,7 @@ export function SessionScreen(props: SessionScreenProps) {
                 </Pressable>
               ) : null}
             </View>)}
-        composer={threadHome ? null : {
+        composer={{
           streamId, voiceSurfaceId, voiceOriginLabel: title, host: hostTitle,
           disabled: false, submissionDisabled: !sessionSendEligible,
           refocusToken: refocusComposerToken, guardedPrefillText: returnedDraftPrefill?.text,
@@ -3741,12 +3740,6 @@ export function SessionScreen(props: SessionScreenProps) {
           <Text {...NON_SELECTABLE_TEXT} testID="composer-notice" style={styles.composerNotice}>
             {composerNotice}
           </Text>
-        ) : null}
-        {threadHome ? (
-          <Pressable accessibilityRole="button" accessibilityLabel="Open Threads"
-            onPress={() => router.push('/(tabs)/threads')} style={styles.threadHome}>
-            <Text style={{ color: chrome.accent }}>Open Threads</Text>
-          </Pressable>
         ) : null}
       </ChatSurface>
       {questionOverlayOpen ? (
@@ -5025,7 +5018,7 @@ type ChatSurfaceProps = {
   renderPlaceholder?: (bottomInset: number) => React.ReactNode;
   overlay?: React.ReactNode;
   children?: React.ReactNode;
-  composer: Omit<React.ComponentProps<typeof ComposerBar>, 'chrome' | 'dismissToken'> | null;
+  composer: Omit<React.ComponentProps<typeof ComposerBar>, 'chrome' | 'dismissToken'>;
   loadingEarlier: boolean;
   unreadCount?: number;
   onTouch?: () => void;
@@ -5179,7 +5172,7 @@ export function ChatSurface({
         }}
       >
         {children}
-        {composer ? <ComposerBar {...composer} chrome={chrome} dismissToken={dismissComposerToken} /> : null}
+        <ComposerBar {...composer} chrome={chrome} dismissToken={dismissComposerToken} />
       </View>
     </View>
   );
@@ -7722,7 +7715,6 @@ const styles = themedStyles(() => ({
     fontFamily: MONO,
     marginTop: 4,
   },
-  threadHome: { minHeight: 48, alignItems: 'center', justifyContent: 'center' },
   composerWrap: {
     position: 'absolute',
     left: 0,
