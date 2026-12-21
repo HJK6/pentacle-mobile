@@ -458,6 +458,27 @@ it('keeps a pending final receipt and retries the same Submit after a refresh', 
   expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
 });
 
+it('retries the saved final with its original id when its response is lost', async () => {
+  review = { ...review, left: 0, asked: [{ section_id: 'pool', state: 'accepted' }],
+    accepts: [{ section_id: 'pool', sent: false }], unsent: { accepts: 1, entries: 0 } };
+  await open();
+  submitDelivery = 'pending';
+  write = () => {
+    review = { ...review, accepts: [{ section_id: 'pool', sent: true }], unsent: { accepts: 0, entries: 0 } };
+    throw new Error('Submit response lost after commit');
+  };
+  await press('report-bar-submit');
+  expect(screen.getByTestId('report-bar-submit')).toBeEnabled();
+  expect(screen.getByTestId('report-bar-submit')).toHaveTextContent('Done');
+  submitDelivery = 'superseded';
+  write = () => {};
+  await press('report-bar-submit');
+  const submits = messages('asset.review.submit');
+  expect(submits).toHaveLength(2);
+  expect(submits[1].submit_id).toBe(submits[0].submit_id);
+  expect(joined()).toContain('Submission superseded');
+});
+
 it('32: fresh drafts from another client use a new submission after a lost response', async () => {
   review = read.review as Review;
   await card();
