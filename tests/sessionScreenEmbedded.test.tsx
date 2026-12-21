@@ -247,3 +247,14 @@ test('route query params still reach the inner screen', () => {
   render(<RouteSessionScreen />);
   expect(setParams).toHaveBeenCalledWith({ openStatus: undefined });
 });
+
+test('thread home opens Threads without submitting or clearing the old draft', () => {
+  mockState.sessions = [{ ...session(), session_kind: 'assistant_composite', capabilities: { thread_home_v2: true } }];
+  render(<SessionScreen streamId={STREAM_ID} header={<Text testID="assistant-header">Assistant</Text>} />);
+  expect(screen.getByTestId('assistant-header')).toBeTruthy();
+  expect(screen.queryByTestId('composer-input')).toBeNull();
+  fireEvent.press(screen.getByRole('button', { name: 'Open Threads' }));
+  expect(expoRouter.useRouter().push).toHaveBeenCalledWith('/(tabs)/threads');
+  expect(mockActions.sendTurn).not.toHaveBeenCalled();
+  expect(mockActions.clearDraft).not.toHaveBeenCalled();
+});
