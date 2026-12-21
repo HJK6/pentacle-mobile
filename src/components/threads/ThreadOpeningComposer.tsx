@@ -1,18 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { ComposerBar } from '../../../app/pentacle/session/[streamId]';
-import type { ThreadOpening } from 'pentacle-chat-core';
+import type { ThreadOpening, ThreadOverview } from 'pentacle-chat-core';
 import { useActiveTheme } from '../../../constants/themes';
 import { bindThreadOpening } from '../../services/pentacleStream';
 
 type Binding = Awaited<ReturnType<typeof bindThreadOpening>>;
-export function ThreadOpeningComposer({ enabled, onSaved }: { enabled: boolean; onSaved: () => void }) {
+export function ThreadOpeningComposer({ enabled, onSaved, threads }: { enabled: boolean; onSaved: () => void; threads: readonly ThreadOverview[] }) {
   const { palette } = useActiveTheme();
   const binding = useRef<Binding | null>(null);
   const revision = useRef(0);
   const [ready, setReady] = useState(false);
   const [expanded, expand] = useState(false);
   const [text, setText] = useState('');
+  const [source, setSource] = useState<string>();
   const [pending, setPending] = useState<ThreadOpening['pending']>();
   const [refused, setRefused] = useState<NonNullable<ThreadOpening['refused']>>([]);
   const [resuming, setResuming] = useState(false);
@@ -28,7 +29,8 @@ export function ThreadOpeningComposer({ enabled, onSaved }: { enabled: boolean; 
       binding.current = service;
       setReady(true);
       setText(saved.draft);
-      expand(!!saved.draft);
+      setSource(saved.linked_from);
+      expand(!!saved.draft || !!saved.linked_from);
       setPending(saved.pending);
       setRefused(saved.refused ?? []);
       if (saved.pending?.state === 'sending') {
@@ -53,11 +55,13 @@ export function ThreadOpeningComposer({ enabled, onSaved }: { enabled: boolean; 
       const result = pending?.state === 'sending' ? await service.check(pending.request_id)
         : await service.submit(pending?.input ?? text, pending?.request_id, saved => {
           if (binding.current !== service || revision.current !== submittedRevision) return;
+          setSource(saved.linked_from);
           setText(saved.draft);
           setPending(saved.pending);
           onConsumed?.();
-        });
+        }, source);
       if (binding.current !== service) return;
+      setSource(result.saved.linked_from);
       setPending(result.saved.pending);
       setRefused(result.saved.refused ?? []);
       if (result.threadId) onSaved();
@@ -79,9 +83,19 @@ export function ThreadOpeningComposer({ enabled, onSaved }: { enabled: boolean; 
     try {
       const saved = await service.resume(id);
       if (binding.current !== service) return;
-      setRefused(saved.refused ?? []); setText(saved.draft); expand(true);
+      setSource(saved.linked_from); setRefused(saved.refused ?? []); setText(saved.draft); expand(true);
     } catch { setError(true); }
     finally { setResuming(false); }
+  }
+  async function unlink() {
+    const service = binding.current;
+    if (!service || busy) return;
+    setBusy(true);
+    try {
+      await service.setSource();
+      if (binding.current === service) setSource(undefined);
+    } catch { setError(true); }
+    finally { if (binding.current === service) setBusy(false); }
   }
   const button = (label: string, action: () => void, disabled = false) =>
     <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
@@ -91,6 +105,10 @@ export function ThreadOpeningComposer({ enabled, onSaved }: { enabled: boolean; 
   return <View style={{ paddingHorizontal: 16, borderBottomWidth: 1, borderColor: palette.line }}>
     {error ? <Text accessibilityRole="alert" style={{ color: palette.text }}>Could not access the saved draft.</Text> : null}
     {enabled && !expanded && !pending ? button('New thread', () => expand(true)) : null}
+    {source ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+      <Text style={{ color: palette.text, flex: 1 }}>Linked to {threads.find(row => row.thread_id === source)?.title ?? 'unavailable thread'}</Text>
+      {button('Remove link', unlink, busy || resuming)}
+    </View> : null}
     {enabled && expanded ? <ComposerBar host="New thread" chrome={{header: palette.ink, accent: palette.green, surface: palette.panel, border: palette.line, title: 'New thread'}}
       draft={{ value: text, onChange: value => {
         revision.current += 1; setText(value);
@@ -103,7 +121,7 @@ export function ThreadOpeningComposer({ enabled, onSaved }: { enabled: boolean; 
       () => { void submit(); }, busy || resuming || (pending.state === 'failed' && !enabled)) : null}
     {refused.map(item => <View key={item.request_id}>
       <Text selectable style={{ color: palette.text }}>{'Draft · ' + item.input}</Text>
-      {button('Resume', () => resume(item.request_id), busy || resuming || !enabled || !!pending || !!text)}
+      {button('Resume', () => resume(item.request_id), busy || resuming || !enabled || !!pending || !!text || !!source)}
     </View>)}
   </View>;
 }

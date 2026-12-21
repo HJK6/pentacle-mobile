@@ -913,3 +913,71 @@ test('identical opening retyping survives a delayed refusal and restart', async 
   await waitFor(() => expect(screen.getByLabelText('First message').props.value).toBe('Same opening'));
   expect(frames(start)).toHaveLength(0);
 });
+
+test('a linked opening names its source and recovers the original request after restart', async () => {
+  list = { ...wire.list, start_protocol: 'composite_v2' };
+  await open();
+  fireEvent.changeText(composer(), 'Keep the source draft');
+  fireEvent.press(await screen.findByLabelText('New linked thread'));
+  await screen.findByLabelText('Remove link');
+  fireEvent.changeText(await screen.findByLabelText('First message'), 'Linked work');
+  fireEvent.press(screen.getByLabelText('Send first message'));
+  await waitFor(() => expect(frames(start)).toHaveLength(1));
+  const first = frames(start)[0];
+  expect(first).toMatchObject({ input: 'Linked work', linked_from: thread_id });
+  expect(frames(append)).toHaveLength(0);
+  await cleanupAsync();
+  missingStart = true;
+  unsubscribe();
+  stream.setPentacleAuthToken(null);
+  mockStore = new Store(storage.io);
+  connect();
+  render(<ThreadsScreen />);
+  await waitFor(() => expect(frames(startStatus)[0]?.original_request_id).toBe(first.request_id));
+  await act(async () => { jest.advanceTimersByTime(5000); });
+  await waitFor(() => expect(frames(start)).toEqual([first]));
+  fireEvent.press(screen.getByText('Existing'));
+  await waitFor(() => expect(composer().props.value).toBe('Keep the source draft'));
+});
+
+test('Open source follows the visible source from current detail only', async () => {
+  const prior = list.threads[1];
+  show = { ...capable, linked_from: prior.thread_id };
+  await open();
+  fireEvent.press(await screen.findByLabelText('Open source'));
+  await waitFor(() => expect(frames('thread_ledger.thread.show').at(-1)?.thread_id).toBe(prior.thread_id));
+});
+
+test('a source outside the current list is never offered', async () => {
+  show = { ...capable, linked_from: 'thr-' + 'c'.repeat(32) };
+  await open();
+  expect(screen.queryByLabelText('Open source')).toBeNull();
+});
+
+test('removing a link keeps the first message and sends it without a source', async () => {
+  list = { ...wire.list, start_protocol: 'composite_v2' };
+  await open();
+  fireEvent.press(await screen.findByLabelText('New linked thread'));
+  await screen.findByText('Linked to Existing');
+  fireEvent.changeText(await screen.findByLabelText('First message'), 'Separate work');
+  fireEvent.press(screen.getByLabelText('Remove link'));
+  await waitFor(() => expect(screen.queryByLabelText('Remove link')).toBeNull());
+  expect(screen.getByLabelText('First message').props.value).toBe('Separate work');
+  fireEvent.press(screen.getByLabelText('Send first message'));
+  await waitFor(() => expect(frames(start)).toHaveLength(1));
+  expect(frames(start)[0]).toEqual({ type: start, request_id: expect.any(String), input: 'Separate work' });
+});
+
+test('linking cannot silently claim a different opening draft', async () => {
+  list = { ...wire.list, start_protocol: 'composite_v2' };
+  render(<ThreadsScreen />);
+  fireEvent.press(await screen.findByLabelText('New thread'));
+  fireEvent.changeText(await screen.findByLabelText('First message'), 'Leave this alone');
+  fireEvent.press(screen.getByText('Existing'));
+  fireEvent.press(await screen.findByLabelText('New linked thread'));
+  await screen.findByText('Check the new thread draft before linking.');
+  await back();
+  expect((await screen.findByLabelText('First message')).props.value).toBe('Leave this alone');
+  expect(screen.queryByLabelText('Remove link')).toBeNull();
+  expect(frames(start)).toHaveLength(0);
+});

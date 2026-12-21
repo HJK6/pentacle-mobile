@@ -13,7 +13,7 @@ import { ThreadOpeningComposer } from '../../src/components/threads/ThreadOpenin
 import { decodeThreadList, hasThreadAppendTarget, threadListRequest, threadShowRequest, threadTimelineRequest, type ThreadOverview, type ThreadShow } from '../../src/services/threadLedger';
 import { threadOverviewViews } from '../../src/services/threadViewModels';
 import { mergeRemoteTurns, threadIntentDetail, threadIntentStatus, type RemoteTurn } from '../../src/services/threadTurnPresentation';
-import { createThreadSendBinding, readThreadLedger, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../src/services/pentacleStream';
+import { bindThreadOpening, createThreadSendBinding, readThreadLedger, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../src/services/pentacleStream';
 import type { ThreadIntentEntry, ThreadOutboxIntent } from '../../src/services/outboxStore';
 import type { ThreadReadStatus } from '../../src/services/threadSendCoordinator';
 
@@ -408,6 +408,32 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   if (recordEnabled && selected && drafts[selected]?.trim() && !resumedId && !submittedRevision) {
     recovery.push(<Text key="draft" style={[styles.recoveryDetail, { color: palette.dim }]}>Draft</Text>);
   }
+  function renderLinks(navigate: (id: string | null) => void) {
+    if (!selected || !binding?.isCurrent()) return null;
+    const source = showRef.current?.show.linked_from;
+    const canLink = !closed && recordEnabled && opening?.stamp === stamp && opening.enabled;
+    const canOpen = typeof source === 'string' && source !== selected && overviews.some(row => row.thread_id === source);
+    if (!canLink && !canOpen) return null;
+    const link = async () => {
+      try {
+        const service = await bindThreadOpening(true);
+        if (!binding.isCurrent() || bindingRef.current !== binding) return;
+        await service.setSource(selected);
+        if (binding.isCurrent() && bindingRef.current === binding) navigate(null);
+      } catch {
+        if (bindingRef.current === binding) setError('Check the new thread draft before linking.');
+      }
+    };
+    const button = (label: string, press: () => void) =>
+      <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={busy} onPress={press}
+        style={{ minHeight: 44, justifyContent: 'center' }}>
+        <Text style={{ color: palette.green }}>{label}</Text>
+      </Pressable>;
+    return <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 16 }}>
+      {canOpen ? button('Open source', () => navigate(source)) : null}
+      {canLink ? button('New linked thread', link) : null}
+    </View>;
+  }
   if (selected && closed && binding?.isCurrent()) {
     const option = (label: string, decision: ClosedDecision) => {
       const active = choice?.route === decision.route && choice.destination_id === decision.destination_id
@@ -429,8 +455,8 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   return <View style={{ flex: 1 }}>
     {error ? <Text accessibilityRole="alert">{error}</Text> : null}
     {focused && transport.ready && !selected && opening?.stamp === stamp
-      ? <ThreadOpeningComposer key={`opening-${stamp}`} enabled={opening.enabled} onSaved={reload} /> : null}
-    <ThreadFixtureBrowser key={stamp} initialThreadId={initialThreadId} threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent} onSelection={select} onShow={onShow} onRefresh={refresh} drafts={drafts} onDraftChange={binding?.isCurrent() ? edit : undefined} intents={turns} onSend={send} sendEnabled={canSend} sendPending={busy} recovery={recovery} />
+      ? <ThreadOpeningComposer key={`opening-${stamp}`} enabled={opening.enabled} threads={overviews} onSaved={reload} /> : null}
+    <ThreadFixtureBrowser key={stamp} initialThreadId={initialThreadId} threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent} onSelection={select} onShow={onShow} onRefresh={refresh} drafts={drafts} onDraftChange={binding?.isCurrent() ? edit : undefined} intents={turns} onSend={send} sendEnabled={canSend} sendPending={busy} recovery={recovery} renderLinks={renderLinks} />
   </View>;
 }
 
