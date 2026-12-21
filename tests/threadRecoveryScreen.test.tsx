@@ -109,7 +109,7 @@ test('an uncertain submitted turn stays visible while a new draft can be sent in
   mockStatus.mockResolvedValue({ state: 'unknown', threadId: mockId, originalRequestId: 'original', readRequestId: 'lookup', dispatchId: null });
   await open();
   await waitFor(() => expect(mockStatus).toHaveBeenCalled());
-  expect(screen.getByText('Pending · Message 1')).toBeTruthy();
+  expect(screen.getByText('Pending')).toBeTruthy();
   await act(async () => { fireEvent.press(screen.getByLabelText('edit')); await Promise.resolve(); });
   await waitFor(() => expect(screen.getByLabelText('send').props.accessibilityState.disabled).toBe(false));
   expect(mockSend).not.toHaveBeenCalled();
@@ -120,9 +120,9 @@ test('Resume restores an unstarted draft without transport; explicit Send uses t
   mockEntries = [entry({ transportStarted: false })];
   mockResume.mockResolvedValue({ kind: 'admitted' });
   await open();
-  await waitFor(() => expect(screen.getByLabelText('Resume message 1')).toBeTruthy());
+  await waitFor(() => expect(screen.getByLabelText('Resume message “First message”')).toBeTruthy());
   expect(mockSend).not.toHaveBeenCalled(); expect(mockResume).not.toHaveBeenCalled();
-  fireEvent.press(screen.getByLabelText('Resume message 1'));
+  fireEvent.press(screen.getByLabelText('Resume message “First message”'));
   await waitFor(() => expect(screen.getByLabelText('draft').props.children).toBe('First message'));
   expect(mockSend).not.toHaveBeenCalled(); expect(mockResume).not.toHaveBeenCalled();
   fireEvent.press(screen.getByLabelText('send'));
@@ -145,8 +145,8 @@ test('refresh distinguishes two independently failed turns and does not silently
   await open(); await waitFor(() => expect(mockStatus).toHaveBeenCalledTimes(2));
   phase = 'failed';
   await act(async () => { mockChildProps.onRefresh(mockId); await Promise.resolve(); await Promise.resolve(); });
-  await waitFor(() => expect(screen.getByText('Not delivered · Message 1')).toBeTruthy());
-  expect(screen.getByText('Failed after delivery · Message 2')).toBeTruthy();
+  await waitFor(() => expect(screen.getByText('Not delivered')).toBeTruthy());
+  expect(screen.getByText('Failed after delivery')).toBeTruthy();
   expect(mockSend).not.toHaveBeenCalled(); expect(mockResume).not.toHaveBeenCalled();
 });
 
@@ -155,8 +155,8 @@ test('a not-delivered turn cannot retry against a replacement lead', async () =>
   mockEntries = [entry({ state: 'not_delivered', dispatchId: 'dispatch-a' })];
   mockStatus.mockResolvedValue({ state: 'not_delivered', threadId: mockId, originalRequestId: 'original', readRequestId: 'lookup', dispatchId: 'dispatch-a' });
   await open();
-  await waitFor(() => expect(screen.getByLabelText('Retry message 1')).toBeTruthy());
-  expect(screen.getByLabelText('Retry message 1').props.accessibilityState.disabled).toBe(true);
+  await waitFor(() => expect(screen.getByLabelText('Retry message “First message”')).toBeTruthy());
+  expect(screen.getByLabelText('Retry message “First message”').props.accessibilityState.disabled).toBe(true);
 });
 
 test('the composer stays disabled until submitted draft recovery completes', async () => {
@@ -177,7 +177,7 @@ test('the composer stays disabled until submitted draft recovery completes', asy
 test('Resume never overwrites a newer draft and sends nothing', async () => {
   mockEntries = [entry({ transportStarted: false })]; mockDraft = 'Newer draft'; mockRevision = 'newer-revision';
   await open();
-  fireEvent.press(screen.getByLabelText('Resume message 1'));
+  fireEvent.press(screen.getByLabelText('Resume message “First message”'));
   await waitFor(() => expect(mockRestoreDraft).toHaveBeenCalled());
   expect(screen.getByLabelText('draft').props.children).toBe('Newer draft');
   expect(mockSend).not.toHaveBeenCalled(); expect(mockResume).not.toHaveBeenCalled();
@@ -186,7 +186,7 @@ test('Resume never overwrites a newer draft and sends nothing', async () => {
 
 test('editing a resumed draft creates a separate intent and never dispatches the original', async () => {
   mockEntries = [entry({ transportStarted: false })]; mockSend.mockResolvedValue({ kind: 'admitted' });
-  await open(); fireEvent.press(screen.getByLabelText('Resume message 1'));
+  await open(); fireEvent.press(screen.getByLabelText('Resume message “First message”'));
   await waitFor(() => expect(screen.getByLabelText('draft').props.children).toBe('First message'));
   await act(async () => { fireEvent.press(screen.getByLabelText('edit')); await Promise.resolve(); });
   fireEvent.press(screen.getByLabelText('send'));
@@ -200,7 +200,7 @@ test('Resume is local even after lead replacement, while Send remains disabled f
   mockShow = { ...mockWire.show, append_target: { ...mockWire.show.append_target, generation: 'replacement-generation' } };
   mockEntries = [entry({ transportStarted: false })];
   await open();
-  fireEvent.press(screen.getByLabelText('Resume message 1'));
+  fireEvent.press(screen.getByLabelText('Resume message “First message”'));
   await waitFor(() => expect(screen.getByLabelText('draft').props.children).toBe('First message'));
   expect(screen.getByLabelText('send').props.accessibilityState.disabled).toBe(true);
   expect(mockSend).not.toHaveBeenCalled(); expect(mockResume).not.toHaveBeenCalled();
@@ -222,8 +222,8 @@ test('a retry predecessor has no recovery actions or routine polls once its succ
   await open();
   await act(async () => { mockChildProps.onRefresh(mockId); await Promise.resolve(); });
   expect(mockStatus).not.toHaveBeenCalled();
-  expect(screen.queryByLabelText('Retry message 1')).toBeNull();
-  expect(screen.queryByLabelText('Check delivery status for message 1')).toBeNull();
+  expect(screen.queryByLabelText('Retry message “First message”')).toBeNull();
+  expect(screen.queryByLabelText('Check delivery status for message “First message”')).toBeNull();
 });
 
 test('only the active end of a multi-step retry chain is reconciled', async () => {
@@ -235,7 +235,25 @@ test('only the active end of a multi-step retry chain is reconciled', async () =
   await open();
   await waitFor(() => expect(mockStatus).toHaveBeenCalledTimes(1));
   expect(mockStatus).toHaveBeenCalledWith(third.intent);
-  expect(screen.queryByLabelText('Retry message 1')).toBeNull();
-  expect(screen.queryByLabelText('Retry message 2')).toBeNull();
-  expect(screen.getByLabelText('Check delivery status for message 3')).toBeTruthy();
+  expect(screen.queryAllByLabelText(/^Retry message/)).toHaveLength(0);
+  expect(screen.getByLabelText('Check delivery status for message “First message”')).toBeTruthy();
+});
+
+test('recovery distinguishes sends that share a long opening and retries the selected original', async () => {
+  const prefix = 'Shared opening '.repeat(6);
+  const texts = [prefix + 'Keep', prefix + 'Change'];
+  mockEntries = texts.map((input, i) => entry({ id: 'intent-' + i, intent: { ...entry().intent, requestId: 'request-' + i, input },
+    state: 'not_delivered', dispatchId: 'dispatch-' + i }));
+  mockStatus.mockImplementation(async (intent: any) => ({
+    state: 'not_delivered', originalRequestId: intent.requestId, threadId: mockId, readRequestId: 'status-' + intent.requestId,
+    dispatchId: mockEntries.find(row => row.intent === intent).dispatchId,
+  }));
+  mockBinding.coordinator.retry.mockResolvedValueOnce({});
+  await open();
+  await waitFor(() => expect(screen.getAllByText('Retry')).toHaveLength(2));
+  expect(screen.getByText(/· Shared opening .*Keep/)).toBeTruthy();
+  expect(screen.getByText(/· Shared opening .*Change/)).toBeTruthy();
+  for (const text of texts) expect(screen.getByLabelText('Retry message “' + text + '”')).toBeTruthy();
+  await act(async () => { fireEvent.press(screen.getByLabelText('Retry message “' + texts[1] + '”')); });
+  expect(mockBinding.coordinator.retry.mock.calls.at(-1)?.[0].requestId).toBe('request-1');
 });

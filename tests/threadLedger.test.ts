@@ -64,10 +64,10 @@ test('overview list resolves only current authorized lane titles and keeps missi
   expect(threadLaneLabel(overviews[0], { lanes: [] }, true)).toBe('Lane unavailable');
 });
 
-test('literal thread links preserve exact text and mark the URL without trailing punctuation', () => {
-  const { threadLiteralLinkNodes } = require('../src/services/threadLiteralLinks');
+test('chat links preserve exact text and mark the URL without trailing punctuation', () => {
+  const { messageLinkNodes } = require('../src/services/messageLinks');
   const text = 'See https://example.test/a?q=1,\nthen (https://example.test/b).';
-  const nodes = threadLiteralLinkNodes(text);
+  const nodes = messageLinkNodes(text);
   const flat = nodes.map((node: any) => node.type === 'link' ? node.children.map((part: any) => part.value).join('') : node.value).join('');
   expect(flat).toBe(text);
   expect(nodes.filter((node: any) => node.type === 'link').map((node: any) => node.href)).toEqual(['https://example.test/a?q=1', 'https://example.test/b']);
