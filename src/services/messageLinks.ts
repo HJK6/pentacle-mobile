@@ -1,7 +1,7 @@
 import type { MdInline } from 'pentacle-chat-core';
 
 /** Preserve every displayed character while marking explicit web URLs as links. */
-export function threadLiteralLinkNodes(text: string): MdInline[] {
+export function messageLinkNodes(text: string): MdInline[] {
   const nodes: MdInline[] = [];
   const pattern = /https?:\/\/[^\s<>"']+/gi;
   let offset = 0;

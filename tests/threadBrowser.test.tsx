@@ -1,14 +1,24 @@
 import React from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react-native';
+import { fireEvent, render, screen } from '@testing-library/react-native';
 import { ThreadBrowser, type ThreadView } from '../src/components/threads/ThreadBrowser';
 
-jest.mock('../app/pentacle/session/[streamId]', () => ({
-  TranscriptRow: ({ item }: { item: { text: string; kind: string; label: string; threadSourcePointer?: Record<string, unknown> } }) => require('react').createElement(require('react-native').Text, { accessibilityLabel: `${item.kind}: ${item.label}`, accessibilityHint: item.threadSourcePointer ? JSON.stringify(item.threadSourcePointer) : undefined }, item.text),
-  transcriptSelectionRows: () => [],
+jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
+jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
+jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
+jest.mock('expo-secure-store', () => ({
+  deleteItemAsync: jest.fn(), getItemAsync: jest.fn().mockResolvedValue(null), setItemAsync: jest.fn(),
 }));
-jest.mock('../src/components/MessageSelectableText', () => ({ TranscriptSelectionHost: ({ children }: { children: React.ReactNode }) => children }));
-jest.mock('../src/hooks/useTranscriptExtendedSelection', () => ({ useTranscriptExtendedSelection: () => ({ clearRequest: 0, onExtendedSelection: jest.fn(), onExtendedSelectionCopy: jest.fn() }) }));
 
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 59, left: 0, right: 0, bottom: 34 }) }));
+
+function rendered(text: string) {
+  const rows = screen.getByTestId('transcript-list').props.data;
+  const matches = rows.filter((row: { text: string }) => row.text === text);
+  expect(matches).toHaveLength(1);
+  return matches[0];
+}
 
 const sourceRow = (id: string, kind: string, entryKind: string, text: string, fullText: boolean, sourceMissing: boolean) => ({
   subject_id: id, subject_kind: kind, subject_stream: 'fixture:source', entry_kind: entryKind,
@@ -30,7 +40,7 @@ test('opens the selected existing thread and returns to the list', () => {
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
   expect(screen.getByText('How is the garden?')).toBeTruthy();
   expect(screen.getByText('The plants are ready.')).toBeTruthy();
-  expect(screen.getByLabelText('Message Garden notes').props.editable).toBe(false);
+  expect(screen.getByLabelText('Message input').props.editable).toBe(false);
   expect(screen.queryByText('The tickets are ready.')).toBeNull();
   fireEvent.press(screen.getByLabelText('Back to threads'));
   fireEvent.press(screen.getByLabelText('Open Travel notes'));
@@ -68,24 +78,24 @@ test('thread lifecycle events remain system events in the transcript', () => {
   const fixture: ThreadView[] = [{ ...threads[0], pages: [page([sourceRow('event-a', 'thread_event', 'thread_event', 'Thread renamed', false, false)])] }];
   render(<ThreadBrowser threads={fixture} />);
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
-  expect(screen.getByLabelText('SYSTEM: Thread event').props.children).toBe('Thread renamed');
-  expect(screen.queryByLabelText('ASSIST: Assistant')).toBeNull();
+  expect(rendered('Thread renamed')).toMatchObject({ kind: 'SYSTEM', label: 'Thread event' });
+  expect(screen.getByText('Thread renamed')).toBeTruthy();
 });
 
 test('delivery remains activity and missing source takes precedence over preview labels', () => {
   const fixture: ThreadView[] = [{ ...threads[0], pages: [page([
-    sourceRow('other', 'publication', 'delivery', 'Publication activity', false, false),
+    sourceRow('missing', 'publication', 'publication', 'Unavailable', false, true),
     sourceRow('delivery', 'delivery', 'delivery', 'Delivery pending', false, false),
     sourceRow('input', 'operator_message', 'operator_message', 'Input preview', false, false),
     sourceRow('publication', 'publication', 'publication', 'Publication preview', false, false),
-    sourceRow('missing', 'publication', 'publication', 'Unavailable', false, true),
+    sourceRow('other', 'publication', 'delivery', 'Publication activity', false, false),
   ])] }];
   render(<ThreadBrowser threads={fixture} />);
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
-  expect(screen.getByText('Delivery pending').props.accessibilityLabel).toBe('SYSTEM: Thread event');
-  expect(screen.getByText('Publication activity').props.accessibilityLabel).toBe('SYSTEM: Thread event');
-  expect(screen.getByText('Input preview').props.accessibilityLabel).toBe('USER: Fixture author');
-  expect(screen.getByText('Publication preview').props.accessibilityLabel).toBe('ASSIST: Fixture author');
+  expect(rendered('Delivery pending')).toMatchObject({ kind: 'SYSTEM', label: 'Thread event' });
+  expect(rendered('Publication activity')).toMatchObject({ kind: 'SYSTEM', label: 'Thread event' });
+  expect(rendered('Input preview')).toMatchObject({ kind: 'USER', label: 'Fixture author' });
+  expect(rendered('Publication preview')).toMatchObject({ kind: 'ASSIST', label: 'Fixture author' });
   expect(screen.getAllByText('Preview')).toHaveLength(2);
   expect(screen.getAllByText('Source unavailable')).toHaveLength(1);
 });
@@ -97,7 +107,7 @@ test('controlled navigation keeps the original thread identity through refresh a
   expect(screen.getByText('How is the garden?')).toBeTruthy();
   view.rerender(<ThreadBrowser threads={[{ ...threads[0], title: 'Renamed garden' }, threads[1]]} selectedThreadId="thread-a" onSelectThread={onSelectThread} />);
   expect(screen.getByText('How is the garden?')).toBeTruthy();
-  expect(screen.getByLabelText('Message Renamed garden')).toBeTruthy();
+  expect(screen.getByLabelText('Message input')).toBeTruthy();
   fireEvent.press(screen.getByLabelText('Back to threads'));
   expect(onSelectThread).toHaveBeenCalledWith(null);
   view.rerender(<ThreadBrowser threads={threads} selectedThreadId={null} onSelectThread={onSelectThread} />);
@@ -109,11 +119,11 @@ test('controlled drafts stay bound to their selected thread and never submit on 
   const onDraftChange = jest.fn();
   const drafts = { 'thread-a': 'Private A', 'thread-b': 'Private B' };
   const view = render(<ThreadBrowser threads={threads} selectedThreadId="thread-a" drafts={drafts} onDraftChange={onDraftChange} />);
-  expect(screen.getByLabelText('Message Garden notes').props.value).toBe('Private A');
-  fireEvent.changeText(screen.getByLabelText('Message Garden notes'), 'Edited A');
+  expect(screen.getByLabelText('Message input').props.value).toBe('Private A');
+  fireEvent.changeText(screen.getByLabelText('Message input'), 'Edited A');
   expect(onDraftChange).toHaveBeenCalledWith('thread-a', 'Edited A');
   view.rerender(<ThreadBrowser threads={threads} selectedThreadId="thread-b" drafts={drafts} onDraftChange={onDraftChange} />);
-  expect(screen.getByLabelText('Message Travel notes').props.value).toBe('Private B');
+  expect(screen.getByLabelText('Message input').props.value).toBe('Private B');
   expect(onDraftChange).toHaveBeenCalledTimes(1);
 });
 
@@ -122,7 +132,7 @@ test('a decoded source pointer stays attached to its rendered transcript row', (
   const row = { ...sourceRow('reply-a', 'direct_reply', 'direct_reply', 'Exact reply', true, false), pointer: { event_id: 'fixture-event', stream_id: 'fixture:source' } };
   render(<ThreadBrowser threads={[{ ...threads[0], pages: [page([row])] }]} />);
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
-  expect(screen.getByText('Exact reply').props.accessibilityHint).toBe(JSON.stringify(row.pointer));
+  expect(rendered('Exact reply').threadSourcePointer).toEqual(row.pointer);
 });
 
 
@@ -130,7 +140,7 @@ test('timeline activity retains a server-supplied author', () => {
   const row = { ...sourceRow('event-author', 'thread_event', 'thread_event', 'A thread update', false, false), author: 'Fixture editor' };
   render(<ThreadBrowser threads={[{ ...threads[0], pages: [page([row])] }]} />);
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
-  expect(screen.getByText('A thread update').props.accessibilityLabel).toBe('SYSTEM: Fixture editor');
+  expect(rendered('A thread update')).toMatchObject({ kind: 'SYSTEM', label: 'Fixture editor' });
 });
 
 test('keyboard show raises the composer while keeping input and send available', () => {
@@ -140,13 +150,13 @@ test('keyboard show raises the composer while keeping input and send available',
   const view = render(<ThreadBrowser threads={threads} selectedThreadId="thread-a" drafts={{ 'thread-a': 'Ready to send' }} onDraftChange={jest.fn()} onSend={jest.fn()} sendEnabled />);
   const eventName = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
   require('@testing-library/react-native').act(() => callbacks[eventName]({ endCoordinates: { height: 300 } }));
-  expect(StyleSheet.flatten(screen.getByTestId('thread-composer-wrap').props.style).bottom).toBe(300);
-  expect(screen.getByLabelText('Message Garden notes').props.editable).toBe(true);
+  expect(StyleSheet.flatten(screen.getByTestId('composer-wrap').props.style).bottom).toBe(300);
+  expect(screen.getByLabelText('Message input').props.editable).toBe(true);
   expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(false);
   view.unmount(); spy.mockRestore();
 });
 
-test('overlapping replies are labeled only by their matching request IDs', () => {
+test('overlapping replies retain the exact input reference without labels', () => {
   const first = { ...sourceRow('input-a', 'direct_message', 'direct_message', 'Question A', true, false), request_id: 'request-a' };
   const second = { ...sourceRow('input-b', 'direct_message', 'direct_message', 'Question B', true, false), request_id: 'request-b' };
   const answerB = { ...sourceRow('reply-b', 'direct_reply', 'direct_reply', 'Answer B', true, false), request_id: 'request-b' };
@@ -154,10 +164,9 @@ test('overlapping replies are labeled only by their matching request IDs', () =>
   const intent = (requestId: string, input: string, createdAt: number) => ({ kind: 'thread_intent' as const, id: `thread-intent-${requestId}`, scopeHash: 'fixture', createdAt, transportStarted: true, state: 'answered' as const, dispatchId: `dispatch-${requestId}`, intent: { threadId: 'thread-a', requestId, input, expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } } });
   render(<ThreadBrowser threads={[{ ...threads[0], pages: [page([answerA, answerB, second, first])] }]} intents={[intent('request-a', 'Question A', 1), intent('request-b', 'Question B', 2)]} />);
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
-  expect(within(screen.getByText('Reply to message 1').parent!.parent!).getByText('Answer A')).toBeTruthy();
-  expect(within(screen.getByText('Reply to message 2').parent!.parent!).getByText('Answer B')).toBeTruthy();
-  expect(screen.getByText('Message 1 · Settled')).toBeTruthy();
-  expect(screen.getByText('Message 2 · Settled')).toBeTruthy();
+  expect(rendered('Answer A').replyToInputId).toBe(rendered('Question A').id);
+  expect(rendered('Answer B').replyToInputId).toBe(rendered('Question B').id);
+  expect(screen.queryAllByText(/message \d+|Settled/i)).toHaveLength(0);
 });
 
 test('cross-client replies correlate only to unique matching input IDs, even out of order', () => {
@@ -171,9 +180,11 @@ test('cross-client replies correlate only to unique matching input IDs, even out
   const ambiguous = { ...sourceRow('ambiguous', 'direct_reply', 'direct_reply', 'Ambiguous answer', true, false), request_id: 'duplicate-request' };
   render(<ThreadBrowser threads={[{ ...threads[0], pages: [page([ambiguous, duplicate2, duplicate, orphan, answerA, answerB, b, a])] }]} />);
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
-  expect(within(screen.getByText('Reply to message 1').parent!.parent!).getByText('External answer A')).toBeTruthy();
-  expect(within(screen.getByText('Reply to message 2').parent!.parent!).getByText('External answer B')).toBeTruthy();
-  expect(screen.queryByText('Reply to message 3')).toBeNull();
+  expect(rendered('External answer A').replyToInputId).toBe(rendered('External A').id);
+  expect(rendered('External answer B').replyToInputId).toBe(rendered('External B').id);
+  expect(rendered('Unmatched answer').replyToInputId).toBeUndefined();
+  expect(rendered('Ambiguous answer').replyToInputId).toBeUndefined();
+  expect(screen.queryAllByText(/message \d+/i)).toHaveLength(0);
 });
 
 test('an unstarted saved intent appears in recovery controls but not as a sent transcript bubble', () => {
@@ -191,7 +202,7 @@ test('a local pending turn does not make an absent authoritative input eligible 
   render(<ThreadBrowser threads={[{ ...threads[0], pages: [page([reply])] }]} intents={[intent]} />);
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
   expect(screen.getByText('Unmatched reply')).toBeTruthy();
-  expect(screen.queryByText('Reply to message 1')).toBeNull();
+  expect(rendered('Unmatched reply').replyToInputId).toBeUndefined();
 });
 
 test('a settled older input appears only when its source page loads', () => {
@@ -204,4 +215,24 @@ test('a settled older input appears only when its source page loads', () => {
   expect(screen.queryByText('Older settled message')).toBeNull();
   view.rerender(<ThreadBrowser threads={[{ ...threads[0], pages: [page([newer], cursor), page([old])] }]} intents={[intent]} />);
   expect(screen.getAllByText('Older settled message')).toHaveLength(1);
+});
+
+test('text-only threads send the exact controlled value once and leave subsequent edits to their owner', () => {
+  const onSend = jest.fn();
+  const onDraftChange = jest.fn();
+  const pane = (text: string, busy = false) => <ThreadBrowser threads={threads} selectedThreadId="thread-a"
+    drafts={{ 'thread-a': text }} onDraftChange={onDraftChange} onSend={onSend} sendEnabled sendPending={busy} />;
+  const view = render(pane(''));
+  expect(screen.getByTestId('composer-plus-button')).toBeDisabled();
+  expect(screen.getByTestId('composer-mic-button')).toBeDisabled();
+  const text = '  keep my spacing  ';
+  fireEvent.changeText(screen.getByTestId('composer-input'), text);
+  expect(onDraftChange).toHaveBeenCalledWith('thread-a', text);
+  view.rerender(pane(text));
+  fireEvent.press(screen.getByTestId('composer-send-button'));
+  expect(onSend).toHaveBeenCalledWith('thread-a', text);
+  view.rerender(pane('next', true));
+  expect(screen.getByTestId('composer-input').props.value).toBe('next');
+  expect(screen.getByTestId('composer-send-button')).toBeDisabled();
+  expect(onSend).toHaveBeenCalledTimes(1);
 });

@@ -1,0 +1,106 @@
+import React from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { Keyboard, Platform, StyleSheet } from 'react-native';
+import ThreadsScreen from '../app/(tabs)/threads';
+
+const mockData = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
+const mockSocket = { ready: true, socketGeneration: 1, scopeGeneration: 1 };
+const mockRead = jest.fn();
+const mockTop = 59;
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: mockTop, bottom: 34, left: 0, right: 0 }) }));
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => 'test' } }));
+jest.mock('../src/services/pentacleStream', () => ({
+  voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {},
+  usePentacleStreamSelectorWhen: () => null, useThreadLaneInventoryCurrent: () => false,
+  readThreadLedger: (...args: unknown[]) => mockRead(...args), createThreadSendBinding: async () => ({ isCurrent: () => false }),
+}));
+jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
+jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
+jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
+jest.mock('expo-secure-store', () => ({
+  deleteItemAsync: jest.fn(), getItemAsync: jest.fn().mockResolvedValue(null), setItemAsync: jest.fn(),
+}));
+import { ComposerBar, TranscriptRow } from '../app/pentacle/session/[streamId]';
+import { SCREEN_PAD } from '../constants/Colors';
+
+async function open(reply?: string) {
+  const entries = mockData.timeline.entries.slice(0, 2);
+  if (reply) entries[0] = { ...entries[0], text: reply, opening_words: reply };
+  const last = entries[1];
+  mockRead.mockReset().mockResolvedValueOnce(mockData.list).mockResolvedValueOnce(mockData.show)
+    .mockResolvedValueOnce({ ...mockData.timeline, entries, next_key: [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream] });
+  render(<ThreadsScreen />);
+  fireEvent.press(await screen.findByLabelText('Open Existing'));
+  await screen.findByText('Load earlier messages');
+}
+
+test('Threads uses the chat transcript list, content spacing and keyboard interaction', async () => {
+  await open();
+  const list = screen.getByTestId('transcript-list');
+  expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({
+    paddingHorizontal: SCREEN_PAD, paddingTop: 14, paddingBottom: 4, gap: 16,
+  });
+  expect(list.props.keyboardShouldPersistTaps).toBe('always');
+  expect(list.props.keyboardDismissMode).toBe(Platform.OS === 'ios' ? 'interactive' : 'on-drag');
+});
+
+test('Threads uses normal chat rows with formatting and message times', async () => {
+  await open();
+  const rows = screen.UNSAFE_getAllByType((TranscriptRow as any).type);
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    expect(row.props.literalText).toBeFalsy();
+    expect(row.props.item.timestamp).toBeTruthy();
+  }
+});
+
+test('normal chat formatting renders the reply instead of exposing Markdown delimiters', async () => {
+  await open('**Formatted reply**');
+  expect(screen.getByText('Formatted reply')).toBeTruthy();
+  expect(screen.queryByText('**Formatted reply**')).toBeNull();
+});
+
+test('the first message in a minute receives the same clock label as chat', async () => {
+  await open();
+  const clock = new Date(mockData.timeline.entries[1].happened_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  expect(screen.getAllByText(clock)).toHaveLength(1);
+});
+
+test('request numbers never become conversation text', async () => {
+  await open();
+  expect(screen.queryAllByText(/\bmessage \d+/i)).toHaveLength(0);
+});
+
+test('the shared composer and transcript clear the keyboard together', async () => {
+  const listeners: Record<string, (event: any) => void> = {};
+  const spy = jest.spyOn(Keyboard, 'addListener').mockImplementation((...args: unknown[]) => {
+    const [name, listener] = args as [string, (event: any) => void];
+    listeners[name] = listener;
+    return { remove: jest.fn() } as unknown as ReturnType<typeof Keyboard.addListener>;
+  });
+  try {
+    await open();
+    expect(screen.UNSAFE_getByType(ComposerBar)).toBeTruthy();
+    expect(screen.getByTestId('composer-capsule')).toBeTruthy();
+    expect(screen.getByTestId('composer-input').props.multiline).toBe(true);
+    fireEvent(screen.getByTestId('composer-wrap'), 'layout', { nativeEvent: { layout: { height: 95 } } });
+    act(() => listeners[Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow']({ endCoordinates: { height: 300 } }));
+    expect(StyleSheet.flatten(screen.getByTestId('composer-wrap').props.style)).toMatchObject({ bottom: 300, paddingBottom: 8 });
+    expect(StyleSheet.flatten(screen.getByTestId('transcript-list').props.style).marginBottom).toBe(395);
+  } finally { spy.mockRestore(); }
+});
+
+test('the embedded chat and Threads cannot fork the shared surface', () => {
+  const source = (path: string) => require('node:fs').readFileSync(require('node:path').resolve(path), 'utf8');
+  const chat = source('app/pentacle/session/[streamId].tsx');
+  const threads = source('src/components/threads/ThreadTranscript.tsx');
+  expect(source('app/(tabs)/assistant.tsx')).toContain('<SessionScreen');
+  expect(chat.includes('<ChatSurface')).toBe(true);
+  for (const source of [chat, threads]) {
+    expect(source).toContain('<ChatSurface');
+    expect(source).toContain('<ChatMessageRow');
+  }
+  expect(threads + source('src/components/threads/ThreadBrowser.tsx')).not.toMatch(/<FlatList|<TextInput|literalText|Keyboard\.addListener/);
+});

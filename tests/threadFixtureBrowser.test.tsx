@@ -3,17 +3,16 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-
 import { ThreadFixtureBrowser, type FixtureThreadReader } from '../src/components/threads/ThreadFixtureBrowser';
 import type { ThreadView } from '../src/components/threads/ThreadBrowser';
 
-jest.mock('../src/components/threads/ThreadTranscript', () => ({
-  ThreadTranscript: ({ pages, onLoadEarlier }: any) => {
-    const React = require('react');
-    const { View, Text, Pressable } = require('react-native');
-    const cursor = pages?.at(-1)?.next_key;
-    return React.createElement(View, null,
-      ...(pages ?? []).flatMap((page: any) => page.entries.map((entry: any) => React.createElement(Text, { key: entry.subject_id }, entry.text))),
-      cursor ? React.createElement(Pressable, { accessibilityLabel: 'Earlier', onPress: () => onLoadEarlier(cursor) }, React.createElement(Text, null, 'Earlier')) : null);
-  },
+jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
+jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
+jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
+jest.mock('expo-secure-store', () => ({
+  deleteItemAsync: jest.fn(), getItemAsync: jest.fn().mockResolvedValue(null), setItemAsync: jest.fn(),
 }));
 
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 59, left: 0, right: 0, bottom: 34 }) }));
 const thread = (id: string): ThreadView => ({ id, title: id, lane: null, mark: 'M2 10c2.5-6 4.5-6 6 0s3.5 6 6 0', color: '#baa0ff', lightColor: '#960ee7', preview: '', activity: '', activityOrder: 1, messages: [] });
 const threads = [thread('thread-a'), thread('thread-b')];
 const overviews = threads.map(({ id }) => ({ thread_id: id, title: id, state: 'open', canonical_thread_id: id, merged_into: null, filing: { home_lane: null, color_key: 'gray' } }));
@@ -45,12 +44,12 @@ test('pagination uses the selected thread and last cursor, with one in-flight re
   render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
   await waitFor(() => expect(screen.getByText('history thread-a')).toBeTruthy());
-  fireEvent.press(screen.getByLabelText('Earlier'));
-  fireEvent.press(screen.getByLabelText('Earlier'));
+  fireEvent.press(screen.getByLabelText('Load earlier messages'));
+  fireEvent.press(screen.getByLabelText('Loading earlier messages'));
   expect(reader.timeline).toHaveBeenCalledTimes(2);
   expect(reader.timeline).toHaveBeenLastCalledWith('thread-a', page('thread-a').next_key);
   await act(async () => { earlier.resolve(page('empty', false)); await Promise.resolve(); });
-  await waitFor(() => expect(screen.queryByLabelText('Earlier')).toBeNull());
+  await waitFor(() => expect(screen.queryByLabelText('Load earlier messages')).toBeNull());
 });
 
 
@@ -74,7 +73,7 @@ test('merged context retains the selected thread and does not fetch the canonica
   await waitFor(() => expect(screen.getByText('history thread-a')).toBeTruthy());
   expect(reader.timeline).toHaveBeenCalledWith('thread-a');
   expect(reader.timeline).not.toHaveBeenCalledWith('thread-b');
-  expect(screen.getByLabelText('Message thread-a').props.editable).toBe(false);
+  expect(screen.getByLabelText('Message input').props.editable).toBe(false);
 });
 
 
@@ -84,7 +83,7 @@ test('minimal unregistered show keeps the original draft, shows unavailable, and
   render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} drafts={{ 'thread-a': 'Unsent draft' }} onDraftChange={jest.fn()} onReadFailure={onReadFailure} />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
   await waitFor(() => expect(screen.getByText('Thread unavailable')).toBeTruthy());
-  expect(screen.getByLabelText('Message thread-a').props.value).toBe('Unsent draft');
+  expect(screen.getByLabelText('Message input').props.value).toBe('Unsent draft');
   expect(reader.timeline).not.toHaveBeenCalled();
   expect(onReadFailure).toHaveBeenCalledWith('thread-a');
 });
@@ -132,7 +131,7 @@ test('refresh rereads the selected thread and clears stale history when show bec
   await act(async () => { jest.advanceTimersByTime(15_000); await Promise.resolve(); await Promise.resolve(); });
   expect(screen.getByText('Thread unavailable')).toBeTruthy();
   expect(screen.queryByText('history thread-a')).toBeNull();
-  expect(screen.getByLabelText('Message thread-a').props.value).toBe('Private draft');
+  expect(screen.getByLabelText('Message input').props.value).toBe('Private draft');
   view.unmount(); jest.useRealTimers();
 });
 
