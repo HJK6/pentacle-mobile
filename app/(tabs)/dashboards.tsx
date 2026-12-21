@@ -1,13 +1,13 @@
+import { withTabScreen, useTabInsets } from '../../src/components/TabScreen';
 import HeaderVoiceMic from '../../src/components/voice/HeaderVoiceMic';
 import { useVoiceSurface } from '../../src/services/voicePresentation';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Platform, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { logTelemetry } from 'pentacle-chat-core';
 import { MOBILE_TELEMETRY_EVENTS } from '../../src/services/mobileTelemetryEvents';
-import { Fonts, TOP_INSET, Tokens } from '../../constants/Colors';
+import { Fonts, Tokens } from '../../constants/Colors';
 import { themedStyles } from '../../constants/themes';
 import Starfield from '../../src/components/Starfield';
 import { mutateForeclosureGate } from '../../src/features/dashboards/dashboardHubControl';
@@ -45,8 +45,8 @@ function cacheAge(milliseconds: number) {
   return `${Math.floor(seconds / 3600)}h`;
 }
 
-export default function DashboardsScreen() {
-  const insets = useSafeAreaInsets();
+function DashboardsScreen() {
+  const insets = useTabInsets();
   const isFocused = useIsFocused();
   const [activeId, setActiveId] = useState<DashboardId | null>(null);
   const [foreclosureBatch, setForeclosureBatch] = useState('');
@@ -89,7 +89,7 @@ export default function DashboardsScreen() {
   const selectedId = designSelection ? null : legacySelection;
   const definition = selectedId ? registry[selectedId] ?? null : null;
   const Renderer = definition?.render;
-  useVoiceSurface({ page_id: 'dashboards', title: definition?.label || 'Dashboards', ...(selectedId ? { entity_id: selectedId } : {}) }, isFocused, { bottom: 47 + Math.max(insets.bottom, 22) + 17, top: Math.max(insets.top, TOP_INSET) + 72 });
+  useVoiceSurface({ page_id: 'dashboards', title: definition?.label || 'Dashboards', ...(selectedId ? { entity_id: selectedId } : {}) }, isFocused, { bottom: 47 + Math.max(insets.bottom, 22) + 17, top: insets.voiceTop });
   const snapshot = definition && !definition.catalogBoard
     ? definition.resolve(client.getEnvelope(definition.hubKey), connectionState === 'connected', { batch: foreclosureBatch })
     : null;
@@ -323,7 +323,7 @@ export default function DashboardsScreen() {
     <View style={styles.container} testID="dashboards-tab-screen">
       <Starfield />
       <ScrollView
-        contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top, TOP_INSET), paddingBottom: Math.max(insets.bottom, 18) + 92 }]}
+        contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom, 18) + 92 }]}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={Tokens.palette.green} testID="dashboards-refresh-control" />}
         testID="dashboards-scroll"
       >
@@ -399,3 +399,5 @@ const styles = themedStyles(() => ({
   emptyTitle: { color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.medium, fontSize: 17 },
   emptyBody: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 10, letterSpacing: 0.4, textAlign: 'center' },
 }));
+
+export default withTabScreen(DashboardsScreen);

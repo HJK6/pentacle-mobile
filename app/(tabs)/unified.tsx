@@ -1,3 +1,4 @@
+import { withTabScreen, useTabInsets } from '../../src/components/TabScreen';
 import { QUESTION_SKIP_TEXT } from 'pentacle-chat-core';
 import HeaderVoiceMic from '../../src/components/voice/HeaderVoiceMic';
 import { useVoiceSurface } from '../../src/services/voicePresentation';
@@ -18,7 +19,6 @@ import {
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   selectUnifiedFeed,
   latestDisplayedSessionPreview,
@@ -497,11 +497,11 @@ function UnifiedQuestionCard({ item, submitting, submitError, onSubmit }: {
   );
 }
 
-export default function UnifiedScreen() {
+function UnifiedScreen() {
   const router = useRouter();
   const isFocused = useIsFocused();
-  const insets = useSafeAreaInsets();
-  useVoiceSurface({ page_id: 'sessions', title: 'All Chats' }, isFocused, { bottom: 47 + Math.max(insets.bottom, 22) + 17, top: Math.max(insets.top, 10) + 72 });
+  const insets = useTabInsets();
+  useVoiceSurface({ page_id: 'sessions', title: 'All Chats' }, isFocused, { bottom: 47 + Math.max(insets.bottom, 22) + 17, top: insets.voiceTop });
   const actions = usePentacleStreamActions();
   const { isReady } = usePentacleToken();
   const [selected, setSelected] = useState<UnifiedAgentRow | null>(null);
@@ -670,7 +670,7 @@ export default function UnifiedScreen() {
   return (
     <View style={styles.root}>
       <Starfield />
-      <View style={[styles.screen, { paddingTop: Math.max(insets.top, 10) + 8 }]}>
+      <View style={styles.screen}>
         <View style={styles.header}>
           <View>
             <Text style={styles.eyebrow}>UNIFIED</Text>
@@ -947,3 +947,5 @@ const styles = themedStyles(() => ({
     marginBottom: 8,
   },
 }));
+
+export default withTabScreen(UnifiedScreen);

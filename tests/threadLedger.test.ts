@@ -1,4 +1,4 @@
-import { threadLaneLabel, threadOverviewViews } from '../src/services/threadViewModels';
+import { threadLaneLabel, threadMarks, threadOverviewViews } from '../src/services/threadViewModels';
 import { decodeThreadList, decodeThreadShow, decodeThreadTimeline, decodeThreadAppend, decodeThreadAppendStatus, hasThreadAppendTarget, mergeThreadTimelinePages, resolveThreadLane, threadListRequest, threadShowRequest, threadTimelineRequest } from '../src/services/threadLedger';
 const wire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 
@@ -55,7 +55,7 @@ test('overview list resolves only current authorized lane titles and keeps missi
     { ...base, thread_id: 'c', filing: undefined },
   ];
   const inventory = { lanes: [{ lane_id: 'lane-a', title: 'Projects' }] };
-  const decorate = () => ({ mark: '∿', color: '#aaa', lightColor: '#777' });
+  const decorate = () => ({ color: '#aaa', lightColor: '#777' });
   const views = threadOverviewViews(overviews, inventory, true, decorate);
   expect(views.find((item) => item.id === 'a')?.lane).toBe('Projects');
   expect(views.find((item) => item.id === 'b')?.lane).toBeNull();
@@ -71,4 +71,12 @@ test('literal thread links preserve exact text and mark the URL without trailing
   const flat = nodes.map((node: any) => node.type === 'link' ? node.children.map((part: any) => part.value).join('') : node.value).join('');
   expect(flat).toBe(text);
   expect(nodes.filter((node: any) => node.type === 'link').map((node: any) => node.href)).toEqual(['https://example.test/a?q=1', 'https://example.test/b']);
+});
+
+
+test('thread marks stay distinct through collisions and activity reordering', () => {
+  const ids = Array.from({ length: 128 }, (_, i) => 'thread-' + i);
+  const marks = threadMarks(ids);
+  expect(new Set(marks.values()).size).toBe(ids.length);
+  expect(threadMarks([...ids].reverse())).toEqual(marks);
 });
