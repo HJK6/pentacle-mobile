@@ -16,6 +16,8 @@ import secrets from '../fixtures/secret_card_v1.json';
 jest.mock('expo-constants', () => require('../helpers/stubs/expoConstants.cjs'));
 jest.mock('../../src/services/pentacleStream', () => ({
   ...jest.requireActual('../../src/services/pentacleStream'),
+  usePentacleStreamSelectorWhen: (_enabled: boolean, selector: (state: { sessions: [] }) => unknown) =>
+    selector({ sessions: [] }),
   usePentacleStreamActions: () => ({ snoozePrompt: jest.fn(), sendMessage: jest.fn(), appendOptimisticUserMessage: jest.fn(), retryOptimisticSend: jest.fn(), markOptimisticFailed: jest.fn() }),
 }));
 
