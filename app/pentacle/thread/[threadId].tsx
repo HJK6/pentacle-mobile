@@ -29,7 +29,8 @@ export default function ThreadRoute() {
         setOrdinary(stamp);
         return;
       }
-      router.replace({ pathname: '/(tabs)/assistant', params: messageId ? { homeMessageId: messageId } : {} });
+      const anchor = typeof reply.message_id === 'string' ? reply.message_id : messageId;
+      router.replace({ pathname: '/(tabs)/assistant', params: anchor ? { homeMessageId: anchor } : {} });
     }).catch(() => { if (current) setOrdinary(stamp); });
     return () => { current = false; };
   }, [messageId, router, stamp, supported, threadId, transport.ready]);
