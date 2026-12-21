@@ -68,3 +68,38 @@ test('history uses the chat pill, shows a busy state once and hides at the end',
   await act(async () => finish({ ...mockData.timeline, entries: [], next_key: null }));
   expect(screen.queryByText(/earlier messages/)).toBeNull();
 });
+
+test.each(['page', 'invalid'])('refresh replaces the paging cursor and ignores the stale %s result', async outcome => {
+  jest.useFakeTimers();
+  try {
+    let refresh!: (page: unknown) => void;
+    let stale!: (page: unknown) => void;
+    let latest!: (page: unknown) => void;
+    const original = mockData.timeline;
+    const entries = original.entries.slice(0, 2);
+    const last = entries[1];
+    const next_key = [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream];
+    const updated = { ...original, entries, next_key };
+    mockRead.mockResolvedValueOnce(mockData.show)
+      .mockReturnValueOnce(new Promise(resolve => { refresh = resolve; }))
+      .mockReturnValueOnce(new Promise(resolve => { stale = resolve; }))
+      .mockReturnValueOnce(new Promise(resolve => { latest = resolve; }));
+    render(<ThreadsScreen />);
+    fireEvent.press(await screen.findByLabelText('Open Existing'));
+    await screen.findByText('Load earlier messages');
+    await act(async () => { jest.advanceTimersByTime(15000); });
+    expect(mockRead).toHaveBeenCalledTimes(5);
+    fireEvent.press(screen.getByText('Load earlier messages'));
+    expect(mockRead.mock.calls[5][0].after_key).toEqual(original.next_key);
+    await act(async () => refresh(updated));
+    expect(screen.queryByText('Loading earlier messages')).toBeNull();
+    fireEvent.press(screen.getByText('Load earlier messages'));
+    expect(mockRead.mock.calls[6][0].after_key).toEqual(next_key);
+    await act(async () => stale(outcome === 'page' ? { ...original, next_key: null } : null));
+    expect(screen.getByRole('button', { name: 'Loading earlier messages' })).toBeDisabled();
+    await act(async () => latest({ ...original, entries: [], next_key: null }));
+    expect(screen.queryByText(/earlier messages/)).toBeNull();
+  } finally {
+    jest.useRealTimers();
+  }
+});

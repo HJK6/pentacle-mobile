@@ -15,7 +15,8 @@ const marks = [
   'M2 12h3.5V8.5H9V5h5',
 ];
 
-/** Resolve collisions by opaque ID, independent of lane, title and activity order. */
+/** Resolve collisions within the current thread set. Names, lanes and activity order
+ * never affect the result. Membership changes may reassign a colliding shape. */
 export function threadMarks(ids: readonly string[]) {
   const result = new Map<string, string>();
   const used = new Set<string>();

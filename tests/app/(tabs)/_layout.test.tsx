@@ -46,16 +46,23 @@ test('old surfaces stay registered as hidden route destinations', () => {
     .toEqual(['chats', 'unified', 'updates']);
 });
 
-test('tab icons render the lamp, yarn, four tiles, person, and settings glyph', () => {
+test('tab icons render the lamp, four tiles, person, and settings glyph', () => {
   render(<TabLayout />);
-  const [assistant, threads, dashboards, personal, settings] = visible();
+  const [assistant, , dashboards, personal, settings] = visible();
   const lamp = render(assistant.options.tabBarIcon({ color: '#3dff66' }));
   expect(lamp.UNSAFE_getByType(MachineSigil).props).toMatchObject({ kind: 'djinni', size: 22, color: '#3dff66' });
   expect(lamp.queryByTestId('updates-unread-dot')).toBeNull();
   expect(render(personal.options.tabBarIcon({ color: '#7fa896' })).getByTestId('assistant-tab-person')).toBeTruthy();
-  expect(render(threads.options.tabBarIcon({ color: '#7fa896' })).getByTestId('threads-tab-yarn')).toBeTruthy();
   expect(render(dashboards.options.tabBarIcon({ color: '#7fa896' })).getByTestId('assistant-tab-grid')).toBeTruthy();
   expect(render(settings.options.tabBarIcon({ color: '#7fa896' })).getByText('⊹')).toBeTruthy();
+});
+
+test('Threads has its own yarn icon independent of tab position', () => {
+  render(<TabLayout />);
+  const threads = visible().find((route: any) => route.name === 'threads');
+  const icon = render(threads.options.tabBarIcon({ color: '#7fa896' }));
+  expect(icon.getByTestId('threads-tab-yarn')).toBeTruthy();
+  expect(icon.queryByText('∿')).toBeNull();
 });
 
 test('existing tab listeners log their routes while Threads has no listener and none mark notifications read', () => {

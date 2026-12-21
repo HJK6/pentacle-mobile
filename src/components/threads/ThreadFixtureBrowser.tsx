@@ -10,7 +10,7 @@ export type FixtureThreadReader = {
   timeline: (threadId: string, cursor?: unknown) => Promise<unknown>;
 };
 
-type ReadState = { threadId: string; reader: FixtureThreadReader; show: ThreadShow | null; pages: ThreadTimeline[]; loadingEarlier?: boolean; unavailable: boolean } | null;
+type ReadState = { threadId: string; reader: FixtureThreadReader; show: ThreadShow | null; pages: ThreadTimeline[]; earlierRequest?: symbol; unavailable: boolean } | null;
 
 export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onSend, sendEnabled, sendPending, initialThreadId, intents, onRefresh, recovery }: { threads: readonly ThreadView[]; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: { lanes: readonly { lane_id: string; title: string }[] } | null; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onSend?: (id: string, text: string) => void; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string; intents?: readonly ThreadIntentEntry[]; onRefresh?: (id: string) => void; recovery?: React.ReactNode }) {
   const [current, setCurrent] = useState<ReadState>(null);
@@ -60,19 +60,21 @@ export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, o
   }, [initialThreadId, threads, select]);
   const loadEarlier = useCallback((threadId: string, cursor: unknown) => {
     const snapshot = active.current;
-    if (!snapshot || snapshot.reader !== reader || snapshot.threadId !== threadId || snapshot.loadingEarlier || !snapshot.pages.length || JSON.stringify(snapshot.pages.at(-1)?.next_key) !== JSON.stringify(cursor) || cursor === null) return;
+    if (!snapshot || snapshot.reader !== reader || snapshot.threadId !== threadId || snapshot.earlierRequest || !snapshot.pages.length || JSON.stringify(snapshot.pages.at(-1)?.next_key) !== JSON.stringify(cursor) || cursor === null) return;
     const version = epoch.current;
-    setRead({ ...snapshot, loadingEarlier: true });
+    const request = Symbol();
+    setRead({ ...snapshot, earlierRequest: request });
     void (async () => {
       try {
         const page = decodeThreadTimeline(await reader.timeline(threadId, cursor));
         if (!page) throw new Error('Thread unavailable');
         const latest = active.current;
-        if (version !== epoch.current || currentReader.current !== reader || !latest || latest.threadId !== threadId || JSON.stringify(latest.pages.at(-1)?.next_key) !== JSON.stringify(cursor)) return;
-        setRead({ ...latest, loadingEarlier: false, pages: [...latest.pages, page] });
+        if (version !== epoch.current || currentReader.current !== reader || latest?.earlierRequest !== request) return;
+        setRead({ ...latest, earlierRequest: undefined, pages: [...latest.pages, page] });
       } catch {
-        if (version !== epoch.current || currentReader.current !== reader) return;
-        if (active.current) setRead({ ...active.current, loadingEarlier: false });
+        const latest = active.current;
+        if (version !== epoch.current || currentReader.current !== reader || latest?.earlierRequest !== request) return;
+        setRead({ ...latest, earlierRequest: undefined });
         onReadFailure?.(threadId);
       }
     })();
@@ -109,7 +111,13 @@ export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, o
           if (version !== epoch.current || currentReader.current !== reader || !latest || latest.threadId !== id || latest.pages !== prior.pages) return;
           const changed = JSON.stringify(latest.show) !== JSON.stringify(show);
           const samePages = JSON.stringify(latest.pages) === JSON.stringify(pages);
-          if (changed || !samePages || latest.unavailable) setRead({ ...latest, show, pages: samePages ? latest.pages : pages, unavailable: false });
+          if (changed || !samePages || latest.unavailable) {
+            // Replacing the last cursor releases its request. A late response cannot
+            // append to these pages or clear a subsequent tap, even if the key returns.
+            const sameCursor = JSON.stringify(latest.pages.at(-1)?.next_key) === JSON.stringify(cursor);
+            setRead({ ...latest, show, pages: samePages ? latest.pages : pages, unavailable: false,
+              earlierRequest: sameCursor ? latest.earlierRequest : undefined });
+          }
           if (changed) onShow?.(id, show);
           onRefresh?.(id);
         } catch {
@@ -136,5 +144,5 @@ export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, o
     messages: [],
     pages: selected?.threadId === thread.id ? selected.pages : undefined,
   }; });
-  return <ThreadBrowser threads={projected} selectedThreadId={selected?.threadId ?? null} onSelectThread={select} onLoadEarlier={loadEarlier} loadingEarlier={selected?.loadingEarlier} drafts={drafts} onDraftChange={onDraftChange} onSend={onSend} intents={intents} recovery={recovery} sendEnabled={sendEnabled} sendPending={sendPending} />;
+  return <ThreadBrowser threads={projected} selectedThreadId={selected?.threadId ?? null} onSelectThread={select} onLoadEarlier={loadEarlier} loadingEarlier={!!selected?.earlierRequest} drafts={drafts} onDraftChange={onDraftChange} onSend={onSend} intents={intents} recovery={recovery} sendEnabled={sendEnabled} sendPending={sendPending} />;
 }
