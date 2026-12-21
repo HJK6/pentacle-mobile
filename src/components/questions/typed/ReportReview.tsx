@@ -26,7 +26,13 @@ export function ReportButtons({ review, disabled, answer, bar = false }: ReviewC
     ].filter(Boolean).join(' · ');
     const staged = counts(unsent.accepts, unsent.entries);
     const done = !staged && !left;
-    const off = disabled || !review.ready || (!staged && !done);
+    const pending = sent?.delivery_status === 'pending';
+    const off = disabled || !review.ready || (!pending && !staged && !done);
+    let receipt = '';
+    if (pending) receipt = 'Delivery pending';
+    else if (sent?.delivery_status === 'superseded') receipt = 'Submission superseded';
+    else if (sent?.delivery_status === 'failed') receipt = 'Delivery failed';
+    else if (sent) receipt = ['Sent to ' + review.authorName(review.ref.stream_id), counts(sent.accepted, sent.comments)].filter(Boolean).join(' · ');
     const prefix = bar ? 'report-bar' : 'report';
     const s = cardStyles;
     return <View style={s.stack}>
@@ -36,9 +42,7 @@ export function ReportButtons({ review, disabled, answer, bar = false }: ReviewC
       </View> : null}
       {stale ? <Text style={s.meta}>New revision. Open its card to review it.</Text>
         : review.failure ? <Text accessibilityRole="alert" style={s.error}>{review.failure}</Text> : null}
-      {sent && !stale ? <Text style={s.meta}>
-        {['Sent to ' + review.authorName(review.ref.stream_id), counts(sent.accepted, sent.comments)].filter(Boolean).join(' · ')}
-      </Text> : null}
+      {receipt && !stale ? <Text style={s.meta}>{receipt}</Text> : null}
       <Pressable accessibilityRole="button" testID={prefix + '-submit'} disabled={off} onPress={review.submit}
         style={[s.submit, off && s.inactive]}>
         <Text style={[s.primaryLabel, off && s.meta]}>{done ? 'Done' : staged ? 'Submit · ' + staged : 'Submit'}</Text>

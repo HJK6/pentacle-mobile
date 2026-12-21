@@ -134,7 +134,7 @@ export function useReportReview(questionKey: string | undefined, ref: ReportRefe
   const report = state?.report;
   const v2 = state?.v2;
   const stale = !!v2 && v2.review.revision !== ref.revision;
-  const final = !!sent && sent.outcome !== 'partial';
+  const final = !!sent && sent.outcome !== 'partial' && sent.delivery_status !== 'pending';
   const ready = !stale && !final && !!report && connected && !state?.loading && !state?.error && !writing;
   const comments = state?.comments ?? [];
   const change = async (operation: (report: PentacleReport) => Promise<unknown>) => {
@@ -156,10 +156,11 @@ export function useReportReview(questionKey: string | undefined, ref: ReportRefe
   };
   const write = (changes: ReviewWrite[]) => change(async () => {
     if (!v2) throw new Error('Review unavailable.');
-    pending.current = null;
     for (const action of changes) {
       if (active.current !== key) break;
       await writeReview(ref, action);
+      pending.current = null;
+      if (sent?.delivery_status === 'pending') setSent(undefined);
     }
   });
   const run = async (operation: () => Promise<void>) => {
@@ -171,14 +172,16 @@ export function useReportReview(questionKey: string | undefined, ref: ReportRefe
   const submit = () => run(() => change(async () => {
     if (!v2 || !questionId) throw new Error('Review unavailable.');
     // A dropped response is ambiguous. Keep this operation's id across reconnects.
-    if (pending.current?.key !== key || !sameDrafts(pending.current.review, v2.review)) {
+    if (pending.current?.key !== key || (sent?.delivery_status !== 'pending' && !sameDrafts(pending.current.review, v2.review))) {
       pending.current = { key, id: uuid.v4(), review: v2.review };
     }
     const receipt = await submitReview(ref, questionId, pending.current.id);
     if (active.current !== key) return;
-    pending.current = null;
+    if (receipt.delivery_status !== 'pending') pending.current = null;
     setSent(receipt);
-    if (receipt.outcome !== 'partial') setViewer(undefined);
+    if (receipt.outcome !== 'partial' && (!receipt.delivery_status || receipt.delivery_status === 'delivered')) {
+      setViewer(undefined);
+    }
   }));
   return {
     v2, authorName, legacy: !!state?.legacy, stale, failure, sent, submit, write, run,

@@ -66,6 +66,7 @@ const published = () => ({ ...ref, revision: review.revision, content_type: 'rep
 let document: ReportDocument | ReportBody;
 let review: Review;
 let write: (msg: any) => void;
+let submitDelivery: string | undefined;
 const messages = (type: string) => mockCommand.mock.calls.map(([msg]) => msg).filter(msg => msg.type === type);
 const field = () => screen.getByTestId('report-review-field');
 const hold = (id: string) => fireEvent(screen.getByTestId(id), 'longPress');
@@ -82,6 +83,7 @@ beforeEach(() => {
   review = { revision: 3, accepts: [], comments: [], unsent: { accepts: 0, entries: 0 },
     asked: [{ section_id: 'pool', state: 'open' }], left: 1 };
   write = () => {};
+  submitDelivery = undefined;
   mockMic.start.mockReset().mockResolvedValue(undefined);
   mockMic.stop.mockReset().mockResolvedValue('Spoken comment');
   mockMic.cancel.mockClear();
@@ -96,7 +98,7 @@ beforeEach(() => {
         const { accepts: accepted, entries: comments } = review.unsent;
         write(msg);
         return { type: msg.type + '.ok', submit_id: msg.submit_id, revision: review.revision, accepted, comments,
-          left: review.left, outcome: review.left ? 'partial' : 'accept' };
+          left: review.left, outcome: review.left ? 'partial' : 'accept', delivery_status: submitDelivery };
       }
       default: write(msg); return { type: msg.type + '.ok' };
     }
@@ -433,6 +435,27 @@ it('32: retries an unacknowledged submission with the same id across reconnect',
   expect(submits).toHaveLength(2);
   expect(submits[1].submit_id).toBe(submits[0].submit_id);
   expect(joined()).toContain('Sent to host:seat');
+});
+
+it('keeps a pending final receipt and retries the same Submit after a refresh', async () => {
+  review = { ...review, left: 0, asked: [{ section_id: 'pool', state: 'accepted' }],
+    accepts: [{ section_id: 'pool', sent: false }], unsent: { accepts: 1, entries: 0 } };
+  await open();
+  submitDelivery = 'pending';
+  write = () => { review = { ...review, accepts: [{ section_id: 'pool', sent: true }], unsent: { accepts: 0, entries: 0 } }; };
+  await press('report-bar-submit');
+  expect(joined()).toContain('Delivery pending');
+  expect(joined()).not.toContain('Sent to host:seat');
+  expect(screen.getByTestId('report-bar-submit')).toBeEnabled();
+
+  submitDelivery = 'superseded';
+  await press('report-bar-submit');
+  expect(joined()).toContain('Submission superseded');
+  expect(screen.getByTestId('report-bar-submit')).toBeDisabled();
+  const submits = messages('asset.review.submit');
+  expect(submits).toHaveLength(2);
+  expect(submits[1].submit_id).toBe(submits[0].submit_id);
+  expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
 });
 
 it('32: fresh drafts from another client use a new submission after a lost response', async () => {

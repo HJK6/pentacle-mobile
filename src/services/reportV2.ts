@@ -52,6 +52,7 @@ export type ReviewWrite =
 export type Submission = {
   submit_id: string; revision: number; accepted: number; comments: number; left: number;
   outcome: 'partial' | 'accept' | 'feedback';
+  delivery_status?: 'pending' | 'delivered' | 'superseded' | 'failed';
 };
 
 const string = (v: unknown) => typeof v === 'string';
@@ -150,6 +151,7 @@ export async function submitReview(ref: ReportReference, question_id: string, su
   });
   if (result.type !== 'asset.review.submit.ok' || result.submit_id !== submit_id || result.revision !== ref.revision
     || !count(result.accepted) || !count(result.comments) || !count(result.left)
+    || (result.delivery_status !== undefined && !['pending', 'delivered', 'superseded', 'failed'].includes(result.delivery_status))
     || !(result.left ? result.outcome === 'partial' : ['accept', 'feedback'].includes(result.outcome))) {
     throw new Error('Could not confirm submission.');
   }
