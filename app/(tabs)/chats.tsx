@@ -1,3 +1,4 @@
+import { withTabScreen, useTabInsets } from '../../src/components/TabScreen';
 import { protocolMismatchMessage } from '../../src/services/clientProtocolRange';
 import { QUESTION_SKIP_TEXT, localizeUtcInText } from 'pentacle-chat-core';
 import HeaderVoiceMic from '../../src/components/voice/HeaderVoiceMic';
@@ -20,12 +21,10 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Swipeable } from 'react-native-gesture-handler';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Svg, { Path } from 'react-native-svg';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Fonts,
   MACHINES,
   SCREEN_PAD,
-  TOP_INSET,
   Tokens,
   type MachineName,
 } from '@/constants/Colors';
@@ -630,14 +629,14 @@ function PlusIcon() {
   );
 }
 
-export default function ChatsScreen() {
+function ChatsScreen() {
   const harnessComponentRenderCountRef = useRef(0);
   harnessComponentRenderCountRef.current += 1;
   const router = useRouter();
   const params = useLocalSearchParams<{ reportHarness?: string }>();
-  const insets = useSafeAreaInsets();
+  const insets = useTabInsets();
   const isFocused = useIsFocused();
-  useVoiceSurface({ page_id: 'agents', title: 'Agents' }, isFocused, { bottom: 47 + Math.max(insets.bottom, 22) + 17, top: Math.max(insets.top, 10) + 72 });
+  useVoiceSurface({ page_id: 'agents', title: 'Agents' }, isFocused, { bottom: 47 + Math.max(insets.bottom, 22) + 17, top: insets.voiceTop });
   const harnessReady = harnessRuntime.useHarnessReady();
   const allChatsHarnessActive = process.env.EXPO_PUBLIC_HARNESS === '1' &&
     harnessReady && harnessRuntime.hasAction(ALL_CHATS_HARNESS_ACTION);
@@ -1182,7 +1181,7 @@ export default function ChatsScreen() {
   return (
     <View style={styles.container}>
       <Starfield />
-      <View style={[styles.roster, { paddingTop: Math.max(insets.top, TOP_INSET) }]}>
+      <View style={styles.roster}>
         {machines.map((machine) => {
           // Roster chips come from the real fleet the client knows about (configured
           // hostOrder + live daemon hosts), never a hardcoded machine list. This keeps the
@@ -2362,3 +2361,5 @@ const styles = themedStyles(() => ({
     letterSpacing: 0,
   },
 }));
+
+export default withTabScreen(ChatsScreen);

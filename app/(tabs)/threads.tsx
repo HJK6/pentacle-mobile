@@ -1,3 +1,4 @@
+import { withTabScreen } from '../../src/components/TabScreen';
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Fonts } from '../../constants/Colors';
@@ -21,7 +22,7 @@ const activeIntents = (entries: readonly ThreadIntentEntry[]) => {
 };
 const newId = () => `thread-${uuid.v4()}`;
 
-export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: string } = {}) {
+function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const focused = useIsFocused();
   const { palette, machines } = useActiveTheme();
   const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
@@ -70,7 +71,7 @@ export default function ThreadsScreen({ initialThreadId }: { initialThreadId?: s
     };
     return { show: (id) => read(threadShowRequest(id)), timeline: (id, cursor) => read(threadTimelineRequest(id, cursor)) };
   }, [stamp]);
-  const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, () => ({ mark: '∿', color: machines.hostd, lightColor: machines.hostd })), [overviews, inventory, inventoryCurrent, machines.hostd]);
+  const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, () => ({ color: machines.hostd, lightColor: machines.hostd })), [overviews, inventory, inventoryCurrent, machines.hostd]);
   const select = useCallback((id: string | null) => {
     selectedRef.current = id; setSelected(id); showRef.current = null; bindingRef.current = null; busyRef.current = false;
     draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); sendToken.current += 1;
@@ -283,3 +284,5 @@ const styles = StyleSheet.create({
   recoveryButton: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14 },
   recoveryButtonText: { fontFamily: Fonts.rajdhani.bold, fontSize: 15, lineHeight: 20 },
 });
+
+export default withTabScreen(ThreadsScreen);

@@ -10,7 +10,7 @@ export type FixtureThreadReader = {
   timeline: (threadId: string, cursor?: unknown) => Promise<unknown>;
 };
 
-type ReadState = { threadId: string; reader: FixtureThreadReader; show: ThreadShow | null; pages: ThreadTimeline[]; unavailable: boolean } | null;
+type ReadState = { threadId: string; reader: FixtureThreadReader; show: ThreadShow | null; pages: ThreadTimeline[]; loadingEarlier?: boolean; unavailable: boolean } | null;
 
 export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onSend, sendEnabled, sendPending, initialThreadId, intents, onRefresh, recovery }: { threads: readonly ThreadView[]; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: { lanes: readonly { lane_id: string; title: string }[] } | null; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onSend?: (id: string, text: string) => void; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string; intents?: readonly ThreadIntentEntry[]; onRefresh?: (id: string) => void; recovery?: React.ReactNode }) {
   const [current, setCurrent] = useState<ReadState>(null);
@@ -18,27 +18,23 @@ export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, o
   const active = useRef<ReadState>(null);
   const currentReader = useRef(reader);
   currentReader.current = reader;
-  const loading = useRef(false);
   const setRead = useCallback((next: ReadState) => { active.current = next; setCurrent(next); }, []);
   useEffect(() => () => { epoch.current += 1; active.current = null; }, []);
   useEffect(() => {
     if (active.current && active.current.reader !== reader) {
       epoch.current += 1;
-      loading.current = false;
       setRead(null);
     }
   }, [reader, setRead]);
   useEffect(() => {
     if (active.current && !threads.some((thread) => thread.id === active.current?.threadId)) {
       epoch.current += 1;
-      loading.current = false;
       setRead(null);
     }
   }, [threads, setRead]);
   const select = useCallback((threadId: string | null) => {
     const version = ++epoch.current;
     onSelection?.(threadId);
-    loading.current = false;
     if (!threadId) { setRead(null); return; }
     setRead({ threadId, reader, show: null, pages: [], unavailable: false });
     void (async () => {
@@ -64,20 +60,20 @@ export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, o
   }, [initialThreadId, threads, select]);
   const loadEarlier = useCallback((threadId: string, cursor: unknown) => {
     const snapshot = active.current;
-    if (!snapshot || snapshot.reader !== reader || snapshot.threadId !== threadId || loading.current || !snapshot.pages.length || JSON.stringify(snapshot.pages.at(-1)?.next_key) !== JSON.stringify(cursor) || cursor === null) return;
+    if (!snapshot || snapshot.reader !== reader || snapshot.threadId !== threadId || snapshot.loadingEarlier || !snapshot.pages.length || JSON.stringify(snapshot.pages.at(-1)?.next_key) !== JSON.stringify(cursor) || cursor === null) return;
     const version = epoch.current;
-    loading.current = true;
+    setRead({ ...snapshot, loadingEarlier: true });
     void (async () => {
       try {
         const page = decodeThreadTimeline(await reader.timeline(threadId, cursor));
         if (!page) throw new Error('Thread unavailable');
         const latest = active.current;
         if (version !== epoch.current || currentReader.current !== reader || !latest || latest.threadId !== threadId || JSON.stringify(latest.pages.at(-1)?.next_key) !== JSON.stringify(cursor)) return;
-        setRead({ ...latest, pages: [...latest.pages, page] });
+        setRead({ ...latest, loadingEarlier: false, pages: [...latest.pages, page] });
       } catch {
-        if (version === epoch.current && currentReader.current === reader) onReadFailure?.(threadId);
-      } finally {
-        if (version === epoch.current) loading.current = false;
+        if (version !== epoch.current || currentReader.current !== reader) return;
+        if (active.current) setRead({ ...active.current, loadingEarlier: false });
+        onReadFailure?.(threadId);
       }
     })();
   }, [reader, setRead, onReadFailure]);
@@ -140,5 +136,5 @@ export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, o
     messages: [],
     pages: selected?.threadId === thread.id ? selected.pages : undefined,
   }; });
-  return <ThreadBrowser threads={projected} selectedThreadId={selected?.threadId ?? null} onSelectThread={select} onLoadEarlier={loadEarlier} drafts={drafts} onDraftChange={onDraftChange} onSend={onSend} intents={intents} recovery={recovery} sendEnabled={sendEnabled} sendPending={sendPending} />;
+  return <ThreadBrowser threads={projected} selectedThreadId={selected?.threadId ?? null} onSelectThread={select} onLoadEarlier={loadEarlier} loadingEarlier={selected?.loadingEarlier} drafts={drafts} onDraftChange={onDraftChange} onSend={onSend} intents={intents} recovery={recovery} sendEnabled={sendEnabled} sendPending={sendPending} />;
 }

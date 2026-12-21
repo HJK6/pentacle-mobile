@@ -35,8 +35,8 @@ test('The assistant is the initial tab and the five visible tabs have the contra
   const initialRouteName = mockTabs.mock.calls[0][0].initialRouteName;
   expect(mockTabs).toHaveBeenCalledWith(expect.objectContaining({ initialRouteName: 'assistant' }));
   expect(visible().map((screen: any) => [screen.name, screen.options.title, screen.options.tabBarLabel])).toEqual([
-    [initialRouteName, 'Zephyr', 'ZEPHYR'], ['personal', 'Personal', 'PERSONAL'], ['threads', 'Threads', 'THREADS'],
-    ['dashboards', 'Dashboards', 'DASHBOARDS'], ['settings', 'Settings', 'SETTINGS'],
+    [initialRouteName, 'Zephyr', 'ZEPHYR'], ['threads', 'Threads', 'THREADS'],
+    ['dashboards', 'Dashboards', 'DASHBOARDS'], ['personal', 'Personal', 'PERSONAL'], ['settings', 'Settings', 'SETTINGS'],
   ]);
 });
 
@@ -46,14 +46,14 @@ test('old surfaces stay registered as hidden route destinations', () => {
     .toEqual(['chats', 'unified', 'updates']);
 });
 
-test('tab icons render the lamp, person, threads, four tiles, and settings glyph', () => {
+test('tab icons render the lamp, yarn, four tiles, person, and settings glyph', () => {
   render(<TabLayout />);
-  const [assistant, personal, threads, dashboards, settings] = visible();
+  const [assistant, threads, dashboards, personal, settings] = visible();
   const lamp = render(assistant.options.tabBarIcon({ color: '#3dff66' }));
   expect(lamp.UNSAFE_getByType(MachineSigil).props).toMatchObject({ kind: 'djinni', size: 22, color: '#3dff66' });
   expect(lamp.queryByTestId('updates-unread-dot')).toBeNull();
   expect(render(personal.options.tabBarIcon({ color: '#7fa896' })).getByTestId('assistant-tab-person')).toBeTruthy();
-  expect(render(threads.options.tabBarIcon({ color: '#7fa896' })).getByText('∿')).toBeTruthy();
+  expect(render(threads.options.tabBarIcon({ color: '#7fa896' })).getByTestId('threads-tab-yarn')).toBeTruthy();
   expect(render(dashboards.options.tabBarIcon({ color: '#7fa896' })).getByTestId('assistant-tab-grid')).toBeTruthy();
   expect(render(settings.options.tabBarIcon({ color: '#7fa896' })).getByText('⊹')).toBeTruthy();
 });
@@ -63,7 +63,7 @@ test('existing tab listeners log their routes while Threads has no listener and 
   expect(visible().find((screen: any) => screen.name === 'threads').listeners).toBeUndefined();
   visible().filter((screen: any) => screen.name !== 'threads').forEach((screen: any) => screen.listeners.tabPress());
   expect(require('../../../src/services/mobileTabsTelemetry').logTabPressed.mock.calls)
-    .toEqual([['assistant'], ['personal'], ['dashboards'], ['settings']]);
+    .toEqual([['assistant'], ['dashboards'], ['personal'], ['settings']]);
   expect(require('../../../src/hooks/useUnreadNotifications').markRead).not.toHaveBeenCalled();
 });
 
