@@ -22,7 +22,7 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
   draft, onDraftChange, onSend, canSend }: {
   draft: string;
   onDraftChange?: (text: string) => void;
-  onSend?: (text: string) => void;
+  onSend?: (text: string, onConsumed?: () => void) => void;
   canSend: boolean;
   messages: readonly ThreadMessageView[];
   intents?: readonly ThreadIntentEntry[];
@@ -114,7 +114,10 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
         submissionDisabled: !canSend || !onSend,
         refocusToken: 0,
         onFocus: selection.clear,
-        onSend: async (text) => onSend?.(text),
+        onSend: async (text, _attachments, _thumbs, _upload, onAdmitted) => onSend?.(text, () => {
+          onAdmitted?.();
+          scroll.jumpToLatest();
+        }),
         onError: (message) => Alert.alert(message),
       }}
     />

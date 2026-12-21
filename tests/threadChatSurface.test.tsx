@@ -1,20 +1,22 @@
 import React from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { Keyboard, Platform, StyleSheet } from 'react-native';
 import ThreadsScreen from '../app/(tabs)/threads';
 
 const mockData = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 const mockSocket = { ready: true, socketGeneration: 1, scopeGeneration: 1 };
 const mockRead = jest.fn();
+let mockUuid = 0;
+const mockBind = jest.fn(async (): Promise<unknown> => ({ isCurrent: () => false }));
 const mockTop = 59;
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: mockTop, bottom: 34, left: 0, right: 0 }) }));
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
-jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => 'test' } }));
+jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => String(++mockUuid) } }));
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {},
   usePentacleStreamSelectorWhen: () => null, useThreadLaneInventoryCurrent: () => false,
-  readThreadLedger: (...args: unknown[]) => mockRead(...args), createThreadSendBinding: async () => ({ isCurrent: () => false }),
+  readThreadLedger: (...args: unknown[]) => mockRead(...args), createThreadSendBinding: () => mockBind(),
 }));
 jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
 jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
@@ -103,4 +105,64 @@ test('the embedded chat and Threads cannot fork the shared surface', () => {
     expect(source).toContain('<ChatMessageRow');
   }
   expect(threads + source('src/components/threads/ThreadBrowser.tsx')).not.toMatch(/<FlatList|<TextInput|literalText|Keyboard\.addListener/);
+});
+
+test.each(['send', 'resume', 'edited', 'refused'])('native input retirement follows the consumed thread revision (%s)', async (kind) => {
+  const id = mockData.show.thread_id;
+  let draft = 'My original';
+  let revision = 'initial';
+  let prepared: () => void;
+  const resume = kind === 'resume';
+  const intent = { threadId: id, input: draft, requestId: 'saved', expectedLead: mockData.show.append_target };
+  const send = jest.fn(async (_intent, prepare) => {
+    if (kind === 'refused') throw new Error('not started');
+    prepared = () => {
+      if (revision === 'initial') { draft = ''; revision = 'consumed'; }
+      prepare();
+    };
+  });
+  const resumeUnstarted = jest.fn(async (_intent, claim, consume) => { if (await consume()) claim(); });
+  mockBind.mockResolvedValueOnce({
+    isCurrent: () => true, subscribe: () => () => {},
+    snapshot: () => ({ threadDrafts: { [id]: draft }, threadDraftRevisions: { [id]: revision },
+      threadDraftResumeIds: resume && draft ? { [id]: 'saved' } : {},
+      threadIntents: resume ? [{ intent, transportStarted: false, createdAt: 1 }] : [] }),
+    setDraft: async (text: string, rev: string) => { draft = text; revision = rev; },
+    consumeResumedDraft: async () => { draft = ''; revision = 'consumed'; return true; },
+    coordinator: { send, resumeUnstarted },
+  });
+  const dismiss = jest.spyOn(Keyboard, 'dismiss');
+  try {
+    await open();
+    const input = () => screen.getByTestId('composer-input');
+    await waitFor(() => expect(input().props.value).toBe('My original'));
+    const staleIME = input().props.onChangeText;
+    fireEvent.scroll(screen.getByTestId('transcript-list'), {
+      nativeEvent: { contentOffset: { x: 0, y: 360 }, layoutMeasurement: { height: 400, width: 360 }, contentSize: { height: 1600, width: 360 } },
+    });
+    expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+    dismiss.mockClear();
+    await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
+    expect(resume ? resumeUnstarted : send).toHaveBeenCalledTimes(1);
+    if (kind === 'refused') {
+      expect(input().props.value).toBe('My original');
+      expect(dismiss).not.toHaveBeenCalled();
+      return;
+    }
+    if (kind === 'edited') await act(async () => { fireEvent.changeText(input(), 'New draft'); });
+    if (!resume) act(() => prepared());
+    if (kind === 'edited') {
+      expect(input().props.value).toBe('New draft');
+      expect(dismiss).not.toHaveBeenCalled();
+      return;
+    }
+    expect(input().props.value).toBe('');
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+    act(() => staleIME('stale commit'));
+    expect(input().props.value).toBe('');
+    await act(async () => { fireEvent.changeText(input(), 'New draft'); });
+    act(() => staleIME('late commit'));
+    expect(input().props.value).toBe('New draft');
+  } finally { dismiss.mockRestore(); }
 });

@@ -238,3 +238,22 @@ test('only the active end of a multi-step retry chain is reconciled', async () =
   expect(screen.queryAllByLabelText(/^Retry message/)).toHaveLength(0);
   expect(screen.getByLabelText('Check delivery status for message “First message”')).toBeTruthy();
 });
+
+test('recovery distinguishes sends that share a long opening and retries the selected original', async () => {
+  const prefix = 'Shared opening '.repeat(6);
+  const texts = [prefix + 'Keep', prefix + 'Change'];
+  mockEntries = texts.map((input, i) => entry({ id: 'intent-' + i, intent: { ...entry().intent, requestId: 'request-' + i, input },
+    state: 'not_delivered', dispatchId: 'dispatch-' + i }));
+  mockStatus.mockImplementation(async (intent: any) => ({
+    state: 'not_delivered', originalRequestId: intent.requestId, threadId: mockId, readRequestId: 'status-' + intent.requestId,
+    dispatchId: mockEntries.find(row => row.intent === intent).dispatchId,
+  }));
+  mockBinding.coordinator.retry.mockResolvedValueOnce({});
+  await open();
+  await waitFor(() => expect(screen.getAllByText('Retry')).toHaveLength(2));
+  expect(screen.getByText(/· Shared opening .*Keep/)).toBeTruthy();
+  expect(screen.getByText(/· Shared opening .*Change/)).toBeTruthy();
+  for (const text of texts) expect(screen.getByLabelText('Retry message “' + text + '”')).toBeTruthy();
+  await act(async () => { fireEvent.press(screen.getByLabelText('Retry message “' + texts[1] + '”')); });
+  expect(mockBinding.coordinator.retry.mock.calls.at(-1)?.[0].requestId).toBe('request-1');
+});

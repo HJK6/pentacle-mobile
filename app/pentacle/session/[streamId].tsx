@@ -1131,7 +1131,7 @@ export function SessionScreen(props: SessionScreenProps) {
   const [transcriptReady, setTranscriptReady] = useState(false);
   const [refocusComposerToken, setRefocusComposerToken] = useState(0);
   const scroll = useChatScroll();
-  const { isAtBottom, isAtBottomRef, setAtBottom, transcriptRef } = scroll;
+  const { isAtBottom, isAtBottomRef, setAtBottom, transcriptRef, jumpToLatest } = scroll;
   const [unreadCount, setUnreadCount] = useState(0);
   const [harnessExpandedRowId, setHarnessExpandedRowId] = useState<string | null>(null);
   const [copiedTargetId, setCopiedTargetId] = useState<string | null>(null);
@@ -3129,9 +3129,8 @@ export function SessionScreen(props: SessionScreenProps) {
       onAdmitted?.();
       actions.clearDraft(streamId);
       setUnreadCount(0);
-      setAtBottom(true);
       lastSeenIdRef.current = latestTopTranscriptIdRef.current;
-      transcriptRef.current?.scrollToOffset({ offset: 0, animated: true });
+      jumpToLatest();
     };
     const markFailedAndThrow = (optimisticId: string, error: unknown) => {
       logHarnessUiTrace('send_mark_failed', {
@@ -3239,7 +3238,7 @@ export function SessionScreen(props: SessionScreenProps) {
       }
       markFailedAndThrow(optimisticId, error);
     }
-  }, [actions, isFocused, session, streamId]);
+  }, [actions, isFocused, jumpToLatest, session, streamId]);
 
   const handleHarnessSend = useCallback(async (request: HarnessSendRequest) => {
     const text = typeof request === 'string' ? request : request.text ?? '';
@@ -5000,7 +4999,11 @@ export function useChatScroll() {
     isAtBottomRef.current = value;
     setIsAtBottom(value);
   }, []);
-  return { isAtBottom, isAtBottomRef, setAtBottom, transcriptRef };
+  const jumpToLatest = useCallback(() => {
+    setAtBottom(true);
+    transcriptRef.current?.scrollToOffset({ offset: 0, animated: true });
+  }, [setAtBottom]);
+  return { isAtBottom, isAtBottomRef, setAtBottom, transcriptRef, jumpToLatest };
 }
 
 type ChatListProps = React.ComponentProps<typeof FlatList<PentacleTranscriptItem>>;
@@ -5138,8 +5141,7 @@ export function ChatSurface({
             style={[styles.newMessagesPill, { bottom: composerHeight + keyboardHeight + 8 }]}
             onPress={() => {
               onLatest?.();
-              transcriptRef.current?.scrollToOffset({ offset: 0, animated: true });
-              setAtBottom(true);
+              scroll.jumpToLatest();
             }}
             accessibilityLabel={unreadCount > 0
               ? `Scroll to ${unreadCount} new message${unreadCount === 1 ? '' : 's'}`
@@ -5484,9 +5486,12 @@ export function ComposerBar({
       // Only a queued or optimistic transcript row owns the attempted message.
       // Retire its native input before dismissal: a delayed IME event from
       // that input cannot write the submitted text back into the draft.
+      if (inputEpochRef.current !== inputEpoch) return;
       setInputEpoch(++inputEpochRef.current);
-      setComposer('');
-      setStagedAttachments([]);
+      if (!draft) {
+        setComposer('');
+        setStagedAttachments([]);
+      }
       inputRef.current?.clear();
       Keyboard.dismiss();
       inputRef.current?.clear();
@@ -5495,7 +5500,7 @@ export function ComposerBar({
     void (async () => {
       try {
         if (!staged.length) {
-          await onSend(text, undefined, undefined, undefined, draft ? undefined : clearAdmittedDraft);
+          await onSend(text, undefined, undefined, undefined, clearAdmittedDraft);
           return;
         }
         const thumbs: RenderAttachment[] = staged.map((asset) => ({

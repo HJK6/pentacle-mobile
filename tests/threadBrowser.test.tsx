@@ -230,7 +230,7 @@ test('text-only threads send the exact controlled value once and leave subsequen
   expect(onDraftChange).toHaveBeenCalledWith('thread-a', text);
   view.rerender(pane(text));
   fireEvent.press(screen.getByTestId('composer-send-button'));
-  expect(onSend).toHaveBeenCalledWith('thread-a', text);
+  expect(onSend.mock.calls[0].slice(0, 2)).toEqual(['thread-a', text]);
   view.rerender(pane('next', true));
   expect(screen.getByTestId('composer-input').props.value).toBe('next');
   expect(screen.getByTestId('composer-send-button')).toBeDisabled();

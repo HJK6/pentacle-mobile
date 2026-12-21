@@ -25,7 +25,7 @@ export type ThreadView = {
   pages?: readonly ThreadTimeline[];
 };
 
-type Props = { threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (threadId: string, text: string) => void; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadIntentEntry[]; recovery?: React.ReactNode };
+type Props = { threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (threadId: string, text: string, onConsumed?: () => void) => void; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadIntentEntry[]; recovery?: React.ReactNode };
 
 function ThreadMark({ path, color }: { path: string; color: string }) {
   return <Svg width={20} height={20} viewBox="0 0 16 16" accessible={false}>
@@ -76,7 +76,7 @@ export function ThreadBrowser({ threads, selectedThreadId, onSelectThread, onLoa
       chrome={{ header: p.ink, accent: p.green, surface: p.panel, border: p.line, title: selected.title }}
       draft={drafts?.[selected.id] ?? ''}
       onDraftChange={onDraftChange ? (text) => onDraftChange(selected.id, text) : undefined}
-      onSend={onSend ? (text) => onSend(selected.id, text) : undefined}
+      onSend={onSend ? (text, onConsumed) => onSend(selected.id, text, onConsumed) : undefined}
       canSend={!!sendEnabled && !sendPending}
     />
   </View>;
