@@ -22,6 +22,7 @@ type Props = {
   testID?: string;
   blockId?: string;
   shrinkToFit?: boolean;
+  onNaturalWidth?: (width: number) => void;
   fallbackSelectable?: boolean;
 };
 
@@ -128,7 +129,7 @@ function nativeMessageText(): React.ComponentType<MessageTextNativeProps> {
   return nativeView;
 }
 
-export default function MessageSelectableText({ children, nodes, runs: groupRuns, style, inlineStyles, testID, blockId, shrinkToFit = false, fallbackSelectable = true }: Props) {
+export default function MessageSelectableText({ children, nodes, runs: groupRuns, style, inlineStyles, testID, blockId, onNaturalWidth, shrinkToFit = false, fallbackSelectable = true }: Props) {
   const rowId = useContext(MessageTextRow);
   const order = useContext(MessageSelectionOrder);
   const blockPosition = blockId === undefined ? undefined : order?.blockPositions.get(blockId);
@@ -138,7 +139,15 @@ export default function MessageSelectableText({ children, nodes, runs: groupRuns
   const runs = useMemo(() => groupRuns ?? messageTextRuns(nodes ?? [{ type: 'text', value: String(children ?? '') }], style, inlineStyles, fontScale), [groupRuns, nodes, children, style, inlineStyles, fontScale]);
   const contentKey = `${identity}:${runs.map((run) => run.text).join('')}`;
   const [measurement, setMeasurement] = useState<{ identity: string; contentKey: string; height: number; width: number; naturalWidth?: number }>();
-  if (Platform.OS !== 'ios') return <Text selectable={fallbackSelectable} selectionColor={Tokens.palette.green} style={style} testID={testID}>{children}</Text>;
+  if (Platform.OS !== 'ios') return (
+    <Text selectable={fallbackSelectable} selectionColor={Tokens.palette.green} style={style} testID={testID}
+      onTextLayout={onNaturalWidth && (({ nativeEvent: { lines } }) => {
+        // Android reports the shaped text one line at a time.
+        onNaturalWidth(Math.ceil(lines.reduce((sum, line) => sum + line.width, 0)));
+      })}>
+      {children}
+    </Text>
+  );
   const NativeText = nativeMessageText();
   const base = StyleSheet.flatten(style) ?? {};
   // Changed text keeps the last measured height of this identity until it is measured
@@ -156,6 +165,7 @@ export default function MessageSelectableText({ children, nodes, runs: groupRuns
     style={[style, { height, minHeight: (base.lineHeight ?? 22) * fontScale, alignSelf: 'stretch' }, shrinkToFit && { alignSelf: 'flex-start', minWidth: 1, width: measurement?.contentKey === contentKey ? measurement.naturalWidth : undefined, maxWidth: '100%' }]}
     onContentSize={({ nativeEvent }) => {
       if (nativeEvent.contentIdentity !== identity || !Number.isFinite(nativeEvent.height) || nativeEvent.height <= 0 || nativeEvent.width <= 0) return;
+      onNaturalWidth?.(nativeEvent.naturalWidth);
       setMeasurement((previous) => previous?.contentKey === contentKey && previous.height === nativeEvent.height && previous.width === nativeEvent.width && previous.naturalWidth === nativeEvent.naturalWidth
         ? previous : { identity, contentKey, height: nativeEvent.height, width: nativeEvent.width, naturalWidth: nativeEvent.naturalWidth });
     }}

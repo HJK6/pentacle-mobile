@@ -5748,8 +5748,10 @@ const ACTION_PREFIX = /^(Edited|Added|Wrote|Created|Updated)\s+(.+?)(?:\s+\((.+)
 // Render a shared chat-core markdown inline token tree to RN <Text> children.
 // RN <Text> nests styles, so strong/em/code/link compose by nesting. Leaf
 // strings are passed straight to <Text> (inert — no escaping needed on RN).
-function MessageInlineText({ nodes, style, blockId }: { nodes: MdInline[]; style: any; blockId: string }) {
-  return <MessageSelectableText nodes={nodes} style={style} blockId={blockId}
+function MessageInlineText({ nodes, style, blockId, onNaturalWidth }: {
+  nodes: MdInline[]; style: any; blockId: string; onNaturalWidth?: (width: number) => void;
+}) {
+  return <MessageSelectableText nodes={nodes} style={style} blockId={blockId} onNaturalWidth={onNaturalWidth}
     inlineStyles={{ strong: styles.mdStrong, em: styles.mdEm, code: styles.mdCode, link: styles.mdLink }}>
     {renderMdInline(nodes, blockId)}
   </MessageSelectableText>;
@@ -5843,6 +5845,7 @@ const TABLE_CELL_MIN_WIDTH = 76;
 const TABLE_CELL_MAX_WIDTH = 220;
 const TABLE_CELL_CHAR_WIDTH = 7.5;
 const TABLE_CELL_HORIZONTAL_PADDING = 20;
+const TABLE_CELL_DIVIDER = 1;
 
 function isMdInlineCell(cell: unknown): cell is MdInline[] {
   return Array.isArray(cell);
@@ -5902,36 +5905,65 @@ function textAlignForTableCell(align: MdTableAlign): 'left' | 'center' | 'right'
 function renderMdTableGrid(block: unknown, key: string): React.ReactNode {
   const grid = deriveMdTableGrid(block);
   if (!grid) return null;
+  return <MarkdownTable key={key} grid={grid} blockKey={key} />;
+}
+
+function MarkdownTable({ grid, blockKey }: { grid: MdTableGrid; blockKey: string }) {
+  const [viewport, setViewport] = useState(0);
+  const [headers, setHeaders] = useState<number[]>([]);
   const rows = [grid.header, ...grid.rows];
+
+  // Body cells can wrap. Give headers their measured text width, then share
+  // any spare viewport space in the same proportions across every row.
+  const widths = grid.columns.map((column, index) => Math.max(column.minWidth,
+    (headers[index] ?? 0) + TABLE_CELL_HORIZONTAL_PADDING + (index < grid.columns.length - 1 ? TABLE_CELL_DIVIDER : 0)));
+  const minimum = widths.reduce((sum, width) => sum + width, 0);
+  const gridWidth = Math.max(minimum, viewport);
+
+  function measureHeader(index: number, width: number) {
+    if (!Number.isFinite(width) || width <= 0) return;
+    setHeaders(previous => {
+      if (previous[index] === width) return previous;
+      const next = previous.slice();
+      next[index] = width;
+      return next;
+    });
+  }
+
   return (
-    <View key={key} style={styles.tableBlock}>
+    <View style={styles.tableBlock}>
       <GestureScrollView
         horizontal
+        onLayout={event => setViewport(event.nativeEvent.layout.width)}
         showsHorizontalScrollIndicator
         nestedScrollEnabled
         directionalLockEnabled={false}
         keyboardShouldPersistTaps="always"
-        contentContainerStyle={styles.tableScrollContent}
       >
-        <View style={[styles.tableGrid, { width: grid.totalMinWidth }]}>
+        <View style={[styles.tableGrid, { width: gridWidth }]}>
           {rows.map((row, rowIndex) => (
-            <View key={`${key}-r${rowIndex}`} style={[styles.tableRow, rowIndex === 0 && styles.tableHeaderRow]}>
+            <View key={`${blockKey}-r${rowIndex}`} style={[styles.tableRow, rowIndex === 0 && styles.tableHeaderRow]}>
               {grid.columns.map((column, columnIndex) => (
                 <View
-                  key={`${key}-r${rowIndex}-c${columnIndex}`}
+                  key={`${blockKey}-r${rowIndex}-c${columnIndex}`}
                   style={[
                     styles.tableCell,
                     rowIndex === 0 && styles.tableHeaderCell,
                     columnIndex === grid.columns.length - 1 && styles.tableCellLast,
-                    { width: column.minWidth },
+                    { width: widths[columnIndex] * gridWidth / minimum },
                   ]}
-                  >
-                    <MessageInlineText style={[
-                        styles.assistantText,
-                        styles.tableCellText,
+                >
+                  <MessageInlineText
+                    style={[
+                      styles.assistantText,
+                      styles.tableCellText,
                       rowIndex === 0 && styles.tableHeaderText,
                       { textAlign: textAlignForTableCell(column.align) },
-                    ]} nodes={row[columnIndex] ?? []} blockId={tableCellBlockId(key, rowIndex, columnIndex)} />
+                    ]}
+                    nodes={row[columnIndex] ?? []}
+                    blockId={tableCellBlockId(blockKey, rowIndex, columnIndex)}
+                    onNaturalWidth={rowIndex === 0 ? width => measureHeader(columnIndex, width) : undefined}
+                  />
                 </View>
               ))}
             </View>
@@ -7409,9 +7441,6 @@ const styles = themedStyles(() => ({
     backgroundColor: P.commandBg,
     overflow: 'hidden',
   },
-  tableScrollContent: {
-    paddingRight: 16,
-  },
   tableGrid: {
     alignSelf: 'flex-start',
   },
@@ -7424,9 +7453,9 @@ const styles = themedStyles(() => ({
     backgroundColor: `${Tokens.palette.green}10`,
   },
   tableCell: {
-    borderRightWidth: 1,
+    borderRightWidth: TABLE_CELL_DIVIDER,
     borderRightColor: `${P.commandBorder}99`,
-    paddingHorizontal: 10,
+    paddingHorizontal: TABLE_CELL_HORIZONTAL_PADDING / 2,
     paddingVertical: 8,
     justifyContent: 'center',
   },
