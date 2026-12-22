@@ -2220,16 +2220,8 @@ describe('ordinary desk thread reading and sending', () => {
 
   test('keeps paged rows and native anchoring when new history shifts a cursor', async () => {
     await openPlanner();
-    const evidence = {
-      ...entry(0, 'Opened by fixture desk'),
-      subject_kind: 'thread_event', entry_kind: 'thread_event', subject_stream: '', detail: 'opened', author: 'fixture:desk',
-      pointer: { thread_id, sequence: 1, actor_generation: 'fixture-desk-generation' },
-    };
-    const assigned = {
-      ...evidence, ...entry(1, 'Assigned fixture planner lead'),
-      subject_kind: 'thread_event', entry_kind: 'thread_event', subject_stream: '', detail: 'lead_set', author: 'fixture:desk',
-      pointer: { ...evidence.pointer, sequence: 2 },
-    };
+    const evidence = threadEvent(0, 'renamed', 'Previous fixture title');
+    const assigned = threadEvent(1, 'lead_set', 'fixture:first @ initial-generation');
     let entries = [...timeline.entries, assigned, evidence];
     timelineReply = ({ after_key }) => {
       const start = after_key ? entries.findIndex(row => JSON.stringify(cursor(row)) === JSON.stringify(after_key)) + 1 : 0;
@@ -2237,7 +2229,8 @@ describe('ordinary desk thread reading and sending', () => {
     };
     readEarlier();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
-    expect(rows().map(row => row.text)).toContain(evidence.text);
+    expect(rows().map(row => row.text)).toContain(evidence.opening_words);
+    expect(rows().map(row => row.text)).not.toContain(assigned.opening_words);
     const oldIDs = rows().map(row => row.id);
     entries.unshift(entry(4, 'New planner message'));
     await tick(15_000);
