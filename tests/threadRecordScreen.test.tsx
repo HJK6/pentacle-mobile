@@ -44,6 +44,8 @@ jest.mock('../app/pentacle/session/[streamId]', () => {
       disabled: disabled || submissionDisabled || !draft.value.trim(), onPress: () => { void onSend(draft.value, undefined, undefined, undefined, () => {}); } }, React.createElement(Text, null, 'Send')));
   };
   return { ComposerBar,
+    hostChrome: (host: string, kind?: string | null) =>
+      jest.requireActual('../app/pentacle/session/[streamId]').hostChrome(host, kind),
     SessionScreen: ({streamId, header}: any) => React.createElement(View, null, header,
       React.createElement(Text, {testID:'chat-stream'}, streamId)),
     answerClock: () => '', useChatScroll: () => ({ jumpToLatest: () => {} }), transcriptSelectionRows: () => [],
