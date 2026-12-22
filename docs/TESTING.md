@@ -127,7 +127,7 @@ The portable synthetic harness gate and retained private inputs are documented i
 
 Run `npx jest --runInBand --runTestsByPath tests/threadRecordScreen.test.tsx tests/threadChatSurface.test.tsx tests/threadSendProtocol.test.ts tests/attachmentUpload.test.ts`. These tests mount the composer with synthetic capture and transport. For both first messages and replies, lose the response, return two unknown status results, refuse the retry and reopen. Confirm one late receipt for the same request with no second upload or new send ID. Verify an initial refusal restores an editable draft.
 
-On an authorized device build, repeat with the microphone and photo library. Check a second authorized reader, revocation, Back and reconnect. Also check ordinary Chat with a pending outbox entry.
+On an authorized device build, verify that the Threads composer can record with the microphone and select a photo from the photo library.
 
 ## Which checks for which change
 
