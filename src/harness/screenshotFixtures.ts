@@ -1176,7 +1176,7 @@ export const FIXTURES: Record<string, HarnessFixture> = {
       opts: { ...SEEDED, workLaneUpdatesSupported: true }, workLaneShows: f.shows, laneUpdates: { rows, inventory } }];
   })),
   'lanes:flow_v2': { snapshot: { ...EMPTY_SNAPSHOT, work_lanes: { type: 'work_lanes.inventory', ...lanesFlowFixture().inventory } }, opts: SEEDED, workLaneShows: lanesFlowFixture().shows },
-  ...Object.fromEntries((['full', 'sparse', 'old', 'dot', 'wait', 'wait_due'] as const).map(variant => {
+  ...Object.fromEntries((['full', 'sparse', 'old', 'dot', 'wait', 'wait_due', 'stored', 'review'] as const).map(variant => {
     const f = readableLanesFixture(variant);
     return [`lanes:readable_${variant}`, { snapshot: { ...questionsEmbeddedFixture().snapshot, work_lanes: { type: 'work_lanes.inventory', ...f.inventory } }, opts: SEEDED, workLaneShows: f.shows }];
   })),

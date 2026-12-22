@@ -4,11 +4,12 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { NewThreadAction } from './ThreadChat';
 import { ThreadBrowser, type ThreadView } from './ThreadBrowser';
 import { decodeThreadShow, decodeThreadTimeline, type ThreadShow, type ThreadLead, type ThreadTimeline, type ThreadOverview } from '../../services/threadLedger';
-import { threadLaneLabel } from '../../services/threadViewModels';
+import { threadLaneLabel, threadMarks } from '../../services/threadViewModels';
 import type { ThreadTurn } from '../../services/threadTurnPresentation';
 
 /** Injected fixture reads only; this component does not own a transport or credentials. */
 export type FixtureThreadReader = {
+  filtered?: boolean;
   launch?: { id: string; chat: ThreadLead };
   show: (threadId: string) => Promise<unknown>;
   timeline: (threadId: string, cursor?: unknown) => Promise<unknown>;
@@ -16,9 +17,9 @@ export type FixtureThreadReader = {
 
 type Detail = ThreadShow & { chat?: ThreadLead };
 
-function detail(value: unknown, id: string, launch: FixtureThreadReader['launch']): Detail | null | 'pending' {
+function detail(value: unknown, id: string, { launch, filtered }: FixtureThreadReader): Detail | null | 'pending' {
   const show = decodeThreadShow(value, id);
-  if (!show) return null;
+  if (!show || (filtered && (show.merged_into !== null || show.canonical_thread_id !== id))) return null;
   const chat = show.chat as Partial<ThreadLead> | null;
   const lead = show.lead as Partial<ThreadLead> | null;
   if (launch?.id === id) {
@@ -33,6 +34,12 @@ function detail(value: unknown, id: string, launch: FixtureThreadReader['launch'
     || typeof chat?.stream_id !== 'string' || !chat.stream_id || typeof chat.generation !== 'string' || !chat.generation
     || chat.stream_id !== lead?.stream_id || chat.generation !== lead.generation) return null;
   return show as Detail;
+}
+
+function timelinePage(value: unknown, id: string) {
+  // Legacy pages are correlated by request ID alone. Reject a contradictory explicit ID.
+  if (value && typeof value === 'object' && 'thread_id' in value && value.thread_id !== id) return null;
+  return decodeThreadTimeline(value);
 }
 
 type ReadState = { threadId: string; reader: FixtureThreadReader; show: Detail | null; pages: ThreadTimeline[]; earlierRequest?: symbol; unavailable: boolean } | null;
@@ -52,11 +59,11 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
     }
   }, [reader, setRead]);
   useEffect(() => {
-    if (active.current && !threads.some((thread) => thread.id === active.current?.threadId)) {
+    if (!reader.filtered && active.current && !threads.some((thread) => thread.id === active.current?.threadId)) {
       epoch.current += 1;
       setRead(null);
     }
-  }, [threads, setRead]);
+  }, [reader, threads, setRead]);
   const select = useCallback((threadId: string | null) => {
     const version = ++epoch.current;
     onSelection?.(threadId);
@@ -64,7 +71,7 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
     setRead({ threadId, reader, show: null, pages: [], unavailable: false });
     void (async () => {
       try {
-        const show = detail(await reader.show(threadId), threadId, reader.launch);
+        const show = detail(await reader.show(threadId), threadId, reader);
         if (version !== epoch.current || currentReader.current !== reader) return;
         if (show === 'pending') return; // Keep the initial loading view until the next refresh.
         if (!show || show.state === 'unregistered') throw new Error('Thread unavailable');
@@ -72,7 +79,7 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
           setRead({ threadId, reader, show, pages: [], unavailable: false });
           return;
         }
-        const page = decodeThreadTimeline(await reader.timeline(threadId));
+        const page = timelinePage(await reader.timeline(threadId), threadId);
         if (version !== epoch.current || currentReader.current !== reader) return;
         if (!page) throw new Error('Thread unavailable');
         setRead({ threadId, reader, show, pages: [page], unavailable: false });
@@ -84,10 +91,10 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
   }, [reader, setRead, onReadFailure, onSelection, onShow]);
   const openedInitial = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!initialThreadId || openedInitial.current === initialThreadId || !threads.some((thread) => thread.id === initialThreadId)) return;
+    if (!initialThreadId || openedInitial.current === initialThreadId || (!reader.filtered && !threads.some((thread) => thread.id === initialThreadId))) return;
     openedInitial.current = initialThreadId;
-    select(initialThreadId);
-  }, [initialThreadId, threads, select]);
+    if (active.current?.threadId !== initialThreadId) select(initialThreadId);
+  }, [initialThreadId, reader, threads, select]);
   const loadEarlier = useCallback((threadId: string, cursor: unknown) => {
     const snapshot = active.current;
     if (!snapshot || snapshot.reader !== reader || snapshot.threadId !== threadId || snapshot.earlierRequest || !snapshot.pages.length || JSON.stringify(snapshot.pages.at(-1)?.next_key) !== JSON.stringify(cursor) || cursor === null) return;
@@ -96,31 +103,39 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
     setRead({ ...snapshot, earlierRequest: request });
     void (async () => {
       try {
-        const page = decodeThreadTimeline(await reader.timeline(threadId, cursor));
+        const page = timelinePage(await reader.timeline(threadId, cursor), threadId);
         if (!page) throw new Error('Thread unavailable');
         const latest = active.current;
         if (version !== epoch.current || currentReader.current !== reader || latest?.earlierRequest !== request) return;
         setRead({ ...latest, earlierRequest: undefined, pages: [...latest.pages, page] });
-      } catch {
+      } catch (error) {
         const latest = active.current;
         if (version !== epoch.current || currentReader.current !== reader || latest?.earlierRequest !== request) return;
-        setRead({ ...latest, earlierRequest: undefined });
+        // A local paging timeout says nothing about the current authorized window.
+        const timedOut = error instanceof Error && error.message === 'Pentacle command timed out';
+        if (reader.filtered && !timedOut) {
+          epoch.current += 1;
+          setRead({ threadId, reader, show: null, pages: [], unavailable: true });
+          onShow?.(threadId, null);
+        } else setRead({ ...latest, earlierRequest: undefined });
         onReadFailure?.(threadId);
       }
     })();
-  }, [reader, setRead, onReadFailure]);
+  }, [reader, setRead, onReadFailure, onShow]);
   // Refresh the selected history only; retain older pages and their last source cursor.
   useEffect(() => {
     if (!current?.threadId || current.reader !== reader) return;
     const id = current.threadId;
     let inFlight = false;
     const timer = setInterval(() => {
-      if (inFlight) return;
+      if (inFlight || active.current?.threadId !== id || active.current.reader !== reader) return;
+      // A fresh authorization check supersedes an unfinished initial show or first page.
+      if (!active.current.show) epoch.current += 1;
       const version = epoch.current;
       inFlight = true;
       void (async () => {
         try {
-          const show = detail(await reader.show(id), id, reader.launch);
+          const show = detail(await reader.show(id), id, reader);
           if (version !== epoch.current || currentReader.current !== reader) return;
           if (show === 'pending') {
             setRead({ threadId: id, reader, show: null, pages: [], unavailable: false });
@@ -141,7 +156,8 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
           const pages: ThreadTimeline[] = [];
           let cursor: unknown = undefined;
           do {
-            const page = decodeThreadTimeline(await reader.timeline(id, cursor));
+            const page = timelinePage(await reader.timeline(id, cursor), id);
+            if (version !== epoch.current || currentReader.current !== reader) return;
             if (!page) throw new Error('Thread unavailable');
             pages.push(page);
             cursor = page.next_key;
@@ -171,11 +187,19 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
     return () => clearInterval(timer);
   }, [current?.threadId, current?.reader, reader, setRead, onShow, onReadFailure, onRefresh]);
   const selected = current?.reader === reader ? current : null;
-  const projected = threads.map((thread) => {
+  // A filtered-out destination exists only in the detail view. Never add it to the list or chooser.
+  let visible = threads;
+  const denied = reader.filtered && selected?.unavailable;
+  if (reader.filtered && selected && (denied || !threads.some(row => row.id === selected.threadId))) {
+    const id = selected.threadId;
+    visible = [{ id, title: 'Thread', lane: null, mark: threadMarks([id]).get(id)!,
+      color: 'transparent', lightColor: 'transparent', activity: '', activityOrder: 0, preview: '', messages: [] }];
+  }
+  const projected = visible.map((thread) => {
     const show = selected?.threadId === thread.id ? selected.show : null;
     // V2 deliberately omits the append target. Use the qualified lead for appearance only.
     const lead = show?.lead_qualifies ? show.lead as Partial<ThreadLead> | null : null;
-    const overview = overviews.find((item) => item.thread_id === thread.id);
+    const overview = denied ? undefined : overviews.find((item) => item.thread_id === thread.id);
     const lane = threadLaneLabel(show ?? overview ?? {}, laneInventory ?? null, laneInventoryCurrent);
     return {
     ...thread,
@@ -186,6 +210,7 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
     lane,
     title: selected?.threadId === thread.id && selected.show ? selected.show.title ?? thread.title : thread.title,
     unavailable: selected?.threadId === thread.id && selected.unavailable,
+    hideContent: denied,
     messages: [],
     pages: selected?.threadId === thread.id ? selected.pages : undefined,
   }; });

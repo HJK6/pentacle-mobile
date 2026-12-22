@@ -907,7 +907,7 @@ export interface WorkLaneWait {
   items: number;
   next_check: string;
 }
-/** A blocked item's registered observation. Only `waiting` is Waiting; the others return it as Blocked. */
+/** A scheduled observation on a stored wait or a legacy blocked item. */
 export interface WorkLaneExpectedWait {
   state: 'waiting' | 'due' | 'ended' | 'question' | 'unverified';
   until: string;
@@ -925,7 +925,8 @@ export interface WorkLaneDefaultGoal {
   total: number;
   moving?: number;
   blocked?: number;
-  /** Blocked members with a valid expected wait; `blocked` stays the raw count. */
+  /** Only legacy goals without a version include waits in the blocked count. */
+  wait_projection_version?: number;
   waiting?: number;
   wait?: WorkLaneWait;
   working?: boolean;

@@ -544,24 +544,24 @@ test('an open off-preview waiting item refreshes to Blocked and Review when an i
   // Same root (rerender, no remount): the open item reloads on the new revision and stays open.
   expect(readShow.mock.calls.length).toBeGreaterThan(reads);
   expect(view.getByTestId('readable-spec')).toBeTruthy();
-  expect(view.getByTestId('spec-fact-review')).toHaveTextContent(/Wait due · was until Jan \d+/);
+  expect(view.getByTestId('spec-fact-review')).toHaveTextContent(/Wait due · was until 2027-01-08T19:00:00Z/);
   expect(view.queryByTestId('spec-fact-waiting')).toBeNull();
   expect(stageChip(view, 'Blocked')).toHaveStyle({ color: p.yellow });
 });
 test('a valid expected wait moves its item to Waiting beside the raw reason; a returned wait reads as review', async () => {
-  // A seat attending the item would rank it In progress; the fixture's valid wait holds no seat.
   const fixture = readableLanesFixture('wait');
   const member = fixture.shows['sample-lane-4'].members.find(m => m.spec_id === 'spec_sample__flow_2')!;
   expect(member.status).toBe('blocked');
+  expect(member.lead_seat?.activity).toBe('idle');
   const view = setup('full', fixture);
   fireEvent.press(view.getByTestId('lane-row-sample-lane-4'));
   await act(async () => {});
   fireEvent.press(view.getByTestId('goal-head-g_sample_3_0'));
   await act(async () => {});
   expect(view.getByTestId('readable-section-waiting')).toHaveTextContent(/Waiting/);
-  expect(view.queryByTestId('readable-section-blocked')).toBeNull();
+  expect(view.getByTestId('readable-section-blocked')).toHaveTextContent(/Blocked/);
   fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_2'));
-  expect(view.getByTestId('spec-fact-waiting')).toHaveTextContent(/Until Jan \d+ · Thirty-day comparison\./);
+  expect(view.getByTestId('spec-fact-waiting')).toHaveTextContent(/Until 2027-01-08T19:00:00Z · Thirty-day comparison\./);
   expect(view.getAllByText('the review window').length).toBeGreaterThan(0);
   expect(view.getByTestId('spec-fact-shipped')).toHaveTextContent(/release-fixture/);
   expect(view.queryByTestId('spec-fact-review')).toBeNull();
@@ -570,6 +570,7 @@ test('a valid expected wait moves its item to Waiting beside the raw reason; a r
   expect(view.queryByTestId('spec-bar-hatch')).toBeNull();
   view.unmount();
 
+  member.lead_seat = null;
   member.expected_wait = { ...member.expected_wait!, state: 'due' };
   const due = setup('full', fixture);
   fireEvent.press(due.getByTestId('lane-row-sample-lane-4'));
@@ -579,7 +580,7 @@ test('a valid expected wait moves its item to Waiting beside the raw reason; a r
   expect(due.queryByTestId('readable-section-waiting')).toBeNull();
   expect(due.getByTestId('readable-section-blocked')).toBeTruthy();
   fireEvent.press(due.getByTestId('spec-row-spec_sample__flow_2'));
-  expect(due.getByTestId('spec-fact-review')).toHaveTextContent(/Wait due · was until Jan \d+/);
+  expect(due.getByTestId('spec-fact-review')).toHaveTextContent(/Wait due · was until 2027-01-08T19:00:00Z/);
   expect(due.queryByTestId('spec-fact-waiting')).toBeNull();
   // A returned wait is a real blocker again: Blocked, yellow and hatched.
   expect(stageChip(due, 'Blocked')).toHaveStyle({ color: p.yellow });
@@ -598,4 +599,50 @@ test('lane detail keeps its owning thread when the assigned agent changes', asyn
     expect(row).toHaveTextContent(`Thread ${owner} · ${executor?.stream_id ?? 'Unassigned'}`);
     view.unmount();
   }
+});
+test.each(['stored', 'review'] as const)('stored observation displays its review details: %s', async variant => {
+  const view = setup('full', readableLanesFixture(variant));
+  fireEvent.press(view.getByTestId('lane-row-sample-lane-4'));
+  await act(async () => {});
+  fireEvent.press(view.getByTestId('goal-head-g_sample_3_0'));
+  await act(async () => {});
+  expect(view.getByTestId('goal-fact-blocked')).toHaveTextContent(/Supplier outage[.]/);
+  expect(view.getByTestId('goal-bar-bar-blocked')).toBeTruthy();
+  expect(view.getByTestId(variant === 'stored' ? 'readable-section-waiting' : 'readable-section-needs-you')).toBeTruthy();
+  fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_2'));
+  const active = variant === 'stored';
+  expect(view.getByTestId(active ? 'spec-fact-waiting' : 'spec-fact-review')).toHaveTextContent(/19:00:00Z · Thirty-day comparison/);
+  expect(stageChip(view, active ? 'Waiting' : 'Review due')).toHaveStyle({ color: active ? p.green : p.yellow });
+  expect(view.getAllByText('Compare wake counts.').length).toBeGreaterThan(0);
+  expect(view.queryByTestId('spec-bar-hatch')).toBeNull();
+  view.unmount();
+});
+
+test('the lane screen lists Up next before Waiting on a qx road', async () => {
+  const fixture = readableLanesFixture('full');
+  const lane = fixture.inventory.lanes[1];
+  Object.assign(lane, { goal_view_road: 'qx', goal_view_classes: 'xq-', goal_view_counts: [0, 0, 1, 0, 1] });
+  lane.goals!.forEach((goal, i) => Object.assign(goal, { view_pos: 1 - i }));
+  const view = setup('full', fixture);
+  openLaneRow(view, lane.lane_id);
+  await act(async () => {});
+  expect(view.getAllByTestId(/^lane-group-/).map(group => group.props.testID))
+    .toEqual(['lane-group-queued', 'lane-group-waiting']);
+});
+
+test.each(['09:00:00Z', '19:00:00Z'])('legacy review preserves its clock and long next check at %s', async clock => {
+  const fixture = readableLanesFixture('wait_due');
+  const item = fixture.shows['sample-lane-4'].members.find(m => m.spec_id === 'spec_sample__flow_2')!;
+  const action = 'Compare the latest daily counts with the original baseline and record whether the change persisted across all seven days before deciding to continue the observation.';
+  item.expected_wait!.until = '2027-01-08T' + clock;
+  item.next_line = null;
+  item.next_action_text = action;
+  const view = setup('full', fixture);
+  openLaneRow(view, 'sample-lane-4');
+  await act(async () => {});
+  fireEvent.press(view.getByTestId('goal-head-g_sample_3_0'));
+  await act(async () => {});
+  fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_2'));
+  expect(view.getByTestId('spec-fact-review')).toHaveTextContent(new RegExp(clock));
+  expect(view.getByText(action)).toBeTruthy();
 });

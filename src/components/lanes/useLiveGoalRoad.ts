@@ -3,6 +3,10 @@ import { readableRoad, type RoadStop, type WorkLane } from 'pentacle-chat-core';
 import type { ReadWorkLaneShow } from './useWorkLaneShow';
 import { requestWorkLaneShow } from '../../services/pentacleStream';
 
+const activity: Partial<Record<string, RoadStop['goalClass']>> = {
+  w: 'working', m: 'moving', b: 'blocked', q: 'queued', d: 'done', x: 'waiting',
+};
+
 function alignedRoad(listed: WorkLane, detail: WorkLane): boolean {
   return !!listed.detail_revision && listed.detail_revision === detail.detail_revision
     && listed.goal_road !== undefined && listed.goal_road.length === listed.goals_total
@@ -33,8 +37,8 @@ export function useLiveGoalRoad(listed: WorkLane | undefined, detail: WorkLane |
   const preview = new Map((listed?.goals ?? []).map((g, i) => [g.goal_id, listed?.goal_classes?.[i]]));
   const known = !!detail && (detail.goals ?? []).every(g => {
     const letter = preview.get(g.goal_id) ?? (aligned && g.pos !== undefined ? listed?.goal_road?.[g.pos] : undefined);
-    return !!letter && 'wmbqd'.includes(letter);
-  }) && (!detail.default_goal || detail.default_goal.total === 0 || 'wmbqd'.includes(listed?.goal_classes?.[(listed.goals ?? []).length] ?? '-'));
+    return !!activity[letter ?? '-'];
+  }) && (!detail.default_goal || detail.default_goal.total === 0 || !!activity[listed?.goal_classes?.[(listed.goals ?? []).length] ?? '-']);
   const needsRefresh = reconnectSource === listed || !known;
   const [fresh, setFresh] = useState<{ source: WorkLane; lane: WorkLane; generation: number; sourceGeneration: number } | null>(null);
   useEffect(() => {
@@ -57,7 +61,7 @@ export function useLiveGoalRoad(listed: WorkLane | undefined, detail: WorkLane |
     const fallback = fallbackLane ? readableRoad(fallbackLane).filter(stop => {
       const index = stop.isDefault ? (fallbackLane.goals ?? []).length : (fallbackLane.goals ?? []).findIndex(g => g.goal_id === stop.goal.goal_id);
       const letter = index >= 0 ? fallbackLane.goal_classes?.[index] : undefined;
-      return (!!letter && 'wmbqd'.includes(letter)) || (stop.goal.working !== undefined && stop.goal.moving !== undefined && stop.goal.blocked !== undefined);
+      return !!activity[letter ?? '-'] || (stop.goal.working !== undefined && stop.goal.moving !== undefined && stop.goal.blocked !== undefined);
     }) : [];
     const awaitingReconnect = reconnectSource === listed && !verified;
     const classFor = (stop: RoadStop): RoadStop['goalClass'] | undefined => {
@@ -66,8 +70,7 @@ export function useLiveGoalRoad(listed: WorkLane | undefined, detail: WorkLane |
       const item = stop.goal.goal_id === null ? undefined : preview.get(stop.goal.goal_id);
       const letter = stop.goal.goal_id === null ? listed.goal_classes?.[(listed.goals ?? []).length]
         : item?.letter ?? (aligned && stop.goal.pos !== undefined ? listed.goal_road?.[stop.goal.pos] : undefined);
-      if (letter && 'wmbqd'.includes(letter)) return ({ w: 'working', m: 'moving', b: 'blocked', q: 'queued', d: 'done' } as const)[letter as 'w' | 'm' | 'b' | 'q' | 'd'];
-      return fallback.find(s => s.goal.goal_id === stop.goal.goal_id)?.goalClass;
+      return activity[letter ?? '-'] ?? fallback.find(s => s.goal.goal_id === stop.goal.goal_id)?.goalClass;
     };
     const updated = road.map(stop => {
       const cls = connected ? classFor(stop) : undefined;

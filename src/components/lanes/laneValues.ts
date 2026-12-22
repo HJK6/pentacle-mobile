@@ -1,5 +1,5 @@
 import {
-  readableDay, readableDeprecated, readableHours, readableItemKind, readableRoad, readableWaiting,
+  readableDay, readableDeprecated, readableHours, readableItemKind, readableRoad, readableWaiting, shownBlocked,
   type RoadStop, type WorkLane, type WorkLaneDefaultGoal, type WorkLaneMember,
 } from 'pentacle-chat-core';
 
@@ -13,8 +13,8 @@ export const fullGoal = (stop: Pick<RoadStop, 'goal'>) => stop.goal as FullGoal;
 export type Segments = { done: number; moving: number; blocked: number; total: number };
 
 /** Goal bar. Waiting items are not hatched, so they leave the blocked stretch. */
-export function goalSegments(goal: Pick<WorkLaneDefaultGoal, 'done' | 'total' | 'moving' | 'blocked' | 'waiting'>): Segments {
-  return { done: goal.done, moving: goal.moving ?? 0, blocked: Math.max(0, (goal.blocked ?? 0) - (goal.waiting ?? 0)), total: goal.total };
+export function goalSegments(goal: WorkLaneDefaultGoal): Segments {
+  return { done: goal.done, moving: goal.moving ?? 0, blocked: shownBlocked(goal), total: goal.total };
 }
 
 /** Lane bar over the lane's named goals by class; the unplaced default goal is left out. Null when the frame has neither shape. */

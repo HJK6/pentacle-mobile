@@ -83,6 +83,46 @@ test('an earlier ledger link retains a verified ledger-only anchor across naviga
     ledger_anchor: ledgerAnchor }, expect.any(String));
 });
 
+test('leaving an ordinary link retires its resolution, while a fresh link still resolves', async () => {
+  mockProtectedHome = true;
+  const [first, next] = mockWire.list.threads;
+  mockRouteParams = { threadId: first.thread_id };
+  const route = render(<ThreadRoute />);
+  await screen.findByText('Existing,Prior');
+  expect(mockChildProps.initialThreadId).toBe(first.thread_id);
+  const resolutions = () => mockRead.mock.calls.filter(([request]) =>
+    request.type === 'thread_ledger.assistant.home.resolve').map(([request]) => request.thread_id);
+  await act(async () => { mockChildProps.onSelection(first.thread_id); });
+  await act(async () => { mockChildProps.onSelection(null); });
+  await act(async () => { updateTransport(false, 2); });
+  await act(async () => { updateTransport(true, 3); });
+  await screen.findByText('Existing,Prior');
+  expect(resolutions()).toEqual([first.thread_id]);
+  expect(mockChildProps.initialThreadId).toBeUndefined();
+  for (const row of [next, first]) {
+    mockRouteParams = { threadId: row.thread_id };
+    route.rerender(<ThreadRoute />);
+    await waitFor(() => expect(mockChildProps.initialThreadId).toBe(row.thread_id));
+  }
+  expect(resolutions()).toEqual([first.thread_id, next.thread_id, first.thread_id]);
+});
+
+test('starting a Chat supersedes an absent link before a reconnect', async () => {
+  mockProtectedHome = true;
+  mockRouteParams = {threadId: 'missing'};
+  const id = mockWire.show.thread_id;
+  mockRead.mockResolvedValue({...mockWire.list, chat_spawn: true});
+  render(<ThreadRoute />);
+  await screen.findByText('Existing,Prior');
+  const chat = {stream_id: 'hostc:fresh', generation: 'first'};
+  await act(async () => { mockChildProps.newThread.onCreated(id, chat); });
+  await act(async () => { updateTransport(false, 2); });
+  await act(async () => { updateTransport(true, 3); });
+  await screen.findByText('Existing,Prior');
+  expect(mockChildProps.initialThreadId).toBe(id);
+  expect(mockChildProps.reader.launch).toMatchObject({id, chat});
+});
+
 test('explicit send uses the shown original thread and durable binding', async () => {
   mockSend.mockResolvedValue({ kind: 'admitted' });
   render(<ThreadsScreen />);
@@ -116,4 +156,23 @@ test('protection changes retire the old cached list and reader on the same socke
   expect(screen.queryByText('Existing,Prior')).toBeNull();
   await expect(oldReader.show(mockWire.show.thread_id)).rejects.toThrow('Thread authorization changed');
   await waitFor(() => expect(screen.getByText('Prior')).toBeTruthy());
+});
+
+test('a protected route never resolves the original link under a replacement scope', async () => {
+  mockProtectedHome = true;
+  mockRouteParams = { threadId: mockWire.show.thread_id };
+  const resolutions = () => mockRead.mock.calls.filter(([request]) =>
+    request.type === 'thread_ledger.assistant.home.resolve');
+  render(<ThreadRoute />);
+  await screen.findByText('Existing,Prior');
+  expect(resolutions()).toHaveLength(1);
+  mockRead.mockResolvedValue({ ...mockWire.list, threads: mockWire.list.threads.slice(1), view: 'open_attention' });
+  await act(async () => {
+    mockSnapshot = { ...mockSnapshot, scopeGeneration: 2, credentialId: 'second' };
+    updateTransport(false, 2);
+  });
+  await act(async () => updateTransport(true, 3));
+  await screen.findByText('Prior');
+  expect(resolutions()).toHaveLength(1);
+  expect(mockChildProps.initialThreadId).toBeUndefined();
 });

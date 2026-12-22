@@ -61,7 +61,15 @@ Lane state words come from the daemon's stored state.
 | `paused` with `parked` | Parked |
 | `done` | Done (history and detail) |
 
-An item with a `lead_seat` shows **In progress**. With no lead seat, its stored
+A scheduled observation shows **Waiting** until its review time. Open the item
+to see the time, reason and next check. An expired or interrupted observation
+shows **Review due** under **Needs you**. Missing review data shows
+**Unverified**. A separate blocker stays visible in the goal and its progress
+bar. Older servers can still send a valid wait on a blocked item. An attached
+lead does not change an active wait. The item shows the full UTC review time
+and the full next check when the compact line is absent.
+
+For other items, a `lead_seat` shows **In progress**. With no lead seat, its stored
 stage supplies the label. An `in_progress` item shows **Ready**, while
 `ready_for_dev` shows **Ready for dev**. The other stage labels are **Backlog**,
 **Analysis**, **Needs QA**, **Blocked**, **Done** and **Deprecated**.
@@ -124,8 +132,8 @@ never shows a question card.
 
 A lane screen shows the newest update as lead text, the lane bar, a counts line
 (working, blocked, waiting, not estimated), the open question card, the lane's
-Updates tile, then goals grouped as Working now, In progress, Blocked, Waiting
-and Up next, then Parked, Finished and Finished earlier folds. Goal rows carry
+Updates tile, then goals grouped as Working now, In progress, Blocked, Up next
+and Waiting, then Parked, Finished and Finished earlier folds. Goal rows carry
 no numbers and no rail. Skip and the card's close button dismiss the card
 locally and submit nothing; an "N open questions" row reopens it until the
 Lanes area closes. A goal screen shows its summary, its bar with hours left and
