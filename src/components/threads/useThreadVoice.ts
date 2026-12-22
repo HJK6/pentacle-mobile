@@ -6,7 +6,7 @@ import { dictationMessage, productionDictation, type Dictation } from '../../ser
 export function useThreadVoice(enabled: boolean, target: ThreadMediaDraft['target'], onError: (message: string) => void) {
   const owner = useRef<Dictation | null>(null);
   const [listening, setListening] = useState(false);
-  const [samples, setSamples] = useState({ levels: [] as number[], seconds: 0 });
+  const [samples, setSamples] = useState({ levels: [] as number[], seconds: 0, count: 0 });
   function cancel() {
     const take = owner.current;
     owner.current = null;
@@ -30,7 +30,7 @@ export function useThreadVoice(enabled: boolean, target: ThreadMediaDraft['targe
         const sample = take.poll();
         if (sample.interrupted || sample.capped) throw new Error();
         const seconds = Math.floor(take.elapsedMs() / 1000);
-        setSamples(previous => ({levels: [...previous.levels.slice(-45), sample.level], seconds}));
+        setSamples(previous => ({levels: [...previous.levels.slice(-45), sample.level], seconds, count: previous.count + 1}));
       } catch {
         cancel();
         onError('Recording stopped. Try again.');
@@ -56,7 +56,7 @@ export function useThreadVoice(enabled: boolean, target: ThreadMediaDraft['targe
       }
       await take.start();
       if (owner.current === take) {
-        setSamples({levels: [], seconds: 0});
+        setSamples({levels: [], seconds: 0, count: 0});
         setListening(true);
       }
     } catch (error) {

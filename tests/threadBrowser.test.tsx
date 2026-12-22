@@ -252,3 +252,35 @@ test('textless remote pending matches only a loaded authoritative input', () => 
   expect(rendered('Remote reply').replyToInputId).toBe(rendered('Remote input').id);
   expect(screen.getAllByText('Remote input')).toHaveLength(1);
 });
+
+test('ordinary threads use the shared Chat backdrop and the current host accent', async () => {
+  const Starfield = require('../src/components/Starfield').default;
+  const { hostChrome } = require('../app/pentacle/session/[streamId]');
+  const { ThreadTranscript } = require('../src/components/threads/ThreadTranscript');
+  const stream = require('../src/services/pentacleStream');
+  const selector = jest.spyOn(stream, 'usePentacleStreamSelectorWhen').mockImplementation((_, select: any) =>
+    select({ sessions: [{ stream_id: 'hostb:work', session_generation: 'current', host: 'hostb' }] }));
+  try {
+    const { ThreadFixtureBrowser } = require('../src/components/threads/ThreadFixtureBrowser');
+    const open = async (generation: string) => {
+      const reader = {
+        show: async (id: string) => ({
+          type: 'thread_ledger.thread.show.ok', thread_id: id, canonical_thread_id: id,
+          state: 'open', title: 'Garden notes', merged_into: null, lead_qualifies: true,
+          append_protocol: 'composite_v2', append_target: null, lead: { stream_id: 'hostb:work', generation },
+        }),
+        timeline: async () => page([]),
+      };
+      const view = render(<ThreadFixtureBrowser threads={threads} overviews={[]} reader={reader} initialThreadId="thread-a" />);
+      await screen.findByLabelText('Message input');
+      return view;
+    };
+    const mounted = await open('current');
+    expect(screen.UNSAFE_getAllByType(Starfield.type)).toHaveLength(1);
+    const chrome = () => screen.UNSAFE_getByType(ThreadTranscript).props.chrome;
+    expect(chrome()).toEqual({ ...hostChrome('hostb'), title: 'Garden notes' });
+    mounted.unmount();
+    await open('previous');
+    expect(chrome()).toEqual({ ...hostChrome(''), title: 'Garden notes' });
+  } finally { selector.mockRestore(); }
+});

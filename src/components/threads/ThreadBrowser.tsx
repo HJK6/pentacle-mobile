@@ -1,12 +1,17 @@
 import type { ThreadMedia } from 'pentacle-chat-core';
 import type { ThreadMediaDraft } from '../../services/threadSendProtocol';
 import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
+import { ConnectedChat, NewThreadButton, type NewThreadAction } from './ThreadChat';
+import { hostChrome } from '../../../app/pentacle/session/[streamId]';
+import { usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
+import Starfield from '../Starfield';
+import { useTabInsets } from '../TabScreen';
 import { ThreadTranscript } from './ThreadTranscript';
-import type { ThreadTimeline } from '../../services/threadLedger';
+import type { ThreadTimeline, ThreadLead } from '../../services/threadLedger';
 import type { ThreadTurn } from '../../services/threadTurnPresentation';
 
 /** View data is supplied by the caller. It is not an authorization or wire contract. */
@@ -22,12 +27,15 @@ export type ThreadView = {
   activity: string;
   activityOrder: number;
   unread?: boolean;
+  chat?: ThreadLead;
+  accentTarget?: ThreadLead;
+  loading?: boolean;
   unavailable?: boolean;
   messages: readonly ThreadMessageView[];
   pages?: readonly ThreadTimeline[];
 };
 
-type Props = { threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (threadId: string, text: string, onConsumed?: () => void, media?: ThreadMedia) => void; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; recovery?: React.ReactNode };
+type Props = { newThread?: NewThreadAction; threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (threadId: string, text: string, onConsumed?: () => void, media?: ThreadMedia) => void; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; recovery?: React.ReactNode };
 
 function ThreadMark({ path, color }: { path: string; color: string }) {
   return <Svg width={20} height={20} viewBox="0 0 16 16" accessible={false}>
@@ -36,13 +44,18 @@ function ThreadMark({ path, color }: { path: string; color: string }) {
 }
 
 /** The base view deliberately performs no network requests or sends. */
-export function ThreadBrowser({ threads, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents = [], recovery }: Props) {
+export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents = [], recovery }: Props) {
   const { palette: p, scheme } = useActiveTheme();
   const [order, setOrder] = useState<'lane' | 'recent'>('lane');
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
   const selectedId = selectedThreadId === undefined ? localSelectedId : selectedThreadId;
   const select = (id: string | null) => { if (selectedThreadId === undefined) setLocalSelectedId(id); onSelectThread?.(id); };
   const selected = threads.find((thread) => thread.id === selectedId);
+  const { headerTop } = useTabInsets();
+  const target = selected?.accentTarget;
+  const session = usePentacleStreamSelectorWhen(!!target, state => target && state.sessions.find(
+    item => item.stream_id === target.stream_id && item.session_generation === target.generation,
+  ));
   const groups = useMemo(() => {
     const sorted = [...threads].sort((a, b) => b.activityOrder - a.activityOrder || a.id.localeCompare(b.id));
     if (order === 'recent') return [{ title: 'RECENT', threads: sorted }];
@@ -60,12 +73,17 @@ export function ThreadBrowser({ threads, selectedThreadId, onSelectThread, onLoa
   const color = (thread: ThreadView) => scheme === 'light' ? thread.lightColor : thread.color;
   const mark = (thread: ThreadView) => <View style={[styles.mark, { backgroundColor: color(thread) }]}><ThreadMark path={thread.mark} color={p.onAccent} /></View>;
 
-  if (selected) return <View style={[styles.screen, { backgroundColor: p.ink }]}>
-    <View style={[styles.header, { borderBottomColor: p.line }]}>
+  const header = selected && <View style={[styles.header, { borderBottomColor: p.line }]}>
       <Pressable accessibilityRole="button" accessibilityLabel="Back to threads" onPress={() => select(null)} style={[styles.back, { borderColor: p.lineStrong }]}><Text style={[styles.backText, { color: p.dim }]}>‹</Text></Pressable>
       {mark(selected)}
       <View style={styles.headerTitle}><Text style={[styles.title, { color: p.text }]}>{selected.title}</Text><Text style={[styles.meta, { color: p.muted }]}>{(selected.lane || 'No lane').toUpperCase()}</Text></View>
-    </View>
+    </View>;
+  if (selected?.loading) return <View style={styles.screen}>{header}<ActivityIndicator accessibilityLabel="Opening thread" /></View>;
+  if (selected?.chat) return <ConnectedChat key={selected.id} binding={selected.chat} header={header} />;
+  if (selected) return <View style={[styles.screen, { backgroundColor: p.ink }]}>
+    {/* Chat paints from the screen origin. The tab has already reserved the top inset. */}
+    <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -headerTop }]}><Starfield /></View>
+    {header}
     {selected.unavailable ? <Text accessibilityRole="alert" style={{ color: p.muted, padding: 14 }}>Thread unavailable</Text> : null}
     <ThreadTranscript
       key={selected.id}
@@ -75,7 +93,7 @@ export function ThreadBrowser({ threads, selectedThreadId, onSelectThread, onLoa
       intents={intents}
       loadingEarlier={loadingEarlier}
       onLoadEarlier={onLoadEarlier ? (cursor) => onLoadEarlier(selected.id, cursor) : undefined}
-      chrome={{ header: p.ink, accent: p.green, surface: p.panel, border: p.line, title: selected.title }}
+      chrome={{ ...hostChrome(session?.host || '', session?.session_kind), title: selected.title }}
       draft={drafts?.[selected.id] ?? ''}
       onDraftChange={onDraftChange ? (text) => onDraftChange(selected.id, text) : undefined}
       onSend={onSend ? (text, onConsumed, media) => onSend(selected.id, text, onConsumed, media) : undefined}
@@ -90,6 +108,7 @@ export function ThreadBrowser({ threads, selectedThreadId, onSelectThread, onLoa
       <View style={[styles.toggle, { borderColor: p.lineStrong }]}>
         {(['lane', 'recent'] as const).map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: order === value }} onPress={() => setOrder(value)} style={[styles.toggleButton, order === value && { backgroundColor: p.greenWash }]}><Text style={[styles.toggleText, { color: order === value ? p.green : p.muted }]}>{value === 'lane' ? 'BY LANE' : 'RECENT'}</Text></Pressable>)}
       </View>
+      {newThread ? <NewThreadButton {...newThread} /> : null}
     </View>
     <ScrollView contentContainerStyle={styles.list}>
       {groups.map((group) => <View key={group.title}>

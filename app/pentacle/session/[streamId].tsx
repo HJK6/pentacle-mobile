@@ -60,7 +60,7 @@ import StatusTag from '../../../src/components/StatusTag';
 import { StatusOverlay } from '../../../src/components/SessionStatusCard';
 import SendingIndicator from '../../../src/components/SendingIndicator';
 import { SendFailedRow } from '../../../src/components/SendStatusRow';
-import GlobalVoiceBar from '../../../src/components/voice/GlobalVoiceBar';
+import GlobalVoiceBar, { VoiceBar } from '../../../src/components/voice/GlobalVoiceBar';
 import HeaderVoiceMic from '../../../src/components/voice/HeaderVoiceMic';
 import { compactHeaderLayout } from '../../../src/components/headerLayout';
 import { useVoiceSurface, useVoiceBarVisible, useVoiceBarOccupiesComposer, useVoiceChatStart } from '../../../src/services/voicePresentation';
@@ -71,7 +71,6 @@ import { DiscardGlyph, MicGlyph, VoiceRecordFace, recordButtonStyle } from '../.
 import { threadMedia, type ThreadMedia } from 'pentacle-chat-core';
 import type { ThreadMediaDraft } from '../../../src/services/threadSendProtocol';
 import { useThreadVoice } from '../../../src/components/threads/useThreadVoice';
-import RecordingStrip from '../../../src/components/voice/RecordingStrip';
 import { uploadStagedAttachments } from '../../../src/services/attachmentUpload';
 import { voiceRecorder } from '../../../src/services/voiceRecordingEngine';
 import VoiceRecordingOverlay from '../../../src/components/voice/VoiceRecordingOverlay';
@@ -4793,13 +4792,15 @@ function serverQuestionKey(question: PentacleQuestion) {
 export function WorkingIndicatorRow({
   chrome,
   onCancel,
+  pendingCount,
   streamId = '',
   workingIdentity = '',
   elapsedSeconds = null,
   retryNotice = null,
 }: {
   chrome: HostChrome;
-  onCancel: () => void;
+  onCancel?: () => void;
+  pendingCount?: number;
   streamId?: string;
   workingIdentity?: string;
   elapsedSeconds?: number | null;
@@ -4822,7 +4823,7 @@ export function WorkingIndicatorRow({
     return () => clearTimeout(timer);
   }, [streamId, workingIdentity, hasPositiveElapsed]);
 
-  if (!showRow) return null;
+  if (!showRow && !pendingCount) return null;
 
   const spinnerDurationMs = prefersReducedMotion ? 3200 : 800;
 
@@ -4845,9 +4846,10 @@ export function WorkingIndicatorRow({
       <Text
         {...NON_SELECTABLE_TEXT}
         testID="working-indicator-timer"
+        accessibilityLabel={pendingCount ? `Working on ${pendingCount} ${pendingCount === 1 ? 'message' : 'messages'}` : undefined}
         style={[styles.workingIndicatorTimer, { color: chrome.accent }]}
       >
-        {formatElapsedSeconds(displayElapsedSeconds)}
+        {pendingCount && elapsedSeconds === null ? 'Working' : formatElapsedSeconds(displayElapsedSeconds)}
       </Text>
       {retryNotice ? (
         <Text
@@ -4859,7 +4861,7 @@ export function WorkingIndicatorRow({
           {retryNotice}
         </Text>
       ) : null}
-      <Pressable
+      {onCancel ? <Pressable
         testID="esc-interrupt-button"
         accessibilityLabel="Cancel"
         accessibilityRole="button"
@@ -4877,7 +4879,7 @@ export function WorkingIndicatorRow({
           testID="working-indicator-cancel-glyph"
           style={[styles.workingIndicatorCancelGlyph, { backgroundColor: chrome.accent }]}
         />
-      </Pressable>
+      </Pressable> : null}
     </View>
   );
 }
@@ -5311,14 +5313,14 @@ export function ComposerBar({
   const [processRecording, setRecording] = useState<RecordingSnapshot | null>(() => voiceRecorder.snapshot());
   const recording = processRecording && voiceRecorder.isOwnedByCurrentScope(processRecording.recordingId) ? processRecording : null;
   const voiceBarOccupies = useVoiceBarOccupiesComposer(surfaceId);
-  const voiceHidesComposer = !draft && (voiceBarOccupies || !!recording);
-  const voiceBarDocked = voiceBarVisible && !voiceHidesComposer;
   const [microphoneDenied, setMicrophoneDenied] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
   const voiceBusyRef = useRef(false);
   useEffect(() => voiceRecorder.subscribe(setRecording), []);
   const mediaEnabled = !!draft && !!mediaDraft?.enabled && focused && !disabled && !submissionDisabled;
   const threadVoice = useThreadVoice(mediaEnabled, mediaDraft?.target, onError);
+  const voiceHidesComposer = draft ? threadVoice.listening : voiceBarOccupies || !!recording;
+  const voiceBarDocked = voiceBarVisible && !voiceHidesComposer;
   const [uploading, setUploading] = useState(false);
   const savedImages = mediaDraft?.saved?.attachments;
   const savedCount = savedImages?.length ?? 0;
@@ -5660,7 +5662,6 @@ export function ComposerBar({
         accessibilityElementsHidden={voiceHidesComposer} importantForAccessibility={voiceHidesComposer ? 'no-hide-descendants' : 'auto'}
         style={voiceHidesComposer ? { opacity: 0 } : undefined}
         onLayout={(event) => { const height = event.nativeEvent.layout.height; if (height > 0) setComposerSlotHeight(height); }}>
-      {threadVoice.listening ? <RecordingStrip displayLevels={threadVoice.samples.levels} durationS={threadVoice.samples.seconds} onDiscard={threadVoice.cancel} /> : null}
       {savedImages?.length ? <View style={styles.attachmentStrip}>
         {savedImages.map((image, index) => <View key={image.key + index} style={styles.attachmentThumbWrap}>
           <RestoredPhoto image={image} index={index} />
@@ -5834,8 +5835,8 @@ export function ComposerBar({
           </Pressable>
         ) : null}
         {(!composer.trim() || hasPhotos) ? (
-          <Pressable testID="composer-mic-button" accessibilityRole="button" accessibilityLabel={threadVoice.listening ? 'Send voice message' : 'Voice mode'} accessibilityState={{ disabled: micDisabled }} disabled={micDisabled} onPress={() => { if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../../../src/utils/m1Diagnostic').m1Diagnostic('voice_press', { origin: 'composer', stream_id: streamId }); void handleVoicePress(); }} style={[styles.sendButton, hasPhotos && { right: 50 }]} hitSlop={8}>
-            <VoiceRecordFace recording={threadVoice.listening} />
+          <Pressable testID="composer-mic-button" accessibilityRole="button" accessibilityLabel="Voice mode" accessibilityState={{ disabled: micDisabled }} disabled={micDisabled} onPress={() => { if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../../../src/utils/m1Diagnostic').m1Diagnostic('voice_press', { origin: 'composer', stream_id: streamId }); void handleVoicePress(); }} style={[styles.sendButton, hasPhotos && { right: 50 }]} hitSlop={8}>
+            <VoiceRecordFace recording={false} />
           </Pressable>
         ) : null}
         {(composer.trim() || hasPhotos) ? <Pressable
@@ -5856,8 +5857,12 @@ export function ComposerBar({
         </View>
       </View>
       </View>
-      {voiceBarVisible && voiceHidesComposer ? <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { justifyContent: 'center' }]}>
-        <GlobalVoiceBar anchored surfaceId={surfaceId} />
+      {voiceHidesComposer && (threadVoice.listening || voiceBarVisible) ? <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { justifyContent: 'center' }]}>
+        {threadVoice.listening
+          ? <VoiceBar anchored waveform={{displayLevels: threadVoice.samples.levels, sampleCount: threadVoice.samples.count,
+              durationS: threadVoice.samples.seconds, destinationLabel: chrome.title}}
+              onDiscard={threadVoice.cancel} onSend={handleVoicePress} />
+          : <GlobalVoiceBar anchored surfaceId={surfaceId} />}
       </View> : null}
     </View>
   );

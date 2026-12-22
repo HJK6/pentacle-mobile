@@ -2,17 +2,18 @@ import { threadMedia, type ThreadMedia } from 'pentacle-chat-core';
 import type { ThreadMediaDraft } from '../../services/threadSendProtocol';
 import React, { useMemo, useState } from 'react';
 import { Alert, Platform } from 'react-native';
+import useFluidWorkingSeconds from '../../hooks/useFluidWorkingSeconds';
 import { useChatTimeZone } from '../../services/chatTimeZone';
 import { ImageViewerModal } from '../ImageViewerModal';
 import { createImageGallery, type ImageGallery } from '../../services/imageGallery';
 import { LoadEarlierButton } from '../LoadEarlierButton';
 import * as Clipboard from 'expo-clipboard';
 import type { PentacleTranscriptItem } from 'pentacle-chat-core';
-import { ChatSurface, ChatMessageRow, useChatScroll, transcriptSelectionRows, answerClock, type HostChrome } from '../../../app/pentacle/session/[streamId]';
+import { ChatSurface, ChatMessageRow, WorkingIndicatorRow, useChatScroll, transcriptSelectionRows, answerClock, type HostChrome } from '../../../app/pentacle/session/[streamId]';
 import { useTranscriptExtendedSelection } from '../../hooks/useTranscriptExtendedSelection';
 import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline } from '../../services/threadLedger';
 import type { ThreadMessageView } from './ThreadBrowser';
-import type { ThreadTurn } from '../../services/threadTurnPresentation';
+import { threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 
 type ThreadRow = PentacleTranscriptItem & {
   threadSourcePointer?: Readonly<Record<string, unknown>>;
@@ -72,6 +73,8 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
     }));
     return [...timeline, ...local];
   }, [messages, pages, intents, readOnly]);
+  const working = readOnly ? [] : intents.filter(threadTurnWorking);
+  const oldest = working[0];
   const scroll = useChatScroll();
   const timeZone = useChatTimeZone();
   const rows = useMemo<ThreadRow[]>(() => {
@@ -142,7 +145,18 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
         }, media),
         onError: (message) => Alert.alert(message),
       }}
-    />
+    >
+      {oldest ? <ThreadTimer key={oldest.intent.requestId} chrome={chrome} count={working.length}
+        startedAt={oldest.kind === 'remote' ? undefined : oldest.createdAt} /> : null}
+    </ChatSurface>
     {visibleGallery ? <ImageViewerModal gallery={gallery} onClose={() => setGallery(null)} /> : null}
   </>);
+}
+
+// Tick only the dock. Remote pending records have no clock, so time from first observation.
+function ThreadTimer({ chrome, count, startedAt }: { chrome: HostChrome; count: number; startedAt?: number }) {
+  const [start] = useState(() => startedAt ?? Date.now());
+  const [elapsed] = useState(() => Math.max(0, Math.floor((Date.now() - start) / 1000)));
+  const seconds = useFluidWorkingSeconds(elapsed, start);
+  return <WorkingIndicatorRow chrome={chrome} pendingCount={count} elapsedSeconds={seconds} />;
 }

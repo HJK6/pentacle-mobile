@@ -30,6 +30,14 @@ function recordPresentation(entry: ThreadIntentEntry) {
   return threadRecordPresentation(state);
 }
 
+export function threadTurnAccepted(entry: ThreadIntentEntry): boolean {
+  return recordPresentation(entry)?.state === 'sent' || entry.state === 'answered';
+}
+
+export function threadTurnWorking(entry: ThreadTurn): boolean {
+  return entry.kind === 'remote' ? entry.working : recordPresentation(entry)?.working === true;
+}
+
 /** Use the approved recovery labels for this request's evidence. */
 export function threadIntentStatus(entry: ThreadTurn): string {
   if (entry.kind === 'remote') return 'Sent';

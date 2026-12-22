@@ -9,7 +9,7 @@ import { outboxStore, type OutboxEntry, type OutboxPhoto, type OutboxText, type 
 import { createThreadOpening, openingRefusal, type OpeningChange, type ThreadMedia, type ThreadOpening } from 'pentacle-chat-core';
 import { isRecordRefusal, threadPhotoInput, threadTargetMatches } from './threadSendProtocol';
 import { ThreadSendCoordinator } from './threadSendCoordinator';
-import { decodeThreadAppend, decodeThreadAppendStatus, type ThreadShow } from './threadLedger';
+import { decodeThreadAppend, decodeThreadAppendStatus, type ThreadLead, type ThreadShow } from './threadLedger';
 import {
   carryColdOutboxPreviews,
   earlierLocalMessageIds,
@@ -4191,6 +4191,14 @@ function handleMessageInner(raw: string) {
           const refused = openingRefusal(message, message.request_id);
           if (refused) { pending.resolve(refused); return; }
           const code = typeof message.error_code === 'string' ? message.error_code : 'thread_request_failed';
+          if (expected === 'thread_ledger.thread.spawn') {
+            // Only a terminal rejection frees the launch key. A slow or lost confirmation may have created the agent.
+            const rejected = ['spawn_failed', 'spawn_catalog_version_conflict', 'spawn_queue_timeout', 'spawn_queue_evicted'].includes(code);
+            const reason = code === 'thread_spawn_pending' ? 'Still connecting. Retry to check this agent.'
+              : rejected ? 'Agent could not start. Check the selection and retry.' : 'Could not confirm the agent. Retry to check this launch.';
+            pending.reject(Object.assign(new Error(reason), { errorCode: rejected ? code : 'spawn_indeterminate' }));
+            return;
+          }
           const definitive = (expected === 'thread_ledger.thread.append.v1' && code === 'thread_public_append_stale_lead')
             || (expected === 'thread_ledger.thread.append.v2' && isRecordRefusal(code)
               && (message.thread_id === undefined || message.thread_id === pending.threadRecordId));
@@ -5847,7 +5855,7 @@ function sendCommandOnSocket<T>(
 async function threadLedgerRpc(payload: Record<string, unknown>, id: string): Promise<unknown> {
   const type = payload.type;
   if (typeof id !== 'string' || !id.trim() || (payload.request_id !== undefined && payload.request_id !== id)) throw new Error('Invalid thread request ID');
-  if (type !== 'thread_ledger.thread.list' && type !== 'thread_ledger.thread.show' && type !== 'thread_ledger.timeline' && type !== 'thread_ledger.thread.append.v1' && type !== 'thread_ledger.thread.append.status'
+  if (type !== 'thread_ledger.thread.spawn' && type !== 'thread_ledger.thread.list' && type !== 'thread_ledger.thread.show' && type !== 'thread_ledger.timeline' && type !== 'thread_ledger.thread.append.v1' && type !== 'thread_ledger.thread.append.status'
       && type !== 'thread_ledger.assistant.home.resolve' && type !== 'thread_ledger.assistant.home.history'
       && type !== 'thread_ledger.thread.start.v2' && type !== 'thread_ledger.thread.start.status.v2'
       && type !== 'thread_ledger.thread.append.v2' && type !== 'thread_ledger.thread.append.status.v2' && type !== 'thread_ledger.thread.pending.v2') throw new Error('Invalid thread request');
@@ -5859,6 +5867,23 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string): Pr
   if (!now.ready || now.scopeGeneration !== snapshot.scopeGeneration || now.socketGeneration !== snapshot.socketGeneration || now.serverIdentity !== snapshot.serverIdentity || now.credentialId !== snapshot.credentialId) throw new Error('Thread authorization changed');
   return result;
 }
+/** The same picker intent key recovers the same ready thread. No first message is sent. */
+export async function spawnChatThread(choice: Parameters<typeof spawnPentacleSessionV2>[0]): Promise<{ id: string; chat: ThreadLead }> {
+  const id = choice.idempotencyKey;
+  if (!id) throw new Error('Missing launch identity');
+  const result = await threadLedgerRpc({
+    type: 'thread_ledger.thread.spawn', host: choice.host, provider: choice.provider, model: choice.model,
+    effort: choice.effort, catalog_version: choice.catalogVersion, resolution_source: choice.resolutionSource,
+    ...(choice.account && { account: choice.account }),
+  }, id) as { thread_id?: string; chat?: { stream_id?: string; generation?: string } };
+  const { thread_id, chat } = result ?? {};
+  if (typeof thread_id !== 'string' || !thread_id || typeof chat?.stream_id !== 'string'
+    || !chat.stream_id.startsWith(choice.host + ':') || typeof chat.generation !== 'string' || !chat.generation) {
+    throw new Error('Could not confirm the new thread. Retry to check the same launch.');
+  }
+  return { id: thread_id, chat: { stream_id: chat.stream_id, generation: chat.generation } };
+}
+
 /** Read access never grants append authority. */
 export function readThreadLedger(payload: Record<string, unknown>, id: string): Promise<unknown> {
   if (payload.type !== 'thread_ledger.thread.list' && payload.type !== 'thread_ledger.thread.show'
