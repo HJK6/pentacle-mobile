@@ -15,8 +15,8 @@ import Bevel from '../../src/components/Bevel';
 import { ThreadOpeningComposer } from '../../src/components/threads/ThreadOpeningComposer';
 import { decodeThreadList, hasThreadAppendTarget, threadListRequest, threadShowRequest, threadTimelineRequest, type ThreadOverview, type ThreadShow } from '../../src/services/threadLedger';
 import { threadOverviewViews } from '../../src/services/threadViewModels';
-import { mergeRemoteTurns, threadIntentDetail, threadIntentStatus, type RemoteTurn } from '../../src/services/threadTurnPresentation';
-import { bindThreadOpening, createThreadSendBinding, readThreadLedger, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../src/services/pentacleStream';
+import { mergeRemoteTurns, threadTurnAccepted, threadIntentDetail, threadIntentStatus, type RemoteTurn } from '../../src/services/threadTurnPresentation';
+import { createThreadSendBinding, readThreadLedger, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../src/services/pentacleStream';
 import type { ThreadIntentEntry, ThreadOutboxIntent } from '../../src/services/outboxStore';
 import type { ThreadReadStatus } from '../../src/services/threadSendCoordinator';
 
@@ -426,11 +426,13 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const active = useMemo(() => new Set(activeIntents(intents)), [intents]);
   const threadTitle = overviews.find((item) => item.thread_id === selected)?.title ?? 'Thread';
   if (!focused || !transport.ready || appliedStamp.current !== stamp) return <View style={{ flex: 1 }} />;
+  const recoverable = intents.filter(entry => active.has(entry) && !threadTurnAccepted(entry));
   const counts = new Map<string, number>();
-  for (const entry of intents) { const prefix = entry.intent.input.trim().replace(/\s+/g, ' ').slice(0, 64); counts.set(prefix, (counts.get(prefix) ?? 0) + 1); }
-  const recovery = turns.map((entry) => {
-    const prefix = entry.kind === 'remote' ? '' : entry.intent.input.trim().replace(/\s+/g, ' ').slice(0, 64);
-    const excerpt = entry.kind === 'remote' ? '' : !prefix && entry.intent.attachments?.length ? 'Photo'
+  for (const entry of recoverable) { const prefix = entry.intent.input.trim().replace(/\s+/g, ' ').slice(0, 64); counts.set(prefix, (counts.get(prefix) ?? 0) + 1); }
+  // The transcript owns accepted messages. Only unresolved sends need recovery controls.
+  const recovery = recoverable.map((entry) => {
+    const prefix = entry.intent.input.trim().replace(/\s+/g, ' ').slice(0, 64);
+    const excerpt = !prefix && entry.intent.attachments?.length ? 'Photo'
       : (counts.get(prefix) ?? 0) > 1 ? entry.intent.input : prefix;
     const restored = draftResumeIds.current[selected ?? ''] === entry.intent.requestId;
     const legacyDraft = restored && entry.kind === 'thread_intent' && entry.intent.protocol !== 'composite_v2';
@@ -438,10 +440,8 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
     const detail = legacyDraft ? 'Unsent' : threadIntentDetail(entry, threadTitle);
     const description = <View style={styles.recoveryText}>
       <Text accessibilityRole="text" style={[styles.recoveryTitle, { color: palette.text }]}>{title}</Text>
-      {detail || (turns.length > 1 && excerpt) ? <Text style={[styles.recoveryDetail, { color: palette.dim }]}>{[detail, turns.length > 1 ? excerpt : ''].filter(Boolean).join(' · ')}</Text> : null}
+      {detail || (recoverable.length > 1 && excerpt) ? <Text style={[styles.recoveryDetail, { color: palette.dim }]}>{[detail, recoverable.length > 1 ? excerpt : ''].filter(Boolean).join(' · ')}</Text> : null}
     </View>;
-    if (entry.kind === 'remote') return <View key={entry.intent.requestId} style={[styles.recovery, { borderColor: palette.line }]}>{description}</View>;
-    if (!active.has(entry)) return null;
     const record = entry.intent.protocol === 'composite_v2';
     const canResume = resumable(entry) && !restored && (!record || !!entry.refusalCode);
     const canCheck = record ? !!entry.transportStarted && !entry.refusalCode && !entry.state && showRef.current?.show.pending_protocol === 'composite_v2'
@@ -454,37 +454,14 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       {canRetry ? <Pressable accessibilityRole="button" accessibilityLabel={`Retry message “${excerpt}”`} accessibilityState={{ disabled: !targetMatches(entry) }} disabled={!targetMatches(entry)} onPress={() => retry(entry)} style={{ opacity: targetMatches(entry) ? 1 : 0.45 }}><Bevel cut={6} fill={palette.green} stroke={palette.green} contentStyle={styles.recoveryButton}><Text style={[styles.recoveryButtonText, { color: palette.ink }]}>Retry</Text></Bevel></Pressable> : null}
     </View>;
   });
-  if (recordEnabled && selected && drafts[selected]?.trim() && !resumedId && !submittedRevision) {
-    recovery.push(<Text key="draft" style={[styles.recoveryDetail, { color: palette.dim }]}>Draft</Text>);
-  }
   function renderLinks(navigate: (id: string | null) => void) {
     if (!selected || !binding?.isCurrent()) return null;
     const source = showRef.current?.show.linked_from;
-    const canLink = !closed && recordEnabled && opening?.stamp === stamp && opening.enabled;
-    const canOpen = typeof source === 'string' && source !== selected && overviews.some(row => row.thread_id === source);
-    if (!canLink && !canOpen) return null;
-    const link = async () => {
-      try {
-        const service = await bindThreadOpening(true);
-        if (!binding.isCurrent() || bindingRef.current !== binding) return;
-        const draft = await service.load();
-        if (draft.resumedMedia && draft.linked_from !== selected) throw new Error('First message changed');
-        if (!binding.isCurrent() || bindingRef.current !== binding) return;
-        await service.setSource(selected);
-        if (binding.isCurrent() && bindingRef.current === binding) navigate(null);
-      } catch {
-        if (bindingRef.current === binding) setError('Check the new thread draft before linking.');
-      }
-    };
-    const button = (label: string, press: () => void) =>
-      <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={busy} onPress={press}
-        style={{ minHeight: 44, justifyContent: 'center' }}>
-        <Text style={{ color: palette.green }}>{label}</Text>
-      </Pressable>;
-    return <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 16 }}>
-      {canOpen ? button('Open source', () => navigate(source)) : null}
-      {canLink ? button('New linked thread', link) : null}
-    </View>;
+    if (typeof source !== 'string' || source === selected || !overviews.some(row => row.thread_id === source)) return null;
+    return <Pressable accessibilityRole="button" accessibilityLabel="Open source" disabled={busy}
+      onPress={() => navigate(source)} style={{ minHeight: 44, justifyContent: 'center' }}>
+      <Text style={{ color: palette.green }}>Open source</Text>
+    </Pressable>;
   }
   if (selected && closed && binding?.isCurrent()) {
     const option = (label: string, decision: ClosedDecision) => {

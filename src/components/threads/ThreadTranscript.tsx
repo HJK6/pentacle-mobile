@@ -8,11 +8,11 @@ import { createImageGallery, type ImageGallery } from '../../services/imageGalle
 import { LoadEarlierButton } from '../LoadEarlierButton';
 import * as Clipboard from 'expo-clipboard';
 import type { PentacleTranscriptItem } from 'pentacle-chat-core';
-import { ChatSurface, ChatMessageRow, useChatScroll, transcriptSelectionRows, answerClock, type HostChrome } from '../../../app/pentacle/session/[streamId]';
+import { ChatSurface, ChatMessageRow, WorkingIndicatorRow, useChatScroll, transcriptSelectionRows, answerClock, type HostChrome } from '../../../app/pentacle/session/[streamId]';
 import { useTranscriptExtendedSelection } from '../../hooks/useTranscriptExtendedSelection';
 import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline } from '../../services/threadLedger';
 import type { ThreadMessageView } from './ThreadBrowser';
-import type { ThreadTurn } from '../../services/threadTurnPresentation';
+import { threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 
 type ThreadRow = PentacleTranscriptItem & {
   threadSourcePointer?: Readonly<Record<string, unknown>>;
@@ -72,6 +72,7 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
     }));
     return [...timeline, ...local];
   }, [messages, pages, intents, readOnly]);
+  const working = readOnly ? 0 : intents.filter(threadTurnWorking).length;
   const scroll = useChatScroll();
   const timeZone = useChatTimeZone();
   const rows = useMemo<ThreadRow[]>(() => {
@@ -142,7 +143,9 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
         }, media),
         onError: (message) => Alert.alert(message),
       }}
-    />
+    >
+      {working > 0 ? <WorkingIndicatorRow chrome={chrome} pendingCount={working} /> : null}
+    </ChatSurface>
     {visibleGallery ? <ImageViewerModal gallery={gallery} onClose={() => setGallery(null)} /> : null}
   </>);
 }

@@ -44,8 +44,10 @@ jest.mock('../app/pentacle/session/[streamId]', () => {
   };
   return { ComposerBar, answerClock: () => '', useChatScroll: () => ({ jumpToLatest: () => {} }), transcriptSelectionRows: () => [],
     ChatMessageRow: ({ item }: any) => React.createElement(Text, null, item.text),
-    ChatSurface: ({ transcriptData, renderTranscriptItem, renderTranscriptFooter, bottomContent, composer, chrome }: any) =>
-      React.createElement(View, null, bottomContent, transcriptData.map((item: any, index: number) => React.createElement(React.Fragment, { key: item.id }, renderTranscriptItem({ item, index }))), renderTranscriptFooter,
+    WorkingIndicatorRow: ({pendingCount}: any) => React.createElement(Text,
+      {accessibilityLabel: `Working on ${pendingCount} messages`}, 'Working'),
+    ChatSurface: ({ children, transcriptData, renderTranscriptItem, renderTranscriptFooter, bottomContent, composer, chrome }: any) =>
+      React.createElement(View, null, children, bottomContent, transcriptData.map((item: any, index: number) => React.createElement(React.Fragment, { key: item.id }, renderTranscriptItem({ item, index }))), renderTranscriptFooter,
         React.createElement(ComposerBar, { ...composer, chrome })) };
 });
 jest.mock('../src/components/MessageSelectableText', () => ({ TranscriptSelectionHost: ({ children }: { children: React.ReactNode }) => children }));
@@ -335,7 +337,7 @@ test('mounted composer saves without a lead through the opted-in socket and keep
   const [entry] = mockStore.snapshot().threadIntents;
   expect(entry.intent.input).toBe(input);
   expect(frames(append)).toEqual([{ type: append, request_id: entry.intent.requestId, thread_id, input }]);
-  expect(screen.getByText('Sent')).toBeTruthy();
+  expect(screen.queryByText('Sent')).toBeNull();
   expect(composer().props.value).toBe('');
 });
 
@@ -345,8 +347,8 @@ test('a second device without outbox data sees pending work beyond the first pag
   await open();
   await waitFor(() => expect(frames(pending)).toHaveLength(2));
   expect(frames(pending)[1]).toMatchObject({ thread_id, after_key: 4 });
-  expect(screen.getAllByText('Working')).toHaveLength(2);
-  expect(screen.getAllByText('Sent')).toHaveLength(2);
+  expect(screen.getByLabelText('Working on 2 messages')).toBeTruthy();
+  expect(screen.queryAllByText('Sent')).toHaveLength(0);
   expect(mockStore.snapshot().threadIntents).toHaveLength(0);
 });
 
@@ -442,16 +444,16 @@ test.each(['answered', 'dropped'])('the %s status wins over a late save and an o
   const { request_id } = frames(append)[0];
   lookup = { state, dispatch_id: 'route' };
   fireEvent.press(screen.getByLabelText(/Check delivery status for message/));
-  await waitFor(() => expect(screen.getByText('Sent')).toBeTruthy());
+  await waitFor(() => expect(mockStore.snapshot().threadIntents[0].state).toBe(state));
   await act(async () => { socket.message({ type: append + '.ok', thread_id, request_id, state: 'saved', dispatch_id: 'route' }); });
   page = () => ({ pending: [{ thread_id, request_id, state: 'saved', dispatch_id: 'route' }], next_key: null });
   await refresh();
   expect(mockStore.snapshot().threadIntents[0].state).toBe(state);
   expect(screen.queryByText('Working')).toBeNull();
-  expect(screen.getAllByText('Sent')).toHaveLength(1);
+  expect(screen.queryAllByText('Sent')).toHaveLength(0);
   expect(screen.queryByText('Retry')).toBeNull();
   await restart();
-  expect(screen.getByText('Sent')).toBeTruthy();
+  expect(screen.queryByText('Sent')).toBeNull();
   expect(screen.queryByText('Working')).toBeNull();
   expect(frames(append)).toHaveLength(0);
 });
@@ -481,7 +483,9 @@ test('a closed refusal racing a newer draft preserves both originals on restart 
   const { request_id } = frames(append)[0];
   fireEvent.changeText(composer(), 'Newer draft');
   await act(async () => { socket.message({ type: append + '.error', request_id, error_code: 'thread_transition_invalid' }); });
-  await waitFor(() => expect(screen.getAllByText('Draft')).toHaveLength(2));
+  await waitFor(() => expect(screen.getAllByText('Draft')).toHaveLength(1));
+  expect(screen.getByText('Original\n  kept', {exact:false})).toBeTruthy();
+  expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Newer draft');
   expect(composer().props.value).toBe('Newer draft');
   show = { ...capable, append_protocol: undefined, state: 'finished' };
   await restart();
@@ -567,14 +571,14 @@ test('a complete pending scan confirms a lost receipt and history renders the or
   await restart();
   await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
   expect(screen.getAllByText('From this device')).toHaveLength(1);
-  expect(screen.getByText('Sent')).toBeTruthy();
+  expect(screen.queryByText('Sent')).toBeNull();
   expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ state: 'saved', dispatchId: 'confirmed' });
   expect(frames(append)).toHaveLength(0);
   page = () => ({ pending: [], next_key: null });
   lookup = { state: 'answered', dispatch_id: 'confirmed' };
   await refresh();
   await waitFor(() => expect(screen.queryByText('Working')).toBeNull());
-  expect(screen.getByText('Sent')).toBeTruthy();
+  expect(screen.queryByText('Sent')).toBeNull();
 });
 
 test('replacing a history cursor keeps the draft and shows a pending message once', async () => {
@@ -618,21 +622,21 @@ test('a bounded cold scan continues across refreshes, rejects corrupt pages and 
   const item = (key: number) => ({ thread_id, request_id: 'r-' + key, dispatch_id: 'd-' + key, state: 'saved' });
   page = (after = 0) => ({ pending: [item(after)], next_key: after === 4 ? null : after + 1 });
   await open();
-  await waitFor(() => expect(screen.getAllByText('Working')).toHaveLength(4));
+  await waitFor(() => expect(screen.getByLabelText('Working on 4 messages')).toBeTruthy());
   expect(frames(pending)).toHaveLength(4);
   await refresh();
   expect(frames(pending)[4]).toMatchObject({ after_key: 4 });
-  expect(screen.getAllByText('Working')).toHaveLength(5);
+  expect(screen.getByLabelText('Working on 5 messages')).toBeTruthy();
   page = (after) => ({ pending: [item(0)], next_key: after ? null : 2 });
   await refresh();
-  expect(screen.getAllByText('Working')).toHaveLength(5);
+  expect(screen.getByLabelText('Working on 5 messages')).toBeTruthy();
   page = () => ({ pending: [], next_key: null });
   await refresh();
   expect(screen.queryByText('Working')).toBeNull();
   page = () => ({ pending: [item(0)], next_key: null });
   await refresh();
   expect(screen.queryByText('Working')).toBeNull();
-  expect(screen.getAllByText('Sent')).toHaveLength(5);
+  expect(screen.queryAllByText('Sent')).toHaveLength(0);
 });
 
 test('a prepared V1 receipt stays on the legacy status route after enabling V2', async () => {
@@ -695,7 +699,7 @@ test('a saved dispatch cannot be reset to unknown or replaced by an unrelated di
   lookup = { state: 'dropped', dispatch_id: 'route' };
   await refresh();
   expect(screen.queryByText('Working')).toBeNull();
-  expect(screen.getByText('Sent')).toBeTruthy();
+  expect(screen.queryByText('Sent')).toBeNull();
   expect(screen.queryByText('Retry')).toBeNull();
   expect(frames(append)).toHaveLength(1);
 });
@@ -764,20 +768,20 @@ test('rapid independent sends keep their own receipt and match a cold second-dev
   page = () => ({ pending: [{ thread_id, request_id: first.request_id, dispatch_id: 'first', state: 'saved' }], next_key: null });
   await restart('123e4567-e89b-12d3-a456-426614174004');
   expect(screen.getAllByText('First')).toHaveLength(1);
-  expect(screen.getByText('Sent')).toBeTruthy();
+  expect(screen.queryByText('Sent')).toBeNull();
   expect(screen.getByText('Working')).toBeTruthy();
   expect(mockStore.snapshot().threadIntents).toHaveLength(0);
   expect(frames(append)).toHaveLength(0);
 });
 
-test('a local V2 draft is labeled and remains editable after restart without starting an append', async () => {
+test('a local V2 draft stays in the editor and remains editable after restart without starting an append', async () => {
   await open();
   fireEvent.changeText(composer(), 'Still drafting');
   await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Still drafting'));
-  expect(screen.getByText('Draft')).toBeTruthy();
+  expect(screen.queryByText('Draft')).toBeNull();
   expect(frames(append)).toHaveLength(0);
   await restart();
-  expect(screen.getByText('Draft')).toBeTruthy();
+  expect(screen.queryByText('Draft')).toBeNull();
   expect(composer().props.value).toBe('Still drafting');
   expect(frames(append)).toHaveLength(0);
   fireEvent.press(screen.getByLabelText('Send message'));
@@ -807,7 +811,7 @@ test('Deferred without a lead sends once, stays Working while Active and returns
   page = () => ({ pending: [], next_key: null });
   await refresh();
   expect(screen.queryByText('Working')).toBeNull();
-  expect(screen.getByText('Sent')).toBeTruthy();
+  expect(screen.queryByText('Sent')).toBeNull();
   expect(mockStore.snapshot().threadIntents).toEqual([expect.objectContaining({ state: 'answered', intent: entry.intent })]);
   expect(frames('thread_ledger.thread.show')).toHaveLength(3);
   expect(frames(status).map((frame) => frame.original_request_id)).toEqual([request_id, request_id]);
@@ -940,11 +944,19 @@ test('identical opening retyping survives a delayed refusal and restart', async 
   expect(frames(start)).toHaveLength(0);
 });
 
+// Keep recovery coverage for drafts previously linked by a client.
+async function restoreLinkedOpening() {
+  expect(screen.queryByLabelText('New linked thread')).toBeNull();
+  const service = await stream.bindThreadOpening(true);
+  await service.setSource(thread_id);
+  await back();
+}
+
 test('a linked opening names its source and recovers the original request after restart', async () => {
   list = { ...wire.list, start_protocol: 'composite_v2' };
   await open();
   fireEvent.changeText(composer(), 'Keep the source draft');
-  fireEvent.press(await screen.findByLabelText('New linked thread'));
+  await restoreLinkedOpening();
   await screen.findByLabelText('Remove link');
   fireEvent.changeText(await screen.findByLabelText('First message'), 'Linked work');
   fireEvent.press(screen.getByLabelText('Send first message'));
@@ -983,7 +995,7 @@ test('a source outside the current list is never offered', async () => {
 test('removing a link keeps the first message and sends it without a source', async () => {
   list = { ...wire.list, start_protocol: 'composite_v2' };
   await open();
-  fireEvent.press(await screen.findByLabelText('New linked thread'));
+  await restoreLinkedOpening();
   await screen.findByText('Linked to Existing');
   fireEvent.changeText(await screen.findByLabelText('First message'), 'Separate work');
   fireEvent.press(screen.getByLabelText('Remove link'));
@@ -1000,8 +1012,10 @@ test('linking cannot silently claim a different opening draft', async () => {
   fireEvent.press(await screen.findByLabelText('New thread'));
   fireEvent.changeText(await screen.findByLabelText('First message'), 'Leave this alone');
   fireEvent.press(screen.getByText('Existing'));
-  fireEvent.press(await screen.findByLabelText('New linked thread'));
-  await screen.findByText('Check the new thread draft before linking.');
+  await screen.findByLabelText('Back to threads');
+  expect(screen.queryByLabelText('New linked thread')).toBeNull();
+  const service = await stream.bindThreadOpening(true);
+  await expect(service.setSource(thread_id)).rejects.toThrow('First message changed');
   await back();
   expect((await screen.findByLabelText('First message')).props.value).toBe('Leave this alone');
   expect(screen.queryByLabelText('Remove link')).toBeNull();
@@ -1036,6 +1050,38 @@ describe('thread media on the shared composer', () => {
     await stagePhoto();
     fireEvent.press(screen.getByTestId('composer-send-button'));
   }
+  test('the open chat has no linked opening action', async () => {
+    await editor(false);
+    expect(screen.queryByLabelText('New linked thread')).toBeNull();
+  });
+
+  test('two accepted inputs stay in the transcript without a Sent list', async () => {
+    await editor(false);
+    for (const text of ['First message', 'Second message']) {
+      fireEvent.changeText(screen.getByTestId('composer-input'), text);
+      fireEvent.press(screen.getByTestId('composer-send-button'));
+      await waitFor(() => expect(mockStore.snapshot().threadIntents.at(-1)).toMatchObject({state:'saved', intent:{input:text}}));
+    }
+    expect(frames(append)).toHaveLength(2);
+    expect(screen.queryAllByText('Sent')).toHaveLength(0);
+    expect(screen.getAllByText('First message')).toHaveLength(1);
+    expect(screen.getAllByText('Second message')).toHaveLength(1);
+  });
+
+  test.each([false,true])('recording uses the anchored chat bar in the composer slot (opening %s)', async first => {
+    await editor(first, 'composer-mic-button');
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    await screen.findByTestId('voice-record-ring-0');
+    expect(screen.getByTestId('global-voice-bar').props.accessibilityLabel).toBe('Voice recording in chat');
+    expect(screen.getByTestId('composer-draft-layout', {includeHiddenElements:true}).props.pointerEvents).toBe('none');
+    expect(screen.queryByTestId('composer-input')).toBeNull();
+    expect(screen.getByLabelText('Stop and send')).toBeTruthy();
+    fireEvent.press(screen.getByLabelText('Discard recording'));
+    await screen.findByTestId('composer-input');
+    expect(screen.queryByTestId('global-voice-bar')).toBeNull();
+    expect(frames(first ? start : append)).toHaveLength(0);
+  });
+
   test.each([false,true])('photo-only submission saves the image on the original request (opening %s)', async first => {
     await editor(first);
     await photo();
@@ -1047,7 +1093,7 @@ describe('thread media on the shared composer', () => {
   test.each([false,true])('voice submission saves the transcript and duration (opening %s)', async first => {
     await editor(first, 'composer-mic-button');
     fireEvent.press(screen.getByTestId('composer-mic-button'));
-    fireEvent.press(await screen.findByLabelText('Send voice message'));
+    fireEvent.press(await screen.findByLabelText('Stop and send'));
     const type = first ? start : append;
     await waitFor(() => expect(frames(type)).toHaveLength(1));
     expect(frames(type)[0]).toMatchObject({input:'Voice note',voice:{duration_s:2.5},request_id:expect.any(String)});
@@ -1158,7 +1204,7 @@ describe('thread media on the shared composer', () => {
   test('a resumed voice opening submits the same take once and retires the draft', async () => {
     await editor(true);
     fireEvent.press(screen.getByTestId('composer-mic-button'));
-    fireEvent.press(await screen.findByLabelText('Send voice message'));
+    fireEvent.press(await screen.findByLabelText('Stop and send'));
     await waitFor(() => expect(frames(start)).toHaveLength(1));
     await act(async () => {
       socket.message({type: start + '.error', request_id: frames(start)[0].request_id, error_code: 'thread_media_invalid'});
@@ -1182,8 +1228,11 @@ describe('thread media on the shared composer', () => {
     fireEvent.press(await screen.findByLabelText('Resume'));
     await screen.findByLabelText('Remove saved photo');
     fireEvent.press(screen.getByLabelText('Open Existing'));
-    fireEvent.press(await screen.findByLabelText('New linked thread'));
-    await screen.findByText('Check the new thread draft before linking.');
+    await screen.findByLabelText('Back to threads');
+    expect(screen.queryByLabelText('New linked thread')).toBeNull();
+    await back();
+    await screen.findByLabelText('Remove saved photo');
+    expect(screen.queryByLabelText('Remove link')).toBeNull();
     expect(frames(start)).toHaveLength(1);
   });
 
@@ -1208,7 +1257,7 @@ describe('thread media on the shared composer', () => {
     mockStopVoice.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     await editor(first);
     fireEvent.press(screen.getByTestId('composer-mic-button'));
-    fireEvent.press(await screen.findByLabelText('Send voice message'));
+    fireEvent.press(await screen.findByLabelText('Stop and send'));
     await waitFor(() => expect(mockStopVoice).toHaveBeenCalledTimes(1));
     await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
     await act(async () => { welcome(); finish({text:'Previous account', duration_s:1}); });
@@ -1305,7 +1354,7 @@ describe('thread media on the shared composer', () => {
     await editor(true);
     await stagePhoto();
     fireEvent.press(await screen.findByLabelText('Open Existing'));
-    fireEvent.press(await screen.findByLabelText('New linked thread'));
+    await restoreLinkedOpening();
     const unlink = await screen.findByLabelText('Remove link');
     await screen.findByTestId('composer-input');
     expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();

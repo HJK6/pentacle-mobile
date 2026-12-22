@@ -25,7 +25,6 @@ export default function GlobalVoiceBar({ anchored = false, docked = false, surfa
   const value = useVoicePresentation();
   const { recording, take, receipt } = value;
   const insets = useSafeAreaInsets(); const dimensions = useWindowDimensions(); const router = useRouter();
-  const [width, setWidth] = useState(Math.max(1, dimensions.width - 84));
   const id = recording?.recordingId ?? take?.recordingId ?? receipt?.recordingId ?? '';
   const defaultBottom = (value.host?.priority ?? 0) > 0 ? 24 : 64 + Math.max(insets.bottom, 22);
   const keyboardBottom = anchored ? 0 : voiceKeyboardBottom(value.keyboardFrame, dimensions.height);
@@ -51,7 +50,6 @@ export default function GlobalVoiceBar({ anchored = false, docked = false, surfa
   const canDiscard = !!recording || take?.status === 'unsent';
   const discard = () => take ? discardRetainedVoiceTake(take) : run(() => discardVoiceTake(id));
   const tone = interrupted || failed ? Tokens.palette.amber : Tokens.palette.green;
-  const fieldBorder = { borderColor: `${tone}66` };
   const originLabel = recording?.originLabel || take?.draft?.originLabel || receipt?.originLabel || '';
   const stateLabel = recording
     ? recording.error || (recording.status === 'starting' ? 'STARTING…' : recording.status === 'stopping' ? 'SAVING…' : interrupted ? `INTERRUPTED · ${formatDuration(recording.durationS)} KEPT` : `UNSENT · ${formatDuration(recording.durationS)} KEPT`)
@@ -59,27 +57,54 @@ export default function GlobalVoiceBar({ anchored = false, docked = false, surfa
   const busy = !!recording && ['starting','stopping'].includes(recording.status);
   const sending = !recording && !!take && !failed && take.status !== 'unsent';
   const open = (streamId: string) => { if (onReturn) onReturn(streamId); else performChatOpenNavigation(streamId, router as unknown as Parameters<typeof performChatOpenNavigation>[1]); };
-  const content = isRecording ? <RecordingStrip displayLevels={recording.displayLevels} sampleCount={recording.levels.length} durationS={recording.durationS} onDiscard={() => {}} showDiscard={false}
-    destinationLabel={recording.streamId !== ASSISTANT_STREAM_ID ? originLabel : undefined} testID="voice-recording-strip" />
-    : <View style={styles.status}>{receipt && !target ? <VoiceCheckGlyph /> : sending ? <SendingIndicator /> : busy ? <VoiceSpinner size={12} color={tone} /> : null}<View style={styles.stateCopy}>{interrupted ? <Text numberOfLines={1} style={styles.origin}>{originLabel}</Text> : null}<Text numberOfLines={1} style={[styles.state, { color: tone }]}>{stateLabel}</Text></View></View>;
+  const status = <View style={styles.status}>{receipt && !target ? <VoiceCheckGlyph /> : sending ? <SendingIndicator /> : busy ? <VoiceSpinner size={12} color={tone} /> : null}<View style={styles.stateCopy}>{interrupted ? <Text numberOfLines={1} style={styles.origin}>{originLabel}</Text> : null}<Text numberOfLines={1} style={[styles.state, { color: tone }]}>{stateLabel}</Text></View></View>;
+  const action = failed && take ? <Pressable accessibilityRole="button" accessibilityLabel="Go to chat" testID="voice-go-to-chat"
+        onPress={() => { clearVoiceFailureNotice(take.recordingId); open(take.streamId); }} style={styles.view}><Text style={styles.viewText}>Go to chat</Text></Pressable>
+        : (interrupted || !recording && (take || receipt)) ? <Pressable accessibilityRole="button" accessibilityState={{ disabled: false }} accessibilityLabel={interrupted ? 'Return to original chat' : receipt ? 'View sent recording' : 'View voice message'} onPress={() => { if (receipt) clearVoiceReceipt(receipt.recordingId); open((recording ?? take ?? receipt)!.streamId); }} style={styles.view}><Text style={styles.viewText}>View</Text></Pressable> : null;
+  const resume = interrupted ? <VoiceControlButton label="Resume recording" disabled={recording.pauseReason === 'origin'} onPress={() => run(() => voiceRecorder.resume())}>Resume</VoiceControlButton> : null;
+  return <VoiceBar anchored={anchored} docked={docked} bottom={base + dy} pan={pan}
+    tone={tone} status={status} action={action} resume={resume}
+    waveform={isRecording ? {displayLevels: recording.displayLevels, sampleCount: recording.levels.length,
+      durationS: recording.durationS, destinationLabel: recording.streamId !== ASSISTANT_STREAM_ID ? originLabel : undefined} : undefined}
+    onDiscard={canDiscard ? discard : undefined} onSend={canSend ? () => run(() => sendVoiceTake(id)) : undefined} />;
+}
+
+/** The capture owner supplies actions. The same bar occupies both chat composer slots. */
+export function VoiceBar({ anchored, docked, bottom, pan, tone = Tokens.palette.green, waveform,
+  status, action, resume, onDiscard, onSend }: {
+  anchored: boolean;
+  docked?: boolean;
+  bottom?: number;
+  pan?: ReturnType<typeof PanResponder.create>;
+  tone?: string;
+  waveform?: Pick<React.ComponentProps<typeof RecordingStrip>, 'displayLevels' | 'sampleCount' | 'durationS' | 'destinationLabel'>;
+  status?: React.ReactNode;
+  action?: React.ReactNode;
+  resume?: React.ReactNode;
+  onDiscard?: () => void;
+  onSend?: () => void;
+}) {
+  const dimensions = useWindowDimensions();
+  const [width, setWidth] = useState(Math.max(1, dimensions.width - 84));
+  const fieldBorder = { borderColor: `${tone}66` };
+  const content = waveform ? <RecordingStrip {...waveform} onDiscard={onDiscard ?? (() => {})}
+    showDiscard={false} testID="voice-recording-strip" /> : status;
   return <View pointerEvents="box-none" testID="global-voice-bar" accessibilityLabel={anchored ? 'Voice recording in chat' : 'Floating voice recording'}
-    style={[styles.bar, anchored ? styles.anchored : { position: 'absolute', left: 16, right: 16, bottom: base + dy }, docked && styles.docked]}>
+    style={[styles.bar, anchored ? styles.anchored : { position: 'absolute', left: 16, right: 16, bottom }, docked && styles.docked]}>
     <View testID={anchored && !docked ? 'composer-capsule' : 'global-voice-field'} style={[styles.field, fieldBorder]} onLayout={event => setWidth(Math.max(1, event.nativeEvent.layout.width))}>
       <Svg pointerEvents="none" width={width} height={44} style={StyleSheet.absoluteFill}>
         <Path d={`M.5 .5H${width - 10}L${width - .5} 10V43.5H10L.5 34Z`} fill={Tokens.palette.voiceBarFill} />
         <Path d={`M.5 .5H${width - 10}L${width - .5} 10V43.5H10L.5 34Z`} fill={`${tone}12`} stroke={fieldBorder.borderColor} strokeWidth={1} />
       </Svg>
-      {canDiscard ? <Pressable accessibilityRole="button" accessibilityState={{ disabled: false }} accessibilityLabel="Discard recording" testID="voice-recording-strip-discard" onPress={discard} style={styles.discard}><DiscardGlyph /></Pressable> : null}
-      <View {...(!anchored ? pan.panHandlers : {})} testID={!anchored ? 'voice-bar-drag-region' : undefined} style={styles.drag}>{content}</View>
-      {failed && take ? <Pressable accessibilityRole="button" accessibilityLabel="Go to chat" testID="voice-go-to-chat"
-        onPress={() => { clearVoiceFailureNotice(take.recordingId); open(take.streamId); }} style={styles.view}><Text style={styles.viewText}>Go to chat</Text></Pressable>
-        : (interrupted || !recording && (take || receipt)) ? <Pressable accessibilityRole="button" accessibilityState={{ disabled: false }} accessibilityLabel={interrupted ? 'Return to original chat' : receipt ? 'View sent recording' : 'View voice message'} onPress={() => { if (receipt) clearVoiceReceipt(receipt.recordingId); open((recording ?? take ?? receipt)!.streamId); }} style={styles.view}><Text style={styles.viewText}>View</Text></Pressable> : null}
+      {onDiscard ? <Pressable accessibilityRole="button" accessibilityState={{ disabled: false }} accessibilityLabel="Discard recording" testID="voice-recording-strip-discard" onPress={onDiscard} style={styles.discard}><DiscardGlyph /></Pressable> : null}
+      <View {...(!anchored ? pan?.panHandlers : {})} testID={!anchored ? 'voice-bar-drag-region' : undefined} style={styles.drag}>{content}</View>
+      {action}
     </View>
-    {interrupted ? <VoiceControlButton label="Resume recording" disabled={recording.pauseReason === 'origin'} onPress={() => run(() => voiceRecorder.resume())}>Resume</VoiceControlButton> : null}
-    {canSend ? <Pressable accessibilityRole="button" accessibilityState={{ disabled: false }} accessibilityLabel={isRecording ? 'Stop and send' : 'Send recording'}
-      testID={anchored && !docked ? 'composer-mic-button' : 'global-voice-send'} onPress={() => run(() => sendVoiceTake(id))}
+    {resume}
+    {onSend ? <Pressable accessibilityRole="button" accessibilityState={{ disabled: false }} accessibilityLabel={waveform ? 'Stop and send' : 'Send recording'}
+      testID={anchored && !docked ? 'composer-mic-button' : 'global-voice-send'} onPress={onSend}
       style={[styles.circle, { borderColor: tone, backgroundColor: tone }]}>
-      {isRecording ? <VoiceRecordFace recording size={44} /> : <VoiceSendGlyph />}
+      {waveform ? <VoiceRecordFace recording size={44} /> : <VoiceSendGlyph />}
     </Pressable> : docked ? null : <View style={[styles.circle, { borderColor: `${Tokens.palette.green}55`, backgroundColor: `${Tokens.palette.green}14` }]}><MicGlyph color={Tokens.palette.green} /></View>}
   </View>;
 }
