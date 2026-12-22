@@ -5,8 +5,8 @@ import { Fonts } from '../../constants/Colors';
 import { useActiveTheme } from '../../constants/themes';
 import { useIsFocused } from '@react-navigation/native';
 import { ASSISTANT_STREAM_ID } from '../../src/services/assistantIdentity';
-import { canWriteThreadRecord, closedRevision, type ClosedDecision } from 'pentacle-chat-core';
-import { threadTargetMatches } from '../../src/services/threadSendProtocol';
+import { threadMedia, type ThreadMedia, canWriteThreadRecord, closedRevision, type ClosedDecision } from 'pentacle-chat-core';
+import { supportsThreadMedia, threadTargetMatches } from '../../src/services/threadSendProtocol';
 import { uuid } from 'expo-modules-core';
 import { ThreadFixtureBrowser, type FixtureThreadReader } from '../../src/components/threads/ThreadFixtureBrowser';
 import Bevel from '../../src/components/Bevel';
@@ -42,7 +42,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const inventoryCurrent = useThreadLaneInventoryCurrent();
   const [threadList, setThreadList] = useState<{ stamp: string; rows: readonly ThreadOverview[] } | null>(null);
   const overviews = threadList?.stamp === stamp ? threadList.rows : NO_OVERVIEWS;
-  const [opening, setOpening] = useState<{stamp: string; enabled: boolean} | null>(null);
+  const [opening, setOpening] = useState<{stamp: string; enabled: boolean; media: boolean} | null>(null);
   const [listVersion, setListVersion] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const [choices, setChoices] = useState(() => new Map<string, ClosedDecision>());
@@ -56,6 +56,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const bindingRef = useRef<Binding | null>(null);
   const [binding, setBinding] = useState<Binding | null>(null);
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
+  const [savedMedia, setSavedMedia] = useState<ThreadMedia>();
   const draftRevisions = useRef<Record<string, string>>({});
   // The send callback or a concurrent refresh can observe the same durable clear.
   // Only the matching thread, binding and revision can retire the mounted input.
@@ -85,12 +86,12 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
     setOpening(null);
     showRef.current = null; bindingRef.current = null; selectedRef.current = null; busyRef.current = false;
     pendingInput.current = null; draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1; appliedStamp.current = stamp;
-    setChoices(new Map()); setBinding(null); setSelected(null); setDrafts({}); setIntents([]); setRemote([]); setThreadList(null); setBusy(false); setError(''); setRetryProofs({});
+    setChoices(new Map()); setBinding(null); setSelected(null); setSavedMedia(undefined); setDrafts({}); setIntents([]); setRemote([]); setThreadList(null); setBusy(false); setError(''); setRetryProofs({});
     if (focused && transport.ready) void readThreadLedger(threadListRequest(), newId()).then((raw) => {
       if (!active) return;
       const result = decodeThreadList(raw);
       if (!result) throw new Error('Invalid thread list');
-      setOpening({ stamp, enabled: (raw as {start_protocol?: string}).start_protocol === 'composite_v2' });
+      setOpening({ stamp, media: supportsThreadMedia(raw), enabled: (raw as {start_protocol?: string}).start_protocol === 'composite_v2' });
       setThreadList({ stamp, rows: result.threads });
     }).catch(() => { if (active) setError('Threads unavailable'); });
     return () => { active = false; showRef.current = null; bindingRef.current = null; selectedRef.current = null; };
@@ -111,7 +112,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const select = useCallback((id: string | null) => {
     selectedRef.current = id; setSelected(id); showRef.current = null; bindingRef.current = null; busyRef.current = false;
     pendingInput.current = null; draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1;
-    setBusy(false); setBinding(null); setDrafts({}); setIntents([]); setRemote([]); setError(''); setRetryProofs({});
+    setBusy(false); setBinding(null); setDrafts({}); setSavedMedia(undefined); setIntents([]); setRemote([]); setError(''); setRetryProofs({});
   }, []);
   const updateIntents = useCallback((current: Binding, id: string) => {
     if (bindingRef.current !== current || !current.isCurrent() || selectedRef.current !== id) return;
@@ -146,6 +147,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       if (!current.isCurrent() || bindingRef.current !== current || selectedRef.current !== id) return;
       if (cleared && draftRevisions.current[id] === revision) {
         const updated = current.snapshot();
+        setSavedMedia(updated?.threadDraftMedia?.[id]);
         if (!updated?.threadDrafts[id]) retireInput(current, id, revision);
         draftRevisions.current[id] = updated?.threadDraftRevisions?.[id] ?? newId();
         setDrafts((old) => ({ ...old, [id]: updated?.threadDrafts[id] ?? '' }));
@@ -209,6 +211,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       if (!next.isCurrent() || bindingRef.current !== next || selectedRef.current !== id) return;
       if (revision) draftRevisions.current[id] = revision;
       if (state.threadDraftResumeIds?.[id]) draftResumeIds.current[id] = state.threadDraftResumeIds[id];
+      setSavedMedia(state.threadDraftMedia?.[id]);
       setDrafts({ [id]: text });
       setBinding(next);
       setIntents(state.threadIntents.filter((entry) => entry.intent.threadId === id));
@@ -219,14 +222,16 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       }
     });
   }, [reconcile]);
-  const edit = useCallback((id: string, text: string) => {
+  const edit = useCallback((id: string, text: string, images = savedMedia?.attachments) => {
     const current = bindingRef.current;
     if (!current?.isCurrent() || selectedRef.current !== id) return;
     pendingInput.current = null;
     const revision = newId(); draftRevisions.current[id] = revision; delete draftResumeIds.current[id];
     setDrafts((old) => ({ ...old, [id]: text }));
-    void current.setDraft(text, revision).then(() => { if (bindingRef.current === current) setError((prior) => prior === 'Draft could not be saved' ? '' : prior); }).catch(() => { if (bindingRef.current === current) setError('Draft could not be saved'); });
-  }, []);
+    const media = images?.length ? threadMedia({attachments: images}) : undefined;
+    setSavedMedia(media);
+    void current.setDraft(text, revision, media).then(() => { if (bindingRef.current === current) setError((prior) => prior === 'Draft could not be saved' ? '' : prior); }).catch(() => { if (bindingRef.current === current) setError('Draft could not be saved'); });
+  }, [savedMedia]);
   const failedSend = useCallback(async (current: Binding, intent: ThreadOutboxIntent, failure: unknown) => {
     if (bindingRef.current !== current || !current.isCurrent()) return;
     const id = intent.threadId, revision = intent.draftRevision;
@@ -241,32 +246,41 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
         if (restored && draftRevisions.current[id] === previous) {
           draftRevisions.current[id] = revision;
           draftResumeIds.current[id] = intent.requestId;
+          setSavedMedia(current.snapshot()?.threadDraftMedia?.[id]);
           setDrafts((old) => ({ ...old, [id]: intent.input }));
         }
       } else if (revision && draftRevisions.current[id] === revision && snapshot?.threadDraftRevisions[id] === `cleared-${revision}`) {
         // The intent was durable and consumed the draft, but the transport claim failed.
         retireInput(current, id, revision);
         draftRevisions.current[id] = snapshot.threadDraftRevisions[id];
+        setSavedMedia(undefined);
         setDrafts((old) => ({ ...old, [id]: '' }));
       }
     }
     const notSent = (failure as { definitive?: boolean })?.definitive || !entry || !entry.transportStarted || !!entry.refusalCode;
     setError(notSent ? 'Message was not sent' : 'Delivery unresolved');
   }, [retireInput]);
-  const send = useCallback((id: string, text: string, onConsumed?: () => void) => {
+  const send = useCallback((id: string, text: string, onConsumed?: () => void, media?: ThreadMedia) => {
     const current = bindingRef.current, target = showRef.current;
-    if (busyRef.current || !current?.isCurrent() || selectedRef.current !== id || !target || !text.trim()) return;
+    if (busyRef.current || !current?.isCurrent() || selectedRef.current !== id || !target || (!text.trim() && !media?.attachments?.length)) return;
     const closed = closedRevision(target.show, id);
     if (closed && choice?.expected_revision !== closed) return;
     const record = !!closed || canWriteThreadRecord(target.show, id, true);
     if (!record && !hasThreadAppendTarget(target.show, id, true)) return;
+    if (media && (!record || !supportsThreadMedia(target.show))) { setError('Thread media unavailable'); return; }
     const revision = draftRevisions.current[id] ?? newId(); draftRevisions.current[id] = revision;
     const resumedId = draftResumeIds.current[id];
-    const resumed = resumedId ? current.snapshot()?.threadIntents.find((entry) => entry.intent.requestId === resumedId && entry.intent.threadId === id && resumable(entry) && entry.intent.input === text) : undefined;
-    if (resumedId && (!resumed || !threadTargetMatches(resumed.refusalCode && record
-      ? {...resumed.intent, closedDecision: closed ? choice : undefined} : resumed.intent, target.show, true))) { setError('Original message is unavailable'); return; }
+    const prior = resumedId ? current.snapshot()?.threadIntents.find((entry) => entry.intent.requestId === resumedId && entry.intent.threadId === id && resumable(entry) && entry.intent.input === text) : undefined;
+    // Editing a restored photo selection starts a different request.
+    const resumed = prior && JSON.stringify(threadMedia(prior.intent)) === JSON.stringify(media ?? {}) ? prior : undefined;
+    const retryTarget = resumed?.refusalCode && record
+      ? {...resumed.intent, closedDecision: closed ? choice : undefined} : resumed?.intent;
+    if ((resumedId && !prior) || (retryTarget && !threadTargetMatches(retryTarget, target.show, true))) {
+      setError('Original message is unavailable');
+      return;
+    }
     const intent: ThreadOutboxIntent = resumed?.intent ?? {
-      threadId: id, requestId: newId(), input: text, draftRevision: revision,
+      threadId: id, requestId: newId(), input: text, draftRevision: revision, ...media,
       ...(closed && choice ? {closedDecision: choice} : {}),
       ...(record ? { protocol: 'composite_v2' as const } : { expectedLead: { ...target.show.append_target! } }),
     };
@@ -284,6 +298,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
           if (!cleared || !current.isCurrent() || bindingRef.current !== current || selectedRef.current !== id) return false;
           if (draftRevisions.current[id] === revision && draftResumeIds.current[id] === resumed.intent.requestId) {
             const snapshot = current.snapshot();
+            setSavedMedia(snapshot?.threadDraftMedia?.[id]);
             if (!snapshot?.threadDrafts[id]) retireInput(current, id, revision);
             draftRevisions.current[id] = snapshot?.threadDraftRevisions?.[id] ?? newId(); delete draftResumeIds.current[id];
             setDrafts((old) => ({ ...old, [id]: snapshot?.threadDrafts[id] ?? '' }));
@@ -291,12 +306,21 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
           return true;
         }, ...(closed && choice ? [choice] as const : []));
       }
-      await current.setDraft(text, revision);
+      if (media) {
+        delete draftResumeIds.current[id];
+        // Staged photos stay in the bar until the matching revision is consumed.
+        if (media.voice) {
+          setSavedMedia(media);
+          setDrafts(old => ({ ...old, [id]: text }));
+        }
+      }
+      await current.setDraft(text, revision, media);
       if (!current.isCurrent() || bindingRef.current !== current) throw new Error('Thread authorization changed');
       return current.coordinator.send(intent, () => {
         if (!current.isCurrent() || bindingRef.current !== current || selectedRef.current !== id) return;
         const snapshot = current.snapshot();
         if (snapshot && draftRevisions.current[id] === revision && snapshot.threadDraftRevisions?.[id] !== revision) {
+          setSavedMedia(snapshot.threadDraftMedia?.[id]);
           if (!snapshot.threadDrafts[id]) retireInput(current, id, revision);
           draftRevisions.current[id] = snapshot.threadDraftRevisions?.[id] ?? newId();
           setDrafts((old) => ({ ...old, [id]: snapshot.threadDrafts[id] ?? '' }));
@@ -357,6 +381,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       const state = current.snapshot(); if (!state) return;
       draftRevisions.current[id] = state.threadDraftRevisions?.[id] ?? revision;
       draftResumeIds.current[id] = entry.intent.requestId;
+      setSavedMedia(state.threadDraftMedia?.[id]);
       setDrafts((old) => ({ ...old, [id]: state.threadDrafts[id] ?? '' }));
       setError('');
     }).catch(() => { if (bindingRef.current === current) setError('Draft could not be restored'); }).finally(() => {
@@ -390,7 +415,8 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   for (const entry of intents) { const prefix = entry.intent.input.trim().replace(/\s+/g, ' ').slice(0, 64); counts.set(prefix, (counts.get(prefix) ?? 0) + 1); }
   const recovery = turns.map((entry) => {
     const prefix = entry.kind === 'remote' ? '' : entry.intent.input.trim().replace(/\s+/g, ' ').slice(0, 64);
-    const excerpt = entry.kind === 'remote' ? '' : (counts.get(prefix) ?? 0) > 1 ? entry.intent.input : prefix;
+    const excerpt = entry.kind === 'remote' ? '' : !prefix && entry.intent.attachments?.length ? 'Photo'
+      : (counts.get(prefix) ?? 0) > 1 ? entry.intent.input : prefix;
     const restored = draftResumeIds.current[selected ?? ''] === entry.intent.requestId;
     const legacyDraft = restored && entry.kind === 'thread_intent' && entry.intent.protocol !== 'composite_v2';
     const title = legacyDraft ? 'Draft restored' : threadIntentStatus(entry);
@@ -425,6 +451,9 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
     const link = async () => {
       try {
         const service = await bindThreadOpening(true);
+        if (!binding.isCurrent() || bindingRef.current !== binding) return;
+        const draft = await service.load();
+        if (draft.resumedMedia && draft.linked_from !== selected) throw new Error('First message changed');
         if (!binding.isCurrent() || bindingRef.current !== binding) return;
         await service.setSource(selected);
         if (binding.isCurrent() && bindingRef.current === binding) navigate(null);
@@ -463,11 +492,13 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   return <View style={{ flex: 1 }}>
     {error ? <Text accessibilityRole="alert">{error}</Text> : null}
     {focused && transport.ready && !selected && opening?.stamp === stamp
-      ? <ThreadOpeningComposer key={`opening-${stamp}`} enabled={opening.enabled} threads={overviews} onSaved={reload} /> : null}
+      ? <ThreadOpeningComposer key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} threads={overviews} onSaved={reload} /> : null}
     {appliedStamp.current === stamp ? <ThreadFixtureBrowser key={stamp} initialThreadId={initialThreadId}
       threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent}
       onSelection={select} onShow={onShow} onRefresh={refresh} drafts={drafts}
       onDraftChange={binding?.isCurrent() ? edit : undefined} intents={turns} onSend={send}
+      mediaDraft={{target: choice, enabled: recordEnabled && supportsThreadMedia(showRef.current?.show), saved: savedMedia,
+        remove: index => { if (selected) edit(selected, drafts[selected] ?? '', savedMedia?.attachments?.filter((_, i) => i !== index)); }}}
       sendEnabled={canSend} sendPending={busy} recovery={recovery} renderLinks={renderLinks} /> : null}
   </View>;
 }

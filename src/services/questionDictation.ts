@@ -67,6 +67,10 @@ export class Dictation {
   // Stops the recording and resolves with the transcript, or rejects. A cancel in between
   // rejects with voice_cancelled and the words are dropped.
   async stop(): Promise<string> {
+    return (await this.stopWithDuration()).text;
+  }
+
+  async stopWithDuration() {
     if (!this.live) throw new Error('no_active_recording');
     const epoch = this.epoch;
     const engine = this.seams.engine();
@@ -120,7 +124,7 @@ export class Dictation {
       });
       this.guard(epoch);
       if (isEmptyTranscript(result.transcript)) throw Object.assign(new Error(NOTHING_RECOGNIZED_MESSAGE), { code: 'nothing_recognized' });
-      return result.transcript.text.trim();
+      return {text: result.transcript.text.trim(), duration_s: finished.durationMs / 1000};
     } finally {
       if (this.pending === epoch) this.pending = null;
       // The engine is shared: once a cancel or a newer take has moved the epoch on, whatever it holds is

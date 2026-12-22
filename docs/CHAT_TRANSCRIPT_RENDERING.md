@@ -4,6 +4,12 @@ This contract defines how the focused session screen renders normalized Claude
 and Codex events. It describes public UI behavior and synthetic examples; the
 transport adapter remains responsible for removing provider-specific noise.
 
+## Thread photos and voice
+
+Threads uses the same composer and message rows as Chat. The list advertises media for a first message and the current thread advertises it for a reply. Both require `thread_media_v1`. The thread request owns the uploaded photo references or the voice transcript and measured duration. The composer never forwards a thread submission to a session.
+
+Render media from full, available operator input rows. A local pending row yields to history with the same request ID. A preview or unavailable source cannot supply a gallery image. A refusal on an uncertain retry keeps the original request pending until its receipt arrives.
+
 ## Tool invocation cards
 
 Bash, Read, Edit, Write, Grep, Glob, Agent, and TodoWrite invocations render as

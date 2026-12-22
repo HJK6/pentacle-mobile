@@ -68,6 +68,11 @@ import { ASSISTANT_STREAM_ID, selectAssistantIdentity } from '../../../src/servi
 import VoiceMessageStatus, { removeVoiceMessage } from '../../../src/components/voice/VoiceMessageStatus';
 import { VoiceAnswersStatusNote, voiceAnswersItemCount } from '../../../src/components/questions/voice';
 import { DiscardGlyph, MicGlyph, VoiceRecordFace, recordButtonStyle } from '../../../src/components/voice/VoiceGlyphs';
+import { threadMedia, type ThreadMedia } from 'pentacle-chat-core';
+import type { ThreadMediaDraft } from '../../../src/services/threadSendProtocol';
+import { useThreadVoice } from '../../../src/components/threads/useThreadVoice';
+import RecordingStrip from '../../../src/components/voice/RecordingStrip';
+import { uploadStagedAttachments } from '../../../src/services/attachmentUpload';
 import { voiceRecorder } from '../../../src/services/voiceRecordingEngine';
 import VoiceRecordingOverlay from '../../../src/components/voice/VoiceRecordingOverlay';
 import { formatDuration, PermissionDeniedError, CaptureUnsupportedError, type RecordingSnapshot } from '../../../src/services/voiceRecording';
@@ -106,7 +111,7 @@ import {
   type StagedUpload,
 } from '../../../src/services/optimisticSendUnit';
 import {
-  fetchRenderAttachments,
+  fetchRenderAttachments, resolveImageAttachment,
   renderAttachmentsWithLocalUris,
 } from '../../../src/services/attachmentFetch';
 import type { RenderAttachment } from '../../../src/types/renderAttachment';
@@ -5234,8 +5239,18 @@ export function ChatMessageRow({ expanded, notice, ...props }: React.ComponentPr
   );
 }
 
+function RestoredPhoto({ image, index }: { image: NonNullable<ThreadMedia['attachments']>[number]; index: number }) {
+  const [uri, setUri] = useState<string>();
+  useEffect(() => {
+    let active = true;
+    void resolveImageAttachment(image).then(value => { if (active) setUri(value); }).catch(() => {});
+    return () => { active = false; };
+  }, [image]);
+  return uri ? <Image source={{uri}} style={styles.attachmentThumb} /> : <Text style={{color: P.text}}>Photo {index+1}</Text>;
+}
+
 export function ComposerBar({
-  draft,
+  draft, mediaDraft,
   streamId,
   voiceSurfaceId,
   voiceOriginLabel,
@@ -5254,7 +5269,8 @@ export function ComposerBar({
   onError,
   onRegisterSendHandler,
 }: {
-  /** A text-only owner keeps the exact draft revision until it observes admission. */
+  mediaDraft?: ThreadMediaDraft;
+  /** A controlled owner keeps the exact draft revision until it observes admission. */
   draft?: { value: string; onChange: (value: string) => void };
   streamId?: string;
   voiceSurfaceId?: string;
@@ -5279,6 +5295,7 @@ export function ComposerBar({
     thumbs?: RenderAttachment[],
     upload?: StagedUpload,
     onAdmitted?: () => void,
+    media?: ThreadMedia,
   ) => Promise<void>;
   onError: (message: string) => void;
   onRegisterSendHandler?: (fn: ((request: HarnessSendRequest) => Promise<void>) | null) => void;
@@ -5300,11 +5317,26 @@ export function ComposerBar({
   const [voiceBusy, setVoiceBusy] = useState(false);
   const voiceBusyRef = useRef(false);
   useEffect(() => voiceRecorder.subscribe(setRecording), []);
+  const mediaEnabled = !!draft && !!mediaDraft?.enabled && focused && !disabled && !submissionDisabled;
+  const threadVoice = useThreadVoice(mediaEnabled, mediaDraft?.target, onError);
+  const [uploading, setUploading] = useState(false);
+  const savedImages = mediaDraft?.saved?.attachments;
+  const savedCount = savedImages?.length ?? 0;
+  const mediaEpoch = useRef(0);
+  useLayoutEffect(() => () => { mediaEpoch.current++; }, [mediaEnabled, mediaDraft?.target]);
   const handleVoicePress = async () => {
     if (voiceBusyRef.current) return;
     voiceBusyRef.current = true;
     setVoiceBusy(true);
     try {
+      if (draft) {
+        if (!mediaEnabled || picking || uploading || stagedAttachments.length || savedCount || composer.trim()) return;
+        Keyboard.dismiss();
+        setMoreExpanded(false);
+        const take = await threadVoice.press();
+        if (take) await onSend(take.text, undefined, undefined, undefined, undefined, threadMedia({voice: {duration_s: take.duration_s}}));
+        return;
+      }
       if (voiceRecorder.isActive()) {
         await voiceRecorder.send();
       } else {
@@ -5455,8 +5487,8 @@ export function ComposerBar({
   );
 
   const handlePickPhoto = useCallback(async () => {
-    if (picking || sendInFlightRef.current) return;
-    const remaining = MAX_CHAT_ATTACHMENTS - stagedAttachments.length;
+    if ((draft && !mediaEnabled) || picking || sendInFlightRef.current) return;
+    const remaining = MAX_CHAT_ATTACHMENTS - stagedAttachments.length - savedCount;
     if (remaining <= 0) {
       onError(`You can attach up to ${MAX_CHAT_ATTACHMENTS} photos.`);
       return;
@@ -5480,11 +5512,11 @@ export function ComposerBar({
     } finally {
       setPicking(false);
     }
-  }, [onError, picking, stageProcessed, stagedAttachments.length]);
+  }, [onError, picking, stageProcessed, stagedAttachments.length, savedCount, draft, mediaEnabled]);
 
   const handlePickCamera = useCallback(async () => {
-    if (picking || sendInFlightRef.current) return;
-    if (stagedAttachments.length >= MAX_CHAT_ATTACHMENTS) {
+    if ((draft && !mediaEnabled) || picking || sendInFlightRef.current) return;
+    if (stagedAttachments.length + savedCount >= MAX_CHAT_ATTACHMENTS) {
       onError(`You can attach up to ${MAX_CHAT_ATTACHMENTS} photos.`);
       return;
     }
@@ -5508,7 +5540,7 @@ export function ComposerBar({
     } finally {
       setPicking(false);
     }
-  }, [onError, picking, stageProcessed, stagedAttachments.length]);
+  }, [onError, picking, stageProcessed, stagedAttachments.length, savedCount, draft, mediaEnabled]);
 
   const removeStagedAttachment = useCallback((index: number) => {
     setStagedAttachments((prev) => prev.filter((_, i) => i !== index));
@@ -5517,11 +5549,12 @@ export function ComposerBar({
   const handleSend = () => {
     const text = draft ? draft.value : composer.trim();
     const staged = stagedAttachments;
+    if (draft && (picking || uploading || threadVoice.listening || ((staged.length || savedCount || mediaDraft?.saved?.voice) && !mediaEnabled))) return;
     // Send when there is text OR at least one photo (photo-only is allowed). B1
     // removed the working-state block — the user may send while the agent works
     // (the parent queues it). The connection `disabled` gate, the empty-input
     // guard, and the synchronous double-send latch still hold.
-    if (disabled || submissionDisabled || voiceBusyRef.current || (!text.trim() && staged.length === 0)) return;
+    if (disabled || submissionDisabled || voiceBusyRef.current || (!text.trim() && staged.length === 0 && !savedCount)) return;
     if (sendInFlightRef.current) {
       onError('A message is already sending. Please wait.');
       return;
@@ -5534,6 +5567,7 @@ export function ComposerBar({
       // that input cannot write the submitted text back into the draft.
       if (inputEpochRef.current !== inputEpoch) return;
       setInputEpoch(++inputEpochRef.current);
+      if (mediaDraft) setStagedAttachments([]);
       if (!draft) {
         setComposer('');
         setStagedAttachments([]);
@@ -5545,6 +5579,25 @@ export function ComposerBar({
 
     void (async () => {
       try {
+        if (draft && mediaDraft && (staged.length || savedCount || mediaDraft.saved?.voice)) {
+          const epoch = mediaEpoch.current;
+          const attachments = [...(savedImages ?? [])];
+          if (staged.length) {
+            setUploading(true);
+            const scope = voiceTransportSnapshot();
+            if (!scope.ready || !scope.credentialId || !scope.serverIdentity) throw new Error('Thread unavailable');
+            const uploaded = await uploadStagedAttachments(staged, {
+              scope: {...scope, credentialId:scope.credentialId, serverIdentity:scope.serverIdentity},
+              isCancelled: () => mediaEpoch.current !== epoch,
+            });
+            if (epoch !== mediaEpoch.current) return;
+            if (uploaded.length !== staged.length) throw new Error('Unable to upload all photos.');
+            attachments.push(...uploaded);
+          }
+          const media = threadMedia(attachments.length ? {attachments} : mediaDraft.saved);
+          await onSend(text, undefined, undefined, undefined, clearAdmittedDraft, media);
+          return;
+        }
         if (!staged.length) {
           await onSend(text, undefined, undefined, undefined, clearAdmittedDraft);
           return;
@@ -5559,6 +5612,7 @@ export function ComposerBar({
       } catch (error) {
         onError(error instanceof Error ? error.message : `Failed to send message to ${host}`);
       } finally {
+        if (mediaDraft) setUploading(false);
         sendInFlightRef.current = false;
       }
     })();
@@ -5574,7 +5628,14 @@ export function ComposerBar({
   // Send is active when there is text OR at least one staged photo (a photo-only
   // message is allowed), unless the composer is disabled (connection/editable).
   // B1: the working state no longer disables send — sending mid-turn is allowed.
-  const sendInactive = (!composer.trim() && stagedAttachments.length === 0) || disabled || submissionDisabled || voiceHidesComposer;
+  const hasPhotos = !!(savedCount || stagedAttachments.length);
+  const mediaBusy = !!draft && (uploading || picking || voiceBusy || threadVoice.listening
+    || (submissionDisabled && (hasPhotos || !!mediaDraft?.saved?.voice)));
+  const plusDisabled = !!draft && (!mediaEnabled || mediaBusy || !!mediaDraft?.saved?.voice);
+  const micDisabled = voiceBusy || voiceHidesComposer || disabled || submissionDisabled ||
+    (draft ? !mediaEnabled || picking || uploading || hasPhotos : !streamId);
+  const sendInactive = (!composer.trim() && !hasPhotos) || disabled || submissionDisabled || voiceHidesComposer || mediaBusy
+    || (!!draft && !mediaEnabled && (hasPhotos || !!mediaDraft?.saved?.voice));
 
   // Measure the real draft layout even on a cold chat handoff. The retained
   // layout is inert and inaccessible while the single bar occupies its slot;
@@ -5592,6 +5653,16 @@ export function ComposerBar({
         accessibilityElementsHidden={voiceHidesComposer} importantForAccessibility={voiceHidesComposer ? 'no-hide-descendants' : 'auto'}
         style={voiceHidesComposer ? { opacity: 0 } : undefined}
         onLayout={(event) => { const height = event.nativeEvent.layout.height; if (height > 0) setComposerSlotHeight(height); }}>
+      {threadVoice.listening ? <RecordingStrip displayLevels={threadVoice.samples.levels} durationS={threadVoice.samples.seconds} onDiscard={threadVoice.cancel} /> : null}
+      {savedImages?.length ? <View style={styles.attachmentStrip}>
+        {savedImages.map((image, index) => <View key={image.key + index} style={styles.attachmentThumbWrap}>
+          <RestoredPhoto image={image} index={index} />
+          <Pressable accessibilityRole="button" accessibilityLabel="Remove saved photo" hitSlop={8}
+            disabled={mediaBusy || submissionDisabled} onPress={() => mediaDraft?.remove(index)} style={styles.attachmentRemove}>
+            <FontAwesome name="close" size={11} color={Tokens.palette.onMedia} />
+          </Pressable>
+        </View>)}
+      </View> : null}
       {stagedAttachments.length ? (
         // A1: in-draft preview strip — each staged photo with a per-photo remove
         // affordance. The user can keep typing in the composer-input alongside.
@@ -5607,6 +5678,7 @@ export function ComposerBar({
                 testID={`composer-attachment-remove-${index}`}
                 accessibilityLabel="Remove photo"
                 accessibilityRole="button"
+                disabled={!!draft && (mediaBusy || submissionDisabled)}
                 onPress={() => removeStagedAttachment(index)}
                 style={styles.attachmentRemove}
                 hitSlop={8}
@@ -5673,7 +5745,7 @@ export function ComposerBar({
           multiline
           textAlignVertical="center"
           keyboardAppearance={getActiveTheme().scheme}
-          editable={!disabled && !voiceHidesComposer}
+          editable={!disabled && !voiceHidesComposer && !mediaBusy}
           returnKeyType="default"
           blurOnSubmit={false}
           onFocus={() => {
@@ -5687,8 +5759,8 @@ export function ComposerBar({
             testID="composer-plus-button"
             accessibilityLabel="More actions"
             accessibilityRole="button"
-            disabled={!!draft}
-            accessibilityState={{ expanded: moreExpanded, disabled: !!draft }}
+            disabled={plusDisabled}
+            accessibilityState={{ expanded: moreExpanded, disabled: plusDisabled }}
             onPress={toggleMore}
             style={styles.plusButton}
             hitSlop={8}
@@ -5754,12 +5826,12 @@ export function ComposerBar({
             </Svg>
           </Pressable>
         ) : null}
-        {(!composer.trim() || stagedAttachments.length > 0) ? (
-          <Pressable testID="composer-mic-button" accessibilityRole="button" accessibilityLabel="Voice mode" accessibilityState={{ disabled: voiceBusy || voiceHidesComposer || disabled || submissionDisabled || !streamId }} disabled={voiceBusy || voiceHidesComposer || disabled || submissionDisabled || !streamId} onPress={() => { if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../../../src/utils/m1Diagnostic').m1Diagnostic('voice_press', { origin: 'composer', stream_id: streamId }); void handleVoicePress(); }} style={[styles.sendButton, stagedAttachments.length > 0 && { right: 50 }]} hitSlop={8}>
-            <VoiceRecordFace recording={false} />
+        {(!composer.trim() || hasPhotos) ? (
+          <Pressable testID="composer-mic-button" accessibilityRole="button" accessibilityLabel={threadVoice.listening ? 'Send voice message' : 'Voice mode'} accessibilityState={{ disabled: micDisabled }} disabled={micDisabled} onPress={() => { if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../../../src/utils/m1Diagnostic').m1Diagnostic('voice_press', { origin: 'composer', stream_id: streamId }); void handleVoicePress(); }} style={[styles.sendButton, hasPhotos && { right: 50 }]} hitSlop={8}>
+            <VoiceRecordFace recording={threadVoice.listening} />
           </Pressable>
         ) : null}
-        {(composer.trim() || stagedAttachments.length > 0) ? <Pressable
+        {(composer.trim() || hasPhotos) ? <Pressable
           testID="composer-send-button"
           accessibilityLabel="Send message"
           accessibilityRole="button"

@@ -123,6 +123,12 @@ Public main is the normal development and build source. See [repository workflow
 
 The portable synthetic harness gate and retained private inputs are documented in [Public source boundary](public_boundary.md). CI runs the portable Python test directory, excluding diagnostic capture that requires simulator tooling; JavaScript export validation uses the disposable ignored example config.
 
+## Thread media recovery
+
+Run `npx jest --runInBand --runTestsByPath tests/threadRecordScreen.test.tsx tests/threadChatSurface.test.tsx tests/threadSendProtocol.test.ts tests/attachmentUpload.test.ts`. These tests mount the composer with synthetic capture and transport. For both first messages and replies, lose the response, return two unknown status results, refuse the retry and reopen. Confirm one late receipt for the same request with no second upload or new send ID. Verify an initial refusal restores an editable draft.
+
+On an authorized device build, repeat with the microphone and photo library. Check a second authorized reader, revocation, Back and reconnect. Also check ordinary Chat with a pending outbox entry.
+
 ## Which checks for which change
 
 Run the focused loop while iterating; run the partition row(s) your changed surface maps to before asking for review; CI runs the required set on every push. Nothing here waives a row of the [release validation matrix](PENTACLE_MOBILE_BUILD.md#release-validation), the certified gate or the pre-push guard. Budgets are medians measured on the GitHub-hosted runner (CI) and on a qualified macOS development host (local), 2026-11-03.

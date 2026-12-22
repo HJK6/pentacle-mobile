@@ -6,7 +6,7 @@ import { getAppIdentity } from '../config/appIdentity';
 import { observeSnoozedQuestionCards } from '../components/questions/questionCardStore';
 import { isOpenDurableNotification, mergeCappedNotificationRead, mergeCompleteQuestionRead, type OpenQuestionRow } from './questionNotificationReads';
 import { outboxStore, type OutboxEntry, type OutboxPhoto, type OutboxText, type ThreadOutboxIntent } from './outboxStore';
-import { createThreadOpening, openingRefusal } from 'pentacle-chat-core';
+import { createThreadOpening, openingRefusal, type ThreadMedia } from 'pentacle-chat-core';
 import { isRecordRefusal, threadTargetMatches } from './threadSendProtocol';
 import { ThreadSendCoordinator } from './threadSendCoordinator';
 import { decodeThreadAppend, decodeThreadAppendStatus, type ThreadShow } from './threadLedger';
@@ -5880,7 +5880,7 @@ async function threadScope() {
   return { origin, scope, isCurrent };
 }
 
-export async function bindThreadOpening(enabled: boolean) {
+export async function bindThreadOpening(enabled: boolean, mediaEnabled = false) {
   const { scope, isCurrent } = await threadScope();
   return createThreadOpening({
     nextId: () => `thread-${uuid.v4()}`, online: () => isCurrent(scope) && enabled,
@@ -5889,7 +5889,7 @@ export async function bindThreadOpening(enabled: boolean) {
       return outboxStore.changeOpening(scope, change);
     },
     async transport(frame) {
-      if (!isCurrent(scope) || ('input' in frame && !enabled)) throw new Error('Opening unavailable');
+      if (!isCurrent(scope) || ('input' in frame && (!enabled || ((frame.attachments || frame.voice) && !mediaEnabled)))) throw new Error('Opening unavailable');
       return threadLedgerRpc(frame, frame.request_id);
     },
   });
@@ -5926,7 +5926,7 @@ export async function createThreadSendBinding(currentShow: () => { show: ThreadS
     },
   });
   return { coordinator, isCurrent: () => isCurrent(scope), snapshot: () => isCurrent(scope) ? outboxStore.snapshot() : null,
-    setDraft: async (text: string, revision?: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); await outboxStore.setThreadDraft(originalThreadId, text, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); },
+    setDraft: async (text: string, revision?: string, media?: ThreadMedia) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); await outboxStore.setThreadDraft(originalThreadId, text, revision, media); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); },
     clearDraftIfRevision: async (revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(originalThreadId, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },
     restoreDraft: async (requestId: string, revision: string, automatic = false) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const restored = await outboxStore.restoreThreadIntentDraft(originalThreadId, requestId, revision, automatic); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return restored; },
     consumeResumedDraft: async (requestId: string, revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(originalThreadId, revision, requestId); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },

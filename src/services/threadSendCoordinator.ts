@@ -106,14 +106,15 @@ export class ThreadSendCoordinator {
     }
     return this.transmit(claim, frame, scope);
   }
-  private async transmit(claim: ThreadIntentEntry, frame: ReturnType<typeof threadAppendFrame>, scope: string) {
+  private async transmit(claim: ThreadIntentEntry, frame: ReturnType<typeof threadAppendFrame>, scope: string, replay = false) {
     let raw: unknown;
     try { raw = await this.deps.transport(frame, { requestId: claim.intent.requestId }); }
     catch (error) {
       this.checkScope(scope);
       const failure = error as { code?: string; definitive?: boolean };
       const code = failure?.code;
-      if (failure?.definitive === true && (code === 'thread_public_append_stale_lead' || isRecordRefusal(code))) {
+      // A refusal of a replay says nothing about the original attempt. Keep looking up its ID.
+      if (!replay && failure?.definitive === true && (code === 'thread_public_append_stale_lead' || isRecordRefusal(code))) {
         await this.deps.outbox.recordThreadRefusal(claim.intent.requestId, claim.intent.threadId, code);
         this.checkScope(scope);
       }
@@ -142,7 +143,7 @@ export class ThreadSendCoordinator {
     if (intent.protocol === 'composite_v2' && this.replayDue(intent.requestId, status.state === 'unknown')) {
       const current = this.savedIntent(intent);
       if (!current.state && !current.refusalCode && current.transportStarted && this.deps.isTargetCurrent(current.intent)) {
-        await this.transmit(current, threadAppendFrame(current.intent), scope);
+        await this.transmit(current, threadAppendFrame(current.intent), scope, true);
       }
     }
     return status;
