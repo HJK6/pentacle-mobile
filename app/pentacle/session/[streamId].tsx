@@ -1,5 +1,5 @@
 import { LoadEarlierButton, historyStyles } from '../../../src/components/LoadEarlierButton';
-import { messageLinkNodes } from '../../../src/services/messageLinks';
+import { messageLinkNodes, openMessageLink } from '../../../src/services/messageLinks';
 import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
 import { decodeThreadTimelineKey, QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart, type ThreadTimelineKey } from 'pentacle-chat-core';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
@@ -5904,7 +5904,7 @@ function renderMdInline(nodes: MdInline[], keyPrefix: string): React.ReactNode[]
           <Text
             key={key}
             style={styles.mdLink}
-            onPress={() => { Linking.openURL(node.href).catch(() => undefined); }}
+            onPress={() => openMessageLink(node.href)}
           >
             {renderMdInline(node.children, key)}
           </Text>

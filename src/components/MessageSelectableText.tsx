@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useId, useMemo, useState } from 'react';
-import { Linking, Platform, StyleSheet, Text, View, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { Platform, StyleSheet, Text, View, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { logTelemetry, type MdInline } from 'pentacle-chat-core';
+import { openMessageLink } from '../services/messageLinks';
 import { Tokens } from '../../constants/Colors';
 import { MOBILE_TELEMETRY_EVENTS } from '../services/mobileTelemetryEvents';
 import type { MessageTextNativeProps, MessageTextRun, SelectionHostNativeProps } from '../../modules/pentacle-message-text';
@@ -170,7 +171,7 @@ export default function MessageSelectableText({ children, nodes, runs: groupRuns
         ? previous : { identity, contentKey, height: nativeEvent.height, width: nativeEvent.width, naturalWidth: nativeEvent.naturalWidth });
     }}
     onLinkPress={({ nativeEvent }) => {
-      if (runs.some((run) => run.href === nativeEvent.href)) void Linking.openURL(nativeEvent.href).catch(() => undefined);
+      if (runs.some((run) => run.href === nativeEvent.href)) openMessageLink(nativeEvent.href);
     }}
     onSelectionChange={({ nativeEvent }) => {
       const { start, end, length } = nativeEvent;
