@@ -1012,6 +1012,8 @@ test('linking cannot silently claim a different opening draft', async () => {
 describe('thread media on the shared composer', () => {
   beforeEach(() => {
     mockRealComposer = true;
+    // Load the real composer after the outer setup creates its store, before timing the first send.
+    jest.requireActual('../app/pentacle/session/[streamId]');
     list = {...wire.list, start_protocol:'composite_v2', media_protocol:'thread_media_v1'};
     show = {...capable, media_protocol:'thread_media_v1'};
     mockUpload.mockReset().mockResolvedValue([mockImage]);
