@@ -176,3 +176,32 @@ test('a protected route never resolves the original link under a replacement sco
   expect(resolutions()).toHaveLength(1);
   expect(mockChildProps.initialThreadId).toBeUndefined();
 });
+
+test('an already classified ordinary link keeps its reader while the protected resolver rechecks after reconnect', async () => {
+  mockProtectedHome = true;
+  const id = mockWire.show.thread_id;
+  mockRouteParams = { threadId: id };
+  const resolve = 'thread_ledger.assistant.home.resolve';
+  let reconnecting = false;
+  let finish!: (value: unknown) => void;
+  const resolution = new Promise<unknown>(done => { finish = done; });
+  mockRead.mockImplementation(async ({ type }) => type === resolve && reconnecting ? resolution : mockWire.list);
+  render(<ThreadRoute />);
+  await screen.findByText('Existing,Prior');
+  const reader = mockChildProps.reader;
+  await act(async () => mockChildProps.onSelection(id));
+  await act(async () => mockChildProps.onShow(id, mockWire.show));
+
+  reconnecting = true;
+  await act(async () => updateTransport(false, 2));
+  expect(screen.getByLabelText('select')).toBeTruthy();
+  expect(mockChildProps.refreshKey).toBeNull();
+  await act(async () => updateTransport(true, 3));
+  expect(screen.getByLabelText('select')).toBeTruthy();
+  expect(mockChildProps.reader).toBe(reader);
+  expect(mockChildProps.initialThreadId).toBe(id);
+  expect(mockChildProps.sendEnabled).toBe(false);
+  await act(async () => finish({ type: resolve + '.error', error_code: 'thread_not_found' }));
+  expect(mockChildProps.reader).toBe(reader);
+  expect(mockRead.mock.calls.filter(([frame]) => frame.type === resolve)).toHaveLength(2);
+});

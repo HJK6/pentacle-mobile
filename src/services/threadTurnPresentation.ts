@@ -20,7 +20,8 @@ export function mergeRemoteTurns(previous: RemoteTurn[], local: Set<string>, pen
   if (complete) for (const [key, row] of next) {
     if (row.working && !seen.has(key)) next.set(key, { ...row, working: false });
   }
-  return [...next.values()];
+  const rows = [...next.values()];
+  return rows.length === previous.length && rows.every((row, index) => row === previous[index]) ? previous : rows;
 }
 
 function recordPresentation(entry: ThreadIntentEntry) {
