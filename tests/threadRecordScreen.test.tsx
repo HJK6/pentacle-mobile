@@ -367,6 +367,48 @@ test('retrying the same picker after a socket loss reuses one launch identity', 
   expect(frames(spawn)[2].request_id).not.toBe(original.request_id);
 });
 
+test.each(['stream','generation','missing'])('the first open rejects a changed %s from the launch receipt', async mismatch => {
+  list = {...wire.list, chat_spawn: true};
+  render(<ThreadsScreen />);
+  await pickAgent();
+  const request_id = frames(spawn)[0].request_id;
+  const launched = {stream_id: 'hostc:launched', generation: 'launch-generation'};
+  const other = mismatch === 'generation'
+    ? {...launched, generation:'other-generation'} : {stream_id:'hostc:other', generation:launched.generation};
+  show = mismatch === 'missing' ? capable : {...capable, lead: other, lead_qualifies: true, chat: other} as any;
+  await act(async () => socket.message({
+    type: 'snapshot', events: [], sessions: [other].map(binding => ({
+      stream_id: binding.stream_id, session_generation: binding.generation, host: 'hostc',
+      provider: 'codex', session_name: binding.stream_id.split(':')[1], title: 'Synthetic',
+      bootstrap_state: 'ready',
+    })),
+  }));
+  await act(async () => socket.message({type: spawn + '.ok', request_id, thread_id, chat: launched}));
+  expect(frames('thread_ledger.thread.show').some(frame => frame.thread_id === thread_id)).toBe(true);
+  expect(screen.queryByTestId('chat-stream')?.props.children ?? null).toBeNull();
+  expect(screen.getByText('Thread unavailable')).toBeTruthy();
+  await act(async () => jest.advanceTimersByTimeAsync(15000));
+  expect(screen.queryByTestId('chat-stream')).toBeNull();
+  expect(screen.queryByLabelText('Message Existing')?.props.editable).not.toBe(true);
+  expect([...frames('send'), ...frames(append)]).toEqual([]);
+});
+
+test('dismissing a pending picker keeps the original launch on a same-selection retry', async () => {
+  list = {...wire.list, chat_spawn: true};
+  render(<ThreadsScreen />);
+  await pickAgent();
+  const original = frames(spawn)[0];
+  await act(async () => socket.message({
+    type: spawn + '.error', request_id: original.request_id, error_code: 'thread_spawn_pending',
+  }));
+  expect(screen.getByText('Still connecting. Retry to check this agent.')).toBeTruthy();
+  fireEvent(screen.UNSAFE_getByType(Modal), 'requestClose');
+  expect(screen.queryByTestId('summon-submit')).toBeNull();
+  socket.sent.length = 0;
+  await pickAgent();
+  expect(frames(spawn)[0]).toEqual(original);
+});
+
 test('a mismatched agent cannot open a Chat under another lead', async () => {
   const chat = {stream_id:'hostc:wrong',generation:'wrong'};
   show = {...capable, lead_qualifies:true, chat} as any;

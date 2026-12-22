@@ -4,6 +4,7 @@ import SummonModal, { type SummonMachine } from './SummonModal';
 import { spawnChatThread, usePentacleStreamActions, type SpawnCatalog, type SpawnProvider } from '../services/pentacleStream';
 import { validateSpawnCatalog } from '../services/spawnCatalog';
 import { createSpawnIntentKeeper, executeSpawnIntent, type SpawnIntentKeeper } from '../services/spawnIntent';
+import type { ThreadLead } from '../services/threadLedger';
 import type { AccountStatus } from '../services/accountStatus';
 
 type SpawnSelection = {
@@ -21,7 +22,7 @@ type SpawnSelection = {
 // The caller renders `modal` once and calls `start()`; a spawned session is handed to `onOpened`.
 export function useNewSessionFlow({ machines, onOpened, threadIntent }: {
   machines: SummonMachine[];
-  onOpened: (id: string) => void;
+  onOpened: (id: string, chat?: ThreadLead) => void;
   threadIntent?: SpawnIntentKeeper;
 }) {
   const actions = usePentacleStreamActions();
@@ -95,7 +96,7 @@ export function useNewSessionFlow({ machines, onOpened, threadIntent }: {
       account: selection.account,
     };
     try {
-      const result = await executeSpawnIntent(
+      const result = await executeSpawnIntent<{ id: string; chat?: ThreadLead }>(
         threadIntent ?? spawnIntentKeeperRef.current,
         intentSelection,
         (idempotencyKey) => {
@@ -115,11 +116,12 @@ export function useNewSessionFlow({ machines, onOpened, threadIntent }: {
             objective: selection.objective,
             idempotencyKey,
           };
-          return threadIntent ? spawnChatThread(launch) : actions.spawnSessionV2(launch).then(result => result.session.stream_id);
+          return threadIntent ? spawnChatThread(launch) : actions.spawnSessionV2(launch).then(result => ({ id: result.session.stream_id }));
         },
       );
       setSummonVisible(false);
-      onOpenedRef.current(result);
+      if (result.chat) onOpenedRef.current(result.id, result.chat);
+      else onOpenedRef.current(result.id);
     } catch (error) {
       // A daemon-answered rejection is safe to retry under a fresh id; a transport or
       // indeterminate failure is not, because the chat may already exist.
@@ -173,7 +175,9 @@ export function useNewSessionFlow({ machines, onOpened, threadIntent }: {
         if (spawning) return;
         spawnCatalogRequestRef.current += 1;
         accountsRequestRef.current += 1;
-        (threadIntent ?? spawnIntentKeeperRef.current).reset();
+        // Closing the sheet cannot cancel a pending thread launch. Its owner keeps
+        // the same key until a definitive outcome, changed selection or account.
+        spawnIntentKeeperRef.current.reset();
         setSummonVisible(false);
       }}
       onPick={handleSpawn}

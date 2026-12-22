@@ -10,7 +10,7 @@ import type { ThreadLead } from '../../services/threadLedger';
 import { usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
 import { useNewSessionFlow } from '../useNewSessionFlow';
 
-export type NewThreadAction = { intent: SpawnIntentKeeper; onCreated: (id: string) => void };
+export type NewThreadAction = { intent: SpawnIntentKeeper; onCreated: (id: string, chat: ThreadLead) => void };
 
 export function NewThreadButton({ intent, onCreated }: NewThreadAction) {
   const { palette } = useActiveTheme();
@@ -20,7 +20,7 @@ export function NewThreadButton({ intent, onCreated }: NewThreadAction) {
   const flow = useNewSessionFlow({
     machines: machines.filter(machine => !isIdentityHost(machine.host)),
     threadIntent: intent,
-    onOpened: id => { if (mounted.current) onCreated(id); },
+    onOpened: (id, chat) => { if (mounted.current && chat) onCreated(id, chat); },
   });
   return <>
     <Pressable testID="threads-new-thread" accessibilityRole="button" accessibilityLabel="New thread"

@@ -9,7 +9,7 @@ import { outboxStore, type OutboxEntry, type OutboxPhoto, type OutboxText, type 
 import { createThreadOpening, openingRefusal, type OpeningChange, type ThreadMedia, type ThreadOpening } from 'pentacle-chat-core';
 import { isRecordRefusal, threadPhotoInput, threadTargetMatches } from './threadSendProtocol';
 import { ThreadSendCoordinator } from './threadSendCoordinator';
-import { decodeThreadAppend, decodeThreadAppendStatus, type ThreadShow } from './threadLedger';
+import { decodeThreadAppend, decodeThreadAppendStatus, type ThreadLead, type ThreadShow } from './threadLedger';
 import {
   carryColdOutboxPreviews,
   earlierLocalMessageIds,
@@ -5868,7 +5868,7 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string): Pr
   return result;
 }
 /** The same picker intent key recovers the same ready thread. No first message is sent. */
-export async function spawnChatThread(choice: Parameters<typeof spawnPentacleSessionV2>[0]): Promise<string> {
+export async function spawnChatThread(choice: Parameters<typeof spawnPentacleSessionV2>[0]): Promise<{ id: string; chat: ThreadLead }> {
   const id = choice.idempotencyKey;
   if (!id) throw new Error('Missing launch identity');
   const result = await threadLedgerRpc({
@@ -5876,10 +5876,12 @@ export async function spawnChatThread(choice: Parameters<typeof spawnPentacleSes
     effort: choice.effort, catalog_version: choice.catalogVersion, resolution_source: choice.resolutionSource,
     ...(choice.account && { account: choice.account }),
   }, id) as { thread_id?: string; chat?: { stream_id?: string; generation?: string } };
-  if (!result?.thread_id || !result.chat?.stream_id?.startsWith(choice.host + ':') || !result.chat.generation) {
+  const { thread_id, chat } = result ?? {};
+  if (typeof thread_id !== 'string' || !thread_id || typeof chat?.stream_id !== 'string'
+    || !chat.stream_id.startsWith(choice.host + ':') || typeof chat.generation !== 'string' || !chat.generation) {
     throw new Error('Could not confirm the new thread. Retry to check the same launch.');
   }
-  return result.thread_id;
+  return { id: thread_id, chat: { stream_id: chat.stream_id, generation: chat.generation } };
 }
 
 /** Read access never grants append authority. */
