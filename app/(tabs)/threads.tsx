@@ -64,6 +64,9 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   const [savedMedia, setSavedMedia] = useState<ThreadMedia>();
   const draftRevisions = useRef<Record<string, string>>({});
+  const destinationRevision = useRef(0);
+  const uploadRevision = () => selected
+    ? `${destinationRevision.current}:${draftRevisions.current[selected] ?? ''}` : undefined;
   // The send callback or a concurrent refresh can observe the same durable clear.
   // Only the matching thread, binding and revision can retire the mounted input.
   const pendingInput = useRef<{ binding: Binding; id: string; revision: string; retire: () => void } | null>(null);
@@ -489,7 +492,11 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
         && choice.expected_revision === closed;
       return <Pressable key={decision.destination_id ?? decision.route} accessibilityRole="radio"
         accessibilityLabel={label} accessibilityState={{checked: active, disabled: busy}} disabled={busy}
-        onPress={() => setChoices(previous => new Map(previous).set(selected, decision))} style={{paddingVertical: 10}}>
+        onPress={() => {
+          // An upload can finish in the same batch, before the new choice renders.
+          if (!active) destinationRevision.current++;
+          setChoices(previous => new Map(previous).set(selected, decision));
+        }} style={{paddingVertical: 10}}>
         <Text style={{color: active ? palette.green : palette.text}}>{active ? '● ' : '○ '}{label}</Text>
       </Pressable>;
     };
@@ -509,8 +516,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent}
       onSelection={select} onShow={onShow} onRefresh={refresh} drafts={drafts}
       onDraftChange={binding?.isCurrent() ? edit : undefined} intents={turns} onSend={send}
-      mediaDraft={{target: choice, staging, revision: selected ? draftRevisions.current[selected] : undefined,
-        currentRevision: () => selected ? draftRevisions.current[selected] : undefined,
+      mediaDraft={{target: choice, staging, revision: uploadRevision(), currentRevision: uploadRevision,
         enabled: recordEnabled && supportsThreadMedia(showRef.current?.show), saved: savedMedia,
         remove: index => { if (selected) edit(selected, drafts[selected] ?? '', savedMedia?.attachments?.filter((_, i) => i !== index)); }}}
       sendEnabled={canSend} sendPending={busy} recovery={recovery} renderLinks={renderLinks} /> : null}

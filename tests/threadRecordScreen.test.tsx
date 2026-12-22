@@ -1439,4 +1439,29 @@ describe('thread media on the shared composer', () => {
       sends: [...frames(start), ...frames(append), ...frames(legacy)],
     }).toEqual({ text: expected, photo: true, stored: expected, pending: undefined, intents: [], sends: [] });
   });
+
+  test('pivot witness: a new Closed destination chosen before upload resolution prevents old admission', async () => {
+    show = {...finished('rev'), media_protocol:'thread_media_v1'};
+    let finish!: (value: unknown) => void;
+    mockUpload.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<ThreadsScreen initialThreadId={thread_id} />);
+    fireEvent.press(await screen.findByLabelText('Reopen this thread'));
+    await waitFor(() => expect(screen.getByTestId('composer-plus-button').props.accessibilityState.disabled).toBe(false));
+    fireEvent.changeText(screen.getByTestId('composer-input'), 'Keep this caption');
+    await photo();
+    await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
+    const other = screen.getByLabelText('Start a new thread');
+    expect(other.props.accessibilityState.disabled).toBe(false);
+    await act(async () => {
+      fireEvent.press(other);
+      finish([mockImage]);
+    });
+    expect({
+      text: screen.getByTestId('composer-input').props.value,
+      photo: !!screen.queryByTestId('composer-attachment-thumb-0'),
+      stored: mockStore.snapshot().threadDrafts[thread_id],
+      intents: mockStore.snapshot().threadIntents,
+      sends: [...frames(start), ...frames(append), ...frames(legacy)],
+    }).toEqual({text:'Keep this caption', photo:true, stored:'Keep this caption', intents:[], sends:[]});
+  });
 });
