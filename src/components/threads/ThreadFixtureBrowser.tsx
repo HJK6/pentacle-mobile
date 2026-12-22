@@ -159,11 +159,15 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
   const selected = current?.reader === reader ? current : null;
   const projected = threads.map((thread) => {
     const show = selected?.threadId === thread.id ? selected.show : null;
+    // V2 deliberately omits the append target. Use the qualified lead for appearance only.
+    const lead = show?.lead_qualifies ? show.lead as Partial<ThreadLead> | null : null;
     const overview = overviews.find((item) => item.thread_id === thread.id);
     const lane = threadLaneLabel(show ?? overview ?? {}, laneInventory ?? null, laneInventoryCurrent);
     return {
     ...thread,
     chat: show?.chat,
+    accentTarget: typeof lead?.stream_id === 'string' && typeof lead.generation === 'string'
+      ? { stream_id: lead.stream_id, generation: lead.generation } : undefined,
     loading: selected?.threadId === thread.id && !selected.show && !selected.unavailable,
     lane,
     title: selected?.threadId === thread.id && selected.show ? selected.show.title ?? thread.title : thread.title,

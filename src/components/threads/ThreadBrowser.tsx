@@ -6,6 +6,10 @@ import Svg, { Path } from 'react-native-svg';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
 import { ConnectedChat, NewThreadButton, type NewThreadAction } from './ThreadChat';
+import { hostChrome } from '../../../app/pentacle/session/[streamId]';
+import { usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
+import Starfield from '../Starfield';
+import { useTabInsets } from '../TabScreen';
 import { ThreadTranscript } from './ThreadTranscript';
 import type { ThreadTimeline, ThreadLead } from '../../services/threadLedger';
 import type { ThreadTurn } from '../../services/threadTurnPresentation';
@@ -24,6 +28,7 @@ export type ThreadView = {
   activityOrder: number;
   unread?: boolean;
   chat?: ThreadLead;
+  accentTarget?: ThreadLead;
   loading?: boolean;
   unavailable?: boolean;
   messages: readonly ThreadMessageView[];
@@ -46,6 +51,11 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
   const selectedId = selectedThreadId === undefined ? localSelectedId : selectedThreadId;
   const select = (id: string | null) => { if (selectedThreadId === undefined) setLocalSelectedId(id); onSelectThread?.(id); };
   const selected = threads.find((thread) => thread.id === selectedId);
+  const { headerTop } = useTabInsets();
+  const target = selected?.accentTarget;
+  const session = usePentacleStreamSelectorWhen(!!target, state => target && state.sessions.find(
+    item => item.stream_id === target.stream_id && item.session_generation === target.generation,
+  ));
   const groups = useMemo(() => {
     const sorted = [...threads].sort((a, b) => b.activityOrder - a.activityOrder || a.id.localeCompare(b.id));
     if (order === 'recent') return [{ title: 'RECENT', threads: sorted }];
@@ -71,6 +81,8 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
   if (selected?.loading) return <View style={styles.screen}>{header}<ActivityIndicator accessibilityLabel="Opening thread" /></View>;
   if (selected?.chat) return <ConnectedChat key={selected.id} binding={selected.chat} header={header} />;
   if (selected) return <View style={[styles.screen, { backgroundColor: p.ink }]}>
+    {/* Chat paints from the screen origin. The tab has already reserved the top inset. */}
+    <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -headerTop }]}><Starfield /></View>
     {header}
     {selected.unavailable ? <Text accessibilityRole="alert" style={{ color: p.muted, padding: 14 }}>Thread unavailable</Text> : null}
     <ThreadTranscript
@@ -81,7 +93,7 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
       intents={intents}
       loadingEarlier={loadingEarlier}
       onLoadEarlier={onLoadEarlier ? (cursor) => onLoadEarlier(selected.id, cursor) : undefined}
-      chrome={{ header: p.ink, accent: p.green, surface: p.panel, border: p.line, title: selected.title }}
+      chrome={{ ...hostChrome(session?.host || '', session?.session_kind), title: selected.title }}
       draft={drafts?.[selected.id] ?? ''}
       onDraftChange={onDraftChange ? (text) => onDraftChange(selected.id, text) : undefined}
       onSend={onSend ? (text, onConsumed, media) => onSend(selected.id, text, onConsumed, media) : undefined}
