@@ -5,6 +5,7 @@ import { TOP_INSET } from '../constants/Colors';
 import { disk } from './helpers/threadDisk';
 import { resetStagedAttachments } from '../src/services/composerAttachments';
 import type { OutboxStore } from '../src/services/outboxStore';
+import type { ThreadTimeline, ThreadTimelineEntry, ThreadTimelineKey } from '../src/services/threadLedger';
 import * as stream from '../src/services/pentacleStream';
 let ThreadsScreen: typeof import('../app/(tabs)/threads').default;
 
@@ -17,7 +18,8 @@ const mockImage = {key: 'a'.repeat(64), mime: 'image/jpeg', bytes: 123, width: 1
 const mockUpload = jest.fn();
 const mockStartVoice = jest.fn();
 const mockStopVoice = jest.fn();
-jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
+let mockRouteParams: Record<string, string> = {};
+jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock({ getParams: () => mockRouteParams }));
 jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
 jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
 jest.mock('expo-clipboard', () => ({setStringAsync: jest.fn()}));
@@ -126,6 +128,7 @@ let receipt: Record<string, unknown> | undefined;
 let lookup: Record<string, unknown>;
 let page: (after?: number) => Record<string, unknown>;
 let socket: ThreadSocket;
+let ThreadRoute: typeof import('../app/pentacle/thread/[threadId]').default;
 function respond(frame: Record<string, any>) {
   switch (frame.type) {
     case 'thread_ledger.thread.list': return holdBrowse ? undefined : !frame.view && inventory ? inventory : list;
@@ -161,6 +164,7 @@ beforeAll(() => {
   // first hostChrome call does not pay for the real session screen during a test.
   mockStore = new Store(disk().io);
   ThreadsScreen = require('../app/(tabs)/threads').default;
+  ThreadRoute = require('../app/pentacle/thread/[threadId]').default;
   jest.requireActual('../app/pentacle/session/[streamId]');
 }, 60_000);
 
@@ -169,6 +173,7 @@ beforeEach(() => {
   storage = disk();
   mockStore = new Store(storage.io);
   mockTop = 0;
+  mockRouteParams = {};
   mockRealTimer = false;
   mockRealSurface = false;
   timelineReply = undefined;
@@ -2068,18 +2073,28 @@ describe('ordinary desk thread reading and sending', () => {
   const sendButton = () => screen.getByTestId('composer-send-button');
   const latest = () => screen.queryByLabelText('Scroll to latest messages');
   const listProps = () => screen.UNSAFE_getByType(FlatList).props;
-  const rows = (): { id: string; text: string; threadSourcePointer?: unknown }[] => listProps().data;
-  const cursor = (row: typeof wire.timeline.entries[number]) =>
+  const rows = (): { id: string; text: string; notice?: string; threadSourcePointer?: unknown }[] => listProps().data;
+  const cursor = (row: ThreadTimelineEntry): ThreadTimelineKey =>
     [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream];
-  const entry = (n: number, text: string, request_id?: string) => ({
+  const entry = (n: number, text: string, request_id?: string): ThreadTimelineEntry => ({
     ...wire.timeline.entries[1],
     subject_id: 'planner-' + n, subject_stream: 'fixture:desk',
     happened_at: new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString(),
     text, ...(request_id ? { request_id } : { request_id: 'fixture-' + n }),
   });
-  const asPage = (entries: ReturnType<typeof entry>[]) =>
-    ({ ...wire.timeline, thread_id, entries, next_key: entries.length ? cursor(entries.at(-1)) : null });
+  const asPage = (entries: ThreadTimelineEntry[]): ThreadTimeline & { thread_id: string } => {
+    const last = entries.at(-1);
+    return { type: 'thread_ledger.timeline.ok', thread_id, entries, next_key: last ? cursor(last) : null };
+  };
   const lead = {stream_id: 'hostc:fixture-planner', generation: 'planner-generation'};
+  const reply = (n: number, text: string) => ({
+    ...entry(n, text), subject_kind: 'publication', entry_kind: 'publication', author: lead.stream_id,
+  });
+  const threadEvent = (n: number, detail: string, opening_words: string) => ({
+    ...entry(n, ''), subject_kind: 'thread_event', entry_kind: 'thread_event', subject_stream: '',
+    detail, author: 'fixture:desk', opening_words, full_text: false,
+    pointer: { thread_id, sequence: n, actor_generation: 'desk-generation' },
+  });
   const activity = (n: number) => socket.message({type: 'snapshot', events: [], sessions: [{
     stream_id: lead.stream_id, session_generation: lead.generation, host: 'hostc', provider: 'codex',
     session_name: 'fixture-planner', bootstrap_state: 'ready', working: n !== 0, last_text: 'Synthetic activity ' + n,
@@ -2100,7 +2115,8 @@ describe('ordinary desk thread reading and sending', () => {
 
   async function openPlanner(active = false, byId = false) {
     await act(async () => activity(active ? 1 : 0));
-    render(<ThreadsScreen initialThreadId={byId ? thread_id : undefined} />);
+    if (byId) mockRouteParams = { threadId: thread_id };
+    render(byId ? <ThreadRoute /> : <ThreadsScreen />);
     if (!byId) fireEvent.press(await screen.findByLabelText('Open ' + planner));
     await waitFor(() => expect(input().props.editable).toBe(true));
     expect(frames(detail).map(frame => frame.thread_id)).toEqual([thread_id]);
@@ -2108,6 +2124,63 @@ describe('ordinary desk thread reading and sending', () => {
     expect(screen.queryByTestId('chat-stream')).toBeNull();
     expect(frames('send')).toHaveLength(0);
   }
+
+  test.each(['saved lead-only', 'new lead-only', 'finished exact link'])(
+    'projects %s through ordinary Chat without showing registry metadata', async mode => {
+      const linked = mode === 'finished exact link';
+      const opened = threadEvent(0, 'opened', planner);
+      const assigned = threadEvent(1, 'lead_set', 'fixture:first @ initial-generation');
+      const changed = threadEvent(6, 'lead_set', 'fixture:second @ next-generation replaces fixture:first @ initial-generation');
+      const cleared = threadEvent(7, 'lead_cleared', 'fixture:second @ next-generation');
+      const notice = threadEvent(5, 'finished', 'Finished after delivery');
+      const question = { ...threadEvent(4, '', 'Which route?'), subject_kind: 'question', entry_kind: 'question' };
+      const missing = { ...threadEvent(8, 'lead_set', 'fixture:missing @ other-generation'), source_missing: true };
+      const missingOpen = { ...threadEvent(9, 'opened', 'Unavailable opening'), source_missing: true };
+      // A genuine bubble can contain the same words as an operational record.
+      const content = [reply(3, assigned.opening_words), entry(2, planner)];
+      if (linked) {
+        show = { ...finished('finished-fixture'), title: planner, lead, lead_qualifies: true };
+        list = { ...list, threads: [] };
+      }
+      timeline = asPage(mode === 'new lead-only' ? [assigned, opened] : [...content, assigned, opened]);
+      await openPlanner(false, linked);
+      expect(rows().map(row => row.text)).toEqual(mode === 'new lead-only' ? [] : content.map(row => row.text));
+      if (linked) expect(screen.getByLabelText('Reopen this thread')).toBeTruthy();
+
+      timeline = asPage([missingOpen, missing, cleared, changed, notice, question, ...content, assigned, opened]);
+      await tick(15_000);
+      expect(rows().map(row => row.text)).toEqual([
+        'Thread opened', 'Thread lead changed', 'Thread lead removed', 'Thread lead changed',
+        notice.opening_words, question.opening_words, ...content.map(row => row.text),
+      ]);
+      expect(rows()[0]).toMatchObject({ notice: 'Source unavailable', threadSourcePointer: missingOpen.pointer });
+      expect(rows()[1]).toMatchObject({ notice: 'Source unavailable', threadSourcePointer: missing.pointer });
+      expect(rows()[3].threadSourcePointer).toEqual(changed.pointer);
+      expect(rows()[4].threadSourcePointer).toEqual(notice.pointer);
+      expect(rows()[5].threadSourcePointer).toEqual(question.pointer);
+      expect(screen.queryByTestId('chat-stream')).toBeNull();
+    },
+  );
+
+  test('older pages containing only hidden registry rows still advance the cursor', async () => {
+    const [answer, question] = timeline.entries;
+    const opened = threadEvent(0, 'opened', planner);
+    const assigned = threadEvent(1, 'lead_set', 'fixture:first @ initial-generation');
+    const old = reply(-1, 'Earlier authorized answer');
+    timelineReply = ({ after_key }) => {
+      if (!after_key) return asPage([answer, question]);
+      return asPage(JSON.stringify(after_key) === JSON.stringify(cursor(question)) ? [assigned, opened] : [old]);
+    };
+    await openPlanner();
+    readEarlier();
+    await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+    expect(rows().map(row => row.text)).toEqual([answer.text, question.text]);
+    expect(latest()).toBeTruthy();
+    await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+    expect(frames(history).at(-1)?.after_key).toEqual(cursor(opened));
+    expect(rows().map(row => row.text)).toEqual([answer.text, question.text, old.text]);
+    expect(latest()).toBeTruthy();
+  });
 
   test.each([false, true])('holds the verified reading window through a slow or failed refresh (lead active %s)', async active => {
     await openPlanner(active);

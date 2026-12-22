@@ -11,7 +11,7 @@ import * as Clipboard from 'expo-clipboard';
 import type { PentacleTranscriptItem } from 'pentacle-chat-core';
 import { ChatSurface, ChatMessageRow, WorkingIndicatorRow, useChatScroll, transcriptSelectionRows, answerClock, type HostChrome } from '../../../app/pentacle/session/[streamId]';
 import { useTranscriptExtendedSelection } from '../../hooks/useTranscriptExtendedSelection';
-import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline } from '../../services/threadLedger';
+import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline, type ThreadTimelineEntry } from '../../services/threadLedger';
 import type { ThreadMessageView } from './ThreadBrowser';
 import { threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 
@@ -26,6 +26,25 @@ type ThreadRow = PentacleTranscriptItem & {
 
 function visibleMedia(entry: unknown): ThreadMedia {
   try { return threadMedia(entry as ThreadMedia); } catch { return {}; }
+}
+
+function conversationActivity(entry: ThreadTimelineEntry, seenLeadEvents: Set<string>, text: string): string | undefined {
+  const source = entry.pointer.thread_id;
+  if (entry.detail === 'opened') return entry.source_missing ? 'Thread opened' : undefined;
+  if (entry.detail === 'lead_set') {
+    // The registry formats replacement previews with the prior binding. This
+    // labels a change even when its earlier assignment page is still unloaded.
+    const changed = (typeof source === 'string' && seenLeadEvents.has(source))
+      || /^\S+ @ \S+ replaces /.test(entry.opening_words);
+    if (typeof source === 'string') seenLeadEvents.add(source);
+    if (changed) return 'Thread lead changed';
+    return entry.source_missing ? 'Thread lead updated' : undefined;
+  }
+  if (entry.detail === 'lead_cleared') {
+    if (typeof source === 'string') seenLeadEvents.add(source);
+    return 'Thread lead removed';
+  }
+  return text;
 }
 
 /** Adapt thread records to the same chat UI without opening a session transport. */
@@ -46,12 +65,17 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
   chrome: HostChrome;
 }) {
   const visible = useMemo<ThreadMessageView[]>(() => {
-    const timeline = pages ? mergeThreadTimelinePages(pages).map((entry) => {
+    const seenLeadEvents = new Set<string>();
+    const timeline = pages ? mergeThreadTimelinePages(pages).flatMap<ThreadMessageView>((entry) => {
       const body = threadEntryBody(entry);
       const presentation = threadEntryPresentation(entry);
-      return {
+      const sourceText = body.sourceMissing ? entry.opening_words : body.text;
+      const text = !readOnly && entry.subject_kind === 'thread_event' && entry.entry_kind === 'thread_event'
+        ? conversationActivity(entry, seenLeadEvents, sourceText) : sourceText;
+      if (text === undefined) return [];
+      return [{
         id: JSON.stringify([entry.subject_kind, entry.subject_id, entry.subject_stream]),
-        text: body.sourceMissing ? entry.opening_words : body.text,
+        text,
         kind: presentation === 'activity' ? 'event' as const : presentation,
         label: body.sourceMissing ? 'Source unavailable' : !body.full && presentation !== 'activity' ? 'Preview' : undefined,
         author: entry.author,
@@ -59,7 +83,7 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
         source: entry.pointer,
         requestId: entry.request_id,
         ...(!readOnly && presentation === 'input' && body.full && !body.sourceMissing && visibleMedia(entry)),
-      };
+      }];
     }) : messages;
     const inputCounts = new Map<string, number>();
     for (const row of timeline) if (row.kind === 'input' && row.requestId)
