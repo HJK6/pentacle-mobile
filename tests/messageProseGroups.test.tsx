@@ -3,11 +3,14 @@
 import React from 'react';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { Dimensions, Platform, StyleSheet, Text, View } from 'react-native';
+import { router } from 'expo-router';
 import { parseInline } from 'pentacle-chat-core';
 
 import { assistantProseRuns, assistantRenderUnits, FormattedAssistantText, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import MessageSelectableText, { MessageTextRow, proseGroupRuns } from '../src/components/MessageSelectableText';
 import { CROSS_BLOCK_SELECTION_TEXT } from '../src/harness/screenshotFixtures';
+
+jest.mock('expo-router', () => ({ router: { push: jest.fn() } }));
 
 // The UIKit boundary as a host component, so the runs it receives can be read.
 jest.mock('../modules/pentacle-message-text', () => ({ __esModule: true, default: 'MessageTextNativeBoundary' }));
@@ -226,6 +229,47 @@ describe('rendered rows', () => {
     expect(bulletRows(view)).toHaveLength(0);
     expect(markers(view)).toHaveLength(0);
   });
+
+  const threadId = 'thr-0123456789abcdef0123456789abcdef';
+  const threadLink = '/next/?thread=' + threadId;
+
+  test.each(['ios', 'android'] as const)('a Home message opens its exact thread on %s', os => {
+    const platform = jest.replaceProperty(Platform, 'OS', os);
+    const open = jest.spyOn(require('react-native').Linking, 'openURL').mockResolvedValue(undefined);
+    try {
+      const view = render(<TranscriptRow item={item(`Planner [Open thread](${threadLink})`)} chrome={chrome} />);
+      if (os === 'ios') {
+        const group = view.getByTestId('message-text-8:text-0:group-0-0');
+        const run = group.props.runs.find((part: { text: string }) => part.text === 'Open thread');
+        expect(run.href).toBe(threadLink);
+        fireEvent(group, 'linkPress', { nativeEvent: { href: threadLink.replace('0123', 'abcd') } });
+        expect(router.push).not.toHaveBeenCalled();
+        fireEvent(group, 'linkPress', { nativeEvent: { href: run.href } });
+      } else {
+        fireEvent.press(view.getByText('Open thread'));
+      }
+      expect(router.push).toHaveBeenCalledTimes(1);
+      expect(router.push).toHaveBeenCalledWith({ pathname: '/pentacle/thread/[threadId]', params: { threadId } });
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      platform.restore();
+      open.mockRestore();
+    }
+  });
+
+  test.each([threadLink.slice(0, -1), threadLink + 'a', threadLink.toUpperCase(), threadLink + '&message=other',
+    threadLink + '#anchor', 'https://example.org' + threadLink, '/other' + threadLink, threadLink.replace('-', '%2D')])(
+    'leaves other links to the system (%s)', href => {
+      const open = jest.spyOn(require('react-native').Linking, 'openURL').mockResolvedValue(undefined);
+      try {
+        const view = render(<TranscriptRow item={item(`[Open](${href})`)} chrome={chrome} />);
+        fireEvent(view.getByTestId('message-text-8:text-0:group-0-0'), 'linkPress', { nativeEvent: { href } });
+        expect(open).toHaveBeenCalledWith(href);
+        expect(router.push).not.toHaveBeenCalled();
+      } finally {
+        open.mockRestore();
+      }
+    });
 
   test('a link inside a group still routes its press', () => {
     const open = jest.spyOn(require('react-native').Linking, 'openURL').mockResolvedValue(undefined);
