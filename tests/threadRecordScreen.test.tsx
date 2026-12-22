@@ -148,12 +148,18 @@ function welcome() {
   socket.open(); socket.message({ type: 'welcome', auth: { operator: { protocol_version: 2, scheme: 'hmac-sha256-v2', nonce: 'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8', expires_at: Date.now() / 1000 + 10 } } });
   socket.message({ type: 'snapshot', sessions: [], events: [] });
 }
+beforeAll(() => {
+  // The picker subscribes to the store on import. Load both screens here so the
+  // first hostChrome call does not pay for the real session screen during a test.
+  mockStore = new Store(disk().io);
+  ThreadsScreen = require('../app/(tabs)/threads').default;
+  jest.requireActual('../app/pentacle/session/[streamId]');
+}, 60_000);
+
 beforeEach(() => {
   jest.useFakeTimers();
   storage = disk();
   mockStore = new Store(storage.io);
-  // The real picker imports the voice owner, which subscribes to the store at import.
-  ThreadsScreen = require('../app/(tabs)/threads').default;
   mockTop = 0;
   mockRealTimer = false;
   missingStart = false;
@@ -1285,8 +1291,6 @@ test('linking cannot silently claim a different opening draft', async () => {
 describe('thread media on the shared composer', () => {
   beforeEach(() => {
     mockRealComposer = true;
-    // Load the real composer after the outer setup creates its store, before timing the first send.
-    jest.requireActual('../app/pentacle/session/[streamId]');
     list = {...wire.list, start_protocol:'composite_v2', media_protocol:'thread_media_v1'};
     show = {...capable, media_protocol:'thread_media_v1'};
     mockUpload.mockReset().mockResolvedValue([mockImage]);
