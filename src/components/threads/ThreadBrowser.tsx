@@ -56,7 +56,7 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
   const target = selected?.accentTarget;
   const session = usePentacleStreamSelectorWhen(!!target, state => target && state.sessions.find(
     item => item.stream_id === target.stream_id && item.session_generation === target.generation,
-  ));
+  ), (left, right) => left?.host === right?.host && left?.session_kind === right?.session_kind);
   const groups = useMemo(() => {
     const sorted = [...threads].sort((a, b) => b.activityOrder - a.activityOrder || a.id.localeCompare(b.id));
     if (order === 'recent') return [{ title: 'RECENT', threads: sorted }];

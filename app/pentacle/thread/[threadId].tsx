@@ -34,7 +34,8 @@ function ThreadLink({ source, messageId, ledgerParam }: {
   const supported = usePentacleStreamSelectorWhen(transport.ready, state => state.sessions.some(
     session => session.stream_id === ASSISTANT_STREAM_ID && session.capabilities?.protected_home_v1 === true));
   const stamp = JSON.stringify([transport.scopeGeneration, transport.socketGeneration, threadId, messageId, ledgerParam]);
-  const [ordinary, setOrdinary] = useState('');
+  // Keep an already classified ledger reader mounted while a new socket rechecks the link.
+  const [ordinary, setOrdinary] = useState(false);
   useEffect(() => {
     if (!transport.ready || !supported || !threadId) return;
     let current = true;
@@ -43,7 +44,7 @@ function ThreadLink({ source, messageId, ledgerParam }: {
     if (ledgerParam !== undefined) {
       try { requestedAnchor = decodeThreadTimelineKey(JSON.parse(ledgerParam)); }
       catch { requestedAnchor = null; }
-      if (!requestedAnchor || messageId) { setOrdinary(stamp); return; }
+      if (!requestedAnchor || messageId) { setOrdinary(true); return; }
     }
     void readThreadLedger({ type, thread_id: threadId,
       ...(messageId ? { message_id: messageId } : requestedAnchor ? { ledger_anchor: requestedAnchor } : {}) },
@@ -54,7 +55,7 @@ function ThreadLink({ source, messageId, ledgerParam }: {
       if (reply?.type !== type + '.ok' || reply.stream_id !== ASSISTANT_STREAM_ID
           || reply.source_thread_id !== threadId || messageId !== undefined && reply.message_id !== messageId
           || requestedAnchor && JSON.stringify(requestedAnchor) !== JSON.stringify(ledgerAnchor)) {
-        setOrdinary(stamp);
+        setOrdinary(true);
         return;
       }
       const anchor = typeof reply.message_id === 'string' ? reply.message_id : messageId;
@@ -63,9 +64,9 @@ function ThreadLink({ source, messageId, ledgerParam }: {
         ...(reply.earlier_history === true ? { homeHistorySource: threadId,
           ...(ledgerAnchor ? { homeHistoryAnchor: JSON.stringify(ledgerAnchor) } : {}) } : {}),
       } });
-    }).catch(() => { if (current) setOrdinary(stamp); });
+    }).catch(() => { if (current) setOrdinary(true); });
     return () => { current = false; };
   }, [ledgerParam, messageId, router, stamp, supported, threadId, transport.ready]);
-  if (scope === undefined || (supported && threadId && ordinary !== stamp)) return null;
+  if (scope === undefined || (supported && threadId && !ordinary)) return null;
   return <ThreadsScreen initialThreadId={threadId} onLeaveLink={leaveLink} />;
 }

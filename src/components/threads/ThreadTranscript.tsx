@@ -15,6 +15,8 @@ import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, typ
 import type { ThreadMessageView } from './ThreadBrowser';
 import { threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 
+const inputKey = (requestId: string) => `thread-input-${requestId}`;
+
 type ThreadRow = PentacleTranscriptItem & {
   threadSourcePointer?: Readonly<Record<string, unknown>>;
   threadRequestId?: string;
@@ -59,19 +61,23 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
         ...(!readOnly && presentation === 'input' && body.full && !body.sourceMissing && visibleMedia(entry)),
       };
     }) : messages;
-    const presentInputs = new Set(timeline.filter((row) => row.kind === 'input' && row.requestId).map((row) => row.requestId));
+    const inputCounts = new Map<string, number>();
+    for (const row of timeline) if (row.kind === 'input' && row.requestId)
+      inputCounts.set(row.requestId, (inputCounts.get(row.requestId) ?? 0) + 1);
     const retired = new Set(intents.flatMap((entry) => entry.intent.retryOf ? [entry.intent.retryOf] : []));
     const local = intents.filter((entry) => entry.kind === 'thread_intent')
       .filter((entry) => entry.transportStarted && !entry.refusalCode && !retired.has(entry.intent.requestId)
         && (entry.intent.protocol === 'composite_v2' || !entry.state || entry.state === 'admitted' || entry.state === 'delivered')
-        && !presentInputs.has(entry.intent.requestId))
+        && !inputCounts.has(entry.intent.requestId))
       .map((entry) => ({
       ...threadMedia(entry.intent),
-      id: `local-thread-intent-${entry.intent.requestId}`, text: entry.intent.input, kind: 'input' as const,
+      id: inputKey(entry.intent.requestId), text: entry.intent.input, kind: 'input' as const,
       timestamp: Number.isFinite(new Date(entry.createdAt).getTime()) ? new Date(entry.createdAt).toISOString() : undefined,
       author: 'You', requestId: entry.intent.requestId, localIntent: true,
     }));
-    return [...timeline, ...local];
+    // The durable echo replaces the local bubble without changing its list key.
+    return [...timeline.map(row => row.kind === 'input' && row.requestId && inputCounts.get(row.requestId) === 1
+      ? { ...row, id: inputKey(row.requestId) } : row), ...local];
   }, [messages, pages, intents, readOnly]);
   const working = readOnly ? [] : intents.filter(threadTurnWorking);
   const oldest = working[0];

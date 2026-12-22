@@ -31,6 +31,8 @@ const resumable = (entry: ThreadIntentEntry) => (!entry.transportStarted && !ent
   || (entry.intent.protocol === 'composite_v2' && !!entry.refusalCode);
 const newId = () => `thread-${uuid.v4()}`;
 const NO_OVERVIEWS: readonly ThreadOverview[] = [];
+const threadViewScope = ({ scopeGeneration, serverIdentity, credentialId, authNeeded }: ReturnType<typeof voiceTransportSnapshot>) =>
+  JSON.stringify([scopeGeneration, serverIdentity, credentialId, authNeeded]);
 
 function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: string; onLeaveLink?: () => void }) {
   const focused = useIsFocused();
@@ -41,6 +43,11 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
   const protectedHome = usePentacleStreamSelectorWhen(focused, state => state.sessions.some(
     session => session.stream_id === ASSISTANT_STREAM_ID && session.capabilities?.protected_home_v1 === true));
   const stamp = `${transport.scopeGeneration}:${transport.socketGeneration}:${protectedHome === true}`;
+  const authScope = threadViewScope(transport);
+  const protection = useRef({ authScope, enabled: protectedHome === true });
+  if (transport.ready || protection.current.authScope !== authScope)
+    protection.current = { authScope, enabled: protectedHome === true };
+  const viewScope = JSON.stringify([authScope, protection.current.enabled]);
   const currentStamp = useRef(stamp);
   currentStamp.current = stamp;
   const inventory = usePentacleStreamSelectorWhen(focused, (state) => state.workLanes ?? null);
@@ -95,16 +102,24 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
   const selection = useRef(0);
   const lookupOffset = useRef(0);
   const statusInFlight = useRef(new Set<string>());
-  const appliedStamp = useRef('');
+  const appliedScope = useRef('');
+  const [submitting, setSubmitting] = useState<readonly { requestId: string; token: number }[]>([]);
   const [error, setError] = useState('');
   const [retryProofs, setRetryProofs] = useState<Readonly<Record<string, ThreadReadStatus>>>({});
   const reload = useCallback(() => setListVersion(v => v + 1), []);
   useEffect(() => {
     let active = true;
     setOpening(null);
-    showRef.current = null; bindingRef.current = null; selectedRef.current = null; busyRef.current = false;
-    pendingInput.current = null; draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1; appliedStamp.current = stamp;
-    setChoices(new Map()); setBinding(null); setSelected(null); setSavedMedia(undefined); setDrafts({}); setIntents([]); setRemote([]); setThreadList(null); setBusy(false); setError(''); setRetryProofs({});
+    if (appliedScope.current !== viewScope || !focused) {
+      selectedRef.current = null;
+      setSelected(null);
+      setIntents([]);
+      setRemote([]);
+    }
+    appliedScope.current = viewScope;
+    showRef.current = null; bindingRef.current = null; busyRef.current = false;
+    pendingInput.current = null; draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1;
+    setChoices(new Map()); setBinding(null); setSavedMedia(undefined); setDrafts({}); setThreadList(null); setBusy(false); setError(''); setRetryProofs({});
     if (focused && transport.ready) void readThreadLedger(threadBrowseRequest(), newId()).then((raw) => {
       if (!active) return;
       const result = decodeThreadList(raw);
@@ -112,32 +127,40 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
       setOpening({ stamp, spawn: (raw as {chat_spawn?: boolean}).chat_spawn === true, media: supportsThreadMedia(raw), enabled: (raw as {start_protocol?: string}).start_protocol === 'composite_v2' });
       setThreadList({ stamp, version: listVersion, rows: result.threads,
         filtered: 'view' in result && result.view === 'open_attention' });
-    }).catch(() => { if (active) setError('Threads unavailable'); });
-    return () => { active = false; showRef.current = null; bindingRef.current = null; selectedRef.current = null; };
-  }, [focused, stamp, transport.ready, listVersion]);
-  const filtered = threadList?.stamp === stamp && threadList.version === listVersion && threadList.filtered;
+    }).catch(() => { if (active && (!selectedRef.current || launch?.id === entryId)) setError('Threads unavailable'); });
+    return () => { active = false; showRef.current = null; bindingRef.current = null; };
+  }, [focused, stamp, transport.ready, listVersion, viewScope]);
+  const listCurrent = threadList?.stamp === stamp && threadList.version === listVersion;
+  const filtered = listCurrent && threadList.filtered;
+  const readerContext = useRef({ viewScope, launch, filtered, overviews });
+  readerContext.current = { viewScope, launch, filtered, overviews };
+  // A socket replacement retires reads, but the same operator can keep reading
+  // the last verified ledger window while the new socket proves access again.
   const reader = useMemo<FixtureThreadReader>(() => {
-    const socketGeneration = transport.socketGeneration, scopeGeneration = transport.scopeGeneration;
     const read = async (payload: Record<string, unknown>) => {
-      const valid = () => { const now = voiceTransportSnapshot(); return currentStamp.current === stamp
-        && now.ready && now.socketGeneration === socketGeneration && now.scopeGeneration === scopeGeneration; };
+      const socketGeneration = voiceTransportSnapshot().socketGeneration;
+      const started = currentStamp.current;
+      const valid = () => { const now = voiceTransportSnapshot(); return currentStamp.current === started
+        && readerContext.current.viewScope === viewScope && threadViewScope(now) === authScope && now.ready
+        && now.socketGeneration === socketGeneration; };
       if (!valid()) throw new Error('Thread authorization changed');
       const value = await readThreadLedger(payload, newId());
       if (!valid()) throw new Error('Thread authorization changed');
       return value;
     };
     return {
-      launch,
-      filtered,
+      get launch() { return readerContext.current.launch; },
+      get filtered() { return readerContext.current.filtered; },
       show: async id => {
-        const row = overviews.find(item => item.thread_id === id);
-        if (filtered && row && (row.merged_into !== null || row.canonical_thread_id !== id || row.state === 'unregistered'))
+        const context = readerContext.current;
+        const row = context.overviews.find(item => item.thread_id === id);
+        if (context.filtered && row && (row.merged_into !== null || row.canonical_thread_id !== id || row.state === 'unregistered'))
           throw new Error('Thread unavailable');
         return read(threadShowRequest(id));
       },
       timeline: (id, cursor) => read(threadTimelineRequest(id, cursor)),
     };
-  }, [stamp, launch, filtered, overviews]);
+  }, [authScope, viewScope]);
   // Posting a closed reply can target a parked thread outside the browse view.
   // The full inventory belongs only to this authorized show and never feeds the main list.
   const target = showRef.current;
@@ -180,7 +203,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
     const state = current.snapshot();
     if (!state) return;
     const local = state.threadIntents.filter((entry) => entry.intent.threadId === id);
-    setIntents(local);
+    setIntents(previous => previous.length === local.length && previous.every((entry, index) => entry === local[index])
+      ? previous : local);
     if (!local.some((entry) => entry.transportStarted && !entry.refusalCode && !entry.state)) {
       setError((previous) => previous === 'Delivery unresolved' ? '' : previous);
     }
@@ -351,6 +375,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
     pendingInput.current = onConsumed ? { binding: current, id, revision, retire: onConsumed } : null;
     const token = ++sendToken.current;
     busyRef.current = true; setBusy(true); setError('');
+    setSubmitting(previous => [...previous, { requestId: intent.requestId, token }]);
     void (async () => {
       if (resumed) {
         return current.coordinator.resumeUnstarted(resumed.intent, () => {
@@ -398,6 +423,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
       }
       return current.coordinator.send(intent, onPrepared);
     })().catch((failure) => failedSend(current, intent, failure)).finally(() => {
+      setSubmitting(previous => previous.filter(send => send.token !== token));
       if (bindingRef.current !== current || !current.isCurrent()) return;
       updateIntents(current, id);
       if (sendToken.current === token) { busyRef.current = false; setBusy(false); }
@@ -478,10 +504,12 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
   const turns = useMemo(() => [...intents, ...remote], [intents, remote]);
   const active = useMemo(() => new Set(activeIntents(intents)), [intents]);
   const threadTitle = showRef.current?.show.title ?? overviews.find((item) => item.thread_id === selected)?.title ?? 'Thread';
-  if (!focused || !transport.ready || appliedStamp.current !== stamp) return <View style={{ flex: 1 }} />;
-  if (!error && launch && threadList?.version !== listVersion)
+  if (!focused || transport.authNeeded || (!transport.ready && !(appliedScope.current === viewScope && selected)))
+    return <View style={{ flex: 1 }} />;
+  if (!error && launch && launch.id === entryId && !listCurrent)
     return <ActivityIndicator accessibilityLabel="Opening thread" style={{flex: 1}} />;
-  const recoverable = intents.filter(entry => active.has(entry) && !threadTurnAccepted(entry));
+  const recoverable = binding?.isCurrent() ? intents.filter(entry => active.has(entry) && !threadTurnAccepted(entry)
+    && !submitting.some(send => send.requestId === entry.intent.requestId)) : [];
   const counts = new Map<string, number>();
   for (const entry of recoverable) { const prefix = entry.intent.input.trim().replace(/\s+/g, ' ').slice(0, 64); counts.set(prefix, (counts.get(prefix) ?? 0) + 1); }
   // The transcript owns accepted messages. Only unresolved sends need recovery controls.
@@ -546,7 +574,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
     {error ? <Text accessibilityRole="alert">{error}</Text> : null}
     {focused && transport.ready && !selected && opening?.stamp === stamp
       ? <ThreadOpeningComposer key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} accountScope={accountScope} threads={overviews} onSaved={reload} /> : null}
-    {appliedStamp.current === stamp ? <ThreadFixtureBrowser key={stamp} initialThreadId={
+    <ThreadFixtureBrowser key={viewScope} refreshKey={transport.ready ? stamp : null} listPending={!listCurrent} initialThreadId={
       entry === 'link' && linkScope.current !== transport.scopeGeneration && !threads.some(row => row.id === entryId)
         ? undefined : entryId}
       newThread={opening?.stamp === stamp && opening.spawn ? { intent, onCreated: openCreated } : undefined}
@@ -556,7 +584,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
       mediaDraft={{target: choice, staging, revision: uploadRevision(), currentRevision: uploadRevision,
         enabled: recordEnabled && supportsThreadMedia(showRef.current?.show), saved: savedMedia,
         remove: index => { if (selected) edit(selected, drafts[selected] ?? '', savedMedia?.attachments?.filter((_, i) => i !== index)); }}}
-      sendEnabled={canSend} sendPending={busy} recovery={recovery} renderLinks={renderLinks} /> : null}
+      sendEnabled={canSend} sendPending={busy} recovery={recovery} renderLinks={renderLinks} />
   </View>;
 }
 
