@@ -20,10 +20,17 @@ function ThreadLink({ source, messageId, ledgerParam }: {
   source?: string; messageId?: string; ledgerParam?: string;
 }) {
   // Connection changes can restart resolution only while this link is still active.
-  const [threadId, setThreadId] = useState(source);
-  const leaveLink = useCallback(() => setThreadId(undefined), []);
+  const [activeLink, setActiveLink] = useState(source);
+  const leaveLink = useCallback(() => setActiveLink(undefined), []);
   const router = useRouter();
   const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
+  // A cold link belongs to the first authenticated scope. A socket reconnect can
+  // resolve it again, but changing accounts must not forward the old ID.
+  const [scope, setScope] = useState(transport.ready ? transport.scopeGeneration : undefined);
+  useEffect(() => {
+    if (transport.ready && scope === undefined) setScope(transport.scopeGeneration);
+  }, [transport.ready, transport.scopeGeneration, scope]);
+  const threadId = scope === transport.scopeGeneration ? activeLink : undefined;
   const supported = usePentacleStreamSelectorWhen(transport.ready, state => state.sessions.some(
     session => session.stream_id === ASSISTANT_STREAM_ID && session.capabilities?.protected_home_v1 === true));
   const stamp = JSON.stringify([transport.scopeGeneration, transport.socketGeneration, threadId, messageId, ledgerParam]);
@@ -59,6 +66,6 @@ function ThreadLink({ source, messageId, ledgerParam }: {
     }).catch(() => { if (current) setOrdinary(stamp); });
     return () => { current = false; };
   }, [ledgerParam, messageId, router, stamp, supported, threadId, transport.ready]);
-  if (supported && threadId && ordinary !== stamp) return null;
+  if (scope === undefined || (supported && threadId && ordinary !== stamp)) return null;
   return <ThreadsScreen initialThreadId={threadId} onLeaveLink={leaveLink} />;
 }

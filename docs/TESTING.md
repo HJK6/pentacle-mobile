@@ -26,6 +26,14 @@ The server owns the temporary wake and return. Recovery follows
 receipt permits a status lookup only. Retry keeps the original ID after a proven
 local failure. An explicit refusal preserves the text alongside any newer draft.
 
+The main Threads browser asks for `view: "open_attention"` with context and
+overview. The server decides which rows need attention. A reply that echoes
+the view may omit an accessible thread. Test cold links and reconnects with
+an empty list and fresh authenticated detail and timeline replies. Verify
+that Back leaves the list unchanged and that rejected reads hide the draft
+without deleting it. An unfiltered reply retains full inventory semantics.
+The protected link and account switch checks are in `tests/threadScreen.test.tsx`.
+
 The chat list and open session replay the same synthetic mobile summaries
 in `tests/helpers/compositeWorkingTimer.tsx`. A composite's
 `working_turn_started_ms` identifies the turn across frames. A new start

@@ -17,6 +17,10 @@ export function mergeThreadTimelinePages(pages: readonly ThreadTimelinePage[]): 
 export function threadListRequest() {
   return { type: 'thread_ledger.thread.list', include_context: true, overview: true } as const;
 }
+/** Only the contextual browser opts in. Audit and search keep the full inventory. */
+export function threadBrowseRequest() {
+  return { ...threadListRequest(), view: 'open_attention' } as const;
+}
 export function threadShowRequest(threadId: string) {
   if (typeof threadId !== 'string' || !threadId.trim()) throw new Error('Thread ID required');
   return { type: 'thread_ledger.thread.show', thread_id: threadId, include_context: true, append_protocol: 'composite_v2' } as const;

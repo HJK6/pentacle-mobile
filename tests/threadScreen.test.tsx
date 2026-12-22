@@ -157,3 +157,22 @@ test('protection changes retire the old cached list and reader on the same socke
   await expect(oldReader.show(mockWire.show.thread_id)).rejects.toThrow('Thread authorization changed');
   await waitFor(() => expect(screen.getByText('Prior')).toBeTruthy());
 });
+
+test('a protected route never resolves the original link under a replacement scope', async () => {
+  mockProtectedHome = true;
+  mockRouteParams = { threadId: mockWire.show.thread_id };
+  const resolutions = () => mockRead.mock.calls.filter(([request]) =>
+    request.type === 'thread_ledger.assistant.home.resolve');
+  render(<ThreadRoute />);
+  await screen.findByText('Existing,Prior');
+  expect(resolutions()).toHaveLength(1);
+  mockRead.mockResolvedValue({ ...mockWire.list, threads: mockWire.list.threads.slice(1), view: 'open_attention' });
+  await act(async () => {
+    mockSnapshot = { ...mockSnapshot, scopeGeneration: 2, credentialId: 'second' };
+    updateTransport(false, 2);
+  });
+  await act(async () => updateTransport(true, 3));
+  await screen.findByText('Prior');
+  expect(resolutions()).toHaveLength(1);
+  expect(mockChildProps.initialThreadId).toBeUndefined();
+});

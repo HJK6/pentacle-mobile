@@ -1773,3 +1773,140 @@ describe('thread media on the shared composer', () => {
     }).toEqual({text:'Keep this caption', photo:true, stored:'Keep this caption', intents:[], sends:[]});
   });
 });
+
+describe('open_attention browsing', () => {
+  const browse = 'thread_ledger.thread.list';
+  const detail = 'thread_ledger.thread.show';
+  const history = 'thread_ledger.timeline';
+  const filtered = (threads: typeof list.threads = []) => ({ ...wire.list, threads, view: 'open_attention' });
+  function noWrites() {
+    for (const verb of [append, legacy, start, spawn, 'send']) expect(frames(verb)).toHaveLength(0);
+  }
+
+  test('requests contextual browsing without state and respects server attention and legacy rows', async () => {
+    list = filtered([{ ...wire.list.threads[0], state: 'parked' }]);
+    render(<ThreadsScreen />);
+    expect(await screen.findByLabelText('Open Existing')).toBeTruthy();
+    expect(frames(browse)).toHaveLength(1);
+    expect(frames(browse)[0]).toMatchObject({ include_context: true, overview: true, view: 'open_attention' });
+    expect(frames(browse)[0]).not.toHaveProperty('state');
+    list = wire.list;
+    await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+    await act(async () => welcome());
+    expect(await screen.findByLabelText('Open Prior')).toBeTruthy();
+    expect(frames(detail)).toHaveLength(0);
+    noWrites();
+  });
+
+  test.each(['finished', 'parked'])('cold %s link reads the omitted thread, Back restores only filtered rows', async state => {
+    list = filtered(wire.list.threads.slice(1));
+    show = state === 'parked' ? deferred : finished('rev');
+    await open();
+    expect(frames(detail).map(frame => frame.thread_id)).toEqual([thread_id]);
+    expect(frames(history).map(frame => frame.thread)).toEqual([thread_id]);
+    await back();
+    expect(screen.queryByLabelText('Open Existing')).toBeNull();
+    expect(screen.getByLabelText('Open Prior')).toBeTruthy();
+    noWrites();
+  });
+
+  test('an explicit selection and its saved draft survive a filtered reconnect', async () => {
+    list = filtered(wire.list.threads);
+    render(<ThreadsScreen />);
+    fireEvent.press(await screen.findByLabelText('Open Existing'));
+    await waitFor(() => expect(composer().props.editable).toBe(true));
+    fireEvent.changeText(composer(), 'Keep my draft');
+    await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Keep my draft'));
+    expect(frames(detail)).toHaveLength(1);
+    list = filtered();
+    await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+    await act(async () => welcome());
+    await waitFor(() => expect(composer().props.value).toBe('Keep my draft'));
+    expect(frames(detail).map(frame => frame.thread_id)).toEqual([thread_id]);
+    expect(frames(history).map(frame => frame.thread)).toEqual([thread_id]);
+    noWrites();
+    await back();
+    expect(screen.queryByLabelText('Open Existing')).toBeNull();
+  });
+
+  test.each(['revoked', 'merged', 'wrong ID', 'wrong canonical', 'wrong timeline'])('drops the active reader when %s', async reason => {
+    list = filtered(wire.list.threads);
+    await open();
+    fireEvent.changeText(composer(), 'Saved privately');
+    await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Saved privately'));
+    const other = wire.list.threads[1].thread_id;
+    if (reason === 'wrong timeline') timeline = { ...timeline, thread_id: other };
+    else if (reason === 'revoked') show = { ...capable, state: 'unregistered' };
+    else if (reason === 'wrong ID') show = { ...capable, thread_id: other };
+    else show = { ...capable, canonical_thread_id: other, merged_into: reason === 'merged' ? other : null };
+    await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+    expect(screen.getByText('Thread unavailable')).toBeTruthy();
+    expect(screen.queryByLabelText('Send message')).toBeNull();
+    expect(screen.queryByDisplayValue('Saved privately')).toBeNull();
+    expect(screen.queryByText('Existing')).toBeNull();
+    expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Saved privately');
+    expect(frames(history)).toHaveLength(reason === 'wrong timeline' ? 2 : 1);
+    noWrites();
+  });
+
+  test('an omitted pending input reconciles by its original ID without another append', async () => {
+    list = filtered(wire.list.threads);
+    receipt = undefined;
+    await open();
+    send('Pending on this device');
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    const { request_id } = frames(append)[0];
+    list = filtered();
+    lookup = { state: 'saved', dispatch_id: 'route' };
+    await restart();
+    await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+    expect(frames(status).map(frame => frame.original_request_id)).toEqual([request_id]);
+    expect(screen.getAllByText('Pending on this device')).toHaveLength(1);
+    noWrites();
+  });
+
+  test('the current source selection supersedes the original link across a filtered reconnect', async () => {
+    const source = { ...wire.list.threads[1], canonical_thread_id: wire.list.threads[1].thread_id, merged_into: null };
+    list = filtered([wire.list.threads[0], source]);
+    show = { ...capable, linked_from: source.thread_id };
+    await open();
+    show = { ...capable, ...source };
+    fireEvent.press(screen.getByLabelText('Open source'));
+    await screen.findByLabelText('Message Prior');
+    list = filtered();
+    await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+    await act(async () => welcome());
+    expect(frames(detail).map(frame => frame.thread_id)).toEqual([source.thread_id]);
+    expect(await screen.findByLabelText('Message Prior')).toBeTruthy();
+    noWrites();
+  });
+
+  test('a merged overview cannot be reopened by a stale show', async () => {
+    const other = wire.list.threads[1].thread_id;
+    list = filtered([{ ...wire.list.threads[0], canonical_thread_id: other, merged_into: other }]);
+    render(<ThreadsScreen initialThreadId={thread_id} />);
+    expect(await screen.findByText('Thread unavailable')).toBeTruthy();
+    expect(frames(history)).toHaveLength(0);
+    expect(screen.queryByLabelText('Send message')).toBeNull();
+    noWrites();
+  });
+
+  test('a different scope cannot recover an absent selection', async () => {
+    list = filtered(wire.list.threads);
+    await open();
+    list = filtered(wire.list.threads.slice(1));
+    await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+    await act(async () => welcome());
+    expect(await screen.findByLabelText('Open Prior')).toBeTruthy();
+    expect(frames(detail)).toHaveLength(0);
+    noWrites();
+  });
+
+  test('absence from an unfiltered inventory never grants a fallback read', async () => {
+    list = { ...wire.list, threads: wire.list.threads.slice(1) };
+    render(<ThreadsScreen initialThreadId={thread_id} />);
+    expect(await screen.findByLabelText('Open Prior')).toBeTruthy();
+    expect(frames(detail)).toHaveLength(0);
+    noWrites();
+  });
+});

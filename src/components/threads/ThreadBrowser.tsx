@@ -31,6 +31,7 @@ export type ThreadView = {
   accentTarget?: ThreadLead;
   loading?: boolean;
   unavailable?: boolean;
+  hideContent?: boolean;
   messages: readonly ThreadMessageView[];
   pages?: readonly ThreadTimeline[];
 };
@@ -85,7 +86,7 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
     <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -headerTop }]}><Starfield /></View>
     {header}
     {selected.unavailable ? <Text accessibilityRole="alert" style={{ color: p.muted, padding: 14 }}>Thread unavailable</Text> : null}
-    <ThreadTranscript
+    {!selected.hideContent && <ThreadTranscript
       key={selected.id}
       messages={selected.messages}
       pages={selected.pages}
@@ -99,7 +100,7 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
       onSend={onSend ? (text, onConsumed, media) => onSend(selected.id, text, onConsumed, media) : undefined}
       mediaDraft={mediaDraft}
       canSend={!!sendEnabled && !sendPending}
-    />
+    />}
   </View>;
 
   return <View style={[styles.screen, { backgroundColor: p.ink }]}>
