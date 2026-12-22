@@ -112,6 +112,7 @@ const start = 'thread_ledger.thread.start.v2';
 const startStatus = 'thread_ledger.thread.start.status.v2';
 let missingStart = false;
 let list = wire.list;
+let inventory: typeof list;
 let timeline: typeof wire.timeline;
 let receipt: Record<string, unknown> | undefined;
 let lookup: Record<string, unknown>;
@@ -119,7 +120,7 @@ let page: (after?: number) => Record<string, unknown>;
 let socket: ThreadSocket;
 function respond(frame: Record<string, any>) {
   switch (frame.type) {
-    case 'thread_ledger.thread.list': return list;
+    case 'thread_ledger.thread.list': return !frame.view && inventory ? inventory : list;
     case startStatus: if (missingStart) return {type: startStatus + '.ok', original_request_id: frame.original_request_id, state:'unknown'};
       return { type: startStatus + '.ok', original_request_id: frame.original_request_id, thread_id, state: 'saved', dispatch_id: 'route' };
     case 'thread_ledger.thread.show': return show;
@@ -158,6 +159,7 @@ beforeEach(() => {
   missingStart = false;
   show = capable;
   list = wire.list;
+  inventory = undefined;
   timeline = { ...wire.timeline, entries: [], next_key: null };
   receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved' };
   lookup = { state: 'unknown' };
@@ -1909,4 +1911,129 @@ describe('open_attention browsing', () => {
     expect(frames(detail)).toHaveLength(0);
     noWrites();
   });
+});
+
+describe('history and destination authorization', () => {
+  const detail = 'thread_ledger.thread.show';
+  const history = 'thread_ledger.timeline';
+  const filtered = (threads: typeof list.threads = []) => ({ ...wire.list, threads, view: 'open_attention' });
+
+  test.each(['full', 'filtered'])('a currently authorized historical source can be opened from a %s listing', async mode => {
+    const origin = { ...wire.list.threads[1], canonical_thread_id: wire.list.threads[1].thread_id, merged_into: null };
+    list = mode === 'full' ? { ...wire.list, threads: [wire.list.threads[0], origin] } : filtered([wire.list.threads[0]]);
+    show = { ...capable, linked_from: origin.thread_id };
+    await open();
+    expect(frames(detail).map(frame => frame.thread_id)).toEqual([thread_id]);
+    show = { ...capable, ...origin, state: 'finished' };
+    timeline = { ...timeline, thread_id: origin.thread_id };
+    fireEvent.press(screen.getByLabelText('Open source'));
+    expect(await screen.findByLabelText('Message Prior')).toBeTruthy();
+    expect(frames(detail).map(frame => frame.thread_id)).toEqual([thread_id, origin.thread_id]);
+    expect(frames(history).map(frame => frame.thread)).toEqual([thread_id, origin.thread_id]);
+    expect([...frames(append), ...frames(legacy), ...frames(start), ...frames('send')]).toEqual([]);
+  });
+
+  test.each(['merged', 'unregistered'])('a filtered source link cannot redirect or load %s history', async state => {
+    const origin = wire.list.threads[1];
+    list = filtered([wire.list.threads[0]]);
+    show = { ...capable, linked_from: origin.thread_id };
+    await open();
+    show = { ...capable, ...origin, state,
+      ...(state === 'unregistered' ? { canonical_thread_id: origin.thread_id, merged_into: null } : {}) };
+    fireEvent.press(screen.getByLabelText('Open source'));
+    expect(await screen.findByText('Thread unavailable')).toBeTruthy();
+    expect(frames(detail).map(row => row.thread_id)).toEqual([thread_id, origin.thread_id]);
+    expect(frames(history).map(row => row.thread)).toEqual([thread_id]);
+    expect(screen.queryByLabelText('Send message')).toBeNull();
+    expect([...frames(append), ...frames(legacy), ...frames(start), ...frames('send')]).toEqual([]);
+  });
+
+  test('an earlier-page refusal clears the authorized window even with a saved draft', async () => {
+    list = filtered();
+    timeline = wire.timeline;
+    await open();
+    fireEvent.changeText(composer(), 'Keep locally');
+    await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Keep locally'));
+    timeline = undefined;
+    fireEvent.press(screen.getByText('Load earlier messages'));
+    await waitFor(() => expect(frames(history)).toHaveLength(2));
+    await act(async () => socket.message({ type: history + '.error', request_id: frames(history)[1].request_id,
+      error_code: 'thread_public_read_unauthorized' }));
+    expect(screen.getByText('Thread unavailable')).toBeTruthy();
+    expect(screen.queryByLabelText('Send message')).toBeNull();
+    expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Keep locally');
+    expect(frames(append)).toHaveLength(0);
+  });
+
+  test.each(['deny', 'Back'])('a late first page cannot revive history after %s', async boundary => {
+    list = filtered();
+    timeline = undefined;
+    render(<ThreadsScreen initialThreadId={thread_id} />);
+    await screen.findByLabelText('Opening thread');
+    await waitFor(() => expect(frames(history)).toHaveLength(1));
+    const initial = frames(history)[0];
+    if (boundary === 'deny') {
+      show = { ...capable, state: 'unregistered' };
+      await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+      expect(screen.getByText('Thread unavailable')).toBeTruthy();
+      expect(frames(detail)).toHaveLength(2);
+    } else {
+      await back();
+      expect(screen.getByRole('header', { name: 'Threads' })).toBeTruthy();
+    }
+    const row = { ...wire.timeline.entries[1], text: 'Previously authorized synthetic history', full_text: true };
+    const reply = { ...wire.timeline, entries: [row],
+      next_key: [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream] };
+    await act(async () => { socket.message({ ...reply, request_id: initial.request_id }); });
+    expect(frames(append)).toHaveLength(0);
+    expect(screen.queryByText(row.text)).toBeNull();
+    expect(screen.queryByLabelText('Message Existing')).toBeNull();
+    if (boundary === 'deny') expect(screen.getByText('Thread unavailable')).toBeTruthy();
+  });
+
+  test('a timeout loading earlier history keeps the successfully revalidated current draft', async () => {
+    list = filtered(wire.list.threads);
+    timeline = wire.timeline;
+    await open();
+    fireEvent.changeText(composer(), 'Keep the current draft on screen');
+    await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Keep the current draft on screen'));
+    timeline = undefined;
+    fireEvent.press(screen.getByText('Load earlier messages'));
+    await waitFor(() => expect(frames(history)).toHaveLength(2));
+    const previous = frames(history)[1];
+    expect(previous.after_key).toEqual(wire.timeline.next_key);
+    timeline = wire.timeline;
+    await act(async () => { await jest.advanceTimersByTimeAsync(29_900); });
+    expect(composer().props.value).toBe('Keep the current draft on screen');
+    expect(frames(detail).length).toBeGreaterThan(1);
+    await act(async () => { await jest.advanceTimersByTimeAsync(200); });
+    expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Keep the current draft on screen');
+    expect(frames(append)).toHaveLength(0);
+    expect(screen.queryByText('Thread unavailable')).toBeNull();
+    expect(composer().props.value).toBe('Keep the current draft on screen');
+  });
+});
+
+test.each(['full', 'filtered'])('a parked authorized destination remains selectable from a %s reply', async mode => {
+  const source = wire.list.threads[0];
+  const destination = { ...wire.list.threads[1], title: 'Scheduled follow-up', state: 'parked',
+    canonical_thread_id: wire.list.threads[1].thread_id, merged_into: null };
+  inventory = { ...wire.list, threads: [source, destination] };
+  list = mode === 'full' ? inventory
+    : { ...wire.list, threads: [], view: 'open_attention' };
+  show = finished('rev');
+  await open();
+  fireEvent.changeText(composer(), 'Keep this destination draft');
+  fireEvent.press(await screen.findByLabelText('Post in Scheduled follow-up'));
+  const full = frames('thread_ledger.thread.list').filter(row => !row.view);
+  expect(full).toHaveLength(mode === 'full' ? 0 : 1);
+  if (full.length) {
+    expect(full[0]).toMatchObject({ include_context: true, overview: true });
+    expect(full[0]).not.toHaveProperty('state');
+  }
+  expect(screen.getByLabelText('Post in Scheduled follow-up').props.accessibilityState.checked).toBe(true);
+  expect(composer().props.value).toBe('Keep this destination draft');
+  await back();
+  if (mode === 'filtered') expect(screen.queryByLabelText('Open Scheduled follow-up')).toBeNull();
+  expect([...frames(append), ...frames(legacy), ...frames(start), ...frames('send')]).toEqual([]);
 });

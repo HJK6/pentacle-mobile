@@ -14,7 +14,7 @@ import { ThreadFixtureBrowser, type FixtureThreadReader } from '../../src/compon
 import Bevel from '../../src/components/Bevel';
 import { createSpawnIntentKeeper } from '../../src/services/spawnIntent';
 import { ThreadOpeningComposer } from '../../src/components/threads/ThreadOpeningComposer';
-import { decodeThreadList, hasThreadAppendTarget, threadBrowseRequest, threadShowRequest, threadTimelineRequest, type ThreadLead, type ThreadOverview, type ThreadShow } from '../../src/services/threadLedger';
+import { decodeThreadList, hasThreadAppendTarget, threadBrowseRequest, threadListRequest, threadShowRequest, threadTimelineRequest, type ThreadLead, type ThreadOverview, type ThreadShow } from '../../src/services/threadLedger';
 import { threadOverviewViews } from '../../src/services/threadViewModels';
 import { mergeRemoteTurns, threadTurnAccepted, threadIntentDetail, threadIntentStatus, type RemoteTurn } from '../../src/services/threadTurnPresentation';
 import { createThreadSendBinding, readThreadLedger, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../src/services/pentacleStream';
@@ -65,10 +65,6 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
   const staging = useStagedAttachments(accountScope && selected
     ? JSON.stringify(['thread-reply', accountScope, selected]) : undefined);
   const [choices, setChoices] = useState(() => new Map<string, ClosedDecision>());
-  const destinations = overviews.filter(row => row.thread_id !== selected && !row.merged_into && row.state !== 'finished');
-  const savedChoice = selected ? choices.get(selected) : undefined;
-  const choice = savedChoice?.route === 'existing' && !destinations.some(row => row.thread_id === savedChoice.destination_id)
-    ? undefined : savedChoice;
   const selectedRef = useRef<string | null>(null);
   const showRef = useRef<StampedShow | null>(null);
   const [, setShowVersion] = useState(0);
@@ -142,6 +138,28 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
       timeline: (id, cursor) => read(threadTimelineRequest(id, cursor)),
     };
   }, [stamp, launch, filtered, overviews]);
+  // Posting a closed reply can target a parked thread outside the browse view.
+  // The full inventory belongs only to this authorized show and never feeds the main list.
+  const target = showRef.current;
+  const closed = selected && closedRevision(target?.show ?? null, selected);
+  const [inventoryRead, setInventoryRead] = useState<{ target: StampedShow; rows: readonly ThreadOverview[] }>();
+  useEffect(() => {
+    if (!filtered || !closed || !target || !focused || !transport.ready) return;
+    let active = true;
+    void readThreadLedger(threadListRequest(), newId()).then(raw => {
+      if (!active || showRef.current !== target || currentStamp.current !== stamp) return;
+      const full = decodeThreadList(raw);
+      if (full && !('view' in full && full.view === 'open_attention'))
+        setInventoryRead({ target, rows: full.threads });
+    }).catch(() => { /* Keep only the decisions that need no destination inventory. */ });
+    return () => { active = false; };
+  }, [filtered, closed, target, focused, transport.ready, stamp]);
+  const candidates = !filtered ? overviews : inventoryRead && inventoryRead.target === target ? inventoryRead.rows : NO_OVERVIEWS;
+  const destinations = candidates.filter(row => row.thread_id !== selected && row.canonical_thread_id === row.thread_id
+    && row.merged_into === null && (row.state === 'open' || row.state === 'parked'));
+  const savedChoice = selected ? choices.get(selected) : undefined;
+  const choice = savedChoice?.route === 'existing' && !destinations.some(row => row.thread_id === savedChoice.destination_id)
+    ? undefined : savedChoice;
   const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, () => ({ color: machines.hostd, lightColor: machines.hostd })), [overviews, inventory, inventoryCurrent, machines.hostd]);
   const openCreated = (id: string, chat: ThreadLead) => {
     onLeaveLink?.();
@@ -450,7 +468,6 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
   const resumedId = selected ? draftResumeIds.current[selected] : undefined;
   const submittedRevision = !resumedId && !!selected && !!draftRevisions.current[selected] && intents.some((entry) => entry.intent.draftRevision === draftRevisions.current[selected]);
   const resumedEntry = resumedId ? intents.find((entry) => entry.intent.requestId === resumedId && resumable(entry)) : undefined;
-  const closed = selected && closedRevision(showRef.current?.show ?? null, selected);
   const recordEnabled = !!selected && (canWriteThreadRecord(showRef.current?.show ?? null, selected, !!binding?.isCurrent())
     || !!closed && choice?.expected_revision === closed);
   const resumedTargetReady = !resumedId || (!!resumedEntry && (resumedEntry.refusalCode
@@ -495,7 +512,9 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
   function renderLinks(navigate: (id: string | null) => void) {
     if (!selected || !binding?.isCurrent()) return null;
     const source = showRef.current?.show.linked_from;
-    if (typeof source !== 'string' || source === selected || !overviews.some(row => row.thread_id === source)) return null;
+    if (typeof source !== 'string' || !source.trim() || source === selected) return null;
+    // An authorized show may link to finished history outside the browsing view.
+    if (!filtered && !overviews.some(row => row.thread_id === source)) return null;
     return <Pressable accessibilityRole="button" accessibilityLabel="Open source" disabled={busy}
       onPress={() => navigate(source)} style={{ minHeight: 44, justifyContent: 'center' }}>
       <Text style={{ color: palette.green }}>Open source</Text>

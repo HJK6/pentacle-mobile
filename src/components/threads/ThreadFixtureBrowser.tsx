@@ -108,10 +108,13 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
         const latest = active.current;
         if (version !== epoch.current || currentReader.current !== reader || latest?.earlierRequest !== request) return;
         setRead({ ...latest, earlierRequest: undefined, pages: [...latest.pages, page] });
-      } catch {
+      } catch (error) {
         const latest = active.current;
         if (version !== epoch.current || currentReader.current !== reader || latest?.earlierRequest !== request) return;
-        if (reader.filtered) {
+        // A local paging timeout says nothing about the current authorized window.
+        const timedOut = error instanceof Error && error.message === 'Pentacle command timed out';
+        if (reader.filtered && !timedOut) {
+          epoch.current += 1;
           setRead({ threadId, reader, show: null, pages: [], unavailable: true });
           onShow?.(threadId, null);
         } else setRead({ ...latest, earlierRequest: undefined });
@@ -125,7 +128,9 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
     const id = current.threadId;
     let inFlight = false;
     const timer = setInterval(() => {
-      if (inFlight) return;
+      if (inFlight || active.current?.threadId !== id || active.current.reader !== reader) return;
+      // A fresh authorization check supersedes an unfinished initial show or first page.
+      if (!active.current.show) epoch.current += 1;
       const version = epoch.current;
       inFlight = true;
       void (async () => {
@@ -152,6 +157,7 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
           let cursor: unknown = undefined;
           do {
             const page = timelinePage(await reader.timeline(id, cursor), id);
+            if (version !== epoch.current || currentReader.current !== reader) return;
             if (!page) throw new Error('Thread unavailable');
             pages.push(page);
             cursor = page.next_key;
