@@ -121,13 +121,14 @@ let list = wire.list;
 let inventory: typeof list;
 let timeline: typeof wire.timeline;
 let timelineReply: ((frame: Record<string, any>) => typeof wire.timeline) | undefined;
+let holdBrowse = false;
 let receipt: Record<string, unknown> | undefined;
 let lookup: Record<string, unknown>;
 let page: (after?: number) => Record<string, unknown>;
 let socket: ThreadSocket;
 function respond(frame: Record<string, any>) {
   switch (frame.type) {
-    case 'thread_ledger.thread.list': return !frame.view && inventory ? inventory : list;
+    case 'thread_ledger.thread.list': return holdBrowse ? undefined : !frame.view && inventory ? inventory : list;
     case startStatus: if (missingStart) return {type: startStatus + '.ok', original_request_id: frame.original_request_id, state:'unknown'};
       return { type: startStatus + '.ok', original_request_id: frame.original_request_id, thread_id, state: 'saved', dispatch_id: 'route' };
     case 'thread_ledger.thread.show': return show;
@@ -171,6 +172,7 @@ beforeEach(() => {
   mockRealTimer = false;
   mockRealSurface = false;
   timelineReply = undefined;
+  holdBrowse = false;
   missingStart = false;
   show = capable;
   list = wire.list;
@@ -2225,6 +2227,98 @@ describe('ordinary desk thread reading and sending', () => {
     expect(current.request_id).not.toBe(stale.request_id);
     await act(async () => socket.message({ ...asPage([]), request_id: current.request_id }));
     expect(screen.queryByLabelText('Load earlier messages')).toBeNull();
+  });
+
+  describe('review follow-up', () => {
+    function paging(entries: ReturnType<typeof entry>[], size: number) {
+      return ({ after_key }: Record<string, unknown>) => {
+        const start = after_key ? entries.findIndex(row => JSON.stringify(cursor(row)) === JSON.stringify(after_key)) + 1 : 0;
+        return asPage(entries.slice(start, start + size));
+      };
+    }
+
+    test('current denial clears the private rows and write binding while reconnect browse is pending', async () => {
+      const entries = Array.from({ length: 50 }, (_, i) => entry(50 - i, 'Private planner row ' + (50 - i)));
+      timeline = asPage(entries);
+      await openPlanner();
+      readEarlier();
+      fireEvent.changeText(input(), 'Private planner draft');
+      await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Private planner draft'));
+      const old = socket;
+      timelineReply = frame => frame.after_key ? undefined : timeline;
+      await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+      const stale = frames(history).at(-1)!;
+
+      holdBrowse = true;
+      await act(async () => old.close());
+      await tick(5_000);
+      await act(async () => welcome());
+      await waitFor(() => expect(input().props.editable).toBe(true));
+      expect(frames('thread_ledger.thread.list')).toHaveLength(1);
+      expect(rows()).toHaveLength(50);
+      await act(async () => old.message({ type: history + '.error', request_id: stale.request_id, error_code: 'thread_not_found' }));
+      expect(rows()).toHaveLength(50);
+      expect(input().props.value).toBe('Private planner draft');
+      let button = sendButton();
+      expect(button).toBeEnabled();
+      while (!button.props.onPress && button.parent) button = button.parent;
+      const staleSend = button.props.onPress;
+      expect(staleSend).toEqual(expect.any(Function));
+
+      await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+      const current = frames(history).at(-1)!;
+      await act(async () => socket.message({ type: history + '.error', request_id: current.request_id, error_code: 'thread_not_found' }));
+      expect(screen.getByText('Thread unavailable')).toBeTruthy();
+      expect(screen.queryByTestId('transcript-list')).toBeNull();
+      expect(screen.queryByTestId('composer-input')).toBeNull();
+      expect(screen.queryByLabelText('Load earlier messages')).toBeNull();
+      expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Private planner draft');
+      await act(async () => staleSend());
+      expect(frames(append)).toHaveLength(0);
+      const deniedAt = frames(detail).length;
+      timelineReply = undefined;
+      await tick(15_000);
+      expect(frames(detail)).toHaveLength(deniedAt);
+      expect(screen.queryByTestId('transcript-list')).toBeNull();
+    });
+
+    test('an append keeps the oldest authorized first-page row while reading before any paging tap', async () => {
+      const entries = Array.from({ length: 51 }, (_, i) => entry(51 - i, 'Planner row ' + (51 - i)));
+      timelineReply = paging(entries, 50);
+      await openPlanner();
+      readEarlier();
+      const before = rows().map(row => row.id);
+      expect(before).toHaveLength(50);
+      entries.unshift(entry(52, 'Newest planner row'));
+      await tick(15_000);
+      expect(rows()[0].text).toBe('Newest planner row');
+      expect(rows().slice(1).map(row => row.id)).toEqual(before);
+      expect(latest()).toBeTruthy();
+      expect(listProps().maintainVisibleContentPosition).toMatchObject({ minIndexForVisible: 0 });
+    });
+
+    test('a successful earlier tap keeps its rows and the concurrent refreshed head arrives before another poll', async () => {
+      const entries = [4, 3, 2, 1].map(n => entry(n, 'Planner row ' + n));
+      const page = paging(entries, 2);
+      timelineReply = page;
+      await openPlanner();
+      readEarlier();
+      timelineReply = () => undefined;
+      await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+      const earlier = frames(history).at(-1)!;
+      entries.unshift(entry(5, 'Newest planner row'));
+      await tick(15_000);
+      const head = frames(history).at(-1)!;
+      expect(head.after_key).toBeUndefined();
+      await act(async () => socket.message({ ...page(earlier), request_id: earlier.request_id }));
+      const before = rows().map(row => row.id);
+      expect(before).toHaveLength(4);
+      timelineReply = page;
+      await act(async () => socket.message({ ...page(head), request_id: head.request_id }));
+      expect(rows()[0].text).toBe('Newest planner row');
+      expect(rows().slice(1).map(row => row.id)).toEqual(before);
+      expect(latest()).toBeTruthy();
+    });
   });
 
   test('keeps the same-account reader across a real RPC timeout and revalidates before writing', async () => {

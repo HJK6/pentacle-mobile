@@ -63,7 +63,13 @@ function transientReadFailure(error: unknown) {
     || ['internal_error', 'thread_ledger_unavailable'].includes((error as { code?: string }).code ?? ''));
 }
 
-type ReadState = { threadId: string; reader: FixtureThreadReader; show: Detail | null; pages: ThreadTimeline[]; verifiedOn?: string; earlierRequest?: symbol; unavailable: boolean } | null;
+function accessDenied(error: unknown) {
+  return error instanceof Error && ['thread_not_found', 'thread_ledger_unauthorized',
+    'thread_public_read_unauthorized', 'thread_direct_unauthorized', 'thread_disabled']
+    .includes((error as { code?: string }).code ?? '');
+}
+
+type ReadState = { threadId: string; reader: FixtureThreadReader; show: Detail | null; pages: ThreadTimeline[]; verifiedOn?: string; earlierRequest?: symbol; unavailable: boolean; accessDenied?: boolean } | null;
 
 export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onSend, mediaDraft, sendEnabled, sendPending, initialThreadId, intents, onRefresh, recovery, renderLinks, refreshKey = 'fixture', listPending = false }: { refreshKey?: string | null; listPending?: boolean; threads: readonly ThreadView[]; newThread?: NewThreadAction; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: { lanes: readonly { lane_id: string; title: string }[] } | null; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onSend?: (id: string, text: string, onConsumed?: () => void, media?: ThreadMedia) => void; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string; intents?: readonly ThreadTurn[]; onRefresh?: (id: string) => void; recovery?: React.ReactNode; renderLinks?: (select: (id: string | null) => void) => React.ReactNode }) {
   const [current, setCurrent] = useState<ReadState>(null);
@@ -77,6 +83,11 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
   const isCurrent = useCallback((version: number) => version === epoch.current
     && currentReader.current === reader && currentRefreshKey.current === refreshKey, [reader, refreshKey]);
   const setRead = useCallback((next: ReadState) => { active.current = next; setCurrent(next); }, []);
+  const rejectRead = useCallback((threadId: string, denied: boolean) => {
+    epoch.current += 1;
+    setRead({ threadId, reader, show: null, pages: [], unavailable: true, accessDenied: denied });
+    onShow?.(threadId, null);
+  }, [reader, setRead, onShow]);
   useEffect(() => () => { epoch.current += 1; active.current = null; }, []);
   useEffect(() => {
     if (active.current && active.current.reader !== reader) {
@@ -101,7 +112,11 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
         const show = detail(await reader.show(threadId), threadId, reader);
         if (!isCurrent(version)) return;
         if (show === 'pending') return; // Keep the initial loading view until the next refresh.
-        if (!show || show.state === 'unregistered') throw new Error('Thread unavailable');
+        if (!show || show.state === 'unregistered') {
+          rejectRead(threadId, show?.state === 'unregistered');
+          onReadFailure?.(threadId);
+          return;
+        }
         if (show.chat) {
           setRead({ threadId, reader, show, pages: [], verifiedOn: refreshKey, unavailable: false });
           return;
@@ -111,11 +126,14 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
         if (!page) throw new Error('Thread unavailable');
         setRead({ threadId, reader, show, pages: [page], verifiedOn: refreshKey, unavailable: false });
         onShow?.(threadId, show);
-      } catch {
-        if (isCurrent(version)) { setRead({ threadId, reader, show: null, pages: [], unavailable: true }); onShow?.(threadId, null); onReadFailure?.(threadId); }
+      } catch (error) {
+        if (isCurrent(version)) {
+          rejectRead(threadId, accessDenied(error));
+          onReadFailure?.(threadId);
+        }
       }
     })();
-  }, [reader, setRead, onReadFailure, onSelection, onShow, isCurrent, refreshKey]);
+  }, [reader, setRead, onReadFailure, onSelection, onShow, isCurrent, refreshKey, rejectRead]);
   const openedInitial = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (refreshKey === null || !initialThreadId || openedInitial.current === initialThreadId || (!reader.filtered && !threads.some((thread) => thread.id === initialThreadId))) return;
@@ -139,15 +157,13 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
         const latest = active.current;
         if (!isCurrent(version) || latest?.earlierRequest !== request) return;
         // A local paging timeout says nothing about the current authorized window.
-        if (reader.filtered && !transientReadFailure(error)) {
-          epoch.current += 1;
-          setRead({ threadId, reader, show: null, pages: [], unavailable: true });
-          onShow?.(threadId, null);
-        } else setRead({ ...latest, earlierRequest: undefined });
+        const denied = accessDenied(error);
+        if (denied || (reader.filtered && !transientReadFailure(error))) rejectRead(threadId, denied);
+        else setRead({ ...latest, earlierRequest: undefined });
         onReadFailure?.(threadId);
       }
     })();
-  }, [reader, setRead, onReadFailure, onShow, isCurrent, refreshKey]);
+  }, [reader, setRead, onReadFailure, isCurrent, refreshKey, rejectRead]);
   // Refresh only the selected thread, including the window already paged in.
   useEffect(() => {
     const reconnected = lastRefreshKey.current !== refreshKey;
@@ -160,7 +176,7 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
     const id = current.threadId;
     let inFlight = false;
     const refresh = () => {
-      if (inFlight || active.current?.threadId !== id || active.current.reader !== reader) return;
+      if (inFlight || active.current?.threadId !== id || active.current.reader !== reader || active.current.accessDenied) return;
       // A fresh authorization check supersedes an unfinished initial show or first page.
       if (!active.current.show) epoch.current += 1;
       const version = epoch.current;
@@ -174,8 +190,7 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
             return;
           }
           if (!show || show.state === 'unregistered') {
-            setRead({ threadId: id, reader, show: null, pages: [], unavailable: true });
-            onShow?.(id, null);
+            rejectRead(id, show?.state === 'unregistered');
             return;
           }
           const prior = active.current;
@@ -186,9 +201,8 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
             return;
           }
           const pages: ThreadTimeline[] = [];
-          // A pending tap has not extended the window. Refresh a second page only
-          // after an earlier page has actually been loaded, including a known end.
-          const boundary = prior.pages.length > 1 ? prior.pages.at(-1)?.next_key : undefined;
+          let window = prior.pages;
+          let boundary = window.length > 1 ? window.at(-1)?.next_key : undefined;
           let cursor: ThreadTimelineKey | null = null;
           do {
             const page = timelinePage(await reader.timeline(id, cursor ?? undefined), id);
@@ -196,17 +210,31 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
             if (!page || (cursor && page.next_key && compareKeys(cursor, page.next_key) >= 0))
               throw new Error('Thread unavailable');
             const reading = active.current;
-            if (reading?.pages !== prior.pages) return;
-            // An old tap can settle while the rest of this window is refreshing.
-            // Retire it as soon as the verified first page moves its cursor.
-            if (!pages.length && reading.earlierRequest
-              && JSON.stringify(prior.pages[0]?.next_key) !== JSON.stringify(page.next_key))
-              setRead({ ...reading, earlierRequest: undefined });
+            if (!reading) return;
+            if (reading.pages !== window) {
+              // A successful tap extends the window while keeping its existing pages.
+              if (!window.every((loaded, index) => reading.pages[index] === loaded)) return;
+              window = reading.pages;
+              boundary = window.at(-1)?.next_key;
+            }
+            if (!pages.length) {
+              const first = window[0];
+              const oldCursor = first?.next_key;
+              if (reading.earlierRequest && JSON.stringify(oldCursor) !== JSON.stringify(page.next_key))
+                setRead({ ...reading, earlierRequest: undefined });
+              // A new row can displace the first page's tail even before the first tap.
+              // A replacement containing only known rows can publish its new cursor directly.
+              if (boundary === undefined && oldCursor && page.next_key && compareKeys(page.next_key, oldCursor) < 0) {
+                const known = new Set(first.entries.map(row => JSON.stringify(entryKey(row))));
+                if (page.entries.some(row => !known.has(JSON.stringify(entryKey(row))))) boundary = oldCursor;
+              }
+            }
             cursor = page.next_key;
-            if (boundary && cursor && compareKeys(cursor, boundary) > 0) {
+            const endOfWindow = boundary;
+            if (endOfWindow && cursor && compareKeys(cursor, endOfWindow) > 0) {
               // The refresh can cross the old boundary when new rows shift the pages.
               // Keep the oldest row already read and leave earlier rows for the next tap.
-              const entries = page.entries.filter(entry => compareKeys(entryKey(entry), boundary) <= 0);
+              const entries = page.entries.filter(entry => compareKeys(entryKey(entry), endOfWindow) <= 0);
               const last = entries.at(-1);
               if (last) pages.push({ ...page, entries, next_key: entryKey(last) });
               cursor = pages.at(-1)?.next_key ?? null;
@@ -215,7 +243,7 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
             pages.push(page);
           } while (cursor !== null && (boundary === null || (boundary && compareKeys(cursor, boundary) < 0)));
           const latest = active.current;
-          if (!isCurrent(version) || !latest || latest.threadId !== id || latest.pages !== prior.pages) return;
+          if (!isCurrent(version) || !latest || latest.threadId !== id || latest.pages !== window) return;
           const changed = JSON.stringify(latest.show) !== JSON.stringify(show);
           const samePages = JSON.stringify(latest.pages) === JSON.stringify(pages);
           const revalidated = latest.verifiedOn !== refreshKey;
@@ -231,8 +259,7 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
         } catch (error) {
           if (isCurrent(version)) {
             if (active.current?.show && transientReadFailure(error)) return;
-            setRead({ threadId: id, reader, show: null, pages: [], unavailable: true });
-            onShow?.(id, null);
+            rejectRead(id, accessDenied(error));
             onReadFailure?.(id);
           }
         } finally { inFlight = false; }
@@ -241,11 +268,11 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
     if (reconnected) refresh();
     const timer = setInterval(refresh, 15_000);
     return () => clearInterval(timer);
-  }, [current?.threadId, current?.reader, reader, setRead, onShow, onReadFailure, onRefresh, isCurrent, refreshKey]);
+  }, [current?.threadId, current?.reader, reader, setRead, onShow, onReadFailure, onRefresh, isCurrent, refreshKey, rejectRead]);
   const selected = current?.reader === reader ? current : null;
   // A filtered-out destination exists only in the detail view. Never add it to the list or chooser.
   let visible = threads;
-  const denied = reader.filtered && selected?.unavailable;
+  const denied = selected?.unavailable && (reader.filtered || selected.accessDenied);
   if (selected && (denied || ((reader.filtered || listPending) && !threads.some(row => row.id === selected.threadId)))) {
     const id = selected.threadId;
     visible = [{ id, title: 'Thread', lane: null, mark: threadMarks([id]).get(id)!,

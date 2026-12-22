@@ -144,9 +144,11 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
         && readerContext.current.viewScope === viewScope && threadViewScope(now) === authScope && now.ready
         && now.socketGeneration === socketGeneration; };
       if (!valid()) throw new Error('Thread authorization changed');
-      const value = await readThreadLedger(payload, newId());
-      if (!valid()) throw new Error('Thread authorization changed');
-      return value;
+      try {
+        return await readThreadLedger(payload, newId());
+      } finally {
+        if (!valid()) throw new Error('Thread authorization changed');
+      }
     };
     return {
       get launch() { return readerContext.current.launch; },
