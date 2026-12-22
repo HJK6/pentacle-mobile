@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { uuid } from 'expo-modules-core';
 import { decodeThreadTimelineKey, type ThreadTimelineKey } from 'pentacle-chat-core';
@@ -9,13 +9,23 @@ import { readThreadLedger, subscribeVoiceTransport, usePentacleStreamSelectorWhe
 /** The route keeps the original opaque thread ID; it never follows a merge target. */
 export default function ThreadRoute() {
   const params = useLocalSearchParams<{ threadId?: string; messageId?: string; ledgerAnchor?: string }>();
+  const threadId = typeof params.threadId === 'string' ? params.threadId : undefined;
+  const messageId = typeof params.messageId === 'string' ? params.messageId : undefined;
+  const ledgerParam = typeof params.ledgerAnchor === 'string' ? params.ledgerAnchor : undefined;
+  return <ThreadLink key={JSON.stringify([threadId, messageId, ledgerParam])}
+    source={threadId} messageId={messageId} ledgerParam={ledgerParam} />;
+}
+
+function ThreadLink({ source, messageId, ledgerParam }: {
+  source?: string; messageId?: string; ledgerParam?: string;
+}) {
+  // Connection changes can restart resolution only while this link is still active.
+  const [threadId, setThreadId] = useState(source);
+  const leaveLink = useCallback(() => setThreadId(undefined), []);
   const router = useRouter();
   const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
   const supported = usePentacleStreamSelectorWhen(transport.ready, state => state.sessions.some(
     session => session.stream_id === ASSISTANT_STREAM_ID && session.capabilities?.protected_home_v1 === true));
-  const threadId = typeof params.threadId === 'string' ? params.threadId : undefined;
-  const messageId = typeof params.messageId === 'string' ? params.messageId : undefined;
-  const ledgerParam = typeof params.ledgerAnchor === 'string' ? params.ledgerAnchor : undefined;
   const stamp = JSON.stringify([transport.scopeGeneration, transport.socketGeneration, threadId, messageId, ledgerParam]);
   const [ordinary, setOrdinary] = useState('');
   useEffect(() => {
@@ -50,5 +60,5 @@ export default function ThreadRoute() {
     return () => { current = false; };
   }, [ledgerParam, messageId, router, stamp, supported, threadId, transport.ready]);
   if (supported && threadId && ordinary !== stamp) return null;
-  return <ThreadsScreen initialThreadId={threadId} />;
+  return <ThreadsScreen initialThreadId={threadId} onLeaveLink={leaveLink} />;
 }

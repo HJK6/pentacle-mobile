@@ -359,6 +359,7 @@ function normalizeDefaultGoal(value: unknown): WorkLaneDefaultGoal | undefined {
   if ('eta_at' in raw) goal.eta_at = str(raw.eta_at);
   if (count(raw.moving) && raw.moving <= raw.total) goal.moving = raw.moving;
   if (count(raw.blocked) && raw.blocked <= raw.total) goal.blocked = raw.blocked;
+  if ('wait_projection_version' in raw) goal.wait_projection_version = count(raw.wait_projection_version) ? raw.wait_projection_version : 0;
   if (count(raw.waiting) && raw.waiting <= raw.total) goal.waiting = raw.waiting;
   const wait = normalizeWait(raw.wait);
   if (wait) goal.wait = wait;

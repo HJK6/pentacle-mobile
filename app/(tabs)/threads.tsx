@@ -32,7 +32,7 @@ const resumable = (entry: ThreadIntentEntry) => (!entry.transportStarted && !ent
 const newId = () => `thread-${uuid.v4()}`;
 const NO_OVERVIEWS: readonly ThreadOverview[] = [];
 
-function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
+function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: string; onLeaveLink?: () => void }) {
   const focused = useIsFocused();
   const { palette, machines } = useActiveTheme();
   const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
@@ -50,10 +50,13 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const [opening, setOpening] = useState<{stamp: string; enabled: boolean; media: boolean; spawn: boolean} | null>(null);
   // The picker unmounts during reconnect. Keep an uncertain launch only for the same operator scope.
   const intent = useMemo(createSpawnIntentKeeper, [transport.scopeGeneration]);
-  // A reconnect invalidates the reader, not the agent confirmed for this operator.
-  const [created, setCreated] = useState<{ scope: number; id: string; chat: ThreadLead }>();
-  const launch = created?.scope === transport.scopeGeneration ? created : undefined;
-  const openingLaunch = useRef(false);
+  // Back changes the destination, but the receipt still guards a manual reopen in this scope.
+  const [{ entry, receipt }, setNavigation] = useState<{
+    entry: 'link' | 'launch' | 'list';
+    receipt?: { scope: number; id: string; chat: ThreadLead };
+  }>({ entry: initialThreadId ? 'link' : 'list' });
+  const launch = receipt?.scope === transport.scopeGeneration ? receipt : undefined;
+  const entryId = entry === 'link' ? initialThreadId : entry === 'launch' ? launch?.id : undefined;
   const [listVersion, setListVersion] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const staging = useStagedAttachments(accountScope && selected
@@ -129,12 +132,20 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
     };
   }, [stamp, launch]);
   const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, () => ({ color: machines.hostd, lightColor: machines.hostd })), [overviews, inventory, inventoryCurrent, machines.hostd]);
+  const openCreated = (id: string, chat: ThreadLead) => {
+    onLeaveLink?.();
+    setNavigation({ entry: 'launch', receipt: { scope: transport.scopeGeneration, id, chat } });
+    reload();
+  };
   const select = useCallback((id: string | null) => {
-    if (!id) openingLaunch.current = false;
+    if (!id) {
+      setNavigation(previous => ({ ...previous, entry: 'list' }));
+      onLeaveLink?.();
+    }
     selectedRef.current = id; setSelected(id); showRef.current = null; bindingRef.current = null; busyRef.current = false;
     pendingInput.current = null; draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1;
     setBusy(false); setBinding(null); setDrafts({}); setSavedMedia(undefined); setIntents([]); setRemote([]); setError(''); setRetryProofs({});
-  }, []);
+  }, [onLeaveLink]);
   const updateIntents = useCallback((current: Binding, id: string) => {
     if (bindingRef.current !== current || !current.isCurrent() || selectedRef.current !== id) return;
     const state = current.snapshot();
@@ -504,9 +515,8 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
     {error ? <Text accessibilityRole="alert">{error}</Text> : null}
     {focused && transport.ready && !selected && opening?.stamp === stamp
       ? <ThreadOpeningComposer key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} accountScope={accountScope} threads={overviews} onSaved={reload} /> : null}
-    {appliedStamp.current === stamp ? <ThreadFixtureBrowser key={stamp} initialThreadId={threadList?.version === listVersion && launch && openingLaunch.current ? launch.id : initialThreadId}
-      newThread={opening?.stamp === stamp && opening.spawn
-        ? { intent, onCreated: (id, chat) => { openingLaunch.current = true; setCreated({ scope: transport.scopeGeneration, id, chat }); reload(); } } : undefined}
+    {appliedStamp.current === stamp ? <ThreadFixtureBrowser key={stamp} initialThreadId={entryId}
+      newThread={opening?.stamp === stamp && opening.spawn ? { intent, onCreated: openCreated } : undefined}
       threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent}
       onSelection={select} onShow={onShow} onRefresh={refresh} drafts={drafts}
       onDraftChange={binding?.isCurrent() ? edit : undefined} intents={turns} onSend={send}

@@ -4,7 +4,16 @@ import { lanesGoalsFixture } from './lanesGoalsFixture';
 export const WAIT_FIXTURE = { until: '2027-01-08T19:00:00Z', reason: 'Thirty-day comparison.', by: 'the operator', registered_at: '2026-12-16T19:00:00Z', shipped: 'release-fixture' };
 
 /** Synthetic complete, sparse and pre-projection journeys through the real lane reducers. */
-export function readableLanesFixture(variant: 'full' | 'sparse' | 'old' | 'dot' | 'wait' | 'wait_due' = 'full', now = Date.now()): ReturnType<typeof lanesGoalsFixture> {
+export function readableLanesFixture(variant: 'full' | 'sparse' | 'old' | 'dot' | 'wait' | 'wait_due' | 'stored' | 'review' = 'full', now = Date.now()): ReturnType<typeof lanesGoalsFixture> {
+  if (variant === 'stored' || variant === 'review') {
+    const fixture = readableLanesFixture(variant === 'stored' ? 'wait' : 'wait_due', now);
+    const lane = fixture.inventory.lanes[3];
+    const member = fixture.shows[lane.lane_id].members.find(item => item.spec_id === 'spec_sample__flow_2')!;
+    member.status = 'waiting';
+    member.blocked_line = null;
+    Object.assign(lane.goals![0], { wait_projection_version: 2, blocked: 1 });
+    return fixture;
+  }
   if (variant === 'wait' || variant === 'wait_due') {
     // One valid expected wait on a blocked item of a mixed goal, in the daemon's parallel view fields.
     // wait_due: the same wait come due; the daemon sends no view fields and the item is a real blocker again.
@@ -12,10 +21,16 @@ export function readableLanesFixture(variant: 'full' | 'sparse' | 'old' | 'dot' 
     const lane = fixture.inventory.lanes[3], goals = lane.goals!;
     const member = fixture.shows[lane.lane_id].members.find(item => item.spec_id === 'spec_sample__flow_2')!;
     const until = WAIT_FIXTURE.until;
-    member.next_line = 'Compare wake counts.';
+    Object.assign(member, { next_line: 'Compare wake counts.', next_action_text: 'Compare wake counts.' });
+    const outage = fixture.shows[lane.lane_id].members[5];
+    Object.assign(outage, { status: 'blocked', title: 'Supplier outage', blocked_line: 'Supplier outage.',
+      seats: [], seats_total: 0, lead_seat: null });
+    goals[0].blocked = 2;
     member.expected_wait = { state: variant === 'wait' ? 'waiting' : 'due', until, reason: WAIT_FIXTURE.reason, by: WAIT_FIXTURE.by, registered_at: WAIT_FIXTURE.registered_at };
     member.shipped = { report_id: WAIT_FIXTURE.shipped };
-    member.lead_seat = null; member.seats = [];
+    member.lead_seat = variant === 'wait'
+      ? { stream_id: 'host:lead', host: 'host', provider: null, activity: 'idle', eta_at: null, active_step: null } : null;
+    member.seats = [];
     if (variant === 'wait_due') return fixture;
     // Wire-only keys: the parser reads them in place of the raw ones and never keeps them on the model.
     Object.assign(lane, { goal_view_classes: lane.goal_classes, goal_view_counts: [...lane.goal_counts!, 0] });

@@ -127,3 +127,17 @@ test('a late old reply cannot revive an omitted goal after a newer idle reply', 
   await act(async () => { releaseOld(oldWorking); });
   expect(result.current(readableRoad(detail)).find(s => s.goal.goal_id === goalId)?.goalClass).toBe('moving');
 });
+
+test('a fresh waiting goal replaces stale activity in the preview and beyond it', async () => {
+  const { listed, show, detail } = fixture();
+  // One previously working preview goal and one queued goal outside the preview.
+  listed.goal_road = 'ddxmbqqqxq';
+  listed.goal_classes = 'ddxmbqqqd';
+  const { result } = renderHook(() => useLiveGoalRoad(listed, detail, true, async () => show));
+  await settle();
+  const road = result.current(readableRoad(detail));
+  for (const index of [2, 8]) {
+    expect(road.find(stop => stop.goal.goal_id === detail.goals![index].goal_id))
+      .toMatchObject({ goalClass: 'waiting', position: null, activityVerified: true });
+  }
+});

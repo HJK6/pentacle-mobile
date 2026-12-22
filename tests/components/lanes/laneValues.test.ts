@@ -14,9 +14,12 @@ const stop = (goal: Partial<RoadStop['goal']> & Record<string, unknown>, goalCla
 const member = (over: Partial<WorkLaneMember>): WorkLaneMember => ({ spec_id: 'spec_x', status: 'in_progress', ...over });
 
 test('goal bar: blocked leaves out waiting, never below zero; empty goals have no stretch', () => {
-  expect(goalSegments({ done: 2, total: 8, moving: 3, blocked: 2, waiting: 1 })).toEqual({ done: 2, moving: 3, blocked: 1, total: 8 });
-  expect(goalSegments({ done: 0, total: 4, moving: 0, blocked: 1, waiting: 3 })).toEqual({ done: 0, moving: 0, blocked: 0, total: 4 });
-  expect(goalSegments({ done: 0, total: 0 })).toEqual({ done: 0, moving: 0, blocked: 0, total: 0 });
+  for (const wait_projection_version of [2, 3]) {
+    expect(goalSegments({ state: 'in_progress', done: 0, total: 2, blocked: 1, waiting: 1, wait_projection_version }).blocked).toBe(1);
+  }
+  expect(goalSegments({ state: 'in_progress', done: 2, total: 8, moving: 3, blocked: 2, waiting: 1 })).toEqual({ done: 2, moving: 3, blocked: 1, total: 8 });
+  expect(goalSegments({ state: 'in_progress', done: 0, total: 4, moving: 0, blocked: 1, waiting: 3 })).toEqual({ done: 0, moving: 0, blocked: 0, total: 4 });
+  expect(goalSegments({ state: 'in_progress', done: 0, total: 0 })).toEqual({ done: 0, moving: 0, blocked: 0, total: 0 });
 });
 
 test('lane bar counts named goals by class from the road, and leaves the unplaced goal out of the four counts', () => {

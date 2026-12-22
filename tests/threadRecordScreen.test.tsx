@@ -468,6 +468,47 @@ test('a mismatched agent cannot open a Chat under another lead', async () => {
   expect(await screen.findByText('Thread unavailable')).toBeTruthy();
 });
 
+test('Back to the list after launching a new Chat does not replay a previous link', async () => {
+  list = {...wire.list, chat_spawn: true};
+  await open();
+  await back();
+  await pickAgent();
+  const [frame] = frames(spawn);
+  const fresh = 'thr-11111111111111111111111111111111';
+  const chat = {stream_id: 'hostc:fresh', generation: 'first'};
+  const row = {...wire.list.threads[0], thread_id: fresh, title: 'Fresh'};
+  list = {...list, threads: [...list.threads, row]};
+  show = {...capable, thread_id: fresh, canonical_thread_id: fresh, lead: chat, lead_qualifies: true, chat};
+  await act(async () => socket.message({type: spawn + '.ok', request_id: frame.request_id, thread_id: fresh, chat}));
+  await act(async () => socket.message({type: 'snapshot', events: [], sessions: [{
+    stream_id: chat.stream_id, session_generation: chat.generation, host: 'hostc', provider: 'codex',
+    session_name: 'fresh', title: 'Fresh', bootstrap_state: 'ready',
+  }]}));
+  expect((await screen.findByTestId('chat-stream')).props.children).toBe(chat.stream_id);
+  show = capable;
+  const reads = () => frames('thread_ledger.thread.show').map(read => read.thread_id);
+  const before = reads();
+  await back();
+  expect(reads()).toEqual(before);
+  expect(screen.queryByTestId('chat-stream')).toBeNull();
+  expect(screen.queryByLabelText('Message Existing')).toBeNull();
+  expect(screen.getByLabelText('Open Existing')).toBeTruthy();
+  expect(frames(spawn)).toHaveLength(1);
+  expect([...frames(start), ...frames(append), ...frames('send')]).toEqual([]);
+  fireEvent.press(screen.getByLabelText('Open Existing'));
+  await waitFor(() => expect(composer().props.editable).toBe(true));
+});
+
+test('Back leaves a deep link closed across a socket change', async () => {
+  await open();
+  await back();
+  await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+  await act(async () => welcome());
+  expect(frames('thread_ledger.thread.show')).toHaveLength(0);
+  expect(await screen.findByLabelText('Open Existing')).toBeTruthy();
+  expect(screen.queryByLabelText('Message Existing')).toBeNull();
+});
+
 test('Threads plus opens the chosen agent once in an empty bound Chat', async () => {
   list = { ...wire.list, start_protocol: 'composite_v2', chat_spawn:true };
   const push = require('expo-router').router.push;

@@ -4,7 +4,7 @@ import Svg, { Circle } from 'react-native-svg';
 import {
   derivedDefaultGoal, readableAge, readableDay, readableHomeCounts, readableItemKind, readableItemOrder, readableItemStage, readableLaneClass,
   projectDotAt, readableLastActivity, readableMapLanes, readableLaneEntries, readableLaneSections, readableLaneWord, readableQueuedLine,
-  readableRoad, readableSeatCount, readableSentence, readableTrouble, readableWaiting, readableHours,
+  readableRoad, readableSeatCount, readableSentence, readableTrouble, readableWaiting, readableWaitDetails, readableHours,
   type GoalClass, type ItemKind, type LaneClass, type RoadStop, type WorkLane, type WorkLaneFeedRow, type WorkLaneMember, type WorkLaneRecent, type WorkLanesInventory,
 } from 'pentacle-chat-core';
 import { Fonts } from '@/constants/Colors';
@@ -43,11 +43,6 @@ const hasQuestion = (member: WorkLaneMember) => (member.open_questions?.count ??
 const ago = (at: string | null | undefined) => { const age = readableAge(at); return age ? `${age} ago` : null; };
 const goalKey = (goalId: string | null) => goalId ?? 'default';
 const yellowKind = (kind: ItemKind) => kind === 'blocked' || kind === 'needs';
-/** A valid expected wait beside the raw Blocked reason; a wait that returned for review reads as attention. */
-const waitText = (member: WorkLaneMember) => readableWaiting(member) && member.expected_wait
-  ? `Until ${readableDay(member.expected_wait.until)} · ${member.expected_wait.reason}` : null;
-const reviewText = (member: WorkLaneMember) => member.expected_wait && !readableWaiting(member)
-  ? `Wait ${member.expected_wait.state} · was until ${readableDay(member.expected_wait.until)} · ${member.expected_wait.reason}` : null;
 const quietClass = (cls: LaneClass) => cls === 'idle' || cls === 'paused' || cls === 'parked';
 /** A fresh nonworking goal rules out stale member execution from an older detail page. */
 function memberForGoal(member: WorkLaneMember, working: boolean): WorkLaneMember {
@@ -57,7 +52,7 @@ function memberForGoal(member: WorkLaneMember, working: boolean): WorkLaneMember
     lead_seat: member.lead_seat?.activity === 'working' ? { ...member.lead_seat, activity: 'idle' } : member.lead_seat };
 }
 /** Goal classes in the order the lane screen groups them. */
-const GOAL_GROUPS: Array<[GoalClass, string]> = [['working', 'Working now'], ['moving', 'In progress'], ['blocked', 'Blocked'], ['waiting', 'Waiting'], ['queued', 'Up next']];
+const GOAL_GROUPS: Array<[GoalClass, string]> = [['working', 'Working now'], ['moving', 'In progress'], ['blocked', 'Blocked'], ['queued', 'Up next'], ['waiting', 'Waiting']];
 const GOAL_MARK: Record<GoalClass, ItemKind> = { working: 'working', moving: 'in_progress', blocked: 'blocked', waiting: 'waiting', queued: 'next', done: 'done' };
 const fraction = (s: Segments | null) => s?.total ? s.done / s.total : 0;
 
@@ -416,9 +411,10 @@ function ItemScreen({ member, members, crumb, onQuestion, onBack, onClose, onHer
   const meta = [member.worked?.active_h != null ? `${member.worked.active_h.toFixed(1)}h worked` : null, seats].filter(Boolean).join(' · ');
   const open = (member.criteria ?? []).filter(c => c.disposition === 'open'), passed = (member.criteria ?? []).filter(c => c.disposition === 'done');
   const stage = readableItemStage(member);
+  const wait = readableWaitDetails(member);
   const sub = kind === 'done' ? [stage?.toLowerCase(), readableDay(member.progress_at)].filter(Boolean).join(' ') : ago(member.progress_at);
   const blocked = member.status === 'blocked' && !readableWaiting(member);
-  const stageTone = blocked ? p.yellow : p.green;
+  const stageTone = blocked || (member.status === 'waiting' && !readableWaiting(member)) ? p.yellow : p.green;
   const event = member.latest_event;
   const latest = event && (!member.progress_at || Date.parse(event.at) > Date.parse(member.progress_at))
     ? `${({ review_passed: 'Review passed', review_failed: 'Review failed', reported_done: 'Lead reported done' })[event.kind]} · ${readableAge(event.at)} ago` : null;
@@ -432,7 +428,7 @@ function ItemScreen({ member, members, crumb, onQuestion, onBack, onClose, onHer
         {member.ac_total != null && member.ac_checked != null ? <RoadBar testID="spec-bar" done={member.ac_checked} total={member.ac_total} hatch={blocked} label={` checks${readableHours(member.estimate?.median) ? ` · ${readableHours(member.estimate?.median)}` : ''}`} /> : null}
         {trouble.length ? <Text style={{ ...body, color: p.yellow, marginTop: 8 }}>{trouble.join(' · ')}</Text> : null}
         {hasQuestion(member) ? <Pressable testID="spec-open-question" accessibilityRole="button" onPress={onQuestion} style={{ paddingVertical: 14 }}><Text style={{ ...titleStyle, color: p.yellow }}>●  {member.open_questions?.count} open {member.open_questions?.count === 1 ? 'question' : 'questions'}  ›</Text></Pressable> : null}
-        {([['now', 'Now', member.status_line], ['latest', 'Latest', latest], ['waiting', 'Waiting', waitText(member)], ['review', 'Review', reviewText(member)], ['blocked', 'Reason', member.status === 'blocked' ? member.blocked_line : null], ['unblocks', 'Unblocks', member.unblocks?.map(x => x.title).join(', ')], ['next', 'Next', member.next_line], ['shipped', 'Shipped', member.shipped ? String(member.shipped.report_id ?? 'Verified') : null]] as const).map(([key, name, value]) => value ? <View key={key} testID={key === 'waiting' || key === 'review' || key === 'shipped' ? `spec-fact-${key}` : undefined} style={{ marginTop: 14, flexDirection: 'row', gap: 12 }}><Text style={{ ...label, width: 80, color: (key === 'blocked' && !readableWaiting(member)) || key === 'review' ? p.yellow : p.green }}>{name}</Text><Text style={{ ...body, flex: 1, color: p.text }}>{value}</Text></View> : null)}
+        {([['now', 'Now', member.status_line], ['latest', 'Latest', latest], ['waiting', 'Waiting', wait.waiting], ['review', 'Review', wait.waitReturned], ['blocked', 'Reason', member.status === 'blocked' ? member.blocked_line : null], ['unblocks', 'Unblocks', member.unblocks?.map(x => x.title).join(', ')], ['next', 'Next', wait.next], ['shipped', 'Shipped', member.shipped ? String(member.shipped.report_id ?? 'Verified') : null]] as const).map(([key, name, value]) => value ? <View key={key} testID={key === 'waiting' || key === 'review' || key === 'shipped' ? `spec-fact-${key}` : undefined} style={{ marginTop: 14, flexDirection: 'row', gap: 12 }}><Text style={{ ...label, width: 80, color: (key === 'blocked' && !readableWaiting(member)) || key === 'review' ? p.yellow : p.green }}>{name}</Text><Text style={{ ...body, flex: 1, color: p.text }}>{value}</Text></View> : null)}
         {member.ac_total ? <><Section name="Checks left" count={open.length} tone={p.green} />{open.map((c, i) => <Text key={i} style={{ ...body, color: p.text, paddingVertical: 6 }}>○  {c.title}</Text>)}
           {passed.length ? passedOpen ? passed.map((c, i) => <Text key={i} style={{ ...body, color: p.muted, paddingVertical: 6 }}>✓  {c.title}</Text>)
             : <Fold id="spec-passed-open" text={`Show ${passed.length} passed`} onPress={() => setPassedOpen(true)} /> : null}</> : null}
