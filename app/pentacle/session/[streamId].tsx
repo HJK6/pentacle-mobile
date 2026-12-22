@@ -5583,11 +5583,21 @@ export function ComposerBar({
             setUploading(true);
             const scope = voiceTransportSnapshot();
             if (!scope.ready || !scope.credentialId || !scope.serverIdentity) throw new Error('Thread unavailable');
+            // Native edits update the owner before React flushes the next render.
+            const revision = mediaDraft.currentRevision();
+            const [, , selection] = mediaDraft.staging;
+            const changed = () => {
+              const now = voiceTransportSnapshot();
+              return mediaEpoch.current !== epoch || mediaDraft.currentRevision() !== revision
+                || selection() !== staged || !now.ready || now.scopeGeneration !== scope.scopeGeneration
+                || now.serverIdentity !== scope.serverIdentity || now.credentialId !== scope.credentialId;
+            };
+            if (revision !== mediaDraft.revision || changed()) return;
             const uploaded = await uploadStagedAttachments(staged, {
               scope: {...scope, credentialId:scope.credentialId, serverIdentity:scope.serverIdentity},
-              isCancelled: () => mediaEpoch.current !== epoch,
+              isCancelled: changed,
             });
-            if (epoch !== mediaEpoch.current) return;
+            if (changed()) return;
             if (uploaded.length !== staged.length) throw new Error('Unable to upload all photos.');
             attachments.push(...uploaded);
           }

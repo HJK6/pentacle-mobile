@@ -1396,4 +1396,47 @@ describe('thread media on the shared composer', () => {
     ]));
     expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
   });
+
+  test('a meaningful opening caption retains its original spacing', async () => {
+    await editor(true);
+    fireEvent.changeText(screen.getByTestId('composer-input'), '  Original caption  ');
+    await photo();
+    await waitFor(() => expect(frames(start)).toEqual([
+      expect.objectContaining({input: '  Original caption  ', attachments: [mockImage]}),
+    ]));
+    expect(screen.getByTestId('composer-input').props.value).toBe('');
+    expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+  });
+
+  test.each([
+    {first: false, retype: false}, {first: true, retype: false},
+    {first: false, retype: true}, {first: true, retype: true},
+  ])('an edit before photo upload completes wins (opening $first, retype $retype)', async ({first, retype}) => {
+    let finish!: (value: unknown) => void;
+    mockUpload.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await editor(first);
+    const getInput = () => screen.getByTestId('composer-input');
+    fireEvent.changeText(getInput(), '   ');
+    await stagePhoto();
+    const nativeEdit = getInput().props.onChangeText;
+    fireEvent.press(screen.getByTestId('composer-send-button'));
+    await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
+    // The native callback has arrived but React has not rendered the new text.
+    await act(async () => {
+      nativeEdit('Replacement while uploading');
+      if (retype) nativeEdit('   ');
+      finish([mockImage]);
+    });
+    const expected = retype ? '   ' : 'Replacement while uploading';
+    const opening = mockStore.get('thread-opening-v2');
+    const draft = opening?.kind === 'thread_opening' ? opening.opening : undefined;
+    expect({
+      text: getInput().props.value,
+      photo: !!screen.queryByTestId('composer-attachment-thumb-0'),
+      stored: first ? draft?.draft : mockStore.snapshot().threadDrafts[thread_id],
+      pending: draft?.pending,
+      intents: mockStore.snapshot().threadIntents,
+      sends: [...frames(start), ...frames(append), ...frames(legacy)],
+    }).toEqual({ text: expected, photo: true, stored: expected, pending: undefined, intents: [], sends: [] });
+  });
 });

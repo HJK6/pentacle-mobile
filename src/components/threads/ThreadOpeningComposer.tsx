@@ -129,7 +129,7 @@ export function ThreadOpeningComposer({ enabled, mediaEnabled = false, accountSc
     </View> : null}
     {enabled && expanded ? <ComposerBar host="New thread" chrome={{header: palette.ink, accent: palette.green, surface: palette.panel, border: palette.line, title: 'New thread'}}
       draft={{ value: text, onChange: value => edit(value) }}
-      mediaDraft={{target: source, staging, revision: revision.current, enabled: mediaEnabled, saved: media, remove: index => edit(text, media?.attachments?.filter((_,i) => i !== index))}} disabled={resuming} submissionDisabled={busy || !!pending} dismissToken={0} refocusToken={0}
+      mediaDraft={{target: source, staging, revision: revision.current, currentRevision: () => revision.current, enabled: mediaEnabled, saved: media, remove: index => edit(text, media?.attachments?.filter((_,i) => i !== index))}} disabled={resuming} submissionDisabled={busy || !!pending} dismissToken={0} refocusToken={0}
       onFocus={() => {}} onSend={async (input, _attachments, _thumbs, _upload, admitted, payload) => { await submit(admitted, input, payload); }}
       onError={setError} /> : null}
     {pending || busy ? <Text style={{ color: palette.dim }}>{pending?.state === 'failed' ? 'Failed' : 'Sending'}</Text> : null}

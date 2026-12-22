@@ -49,7 +49,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const [opening, setOpening] = useState<{stamp: string; enabled: boolean; media: boolean} | null>(null);
   const [listVersion, setListVersion] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
-  const [stagedPhotos, setStagedPhotos] = useStagedAttachments(accountScope && selected
+  const staging = useStagedAttachments(accountScope && selected
     ? JSON.stringify(['thread-reply', accountScope, selected]) : undefined);
   const [choices, setChoices] = useState(() => new Map<string, ClosedDecision>());
   const destinations = overviews.filter(row => row.thread_id !== selected && !row.merged_into && row.state !== 'finished');
@@ -337,7 +337,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
         if (sendToken.current === token) { busyRef.current = false; setBusy(false); }
       };
       if (media?.attachments) {
-        return current.coordinator.send(intent, onPrepared, () => consumeStagedAttachments([stagedPhotos, setStagedPhotos]));
+        return current.coordinator.send(intent, onPrepared, () => consumeStagedAttachments(staging));
       }
       return current.coordinator.send(intent, onPrepared);
     })().catch((failure) => failedSend(current, intent, failure)).finally(() => {
@@ -350,7 +350,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       next.delete(id);
       return next;
     });
-  }, [updateIntents, failedSend, choice, retireInput, savedMedia, stagedPhotos, setStagedPhotos]);
+  }, [updateIntents, failedSend, choice, retireInput, savedMedia, staging]);
   const checkStatus = useCallback((entry: ThreadIntentEntry) => {
     const current = bindingRef.current, id = selectedRef.current;
     if (!current?.isCurrent() || !id || entry.intent.threadId !== id || statusInFlight.current.has(entry.intent.requestId) || !activeIntents(current.snapshot()?.threadIntents ?? []).some((item) => item.intent.threadId === id && item.intent.requestId === entry.intent.requestId)) return;
@@ -509,7 +509,8 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent}
       onSelection={select} onShow={onShow} onRefresh={refresh} drafts={drafts}
       onDraftChange={binding?.isCurrent() ? edit : undefined} intents={turns} onSend={send}
-      mediaDraft={{target: choice, staging: [stagedPhotos, setStagedPhotos], revision: selected ? draftRevisions.current[selected] : undefined,
+      mediaDraft={{target: choice, staging, revision: selected ? draftRevisions.current[selected] : undefined,
+        currentRevision: () => selected ? draftRevisions.current[selected] : undefined,
         enabled: recordEnabled && supportsThreadMedia(showRef.current?.show), saved: savedMedia,
         remove: index => { if (selected) edit(selected, drafts[selected] ?? '', savedMedia?.attachments?.filter((_, i) => i !== index)); }}}
       sendEnabled={canSend} sendPending={busy} recovery={recovery} renderLinks={renderLinks} /> : null}

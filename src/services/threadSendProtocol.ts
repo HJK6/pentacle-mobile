@@ -26,6 +26,7 @@ export type ThreadMediaDraft = {
   target?: string | ThreadOutboxIntent['closedDecision'];
   staging: ReturnType<typeof useStagedAttachments>;
   revision?: string | number;
+  currentRevision: () => string | number | undefined;
   enabled: boolean;
   saved?: ThreadMedia;
   remove: (index: number) => void;

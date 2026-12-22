@@ -29,7 +29,7 @@ export function useStagedAttachments(streamId?: string) {
     if (streamId) setStagedAttachments(streamId, value);
     else setLocal(value);
   }, [streamId]);
-  return [attachments, set] as const;
+  return [attachments, set, snapshot] as const;
 }
 
 export function consumeStagedAttachments([selected, set]: ReturnType<typeof useStagedAttachments>) {
