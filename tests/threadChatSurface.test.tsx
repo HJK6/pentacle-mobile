@@ -29,9 +29,10 @@ jest.mock('expo-secure-store', () => ({
 import { ComposerBar, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import { SCREEN_PAD } from '../constants/Colors';
 
-async function open(reply?: string) {
+async function open(reply?: string, input?: object) {
   const entries = mockData.timeline.entries.slice(0, 2);
   if (reply) entries[0] = { ...entries[0], text: reply, opening_words: reply };
+  if (input) entries[1] = {...entries[1], ...input};
   const last = entries[1];
   mockRead.mockReset().mockResolvedValueOnce(mockData.list).mockResolvedValueOnce(mockData.show)
     .mockResolvedValueOnce({ ...mockData.timeline, entries, next_key: [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream] });
@@ -48,6 +49,19 @@ test('Threads uses the chat transcript list, content spacing and keyboard intera
   });
   expect(list.props.keyboardShouldPersistTaps).toBe('always');
   expect(list.props.keyboardDismissMode).toBe(Platform.OS === 'ios' ? 'interactive' : 'on-drag');
+});
+
+test.each(['image','voice','preview','missing'])('thread history shares only authorized media with Chat rows (%s)', async kind => {
+  const image = {key:'b'.repeat(64), mime:'image/jpeg'};
+  const voice = {duration_s:2.5};
+  await open(undefined, {
+    ...(kind === 'voice' ? {voice} : {attachments:[image]}),
+    source_missing: kind === 'missing', full_text: kind !== 'preview',
+  });
+  const input = screen.UNSAFE_getAllByType((TranscriptRow as any).type).find(row => row.props.item.isUser)!;
+  expect(input.props.item.attachments).toEqual(kind === 'image' ? [image] : undefined);
+  expect(input.props.item.voice).toEqual(kind === 'voice' ? voice : undefined);
+  if (kind === 'image') expect(input.props.onPressAttachment).toEqual(expect.any(Function));
 });
 
 test('Threads uses normal chat rows with formatting and message times', async () => {

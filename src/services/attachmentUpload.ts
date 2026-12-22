@@ -1,7 +1,7 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import type { ChatAttachment } from 'pentacle-chat-core';
 
-import { uploadBlobBase64 } from './pentacleStream';
+import { uploadBlobBase64, uploadVoiceImageBase64 } from './pentacleStream';
 import type { ProcessedAsset } from './imageCapture';
 
 /**
@@ -35,13 +35,14 @@ export async function readAttachmentBase64(fileUri: string): Promise<string> {
  */
 export async function uploadStagedAttachments(
   assets: ProcessedAsset[],
+  guard?: Parameters<typeof uploadVoiceImageBase64>[2],
 ): Promise<ChatAttachment[]> {
   if (assets.length === 0) return [];
 
   const attachments: ChatAttachment[] = [];
   for (const asset of assets) {
     const dataBase64 = await readAttachmentBase64(asset.uri);
-    const uploaded = await uploadBlobBase64(dataBase64, asset.bytes);
+    const uploaded = guard ? await uploadVoiceImageBase64(dataBase64, asset.bytes, guard) : await uploadBlobBase64(dataBase64, asset.bytes);
     attachments.push({
       key: uploaded.blob_sha,
       mime: asset.mimeType,

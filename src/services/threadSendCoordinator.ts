@@ -44,10 +44,12 @@ export class ThreadSendCoordinator {
   private checkActive(intent: ThreadOutboxIntent): void {
     if (this.deps.outbox.snapshot().threadIntents.some((entry) => entry.intent.threadId === intent.threadId && entry.intent.retryOf === intent.requestId)) throw new Error('Thread intent superseded');
   }
-  async send(intent: ThreadOutboxIntent, onPrepared?: (entry: ThreadIntentEntry) => void) {
+  async send(intent: ThreadOutboxIntent, onPrepared?: (entry: ThreadIntentEntry) => void, onPersisted?: () => void) {
     const scope = this.scope();
     this.checkTarget(intent);
-    const entry = await this.deps.outbox.prepareThreadIntent(intent);
+    const entry = onPersisted
+      ? await this.deps.outbox.prepareThreadIntent(intent, onPersisted)
+      : await this.deps.outbox.prepareThreadIntent(intent);
     this.checkScope(scope);
     if (entry.intent.draftRevision) await this.deps.outbox.clearThreadDraftIfRevision(entry.intent.threadId, entry.intent.draftRevision);
     this.checkScope(scope);
@@ -106,14 +108,15 @@ export class ThreadSendCoordinator {
     }
     return this.transmit(claim, frame, scope);
   }
-  private async transmit(claim: ThreadIntentEntry, frame: ReturnType<typeof threadAppendFrame>, scope: string) {
+  private async transmit(claim: ThreadIntentEntry, frame: ReturnType<typeof threadAppendFrame>, scope: string, replay = false) {
     let raw: unknown;
     try { raw = await this.deps.transport(frame, { requestId: claim.intent.requestId }); }
     catch (error) {
       this.checkScope(scope);
       const failure = error as { code?: string; definitive?: boolean };
       const code = failure?.code;
-      if (failure?.definitive === true && (code === 'thread_public_append_stale_lead' || isRecordRefusal(code))) {
+      // A refusal of a replay says nothing about the original attempt. Keep looking up its ID.
+      if (!replay && failure?.definitive === true && (code === 'thread_public_append_stale_lead' || isRecordRefusal(code))) {
         await this.deps.outbox.recordThreadRefusal(claim.intent.requestId, claim.intent.threadId, code);
         this.checkScope(scope);
       }
@@ -142,7 +145,7 @@ export class ThreadSendCoordinator {
     if (intent.protocol === 'composite_v2' && this.replayDue(intent.requestId, status.state === 'unknown')) {
       const current = this.savedIntent(intent);
       if (!current.state && !current.refusalCode && current.transportStarted && this.deps.isTargetCurrent(current.intent)) {
-        await this.transmit(current, threadAppendFrame(current.intent), scope);
+        await this.transmit(current, threadAppendFrame(current.intent), scope, true);
       }
     }
     return status;

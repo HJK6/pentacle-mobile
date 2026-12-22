@@ -1,6 +1,10 @@
-import React, { useMemo } from 'react';
+import { threadMedia, type ThreadMedia } from 'pentacle-chat-core';
+import type { ThreadMediaDraft } from '../../services/threadSendProtocol';
+import React, { useMemo, useState } from 'react';
 import { Alert, Platform } from 'react-native';
 import { useChatTimeZone } from '../../services/chatTimeZone';
+import { ImageViewerModal } from '../ImageViewerModal';
+import { createImageGallery, type ImageGallery } from '../../services/imageGallery';
 import { LoadEarlierButton } from '../LoadEarlierButton';
 import * as Clipboard from 'expo-clipboard';
 import type { PentacleTranscriptItem } from 'pentacle-chat-core';
@@ -17,12 +21,17 @@ type ThreadRow = PentacleTranscriptItem & {
   notice?: string;
 };
 
+function visibleMedia(entry: unknown): ThreadMedia {
+  try { return threadMedia(entry as ThreadMedia); } catch { return {}; }
+}
+
 /** Adapt thread records to the same chat UI without opening a session transport. */
 export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery, readOnly,
-  draft, onDraftChange, onSend, canSend }: {
+  draft, onDraftChange, onSend, mediaDraft, canSend }: {
   draft: string;
   onDraftChange?: (text: string) => void;
-  onSend?: (text: string, onConsumed?: () => void) => void;
+  onSend?: (text: string, onConsumed?: () => void, media?: ThreadMedia) => void;
+  mediaDraft?: ThreadMediaDraft;
   canSend: boolean;
   readOnly?: boolean;
   messages: readonly ThreadMessageView[];
@@ -46,6 +55,7 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
         timestamp: entry.happened_at,
         source: entry.pointer,
         requestId: entry.request_id,
+        ...(!readOnly && presentation === 'input' && body.full && !body.sourceMissing && visibleMedia(entry)),
       };
     }) : messages;
     const presentInputs = new Set(timeline.filter((row) => row.kind === 'input' && row.requestId).map((row) => row.requestId));
@@ -55,12 +65,13 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
         && (entry.intent.protocol === 'composite_v2' || !entry.state || entry.state === 'admitted' || entry.state === 'delivered')
         && !presentInputs.has(entry.intent.requestId))
       .map((entry) => ({
+      ...threadMedia(entry.intent),
       id: `local-thread-intent-${entry.intent.requestId}`, text: entry.intent.input, kind: 'input' as const,
       timestamp: Number.isFinite(new Date(entry.createdAt).getTime()) ? new Date(entry.createdAt).toISOString() : undefined,
       author: 'You', requestId: entry.intent.requestId, localIntent: true,
     }));
     return [...timeline, ...local];
-  }, [messages, pages, intents]);
+  }, [messages, pages, intents, readOnly]);
   const scroll = useChatScroll();
   const timeZone = useChatTimeZone();
   const rows = useMemo<ThreadRow[]>(() => {
@@ -83,6 +94,7 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
         tone: input ? 'user' : event ? 'system' : 'assistant', provider: '', source: 'thread-timeline',
         threadSourcePointer: message.source, threadRequestId: message.requestId,
         replyToInputId: message.kind === 'reply' && message.requestId ? inputs.get(message.requestId) ?? undefined : undefined,
+        ...(message.attachments && {attachments: [...message.attachments]}), ...(message.voice && {voice: message.voice}),
         notice: message.label, text: message.text, kind: input ? 'USER' : event ? 'SYSTEM' : 'ASSIST',
         isUser: input, eventCase: input ? 'user-message' : event ? 'unknown' : 'assistant-message',
         displayRule: input ? 'bubble:user' : event ? 'activity:system' : 'bubble:assistant',
@@ -92,7 +104,11 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
   const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(rows) : [], [rows]);
   const selection = useTranscriptExtendedSelection(selectionRows);
   const nextKey = pages?.at(-1)?.next_key ?? null;
-  return (
+  const [gallery, setGallery] = useState<ImageGallery | null>(null);
+  // Drop the snapshot if an authorized row disappears on refresh.
+  const visibleGallery = gallery && gallery.images.every(image =>
+    rows.some(row => row.id === image.rowId && row.attachments?.[image.attachmentIndex]?.key === image.attachment.key));
+  return (<>
     <ChatSurface
       chrome={chrome}
       scroll={scroll}
@@ -105,6 +121,7 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
           item={item}
           chrome={chrome}
           notice={rows[index].notice}
+          onPressAttachment={(_uri, position) => setGallery(createImageGallery(rows, item.id, position))}
           selectionRowPosition={rows.length - 1 - index}
           onCopy={async ({ text }) => { await Clipboard.setStringAsync(text); }}
         />
@@ -113,18 +130,19 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
         ? <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={() => onLoadEarlier(nextKey)} />
         : null}
       composer={readOnly ? null : {
-        host: chrome.title,
+        host: chrome.title, mediaDraft,
         draft: { value: draft, onChange: (text) => onDraftChange?.(text) },
         disabled: !onDraftChange,
         submissionDisabled: !canSend || !onSend,
         refocusToken: 0,
         onFocus: selection.clear,
-        onSend: async (text, _attachments, _thumbs, _upload, onAdmitted) => onSend?.(text, () => {
+        onSend: async (text, _attachments, _thumbs, _upload, onAdmitted, media) => onSend?.(text, () => {
           onAdmitted?.();
           scroll.jumpToLatest();
-        }),
+        }, media),
         onError: (message) => Alert.alert(message),
       }}
     />
-  );
+    {visibleGallery ? <ImageViewerModal gallery={gallery} onClose={() => setGallery(null)} /> : null}
+  </>);
 }

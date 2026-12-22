@@ -336,6 +336,17 @@ describe('speech to text in the feedback box', () => {
     });
     return { dictation, calls, poll, setLevel: (value: number) => { level = value; }, release: (text: string) => release(text), tick: (ms: number) => { now += ms; } };
   }
+  it('returns the measured voice duration with a single transcribed take', async () => {
+    const { dictation, calls, release } = controlled();
+    await dictation.start();
+    const result = dictation.stopWithDuration();
+    await flush();
+    expect(calls).toContain('transcribe');
+    release('  Phone note  ');
+    expect(await result).toEqual({text:'Phone note', duration_s:7});
+    expect(calls).toEqual(['start','stop','upload','transcribe','discard']);
+  });
+
   function Harness({ dictation, onChange, initial }: any) {
     const [draft, setDraft] = React.useState<MobileQuestionDraft>({ selectedIndices: [], note: initial ?? '', customText: '', text: '', customOpen: true });
     const { item } = itemFor(reviewCard());

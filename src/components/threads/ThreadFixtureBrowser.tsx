@@ -1,3 +1,5 @@
+import type { ThreadMedia } from 'pentacle-chat-core';
+import type { ThreadMediaDraft } from '../../services/threadSendProtocol';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ThreadBrowser, type ThreadView } from './ThreadBrowser';
 import { decodeThreadShow, decodeThreadTimeline, type ThreadShow, type ThreadTimeline, type ThreadOverview } from '../../services/threadLedger';
@@ -12,7 +14,7 @@ export type FixtureThreadReader = {
 
 type ReadState = { threadId: string; reader: FixtureThreadReader; show: ThreadShow | null; pages: ThreadTimeline[]; earlierRequest?: symbol; unavailable: boolean } | null;
 
-export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onSend, sendEnabled, sendPending, initialThreadId, intents, onRefresh, recovery, renderLinks }: { threads: readonly ThreadView[]; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: { lanes: readonly { lane_id: string; title: string }[] } | null; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onSend?: (id: string, text: string, onConsumed?: () => void) => void; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string; intents?: readonly ThreadTurn[]; onRefresh?: (id: string) => void; recovery?: React.ReactNode; renderLinks?: (select: (id: string | null) => void) => React.ReactNode }) {
+export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onSend, mediaDraft, sendEnabled, sendPending, initialThreadId, intents, onRefresh, recovery, renderLinks }: { threads: readonly ThreadView[]; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: { lanes: readonly { lane_id: string; title: string }[] } | null; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onSend?: (id: string, text: string, onConsumed?: () => void, media?: ThreadMedia) => void; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string; intents?: readonly ThreadTurn[]; onRefresh?: (id: string) => void; recovery?: React.ReactNode; renderLinks?: (select: (id: string | null) => void) => React.ReactNode }) {
   const [current, setCurrent] = useState<ReadState>(null);
   const epoch = useRef(0);
   const active = useRef<ReadState>(null);
@@ -144,5 +146,5 @@ export function ThreadFixtureBrowser({ threads, reader, onReadFailure, drafts, o
     messages: [],
     pages: selected?.threadId === thread.id ? selected.pages : undefined,
   }; });
-  return <ThreadBrowser threads={projected} selectedThreadId={selected?.threadId ?? null} onSelectThread={select} onLoadEarlier={loadEarlier} loadingEarlier={!!selected?.earlierRequest} drafts={drafts} onDraftChange={onDraftChange} onSend={onSend} intents={intents} recovery={renderLinks && selected?.show ? <>{renderLinks(select)}{recovery}</> : recovery} sendEnabled={sendEnabled} sendPending={sendPending} />;
+  return <ThreadBrowser threads={projected} selectedThreadId={selected?.threadId ?? null} onSelectThread={select} onLoadEarlier={loadEarlier} loadingEarlier={!!selected?.earlierRequest} drafts={drafts} onDraftChange={onDraftChange} onSend={onSend} mediaDraft={mediaDraft} intents={intents} recovery={renderLinks && selected?.show ? <>{renderLinks(select)}{recovery}</> : recovery} sendEnabled={sendEnabled} sendPending={sendPending} />;
 }

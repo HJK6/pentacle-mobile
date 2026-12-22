@@ -3,20 +3,45 @@ import { act, fireEvent, render, screen, waitFor, cleanupAsync } from '@testing-
 import { StyleSheet } from 'react-native';
 import { TOP_INSET } from '../constants/Colors';
 import { disk } from './helpers/threadDisk';
+import { resetStagedAttachments } from '../src/services/composerAttachments';
 import type { OutboxStore } from '../src/services/outboxStore';
 import * as stream from '../src/services/pentacleStream';
 import ThreadsScreen from '../app/(tabs)/threads';
 
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+jest.mock('../src/components/ImageViewerModal', () => ({ ImageViewerModal: () => null }));
+let mockRealComposer = false;
+const mockImage = {key: 'a'.repeat(64), mime: 'image/jpeg', bytes: 123, width: 10, height: 10};
+const mockUpload = jest.fn();
+const mockStartVoice = jest.fn();
+const mockStopVoice = jest.fn();
+jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
+jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
+jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
+jest.mock('expo-clipboard', () => ({setStringAsync: jest.fn()}));
+jest.mock('../src/services/imageCapture', () => ({
+  ...jest.requireActual('../src/services/imageCapture'),
+  pickImagesFromLibrary: async () => [{uri:'file:///example.jpg'}],
+  compressForUpload: async () => ({uri:'file:///example.jpg',bytes:123,mimeType:'image/jpeg',width:10,height:10}),
+}));
+jest.mock('../src/services/attachmentUpload', () => ({ uploadStagedAttachments: (...args: unknown[]) => mockUpload(...args) }));
+jest.mock('../src/services/questionDictation', () => ({
+  productionDictation: () => ({start: mockStartVoice, stopWithDuration: mockStopVoice, cancel: async () => {}}),
+  dictationMessage: () => 'Could not transcribe',
+}));
 jest.mock('../app/pentacle/session/[streamId]', () => {
   const React = require('react');
   const { Text, TextInput, Pressable, View } = require('react-native');
-  const ComposerBar = ({ draft, chrome, disabled, submissionDisabled, onSend }: any) => React.createElement(View, null,
+  const ComposerBar = (props: any) => {
+    if (mockRealComposer) return React.createElement(jest.requireActual('../app/pentacle/session/[streamId]').ComposerBar, props);
+    const { draft, chrome, disabled, submissionDisabled, onSend } = props;
+    return React.createElement(View, null,
     React.createElement(TextInput, { accessibilityLabel: chrome.title === 'New thread' ? 'First message' : `Message ${chrome.title}`,
       value: draft.value, editable: !disabled, onChangeText: draft.onChange }),
     React.createElement(Pressable, { accessibilityRole: 'button', accessibilityLabel: chrome.title === 'New thread' ? 'Send first message' : 'Send message',
       accessibilityState: { disabled: disabled || submissionDisabled || !draft.value.trim() },
       disabled: disabled || submissionDisabled || !draft.value.trim(), onPress: () => { void onSend(draft.value, undefined, undefined, undefined, () => {}); } }, React.createElement(Text, null, 'Send')));
+  };
   return { ComposerBar, answerClock: () => '', useChatScroll: () => ({ jumpToLatest: () => {} }), transcriptSelectionRows: () => [],
     ChatMessageRow: ({ item }: any) => React.createElement(Text, null, item.text),
     ChatSurface: ({ transcriptData, renderTranscriptItem, renderTranscriptFooter, bottomContent, composer, chrome }: any) =>
@@ -128,6 +153,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await cleanupAsync();
+  resetStagedAttachments();
   unsubscribe();
   stream.setPentacleAuthToken(null);
   global.WebSocket = originalSocket;
@@ -980,4 +1006,462 @@ test('linking cannot silently claim a different opening draft', async () => {
   expect((await screen.findByLabelText('First message')).props.value).toBe('Leave this alone');
   expect(screen.queryByLabelText('Remove link')).toBeNull();
   expect(frames(start)).toHaveLength(0);
+});
+
+
+describe('thread media on the shared composer', () => {
+  beforeEach(() => {
+    mockRealComposer = true;
+    list = {...wire.list, start_protocol:'composite_v2', media_protocol:'thread_media_v1'};
+    show = {...capable, media_protocol:'thread_media_v1'};
+    mockUpload.mockReset().mockResolvedValue([mockImage]);
+    mockStopVoice.mockReset().mockResolvedValue({text:'Voice note', duration_s:2.5});
+  });
+  afterEach(() => { mockRealComposer = false; });
+
+  async function editor(first: boolean, control = "composer-plus-button") {
+    render(<ThreadsScreen initialThreadId={first ? undefined : thread_id} />);
+    if (first) fireEvent.press(await screen.findByLabelText('New thread'));
+    await screen.findByTestId('composer-mic-button');
+    await waitFor(() => expect(screen.getByTestId(control).props.accessibilityState.disabled).toBe(false));
+  }
+  async function stagePhoto() {
+    fireEvent.press(screen.getByTestId('composer-plus-button'));
+    fireEvent.press(await screen.findByTestId('composer-photo-button'));
+    await screen.findByTestId('composer-attachment-thumb-0');
+  }
+  async function photo() {
+    await stagePhoto();
+    fireEvent.press(screen.getByTestId('composer-send-button'));
+  }
+  test.each([false,true])('photo-only submission saves the image on the original request (opening %s)', async first => {
+    await editor(first);
+    await photo();
+    const type = first ? start : append;
+    await waitFor(() => expect(frames(type)).toHaveLength(1));
+    expect(frames(type)[0]).toMatchObject({input:'',attachments:[mockImage],request_id:expect.any(String)});
+    expect(frames(legacy)).toHaveLength(0);
+  });
+  test.each([false,true])('voice submission saves the transcript and duration (opening %s)', async first => {
+    await editor(first, 'composer-mic-button');
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    fireEvent.press(await screen.findByLabelText('Send voice message'));
+    const type = first ? start : append;
+    await waitFor(() => expect(frames(type)).toHaveLength(1));
+    expect(frames(type)[0]).toMatchObject({input:'Voice note',voice:{duration_s:2.5},request_id:expect.any(String)});
+    expect(frames(legacy)).toHaveLength(0);
+  });
+
+  async function reopen(first: boolean) {
+    await cleanupAsync();
+    unsubscribe();
+    stream.setPentacleAuthToken(null);
+    mockStore = new Store(storage.io);
+    connect();
+    render(<ThreadsScreen initialThreadId={first ? undefined : thread_id} />);
+  }
+
+  test.each([false, true])('ambiguous photo replay never frees the ID before a late receipt after reopen (opening %s)', async first => {
+    receipt = undefined;
+    missingStart = true;
+    const type = first ? start : append;
+    const check = first ? startStatus : status;
+    await editor(first);
+    await photo();
+    await waitFor(() => expect(frames(type)).toHaveLength(1));
+    const original = frames(type)[0];
+    await reopen(first);
+    await waitFor(() => expect(frames(check)).toHaveLength(1));
+    expect(frames(type)).toHaveLength(0);
+    await act(async () => { jest.advanceTimersByTime(first ? 5000 : 15000); });
+    await waitFor(() => expect(frames(type)).toEqual([original]));
+    expect(frames(check).map(row => row.original_request_id)).toEqual([original.request_id, original.request_id]);
+    await act(async () => {
+      socket.message({type: type + '.error', request_id: original.request_id, error_code: 'attachment_fetch_failed'});
+    });
+    if (!first) {
+      const [entry] = mockStore.snapshot().threadIntents;
+      expect(entry).toMatchObject({transportStarted: true, intent: {requestId: original.request_id}});
+      expect(entry.refusalCode).toBeUndefined();
+    }
+    expect(screen.queryByText('Resume')).toBeNull();
+    expect(screen.queryByText('Draft')).toBeNull();
+    expect(screen.queryByLabelText('Remove saved photo')).toBeNull();
+    missingStart = false;
+    lookup = {state: 'saved', dispatch_id: 'route'};
+    await reopen(first);
+    await waitFor(() => expect(frames(check)[0]?.original_request_id).toBe(original.request_id));
+    if (first) {
+      await screen.findByLabelText('New thread');
+    } else {
+      await waitFor(() => expect(mockStore.snapshot().threadIntents).toMatchObject([
+        {state:'saved', intent:{requestId:original.request_id, attachments:[mockImage]}},
+      ]));
+    }
+    expect(frames(type)).toHaveLength(0);
+    expect(frames(legacy)).toHaveLength(0);
+    expect(mockUpload).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([false, true])('initial refusal keeps the photo with its edited draft until removed (opening %s)', async first => {
+    receipt = undefined;
+    const type = first ? start : append;
+    await editor(first);
+    await photo();
+    await waitFor(() => expect(frames(type)).toHaveLength(1));
+    await act(async () => {
+      socket.message({type:type + '.error', request_id:frames(type)[0].request_id, error_code:'attachment_fetch_failed'});
+    });
+    if (first) fireEvent.press(await screen.findByLabelText('Resume'));
+    await screen.findByLabelText('Remove saved photo');
+    fireEvent.changeText(screen.getByTestId('composer-input'), 'Keep this photo');
+    await reopen(first);
+    fireEvent.press(await screen.findByLabelText('Remove saved photo'));
+    expect(screen.getByTestId('composer-input').props.value).toBe('Keep this photo');
+    await reopen(first);
+    await waitFor(() => expect(screen.getByTestId('composer-input').props.value).toBe('Keep this photo'));
+    expect(screen.queryByLabelText('Remove saved photo')).toBeNull();
+    expect(frames(type)).toHaveLength(0);
+    expect(frames(legacy)).toHaveLength(0);
+  });
+
+  test.each([false, true])('an old server cannot silently send thread media as session text (opening %s)', async first => {
+    list = {...wire.list, start_protocol:'composite_v2'};
+    show = capable;
+    render(<ThreadsScreen initialThreadId={first ? undefined : thread_id} />);
+    if (first) fireEvent.press(await screen.findByLabelText('New thread'));
+    await screen.findByTestId('composer-input');
+    for (const control of ['composer-plus-button', 'composer-mic-button']) {
+      const button = screen.getByTestId(control);
+      expect(button.props.accessibilityState.disabled).toBe(true);
+      fireEvent.press(button);
+    }
+    expect(frames(legacy)).toHaveLength(0);
+    expect(mockUpload).not.toHaveBeenCalled();
+  });
+
+  test('leaving during upload cannot submit a photo to another conversation', async () => {
+    let finish!: (value: unknown) => void;
+    mockUpload.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await editor(false);
+    await photo();
+    await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
+    await back();
+    await act(async () => { finish([mockImage]); });
+    expect(frames(append)).toHaveLength(0);
+    expect(mockStore.snapshot().threadIntents).toHaveLength(0);
+    expect(frames(legacy)).toHaveLength(0);
+  });
+
+  test('a resumed voice opening submits the same take once and retires the draft', async () => {
+    await editor(true);
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    fireEvent.press(await screen.findByLabelText('Send voice message'));
+    await waitFor(() => expect(frames(start)).toHaveLength(1));
+    await act(async () => {
+      socket.message({type: start + '.error', request_id: frames(start)[0].request_id, error_code: 'thread_media_invalid'});
+    });
+    fireEvent.press(await screen.findByLabelText('Resume'));
+    await waitFor(() => expect(screen.getByTestId('composer-input').props.value).toBe('Voice note'));
+    fireEvent.press(screen.getByTestId('composer-send-button'));
+    await waitFor(() => expect(frames(start)).toHaveLength(2));
+    expect(frames(start)[1]).toMatchObject({input:'Voice note',voice:{duration_s:2.5}});
+    expect(screen.getByTestId('composer-input').props.value).toBe('');
+    expect(mockStopVoice).toHaveBeenCalledTimes(1);
+  });
+
+  test('a photo-only resumed opening cannot be silently linked to a different source', async () => {
+    await editor(true);
+    await photo();
+    await waitFor(() => expect(frames(start)).toHaveLength(1));
+    await act(async () => {
+      socket.message({type:start + '.error', request_id:frames(start)[0].request_id, error_code:'attachment_fetch_failed'});
+    });
+    fireEvent.press(await screen.findByLabelText('Resume'));
+    await screen.findByLabelText('Remove saved photo');
+    fireEvent.press(screen.getByLabelText('Open Existing'));
+    fireEvent.press(await screen.findByLabelText('New linked thread'));
+    await screen.findByText('Check the new thread draft before linking.');
+    expect(frames(start)).toHaveLength(1);
+  });
+
+  test('a changed destination during upload cannot silently reroute an image', async () => {
+    show = {...finished('rev'), media_protocol:'thread_media_v1'};
+    let finish!: (value: unknown) => void;
+    mockUpload.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<ThreadsScreen initialThreadId={thread_id} />);
+    fireEvent.press(await screen.findByLabelText('Reopen this thread'));
+    await waitFor(() => expect(screen.getByTestId('composer-plus-button').props.accessibilityState.disabled).toBe(false));
+    await photo();
+    await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
+    fireEvent.press(screen.getByLabelText('Start a new thread'));
+    await act(async () => { finish([mockImage]); });
+    expect(frames(append)).toHaveLength(0);
+    expect(frames(start)).toHaveLength(0);
+    expect(frames(legacy)).toHaveLength(0);
+  });
+
+  test.each([false, true])('changing accounts during voice transcription drops the result (opening %s)', async first => {
+    let finish!: (value: unknown) => void;
+    mockStopVoice.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await editor(first);
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    fireEvent.press(await screen.findByLabelText('Send voice message'));
+    await waitFor(() => expect(mockStopVoice).toHaveBeenCalledTimes(1));
+    await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+    await act(async () => { welcome(); finish({text:'Previous account', duration_s:1}); });
+    for (const type of [append, start, legacy]) {
+      expect(ThreadSocket.instances.slice(-2).flatMap(s => s.sent).filter(row => row.type === type)).toHaveLength(0);
+    }
+    expect(mockStore.snapshot().threadIntents).toHaveLength(0);
+  });
+
+  test('a staff change during photo upload keeps the thread and caption, with no seat address', async () => {
+    let finish!: (value: unknown) => void;
+    mockUpload.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await editor(false);
+    const caption = '  Caption  ';
+    fireEvent.changeText(screen.getByTestId('composer-input'), caption);
+    await photo();
+    await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
+    show = {...show, lead_qualifies:true, append_target:wire.show.append_target};
+    await refresh();
+    await act(async () => { finish([mockImage]); });
+    await waitFor(() => expect(frames(append)).toEqual([{
+      type:append, thread_id, request_id:expect.any(String), input:caption, attachments:[mockImage],
+    }]));
+    expect(frames(legacy)).toHaveLength(0);
+  });
+
+  test.each([false, true])('QA probe: submit a photo with a whitespace-only draft (opening %s)', async first => {
+    await editor(first);
+    fireEvent.changeText(screen.getByTestId('composer-input'), '   ');
+    await photo();
+    expect(mockUpload).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(frames(first ? start : append)).toEqual([
+      expect.objectContaining({input: '', attachments: [mockImage]}),
+    ]));
+  });
+
+  test('QA probe: Back and reentry preserve a staged photo on its original thread', async () => {
+    await editor(false);
+    fireEvent.press(screen.getByTestId('composer-plus-button'));
+    fireEvent.press(await screen.findByTestId('composer-photo-button'));
+    await screen.findByTestId('composer-attachment-thumb-0');
+    await back();
+    fireEvent.press(await screen.findByLabelText('Open Existing'));
+    await screen.findByTestId('composer-input');
+    expect(frames(append)).toHaveLength(0);
+    expect(screen.queryByTestId('composer-attachment-thumb-0')).not.toBeNull();
+  });
+
+  test('QA probe: opening retains a staged photo after visiting an existing thread', async () => {
+    await editor(true);
+    fireEvent.press(screen.getByTestId('composer-plus-button'));
+    fireEvent.press(await screen.findByTestId('composer-photo-button'));
+    await screen.findByTestId('composer-attachment-thumb-0');
+    fireEvent.press(await screen.findByLabelText('Open Existing'));
+    await screen.findByTestId('composer-input');
+    expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+    await back();
+    const newThread = await screen.findByLabelText('New thread');
+    fireEvent.press(newThread);
+    await screen.findByTestId('composer-input');
+    expect(frames(start)).toHaveLength(0);
+    expect(screen.queryByTestId('composer-attachment-thumb-0')).not.toBeNull();
+  });
+
+  test('a staged reply photo stays with its thread and can be removed after returning', async () => {
+    const second = 'thr-' + 'b'.repeat(32);
+    const originalShow = show;
+    list = {...list, threads: [list.threads[0], {...list.threads[0], title: 'Other', thread_id: second, canonical_thread_id: second}]};
+    await editor(false);
+    await stagePhoto();
+    await back();
+    show = {...show, title: 'Other', thread_id: second, canonical_thread_id: second};
+    timeline = {...timeline, thread_id: second};
+    fireEvent.press(await screen.findByLabelText('Open Other'));
+    await screen.findByTestId('composer-input');
+    expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+
+    await back();
+    show = originalShow;
+    timeline = {...timeline, thread_id};
+    fireEvent.press(await screen.findByLabelText('Open Existing'));
+    const remove = await screen.findByTestId('composer-attachment-remove-0');
+    await waitFor(() => expect(screen.getByTestId('composer-plus-button').props.accessibilityState.disabled).toBe(false));
+    fireEvent.press(remove);
+    await back();
+    fireEvent.press(await screen.findByLabelText('Open Existing'));
+    await screen.findByTestId('composer-input');
+    expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+    expect(mockUpload).not.toHaveBeenCalled();
+    expect(frames(append)).toHaveLength(0);
+  });
+
+  test('an unlinked staged photo is invisible in a linked opening and returns on unlink', async () => {
+    await editor(true);
+    await stagePhoto();
+    fireEvent.press(await screen.findByLabelText('Open Existing'));
+    fireEvent.press(await screen.findByLabelText('New linked thread'));
+    const unlink = await screen.findByLabelText('Remove link');
+    await screen.findByTestId('composer-input');
+    expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+    fireEvent.press(unlink);
+    await screen.findByTestId('composer-attachment-thumb-0');
+    expect(mockUpload).not.toHaveBeenCalled();
+    expect(frames(start)).toHaveLength(0);
+  });
+
+  test.each([false, true])('staged photos stay with the original account (opening %s)', async first => {
+    await editor(first);
+    await stagePhoto();
+    const otherAccount = '123e4567-e89b-12d3-a456-426614174002';
+    await act(async () => { stream.setPentacleAuthToken(credential(otherAccount)); });
+    await act(async () => { welcome(); });
+    if (first) fireEvent.press(await screen.findByLabelText('New thread'));
+    await screen.findByTestId('composer-input');
+    expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+
+    await act(async () => { stream.setPentacleAuthToken(credential(id)); });
+    await act(async () => { welcome(); });
+    if (first) fireEvent.press(await screen.findByLabelText('New thread'));
+    await screen.findByTestId('composer-attachment-thumb-0');
+    expect(mockUpload).not.toHaveBeenCalled();
+    expect(frames(first ? start : append)).toHaveLength(0);
+  });
+
+  test('durable admission retires the captured selection and preserves its replacement after reentry', async () => {
+    const write = storage.io.write;
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    let waiting = false;
+    storage.io.write = async (path, contents) => {
+      if (!waiting && JSON.parse(contents).kind === 'thread_intent') {
+        waiting = true;
+        await barrier;
+      }
+      await write(path, contents);
+    };
+    await editor(false);
+    fireEvent.changeText(screen.getByTestId('composer-input'), '   ');
+    await photo();
+    await waitFor(() => expect(waiting).toBe(true));
+    await back();
+    fireEvent.press(await screen.findByLabelText('Open Existing'));
+    await waitFor(() => expect(screen.getByTestId('composer-input').props.value).toBe('   '));
+    fireEvent.press(screen.getByTestId('composer-attachment-remove-0'));
+    await stagePhoto();
+    fireEvent.changeText(screen.getByTestId('composer-input'), 'New caption');
+    await act(async () => { release(); });
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.intent).toMatchObject({input:'', attachments:[mockImage]}));
+    expect(screen.getByTestId('composer-attachment-thumb-0')).toBeTruthy();
+    expect(screen.getByTestId('composer-input').props.value).toBe('New caption');
+    expect(frames(append)).toHaveLength(0);
+  });
+
+  test('a queued whitespace-only opening cannot claim identical text from a newer edit', async () => {
+    await editor(true);
+    const write = storage.io.write;
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    let waiting = false;
+    storage.io.write = async (path, contents) => {
+      if (!waiting && JSON.parse(contents).opening?.draft === '   ') {
+        waiting = true;
+        await barrier;
+      }
+      await write(path, contents);
+    };
+    const input = () => screen.getByTestId('composer-input');
+    fireEvent.changeText(input(), '   ');
+    await waitFor(() => expect(waiting).toBe(true));
+    await stagePhoto();
+    const nativeEdit = input().props.onChangeText;
+    fireEvent.press(screen.getByTestId('composer-send-button'));
+    await waitFor(() => expect(screen.getByText('Sending')).toBeTruthy());
+    await act(async () => {
+      nativeEdit('Newer edit');
+      nativeEdit('   ');
+      release();
+    });
+    await screen.findByText('Could not access the saved draft.');
+    expect(input().props.value).toBe('   ');
+    expect(screen.getByTestId('composer-attachment-thumb-0')).toBeTruthy();
+    expect(frames(start)).toHaveLength(0);
+
+    fireEvent.press(screen.getByTestId('composer-send-button'));
+    await waitFor(() => expect(frames(start)).toEqual([
+      expect.objectContaining({input:'', attachments:[mockImage]}),
+    ]));
+    expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+  });
+
+  test('a meaningful opening caption retains its original spacing', async () => {
+    await editor(true);
+    fireEvent.changeText(screen.getByTestId('composer-input'), '  Original caption  ');
+    await photo();
+    await waitFor(() => expect(frames(start)).toEqual([
+      expect.objectContaining({input: '  Original caption  ', attachments: [mockImage]}),
+    ]));
+    expect(screen.getByTestId('composer-input').props.value).toBe('');
+    expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+  });
+
+  test.each([
+    {first: false, retype: false}, {first: true, retype: false},
+    {first: false, retype: true}, {first: true, retype: true},
+  ])('an edit before photo upload completes wins (opening $first, retype $retype)', async ({first, retype}) => {
+    let finish!: (value: unknown) => void;
+    mockUpload.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await editor(first);
+    const getInput = () => screen.getByTestId('composer-input');
+    fireEvent.changeText(getInput(), '   ');
+    await stagePhoto();
+    const nativeEdit = getInput().props.onChangeText;
+    fireEvent.press(screen.getByTestId('composer-send-button'));
+    await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
+    // The native callback has arrived but React has not rendered the new text.
+    await act(async () => {
+      nativeEdit('Replacement while uploading');
+      if (retype) nativeEdit('   ');
+      finish([mockImage]);
+    });
+    const expected = retype ? '   ' : 'Replacement while uploading';
+    const opening = mockStore.get('thread-opening-v2');
+    const draft = opening?.kind === 'thread_opening' ? opening.opening : undefined;
+    expect({
+      text: getInput().props.value,
+      photo: !!screen.queryByTestId('composer-attachment-thumb-0'),
+      stored: first ? draft?.draft : mockStore.snapshot().threadDrafts[thread_id],
+      pending: draft?.pending,
+      intents: mockStore.snapshot().threadIntents,
+      sends: [...frames(start), ...frames(append), ...frames(legacy)],
+    }).toEqual({ text: expected, photo: true, stored: expected, pending: undefined, intents: [], sends: [] });
+  });
+
+  test('pivot witness: a new Closed destination chosen before upload resolution prevents old admission', async () => {
+    show = {...finished('rev'), media_protocol:'thread_media_v1'};
+    let finish!: (value: unknown) => void;
+    mockUpload.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<ThreadsScreen initialThreadId={thread_id} />);
+    fireEvent.press(await screen.findByLabelText('Reopen this thread'));
+    await waitFor(() => expect(screen.getByTestId('composer-plus-button').props.accessibilityState.disabled).toBe(false));
+    fireEvent.changeText(screen.getByTestId('composer-input'), 'Keep this caption');
+    await photo();
+    await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
+    const other = screen.getByLabelText('Start a new thread');
+    expect(other.props.accessibilityState.disabled).toBe(false);
+    await act(async () => {
+      fireEvent.press(other);
+      finish([mockImage]);
+    });
+    expect({
+      text: screen.getByTestId('composer-input').props.value,
+      photo: !!screen.queryByTestId('composer-attachment-thumb-0'),
+      stored: mockStore.snapshot().threadDrafts[thread_id],
+      intents: mockStore.snapshot().threadIntents,
+      sends: [...frames(start), ...frames(append), ...frames(legacy)],
+    }).toEqual({text:'Keep this caption', photo:true, stored:'Keep this caption', intents:[], sends:[]});
+  });
 });
