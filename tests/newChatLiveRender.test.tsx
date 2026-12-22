@@ -1,4 +1,5 @@
 import React from 'react';
+import { ConnectedChat } from '../src/components/threads/ThreadChat';
 import { act, render, screen } from '@testing-library/react-native';
 
 import SessionScreen from '../app/pentacle/session/[streamId]';
@@ -189,6 +190,30 @@ afterEach(() => {
 });
 
 describe.each(['claude', 'codex'] as const)('new-chat live render for %s', (provider) => {
+  test('the bound thread waits for its generation and renders the native Chat composer and reply', async () => {
+    const socket = await seedSpawnedSession(provider);
+    const row = {...session(provider), stream_id:'hostc:' + provider + ':thread', session_name:'thread'};
+    const binding = {stream_id: row.stream_id, generation: 'target'};
+    const snapshot = (generation: string, bootstrap_state: string) => act(async () => {
+      socket.message({type:'snapshot', sessions:[{...row, session_generation:generation, bootstrap_state}], events:[]});
+    });
+    render(<ConnectedChat binding={binding} header={null} />);
+    await snapshot('other', 'ready');
+    expect(screen.queryByTestId('composer-input')).toBeNull();
+    await snapshot('target', 'starting');
+    expect(screen.queryByTestId('composer-input')).toBeNull();
+    await snapshot('target', 'ready');
+    expect(screen.getByTestId('composer-input').props.value).toBe('');
+    expect(screen.getByTestId('composer-mic-button')).toBeTruthy();
+    expect(socket.sent.map(frame => JSON.parse(frame).type)).not.toContain('send');
+    await act(async () => socket.message({type:'chat.event', event:{...assistEvent(provider), daemon_seq:provider === 'claude' ? 71 : 171, stream_id:row.stream_id, session_name:'thread', session_id:'thread', text:provider + ' bound reply'}}));
+    expect(screen.getByText(provider + ' bound reply')).toBeTruthy();
+    await snapshot('replaced', 'ready');
+    expect(screen.queryByTestId('composer-input')).toBeNull();
+    expect(mockRouterPush).not.toHaveBeenCalled();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+  });
+
   test('renders the first assistant event through the real stream before transcript timers flush', async () => {
     mockParams = { streamId: encodeURIComponent(`hostc:${provider}:fresh`) };
     const socket = await seedSpawnedSession(provider);

@@ -87,7 +87,9 @@ export function ThreadOpeningComposer({ enabled, mediaEnabled = false, accountSc
   }, [enabled, ready, busy, pending]);
 
   if (!ready && error) return <Text accessibilityRole="alert" style={{ color: palette.text }}>{error}</Text>;
-  if (!ready || (!enabled && !pending && !refused.length)) return null;
+  // Older clients may have an unfinished first message. Only recover existing work here.
+  const hasDraft = expanded || staging[0].length > 0;
+  if (!ready || (!(enabled && hasDraft) && !pending && !refused.length && !error)) return null;
   async function resume(id: string) {
     const service = binding.current;
     if (!service || resuming) return;
@@ -122,12 +124,11 @@ export function ThreadOpeningComposer({ enabled, mediaEnabled = false, accountSc
     </Pressable>;
   return <View style={{ paddingHorizontal: 16, borderBottomWidth: 1, borderColor: palette.line }}>
     {error ? <Text accessibilityRole="alert" style={{ color: palette.text }}>{error}</Text> : null}
-    {enabled && !expanded && !pending ? button('New thread', () => expand(true)) : null}
     {source ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
       <Text style={{ color: palette.text, flex: 1 }}>Linked to {threads.find(row => row.thread_id === source)?.title ?? 'unavailable thread'}</Text>
       {button('Remove link', unlink, busy || resuming)}
     </View> : null}
-    {enabled && expanded ? <ComposerBar host="New thread" chrome={{header: palette.ink, accent: palette.green, surface: palette.panel, border: palette.line, title: 'New thread'}}
+    {enabled && hasDraft ? <ComposerBar host="New thread" chrome={{header: palette.ink, accent: palette.green, surface: palette.panel, border: palette.line, title: 'New thread'}}
       draft={{ value: text, onChange: value => edit(value) }}
       mediaDraft={{target: source, staging, revision: revision.current, currentRevision: () => revision.current, enabled: mediaEnabled, saved: media, remove: index => edit(text, media?.attachments?.filter((_,i) => i !== index))}} disabled={resuming} submissionDisabled={busy || !!pending} dismissToken={0} refocusToken={0}
       onFocus={() => {}} onSend={async (input, _attachments, _thumbs, _upload, admitted, payload) => { await submit(admitted, input, payload); }}

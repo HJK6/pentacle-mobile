@@ -4849,7 +4849,7 @@ export function WorkingIndicatorRow({
         accessibilityLabel={pendingCount ? `Working on ${pendingCount} ${pendingCount === 1 ? 'message' : 'messages'}` : undefined}
         style={[styles.workingIndicatorTimer, { color: chrome.accent }]}
       >
-        {pendingCount ? 'Working' : formatElapsedSeconds(displayElapsedSeconds)}
+        {pendingCount && elapsedSeconds === null ? 'Working' : formatElapsedSeconds(displayElapsedSeconds)}
       </Text>
       {retryNotice ? (
         <Text

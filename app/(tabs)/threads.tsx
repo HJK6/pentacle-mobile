@@ -1,6 +1,6 @@
 import { withTabScreen } from '../../src/components/TabScreen';
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Fonts } from '../../constants/Colors';
 import { useActiveTheme } from '../../constants/themes';
 import { useIsFocused } from '@react-navigation/native';
@@ -12,6 +12,7 @@ import { voiceScopeHash } from '../../src/services/voiceTakeStore';
 import { uuid } from 'expo-modules-core';
 import { ThreadFixtureBrowser, type FixtureThreadReader } from '../../src/components/threads/ThreadFixtureBrowser';
 import Bevel from '../../src/components/Bevel';
+import { createSpawnIntentKeeper } from '../../src/services/spawnIntent';
 import { ThreadOpeningComposer } from '../../src/components/threads/ThreadOpeningComposer';
 import { decodeThreadList, hasThreadAppendTarget, threadListRequest, threadShowRequest, threadTimelineRequest, type ThreadOverview, type ThreadShow } from '../../src/services/threadLedger';
 import { threadOverviewViews } from '../../src/services/threadViewModels';
@@ -44,9 +45,12 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   currentStamp.current = stamp;
   const inventory = usePentacleStreamSelectorWhen(focused, (state) => state.workLanes ?? null);
   const inventoryCurrent = useThreadLaneInventoryCurrent();
-  const [threadList, setThreadList] = useState<{ stamp: string; rows: readonly ThreadOverview[] } | null>(null);
+  const [threadList, setThreadList] = useState<{ stamp: string; version: number; rows: readonly ThreadOverview[] } | null>(null);
   const overviews = threadList?.stamp === stamp ? threadList.rows : NO_OVERVIEWS;
-  const [opening, setOpening] = useState<{stamp: string; enabled: boolean; media: boolean} | null>(null);
+  const [opening, setOpening] = useState<{stamp: string; enabled: boolean; media: boolean; spawn: boolean} | null>(null);
+  // The picker unmounts during reconnect. Keep an uncertain launch only for the same operator scope.
+  const intent = useMemo(createSpawnIntentKeeper, [transport.scopeGeneration]);
+  const [created, setCreated] = useState<{ stamp: string; id: string }>();
   const [listVersion, setListVersion] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const staging = useStagedAttachments(accountScope && selected
@@ -100,8 +104,8 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       if (!active) return;
       const result = decodeThreadList(raw);
       if (!result) throw new Error('Invalid thread list');
-      setOpening({ stamp, media: supportsThreadMedia(raw), enabled: (raw as {start_protocol?: string}).start_protocol === 'composite_v2' });
-      setThreadList({ stamp, rows: result.threads });
+      setOpening({ stamp, spawn: (raw as {chat_spawn?: boolean}).chat_spawn === true, media: supportsThreadMedia(raw), enabled: (raw as {start_protocol?: string}).start_protocol === 'composite_v2' });
+      setThreadList({ stamp, version: listVersion, rows: result.threads });
     }).catch(() => { if (active) setError('Threads unavailable'); });
     return () => { active = false; showRef.current = null; bindingRef.current = null; selectedRef.current = null; };
   }, [focused, stamp, transport.ready, listVersion]);
@@ -188,7 +192,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
     updateIntents(current, id);
   }, [updateIntents, readPending, retireInput]);
   const onShow = useCallback((id: string, show: ThreadShow | null) => {
-    if (selectedRef.current !== id) return;
+    if (selectedRef.current !== id || show?.chat) return;
     const current = voiceTransportSnapshot();
     if (!current.ready) { showRef.current = null; setBinding(null); return; }
     const target = show ? { show, socketGeneration: current.socketGeneration, scopeGeneration: current.scopeGeneration } : null;
@@ -426,6 +430,8 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const active = useMemo(() => new Set(activeIntents(intents)), [intents]);
   const threadTitle = overviews.find((item) => item.thread_id === selected)?.title ?? 'Thread';
   if (!focused || !transport.ready || appliedStamp.current !== stamp) return <View style={{ flex: 1 }} />;
+  if (!error && created?.stamp === stamp && threadList?.version !== listVersion)
+    return <ActivityIndicator accessibilityLabel="Opening thread" style={{flex: 1}} />;
   const recoverable = intents.filter(entry => active.has(entry) && !threadTurnAccepted(entry));
   const counts = new Map<string, number>();
   for (const entry of recoverable) { const prefix = entry.intent.input.trim().replace(/\s+/g, ' ').slice(0, 64); counts.set(prefix, (counts.get(prefix) ?? 0) + 1); }
@@ -489,7 +495,9 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
     {error ? <Text accessibilityRole="alert">{error}</Text> : null}
     {focused && transport.ready && !selected && opening?.stamp === stamp
       ? <ThreadOpeningComposer key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} accountScope={accountScope} threads={overviews} onSaved={reload} /> : null}
-    {appliedStamp.current === stamp ? <ThreadFixtureBrowser key={stamp} initialThreadId={initialThreadId}
+    {appliedStamp.current === stamp ? <ThreadFixtureBrowser key={stamp} initialThreadId={threadList?.version === listVersion && created?.stamp === stamp ? created.id : initialThreadId}
+      newThread={opening?.stamp === stamp && opening.spawn
+        ? { intent, onCreated: id => { setCreated({ stamp, id }); reload(); } } : undefined}
       threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent}
       onSelection={select} onShow={onShow} onRefresh={refresh} drafts={drafts}
       onDraftChange={binding?.isCurrent() ? edit : undefined} intents={turns} onSend={send}
