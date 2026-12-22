@@ -9,17 +9,26 @@ import type { ThreadTurn } from '../../services/threadTurnPresentation';
 
 /** Injected fixture reads only; this component does not own a transport or credentials. */
 export type FixtureThreadReader = {
+  launch?: { id: string; chat: ThreadLead };
   show: (threadId: string) => Promise<unknown>;
   timeline: (threadId: string, cursor?: unknown) => Promise<unknown>;
 };
 
 type Detail = ThreadShow & { chat?: ThreadLead };
 
-function detail(value: unknown, id: string): Detail | null {
+function detail(value: unknown, id: string, launch: FixtureThreadReader['launch']): Detail | null | 'pending' {
   const show = decodeThreadShow(value, id);
-  if (!show || show.chat === undefined) return show as Detail | null;
+  if (!show) return null;
   const chat = show.chat as Partial<ThreadLead> | null;
   const lead = show.lead as Partial<ThreadLead> | null;
+  if (launch?.id === id) {
+    // Never substitute another ready session, or fall back to a ledger send while binding.
+    if (chat?.stream_id && chat.stream_id !== launch.chat.stream_id
+      || chat?.generation && chat.generation !== launch.chat.generation) return null;
+    if (!chat?.stream_id || !chat.generation || !show.lead_qualifies || !lead?.stream_id || !lead.generation)
+      return 'pending';
+  }
+  if (show.chat === undefined) return show as Detail;
   if (!show.lead_qualifies || show.merged_into || show.state !== 'open' || show.canonical_thread_id !== id
     || typeof chat?.stream_id !== 'string' || !chat.stream_id || typeof chat.generation !== 'string' || !chat.generation
     || chat.stream_id !== lead?.stream_id || chat.generation !== lead.generation) return null;
@@ -55,8 +64,9 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
     setRead({ threadId, reader, show: null, pages: [], unavailable: false });
     void (async () => {
       try {
-        const show = detail(await reader.show(threadId), threadId);
+        const show = detail(await reader.show(threadId), threadId, reader.launch);
         if (version !== epoch.current || currentReader.current !== reader) return;
+        if (show === 'pending') return; // Keep the initial loading view until the next refresh.
         if (!show || show.state === 'unregistered') throw new Error('Thread unavailable');
         if (show.chat) {
           setRead({ threadId, reader, show, pages: [], unavailable: false });
@@ -110,8 +120,12 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
       inFlight = true;
       void (async () => {
         try {
-          const show = detail(await reader.show(id), id);
+          const show = detail(await reader.show(id), id, reader.launch);
           if (version !== epoch.current || currentReader.current !== reader) return;
+          if (show === 'pending') {
+            setRead({ threadId: id, reader, show: null, pages: [], unavailable: false });
+            return;
+          }
           if (!show || show.state === 'unregistered') {
             setRead({ threadId: id, reader, show: null, pages: [], unavailable: true });
             onShow?.(id, null);

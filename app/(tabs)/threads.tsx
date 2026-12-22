@@ -50,8 +50,10 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const [opening, setOpening] = useState<{stamp: string; enabled: boolean; media: boolean; spawn: boolean} | null>(null);
   // The picker unmounts during reconnect. Keep an uncertain launch only for the same operator scope.
   const intent = useMemo(createSpawnIntentKeeper, [transport.scopeGeneration]);
-  const [created, setCreated] = useState<{ stamp: string; id: string; chat: ThreadLead }>();
-  const launch = created?.stamp === stamp ? created : undefined;
+  // A reconnect invalidates the reader, not the agent confirmed for this operator.
+  const [created, setCreated] = useState<{ scope: number; id: string; chat: ThreadLead }>();
+  const launch = created?.scope === transport.scopeGeneration ? created : undefined;
+  const openingLaunch = useRef(false);
   const [listVersion, setListVersion] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const staging = useStagedAttachments(accountScope && selected
@@ -121,21 +123,14 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       return value;
     };
     return {
-      show: async id => {
-        const value = await read(threadShowRequest(id));
-        // The first open and its refreshes must resolve the exact launch receipt.
-        if (launch?.id === id) {
-          const chat = (value as { chat?: ThreadLead } | null)?.chat;
-          if (chat?.stream_id !== launch.chat.stream_id || chat.generation !== launch.chat.generation)
-            throw new Error('Thread launch changed');
-        }
-        return value;
-      },
+      launch,
+      show: id => read(threadShowRequest(id)),
       timeline: (id, cursor) => read(threadTimelineRequest(id, cursor)),
     };
   }, [stamp, launch]);
   const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, () => ({ color: machines.hostd, lightColor: machines.hostd })), [overviews, inventory, inventoryCurrent, machines.hostd]);
   const select = useCallback((id: string | null) => {
+    if (!id) openingLaunch.current = false;
     selectedRef.current = id; setSelected(id); showRef.current = null; bindingRef.current = null; busyRef.current = false;
     pendingInput.current = null; draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1;
     setBusy(false); setBinding(null); setDrafts({}); setSavedMedia(undefined); setIntents([]); setRemote([]); setError(''); setRetryProofs({});
@@ -509,9 +504,9 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
     {error ? <Text accessibilityRole="alert">{error}</Text> : null}
     {focused && transport.ready && !selected && opening?.stamp === stamp
       ? <ThreadOpeningComposer key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} accountScope={accountScope} threads={overviews} onSaved={reload} /> : null}
-    {appliedStamp.current === stamp ? <ThreadFixtureBrowser key={stamp} initialThreadId={threadList?.version === listVersion && launch ? launch.id : initialThreadId}
+    {appliedStamp.current === stamp ? <ThreadFixtureBrowser key={stamp} initialThreadId={threadList?.version === listVersion && launch && openingLaunch.current ? launch.id : initialThreadId}
       newThread={opening?.stamp === stamp && opening.spawn
-        ? { intent, onCreated: (id, chat) => { setCreated({ stamp, id, chat }); reload(); } } : undefined}
+        ? { intent, onCreated: (id, chat) => { openingLaunch.current = true; setCreated({ scope: transport.scopeGeneration, id, chat }); reload(); } } : undefined}
       threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent}
       onSelection={select} onShow={onShow} onRefresh={refresh} drafts={drafts}
       onDraftChange={binding?.isCurrent() ? edit : undefined} intents={turns} onSend={send}

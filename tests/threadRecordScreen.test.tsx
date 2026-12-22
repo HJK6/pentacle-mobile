@@ -388,12 +388,57 @@ test.each(['stream','generation','missing'])('the first open rejects a changed %
   await act(async () => socket.message({type: spawn + '.ok', request_id, thread_id, chat: launched}));
   expect(frames('thread_ledger.thread.show').some(frame => frame.thread_id === thread_id)).toBe(true);
   expect(screen.queryByTestId('chat-stream')?.props.children ?? null).toBeNull();
-  expect(screen.getByText('Thread unavailable')).toBeTruthy();
+  if (mismatch === 'missing') expect(screen.getByLabelText('Opening thread')).toBeTruthy();
+  else expect(screen.getByText('Thread unavailable')).toBeTruthy();
   await act(async () => jest.advanceTimersByTimeAsync(15000));
   expect(screen.queryByTestId('chat-stream')).toBeNull();
   expect(screen.queryByLabelText('Message Existing')?.props.editable).not.toBe(true);
   expect([...frames('send'), ...frames(append)]).toEqual([]);
 });
+
+test.each(['stream', 'generation', 'missing', 'unbound'])(
+  'reconnect before the first show retains the launch through %s and waits for the exact agent', async mode => {
+    list = {...wire.list, chat_spawn: true};
+    render(<ThreadsScreen />);
+    await pickAgent();
+    const firstSocket = socket;
+    const target = {stream_id:'hostc:expected', generation:'expected-generation'};
+    const other = mode === 'generation' ? {...target, generation:'other'} : {...target, stream_id:'hostc:other'};
+    const snapshot = (chat: typeof target) => socket.message({type:'snapshot', events:[], sessions:[{
+      stream_id:chat.stream_id, session_generation:chat.generation, host:'hostc', provider:'codex',
+      session_name:chat.stream_id.split(':')[1], title:'Synthetic', bootstrap_state:'ready',
+    }]});
+    const scope = stream.voiceTransportSnapshot();
+    show = undefined as any;
+    await act(async () => socket.message({type:spawn+'.ok', request_id:frames(spawn)[0].request_id, thread_id, chat:target}));
+    expect(frames('thread_ledger.thread.show').some(read => read.thread_id === thread_id)).toBe(true);
+    expect(screen.getByLabelText('Opening thread')).toBeTruthy();
+    await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+    const waiting = mode === 'missing' || mode === 'unbound';
+    show = mode === 'missing' ? capable : mode === 'unbound' ? {...capable, chat:target} as any
+      : {...capable, lead:other, lead_qualifies:true, chat:other} as any;
+    await act(async () => { welcome(); snapshot(waiting ? target : other); });
+    const resumed = stream.voiceTransportSnapshot();
+    expect(resumed.scopeGeneration).toBe(scope.scopeGeneration);
+    expect(resumed.socketGeneration).not.toBe(scope.socketGeneration);
+    const row = screen.queryByLabelText('Open Existing');
+    if (row) await act(async () => fireEvent.press(row));
+    expect(frames('thread_ledger.thread.show').some(read => read.thread_id === thread_id)).toBe(true);
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass) await refresh();
+      expect(screen.queryByTestId('chat-stream')?.props.children ?? null).toBeNull();
+      expect(screen.queryByLabelText('Message Existing')?.props.editable).not.toBe(true);
+      if (waiting) expect(screen.getByLabelText('Opening thread')).toBeTruthy();
+      else expect(screen.getByText('Thread unavailable')).toBeTruthy();
+    }
+    show = {...capable, lead:target, lead_qualifies:true, chat:target} as any;
+    await act(async () => snapshot(target));
+    await refresh();
+    expect(screen.getByTestId('chat-stream').props.children).toBe(target.stream_id);
+    expect(firstSocket.sent.filter(frame => frame.type === spawn)).toHaveLength(1);
+    expect([...frames(spawn), ...frames('send'), ...frames(append)]).toEqual([]);
+  },
+);
 
 test('dismissing a pending picker keeps the original launch on a same-selection retry', async () => {
   list = {...wire.list, chat_spawn: true};
