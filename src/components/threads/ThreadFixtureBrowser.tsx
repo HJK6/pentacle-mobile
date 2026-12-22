@@ -186,14 +186,22 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
             return;
           }
           const pages: ThreadTimeline[] = [];
-          const boundary = prior.pages.at(-1)?.next_key;
-          const readToEnd = boundary === null && prior.pages.some(page => page.entries.length > 0);
+          // A pending tap has not extended the window. Refresh a second page only
+          // after an earlier page has actually been loaded, including a known end.
+          const boundary = prior.pages.length > 1 ? prior.pages.at(-1)?.next_key : undefined;
           let cursor: ThreadTimelineKey | null = null;
           do {
             const page = timelinePage(await reader.timeline(id, cursor ?? undefined), id);
             if (!isCurrent(version)) return;
             if (!page || (cursor && page.next_key && compareKeys(cursor, page.next_key) >= 0))
               throw new Error('Thread unavailable');
+            const reading = active.current;
+            if (reading?.pages !== prior.pages) return;
+            // An old tap can settle while the rest of this window is refreshing.
+            // Retire it as soon as the verified first page moves its cursor.
+            if (!pages.length && reading.earlierRequest
+              && JSON.stringify(prior.pages[0]?.next_key) !== JSON.stringify(page.next_key))
+              setRead({ ...reading, earlierRequest: undefined });
             cursor = page.next_key;
             if (boundary && cursor && compareKeys(cursor, boundary) > 0) {
               // The refresh can cross the old boundary when new rows shift the pages.
@@ -205,7 +213,7 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
               break;
             }
             pages.push(page);
-          } while (cursor !== null && (readToEnd || (boundary && compareKeys(cursor, boundary) < 0)));
+          } while (cursor !== null && (boundary === null || (boundary && compareKeys(cursor, boundary) < 0)));
           const latest = active.current;
           if (!isCurrent(version) || !latest || latest.threadId !== id || latest.pages !== prior.pages) return;
           const changed = JSON.stringify(latest.show) !== JSON.stringify(show);

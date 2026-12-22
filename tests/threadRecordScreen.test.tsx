@@ -2179,6 +2179,54 @@ describe('ordinary desk thread reading and sending', () => {
     expect(latest()).toBeNull();
   });
 
+  test('a changed first cursor retires a pending tap even when the loaded history boundary stays put', async () => {
+    await openPlanner();
+    const earlier = entry(1, 'Previously read planner evidence');
+    const first = timeline.entries;
+    const entries = [...first, earlier];
+    const pageAfter = ({ after_key }: Record<string, unknown>) => {
+      const start = after_key ? entries.findIndex(row => JSON.stringify(cursor(row)) === JSON.stringify(after_key)) + 1 : 0;
+      return asPage(entries.slice(start, start + 2));
+    };
+    timelineReply = pageAfter;
+    readEarlier();
+    await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+    expect(rows().at(-1)?.text).toBe(earlier.text);
+    const before = rows().map(row => row.id);
+    const boundary = cursor(earlier);
+    const sameCursor = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
+    const load = () => act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+
+    timelineReply = frame => sameCursor(frame.after_key, boundary) ? undefined : pageAfter(frame);
+    await load();
+    const stale = frames(history).at(-1)!;
+    expect(stale.after_key).toEqual(boundary);
+
+    entries.unshift(entry(4, 'Newest planner reply'));
+    const middleCursor = cursor(first[0]);
+    timelineReply = frame => sameCursor(frame.after_key, middleCursor) ? undefined : pageAfter(frame);
+    await tick(15_000);
+    const refresh = frames(history).at(-1)!;
+    expect(refresh.after_key).toEqual(middleCursor);
+    await act(async () => socket.message({ type: history + '.error', request_id: stale.request_id, error_code: 'thread_not_found' }));
+    expect(screen.queryByText('Thread unavailable')).toBeNull();
+    expect(rows().map(row => row.id)).toEqual(before);
+    expect(latest()).toBeTruthy();
+
+    await act(async () => socket.message({ ...pageAfter(refresh), request_id: refresh.request_id }));
+    expect(rows()[0].text).toBe('Newest planner reply');
+    expect(rows().slice(1).map(row => row.id)).toEqual(before);
+    expect(listProps().maintainVisibleContentPosition).toMatchObject({ minIndexForVisible: 0 });
+    expect(screen.queryByLabelText('Loading earlier messages')).toBeNull();
+    timelineReply = frame => sameCursor(frame.after_key, boundary) ? undefined : pageAfter(frame);
+    await load();
+    const current = frames(history).at(-1)!;
+    expect(current.after_key).toEqual(boundary);
+    expect(current.request_id).not.toBe(stale.request_id);
+    await act(async () => socket.message({ ...asPage([]), request_id: current.request_id }));
+    expect(screen.queryByLabelText('Load earlier messages')).toBeNull();
+  });
+
   test('keeps the same-account reader across a real RPC timeout and revalidates before writing', async () => {
     await openPlanner();
     fireEvent.changeText(input(), 'Already submitted here');
