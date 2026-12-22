@@ -6,8 +6,8 @@ import { getAppIdentity } from '../config/appIdentity';
 import { observeSnoozedQuestionCards } from '../components/questions/questionCardStore';
 import { isOpenDurableNotification, mergeCappedNotificationRead, mergeCompleteQuestionRead, type OpenQuestionRow } from './questionNotificationReads';
 import { outboxStore, type OutboxEntry, type OutboxPhoto, type OutboxText, type ThreadOutboxIntent } from './outboxStore';
-import { createThreadOpening, openingRefusal, type ThreadMedia } from 'pentacle-chat-core';
-import { isRecordRefusal, threadTargetMatches } from './threadSendProtocol';
+import { createThreadOpening, openingRefusal, type OpeningChange, type ThreadMedia, type ThreadOpening } from 'pentacle-chat-core';
+import { isRecordRefusal, threadPhotoInput, threadTargetMatches } from './threadSendProtocol';
 import { ThreadSendCoordinator } from './threadSendCoordinator';
 import { decodeThreadAppend, decodeThreadAppendStatus, type ThreadShow } from './threadLedger';
 import {
@@ -5882,17 +5882,42 @@ async function threadScope() {
 
 export async function bindThreadOpening(enabled: boolean, mediaEnabled = false) {
   const { scope, isCurrent } = await threadScope();
-  return createThreadOpening({
+  const updateOpening = (change: OpeningChange, onPersisted?: () => void) => {
+    if (!isCurrent(scope)) throw new Error('Thread authorization changed');
+    return outboxStore.changeOpening(scope, change, onPersisted);
+  };
+  const options: Parameters<typeof createThreadOpening>[0] = {
     nextId: () => `thread-${uuid.v4()}`, online: () => isCurrent(scope) && enabled,
-    update: change => {
-      if (!isCurrent(scope)) throw new Error('Thread authorization changed');
-      return outboxStore.changeOpening(scope, change);
-    },
+    update: updateOpening,
     async transport(frame) {
       if (!isCurrent(scope) || ('input' in frame && (!enabled || ((frame.attachments || frame.voice) && !mediaEnabled)))) throw new Error('Opening unavailable');
       return threadLedgerRpc(frame, frame.request_id);
     },
-  });
+  };
+  const opening = createThreadOpening(options);
+  return {
+    ...opening,
+    submit(raw: string, retryId?: string, onConsumed?: (saved: ThreadOpening) => void, source?: string, media?: ThreadMedia,
+      photoDraft?: { isCurrent: () => boolean; onPersisted: () => void }) {
+      if (retryId || !media?.attachments?.length) return opening.submit(raw, retryId, onConsumed, source, media);
+      const input = threadPhotoInput(raw, media);
+      // Compare the actual draft inside the opening transaction. Only the
+      // core's initial admission sees the empty photo caption.
+      let admitting = true;
+      const photoOpening = createThreadOpening({
+        ...options,
+        update(change) {
+          if (!admitting) return updateOpening(change);
+          admitting = false;
+          return updateOpening(previous => {
+            if (!photoDraft?.isCurrent() || previous.draft !== raw) throw new Error('First message changed');
+            return change(input === raw ? previous : {...previous, draft: input});
+          }, photoDraft?.onPersisted);
+        },
+      });
+      return photoOpening.submit(input, undefined, onConsumed, source, media);
+    },
+  };
 }
 
 /** Recreate after reconnect: a previous show or outbox binding is never fresh on a new socket. */

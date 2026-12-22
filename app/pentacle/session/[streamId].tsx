@@ -5322,8 +5322,10 @@ export function ComposerBar({
   const [uploading, setUploading] = useState(false);
   const savedImages = mediaDraft?.saved?.attachments;
   const savedCount = savedImages?.length ?? 0;
+  const sessionStaging = useStagedAttachments(streamId);
+  const [stagedAttachments, setStagedAttachments] = mediaDraft?.staging ?? sessionStaging;
   const mediaEpoch = useRef(0);
-  useLayoutEffect(() => () => { mediaEpoch.current++; }, [mediaEnabled, mediaDraft?.target]);
+  useLayoutEffect(() => () => { mediaEpoch.current++; }, [mediaEnabled, mediaDraft?.target, mediaDraft?.revision, setStagedAttachments]);
   const handleVoicePress = async () => {
     if (voiceBusyRef.current) return;
     voiceBusyRef.current = true;
@@ -5375,10 +5377,6 @@ export function ComposerBar({
   const composer = draft ? draft.value : sessionDraft;
   // Expanded state for the top-right "+" more-menu (photo + camera actions).
   const [moreExpanded, setMoreExpanded] = useState(false);
-  // A1: images staged in the draft (compressed, pre-upload), FIFO. They preview
-  // as a removable thumb strip above the input; text is still typeable alongside.
-  // Kept per chat like the text draft, so leaving and re-entering keeps them.
-  const [stagedAttachments, setStagedAttachments] = useStagedAttachments(streamId);
   // True while a library/camera pick is being compressed — disables re-entry.
   const [picking, setPicking] = useState(false);
   // Synchronous double-send latch — `sendDisabled`/state only flip on re-render,
@@ -5567,7 +5565,6 @@ export function ComposerBar({
       // that input cannot write the submitted text back into the draft.
       if (inputEpochRef.current !== inputEpoch) return;
       setInputEpoch(++inputEpochRef.current);
-      if (mediaDraft) setStagedAttachments([]);
       if (!draft) {
         setComposer('');
         setStagedAttachments([]);

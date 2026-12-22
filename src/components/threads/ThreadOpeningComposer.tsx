@@ -4,9 +4,10 @@ import { ComposerBar } from '../../../app/pentacle/session/[streamId]';
 import type { ThreadMedia, ThreadOpening, ThreadOverview } from 'pentacle-chat-core';
 import { useActiveTheme } from '../../../constants/themes';
 import { bindThreadOpening } from '../../services/pentacleStream';
+import { consumeStagedAttachments, useStagedAttachments } from '../../services/composerAttachments';
 
 type Binding = Awaited<ReturnType<typeof bindThreadOpening>>;
-export function ThreadOpeningComposer({ enabled, mediaEnabled = false, onSaved, threads }: { enabled: boolean; mediaEnabled?: boolean; onSaved: () => void; threads: readonly ThreadOverview[] }) {
+export function ThreadOpeningComposer({ enabled, mediaEnabled = false, accountScope, onSaved, threads }: { enabled: boolean; mediaEnabled?: boolean; accountScope?: string; onSaved: () => void; threads: readonly ThreadOverview[] }) {
   const { palette } = useActiveTheme();
   const binding = useRef<Binding | null>(null);
   const revision = useRef(0);
@@ -15,6 +16,8 @@ export function ThreadOpeningComposer({ enabled, mediaEnabled = false, onSaved, 
   const [media, setMedia] = useState<ThreadMedia>();
   const [text, setText] = useState('');
   const [source, setSource] = useState<string>();
+  const staging = useStagedAttachments(accountScope
+    ? JSON.stringify(['thread-opening', accountScope, source ?? null]) : undefined);
   const [pending, setPending] = useState<ThreadOpening['pending']>();
   const [refused, setRefused] = useState<NonNullable<ThreadOpening['refused']>>([]);
   const [resuming, setResuming] = useState(false);
@@ -55,18 +58,20 @@ export function ThreadOpeningComposer({ enabled, mediaEnabled = false, onSaved, 
     setBusy(true);
     setError('');
     const submittedRevision = revision.current;
+    const isDraftCurrent = () => binding.current === service && revision.current === submittedRevision;
     // A resumed voice draft already owns the take. Let the core consume that draft
     // instead of treating the transcript as a new recording over existing text.
     const fresh = media?.voice && payload?.voice ? undefined : payload;
+    const photoDraft = fresh?.attachments ? { isCurrent: isDraftCurrent, onPersisted: () => consumeStagedAttachments(staging) } : undefined;
     try {
       const result = pending?.state === 'sending' ? await service.check(pending.request_id)
         : await service.submit(pending?.input ?? input, pending?.request_id, saved => {
-          if (binding.current !== service || revision.current !== submittedRevision) return;
+          if (!isDraftCurrent()) return;
           setSource(saved.linked_from);
           setText(saved.draft); setMedia(saved.resumedMedia);
           setPending(saved.pending);
           onConsumed?.();
-        }, source, fresh);
+        }, source, fresh, photoDraft);
       if (binding.current !== service) return;
       setSource(result.saved.linked_from);
       setPending(result.saved.pending);
@@ -124,7 +129,7 @@ export function ThreadOpeningComposer({ enabled, mediaEnabled = false, onSaved, 
     </View> : null}
     {enabled && expanded ? <ComposerBar host="New thread" chrome={{header: palette.ink, accent: palette.green, surface: palette.panel, border: palette.line, title: 'New thread'}}
       draft={{ value: text, onChange: value => edit(value) }}
-      mediaDraft={{target: source, enabled: mediaEnabled, saved: media, remove: index => edit(text, media?.attachments?.filter((_,i) => i !== index))}} disabled={resuming} submissionDisabled={busy || !!pending} dismissToken={0} refocusToken={0}
+      mediaDraft={{target: source, staging, revision: revision.current, enabled: mediaEnabled, saved: media, remove: index => edit(text, media?.attachments?.filter((_,i) => i !== index))}} disabled={resuming} submissionDisabled={busy || !!pending} dismissToken={0} refocusToken={0}
       onFocus={() => {}} onSend={async (input, _attachments, _thumbs, _upload, admitted, payload) => { await submit(admitted, input, payload); }}
       onError={setError} /> : null}
     {pending || busy ? <Text style={{ color: palette.dim }}>{pending?.state === 'failed' ? 'Failed' : 'Sending'}</Text> : null}

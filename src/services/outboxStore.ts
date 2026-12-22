@@ -423,7 +423,7 @@ export class OutboxStore {
       if (this.pendingDrafts.get(key) === latest) this.pendingDrafts.delete(key);
     });
   }
-  async changeOpening(scopeHash: string, change: OpeningChange) {
+  async changeOpening(scopeHash: string, change: OpeningChange, onPersisted?: () => void) {
     const id = 'thread-opening-v2';
     await this.restore();
     return this.serial(this.key(scopeHash, id), async () => {
@@ -432,7 +432,10 @@ export class OutboxStore {
       if (saved && saved.kind !== 'thread_opening') throw new Error('Opening unavailable');
       const previous = saved?.opening ?? { draft: '' };
       const opening = change(previous);
-      if (opening !== previous) await this.commit({ kind: 'thread_opening', id, scopeHash, opening, createdAt: this.io.now() });
+      if (opening !== previous) {
+        await this.commit({ kind: 'thread_opening', id, scopeHash, opening, createdAt: this.io.now() });
+        onPersisted?.();
+      }
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       return opening;
     });
@@ -504,7 +507,7 @@ export class OutboxStore {
     });
   }
   /** Persist an immutable Send intent; a duplicate key cannot change any field. */
-  async prepareThreadIntent(intent: ThreadOutboxIntent): Promise<ThreadIntentEntry> {
+  async prepareThreadIntent(intent: ThreadOutboxIntent, onPersisted?: () => void): Promise<ThreadIntentEntry> {
     const scopeHash = this.scope;
     if (!scopeHash) throw new VoiceStorageError('auth_needed');
     const frozen = clone(intent);
@@ -521,6 +524,7 @@ export class OutboxStore {
         return previous;
       }
       const saved = await this.commit({ kind: 'thread_intent', id, scopeHash, createdAt: this.io.now(), intent: frozen }) as ThreadIntentEntry;
+      onPersisted?.();
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       return saved;
     });

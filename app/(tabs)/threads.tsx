@@ -6,7 +6,9 @@ import { useActiveTheme } from '../../constants/themes';
 import { useIsFocused } from '@react-navigation/native';
 import { ASSISTANT_STREAM_ID } from '../../src/services/assistantIdentity';
 import { threadMedia, type ThreadMedia, canWriteThreadRecord, closedRevision, type ClosedDecision } from 'pentacle-chat-core';
-import { supportsThreadMedia, threadTargetMatches } from '../../src/services/threadSendProtocol';
+import { supportsThreadMedia, threadPhotoInput, threadTargetMatches } from '../../src/services/threadSendProtocol';
+import { consumeStagedAttachments, useStagedAttachments } from '../../src/services/composerAttachments';
+import { voiceScopeHash } from '../../src/services/voiceTakeStore';
 import { uuid } from 'expo-modules-core';
 import { ThreadFixtureBrowser, type FixtureThreadReader } from '../../src/components/threads/ThreadFixtureBrowser';
 import Bevel from '../../src/components/Bevel';
@@ -33,6 +35,8 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const focused = useIsFocused();
   const { palette, machines } = useActiveTheme();
   const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
+  const accountScope = transport.ready && transport.credentialId && transport.serverIdentity
+    ? voiceScopeHash({serverIdentity: transport.serverIdentity, credentialId: transport.credentialId}) : undefined;
   const protectedHome = usePentacleStreamSelectorWhen(focused, state => state.sessions.some(
     session => session.stream_id === ASSISTANT_STREAM_ID && session.capabilities?.protected_home_v1 === true));
   const stamp = `${transport.scopeGeneration}:${transport.socketGeneration}:${protectedHome === true}`;
@@ -45,6 +49,8 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   const [opening, setOpening] = useState<{stamp: string; enabled: boolean; media: boolean} | null>(null);
   const [listVersion, setListVersion] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
+  const [stagedPhotos, setStagedPhotos] = useStagedAttachments(accountScope && selected
+    ? JSON.stringify(['thread-reply', accountScope, selected]) : undefined);
   const [choices, setChoices] = useState(() => new Map<string, ClosedDecision>());
   const destinations = overviews.filter(row => row.thread_id !== selected && !row.merged_into && row.state !== 'finished');
   const savedChoice = selected ? choices.get(selected) : undefined;
@@ -268,9 +274,10 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
     const record = !!closed || canWriteThreadRecord(target.show, id, true);
     if (!record && !hasThreadAppendTarget(target.show, id, true)) return;
     if (media && (!record || !supportsThreadMedia(target.show))) { setError('Thread media unavailable'); return; }
+    const input = threadPhotoInput(text, media);
     const revision = draftRevisions.current[id] ?? newId(); draftRevisions.current[id] = revision;
     const resumedId = draftResumeIds.current[id];
-    const prior = resumedId ? current.snapshot()?.threadIntents.find((entry) => entry.intent.requestId === resumedId && entry.intent.threadId === id && resumable(entry) && entry.intent.input === text) : undefined;
+    const prior = resumedId ? current.snapshot()?.threadIntents.find((entry) => entry.intent.requestId === resumedId && entry.intent.threadId === id && resumable(entry) && entry.intent.input === input) : undefined;
     // Editing a restored photo selection starts a different request.
     const resumed = prior && JSON.stringify(threadMedia(prior.intent)) === JSON.stringify(media ?? {}) ? prior : undefined;
     const retryTarget = resumed?.refusalCode && record
@@ -280,7 +287,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       return;
     }
     const intent: ThreadOutboxIntent = resumed?.intent ?? {
-      threadId: id, requestId: newId(), input: text, draftRevision: revision, ...media,
+      threadId: id, requestId: newId(), input, draftRevision: revision, ...media,
       ...(closed && choice ? {closedDecision: choice} : {}),
       ...(record ? { protocol: 'composite_v2' as const } : { expectedLead: { ...target.show.append_target! } }),
     };
@@ -308,15 +315,16 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       }
       if (media) {
         delete draftResumeIds.current[id];
-        // Staged photos stay in the bar until the matching revision is consumed.
         if (media.voice) {
           setSavedMedia(media);
           setDrafts(old => ({ ...old, [id]: text }));
         }
       }
-      await current.setDraft(text, revision, media);
+      // The intent owns newly uploaded photos. Keep the original draft text and
+      // saved media until its revision is consumed by the durable send.
+      await current.setDraft(text, revision, media?.attachments ? savedMedia : media);
       if (!current.isCurrent() || bindingRef.current !== current) throw new Error('Thread authorization changed');
-      return current.coordinator.send(intent, () => {
+      const onPrepared = () => {
         if (!current.isCurrent() || bindingRef.current !== current || selectedRef.current !== id) return;
         const snapshot = current.snapshot();
         if (snapshot && draftRevisions.current[id] === revision && snapshot.threadDraftRevisions?.[id] !== revision) {
@@ -327,7 +335,11 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
         }
         updateIntents(current, id);
         if (sendToken.current === token) { busyRef.current = false; setBusy(false); }
-      });
+      };
+      if (media?.attachments) {
+        return current.coordinator.send(intent, onPrepared, () => consumeStagedAttachments([stagedPhotos, setStagedPhotos]));
+      }
+      return current.coordinator.send(intent, onPrepared);
     })().catch((failure) => failedSend(current, intent, failure)).finally(() => {
       if (bindingRef.current !== current || !current.isCurrent()) return;
       updateIntents(current, id);
@@ -338,7 +350,7 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
       next.delete(id);
       return next;
     });
-  }, [updateIntents, failedSend, choice, retireInput]);
+  }, [updateIntents, failedSend, choice, retireInput, savedMedia, stagedPhotos, setStagedPhotos]);
   const checkStatus = useCallback((entry: ThreadIntentEntry) => {
     const current = bindingRef.current, id = selectedRef.current;
     if (!current?.isCurrent() || !id || entry.intent.threadId !== id || statusInFlight.current.has(entry.intent.requestId) || !activeIntents(current.snapshot()?.threadIntents ?? []).some((item) => item.intent.threadId === id && item.intent.requestId === entry.intent.requestId)) return;
@@ -492,12 +504,13 @@ function ThreadsScreen({ initialThreadId }: { initialThreadId?: string }) {
   return <View style={{ flex: 1 }}>
     {error ? <Text accessibilityRole="alert">{error}</Text> : null}
     {focused && transport.ready && !selected && opening?.stamp === stamp
-      ? <ThreadOpeningComposer key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} threads={overviews} onSaved={reload} /> : null}
+      ? <ThreadOpeningComposer key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} accountScope={accountScope} threads={overviews} onSaved={reload} /> : null}
     {appliedStamp.current === stamp ? <ThreadFixtureBrowser key={stamp} initialThreadId={initialThreadId}
       threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent}
       onSelection={select} onShow={onShow} onRefresh={refresh} drafts={drafts}
       onDraftChange={binding?.isCurrent() ? edit : undefined} intents={turns} onSend={send}
-      mediaDraft={{target: choice, enabled: recordEnabled && supportsThreadMedia(showRef.current?.show), saved: savedMedia,
+      mediaDraft={{target: choice, staging: [stagedPhotos, setStagedPhotos], revision: selected ? draftRevisions.current[selected] : undefined,
+        enabled: recordEnabled && supportsThreadMedia(showRef.current?.show), saved: savedMedia,
         remove: index => { if (selected) edit(selected, drafts[selected] ?? '', savedMedia?.attachments?.filter((_, i) => i !== index)); }}}
       sendEnabled={canSend} sendPending={busy} recovery={recovery} renderLinks={renderLinks} /> : null}
   </View>;

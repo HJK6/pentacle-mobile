@@ -44,10 +44,12 @@ export class ThreadSendCoordinator {
   private checkActive(intent: ThreadOutboxIntent): void {
     if (this.deps.outbox.snapshot().threadIntents.some((entry) => entry.intent.threadId === intent.threadId && entry.intent.retryOf === intent.requestId)) throw new Error('Thread intent superseded');
   }
-  async send(intent: ThreadOutboxIntent, onPrepared?: (entry: ThreadIntentEntry) => void) {
+  async send(intent: ThreadOutboxIntent, onPrepared?: (entry: ThreadIntentEntry) => void, onPersisted?: () => void) {
     const scope = this.scope();
     this.checkTarget(intent);
-    const entry = await this.deps.outbox.prepareThreadIntent(intent);
+    const entry = onPersisted
+      ? await this.deps.outbox.prepareThreadIntent(intent, onPersisted)
+      : await this.deps.outbox.prepareThreadIntent(intent);
     this.checkScope(scope);
     if (entry.intent.draftRevision) await this.deps.outbox.clearThreadDraftIfRevision(entry.intent.threadId, entry.intent.draftRevision);
     this.checkScope(scope);
