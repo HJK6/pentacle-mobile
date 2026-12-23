@@ -250,3 +250,45 @@ test('a reset releases the staged documents it drops and keeps a scoped thread\'
   await new Promise((resolve) => setImmediate(resolve));
   expect(mockDisk.has(thread!.asset.uri)).toBe(false);
 });
+
+// Finding 18: the extension decides in every mode, before any byte is decoded.
+// A decodable image renamed with a document suffix, and document bytes renamed
+// with an image suffix; an ordinary photo stays a photo in all three modes.
+describe('the extension rule takes precedence over the bytes in every mode', () => {
+  const reads = () => (jest.requireMock('expo-file-system/legacy') as { readAsStringAsync: jest.Mock }).readAsStringAsync;
+  const MODES = [['offered'], ['off'], ['thread']] as const;
+  const mode = (name: (typeof MODES)[number][0]) => (name === 'off' ? undefined : name);
+
+  test.each(MODES)('%s: image bytes named .pdf follow the extension, never the decoder', async (name) => {
+    const picked = place('holiday photo.pdf', JPEG);
+    const outcome = pickImageFromFiles(mode(name));
+    if (name === 'offered') {
+      await expect(outcome).resolves.toMatchObject({ asset: { mimeType: 'application/pdf', document: true, bytes: JPEG.length } });
+    } else {
+      await expect(outcome).rejects.toThrow(new ImageFileRefusedError(
+        name === 'thread' ? 'Only images can be attached in a thread.' : 'Only images can be attached.'));
+      expect(legacy.copyAsync).not.toHaveBeenCalled();
+      expect(reads()).not.toHaveBeenCalled();
+      expect(mockDisk.has(picked)).toBe(false);
+    }
+    expect(getSize).not.toHaveBeenCalled();
+  });
+
+  test.each(MODES)('%s: document bytes named .jpg are checked as an image and refused', async (name) => {
+    const picked = place('Fixture plan.jpg', PDF);
+    await expect(pickImageFromFiles(mode(name))).rejects.toThrow(new ImageFileRefusedError(
+      name === 'offered' ? 'This file type cannot be attached.' : 'Only images can be attached.'));
+    expect(legacy.copyAsync).not.toHaveBeenCalled();
+    expect(getSize).not.toHaveBeenCalled();
+    expect(mockDisk.has(picked)).toBe(false);
+  });
+
+  test.each(MODES)('%s: an ordinary JPEG stays a photo', async (name) => {
+    const picked = place('IMG_0001.JPG', JPEG);
+    const result = await pickImageFromFiles(mode(name));
+    expect(result?.asset.document).toBeFalsy();
+    expect(result?.asset.uri).toBe(picked);
+    expect(getSize).toHaveBeenCalledTimes(1);
+    expect(legacy.copyAsync).not.toHaveBeenCalled();
+  });
+});
