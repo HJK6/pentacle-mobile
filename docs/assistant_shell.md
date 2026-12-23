@@ -4,7 +4,7 @@ For what these screens look like and how to use them, see
 [Assistant and work lanes](assistant_and_lanes.md). This page covers the implementation.
 
 The tab bar is implemented in [`app/(tabs)/_layout.tsx`](../app/(tabs)/_layout.tsx):
-**Zephyr · Personal · Dashboards · Settings**, using the configured assistant
+**Zephyr · Threads · Personal · Dashboards · Settings**, using the configured assistant
 name instead of the default. The `assistant` route is the navigator’s initial tab.
 Chats, Unified, and Updates remain registered routes with `href: null`; they are
 not shown in the bar. Existing Dashboards content is unchanged.
@@ -20,8 +20,6 @@ replacement point for a future shared identity selector.
 
 ## Header and overlays
 
-- The left button opens Sessions and shows the number of other chats needing
-  an answer. The assistant’s own thread is excluded from that count and from the drawer
 - The right button opens `/pentacle/questions`. Its badge counts pending question
   pages across all chats, including the assistant, following the frozen Questions contract
 - Zero counts hide badges. Opening or closing a surface never clears a question
@@ -35,25 +33,12 @@ Implementation: [`AssistantHeader`](../src/components/assistant/AssistantHeader.
 [`StatusSurface`](../src/components/status/StatusSurface.tsx) and hidden
 [`Updates`](../app/(tabs)/updates.tsx) route are unchanged.
 
-## Sessions drawer
+## Threads and agent navigation
 
-[`ChatsDrawer`](../src/components/assistant/ChatsDrawer.tsx) preserves the Chats list's
-ordering within NEEDS YOU, WORKING, and IDLE groups. Attention takes precedence
-over working. Empty groups are omitted. Its panel occupies 86% of the viewport;
-its 300 ms left-slide and 250 ms scrim fade reverse on dismissal. Tap the scrim,
-use system Back, or swipe left more than 50 px to close. Vertical scrolling is
-not captured as a horizontal swipe.
-
-The + button uses `useNewSessionFlow`, with the returned modal rendered once and
-the button disabled when `canStart` is false. Only real machine hosts enter its
-picker. On iOS the summon sheet waits for the drawer’s native dismissal, so two
-modals are not presented at the same time.
-
-Rows use the shared duplicate-safe `performChatOpenNavigation`. Opening the
-drawer dismisses the composer keyboard, and handled row taps are preserved.
-[`MachineMark`](../src/components/assistant/MachineMark.tsx) gives the machine with the
-djinni skin a muted B monogram; drawer rows do not reuse the assistant’s lamp. The locked
-status surface retains its existing marks unchanged.
+Open Threads from the tab bar. The assistant header retains the Questions and
+voice controls. Existing links to individual agent chats open the session route
+through the shared chat navigation. The Agents screen remains a hidden route
+for shared selectors and harness navigation.
 
 ## Integration boundary
 
@@ -77,8 +62,7 @@ Personal placeholder; later Personal work is integrated by the packet owner.
 No shared files or locked status/session/voice code are changed by this series.
 The tab bar leaves the layout while the keyboard is visible, preserving the
 embedded session composer’s keyboard offset. The session renderer is isolated
-from unrelated session prose updates. Newer navigation cancels the drawer’s
-queued summon transition, and late spawn completion cannot steal focus.
+from unrelated session prose updates.
 
 Run the normal full gates from the repository root:
 
@@ -95,10 +79,8 @@ Shell coverage is collected from:
 - `tests/components/assistant/AssistantTabBar.test.tsx` (real React Navigation bar)
 - `tests/components/assistant/AssistantRenderStability.test.tsx` (real stream subscription isolation)
 - `tests/components/assistant/AssistantHeader.test.tsx`
-- `tests/components/assistant/AssistantHome.test.tsx` (real session, selectors, and summon flow)
+- `tests/components/assistant/AssistantHome.test.tsx` (real session and question selectors)
 - `tests/components/assistant/AssistantStatusOverlay.test.tsx` (real focus registration)
-- `tests/components/assistant/ChatsDrawer.test.tsx`
-- `tests/components/assistant/MachineMark.test.tsx`
 - `tests/components/assistant/assistantSelectors.test.ts`
 - Existing `tests/app/(tabs)/_layout.test.tsx` and `tests/app/tabsLayout.test.tsx`
 
@@ -107,14 +89,3 @@ clean `git am` application and final-tree equality. The Ruby and archive tests
 need Ruby and bsdtar as documented for the existing native tooling tests; they
 must not be skipped or replaced with stubs. An iOS export is a separate check,
 not a device or assembled-home certificate.
-
-
-The Sessions drawer uses the same `selectSmartChatList` preview as Agents.
-Summary-mode inventory can omit message text, so the drawer's section list
-passes visible session IDs to the existing `prefetchSettledStreams` history
-queue after 250 ms of viewability. Section headers and offscreen rows are
-excluded, and a closed drawer requests nothing. The shared queue retains its
-freshness, coalescing and concurrency controls and tagged prefetch telemetry.
-Fetched events update the canonical preview; truly empty chats retain
-“Waiting for first message…”. `tests/components/assistant/ChatsDrawer.test.tsx`
-covers visible-row hydration, preview updates, empty chats and close/reopen.

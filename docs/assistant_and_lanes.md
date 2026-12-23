@@ -16,11 +16,9 @@ and shows the default name. Setup is in the README's
 
 <p>
 <img src="images/mobile-assistant-home.png" width="260" alt="Assistant tab: header with Sessions button, assistant name, 4 LANES and 1 Blocked, Questions button; the conversation shows lane update cards for an unblocked lane, a decision, a milestone and a completed lane" />
-<img src="images/mobile-assistant-sessions.png" width="260" alt="Sessions drawer open over the assistant tab, listing invented sessions under Needs you, Working and IDLE with a message preview on each row and a + button" />
 </p>
 
-- **Header.** Left: the **Sessions** button. Its badge counts other chats that
-  need an answer. Centre: the assistant's icon and name, a working/idle status
+- **Header.** The assistant's icon and name, a working/idle status
   ring, the open lane count (**N LANES**) and, when any lane is blocked,
   **N Blocked**. Tapping the icon, name or lane count opens the
   [work lanes list](#work-lanes). Right: the voice mic and the **?** Questions
@@ -31,10 +29,8 @@ and shows the default name. Setup is in the README's
   card with its kind (**LANE STARTED**, **LANE Blocked**, **LANE UNBlocked**,
   **DECISION**, **MILESTONE**, **LANE COMPLETED**), the lane title and a one-line
   summary.
-- **Sessions drawer.** Slides in from the left. Other chats are grouped as
-  **Needs you**, **Working** and **IDLE**, each row with the chat's latest
-  message preview. Tap a row to open that chat, or **+** to start a session on a
-  machine. Close it with the scrim, system Back or a left swipe.
+- **Threads.** Open the Threads tab to browse threads or start a new one.
+  Agent chat links and the Questions deck's See chat action open individual chats.
 
 <p>
 <img src="images/mobile-assistant-questions.png" width="260" alt="Questions overlay showing question 1 of 1 from an invented session, with two options, See chat, Skip and an unanswered count" />
@@ -226,8 +222,9 @@ Chrome at 390×844, 2× scale, UTC. These are web renders of the real screens, n
 native iOS captures, and may differ from iOS in small details. Fixtures:
 `assistant:lane_updates` (assistant tab) and `session:status_card`. The lane
 flow described above supersedes those historical lane captures; current flow
-fixtures and the layout driver are documented in the screenshot harness. The Sessions
-drawer and Questions images use the default populated fixture. The server ran
+fixtures and the layout driver are documented in the screenshot harness. The
+assistant home capture predates removal of the Sessions button. The Questions
+image uses the default populated fixture. The server ran
 with `EXPO_PUBLIC_SCREENSHOT_HARNESS=1`, `EXPO_PUBLIC_HARNESS=1`,
 `EXPO_PUBLIC_DISABLE_BIOMETRIC_LOCK=1`, a placeholder `EXPO_PUBLIC_HARNESS_TOKEN`
 and `EXPO_PUBLIC_VOICE_RENDER_FIXTURE=1`, which gives voice an in-memory store

@@ -6,7 +6,7 @@ import { themedStyles } from '../../../constants/themes';
 import MachineSigil from '../MachineSigil';
 
 // The question's source: the assistant's ring (its identity sigil in lamp green) or the session host's
-// machine sigil in its accent ring. Swap for P3's MachineMark/LampRing if they become shared.
+// machine sigil in its accent ring.
 export default function SourceMark({ isAssistant, assistantSigil, machineName, accent, size = 32 }: {
   isAssistant: boolean;
   assistantSigil: MachineSigilKind;

@@ -11,25 +11,23 @@ import { spokenAssistantName, type AssistantIdentity } from '../../services/assi
 import StatusTag from '../StatusTag';
 
 type Props = {
-  identity: AssistantIdentity; others: number; pending: number; lanes: number; blocked?: number; working: boolean;
-  onDrawer(): void; onStatus(): void; onQuestions(): void;
+  identity: AssistantIdentity; pending: number; lanes: number; blocked?: number; working: boolean;
+  onStatus(): void; onQuestions(): void;
 };
 
-function HeaderButton({ kind, count, onPress }: { kind: 'sessions' | 'questions'; count: number; onPress(): void }) {
-  const sessions = kind === 'sessions';
+function QuestionsButton({ count, onPress }: { count: number; onPress(): void }) {
   return <Pressable accessibilityRole="button" onPress={onPress} style={styles.button}
-    accessibilityLabel={sessions ? `Sessions, ${count} need you` : `Questions, ${count} pending`}>
+    accessibilityLabel={`Questions, ${count} pending`}>
     <Svg width={20} height={20} viewBox="0 0 24 24" fill="none" stroke={Tokens.palette.dim}
       strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round">
-      <Path d={sessions ? 'M4 6h16M4 12h11M4 18h7' : 'M9.2 9a2.9 2.9 0 1 1 4.3 2.5c-.9.55-1.5 1-1.5 2.1M12 17.4v.05'} />
+      <Path d="M9.2 9a2.9 2.9 0 1 1 4.3 2.5c-.9.55-1.5 1-1.5 2.1M12 17.4v.05" />
     </Svg>
-    {count > 0 ? <Text testID={`assistant-${kind}-badge`} style={styles.badge}>{count}</Text> : null}
+    {count > 0 ? <Text testID="assistant-questions-badge" style={styles.badge}>{count}</Text> : null}
   </Pressable>;
 }
 
-export default function AssistantHeader({ identity, others, pending, lanes, blocked = 0, working, onDrawer, onStatus, onQuestions }: Props) {
+export default function AssistantHeader({ identity, pending, lanes, blocked = 0, working, onStatus, onQuestions }: Props) {
   return <View testID="assistant-header" style={styles.header}>
-    <HeaderButton kind="sessions" count={others} onPress={onDrawer} />
     <View style={styles.identity}>
       <Pressable accessibilityRole="button" accessibilityLabel={`${spokenAssistantName(identity.name)} status, ${lanes} open lanes${blocked > 0 ? `, ${blocked} blocked` : ''}`}
       onPress={onStatus} style={styles.identityMark}>
@@ -51,7 +49,7 @@ export default function AssistantHeader({ identity, others, pending, lanes, bloc
       </View>
       <HeaderVoiceMic />
     </View>
-    <HeaderButton kind="questions" count={pending} onPress={onQuestions} />
+    <QuestionsButton count={pending} onPress={onQuestions} />
   </View>;
 }
 

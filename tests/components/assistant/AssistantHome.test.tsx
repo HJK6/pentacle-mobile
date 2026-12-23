@@ -1,11 +1,7 @@
 // The assistant home mount contract (docs/assistant_home_contracts.md): the session screen embeds with a caller header.
 import React from 'react';
-import { refreshChatTimeZone } from '../../../src/services/chatTimeZone';
-import { withDeviceZone } from '../../helpers/deviceZone';
 import { assistantAccent } from '../../../src/components/assistant/assistantIdentity';
 import { Modal } from 'react-native';
-import ChatsDrawer from '../../../src/components/assistant/ChatsDrawer';
-import SummonModal from '../../../src/components/SummonModal';
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
 import AssistantScreen from '../../../app/(tabs)/assistant';
 import { ASSISTANT_STREAM_ID } from '../../../src/services/assistantIdentity';
@@ -31,7 +27,6 @@ const mockHistoryRead = jest.fn();
 const mockTransportListeners = new Set<() => void>();
 
 const mockActions = {
-  getSpawnCatalog: jest.fn(), spawnSessionV2: jest.fn(),
   sendMessage: jest.fn(),
   beginOptimisticQuestionAnswer: jest.fn(), answerPrompt: jest.fn(),
   queueOptimisticQuestionAnswer: jest.fn(), discardOptimisticQuestionAnswer: jest.fn(),
@@ -153,10 +148,6 @@ beforeEach(() => {
   (usePentacleStreamActions as jest.Mock).mockReturnValue(mockActions);
   (usePentacleStreamSelectorWhen as jest.Mock).mockImplementation((_enabled, selector) => selector(mockState));
   (useUserPreference as jest.Mock).mockImplementation(() => [false, jest.fn()]);
-  mockActions.getSpawnCatalog.mockResolvedValue({ schema_version: 'CatalogV1', catalog_version: 'synthetic-catalog',
-    profiles: { desktop_manual: { claude: ['sample-claude', 'high'], codex: ['sample-codex', 'high'] } },
-    models: { claude: { 'sample-claude': { aliases: [], efforts: ['high'] } }, codex: { 'sample-codex': { aliases: [], efforts: ['high'] } } } });
-  mockActions.spawnSessionV2.mockResolvedValue({ session: { stream_id: 'hostc:claude:created' } });
   mockActions.sendMessage.mockResolvedValue(true);
   mockActions.sendTurn.mockReturnValue('optimistic_test_1');
 });
@@ -280,13 +271,12 @@ test('zero pending Questions tap is a no-op across focus visits', async () => {
 });
 
 
-test('both badges derive from real fixture state, include the assistant deck pages, and respect partial answers', async () => {
+test('the Questions badge derives from real fixture state, include the assistant deck pages, and respect partial answers', async () => {
   const other = 'hostc:claude:needs-you';
   mockState = { ...mockState, sessions: [session(), assistantSession(other), assistantSession('hostc:claude:working', { working: true })],
     notifications: [assistantQuestion(STREAM_ID, 2), assistantQuestion(other, 2, 1)] };
   const view = render(<AssistantScreen />);
   await act(async () => {});
-  expect(screen.getByLabelText('Sessions, 1 need you')).toBeTruthy();
   expect(screen.getByLabelText('Questions, 3 pending')).toBeTruthy();
   // Busy sessions are not lanes: the header count is the daemon's open-lane count.
   expect(screen.getByLabelText('Lews status, 0 open lanes')).toBeTruthy();
@@ -301,10 +291,8 @@ test('both badges derive from real fixture state, include the assistant deck pag
   mockState = { ...mockState };
   view.rerender(<AssistantScreen />);
   expect(screen.getByLabelText('Questions, 2 pending')).toBeTruthy();
-  expect(screen.getByLabelText('Sessions, 1 need you')).toBeTruthy();
   mockState = { ...mockState, notifications: [] };
   view.rerender(<AssistantScreen />);
-  expect(screen.queryByTestId('assistant-sessions-badge')).toBeNull();
   expect(screen.queryByTestId('assistant-questions-badge')).toBeNull();
 });
 
@@ -360,76 +348,6 @@ test('an ordinary session never accepts an embedded bottom item', async () => {
 });
 
 
-test('drawer rows open once and immediate return permits opening the same row again', async () => {
-  const other = 'hostc:claude:sample';
-  mockState = { ...mockState, sessions: [session(), assistantSession(other)], notifications: [assistantQuestion(other)] };
-  const view = render(<AssistantScreen />);
-  await act(async () => {});
-  for (let cycle = 0; cycle < 2; cycle += 1) {
-    fireEvent.press(screen.getByLabelText('Sessions, 1 need you'));
-    const row = screen.getByTestId(`assistant-drawer-row-${other}`);
-    fireEvent.press(row);
-    fireEvent.press(row);
-    expect(expoRouter.useRouter().push).toHaveBeenCalledTimes(cycle + 1);
-    mockIsFocused = false;
-    view.rerender(<AssistantScreen />);
-    mockIsFocused = true;
-    view.rerender(<AssistantScreen />);
-    expect(screen.getByLabelText('Sessions, 1 need you')).toBeTruthy();
-  }
-});
-
-test('drawer + uses the real shared flow once after dismissal, filters identity hosts, and routes the spawn', async () => {
-  mockState = { ...mockState, hosts: {
-    hostc: { host: 'hostc', online: true, checked_at: '', session_count: 0 },
-    hostb: { host: 'hostb', online: false, checked_at: '', session_count: 0 },
-    home: { host: 'home', online: true, checked_at: '', session_count: 0 },
-  } };
-  const view = render(<AssistantScreen />);
-  await act(async () => {});
-  expect(view.UNSAFE_getAllByType(SummonModal)).toHaveLength(1);
-  fireEvent.press(screen.getByLabelText('Sessions, 0 need you'));
-  fireEvent.press(screen.getByLabelText('New session'));
-  fireEvent.press(screen.getByLabelText('New session'));
-  expect(mockActions.getSpawnCatalog).not.toHaveBeenCalled();
-  expect(view.UNSAFE_getByType(ChatsDrawer).props.open).toBe(false);
-  act(() => jest.advanceTimersByTime(400));
-  const drawerModal = view.UNSAFE_getAllByType(Modal).find((modal) => modal.props.onDismiss)!;
-  await act(async () => drawerModal.props.onDismiss());
-  expect(mockActions.getSpawnCatalog).toHaveBeenCalledTimes(1);
-  expect(screen.queryByTestId('summon-machine-home')).toBeNull();
-  expect(screen.getByTestId('summon-machine-hostb')).toBeDisabled();
-  fireEvent.press(screen.getByTestId('summon-machine-hostc'));
-  await act(async () => {});
-  expect(screen.getByTestId('summon-submit')).not.toBeDisabled();
-  await act(async () => {
-    fireEvent.press(screen.getByTestId('summon-submit'));
-    fireEvent.press(screen.getByTestId('summon-submit'));
-  });
-  expect(mockActions.spawnSessionV2).toHaveBeenCalledTimes(1);
-  expect(expoRouter.useRouter().push).toHaveBeenCalledTimes(1);
-  expect(expoRouter.useRouter().push).toHaveBeenCalledWith('/pentacle/session/hostc%3Aclaude%3Acreated');
-});
-
-
-
-test('newer navigation cancels a queued drawer-to-summon transition', async () => {
-  mockState = { ...mockState, hosts: { hostc: { host: 'hostc', online: true, checked_at: '', session_count: 0 } } };
-  const view = render(<AssistantScreen />);
-  await act(async () => {});
-  fireEvent.press(screen.getByLabelText('Sessions, 0 need you'));
-  fireEvent.press(screen.getByLabelText('New session'));
-  const dismiss = view.UNSAFE_getAllByType(Modal).find((modal) => modal.props.onDismiss)!.props.onDismiss;
-  mockIsFocused = false;
-  view.rerender(<AssistantScreen />);
-  await act(async () => { jest.advanceTimersByTime(400); dismiss(); });
-  expect(mockActions.getSpawnCatalog).not.toHaveBeenCalled();
-  expect(screen.queryByTestId('summon-machine-hostc')).toBeNull();
-  mockIsFocused = true;
-  view.rerender(<AssistantScreen />);
-  expect(screen.queryByTestId('summon-machine-hostc')).toBeNull();
-});
-
 test('live assistant name and host changes update the header through the single identity adapter', async () => {
   const view = render(<AssistantScreen />);
   await act(async () => {});
@@ -448,13 +366,14 @@ test('live assistant name and host changes update the header through the single 
 });
 
 
-test('the assistant header omits Scheduled while retaining its active controls', async () => {
+test('the assistant header omits the Chats menu and Scheduled while retaining its active controls', async () => {
   render(<AssistantScreen />);
   await act(async () => {});
   expect(screen.queryByTestId('assistant-scheduled')).toBeNull();
   expect(screen.queryByLabelText('Scheduled')).toBeNull();
   expect(screen.queryByText(/SCHEDULED/)).toBeNull();
-  expect(screen.getByLabelText('Sessions, 0 need you')).toBeTruthy();
+  expect(screen.queryByLabelText(/^Sessions,/)).toBeNull();
+  expect(screen.queryByLabelText('New session')).toBeNull();
   expect(screen.getByLabelText('Lews status, 0 open lanes')).toBeTruthy();
   expect(screen.getByLabelText('Questions, 0 pending')).toBeTruthy();
   expect(screen.getByTestId('header-voice-mic')).toBeTruthy();
@@ -529,43 +448,4 @@ test('Assistant header reopens a hidden in-flight draft when another question re
   fireEvent.press(screen.getByLabelText('Questions, 1 pending'));
   expect(screen.getByTestId('questions-submit-label')).toHaveTextContent('Sending');
   await act(async () => { resolve(); await settleQuestion(); });
-});
-
-test('opening the assistant drawer after a return time groups the question under needs you without a frame', async () => {
-  const other = 'hostc:claude:review';
-  const notice = assistantQuestion(other);
-  const due = Date.now() + 10000;
-  mockState = { ...mockState, sessions: [session(), assistantSession(other)], notifications: [
-    { ...notice, question: { ...notice.question!, snoozed_until: new Date(due).toISOString() } },
-  ] };
-  const view = render(<AssistantScreen />);
-  await act(async () => {});
-  expect(screen.getByLabelText('Sessions, 0 need you')).toBeTruthy();
-  jest.setSystemTime(due + 1);
-  fireEvent.press(screen.getByLabelText('Sessions, 0 need you'));
-  expect(screen.getByLabelText('Sessions, 1 need you')).toBeTruthy();
-  const groups = view.UNSAFE_getByType(ChatsDrawer).props.groups;
-  expect(groups[0].title).toBe('NEEDS YOU');
-  expect(groups[0].chats.map((chat: { streamId: string }) => chat.streamId)).toEqual([other]);
-});
-
-test('the open drawer refreshes a preview and its calendar date across midnight', () => {
-  const instant = '2020-07-16T06:30:00Z';
-  const localDate = () => new Intl.DateTimeFormat([], { month: 'short', day: 'numeric' }).format(new Date(instant));
-  const other = 'hostc:claude:drawer';
-  mockState.sessions = [session(), assistantSession(other, {
-    last_event_at: instant, last_text: 'At 06:30 UTC',
-  })];
-  const row = () => within(screen.getByTestId(`assistant-drawer-row-${other}`));
-  withDeviceZone('America/Chicago', () => {
-    render(<AssistantScreen />);
-    fireEvent.press(screen.getByLabelText('Sessions, 0 need you'));
-    expect(row().getByText('At 1:30 AM CDT')).toBeTruthy();
-    expect(row().getByText(localDate())).toBeTruthy();
-  });
-  withDeviceZone('America/Los_Angeles', () => {
-    act(refreshChatTimeZone);
-    expect(row().getByText('At 11:30 PM PDT')).toBeTruthy();
-    expect(row().getByText(localDate())).toBeTruthy();
-  });
 });

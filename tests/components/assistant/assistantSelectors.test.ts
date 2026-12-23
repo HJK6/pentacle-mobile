@@ -25,17 +25,3 @@ test('empty state and assistant-only questions have zero other sessions needing 
   expect(selectOthersNeedingYou(assistantState())).toEqual([]);
   expect(selectOthersNeedingYou({ ...assistantState(), sessions: [assistantSession(ASSISTANT_STREAM_ID)], notifications: [assistantQuestion(ASSISTANT_STREAM_ID, 2)] })).toEqual([]);
 });
-
-test('drawer groups preserve Chats ordering, attention wins, and the assistant is never listed', () => {
-  const { selectDrawerGroups } = require('../../../src/components/assistant/assistantSelectors');
-  const state = { ...assistantState(), sessions: [assistantSession(ASSISTANT_STREAM_ID, { working: true }),
-    assistantSession('hostc:claude:working', { working: true }), assistantSession('hostc:claude:idle'),
-    assistantSession('hostc:claude:working-needs', { working: true }), assistantSession('hostc:claude:needs')],
-    notifications: [assistantQuestion(ASSISTANT_STREAM_ID), assistantQuestion('hostc:claude:working-needs'), assistantQuestion('hostc:claude:needs')] };
-  const chats = selectSmartChatList(state).filter((chat) => chat.streamId !== ASSISTANT_STREAM_ID);
-  const groups = selectDrawerGroups(state);
-  expect(groups.map((group: any) => [group.title, group.chats.length])).toEqual([['NEEDS YOU', 2], ['WORKING', 1], ['IDLE', 1]]);
-  expect(groups[0].chats).toEqual(selectOthersNeedingYou(state));
-  expect(groups[1].chats).toEqual(chats.filter((chat) => !smartChatAttention(chat) && chat.status === 'working'));
-  expect(groups[2].chats).toEqual(chats.filter((chat) => !smartChatAttention(chat) && chat.status !== 'working'));
-});
