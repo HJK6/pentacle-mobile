@@ -82,9 +82,20 @@ export default function ReportEntry({ reject, disabled, onCancel, onSend, inline
     setError('');
     setPhase('sending');
     const engine = take.current;
+    const typed = draft.trim();
     try {
-      const words = engine ? await engine.stop() : draft.trim();
-      if (!alive.current || take.current !== engine) return;
+      let words = typed;
+      if (engine) {
+        // Speech joins what was typed. A silent take still sends the typed words; any other failure sends nothing.
+        const spoken = await engine.stop().catch((failure: unknown) => {
+          if (typed && (failure as { code?: string } | null)?.code === 'nothing_recognized') return '';
+          throw failure;
+        });
+        if (!alive.current || take.current !== engine) return;
+        words = [typed, spoken].filter(Boolean).join(' ');
+        // In the box before sending, so a failed send keeps the spoken words too.
+        setDraft(words);
+      }
       take.current = null;
       if (latest.current.disabled) throw new Error('Report changed. Try again.');
       await latest.current.onSend(words);
