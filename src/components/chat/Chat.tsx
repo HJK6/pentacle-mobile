@@ -2948,8 +2948,12 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     thumbs?: RenderAttachment[],
     upload?: StagedUpload,
     onAdmitted?: () => void,
+    current?: () => boolean,
   ) => {
-    if (registration) await pentacleStreamRuntime.verifyChatRegistration(registration);
+    if (registration) {
+      await pentacleStreamRuntime.verifyChatRegistration(registration);
+      if (current && !current()) return;
+    }
     const liveSession = pentacleStreamRuntime.getPentacleStreamState().sessions
       .find((item) => item.stream_id === streamId);
     if (!session || !isPentacleSessionSendEligible(liveSession)) {
@@ -3006,39 +3010,24 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       }
     };
     setComposerNotice(null);
-    if (isWorkingRef.current) {
-      const optimisticId = registration
-        ? actions.enqueueTurn(streamId, text, optimisticRowAttachments, undefined, { registration })
-        : actions.enqueueTurn(streamId, text, optimisticRowAttachments);
-      if (!optimisticId) return;
-      logHarnessUiTrace('send_optimistic_queued', {
-        stream_id: streamId,
-        optimistic_id: optimisticId,
-        attachment_count: optimisticRowAttachments?.length ?? 0,
-      });
-      afterSend();
-      const wireAttachments = upload ? await settleUpload(optimisticId) : undefined;
-      actions.dispatchQueuedSendsByOptimisticId(streamId, optimisticId);
-      logHarnessUiTrace('send_queued_dispatched', {
-        stream_id: streamId,
-        optimistic_id: optimisticId,
-        attachment_count: wireAttachments?.length ?? 0,
-      });
-      return;
-    }
-
-    const optimisticId = registration ? actions.sendTurn(streamId, text, optimisticRowAttachments, undefined, registration) : hasAttachments
-      ? actions.sendTurn(streamId, text, optimisticRowAttachments)
-      : actions.sendTurn(streamId, text);
+    const queued = isWorkingRef.current;
+    const optimisticId = queued
+      ? registration ? actions.enqueueTurn(streamId, text, optimisticRowAttachments, undefined, { registration })
+        : actions.enqueueTurn(streamId, text, optimisticRowAttachments)
+      : registration ? actions.sendTurn(streamId, text, optimisticRowAttachments, undefined, registration)
+        : hasAttachments ? actions.sendTurn(streamId, text, optimisticRowAttachments) : actions.sendTurn(streamId, text);
     if (!optimisticId) return;
     isWorkingRef.current = true;
-    logHarnessUiTrace('send_optimistic_inserted', {
-      stream_id: streamId,
-      optimistic_id: optimisticId,
-      attachment_count: optimisticRowAttachments?.length ?? 0,
-    });
-    afterSend();
+    const trace = {stream_id: streamId, optimistic_id: optimisticId, attachment_count: optimisticRowAttachments?.length ?? 0};
+    logHarnessUiTrace(queued ? 'send_optimistic_queued' : 'send_optimistic_inserted', trace);
+    if (registration) pentacleStreamRuntime.onRegisteredAdmission(optimisticId, afterSend);
+    else afterSend();
     const wireAttachments = upload ? await settleUpload(optimisticId) : optimisticAttachments;
+    if (queued && !registration) {
+      actions.dispatchQueuedSendsByOptimisticId(streamId, optimisticId);
+      logHarnessUiTrace('send_queued_dispatched', {...trace, attachment_count: upload ? wireAttachments?.length : 0});
+      return;
+    }
     if (upload && wireAttachments?.length) {
       logHarnessUiTrace('send_attachments_replaced', {
         stream_id: streamId,
@@ -5371,27 +5360,36 @@ type RecordDraft = {
   setPreview?: (row?: ThreadMessageView) => void;
 };
 type Send = (text: string, attachments?: ChatAttachment[], thumbs?: RenderAttachment[], upload?: StagedUpload,
-  onAdmitted?: () => void) => Promise<void>;
+  onAdmitted?: () => void, current?: () => boolean) => Promise<void>;
+const claimedDrafts = new Set<string>();
 
 // The outboxes have different admission boundaries. Stream photos are durable
 // before upload. Record photos claim their original draft after upload.
 function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
   const [value, edit] = useComposerDraft(streamId);
   const media = record?.media;
-  const staging = useStagedAttachments(media?.stagingKey ?? streamId);
+  const staging = useStagedAttachments(media?.stagingKey ?? streamId, !!media?.stagingKey);
   const [assets, , selection] = staging;
   const submit = async (admitted: () => void, cancelled: () => boolean) => {
     const revision = streamId ? draftRevision(streamId) : undefined;
-    const current = () => (!streamId || draftRevision(streamId) === revision)
+    const epoch = stagingGeneration();
+    const current = () => epoch === stagingGeneration() && (!streamId || draftRevision(streamId) === revision)
       && media?.currentRevision() === media?.revision && selection() === assets;
     if (!current()) return;
     const thumbs = assets.map(({uri, width, height}) => ({uri, width: width ?? undefined, height: height ?? undefined}));
     const optimistic = assets.length ? optimisticAttachmentsForStaged(assets) : undefined;
-    if (!record) return send?.(value.trim(), optimistic, assets.length ? thumbs : undefined,
-      assets.length ? beginStagedUpload(assets) : undefined, () => {
-        if (current()) { edit(''); admitted(); }
-        consumeStagedAttachments(staging);
-      });
+    if (!record) {
+      const key = JSON.stringify([epoch, streamId, revision]);
+      if (claimedDrafts.has(key)) throw new Error('A message is already sending. Please wait.');
+      claimedDrafts.add(key);
+      try {
+        await send?.(value.trim(), optimistic, assets.length ? thumbs : undefined, assets.length ? beginStagedUpload(assets) : undefined, () => {
+          if (current()) { edit(''); admitted(); }
+          if (epoch === stagingGeneration()) consumeStagedAttachments(staging);
+        }, current);
+      } finally { claimedDrafts.delete(key); }
+      return;
+    }
     if (!assets.length) return record.send(record.value, admitted, media?.saved);
     const scope = voiceTransportSnapshot();
     if (!scope.ready || !scope.credentialId || !scope.serverIdentity) throw new Error('Thread unavailable');
@@ -5600,10 +5598,11 @@ export function ComposerBar({
       await submit(() => {
         if (inputEpochRef.current !== inputEpoch) return;
         // Retire the native input so a delayed IME commit cannot resurrect this draft.
-        release();
+        if (record || registration) release();
         setInputEpoch(++inputEpochRef.current);
         inputRef.current?.clear();
         Keyboard.dismiss();
+        inputRef.current?.clear();
       }, () => mediaEpoch.current !== epoch);
     } catch (error) { onError(error instanceof Error ? error.message : `Failed to send message to ${host}`); }
     finally { release(); }

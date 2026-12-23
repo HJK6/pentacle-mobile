@@ -53,11 +53,25 @@ jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: mockTop, left: 0, bottom: 0, right: 0 }),
 }));
 let mockStore: OutboxStore;
+// Module-level scope listeners outlive a simulated process restart. Attach
+// them to the active store only, never a cold reader or a retired store.
+const mockListeners = new Set<() => void>();
+function mockSubscribe(listener: () => void) {
+  mockListeners.add(listener);
+  return () => { mockListeners.delete(listener); };
+}
+let detachStore: (() => void) | undefined;
+function installStore(io: ReturnType<typeof disk>['io']) {
+  detachStore?.();
+  mockStore = new Store(io);
+  detachStore = mockStore.subscribe(() => { for (const listener of mockListeners) listener(); });
+}
 jest.mock('../src/services/outboxStore', () => ({
   ...jest.requireActual('../src/services/outboxStore'),
   // Replace only the process-local singleton on restart, keeping its disk and production implementation.
   outboxStore: new Proxy({}, {
     get(_, key) {
+      if (key === 'subscribe') return mockSubscribe;
       const value = Reflect.get(mockStore, key);
       return typeof value === 'function' ? value.bind(mockStore) : value;
     },
@@ -178,7 +192,7 @@ const voiceServices = () => ({ ...require('../src/services/voiceDelivery'), ...r
 beforeAll(() => {
   // The picker subscribes to the store on import. Load both screens here so the
   // first hostChrome call does not pay for the real session screen during a test.
-  mockStore = new Store(disk().io);
+  installStore(disk().io);
   ThreadsScreen = require('../app/(tabs)/threads').default;
   ThreadRoute = require('../app/pentacle/thread/[threadId]').default;
   jest.requireActual('../app/pentacle/session/[streamId]');
@@ -187,7 +201,7 @@ beforeAll(() => {
 beforeEach(() => {
   jest.useFakeTimers({doNotFake: ['nextTick', 'setImmediate']});
   storage = disk();
-  mockStore = new Store(storage.io);
+  installStore(storage.io);
   mockTop = 0;
   mockRouteParams = {};
   mockRealVoice = false;
@@ -632,7 +646,7 @@ test('recovered first send survives lost thread ID and rollback without resubmit
   await cleanupAsync();
   unsubscribe();
   stream.setPentacleAuthToken(null);
-  mockStore = new Store(storage.io);
+  installStore(storage.io);
   list = wire.list;
   connect();
   render(<ThreadsScreen />);
@@ -672,7 +686,7 @@ async function restart(account = id) {
   await cleanupAsync();
   unsubscribe();
   stream.setPentacleAuthToken(null);
-  mockStore = new Store(storage.io);
+  installStore(storage.io);
   connect(account);
   await open();
 }
@@ -1193,7 +1207,7 @@ test('a missing first message reuses the original ID on a writable restart', asy
   missingStart = true;
   unsubscribe();
   stream.setPentacleAuthToken(null);
-  mockStore = new Store(storage.io);
+  installStore(storage.io);
   connect();
   render(<ThreadsScreen />);
   await waitFor(() => expect(frames(startStatus)).toHaveLength(1));
@@ -1231,7 +1245,7 @@ test('disabled first send keeps both drafts after restart and never schedules a 
   await cleanupAsync();
   unsubscribe();
   stream.setPentacleAuthToken(null);
-  mockStore = new Store(storage.io);
+  installStore(storage.io);
   connect();
   render(<ThreadsScreen />);
   await waitFor(() => expect(screen.getByLabelText('First message').props.value).toBe('Newer draft'));
@@ -1261,7 +1275,7 @@ test('identical opening retyping survives a delayed refusal and restart', async 
   expect(screen.getByLabelText('First message').props.value).toBe('Same opening');
   await cleanupAsync();
   unsubscribe(); stream.setPentacleAuthToken(null);
-  mockStore = new Store(storage.io); connect(); render(<ThreadsScreen />);
+  installStore(storage.io); connect(); render(<ThreadsScreen />);
   await waitFor(() => expect(screen.getByLabelText('First message').props.value).toBe('Same opening'));
   expect(frames(start)).toHaveLength(0);
 });
@@ -1290,7 +1304,7 @@ test('a linked opening names its source and recovers the original request after 
   missingStart = true;
   unsubscribe();
   stream.setPentacleAuthToken(null);
-  mockStore = new Store(storage.io);
+  installStore(storage.io);
   connect();
   render(<ThreadsScreen />);
   await waitFor(() => expect(frames(startStatus)[0]?.original_request_id).toBe(first.request_id));
@@ -1690,7 +1704,7 @@ describe('thread media on the shared composer', () => {
     await cleanupAsync();
     unsubscribe();
     stream.setPentacleAuthToken(null);
-    mockStore = new Store(storage.io);
+    installStore(storage.io);
     connect();
     render(<ThreadsScreen initialThreadId={first ? undefined : thread_id} />);
   }
@@ -1982,7 +1996,7 @@ describe('thread media on the shared composer', () => {
     await screen.findByTestId('composer-input');
     expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
     fireEvent.press(unlink);
-    await screen.findByTestId('composer-attachment-thumb-0');
+    expect((await screen.findByTestId('composer-attachment-thumb-0')).props.source.uri).toBe('file:///example.jpg');
     expect(mockUpload).not.toHaveBeenCalled();
     expect(frames(start)).toHaveLength(0);
   });
@@ -1999,7 +2013,7 @@ describe('thread media on the shared composer', () => {
 
     await act(async () => { stream.setPentacleAuthToken(credential(id)); });
     await act(async () => { welcome(); });
-    await screen.findByTestId('composer-attachment-thumb-0');
+    expect((await screen.findByTestId('composer-attachment-thumb-0')).props.source.uri).toBe('file:///example.jpg');
     expect(mockUpload).not.toHaveBeenCalled();
     expect(frames(first ? start : append)).toHaveLength(0);
   });
@@ -2773,12 +2787,145 @@ describe('ordinary desk thread reading and sending', () => {
     expect(observe).toHaveBeenCalledWith(thread, mode === 'denied');
   });
 
-  test.each(['changed', 'unknown'] as const)('registered send stops on %s registration without losing the draft', async reason => {
+  async function mountJourney(route: string) {
     mockJourney = true;
-    show = {...show, chat: lead};
-    activity(0);
-    render(<ThreadsScreen initialThreadId={thread_id} />);
+    const home = route === 'home';
+    const saved = route.startsWith('ledger');
+    const stream_id = home ? require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID : lead.stream_id;
+    const session = { stream_id, session_generation: lead.generation, host: 'hostc', provider: 'codex',
+      session_name: 'fixture-planner', bootstrap_state: 'ready', title: planner, online: true,
+      ...(home && {session_kind: 'assistant_composite'}) };
+    if (route.startsWith('registered')) show = {...show, chat: lead};
+    const event = (n: number, text: string) => ({ ...session, session_id: stream_id, daemon_seq: n,
+      kind: n === 2 ? 'USER' : 'ASSIST', timestamp: entry(n, text).happened_at, text });
+    const events = [event(2, 'Planner input'), event(3, 'Planner response')];
+    socket.message({ type: 'snapshot', sessions: [session], events: saved ? [] : events });
+    mockRouteParams = {streamId: encodeURIComponent(stream_id), threadId: thread_id};
+    const Home = require('../app/(tabs)/assistant').default;
+    const Agent = jest.requireActual('../app/pentacle/session/[streamId]').default;
+    if (home) render(<Home />);
+    else if (route === 'agent') render(<Agent />);
+    else if (route.endsWith('link')) render(<ThreadRoute />);
+    else {
+      render(<ThreadsScreen />);
+      fireEvent.press(await screen.findByLabelText('Open ' + planner));
+    }
+    await screen.findByText('Planner response');
+    return {home, saved, session, stream_id, event, events};
+  }
+
+  test.each(['registered', 'agent', 'home'])('%s never presents a staged photo to another account on the same stream', async route => {
+    const {session} = await mountJourney(route);
+    fireEvent.press(await screen.findByTestId('composer-plus-button'));
+    fireEvent.press(await screen.findByTestId('composer-photo-button'));
+    await screen.findByTestId('composer-attachment-thumb-0');
+    const owner = mockStore.scopeHash();
+    await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+    await act(async () => { welcome(); socket.message({type:'snapshot', events:[], sessions:[session]}); });
+    if (route === 'registered') fireEvent.press(await screen.findByLabelText('Open ' + planner));
     await screen.findByTestId('composer-input');
+    expect(mockStore.scopeHash()).toBeTruthy();
+    expect(mockStore.scopeHash()).not.toBe(owner);
+    expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+    expect(frames('send')).toHaveLength(0);
+  });
+
+  test.each(['home', 'agent'])('%s keeps the next draft while the first send awaits a receipt', async route => {
+    await mountJourney(route);
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    try {
+      for (const text of ['First', 'Second']) {
+        fireEvent.changeText(input(), text);
+        fireEvent.press(sendButton());
+        await tick(120);
+      }
+      expect(frames('send').map(frame => frame.text ?? frame.message)).toEqual(['First']);
+      expect(input().props.value).toBe('Second');
+      expect(alert).toHaveBeenCalledWith('Pentacle', 'A message is already sending. Please wait.');
+    } finally { alert.mockRestore(); }
+  });
+
+  test.each(['original', 'reopened'])('one registered draft sends once across Back when %s check finishes first', async first => {
+    storage.io.now = () => Date.now();
+    await mountJourney('registered');
+    const line = 'Send once';
+    fireEvent.changeText(input(), line);
+    await tick(150);
+    const sendFrame = socket.send.bind(socket);
+    const held: string[] = [];
+    let hold = false;
+    jest.spyOn(socket, 'send').mockImplementation(raw => {
+      const frame = JSON.parse(raw);
+      if (!hold || frame.type !== detail) return sendFrame(raw);
+      hold = false;
+      held.push(frame.request_id);
+      socket.sent.push(frame);
+    });
+    for (const reopened of [false, true]) {
+      if (reopened) {
+        await back();
+        fireEvent.press(await screen.findByLabelText('Open ' + planner));
+        expect((await screen.findByTestId('composer-input')).props.value).toBe(line);
+      }
+      hold = true;
+      fireEvent.press(sendButton());
+      await tick(150);
+      hold = false;
+      // A shared claim may reject the second tap before a second check.
+      if (!reopened) expect(held).toHaveLength(1);
+    }
+    expect(frames('send')).toHaveLength(0);
+    for (const request_id of first === 'original' ? held : held.reverse()) {
+      await act(async () => socket.message({...show, request_id}));
+      await tick(250);
+    }
+    expect(frames('send').map(frame => frame.text)).toEqual([line]);
+  });
+
+  test.each([false, true])('registered text survives durable handoff (identical retype %s)', async retype => {
+    storage.io.now = () => Date.now();
+    await mountJourney('registered');
+    const line = 'Recover after restart';
+    fireEvent.changeText(input(), line);
+    await tick(300);
+    expect(mockStore.snapshot().drafts[lead.stream_id]).toBe(line);
+    const write = storage.io.write;
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    let held = false;
+    storage.io.write = async (path, contents) => {
+      if (!held && JSON.parse(contents).kind === 'registered_text') {
+        held = true;
+        await barrier;
+      }
+      await write(path, contents);
+    };
+    const coldDraft = async () => {
+      const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
+      const cold = new Store(storage.io);
+      await cold.setScope({serverIdentity, credentialId});
+      return cold.snapshot().drafts[lead.stream_id] ?? '';
+    };
+    fireEvent.press(sendButton());
+    await tick(500);
+    expect(held).toBe(true);
+    expect(frames('send')).toHaveLength(0);
+    const before = await coldDraft();
+    if (retype) {
+      fireEvent.changeText(input(), '');
+      fireEvent.changeText(input(), line);
+    }
+    await act(async () => release());
+    await tick(250);
+    expect(frames('send').map(frame => frame.text)).toEqual([line]);
+    expect(input().props.value).toBe(retype ? line : '');
+    expect(await coldDraft()).toBe(retype ? line : '');
+    expect(before).toBe(line);
+  });
+
+  test.each(['changed', 'unknown'] as const)('registered send stops on %s registration without losing the draft', async reason => {
+    storage.io.now = () => Date.now();
+    const {session} = await mountJourney('registered');
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
     try {
       fireEvent.changeText(input(), 'Do not forward');
@@ -2792,35 +2939,23 @@ describe('ordinary desk thread reading and sending', () => {
       expect(input().props.value).toBe('Do not forward');
       expect(alert).toHaveBeenCalledWith('Pentacle', reason === 'unknown'
         ? 'Couldn’t verify the thread’s agent. Your draft is saved.' : 'The thread’s agent changed.');
+      if (reason === 'changed') {
+        await back();
+        await act(async () => socket.message({type:'snapshot', sessions:[{...session, session_generation:successor.generation}], events:[]}));
+        fireEvent.press(await screen.findByLabelText('Open ' + planner));
+        expect((await screen.findByTestId('composer-input')).props.value).toBe('Do not forward');
+        expect(frames('send')).toHaveLength(0);
+        fireEvent.press(sendButton());
+        await tick(250);
+        expect(frames('send')).toEqual([expect.objectContaining({text:'Do not forward'})]);
+      }
     } finally { alert.mockRestore(); }
   });
 
   let referenceTrace: unknown;
   test.each(['home', 'agent', 'registered', 'ledger', 'registered link', 'ledger link'])(
     'shared chat journey through %s', async route => {
-      mockJourney = true;
-      const home = route === 'home';
-      const saved = route.startsWith('ledger');
-      const stream_id = home ? require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID : lead.stream_id;
-      const session = { stream_id, session_generation: lead.generation, host: 'hostc', provider: 'codex',
-        session_name: 'fixture-planner', bootstrap_state: 'ready', title: planner, online: true,
-        ...(home && {session_kind: 'assistant_composite'}) };
-      if (route.startsWith('registered')) show = {...show, chat: lead};
-      const event = (n: number, text: string) => ({ ...session, session_id: stream_id, daemon_seq: n,
-        kind: n === 2 ? 'USER' : 'ASSIST', timestamp: entry(n, text).happened_at, text });
-      const events = [event(2, 'Planner input'), event(3, 'Planner response')];
-      socket.message({ type: 'snapshot', sessions: [session], events: saved ? [] : events });
-      mockRouteParams = {streamId: encodeURIComponent(stream_id), threadId: thread_id};
-      const Home = require('../app/(tabs)/assistant').default;
-      const Agent = jest.requireActual('../app/pentacle/session/[streamId]').default;
-      if (home) render(<Home />);
-      else if (route === 'agent') render(<Agent />);
-      else if (route.endsWith('link')) render(<ThreadRoute />);
-      else {
-        render(<ThreadsScreen />);
-        fireEvent.press(await screen.findByLabelText('Open ' + planner));
-      }
-      await screen.findByText('Planner response');
+      const {home, saved, session, stream_id, event, events} = await mountJourney(route);
       expect(screen.UNSAFE_getAllByType(require('../src/components/chat/Chat').Chat)).toHaveLength(1);
       expect(screen.UNSAFE_getAllByType(FlatList)).toHaveLength(1);
       const keys = new Map(rows().map((row, i) => [row.id, ['reply', 'input'][i]]));
@@ -3009,7 +3144,7 @@ describe('ordinary desk thread reading and sending', () => {
     await cleanupAsync();
     unsubscribe();
     stream.setPentacleAuthToken(null);
-    mockStore = new Store(storage.io);
+    installStore(storage.io);
     connect();
     await openPlanner();
     expect(rows().map(row => row.text)).toEqual(['Later reply', 'Thread lead changed']);
@@ -3387,7 +3522,7 @@ describe('ordinary desk thread reading and sending', () => {
     await cleanupAsync();
     unsubscribe();
     stream.setPentacleAuthToken(null);
-    mockStore = new Store(storage.io);
+    installStore(storage.io);
     connect();
     await openPlanner();
     expect(frames(append)).toHaveLength(0);
@@ -3420,7 +3555,7 @@ describe('ordinary desk thread reading and sending', () => {
     await cleanupAsync();
     unsubscribe();
     stream.setPentacleAuthToken(null);
-    mockStore = new Store(storage.io);
+    installStore(storage.io);
     connect();
     await openPlanner();
     expect(local()).toHaveLength(0);
@@ -3516,7 +3651,7 @@ describe('ordinary desk thread reading and sending', () => {
     await cleanupAsync();
     unsubscribe();
     stream.setPentacleAuthToken(null);
-    mockStore = new Store(storage.io);
+    installStore(storage.io);
     connect();
     await openPlanner();
     expect(local()).toHaveLength(0);
@@ -3642,7 +3777,7 @@ describe('retained opening voice handoff', () => {
     expect((await service.load()).pending).toEqual({...input,state:'sending'});
     unsubscribe();
     stream.setPentacleAuthToken(null);
-    mockStore = new Store(storage.io);
+    installStore(storage.io);
     connect();
     const reopened = await stream.bindThreadOpening(true,true);
     expect((await reopened.load()).pending).toEqual({...input,state:'sending'});

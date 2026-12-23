@@ -547,3 +547,21 @@ test('a durable V2 request cannot change its body, thread, protocol or dispatch 
   expect(next.snapshot().threadIntents).toEqual([expect.objectContaining({ intent, state: 'saved', dispatchId: 'route' })]);
   expect(next.snapshot().entries).toHaveLength(0);
 });
+
+test.each([false, true])('restart after the registered send is saved consumes only its exact revision (retyped %s)', async retyped => {
+  const {io} = disk();
+  const store = new OutboxStore(io);
+  await store.setScope(scope);
+  await store.setDraft(text.streamId, text.frame.text);
+  const registration = {threadId:'thread-a', streamId:text.streamId, generation:'agent-1'};
+  await store.put({...text, registration, originGeneration:registration.generation, draftRevision:store.draftRevision(text.streamId)});
+  if (retyped) await store.setDraft(text.streamId, text.frame.text);
+  const restart = new OutboxStore(io);
+  await restart.setScope(scope);
+  expect(restart.snapshot().entries).toMatchObject([{id:text.id, registration}]);
+  expect(restart.snapshot().drafts[text.streamId]).toBe(retyped ? text.frame.text : '');
+  await restart.remove(text.id);
+  const settled = new OutboxStore(io);
+  await settled.setScope(scope);
+  expect(settled.snapshot().drafts[text.streamId]).toBe(retyped ? text.frame.text : '');
+});
