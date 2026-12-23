@@ -34,6 +34,9 @@ const adapter = { id: 'sample-models', name: 'Sample Models', kind: 'web-adapter
 const hosted = { id: 'sample-view', name: 'Sample View', kind: 'hosted-view', hosted: { url: 'https://views.example.ts.net:9000/sample-view/' } };
 const catalog = (boards: unknown[]) => ({ schema_version: 1, catalog_version: '0.3.0', package: { repo: 'example/catalog', commit: 'a'.repeat(40) }, requires: { host_api: 2 }, boards });
 let currentCatalog: unknown;
+const policyListeners = new Set<() => void>();
+// The stream's hello, loss or return, heard with the catalog and the connection unchanged.
+const setPolicy = (next: unknown) => act(() => { mockPolicy = next; policyListeners.forEach(listener => listener()); });
 
 function linkRow(dashboardLink: unknown, text: string, attachments?: PentacleEvent['attachments']) {
   const stream = 'fixture:dashboard-chat';
@@ -61,6 +64,11 @@ beforeEach(async () => {
   mockSpec = 'example__dashboard_catalog';
   mockPolicy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net', dashboardEmbed: true };
   jest.spyOn(require('../../../src/services/pentacleStream'), 'getHostedDashboardPolicy').mockImplementation(() => mockPolicy);
+  policyListeners.clear();
+  jest.spyOn(require('../../../src/services/pentacleStream'), 'subscribeHostedDashboardPolicy').mockImplementation(((listener: () => void) => {
+    policyListeners.add(listener);
+    return () => { policyListeners.delete(listener); };
+  }) as never);
   currentCatalog = catalog([adapter, hosted]);
   list.mockImplementation(async () => [{ asset_id: 'dashboard-catalog', title: 'Catalog', content_type: 'dashboard-catalog', stream_id: 'local:example-catalog' }] as never);
   get.mockImplementation(async () => ({ asset_id: 'dashboard-catalog', title: 'Catalog', content_type: 'dashboard-catalog', body: JSON.stringify(currentCatalog) }) as never);
@@ -170,4 +178,44 @@ test('a Design link beside them is unchanged and never reads the catalog', async
   expect(openDesign).toHaveBeenCalledWith(target);
   await act(async () => {});
   expect(list).not.toHaveBeenCalled();
+});
+
+test('an adapter card follows each live policy change in both directions with no refresh and no catalog read', async () => {
+  const viewImage = jest.fn();
+  mockPolicy = null;
+  const item = linkRow({ dashboard: 'sample-models', title: 'Sample model' }, 'Sample caption', png);
+  render(<TranscriptRow item={item} chrome={chrome} attachments={picture} onOpenDesign={jest.fn()} onOpenDashboard={jest.fn()} onPressAttachment={viewImage} />);
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+  const reads = list.mock.calls.length + get.mock.calls.length;
+  const live = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' };
+  const card = () => screen.queryByTestId('dashboard-link-preview') !== null;
+  expect(card()).toBe(false);
+  for (const [next, shown] of [
+    [{ ...live, dashboardEmbed: true }, true], [{ ...live, dashboardEmbed: false }, false], [{ ...live, dashboardEmbed: true }, true],
+    [live, false], [{ ...live, dashboardEmbed: true }, true], [{ ...live, dashboardEmbed: 'true' }, false],
+    [{ ...live, dashboardEmbed: true }, true], [null, false],
+  ] as const) {
+    setPolicy(next);
+    expect(card()).toBe(shown);
+    // Without the card the row is the ordinary message, with its picture and viewer.
+    if (!shown) expect(screen.getByTestId('assistant-message-image-0')).toBeTruthy();
+  }
+  expect(list.mock.calls.length + get.mock.calls.length).toBe(reads);
+});
+
+test('a hosted link the live policy refuses stays the ordinary picture; offline it is the card', async () => {
+  currentCatalog = catalog([adapter, { ...hosted, hosted: { url: 'https://views.other.ts.net:9000/sample-view/' } }]);
+  const viewImage = jest.fn();
+  const openDashboard = jest.fn();
+  const item = linkRow({ dashboard: 'sample-view', title: 'Sample view' }, 'Sample caption', png);
+  render(<TranscriptRow item={item} chrome={chrome} attachments={picture} onOpenDesign={jest.fn()} onOpenDashboard={openDashboard} onPressAttachment={viewImage} />);
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+  expect(screen.queryByTestId('dashboard-link-preview')).toBeNull();
+  fireEvent.press(screen.getByTestId('assistant-message-image-0'));
+  expect(viewImage).toHaveBeenCalledWith(picture[0].uri, 0);
+  setPolicy(null);
+  expect(screen.getByTestId('dashboard-link-preview')).toBeTruthy();
+  expect(openDashboard).not.toHaveBeenCalled();
 });

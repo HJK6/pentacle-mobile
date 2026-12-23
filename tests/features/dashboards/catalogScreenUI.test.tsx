@@ -28,7 +28,13 @@ jest.mock('expo-router', () => ({
   useRouter: () => ({ back: mockDashboardBack, canGoBack: () => true }),
 }));
 jest.mock('react-native-webview', () => ({ WebView: require('react-native').View }));
-jest.mock('../../../src/services/pentacleStream', () => ({ sendPentacleAssetCommand: jest.fn(), subscribePentacleAssetFrames: jest.fn(), getHostedDashboardPolicy: () => mockPolicy }));
+const mockPolicyListeners = new Set<() => void>();
+jest.mock('../../../src/services/pentacleStream', () => ({
+  sendPentacleAssetCommand: jest.fn(), subscribePentacleAssetFrames: jest.fn(), getHostedDashboardPolicy: () => mockPolicy,
+  subscribeHostedDashboardPolicy: (listener: () => void) => { mockPolicyListeners.add(listener); return () => { mockPolicyListeners.delete(listener); }; },
+}));
+// The stream's hello, loss or return, heard with the catalog and the connection unchanged.
+const setPolicy = (next: unknown) => act(() => { mockPolicy = next; mockPolicyListeners.forEach(listener => listener()); });
 jest.mock('../../../src/services/pentacleAssets', () => ({ ...jest.requireActual('../../../src/services/pentacleAssets'), listReportsBySpec: jest.fn(), getReportByOwner: jest.fn() }));
 jest.mock('../../../src/components/Starfield', () => () => null);
 jest.mock('../../../src/services/mobileTabsTelemetry', () => ({ logFocusedTab: jest.fn() }));
@@ -287,9 +293,10 @@ test('iOS lists Design then every board that opens in the app in catalog order, 
   push.mockReset();
   mockDashboardBack.mockReset();
   mockPolicy = hostedPolicy;
-  // Reordered: Snow precedes the other boards; reports, built-ins, adapters with host actions and hidden boards stay off iPhone.
+  // Reordered: Snow precedes the other boards; reports, built-ins, adapters with host actions and hidden boards stay off iPhone,
+  // and so does a hosted view the live policy refuses (example-hosted is outside the tailnet).
   currentCatalog = { ...catalog(), boards: [snowBoard, ...catalog().boards, ...hostedBoards, mockupsBoard, actionBoard, hiddenBoard] };
-  const rows = ['design', 'snow-report', 'example-board', 'example-hosted', 'project-map', 'modeler-3d'];
+  const rows = ['design', 'snow-report', 'example-board', 'project-map', 'modeler-3d'];
 
   function Journey() {
     const [viewing, setViewing] = React.useState(false);
@@ -316,7 +323,7 @@ test('iOS lists Design then every board that opens in the app in catalog order, 
     expect(screen.getByTestId('dashboard-selector-example-board')).toHaveTextContent('Example Board');
     expect(screen.getByTestId('dashboard-selector-modeler-3d')).toHaveTextContent('Modeler 3D');
     expect(screen.getByTestId('dashboards-cards-label')).toHaveTextContent(`DASHBOARDS · ${rows.length}`);
-    for (const id of ['ui-review', 'example-report', 'example-actions', 'example-hidden']) {
+    for (const id of ['ui-review', 'example-report', 'example-actions', 'example-hidden', 'example-hosted']) {
       expect(screen.queryByTestId(`dashboard-selector-${id}`)).toBeNull();
     }
     expect(screen.queryByTestId('dashboard-catalog-version')).toBeNull();
@@ -447,21 +454,61 @@ test('iOS refresh keeps Design, keeps catalog rows from valid cache on a read fa
 });
 
 test.each([
-  ['no policy', null],
-  ['a policy without dashboardEmbed', { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' }],
-])('iOS hides adapters with %s and lists them once the policy says the embed page is served', async (_case, live) => {
+  // Offline, a hosted view is listed and checked when it opens; a live policy also decides hosted membership.
+  ['no policy', null, ['snow-report', 'example-hosted']],
+  ['a policy without dashboardEmbed', { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' }, ['snow-report']],
+])('iOS hides adapters with %s and lists them once the policy says the embed page is served', async (_case, live, before) => {
   const platform = jest.replaceProperty(Platform, 'OS', 'ios');
   mockPolicy = live;
   currentCatalog = { ...catalog(), boards: [snowBoard, ...catalog().boards] };
   try {
     const rendered = render(<DashboardsScreen />);
     await screen.findByTestId('dashboard-selector-snow-report');
-    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-snow-report', 'dashboard-selector-example-hosted']);
+    expect(iosRowIds()).toEqual(['design', ...before].map(id => `dashboard-selector-${id}`));
     mockPolicy = hostedPolicy;
     act(() => refresh());
     await screen.findByTestId('dashboard-selector-example-board');
-    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-snow-report', 'dashboard-selector-example-board', 'dashboard-selector-example-hosted']);
+    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-snow-report', 'dashboard-selector-example-board']);
     rendered.unmount();
+  } finally { platform.restore(); }
+});
+
+test('iOS list follows each live policy change in both directions with no refresh and no catalog read', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'ios');
+  const { dashboardEmbed: _drop, ...absent } = hostedPolicy;
+  // A hosted entry outside the tailnet: offered offline, refused while a policy is present.
+  const outside = { id: 'outside-view', name: 'Outside View', kind: 'hosted-view', hosted: { url: 'https://views.other.ts.net:9000/outside/' } } as Catalog['boards'][number];
+  currentCatalog = { ...catalog(), boards: [snowBoard, catalog().boards[1], outside] };
+  mockPolicy = null;
+  try {
+    render(<DashboardsScreen />);
+    await screen.findByTestId('dashboard-selector-snow-report');
+    const reads = get.mock.calls.length;
+    const offline = ['dashboard-selector-design', 'dashboard-selector-snow-report', 'dashboard-selector-outside-view'];
+    const embed = ['dashboard-selector-design', 'dashboard-selector-snow-report', 'dashboard-selector-example-board'];
+    const hostedOnly = ['dashboard-selector-design', 'dashboard-selector-snow-report'];
+    expect(iosRowIds()).toEqual(offline);
+    for (const [next, rows] of [
+      [hostedPolicy, embed], [{ ...hostedPolicy, dashboardEmbed: false }, hostedOnly], [{ ...hostedPolicy }, embed],
+      [absent, hostedOnly], [{ ...hostedPolicy }, embed], [{ ...hostedPolicy, dashboardEmbed: 'true' }, hostedOnly],
+      [{ ...hostedPolicy }, embed], [null, offline],
+    ] as const) {
+      setPolicy(next);
+      expect(iosRowIds()).toEqual(rows);
+    }
+    expect(get.mock.calls.length).toBe(reads);
+  } finally { platform.restore(); }
+});
+
+test('iOS lists no adapter while the live policy names an unusable Pentacle origin', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'ios');
+  mockPolicy = { ...hostedPolicy, pentacleOrigin: 'http://chat.example.ts.net' };
+  currentCatalog = { ...catalog(), boards: [snowBoard, catalog().boards[1]] };
+  try {
+    render(<DashboardsScreen />);
+    await waitFor(() => expect(get).toHaveBeenCalled());
+    await act(async () => {});
+    expect(iosRowIds()).toEqual(['dashboard-selector-design']);
   } finally { platform.restore(); }
 });
 

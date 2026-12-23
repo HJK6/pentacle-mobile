@@ -19,6 +19,7 @@ let mockState: any;
 let mockConnected = true;
 const mockListeners = new Set<() => void>();
 let mockPolicy: unknown;
+const mockPolicyListeners = new Set<() => void>();
 const POLICY = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' };
 const SNOW_PAGE = 'https://boards.example.ts.net:8444/snow-report/';
 const SPEC = 'example__dashboard_catalog';
@@ -38,6 +39,7 @@ jest.mock('expo-router', () => ({ router: { push: jest.fn() }, useRouter: () => 
 jest.mock('../../../src/services/pentacleStream', () => ({
   ...jest.requireActual('../../../src/services/pentacleStream'),
   getHostedDashboardPolicy: () => mockPolicy,
+  subscribeHostedDashboardPolicy: (listener: () => void) => { mockPolicyListeners.add(listener); return () => { mockPolicyListeners.delete(listener); }; },
   fetchBlobBase64: async (sha: string) => ({ blob_sha: sha, content_b64: 'AAAA' }),
 }));
 jest.mock('../../../src/services/pentacleAssets', () => ({ ...jest.requireActual('../../../src/services/pentacleAssets'), listReportsBySpec: jest.fn(), getReportByOwner: jest.fn() }));
@@ -286,6 +288,18 @@ describe('U5 Snow Report glance on the card', () => {
     act(() => mockListeners.forEach((listener) => listener()));
     await waitFor(() => expect(screen.getByTestId('dashboard-card-snow-report-glance')).toBeTruthy());
     await waitFor(() => expect(screen.getByTestId('dashboard-card-design-glance')).toBeTruthy());
+  });
+
+  it('reads the Snow data when a late hello brings the policy to a connection already up', async () => {
+    mockPolicy = null;
+    render(<DashboardsScreen />);
+    await screen.findByTestId('dashboard-selector-snow-report', {}, { timeout: 4000 });
+    await waitFor(() => expect(screen.queryByTestId('dashboard-card-snow-report-pending')).toBeNull());
+    expect(fetchMock.mock.calls.some(([url]) => url === SNOW)).toBe(false);
+    // Only the policy changes: the connection and the catalog stay as they are.
+    act(() => { mockPolicy = POLICY; mockPolicyListeners.forEach(listener => listener()); });
+    await waitFor(() => expect(screen.getByTestId('dashboard-card-snow-report-glance')).toBeTruthy());
+    expect(fetchMock.mock.calls.some(([url]) => url === SNOW)).toBe(true);
   });
 
   it('keeps both glances through a brief disconnect and reads again once connected', async () => {

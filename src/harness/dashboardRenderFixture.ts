@@ -18,7 +18,9 @@ export function seedDashboardRenderFixture(variant?: DashboardRenderFixture) {
   const stream = require('../services/pentacleStream');
   const assets = require('../services/pentacleAssets');
   Object.assign(loader, { getCatalogSpecId: () => variant === 'mockups' || variant === 'home' || variant === 'catalog' ? 'example__dashboard_catalog' : undefined });
-  Object.assign(stream, { getHostedDashboardPolicy: () => ({ tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' }) });
+  // One object, as the stream returns it: screens read it as an external store snapshot.
+  const policy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' };
+  Object.assign(stream, { getHostedDashboardPolicy: () => policy });
   const meta = { asset_id: 'dashboard-catalog', content_type: 'dashboard-catalog', title: 'Example catalog', stream_id: 'hosta:example-catalog' };
   Object.assign(assets, {
     listReportsBySpec: async () => [meta],

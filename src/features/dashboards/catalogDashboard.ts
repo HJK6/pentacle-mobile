@@ -51,9 +51,13 @@ export function opensInApp(board: CatalogBoard | null | undefined): board is InA
   return board.kind === 'web-adapter' && !board.actions?.length;
 }
 
-/** Offered here now: a hosted view always, an adapter only while the live policy says its embed page is served. */
+/**
+ * Offered here now: the address the viewer would build is admitted by the live policy. With no policy
+ * (offline) a hosted view stays offered and is checked when it opens; an adapter needs the policy to say
+ * the Pentacle origin serves its embed page.
+ */
 export function offeredInApp(board: InAppBoard, policy: unknown): boolean {
-  return board.kind === 'hosted-view' || servesDashboardEmbed(policy);
+  return (board.kind === 'hosted-view' && policy == null) || admittedAddress(board, [], policy) !== null;
 }
 
 export function inAppBoards(catalog: Catalog | null | undefined, policy: unknown): InAppBoard[] {
@@ -68,12 +72,19 @@ export function findInAppBoard(catalog: Catalog | null | undefined, id: string, 
 
 /** The one address the viewer may load, built from the catalog entry, the route target and the live policy. */
 export function dashboardAddress(board: CatalogBoard, path: readonly string[], policy: unknown): string | null {
-  if (!opensInApp(board) || !offeredInApp(board, policy)) return null;
+  return opensInApp(board) ? admittedAddress(board, path, policy) : null;
+}
+
+function admittedAddress(board: InAppBoard, path: readonly string[], policy: unknown): string | null {
   try {
     if (board.kind === 'hosted-view') {
-      // A hosted view takes no target; the live policy decides the tailnet and refuses Pentacle's own host.
-      return path.length ? null : validateHostedDashboardUrl(board.hosted.url, policy);
+      // A hosted view takes no target; the live policy decides the tailnet. The validator's /designs/ exception
+      // is the gallery's alone: no catalog entry opens on the Pentacle origin here.
+      if (path.length) return null;
+      const address = validateHostedDashboardUrl(board.hosted.url, policy);
+      return new URL(address).origin === hostedDashboardOrigin(policy).origin ? null : address;
     }
+    if (!servesDashboardEmbed(policy)) return null;
     const embed = buildDashboardEmbedPath(board.id, path.length ? { path: [...path] } : undefined);
     const address = embed && hostedDashboardOrigin(policy).origin + embed;
     return address && isCanonicalAddress(address) ? address : null;

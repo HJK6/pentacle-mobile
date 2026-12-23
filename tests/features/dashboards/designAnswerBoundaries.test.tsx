@@ -28,6 +28,7 @@ jest.mock('../../../src/services/pentacleStream', () => {
   return {
     ...jest.requireActual('../../../src/services/pentacleStream'),
     getHostedDashboardPolicy: () => mockPolicy,
+    subscribeHostedDashboardPolicy: () => () => {},
     fetchBlobBase64: (...args: unknown[]) => h().blobs(...args),
     usePentacleStreamActions: () => h().actions,
     usePentacleStreamSelector: (selector: (state: any) => unknown) => {

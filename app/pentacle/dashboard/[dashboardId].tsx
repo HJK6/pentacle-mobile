@@ -8,6 +8,7 @@ import { themedStyles } from '@/constants/themes';
 import { createDesignEmbed, isDesignEmbedNavigationAllowed, isPinnedReviewAddress, readPinnedReviewRevision, type DesignWebViewRequest, type PinnedReviewTarget } from '../../../src/features/dashboards/designEmbed';
 import { createCatalogDashboardResolver, dashboardAddress, isDashboardNavigationAllowed, offeredInApp, opensInApp, routeTarget, type DashboardSource, type DashboardWebViewRequest } from '../../../src/features/dashboards/catalogDashboard';
 import { hostedDashboardOrigin } from '../../../src/features/dashboards/catalogLoader';
+import { useLiveDashboardPolicy } from '../../../src/features/dashboards/dashboardCatalogStore';
 import { sameThreadQuestion, subscribeThreadReviewInvalidation, type ThreadQuestionBinding } from '../../../src/services/threadStatusContext';
 import { getHostedDashboardPolicy, subscribeChatDenial, subscribeVoiceTransport, verifyThreadQuestion, voiceTransportSnapshot } from '../../../src/services/pentacleStream';
 import { BOARD_DATE_TIMEOUT_MS, markDesignOpened } from '../../../src/features/dashboards/designGlance';
@@ -255,9 +256,9 @@ function CatalogDashboardEmbed({ id, target, onTitle }: { id: string; target: Ro
     const board = result.catalog.boards.find(item => item.id === id);
     if (!opensInApp(board) || !path || (board.kind === 'hosted-view' && path.length)) { setState({ status: 'unavailable' }); return; }
     const policy = getHostedDashboardPolicy();
+    // An adapter waits for the live policy to admit its embed page; without one it is unavailable, not unreadable.
+    if (board.kind === 'web-adapter' && !offeredInApp(board, policy)) { setState({ status: 'unavailable' }); return; }
     try { hostedDashboardOrigin(policy); } catch { setState({ status: 'unreadable' }); return; }
-    // An adapter waits for the Pentacle origin to serve its embed page.
-    if (!offeredInApp(board, policy)) { setState({ status: 'unavailable' }); return; }
     const address = dashboardAddress(board, path, policy);
     setState(address ? { status: 'ready', name: board.name, source: { board, path, address } } : { status: 'failed', name: board.name });
   }, [id, resolver, target]);
@@ -266,6 +267,21 @@ function CatalogDashboardEmbed({ id, target, onTitle }: { id: string; target: Ro
     void load();
     return () => { ++generation.current; resolver.cancel(); };
   }, [load, resolver]);
+
+  // A policy change that no longer builds the open address unmounts the page and resolves again, as does
+  // any change while a state is shown; an unchanged address keeps the page.
+  const policy = useLiveDashboardPolicy();
+  const shownPolicy = useRef(policy);
+  const shown = useRef(state);
+  shown.current = state;
+  useEffect(() => {
+    if (shownPolicy.current === policy) return;
+    shownPolicy.current = policy;
+    const current = shown.current;
+    if (current.status === 'loading') return;
+    if (current.status === 'ready' && dashboardAddress(current.source.board, current.source.path, policy) === current.source.address) return;
+    void load();
+  }, [load, policy]);
 
   const name = state.status === 'ready' || state.status === 'failed' ? state.name : undefined;
   useEffect(() => { onTitle(name); }, [name, onTitle]);
@@ -318,6 +334,8 @@ function CatalogDashboardEmbed({ id, target, onTitle }: { id: string; target: Ro
       allowFileAccess={false}
       mixedContentMode="never"
       allowsBackForwardNavigationGestures={false}
+      // A long press must not preview, and so load, a link outside the one address.
+      allowsLinkPreview={false}
       startInLoadingState
       renderLoading={() => (
         <View style={styles.status}>

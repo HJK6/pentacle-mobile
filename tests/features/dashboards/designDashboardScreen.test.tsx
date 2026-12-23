@@ -18,6 +18,7 @@ jest.mock('react-native-safe-area-context', () => ({
 }));
 jest.mock('../../../src/services/pentacleStream', () => ({
   getHostedDashboardPolicy: () => mockPolicy,
+  subscribeHostedDashboardPolicy: () => () => {},
 }));
 jest.mock('react-native-webview', () => ({
   WebView: require('react-native').View,

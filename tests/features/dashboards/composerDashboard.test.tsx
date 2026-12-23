@@ -15,7 +15,7 @@ jest.mock('expo-router', () => ({
 }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 jest.mock('expo-constants', () => ({ __esModule: true, default: { expoConfig: { extra: { dashboardCatalogSpecId: 'example__dashboard_catalog' } } } }));
-jest.mock('../../../src/services/pentacleStream', () => ({ getHostedDashboardPolicy: () => mockPolicy }));
+jest.mock('../../../src/services/pentacleStream', () => ({ getHostedDashboardPolicy: () => mockPolicy, subscribeHostedDashboardPolicy: () => () => {} }));
 jest.mock('../../../src/services/pentacleAssets', () => ({ listReportsBySpec: jest.fn(), getReportByOwner: jest.fn() }));
 jest.mock('../../../src/utils/harnessRuntime', () => ({ getParam: jest.fn() }));
 jest.mock('react-native-webview', () => ({ WebView: require('react-native').View }));
@@ -78,7 +78,9 @@ test('only its own page loads there, and only while the policy holds', async () 
   for (const url of [snowUrl, composerUrl.slice(0, -1), `${composerUrl}api/loops`, `${composerUrl}?x=1`, 'https://boards.example.ts.net:8444/composer/']) expect(navigate(url, 'click')).toBe(false);
   mockPolicy = null;
   expect(navigate(composerUrl, 'reload')).toBe(false);
-  expect(await screen.findByText('Music composer did not load')).toBeVisible();
+  // With the policy gone the screen shows that the policy cannot be read.
+  expect(await screen.findByText('Dashboard did not load')).toBeVisible();
+  expect(screen.queryByTestId('dashboard-webview')).toBeNull();
   mockPolicy = policy;
   fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
   expect((await screen.findByTestId('dashboard-webview')).props.source).toEqual({ uri: composerUrl });

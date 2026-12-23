@@ -1041,6 +1041,19 @@ let hostedDashboardPolicy: unknown = null;
 export function getHostedDashboardPolicy(): unknown {
   return state.connected && !state.connecting ? hostedDashboardPolicy : null;
 }
+// Screens that offer or open dashboards redraw when the value above changes: on hello, on reset and as the connection changes.
+const hostedDashboardPolicyListeners = new Set<() => void>();
+let publishedHostedDashboardPolicy: unknown = null;
+function publishHostedDashboardPolicy() {
+  const next = getHostedDashboardPolicy();
+  if (next === publishedHostedDashboardPolicy) return;
+  publishedHostedDashboardPolicy = next;
+  hostedDashboardPolicyListeners.forEach(listener => listener());
+}
+export function subscribeHostedDashboardPolicy(listener: () => void): () => void {
+  hostedDashboardPolicyListeners.add(listener);
+  return () => { hostedDashboardPolicyListeners.delete(listener); };
+}
 export type ConsentConnection = {scope: string; host_id: string; credential_id: string; generation: number};
 let consentHostId = '';
 let consentProtocolSupported = false;
@@ -1053,7 +1066,7 @@ export function consentConnection(): ConsentConnection | null {
   } catch { return null; }
 }
 function resetConsentConnection() { consentProtocolSupported = false; consentHostId = ''; }
-function resetHostedDashboardPolicy() { hostedDashboardPolicy = null; }
+function resetHostedDashboardPolicy() { hostedDashboardPolicy = null; publishHostedDashboardPolicy(); }
 
 function monotonicNowMs() {
   return globalThis.performance?.now?.() ?? 0;
@@ -1961,6 +1974,7 @@ function setState(next: PentacleStreamState, notify = true) {
     }
   }
   state = next;
+  publishHostedDashboardPolicy();
   if (previous.notifications !== state.notifications) observeSnoozedQuestionCards(state.notifications);
   pruneComposerInterrupts();
   if (sendNowChanged) {
@@ -4410,6 +4424,7 @@ function handleMessageInner(raw: string) {
 
   if (message.type === 'hello') {
     hostedDashboardPolicy = message.hostedDashboardPolicy ?? null;
+    publishHostedDashboardPolicy();
     return;
   }
 
@@ -9352,6 +9367,7 @@ export function __resetPentacleStreamForTests() {
   activeIntentPrefetches = 0;
   hostedDashboardPolicy = null;
   state = initialPentacleStreamState;
+  publishHostedDashboardPolicy();
 }
 
 export function __handlePentacleStreamMessageForTests(message: Record<string, unknown>) {

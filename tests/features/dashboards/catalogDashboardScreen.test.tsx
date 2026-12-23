@@ -18,7 +18,11 @@ jest.mock('expo-router', () => ({
 }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 jest.mock('expo-constants', () => ({ __esModule: true, default: { expoConfig: { extra: { get dashboardCatalogSpecId() { return mockSpec; } } } } }));
-jest.mock('../../../src/services/pentacleStream', () => ({ getHostedDashboardPolicy: () => mockPolicy }));
+const mockPolicyListeners = new Set<() => void>();
+jest.mock('../../../src/services/pentacleStream', () => ({
+  getHostedDashboardPolicy: () => mockPolicy,
+  subscribeHostedDashboardPolicy: (listener: () => void) => { mockPolicyListeners.add(listener); return () => { mockPolicyListeners.delete(listener); }; },
+}));
 jest.mock('../../../src/services/pentacleAssets', () => ({ listReportsBySpec: jest.fn(), getReportByOwner: jest.fn() }));
 jest.mock('../../../src/utils/harnessRuntime', () => ({ getParam: jest.fn() }));
 jest.mock('react-native-webview', () => ({ WebView: require('react-native').View }));
@@ -40,6 +44,8 @@ let openURL: jest.SpyInstance;
 const webView = () => screen.getByTestId('dashboard-webview');
 const unreadable = () => screen.findByText('Dashboard did not load');
 const retry = () => fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+// The stream's hello, loss or return: the screen hears it with no navigation and no Try again.
+const setPolicy = (next: unknown) => act(() => { mockPolicy = next; mockPolicyListeners.forEach(listener => listener()); });
 const navigate = (request: Record<string, unknown>) => {
   let result: boolean | undefined;
   act(() => { result = webView().props.onShouldStartLoadWithRequest(request); });
@@ -74,6 +80,7 @@ describe('one viewer from the catalog alone', () => {
     expect(props).toMatchObject({
       originWhitelist: ['*'], javaScriptCanOpenWindowsAutomatically: false, sharedCookiesEnabled: false,
       thirdPartyCookiesEnabled: false, incognito: true, allowFileAccess: false, allowsBackForwardNavigationGestures: false,
+      allowsLinkPreview: false,
     });
     for (const key of ['onMessage', 'injectedJavaScript', 'injectedJavaScriptBeforeContentLoaded', 'injectedJavaScriptObject', 'headers', 'applicationNameForUserAgent', 'userAgent']) {
       expect(props[key]).toBeUndefined();
@@ -134,12 +141,13 @@ describe('one viewer from the catalog alone', () => {
     await screen.findByText('Sample Audio did not load');
   });
 
-  test('an adapter page gets no media settings', async () => {
+  test('an adapter page gets no media settings and no link preview', async () => {
     mockParams = { dashboardId: 'sample-adapter' };
     render(<DashboardScreen />);
     const props = (await screen.findByTestId('dashboard-webview')).props;
     expect(props.allowsInlineMediaPlayback).toBeUndefined();
     expect(props.mediaPlaybackRequiresUserAction).toBeUndefined();
+    expect(props.allowsLinkPreview).toBe(false);
   });
 
   test('unrelated route parameters cannot supply an address', async () => {
@@ -164,11 +172,17 @@ describe('Dashboard unavailable: the catalog was read and the board cannot open 
     ['a hosted view given a target', 'sample-view', 'project', () => {}],
     ['a fourth target segment', 'sample-adapter', 'a/b/c/d', () => {}],
     ['a malformed target', 'sample-adapter', 'A/..', () => {}],
+    ['an empty target', 'sample-adapter', '', () => {}],
+    ['an empty target segment', 'sample-adapter', 'project//model', () => {}],
+    ['a trailing target slash', 'sample-adapter', 'project/', () => {}],
+    ['an uppercase id', 'Sample-Adapter', undefined, () => {}],
+    ['an id with a path', 'sample-adapter/project', undefined, () => {}],
+    ['an id with dot segments', '../sample-adapter', undefined, () => {}],
     ['an unknown id', 'not-in-catalog', undefined, () => {}],
     ['an unset catalog', 'sample-view', undefined, () => { mockSpec = undefined; }],
   ])('%s', async (_case, dashboardId, target, arrange) => {
     arrange();
-    mockParams = { dashboardId, ...(target ? { target } : {}) };
+    mockParams = { dashboardId, ...(target !== undefined ? { target } : {}) };
     render(<DashboardScreen />);
     expect(await screen.findByText('Dashboard unavailable')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
@@ -193,6 +207,74 @@ test.each([
   mockParams = { dashboardId: 'sample-view' };
   render(<DashboardScreen />);
   expect((await screen.findByTestId('dashboard-webview')).props.source).toEqual({ uri: viewUrl });
+});
+
+test('a cached adapter route with no live policy is unavailable, not a failure to retry', async () => {
+  mockParams = { dashboardId: 'sample-adapter' };
+  const first = render(<DashboardScreen />);
+  await screen.findByTestId('dashboard-webview');
+  await waitFor(async () => expect(await AsyncStorage.getItem(`dashboard-catalog:${spec}`)).toContain('sample-adapter'));
+  first.unmount();
+  list.mockRejectedValue(new Error('offline'));
+  mockPolicy = null;
+  render(<DashboardScreen />);
+  expect(await screen.findByText('Dashboard unavailable')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  expect(screen.queryByTestId('dashboard-webview')).toBeNull();
+});
+
+describe('the live policy changes while the screen is open, with no navigation and no Try again', () => {
+  test('a hosted page is unmounted when the policy is lost and opens again when it returns', async () => {
+    render(<DashboardScreen />);
+    await screen.findByTestId('dashboard-webview');
+    setPolicy(null);
+    await unreadable();
+    expect(screen.queryByTestId('dashboard-webview')).toBeNull();
+    setPolicy({ ...policy });
+    expect((await screen.findByTestId('dashboard-webview')).props.source).toEqual({ uri: snowUrl });
+  });
+
+  test('a hosted page opens when a late hello brings the policy', async () => {
+    mockPolicy = null;
+    render(<DashboardScreen />);
+    await unreadable();
+    setPolicy(policy);
+    expect((await screen.findByTestId('dashboard-webview')).props.source).toEqual({ uri: snowUrl });
+  });
+
+  test('a hosted page whose address the new policy refuses is unmounted', async () => {
+    render(<DashboardScreen />);
+    await screen.findByTestId('dashboard-webview');
+    setPolicy({ tailnetSuffix: 'other.ts.net', pentacleOrigin: 'https://chat.other.ts.net' });
+    expect(await screen.findByText('Snow Report did not load')).toBeVisible();
+    expect(screen.queryByTestId('dashboard-webview')).toBeNull();
+  });
+
+  test('a policy that still builds the same address keeps the page', async () => {
+    render(<DashboardScreen />);
+    const page = await screen.findByTestId('dashboard-webview');
+    const reads = get.mock.calls.length;
+    setPolicy({ ...policy, dashboardEmbed: false });
+    expect(screen.getByTestId('dashboard-webview')).toBe(page);
+    expect(get.mock.calls.length).toBe(reads);
+  });
+
+  test.each([
+    ['lost', null],
+    ['withdrawn', { ...policy, dashboardEmbed: false }],
+    ['absent', { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' }],
+    ['not a boolean', { ...policy, dashboardEmbed: 'true' }],
+  ])('an open adapter page is unmounted when the embed policy is %s, and opens again when it is true', async (_case, next) => {
+    mockParams = { dashboardId: 'sample-adapter', target: 'project' };
+    render(<DashboardScreen />);
+    await screen.findByTestId('dashboard-webview');
+    setPolicy(next);
+    expect(await screen.findByText('Dashboard unavailable')).toBeVisible();
+    expect(screen.queryByTestId('dashboard-webview')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    setPolicy({ ...policy });
+    expect((await screen.findByTestId('dashboard-webview')).props.source).toEqual({ uri: `${adapterPage}/project` });
+  });
 });
 
 describe('Dashboard did not load: the catalog or the policy cannot be read', () => {
@@ -267,6 +349,7 @@ describe('<Name> did not load: the page itself fails', () => {
   test.each([
     ['another tailnet', () => { mockPolicy = { tailnetSuffix: 'other.ts.net', pentacleOrigin: 'https://chat.other.ts.net' }; }],
     ['the Pentacle host itself', () => { currentCatalog = catalog([{ ...snow, hosted: { url: 'https://chat.example.ts.net:8444/snow-report/' } }]); }],
+    ['the gallery address that only Design may open', () => { currentCatalog = catalog([{ ...snow, hosted: { url: 'https://chat.example.ts.net/designs/' } }]); }],
   ])('an address the live policy refuses (%s) never mounts and offers Try again', async (_case, arrange) => {
     arrange();
     render(<DashboardScreen />);
@@ -285,12 +368,14 @@ describe('<Name> did not load: the page itself fails', () => {
     expect(webView().props.source).toEqual({ uri: snowUrl });
   });
 
-  test('a policy change refuses even the built address', async () => {
+  test('a policy change the screen has not yet heard still refuses even the built address', async () => {
     render(<DashboardScreen />);
     await screen.findByTestId('dashboard-webview');
     mockPolicy = null;
     expect(navigate({ url: snowUrl, isTopFrame: true, navigationType: 'reload' })).toBe(false);
-    await pageFailed();
+    // The refusal redraws the screen, which then reads the lost policy: the policy cannot be read.
+    await unreadable();
+    expect(screen.queryByTestId('dashboard-webview')).toBeNull();
   });
 });
 

@@ -117,6 +117,47 @@ describe('hosted view address', () => {
   });
 });
 
+describe('offered under the live policy: the address the viewer would build', () => {
+  const outside = { ...hosted, id: 'sample-outside', hosted: { url: 'https://views.other.ts.net:9000/outside/' } };
+  const boards = [adapter, hosted, outside];
+
+  test('with no policy, hosted views stay offered and are checked when they open; adapters are not offered', () => {
+    expect(inAppBoards(catalog(boards), null).map(board => board.id)).toEqual(['sample-view', 'sample-outside']);
+    expect(findInAppBoard(catalog(boards), 'sample-outside', null)).toBe(outside);
+    expect(dashboardAddress(outside, [], null)).toBeNull();
+  });
+
+  test('with a policy, a hosted view the policy refuses is not offered and has no address', () => {
+    expect(inAppBoards(catalog(boards), policy).map(board => board.id)).toEqual(['sample-adapter', 'sample-view']);
+    expect(findInAppBoard(catalog(boards), 'sample-outside', policy)).toBeNull();
+    expect(dashboardAddress(outside, [], policy)).toBeNull();
+  });
+
+  test.each([
+    ['plain http', { ...policy, pentacleOrigin: 'http://chat.example.ts.net' }],
+    ['a path', { ...policy, pentacleOrigin: 'https://chat.example.ts.net/next' }],
+    ['outside the tailnet', { ...policy, pentacleOrigin: 'https://chat.example.com' }],
+    ['no tailnet', { pentacleOrigin: 'https://chat.example.ts.net', dashboardEmbed: true }],
+  ])('an adapter is not offered when the policy origin is unusable (%s)', (_case, live) => {
+    expect(findInAppBoard(catalog(boards), 'sample-adapter', live)).toBeNull();
+    expect(dashboardAddress(adapter, [], live)).toBeNull();
+  });
+});
+
+describe('no catalog entry opens on the Pentacle origin', () => {
+  const gallery = `${origin}/designs/`;
+  test.each([
+    ['the gallery path the validator keeps for Design', gallery],
+    ['another path', `${origin}/sample-view/`],
+    ['the root', `${origin}/`],
+  ])('%s under a non-Design id is refused and not offered', (_case, url) => {
+    const board = { ...hosted, id: 'sample-gallery', hosted: { url } };
+    expect(dashboardAddress(board, [], policy)).toBeNull();
+    expect(findInAppBoard(catalog([board]), 'sample-gallery', policy)).toBeNull();
+    expect(isDashboardNavigationAllowed({ board, path: [], address: url }, { url }, policy)).toBe(false);
+  });
+});
+
 describe('adapters wait for the embed page', () => {
   const live = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' };
   test.each([

@@ -7,7 +7,7 @@ import * as assets from '../../../src/services/pentacleAssets';
 
 let mockSpec: string | undefined;
 let mockPolicy: unknown;
-jest.mock('../../../src/services/pentacleStream', () => ({ getHostedDashboardPolicy: () => mockPolicy }));
+jest.mock('../../../src/services/pentacleStream', () => ({ getHostedDashboardPolicy: () => mockPolicy, subscribeHostedDashboardPolicy: () => () => {} }));
 jest.mock('expo-constants', () => ({ __esModule: true, default: { expoConfig: { extra: { get dashboardCatalogSpecId() { return mockSpec; } } } } }));
 jest.mock('../../../src/services/pentacleAssets', () => ({ listReportsBySpec: jest.fn(), getReportByOwner: jest.fn() }));
 jest.mock('../../../src/utils/harnessRuntime', () => ({ getParam: jest.fn() }));

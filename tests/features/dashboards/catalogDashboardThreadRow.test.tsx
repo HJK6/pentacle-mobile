@@ -1,14 +1,17 @@
 // A catalog dashboard link in thread history: the real Threads screen and shared chat row, with the thread ledger and
 // the asset reads isolated. Same wire mocks as tests/threadChatSurface.test.tsx. Made-up boards only.
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import ThreadsScreen from '../../../app/(tabs)/threads';
 import { resetDashboardCatalogForTests } from '../../../src/features/dashboards/dashboardCatalogStore';
 import * as assets from '../../../src/services/pentacleAssets';
+import { ImageViewerModal } from '../../../src/components/ImageViewerModal';
 
 const mockData = require('../../../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 const mockSocket = { ready: true, socketGeneration: 1, scopeGeneration: 1 };
 const mockRead = jest.fn();
+const mockPolicy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net', dashboardEmbed: true };
+const mockFetchBlob = jest.fn();
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 59, bottom: 34, left: 0, right: 0 }) }));
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
@@ -18,9 +21,11 @@ jest.mock('../../../src/services/pentacleStream', () => ({
   readThreadLedger: (...args: unknown[]) => mockRead(...args),
   readLatestThreadTimeline: async (id: string, requestId: string) => ({ page: await mockRead({ type: 'thread_ledger.timeline', thread: id, full: true }, requestId), coveredConfirmed: new Set<string>() }),
   createThreadSendBinding: async () => ({ isCurrent: () => false }),
-  fetchBlobBase64: jest.fn(),
+  fetchBlobBase64: (...args: unknown[]) => mockFetchBlob(...args),
   bindThreadOpening: async () => ({}),
-  getHostedDashboardPolicy: () => ({ tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net', dashboardEmbed: true }),
+  // One value until it changes, as the stream returns it.
+  getHostedDashboardPolicy: () => mockPolicy,
+  subscribeHostedDashboardPolicy: () => () => {},
 }));
 jest.mock('expo-constants', () => require('../../helpers/stubs/expoConstants.cjs'));
 jest.mock('expo-router', () => require('../../helpers/mocks/expoRouter').makeMock());
@@ -59,8 +64,22 @@ test('a thread history row draws the catalog card and opens the board at its tar
 });
 
 test('a thread history link to a board the catalog does not hold stays the ordinary message', async () => {
-  await open({ dashboard_link: { dashboard: 'not-in-catalog', title: 'Sample' } });
-  await screen.findAllByTestId(/^assistant-message|^transcript/);
-  expect(screen.queryByTestId('dashboard-link-preview')).toBeNull();
-  expect(screen.queryByTestId('dashboard-link-chip')).toBeNull();
+  const attachments = [{ key: 'b'.repeat(64), mime: 'image/png' }];
+  const fs = require('expo-file-system/legacy');
+  const spies = [jest.spyOn(fs, 'makeDirectoryAsync').mockResolvedValue(undefined), jest.spyOn(fs, 'getInfoAsync').mockResolvedValue({ exists: false }),
+    jest.spyOn(fs, 'writeAsStringAsync').mockResolvedValue(undefined)];
+  mockFetchBlob.mockResolvedValueOnce({ blob_sha: attachments[0].key,
+    content_b64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=' });
+  try {
+    await open({ text: 'Sample caption', dashboard_link: { dashboard: 'not-in-catalog', title: 'Sample' }, attachments });
+    // The catalog has been read and holds the other board; the row is still the ordinary message.
+    await waitFor(() => expect(assets.getReportByOwner).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.getByText('Sample caption')).toBeTruthy();
+    expect(screen.queryByTestId('dashboard-link-preview')).toBeNull();
+    expect(screen.queryByTestId('dashboard-link-chip')).toBeNull();
+    fireEvent.press(await screen.findByTestId('assistant-message-image-0'));
+    expect(screen.UNSAFE_getByType(ImageViewerModal).props.gallery).not.toBeNull();
+    expect(require('expo-router').router.push).not.toHaveBeenCalled();
+  } finally { spies.forEach(spy => spy.mockRestore()); }
 });

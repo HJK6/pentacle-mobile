@@ -6576,6 +6576,29 @@ test('hosted dashboard policy comes only from current authenticated hello and cl
   } finally { unsubscribe(); stream.__resetPentacleStreamForTests(); }
 });
 
+test('hosted dashboard policy listeners hear each hello, loss and return without a state change of their own', () => {
+  const stream = loadStream();
+  const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
+  const seen: unknown[] = [];
+  const stop = stream.subscribeHostedDashboardPolicy(() => seen.push(stream.getHostedDashboardPolicy()));
+  const policy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net', dashboardEmbed: true };
+  try {
+    socket.open();
+    // The socket is already connected; a later hello carries the policy.
+    socket.message({ type: 'hello', sessions: [], events: [], hostedDashboardPolicy: policy });
+    expect(seen).toEqual([policy]);
+    const withdrawn = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' };
+    socket.message({ type: 'hello', sessions: [], events: [], hostedDashboardPolicy: withdrawn });
+    expect(seen).toEqual([policy, withdrawn]);
+    socket.closeFromServer();
+    expect(seen).toEqual([policy, withdrawn, null]);
+    jest.advanceTimersByTime(1000);
+    const next = MockWebSocket.instances.at(-1)!; next.open();
+    next.message({ type: 'hello', sessions: [], events: [], hostedDashboardPolicy: policy });
+    expect(seen).toEqual([policy, withdrawn, null, policy]);
+  } finally { stop(); unsubscribe(); stream.__resetPentacleStreamForTests(); }
+});
+
 // U0 records the pre-existing boolean transport contract. Voice delivery must
 // not interpret this generic caller's acceptance boolean as landed evidence.
 test('R7 baseline capability: accepted/proof_unavailable resolves generic true without landed proof', async () => {

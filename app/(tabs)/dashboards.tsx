@@ -17,6 +17,7 @@ import { logFocusedTab } from '../../src/services/mobileTabsTelemetry';
 import { createCatalogLoader, getCatalogSpecId, validateHostedDashboardUrl, type CatalogBoard } from '../../src/features/dashboards/catalogLoader';
 import { designDashboardHref } from '../../src/features/dashboards/designEmbed';
 import { catalogDashboardHref, dashboardAddress, findInAppBoard, inAppBoards } from '../../src/features/dashboards/catalogDashboard';
+import { useLiveDashboardPolicy } from '../../src/features/dashboards/dashboardCatalogStore';
 import { getParam, useHarnessReady } from '../../src/utils/harnessRuntime';
 import { useDashboardsStream } from '../../src/features/dashboards/useDashboardsStream';
 import { hostedDashboardOrigin } from '../../src/features/dashboards/catalogLoader';
@@ -74,13 +75,14 @@ function DashboardsScreen() {
   const [now, setNow] = useState(() => Date.now());
   const designRead = useRef(0);
   const snowRead = useRef(0);
+  const policy = useLiveDashboardPolicy();
   const { registry, order } = useMemo(() => {
     const catalog = catalogResult.catalog;
     if (!catalog) return { registry: {}, order: [] };
     // iPhone lists only boards that open inside the app, in catalog order after the fixed Design row.
-    // Adapters follow the live policy, so the list is redrawn as the connection comes and goes.
-    return mergeCatalogBoards(designSelection ? { ...catalog, boards: inAppBoards(catalog, hostedPolicy()) } : catalog);
-  }, [catalogResult.catalog, connected, designSelection]);
+    // Membership follows the live policy, so the list is redrawn as it arrives, changes or is lost.
+    return mergeCatalogBoards(designSelection ? { ...catalog, boards: inAppBoards(catalog, policy) } : catalog);
+  }, [catalogResult.catalog, designSelection, policy]);
   const hasBoards = order.length > 0;
   // The catalog is the membership authority; only resolved native built-ins use the hub.
   const hasHubBoards = order.some(id => !registry[id].catalogBoard);
@@ -196,12 +198,11 @@ function DashboardsScreen() {
     if (designSelection && isFocused && ready) void readDesignGlance();
   }, [connected, designSelection, isFocused, ready, readDesignGlance]);
 
-  // Snow Report's data.json is read with each catalog read and once connected (the address needs the live policy),
+  // Snow Report's data.json is read with each catalog read and each live policy once connected (the address needs it),
   // beside the page address the catalog admits today.
   useEffect(() => {
     if (!designSelection || !isFocused || !connected) return;
     const generation = ++snowRead.current;
-    const policy = hostedPolicy();
     const board = findInAppBoard(catalogResult.catalog, SNOW_GLANCE_BOARD_ID, policy);
     const address = board?.kind === 'hosted-view' ? dashboardAddress(board, [], policy) : null;
     const page = address?.endsWith('/') ? address : null;
@@ -209,7 +210,7 @@ function DashboardsScreen() {
     void snowReader.read(page).then((glance) => {
       if (generation === snowRead.current) setSnowGlance(glance ? { status: 'ready', glance } : { status: 'failed' });
     });
-  }, [catalogResult, connected, designSelection, isFocused, snowReader]);
+  }, [catalogResult, connected, designSelection, isFocused, policy, snowReader]);
 
   useEffect(() => {
     if (activeId !== selectedId) setActiveId(selectedId);
