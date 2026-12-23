@@ -37,6 +37,12 @@ export function destinationKey(show: ThreadShow) {
 }
 
 type LabelsRead = { scope: object; rows: readonly ThreadOverview[]; shows: Map<string, ThreadShow> };
+// A linked thread's record and the list row it was read against (null: outside the list).
+type HeldRecord = { show: ThreadShow; row: string | null };
+// What a record depends on in the list: a change here, or the row leaving the list, reads the record again.
+const rowSignature = (row: ThreadOverview) => JSON.stringify([row.title, row.state, row.merged_into,
+  row.canonical_thread_id, row.filing ?? null, row.last_visible_at ?? null]);
+const LIST_INTERVAL_MS = 120_000;
 export function useThreadLabels(home: string, active: boolean, rows: readonly {threadOrigin?:ThreadOrigin}[]) {
   const { palette, scheme } = useActiveTheme();
   const ids = new Set<string>();
@@ -55,44 +61,77 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
   const [data, setData] = useState<LabelsRead>();
   const account = transport?.scopeGeneration;
   const last = useRef<{ account?: number; labels: Map<string, Destination> }>(undefined);
+  // Records are proof held for one account and front desk identity, as the thread colours are: a plain drop
+  // keeps them, and whatever retires the colours (another identity or account, an auth error, a denial, an
+  // explicit reconnect) moves that identity and so retires them too.
+  const held = useRef<{ key: string; records: Map<string, HeldRecord>; list?: readonly ThreadOverview[]; scope?: object }>(undefined);
   useEffect(() => {
     if (!ready || !members) return;
-    let live = true, busy = false;
+    let live = true, busy = false, again = false;
     const linked = members.split(',');
-    const load = async () => {
-      if (busy) return;
+    const heldFor = () => {
+      const key = `${stream.voiceTransportSnapshot().scopeGeneration}:${stream.assistantHomeIdentity()}`;
+      if (held.current?.key !== key) held.current = {key, records:new Map()};
+      return held.current;
+    };
+    // Reads the list (unless only new members need their records), then only the records that are new, whose
+    // row changed, whose row left the list, or that were never in it.
+    const load = async (withList: boolean) => {
+      if (busy) { again ||= withList; return; }
       busy = true;
       try {
-        const result = decodeThreadList(await stream.readThreadLedger(threadBrowseRequest(), 'thread-' + uuid.v4()));
-        if (!live) return;
-        if (!result) throw new Error('Invalid thread inventory');
-        const shows = new Map<string, ThreadShow>();
-        const pending = linked.values();
+        const proof = heldFor();
+        let list = proof.list;
+        if (withList || !list) {
+          const result = decodeThreadList(await stream.readThreadLedger(threadBrowseRequest(), 'thread-' + uuid.v4()));
+          if (!live) return;
+          if (!result) throw new Error('Invalid thread inventory');
+          list = proof.list = result.threads;
+        }
+        const rowsById = new Map(list.map(row => [row.thread_id, rowSignature(row)]));
+        const due = linked.filter(id => {
+          const record = proof.records.get(id);
+          const row = rowsById.get(id) ?? null;
+          return !record || row === null || record.row !== row;
+        });
+        const pending = due.values();
         async function readLinked() {
           for (const id of pending) {
             if (!live) return;
             try {
               const show = await readDestination(id);
-              if (show && show.merged_into === null && show.canonical_thread_id === id && show.state !== 'unregistered') shows.set(id, show);
+              if (show && show.merged_into === null && show.canonical_thread_id === id && show.state !== 'unregistered')
+                proof.records.set(id, {show, row:rowsById.get(id) ?? null});
+              else proof.records.delete(id);
             } catch (error) {
+              proof.records.delete(id);
               if (threadReadAccessDenied(error)) throw error;
             }
           }
         }
-        await Promise.all(Array.from({length:Math.min(4, linked.length)}, readLinked));
-        if (live) setData({scope, rows:result.threads, shows});
+        await Promise.all(Array.from({length:Math.min(4, due.length)}, readLinked));
+        if (!live || held.current !== proof) return;
+        proof.scope = scope;
+        const shows = new Map<string, ThreadShow>();
+        for (const id of linked) { const record = proof.records.get(id); if (record) shows.set(id, record.show); }
+        setData({scope, rows:list, shows});
       } catch (error) {
         if (!live) return;
         setData(undefined);
         if (threadReadAccessDenied(error)) stream.invalidateAssistantThreadOrigins();
-      } finally { busy = false; }
+      } finally {
+        busy = false;
+        if (live && again) { again = false; void load(true); }
+      }
     };
-    const off = stream.subscribeChatDenial(id => {
+    const offDenial = stream.subscribeChatDenial(id => {
       if (linked.includes(id)) { live = false; setData(undefined); }
     });
-    void load();
-    const timer = setInterval(load, 15_000);
-    return () => { live = false; off(); clearInterval(timer); };
+    const offNotice = stream.subscribeAssistantOriginsChanged(() => { void load(true); });
+    // A new linked row on the same connection reads only its own records against the list already read.
+    void load(held.current?.scope !== scope);
+    const timer = setInterval(() => { void load(true); }, LIST_INTERVAL_MS);
+    return () => { live = false; offDenial(); offNotice(); clearInterval(timer); };
   }, [members, scope, ready]);
   // Leaving the chat (inactive, or no row with an origin) ends any hold, so a
   // return waits for its list as before. Only a committed departure does: a

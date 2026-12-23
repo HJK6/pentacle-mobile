@@ -293,6 +293,15 @@ up and the chat focused for 60 seconds, counted from the latest of those and the
 end of the previous older sweep. A close or a lost focus stops it. Colour reads
 use at most three older reads in 65 seconds.
 
+Thread labels (title, mark and reply arrow) are held like the colours: for the
+same account and front desk identity through a plain drop, retired with them.
+While the chat is focused they read the thread list every 120 seconds, on each
+new connection and on each changed notice; not focused, they read nothing. A
+list read then reads a thread's record only when its row changed or left the
+list, or the thread is outside the list. A thread whose row left the list keeps
+its label only if its record is read again. A new linked row on the same
+connection reads only its own record.
+
 Looking for a linked message reads at most three older pages on the connection
 it started on. If the message is still not loaded the chat stays where it is and
 takes the not-found path. A reconnect does not restart the walk; opening the
@@ -308,7 +317,9 @@ sent.
 Known limits: a correction to an older row shows within about one to two
 minutes while the chat is open and the link is steady, and 60 seconds after the
 chat is opened when it was not. A correction does not reach rows in an open
-earlier-history sheet. A thread rename shows at the next trigger or reconnect.
+earlier-history sheet. A thread rename shows at the next list read. The lead is
+not in the list row, so a reply arrow can name a lead that has moved until the
+row changes or the identity is retired; a tap re-reads the record and refuses.
 
 ## Questions
 

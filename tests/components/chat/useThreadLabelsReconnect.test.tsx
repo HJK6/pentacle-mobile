@@ -5,8 +5,13 @@ const mockTransport = {snap:{ready:true, scopeGeneration:1, socketGeneration:1}}
 const setTransport = (patch: Partial<typeof mockTransport.snap>) => { mockTransport.snap = {...mockTransport.snap, ...patch}; };
 const mockListeners = new Set<() => void>();
 const mockDenials = new Set<(id: string) => void>();
-const mockLists: string[][] = [];
+type MockRow = string | {id: string; title: string};
+const mockLists: MockRow[][] = [];
 const mockGone = new Set<string>();
+const mockNotices = new Set<() => void>();
+const mockIdentity = {epoch:1};
+const mockReads: string[] = [];
+const mockTitles = new Map<string, string>();
 // One store state, as the real store keeps between updates: selectors return the same values on each render.
 const mockStore = {sessions:[], workLanes:null};
 jest.mock('../../../src/services/pentacleStream', () => ({
@@ -17,17 +22,22 @@ jest.mock('../../../src/services/pentacleStream', () => ({
   getPentacleStreamState: () => ({sessions:[]}),
   invalidateAssistantThreadOrigins: jest.fn(),
   subscribeChatDenial: (fn: (id: string) => void) => { mockDenials.add(fn); return () => mockDenials.delete(fn); },
+  subscribeAssistantOriginsChanged: (fn: () => void) => { mockNotices.add(fn); return () => mockNotices.delete(fn); },
+  assistantHomeIdentity: () => mockIdentity.epoch,
   readThreadLedger: jest.fn(async (request: {type: string; thread_id?: string}) => {
+    mockReads.push(request.type === 'browse' ? 'list' : 'record:' + request.thread_id);
     if (request.type === 'browse') return {threads:mockLists.shift() ?? []};
     if (mockGone.has(request.thread_id!)) throw new Error('thread_not_found');
-    return {thread_id:request.thread_id};
+    return {thread_id:request.thread_id, title:mockTitles.get(request.thread_id!)};
   }),
 }));
 jest.mock('../../../src/services/threadLedger', () => ({
   threadBrowseRequest: () => ({type:'browse'}),
   threadShowRequest: (id: string) => ({type:'show', thread_id:id}),
-  decodeThreadList: (list: {threads: string[]}) => ({threads:list.threads.map(id => ({id}))}),
-  decodeThreadShow: (show: {thread_id: string}) => ({thread_id:show.thread_id, title:'Made-up ' + show.thread_id,
+  decodeThreadList: (list: {threads: MockRow[]}) => ({threads:list.threads.map(row => typeof row === 'string'
+    ? {thread_id:row, id:row, title:'Made-up ' + row, state:'open', canonical_thread_id:row, merged_into:null}
+    : {thread_id:row.id, id:row.id, title:row.title, state:'open', canonical_thread_id:row.id, merged_into:null})}),
+  decodeThreadShow: (show: {thread_id: string; title?: string}) => ({thread_id:show.thread_id, title:show.title ?? 'Made-up ' + show.thread_id,
     merged_into:null, canonical_thread_id:show.thread_id, state:'open', chat:null, lead:null}),
   threadReadAccessDenied: () => false,
   hasThreadAppendTarget: () => false,
@@ -62,7 +72,7 @@ async function drop() {
   setTransport({ready:false, socketGeneration:mockTransport.snap.socketGeneration + 1});
   await notify();
 }
-async function reconnect(list?: string[]) {
+async function reconnect(list?: MockRow[]) {
   if (list) mockLists.push(list);
   setTransport({ready:true, socketGeneration:mockTransport.snap.socketGeneration + 1});
   await notify();
@@ -72,15 +82,20 @@ beforeEach(() => {
   setTransport({ready:true, scopeGeneration:1, socketGeneration:1});
   mockLists.length = 0;
   mockGone.clear();
+  mockIdentity.epoch = 1;
+  mockReads.length = 0;
+  mockTitles.clear();
 });
+const listReads = () => mockReads.filter(r => r === 'list').length;
+const recordReads = () => mockReads.filter(r => r.startsWith('record:')).map(r => r.slice('record:'.length));
 
-test('labels stay unchanged across a close and a reconnect until the new list answers, which replaces them', async () => {
+test('labels stay unchanged across a close and a reconnect until the new list answers; a thread that left it and is gone loses its label', async () => {
   const view = await start();
   await drop();
   expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
   let resolveList!: () => void;
   const read = require('../../../src/services/pentacleStream').readThreadLedger as jest.Mock;
-  read.mockImplementationOnce(() => new Promise(resolve => { resolveList = () => resolve({threads:[a, b]}); }));
+  read.mockImplementationOnce(() => new Promise(resolve => { resolveList = () => resolve({threads:[a]}); }));
   await reconnect();
   await flush();
   expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
@@ -105,8 +120,10 @@ test('a thread whose exact show is no longer available loses its label when the 
 test('a thread the new list omits keeps a label from its freshly authorized exact show', async () => {
   const view = await start();
   await drop();
+  mockReads.length = 0;
   await reconnect([a]);
   await flush();
+  expect([listReads(), recordReads()]).toEqual([1, [b]]);
   expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
 });
 
@@ -169,4 +186,96 @@ test('an abandoned render that leaves the chat does not end the hold for a later
   await drop();
   expect(seen.at(-1)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
   view.unmount();
+});
+
+// The labels poll: records are read once per account and front desk identity and again only for a thread whose
+// list row changed, that left the list or that was never in it; the list once per connection, on a changed notice
+// and every 120 seconds while the chat is focused. Exact counts.
+const c = 'thr-' + 'c'.repeat(32);
+const twenty = Array.from({length:20}, (_, i) => 'thr-' + String(i).padStart(32, '0'));
+const linkedTo = (list: string[]) => list.map(id => ({threadOrigin:{direction:'for' as const, threadIds:[id]}}));
+async function reconnectedReads(list: MockRow[]) {
+  await drop();
+  mockReads.length = 0;
+  await reconnect(list);
+  await flush();
+  return [listReads(), recordReads()];
+}
+
+test.each([true, false])('idle with 20 links for five minutes (focused %s): only the list, every 120 seconds, and only while focused', async focused => {
+  jest.useFakeTimers();
+  for (let n = 0; n < 4; n++) mockLists.push(twenty);
+  const rendered = renderHook(() => useThreadLabels('home:assistant', focused, linkedTo(twenty)));
+  await flush();
+  expect([listReads(), recordReads().length]).toEqual(focused ? [1, 20] : [0, 0]);
+  mockReads.length = 0;
+  for (let t = 0; t < 300_000; t += 5000) { await act(async () => { jest.advanceTimersByTime(5000); }); await flush(); }
+  expect([listReads(), recordReads()]).toEqual(focused ? [2, []] : [0, []]);
+  rendered.unmount();
+  jest.useRealTimers();
+});
+
+test('a reconnect of the same identity with nothing changed reads the list and no record', async () => {
+  const view = await start();
+  expect(await reconnectedReads([a, b])).toEqual([1, []]);
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+});
+
+test('a reconnect with one rename reads the list and that one record', async () => {
+  const view = await start();
+  mockTitles.set(a, 'Renamed ' + a);
+  expect(await reconnectedReads([{id:a, title:'Renamed ' + a}, b])).toEqual([1, [a]]);
+  expect(shown(view.result.current)).toEqual([`Renamed ${a}:gold`, `Made-up ${b}:gold`]);
+});
+
+test('a thread gone from the list whose record is refused loses its label', async () => {
+  const view = await start();
+  mockGone.add(b);
+  expect(await reconnectedReads([a])).toEqual([1, [b]]);
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`]);
+});
+
+test('a linked thread outside the list is read again on every reconnect', async () => {
+  mockLists.push([a, b]);
+  const view = renderHook(() => useThreadLabels('home:assistant', true, linkedTo([a, b, c])));
+  await flush();
+  expect(recordReads().sort()).toEqual([a, b, c].sort());
+  expect(await reconnectedReads([a, b])).toEqual([1, [c]]);
+  expect(await reconnectedReads([a, b])).toEqual([1, [c]]);
+  expect(shown(view.result.current)).toHaveLength(3);
+});
+
+test.each(['identity', 'account'])('another front desk %s reads every record again', async kind => {
+  await start();
+  await drop();
+  if (kind === 'identity') mockIdentity.epoch = 2;
+  else setTransport({scopeGeneration:2});
+  mockReads.length = 0;
+  await reconnect([a, b]);
+  await flush();
+  expect([listReads(), recordReads().sort()]).toEqual([1, [a, b].sort()]);
+});
+
+test('a new linked row reads only its own record', async () => {
+  let linked = [a, b];
+  mockLists.push([a, b, c]);
+  const view = renderHook(() => useThreadLabels('home:assistant', true, linkedTo(linked)));
+  await flush();
+  mockReads.length = 0;
+  linked = [a, b, c];
+  view.rerender({});
+  await flush();
+  expect([listReads(), recordReads()]).toEqual([0, [c]]);
+  expect(shown(view.result.current)).toHaveLength(3);
+});
+
+test('a changed notice reads the list and then only the changed rows', async () => {
+  const view = await start();
+  mockReads.length = 0;
+  mockTitles.set(b, 'Renamed ' + b);
+  mockLists.push([a, {id:b, title:'Renamed ' + b}]);
+  await act(async () => { for (const fn of mockNotices) fn(); });
+  await flush();
+  expect([listReads(), recordReads()]).toEqual([1, [b]]);
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Renamed ${b}:gold`]);
 });

@@ -2896,6 +2896,24 @@ describe('ordinary desk thread reading and sending', () => {
     return {request, answer, accept, stream_id};
   }
 
+  // A live link for ms: pings are answered, and the reads this mock leaves open (the chat's history reads and
+  // its report list) are answered as the service would, so no command timeout closes the socket.
+  async function liveFor(ms: number, events: unknown[]) {
+    const answered = new Set<Record<string, unknown>>();
+    const heartbeat = setInterval(() => {
+      socket.message({ type: 'pong' });
+      for (const req of [...frames('request_stream_events'), ...frames('asset.list')]) {
+        if (answered.has(req)) continue;
+        answered.add(req);
+        if (req.type === 'asset.list') { socket.message({type:'asset.list.ok', request_id:req.request_id, assets:[]}); continue; }
+        const generation = stream.getPentacleStreamState().sessions.find(s => s.stream_id === req.stream_id)?.session_generation;
+        socket.message({type:'request_stream_events.ok', stream_id:req.stream_id, session_generation:generation,
+          request_id:req.request_id, events});
+      }
+    }, 1000);
+    try { await tick(ms); } finally { clearInterval(heartbeat); }
+  }
+
   // Exercise the real routers, including blur/refocus of the mounted chat.
   // Only the native view transition and the Expo URL adapter are synthetic.
   function threadStack(cold = false) {
@@ -3362,6 +3380,27 @@ describe('ordinary desk thread reading and sending', () => {
     expect(input().props.value).toBe('Unrelated');
   });
 
+  // Labels are held between list reads, so a label can name a lead that has since moved; the tap re-reads it.
+  test.each(['saved','registered'] as const)('Assistant refuses a %s reply at reply time when the lead moved after the label was read', async mode => {
+    await mountLinkedHome(mode);
+    await screen.findByTestId('thread-reply-' + thread_id);
+    const reads = frames('thread_ledger.thread.show').length;
+    const moved = {stream_id:'hostc:fixture-other', generation:'other-generation'};
+    show = {...show, lead:moved, ...(mode === 'registered' && {chat:moved})};
+    await tick(150);
+    expect(frames('thread_ledger.thread.show')).toHaveLength(reads);
+    expect(screen.getByTestId('thread-reply-' + thread_id)).toBeTruthy();
+    fireEvent.changeText(input(), 'Home draft');
+    fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
+    await tick(150);
+    expect(frames('thread_ledger.thread.show')).toHaveLength(reads + 1);
+    expect(screen.getByText('Thread changed. Choose the thread again.')).toBeTruthy();
+    expect(screen.queryByText('Reply in ' + planner)).toBeNull();
+    expect(frames('send')).toHaveLength(0);
+    expect(frames(append)).toHaveLength(0);
+    expect(input().props.value).toBe('Home draft');
+  });
+
   test.each(['saved','registered'] as const)('Assistant locks a changed %s binding until reselected and preserves the original draft', async mode => {
     await mountLinkedHome(mode);
     fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
@@ -3410,7 +3449,7 @@ describe('ordinary desk thread reading and sending', () => {
       .find(id => threadMarks([id]).get(id) === initial)!;
     const hidden = {...list.threads[0],thread_id:collision,canonical_thread_id:collision,title:'Not linked'};
     list = {...list, threads:[...list.threads,hidden]};
-    await mountLinkedHome();
+    const {request, answer} = await mountLinkedHome();
     const mark = await screen.findByTestId('thread-origin-' + thread_id);
     expect(path()).toBe(threadMarks([collision,thread_id]).get(thread_id));
     expect(path()).not.toBe(initial);
@@ -3418,7 +3457,13 @@ describe('ordinary desk thread reading and sending', () => {
     expect(require('expo-router').useRouter().push).toHaveBeenLastCalledWith({pathname:'/pentacle/thread/[threadId]',params:{threadId:thread_id}});
     list = {...list,threads:[hidden]};
     show = {...show,title:'Renamed offline project'};
-    await tick(15000);
+    // The focused chat reads its list every 120 seconds; the thread left it, so its record is read again.
+    const lists = frames('thread_ledger.thread.list').length;
+    await liveFor(119_000, [request, answer]);
+    expect(frames('thread_ledger.thread.list')).toHaveLength(lists);
+    expect(path()).not.toBe(initial);
+    await liveFor(1_000, [request, answer]);
+    expect(frames('thread_ledger.thread.list')).toHaveLength(lists + 1);
     expect(path()).toBe(initial);
     expect(screen.getByLabelText('Reply in Renamed offline project')).toBeTruthy();
     expect(frames('thread_ledger.thread.list').every(frame => frame.view === 'open_attention')).toBe(true);
@@ -3557,11 +3602,14 @@ describe('ordinary desk thread reading and sending', () => {
     const home = require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID;
     const protectedLead = {...lead,stream_id:home};
     show = {...show,lead:protectedLead,chat:protectedLead};
-    await mountLinkedHome();
+    const {request, answer} = await mountLinkedHome();
     await screen.findByTestId('thread-origin-'+thread_id);
     expect(screen.queryByTestId('thread-reply-'+thread_id)).toBeNull();
-    show = {...show,merged_into:'thr-'+'c'.repeat(32)};
-    await tick(15000);
+    const merged = 'thr-'+'c'.repeat(32);
+    show = {...show,merged_into:merged};
+    // The list row shows the merge too; at the next 120 second list read the changed row reads the record again.
+    list = {...list,threads:list.threads.map((row: ThreadOverview) => row.thread_id === thread_id ? {...row,merged_into:merged} : row)};
+    await liveFor(120_000, [request, answer]);
     expect(screen.queryByTestId('thread-origin-'+thread_id)).toBeNull();
     expect(screen.getByText('It fits on a phone.')).toBeTruthy();
   });

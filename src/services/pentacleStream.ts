@@ -4629,7 +4629,10 @@ function handleMessageInner(raw: string) {
   }
 
   if (message.type === 'assistant.thread_origins.changed') {
-    if (assistantInventory && message.stream_id === assistantInventory.stream_id) refreshAssistantOrigins('notice');
+    if (assistantInventory && message.stream_id === assistantInventory.stream_id) {
+      refreshAssistantOrigins('notice');
+      for (const listener of [...assistantOriginNotices]) listener();
+    }
     return;
   }
 
@@ -6124,6 +6127,12 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
 type ThreadAccess = {threadId: string; sameScope: () => boolean; current: () => boolean};
 const threadAccessById = new Map<string, ThreadAccess>();
 const chatDenials = new Set<(threadId: string) => void>();
+const assistantOriginNotices = new Set<() => void>();
+/** The front desk's thread origins changed notice: the thread labels read their list again. */
+export function subscribeAssistantOriginsChanged(listener: () => void) {
+  assistantOriginNotices.add(listener);
+  return () => { assistantOriginNotices.delete(listener); };
+}
 export function subscribeChatDenial(listener: (threadId: string) => void) {
   chatDenials.add(listener);
   return () => { chatDenials.delete(listener); };
