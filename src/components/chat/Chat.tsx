@@ -129,7 +129,8 @@ import {
   type ProcessedAsset,
 } from '../../../src/services/imageCapture';
 import {
-  FILE_TYPE_REFUSED, formatFileSize, isDocumentAsset, messageLimitRefusal, operatorDocumentsOffered, pendingDocumentAttachment,
+  FILE_TYPE_REFUSED, formatFileSize, isDocumentAsset, messageLimitRefusal, operatorDocumentsEpoch, operatorDocumentsOffered,
+  pendingDocumentAttachment,
 } from '../../../src/services/documentAttachments';
 import { releaseStagedDocument } from '../../../src/services/stagedDocuments';
 import {
@@ -5845,6 +5846,7 @@ export function ComposerBar({
     let release: (() => Promise<void>) | undefined;
     // Documents only in a direct chat whose connection shows the ability now.
     const documents = record ? 'thread' as const : operatorDocumentsOffered() ? 'offered' as const : undefined;
+    const documentsEpoch = operatorDocumentsEpoch();
     try {
       let picked: (ProcessedAsset | null)[];
       if (source === 'files') {
@@ -5855,7 +5857,12 @@ export function ComposerBar({
       const photos: ProcessedAsset[] = [];
       for (const asset of picked) {
         if (!asset) continue;
-        if (isDocumentAsset(asset)) { photos.push(asset); continue; }
+        if (isDocumentAsset(asset)) {
+          // The connection the pick began on must still offer documents when Files returns.
+          if (documents === 'offered' && operatorDocumentsOffered() && operatorDocumentsEpoch() === documentsEpoch) photos.push(asset);
+          else { onError('Only images can be attached.'); await releaseStagedDocument(asset); }
+          continue;
+        }
         try { photos.push(await compressForUpload(asset)); }
         catch (error) {
           // A Files source that measured but will not decode is not an image.

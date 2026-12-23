@@ -102,9 +102,11 @@ jest.mock('../src/services/pentacleStream', () => ({
   consumeStreamOpenEntrySource: jest.fn(() => 'cold-jump'),
 }));
 let mockDocumentsOffered = true;
+let mockDocumentsEpoch = 0;
 jest.mock('../src/services/documentAttachments', () => ({
   ...jest.requireActual('../src/services/documentAttachments'),
   operatorDocumentsOffered: () => mockDocumentsOffered,
+  operatorDocumentsEpoch: () => mockDocumentsEpoch,
 }));
 jest.mock('../src/services/userPreferences', () => ({ useUserPreference: jest.fn() }));
 
@@ -305,6 +307,31 @@ describe('documents from Files', () => {
     alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
   });
   afterEach(() => alertSpy.mockRestore());
+
+  test('a document picked while the ability went away is not staged and its copy is released', async () => {
+    const release = jest.spyOn(require('../src/services/stagedDocuments'), 'releaseStagedDocument');
+    const picked = documentAsset('Fixture plan.pdf', 'application/pdf', 2048);
+    imageCapture.pickImageFromFiles.mockImplementationOnce(async () => { mockDocumentsOffered = false; return picked; });
+    render(<SessionScreen />);
+    await openFiles();
+    expect(screen.queryByTestId('composer-attachment-file-0')).toBeNull();
+    expect(alertSpy).toHaveBeenCalledWith('Pentacle', 'Only images can be attached.');
+    expect(release).toHaveBeenCalledWith(picked.asset);
+    release.mockRestore();
+  });
+
+  test('a document picked across a reconnect is not staged, even with the ability back', async () => {
+    const release = jest.spyOn(require('../src/services/stagedDocuments'), 'releaseStagedDocument');
+    const picked = documentAsset('Fixture plan.pdf', 'application/pdf', 2048);
+    // The connection the pick began on ended and a new one offers the ability again.
+    imageCapture.pickImageFromFiles.mockImplementationOnce(async () => { mockDocumentsEpoch += 2; return picked; });
+    render(<SessionScreen />);
+    await openFiles();
+    expect(screen.queryByTestId('composer-attachment-file-0')).toBeNull();
+    expect(alertSpy).toHaveBeenCalledWith('Pentacle', 'Only images can be attached.');
+    expect(release).toHaveBeenCalledWith(picked.asset);
+    release.mockRestore();
+  });
 
   test('a picked PDF and CSV stage as file chips with name and size, never compressed, and X removes them', async () => {
     imageCapture.pickImageFromFiles

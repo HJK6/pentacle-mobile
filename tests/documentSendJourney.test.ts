@@ -2,7 +2,7 @@
 // worker against the synthetic socket (wave 2 of
 // spec_pentacle_mobile__chat_file_attachments_2026_12). Made-up data only.
 import { createHash } from 'crypto';
-import { connect, flush, mockDisk, origin, originId, MockWebSocket } from './helpers/outboxTransport';
+import { authenticate, connect, flush, mockDisk, origin, originId, MockWebSocket } from './helpers/outboxTransport';
 import type { ProcessedAsset } from '../src/services/imageCapture';
 
 const PDF = Buffer.from('%PDF-1.4\nmade-up plan for the walk\n');
@@ -43,6 +43,20 @@ test('the ability comes from this connection\'s snapshot and is forgotten on dis
   expect(j.stream.supportsOperatorDocuments()).toBe(false);
   offerDocuments(j);
   j.socket.close();
+  expect(j.stream.supportsOperatorDocuments()).toBe(false);
+  j.cleanup();
+});
+
+test('a refresh, an unsubscribe or a forced close withdraws the ability at once, before any close event', async () => {
+  const j = await connect();
+  offerDocuments(j);
+  expect(j.stream.supportsOperatorDocuments()).toBe(true);
+  j.stream.reconnectPentacleStream('refresh');
+  expect(j.stream.supportsOperatorDocuments()).toBe(false);
+  // A new connection without the ability offers nothing.
+  const next = MockWebSocket.instances.at(-1)!;
+  authenticate(next);
+  next.message({ type: 'snapshot', sessions: [origin], events: [], capabilities: {} });
   expect(j.stream.supportsOperatorDocuments()).toBe(false);
   j.cleanup();
 });

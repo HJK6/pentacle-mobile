@@ -2274,6 +2274,7 @@ function socketGenerationMatches(generation: number) {
 function invalidateCurrentSocketGeneration(socketClosed = false) {
   resetConsentConnection();
   resetHostedDashboardPolicy();
+  setOperatorDocumentsOffered(false);
   currentSocketGeneration += 1;
   if (socketClosed && (assistantInventory || heldOriginIdentity)) holdAssistantOriginsForSocketClose();
   else if (assistantInventory || heldOriginIdentity) {

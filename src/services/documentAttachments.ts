@@ -24,10 +24,17 @@ export const DOCUMENT_TYPES: Readonly<Record<string, string>> = Object.freeze({
 /** The daemon's ability for this connection; offered only while it is shown. */
 export const OPERATOR_DOCUMENTS_CAPABILITY = 'operator_documents_v1';
 // Whether the current connection shows the ability. The socket owner sets it from
-// each snapshot and clears it on disconnect; the composer only reads it.
+// each snapshot and clears it whenever a connection ends; the composer only reads it.
 let documentsOffered = false;
-export function setOperatorDocumentsOffered(value: boolean) { documentsOffered = value; }
+// Changes whenever the ability is withdrawn or shown again, so a decision taken on
+// one connection is never used on the next.
+let documentsEpoch = 0;
+export function setOperatorDocumentsOffered(value: boolean) {
+  if (value !== documentsOffered) documentsEpoch += 1;
+  documentsOffered = value;
+}
 export function operatorDocumentsOffered(): boolean { return documentsOffered; }
+export function operatorDocumentsEpoch(): number { return documentsEpoch; }
 /** The managed upload purpose an operator document goes up with. */
 export const DOCUMENT_UPLOAD_PURPOSE = 'chat_attachment';
 /** Photos after compression plus documents, in one message. */
