@@ -9,7 +9,7 @@ type FilingRead = {
   sequence: number | undefined;
   lastValid?: { sequence: number; home: string | null };
 };
-type ThreadReads = { highest: number; list?: FilingRead; show?: FilingRead };
+type ThreadReads = { highest: number; conflictSequence?: number; list?: FilingRead; show?: FilingRead };
 
 // Exact keys from the pinned public palette; no CSS supplied by a thread is painted.
 const hues = new Map(laneHues.palette.map(({ key, hex }) => [key, hex]));
@@ -65,8 +65,13 @@ export class ThreadFilingReads {
     const record = this.records.get(id) ?? { highest: -1 };
     const sequence = filingSequence(filing);
     if (token < (record[source]?.token ?? 0) || (sequence !== undefined && sequence < record.highest)) return;
-    if (sequence !== undefined) record.highest = Math.max(record.highest, sequence);
-    const lastValid = sequence === undefined || !filing ? record[source]?.lastValid
+    const previous = record[source]?.lastValid;
+    if (sequence !== undefined && filing) {
+      record.highest = Math.max(record.highest, sequence);
+      if (previous?.sequence === sequence && previous.home !== filing.home_lane)
+        record.conflictSequence = sequence;
+    }
+    const lastValid = sequence === undefined || !filing ? previous
       : { sequence, home: filing.home_lane };
     record[source] = { token, filing, sequence, lastValid };
     this.records.set(id, record);
@@ -109,7 +114,8 @@ export class ThreadFilingReads {
   filing(id: string, source: 'list' | 'show'): Filing | undefined {
     const record = this.records.get(id);
     const read = record?.[source];
-    if (!record || !read || read.sequence === undefined || read.sequence !== record.highest) return undefined;
+    if (!record || !read || read.sequence === undefined || read.sequence !== record.highest
+        || record.conflictSequence === record.highest) return undefined;
     const { list, show } = record;
     if (list?.lastValid?.sequence === record.highest && show?.lastValid?.sequence === record.highest
         && list.lastValid.home !== show.lastValid.home) return undefined;

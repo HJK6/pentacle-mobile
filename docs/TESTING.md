@@ -726,7 +726,8 @@ A per-connection filing read state keeps the highest valid safe-integer
 sequence for each thread. Overview and contextual show are independently
 ordered. A newer overview neutralizes a stale detail until a current show
 catches up. Equal sequences with different lane identities remain neutral
-until verified. Lost inventory, invalid filing, revoked reads and scope
+until verified. Contradictory identities from one read source stay neutral
+until a greater sequence arrives. Lost inventory, invalid filing, revoked reads and scope
 changes remove the tint. The regular selected-thread refresh also rereads the
 browse overview; it leaves the existing transcript and send binding mounted.
 
