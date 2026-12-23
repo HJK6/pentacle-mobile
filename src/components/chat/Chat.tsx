@@ -1,3 +1,4 @@
+import { openExistingThread } from '../../services/threadNavigation';
 import { OriginContext, ThreadOriginRow, type Quote } from './ThreadOriginRow';
 import { useThreadLabels } from './useThreadLabels';
 import { useThreadReply } from './useThreadReply';
@@ -2211,7 +2212,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   }, [quoteJump, labels, isFocused, leaveQuote]);
   const links = useMemo(() => ({
     labels, reply:address.select,
-    open: (threadId: string) => router.push({ pathname:'/pentacle/thread/[threadId]', params:{threadId} }),
+    open: (threadId: string) => openExistingThread(threadId, router.push),
     quote: (parent: Quote, id: string) => setQuoteJump({parent, id, offset:transcriptScrollOffsetRef.current}),
   }), [labels, router, address.select]);
   const homeAnchor = quoteJump?.parent.messageId ?? (streamId === ASSISTANT_STREAM_ID && session?.capabilities?.protected_home_v1 === true
