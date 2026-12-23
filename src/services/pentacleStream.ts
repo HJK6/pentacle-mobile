@@ -4240,7 +4240,10 @@ function handleMessageInner(raw: string) {
             || (expected === 'thread_ledger.thread.append.v2' && isRecordRefusal(code)
               && (message.thread_id === undefined || message.thread_id === pending.threadAccess?.threadId));
           const error = Object.assign(new Error('Thread request unavailable'), { code, definitive });
-          if (pending.threadAccess && threadReadAccessDenied(error)) denyThreadAccess(pending.threadAccess);
+          // Ordinary links also miss the protected home lookup. The fallback
+          // still has to authorize the thread through its own show and reads.
+          const homeMiss = expected === 'thread_ledger.assistant.home.resolve' && code === 'thread_not_found';
+          if (!homeMiss && pending.threadAccess && threadReadAccessDenied(error)) denyThreadAccess(pending.threadAccess);
           pending.reject(error);
         } else {
           if (expected === 'thread_ledger.thread.show' && pending.threadAccess

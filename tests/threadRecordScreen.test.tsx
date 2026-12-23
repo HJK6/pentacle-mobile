@@ -2835,14 +2835,15 @@ describe('ordinary desk thread reading and sending', () => {
     expect(observe).toHaveBeenCalledWith(thread, mode === 'denied');
   });
 
-  async function mountJourney(route: string, mountStack?: () => void) {
+  async function mountJourney(route: string, mountStack?: () => void, protectedHome = false) {
     mockJourney = true;
     const home = route === 'home';
     const saved = route.startsWith('ledger');
     const stream_id = home ? require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID : lead.stream_id;
     const session = { stream_id, session_generation: lead.generation, host: 'hostc', provider: 'codex',
       session_name: 'fixture-planner', bootstrap_state: 'ready', title: planner, online: true,
-      ...(home && {session_kind: 'assistant_composite'}) };
+      ...(home && {session_kind: 'assistant_composite'}),
+      ...(protectedHome && {capabilities:{protected_home_v1:true}}) };
     if (route.startsWith('registered')) show = {...show, chat: lead};
     const event = (n: number, text: string) => ({ ...session, session_id: stream_id, daemon_seq: n,
       kind: n === 2 ? 'USER' : 'ASSIST', timestamp: entry(n, text).happened_at, text });
@@ -2863,8 +2864,8 @@ describe('ordinary desk thread reading and sending', () => {
     return {home, saved, session, stream_id, event, events};
   }
 
-  async function mountLinkedHome(mode: 'saved' | 'registered' = 'saved', ids: string[] = [thread_id], offPage = false, mountStack?: () => void) {
-    const { session, stream_id, event } = await mountJourney('home', mountStack);
+  async function mountLinkedHome(mode: 'saved' | 'registered' = 'saved', ids: string[] = [thread_id], offPage = false, mountStack?: () => void, protectedHome = false) {
+    const { session, stream_id, event } = await mountJourney('home', mountStack, protectedHome);
     if (mode === 'registered') {
       show = { ...show, chat: lead };
       await act(async () => socket.message({ type: 'snapshot', sessions: [session, { ...session, stream_id:lead.stream_id,
@@ -2926,6 +2927,31 @@ describe('ordinary desk thread reading and sending', () => {
     </BaseNavigationContainer>);
     return {ref, mount, pop: () => ref.dispatch(StackActions.pop())};
   }
+
+  test.each(['before', 'after'])('ordinary home classification miss %s Back preserves the name and quote', async timing => {
+    const stack = threadStack();
+    await mountLinkedHome('saved', [thread_id], false, stack.mount, true);
+    const original = stack.ref.getCurrentRoute().key;
+    const mark = 'thread-origin-' + thread_id;
+    const quote = '“Will this fit?”';
+    await screen.findByText(quote);
+    fireEvent.press(screen.getByTestId(mark));
+    const type = 'thread_ledger.assistant.home.resolve';
+    await waitFor(() => expect(frames(type)).toHaveLength(1));
+    const lookup = frames(type)[0];
+    expect(lookup.thread_id).toBe(thread_id);
+    if (timing === 'after') await act(async () => stack.pop());
+    await act(async () => socket.message({type:type + '.error', request_id:lookup.request_id, error_code:'thread_not_found'}));
+    if (timing === 'before') {
+      await screen.findByTestId('thread-transcript-shell');
+      fireEvent.press(screen.getByTestId('thread-detail-back'));
+    }
+    expect(stack.ref.getCurrentRoute().key).toBe(original);
+    await screen.findByText('It fits on a phone.');
+    await screen.findByTestId(mark);
+    expect(screen.getByText(quote)).toBeTruthy();
+    expect(screen.getByTestId('thread-reply-' + thread_id)).toBeTruthy();
+  });
 
   test.each(['header', 'swipe', 'system', 'message link'])('linked chat returns to the same reading position via %s', async via => {
     const stack = threadStack();
