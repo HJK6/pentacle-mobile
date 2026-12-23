@@ -88,3 +88,31 @@ test('F6 keeps the asset refusal code alongside a separate message', async () =>
   await expect(promise).rejects.toMatchObject({ errorCode: 'comment_sent' });
   unsubscribe();
 });
+
+test('a design review update frame reaches asset listeners without touching the transcript state', () => {
+  const { stream, socket, unsubscribe } = connect();
+  const listener = jest.fn();
+  const unsubscribeAssets = stream.subscribePentacleAssetFrames(listener);
+  const before = stream.getPentacleStreamState();
+  socket.message({ type: 'design_review.update', asset_id: 'design-review-q-1', question_id: 'q-1' });
+  expect(listener).toHaveBeenCalledWith({ type: 'design_review.update', asset_id: 'design-review-q-1', question_id: 'q-1' });
+  expect(stream.getPentacleStreamState()).toBe(before);
+  unsubscribeAssets();
+  unsubscribe();
+});
+
+test('a design comment is an ordinary request: refused while disconnected and never replayed', async () => {
+  jest.resetModules();
+  MockWebSocket.instances = [];
+  global.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+  const stream = require('../src/services/pentacleStream') as typeof import('../src/services/pentacleStream');
+  const unsubscribe = stream.subscribePentacleStream(jest.fn());
+  jest.advanceTimersByTime(0);
+  const socket = MockWebSocket.instances[0];
+  await expect(stream.sendPentacleAssetCommand({ type: 'asset.comment.add', asset_id: 'design-review-q-1', block_id: 'whole', section_id: 'design', body: 'x' }))
+    .rejects.toThrow('Pentacle stream is not connected');
+  socket.open();
+  jest.advanceTimersByTime(1000);
+  expect(socket.sent.map(frame => JSON.parse(frame).type)).not.toContain('asset.comment.add');
+  unsubscribe();
+});
