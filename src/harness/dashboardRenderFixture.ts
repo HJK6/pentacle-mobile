@@ -1,6 +1,6 @@
 import type { Catalog } from '../features/dashboards/catalogLoader';
 
-export type DashboardRenderFixture = 'mockups' | 'empty' | 'home';
+export type DashboardRenderFixture = 'mockups' | 'empty' | 'home' | 'catalog';
 const HOME_SNOW_PAGE = 'https://boards.example.ts.net:8444/snow-report/';
 const catalog: Catalog = {
   schema_version: 1, catalog_version: '0.2.2+gallery-example',
@@ -17,18 +17,28 @@ export function seedDashboardRenderFixture(variant?: DashboardRenderFixture) {
   const loader = require('../features/dashboards/catalogLoader');
   const stream = require('../services/pentacleStream');
   const assets = require('../services/pentacleAssets');
-  Object.assign(loader, { getCatalogSpecId: () => variant === 'mockups' || variant === 'home' ? 'example__dashboard_catalog' : undefined });
+  Object.assign(loader, { getCatalogSpecId: () => variant === 'mockups' || variant === 'home' || variant === 'catalog' ? 'example__dashboard_catalog' : undefined });
   Object.assign(stream, { getHostedDashboardPolicy: () => ({ tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' }) });
   const meta = { asset_id: 'dashboard-catalog', content_type: 'dashboard-catalog', title: 'Example catalog', stream_id: 'hosta:example-catalog' };
   Object.assign(assets, {
     listReportsBySpec: async () => [meta],
-    getReportByOwner: async () => ({ ...meta, body: JSON.stringify(variant === 'home' ? homeCatalog : catalog) }),
+    getReportByOwner: async () => ({ ...meta, body: JSON.stringify(variant === 'home' ? homeCatalog : variant === 'catalog' ? catalogBoards : catalog) }),
   });
-  if (variant === 'home') stubHomeGlances();
+  if (variant === 'home' || variant === 'catalog') stubHomeGlances();
 }
 
 // The iPhone home: the Snow Report row, and the two glance reads answered from the unit fixtures.
 const homeCatalog: Catalog = { ...catalog, boards: [{ id: 'snow-report', name: 'Snow Report', kind: 'hosted-view', hosted: { url: HOME_SNOW_PAGE } }] };
+// Made-up catalog boards: the iPhone lists Design, then the hosted views and the adapter with no host actions, in
+// catalog order; the report and the adapter with actions stay off iPhone. Opening one with no fixture host behind it
+// shows the viewer's header, its loading state and then its failed state with Try again.
+const catalogBoards: Catalog = { ...catalog, boards: [
+  { id: 'sample-models', name: 'Sample Models', kind: 'web-adapter', web: { script: 'web/sample-models.js', sha256: 'b'.repeat(64) } },
+  { id: 'sample-report', name: 'Sample Report', kind: 'report', report: { spec_id: 'example__reports', asset_id_prefix: 'sample-', key_format: '[0-9]{8}', rev_width: 0, writer_enforced: false, select: 'latest', list: true, history_limit: 5 } },
+  { id: 'sample-household', name: 'Sample Household', kind: 'web-adapter', web: { script: 'web/sample-household.js', sha256: 'c'.repeat(64) }, actions: ['household'] },
+  { id: 'sample-view', name: 'Sample View', kind: 'hosted-view', hosted: { url: 'https://views.example.ts.net:9000/sample-view/' } },
+  { id: 'snow-report', name: 'Snow Report', kind: 'hosted-view', hosted: { url: HOME_SNOW_PAGE } },
+] };
 function stubHomeGlances() {
   const real = globalThis.fetch;
   const bodies: Record<string, unknown> = {
