@@ -2778,7 +2778,8 @@ function noteCompletedStreamEventsRequest(
   events: PentacleEvent[],
   pending: PendingRequest | undefined,
   notify = true,
-  rehydrateFailed = false,
+  // A rehydrate failure, or an answer the service's older-read limit emptied: no evidence of the beginning.
+  noEvidence = false,
 ) {
   if (!streamId) return false;
   let changed = updateStreamEventsResumeCursor(streamId, events, notify);
@@ -2797,7 +2798,7 @@ function noteCompletedStreamEventsRequest(
   // A missing/zero requested limit is likewise no evidence: without knowing what we asked for,
   // an empty response cannot distinguish "nothing older" from "we asked for nothing".
   const requested = pending?.streamEventsLimit;
-  const canInferExhaustion = !rehydrateFailed && typeof requested === 'number' && requested > 0;
+  const canInferExhaustion = !noEvidence && typeof requested === 'number' && requested > 0;
   if (canInferExhaustion && events.length < requested) {
     changed = markOlderStreamEventsPageExhausted(streamId, notify) || changed;
   }
@@ -5257,7 +5258,9 @@ function handleMessageInner(raw: string) {
           (message.type === 'request_stream_events.ok' && message.complete === false) ||
           (pending.streamEvents?.length ?? 0) + events.length > ORIGIN_PAGE_LIMIT ||
           events.some(e => e.stream_id !== message.stream_id || !(e.daemon_seq < pending.streamEventsBefore!))) {
-        settlePendingRequest(message.request_id)?.reject(new Error('Thread origins unavailable'));
+        const limited = message.type === 'request_stream_events.ok' && olderAnswerLimited(message.stream_id as string, message,
+          (pending.streamEvents?.length ?? 0) + events.length, true);
+        settlePendingRequest(message.request_id)?.reject(new Error(limited ? ORIGIN_LIMITED : 'Thread origins unavailable'));
         if (message.type === 'request_stream_events.error') invalidateAssistantThreadOrigins();
       } else if (message.type === 'request_stream_events.chunk') {
         pending.streamEvents = [...(pending.streamEvents ?? []), ...events];
@@ -5355,8 +5358,10 @@ function handleMessageInner(raw: string) {
     const acceptedEvents = tailSelection?.events ?? accumulated;
     let cursorChanged = false;
     if (result.cursorEvidence) {
+      const limited = typeof pending.streamEventsBefore === 'number'
+        && olderAnswerLimited(token.streamId, message, acceptedEvents.length, false);
       cursorChanged = result.authoritativeAccepted
-        ? noteCompletedStreamEventsRequest(token.streamId, acceptedEvents, pending, false, false)
+        ? noteCompletedStreamEventsRequest(token.streamId, acceptedEvents, pending, false, limited)
         : updateStreamEventsResumeCursor(token.streamId, acceptedEvents, false);
     }
     const latestPurpose = pending.streamEventsPurpose === 'mount-fetch' ||
@@ -6029,6 +6034,7 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
     pendingRequests.set(request_id, pending);
     armPendingRequestTimeout(request_id, pending);
     options.onDispatched?.(request_id, myGen);
+    noteOlderRead(payload, requestPrefix);
     socket.send(JSON.stringify({ ...payload, request_id }));
     if (
       requestPrefix === 'spawn.v2' &&
@@ -6280,6 +6286,33 @@ type OriginRead = { epoch: number; order: number; covered?: Set<number> };
 type OriginIdentity = { streamId: string; generation?: string; protectedHome?: boolean };
 const ORIGIN_REFRESH = 'assistant-origins';
 const ORIGIN_PAGE_LIMIT = 500;
+// The service answers a phone's older reads (before_daemon_seq) for one stream and connection with no rows past
+// six in a minute, three of them for origin reads. The phone keeps its own count, with a margin for the
+// service's clock, so origin work never takes the room of the user's own paging.
+const OLDER_READS_PER_MINUTE = 6;
+const ORIGIN_OLDER_READS_PER_MINUTE = 3;
+const OLDER_READ_WINDOW_MS = 65_000;
+const ORIGIN_LIMITED_TRIES = 3;
+const ORIGIN_LIMITED = 'Thread origins limited';
+let olderReads = { generation: -1, byStream: new Map<string, { at: number; origin: boolean }[]>() };
+function recentOlderReads(streamId: string) {
+  if (olderReads.generation !== currentSocketGeneration) olderReads = { generation: currentSocketGeneration, byStream: new Map() };
+  const now = Date.now();
+  const recent = (olderReads.byStream.get(streamId) ?? []).filter(read => read.at > now - OLDER_READ_WINDOW_MS);
+  olderReads.byStream.set(streamId, recent);
+  return recent;
+}
+function noteOlderRead(payload: Record<string, unknown>, requestPrefix: string) {
+  if (payload.type !== 'request_stream_events' || typeof payload.before_daemon_seq !== 'number') return;
+  recentOlderReads(String(payload.stream_id)).push({ at: Date.now(), origin: requestPrefix === ORIGIN_REFRESH });
+}
+// The one test for an answer the limit emptied: the service's own field first, and for a service without it,
+// no rows while the phone's count is at the limit (an origin read: no rows and incomplete for a window that holds rows).
+function olderAnswerLimited(streamId: string, message: Record<string, unknown>, rows: number, origin: boolean) {
+  if (message.history_limited === true) return true;
+  if (rows > 0) return false;
+  return origin ? message.complete === false : recentOlderReads(streamId).length >= OLDER_READS_PER_MINUTE;
+}
 let assistantInventory: PentacleSessionSummary | undefined;
 // After a plain socket close the accepted colours stay on screen for the
 // identity they were proven for, until the next connection's first inventory.
@@ -6288,12 +6321,14 @@ let heldOriginIdentity: OriginIdentity | undefined;
 let assistantHomeIdentityEpoch = 0;
 let originEpoch = 0, originOrder = 0;
 let originRefreshAgain = false;
-type OriginWindow = { first: number; before: number };
+type OriginWindow = { first: number; before: number; tries?: number };
 // Windows still to prove (the newest runs first, one read at a time), the one being read, and those whose
 // read ended without a complete answer while connected: they lose their colours once, when the queue is empty.
 let originQueue: OriginWindow[] = [];
 let originInFlight: OriginWindow | undefined;
 let originUnconfirmed: OriginWindow[] = [];
+let originWait: ReturnType<typeof setTimeout> | undefined;
+let originHoldUntil = 0;
 const originRead = (): OriginRead => ({epoch:originEpoch, order:++originOrder});
 
 function withoutThreadOrigin(event: PentacleEvent) {
@@ -6315,6 +6350,9 @@ function fenceAssistantOrigins() {
   originQueue = [];
   originInFlight = undefined;
   originUnconfirmed = [];
+  originHoldUntil = 0;
+  if (originWait) clearTimeout(originWait);
+  originWait = undefined;
   for (const [id, pending] of pendingRequests)
     if (pending.requestPrefix === ORIGIN_REFRESH) settlePendingRequest(id)?.resolve(undefined);
 }
@@ -6416,7 +6454,11 @@ function originWindows(id: string, lo = -Infinity, hi = Infinity): OriginWindow[
 }
 
 function queueOriginWindows(windows: OriginWindow[]) {
-  for (const w of windows) if (!originQueue.some(q => q.first === w.first && q.before === w.before)) originQueue.push(w);
+  for (const w of windows) {
+    const queued = originQueue.find(q => q.first === w.first && q.before === w.before);
+    if (!queued) originQueue.push(w);
+    else queued.tries = Math.max(queued.tries ?? 0, w.tries ?? 0);
+  }
 }
 
 // Re-proves loaded windows, newest first, one read at a time. 'all' restarts a sweep of every loaded window,
@@ -6443,6 +6485,18 @@ function readNextOriginWindow() {
   originInFlight = undefined;
   if (!assistantInventory || !voiceTransportSnapshot().ready) return;
   if (!originQueue.length) { clearUnconfirmedOrigins(); return; }
+  if (originWait) return;
+  // No room in this minute: the rest of the sweep waits, colours unchanged.
+  const id = assistantInventory.stream_id, now = Date.now();
+  const recent = recentOlderReads(id), mine = recent.filter(read => read.origin);
+  const free = Math.max(originHoldUntil,
+    mine.length >= ORIGIN_OLDER_READS_PER_MINUTE ? mine[mine.length - ORIGIN_OLDER_READS_PER_MINUTE].at + OLDER_READ_WINDOW_MS : 0,
+    recent.length >= OLDER_READS_PER_MINUTE ? recent[recent.length - OLDER_READS_PER_MINUTE].at + OLDER_READ_WINDOW_MS : 0);
+  if (free > now) {
+    const epoch = originEpoch;
+    originWait = setTimeout(() => { originWait = undefined; if (epoch === originEpoch) readNextOriginWindow(); }, free - now);
+    return;
+  }
   originQueue.sort((x, y) => y.before - x.before);
   const window = originInFlight = originQueue.shift()!;
   const epoch = originEpoch;
@@ -6454,8 +6508,13 @@ function readNextOriginWindow() {
     pending.assistantOrigins = originRead();
     pending.streamEventsBefore = window.before;
     pending.streamEventsFirst = window.first;
-  }}).catch(() => {
-    if (epoch === originEpoch && assistantInventory && voiceTransportSnapshot().ready) originUnconfirmed.push(window);
+  }}).catch(error => {
+    if (epoch !== originEpoch || !assistantInventory || !voiceTransportSnapshot().ready) return;
+    // The limit emptied the answer: not a failed proof. The window waits for a later minute, a fixed number of times.
+    if (error instanceof Error && error.message === ORIGIN_LIMITED && (window.tries ?? 0) + 1 < ORIGIN_LIMITED_TRIES) {
+      originHoldUntil = Date.now() + OLDER_READ_WINDOW_MS;
+      queueOriginWindows([{ ...window, tries: (window.tries ?? 0) + 1 }]);
+    } else originUnconfirmed.push(window);
   }).finally(() => {
     // A close or a retirement fenced this read and emptied the queue; a trigger asked for the next one.
     if (!originRefreshAgain && epoch !== originEpoch) return;
@@ -6743,6 +6802,8 @@ export async function requestStreamEvents(
     return Promise.reject(new Error('harness forced request_stream_events failure'));
   }
   const payload = buildStreamEventsRequestPayload(trimmed, limit, purpose);
+  // At the service's limit an older page would come back empty: it waits for the minute and paging stays open.
+  if (typeof payload.before_daemon_seq === 'number' && recentOlderReads(trimmed).length >= OLDER_READS_PER_MINUTE) return [];
   const inFlightKey = streamEventsInFlightKey(trimmed, purpose);
   const promise = sendCommand<PentacleEvent[]>(payload, 'request_stream_events', {
     onDispatched: (requestId, generation) => {

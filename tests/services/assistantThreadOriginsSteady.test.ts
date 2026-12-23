@@ -358,3 +358,127 @@ test('a sweep cut by a close changes nothing', async () => {
   await settle();
   expect(labels()).toEqual([forThread(a), forThread(b)]);
 });
+
+// The service's temporary phone limit (server.py at bef8aebc, 6501 to 6515): six admitted older reads per stream
+// and connection in 60 s; past that an answer has no rows, incomplete for origin reads and complete otherwise,
+// and (from the 2026-12-24 service) history_limited true.
+let admitted: number[] = [];
+const served = new Map<string, number>();
+function serviceReply(request: Frame, events: Frame[], field = false) {
+  if (typeof request.before_daemon_seq === 'number') {
+    const now = Date.now();
+    const recent = admitted.filter(t => t > now - 60_000);
+    if (recent.length >= 6) {
+      const origin = String(request.request_id).startsWith('assistant-origins-');
+      reply(request, [], {complete:!origin, ...(field && {history_limited:true})});
+      return;
+    }
+    admitted = [...recent, now];
+  }
+  reply(request, events);
+}
+// A live service answers the phone's liveness pings, so a long wait does not close the connection.
+async function wait(seconds: number) {
+  for (let t = 0; t < seconds; t += 5) {
+    socket.message({type:'pong'});
+    await jest.advanceTimersByTimeAsync(5000);
+  }
+}
+const originReadsSent = () => reads().filter(r => String(r.request_id).startsWith('assistant-origins-'));
+const windowRows = (request: Frame, seqs: number[], thread: string) =>
+  seqs.filter(seq => seq < request.before_daemon_seq && seq >= request.before_daemon_seq - request.limit).map(seq => user(seq, thread));
+const older = () => stream.selectStreamSlice(stream.getPentacleStreamState(), primary).hasOlderHistoryPage;
+const spread = (count: number) => Array.from({length:count}, (_, i) => 100 + i * 600);
+// Answers every unanswered origin read as the service would, every five seconds; returns when each was sent.
+async function serveOrigins(seqs: number[], seconds: number, thread = b, field = false) {
+  for (let t = 0; t < seconds; t += 5) {
+    for (const read of originReadsSent()) {
+      if (served.has(read.request_id)) continue;
+      served.set(read.request_id, Date.now());
+      serviceReply(read, windowRows(read, seqs, thread), field);
+    }
+    await wait(5);
+    expect(labels().every(Boolean)).toBe(true);
+  }
+  return [...served.values()];
+}
+const busiestMinute = (times: number[]) => Math.max(0, ...times.map(t => times.filter(u => u >= t && u < t + 60_000).length));
+
+test('a sweep over eight loaded windows spends at most three older reads a minute and proves every window without losing a colour', async () => {
+  admitted = []; served.clear();
+  const seqs = spread(8);
+  await fetchPage(seqs.map(seq => user(seq)));
+  changed();
+  const times = await serveOrigins(seqs, 240);
+  expect(busiestMinute(times)).toBeLessThanOrEqual(3);
+  expect(labels()).toEqual(seqs.map(() => forThread(b)));
+});
+
+test("the advisor's case: after a sweep's origin reads the user's own older page still finds rows and paging continues", async () => {
+  admitted = []; served.clear();
+  const seqs = spread(8);
+  await fetchPage(seqs.map(seq => user(seq)));
+  changed();
+  await serveOrigins(seqs, 60);
+  const page = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  const request = reads().filter(r => !String(r.request_id).startsWith('assistant-origins-')).at(-1)!;
+  expect(request.before_daemon_seq).toBe(100);
+  serviceReply(request, Array.from({length:100}, (_, i) => user(i)));
+  expect(await page).toHaveLength(100);
+  expect(older()).toBe(true);
+  expect(labels().every(Boolean)).toBe(true);
+});
+
+test('three changed notices in ten seconds keep every colour and stay within three origin reads a minute', async () => {
+  admitted = []; served.clear();
+  const seqs = spread(3);
+  await fetchPage(seqs.map(seq => user(seq)));
+  for (let n = 0; n < 3; n++) {
+    changed();
+    await serveOrigins(seqs, 5);
+  }
+  const times = await serveOrigins(seqs, 120);
+  expect(busiestMinute(times)).toBeLessThanOrEqual(3);
+  expect(labels()).toEqual(seqs.map(() => forThread(b)));
+});
+
+test('an origin answer marked history_limited is retried later, never taken as proof', async () => {
+  admitted = [Date.now(), Date.now(), Date.now(), Date.now(), Date.now(), Date.now()]; served.clear();
+  await fetchPage([user(10)]);
+  changed();
+  const first = await serveOrigins([10], 5, b, true);
+  expect(first).toHaveLength(1);
+  expect(labels()).toEqual([forThread(a)]);
+  await serveOrigins([10], 120, b, true);
+  expect(labels()).toEqual([forThread(b)]);
+});
+
+test.each([true, false])('an empty limited page (field %s) does not end paging; the next page waits for the minute', async field => {
+  admitted = []; served.clear();
+  await fetchPage([user(5000)]);
+  for (let n = 0; n < 6; n++) {
+    const page = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+    const top = latest().before_daemon_seq;
+    serviceReply(latest(), Array.from({length:100}, (_, i) => user(top - 100 + i)), field);
+    await page;
+  }
+  const sent = reads().length;
+  const seventh = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  if (reads().length > sent) serviceReply(latest(), [], field);
+  await seventh;
+  expect(older()).toBe(true);
+  await wait(70);
+  const eighth = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  const top = latest().before_daemon_seq;
+  serviceReply(latest(), Array.from({length:100}, (_, i) => user(top - 100 + i)), field);
+  expect(await eighth).toHaveLength(100);
+});
+
+test('a short page within the count is the real beginning of history and ends paging', async () => {
+  admitted = []; served.clear();
+  await fetchPage([user(500)]);
+  const page = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  serviceReply(latest(), [user(3), user(4)]);
+  await page;
+  expect(older()).toBe(false);
+});
