@@ -255,3 +255,68 @@ test('a connection change during the walk stops it', async () => {
   for (let i = 0; i < 20; i++) await act(async () => { answerDeep(second, again); jest.advanceTimersByTime(400); });
   expect(olderReads(second)).toHaveLength(0);
 });
+
+// Target State 5: no whole-history download by itself. The front desk is opened on a link 5,000 events back in a
+// 20,000-event history, over a slow link (each answer three seconds late) that the server breaks every 60 seconds,
+// five times. Outside the user's own Load earlier, nothing reads more than the bounded pages.
+test('a slow link that breaks every minute: one newest page per reconnect, three older pages once, never the whole history', async () => {
+  const newest = 20_000;
+  mockParams = { streamId: encodeURIComponent(ASSISTANT_STREAM_ID), homeMessageId: 'row-' + (newest - 5000) };
+  render(<SessionScreen />);
+  act(() => { jest.advanceTimersByTime(0); });
+  const counted: { tail: number; older: number; colour: number; tailBytes: number[]; olderBytes: number }[] = [];
+  for (let cycle = 0; cycle < 5; cycle++) {
+    const socket = latestSocket();
+    await act(async () => { snapshot(socket, linked, workingFrame); socket.message({ type: 'session.inventory', sessions: [linked] }); });
+    const seen = new Map<string, number>(), answered = new Set<string>(), other = new Set<string>();
+    const count = { tail: 0, older: 0, colour: 0, tailBytes: [] as number[], olderBytes: 0 };
+    let pings = 0;
+    for (let second = 0; second < 60; second++) {
+      await act(async () => {
+        for (const read of reads(socket)) {
+          if (!seen.has(read.request_id)) seen.set(read.request_id, Date.now());
+          if (answered.has(read.request_id) || Date.now() - seen.get(read.request_id)! < 3000) continue;
+          answered.add(read.request_id);
+          const top = typeof read.before_daemon_seq === 'number' ? read.before_daemon_seq : newest + 1;
+          const first = Math.max(1, top - (typeof read.limit === 'number' ? read.limit : 50));
+          const frame = { type: 'request_stream_events.ok', stream_id: read.stream_id, request_id: read.request_id,
+            session_generation: 'fixture-generation', events: Array.from({ length: top - first }, (_, i) => row(first + i)) };
+          const bytes = JSON.stringify(frame.events).length;
+          if (String(read.request_id).startsWith('assistant-origins-')) count.colour++;
+          else if (typeof read.before_daemon_seq === 'number') { count.older++; count.olderBytes += bytes; }
+          else { count.tail++; count.tailBytes.push(bytes); }
+          socket.message(frame);
+        }
+        // The live service also answers the phone's pings and its small list requests.
+        const frames = socket.sent.map(raw => JSON.parse(raw));
+        const sentPings = frames.filter(frame => frame.type === 'ping').length;
+        for (; pings < sentPings; pings++) socket.message({ type: 'pong' });
+        for (const frame of frames) {
+          if (other.has(frame.request_id) || (frame.type !== 'prompt.list' && frame.type !== 'asset.list')) continue;
+          other.add(frame.request_id);
+          socket.message(frame.type === 'prompt.list' ? { type: 'prompt.list.ok', request_id: frame.request_id, ok: true, questions: [] }
+            : { type: 'asset.list.ok', request_id: frame.request_id, assets: [] });
+        }
+        jest.advanceTimersByTime(1000);
+      });
+    }
+    counted.push(count);
+    expect(socket.readyState).toBe(MockWebSocket.OPEN);
+    await dropBy('server', socket);
+    for (let i = 0; i < 40 && latestSocket() === socket; i++) await act(async () => { jest.advanceTimersByTime(1000); });
+    expect(latestSocket()).not.toBe(socket);
+  }
+  // The rows of one newest page of 300.
+  const page = JSON.stringify(Array.from({ length: 300 }, (_, i) => row(newest - 299 + i))).length;
+  process.stdout.write(`\nTS5 per connection: ${JSON.stringify(counted.map(c => ({ ...c, tailKB: c.tailBytes.map(b => Math.round(b / 1024)) })))}\n`);
+  // The first connection: the opening reads and the bounded walk for the link, three older pages.
+  expect(counted[0].older).toBeLessThanOrEqual(3);
+  expect(counted[0].tail).toBeLessThanOrEqual(2);
+  // Every reconnect: exactly one newest-window read of one page and no older page.
+  for (const c of counted.slice(1)) {
+    expect(c.tail).toBe(1);
+    expect(c.older).toBe(0);
+    expect(c.colour).toBeLessThanOrEqual(3);
+    expect(c.tailBytes[0]).toBeLessThanOrEqual(page);
+  }
+});
