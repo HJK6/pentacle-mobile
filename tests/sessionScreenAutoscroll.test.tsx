@@ -737,3 +737,156 @@ test('an open gallery outlives its photo scrolling out of the loaded window', as
   expect(lastFlatListProps.data.some((row: {text:string}) => row.text === 'A photo')).toBe(false);
   expect(mockOpenGallery?.openingId).toBe(opened);
 });
+
+// A drag owns the list from its first touch. Each automatic scroll to the bottom checks a gesture
+// flag set synchronously in onScrollBeginDrag, at the moment it fires. Before the first onScroll
+// the at-bottom ref still reads true, which is the window these tests hold open. The cold-start
+// follow-up and the history backfill frame carry the same check but are not reached here: this
+// harness cancels the cold-start frame when the effect re-runs, and never answers the mount fetch.
+// The backfill frame's decision is covered in sessionScreenScroll.test.ts.
+describe('a drag is never pulled back to the bottom', () => {
+  const drag = (phase: 'onScrollBeginDrag' | 'onScrollEndDrag' | 'onMomentumScrollBegin' | 'onMomentumScrollEnd', y = 0) =>
+    lastFlatListProps[phase]?.({ nativeEvent: { contentOffset: { y } } });
+  const grow = () => lastFlatListProps.onContentSizeChange(390, 2000);
+  // An arriving row goes through the planned scroll, which a size change alone never reaches.
+  const append = async (socket: MockWebSocket, seq: number) => {
+    await act(async () => { socket.message({ type: 'chat.event', event: event(seq, `arrives as row ${seq}`) }); });
+    await settle();
+    expect(screen.getByText(`arrives as row ${seq}`)).toBeTruthy();
+  };
+
+  test('a size change during a drag does not scroll, and the drag end decides from its offset', async () => {
+    await mountAtBottom();
+    await act(async () => { drag('onScrollBeginDrag'); });
+    await act(async () => { grow(); });
+    expect(scrolledToBottomCalls()).toHaveLength(0);
+    // No momentum: the drag end alone settles the position.
+    await act(async () => { drag('onScrollEndDrag', SCROLLED_UP_OFFSET); });
+    await act(async () => { grow(); });
+    await settle();
+    expect(scrolledToBottomCalls()).toHaveLength(0);
+    expect(listIsAnchored()).toBe(true);
+    expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+  });
+
+  test('momentum that starts just after the drag ends still holds the list', async () => {
+    await mountAtBottom();
+    await act(async () => { drag('onScrollBeginDrag'); drag('onScrollEndDrag', 1); });
+    await act(async () => { drag('onMomentumScrollBegin', 1); });
+    await act(async () => { grow(); });
+    expect(scrolledToBottomCalls()).toHaveLength(0);
+    // Momentum ending back at the bottom hands the list back to bottom-follow.
+    await act(async () => { drag('onMomentumScrollEnd', 0); });
+    await act(async () => { grow(); });
+    expect(scrolledToBottomCalls()).toHaveLength(1);
+  });
+
+  test('a drag that ends at the bottom without momentum resumes following', async () => {
+    await mountAtBottom();
+    await act(async () => { drag('onScrollBeginDrag'); drag('onScrollEndDrag', 0); });
+    await act(async () => { grow(); });
+    expect(scrolledToBottomCalls()).toHaveLength(1);
+  });
+
+  test('a growth frame queued before the drag does not fire into it', async () => {
+    const socket = await mountAtBottom();
+    await act(async () => {
+      socket.message({ type: 'chat.event', event: event(4, 'arrives as the drag starts', 'USER') });
+    });
+    expect(screen.getByText('arrives as the drag starts')).toBeTruthy();
+    // The frame runs before the drag's state update commits.
+    await act(async () => { drag('onScrollBeginDrag'); jest.advanceTimersByTime(20); });
+    expect(scrolledToBottomCalls()).toHaveLength(0);
+  });
+
+  test('blur releases a drag that never ended', async () => {
+    const socket = await mountAtBottom();
+    await act(async () => { drag('onScrollBeginDrag'); });
+    mockIsFocused = false;
+    socket.rerenderScreen(<SessionScreen />);
+    await settle();
+    mockIsFocused = true;
+    socket.rerenderScreen(<SessionScreen />);
+    await settle();
+    // This harness closes the socket while nothing is focused; the row arrives on the new connection.
+    const next = latestSocket();
+    if (next !== socket) {
+      await act(async () => {
+        next.open();
+        next.message({ type: 'snapshot', sessions: [session()], events: [event(1, 'seed one'), event(2, 'seed two'), event(3, 'seed three')] });
+      });
+      await settle();
+    }
+    mockScrollToOffset.mockClear();
+    await act(async () => { grow(); });
+    expect(scrolledToBottomCalls()).toHaveLength(1);
+    mockScrollToOffset.mockClear();
+    await append(next, 4);
+    expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
+  });
+
+  test('a change of chat releases a drag that never ended', async () => {
+    const socket = await mountAtBottom();
+    await act(async () => { drag('onScrollBeginDrag'); });
+    mockParams = { streamId: encodeURIComponent(STREAM_ID + ':other') };
+    socket.rerenderScreen(<SessionScreen />);
+    await settle();
+    mockParams = { streamId: encodeURIComponent(STREAM_ID) };
+    socket.rerenderScreen(<SessionScreen />);
+    await settle();
+    mockScrollToOffset.mockClear();
+    await act(async () => { grow(); });
+    expect(scrolledToBottomCalls()).toHaveLength(1);
+    mockScrollToOffset.mockClear();
+    await append(socket, 4);
+    expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
+  });
+
+  // Only the listeners this screen adds from now on; the stream's own was added when it loaded.
+  const listenAppState = () => {
+    const { AppState } = require('react-native');
+    const before = AppState.addEventListener.mock.calls.length;
+    return (next: string) => AppState.addEventListener.mock.calls.slice(before)
+      .forEach(([name, listener]: [string, (state: string) => void]) => { if (name === 'change') listener(next); });
+  };
+
+  test('the app going to the background releases a drag that never ended', async () => {
+    const appState = listenAppState();
+    const socket = await mountAtBottom();
+    await act(async () => { drag('onScrollBeginDrag'); });
+    await act(async () => { appState('background'); });
+    await act(async () => { appState('active'); });
+    await settle();
+    mockScrollToOffset.mockClear();
+    await append(socket, 4);
+    expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
+  });
+
+  test('an overlay that makes the app inactive during a drag does not release it', async () => {
+    const appState = listenAppState();
+    const socket = await mountAtBottom();
+    await act(async () => { drag('onScrollBeginDrag'); });
+    await act(async () => { appState('inactive'); });
+    await act(async () => { appState('active'); });
+    mockScrollToOffset.mockClear();
+    // The same drag goes on; a row arrives before it reports its final offset.
+    await append(socket, 4);
+    expect(scrolledToBottomCalls()).toHaveLength(0);
+  });
+
+  test('the jump button still scrolls during a drag and resumes following', async () => {
+    const socket = await mountAtBottom();
+    await act(async () => {
+      drag('onScrollBeginDrag');
+      lastFlatListProps.onScroll({ nativeEvent: { contentOffset: { y: SCROLLED_UP_OFFSET } } });
+    });
+    mockScrollToOffset.mockClear();
+    await act(async () => { fireEvent.press(screen.getByTestId('new-messages-pill')); });
+    expect(scrolledToBottomCalls()).toHaveLength(1);
+    await act(async () => { grow(); });
+    expect(scrolledToBottomCalls()).toHaveLength(2);
+    mockScrollToOffset.mockClear();
+    await append(socket, 4);
+    expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
+  });
+});

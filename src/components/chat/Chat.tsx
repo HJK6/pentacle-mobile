@@ -167,7 +167,7 @@ import PhoneAlarms from '../../../src/components/PhoneAlarms';
 import { readMarkdownFence, splitFencedText, localizeUtcInText, parseMarkdown, parseInline, type MdInline, type MdBlock } from 'pentacle-chat-core';
 import { stripClaudeExpandHint } from 'pentacle-chat-core';
 import { MISSING_SESSION_REDIRECT_MS, shouldArmRedirectTimer } from '../../../src/services/sessionScreenRedirect';
-import { autoscrollTelemetryReason, planScroll } from '../../../src/services/sessionScreenScroll';
+import { autoscrollTelemetryReason, followingBottom, planScroll, queueBottomScroll } from '../../../src/services/sessionScreenScroll';
 import { INITIAL_CHAT_FETCH_LIMIT } from '../../../src/services/chatLoadTuning';
 import { selectChatOpenLoadState, shouldPromoteChatOpenTranscript, shouldSelectChatOpenTranscript } from '../../../src/services/chatOpenLoadState';
 import { acknowledgeChatRowNavigationIntent } from '../../../src/services/chatOpenNavigationIntent';
@@ -1162,7 +1162,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const actions = usePentacleStreamActions();
   const {history} = props;
   const { scroll, copyFromChat, copiedTargetId, viewerGallery, isDragging, setIsDragging, timeZone } = history;
-  const { isAtBottomRef, setAtBottom, transcriptRef, jumpToLatest } = scroll;
+  const { isAtBottomRef, gestureRef, setAtBottom, transcriptRef, jumpToLatest } = scroll;
   const [menuVisible, setMenuVisible] = useState(false);
   const [reportsVisible, setReportsVisible] = useState(false);
   const [statusOverlayOpen, setStatusOverlayOpen] = useState(false);
@@ -2910,7 +2910,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
 	      transcript_count: transcriptData.length,
 	    });
 	    if (isAtBottomRef.current) {
-	      requestAnimationFrame(() => {
+	      queueBottomScroll(isAtBottomRef, gestureRef, () => {
 	        transcriptRef.current?.scrollToOffset({ offset: 0, animated: false });
 	        logHarnessUiTrace('transcript_history_bottom_aligned', {
 	          stream_id: streamId,
@@ -4832,15 +4832,32 @@ export function useChatScroll() {
   // effect reads this ref (kept in sync via setAtBottom) for its keep-position
   // decision, while the state still drives rendering (the scroll-to-bottom pill).
   const isAtBottomRef = useRef(true);
+  // True from a drag's first touch to the end of its momentum. Every automatic scroll to the
+  // bottom checks it when it fires, because isAtBottomRef still reads true until the first onScroll.
+  // isDragging is its rendered copy and trails it by a commit.
+  const gestureRef = useRef(false);
+  const [isDragging, setIsDragging] = useState(false);
   const setAtBottom = useCallback((value: boolean) => {
     isAtBottomRef.current = value;
     setIsAtBottom(value);
   }, []);
+  // The one place a gesture ends, whether or not the list sent its end.
+  const resetGesture = useCallback(() => {
+    gestureRef.current = false;
+    setIsDragging(false);
+  }, []);
   const jumpToLatest = useCallback(() => {
+    resetGesture();
     setAtBottom(true);
     transcriptRef.current?.scrollToOffset({ offset: 0, animated: true });
-  }, [setAtBottom]);
-  return { isAtBottom, isAtBottomRef, setAtBottom, transcriptRef, jumpToLatest };
+  }, [resetGesture, setAtBottom]);
+  // A list in the background never sends the end of a gesture it was in. Inactive is not enough: a system
+  // overlay makes the app inactive while the drag goes on, and one that takes the pan ends it natively.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (next) => { if (next === 'background') resetGesture(); });
+    return () => subscription.remove();
+  }, [resetGesture]);
+  return { isAtBottom, isAtBottomRef, gestureRef, isDragging, setIsDragging, resetGesture, setAtBottom, transcriptRef, jumpToLatest };
 }
 
 const inputKey = threadInputRowId;
@@ -5110,9 +5127,8 @@ type ReadRows = { ids: Set<string>; at: number };
 const rowIdentities = (row: ThreadRow) => [row.id, receiptKey(row) ?? row.id];
 
 function useChatHistory(streamId: string) {
-  const [isDragging, setIsDragging] = useState(false);
   const scroll = useChatScroll();
-  const { setAtBottom } = scroll;
+  const { setAtBottom, isDragging, setIsDragging, resetGesture } = scroll;
   const [unreadCount, setUnreadCount] = useState(0);
   const [copiedTargetId, setCopiedTargetId] = useState<string | null>(null);
   const [viewerGallery, setViewerGallery] = useState<ImageGallery | null>(null);
@@ -5131,13 +5147,14 @@ function useChatHistory(streamId: string) {
   useLayoutEffect(() => {
     setViewerGallery(null);
     setCopiedTargetId(null);
+    resetGesture();
     setAtBottom(true);
     setUnreadCount(0);
     lastSeenKeyRef.current = null;
     readRowsRef.current = null;
     hasInitializedLastSeenRef.current = false;
     previousLengthRef.current = 0;
-  }, [streamId, scope, setAtBottom]);
+  }, [streamId, scope, setAtBottom, resetGesture]);
   const copyFromChat = useCallback(async ({ targetId, copyKind, text }: CopyRequestInput) => {
     await handleChatCopy({
       streamId,
@@ -5188,9 +5205,18 @@ function ChatViewport({
     unreadCount, setUnreadCount, lastSeenKeyRef, readRowsRef, previousLengthRef, hasInitializedLastSeenRef } = history;
   const { actions, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
     retryFromChat, discardFromChat, directChildForTranscript, openChild, onTranscriptViewableItemsChanged } = native ?? {};
-  const { isAtBottom, isAtBottomRef, setAtBottom, transcriptRef } = scroll;
+  const { isAtBottom, isAtBottomRef, gestureRef, resetGesture, setAtBottom, transcriptRef } = scroll;
   const router = useRouter();
   const isFocused = useIsFocused();
+  const placeholderShown = !inspecting && !!renderPlaceholder && !(cards && emptyStateVisible);
+  // A blurred, unmounted or replaced list never sends the end of a gesture it was in.
+  useEffect(() => () => resetGesture(), [isFocused, placeholderShown, resetGesture]);
+  const endGesture = (event: { nativeEvent?: { contentOffset?: { y: number } } }) => {
+    // An end without an offset keeps the position the last scroll reported.
+    const y = event.nativeEvent?.contentOffset?.y;
+    if (typeof y === 'number') setAtBottom(y <= NEAR_BOTTOM_OFFSET);
+    resetGesture(); onDrag?.(false);
+  };
   const sourceAdapter = useThreadSourceNavigation(sourceNavigation, sourceRows, transcriptData, transcriptRef, setAtBottom, link => {
     const page = threadDeck?.entries.find(entry => entry.thread && sameThreadQuestion(link, entry.thread));
     if (!threadDeck || !page) return false;
@@ -5259,7 +5285,7 @@ function ChatViewport({
   useEffect(() => {
     if (!isFocused || !ready || loadingEarlier) return;
     const inputs = {hasInitialized: hasInitializedLastSeenRef.current, isAtBottom: isAtBottomRef.current,
-      isDragging, transcriptLength: transcriptData.length, previousLength: previousLengthRef.current};
+      isDragging: gestureRef.current, transcriptLength: transcriptData.length, previousLength: previousLengthRef.current};
     const scrollPlan = planScroll(inputs);
     logTelemetry(TELEMETRY_EVENTS.CHAT_AUTOSCROLL_DECISION, {
       stream_id: streamId, enabled: scrollPlan.kind !== 'none', reason: autoscrollTelemetryReason(inputs, scrollPlan),
@@ -5274,12 +5300,12 @@ function ChatViewport({
 
       let chaser: ReturnType<typeof setTimeout> | undefined;
       const frame = requestAnimationFrame(() => {
-        if (!isAtBottomRef.current) return;
+        if (!followingBottom(isAtBottomRef, gestureRef)) return;
         const animated = scrollPlan.kind === 'growth';
         transcriptRef.current?.scrollToOffset({ offset: 0, animated });
         if (scrollPlan.kind === 'cold-start') {
           chaser = setTimeout(() => {
-            if (isAtBottomRef.current) transcriptRef.current?.scrollToOffset({ offset: 0, animated: true });
+            if (followingBottom(isAtBottomRef, gestureRef)) transcriptRef.current?.scrollToOffset({ offset: 0, animated: true });
           }, 120);
         }
       });
@@ -5395,9 +5421,9 @@ function ChatViewport({
     <View style={styles.screenContent} onTouchStart={stopReturn} testID={inspecting ? 'thread-status-source-reader' : undefined}>
       <ImageViewerModal gallery={viewerGallery} onClose={() => setViewerGallery(null)} />
       <View style={styles.sessionBody}>
-        {!inspecting && renderPlaceholder && !(cards && emptyStateVisible) ? (
+        {placeholderShown ? (
           <View style={[styles.transcript, {marginBottom: composerHeight + keyboardHeight}]}>
-            {renderPlaceholder()}
+            {renderPlaceholder!()}
             {threadDeck && cards}
           </View>
         ) : (
@@ -5464,12 +5490,13 @@ function ChatViewport({
                     else { position.offset = visibleOffset; confirmReturn(); }
                   });
                 } else restoreOffset();
-              } else if (isAtBottomRef.current && !loadingEarlier) {
+              } else if (followingBottom(isAtBottomRef, gestureRef) && !loadingEarlier) {
                 transcriptRef.current?.scrollToOffset({ offset: 0, animated: false });
               }
             }}
             onTouchStart={() => { stopReturn(); onTouch?.(); }}
             onScrollBeginDrag={() => {
+              gestureRef.current = true;
               stopReturn();
               setIsDragging(true); onDrag?.(true);
               dismissComposer();
@@ -5494,8 +5521,9 @@ function ChatViewport({
             viewabilityConfig={viewabilityConfig}
             viewabilityConfigCallbackPairs={viewabilityConfigCallbackPairs}
             scrollEventThrottle={32}
-            onScrollEndDrag={() => { setIsDragging(false); onDrag?.(false); }}
-            onMomentumScrollEnd={() => { setIsDragging(false); onDrag?.(false); }}
+            onScrollEndDrag={endGesture}
+            onMomentumScrollBegin={() => { gestureRef.current = true; }}
+            onMomentumScrollEnd={endGesture}
             maxToRenderPerBatch={TRANSCRIPT_RENDER_BATCH_ROWS}
             initialNumToRender={INITIAL_RENDERED_TRANSCRIPT_ROWS}
             windowSize={3}
