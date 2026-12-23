@@ -496,6 +496,7 @@ test.each(['objective', 'decision', 'old-server mismatch'])('unloaded %s source 
   expect(screen.queryByText('Adjacent unrelated text')).toBeNull();
   if (!mismatch) {
     expect(screen.getByTestId('thread-status-source-reader')).toBeTruthy();
+    expect(screen.queryByTestId('new-messages-pill')).toBeNull();
     expect(screen.getByTestId('transcript-list')).toBe(transcript);
   }
   const calls = mockRead.mock.calls.filter(([request]) => request.anchor_key);

@@ -452,6 +452,7 @@ test.each([false, true])('covered registered thread releases its chat voice surf
   fireEvent.press(await screen.findByLabelText('Objective source'));
   expect(await screen.findByText(row.text)).toBeTruthy();
   expect(screen.getByTestId('thread-status-source-reader')).toBeTruthy();
+  expect(screen.queryByTestId('new-messages-pill')).toBeNull();
   expect(screen.getByTestId('transcript-list')).toBe(transcript);
   expect(screen.queryByTestId('composer-input')).toBeNull();
   expect(activeChat()).toBe(false);

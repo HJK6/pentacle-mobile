@@ -5090,7 +5090,9 @@ function ChatViewport({
       onOpenDirectChildThread={openChild}
     />
 	  ), [openImageViewer, openDesign, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.highlighted, readOnly]);
-  const renderTranscriptFooter = useCallback(() => (
+  // A callback used as a component type remounts the active paging button
+  // whenever its props change. Keep the element mounted through refreshes.
+  const transcriptFooter = useMemo(() => (
     <>
       {emptyStateVisible ? (
         <View style={styles.emptyWrap}>
@@ -5220,7 +5222,7 @@ function ChatViewport({
               if (onExactIndexFailure?.()) return;
               transcriptRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
             }}
-            ListFooterComponent={inspecting ? null : renderTranscriptFooter}
+            ListFooterComponent={inspecting ? null : transcriptFooter}
             ListHeaderComponent={inspecting ? null : cards ? <>{bottomContent}{cards}</> : bottomContent}
             inverted
             keyboardShouldPersistTaps="always"
@@ -5275,7 +5277,7 @@ function ChatViewport({
           </TranscriptSelectionHost>
         )}
         {streamId && <CopyConfirmationToast streamId={streamId} targetId={copiedTargetId} />}
-        {!isAtBottom ? (
+        {!inspecting && !isAtBottom ? (
           // One-tap scroll-to-bottom shown whenever the user has scrolled up.
           // When new messages have arrived while scrolled up, it also shows a
           // minimal unread count; otherwise it is just the jump-to-latest arrow.
