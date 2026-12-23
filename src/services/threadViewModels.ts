@@ -1,3 +1,4 @@
+import { Tokens } from '../../constants/Colors';
 import { orderThreadsByRecent, resolveThreadLane, type ThreadOverview } from './threadLedger';
 import { blendLaneColor, laneHue, type LaneInventory } from './threadLaneColors';
 import type { ThreadView } from '../components/threads/ThreadBrowser';
@@ -53,7 +54,7 @@ export function threadLaneLabel(overview: Pick<ThreadOverview, 'filing'>, invent
 /** Keep row backgrounds neutral. Light-theme marks need a darker fill for their white glyphs. */
 export function threadLaneDecoration(filing: ThreadOverview['filing'], inventory: LaneInventory, current: boolean, neutral: string): ThreadDecoration {
   const hue = laneHue(filing, inventory, current);
-  return { color: hue ?? neutral, lightColor: hue ? blendLaneColor('#000000', hue, 0.42) : neutral };
+  return { color: hue ?? neutral, lightColor: hue ? blendLaneColor(Tokens.palette.shadow, hue, 0.42) : neutral };
 }
 
 /** View decoration is supplied by the existing design; no thread or stream ID is displayed as a lane. */
