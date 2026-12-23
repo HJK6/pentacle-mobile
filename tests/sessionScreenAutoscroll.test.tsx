@@ -240,7 +240,7 @@ async function focusComposerAndOpenKeyboard(height = 300) {
   await settle();
 }
 
-async function mountAtBottom() {
+async function mountAtBottom(events = [event(1, 'seed one'), event(2, 'seed two'), event(3, 'seed three')]) {
   const rendered = render(<SessionScreen />);
   act(() => {
     jest.advanceTimersByTime(0);
@@ -251,11 +251,7 @@ async function mountAtBottom() {
     socket.message({
       type: 'snapshot',
       sessions: [session()],
-      events: [
-        event(1, 'seed one'),
-        event(2, 'seed two'),
-        event(3, 'seed three'),
-      ],
+      events,
     });
   });
   await settle();
@@ -603,6 +599,121 @@ test.each(['user', 'burst'])('counts arrivals when reading above the latest agen
   expect(lastFlatListProps.data[0].text).toBe('Arrival ' + (3 + count));
   expect(screen.getByTestId('new-messages-pill').props.accessibilityLabel)
     .toBe('Scroll to ' + count + ' new message' + (count === 1 ? '' : 's'));
+});
+
+describe('count of new messages while the read rows change', () => {
+  const at = (seconds: number) => Date.parse('2026-07-23T12:00:00.000Z') + seconds * 1000;
+  const take = (id: string, seconds: number, optimisticId?: string) => ({
+    recordingId: id, streamId: STREAM_ID, createdAt: at(seconds), durationS: 2, state: 'waiting',
+    manifest: optimisticId ? { dispatchIntent: { optimisticId } } : {},
+  });
+  const { voiceDelivery } = require('../src/services/voiceDelivery');
+  const original = voiceDelivery.snapshot();
+  let state: any;
+  let notify: Set<() => void>;
+  const setTakes = (...takes: any[]) => act(async () => {
+    state = { ...original, takes };
+    notify.forEach(listener => listener());
+  });
+  const send = (socket: MockWebSocket, ...events: PentacleEvent[]) => act(async () => {
+    for (const item of events) socket.message({ type: 'chat.event', event: item });
+  });
+  const pill = () => screen.getByTestId('new-messages-pill').props.accessibilityLabel;
+  const ids = () => lastFlatListProps.data.map((row: { id: string }) => row.id);
+  const echo = (seq: number, optimistic_id: string) => ({ ...event(seq, 'Spoken words', 'USER'), optimistic_id }) as PentacleEvent;
+
+  beforeEach(() => {
+    notify = new Set();
+    state = { ...original, takes: [] };
+    jest.spyOn(voiceDelivery, 'snapshot').mockImplementation(() => state);
+    jest.spyOn(voiceDelivery, 'subscribe').mockImplementation(((listener: () => void) => {
+      notify.add(listener);
+      return () => { notify.delete(listener); };
+    }) as any);
+  });
+  afterEach(() => { jest.restoreAllMocks(); });
+
+  test.each([false, true])('a read recording replaced by its confirmed copy stays read (arrival %s)', async arrival => {
+    const socket = await mountAtBottom();
+    await setTakes(take('recording', 4, 'spoken'));
+    await settle();
+    expect(ids()).toEqual(['voice:recording', '3', '2', '1']);
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await act(async () => {
+      socket.message({ type: 'chat.event', event: echo(5, 'spoken') });
+      if (arrival) socket.message({ type: 'chat.event', event: event(6, 'Arrival') });
+    });
+    await settle();
+    await setTakes();
+    await settle();
+    expect(ids()).toEqual([...(arrival ? ['6'] : []), 'spoken', '3', '2', '1']);
+    expect(pill()).toBe(arrival ? 'Scroll to 1 new message' : 'Scroll to latest messages');
+  });
+
+  test.each(['new', 'same'])('a read input confirmed above an unread reply does not hide the reply (%s row ID)', async id => {
+    const socket = await mountAtBottom();
+    if (id === 'same') {
+      jest.setSystemTime(at(4));
+      fireEvent.changeText(screen.getByTestId('composer-input'), 'Typed words');
+      await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
+    } else await setTakes(take('recording', 4, 'spoken'));
+    await settle();
+    const pending = ids()[0], request = id === 'same' ? pending : 'spoken';
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await send(socket, event(5, 'Unread reply'));
+    await settle();
+    expect(ids().slice(0, 3)).toEqual(['5', pending, '3']);
+    expect(pill()).toBe('Scroll to 1 new message');
+    await send(socket, { ...echo(6, request), text: id === 'same' ? 'Typed words' : 'Spoken words' });
+    await setTakes();
+    await settle();
+    expect(ids().slice(0, 3)).toEqual([request, '5', '3']);
+    expect(pill()).toBe('Scroll to 1 new message');
+    await send(socket, event(7, 'Second unread reply'));
+    await settle();
+    expect(pill()).toBe('Scroll to 2 new messages');
+  });
+
+  test('a read input confirmed above an unread reply keeps it counted with no other read row', async () => {
+    await setTakes(take('recording', 4, 'spoken'));
+    const socket = await mountAtBottom([]);
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await send(socket, event(5, 'Unread reply'), echo(6, 'spoken'));
+    await setTakes();
+    await settle();
+    expect(ids()).toEqual(['spoken', '5']);
+    expect(pill()).toBe('Scroll to 1 new message');
+  });
+
+  test('a removed newest read row leaves the rows below it read', async () => {
+    const socket = await mountAtBottom();
+    await setTakes(take('recording', 4));
+    await settle();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await setTakes();
+    await settle();
+    expect(ids()).toEqual(['3', '2', '1']);
+    expect(pill()).toBe('Scroll to latest messages');
+    await send(socket, event(6, 'Arrival'));
+    await settle();
+    expect(pill()).toBe('Scroll to 1 new message');
+  });
+
+  test('only later rows count once every read row is gone', async () => {
+    await setTakes(take('first', 10), take('second', 11));
+    const socket = await mountAtBottom([]);
+    await settle();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await setTakes();
+    await send(socket, event(5, 'Earlier reply'));
+    await settle();
+    expect(ids()).toEqual(['5']);
+    expect(pill()).toBe('Scroll to latest messages');
+    await send(socket, event(12, 'Later reply'));
+    await settle();
+    expect(ids()).toEqual(['12', '5']);
+    expect(pill()).toBe('Scroll to 1 new message');
+  });
 });
 
 let mockOpenGallery: {openingId: string} | null;

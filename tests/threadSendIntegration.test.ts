@@ -10,6 +10,8 @@ jest.mock('../src/services/outboxStore', () => ({
     beginThreadDispatch: async () => { mockIntent = { ...mockIntent, transportStarted: true }; return mockIntent; },
     clearThreadDraftIfRevision: async () => true,
     recordThreadRefusal: async (_id: string, _thread: string, refusalCode: string) => { mockIntent = { ...mockIntent, refusalCode }; return mockIntent; },
+    hasCancelledClaim: () => false,
+    cancelThreadClaim: async () => { mockIntent = { ...mockIntent, transportStarted: false }; },
     recordThreadDelivery: async (_id: string, _thread: string, state: string, dispatchId: string | null) => { if (state !== 'unknown') mockIntent = { ...mockIntent, state, dispatchId }; return mockIntent; },
   },
 }));

@@ -17,7 +17,7 @@ import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
 import { selectSessionDetail, decodeThreadTimelineKey, QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart, type ThreadTimelineKey } from 'pentacle-chat-core';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
 import { useChatTimeZone } from '../../../src/services/chatTimeZone';
-import { useComposerDraft, draftRevision, restoreDraft } from '../../../src/services/composerDrafts';
+import { useComposerDraft, draftRevision, restoreDraft, submitDraft, settleDraft } from '../../../src/services/composerDrafts';
 import { consumeStagedAttachments, stagingGeneration, useStagedAttachments } from '../../../src/services/composerAttachments';
 import { getPentacleStreamState, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
 import { presentEarlierLocalMessages } from '../../../src/services/coldOutboxPresentation';
@@ -3012,13 +3012,15 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   })), [threadBinding, address.target]);
   const replyStreamId = registration?.streamId ?? streamId;
 
-  const handleComposerSend = useCallback(async (
+  const sendComposerText = useCallback(async (
     text: string,
-    optimisticAttachments?: ChatAttachment[],
-    thumbs?: RenderAttachment[],
-    upload?: StagedUpload,
-    onAdmitted?: () => void,
-    current?: () => boolean,
+    optimisticAttachments: ChatAttachment[] | undefined,
+    thumbs: RenderAttachment[] | undefined,
+    upload: StagedUpload | undefined,
+    onAdmitted: (() => void) | undefined,
+    current: (() => boolean) | undefined,
+    submitted: string | undefined,
+    owner: {settle: boolean},
   ) => {
     if (address.target && (!registration || !address.current())) throw new Error('Choose the thread again.');
     if (registration) {
@@ -3103,8 +3105,12 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     if (!address.target) isWorkingRef.current = true;
     const trace = {stream_id: streamId, optimistic_id: optimisticId, attachment_count: optimisticRowAttachments?.length ?? 0};
     logHarnessUiTrace(queued ? 'send_optimistic_queued' : 'send_optimistic_inserted', trace);
-    if (registration) pentacleStreamRuntime.onRegisteredAdmission(optimisticId, afterSend);
-    else afterSend();
+    if (registration) pentacleStreamRuntime.onRegisteredAdmission(optimisticId, afterSend, submitted);
+    else {
+      if (submitted) pentacleStreamRuntime.onTextAdmission(optimisticId, submitted);
+      afterSend();
+    }
+    owner.settle = false;
     const wireAttachments = upload ? await settleUpload(optimisticId) : optimisticAttachments;
     if (queued && !registration) {
       actions.dispatchQueuedSendsByOptimisticId(streamId, optimisticId);
@@ -3147,6 +3153,22 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       markFailedAndThrow(optimisticId, error);
     }
   }, [actions, isFocused, jumpToLatest, session, replyStreamId, registration, address]);
+
+  const handleComposerSend = useCallback(async (
+    text: string,
+    optimisticAttachments?: ChatAttachment[],
+    thumbs?: RenderAttachment[],
+    upload?: StagedUpload,
+    onAdmitted?: () => void,
+    current?: () => boolean,
+    submitted?: string,
+  ) => {
+    // Until a row takes the submitted words, this send returns them when it ends.
+    // A row keeps them through Retry; they come back only on a cold start.
+    const owner = {settle: !!submitted};
+    try { await sendComposerText(text, optimisticAttachments, thumbs, upload, onAdmitted, current, submitted, owner); }
+    finally { if (owner.settle && submitted) settleDraft(submitted); }
+  }, [sendComposerText]);
 
   const handleHarnessSend = useCallback(async (request: HarnessSendRequest) => {
     const text = typeof request === 'string' ? request : request.text ?? '';
@@ -5078,6 +5100,11 @@ type ChatSurfaceProps = HistoryProps & {
   onLatest?: () => void;
 };
 
+// The rows loaded when the reader was last at the bottom. A confirmed copy can
+// carry a new row ID, so an input is also known by its request.
+type ReadRows = { ids: Set<string>; at: number };
+const rowIdentities = (row: ThreadRow) => [row.id, receiptKey(row) ?? row.id];
+
 function useChatHistory(streamId: string) {
   const [isDragging, setIsDragging] = useState(false);
   const scroll = useChatScroll();
@@ -5086,7 +5113,8 @@ function useChatHistory(streamId: string) {
   const [copiedTargetId, setCopiedTargetId] = useState<string | null>(null);
   const [viewerGallery, setViewerGallery] = useState<ImageGallery | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastSeenIdRef = useRef<string | ThreadTimelineKey | null>(null);
+  const lastSeenKeyRef = useRef<ThreadTimelineKey | null>(null);
+  const readRowsRef = useRef<ReadRows | null>(null);
   const hasInitializedLastSeenRef = useRef(false);
   const previousLengthRef = useRef(0);
   const timeZone = useChatTimeZone();
@@ -5101,7 +5129,8 @@ function useChatHistory(streamId: string) {
     setCopiedTargetId(null);
     setAtBottom(true);
     setUnreadCount(0);
-    lastSeenIdRef.current = null;
+    lastSeenKeyRef.current = null;
+    readRowsRef.current = null;
     hasInitializedLastSeenRef.current = false;
     previousLengthRef.current = 0;
   }, [streamId, scope, setAtBottom]);
@@ -5127,7 +5156,7 @@ function useChatHistory(streamId: string) {
   }, []);
 
   return { scroll, linkReturn, timeZone, viewerGallery, setViewerGallery, copyFromChat, copiedTargetId, isDragging, setIsDragging,
-    unreadCount, setUnreadCount, lastSeenIdRef, previousLengthRef, hasInitializedLastSeenRef };
+    unreadCount, setUnreadCount, lastSeenKeyRef, readRowsRef, previousLengthRef, hasInitializedLastSeenRef };
 }
 
 function ChatViewport({
@@ -5152,7 +5181,7 @@ function ChatViewport({
     </View>
   ) : null;
   const { scroll, timeZone, viewerGallery, setViewerGallery, copyFromChat, copiedTargetId, isDragging, setIsDragging,
-    unreadCount, setUnreadCount, lastSeenIdRef, previousLengthRef, hasInitializedLastSeenRef } = history;
+    unreadCount, setUnreadCount, lastSeenKeyRef, readRowsRef, previousLengthRef, hasInitializedLastSeenRef } = history;
   const { actions, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
     retryFromChat, discardFromChat, directChildForTranscript, openChild, onTranscriptViewableItemsChanged } = native ?? {};
   const { isAtBottom, isAtBottomRef, setAtBottom, transcriptRef } = scroll;
@@ -5262,14 +5291,21 @@ function ChatViewport({
     // cursor, so backfill and local confirmations never increase its count.
     if (!hasInitializedLastSeenRef.current || isAtBottomRef.current) {
       hasInitializedLastSeenRef.current = true;
-      lastSeenIdRef.current = newestEntry ? timelineEntryKey(newestEntry) : transcriptData[0]?.id ?? null;
+      lastSeenKeyRef.current = newestEntry ? timelineEntryKey(newestEntry) : null;
+      readRowsRef.current = !newestEntry && transcriptData.length
+        ? { ids: new Set(transcriptData.flatMap(rowIdentities)), at: Date.parse(transcriptData[0].timestamp ?? '') } : null;
       setUnreadCount(0);
       return schedulePlannedScroll();
     }
-    const boundary = lastSeenIdRef.current;
-    if (typeof boundary === 'string') {
-      const index = transcriptData.findIndex(row => row.id === boundary);
-      if (index !== 0) setUnreadCount(index < 0 ? transcriptData.length : index);
+    const boundary = lastSeenKeyRef.current, read = readRowsRef.current;
+    if (read) {
+      const seen = transcriptData.map(row => rowIdentities(row).some(id => read.ids.has(id)));
+      // Follow a read input through each replacement.
+      transcriptData.forEach((row, index) => { if (seen[index]) rowIdentities(row).forEach(id => read.ids.add(id)); });
+      // Confirmation can move a read input above an unread reply, so only another read row marks the place.
+      const place = transcriptData.findIndex((row, index) => seen[index] && !receiptKey(row));
+      setUnreadCount(transcriptData.filter((row, index) => !seen[index]
+        && (place >= 0 ? index < place : !(Date.parse(row.timestamp ?? '') <= read.at))).length);
     } else if (!native) {
       setUnreadCount(transcriptData.filter(row => row.eventCase === 'assistant-message' &&
         (!boundary || row.ledgerKey && compareTimelineKeys(row.ledgerKey, boundary) < 0)).length);
@@ -5534,7 +5570,7 @@ type RecordDraft = {
   setPreview?: (row?: ThreadMessageView) => void;
 };
 type Send = (text: string, attachments?: ChatAttachment[], thumbs?: RenderAttachment[], upload?: StagedUpload,
-  onAdmitted?: () => void, current?: () => boolean) => Promise<void>;
+  onAdmitted?: () => void, current?: () => boolean, submitted?: string) => Promise<void>;
 const claimedDrafts = new Set<string>();
 
 // The outboxes have different admission boundaries. Stream photos are durable
@@ -5556,11 +5592,13 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
       const key = JSON.stringify([epoch, streamId, revision]);
       if (claimedDrafts.has(key)) throw new Error('A message is already sending. Please wait.');
       claimedDrafts.add(key);
+      // Text keeps its words beside the draft until the outgoing record is durable.
+      const submitted = streamId && send && !assets.length ? submitDraft(streamId, value.trim()) : undefined;
       try {
         await send?.(value.trim(), optimistic, assets.length ? thumbs : undefined, assets.length ? beginStagedUpload(assets) : undefined, () => {
           if (current()) { edit(''); admitted(); }
           if (epoch === stagingGeneration()) consumeStagedAttachments(staging);
-        }, current);
+        }, current, submitted);
       } finally { claimedDrafts.delete(key); }
       return;
     }

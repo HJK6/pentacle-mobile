@@ -153,6 +153,7 @@ test.each(['send', 'resume', 'edited', 'refused'])('native input retirement foll
       threadDraftResumeIds: resume && draft ? { [id]: 'saved' } : {},
       threadIntents: resume ? [{ intent, transportStarted: false, createdAt: 1 }] : [] }),
     setDraft: async (text: string, rev: string) => { draft = text; revision = rev; },
+    submitDraft: () => {}, settleDraft: () => undefined, retryRestores: async () => {},
     consumeResumedDraft: async () => { draft = ''; revision = 'consumed'; return true; },
     coordinator: { send, resumeUnstarted },
   });
@@ -259,6 +260,7 @@ test('a failed transport claim retires a durably consumed detail draft', async (
     isCurrent: () => true, subscribe: () => () => {},
     snapshot: () => ({ threadDrafts: { [id]: draft }, threadDraftRevisions: { [id]: revision }, threadIntents: entry ? [entry] : [] }),
     setDraft: async (text: string, rev: string) => { draft = text; revision = rev; },
+    submitDraft: () => {}, settleDraft: () => undefined, retryRestores: async () => {},
     coordinator: { send: async (intent: any) => {
       entry = {kind: 'thread_intent', intent: {...intent, protocol: 'composite_v2'}, transportStarted: false};
       draft = ''; revision = `cleared-${intent.draftRevision}`;

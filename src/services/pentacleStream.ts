@@ -1940,7 +1940,13 @@ function setState(next: PentacleStreamState, notify = true) {
   if (next.optimisticSends !== state.optimisticSends) {
     for (const row of Object.values(state.optimisticSends ?? {})) {
       const current = next.optimisticSends?.[row.optimistic_id];
-      if (!current) registeredSends.delete(row.optimistic_id);
+      if (!current) {
+        // A discarded row takes its saved words with it. A durable send already dropped them.
+        const submitted = registeredSends.get(row.optimistic_id)?.draftRevision ?? textSubmissions.get(row.optimistic_id);
+        if (submitted) outboxStore.discardSubmitted(submitted);
+        registeredSends.delete(row.optimistic_id);
+        textSubmissions.delete(row.optimistic_id);
+      }
       if ((!current || current.status === 'acked' || current.status === 'echoed') && row.status !== 'returned_to_prompt') {
         const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || e.kind === 'photo') && e.frame.request_id === row.request_id);
         if (saved && (saved.kind === 'text' || saved.kind === 'photo')) void outboxStore.remove(saved.id).catch(() => undefined);
@@ -5833,11 +5839,17 @@ function voiceScopeHashForOutbox(scope: { serverIdentity: string; credentialId: 
   return voiceJsonHash([scope.serverIdentity, scope.credentialId]);
 }
 const registeredSends = new Map<string, { binding: ChatRegistration; scope: number; draftRevision?: string; stored?: () => void }>();
-export function onRegisteredAdmission(id: string, stored: () => void) {
+// The composer revision captured at the tap. Photos still take the saved draft's revision here.
+export function onRegisteredAdmission(id: string, stored: () => void, submitted?: string) {
   const bound = registeredSends.get(id);
   if (!bound) throw registrationFailure();
-  bound.draftRevision = outboxStore.draftRevision(registeredDraftKey(bound.binding));
+  bound.draftRevision = submitted ?? outboxStore.draftRevision(registeredDraftKey(bound.binding));
   bound.stored = () => { delete bound.stored; stored(); };
+}
+const textSubmissions = new Map<string, string>();
+/** An ordinary text row carries the composer revision captured at the tap. */
+export function onTextAdmission(id: string, submitted: string) {
+  if (state.optimisticSends?.[id]) textSubmissions.set(id, submitted);
 }
 export function chatRegistrationError(code: string) {
   if (code === 'chat_agent_changed') return 'The thread’s agent changed.';
@@ -5884,6 +5896,7 @@ function sendCommand<T>(
   const row = options.optimisticId ? state.optimisticSends?.[options.optimisticId] : undefined;
   if (row?.request_id.startsWith('photo-')) return Promise.resolve(true as T);
   const bound = options.optimisticId && registeredSends.get(options.optimisticId);
+  const draftRevision = bound ? bound.draftRevision : options.optimisticId ? textSubmissions.get(options.optimisticId) : undefined;
   if (bound && bound.scope !== voiceScopeGeneration) return Promise.reject(registrationFailure());
   const registration = bound ? bound.binding : undefined;
   const access = registration && threadAccess(registration.threadId);
@@ -5898,16 +5911,19 @@ function sendCommand<T>(
   if (inFlight) return inFlight as Promise<T>;
   const work = (async () => {
     await outboxStore.setScope(scope);
-    if (registration && scopeGeneration !== voiceScopeGeneration) throw registrationFailure();
+    // The account can change while the scope loads. Never store these words under another one.
+    const outboxScope = voiceScopeHashForOutbox(scope);
+    if (scopeGeneration !== voiceScopeGeneration || outboxStore.scopeHash() !== outboxScope)
+      throw registration ? registrationFailure() : voiceError('auth_needed');
     await outboxStore.put({
       kind: 'text',
       id: options.optimisticId ?? request_id,
       createdAt: row?.created_at ?? Date.now(),
       streamId:
         row?.stream_id ?? String(payload.stream_id ?? `${payload.host}:${payload.session_name}`),
-      originGeneration, registration, draftRevision: bound ? bound.draftRevision : undefined,
+      originGeneration, registration, draftRevision,
       frame: { ...payload, request_id },
-    });
+    }, outboxScope);
     if (
       scopeGeneration !== voiceScopeGeneration ||
       outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope)
@@ -6198,6 +6214,10 @@ export async function createThreadSendBinding(currentShow: () => { show: ThreadS
   });
   return { coordinator, isCurrent: () => access.current() && isCurrent(scope), snapshot: () => isCurrent(scope) ? outboxStore.snapshot() : null,
     setDraft: async (text: string, revision?: string, media?: ThreadMedia) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); await outboxStore.setThreadDraft(draftKey, text, revision, media); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); },
+    submitDraft: (text: string, revision: string) => { if (isCurrent(scope)) outboxStore.submitThreadDraft(draftKey, text, revision); },
+    retryRestores: () => outboxStore.scopeHash() === scope ? outboxStore.retryCancelledClaims(scope) : Promise.resolve(),
+    // Returning words is local work. It needs only the captured account, never the connection.
+    settleDraft: (revision: string) => outboxStore.scopeHash() === scope ? outboxStore.settleSubmitted(revision) : undefined,
     clearDraftIfRevision: async (revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(draftKey, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },
     restoreDraft: async (requestId: string, revision: string, automatic = false) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const restored = await outboxStore.restoreThreadIntentDraft(originalThreadId, requestId, revision, automatic); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return restored; },
     consumeResumedDraft: async (requestId: string, revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(draftKey, revision, requestId); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },
@@ -7817,6 +7837,21 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
         throw voiceError('auth_needed');
       if (!ws || ws.readyState !== WebSocket.OPEN) throw voiceError('disconnected');
     };
+    // A landed or discarded photo retires its entry while this worker is still running.
+    const save = async (change: (entry: OutboxPhoto) => OutboxPhoto) => {
+      try {
+        return (await outboxStore.update(id, (v) => (v.kind === 'photo' ? change(v) : v))) as OutboxPhoto;
+      } catch (error) {
+        if (scope !== outboxStore.scopeHash() || generation !== voiceScopeGeneration || outboxStore.get(id)) throw error;
+        return null;
+      }
+    };
+    // A discard can still be saving when the send is due. Wait for it, then send without another await.
+    const retired = async () => {
+      const entry = await outboxStore.settled(id);
+      guard();
+      return !entry;
+    };
     const optimisticId = String(e.frame.optimistic_id ?? e.frame.msg_id);
     const row = state.optimisticSends?.[optimisticId];
     if (row?.status === 'failed' && !e.error)
@@ -7877,9 +7912,9 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
         'outbound.commit',
       );
       guard();
-      e = (await outboxStore.update(id, (v) =>
-        v.kind === 'photo' ? { ...v, committed: true } : v,
-      )) as OutboxPhoto;
+      const saved = await save((v) => ({ ...v, committed: true }));
+      if (!saved) return attachments;
+      e = saved;
     }
     const { readAttachmentBase64 } =
       require('./attachmentUpload') as typeof import('./attachmentUpload');
@@ -7891,18 +7926,18 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
       const result = await uploadBlobBase64(encoded, a.bytes);
       guard();
       if (result.blob_sha !== a.sha256) throw voiceError('digest_mismatch');
-      e = (await outboxStore.update(id, (v) =>
-        v.kind === 'photo' ? { ...v, uploaded: [...v.uploaded, a.sha256] } : v,
-      )) as OutboxPhoto;
+      const saved = await save((v) => ({ ...v, uploaded: [...v.uploaded, a.sha256] }));
+      if (!saved) return attachments;
+      e = saved;
     }
-    guard();
+    if (await retired()) return attachments;
     if (e.committed && !e.mandateFailed) {
       try {
         const status = await getOutboundOperation(e.operationId);
         guard();
         if (status.state === 'failed') {
           const code = String(status.milestones.server_finish_failed_code ?? 'send_unconfirmed');
-          await outboxStore.update(id, (v) => ({ ...v, error: code }));
+          if (!await save((v) => ({ ...v, error: code }))) return attachments;
           markOptimisticFailed(String(e.frame.optimistic_id ?? e.frame.msg_id), code);
         } else if (status.state === 'proved' || status.state === 'committed')
           queueSendReceiptQuery(String(e.frame.request_id));
@@ -7914,9 +7949,7 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
         )
           throw error;
         guard();
-        await outboxStore.update(id, (v) =>
-          v.kind === 'photo' ? { ...v, mandateFailed: true } : v,
-        );
+        if (!await save((v) => ({ ...v, mandateFailed: true })) || await retired()) return attachments;
         // A rolled-back daemon has no committed path. Ordinary dispatch keeps the frozen identity.
         await sendCommandOnSocket({ ...e.frame, attachments }, 'send', {
           requestId: String(e.frame.request_id),
