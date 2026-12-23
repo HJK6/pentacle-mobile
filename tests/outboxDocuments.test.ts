@@ -75,8 +75,8 @@ test('the 20 MiB entry cap, the 64 MiB total and an empty file keep the storage 
   expect(f.files.get(pdf.uri)).toBe('%PDF-plan.');
 });
 
-test('a damaged documents or sendAttempt field keeps the words and files and restores as failed', async () => {
-  for (const damage of [{ documents: 'yes' }, { sendAttempt: -2 }, { documents: undefined }]) {
+test('a damaged documents field keeps the words and files and restores as failed', async () => {
+  for (const damage of [{ documents: 'yes' }, { documents: undefined }]) {
     const f = disk(), s = new OutboxStore(f.io);
     await s.setScope(scope);
     filesFor(f);

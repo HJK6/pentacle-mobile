@@ -112,11 +112,8 @@ test('an image-only entry is not a document entry and is never judged by documen
 
 test('a sound document entry passes; every damaged field is named', () => {
   expect(documentEntryProblem(entry([doc, img], { documents: true }))).toBeUndefined();
-  expect(documentEntryProblem(entry([doc], { documents: true, sendAttempt: 2 }))).toBeUndefined();
   expect(documentEntryProblem(entry([doc]))).toBe('documents');
   expect(documentEntryProblem(entry([doc], { documents: 1 as unknown as true }))).toBe('documents');
-  expect(documentEntryProblem(entry([doc], { documents: true, sendAttempt: 1.5 }))).toBe('sendAttempt');
-  expect(documentEntryProblem(entry([doc], { documents: true, sendAttempt: '1' as unknown as number }))).toBe('sendAttempt');
   expect(documentEntryProblem(entry([{ ...doc, filename: 'plan.exe' }], { documents: true }))).toBe('filename');
   expect(documentEntryProblem(entry([{ ...doc, upload_id: '' }], { documents: true }))).toBe('upload_id');
   expect(documentEntryProblem(entry([{ ...doc, upload_request: 7 as unknown as string }], { documents: true }))).toBe('upload_request');

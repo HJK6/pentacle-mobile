@@ -7534,8 +7534,11 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
       if (status.state !== 'failed') { queueSendReceiptQuery(String(saved.frame.request_id)); return false; }
       failure = String(status.milestones.server_finish_failed_code ?? failure ?? 'send_unconfirmed');
     }
-    const nextId = failure === 'not_landed' ? requestId('photo') : optimistic.request_id;
-    await outboxStore.update(saved.id,e => e.kind === 'photo' ? {...e,mandateFailed:true,error:undefined,frame:{...e.frame,request_id:nextId}}:e);
+    // A document message refused as attachment_missing delivered nothing: every file goes up again under new ids, then one new send.
+    const reupload = failure === 'attachment_missing' && isDocumentEntry(saved);
+    const nextId = failure === 'not_landed' || reupload ? requestId('photo') : optimistic.request_id;
+    await outboxStore.update(saved.id,e => e.kind === 'photo' ? {...e,mandateFailed:true,error:undefined,frame:{...e.frame,request_id:nextId},
+      ...(reupload ? { uploaded: [], attachments: e.attachments.map(({ upload_request: _r, upload_id: _u, ...a }) => a) } : {})}:e);
     if (nextId !== optimistic.request_id) setState(rotateOptimisticSendRequestId(state,optimisticId,nextId));
     await drivePhotoEntry(saved.id); return true;
   }
@@ -8092,15 +8095,6 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
           optimisticId, registration, threadAccess: access,
           onDispatched: (req, gen) => setState(markOptimisticDispatchedByRequestId(state, req, Date.now(), gen)),
         }),
-        rotate: (previous, next) => {
-          if (!state.optimisticByRequestId?.[previous]) return;
-          // The refused send failed the row; the new attempt is sending again.
-          const rotated = rotateOptimisticSendRequestId(state, optimisticId, next), sent = rotated.optimisticSends?.[optimisticId];
-          setState(sent?.status !== 'failed' ? rotated : {
-            ...rotated, optimisticSends: { ...rotated.optimisticSends, [optimisticId]: { ...sent, status: 'queued', failure_reason: undefined } },
-          });
-        },
-        newRequestId: () => requestId('photo'),
       });
     }
     if (!e.registration && !e.committed && !e.mandateFailed && supportsOutboundCommit()) {

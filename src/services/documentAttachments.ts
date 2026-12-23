@@ -120,7 +120,6 @@ export function isDocumentEntry(entry: Pick<OutboxPhoto, 'documents' | 'attachme
 export function documentEntryProblem(entry: OutboxPhoto): string | undefined {
   const raw = entry as unknown as Record<string, unknown>;
   if (raw.documents !== undefined && raw.documents !== true) return 'documents';
-  if (raw.sendAttempt !== undefined && !(Number.isSafeInteger(raw.sendAttempt) && (raw.sendAttempt as number) >= 0)) return 'sendAttempt';
   if (!Array.isArray(entry.attachments)) return 'attachments';
   const documents = isDocumentEntry(entry);
   if (documents && entry.documents !== true) return 'documents';

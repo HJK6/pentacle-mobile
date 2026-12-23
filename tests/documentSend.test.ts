@@ -54,8 +54,6 @@ function harness(initial: OutboxPhoto, options: {
   const uploads = new Map<string, number>();
   let sends = 0;
   const failures: string[] = [];
-  const rotations: Array<[string, string]> = [];
-  let ids = 1;
   const deps: DocumentSendDeps = {
     guard: jest.fn(),
     save: jest.fn(async (change) => {
@@ -91,11 +89,9 @@ function harness(initial: OutboxPhoto, options: {
       if (error) throw error;
       return true;
     }),
-    rotate: (previous, next) => rotations.push([previous, next]),
-    newRequestId: () => `photo-new-${ids++}`,
   };
   return {
-    deps, calls, pieces, failures, rotations, uploads,
+    deps, calls, pieces, failures, uploads,
     get stored() { return stored; },
     discard() { stored = null; },
     sends: () => calls.filter((c) => c.kind === 'send'),
@@ -186,35 +182,31 @@ test('a lost reply to the send repeats the same send request id, never a new one
   await driveDocumentEntry(h.stored!, h.deps);
   expect(h.sends().map((s) => s.requestId)).toEqual(['photo-1', 'photo-1']);
   expect(h.calls.filter((c) => c.kind === 'document')).toHaveLength(2);
-  expect(h.rotations).toEqual([]);
-  expect(h.stored!.sendAttempt).toBeUndefined();
+  expect(h.failures).toEqual([]);
 });
 
-test('a definite attachment_missing leads to one new upload and one new send, saved before use', async () => {
-  const missing = Object.assign(new Error('blob was not uploaded'), { errorCode: 'attachment_missing' });
-  const one = entry({ attachments: [entry().attachments[0]] });
-  const h = harness(one, { sendError: (_id, count) => count === 1 ? missing : undefined });
-  await driveDocumentEntry(one, h.deps);
-  expect(h.calls.filter((c) => c.kind === 'document').map((c) => c.requestId)).toEqual(['photo-1-file-0', 'photo-new-1-file-0']);
-  expect(h.sends().map((s) => s.requestId)).toEqual(['photo-1', 'photo-new-1']);
-  expect(h.rotations).toEqual([['photo-1', 'photo-new-1']]);
-  expect(h.stored).toMatchObject({ sendAttempt: 1, frame: { request_id: 'photo-new-1' } });
-  expect(h.stored!.attachments[0]).toMatchObject({ upload_request: 'photo-new-1-file-0', upload_id: 'up-photo-new-1-file-0' });
-});
-
-test('a second attachment_missing in the same drive fails visibly instead of looping', async () => {
+test('attachment_missing fails the row visibly, is saved, and uploads or sends nothing more by itself', async () => {
   const missing = Object.assign(new Error('missing'), { errorCode: 'attachment_missing' });
   const h = harness(entry(), { sendError: () => missing });
-  await expect(driveDocumentEntry(entry(), h.deps)).rejects.toBe(missing);
-  expect(h.sends()).toHaveLength(2);
+  await driveDocumentEntry(entry(), h.deps);
+  expect(h.failures).toEqual(['attachment_missing']);
+  expect(h.stored!.error).toBe('attachment_missing');
+  expect(h.sends()).toHaveLength(1);
+  expect(h.calls.filter((c) => c.kind === 'document')).toHaveLength(2);
+  // The saved ids are untouched; only Retry starts again.
+  expect(h.stored!.frame.request_id).toBe('photo-1');
+  expect(h.stored!.attachments[0]).toMatchObject({ upload_request: 'photo-1-file-0', upload_id: 'up-photo-1-file-0' });
 });
 
-test('another refusal of the send is not a new attempt', async () => {
-  const invalid = Object.assign(new Error('invalid'), { errorCode: 'attachment_invalid' });
-  const h = harness(entry(), { sendError: () => invalid });
-  await expect(driveDocumentEntry(entry(), h.deps)).rejects.toBe(invalid);
-  expect(h.sends()).toHaveLength(1);
-  expect(h.rotations).toEqual([]);
+test('every definite refusal of the send is saved on the entry and fails the row once', async () => {
+  for (const code of ['attachment_invalid', 'operator_documents_disabled']) {
+    const refused = Object.assign(new Error(code), { errorCode: code });
+    const h = harness(entry(), { sendError: () => refused });
+    await driveDocumentEntry(entry(), h.deps);
+    expect(h.failures).toEqual([code]);
+    expect(h.stored!.error).toBe(code);
+    expect(h.sends()).toHaveLength(1);
+  }
 });
 
 test('a connection that ends during the work stops it without failing the row; the ability withdrawn fails it', async () => {
@@ -271,10 +263,9 @@ test('a kill between the last upload and the send, then a discard, sends nothing
   expect(after.calls.filter((c) => c.kind === 'document' || c.kind === 'image')).toEqual([]);
 });
 
-test('a damaged documents or sendAttempt field fails visibly and keeps the words and files', async () => {
+test('a damaged documents or filename field fails visibly and keeps the words and files', async () => {
   for (const damaged of [
     { ...entry(), documents: 'yes' as unknown as true },
-    { ...entry(), sendAttempt: -1 },
     { ...entry(), attachments: entry().attachments.map((a, i) => i === 0 ? { ...a, filename: '' } : a) },
   ]) {
     const h = harness(damaged);

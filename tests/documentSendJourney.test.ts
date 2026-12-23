@@ -2,7 +2,7 @@
 // worker against the synthetic socket (wave 2 of
 // spec_pentacle_mobile__chat_file_attachments_2026_12). Made-up data only.
 import { createHash } from 'crypto';
-import { authenticate, connect, flush, mockDisk, origin, originId, MockWebSocket } from './helpers/outboxTransport';
+import { authenticate, connect, flush, image, mockDisk, origin, originId, MockWebSocket } from './helpers/outboxTransport';
 import type { ProcessedAsset } from '../src/services/imageCapture';
 
 const PDF = Buffer.from('%PDF-1.4\nmade-up plan for the walk\n');
@@ -159,31 +159,86 @@ test('in an ordinary agent chat the same upload-first send carries text and opti
   j.cleanup();
 });
 
-test('after attachment_missing the row is sending again under a new id, uploads once more and sends once more', async () => {
+// Finding 7, ruling B: attachment_missing fails the row visibly and is saved; a restart
+// starts nothing; Retry uploads every file again under new ids, then sends once.
+const PDF2 = Buffer.from('%PDF-1.4\nmade-up second plan\n');
+const asset2: ProcessedAsset = { ...asset, uri: 'file:///cache/composer-documents/k2-cd34.pdf', fileName: 'Second plan.pdf', bytes: PDF2.length };
+async function refuseRestartRetry(assets: ProcessedAsset[], rowPending: Record<string, unknown>[]) {
+  const first = await connect();
+  withUploadIds(first.socket);
+  offerDocuments(first);
+  const optimisticId = first.stream.sendTurn(originId, 'Please read', rowPending as any)!;
+  const work = first.stream.sendPhotoOutbox(optimisticId, assets);
+  await settle(() => first.socket.sends().length === 1);
+  const [refused] = first.socket.sends();
+  const oldUploads = first.socket.frames('upload_blob_init').map((f) => f.request_id);
+  expect(oldUploads).toHaveLength(assets.length);
+  first.socket.message({ type: 'send.error', request_id: refused.request_id, error_code: 'attachment_missing', error: 'made-up refusal text' });
+  await flush();
+  // The row fails visibly with Retry, the refusal is saved, and nothing more goes out by itself.
+  expect(first.socket.sends()).toHaveLength(1);
+  expect(first.socket.frames('upload_blob_init').map((f) => f.request_id)).toEqual(oldUploads);
+  expect(first.stream.getPentacleStreamState().optimisticSends![optimisticId]).toMatchObject({ status: 'failed' });
+  expect(outbox().snapshot().entries).toEqual([expect.objectContaining({ error: 'attachment_missing', frame: expect.objectContaining({ request_id: refused.request_id }) })]);
+  await work;
+  first.cleanup();
+
+  // A restart shows the failed row and starts nothing by itself.
   const j = await connect();
   withUploadIds(j.socket);
   offerDocuments(j);
-  const optimisticId = j.stream.sendTurn(originId, 'Please read', pending)!;
-  const work = j.stream.sendPhotoOutbox(optimisticId, [asset]);
+  await settle(() => !!j.stream.getPentacleStreamState().optimisticSends?.[optimisticId]);
+  await flush();
+  expect(j.stream.getPentacleStreamState().optimisticSends![optimisticId]).toMatchObject({ status: 'failed' });
+  expect(j.socket.frames('upload_blob_init')).toEqual([]);
+  expect(j.socket.sends()).toEqual([]);
+
+  // Retry: every file of the message goes up again under new ids, then one send under a new id.
+  const retried = j.stream.retryOptimisticSend(optimisticId);
   await settle(() => j.socket.sends().length === 1);
-  const [first] = j.socket.sends();
-  j.socket.message({ type: 'send.error', request_id: first.request_id, error_code: 'attachment_missing' });
-  await settle(() => j.socket.sends().length === 2);
-  const second = j.socket.sends()[1];
+  const [send] = j.socket.sends();
   const inits = j.socket.frames('upload_blob_init');
-  expect(inits.map((f) => f.request_id)).toEqual([`${first.request_id}-file-0`, `${second.request_id}-file-0`]);
-  expect(second.request_id).not.toBe(first.request_id);
-  expect(second.request_id).toMatch(/^photo-/);
-  expect(second.attachments[0].upload_id).toBe(`up-${second.request_id}-file-0`);
-  // The refused send failed the row for a moment; the new attempt shows as sending, not failed.
-  const row = j.stream.getPentacleStreamState().optimisticSends![optimisticId];
-  expect(row).toMatchObject({ request_id: second.request_id });
-  expect(row.status).not.toBe('failed');
-  expect(row.failure_reason).toBeUndefined();
-  expect(outbox().snapshot().entries[0]).toMatchObject({ sendAttempt: 1, frame: { request_id: second.request_id } });
-  j.socket.message({ type: 'send.result', request_id: second.request_id, to_stream_id: originId, delivery: 'landed' });
-  await work;
-  expect(j.socket.sends()).toHaveLength(2);
+  expect(send.request_id).toMatch(/^photo-/);
+  expect(send.request_id).not.toBe(refused.request_id);
+  expect(inits).toHaveLength(assets.length);
+  for (const init of inits) expect(oldUploads).not.toContain(init.request_id);
+  const types = j.socket.sent.map((f) => f.type);
+  expect(types.lastIndexOf('upload_blob_chunk')).toBeLessThan(types.indexOf('send'));
+  j.socket.message({ type: 'send.result', request_id: send.request_id, to_stream_id: originId, delivery: 'landed' });
+  await expect(retried).resolves.toBe(true);
+  await flush();
+  // Exactly one send was delivered: the refused one delivered nothing, and nothing followed the landed one.
+  expect(j.socket.sends()).toHaveLength(1);
+  expect(j.stream.getPentacleStreamState().optimisticSends?.[optimisticId]?.status).not.toBe('failed');
+  expect(outbox().snapshot().entries).toEqual([]);
+  return { refused, send, inits, oldUploads, j };
+}
+
+test('a two-document message refused as attachment_missing fails, survives a restart idle, and Retry sends it once under new ids', async () => {
+  mockDisk.set(asset2.uri, PDF2);
+  const second = { key: 'local:document:1', mime: 'application/pdf', filename: 'Second plan.pdf', size: PDF2.length };
+  const { refused, send, inits, oldUploads, j } = await refuseRestartRetry([asset, asset2], [pending[0], second]);
+  expect(oldUploads).toEqual([`${refused.request_id}-file-0`, `${refused.request_id}-file-1`]);
+  expect(inits.map((f) => f.request_id)).toEqual([`${send.request_id}-file-0`, `${send.request_id}-file-1`]);
+  expect(inits.map((f) => [f.purpose, f.filename])).toEqual([['chat_attachment', 'Fixture plan.pdf'], ['chat_attachment', 'Second plan.pdf']]);
+  expect(send.attachments.map((a: any) => a.upload_id)).toEqual([`up-${send.request_id}-file-0`, `up-${send.request_id}-file-1`]);
+  expect(send.attachments.map((a: any) => a.upload_id)).not.toContain(refused.attachments[0].upload_id);
+  expect(send.attachments.map((a: any) => a.upload_id)).not.toContain(refused.attachments[1].upload_id);
+  j.cleanup();
+});
+
+test('a mixed message refused as attachment_missing uploads its image and its document again on Retry, then sends once', async () => {
+  const { refused, send, inits, oldUploads, j } = await refuseRestartRetry(
+    [image as ProcessedAsset, asset], [{ key: 'local', mime: 'image/jpeg' }, { ...pending[0], key: 'local:document:1' }]);
+  // The image goes up as images do (no purpose, no name) under a new upload id; the document under the new send's id.
+  expect(inits[0]).not.toHaveProperty('purpose');
+  expect(inits[0]).not.toHaveProperty('filename');
+  expect(inits[0].request_id).not.toBe(oldUploads[0]);
+  expect(oldUploads[1]).toBe(`${refused.request_id}-file-1`);
+  expect(inits[1]).toMatchObject({ request_id: `${send.request_id}-file-1`, purpose: 'chat_attachment', filename: 'Fixture plan.pdf' });
+  expect(send.attachments[0]).toEqual(refused.attachments[0]);
+  expect(send.attachments[1]).toEqual({ ...refused.attachments[1], upload_id: `up-${send.request_id}-file-1` });
+  expect(JSON.stringify(j.socket.sent)).not.toContain('send_mandate');
   j.cleanup();
 });
 

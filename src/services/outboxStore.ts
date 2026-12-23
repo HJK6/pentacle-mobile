@@ -40,8 +40,6 @@ export type OutboxPhoto = Omit<OutboxText, 'kind'> & {
   mandateFailed?: boolean;
   // A message carrying at least one document (wave 2). It never uses the mandate.
   documents?: true;
-  // Raised once per definite attachment_missing; names that send's request id.
-  sendAttempt?: number;
   attachments: Array<{
     sha256: string;
     mime: string;
