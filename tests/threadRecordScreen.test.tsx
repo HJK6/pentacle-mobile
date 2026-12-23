@@ -235,6 +235,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await cleanupAsync();
+  await require('../src/services/threadListCache').threadListCache.clear();
   if (mockStack) require('expo-router').router.push.mockReset();
   mockStack = undefined;
   if (mockRealVoice) {

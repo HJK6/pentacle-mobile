@@ -22,6 +22,8 @@ let mockBackendWsUrl = 'ws://default.example/ws';
 let mockHarnessArmed = false;
 let mockHarnessActions = new Set<string>();
 let mockHarnessParams = new Map<string, string>();
+const mockClearSavedThreads = jest.fn(async () => undefined);
+jest.mock('../../src/services/threadListCache', () => ({ threadListCache: { clear: () => mockClearSavedThreads() } }));
 
 jest.mock('expo-secure-store', () => ({
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'WHEN_UNLOCKED_THIS_DEVICE_ONLY',
@@ -270,6 +272,8 @@ test('sign-out forgets the enrolled endpoint and a later load hydrates the defau
   );
   expect(mockSetPentacleWsUrl).toHaveBeenLastCalledWith('ws://default.example/ws');
   expect(streamWsUrl).toBe('ws://default.example/ws');
+  // Saved Threads lists of every account go with the sign-in.
+  expect(mockClearSavedThreads).toHaveBeenCalledTimes(1);
   expect(result.current.token).toBeNull();
   expect(result.current.wsUrl).toBe('ws://default.example/ws');
 

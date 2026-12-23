@@ -68,6 +68,7 @@ beforeEach(() => {
   mockSnapshot = { ready: true, socketGeneration: 1, scopeGeneration: 1, credentialId: 'fixture', serverIdentity: 'ws://fixture', authNeeded: false, inventoryFresh: true, origins: [] };
   mockRead.mockReset().mockResolvedValue(mockWire.list); mockSetDraft.mockClear(); mockSend.mockReset(); mockStatus.mockReset(); mockRetry.mockReset();
 });
+afterEach(async () => { await act(async () => { await require('../src/services/threadListCache').threadListCache.clear(); }); });
 
 test('an earlier ledger link retains a verified ledger-only anchor across navigation', async () => {
   const stream = require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID;
@@ -138,12 +139,14 @@ test('explicit send uses the shown original thread and durable binding', async (
   await waitFor(() => expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ threadId: mockWire.show.thread_id, input: 'New text', requestId: 'thread-fixture-uuid', expectedLead: mockWire.show.append_target }), expect.any(Function)));
 });
 
-test('disconnect hides the selected view and an old reader refuses a new socket', async () => {
+test('disconnect keeps only the saved list, reads nothing, and an old reader refuses a new socket', async () => {
   render(<ThreadsScreen />);
   await waitFor(() => expect(screen.getByText('Existing,Prior')).toBeTruthy());
   const oldReader = mockChildProps.reader;
   await act(async () => { updateTransport(false, 2); });
-  expect(screen.queryByText('Existing,Prior')).toBeNull();
+  expect(mockChildProps.refreshKey).toBeNull();
+  expect(mockChildProps.listPending).toBe(true);
+  expect(mockChildProps.sendEnabled).toBe(false);
   const calls = mockRead.mock.calls.length;
   await expect(oldReader.show('thread-a')).rejects.toThrow('Thread authorization changed');
   expect(mockRead).toHaveBeenCalledTimes(calls);

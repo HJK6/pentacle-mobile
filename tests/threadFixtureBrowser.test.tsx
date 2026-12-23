@@ -587,3 +587,33 @@ test('ordinary pending refresh retains projected attention and progress until ne
   expect(screen.queryByText('Current progress')).toBeNull();
   expect(screen.queryByText('Needs you · 1')).toBeNull();
 });
+
+describe('a thread read before', () => {
+  const saved = (keep = jest.fn()) => ({ read: (id: string) => id === 'thread-a' ? { show: show(id) as any, page: page(id) as any } : null, keep });
+  test('shows its saved page at once, unverified, while the live show never answers', async () => {
+    const reader: FixtureThreadReader = { show: jest.fn(() => new Promise(() => undefined)), timeline: jest.fn(async (id) => page(id)) };
+    render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} savedPages={saved()} />);
+    fireEvent.press(screen.getByLabelText('Open thread-a'));
+    expect(screen.getByText('history thread-a')).toBeTruthy();
+    expect(screen.queryByLabelText('Opening thread')).toBeNull();
+    // Paging and authority wait for the live show.
+    expect(screen.queryByLabelText('Load earlier messages')).toBeNull();
+    expect(reader.show).toHaveBeenCalledTimes(1);
+  });
+  test('opens offline from the saved page and reads nothing', async () => {
+    const reader: FixtureThreadReader = { show: jest.fn(async (id) => show(id)), timeline: jest.fn(async (id) => page(id)) };
+    render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} refreshKey={null} savedPages={saved()} />);
+    fireEvent.press(screen.getByLabelText('Open thread-a'));
+    expect(screen.getByText('history thread-a')).toBeTruthy();
+    expect(reader.show).not.toHaveBeenCalled();
+  });
+  test('the live answer replaces it and is kept as the newest page', async () => {
+    const keep = jest.fn();
+    const live = { ...page('thread-a'), entries: [{ ...page('thread-a').entries[0], text: 'history live' }] };
+    const reader: FixtureThreadReader = { show: jest.fn(async (id) => show(id)), timeline: jest.fn(async () => live) };
+    render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} savedPages={saved(keep)} />);
+    fireEvent.press(screen.getByLabelText('Open thread-a'));
+    await waitFor(() => expect(screen.getByText('history live')).toBeTruthy());
+    expect(keep).toHaveBeenCalledWith('thread-a', expect.objectContaining({ thread_id: 'thread-a' }), expect.objectContaining({ entries: live.entries }));
+  });
+});

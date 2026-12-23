@@ -4,6 +4,7 @@ import * as SecureStore from 'expo-secure-store';
 import { getBackendWsUrl } from '../config/local';
 import { getPentacleWsUrl, setPentacleAuthToken, setPentacleWsUrl } from '../services/pentacleStream';
 import { deletePentacleDeviceToken, getPentacleDeviceToken, setPentacleDeviceToken } from '../services/deviceCredentialStore';
+import { threadListCache } from '../services/threadListCache';
 
 const WS_URL_KEY = 'pentacle-stream-ws-url';
 
@@ -221,6 +222,8 @@ export default function usePentacleToken() {
     writeGeneration += 1;
     await deletePentacleDeviceToken();
     writeGeneration += 1;
+    // Saved Threads lists belong to the sign-in; every account's copy goes.
+    await threadListCache.clear();
     // Sign-out also forgets the enrolled endpoint so a stale host is recoverable.
     await SecureStore.deleteItemAsync(WS_URL_KEY, WS_URL_STORE_OPTIONS);
     setPentacleAuthToken(null);
