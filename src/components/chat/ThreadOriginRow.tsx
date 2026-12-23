@@ -1,6 +1,6 @@
-import React, { createContext, useContext, useId, useState } from 'react';
+import React, { createContext, useContext, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import Svg, { Defs, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
+import Svg, { Path } from 'react-native-svg';
 import type { ThreadOrigin } from 'pentacle-chat-core';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
@@ -34,7 +34,6 @@ function Link({ label, open, named, outgoing }: {
 export function ThreadOriginRow({ origin, children }: {origin: ThreadOrigin; children: React.ReactNode}) {
   const links = useContext(OriginContext);
   const { palette } = useActiveTheme();
-  const gradient = 'origin' + useId().replace(/[^a-z0-9]/gi, '');
   if (!links) return <>{children}</>;
   if (origin.direction === 'for') {
     const labels = origin.threadIds.flatMap(id => links.labels.get(id) ?? []);
@@ -45,16 +44,12 @@ export function ThreadOriginRow({ origin, children }: {origin: ThreadOrigin; chi
   const label = links.labels.get(origin.threadId);
   if (!label) return <>{children}</>;
   const parent = origin.parent;
-  return <View testID={parent ? 'thread-quoted-answer-' + label.id : 'thread-named-answer-' + label.id} style={[styles.answer, {borderLeftColor:label.color}]}>
-    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-      <Svg width="100%" height="100%">
-        <Defs><LinearGradient id={gradient} x1="0" x2="1" y1="0" y2="0">
-          <Stop offset="0" stopColor={label.color} stopOpacity={0.1} />
-          <Stop offset="1" stopColor={label.color} stopOpacity={0} />
-        </LinearGradient></Defs>
-        <Rect width="100%" height="100%" fill={'url(#' + gradient + ')'} />
-      </Svg>
-    </View>
+  // Paint on the same native bounds as the rail, even when a reply reflows.
+  return <View testID={parent ? 'thread-quoted-answer-' + label.id : 'thread-named-answer-' + label.id}
+    style={[styles.answer, {
+      borderLeftColor: label.color,
+      experimental_backgroundImage: `linear-gradient(to right, ${label.color}1a, ${label.color}00)`,
+    }]}>
     <View style={styles.header}>
       <Link label={label} open={links.open} named={!parent} />
       {parent && <Pressable accessibilityRole="button" accessibilityLabel={'Show original message in ' + label.title}
