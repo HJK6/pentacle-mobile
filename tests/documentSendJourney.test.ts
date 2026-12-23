@@ -274,6 +274,52 @@ test('after a restart the failed row shows the name and size again, never the lo
   j.cleanup();
 });
 
+// Finding 8: a damaged entry is a failed row that never sends; a copy that cannot be read is saved on the row.
+async function failedThenRestarted() {
+  const first = await connect();
+  const optimisticId = first.stream.sendTurn(originId, 'Please read', pending)!;
+  await first.stream.sendPhotoOutbox(optimisticId, [asset]).catch(() => undefined);
+  await flush();
+  first.cleanup();
+  return optimisticId;
+}
+async function reopen(optimisticId: string) {
+  const j = await connect();
+  withUploadIds(j.socket);
+  offerDocuments(j);
+  await settle(() => !!j.stream.getPentacleStreamState().optimisticSends?.[optimisticId]);
+  return j;
+}
+
+test('a document entry damaged on disk restores as a failed row, and Retry never sends the words alone', async () => {
+  const optimisticId = await failedThenRestarted();
+  const manifest = [...mockDisk.keys()].find((k) => k.endsWith('/manifest.json') && mockDisk.get(k)!.toString().includes('"documents":true'))!;
+  mockDisk.set(manifest, Buffer.from(JSON.stringify({ ...JSON.parse(mockDisk.get(manifest)!.toString()), attachments: [] })));
+  const j = await reopen(optimisticId);
+  expect(j.stream.getPentacleStreamState().optimisticSends![optimisticId]).toMatchObject({ status: 'failed' });
+  const retried = j.stream.retryOptimisticSend(optimisticId).catch(() => undefined);
+  await flush();
+  expect(j.socket.sends()).toEqual([]);
+  expect(j.socket.frames('upload_blob_init')).toEqual([]);
+  await retried;
+  expect(j.stream.getPentacleStreamState().optimisticSends![optimisticId]).toMatchObject({ status: 'failed' });
+  expect(outbox().snapshot().entries).toEqual([expect.objectContaining({ error: 'attachment_invalid' })]);
+  j.cleanup();
+});
+
+test('an outbox copy that cannot be read is saved on the entry and fails the row, with nothing sent', async () => {
+  const optimisticId = await failedThenRestarted();
+  for (const key of [...mockDisk.keys()].filter((k) => k.endsWith('/file-0.asset'))) mockDisk.delete(key);
+  const j = await reopen(optimisticId);
+  await j.stream.retryOptimisticSend(optimisticId).catch(() => undefined);
+  await flush();
+  expect(j.socket.sends()).toEqual([]);
+  expect(j.socket.frames('upload_blob_chunk')).toEqual([]);
+  expect(j.stream.getPentacleStreamState().optimisticSends![optimisticId]).toMatchObject({ status: 'failed' });
+  expect(outbox().snapshot().entries).toEqual([expect.objectContaining({ error: 'attachment_unreadable' })]);
+  j.cleanup();
+});
+
 test('the composer\'s document copy stays when the outbox cannot store the message', async () => {
   const j = await connect();
   offerDocuments(j);

@@ -3,7 +3,7 @@ import type { ChatAttachment } from 'pentacle-chat-core';
 
 import type { OutboxPhoto } from './outboxStore';
 import { readVoiceRange, VOICE_UPLOAD_CHUNK_BYTES } from './voiceUpload';
-import { documentEntryProblem, DOCUMENTS_UNAVAILABLE } from './documentAttachments';
+import { ATTACHMENT_UNREADABLE, documentEntryProblem, DOCUMENTS_UNAVAILABLE } from './documentAttachments';
 
 /**
  * The upload-first send of an outbox entry that carries a document (wave 2).
@@ -15,8 +15,8 @@ import { documentEntryProblem, DOCUMENTS_UNAVAILABLE } from './documentAttachmen
  * own request id. The send-on-my-behalf mandate is never used. The uploads and
  * the send belong to the connection they started on: when it ends, the work
  * stops and resumes later from the saved ids. A definite refusal, including
- * `attachment_missing`, is saved on the entry and fails the row with Retry;
- * nothing is retried by itself.
+ * `attachment_missing`, or a local read failure is saved on the entry and fails
+ * the row with Retry; nothing is retried by itself.
  */
 
 /** Decoded bytes per upload piece; the daemon takes up to 1 MiB per chunk. */
@@ -82,10 +82,15 @@ const uploadRequestId = (sendRequestId: string, index: number) => `${sendRequest
 
 /** Codes that end this drive with the row failed and the code saved; a lost connection is not one of them. */
 const ROW_FAILURES = new Set([
-  DOCUMENTS_UNAVAILABLE, 'attachment_missing', 'attachment_invalid', 'operator_documents_disabled',
+  DOCUMENTS_UNAVAILABLE, ATTACHMENT_UNREADABLE, 'attachment_missing', 'attachment_invalid', 'operator_documents_disabled',
   'attachment_empty', 'type_mismatch', 'unsupported_type', 'upload_identity_invalid', 'upload_purpose_invalid',
   'too_large', 'attachment_too_large',
 ]);
+
+/** A failure to read the outbox's own copy: the file cannot go up again from here. */
+async function readLocal<T>(read: () => Promise<T>): Promise<T> {
+  try { return await read(); } catch { throw Object.assign(new Error(ATTACHMENT_UNREADABLE), { code: ATTACHMENT_UNREADABLE }); }
+}
 
 export async function driveDocumentEntry(start: OutboxPhoto, deps: DocumentSendDeps): Promise<ChatAttachment[]> {
   let e = start;
@@ -125,7 +130,7 @@ export async function driveDocumentEntry(start: OutboxPhoto, deps: DocumentSendD
         requestId: a.upload_request!,
         filename: a.filename,
         bytes: a.bytes,
-        readPiece: (offset, length) => readPieceBase64(a.staged_path, offset, length),
+        readPiece: (offset, length) => readLocal(() => readPieceBase64(a.staged_path, offset, length)),
       });
       deps.guard();
       if (result.blob_sha !== a.sha256 || typeof result.upload_id !== 'string' || !result.upload_id)

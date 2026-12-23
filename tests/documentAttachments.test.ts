@@ -119,4 +119,15 @@ test('a sound document entry passes; every damaged field is named', () => {
   expect(documentEntryProblem(entry([{ ...doc, upload_request: 7 as unknown as string }], { documents: true }))).toBe('upload_request');
   expect(documentEntryProblem(entry([{ ...doc, bytes: 0 }], { documents: true }))).toBe('bytes');
   expect(documentEntryProblem(entry([doc, doc, doc, doc, doc, doc], { documents: true }))).toBe('attachments');
+  // Review finding 8: no files, a non-item, a bad hash, no path, or a restore's damage mark.
+  expect(documentEntryProblem(entry([], { documents: true }))).toBe('attachments');
+  expect(documentEntryProblem(entry([null as unknown as typeof doc, doc], { documents: true }))).toBe('attachments');
+  expect(documentEntryProblem(entry([{ ...doc, sha256: 'not-a-hash' }], { documents: true }))).toBe('sha256');
+  expect(documentEntryProblem(entry([{ ...img, sha256: undefined as unknown as string }, doc], { documents: true }))).toBe('sha256');
+  expect(documentEntryProblem(entry([{ ...doc, staged_path: '' }], { documents: true }))).toBe('staged_path');
+  expect(documentEntryProblem(entry([doc], { documents: true, damaged: true }))).toBe('damaged');
+});
+
+test('an image-only entry with a damaged item is still judged as photos are, not by document rules', () => {
+  expect(documentEntryProblem(entry([null as unknown as typeof img, img]))).toBeUndefined();
 });

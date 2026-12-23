@@ -1,6 +1,7 @@
 // The durable outbox entry of a message that carries a document (wave 2 of
 // spec_pentacle_mobile__chat_file_attachments_2026_12). Synthetic disk, made-up files.
 import { OutboxStore, OUTBOX_MAX_ENTRY_BYTES, type OutboxPhoto } from '../src/services/outboxStore';
+import { documentEntryProblem } from '../src/services/documentAttachments';
 import type { ProcessedAsset } from '../src/services/imageCapture';
 import { disk } from './helpers/threadDisk';
 
@@ -89,6 +90,41 @@ test('a damaged documents field keeps the words and files and restores as failed
     expect(restored).toMatchObject({ kind: 'photo', error: 'attachment_invalid', frame: { text: 'Please read' } });
     expect(restored.attachments).toHaveLength(2);
     expect(f.files.get(saved.attachments[0].staged_path)).toBe('%PDF-plan.');
+  }
+});
+
+test('a damaged document entry restores as a failed row that can be discarded, never hidden and never sendable', async () => {
+  const first = (m: any, change: Record<string, unknown>) => ({ ...m, attachments: [{ ...m.attachments[0], ...change }, ...m.attachments.slice(1)] });
+  const cases: Array<[string, (m: any) => any]> = [
+    ['no attachments field', ({ attachments: _a, ...m }) => m],
+    ['a null item', (m) => ({ ...m, attachments: [null, ...m.attachments.slice(1)] })],
+    ['no saved path', (m) => first(m, { staged_path: undefined })],
+    ['a path outside the entry', (m) => first(m, { staged_path: 'file:///cache/elsewhere/file-0.asset' })],
+    ['no hash', (m) => first(m, { sha256: undefined })],
+    ['a size that is not a number', (m) => first(m, { bytes: 'big' })],
+    ['an empty list', (m) => ({ ...m, attachments: [] })],
+  ];
+  for (const [label, damage] of cases) {
+    const f = disk(), s = new OutboxStore(f.io);
+    await s.setScope(scope);
+    filesFor(f);
+    const saved = await s.putPhoto(input, [pdf, photo]);
+    const manifest = [...f.files.keys()].find((k) => k.endsWith('/photo-1/manifest.json'))!;
+    f.files.set(manifest, JSON.stringify(damage(JSON.parse(f.files.get(manifest)!))));
+    const fresh = new OutboxStore(f.io);
+    await fresh.setScope(scope);
+    const restored = fresh.get('photo-1') as OutboxPhoto;
+    expect([label, restored]).toEqual([label, expect.objectContaining({
+      kind: 'photo', documents: true, error: 'attachment_invalid', frame: expect.objectContaining({ text: 'Please read' }) })]);
+    // Every field the row reads is safe to read, and the damage stays judged after Retry clears the error.
+    for (const a of restored.attachments) {
+      expect([label, typeof a.sha256, typeof a.mime, typeof a.staged_path, Number.isSafeInteger(a.bytes)]).toEqual([label, 'string', 'string', 'string', true]);
+    }
+    expect([label, documentEntryProblem({ ...restored, error: undefined })]).not.toEqual([label, undefined]);
+    expect(f.files.get(saved.attachments[0].staged_path)).toBe('%PDF-plan.');
+    await fresh.remove('photo-1');
+    expect(fresh.get('photo-1')).toBeUndefined();
+    for (const a of saved.attachments) expect(f.files.has(a.staged_path)).toBe(false);
   }
 });
 

@@ -52,7 +52,7 @@ import { validateSpawnCatalog, type SpawnCatalog, type SpawnProvider } from './s
 import { AccountStatusError, validateAccountStatus, type AccountStatus } from './accountStatus';
 import { selectSendNowVersion, type SendNowStreamState } from './sendNowVersion';
 import {
-  DOCUMENT_UPLOAD_PURPOSE, documentRefusalText, DOCUMENTS_UNAVAILABLE, isDocumentEntry, OPERATOR_DOCUMENTS_CAPABILITY, operatorDocumentsEpoch,
+  ATTACHMENT_UNREADABLE, DOCUMENT_UPLOAD_PURPOSE, documentRefusalText, DOCUMENTS_UNAVAILABLE, isDocumentEntry, OPERATOR_DOCUMENTS_CAPABILITY, operatorDocumentsEpoch,
   operatorDocumentsOffered, setOperatorDocumentsOffered,
 } from './documentAttachments';
 import { DOCUMENT_UPLOAD_PIECE_BYTES, driveDocumentEntry, rowAttachments } from './documentSend';
@@ -8085,7 +8085,9 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
           if (await save((v) => ({ ...v, error: code }))) markOptimisticFailed(optimisticId, documentRefusalText(code) ?? code);
         },
         uploadImage: async (a) => {
-          const encoded = await readAttachmentBase64(a.staged_path);
+          let encoded: string;
+          try { encoded = await readAttachmentBase64(a.staged_path); }
+          catch { throw Object.assign(new Error(ATTACHMENT_UNREADABLE), { code: ATTACHMENT_UNREADABLE }); }
           documentGuard();
           return uploadBlobBase64(encoded, a.bytes);
         },

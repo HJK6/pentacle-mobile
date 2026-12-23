@@ -225,6 +225,29 @@ test('a connection that ends during the work stops it without failing the row; t
   expect(withdrawn.sends()).toEqual([]);
 });
 
+test('a saved copy that cannot be read fails the row with a fixed code and sends nothing', async () => {
+  mockFiles.delete(DIR + 'file-2.asset');
+  const h = harness(entry());
+  await driveDocumentEntry(entry(), h.deps);
+  expect(h.failures).toEqual(['attachment_unreadable']);
+  expect(h.stored!.error).toBe('attachment_unreadable');
+  expect(h.sends()).toEqual([]);
+});
+
+test('an empty list, a bad hash, a missing path or a damage mark never sends, not even the words alone', async () => {
+  for (const damaged of [
+    entry({ attachments: [] }),
+    entry({ attachments: entry().attachments.map((a, i) => i === 1 ? { ...a, sha256: 'not-a-hash' } : a) }),
+    entry({ attachments: entry().attachments.map((a, i) => i === 0 ? { ...a, staged_path: '' } : a) }),
+    { ...entry(), damaged: true } as OutboxPhoto,
+  ]) {
+    const h = harness(damaged);
+    await driveDocumentEntry(damaged, h.deps);
+    expect(h.failures).toEqual(['attachment_invalid']);
+    expect(h.calls.filter((c) => c.kind !== 'save')).toEqual([]);
+  }
+});
+
 test('without the ability on this connection the row fails with Retry and nothing goes up', async () => {
   const h = harness(entry(), { supported: false });
   await driveDocumentEntry(entry(), h.deps);

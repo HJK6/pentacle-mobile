@@ -13,7 +13,7 @@ import {
   type VoiceTakeIO,
 } from './voiceTakeStore';
 import type { ProcessedAsset } from './imageCapture';
-import { documentEntryProblem, isDocumentAsset, PHOTO_MAX_BYTES } from './documentAttachments';
+import { claimsDocuments, isDocumentAsset, PHOTO_MAX_BYTES, restoredDocumentEntry } from './documentAttachments';
 
 export const OUTBOX_MAX_ENTRY_BYTES = 20 * 1024 * 1024;
 export const OUTBOX_MAX_BYTES = 64 * 1024 * 1024;
@@ -40,6 +40,8 @@ export type OutboxPhoto = Omit<OutboxText, 'kind'> & {
   mandateFailed?: boolean;
   // A message carrying at least one document (wave 2). It never uses the mandate.
   documents?: true;
+  // A document entry found damaged on restore: shown failed, discardable, never sent.
+  damaged?: true;
   attachments: Array<{
     sha256: string;
     mime: string;
@@ -350,6 +352,13 @@ export class OutboxStore {
             threadMedia(e.opening.pending);
             e.opening.refused?.forEach(threadMedia);
           }
+          // A document entry is judged before any of its fields is read; a damaged one stays as a failed row.
+          if (e.kind === 'photo' && claimsDocuments(raw)) {
+            const kept = restoredDocumentEntry(raw, dir);
+            this.records.set(this.key(scopeHash, id), immutable(kept));
+            if (kept.removed) await this.cleanup(kept);
+            continue;
+          }
           if (e.kind === 'thread_intent' && (!validThreadIntent(e.intent) || e.id !== `thread-intent-${e.intent.requestId}`
               || (e.transportStarted !== undefined && typeof e.transportStarted !== 'boolean')
               || (e.state !== undefined && (!validDelivery(e.intent, e.state) || e.transportStarted !== true || typeof e.dispatchId !== 'string' || !e.dispatchId.trim()))
@@ -365,8 +374,6 @@ export class OutboxStore {
             )
           )
             continue;
-          // A damaged document field keeps the words and files; the row shows failed with Retry.
-          if (e.kind === 'photo' && documentEntryProblem(e) && !e.error) (e as OutboxPhoto).error = 'attachment_invalid';
           this.records.set(this.key(scopeHash, id), immutable(e));
           if (e.removed) await this.cleanup(e);
         } catch {

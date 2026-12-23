@@ -47,6 +47,8 @@ export const MESSAGE_TOO_LARGE = 'Files in one message must total 20 MiB or less
 export const EMPTY_FILE_REFUSED = 'Empty files cannot be attached.';
 /** The row's failure when the connection does not offer documents or nothing durable holds them. */
 export const DOCUMENTS_UNAVAILABLE = 'operator_documents_unavailable';
+/** The row's failure when the outbox's own copy of a file cannot be read. */
+export const ATTACHMENT_UNREADABLE = 'attachment_unreadable';
 
 // The daemon's refusals, worded as Web words them (main/operator_documents.js).
 export const DOCUMENT_REFUSALS: Readonly<Record<string, string>> = Object.freeze({
@@ -57,6 +59,7 @@ export const DOCUMENT_REFUSALS: Readonly<Record<string, string>> = Object.freeze
   attachment_empty: EMPTY_FILE_REFUSED,
   unsupported_type: FILE_TYPE_REFUSED,
   [DOCUMENTS_UNAVAILABLE]: 'Files cannot be sent right now. Retry when the server offers them.',
+  [ATTACHMENT_UNREADABLE]: 'This file could not be read. Attach it again.',
 });
 
 /** The extension-chosen type, or undefined when the name is not a document. */
@@ -113,6 +116,15 @@ export function isDocumentEntry(entry: Pick<OutboxPhoto, 'documents' | 'attachme
   return entry.documents === true || entry.attachments.some((a) => a.mime !== 'image/jpeg' && a.mime !== 'image/png');
 }
 
+const HASH = /^[0-9a-f]{64}$/;
+const isItem = (a: unknown): a is Record<string, unknown> => !!a && typeof a === 'object' && !Array.isArray(a);
+
+/** Whether a photo entry as read from disk claims a document. Reads nothing it has not checked. */
+export function claimsDocuments(raw: Record<string, unknown>): boolean {
+  return raw.documents !== undefined || (Array.isArray(raw.attachments)
+    && raw.attachments.some((a) => isItem(a) && (a.filename !== undefined || (a.mime !== 'image/jpeg' && a.mime !== 'image/png'))));
+}
+
 /**
  * What is wrong with a stored document entry, or undefined when it is sound.
  * A damaged entry is kept (words and files stay) and shown failed; it is never sent.
@@ -120,17 +132,51 @@ export function isDocumentEntry(entry: Pick<OutboxPhoto, 'documents' | 'attachme
 export function documentEntryProblem(entry: OutboxPhoto): string | undefined {
   const raw = entry as unknown as Record<string, unknown>;
   if (raw.documents !== undefined && raw.documents !== true) return 'documents';
+  // Restored damaged: Retry clears the error, never this.
+  if (raw.damaged !== undefined) return 'damaged';
   if (!Array.isArray(entry.attachments)) return 'attachments';
-  const documents = isDocumentEntry(entry);
+  const documents = claimsDocuments(raw);
   if (documents && entry.documents !== true) return 'documents';
   if (!documents) return undefined;
-  if (entry.attachments.length > 5) return 'attachments';
+  // A document entry with no files would send its words alone.
+  if (entry.attachments.length < 1 || entry.attachments.length > 5 || !entry.attachments.every(isItem)) return 'attachments';
   for (const a of entry.attachments) {
     const image = a.mime === 'image/jpeg' || a.mime === 'image/png';
     if (image ? a.filename !== undefined : typeof a.filename !== 'string' || !a.filename || documentType(a.filename) !== a.mime) return 'filename';
+    if (typeof a.sha256 !== 'string' || !HASH.test(a.sha256)) return 'sha256';
+    if (typeof a.staged_path !== 'string' || !a.staged_path) return 'staged_path';
     if (a.upload_request !== undefined && (typeof a.upload_request !== 'string' || !a.upload_request)) return 'upload_request';
     if (a.upload_id !== undefined && (typeof a.upload_id !== 'string' || !a.upload_id)) return 'upload_id';
     if (!Number.isSafeInteger(a.bytes) || a.bytes < 1) return 'bytes';
   }
   return undefined;
+}
+
+/**
+ * A document entry as read back from disk, judged before any of its fields is
+ * used (review finding 8). A sound entry comes back as it is. A damaged one keeps
+ * its words and its folder, so Discard still removes its files; every field the
+ * row reads is made safe to read; it shows failed and never sends, not even its
+ * words alone. `folder` is the entry's own outbox folder.
+ */
+export function restoredDocumentEntry(raw: Record<string, unknown>, folder: string): OutboxPhoto {
+  const entry = raw as unknown as OutboxPhoto;
+  const owned = (path: unknown): path is string => typeof path === 'string' && path.startsWith(folder)
+    && !path.slice(folder.length).includes('/') && !path.includes('..');
+  if (!documentEntryProblem(entry) && entry.attachments.every((a) => owned(a.staged_path))
+    && Array.isArray(raw.uploaded) && raw.uploaded.every((s) => typeof s === 'string')) return entry;
+  const text = (v: unknown) => typeof v === 'string' ? v : '';
+  const attachments = (Array.isArray(raw.attachments) ? raw.attachments : []).map((item) => {
+    const a = isItem(item) ? item : {};
+    const image = a.mime === 'image/jpeg' || a.mime === 'image/png';
+    return {
+      sha256: typeof a.sha256 === 'string' && HASH.test(a.sha256) ? a.sha256 : '',
+      mime: text(a.mime),
+      bytes: Number.isSafeInteger(a.bytes) && (a.bytes as number) > 0 ? a.bytes as number : 0,
+      staged_path: owned(a.staged_path) ? a.staged_path : '',
+      ...(image && a.filename === undefined ? {} : { filename: text(a.filename) }),
+      ...(image && Number.isFinite(a.width) && Number.isFinite(a.height) ? { width: a.width as number, height: a.height as number } : {}),
+    };
+  });
+  return { ...entry, documents: true, damaged: true, error: 'attachment_invalid', uploaded: [], attachments };
 }
