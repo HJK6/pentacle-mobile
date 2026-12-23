@@ -24,9 +24,9 @@ function Link({ label, open, named, outgoing }: {
   return <Pressable accessibilityRole="button" accessibilityLabel={'Open ' + label.title}
     testID={outgoing ? 'thread-origin-' + label.id : undefined}
     onPress={() => open(label.id)} onLongPress={() => setTip(true)} onPressOut={() => setTip(false)}
-    style={[styles.target, named && styles.named, outgoing && named && styles.end]}>
+    style={[styles.target, named && (outgoing ? styles.outgoingName : styles.named)]}>
     <ThreadMark path={label.mark} color={label.color} size={16} />
-    {named && <Text numberOfLines={1} style={[styles.meta, {color:palette.dim}]}>{label.title}</Text>}
+    {named && <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.meta, {color:palette.dim}]}>{label.title}</Text>}
     {tip && <Text numberOfLines={2} style={[styles.tip, {backgroundColor:palette.panel, color:palette.text}]}>{label.title}</Text>}
   </Pressable>;
 }
@@ -79,7 +79,7 @@ const styles = StyleSheet.create({
   quote: { flex:1, minWidth:0, minHeight:44, justifyContent:'center' },
   target: { minWidth:44, minHeight:44, flexDirection:'row', alignItems:'center', justifyContent:'center', gap:6 },
   named: { flex:1, justifyContent:'flex-start', paddingLeft:14 },
-  end: { flexGrow:0, flexBasis:'auto', flexShrink:1, justifyContent:'flex-end' },
+  outgoingName: { maxWidth:'100%', flexShrink:1, justifyContent:'flex-end' },
   meta: { flexShrink:1, fontFamily:Fonts.rajdhani.medium, fontSize:14.5, lineHeight:19 },
   tip: { position:'absolute', bottom:38, maxWidth:160, minWidth:94, padding:6, borderRadius:5, zIndex:2 },
 });

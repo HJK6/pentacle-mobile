@@ -3011,6 +3011,21 @@ describe('ordinary desk thread reading and sending', () => {
     expect(frames('thread_ledger.thread.list').every(frame => frame.view === 'open_attention')).toBe(true);
   });
 
+  test.each(['Reading notes', 'Reading notes for the next planning meeting with the entire project team'])(
+    'Assistant gives a single outgoing title its measured width up to the row edge: %s', async title => {
+      show = {...show, title};
+      await mountLinkedHome();
+      const link = await screen.findByTestId('thread-origin-' + thread_id);
+      const style = StyleSheet.flatten(link.props.style);
+      expect(style).toMatchObject({minWidth:44, minHeight:44, maxWidth:'100%', justifyContent:'flex-end'});
+      expect(style.flex).toBeUndefined();
+      expect(link.props.accessibilityLabel).toBe('Open ' + title);
+      const text = require('@testing-library/react-native').within(link).getByText(title);
+      expect(text.props).toMatchObject({numberOfLines:1, ellipsizeMode:'tail'});
+      expect(StyleSheet.flatten(text.props.style).flexShrink).toBe(1);
+    },
+  );
+
   test('Assistant preserves eight individual targets and names two out-of-order replies without quoting', async () => {
     const ids = [thread_id, ...Array.from({length:7}, (_,i) => 'thr-' + i.toString(16).repeat(32))];
     const targets = ids.map((id,i) => ({...show,thread_id:id,canonical_thread_id:id,title:'Destination '+i}));
