@@ -31,6 +31,7 @@ jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({
 jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock({ getParams: () => mockRouteParams }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true, useNavigation: () => ({getState: () => undefined, goBack: jest.fn()}) }));
 jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => 'fixture-uuid' } }));
+jest.mock('../src/hooks/usePentacleToken', () => () => ({ isReady: true, token: 'fixture' }));
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSnapshot,
   subscribeVoiceTransport: (fn: () => void) => { mockListeners.add(fn); return () => mockListeners.delete(fn); },

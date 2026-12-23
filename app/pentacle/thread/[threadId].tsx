@@ -4,6 +4,7 @@ import { useNavigation, type NavigationProp, type ParamListBase } from '@react-n
 import { uuid } from 'expo-modules-core';
 import { decodeThreadTimelineKey, type ThreadTimelineKey } from 'pentacle-chat-core';
 import ThreadsScreen from '../../(tabs)/threads';
+import usePentacleToken from '../../../src/hooks/usePentacleToken';
 import { ASSISTANT_STREAM_ID } from '../../../src/services/assistantIdentity';
 import { readThreadLedger, subscribeVoiceTransport, usePentacleStreamSelectorWhen, voiceTransportSnapshot } from '../../../src/services/pentacleStream';
 
@@ -20,6 +21,8 @@ export default function ThreadRoute() {
 function ThreadLink({ source, messageId, ledgerParam }: {
   source?: string; messageId?: string; ledgerParam?: string;
 }) {
+  // A cold link can be the first screen, before any tab loads the saved connection.
+  usePentacleToken();
   // Connection changes can restart resolution only while this link is still active.
   const [activeLink, setActiveLink] = useState(source);
   const leaveLink = useCallback(() => setActiveLink(undefined), []);
