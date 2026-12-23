@@ -268,14 +268,15 @@ function CatalogDashboardEmbed({ id, target, onTitle }: { id: string; target: Ro
     return () => { ++generation.current; resolver.cancel(); };
   }, [load, resolver]);
 
-  // A policy change that no longer builds the open address unmounts the page and resolves again, as does
-  // any change while a state is shown; an unchanged address keeps the page.
+  // A present policy that no longer builds the open address unmounts the page and resolves again, as does
+  // any present policy while a state is shown; an unchanged address keeps the page. While the policy is
+  // absent (the connection is down or reconnecting) the page stays as it is: the guard refuses every load.
   const policy = useLiveDashboardPolicy();
   const shownPolicy = useRef(policy);
   const shown = useRef(state);
   shown.current = state;
   useEffect(() => {
-    if (shownPolicy.current === policy) return;
+    if (shownPolicy.current === policy || policy == null) return;
     shownPolicy.current = policy;
     const current = shown.current;
     if (current.status === 'loading') return;

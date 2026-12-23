@@ -206,10 +206,12 @@ cached copy when the read fails, and the live hosted-dashboard policy, then
 builds the one address. A hosted view's address must also pass the live
 policy: inside the configured tailnet and not Pentacle's own host. A hosted
 view takes no target. A changed catalog address is followed on the next open.
-When the policy changes while a page is open and no longer builds the same
-address, the page is unmounted and the screen resolves again: a lost policy
-shows the matching state, and the page returns on reconnect or Try again. A
-policy change that builds the same address keeps the page. A catalog change
+When a present policy changes while a page is open and no longer builds the
+same address, the page is unmounted and the screen resolves again. A policy
+that builds the same address keeps the page. While the policy is absent (the
+connection is down or reconnecting) the open page stays as it is, unreloaded,
+and the navigation rule refuses every load; when the policy returns it is
+checked the same way. A catalog change
 while a page is open is seen on the next resolve.
 
 ### Navigation rule

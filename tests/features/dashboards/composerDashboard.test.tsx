@@ -78,8 +78,7 @@ test('only its own page loads there, and only while the policy holds', async () 
   for (const url of [snowUrl, composerUrl.slice(0, -1), `${composerUrl}api/loops`, `${composerUrl}?x=1`, 'https://boards.example.ts.net:8444/composer/']) expect(navigate(url, 'click')).toBe(false);
   mockPolicy = null;
   expect(navigate(composerUrl, 'reload')).toBe(false);
-  // With the policy gone the screen shows that the policy cannot be read.
-  expect(await screen.findByText('Dashboard did not load')).toBeVisible();
+  expect(await screen.findByText('Music composer did not load')).toBeVisible();
   expect(screen.queryByTestId('dashboard-webview')).toBeNull();
   mockPolicy = policy;
   fireEvent.press(screen.getByRole('button', { name: 'Try again' }));

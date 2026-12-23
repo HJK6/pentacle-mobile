@@ -224,14 +224,37 @@ test('a cached adapter route with no live policy is unavailable, not a failure t
 });
 
 describe('the live policy changes while the screen is open, with no navigation and no Try again', () => {
-  test('a hosted page is unmounted when the policy is lost and opens again when it returns', async () => {
+  test.each([
+    ['a hosted page', 'sample-view', undefined, viewUrl],
+    ['an adapter page', 'sample-adapter', 'project', `${adapterPage}/project`],
+  ])('%s stays mounted, unreloaded, while the connection drops and the same policy returns', async (_case, dashboardId, target, uri) => {
+    mockParams = { dashboardId, ...(target ? { target } : {}) };
     render(<DashboardScreen />);
-    await screen.findByTestId('dashboard-webview');
+    const page = await screen.findByTestId('dashboard-webview');
+    const reads = get.mock.calls.length + list.mock.calls.length;
     setPolicy(null);
-    await unreadable();
-    expect(screen.queryByTestId('dashboard-webview')).toBeNull();
+    await act(async () => {});
+    expect(screen.getByTestId('dashboard-webview')).toBe(page);
+    // Nothing can load meanwhile: without a policy the guard refuses even the built address.
+    expect(navigate({ url: uri, isTopFrame: true, navigationType: 'click' })).toBe(false);
+    expect(screen.getByTestId('dashboard-webview')).toBe(page);
     setPolicy({ ...policy });
-    expect((await screen.findByTestId('dashboard-webview')).props.source).toEqual({ uri: snowUrl });
+    await act(async () => {});
+    expect(screen.getByTestId('dashboard-webview')).toBe(page);
+    expect(page.props.source).toEqual({ uri });
+    expect(get.mock.calls.length + list.mock.calls.length).toBe(reads);
+    expect(navigate({ url: uri, isTopFrame: true, navigationType: 'reload' })).toBe(true);
+  });
+
+  test('a policy that returns after a drop and no longer builds the address unmounts the page', async () => {
+    render(<DashboardScreen />);
+    const page = await screen.findByTestId('dashboard-webview');
+    setPolicy(null);
+    await act(async () => {});
+    expect(screen.getByTestId('dashboard-webview')).toBe(page);
+    setPolicy({ tailnetSuffix: 'other.ts.net', pentacleOrigin: 'https://chat.other.ts.net' });
+    expect(await screen.findByText('Snow Report did not load')).toBeVisible();
+    expect(screen.queryByTestId('dashboard-webview')).toBeNull();
   });
 
   test('a hosted page opens when a late hello brings the policy', async () => {
@@ -260,7 +283,6 @@ describe('the live policy changes while the screen is open, with no navigation a
   });
 
   test.each([
-    ['lost', null],
     ['withdrawn', { ...policy, dashboardEmbed: false }],
     ['absent', { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' }],
     ['not a boolean', { ...policy, dashboardEmbed: 'true' }],
@@ -373,8 +395,8 @@ describe('<Name> did not load: the page itself fails', () => {
     await screen.findByTestId('dashboard-webview');
     mockPolicy = null;
     expect(navigate({ url: snowUrl, isTopFrame: true, navigationType: 'reload' })).toBe(false);
-    // The refusal redraws the screen, which then reads the lost policy: the policy cannot be read.
-    await unreadable();
+    // A refused load fails visibly; an absent policy alone resolves nothing.
+    await pageFailed();
     expect(screen.queryByTestId('dashboard-webview')).toBeNull();
   });
 });
