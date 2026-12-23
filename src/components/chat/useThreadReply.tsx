@@ -102,29 +102,47 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
   const send: RecordSend = async (text, consumed, media, claim) => {
     if (!address || !valid || !binding || selected.current !== address) throw new Error(stale);
     const {id, key} = address.target;
-    const fresh = await readDestination(id).catch(() => null);
-    if (!fresh || !writable(fresh, ASSISTANT_STREAM_ID) || destinationKey(fresh) !== key ||
-        !binding.isCurrent() || live.current.get(id)?.key !== key) {
-      lock();
-      return;
-    }
-    if (selected.current !== address) return;
-    await binding.setDraft(text, address.revision, address.media);
-    if (selected.current !== address || !binding.isCurrent()) return;
-    const requestId = claim?.requestId ?? newId();
+    // Text keeps its words beside the draft from the tap until the intent is durable.
+    const submitted = !media && !claim;
+    if (submitted) binding.submitDraft(text, address.revision);
+    // An edit during the lookup keeps the send. Another destination or binding ends it.
+    const same = () => selected.current?.binding === binding && selected.current.target === address.target && !selected.current.locked;
+    // Words without a durable intent return ahead of anything typed since.
+    const settle = () => {
+      const back = submitted ? binding.settleDraft(address.revision) : undefined;
+      const current = selected.current;
+      if (!back || current?.binding !== binding) return;
+      const next = {...current, text:back.text, revision:back.revision};
+      selected.current = next;
+      setAddress(next);
+    };
     try {
-      await binding.coordinator.send({threadId:id, requestId, input:threadPhotoInput(text, media),
-        draftRevision:address.revision, ...media, ...(canWriteThreadRecord(fresh,id,true)
-          ? {protocol:'composite_v2' as const} : {expectedLead:fresh.append_target!})}, () => {
-        if (selected.current !== address) return;
-        consumed?.();
-        const next = {...address, revision:newId(), text:'', media:undefined};
-        selected.current = next;
-        setAddress(next);
-      }, claim?.onPersisted);
-    } catch {
-      if (selected.current?.binding === binding) setNotice('Check delivery in the thread.');
-    }
+      const fresh = await readDestination(id).catch(() => null);
+      if (!fresh || !writable(fresh, ASSISTANT_STREAM_ID) || destinationKey(fresh) !== key ||
+          !binding.isCurrent() || live.current.get(id)?.key !== key) {
+        lock();
+        return;
+      }
+      if (submitted ? !same() : selected.current !== address) return;
+      if (!submitted) {
+        await binding.setDraft(text, address.revision, address.media);
+        if (selected.current !== address || !binding.isCurrent()) return;
+      }
+      const requestId = claim?.requestId ?? newId();
+      try {
+        await binding.coordinator.send({threadId:id, requestId, input:threadPhotoInput(text, media),
+          draftRevision:address.revision, ...media, ...(canWriteThreadRecord(fresh,id,true)
+            ? {protocol:'composite_v2' as const} : {expectedLead:fresh.append_target!})}, () => {
+          if (selected.current !== address) return;
+          consumed?.();
+          const next = {...address, revision:newId(), text:'', media:undefined};
+          selected.current = next;
+          setAddress(next);
+        }, claim?.onPersisted);
+      } catch {
+        if (selected.current?.binding === binding) setNotice('Check delivery in the thread.');
+      }
+    } finally { settle(); }
   };
   const record = address && binding ? {
     value: sameAccount ? address.text : '', edit, send,

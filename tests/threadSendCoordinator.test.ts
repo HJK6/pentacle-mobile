@@ -12,6 +12,8 @@ function harness() {
     prepareThreadIntent: jest.fn(async () => current),
     beginThreadDispatch: jest.fn(async () => { if (claimed) return null; claimed = true; current = { ...current, transportStarted: true }; return current; }),
     recordThreadDelivery: jest.fn(async (_request: string, _thread: string, state: ThreadIntentEntry['state'] | 'unknown', dispatchId: string | null) => { if (state !== 'unknown') current = { ...current, state, dispatchId: dispatchId ?? undefined }; return current; }),
+    hasCancelledClaim: () => false,
+    cancelThreadClaim: jest.fn(async () => undefined),
     prepareThreadRetry: jest.fn(async (_original: string, requestId: string) => { claimed = false; current = { ...current, intent: { ...intent, requestId, retryOf: intent.requestId }, transportStarted: false, state: undefined, dispatchId: undefined }; return current; }),
   };
   const transport = jest.fn(async (frame: Record<string, unknown>, _options: { requestId: string }): Promise<unknown> => frame.type === 'thread_ledger.thread.append.status'
