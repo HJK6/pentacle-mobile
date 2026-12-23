@@ -7822,6 +7822,21 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
         throw voiceError('auth_needed');
       if (!ws || ws.readyState !== WebSocket.OPEN) throw voiceError('disconnected');
     };
+    // A landed or discarded photo retires its entry while this worker is still running.
+    const save = async (change: (entry: OutboxPhoto) => OutboxPhoto) => {
+      try {
+        return (await outboxStore.update(id, (v) => (v.kind === 'photo' ? change(v) : v))) as OutboxPhoto;
+      } catch (error) {
+        if (scope !== outboxStore.scopeHash() || generation !== voiceScopeGeneration || outboxStore.get(id)) throw error;
+        return null;
+      }
+    };
+    // A discard can still be saving when the send is due. Wait for it, then send without another await.
+    const retired = async () => {
+      const entry = await outboxStore.settled(id);
+      guard();
+      return !entry;
+    };
     const optimisticId = String(e.frame.optimistic_id ?? e.frame.msg_id);
     const row = state.optimisticSends?.[optimisticId];
     if (row?.status === 'failed' && !e.error)
@@ -7882,9 +7897,9 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
         'outbound.commit',
       );
       guard();
-      e = (await outboxStore.update(id, (v) =>
-        v.kind === 'photo' ? { ...v, committed: true } : v,
-      )) as OutboxPhoto;
+      const saved = await save((v) => ({ ...v, committed: true }));
+      if (!saved) return attachments;
+      e = saved;
     }
     const { readAttachmentBase64 } =
       require('./attachmentUpload') as typeof import('./attachmentUpload');
@@ -7896,18 +7911,18 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
       const result = await uploadBlobBase64(encoded, a.bytes);
       guard();
       if (result.blob_sha !== a.sha256) throw voiceError('digest_mismatch');
-      e = (await outboxStore.update(id, (v) =>
-        v.kind === 'photo' ? { ...v, uploaded: [...v.uploaded, a.sha256] } : v,
-      )) as OutboxPhoto;
+      const saved = await save((v) => ({ ...v, uploaded: [...v.uploaded, a.sha256] }));
+      if (!saved) return attachments;
+      e = saved;
     }
-    guard();
+    if (await retired()) return attachments;
     if (e.committed && !e.mandateFailed) {
       try {
         const status = await getOutboundOperation(e.operationId);
         guard();
         if (status.state === 'failed') {
           const code = String(status.milestones.server_finish_failed_code ?? 'send_unconfirmed');
-          await outboxStore.update(id, (v) => ({ ...v, error: code }));
+          if (!await save((v) => ({ ...v, error: code }))) return attachments;
           markOptimisticFailed(String(e.frame.optimistic_id ?? e.frame.msg_id), code);
         } else if (status.state === 'proved' || status.state === 'committed')
           queueSendReceiptQuery(String(e.frame.request_id));
@@ -7919,9 +7934,7 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
         )
           throw error;
         guard();
-        await outboxStore.update(id, (v) =>
-          v.kind === 'photo' ? { ...v, mandateFailed: true } : v,
-        );
+        if (!await save((v) => ({ ...v, mandateFailed: true })) || await retired()) return attachments;
         // A rolled-back daemon has no committed path. Ordinary dispatch keeps the frozen identity.
         await sendCommandOnSocket({ ...e.frame, attachments }, 'send', {
           requestId: String(e.frame.request_id),
