@@ -234,7 +234,7 @@ test('a reconnect does not restart a settled walk for the same link', async () =
   await act(async () => { snapshot(second, linked, workingFrame); second.message({ type: 'session.inventory', sessions: [linked] }); });
   const answered = new Set<string>();
   for (let i = 0; i < 20; i++) await act(async () => { answerDeep(second, answered); jest.advanceTimersByTime(400); });
-  expect(walked).toBeLessThanOrEqual(3);
+  expect(walked).toBe(3);
   expect(olderReads(second)).toHaveLength(0);
 });
 
@@ -310,13 +310,15 @@ test('a slow link that breaks every minute: one newest page per reconnect, three
   const page = JSON.stringify(Array.from({ length: 300 }, (_, i) => row(newest - 299 + i))).length;
   process.stdout.write(`\nTS5 per connection: ${JSON.stringify(counted.map(c => ({ ...c, tailKB: c.tailBytes.map(b => Math.round(b / 1024)) })))}\n`);
   // The first connection: the opening reads and the bounded walk for the link, three older pages.
-  expect(counted[0].older).toBeLessThanOrEqual(3);
-  expect(counted[0].tail).toBeLessThanOrEqual(2);
+  expect(counted[0].older).toBe(3);
+  expect(counted[0].tail).toBe(1);
   // Every reconnect: exactly one newest-window read of one page and no older page.
   for (const c of counted.slice(1)) {
     expect(c.tail).toBe(1);
     expect(c.older).toBe(0);
-    expect(c.colour).toBeLessThanOrEqual(3);
-    expect(c.tailBytes[0]).toBeLessThanOrEqual(page);
+    // This screen fixture has no operator inventory, so no colour read is sent; the colour reads per connection
+    // are counted in tests/services/assistantThreadOriginsSteady.test.ts.
+    expect(c.colour).toBe(0);
+    expect(c.tailBytes).toEqual([page]);
   }
 });
