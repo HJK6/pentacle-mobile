@@ -52,6 +52,11 @@ import { validateSpawnCatalog, type SpawnCatalog, type SpawnProvider } from './s
 import { AccountStatusError, validateAccountStatus, type AccountStatus } from './accountStatus';
 import { selectSendNowVersion, type SendNowStreamState } from './sendNowVersion';
 import {
+  DOCUMENT_UPLOAD_PURPOSE, documentRefusalText, isDocumentEntry, OPERATOR_DOCUMENTS_CAPABILITY, operatorDocumentsOffered, setOperatorDocumentsOffered,
+} from './documentAttachments';
+import { DOCUMENT_UPLOAD_PIECE_BYTES, driveDocumentEntry, rowAttachments } from './documentSend';
+import { releaseStagedDocument } from './stagedDocuments';
+import {
   createOperatorAuthV2Hello,
   OPERATOR_AUTH_V2_PREFIX,
   OPERATOR_AUTH_V2_WELCOME_TIMEOUT_MS,
@@ -279,6 +284,8 @@ const VOICE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const VOICE_SHA256 = /^[0-9a-f]{64}$/;
 let outboundCommitSupported = false;
 export const supportsOutboundCommit = () => outboundCommitSupported;
+// Operator documents (wave 2): offered only while the current connection's snapshot shows it.
+export const supportsOperatorDocuments = operatorDocumentsOffered;
 export type OutboundStatus = { state: string; milestones: Record<string, unknown>; display_text?: string };
 export function getOutboundOperation(operationId: string): Promise<OutboundStatus> { return sendCommand({ type: 'outbound.get', operation_id: operationId }, 'outbound.get'); }
 export function cancelOutboundOperation(operationId: string): Promise<{state: string}> { return sendCommand({ type: 'outbound.cancel', operation_id: operationId }, 'outbound.cancel'); }
@@ -382,6 +389,7 @@ function rememberVoiceClose(message: Record<string, unknown>) {
 function resetVoiceScope() {
   resetColdOutboxPresentation();
   outboundCommitSupported = false;
+  setOperatorDocumentsOffered(false);
   void synchronizeOutbox().catch(() => undefined);
   voiceScopeGeneration += 1;
   threadAccessById.clear();
@@ -4501,6 +4509,7 @@ function handleMessageInner(raw: string) {
     replaceScheduledFromSnapshot(message);
     const capabilities = message.capabilities as Record<string, unknown> | undefined;
     outboundCommitSupported = capabilities?.outbound_commit_v1 === true;
+    setOperatorDocumentsOffered(capabilities?.[OPERATOR_DOCUMENTS_CAPABILITY] === true);
     consentProtocolSupported = capabilities?.consent_enrollment_offer_v1 === true && capabilities?.consent_open_v1 === true;
     consentHostId = typeof message.consent_host_id === 'string' ? message.consent_host_id : '';
     const sessions = Array.isArray(message.sessions)
@@ -4760,6 +4769,8 @@ function handleMessageInner(raw: string) {
       pending.resolve({
         blob_sha: String(message.blob_sha || ''),
         size_bytes: typeof message.size_bytes === 'number' ? message.size_bytes : undefined,
+        // A managed upload (documents) answers with the daemon's own upload id.
+        ...(typeof message.upload_id === 'string' ? { upload_id: message.upload_id } : {}),
       });
     }
     return;
@@ -4770,7 +4781,8 @@ function handleMessageInner(raw: string) {
     if (pending) {
       settlePendingRequest(message.request_id);
       pending.reject(pending.voiceUploadId ? voiceError(String(message.error_code || 'invalid_request'))
-        : new Error(String(message.error || message.error_code || 'blob upload failed')));
+        : Object.assign(new Error(String(message.error || message.error_code || 'blob upload failed')),
+          typeof message.error_code === 'string' ? { code: message.error_code } : {}));
     }
     return;
   }
@@ -5827,6 +5839,7 @@ function connect() {
 
   ws.onclose = (event) => {
     if (!socketGenerationMatches(myGen) || socket !== ws) return;
+    setOperatorDocumentsOffered(false);
     if (operatorWelcomeTimer) {
       clearTimeout(operatorWelcomeTimer);
       operatorWelcomeTimer = null;
@@ -7780,13 +7793,15 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
   const id = String(e.frame.optimistic_id ?? e.frame.msg_id ?? '');
   if (!id || state.optimisticSends?.[id]) return false;
   const now = Date.now();
-  const restoresFailed = Boolean(e.registration && e.error) || e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
+  const hasDocument = e.kind === 'photo' && isDocumentEntry(e);
+  const restoresFailed = Boolean(e.registration && e.error) || (hasDocument && Boolean(e.error)) || e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
   // A scoped, already observed same-generation echo wins before the reducer
   // can replace its event with a client-origin row for the same logical ID.
   if (e.kind === 'text' && restoresFailed && hasObservedAuthoritativeUser(e, scopeHash, state)) return false;
   if (e.registration) registeredSends.set(id, { binding: e.registration, scope: voiceScopeGeneration });
   const attachments =
-    e.kind === 'photo'
+    hasDocument ? rowAttachments(e as OutboxPhoto)
+    : e.kind === 'photo'
       ? e.attachments.map((a) => ({
           key: a.sha256,
           mime: a.mime,
@@ -7822,7 +7837,7 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
             : {}),
           ...(e.originGeneration !== undefined ? { origin_generation: e.originGeneration } : {}),
           ...(restoresFailed
-            ? { status: 'failed' as const, failure_reason: e.registration && e.error || 'Delivery unconfirmed. Try again.' }
+            ? { status: 'failed' as const, failure_reason: hasDocument && e.error ? documentRefusalText(e.error) ?? e.error : e.registration && e.error || 'Delivery unconfirmed. Try again.' }
             : {}),
         },
       },
@@ -7954,6 +7969,8 @@ export async function sendPhotoOutbox(
     },
   });
   bound?.stored?.();
+  // The outbox holds its own copy of each document now; the composer's copy is not needed.
+  for (const asset of assets) void releaseStagedDocument(asset);
   return drivePhotoEntry(entry.id, access);
 }
 export async function discardPhotoOutbox(
@@ -8043,6 +8060,34 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
       const error = registrationFailure(origin === 'unavailable' ? 'chat_agent_changed' : 'chat_agent_unknown');
       markOptimisticFailed(optimisticId, error.message);
       throw error;
+    }
+    // A message with a document goes up first and is sent plainly; it never uses the mandate.
+    if (isDocumentEntry(e)) {
+      const { readAttachmentBase64 } = require('./attachmentUpload') as typeof import('./attachmentUpload');
+      const registration = e.registration;
+      return driveDocumentEntry(e, {
+        guard, save, retired,
+        supported: supportsOperatorDocuments,
+        fail: async (code) => {
+          if (await save((v) => ({ ...v, error: code }))) markOptimisticFailed(optimisticId, documentRefusalText(code) ?? code);
+        },
+        uploadImage: async (a) => uploadBlobBase64(await readAttachmentBase64(a.staged_path), a.bytes),
+        uploadDocument: uploadDocumentBlob,
+        send: (frame) => sendCommandOnSocket(frame, 'send', {
+          requestId: String(frame.request_id),
+          optimisticId, registration, threadAccess: access,
+          onDispatched: (req, gen) => setState(markOptimisticDispatchedByRequestId(state, req, Date.now(), gen)),
+        }),
+        rotate: (previous, next) => {
+          if (!state.optimisticByRequestId?.[previous]) return;
+          // The refused send failed the row; the new attempt is sending again.
+          const rotated = rotateOptimisticSendRequestId(state, optimisticId, next), sent = rotated.optimisticSends?.[optimisticId];
+          setState(sent?.status !== 'failed' ? rotated : {
+            ...rotated, optimisticSends: { ...rotated.optimisticSends, [optimisticId]: { ...sent, status: 'queued', failure_reason: undefined } },
+          });
+        },
+        newRequestId: () => requestId('photo'),
+      });
     }
     if (!e.registration && !e.committed && !e.mandateFailed && supportsOutboundCommit()) {
       const build = getAppIdentity();
@@ -8327,6 +8372,7 @@ export function uploadVoiceBlobRpc(fields: VoiceUploadRpc): Promise<VoiceUploadA
 export interface UploadBlobResult {
   blob_sha: string;
   size_bytes?: number;
+  upload_id?: string;
 }
 
 export interface FetchBlobResult {
@@ -8386,6 +8432,33 @@ export async function uploadBlobBase64(
     sendBlobChunk(request_id, chunks[index], false);
   }
   return sendBlobChunk(request_id, chunks[chunks.length - 1], true);
+}
+
+/**
+ * A document goes up as a managed upload with its name, in bounded pieces read
+ * from the saved copy one at a time; the whole file is never one string. The
+ * caller's request id is stable for that file, so a repeat returns the same
+ * upload. Each piece is read only after the previous one was handed to the socket.
+ */
+export async function uploadDocumentBlob(args: {
+  requestId: string;
+  filename: string;
+  bytes: number;
+  readPiece: (offset: number, length: number) => Promise<string>;
+}): Promise<UploadBlobResult> {
+  await sendCommand<boolean>(
+    { type: 'upload_blob_init', size_hint_bytes: args.bytes, purpose: DOCUMENT_UPLOAD_PURPOSE, filename: args.filename },
+    'upload_blob',
+    { requestId: args.requestId },
+  );
+  if (!Number.isSafeInteger(args.bytes) || args.bytes < 1) throw Object.assign(new Error('attachment_empty'), { code: 'attachment_empty' });
+  for (let offset = 0; ;) {
+    const length = Math.min(DOCUMENT_UPLOAD_PIECE_BYTES, args.bytes - offset);
+    const piece = await args.readPiece(offset, length);
+    offset += length;
+    if (offset >= args.bytes) return sendBlobChunk(args.requestId, piece, true);
+    sendBlobChunk(args.requestId, piece, false);
+  }
 }
 
 /** A voice take's images use v1 bytes, but remain bound to its original scope.

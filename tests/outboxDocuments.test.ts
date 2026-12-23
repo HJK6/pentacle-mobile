@@ -1,0 +1,105 @@
+// The durable outbox entry of a message that carries a document (wave 2 of
+// spec_pentacle_mobile__chat_file_attachments_2026_12). Synthetic disk, made-up files.
+import { OutboxStore, OUTBOX_MAX_ENTRY_BYTES, type OutboxPhoto } from '../src/services/outboxStore';
+import type { ProcessedAsset } from '../src/services/imageCapture';
+import { disk } from './helpers/threadDisk';
+
+const scope = { serverIdentity: 'wss://synthetic.invalid/ws', credentialId: 'operator-a' };
+const MiB = 1024 * 1024;
+const input: Omit<OutboxPhoto, 'scopeHash'> = {
+  kind: 'photo', id: 'photo-1', createdAt: 1000, streamId: 'hostb:other', originGeneration: 'generation-1',
+  frame: { type: 'send', request_id: 'photo-1', optimistic_id: 'opt-1', text: 'Please read' },
+  operationId: 'op-1', committed: false, uploaded: [], attachments: [],
+};
+const pdf: ProcessedAsset = { uri: 'file:///cache/composer-documents/a/plan.pdf', fileName: 'Fixture plan.pdf', mimeType: 'application/pdf', width: null, height: null, bytes: 13, document: true };
+const photo: ProcessedAsset = { uri: 'file:///cache/ImageManipulator/p.jpg', fileName: 'p.jpg', mimeType: 'image/jpeg', width: 2, height: 2, bytes: 5 };
+const csv: ProcessedAsset = { uri: 'file:///cache/composer-documents/b/parts.csv', fileName: 'parts list.csv', mimeType: 'text/csv', width: null, height: null, bytes: 9, document: true };
+
+function filesFor(f: ReturnType<typeof disk>) {
+  f.files.set(pdf.uri, '%PDF-plan.');
+  f.files.set(photo.uri, 'jpeg!');
+  f.files.set(csv.uri, 'a,b\n1,2\n.');
+}
+
+test('the entry keeps each file\'s name, size and place in the message and survives a kill', async () => {
+  const f = disk(), s = new OutboxStore(f.io);
+  await s.setScope(scope);
+  filesFor(f);
+  const saved = await s.putPhoto(input, [pdf, photo, csv]);
+  expect(saved.documents).toBe(true);
+  expect(saved.attachments.map((a) => [a.filename, a.mime, a.bytes])).toEqual([
+    ['Fixture plan.pdf', 'application/pdf', '%PDF-plan.'.length],
+    [undefined, 'image/jpeg', 'jpeg!'.length],
+    ['parts list.csv', 'text/csv', 'a,b\n1,2\n.'.length],
+  ]);
+  expect(saved.attachments.map((a) => a.staged_path.split('/').pop())).toEqual(['file-0.asset', 'image-1.asset', 'file-2.asset']);
+  // Original bytes, copied into the outbox's own folder.
+  expect(f.files.get(saved.attachments[0].staged_path)).toBe('%PDF-plan.');
+  const fresh = new OutboxStore(f.io);
+  await fresh.setScope(scope);
+  expect(fresh.get('photo-1')).toEqual(saved);
+});
+
+test('an image-only entry is staged exactly as before', async () => {
+  const f = disk(), s = new OutboxStore(f.io);
+  await s.setScope(scope);
+  filesFor(f);
+  const saved = await s.putPhoto(input, [photo]);
+  expect(saved.documents).toBeUndefined();
+  expect(saved.attachments).toEqual([{ staged_path: expect.stringMatching(/image-0\.asset$/), sha256: 'a'.repeat(64), bytes: 5, mime: 'image/jpeg', width: 2, height: 2 }]);
+});
+
+test('a document is not held to the 4 MiB photo limit, but a photo still is', async () => {
+  const f = disk(), s = new OutboxStore(f.io);
+  await s.setScope(scope);
+  filesFor(f);
+  const stat = f.io.stat;
+  f.io.stat = async (p) => p === pdf.uri ? { exists: true, size: 6 * MiB } : p === photo.uri ? { exists: true, size: 4 * MiB + 1 } : stat(p);
+  await expect(s.putPhoto({ ...input, id: 'photo-2' }, [photo])).rejects.toMatchObject({ code: 'storage_full' });
+  f.io.stat = async (p) => p === pdf.uri ? { exists: true, size: 6 * MiB } : stat(p);
+  const inspect = f.io.inspect;
+  f.io.inspect = async (p) => p.endsWith('file-0.asset') ? { bytes: 6 * MiB, sha256: 'b'.repeat(64) } : inspect(p);
+  await expect(s.putPhoto({ ...input, id: 'photo-3' }, [pdf])).resolves.toMatchObject({ documents: true });
+});
+
+test('the 20 MiB entry cap, the 64 MiB total and an empty file keep the storage refusal', async () => {
+  const f = disk(), s = new OutboxStore(f.io);
+  await s.setScope(scope);
+  filesFor(f);
+  const stat = f.io.stat;
+  f.io.stat = async (p) => p === pdf.uri ? { exists: true, size: OUTBOX_MAX_ENTRY_BYTES - 4 } : stat(p);
+  await expect(s.putPhoto({ ...input, id: 'photo-4' }, [pdf, photo])).rejects.toMatchObject({ code: 'storage_full' });
+  f.io.stat = async (p) => p === pdf.uri ? { exists: true, size: 0 } : stat(p);
+  await expect(s.putPhoto({ ...input, id: 'photo-5' }, [pdf])).rejects.toMatchObject({ code: 'storage_full' });
+  expect(s.snapshot().entries).toEqual([]);
+  expect(f.files.get(pdf.uri)).toBe('%PDF-plan.');
+});
+
+test('a damaged documents or sendAttempt field keeps the words and files and restores as failed', async () => {
+  for (const damage of [{ documents: 'yes' }, { sendAttempt: -2 }, { documents: undefined }]) {
+    const f = disk(), s = new OutboxStore(f.io);
+    await s.setScope(scope);
+    filesFor(f);
+    const saved = await s.putPhoto(input, [pdf, photo]);
+    const manifest = [...f.files.keys()].find((k) => k.endsWith('/photo-1/manifest.json'))!;
+    f.files.set(manifest, JSON.stringify({ ...JSON.parse(f.files.get(manifest)!), ...damage }));
+    const fresh = new OutboxStore(f.io);
+    await fresh.setScope(scope);
+    const restored = fresh.get('photo-1') as OutboxPhoto;
+    expect(restored).toMatchObject({ kind: 'photo', error: 'attachment_invalid', frame: { text: 'Please read' } });
+    expect(restored.attachments).toHaveLength(2);
+    expect(f.files.get(saved.attachments[0].staged_path)).toBe('%PDF-plan.');
+  }
+});
+
+test('discard removes the entry and its saved copies', async () => {
+  const f = disk(), s = new OutboxStore(f.io);
+  await s.setScope(scope);
+  filesFor(f);
+  const saved = await s.putPhoto(input, [pdf, csv]);
+  await s.remove(saved.id);
+  for (const a of saved.attachments) expect(f.files.has(a.staged_path)).toBe(false);
+  const fresh = new OutboxStore(f.io);
+  await fresh.setScope(scope);
+  expect(fresh.get('photo-1')).toBeUndefined();
+});

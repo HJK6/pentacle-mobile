@@ -13,6 +13,7 @@ import {
   type VoiceTakeIO,
 } from './voiceTakeStore';
 import type { ProcessedAsset } from './imageCapture';
+import { documentEntryProblem, isDocumentAsset, PHOTO_MAX_BYTES } from './documentAttachments';
 
 export const OUTBOX_MAX_ENTRY_BYTES = 20 * 1024 * 1024;
 export const OUTBOX_MAX_BYTES = 64 * 1024 * 1024;
@@ -37,6 +38,10 @@ export type OutboxPhoto = Omit<OutboxText, 'kind'> & {
   committed: boolean;
   uploaded: string[];
   mandateFailed?: boolean;
+  // A message carrying at least one document (wave 2). It never uses the mandate.
+  documents?: true;
+  // Raised once per definite attachment_missing; names that send's request id.
+  sendAttempt?: number;
   attachments: Array<{
     sha256: string;
     mime: string;
@@ -44,6 +49,10 @@ export type OutboxPhoto = Omit<OutboxText, 'kind'> & {
     height?: number;
     bytes: number;
     staged_path: string;
+    // Documents only: the picked name, the managed upload's stable request id and its id.
+    filename?: string;
+    upload_request?: string;
+    upload_id?: string;
   }>;
 };
 export type ThreadOutboxIntent = ThreadMedia & {
@@ -358,6 +367,8 @@ export class OutboxStore {
             )
           )
             continue;
+          // A damaged document field keeps the words and files; the row shows failed with Retry.
+          if (e.kind === 'photo' && documentEntryProblem(e) && !e.error) (e as OutboxPhoto).error = 'attachment_invalid';
           this.records.set(this.key(scopeHash, id), immutable(e));
           if (e.removed) await this.cleanup(e);
         } catch {
@@ -436,18 +447,19 @@ export class OutboxStore {
         const bytes = infos.reduce((n, s) => n + s.size, 0);
         if (
           sources.length > 5 ||
-          infos.some((s) => !s.exists || s.directory || s.size < 1 || s.size > 4 * 1024 * 1024) ||
+          // A photo is at most 4 MiB; a document keeps its original size inside the 20 MiB entry.
+          infos.some((s, i) => !s.exists || s.directory || s.size < 1 || (!isDocumentAsset(sources[i]) && s.size > PHOTO_MAX_BYTES)) ||
           bytes > OUTBOX_MAX_ENTRY_BYTES ||
           (await this.retainedBytes()) + bytes > OUTBOX_MAX_BYTES ||
           (await this.io.free()) < bytes
         )
           throw Object.assign(new VoiceStorageError('storage_full'), {message:'Could not save the message. Free storage and retry.'});
-        const entry: OutboxPhoto = { ...frozen, scopeHash, attachments: [] };
+        const entry: OutboxPhoto = { ...frozen, scopeHash, attachments: [], ...(sources.some(isDocumentAsset) ? { documents: true as const } : {}) };
         const dir = this.directory(entry);
         await this.io.mkdir(dir);
         try {
           for (const [index, asset] of sources.entries()) {
-            const staged_path = dir + `image-${index}.asset`;
+            const staged_path = dir + `${isDocumentAsset(asset) ? 'file' : 'image'}-${index}.asset`;
             await this.io.copy(asset.uri, staged_path);
             // Image digests use the generic inspector; audio container validation is not applicable.
             const { bytes: copiedBytes, sha256 } = await this.io.inspect(staged_path);
@@ -460,6 +472,7 @@ export class OutboxStore {
               mime: asset.mimeType,
               ...(asset.width ? { width: asset.width } : {}),
               ...(asset.height ? { height: asset.height } : {}),
+              ...(isDocumentAsset(asset) ? { filename: asset.fileName } : {}),
             });
           }
           return await this.put<OutboxPhoto>(entry);
