@@ -103,7 +103,7 @@ test('a plain socket close keeps the colours; the same identity keeps them and r
   expect(labels()).toEqual([undefined, undefined]);
 });
 
-test('the front desk identity holds through a plain close and moves on another generation, an explicit reconnect or an auth error', async () => {
+test('the front desk identity holds through a plain close and moves on another generation, an explicit reconnect or an auth error, which also needs auth', async () => {
   await fetchPage([user(10)]);
   const held = stream.assistantHomeIdentity();
   socket.close();
@@ -123,8 +123,11 @@ test('the front desk identity holds through a plain close and moves on another g
   welcome([{...session, session_generation:'successor'}]);
   expect(stream.assistantHomeIdentity()).not.toBe(refreshed);
   const proven = stream.assistantHomeIdentity();
+  expect(stream.voiceTransportSnapshot()).toMatchObject({ready:true, authNeeded:false});
+  // A revocation as it arrives: the state the earlier-history sheet test models (auth needed, identity retired).
   socket.message({type:'auth.error', error:'revoked'});
   expect(stream.assistantHomeIdentity()).not.toBe(proven);
+  expect(stream.voiceTransportSnapshot()).toMatchObject({ready:false, authNeeded:true});
 });
 
 test('a second close before the next inventory still keeps the colours for the same identity', async () => {
