@@ -68,6 +68,27 @@ test('bound append persists before its exact socket frame and accepts only its c
   unsubscribe();
 });
 
+test.each(['same', 'different', 'transient'])('a %s thread read error as the ledger send is claimed', async mode => {
+  const { stream, socket, unsubscribe } = connect();
+  const threadId = mockWire.show.thread_id;
+  const target = {show: mockWire.show, ...stream.voiceTransportSnapshot()};
+  const binding = await stream.createThreadSendBinding(() => target, threadId);
+  const type = 'thread_ledger.thread.status';
+  const read = stream.readThreadLedger({type, thread_id: mode === 'different' ? 'other' : threadId}, 'read').catch(() => null);
+  const intent = {threadId, requestId:'append-fixture', input:'Original', expectedLead:mockWire.show.append_target};
+  const pending = binding.coordinator.send(intent, entry => {
+    if (entry.transportStarted) socket.message({type:type+'.error', request_id:'read',
+      error_code:mode === 'transient' ? 'thread_ledger_unavailable' : 'thread_not_found'});
+  }).catch(error => error);
+  await read;
+  const sent = socket.sent.filter(frame => frame.type === 'thread_ledger.thread.append.v1');
+  expect(sent).toHaveLength(mode === 'same' ? 0 : 1);
+  if (mode !== 'same') socket.message({...mockWire.append, thread_id:threadId, request_id:intent.requestId});
+  if (mode === 'same') expect(await pending).toBeInstanceOf(Error);
+  else expect(await pending).toMatchObject({kind:'admitted'});
+  unsubscribe();
+});
+
 test('a binding created before reconnect cannot dispatch through the replacement socket', async () => {
   const { stream, socket, unsubscribe } = connect();
   const origin = stream.voiceTransportSnapshot();

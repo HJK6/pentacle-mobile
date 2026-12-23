@@ -16,6 +16,7 @@ let mockParams: Record<string, string> = {};
 let mockFocused = true;
 let mockPolicy: unknown;
 const mockVerify = jest.fn();
+const mockDenied = new Set<(id:string) => void>();
 const mockTransport = {scopeGeneration: 1, socketGeneration: 1, ready: true};
 jest.mock('expo-constants', () => require('../../helpers/stubs/expoConstants.cjs'));
 jest.mock('expo-router', () => ({
@@ -35,6 +36,10 @@ jest.mock('../../../src/services/pentacleStream', () => {
     ...jest.requireActual('../../../src/services/pentacleStream'),
     getHostedDashboardPolicy: () => mockPolicy,
     verifyThreadQuestion: (binding: unknown) => mockVerify(binding),
+    subscribeChatDenial(listener: (id:string) => void) {
+      mockDenied.add(listener);
+      return () => mockDenied.delete(listener);
+    },
     voiceTransportSnapshot: () => mockTransport,
     subscribeVoiceTransport: () => () => {},
     fetchBlobBase64: (...args: unknown[]) => h().blobs(...args),
@@ -361,7 +366,7 @@ describe('review from a thread', () => {
     expect(screen.queryByTestId('design-answer-approve')).toBeNull();
   });
 
-  it.each([false, true])('retires the board on an exact mismatch or thread denial (%s)', async denied => {
+  it.each(['changed', 'denied', 'browse'])('retires the board on an exact mismatch or thread denial (%s)', async mode => {
     const { invalidateThreadReview } = require('../../../src/services/threadStatusContext');
     openDesign('n-one:0', {reviewThread:'thread-a', reviewQuestion:'q-n-one', reviewNotification:'n-one'}, false);
     await settle();
@@ -371,7 +376,10 @@ describe('review from a thread', () => {
     act(() => invalidateThreadReview(other, false));
     act(() => invalidateThreadReview({...link(), threadId:'another'}, true));
     expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
-    act(() => invalidateThreadReview(denied ? other : link(), denied));
+    act(() => mockDenied.forEach(fn => fn('another')));
+    expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
+    if (mode === 'browse') act(() => mockDenied.forEach(fn => fn('thread-a')));
+    else act(() => invalidateThreadReview(mode === 'denied' ? other : link(), mode === 'denied'));
     expect(screen.getByText('Review unavailable')).toBeTruthy();
     expect(screen.queryByTestId('design-webview', {includeHiddenElements:true})).toBeNull();
     expect(screen.queryByTestId('design-answer-approve', {includeHiddenElements:true})).toBeNull();

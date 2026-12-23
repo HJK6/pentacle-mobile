@@ -8,7 +8,7 @@ import { themedStyles } from '@/constants/themes';
 import { createDesignEmbed, isDesignEmbedNavigationAllowed, isPinnedReviewAddress, readPinnedReviewRevision, type DesignWebViewRequest, type PinnedReviewTarget } from '../../../src/features/dashboards/designEmbed';
 import { createSnowReportResolver, isSnowNavigationAllowed, snowReportUrl, SNOW_REPORT_ID, type SnowWebViewRequest } from '../../../src/features/dashboards/snowReport';
 import { sameThreadQuestion, subscribeThreadReviewInvalidation, type ThreadQuestionBinding } from '../../../src/services/threadStatusContext';
-import { getHostedDashboardPolicy, subscribeVoiceTransport, verifyThreadQuestion, voiceTransportSnapshot } from '../../../src/services/pentacleStream';
+import { getHostedDashboardPolicy, subscribeChatDenial, subscribeVoiceTransport, verifyThreadQuestion, voiceTransportSnapshot } from '../../../src/services/pentacleStream';
 import { BOARD_DATE_TIMEOUT_MS, markDesignOpened } from '../../../src/features/dashboards/designGlance';
 import { rememberReviewView } from '../../../src/components/questions/designAnswerReturn';
 import DesignAnswerBar from '../../../src/features/dashboards/DesignAnswerBar';
@@ -33,6 +33,9 @@ function ThreadDesign({thread, children}: {thread: ThreadQuestionBinding; childr
   const [verified, setVerified] = useState<number>();
   const [failed, setFailed] = useState(false);
   const [retired, setRetired] = useState(false);
+  React.useLayoutEffect(() => subscribeChatDenial(id => {
+    if (id === thread.threadId) setRetired(true);
+  }), [thread.threadId]);
   React.useLayoutEffect(() => subscribeThreadReviewInvalidation((link, denied) => {
     if (denied ? link.threadId === thread.threadId : sameThreadQuestion(link, thread)) setRetired(true);
   }), [thread]);

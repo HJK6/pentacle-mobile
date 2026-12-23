@@ -2583,6 +2583,95 @@ describe('ordinary desk thread reading and sending', () => {
     if (mode !== 'registered denial') expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Unsubmitted draft');
   });
 
+  test.each([
+    ['saved', 'show'], ['saved', 'timeline'], ['saved', 'unregistered'], ['registered', 'show'],
+    ['saved', 'allowed'], ['registered', 'allowed'],
+  ])('late feedback status after %s link poll (%s)', async (route, read) => {
+    mockJourney = true;
+    const link = seedReview();
+    if (route === 'registered') show = {...show, chat: lead};
+    const session = {stream_id: lead.stream_id, session_generation: lead.generation, host:'hostc',
+      provider:'codex', session_name:'fixture-planner', bootstrap_state:'ready', online:true};
+    socket.message({type:'snapshot', sessions:[session], events:[{...session, session_id:lead.stream_id,
+      daemon_seq:3, kind:'ASSIST', timestamp:entry(3, '').happened_at, text:'Planner response'}]});
+    mockRouteParams = {threadId: thread_id};
+    render(<ThreadRoute/>);
+    await screen.findByTestId('questions-review');
+    fireEvent.changeText(input(), 'Unsubmitted draft');
+    await tick(13_800);
+    fireEvent.press(await screen.findByTestId('questions-feedback-open'));
+    fireEvent.changeText(screen.getByTestId('questions-feedback-input'), 'Original feedback');
+    const sendFrame = socket.send.bind(socket);
+    let held: Record<string, unknown> | undefined;
+    jest.spyOn(socket, 'send').mockImplementation(raw => {
+      const frame = JSON.parse(raw);
+      if (frame.type !== 'prompt.status' || held) return sendFrame(raw);
+      socket.sent.push(held = frame);
+    });
+    fireEvent.press(screen.getByTestId('questions-feedback-send'));
+    await waitFor(() => expect(held).toBeDefined());
+    expect(held!.question_id).toBe(link.questionId);
+    const reads = frames(detail).length;
+    if (read === 'unregistered') show = {...capable, state:'unregistered'};
+    else if (read === 'timeline') timelineReply = () => ({type:'thread_ledger.timeline.error', error_code:'thread_not_found'});
+    else if (read === 'show') show = {type:detail + '.error', error_code:'thread_not_found'};
+    await tick(1500);
+    expect(frames(detail).length).toBeGreaterThan(reads);
+    expect(frames('prompt.answer')).toEqual([]);
+    for (const id of ['questions-review', 'transcript-list', 'composer-input'])
+      expect(!!screen.queryByTestId(id, {includeHiddenElements:true})).toBe(read === 'allowed');
+    const beforeLate = mockStore.snapshot().entries;
+    await act(async () => socket.message({type:'prompt.status.ok', ok:true, question, request_id:held!.request_id}));
+    await tick(100);
+    if (read === 'allowed') {
+      expect(frames('prompt.answer')).toEqual([expect.objectContaining({question_id:link.questionId, text:'Original feedback'})]);
+      return;
+    }
+    expect(frames('prompt.answer')).toEqual([]);
+    if (route === 'saved') expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Unsubmitted draft');
+    expect(beforeLate).toContainEqual(expect.objectContaining({kind:'thread_prompt_answer', error:'thread_question_changed',
+      frame:expect.objectContaining({text:'Original feedback'})}));
+    show = {...capable, title:planner, lead, lead_qualifies:true};
+    await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); welcome(); });
+    await tick(100);
+    expect(frames('prompt.answer')).toEqual([]);
+  });
+
+  test('an initial show cannot restore access after another read was denied', async () => {
+    const sendFrame = socket.send.bind(socket);
+    jest.spyOn(socket, 'send').mockImplementation(raw => {
+      const frame = JSON.parse(raw);
+      if (frame.type === detail) socket.sent.push(frame);
+      else sendFrame(raw);
+    });
+    mockRouteParams = {threadId:thread_id};
+    render(<ThreadRoute/>);
+    await waitFor(() => expect(frames(detail)).toHaveLength(1));
+    const type = 'thread_ledger.thread.status';
+    statusResponse = {type:type+'.error', error_code:'thread_not_found'};
+    await act(async () => {
+      await stream.readThreadLedger({type, thread_id}, 'other-read').catch(() => null);
+      socket.message({...show, request_id:frames(detail)[0].request_id});
+    });
+    await tick(100);
+    expect(screen.queryByTestId('composer-input')).toBeNull();
+    expect(screen.queryByTestId('transcript-list')).toBeNull();
+    expect(historyFrames()).toHaveLength(0);
+  });
+
+  test.each(['same', 'different'])('a %s thread refusal during durable feedback admission', async which => {
+    const thread = seedReview();
+    const type = 'thread_ledger.thread.status';
+    statusResponse = {type:type+'.error', error_code:'thread_not_found'};
+    const answer = stream.answerDaemonPrompt({questionId:thread.questionId, text:'Preserve this edit', thread}).catch(e => e);
+    await stream.readThreadLedger({type, thread_id:which === 'same' ? thread_id : 'other'}, 'other-read').catch(() => null);
+    await answer;
+    expect(frames('prompt.answer')).toHaveLength(which === 'same' ? 0 : 1);
+    if (which === 'same') expect(mockStore.snapshot().entries).toContainEqual(expect.objectContaining({
+      kind:'thread_prompt_answer', error:'thread_question_changed', frame:expect.objectContaining({text:'Preserve this edit'}),
+    }));
+  });
+
   test('a restart retains the exact guarded answer and ignores it under another account', async () => {
     const thread = seedReview();
     answerAck = false;
@@ -2938,7 +3027,7 @@ describe('ordinary desk thread reading and sending', () => {
     expect(latest()).toBeNull();
   });
 
-  test('a changed first cursor retires a pending tap even when the loaded history boundary stays put', async () => {
+  test.each(['thread_ledger_unavailable', 'thread_not_found'])('changed cursor retires a pending tap but honors access refusal (%s)', async error_code => {
     await openPlanner();
     const earlier = entry(1, 'Previously read planner evidence');
     const first = timeline.entries;
@@ -2967,7 +3056,14 @@ describe('ordinary desk thread reading and sending', () => {
     await tick(15_000);
     const refresh = historyFrames().at(-1)!;
     expect(refresh.after_key).toEqual(middleCursor);
-    await act(async () => socket.message({ type: history + '.error', request_id: stale.request_id, error_code: 'thread_not_found' }));
+    await act(async () => socket.message({ type: history + '.error', request_id: stale.request_id, error_code }));
+    if (error_code === 'thread_not_found') {
+      await act(async () => socket.message({ ...pageAfter(refresh), request_id: refresh.request_id }));
+      expect(screen.getByText('Thread unavailable')).toBeTruthy();
+      expect(screen.queryByTestId('composer-input')).toBeNull();
+      expect(screen.queryByTestId('transcript-list')).toBeNull();
+      return;
+    }
     expect(screen.queryByText('Thread unavailable')).toBeNull();
     expect(rows().map(row => row.id)).toEqual(before);
     expect(latest()).toBeTruthy();

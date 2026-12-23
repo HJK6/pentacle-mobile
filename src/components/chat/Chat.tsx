@@ -1055,8 +1055,10 @@ export function assembleChatRows({events = [], ledger, takes = [], authoritative
       retained.delete(key);
       const acknowledged = row.receiptCaption === 'queued' || row.receiptCaption === 'sent' || (!row.sendState && row.text.trim());
       if (row.threadRequestId || !acknowledged) {
-        entries.push({...row, ...take, text:row.text, attachments:row.attachments ?? take.attachments,
-          timestamp: row.threadRequestId ? row.timestamp : take.timestamp, localIntent: row.localIntent});
+        // Only the retained take can retry or discard this recording.
+        entries.push({...take, text:row.text, attachments:row.attachments ?? take.attachments,
+          ...(row.threadRequestId && {timestamp:row.timestamp, localIntent:row.localIntent, ledgerKey:row.ledgerKey,
+            threadSourcePointer:row.threadSourcePointer, sourceKey:row.sourceKey})});
         continue;
       }
     }

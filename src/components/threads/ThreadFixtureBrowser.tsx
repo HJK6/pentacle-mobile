@@ -1,3 +1,4 @@
+import { subscribeChatDenial } from '../../services/pentacleStream';
 import type { ThreadMedia } from 'pentacle-chat-core';
 import type { ThreadMediaDraft } from '../../services/threadSendProtocol';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -113,6 +114,11 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
     setRead({ threadId, reader, show: null, pages: [], unavailable: true, accessDenied: denied });
     onShow?.(threadId, null);
   }, [reader, setRead, onShow, reads]);
+  useEffect(() => subscribeChatDenial?.(id => {
+    if (active.current?.threadId !== id) return;
+    rejectRead(id, true);
+    onReadFailure?.(id);
+  }), [onReadFailure, rejectRead]);
   useEffect(() => () => { epoch.current += 1; active.current = null; }, []);
   useEffect(() => {
     if (active.current && active.current.reader !== reader) {

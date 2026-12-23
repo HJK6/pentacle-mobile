@@ -371,6 +371,7 @@ function resetVoiceScope() {
   outboundCommitSupported = false;
   void synchronizeOutbox().catch(() => undefined);
   voiceScopeGeneration += 1;
+  threadAccessById.clear();
   for (const entry of [...voiceIntents.values()]) voiceReceiptWaiters.get(entry.intent.requestId)?.finish(voiceUnknown(entry.intent));
   voiceIntents.clear(); voiceEvidence.clear(); voiceDispatches.clear(); settledVoiceDispatches.clear();
   withheldVoiceEchoes.clear(); landedVoiceOptimisticIds.clear();
@@ -809,7 +810,7 @@ if (process.env.EXPO_PUBLIC_HARNESS === '1') {
 }
 
 type PendingRequest = {
-  threadRecordId?: string;
+  threadAccess?: ThreadAccess;
   voiceUploadId?: string;
   blobBudget?: BlobFetchBudget;
   resolve: (value: any) => void;
@@ -2193,6 +2194,7 @@ function invalidateCurrentSocketGeneration() {
   resetConsentConnection();
   resetHostedDashboardPolicy();
   currentSocketGeneration += 1;
+  threadAccessById.clear();
   notificationVersions.clear();
   helloNotificationVersion = notificationMutationVersion;
 }
@@ -4204,9 +4206,13 @@ function handleMessageInner(raw: string) {
           }
           const definitive = (expected === 'thread_ledger.thread.append.v1' && code === 'thread_public_append_stale_lead')
             || (expected === 'thread_ledger.thread.append.v2' && isRecordRefusal(code)
-              && (message.thread_id === undefined || message.thread_id === pending.threadRecordId));
-          pending.reject(Object.assign(new Error('Thread request unavailable'), { code, definitive }));
+              && (message.thread_id === undefined || message.thread_id === pending.threadAccess?.threadId));
+          const error = Object.assign(new Error('Thread request unavailable'), { code, definitive });
+          if (pending.threadAccess && threadReadAccessDenied(error)) denyThreadAccess(pending.threadAccess);
+          pending.reject(error);
         } else {
+          if (expected === 'thread_ledger.thread.show' && pending.threadAccess
+            && decodeThreadShow(message, pending.threadAccess.threadId)?.state === 'unregistered') denyThreadAccess(pending.threadAccess);
           if (expected === 'prompt.list' && message.ok === true && Array.isArray(message.questions) && pending.notificationReadVersion !== undefined
             && pending.openQuestionReadNumber !== undefined) {
             applyOpenQuestionRead(message.questions, pending.generation, pending.notificationReadVersion, pending.openQuestionReadNumber);
@@ -5806,6 +5812,7 @@ function sendCommandOnSocket<T>(
     blobMaxBytes?: number;
     timeoutMs?: number;
     voiceUploadId?: string;
+    threadAccess?: ThreadAccess;
   } = {},
 ): Promise<T> {
   if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -5833,8 +5840,7 @@ function sendCommandOnSocket<T>(
       generation: myGen,
       socket,
       requestPrefix,
-      ...(payload.type === 'thread_ledger.thread.append.v2' && typeof payload.thread_id === 'string'
-        ? { threadRecordId: payload.thread_id } : {}),
+      threadAccess: options.threadAccess,
       ...(payload.type === 'notification.list' || payload.type === 'prompt.list'
         ? { notificationReadVersion: notificationMutationVersion } : {}),
       ...(payload.type === 'prompt.list' ? { openQuestionReadNumber: ++sentOpenQuestionRead } : {}),
@@ -5860,8 +5866,29 @@ function sendCommandOnSocket<T>(
   });
 }
 
+// A refusal retires all work admitted on this thread, including any check waiting on another RPC.
+type ThreadAccess = {threadId: string; current: () => boolean};
+const threadAccessById = new Map<string, ThreadAccess>();
+const chatDenials = new Set<(threadId: string) => void>();
+export function subscribeChatDenial(listener: (threadId: string) => void) {
+  chatDenials.add(listener);
+  return () => { chatDenials.delete(listener); };
+}
+export function threadAccess(threadId: string): ThreadAccess {
+  const prior = threadAccessById.get(threadId);
+  if (prior) return prior;
+  const access: ThreadAccess = {threadId, current: () => threadAccessById.get(threadId) === access};
+  threadAccessById.set(threadId, access);
+  return access;
+}
+function denyThreadAccess(access: ThreadAccess) {
+  if (!access.current()) return;
+  threadAccessById.delete(access.threadId);
+  for (const listener of chatDenials) listener(access.threadId);
+}
+
 /** Every thread RPC pins its caller's correlation ID and never enters the generic send outbox. */
-async function threadLedgerRpc(payload: Record<string, unknown>, id: string): Promise<unknown> {
+async function threadLedgerRpc(payload: Record<string, unknown>, id: string, access?: ThreadAccess): Promise<unknown> {
   const type = payload.type;
   const promptRead = (type === 'prompt.list' && payload.open === true && Object.keys(payload).every(key => ['type', 'open', 'request_id'].includes(key)))
     || (type === 'prompt.status' && typeof payload.question_id === 'string' && !!payload.question_id.trim()
@@ -5874,7 +5901,10 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string): Pr
   const snapshot = voiceTransportSnapshot();
   if (!snapshot.ready) throw new Error('Thread authorization unavailable');
   if (pendingRequests.has(id)) throw new Error('Thread request ID already in use');
-  const result = await sendCommandOnSocket(payload, `thread-rpc:${type}`, { requestId: id });
+  const threadId = payload.thread_id ?? payload.thread;
+  if (!access && typeof threadId === 'string') access = threadAccess(threadId);
+  if (access && !access.current()) throw new Error('Thread authorization changed');
+  const result = await sendCommandOnSocket(payload, `thread-rpc:${type}`, { requestId:id, threadAccess:access });
   const now = voiceTransportSnapshot();
   if (!now.ready || now.scopeGeneration !== snapshot.scopeGeneration || now.socketGeneration !== snapshot.socketGeneration || now.serverIdentity !== snapshot.serverIdentity || now.credentialId !== snapshot.credentialId) throw new Error('Thread authorization changed');
   return result;
@@ -5985,20 +6015,21 @@ export async function bindThreadOpening(enabled: boolean, mediaEnabled = false) 
 
 /** Recreate after reconnect: a previous show or outbox binding is never fresh on a new socket. */
 export async function createThreadSendBinding(currentShow: () => { show: ThreadShow; socketGeneration: number; scopeGeneration: number } | null, originalThreadId: string) {
+  const access = threadAccess(originalThreadId);
   const { origin, scope, isCurrent } = await threadScope();
   const coordinator = new ThreadSendCoordinator({
     outbox: outboxStore,
-    transport: (frame, options) => threadLedgerRpc(frame, options.requestId),
+    transport: (frame, options) => threadLedgerRpc(frame, options.requestId, access),
     isScopeAuthorized: isCurrent,
     isTargetCurrent: (intent: ThreadOutboxIntent) => {
       const target = currentShow();
       const show = target?.show ?? null;
       const fresh = !!target && target.socketGeneration === origin.socketGeneration && target.scopeGeneration === origin.scopeGeneration && isCurrent(scope);
-      return intent.threadId === originalThreadId && threadTargetMatches(intent, show, fresh);
+      return access.current() && intent.threadId === originalThreadId && threadTargetMatches(intent, show, fresh);
     },
     canReadRecords: (id) => {
       const target = currentShow();
-      return id === originalThreadId && target?.show.thread_id === id && target.show.pending_protocol === 'composite_v2'
+      return access.current() && id === originalThreadId && target?.show.thread_id === id && target.show.pending_protocol === 'composite_v2'
         && target.socketGeneration === origin.socketGeneration && target.scopeGeneration === origin.scopeGeneration && isCurrent(scope);
     },
     newReadRequestId: () => `thread-status-${uuid.v4()}`,
@@ -6013,7 +6044,7 @@ export async function createThreadSendBinding(currentShow: () => { show: ThreadS
       return { threadId: response.thread_id, originalRequestId: original, readRequestId: response.request_id, state: response.state, dispatchId: response.state === 'unknown' ? null : response.dispatch_id };
     },
   });
-  return { coordinator, isCurrent: () => isCurrent(scope), snapshot: () => isCurrent(scope) ? outboxStore.snapshot() : null,
+  return { coordinator, isCurrent: () => access.current() && isCurrent(scope), snapshot: () => isCurrent(scope) ? outboxStore.snapshot() : null,
     setDraft: async (text: string, revision?: string, media?: ThreadMedia) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); await outboxStore.setThreadDraft(originalThreadId, text, revision, media); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); },
     clearDraftIfRevision: async (revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(originalThreadId, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },
     restoreDraft: async (requestId: string, revision: string, automatic = false) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const restored = await outboxStore.restoreThreadIntentDraft(originalThreadId, requestId, revision, automatic); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return restored; },
@@ -7203,41 +7234,41 @@ let outboxRestore: Promise<void> | null = null;
 let outboxRestoreKey = '';
 const outboxPhotoWork = new Map<string, Promise<ChatAttachment[]>>();
 const outboxAnswerWork = new Map<string, Promise<void>>();
-export async function verifyThreadQuestion(thread: ThreadQuestionBinding) {
-  const scope = voiceTransportSnapshot();
-  const current = () => {
-    const now = voiceTransportSnapshot();
-    return now.ready && now.scopeGeneration === scope.scopeGeneration && now.socketGeneration === scope.socketGeneration;
-  };
-  if (!scope.ready) return false;
+export async function verifyThreadQuestion(thread: ThreadQuestionBinding, access = threadAccess(thread.threadId)) {
+  if (!access.current() || !voiceTransportSnapshot().ready) return false;
+  const showId = requestId('thread'), check = requestId('thread');
+  const offDenied = subscribeChatDenial(id => {
+    if (id === thread.threadId) invalidateThreadReview(thread, true);
+  });
   let retired = false;
   const off = subscribeThreadReviewInvalidation((link, denied) => {
-    if (denied ? link.threadId === thread.threadId : sameThreadQuestion(link, thread)) retired = true;
+    if (denied ? link.threadId !== thread.threadId : !sameThreadQuestion(link, thread)) return;
+    retired = true;
+    // Finish the outbox attempt now. A late reply cannot restore authority.
+    settlePendingRequest(showId)?.resolve(null);
+    settlePendingRequest(check)?.resolve(null);
   });
   try {
-    const show = decodeThreadShow(await readThreadLedger(threadShowRequest(thread.threadId), requestId('thread')), thread.threadId);
-    const check = requestId('thread');
-    const status = !retired && current() && show?.state === 'open' && !show.merged_into && show.canonical_thread_id === thread.threadId
-      && await readThreadLedger({type: 'prompt.status', question_id: thread.questionId}, check);
-    if (!current() || retired) return false;
+    const show = decodeThreadShow(await readThreadLedger(threadShowRequest(thread.threadId), showId), thread.threadId);
+    const status = !retired && access.current() && show?.state === 'open' && !show.merged_into && show.canonical_thread_id === thread.threadId
+      && await threadLedgerRpc({type: 'prompt.status', question_id: thread.questionId}, check, access);
+    if (!access.current() || retired) return false;
     if (matchesThreadQuestion(status, check, thread)) return true;
     invalidateThreadReview(thread, false);
-  } catch (error) {
-    if (current() && threadReadAccessDenied(error)) invalidateThreadReview(thread, true);
-  } finally { off(); }
+  } catch { return false; }
+  finally { off(); offDenied(); }
   return false;
 }
 
-async function dispatchPrompt(frame: Record<string, unknown>, id: string, thread?: ThreadQuestionBinding) {
-  const socket = currentSocketGeneration;
-  const generation = voiceScopeGeneration;
-  if (thread && (thread.questionId !== frame.question_id || !await verifyThreadQuestion(thread).catch(() => false)
-    || socket !== currentSocketGeneration || generation !== voiceScopeGeneration))
+async function dispatchPrompt(frame: Record<string, unknown>, id: string, thread?: ThreadQuestionBinding,
+  access = thread && threadAccess(thread.threadId)) {
+  if (thread && (thread.questionId !== frame.question_id || !await verifyThreadQuestion(thread, access).catch(() => false)
+    || !access?.current()))
     throw Object.assign(new Error('This question is no longer available in this thread.'), {errorCode: 'thread_question_changed'});
   return sendCommand<true>(frame, 'prompt-answer', {requestId: id});
 }
 
-async function dispatchOutboxAnswer(id: string): Promise<void> {
+async function dispatchOutboxAnswer(id: string, access?: ThreadAccess): Promise<void> {
   const inFlight = outboxAnswerWork.get(id);
   if (inFlight) return inFlight;
   const work = (async () => {
@@ -7246,7 +7277,7 @@ async function dispatchOutboxAnswer(id: string): Promise<void> {
     const scope = outboxStore.scopeHash();
     try {
       if (e.kind === 'prompt_answer' || e.kind === 'thread_prompt_answer')
-        await dispatchPrompt(e.frame, id, e.kind === 'thread_prompt_answer' ? e.thread : undefined);
+        await dispatchPrompt(e.frame, id, e.kind === 'thread_prompt_answer' ? e.thread : undefined, access);
       else if (e.kind === 'prompt_snooze')
         await sendCommand<true>(e.frame, 'prompt-snooze', { requestId: id });
       else if (e.kind === 'legacy_answer') {
@@ -8707,6 +8738,7 @@ export async function answerDaemonPrompt(
   }
   const scope = currentOutboxScope();
   if (!scope) return dispatchPrompt(payload, request_id, args.thread);
+  const access = args.thread && threadAccess(args.thread.threadId);
   const generation = voiceScopeGeneration;
   await outboxStore.setScope(scope);
   const entry = {id: request_id, frame: payload, createdAt: Date.now()};
@@ -8715,7 +8747,7 @@ export async function answerDaemonPrompt(
     ? {...entry, kind: 'thread_prompt_answer', thread: args.thread, notificationId: args.thread.notificationId}
     : {...entry, kind: 'prompt_answer', notificationId: selectOptimisticQuestionAnswerIdentities(state).find(v => v.questionId === args.questionId)?.notificationId});
   if (!state.connected) return true;
-  await dispatchOutboxAnswer(request_id); return true;
+  await dispatchOutboxAnswer(request_id, access); return true;
 }
 
 function clearPendingNotificationResolve(notificationId: string) {

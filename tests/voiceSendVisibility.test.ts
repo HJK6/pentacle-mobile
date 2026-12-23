@@ -1,8 +1,12 @@
 // A sent voice message is on screen the whole time, in its true state, and reads Failed only when
 // it failed (operator, 2026-11-16). Drives the real voice delivery and stream over the synthetic
 // socket and reads the rows the chat screen assembles after every step.
-import { connect, retain, flush, originId } from './helpers/outboxTransport';
-import { assembleChatRows } from '../app/pentacle/session/[streamId]';
+import { connect, retain, flush, origin, originId } from './helpers/outboxTransport';
+import React from 'react';
+import { render } from '@testing-library/react-native';
+import { ASSISTANT_STREAM_ID } from '../src/services/assistantIdentity';
+import * as voice from '../src/services/voiceDelivery';
+import { assembleChatRows, hostChrome, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import { voiceSendNeedsAttention } from '../src/services/voiceSendStatus';
 import { selectSessionDetail } from 'pentacle-chat-core';
 
@@ -66,15 +70,36 @@ describe('client-owned voice send', () => {
     j.cleanup();
   });
 
-  test('a send the daemon proves it never received still reads Failed', async () => {
-    const j = await connect(undefined, false);
-    const take = await retain(j);
-    const sending = j.voiceDelivery.send(take.recordingId);
-    await flush();
-    const sent = j.socket.sends()[0];
-    j.socket.message({ type: 'send.result', request_id: sent.request_id, to_stream_id: originId, delivery: 'not_landed', state: 'not_landed' });
-    await sending; await flush();
-    expect(screen(j)).toMatchObject({ failed: true });
-    j.cleanup();
+  test.each([originId, ASSISTANT_STREAM_ID, 'hostb:other'])('only retained voice owns delivery controls on %s', async streamId => {
+    jest.doMock('react', () => React);
+    const j = await connect(streamId === ASSISTANT_STREAM_ID ? [{...origin, stream_id:streamId}] : undefined, false);
+    const withImage = streamId !== ASSISTANT_STREAM_ID;
+    const take = await retain(j, {streamId, withImage});
+    const delivery = jest.spyOn(voice, 'useVoiceDelivery');
+    const controls = () => {
+      const live = j.voiceDelivery.snapshot();
+      delivery.mockReturnValue(live);
+      const events = selectSessionDetail(j.stream.getPentacleStreamState(), streamId)?.transcriptItems;
+      const rows = assembleChatRows({events, takes: live.takes.filter(t => t.streamId === streamId)}).filter(row => row.isUser);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].text).toBe(withImage ? 'Photo note\nspoken detail' : 'spoken detail');
+      expect(rows[0].attachments?.length ?? 0).toBe(withImage ? 1 : 0);
+      const view = render(React.createElement(TranscriptRow, {item: rows[0], streamId, chrome:hostChrome('hosta'),
+        onRetry: jest.fn(), onDiscard: jest.fn()}));
+      const ids = view.queryAllByTestId(/^(voice|user)-send-(sending|failed|retry|discard)$/).map(node => node.props.testID).sort();
+      view.unmount();
+      return ids;
+    };
+    try {
+      const sending = j.voiceDelivery.send(take.recordingId);
+      await flush();
+      expect(j.socket.sends()).toHaveLength(1);
+      const pending = controls();
+      const sent = j.socket.sends()[0];
+      j.socket.message({type:'send.result', request_id:sent.request_id, to_stream_id:streamId, delivery:'not_landed', state:'not_landed'});
+      await sending; await flush();
+      expect(screen(j).failed).toBe(true);
+      expect([pending, controls()]).toEqual([['voice-send-sending'], ['voice-send-discard', 'voice-send-failed', 'voice-send-retry']]);
+    } finally { delivery.mockRestore(); j.cleanup(); }
   });
 });

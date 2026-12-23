@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { ThreadBrowser, type ThreadView } from '../src/components/threads/ThreadBrowser';
 
 jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
@@ -59,17 +59,38 @@ test('switches grouping and stops displaying a thread removed by its caller', ()
 });
 
 
-test('older page requests retain the selected thread and its service cursor', () => {
-  const nextKey = ['2026-01-01T00:00:00Z', 'subject-a', 'direct_message', 'fixture:source'] as const;
-  const onLoadEarlier = jest.fn();
-  const fixture: ThreadView[] = [{ ...threads[0], pages: [page([sourceRow('subject-a', 'direct_message', 'direct_message', 'First page', true, false)], nextKey)] }, threads[1]];
-  const view = render(<ThreadBrowser threads={fixture} onLoadEarlier={onLoadEarlier} />);
-  fireEvent.press(screen.getByLabelText('Open Garden notes'));
-  fireEvent.press(screen.getByText('Load earlier messages'));
-  expect(onLoadEarlier).toHaveBeenCalledWith('thread-a', nextKey);
-  view.rerender(<ThreadBrowser threads={[{ ...fixture[0], pages: [...fixture[0].pages!, page([sourceRow('old', 'direct_reply', 'direct_reply', 'Earlier', true, false)])] }, fixture[1]]} onLoadEarlier={onLoadEarlier} />);
-  expect(screen.getByText('First page')).toBeTruthy();
-  expect(screen.getByText('Earlier')).toBeTruthy();
+test('Chat receives each authorized page unchanged as older messages overlap', async () => {
+  const { ThreadFixtureBrowser } = require('../src/components/threads/ThreadFixtureBrowser');
+  const { Chat } = require('../src/components/chat/Chat');
+  const rows = ['First page', 'Earlier', 'Oldest'].map((text, i) =>
+    sourceRow(String(3 - i), 'direct_message', 'direct_message', text, true, false));
+  const pages = rows.map((row, i) => page(i ? [rows[i - 1], row] : [row],
+    [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream]));
+  const timeline = jest.fn();
+  for (const result of [...pages, page([])]) {
+    Object.freeze(result.entries);
+    timeline.mockResolvedValueOnce(result);
+  }
+  const reader = { timeline, show: async (id: string) => ({
+    type: 'thread_ledger.thread.show.ok', thread_id: id, canonical_thread_id: id,
+    state: 'open', title: 'Garden notes', merged_into: null, lead_qualifies: false,
+  }) };
+  render(<ThreadFixtureBrowser threads={threads} overviews={[]} reader={reader} initialThreadId="thread-a" />);
+  for (const [i, row] of rows.entries()) {
+    await screen.findByText(row.opening_words);
+    // The reader validates and wraps each page. Chat alone may join their entries.
+    const authorized = screen.UNSAFE_getByType(ThreadBrowser).props.threads.find((t: ThreadView) => t.id === 'thread-a').pages;
+    const received = screen.UNSAFE_getByType(Chat).props.source.pages;
+    expect(received).toHaveLength(i + 1);
+    for (let j = 0; j <= i; j++) {
+      expect(received[j]).toBe(authorized[j]);
+      expect(received[j].entries).toBe(pages[j].entries);
+      expect(screen.getAllByText(rows[j].opening_words)).toHaveLength(1);
+    }
+    fireEvent.press(screen.getByText('Load earlier messages'));
+    expect(timeline).toHaveBeenLastCalledWith('thread-a', pages[i].next_key);
+  }
+  await waitFor(() => expect(screen.UNSAFE_getByType(Chat).props.source.pages).toHaveLength(pages.length + 1));
   expect(screen.queryByText('Load earlier messages')).toBeNull();
 });
 
