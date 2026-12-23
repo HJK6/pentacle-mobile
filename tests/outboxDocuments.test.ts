@@ -128,6 +128,26 @@ test('a damaged document entry restores as a failed row that can be discarded, n
   }
 });
 
+// Review finding 12: a file system failure never shows its path; a message with a document gets the fixed sentence.
+test('a copy, stat or hash failure that names a path becomes the storage sentence for a message with a document', async () => {
+  for (const step of ['copy', 'stat', 'inspect'] as const) {
+    const f = disk(), s = new OutboxStore(f.io);
+    await s.setScope(scope);
+    filesFor(f);
+    const real = f.io[step] as (...args: unknown[]) => Promise<unknown>;
+    (f.io as Record<string, unknown>)[step] = async (...args: unknown[]) => {
+      if (String(args[0]).includes('plan') || String(args[0]).endsWith('file-0.asset'))
+        throw new Error(`${step} failed at file:///var/mobile/Containers/Data/Application/APP-0001/Library/Caches/composer-documents/a/plan.pdf`);
+      return real(...args);
+    };
+    const refused = s.putPhoto({ ...input, id: `photo-${step}` }, [pdf]);
+    await expect(refused).rejects.toMatchObject({ name: 'VoiceStorageError', message: 'Could not save the message. Free storage and retry.' });
+    const error = (await refused.catch((e: Error) => e)) as Error;
+    expect([step, JSON.stringify({ message: error.message, code: (error as { code?: string }).code })]).not.toEqual([step, expect.stringContaining('file:')]);
+    expect(s.snapshot().entries).toEqual([]);
+  }
+});
+
 test('discard removes the entry and its saved copies', async () => {
   const f = disk(), s = new OutboxStore(f.io);
   await s.setScope(scope);

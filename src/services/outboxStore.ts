@@ -441,6 +441,7 @@ export class OutboxStore {
     const scopeHash = this.scope,
       frozen = clone(input),
       sources = clone(assets);
+    const documents = sources.some(isDocumentAsset);
     const work = this.admission
       .catch(() => undefined)
       .then(async () => {
@@ -485,6 +486,12 @@ export class OutboxStore {
           await this.io.remove(dir).catch(() => undefined);
           throw error;
         }
+      })
+      // A message with a document never carries a file system error (or its path) out: one fixed sentence.
+      .catch((error: unknown) => {
+        if (!documents || (error instanceof VoiceStorageError && (error.code === 'auth_needed' || error.message !== error.code))) throw error;
+        throw Object.assign(new VoiceStorageError(error instanceof VoiceStorageError ? error.code : 'storage_write_failed'),
+          { message: 'Could not save the message. Free storage and retry.' });
       });
     this.admission = work;
     return work;

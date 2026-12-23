@@ -457,6 +457,19 @@ test('Discard of a document message the outbox never held releases the composer\
   j.cleanup();
 });
 
+test('a failed row never shows the path a file system error named', async () => {
+  const j = await connect();
+  offerDocuments(j);
+  const optimisticId = j.stream.sendTurn(originId, 'Please read', pending)!;
+  const legacy = jest.requireMock('expo-file-system/legacy') as { copyAsync: jest.Mock };
+  legacy.copyAsync.mockImplementationOnce(async ({ to }: { to: string }) => { throw new Error(`Unable to copy to ${to}`); });
+  await expect(composerLeg(j, optimisticId)).rejects.toThrow('Could not save the message. Free storage and retry.');
+  const row = j.stream.getPentacleStreamState().optimisticSends![optimisticId];
+  expect(row).toMatchObject({ status: 'failed', failure_reason: 'Could not save the message. Free storage and retry.' });
+  expect(JSON.stringify(row)).not.toContain('file:');
+  j.cleanup();
+});
+
 test('the words of a document message come back after a kill during the copy, ahead of a newer edit, and not once it is held', async () => {
   const draftText = () => (outbox().snapshot().drafts as Record<string, string>)[originId] ?? '';
   const first = await connect();
