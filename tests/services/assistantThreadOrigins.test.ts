@@ -122,6 +122,10 @@ test('classification and correction replace old loaded rows only, preserving his
   await fetchPage([user(10)], 'older-page');
   socket.message({type:'assistant.thread_origins.changed', stream_id:secondary});
   expect(reads()).toHaveLength(2);
+  // Older windows are re-proved only while the front desk chat is focused, a minute after the focus.
+  const release = stream.registerFocusedPentacleStream(primary);
+  for (let t = 0; t < 60; t += 5) { socket.message({type:'pong'}); await jest.advanceTimersByTimeAsync(5000); }
+  expect(reads()).toHaveLength(2);
   changed();
   expect(labels()).toEqual([forThread(a), forThread(a)]);
   // Every loaded window is re-proved, newest first; each keeps its colours until its own answer.
@@ -138,6 +142,7 @@ test('classification and correction replace old loaded rows only, preserving his
   expect(loaded().map(row => row.text)).toEqual(['Request 10', 'Request 900']);
   await fetchPage([], 'older-page');
   expect(latest().before_daemon_seq).toBe(10);
+  release();
 });
 
 test('a published chat event triggers a fresh authorized read, never a raw live label', async () => {

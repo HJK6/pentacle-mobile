@@ -284,11 +284,14 @@ answered window of 300 stands for the catch-up. The front desk's tail waits for
 the connection's inventory, at the latest its first snapshot, so it carries the
 labels of its own rows.
 
-The newest colour window is proven at once, by that tail or by one colour read.
-Older loaded windows are proven newest first, one read at a time, only after the
-connection has stayed up for 60 seconds without a break; a close cancels them. A
-changed notice sweeps every loaded window at once and a publication reads the
-newest again. Colour reads use at most three older reads in 65 seconds.
+The newest colour window is proven at once on a reconnect, the first inventory
+and every changed notice, by that tail or by one colour read; a publication
+reads it again. Older loaded windows are proven only while the front desk chat
+is focused, newest first and one read at a time. A connection, a focus or a
+changed notice makes them due; a due sweep starts once the connection has been
+up and the chat focused for 60 seconds, counted from the latest of those and the
+end of the previous older sweep. A close or a lost focus stops it. Colour reads
+use at most three older reads in 65 seconds.
 
 Looking for a linked message reads at most three older pages on the connection
 it started on. If the message is still not loaded the chat stays where it is and
@@ -302,8 +305,9 @@ reached that limit, is a pause: the cursor and the older-history mark stay, the
 walk stops and a later pull may continue. A page the user asks for is always
 sent.
 
-Known limits: an older correction made while the phone was away shows after 60
-seconds of steady connection. A correction does not reach rows in an open
+Known limits: a correction to an older row shows within about one to two
+minutes while the chat is open and the link is steady, and 60 seconds after the
+chat is opened when it was not. A correction does not reach rows in an open
 earlier-history sheet. A thread rename shows at the next trigger or reconnect.
 
 ## Questions

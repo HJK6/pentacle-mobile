@@ -343,17 +343,27 @@ test('an error answer to a refresh retires every colour, older rows too', async 
 
 // Older corrections: every loaded window is re-proved, newest first, one read at a time.
 const settle = () => jest.advanceTimersByTimeAsync(0);
+// Older windows are proven only while the front desk chat is focused, a minute after the connection or the focus.
+async function focusedForAMinute() {
+  const release = stream.registerFocusedPentacleStream(primary);
+  for (let t = 0; t < 60; t += 5) {
+    socket.message({type:'pong'});
+    await jest.advanceTimersByTimeAsync(5000);
+  }
+  return release;
+}
 async function twoWindows() {
   await fetchPage([user(900)]);
   await fetchPage([user(10)], 'older-page');
   expect(labels()).toEqual([forThread(a), forThread(a)]);
 }
 
-test('a correction made offline to an older window shows after a reconnect of the same identity has stayed up for 60 seconds', async () => {
+test('a correction made offline to an older window shows once the reconnected, focused front desk chat has stayed up for 60 seconds', async () => {
   await twoWindows();
   socket.close();
   await jest.advanceTimersByTimeAsync(5000);
   welcome();
+  stream.registerFocusedPentacleStream(primary);
   await jest.advanceTimersByTimeAsync(1000);
   expect(reads()).toHaveLength(1);
   expect(latest()).toMatchObject({include_thread_origins:true, before_daemon_seq:901, limit:1});
@@ -373,6 +383,7 @@ test('a correction made offline to an older window shows after a reconnect of th
 
 test('the changed notice re-proves older windows newest first and keeps every colour until its window answers', async () => {
   await twoWindows();
+  await focusedForAMinute();
   const before = reads().length;
   changed();
   expect(reads()).toHaveLength(before + 1);
@@ -407,6 +418,7 @@ test('an older page overtaken by a trigger gets its labels from a read of its ow
 
 test('a window that ends without a complete answer while connected loses its colours once, at the end of the sweep', async () => {
   await twoWindows();
+  await focusedForAMinute();
   const before = reads().length;
   changed();
   reply(latest(), [user(900)]);
@@ -420,6 +432,7 @@ test('a window that ends without a complete answer while connected loses its col
 
 test('a sweep cut by a close changes nothing', async () => {
   await twoWindows();
+  await focusedForAMinute();
   changed();
   reply(latest(), [user(900, b)]);
   await settle();
@@ -478,6 +491,7 @@ test('a sweep over eight loaded windows spends at most three older reads a minut
   admitted = []; served.clear();
   const seqs = spread(8);
   await fetchPage(seqs.map(seq => user(seq)));
+  await focusedForAMinute();
   changed();
   const times = await serveOrigins(seqs, 240);
   expect(busiestMinute(times)).toBeLessThanOrEqual(3);
@@ -503,6 +517,7 @@ test('three changed notices in ten seconds keep every colour and stay within thr
   admitted = []; served.clear();
   const seqs = spread(3);
   await fetchPage(seqs.map(seq => user(seq)));
+  await focusedForAMinute();
   for (let n = 0; n < 3; n++) {
     changed();
     await serveOrigins(seqs, 5);
@@ -617,11 +632,10 @@ function chunked(request: Frame, events: Frame[]) {
 }
 const tailReads = () => reads().filter(r => !String(r.request_id).startsWith('assistant-origins-') && typeof r.before_daemon_seq !== 'number');
 async function serveFocused(rows: Frame[], seconds: number, thread = a) {
-  const done = new Set<string>();
   for (let t = 0; t < seconds; t += 5) {
     for (const read of reads()) {
-      if (done.has(read.request_id)) continue;
-      done.add(read.request_id);
+      if (served.has(read.request_id)) continue;
+      served.set(read.request_id, Date.now());
       if (String(read.request_id).startsWith('assistant-origins-')) reply(read, windowRows(read, rows.map(r => r.daemon_seq), thread));
       else chunked(read, rows.filter(r => typeof read.before_daemon_seq !== 'number' || r.daemon_seq < read.before_daemon_seq).slice(-(read.limit ?? 300)));
     }
@@ -724,24 +738,104 @@ test('a drop at 50 seconds and a new connection do not read the older windows', 
   expect(second).toEqual([seqs.at(-1)! + 1]);
 });
 
-test('after 60 seconds of steady connection the older windows follow at the paced rate', async () => {
+test('after 60 seconds with the connection up and the chat focused the older windows follow at the paced rate', async () => {
   const seqs = await reconnectWithEight();
+  const release = stream.registerFocusedPentacleStream(primary);
   const connected = Date.now();
   const times = await serveOrigins(seqs, 300);
   expect(originReadsSent()).toHaveLength(8);
   expect(times.slice(1).every(t => t >= connected + 60_000)).toBe(true);
   expect(busiestMinute(times)).toBeLessThanOrEqual(3);
   expect(labels()).toEqual(seqs.map(() => forThread(b)));
+  release();
 });
 
-test('a changed notice inside the first 60 seconds sweeps every loaded window at once, paced', async () => {
+test('a changed notice inside the first 60 seconds reads the newest window at once and leaves the older ones to the clock', async () => {
   const seqs = await reconnectWithEight();
+  const release = stream.registerFocusedPentacleStream(primary);
+  const connected = Date.now();
   await serveOrigins(seqs, 10);
-  expect(originReadsSent()).toHaveLength(1);
+  expect(perWindow(seqs)).toEqual([0, 0, 0, 0, 0, 0, 0, 1]);
   changed();
-  await serveOrigins(seqs, 20);
-  expect(originReadsSent()).toHaveLength(3);
-  const times = await serveOrigins(seqs, 240);
+  await serveOrigins(seqs, 40);
+  expect(perWindow(seqs)).toEqual([0, 0, 0, 0, 0, 0, 0, 2]);
+  const times = await serveOrigins(seqs, 250);
+  expect(perWindow(seqs)).toEqual([1, 1, 1, 1, 1, 1, 1, 2]);
+  expect(times.slice(2).every(t => t >= connected + 60_000)).toBe(true);
   expect(busiestMinute(times)).toBeLessThanOrEqual(3);
   expect(labels()).toEqual(seqs.map(() => forThread(b)));
+  release();
+});
+
+// The lead's focus ruling: the newest window at once on a reconnect, the first inventory and every changed notice;
+// older loaded windows only while the front desk chat is focused, due on a connection, a focus or a notice, and
+// started once the connection has been up and the chat focused for 60 seconds, counted from the latest of those or
+// from the end of the previous older sweep.
+const perWindow = (seqs: number[]) => seqs.map(seq => originReadsSent().filter(r => r.before_daemon_seq === seq + 1).length);
+
+test('idle with eight windows: one colour read per reconnect and per notice, nothing more over several minutes', async () => {
+  const seqs = await reconnectWithEight();
+  await serveOrigins(seqs, 120);
+  changed();
+  await serveOrigins(seqs, 180);
+  expect(perWindow(seqs)).toEqual([0, 0, 0, 0, 0, 0, 0, 2]);
+});
+
+test('gaining focus starts the 60 seconds for the older windows', async () => {
+  const seqs = await reconnectWithEight();
+  await serveOrigins(seqs, 90);
+  expect(perWindow(seqs)).toEqual([0, 0, 0, 0, 0, 0, 0, 1]);
+  const release = stream.registerFocusedPentacleStream(primary);
+  const focused = Date.now();
+  const times = await serveOrigins(seqs, 300);
+  expect(perWindow(seqs)).toEqual([1, 1, 1, 1, 1, 1, 1, 1]);
+  expect(times.slice(1).every(t => t >= focused + 60_000)).toBe(true);
+  release();
+});
+
+test('three notices in ten seconds while focused: one newest read each and one older sweep after the 60 seconds', async () => {
+  admitted = []; served.clear();
+  const seqs = spread(8);
+  await fetchPage(seqs.map(seq => user(seq)));
+  const release = stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  const up = Date.now();
+  await serveFocused(seqs.map(seq => user(seq)), 10, b);
+  for (let n = 0; n < 3; n++) { changed(); await serveFocused(seqs.map(seq => user(seq)), 5, b); }
+  expect(perWindow(seqs)).toEqual([0, 0, 0, 0, 0, 0, 0, 3]);
+  await serveFocused(seqs.map(seq => user(seq)), 300, b);
+  expect(perWindow(seqs)).toEqual([1, 1, 1, 1, 1, 1, 1, 3]);
+  const older = originReadsSent().filter(r => r.before_daemon_seq !== seqs.at(-1)! + 1);
+  expect(older.every(r => served.get(r.request_id)! >= up + 60_000)).toBe(true);
+  expect(labels()).toEqual(seqs.map(() => forThread(b)));
+  release();
+});
+
+test('a drop cancels the due older sweep and the next connection starts the 60 seconds again', async () => {
+  admitted = []; served.clear();
+  const seqs = spread(8);
+  await fetchPage(seqs.map(seq => user(seq)));
+  const release = stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await serveFocused(seqs.map(seq => user(seq)), 10, b);
+  changed();
+  await serveFocused(seqs.map(seq => user(seq)), 40, b);
+  expect(perWindow(seqs)).toEqual([0, 0, 0, 0, 0, 0, 0, 1]);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  const up = Date.now();
+  await serveFocused(seqs.map(seq => user(seq)), 10, b);
+  changed();
+  await serveFocused(seqs.map(seq => user(seq)), 40, b);
+  expect(perWindow(seqs)).toEqual([0, 0, 0, 0, 0, 0, 0, 1]);
+  await serveFocused(seqs.map(seq => user(seq)), 250, b);
+  expect(perWindow(seqs)).toEqual([1, 1, 1, 1, 1, 1, 1, 1]);
+  const older = originReadsSent().filter(r => r.before_daemon_seq !== seqs.at(-1)! + 1);
+  expect(older.every(r => served.get(r.request_id)! >= up + 60_000)).toBe(true);
+  release();
 });
