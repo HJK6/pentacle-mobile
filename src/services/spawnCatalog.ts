@@ -41,13 +41,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+// JSON can carry an own `__proto__` key; only own entries count as models.
+function ownEntry(map: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+}
+
 function malformedCatalog(): never {
   throw new Error('The spawn catalog response is incomplete.');
 }
 
+function validEfforts(definition: unknown): definition is ModelDefinition {
+  return isRecord(definition) && Array.isArray(definition.efforts) && definition.efforts.length > 0 &&
+    definition.efforts.every((effort) => typeof effort === 'string' && effort.length > 0);
+}
+
 function validDefinition(definition: unknown): definition is ModelDefinition {
-  if (!isRecord(definition) || !Array.isArray(definition.efforts) || definition.efforts.length === 0) return false;
-  if (!definition.efforts.every((effort) => typeof effort === 'string' && effort.length > 0)) return false;
+  if (!validEfforts(definition)) return false;
   return definition.aliases === undefined || (
     Array.isArray(definition.aliases) &&
     definition.aliases.every((alias) => typeof alias === 'string' && alias.length > 0)
@@ -56,32 +65,32 @@ function validDefinition(definition: unknown): definition is ModelDefinition {
 
 // The provider's full models and its desktop_manual default are well formed.
 function providerModelsValid(value: Record<string, unknown>, provider: SpawnProvider): boolean {
-  const models = (value.models as Record<string, unknown>)[provider];
-  const profileDefault = ((value.profiles as Record<string, unknown>).desktop_manual as Record<string, unknown>)[provider];
+  const models = ownEntry(value.models as Record<string, unknown>, provider);
+  const profileDefault = ownEntry((value.profiles as Record<string, unknown>).desktop_manual as Record<string, unknown>, provider);
   if (!isRecord(models) || !Array.isArray(profileDefault) || profileDefault.length !== 2) return false;
   const [defaultModel, defaultEffort] = profileDefault;
   if (typeof defaultModel !== 'string' || !defaultModel || typeof defaultEffort !== 'string' || !defaultEffort) return false;
   if (!Object.entries(models).every(([model, definition]) => model && validDefinition(definition))) return false;
-  const defaultDefinition = models[defaultModel];
+  const defaultDefinition = ownEntry(models, defaultModel);
   return validDefinition(defaultDefinition) && defaultDefinition.efforts.includes(defaultEffort);
 }
 
 // `available_models[provider]`, when present, is a non-empty subset of `models[provider]`, with
-// each offered effort belonging to the full model.
+// each offered effort belonging to the full model. An optional provider's offered entries must be
+// complete definitions; Claude and Codex keep their existing efforts-only check on that side.
 function providerOfferedValid(value: Record<string, unknown>, provider: SpawnProvider): boolean {
+  const offeredDefinitionValid = OPTIONAL_PROVIDERS.includes(provider) ? validDefinition : validEfforts;
   if (value.available_models === undefined) return true;
-  const offered = (value.available_models as Record<string, unknown>)[provider];
+  const offered = ownEntry(value.available_models as Record<string, unknown>, provider);
   if (offered === undefined) return true;
   // Keep known-provider definitions strict; empty top-level maps are valid.
   if (!isRecord(offered) || Object.keys(offered).length === 0) return false;
-  const full = (value.models as Record<string, unknown>)[provider];
+  const full = ownEntry(value.models as Record<string, unknown>, provider);
   return Object.entries(offered).every(([model, definition]) => {
-    // Must be a subset of the authoritative `models` catalog.
-    if (!model || !isRecord(full) || !isRecord(full[model])) return false;
-    if (!isRecord(definition) || !Array.isArray(definition.efforts) || definition.efforts.length === 0) return false;
-    if (!definition.efforts.every((effort) => typeof effort === 'string' && effort.length > 0)) return false;
-    const fullEfforts = (full[model] as Record<string, unknown>).efforts as string[];
-    return definition.efforts.every((effort) => fullEfforts.includes(effort));
+    // Must be a subset of the authoritative `models` catalog, both sides well formed.
+    const fullDefinition = isRecord(full) ? ownEntry(full, model) : undefined;
+    if (!model || !validDefinition(fullDefinition) || !offeredDefinitionValid(definition)) return false;
+    return definition.efforts.every((effort) => fullDefinition.efforts.includes(effort));
   });
 }
 

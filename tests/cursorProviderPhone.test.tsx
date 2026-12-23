@@ -140,6 +140,37 @@ test.each([
   expect(spawnPickerProviders(validateSpawnCatalog(catalog))).toEqual(['claude', 'codex']);
 });
 
+// Review finding: JSON can carry an own `__proto__` key, and an offered entry must itself be well
+// formed. Either hides Cursor alone; nothing throws.
+test.each([
+  ['an offered model keyed __proto__', '{"__proto__": {"efforts": ["default"]}}', null],
+  ['an offered auto with bad aliases', '{"auto": {"aliases": 42, "efforts": ["default"]}}', null],
+  ['an offered auto without efforts', '{"auto": {"aliases": ["auto"]}}', null],
+  ['a default naming __proto__, which is not one of its models', null, '__proto__'],
+])('a Cursor entry with %s hides Cursor without throwing', (_label, offered, defaultModel) => {
+  const catalog = cursorCatalog();
+  if (offered) catalog.available_models.cursor = JSON.parse(offered);
+  if (defaultModel) catalog.profiles.desktop_manual.cursor = [defaultModel, 'default'];
+  const validated = validateSpawnCatalog(catalog);
+  expect(() => spawnPickerProviders(validated)).not.toThrow();
+  expect(spawnPickerProviders(validated)).toEqual(['claude', 'codex']);
+});
+
+test('the picker still opens with Claude and Codex when the offered Cursor map carries __proto__', async () => {
+  const catalog = cursorCatalog();
+  catalog.available_models.cursor = JSON.parse('{"__proto__": {"efforts": ["default"]}}');
+  mockActions.getSpawnCatalog.mockResolvedValue(catalog);
+  await openPicker();
+  expect(screen.getAllByTestId(/^summon-provider-/).map((node) => node.props.testID))
+    .toEqual(['summon-provider-claude', 'summon-provider-codex']);
+});
+
+test('a required provider keyed __proto__ fails the catalog closed with the usual message', () => {
+  const catalog = cursorCatalog();
+  catalog.available_models.codex = JSON.parse('{"__proto__": {"efforts": ["high"]}}');
+  expect(() => validateSpawnCatalog(catalog)).toThrow(/incomplete/);
+});
+
 test('a full catalog without available_models offers a usable Cursor entry', () => {
   const catalog = cursorCatalog();
   delete catalog.available_models;
@@ -176,6 +207,28 @@ test('the chats list names a Cursor session Cursor', async () => {
   expect(await screen.findByText('Cursor')).toBeTruthy();
   expect(screen.queryByText('Agent')).toBeNull();
   expect(screen.queryByText('Codex')).toBeNull();
+});
+
+// Review finding: a Chats row built from an open Cursor question with no session inventory.
+test.each([
+  ['explicit metadata', 'hostc:v2-cursorq', { producer_provider: 'cursor' }],
+  ['a legacy three-part id', 'hostc:cursor:cursorq', {}],
+])('a row synthesized from an open Cursor question (%s) names Cursor', async (_label, streamId, extra) => {
+  mockActions.getSpawnCatalog.mockResolvedValue(cursorCatalog());
+  mockState.notifications = [{
+    notification_id: 'cursor-q', producer: 'agent_question.v1', state: 'open',
+    title: 'Synthetic Cursor decision', body: 'Choose a fixture path.',
+    created_at: '2026-12-23T10:00:00Z', updated_at: '2026-12-23T10:00:00Z',
+    severity: 'info', dedup_key: 'cursor-q', actions: [{ kind: 'yes_no' }],
+    answer_to_stream_id: streamId, surfaced_to_stream_id: null,
+    question: { question_id: 'cursor-question', producer_stream_id: streamId, response_mode: 'single_choice',
+      options: [{ label: 'Proceed', value: 'proceed' }], state: 'open', answer: null, ...extra },
+    resolution: null, ttl_seconds: 0, expires_at: '', resolved_at: null,
+  }];
+  render(<ChatsScreen />);
+  expect(await screen.findByText('Synthetic Cursor decision')).toBeTruthy();
+  expect(screen.getByText('Cursor')).toBeTruthy();
+  expect(screen.queryByText('Agent')).toBeNull();
 });
 
 // P3: the daemon's sentence as received, the form editable, a retry a fresh attempt.
