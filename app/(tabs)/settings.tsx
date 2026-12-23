@@ -1,3 +1,4 @@
+import PhoneAlarms from '../../src/components/PhoneAlarms';
 import { withTabScreen, useTabInsets } from '../../src/components/TabScreen';
 import HeaderVoiceMic from '../../src/components/voice/HeaderVoiceMic';
 import { useVoiceSurface } from '../../src/services/voicePresentation';
@@ -155,6 +156,7 @@ function SettingsScreen() {
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 }}>
           <Text numberOfLines={1} style={{ color: P.text, fontFamily: Fonts.rajdhani.bold, fontSize: 26, flexShrink: 1 }}>Settings</Text>
           <HeaderVoiceMic />
+          <PhoneAlarms />
         </View>
         <LimitsSection limits={limits} health={limitsHealth} />
 

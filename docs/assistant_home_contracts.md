@@ -59,9 +59,10 @@ no shared edit to register. A route sets its own presentation (e.g. the Question
 | Route | File (owner) | Params | Behaviour |
 | --- | --- | --- | --- |
 | `/(tabs)/assistant` | `app/(tabs)/assistant.tsx` (P3) | `homeMessageId?: string`, `homeHistorySource?: string`, `homeHistoryAnchor?: string` | Home tab and initial route. An authorized historical link can open its original assistant message or seek to a verified ledger anchor. |
-| `/(tabs)/personal` | `app/(tabs)/personal.tsx` (P5; P3 may ship a placeholder only if P5 has not landed) | none | Personal tab. |
+| `/(tabs)/atlas` | `app/(tabs)/atlas.tsx` | none | Work lanes overview with internal Back and no close button. |
+| `/(tabs)/personal` | `app/(tabs)/personal.tsx` | none | Redirects to the assistant. |
 | `/pentacle/questions` | `app/pentacle/questions.tsx` (P4) | `notificationId?: string` | Full-screen overlay over the current screen. Opens on the first page of that notification when it is still pending, otherwise on page 1. Closing returns with `router.back()`. |
-| `/pentacle/personal/lists` | `app/pentacle/personal/lists.tsx` (P5) | none | Lists index; back chevron returns to Personal. |
+| `/pentacle/personal/lists` | `app/pentacle/personal/lists.tsx` (P5) | none | Lists index. Back returns to the previous screen. |
 | `/pentacle/personal/list/[id]` | `app/pentacle/personal/list/[id].tsx` (P5) | `id: string` — the list's id in its authoritative store (URL-encoded) | List detail. |
 | `/pentacle/personal/calendar` | `app/pentacle/personal/calendar.tsx` (P5) | `date?: string` (`YYYY-MM-DD`, local day; default today) | Month grid with that day selected. |
 | `/pentacle/lanes` | `app/pentacle/lanes.tsx` (integration owner) | none | The daemon's open work lanes (§ Work lanes). Closing returns with `router.back()`. |
@@ -141,7 +142,7 @@ button uses the same hook. Do not copy the spawn logic.
 ## Tab telemetry
 
 `logFocusedTab` / `logTabPressed` (`src/services/mobileTabsTelemetry.ts`) accept the exported
-`MobileTabName`, which includes `'assistant'` and `'personal'` (shared edit S6).
+`MobileTabName`, which includes `'assistant'` and `'atlas'` (shared edit S6).
 
 ## Status surface (locked, PR #8)
 
@@ -155,7 +156,7 @@ button uses the same hook. Do not copy the spawn logic.
 
 with `updates = selectStatusUpdates(state)` and `lanes = selectOpenLanes(state)` from
 `statusSelectors.ts`. Since v1.8 the assistant header no longer opens it (its lanes tap goes to
-`/pentacle/lanes`, § Work lanes); it stays reachable from the Updates route
+`/(tabs)/atlas`, § Work lanes); it stays reachable from the Updates route
 (`app/(tabs)/updates.tsx`, `UpdatesScreen`) unchanged. `src/components/assistant/AssistantStatusOverlay.tsx`
 is kept, unmounted from the header. Any API change is an integration request, not a packet edit.
 
@@ -246,7 +247,7 @@ connected or drops, and is never replayed. Verbs and payload types are owned by 
 
 Run by the integration owner on each merged `main` head after a packet lands: `npm run typecheck`,
 `npm run test:unit`, then the certified harness journey — open app → assistant home → drawer → open a
-session → back → ? → answer one question partially → status surface → Personal → list detail →
+session → back → ? → answer one question partially → Atlas → Settings → list link → list detail →
 calendar — reported PASS/FAIL per step. Steps whose packet has not landed are reported `N/A`.
 
 ### Durable question Skip and overlay formatting

@@ -266,3 +266,12 @@ test('machine selector equality detects every UI-relevant fleet change', async (
 });
 
 afterEach(async () => { await act(async () => {}); });
+
+test('Settings opens and dismisses the phone alarms panel beside the microphone', async () => {
+  render(<SettingsScreen />);
+  expect(screen.getByTestId('header-voice-mic')).toBeTruthy();
+  fireEvent.press(screen.getByText('Alarms'));
+  await act(async () => {});
+  fireEvent.press(screen.getByText('Done'));
+  expect(screen.queryByText('Done')).toBeNull();
+});

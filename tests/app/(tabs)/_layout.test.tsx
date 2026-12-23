@@ -36,23 +36,23 @@ test('The assistant is the initial tab and the five visible tabs have the contra
   expect(mockTabs).toHaveBeenCalledWith(expect.objectContaining({ initialRouteName: 'assistant' }));
   expect(visible().map((screen: any) => [screen.name, screen.options.title, screen.options.tabBarLabel])).toEqual([
     [initialRouteName, 'Zephyr', 'ZEPHYR'], ['threads', 'Threads', 'THREADS'],
-    ['dashboards', 'Dashboards', 'DASHBOARDS'], ['personal', 'Personal', 'PERSONAL'], ['settings', 'Settings', 'SETTINGS'],
+    ['atlas', 'Atlas', 'ATLAS'], ['dashboards', 'Dashboards', 'DASHBOARDS'], ['settings', 'Settings', 'SETTINGS'],
   ]);
 });
 
 test('old surfaces stay registered as hidden route destinations', () => {
   render(<TabLayout />);
   expect(config().filter((screen: any) => screen.options.href === null).map((screen: any) => screen.name).sort())
-    .toEqual(['chats', 'unified', 'updates']);
+    .toEqual(['chats', 'personal', 'unified', 'updates']);
 });
 
-test('tab icons render the lamp, four tiles, person, and settings glyph', () => {
+test('tab icons render the lamp, star map, four tiles, and settings glyph', () => {
   render(<TabLayout />);
-  const [assistant, , dashboards, personal, settings] = visible();
+  const [assistant, , atlas, dashboards, settings] = visible();
   const lamp = render(assistant.options.tabBarIcon({ color: '#3dff66' }));
   expect(lamp.UNSAFE_getByType(MachineSigil).props).toMatchObject({ kind: 'djinni', size: 22, color: '#3dff66' });
   expect(lamp.queryByTestId('updates-unread-dot')).toBeNull();
-  expect(render(personal.options.tabBarIcon({ color: '#7fa896' })).getByTestId('assistant-tab-person')).toBeTruthy();
+  expect(render(atlas.options.tabBarIcon({ color: '#7fa896' })).getByTestId('atlas-tab-stars')).toBeTruthy();
   expect(render(dashboards.options.tabBarIcon({ color: '#7fa896' })).getByTestId('assistant-tab-grid')).toBeTruthy();
   expect(render(settings.options.tabBarIcon({ color: '#7fa896' })).getByText('⊹')).toBeTruthy();
 });
@@ -70,7 +70,7 @@ test('existing tab listeners log their routes while Threads has no listener and 
   expect(visible().find((screen: any) => screen.name === 'threads').listeners).toBeUndefined();
   visible().filter((screen: any) => screen.name !== 'threads').forEach((screen: any) => screen.listeners.tabPress());
   expect(require('../../../src/services/mobileTabsTelemetry').logTabPressed.mock.calls)
-    .toEqual([['assistant'], ['dashboards'], ['personal'], ['settings']]);
+    .toEqual([['assistant'], ['atlas'], ['dashboards'], ['settings']]);
   expect(require('../../../src/hooks/useUnreadNotifications').markRead).not.toHaveBeenCalled();
 });
 
@@ -95,4 +95,10 @@ test('the home tab shows no name until the assistant session loads', () => {
 test('a loaded name keeps the default tab accessibility label', () => {
   render(<TabLayout />);
   expect(visible()[0].options.tabBarAccessibilityLabel).toBeUndefined();
+});
+
+test('a saved Personal tab redirects to the assistant', () => {
+  const Personal = require('../../../app/(tabs)/personal').default;
+  render(<Personal />);
+  expect(require('expo-router').__mock.redirect).toHaveBeenCalledWith('/(tabs)/assistant');
 });

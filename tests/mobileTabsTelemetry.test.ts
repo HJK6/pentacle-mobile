@@ -36,12 +36,12 @@ test('mobile tab telemetry uses console fallback and safe defaults without a nat
   expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('"data":{}'));
 });
 
-test('accepts the assistant home and Personal tabs', () => {
+test('accepts the assistant home and Atlas tabs', () => {
   const nativeLoggingHook = jest.fn();
   (globalThis as { nativeLoggingHook?: (message: string, level: number) => void }).nativeLoggingHook = nativeLoggingHook;
   logFocusedTab('assistant');
-  logTabPressed('personal');
+  logTabPressed('atlas');
   const lines = nativeLoggingHook.mock.calls.map((call) => call[0]).join('\n');
   expect(lines).toContain('"tab":"assistant"');
-  expect(lines).toContain('"tab":"personal"');
+  expect(lines).toContain('"tab":"atlas"');
 });

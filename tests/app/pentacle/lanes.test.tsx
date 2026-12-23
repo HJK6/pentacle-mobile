@@ -214,3 +214,21 @@ test.each([
   }
   expect(screen.getByTestId('fold-parked-goals')).toHaveTextContent(/Parked/);
 });
+
+test('Atlas keeps the overview, microphone and detail Back without a close button', async () => {
+  const Atlas = require('../../../app/(tabs)/atlas').default;
+  render(<Atlas />);
+  await act(async () => {});
+  expect(screen.getByText('Atlas')).toBeTruthy();
+  expect(screen.getByTestId('header-voice-mic')).toBeTruthy();
+  expect(screen.queryByTestId('lanes-close')).toBeNull();
+  openFolds();
+  expect(laneIds().sort()).toEqual([...fixture.expected.order].sort());
+  fireEvent.press(screen.getByTestId('lane-fold-row-wl-blocked-0001'));
+  await act(async () => {});
+  expect(screen.getByTestId('readable-lane')).toBeTruthy();
+  expect(screen.queryByTestId('lanes-close')).toBeNull();
+  fireEvent.press(screen.getByLabelText('Back'));
+  expect(screen.getByText('Atlas')).toBeTruthy();
+  expect(router().back).not.toHaveBeenCalled();
+});

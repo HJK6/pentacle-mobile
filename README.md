@@ -71,13 +71,13 @@ login, Apple signing or a device trust/unlock prompt yourself.
 
 ## Tabs and assistant home
 
-The tab bar is **Assistant · Personal · Dashboards · Settings** (using your assistant’s configured
+The tab bar is **Assistant · Threads · Atlas · Dashboards · Settings** (using your assistant’s configured
 name). Choose the assistant tab for the
 coordinator's existing conversation, open Sessions from its left header button,
-open pending Questions from **?**, or tap the assistant’s name for the open
-[work lanes list](docs/assistant_and_lanes.md#work-lanes).
-Personal needs an optional household service that the daemon reaches via `PENTACLE_COSMO_URL`;
-without it the tab is empty or unavailable.
+open pending Questions from **?**, or tap the assistant’s name to open
+[Atlas](docs/assistant_and_lanes.md#work-lanes). Settings includes Alarms on iOS.
+Existing Calendar and Lists links still open their pages when the optional
+household service is configured through `PENTACLE_COSMO_URL`.
 Dashboards shows optional runtime catalog boards; its static registry is empty by default. Chats, Unified, and Updates remain
 available by route but are hidden from the tab bar.
 

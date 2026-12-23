@@ -58,7 +58,7 @@ const fraction = (s: Segments | null) => s?.total ? s.done / s.total : 0;
 
 /* ---------- shared parts ---------- */
 function Header({ hero, title, crumb, sub, subTone, onBack, onClose, onHero, heroHidden }: {
-  hero: React.ReactNode; title: string; crumb?: string | null; sub?: string | null; subTone?: string; onBack?(): void; onClose(): void; onHero?(box: Box): void; heroHidden?: boolean;
+  hero: React.ReactNode; title: string; crumb?: string | null; sub?: string | null; subTone?: string; onBack?(): void; onClose?(): void; onHero?(box: Box): void; heroHidden?: boolean;
 }) {
   // The one horizontal rule on these screens, under the header where the page scrolls beneath it.
   return <View testID="lanes-header" style={{ paddingHorizontal: 14, paddingBottom: 12, borderBottomWidth: 1, borderColor: p.line, flexDirection: 'row', alignItems: 'center', gap: 9 }}>
@@ -68,7 +68,8 @@ function Header({ hero, title, crumb, sub, subTone, onBack, onClose, onHero, her
       <Text testID="readable-header-title" numberOfLines={2} style={{ ...titleStyle, fontSize: 18, lineHeight: 21 }}>{title}</Text>
       {crumb || sub ? <Text testID="readable-header-sub" numberOfLines={1} style={{ ...mono, letterSpacing: 0.8, marginTop: 2, textTransform: 'uppercase' }}>{crumb ? <Text>{crumb}</Text> : null}{crumb && sub ? ' · ' : null}{sub ? <Text style={{ color: subTone ?? p.muted }}>{sub}</Text> : null}</Text> : null}
     </View>
-    <HeaderVoiceMic /><Pressable testID="lanes-close" accessibilityRole="button" accessibilityLabel="Close lanes" onPress={onClose} hitSlop={6} style={{ width: 32, height: 44, alignItems: 'center', justifyContent: 'center' }}><View style={{ width: 32, height: 32, borderRadius: 16, borderWidth: 1, borderColor: p.line, alignItems: 'center', justifyContent: 'center' }}><Icon kind="close" /></View></Pressable>
+    <HeaderVoiceMic />
+    {onClose && <Pressable testID="lanes-close" accessibilityRole="button" accessibilityLabel="Close lanes" onPress={onClose} hitSlop={6} style={{ width: 32, height: 44, alignItems: 'center', justifyContent: 'center' }}><View style={{ width: 32, height: 32, borderRadius: 16, borderWidth: 1, borderColor: p.line, alignItems: 'center', justifyContent: 'center' }}><Icon kind="close" /></View></Pressable>}
   </View>;
 }
 function Badge({ kind, tone }: { kind: 'spec' | 'home'; tone: string }) {
@@ -194,7 +195,7 @@ function LaneFoldRow({ lane, cls, onOpen }: { lane: WorkLane; cls: LaneClass; on
 }
 function Home({ lanes, classes, inventory, assistantName, connected, active, feed, shown, onOpen, onClose, reduceMotion }: {
   reduceMotion: boolean | null; lanes: LaneCardViewModel[]; classes: Map<string, LaneClass>; inventory?: WorkLanesInventory | null; assistantName: string; connected: boolean; active: boolean;
-  feed: LaneFeed | null; shown: Shown; onOpen: Open; onClose(): void;
+  feed: LaneFeed | null; shown: Shown; onOpen: Open; onClose?(): void;
 }) {
   const { width } = useWindowDimensions();
   const counts = readableHomeCounts(lanes.map(m => classes.get(m.lane.lane_id)!));
@@ -250,7 +251,7 @@ function Home({ lanes, classes, inventory, assistantName, connected, active, fee
   shown([latest], 'all');
   const sub = [`${counts.working} working`, counts.moving ? `${counts.moving} in progress` : null, needs ? `${needs} needs you` : null, `${counts.quiet} quiet`].filter(Boolean).join(' · ');
   return <>
-    <Header hero={<Badge kind="home" tone={p.green} />} title={assistantName} sub={sub} onClose={onClose} />
+    <Header hero={<Badge kind="home" tone={p.green} />} title={onClose ? assistantName : 'Atlas'} sub={sub} onClose={onClose} />
     {inventory?.work_index?.available === false ? <Text testID="lanes-index-banner" style={{ ...mono, color: p.muted, paddingHorizontal: 16, paddingTop: 6 }}>DATA AS OF {inventory.work_index.snapshot_at || 'unknown'}</Text> : null}
     <ScrollView ref={scroll} testID="readable-lanes-scroll" contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 56 }}>
       <View testID="readable-home">
@@ -303,7 +304,7 @@ function FoldedGoals({ id, label: name, stops, word, onOpen, laneId }: { id: str
 }
 function LaneScreen({ model, data, show, connected, feed, shown, dismissed, onDismiss, onReopen, onOpen, onBack, onClose, onHero, heroHidden, projectTitle }: {
   projectTitle?: string; model: LaneCardViewModel; data: LaneData | null; show: ReturnType<typeof useWorkLaneShow>; connected: boolean; feed: LaneFeed | null; shown: Shown;
-  dismissed: boolean; onDismiss(): void; onReopen(): void; onOpen: Open; onBack(): void; onClose(): void; onHero(b: Box): void; heroHidden: boolean;
+  dismissed: boolean; onDismiss(): void; onReopen(): void; onOpen: Open; onBack(): void; onClose?(): void; onHero(b: Box): void; heroHidden: boolean;
 }) {
   const listed = model.lane, lane = data?.lane ?? listed, cls = readableLaneClass(lane, laneWorking(listed)), quiet = quietClass(cls);
   const members = data?.members ?? [], questions = members.reduce((n, m) => n + (m.open_questions?.count ?? 0), 0);
@@ -363,7 +364,7 @@ const ITEM_GROUPS = (): Array<[string, ItemKind[], string | undefined]> => [['Ne
   ['Waiting', ['waiting'], undefined], ['In progress', ['in_progress'], undefined], ['Not started', ['next', 'later'], undefined]];
 function GoalScreen({ lane, stop, members, complete, show, goalShow, active, feed, shown, onOpen, onBack, onClose, onHero, heroHidden }: {
   lane: WorkLane; stop: LiveRoadStop; members: WorkLaneMember[]; complete: boolean; show: ReturnType<typeof useWorkLaneShow>; goalShow: ReturnType<typeof useWorkLaneShow>; active: boolean;
-  feed: LaneFeed | null; shown: Shown; onOpen: Open; onBack(): void; onClose(): void; onHero(b: Box): void; heroHidden: boolean;
+  feed: LaneFeed | null; shown: Shown; onOpen: Open; onBack(): void; onClose?(): void; onHero(b: Box): void; heroHidden: boolean;
 }) {
   const projection = goalShow.data?.projection;
   const selected = projection?.selected_goal?.goal_id === stop.goal.goal_id ? projection.selected_goal : undefined;
@@ -404,7 +405,7 @@ function GoalScreen({ lane, stop, members, complete, show, goalShow, active, fee
 
 /* ---------- item ---------- */
 function ItemScreen({ member, members, crumb, onQuestion, onBack, onClose, onHero, heroHidden }: {
-  member: WorkLaneMember; members: WorkLaneMember[]; crumb: string; onQuestion(): void; onBack(): void; onClose(): void; onHero(b: Box): void; heroHidden: boolean;
+  member: WorkLaneMember; members: WorkLaneMember[]; crumb: string; onQuestion(): void; onBack(): void; onClose?(): void; onHero(b: Box): void; heroHidden: boolean;
 }) {
   const [passedOpen, setPassedOpen] = useState(false);
   const kind = readableItemKind(member), yellow = yellowKind(kind), trouble = readableTrouble(member), seats = readableSeatCount(member);
@@ -440,7 +441,7 @@ function ItemScreen({ member, members, crumb, onQuestion, onBack, onClose, onHer
 
 /* ---------- updates ---------- */
 function UpdatesScreen({ laneId, lane, feed, laneOpen, onOpen, onBack, onClose, onHero, heroHidden }: {
-  laneId: string | null; lane: WorkLane | undefined; feed: LaneFeed | null; laneOpen(laneId: string): boolean; onOpen: Open; onBack(): void; onClose(): void; onHero(b: Box): void; heroHidden: boolean;
+  laneId: string | null; lane: WorkLane | undefined; feed: LaneFeed | null; laneOpen(laneId: string): boolean; onOpen: Open; onBack(): void; onClose?(): void; onHero(b: Box): void; heroHidden: boolean;
 }) {
   const header = (opened: number) => <Header hero={lane ? <LaneBadge lane={lane} size={34} /> : <Badge kind="home" tone={p.green} />} title="Updates" crumb={lane ? lane.title : 'All lanes'}
     sub={opened ? `${opened} new` : null} subTone={p.green} onBack={onBack} onClose={onClose} onHero={onHero} heroHidden={heroHidden} />;
@@ -452,7 +453,7 @@ function UpdatesScreen({ laneId, lane, feed, laneOpen, onOpen, onBack, onClose, 
 }
 
 export default function ReadableLanes({ lanes, inventory, assistantName, connected, top, bottom, onClose, readShow, active = true, feedSupported = false, readUpdates, markUpdates }: {
-  lanes: LaneCardViewModel[]; inventory?: WorkLanesInventory | null; assistantName: string; connected: boolean; top: number; bottom: number; onClose(): void; readShow?: ReadWorkLaneShow; active?: boolean;
+  lanes: LaneCardViewModel[]; inventory?: WorkLanesInventory | null; assistantName: string; connected: boolean; top: number; bottom: number; onClose?(): void; readShow?: ReadWorkLaneShow; active?: boolean;
   feedSupported?: boolean; readUpdates?: ReadLaneUpdates; markUpdates?: MarkLaneUpdates;
 }) {
   const reduceMotion = useReduceMotion();
@@ -498,12 +499,12 @@ export default function ReadableLanes({ lanes, inventory, assistantName, connect
   }, [current, show.complete, data]);
   const member = current.kind === 'item' ? data?.members.find(m => m.spec_id === current.memberId) : undefined;
   const stopFor = (id: string | null) => data?.road.find(s => s.goal.goal_id === id);
-  const headerTitle = member ? memberTitle(member) : current.kind === 'goal' ? stopFor(current.goalId)?.goal.title ?? '' : current.kind === 'updates' ? 'Updates' : selected && current.kind === 'lane' ? selected.lane.title : assistantName;
+  const headerTitle = member ? memberTitle(member) : current.kind === 'goal' ? stopFor(current.goalId)?.goal.title ?? '' : current.kind === 'updates' ? 'Updates' : selected && current.kind === 'lane' ? selected.lane.title : onClose ? assistantName : 'Atlas';
   useVoiceSurface({ page_id: current.kind === 'item' ? 'spec' : current.kind === 'home' ? 'lanes' : current.kind, title: headerTitle,
     ...(member ? { entity_id: member.spec_id } : selected && current.kind !== 'home' ? { entity_id: selected.lane.lane_id } : {}) }, active, { priority: 1.5, bottom: bottom + 10, top: top + 72 });
   const open: Open = (entry, event, hero) => { leaveTop(entry); stack.open(entry, event, hero); };
   const back = () => { leaveTop(); shownBy.current.delete(stack.top.key); stack.back(); };
-  const close = () => { leaveTop(); shownBy.current.clear(); onClose(); };
+  const close = onClose && (() => { leaveTop(); shownBy.current.clear(); onClose(); });
   const render = (layer: { key: number; value: Entry; animateIn: boolean }, state: { top: boolean; heroHidden: boolean }) => {
     const entry = layer.value, live = active && connected && state.top, chrome = { onBack: back, onClose: close, onHero: (b: Box) => stack.heroAt(layer.key, { ...b, x: b.x + stack.offset.current.x, y: b.y + stack.offset.current.y }), heroHidden: state.heroHidden };
     // A screen hidden with the Lanes area records nothing, so its lines are not sent again on close.
@@ -530,7 +531,7 @@ export default function ReadableLanes({ lanes, inventory, assistantName, connect
       }} />;
   };
   return <View testID="lanes-overlay" style={{ flex: 1, backgroundColor: p.ink }}><Starfield />
-    <View style={{ flex: 1, marginTop: top, marginBottom: bottom }}><StackView stack={stack} render={render} /></View>
+    <View style={{ flex: 1, marginTop: onClose ? top : 0, marginBottom: onClose ? bottom : 0 }}><StackView stack={stack} render={render} /></View>
   </View>;
 }
 
