@@ -267,6 +267,7 @@ const NEAR_BOTTOM_OFFSET = 2;
 // Native row measurements continued for up to 155 ms between callbacks in
 // the captured resize burst. Only start this quiet period after landing.
 const RETURN_LAYOUT_QUIET_MS = 200;
+const RETURN_LIMIT_MS = 2000;
 // Hoisted so the transcript's anchoring prop keeps a stable identity across renders — this
 // screen has an explicit render-stability contract (tests/sessionScreenRenderStability).
 const TRANSCRIPT_BOTTOM_ANCHOR = { minIndexForVisible: 0 } as const;
@@ -5273,22 +5274,29 @@ function ChatViewport({
   const settleReturn = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const measuredOffset = useRef(0);
   const cancelReturn = useRef<(() => void) | undefined>(undefined);
-  useLayoutEffect(() => () => {
-    measuredOffset.current = 0;
+  const { linkReturn } = history;
+  const stopReturn = useCallback(() => {
+    if (!linkReturn.away) return;
     clearTimeout(settleReturn.current);
-    cancelReturn.current?.();
-    cancelReturn.current = undefined;
-  }, [isFocused, history.linkReturn]);
-  const stopReturn = () => {
-    if (!history.linkReturn.away) return;
-    clearTimeout(settleReturn.current);
-    history.linkReturn.away = false;
-    history.linkReturn.offset = measuredOffset.current;
+    linkReturn.away = false;
+    linkReturn.offset = measuredOffset.current;
     setAtBottom(measuredOffset.current <= NEAR_BOTTOM_OFFSET);
     cancelReturn.current?.();
     cancelReturn.current = undefined;
     refreshAnchor();
-  };
+  }, [linkReturn, setAtBottom]);
+  useLayoutEffect(() => {
+    // A shorter transcript may never reach the saved offset. Allow the exact
+    // row search to finish, but never extend this deadline on further resizes.
+    const deadline = isFocused && linkReturn.away ? setTimeout(stopReturn, RETURN_LIMIT_MS) : undefined;
+    return () => {
+      clearTimeout(deadline);
+      clearTimeout(settleReturn.current);
+      measuredOffset.current = 0;
+      cancelReturn.current?.();
+      cancelReturn.current = undefined;
+    };
+  }, [isFocused, linkReturn, stopReturn]);
   const confirmReturn = () => {
     clearTimeout(settleReturn.current);
     settleReturn.current = setTimeout(stopReturn, RETURN_LAYOUT_QUIET_MS);
@@ -5370,9 +5378,9 @@ function ChatViewport({
             // append would yank the viewport the user just scrolled — contract point 4.
             // The state is still what re-renders us (it drives the pill below), so the ref
             // read here always lands on a render the state change also schedules.
-            maintainVisibleContentPosition={isAtBottomRef.current || history.linkReturn.away ? undefined : TRANSCRIPT_BOTTOM_ANCHOR}
+            maintainVisibleContentPosition={isAtBottomRef.current || linkReturn.away ? undefined : TRANSCRIPT_BOTTOM_ANCHOR}
             onContentSizeChange={(_width, height) => {
-              const position = history.linkReturn;
+              const position = linkReturn;
               if (position.away) clearTimeout(settleReturn.current);
               if (position.away && (height <= 0 || cancelReturn.current)) return;
               if (isFocused && position.away && transcriptData.length) {
@@ -5408,8 +5416,8 @@ function ChatViewport({
               const y = Math.max(0, event.nativeEvent.contentOffset.y);
               measuredOffset.current = y;
               // A remounted list can clamp to zero until the labels have height.
-              // Only a measured return or the exact row can release bottom-follow.
-              const position = history.linkReturn;
+              // While restoring, keep bottom follow off until landing or cancellation.
+              const position = linkReturn;
               if (position.away && !cancelReturn.current) {
                 clearTimeout(settleReturn.current);
                 if (Math.abs(y - position.offset) <= NEAR_BOTTOM_OFFSET) confirmReturn();

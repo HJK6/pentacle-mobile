@@ -2984,7 +2984,7 @@ describe('ordinary desk thread reading and sending', () => {
     } finally { scroll.mockRestore(); }
   });
 
-  test.each(['labels', 'touch', 'early touch', 'arrival', 'arrival touch', 'touch follow', 'touch midway', 'native sizing', 'arrival sizing'])('linked return during layout (%s)', async mode => {
+  test.each(['labels', 'touch', 'early touch', 'arrival', 'arrival touch', 'touch follow', 'touch midway', 'native sizing', 'arrival sizing', 'short list'])('linked return during layout (%s)', async mode => {
     const stack = threadStack();
     const scroll = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});
     const jump = jest.spyOn(FlatList.prototype,'scrollToIndex').mockImplementation(() => {});
@@ -3025,6 +3025,20 @@ describe('ordinary desk thread reading and sending', () => {
       await act(async () => socket.message({...list, request_id:frames(browse).at(-1)!.request_id}));
       await screen.findByTestId('thread-origin-' + thread_id);
       scroll.mockClear();
+      if (mode === 'short list') {
+        // Repeated short layouts cannot reach 323 or extend the return forever.
+        for (let i = 0; i < 3; i++) {
+          measure(378 + i);
+          offset(0, 378 + i);
+          await tick(750);
+        }
+        expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+        scroll.mockClear();
+        measure(920);
+        expect(scroll).not.toHaveBeenCalledWith({offset:323, animated:false});
+        expect(props().maintainVisibleContentPosition).toBeUndefined();
+        return;
+      }
       measure(mode === 'native sizing' ? 1558 : 860);
       await tick(60);
       if (mode.startsWith('arrival')) {
