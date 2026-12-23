@@ -63,6 +63,16 @@ jest.mock('../modules/pentacle-message-text', () => {
     selectionHostView: () => mockSelectionHost };
 });
 
+// The package root is loaded only for a Files pick. Model the native document
+// picker as a user cancel unless a suite places a picked file.
+jest.mock('expo-file-system', () => ({
+  File: {
+    pickFileAsync: jest.fn(async () => {
+      throw Object.assign(new Error('File picking was cancelled by the user'), { code: 'ERR_FILE_PICKING_CANCELLED' });
+    }),
+  },
+}));
+
 // Documents writes are part of the send boundary. Model the native filesystem,
 // so transport tests keep exercising the real durable store and send machinery.
 // Dedicated recovery/asset tests may replace this boundary with their own disk.

@@ -16,6 +16,10 @@ Other failures remain retryable. Single-flight and unmount cancellation prevent
 repeated or stale native share prompts. Completion of the OS share sheet is not
 reported as proof that a user saved a copy.
 
+Files travel to the phone only. The composer's Files button attaches images,
+which are sent as photos; documents are not sent from the phone yet (see the
+photo attachments section of `docs/chat_surface.md`).
+
 Supported downloads: PDF, ZIP, 3MF, STL, STEP/STP and OpenSCAD. PNG/JPEG continue
 through the existing image path. Managed metadata adds filename, size and upload_id
 to the existing shared type. The targeted ASSIST_TEXT attachment exemption fixes
