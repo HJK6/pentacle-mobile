@@ -27,9 +27,9 @@ function Link({ label, onPress, accessibilityLabel, testID }: { label: string; o
   </Pressable>;
 }
 
-function Section({ title, action }: { title: string; action?: React.ReactNode }) {
+function Section({ title, action, topSpacing = 14 }: { title: string; action?: React.ReactNode; topSpacing?: number }) {
   const { palette: p, name } = useActiveTheme();
-  return <View style={styles.section}><Text accessibilityRole="header" style={[styles.heading, { color: p.muted }, name === 'cosmic' && styles.cosmicLabel]}>{title}</Text>{action}</View>;
+  return <View style={[styles.section, { marginTop: topSpacing }]}><Text accessibilityRole="header" style={[styles.heading, { color: p.muted }, name === 'cosmic' && styles.cosmicLabel]}>{title}</Text>{action}</View>;
 }
 
 function Ring({ met, total, mark }: { met: number; total: number; mark: React.ReactNode }) {
@@ -169,7 +169,7 @@ export function ThreadStatusView({ status, context, position, milestones, mark, 
           <View onLayout={position.layout('objective')} style={styles.objectiveRow}>
             <Ring met={met} total={total} mark={mark} />
             <View style={styles.objectiveCopy}>
-              <Section title="Objective" />
+              <Section title="Objective" topSpacing={0} />
               {current.objective ? onSource ? <Pressable accessibilityRole="button" testID="thread-status-objective-source" accessibilityLabel="Objective source"
                 onPress={() => onSource(current.objective!.source)}><Text style={[styles.objective, { color: p.text }]}>{current.objective.text}</Text></Pressable>
                 : <Text style={[styles.objective, { color: p.text }]}>{current.objective.text}</Text>
@@ -183,20 +183,20 @@ export function ThreadStatusView({ status, context, position, milestones, mark, 
         </>}
       {!!questions.length && <View onLayout={position.layout('attention')} style={styles.attention}>
         <CutFill color={p.amberWash} />
-        <Text style={[styles.heading, cosmic && styles.cosmicLabel, { color: p.amber }]}>Needs you</Text>
+        <Text style={[styles.heading, styles.attentionLabel, cosmic && [styles.cosmicLabel, styles.attentionCosmicLabel], { color: p.amber }]}>Needs you</Text>
         {questions.map(question => onQuestion && <Pressable key={question.questionId} accessibilityRole="button" accessibilityLabel={question.title} onPress={() => onQuestion(question)} style={styles.attentionTarget}>
           <Text style={[styles.progressTitle, { color: p.text, flex: 1 }]}>{question.title}</Text><Text style={[styles.body, { color: p.amber }]}>›</Text>
         </Pressable>)}
       </View>}
       {total > 0 && <Section title="Success criteria" action={<Text style={[styles.small, { color: p.muted }]}>{met} of {total}</Text>} />}
-      {current?.checks.map(check => <View key={check.check_id} onLayout={position.layout(`check-${check.check_id}`)}>
+      {current?.checks.map(check => <View key={check.check_id} onLayout={position.layout(`check-${check.check_id}`)} style={styles.criteriaItem}>
         <Pressable accessibilityRole="button" disabled={!onSource} accessibilityLabel={`Criterion source: ${check.text}`} onPress={() => onSource?.(check.source)} style={styles.criterion}>
           <Text accessibilityLabel={check.state === 'met' ? 'Met' : 'Open'} style={[styles.criterionMark, { color: check.state === 'met' ? p.green : p.muted }]}>{check.state === 'met' ? cosmic ? '✦' : '✓' : cosmic ? '✧' : '○'}</Text>
           <Text style={[styles.body, { color: check.state === 'met' ? p.text : p.dim, flex: 1 }]}>{check.text}</Text>
         </Pressable>
       </View>)}
-      <View onLayout={position.layout('event-log')}>
-        <Section title="Event log" action={<View style={styles.filters}>
+      <View onLayout={position.layout('event-log')} style={styles.logHeader}>
+        <Section title="Event log" topSpacing={0} action={<View style={styles.filters}>
           <Pressable accessibilityRole="button" accessibilityState={{ selected: !decisions }} accessibilityLabel="All events" onPress={() => onFilter(false)} style={styles.filter}><Text style={[styles.filterText, { color: !decisions ? p.text : p.muted }]}>All</Text></Pressable>
           <Pressable accessibilityRole="button" accessibilityState={{ selected: decisions }} accessibilityLabel="Decisions" onPress={() => onFilter(true)} style={styles.filter}><Text style={[styles.filterText, { color: decisions ? p.text : p.muted }]}>Decisions</Text></Pressable>
         </View>} />
@@ -251,24 +251,29 @@ export function RetainedDesignReview({ review, onFailure }: { review: RetainedRe
 const styles = StyleSheet.create({
   sheet: { flex: 1 }, glow: { position: 'absolute', top: 0, left: 0 },
   content: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 24, gap: 7 },
-  section: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4, marginTop: 14 },
+  section: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 },
   ring: { width: 66, height: 66, alignItems: 'center', justifyContent: 'center' },
   objectiveRow: { flexDirection: 'row', alignItems: 'center', gap: 12 }, objectiveCopy: { flex: 1, minWidth: 0 },
   objective: { fontSize: 24, fontFamily: Fonts.rajdhani.bold, lineHeight: 27 },
   heading: { fontSize: 14, fontFamily: Fonts.rajdhani.bold }, cosmicLabel: { fontFamily: Fonts.cinzel.medium, fontSize: 12, letterSpacing: 1.2 },
-  progress: { marginTop: 10, gap: 4 }, progressTitle: { fontSize: 19, fontFamily: Fonts.rajdhani.bold, lineHeight: 23 },
+  progress: { marginTop: 14, gap: 4 }, progressTitle: { fontSize: 19, fontFamily: Fonts.rajdhani.bold, lineHeight: 23 },
   body: { fontSize: 17, fontFamily: Fonts.rajdhani.medium, lineHeight: 21 }, emphasis: { fontFamily: Fonts.rajdhani.bold },
   small: { fontSize: 11, fontFamily: Fonts.jetBrainsMono.medium },
   link: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingRight: 8 },
   linkText: { fontSize: 15, fontFamily: Fonts.rajdhani.bold },
-  attention: { position: 'relative', paddingHorizontal: 14, paddingTop: 11, paddingBottom: 6, marginVertical: 12, gap: 3 },
+  attention: { position: 'relative', paddingHorizontal: 14, paddingTop: 6, marginTop: 12, marginBottom: 5 },
+  attentionLabel: { lineHeight: 16 }, attentionCosmicLabel: { lineHeight: 14 },
   attentionTarget: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 7 },
+  // These rows are still direct scroller children for tap-time layout capture.
+  // Cancel only the scroller's inter-child gap, retaining a full 44dp touch target.
+  criteriaItem: { marginTop: -7 },
   criterion: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 9 }, criterionMark: { fontSize: 23, width: 21 },
+  logHeader: { marginTop: -7 },
   filters: { flexDirection: 'row', alignItems: 'center', gap: 12 }, filter: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 }, filterText: { fontFamily: Fonts.rajdhani.bold, fontSize: 16 },
-  logItem: { borderLeftWidth: StyleSheet.hairlineWidth, marginLeft: 10 }, logRow: { flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 5, gap: 8 },
+  logItem: { borderLeftWidth: StyleSheet.hairlineWidth, marginLeft: 10, marginTop: -4 }, logRow: { flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 2, gap: 8 },
   marker: { marginLeft: -10, width: 20, minHeight: 30, alignItems: 'center', justifyContent: 'center' },
   dot: { width: 5, height: 5, borderRadius: 3 }, largeDot: { width: 10, height: 10, borderRadius: 5 },
   logCopy: { flex: 1, minWidth: 0, paddingRight: 3, gap: 4 }, logLabel: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.6 },
   logTitleLine: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 }, logTitle: { flex: 1, minWidth: 0, fontFamily: Fonts.rajdhani.medium, fontSize: 17 },
-  rowTarget: { minHeight: 44, justifyContent: 'center', gap: 2 }, day: { marginLeft: 21, marginTop: 12, marginBottom: 4 }, freshness: { marginTop: 15 },
+  rowTarget: { minHeight: 44, justifyContent: 'center', gap: 2 }, day: { marginLeft: 21, marginTop: 6, marginBottom: 4 }, freshness: { marginTop: 15 },
 });
