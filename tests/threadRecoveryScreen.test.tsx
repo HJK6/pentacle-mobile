@@ -129,7 +129,8 @@ test('Resume restores an unstarted draft without transport; explicit Send uses t
   await waitFor(() => expect(screen.getByLabelText('draft').props.children).toBe('First message'));
   expect(mockSend).not.toHaveBeenCalled(); expect(mockResume).not.toHaveBeenCalled();
   fireEvent.press(screen.getByLabelText('send'));
-  await waitFor(() => expect(mockResume).toHaveBeenCalledWith(mockEntries[0].intent, expect.any(Function), expect.any(Function)));
+  // An open thread resumes with no closed decision.
+  await waitFor(() => expect(mockResume).toHaveBeenCalledWith(mockEntries[0].intent, expect.any(Function), expect.any(Function), undefined));
   expect(mockSend).not.toHaveBeenCalled();
 });
 
