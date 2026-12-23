@@ -2847,7 +2847,7 @@ describe('ordinary desk thread reading and sending', () => {
     return {home, saved, session, stream_id, event, events};
   }
 
-  async function mountLinkedHome(mode: 'saved' | 'registered' = 'saved', ids: string[] = [thread_id]) {
+  async function mountLinkedHome(mode: 'saved' | 'registered' = 'saved', ids: string[] = [thread_id], offPage = false) {
     const { session, stream_id, event } = await mountJourney('home');
     if (mode === 'registered') {
       show = { ...show, chat: lead };
@@ -2870,7 +2870,7 @@ describe('ordinary desk thread reading and sending', () => {
         await done;
       });
     }
-    await accept([request, answer]);
+    await accept(offPage ? [answer] : [request, answer]);
     await screen.findByText('It fits on a phone.');
     return {request, answer, accept, stream_id};
   }
@@ -3058,6 +3058,61 @@ describe('ordinary desk thread reading and sending', () => {
       fireEvent.press(screen.getByLabelText('Back to reply'));
       expect(back).toHaveBeenCalledWith({offset:420,animated:false});
     } finally { jump.mockRestore(); back.mockRestore(); }
+  });
+
+  test.each(['visible', 'timeout', 'back'] as const)('Assistant unmeasured quote requires exact visibility (%s)', async mode => {
+    const scrollIndex = jest.spyOn(FlatList.prototype,'scrollToIndex').mockImplementation(() => {});
+    const scrollOffset = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});
+    try {
+      await mountLinkedHome();
+      const quote = await screen.findByTestId('thread-quote-'+thread_id);
+      const list = screen.UNSAFE_getAllByType(FlatList).find(row => row.props.testID === 'transcript-list')!;
+      const index = list.props.data.findIndex((row:any) => row.messageId === 'prompt-10');
+      expect(index).toBeGreaterThanOrEqual(0);
+      readEarlier();
+      fireEvent.press(quote);
+      await tick(60);
+      expect(scrollIndex).toHaveBeenCalledWith(expect.objectContaining({index}));
+      const before = scrollIndex.mock.calls.length;
+      // React Native signals that the requested index is not measured and
+      // the attempted exact position could not be reached.
+      await act(async () => list.props.onScrollToIndexFailed({index,highestMeasuredFrameIndex:0,averageItemLength:20}));
+      expect(scrollOffset).toHaveBeenCalledWith({offset:index*20,animated:false});
+      const prove = (at: number) => list.props.viewabilityConfigCallbackPairs[1].onViewableItemsChanged({
+        viewableItems:[{isViewable:true,item:list.props.data[at],index:at}],changed:[],
+      });
+      prove(index === 0 ? 1 : 0);
+      if (mode === 'back') {
+        fireEvent.press(screen.getByLabelText('Back to reply'));
+        await tick(2000);
+        expect(scrollIndex).toHaveBeenCalledTimes(before);
+        expect(scrollOffset).toHaveBeenLastCalledWith({offset:420,animated:false});
+        return;
+      }
+      await tick(200);
+      expect(scrollIndex.mock.calls.length).toBeGreaterThan(before);
+      expect(scrollIndex).toHaveBeenLastCalledWith(expect.objectContaining({index}));
+      if (mode === 'visible') prove(index);
+      const attempts = scrollIndex.mock.calls.length;
+      await tick(2000);
+      expect(!!screen.queryByText(/Original message unavailable/)).toBe(mode === 'timeout');
+      if (mode === 'visible') expect(scrollIndex).toHaveBeenCalledTimes(attempts);
+      expect(scrollIndex.mock.calls.length).toBeLessThanOrEqual(4);
+      fireEvent.press(screen.getByLabelText('Back to reply'));
+      expect(scrollOffset).toHaveBeenLastCalledWith({offset:420,animated:false});
+    } finally { scrollIndex.mockRestore(); scrollOffset.mockRestore(); }
+  });
+
+
+  test('Assistant shows an unavailable original when an off-page quote cannot be located and keeps Back', async () => {
+    await mountLinkedHome('saved', [thread_id], true);
+    readEarlier();
+    fireEvent.press(await screen.findByTestId('thread-quote-'+thread_id));
+    await tick(2000);
+    expect(screen.getByText(/Original message unavailable/)).toBeTruthy();
+    fireEvent.press(screen.getByLabelText('Back to reply'));
+    expect(screen.queryByLabelText('Back to reply')).toBeNull();
+    expect(screen.getByText('It fits on a phone.')).toBeTruthy();
   });
 
   test('Assistant never offers a reply for a registration pointing to Home or an unavailable thread', async () => {

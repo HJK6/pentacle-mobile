@@ -6,7 +6,7 @@ import type { ThreadMessageView } from '../threads/ThreadBrowser';
 import { threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 import { registeredDraftKey, isThreadVoiceRequestId, threadInputRowId, threadVoiceRequestId } from '../../services/threadSendProtocol';
 import type { VoiceTake } from '../../services/voiceDelivery';
-import { sourceIdentity, EMPTY_SOURCE_ROWS, nativeSourceRows, useThreadSourceNavigation, type ThreadSourceNavigation } from '../../../src/components/threads/threadSourceNavigation';
+import { sourceIdentity, EMPTY_SOURCE_ROWS, nativeSourceRows, useThreadSourceNavigation, type QuoteTarget, type ThreadSourceNavigation } from '../../../src/components/threads/threadSourceNavigation';
 import { compareTimelineKeys, timelineEntryKey, mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline, type ThreadTimelineEntry, type ThreadLead } from '../../../src/services/threadLedger';
 import type { StatusEvent } from '../../../src/services/threadStatus';
 import { LoadEarlierButton, historyStyles } from '../../../src/components/LoadEarlierButton';
@@ -2227,6 +2227,15 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     return homeAnchor ? null : undefined;
   }, [earlierSource, homeAnchor, params.homeHistoryAnchor]);
   const homeAnchorKey = JSON.stringify([streamId, params.homeMessageId, params.homeHistorySource, params.homeHistoryAnchor]);
+  const quoteRow = quoteJump && !quoteJump.missing && isFocused && transcriptReady
+    ? transcriptData.find(item => item.messageId === quoteJump.parent.messageId &&
+      item.eventKey === quoteJump.parent.streamId + ':' + quoteJump.parent.daemonSeq &&
+      item.threadOrigin?.direction === 'for' && item.threadOrigin.threadIds.length === 1 &&
+      item.threadOrigin.threadIds[0] === quoteJump.id)?.id : undefined;
+  const quoteTarget = useMemo(() => quoteRow && quoteJump ? {
+    id: quoteRow,
+    unavailable: () => setQuoteJump(current => current === quoteJump ? {...current, missing:true} : current),
+  } : undefined, [quoteRow, quoteJump]);
   const quoteProgress = useRef<{ id?: string; oldest?: string; settled?: boolean }>({});
   const homeAnchorProgress = useRef<{ id?: string; oldest?: string; settled?: boolean }>({});
   useEffect(() => {
@@ -2236,10 +2245,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     if (ref.current.id !== key) ref.current = { id:key };
     const progress = ref.current;
     if ((!homeAnchor && !earlierSource) || !isFocused || !transcriptReady || progress.settled || loadingEarlier) return;
-    const index = homeAnchor ? transcriptData.findIndex(item => item.messageId === homeAnchor &&
-      (!quoteJump || (item.eventKey === quoteJump.parent.streamId + ':' + quoteJump.parent.daemonSeq &&
-        item.threadOrigin?.direction === 'for' && item.threadOrigin.threadIds.length === 1 &&
-        item.threadOrigin.threadIds[0] === quoteJump.id))) : -1;
+    if (quoteTarget || quoteJump?.missing) return;
+    const index = !quoteJump && homeAnchor ? transcriptData.findIndex(item => item.messageId === homeAnchor) : -1;
     if (index >= 0 && transcriptRef.current) {
       const frame = requestAnimationFrame(() => {
         if (ref.current !== progress || !transcriptRef.current) return;
@@ -2265,7 +2272,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       onHomeAnchorMissing(earlierSource, new Set(transcriptData.flatMap(item => item.messageId ? [item.messageId] : [])), ledgerAnchor);
     }
   }, [detail?.remainingCount, earlierSource, hasOlderHistoryPage, homeAnchor, homeAnchorKey, isFocused, ledgerAnchor, loadingEarlier,
-    quoteJump, onHomeAnchorMissing, setAtBottom, transcriptData, transcriptReady, transcriptRef]);
+    quoteJump, quoteTarget, onHomeAnchorMissing, setAtBottom, transcriptData, transcriptReady, transcriptRef]);
   useEffect(() => {
     if (process.env.EXPO_PUBLIC_HARNESS !== '1' || !harnessRuntime?.isArmed() || !isFocused || !streamId) return;
     if (!harnessRuntime.hasAction('transcript_load_earlier_probe')) return;
@@ -3480,7 +3487,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       <ChatPane
         history={history} streamId={streamId} ready={!!detail} visibleRows={visibleRows}
         chrome={chrome} transcriptData={transcriptData} sourceNavigation={sourceNavigation} threadSources={threadSources}
-        native={{ actions, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
+        native={{ actions, quoteTarget, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
           directChildForTranscript, retryFromChat, discardFromChat, onTranscriptViewableItemsChanged, threadBinding,
           openChild: child => setAgentThreadTarget({parentStreamId: streamId, parentGeneration: session?.session_generation ?? null, child}) }}
         emptyStateVisible={emptyStateVisible} loadedEarlierRemaining={loadedEarlierRemaining}
@@ -5009,6 +5016,7 @@ type ChatSurfaceProps = HistoryProps & {
   native?: {
     actions: ReturnType<typeof usePentacleStreamActions>;
     threadBinding?: ThreadLead;
+    quoteTarget?: QuoteTarget;
     onTranscriptViewableItemsChanged: NonNullable<ChatListProps['onViewableItemsChanged']>;
     harnessExpandedRowId: string | null;
     latestThinkingRowId?: string | null;
@@ -5114,7 +5122,7 @@ function ChatViewport({
     threadDeck.store.setPageKey(page.key);
     threadDeck.store.show();
     return true;
-  });
+  }, native?.quoteTarget);
   // Only the iOS host reports an extended selection, so Android and web skip the block lists.
   const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(transcriptData) : NO_SELECTION_ROWS, [transcriptData, timeZone]);
   const extendedSelection = useTranscriptExtendedSelection(selectionRows);
@@ -5227,10 +5235,11 @@ function ChatViewport({
     { viewabilityConfig: transcriptViewabilityConfig, onViewableItemsChanged: onTranscriptViewableItemsChanged! },
     { viewabilityConfig: { viewAreaCoveragePercentThreshold: 20 }, onViewableItemsChanged: sourceAdapter.onViewable },
   ]).current;
-  const onViewableItemsChanged = native ? (threadBinding ? undefined : onTranscriptViewableItemsChanged) : sourceAdapter.onViewable;
-  const viewabilityConfig = native ? (threadBinding ? undefined : transcriptViewabilityConfig) : ledgerVisibility;
-  const viewabilityConfigCallbackPairs = threadBinding ? sourceViewabilityPairs : undefined;
-  const onExactIndexFailure = sourceNavigation ? sourceAdapter.onIndexFailure : undefined;
+  const tracksSources = !!threadBinding || (!!native && streamId === ASSISTANT_STREAM_ID);
+  const onViewableItemsChanged = native ? (tracksSources ? undefined : onTranscriptViewableItemsChanged) : sourceAdapter.onViewable;
+  const viewabilityConfig = native ? (tracksSources ? undefined : transcriptViewabilityConfig) : ledgerVisibility;
+  const viewabilityConfigCallbackPairs = tracksSources ? sourceViewabilityPairs : undefined;
+  const onExactIndexFailure = sourceNavigation || native?.quoteTarget ? sourceAdapter.onIndexFailure : undefined;
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [dismissComposerToken, setDismissComposerToken] = useState(0);
   const [composerHeight, setComposerHeight] = useState(82);
