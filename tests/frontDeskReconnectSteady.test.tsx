@@ -190,3 +190,68 @@ test('a snapshot that says the front desk is idle now replaces the working line 
   expect(dock()).toBe(false);
   expect(shownRows()).toEqual(rows);
 });
+
+// Target State 1: looking for a linked message that is not loaded reads at most three older pages, stops on a
+// connection change, and is never restarted by a reconnect.
+const linked = { ...working, capabilities: { protected_home_v1: true } } as PentacleSessionSummary;
+const olderReads = (socket: MockWebSocket) => reads(socket).filter(read => typeof read.before_daemon_seq === 'number');
+function answerDeep(socket: MockWebSocket, answered: Set<string>) {
+  for (const read of reads(socket)) {
+    if (answered.has(read.request_id)) continue;
+    answered.add(read.request_id);
+    const top = typeof read.before_daemon_seq === 'number' ? read.before_daemon_seq : 100_001;
+    const count = typeof read.limit === 'number' ? read.limit : 50;
+    socket.message({ type: 'request_stream_events.ok', stream_id: read.stream_id, request_id: read.request_id,
+      session_generation: 'fixture-generation', events: Array.from({ length: count }, (_, i) => row(top - count + i)) });
+  }
+}
+async function walkFor(message: string, pumps = 30) {
+  mockParams = { streamId: encodeURIComponent(ASSISTANT_STREAM_ID), homeMessageId: message };
+  render(<SessionScreen />);
+  act(() => { jest.advanceTimersByTime(0); });
+  const first = latestSocket();
+  await act(async () => {
+    snapshot(first, linked, workingFrame);
+    first.message({ type: 'session.inventory', sessions: [linked] });
+  });
+  const answered = new Set<string>();
+  for (let i = 0; i < pumps; i++) await act(async () => { answerDeep(first, answered); jest.advanceTimersByTime(400); });
+  return { first, answered };
+}
+
+test('a link to a message that is not loaded reads at most three older pages, then stays where it is', async () => {
+  const { first } = await walkFor('row-not-in-history');
+  expect(olderReads(first)).toHaveLength(3);
+  expect(shownRows().length).toBeGreaterThan(0);
+});
+
+test('a reconnect does not restart a settled walk for the same link', async () => {
+  const { first } = await walkFor('row-not-in-history');
+  const walked = olderReads(first).length;
+  await dropBy('server', first);
+  await act(async () => { jest.advanceTimersByTime(2000); });
+  const second = latestSocket();
+  await act(async () => { snapshot(second, linked, workingFrame); second.message({ type: 'session.inventory', sessions: [linked] }); });
+  const answered = new Set<string>();
+  for (let i = 0; i < 20; i++) await act(async () => { answerDeep(second, answered); jest.advanceTimersByTime(400); });
+  expect(walked).toBeLessThanOrEqual(3);
+  expect(olderReads(second)).toHaveLength(0);
+});
+
+test('a connection change during the walk stops it', async () => {
+  mockParams = { streamId: encodeURIComponent(ASSISTANT_STREAM_ID), homeMessageId: 'row-not-in-history' };
+  render(<SessionScreen />);
+  act(() => { jest.advanceTimersByTime(0); });
+  const first = latestSocket();
+  await act(async () => { snapshot(first, linked, workingFrame); first.message({ type: 'session.inventory', sessions: [linked] }); });
+  const answered = new Set<string>();
+  for (let i = 0; i < 30 && olderReads(first).length < 1; i++) await act(async () => { answerDeep(first, answered); jest.advanceTimersByTime(400); });
+  expect(olderReads(first)).toHaveLength(1);
+  await dropBy('server', first);
+  await act(async () => { jest.advanceTimersByTime(2000); });
+  const second = latestSocket();
+  await act(async () => { snapshot(second, linked, workingFrame); second.message({ type: 'session.inventory', sessions: [linked] }); });
+  const again = new Set<string>();
+  for (let i = 0; i < 20; i++) await act(async () => { answerDeep(second, again); jest.advanceTimersByTime(400); });
+  expect(olderReads(second)).toHaveLength(0);
+});
