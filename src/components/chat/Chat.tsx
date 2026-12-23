@@ -5711,6 +5711,7 @@ export function ComposerBar({
   onFocus,
   onSend,
   onError,
+  offerDocuments = true,
 }: {
   record?: RecordDraft;
   registration?: pentacleStreamRuntime.ChatRegistration;
@@ -5730,6 +5731,8 @@ export function ComposerBar({
   onFocus: () => void;
   onSend?: Send;
   onError: (message: string) => void;
+  /** False where the send path is not the durable outbox's (All Chats): Files stays images only. */
+  offerDocuments?: boolean;
 }) {
   const inputKey = registration?.addressed ? registeredDraftKey(registration) : streamId;
   const {composer, setComposer, staging, submit} = useChatDraft(inputKey, record, onSend);
@@ -5847,7 +5850,7 @@ export function ComposerBar({
     // A Files image is the picker's copy; it is released once compressed.
     let release: (() => Promise<void>) | undefined;
     // Documents only in a direct chat whose connection shows the ability now; a record or a registration is a thread.
-    const documents = record || registration ? 'thread' as const : operatorDocumentsOffered() ? 'offered' as const : undefined;
+    const documents = record || registration ? 'thread' as const : offerDocuments && operatorDocumentsOffered() ? 'offered' as const : undefined;
     const documentsEpoch = operatorDocumentsEpoch();
     try {
       let picked: (ProcessedAsset | null)[];
@@ -5912,6 +5915,7 @@ export function ComposerBar({
     if (sendInFlightRef.current) return onError('A message is already sending. Please wait.');
     // A thread takes images only: a document staged elsewhere is refused before anything is admitted.
     if ((record || registration) && stagedAttachments.some(isDocumentAsset)) return onError(THREAD_DOCUMENT_REFUSED);
+    if (!offerDocuments && stagedAttachments.some(isDocumentAsset)) return onError('Only images can be attached.');
     sendInFlightRef.current = true;
     // An admitted send may still be awaiting its receipt when the next upload begins.
     let released = false;

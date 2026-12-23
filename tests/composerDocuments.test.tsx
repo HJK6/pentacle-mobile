@@ -512,6 +512,32 @@ describe('documents from Files', () => {
     expect(view.onSend).not.toHaveBeenCalled();
   });
 
+  // Finding 9: the All Chats composer does not offer documents.
+  test('a composer that does not offer documents keeps Files to images and refuses a staged document before admission', async () => {
+    imageCapture.pickImageFromFiles.mockResolvedValueOnce(documentAsset('Fixture plan.pdf', 'application/pdf', 25));
+    const direct = render(<SessionScreen />);
+    await openFiles();
+    direct.unmount();
+    const { ComposerBar } = require('../src/components/chat/Chat');
+    const onSend = jest.fn(async () => undefined), onError = jest.fn();
+    render(<ComposerBar streamId="hostc:codex:one" host="hostc" chrome={threadChrome} disabled={false} dismissToken={0} refocusToken={0}
+      onFocus={() => undefined} onError={onError} onSend={onSend} offerDocuments={false} />);
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('composer-send-button'));
+    });
+    expect(onError).toHaveBeenCalledWith('Only images can be attached.');
+    expect(onSend).not.toHaveBeenCalled();
+    imageCapture.pickImageFromFiles.mockClear();
+    await openFiles();
+    expect(imageCapture.pickImageFromFiles).toHaveBeenCalledWith(undefined);
+  });
+
+  test('the All Chats composer is told not to offer documents', () => {
+    const source = require('fs').readFileSync(require('path').join(__dirname, '../app/(tabs)/unified.tsx'), 'utf8') as string;
+    const composer = source.slice(source.indexOf('<ComposerBar'), source.indexOf('/>', source.indexOf('<ComposerBar')));
+    expect(composer).toContain('offerDocuments={false}');
+  });
+
   test('in a thread chat the Files pick asks for images only', async () => {
     const { ComposerBar } = require('../src/components/chat/Chat');
     const chrome = { header: '#000000', accent: '#22aa66', surface: '#111111', border: '#222222', title: 'Synthetic thread' };
