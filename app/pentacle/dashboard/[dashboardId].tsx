@@ -13,7 +13,8 @@ import { sameThreadQuestion, subscribeThreadReviewInvalidation, type ThreadQuest
 import { getHostedDashboardPolicy, subscribeChatDenial, subscribeVoiceTransport, verifyThreadQuestion, voiceTransportSnapshot } from '../../../src/services/pentacleStream';
 import { BOARD_DATE_TIMEOUT_MS, markDesignOpened } from '../../../src/features/dashboards/designGlance';
 import { rememberReviewView } from '../../../src/components/questions/designAnswerReturn';
-import DesignAnswerBar from '../../../src/features/dashboards/DesignAnswerBar';
+import DesignAnswerBar, { type DesignBarProps } from '../../../src/features/dashboards/DesignAnswerBar';
+import { DesignModeSwitch, DesignReviewSurface, type DesignModeSwitchProps } from '../../../src/features/dashboards/DesignCommentMode';
 
 type RouteParams = {
   dashboardId?: string | string[];
@@ -62,6 +63,8 @@ export default function DashboardScreen() {
   const goBack = () => router.canGoBack() ? router.back() : router.replace('/dashboards');
   // Back tapped is a departure for an answer under way in the bar: it then never navigates itself.
   const answerBack = useRef<(() => void) | null>(null);
+  // Design's Preview | Comment switch, set by the review's Comment mode while it is offered.
+  const [modeSwitch, setModeSwitch] = useState<DesignModeSwitchProps | null>(null);
 
   const showDesign = Platform.OS === 'ios' && dashboardId === 'design';
   // Every other id is looked up in the catalog; the screen's header shows its catalog name once found.
@@ -83,7 +86,7 @@ export default function DashboardScreen() {
     <KeyboardAvoidingView style={styles.fill} behavior="padding" enabled={!!answer}>
       <DesignEmbed key={JSON.stringify([projectId, designId, viewId, viewIds, revisionId, reviewKey])}
         projectId={projectId} designId={designId} viewId={viewId} viewIds={viewIds} revisionId={revisionId}
-        answer={answer} thread={thread} goBack={goBack} answerBack={answerBack} />
+        answer={answer} thread={thread} goBack={goBack} answerBack={answerBack} showSwitch={setModeSwitch} />
     </KeyboardAvoidingView>
   ) : null;
   return (
@@ -99,7 +102,8 @@ export default function DashboardScreen() {
           <Text style={styles.backLabel}>‹</Text>
         </Pressable>
         {/* The embedded viewer owns its title and the Design/Reload control. */}
-        {!showDesign ? <Text accessibilityRole="header" style={styles.title}>{catalogId && title || 'Dashboard'}</Text> : null}
+        {!showDesign ? <Text accessibilityRole="header" style={styles.title}>{catalogId && title || 'Dashboard'}</Text>
+          : modeSwitch ? <DesignModeSwitch {...modeSwitch} /> : null}
       </View>
       {thread ? <ThreadDesign key={JSON.stringify(thread)} thread={thread}>{design}</ThreadDesign> : design ? design : catalogId ? (
         <CatalogDashboardEmbed key={JSON.stringify([catalogId, target])} id={catalogId} target={target} onTitle={setTitle} />
@@ -112,11 +116,12 @@ export default function DashboardScreen() {
 
 type DesignSource = NonNullable<ReturnType<typeof createDesignEmbed>>;
 
-function DesignEmbed({ answer, thread, goBack, answerBack, ...target }: Omit<RouteParams, 'dashboardId'> & {
+function DesignEmbed({ answer, thread, goBack, answerBack, showSwitch, ...target }: Omit<RouteParams, 'dashboardId'> & {
   answer?: { key: string; target: PinnedReviewTarget };
   thread?: ThreadQuestionBinding;
   goBack: () => void;
   answerBack: React.MutableRefObject<(() => void) | null>;
+  showSwitch: (props: DesignModeSwitchProps | null) => void;
 }) {
   const resolve = () => createDesignEmbed(getHostedDashboardPolicy(), target);
   const [source, setSource] = useState(resolve);
@@ -150,17 +155,20 @@ function DesignEmbed({ answer, thread, goBack, answerBack, ...target }: Omit<Rou
     : !currentPage?.loaded ? 'Waiting for the saved review to load…'
     : undefined;
 
-  useEffect(() => {
-    if (reason || !thread?.design || !review || !currentPage?.loaded) return;
+  // The screen of the set the verified page shows now; Comment opens on it.
+  const pageView = (() => {
+    if (reason || !review || !currentPage?.loaded) return undefined;
     const views = review.viewIds.split(',');
     const path = currentPage.url.split('?')[0];
-    const view = views.find(id => path.endsWith('/' + id)) ?? review.viewId ?? views[0];
-    if (view) rememberReviewView(thread.questionId, thread.design, view);
-  }, [reason, thread, review, currentPage]);
-  const answerBar = answer ? reason ? (
+    return views.find(id => path.endsWith('/' + id)) ?? review.viewId ?? views[0];
+  })();
+  useEffect(() => {
+    if (thread?.design && pageView) rememberReviewView(thread.questionId, thread.design, pageView);
+  }, [thread, pageView]);
+  const answerBar = (bar?: DesignBarProps) => answer ? reason ? (
     <Text style={styles.reviewUnavailable} accessibilityLiveRegion="polite" testID="design-review-unavailable">{reason}</Text>
   ) : (
-    <DesignAnswerBar thread={thread} reviewKey={answer.key} target={answer.target} goBack={goBack} backTapped={answerBack} />
+    <DesignAnswerBar thread={thread} reviewKey={answer.key} target={answer.target} goBack={goBack} backTapped={answerBack} {...bar} />
   ) : null;
 
   if (!source) {
@@ -171,7 +179,7 @@ function DesignEmbed({ answer, thread, goBack, answerBack, ...target }: Omit<Rou
           <Text style={styles.retryLabel}>Try again</Text>
         </Pressable>
       </View>
-      {answerBar}
+      {answerBar()}
     </>;
   }
 
@@ -191,7 +199,7 @@ function DesignEmbed({ answer, thread, goBack, answerBack, ...target }: Omit<Rou
     // followed by navigationStateChange. The latter can invalidate a load but cannot certify one.
     onNavigationStateChange: navigation => updatePage(navigation.url, navigation.loading ? false : undefined),
   } : {};
-  return <>
+  const viewer = (
     <WebView
       testID="design-webview"
       {...pageEvents}
@@ -227,8 +235,12 @@ function DesignEmbed({ answer, thread, goBack, answerBack, ...target }: Omit<Rou
       onError={fail}
       onContentProcessDidTerminate={fail}
     />
-    {answerBar}
-  </>;
+  );
+  // A review's Design also offers Comment while its answer bar shows (docs/dashboard-gallery.md § Comments on a design review).
+  return answer ? (
+    <DesignReviewSurface reviewKey={answer.key} target={answer.target} thread={thread} enabled={!reason} pageView={pageView}
+      showSwitch={showSwitch} page={viewer} answerBar={answerBar} />
+  ) : viewer;
 }
 
 type CatalogState =

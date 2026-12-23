@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Image, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import type { PentacleQuestionBlob } from 'pentacle-chat-core';
 import { Fonts, Tokens } from '../../../../constants/Colors';
@@ -7,24 +7,29 @@ import { forgetQuestionPicture, useQuestionPicture } from './useQuestionPicture'
 
 // A card picture with a neutral placeholder (carrying the picture's title) while it loads or
 // after it failed. It never blocks answering.
-export default function QuestionPicture({ blob, alt, title, aspect, style, testID }: {
+export default function QuestionPicture({ blob, alt, title, aspect, style, testID, onState }: {
   blob: PentacleQuestionBlob;
   alt: string;
   title?: string;
   aspect: number;
   style?: StyleProp<ViewStyle>;
   testID?: string;
+  // Told when the picture is drawn (decoded), still loading, or failed.
+  onState?: (state: 'pending' | 'shown' | 'failed') => void;
 }) {
   const { uri, failed } = useQuestionPicture(blob);
   // Bytes that arrived but do not decode as a picture: fall back to the placeholder and do not keep them.
   const [undecodable, setUndecodable] = useState<string | null>(null);
   const shown = uri && undecodable !== uri ? uri : null;
   const unavailable = failed || (uri != null && undecodable === uri);
+  const [drawn, setDrawn] = useState<string | null>(null);
+  const state = unavailable ? 'failed' : shown && drawn === shown ? 'shown' : 'pending';
+  useEffect(() => { onState?.(state); }, [state]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <View testID={testID} style={[styles.frame, { aspectRatio: aspect }, style]}>
       {shown ? (
         <Image testID={testID ? `${testID}-image` : undefined} source={{ uri: shown }} accessibilityLabel={alt} resizeMode="cover" style={styles.image}
-          onError={() => { forgetQuestionPicture(blob.sha); setUndecodable(shown); }} />
+          onLoad={() => setDrawn(shown)} onError={() => { forgetQuestionPicture(blob.sha); setUndecodable(shown); }} />
       ) : (
         <View testID={testID ? `${testID}-placeholder` : undefined} accessibilityLabel={alt} style={styles.placeholder}>
           <Text numberOfLines={2} style={styles.placeholderText}>{title || alt}</Text>
