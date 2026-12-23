@@ -155,6 +155,27 @@ for (const entry of fixture.sentences) {
   });
 }
 
+// The caption is compared in NFC, as Web does: the daemon may echo it in the
+// other normal form. The row keeps the caption exactly as the operator typed it.
+const DECOMPOSED_CAPTION = 'Revue du café plan';
+const COMPOSED_CAPTION = DECOMPOSED_CAPTION.normalize('NFC');
+
+for (const [caption, echoed] of [
+  [DECOMPOSED_CAPTION, COMPOSED_CAPTION],
+  [COMPOSED_CAPTION, DECOMPOSED_CAPTION],
+]) {
+  test(`a document echo with the caption in ${caption === DECOMPOSED_CAPTION ? 'NFC' : 'NFD'} collapses into the ${caption === DECOMPOSED_CAPTION ? 'NFD' : 'NFC'} row`, () => {
+    const base = fixture.sentences.find((item) => item.name === 'document_one.caption')!;
+    const entry = { ...base, caption, wire: base.wire.replace(base.caption, echoed) };
+    assert.notEqual(entry.wire, base.wire.replace(base.caption, caption));
+    assert.equal(serverUserEchoMatchesAttachmentWrapper(attachmentsFor(entry), caption, entry.wire), true);
+    const rows = userRows(applyPentacleEvent(ackedSend(entry), echo(entry)));
+    assert.equal(rows.length, 1);
+    assert.deepEqual(Array.from(rows[0].text ?? ''), Array.from(caption), 'comparison must not normalize displayed text');
+    assert.equal(rows[0].sendState, undefined);
+  });
+}
+
 test('the opening words alone, without the full document sentence, are not a wrapper', () => {
   const entry = fixture.sentences.find((item) => item.documents && item.caption.includes('Look at the attached file'))!;
   const attachments = attachmentsFor(entry);
