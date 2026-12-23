@@ -3,6 +3,10 @@ import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as FileSystem from 'expo-file-system/legacy';
 import { toByteArray } from 'base64-js';
+import {
+  documentType, EMPTY_FILE_REFUSED, FILE_TYPE_REFUSED, MESSAGE_MAX_BYTES, MESSAGE_TOO_LARGE, THREAD_DOCUMENT_REFUSED,
+} from './documentAttachments';
+import { keepDocument } from './stagedDocuments';
 
 /**
  * Image capture + compress helpers for the A1 photo/camera send lane.
@@ -24,7 +28,10 @@ export interface ProcessedAsset {
   height: number | null;
   // Byte size of the compressed JPEG, measured during `compressForUpload`.
   // Feeds `ChatAttachment.bytes` + the mint request's optional `bytes` hint.
+  // For a document, the original file's size.
   bytes: number;
+  // A document from Files: original bytes, type from the extension, never compressed.
+  document?: true;
 }
 
 // iPhone photos arrive as multi-MB HEIC/JPEG. Resize the longest edge down and
@@ -206,6 +213,13 @@ export interface PickedImageFile {
   release: () => Promise<void>;
 }
 
+/**
+ * What the chat takes from Files besides images: `offered` while the connection
+ * shows the documents ability in a direct chat, `thread` in a thread chat
+ * (documents refused by name), none otherwise (wave 1 behaviour).
+ */
+export type FilesDocuments = 'offered' | 'thread' | undefined;
+
 type PickFile = () => Promise<{ uri: string } | { uri: string }[]>;
 
 /** Files is offered on iPhone only; iPad and other platforms keep camera and photo. */
@@ -266,7 +280,7 @@ function isAppScratchFile(uri: string): boolean {
  * the caller runs `compressForUpload` once and then calls `release`. On refusal
  * or error the picker's copy is already released.
  */
-export async function pickImageFromFiles(): Promise<PickedImageFile | null> {
+export async function pickImageFromFiles(documents?: FilesDocuments): Promise<PickedImageFile | null> {
   const pickFile = filePicker();
   if (!pickFile) throw new FilesUnavailableError();
   let picked: Awaited<ReturnType<PickFile>>;
@@ -290,14 +304,23 @@ export async function pickImageFromFiles(): Promise<PickedImageFile | null> {
   try {
     const info = await FileSystem.getInfoAsync(uri);
     if (!info.exists || info.isDirectory) throw new Error('Picked file is not readable');
+    const fileName = decodeURIComponent(uri.split('/').pop() || '') || null;
+    const mimeType = documentType(fileName);
+    if (mimeType) {
+      if (documents === 'thread') throw new ImageFileRefusedError(THREAD_DOCUMENT_REFUSED);
+      if (documents !== 'offered') throw new ImageFileRefusedError(NOT_AN_IMAGE);
+      if (!(info.size > 0)) throw new ImageFileRefusedError(EMPTY_FILE_REFUSED);
+      if (info.size > MESSAGE_MAX_BYTES) throw new ImageFileRefusedError(MESSAGE_TOO_LARGE);
+      return { asset: await keepDocument(uri, fileName!, mimeType, info.size), release };
+    }
+    const notImage = documents === 'offered' ? FILE_TYPE_REFUSED : NOT_AN_IMAGE;
     if (info.size > FILE_IMAGE_MAX_BYTES) throw new ImageFileRefusedError('Each image must be 25 MiB or smaller.');
     const header = toByteArray(await FileSystem.readAsStringAsync(uri, {
       encoding: FileSystem.EncodingType.Base64, position: 0, length: 16,
     }));
-    if (!hasImageSignature(header)) throw new ImageFileRefusedError(NOT_AN_IMAGE);
+    if (!hasImageSignature(header)) throw new ImageFileRefusedError(notImage);
     const size = await Image.getSize(uri).catch(() => undefined);
-    if (!size || !(size.width > 0 && size.height > 0)) throw new ImageFileRefusedError(NOT_AN_IMAGE);
-    const fileName = decodeURIComponent(uri.split('/').pop() || '') || null;
+    if (!size || !(size.width > 0 && size.height > 0)) throw new ImageFileRefusedError(notImage);
     return { asset: toProcessed({ uri, fileName, width: size.width, height: size.height }), release };
   } catch (error) {
     await release();
