@@ -45,8 +45,10 @@ types. This document does not prescribe a repository layout or dependency pin.
 Only authorized primary assistant history requests set `include_thread_origins`.
 `replaceThreadOrigins` applies the response to the same stream, sequence,
 message ID and kind. A fresh omission clears the link. Corrections refresh
-loaded ranges without adding rows or moving the history cursor. Reconnect
-and access loss retire old evidence. Quote previews stay out of saved history.
+loaded ranges without adding rows or moving the history cursor. A plain drop
+keeps proven colours for the same front desk identity. Another identity, a
+changed permission or credential, a closed front desk, an error answer and an
+access refusal retire them. Quote previews stay out of saved history.
 
 One destination shows its mark and name. Several show individual marks in
 the supplied order. The thread list and chat resolve collisions over the same
@@ -268,6 +270,41 @@ recent history, tracks fetched and in-flight ids, retries failures after 1000 ms
 and clears those sets on disconnect. A successful response is folded as one
 historical batch so it cannot overwrite live working state. Emit a
 `chat:history_backfill_rendered` signal only after a real content row exists.
+
+## Reconnect and bounded reads
+
+A plain drop changes nothing on screen. The open chat keeps its rows, reading
+position, working line and thread colours until the new connection's answers
+replace them in one update. The earlier-history sheet stays open for the same
+account and front desk identity and is not read again.
+
+Each connection reads the focused chat's newest window once. The stream's
+focused refetch of 300 is that read; the screen's mount fetch shares it, and an
+answered window of 300 stands for the catch-up. The front desk's tail waits for
+the connection's inventory, at the latest its first snapshot, so it carries the
+labels of its own rows.
+
+The newest colour window is proven at once, by that tail or by one colour read.
+Older loaded windows are proven newest first, one read at a time, only after the
+connection has stayed up for 60 seconds without a break; a close cancels them. A
+changed notice sweeps every loaded window at once and a publication reads the
+newest again. Colour reads use at most three older reads in 65 seconds.
+
+Looking for a linked message reads at most three older pages on the connection
+it started on. If the message is still not loaded the chat stays where it is and
+takes the not-found path. A reconnect does not restart the walk; opening the
+link again does. One Status demand reads at most three pages and a reconnect
+starts none.
+
+The service answers at most six older reads per stream and connection a minute.
+An answer marked `history_limited`, or an empty one once the phone's own count
+reached that limit, is a pause: the cursor and the older-history mark stay, the
+walk stops and a later pull may continue. A page the user asks for is always
+sent.
+
+Known limits: an older correction made while the phone was away shows after 60
+seconds of steady connection. A correction does not reach rows in an open
+earlier-history sheet. A thread rename shows at the next trigger or reconnect.
 
 ## Questions
 
