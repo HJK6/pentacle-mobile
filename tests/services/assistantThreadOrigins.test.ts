@@ -124,14 +124,18 @@ test('classification and correction replace old loaded rows only, preserving his
   expect(reads()).toHaveLength(2);
   changed();
   expect(labels()).toEqual([forThread(a), forThread(a)]);
-  const read = latest();
-  expect(read).toMatchObject({stream_id:primary, include_thread_origins:true, before_daemon_seq:901});
-  expect(read.limit).toBeLessThanOrEqual(500);
-  reply(read, [{...user(900, b), text:'Do not replace history'}]);
-  await Promise.resolve();
-  expect(reads()).toHaveLength(3);
+  // Every loaded window is re-proved, newest first; each keeps its colours until its own answer.
+  const shown = [[forThread(a), forThread(b)], [forThread(b), forThread(b)]];
+  for (const [index, seq] of [900, 10].entries()) {
+    const read = latest();
+    expect(read).toMatchObject({stream_id:primary, include_thread_origins:true, before_daemon_seq:seq+1});
+    expect(read.limit).toBeLessThanOrEqual(500);
+    reply(read, [{...user(seq, b), text:'Do not replace history'}]);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(labels()).toEqual(shown[index]);
+  }
+  expect(reads()).toHaveLength(4);
   expect(loaded().map(row => row.text)).toEqual(['Request 10', 'Request 900']);
-  expect(labels()).toEqual([forThread(a), forThread(b)]);
   await fetchPage([], 'older-page');
   expect(latest().before_daemon_seq).toBe(10);
 });

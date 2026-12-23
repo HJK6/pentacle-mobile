@@ -253,14 +253,16 @@ test('a burst of three triggers gives two reads at most, one at a time', async (
   expect(labels()).toEqual([forThread(a)]);
 });
 
-test.each([{complete:false}, {rehydrate_failed:true}])('an incomplete answer (%j) ends the read, keeps the colours, no loop', async extra => {
+// Trust ruling 5: a sweep that ends while connected without a complete answer for a window removes, once, the
+// colours of the rows it could not confirm (the tiny build kept them).
+test.each([{complete:false}, {rehydrate_failed:true}])('an incomplete answer (%j) ends the read and removes, once, what it could not confirm; no loop', async extra => {
   await fetchPage([user(10)]);
   const before = reads().length;
   changed();
   reply(latest(), [user(10, b)], extra);
   await jest.advanceTimersByTimeAsync(5000);
   expect(reads()).toHaveLength(before + 1);
-  expect(labels()).toEqual([forThread(a)]);
+  expect(labels()).toEqual([undefined]);
 });
 
 test('an error answer to a refresh retires every colour, older rows too', async () => {
@@ -270,4 +272,89 @@ test('an error answer to a refresh retires every colour, older rows too', async 
   reply(latest(), [], {type:'request_stream_events.error', error_code:'thread_ledger_unauthorized'});
   await Promise.resolve();
   expect(labels()).toEqual([undefined, undefined]);
+});
+
+// Older corrections: every loaded window is re-proved, newest first, one read at a time.
+const settle = () => jest.advanceTimersByTimeAsync(0);
+async function twoWindows() {
+  await fetchPage([user(900)]);
+  await fetchPage([user(10)], 'older-page');
+  expect(labels()).toEqual([forThread(a), forThread(a)]);
+}
+
+test('a correction made offline to an older window shows after a reconnect of the same identity', async () => {
+  await twoWindows();
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(reads()).toHaveLength(1);
+  expect(latest()).toMatchObject({include_thread_origins:true, before_daemon_seq:901, limit:1});
+  reply(latest(), [user(900)]);
+  await settle();
+  expect(reads()).toHaveLength(2);
+  expect(latest()).toMatchObject({include_thread_origins:true, before_daemon_seq:11, limit:1});
+  reply(latest(), [user(10, b)]);
+  await settle();
+  expect(labels()).toEqual([forThread(b), forThread(a)]);
+  await jest.advanceTimersByTimeAsync(5000);
+  expect(reads()).toHaveLength(2);
+});
+
+test('the changed notice re-proves older windows newest first and keeps every colour until its window answers', async () => {
+  await twoWindows();
+  const before = reads().length;
+  changed();
+  expect(reads()).toHaveLength(before + 1);
+  expect(latest()).toMatchObject({before_daemon_seq:901});
+  reply(latest(), [user(900, b)]);
+  await settle();
+  expect(labels()).toEqual([forThread(a), forThread(b)]);
+  expect(latest()).toMatchObject({before_daemon_seq:11});
+  reply(latest(), [user(10, b)]);
+  await settle();
+  expect(labels()).toEqual([forThread(b), forThread(b)]);
+  expect(reads()).toHaveLength(before + 2);
+});
+
+test('an older page overtaken by a trigger gets its labels from a read of its own window', async () => {
+  await fetchPage([user(900)]);
+  const older = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  const olderRead = latest();
+  changed();
+  const sweep = latest();
+  expect(sweep).not.toBe(olderRead);
+  reply(olderRead, [user(10, b)]);
+  await older;
+  expect(labels()).toEqual([undefined, forThread(a)]);
+  reply(sweep, [user(900)]);
+  await settle();
+  expect(latest()).toMatchObject({include_thread_origins:true, before_daemon_seq:11, limit:1});
+  reply(latest(), [user(10, b)]);
+  await settle();
+  expect(labels()).toEqual([forThread(b), forThread(a)]);
+});
+
+test('a window that ends without a complete answer while connected loses its colours once, at the end of the sweep', async () => {
+  await twoWindows();
+  const before = reads().length;
+  changed();
+  reply(latest(), [user(900)]);
+  await settle();
+  reply(latest(), [user(10)], {complete:false});
+  await settle();
+  expect(labels()).toEqual([undefined, forThread(a)]);
+  await jest.advanceTimersByTimeAsync(5000);
+  expect(reads()).toHaveLength(before + 2);
+});
+
+test('a sweep cut by a close changes nothing', async () => {
+  await twoWindows();
+  changed();
+  reply(latest(), [user(900, b)]);
+  await settle();
+  expect(latest()).toMatchObject({before_daemon_seq:11});
+  socket.close();
+  await settle();
+  expect(labels()).toEqual([forThread(a), forThread(b)]);
 });
