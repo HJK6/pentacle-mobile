@@ -89,7 +89,7 @@ export function ThreadBrowser({ newThread, threads, listPosition, selectedThread
 
   const [statusScope, setStatusScope] = useState<object | null>(null);
   const open = !!status && statusScope === status.scope;
-  const { questions, threadDeck } = useChatQuestions(statusContext?.questions);
+  const { questions, threadDeck } = useChatQuestions(statusContext?.chatQuestions);
   const header = (chip: boolean) => selected && <View style={[styles.header, { borderBottomColor: p.line }]}>
       <Pressable testID="thread-detail-back" accessibilityRole="button" accessibilityLabel={open ? 'Back to conversation' : 'Back to threads'} onPress={() => open ? setStatusScope(null) : select(null)} style={[styles.back, { borderColor: p.lineStrong }]}><Text style={[styles.backText, { color: p.dim }]}>‹</Text></Pressable>
       {mark(selected)}
@@ -121,7 +121,7 @@ export function ThreadBrowser({ newThread, threads, listPosition, selectedThread
       </View>;
     return status && !selected.hideContent ? <ThreadQuestions.Provider key={selected.id} value={threadDeck}>
       <ThreadStatusDetail status={status} waiting={waiting} milestones={milestones}
-      context={statusContext && { ...statusContext, questions }} readSource={readSource} titleHeader={titleHeader}
+      context={statusContext && { ...statusContext, questions: questions.filter(q => statusContext.questions.includes(q)) }} readSource={readSource} titleHeader={titleHeader}
       sourceHeader={header(false)} mark={<ThreadMark path={selected.mark} color={color(selected)} />} laneColor={color(selected)}
       statusVisible={open} onStatusVisibleChange={shown => setStatusScope(shown ? status.scope : null)}
       conversation={conversation} />

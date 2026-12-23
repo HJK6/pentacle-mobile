@@ -17,7 +17,10 @@ export function useThreadStatusContext(reader: FixtureThreadReader, show: Thread
   const [questionState, setQuestionState] = useState<{scope: object; refresh: number; questions: OpenThreadQuestion[]}>();
   const [catalogState, setCatalogState] = useState<{ scope: object; refresh: number; catalog: CatalogRevision[] }>();
   const [refused, setRefused] = useState<{ scope: object; reviews: string[] }>();
-  const questions = questionState?.scope === scope && questionState.refresh === refresh ? questionState.questions : [];
+  // A background refresh must not unmount a feedback draft or an in-flight answer.
+  // Status links require a fresh result. Actual answers always recheck the binding.
+  const chatQuestions = questionState?.scope === scope ? questionState.questions : [];
+  const questions = questionState?.refresh === refresh ? chatQuestions : [];
   const catalog = catalogState?.scope === scope && catalogState.refresh === refresh ? catalogState.catalog : [];
   const reviews = useMemo(() => approvedReviews(milestones, catalog).filter(link => refused?.scope !== scope || !refused.reviews.includes(reviewKey(link))),
     [milestones, catalog, refused, scope]);
@@ -79,7 +82,7 @@ export function useThreadStatusContext(reader: FixtureThreadReader, show: Thread
     return null;
   }
 
-  return { questions, reviews, openQuestion, openReview, refuseReview };
+  return { chatQuestions, questions, reviews, openQuestion, openReview, refuseReview };
 }
 export type ThreadStatusContext = ReturnType<typeof useThreadStatusContext>;
 

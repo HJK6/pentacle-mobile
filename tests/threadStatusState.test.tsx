@@ -192,7 +192,7 @@ test('milestone refresh retires a slow older page and removes the stale visible 
 test('context refresh withdraws earlier questions and reviews and cannot land a late tap', async () => {
   const { useThreadStatusContext } = require('../src/components/threads/useThreadStatusContext');
   const scope = {};
-  const question = { questionId: 'q-fixture', notificationId: 'notice-fixture', title: 'Exact question' };
+  const question = { threadId: 'fixture', design: 'fixture-revision', questionId: 'q-fixture', notificationId: 'notice-fixture', title: 'Exact question' };
   const show = { thread_id: 'fixture', canonical_thread_id: 'fixture', merged_into: null, state: 'open', waiting_for_operator: [question.questionId] };
   const entries = reviewPages.flatMap((page: any) => page.entries);
   const approved = entries.find((row: any) => row.milestone?.kind === 'design_result');
@@ -202,8 +202,9 @@ test('context refresh withdraws earlier questions and reviews and cannot land a 
     questions: jest.fn(() => ++calls === 1 ? Promise.resolve([question]) : calls === 2 ? delayed.promise : Promise.resolve([])),
     catalog: jest.fn().mockResolvedValueOnce([{ projectId: 'fixture', revisionId: approved.milestone.revision_id }]).mockResolvedValue([]),
   };
-  const { result, rerender } = renderHook(({ refresh }: { refresh: number }) => useThreadStatusContext(reader, show, scope, entries, refresh, async () => show), { initialProps: { refresh: 0 } });
+  const { result, rerender } = renderHook(({ refresh }: { refresh: number }) => useThreadStatusContext(reader, show, scope, entries, refresh, async () => show, jest.fn()), { initialProps: { refresh: 0 } });
   await act(async () => {});
+  expect(reader.questions).toHaveBeenCalledWith('fixture');
   expect(result.current.questions).toEqual([question]);
   expect(result.current.reviews).toHaveLength(1);
   let tap!: Promise<unknown>;

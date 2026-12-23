@@ -29,7 +29,7 @@ const milestoneRows = pages.flatMap((page: any) => page.entries);
 const revision = milestoneRows.find((row: any) => row.milestone?.kind === 'design_result').milestone.revision_id;
 const reviews = approvedReviews(milestoneRows, [{ projectId: 'fixture', revisionId: revision, title: 'Retained phone design' }]);
 const milestones = (): ThreadMilestones => ({ entries: milestoneRows, next: pages[0].next_key, failed: false, supported: true, read: jest.fn() });
-const context = (): ThreadStatusContext => ({ questions: [question], reviews, openQuestion: jest.fn(async () => question),
+const context = (): ThreadStatusContext => ({ chatQuestions: [question], questions: [question], reviews, openQuestion: jest.fn(async () => question),
   openReview: jest.fn(async () => null), refuseReview: jest.fn(async () => {}) });
 function Conversation({ navigation, visible, adapter }: { navigation?: ThreadSourceNavigation; visible: boolean; adapter?: SourceNavigator }) {
   React.useLayoutEffect(() => { if (navigation && adapter) navigation.navigator.current = adapter; }, [navigation, adapter]);
@@ -116,7 +116,9 @@ test.each([true, false])('Show in thread uses exact loaded or verified off-page 
   fireEvent.press(screen.getByRole('button', { name: 'Decisions' }));
   fireEvent.press(screen.getByTestId(`thread-status-reason-${subject.sequence}`));
   fireEvent.press(screen.getByLabelText(`Show in thread: ${subject.choice}`));
-  await screen.findByText('Conversation visible');
+  await screen.findByLabelText('Back to Status');
+  // Only the loaded case enables live input. The off-page row is read-only.
+  expect(screen.getByText(loaded ? 'Conversation visible' : 'Conversation covered')).toBeTruthy();
   if (loaded) {
     expect(adapter.jump).toHaveBeenCalledWith(subject.source);
     expect(readSource).not.toHaveBeenCalled();
@@ -173,6 +175,6 @@ test('a contradictory exact read cannot supply a different row to the shared nav
   render(pane(status(), { adapter, readSource: jest.fn(async () => row) }));
   fireEvent.press(screen.getByLabelText('Objective source'));
   await screen.findByText('Source unavailable');
-  expect(adapter.jumpSource).toHaveBeenCalledWith(current.current.objective.source, null);
+  expect(adapter.jumpSource).not.toHaveBeenCalled();
   expect(screen.queryByText('Wrong row')).toBeNull();
 });
