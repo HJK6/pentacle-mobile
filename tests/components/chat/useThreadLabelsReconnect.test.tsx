@@ -105,6 +105,27 @@ test('a denial clears the labels at once', async () => {
   expect(shown(view.result.current)).toEqual([]);
 });
 
+test('inactive and then active again shows no label until the list answers', async () => {
+  let active = true;
+  const read = require('../../../src/services/pentacleStream').readThreadLedger as jest.Mock;
+  mockLists.push([a, b]);
+  const view = renderHook(() => useThreadLabels('home:assistant', active, rows));
+  await flush();
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+  active = false;
+  view.rerender({});
+  expect(shown(view.result.current)).toEqual([]);
+  let resolveList!: () => void;
+  read.mockImplementationOnce(() => new Promise(resolve => { resolveList = () => resolve({threads:[a, b]}); }));
+  active = true;
+  view.rerender({});
+  await flush();
+  expect(shown(view.result.current)).toEqual([]);
+  await act(async () => resolveList());
+  await flush();
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+});
+
 test('a changed credential or account clears the labels at once', async () => {
   const view = await start();
   await drop();
