@@ -287,11 +287,15 @@ function CatalogDashboardEmbed({ id, target, onTitle }: { id: string; target: Ro
 
   const { source } = state;
   const uri = source.address;
+  // A hosted view is admitted by the catalog and opened only at its exact address, so its page may play sound and inline media.
+  const media: Pick<WebViewProps, 'allowsInlineMediaPlayback' | 'mediaPlaybackRequiresUserAction'> = source.board.kind === 'hosted-view'
+    ? { allowsInlineMediaPlayback: true, mediaPlaybackRequiresUserAction: false } : {};
   // Callbacks from a replaced WebView find a newer state and change nothing.
   const fail = () => setState(current => current === state ? { status: 'failed', name: state.name } : current);
   return (
     <WebView
       testID="dashboard-webview"
+      {...media}
       source={{ uri }}
       style={styles.webview}
       // Route every URL to our exact guard. Whitelist misses in the wrapper invoke the system opener.

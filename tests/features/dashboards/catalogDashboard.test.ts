@@ -116,6 +116,29 @@ describe('hosted view address', () => {
   });
 });
 
+describe('nested hosted view addresses', () => {
+  const parentUrl = 'https://boards.example.ts.net:8444/snow-report/';
+  const childUrl = 'https://boards.example.ts.net:8444/snow-report/sample-child/';
+  const parent = { id: 'sample-parent', name: 'Sample Parent', kind: 'hosted-view', hosted: { url: parentUrl } } as const;
+  const child = { id: 'sample-child', name: 'Sample Child', kind: 'hosted-view', hosted: { url: childUrl } } as const;
+
+  test('each entry resolves to its own exact address, in either catalog order', () => {
+    for (const boards of [[parent, child], [child, parent]]) {
+      expect(dashboardAddress(findInAppBoard(catalog(boards), 'sample-parent')!, [], policy)).toBe(parentUrl);
+      expect(dashboardAddress(findInAppBoard(catalog(boards), 'sample-child')!, [], policy)).toBe(childUrl);
+    }
+  });
+
+  test('navigation inside one never admits the other', () => {
+    const inParent = { board: parent, path: [], address: parentUrl };
+    const inChild = { board: child, path: [], address: childUrl };
+    expect(isDashboardNavigationAllowed(inParent, { url: childUrl }, policy)).toBe(false);
+    expect(isDashboardNavigationAllowed(inChild, { url: parentUrl }, policy)).toBe(false);
+    expect(isDashboardNavigationAllowed(inParent, { url: parentUrl }, policy)).toBe(true);
+    expect(isDashboardNavigationAllowed(inChild, { url: childUrl }, policy)).toBe(true);
+  });
+});
+
 describe('adapter page address', () => {
   test.each([
     [[], '/next/embed/dashboard/sample-adapter'],

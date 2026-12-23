@@ -109,8 +109,8 @@ describe('one viewer from the catalog alone', () => {
     expect(navigate({ url: uri, isTopFrame: true })).toBe(true);
   });
 
-  test('a made-up second hosted view beside Snow Report, on its host and port, opens by exact id and address in the same private view', async () => {
-    const audioUrl = 'https://boards.example.ts.net:8444/sample-audio/';
+  test('a made-up second hosted view nested under Snow Report\'s path opens by exact id and address in the same private view', async () => {
+    const audioUrl = 'https://boards.example.ts.net:8444/snow-report/sample-audio/';
     currentCatalog = catalog([snow, { id: 'sample-audio', name: 'Sample Audio', kind: 'hosted-view', hosted: { url: audioUrl } }]);
     const settings = (props: Record<string, unknown>) => Object.fromEntries(Object.entries(props)
       .filter(([key, value]) => typeof value !== 'function' && key !== 'source'));
@@ -123,12 +123,23 @@ describe('one viewer from the catalog alone', () => {
     expect(props.source).toEqual({ uri: audioUrl });
     expect(screen.getByRole('header', { name: 'Sample Audio' })).toBeVisible();
     expect(settings(props)).toEqual(snowProps);
-    // Nothing stops a page starting Web Audio from a tap inside it: no media or gesture setting is overridden.
-    for (const key of ['mediaPlaybackRequiresUserAction', 'allowsInlineMediaPlayback', 'allowsPictureInPictureMediaPlayback', 'injectedJavaScript']) {
-      expect(props[key]).toBeUndefined();
-    }
+    // Every hosted view may play sound and inline media, so a page can start Web Audio from a tap or on load.
+    expect(props).toMatchObject({ allowsInlineMediaPlayback: true, mediaPlaybackRequiresUserAction: false });
+    expect(props.injectedJavaScript).toBeUndefined();
+    // Nested addresses each admit only their own entry: inside one, the other is a refused load.
     expect(navigate({ url: audioUrl, isTopFrame: true })).toBe(true);
     expect(navigate({ url: snowUrl, isTopFrame: true, navigationType: 'click' })).toBe(false);
+    expect(screen.queryByText(/did not load/)).toBeNull();
+    expect(navigate({ url: snowUrl, isTopFrame: true, navigationType: 'other' })).toBe(false);
+    await screen.findByText('Sample Audio did not load');
+  });
+
+  test('an adapter page gets no media settings', async () => {
+    mockParams = { dashboardId: 'sample-adapter' };
+    render(<DashboardScreen />);
+    const props = (await screen.findByTestId('dashboard-webview')).props;
+    expect(props.allowsInlineMediaPlayback).toBeUndefined();
+    expect(props.mediaPlaybackRequiresUserAction).toBeUndefined();
   });
 
   test('unrelated route parameters cannot supply an address', async () => {
