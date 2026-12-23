@@ -14,6 +14,10 @@ export type DashboardWebViewRequest = {
 
 export type DashboardSource = { board: InAppBoard; path: readonly string[]; address: string };
 
+// A page whose first load has not finished by then fails as a web view error does: a lookup or a
+// connection that never answers would otherwise leave a blank page.
+export const DASHBOARD_FIRST_LOAD_LIMIT_MS = 20_000;
+
 const SEGMENT = /^[a-z0-9][a-z0-9-]{0,79}$/;
 const MAX_SEGMENTS = 3;
 const DNS_HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
