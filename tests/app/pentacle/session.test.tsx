@@ -784,8 +784,7 @@ test('primary input action sends composer text', async () => {
   });
 
   await waitFor(() => expect(mockActions.sendMessage).toHaveBeenCalledWith({
-    host: 'hostc',
-    sessionName: 'one',
+    streamId: 'hostc:codex:one',
     text: 'hello stream',
   }));
   expect(mockActions.sendTurn).toHaveBeenCalledWith('hostc:codex:one', 'hello stream');

@@ -384,8 +384,7 @@ test('send delivers text + ChatAttachment[] together (FIFO, no localPath) and cl
   // The send carries text + the wire ChatAttachment[] in FIFO order.
   expect(mockActions.sendMessage).toHaveBeenCalledTimes(1);
   const sendArg = mockActions.sendMessage.mock.calls[0][0];
-  expect(sendArg.host).toBe('hostc');
-  expect(sendArg.sessionName).toBe('one');
+  expect(sendArg.streamId).toBe('hostc:codex:one');
   expect(sendArg.text).toBe('look at these');
   expect(sendArg.attachments.map((a: ChatAttachment) => a.key)).toEqual([
     '0'.repeat(64),

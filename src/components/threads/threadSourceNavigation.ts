@@ -208,12 +208,12 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
       }
     },
     onViewable,
-    restoreReading: (id: string, fallback: () => void) => {
+    restoreReading: (id: string, finish: (visibleOffset: number | null) => void) => {
       const list = ref.current;
       let live = true;
       const current = () => live && ref.current === list;
       void scrollToRow(id, current, true).then(ok => {
-        if (!ok && current() && !pending.current) fallback();
+        if (current() && !pending.current) finish(ok ? offset.current.y : null);
       });
       const request = pending.current;
       return () => { live = false; request?.finish(false); };

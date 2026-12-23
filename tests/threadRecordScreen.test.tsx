@@ -2984,6 +2984,87 @@ describe('ordinary desk thread reading and sending', () => {
     } finally { scroll.mockRestore(); }
   });
 
+  test.each(['labels', 'touch', 'early touch', 'arrival', 'arrival touch', 'touch follow', 'touch midway'])('linked return during layout (%s)', async mode => {
+    const stack = threadStack();
+    const scroll = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});
+    const jump = jest.spyOn(FlatList.prototype,'scrollToIndex').mockImplementation(() => {});
+    try {
+      const { request, answer, accept } = await mountLinkedHome('saved', [thread_id], false, stack.mount);
+      const transcript = () => screen.getByTestId('transcript-list');
+      const props = () => screen.UNSAFE_getAllByType(FlatList).find(row => row.props.testID === 'transcript-list')!.props;
+      const locate = () => props().data.findIndex((row:any) => row.messageId === 'prompt-10');
+      const visible = (index: number) => props().viewabilityConfigCallbackPairs.forEach((pair:any) =>
+        pair.onViewableItemsChanged({viewableItems:[{item:props().data[index], index, isViewable:true}], changed:[]}));
+      const measure = (height: number) => fireEvent(transcript(), 'contentSizeChange', 360, height);
+      const offset = (y: number, height: number) => fireEvent.scroll(transcript(), { nativeEvent: {
+        contentOffset:{x:0, y}, layoutMeasurement:{width:360, height:400}, contentSize:{width:360, height},
+      }});
+      const original = locate();
+      expect(original).toBeGreaterThanOrEqual(0);
+      visible(original);
+      offset(323, 723);
+      fireEvent.press(await screen.findByTestId('thread-origin-' + thread_id));
+      await screen.findByTestId('thread-detail-back');
+      holdBrowse = true;
+      const browse = 'thread_ledger.thread.list';
+      const prior = frames(browse).length;
+      fireEvent.press(screen.getByTestId('thread-detail-back'));
+      await screen.findByText('It fits on a phone.');
+      await waitFor(() => expect(frames(browse).length).toBeGreaterThan(prior));
+      expect(screen.queryByTestId('thread-origin-' + thread_id)).toBeNull();
+      // iOS can clamp the first requested offset to zero before captions have height.
+      if (mode === 'early touch') fireEvent(transcript(), 'touchStart');
+      measure(380);
+      if (mode === 'early touch') expect(scroll).not.toHaveBeenCalledWith({offset:323, animated:false});
+      if (mode === 'touch midway') offset(150, 550);
+      else if (mode !== 'early touch') offset(0, 380);
+      if (mode.startsWith('touch')) fireEvent(transcript(), 'touchStart');
+      if (mode.startsWith('arrival')) await accept([request, answer, {...request, daemon_seq:12,
+        message_id:'new-input', text:'While away', raw:{assistant_composite:true}}]);
+      holdBrowse = false;
+      await act(async () => socket.message({...list, request_id:frames(browse).at(-1)!.request_id}));
+      await screen.findByTestId('thread-origin-' + thread_id);
+      scroll.mockClear();
+      measure(860);
+      await tick(60);
+      if (mode.startsWith('arrival')) {
+        expect(locate()).toBeGreaterThan(original);
+        expect(jump).toHaveBeenCalledWith({index:locate(), animated:false, viewPosition:0.5});
+        offset(0, 860);
+        measure(890);
+        expect(scroll).not.toHaveBeenCalledWith({offset:0, animated:false});
+        if (mode === 'arrival touch') fireEvent(transcript(), 'touchStart');
+        else { offset(451, 890); visible(locate()); }
+      } else if (mode === 'labels') {
+        expect(scroll).toHaveBeenLastCalledWith({offset:323, animated:false});
+        offset(323, 860);
+      } else expect(scroll).not.toHaveBeenCalledWith({offset:323, animated:false});
+      scroll.mockClear(); jump.mockClear();
+      measure(920);
+      await tick(1800);
+      expect(scroll).not.toHaveBeenCalledWith({offset:323, animated:false});
+      expect(jump).not.toHaveBeenCalled();
+      if (mode === 'touch follow') {
+        visible(0);
+        await accept([request, answer, {...request, daemon_seq:12, message_id:'new-after-touch',
+          text:'New after touch', raw:{assistant_composite:true}}]);
+        expect(props().maintainVisibleContentPosition).toBeUndefined();
+        expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+      } else if (mode !== 'labels') {
+        // A tap can cancel restoration without another native scroll event.
+        visible(0);
+        scroll.mockClear();
+        await act(async () => stack.ref.navigate('pentacle/thread/[threadId]', {threadId:thread_id}));
+        fireEvent.press(await screen.findByTestId('thread-detail-back'));
+        await screen.findByTestId('thread-origin-' + thread_id);
+        measure(920);
+        expect(scroll).not.toHaveBeenCalledWith({offset:323, animated:false});
+        const expected = mode === 'arrival' ? 451 : mode === 'touch midway' ? 150 : 0;
+        expect(scroll).toHaveBeenLastCalledWith({offset:expected, animated:false});
+      }
+    } finally { scroll.mockRestore(); jump.mockRestore(); }
+  });
+
   test.each(['arrivals', 'long row', 'unmeasured', 'timeout', 'drag', 'latest', 'unchanged', 'older window'])(
     'linked return restores the prior reading anchor (%s)', async mode => {
       const stack = threadStack();
@@ -3163,6 +3244,48 @@ describe('ordinary desk thread reading and sending', () => {
     expect(mockStore.scopeHash()).not.toBe(owner);
     expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
     expect(frames('send')).toHaveLength(0);
+  });
+
+  test.each(['plain', 'saved', 'registered'] as const)('Assistant sends after sparse live events (%s)', async mode => {
+    const {stream_id, request, answer, accept} = await mountLinkedHome(
+      mode === 'registered' ? mode : 'saved', [thread_id], false, undefined, true);
+    // Composite broadcasts identify the stream without repeating inventory host/name.
+    const live = [
+      {stream_id, provider:'composite', daemon_seq:12, timestamp:entry(12,'Live input').happened_at,
+        kind:'USER', text:'Live input', message_id:'live-input', raw:{assistant_composite:true}},
+      {stream_id, provider:'composite', daemon_seq:13, timestamp:entry(13,'Live reply').happened_at,
+        kind:'ASSIST_TEXT', text:'Live reply', message_id:'publication:13', reply_to_message_id:'live-input',
+        publish_kind:'prose', raw:{assistant_composite:true, publish_kind:'prose', response_state:'final'}},
+    ];
+    await act(async () => {
+      for (const event of live) socket.message({type:'chat.event', event});
+    });
+    await tick(150);
+    await screen.findByText('Live reply');
+    if (mode !== 'plain') {
+      await accept([request, answer, ...live]);
+      fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+      await screen.findByText('Reply in ' + planner);
+      fireEvent.changeText(input(), 'Addressed reply');
+      await tick(150);
+      fireEvent.press(sendButton());
+      await tick(150);
+      if (mode === 'saved') expect(frames(append)[0]).toMatchObject({thread_id, input:'Addressed reply'});
+      else expect(frames('send')[0]).toMatchObject({session_name:'fixture-handler', text:'Addressed reply'});
+      fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+    }
+    // Finish the active turn. A busy composer queues by stream id already.
+    await act(async () => socket.message({type:'chat.event', event:{stream_id, provider:'composite',
+      timestamp:entry(14,'').happened_at, daemon_seq:14, kind:'WORKING', text:'', raw:{working:false}}}));
+    expect(stream.getPentacleStreamState().workingByStream?.[stream_id]?.phase).toBe('idle');
+    fireEvent.changeText(input(), 'Another message');
+    await tick(150);
+    fireEvent.press(sendButton());
+    await tick(150);
+    expect(frames(append)).toHaveLength(mode === 'saved' ? 1 : 0);
+    expect(frames('send')).toHaveLength(mode === 'registered' ? 2 : 1);
+    expect(frames('send').at(-1)).toMatchObject({stream_id, message:'Another message',
+      protected_home_v1:true, msg_id:expect.any(String)});
   });
 
   test.each(['saved','registered'] as const)('Assistant sends exactly once to the addressed %s thread and keeps the ordinary draft', async mode => {
