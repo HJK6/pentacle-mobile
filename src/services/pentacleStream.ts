@@ -1927,7 +1927,13 @@ function setState(next: PentacleStreamState, notify = true) {
   if (next.optimisticSends !== state.optimisticSends) {
     for (const row of Object.values(state.optimisticSends ?? {})) {
       const current = next.optimisticSends?.[row.optimistic_id];
-      if (!current) registeredSends.delete(row.optimistic_id);
+      if (!current) {
+        // A discarded row takes its saved words with it. A durable send already dropped them.
+        const submitted = registeredSends.get(row.optimistic_id)?.draftRevision ?? textSubmissions.get(row.optimistic_id);
+        if (submitted) outboxStore.discardSubmitted(submitted);
+        registeredSends.delete(row.optimistic_id);
+        textSubmissions.delete(row.optimistic_id);
+      }
       if ((!current || current.status === 'acked' || current.status === 'echoed') && row.status !== 'returned_to_prompt') {
         const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || e.kind === 'photo') && e.frame.request_id === row.request_id);
         if (saved && (saved.kind === 'text' || saved.kind === 'photo')) void outboxStore.remove(saved.id).catch(() => undefined);
@@ -5818,11 +5824,17 @@ function voiceScopeHashForOutbox(scope: { serverIdentity: string; credentialId: 
   return voiceJsonHash([scope.serverIdentity, scope.credentialId]);
 }
 const registeredSends = new Map<string, { binding: ChatRegistration; scope: number; draftRevision?: string; stored?: () => void }>();
-export function onRegisteredAdmission(id: string, stored: () => void) {
+// The composer revision captured at the tap. Photos still take the saved draft's revision here.
+export function onRegisteredAdmission(id: string, stored: () => void, submitted?: string) {
   const bound = registeredSends.get(id);
   if (!bound) throw registrationFailure();
-  bound.draftRevision = outboxStore.draftRevision(registeredDraftKey(bound.binding));
+  bound.draftRevision = submitted ?? outboxStore.draftRevision(registeredDraftKey(bound.binding));
   bound.stored = () => { delete bound.stored; stored(); };
+}
+const textSubmissions = new Map<string, string>();
+/** An ordinary text row carries the composer revision captured at the tap. */
+export function onTextAdmission(id: string, submitted: string) {
+  if (state.optimisticSends?.[id]) textSubmissions.set(id, submitted);
 }
 export function chatRegistrationError(code: string) {
   if (code === 'chat_agent_changed') return 'The thread’s agent changed.';
@@ -5869,6 +5881,7 @@ function sendCommand<T>(
   const row = options.optimisticId ? state.optimisticSends?.[options.optimisticId] : undefined;
   if (row?.request_id.startsWith('photo-')) return Promise.resolve(true as T);
   const bound = options.optimisticId && registeredSends.get(options.optimisticId);
+  const draftRevision = bound ? bound.draftRevision : options.optimisticId ? textSubmissions.get(options.optimisticId) : undefined;
   if (bound && bound.scope !== voiceScopeGeneration) return Promise.reject(registrationFailure());
   const registration = bound ? bound.binding : undefined;
   const access = registration && threadAccess(registration.threadId);
@@ -5883,16 +5896,19 @@ function sendCommand<T>(
   if (inFlight) return inFlight as Promise<T>;
   const work = (async () => {
     await outboxStore.setScope(scope);
-    if (registration && scopeGeneration !== voiceScopeGeneration) throw registrationFailure();
+    // The account can change while the scope loads. Never store these words under another one.
+    const outboxScope = voiceScopeHashForOutbox(scope);
+    if (scopeGeneration !== voiceScopeGeneration || outboxStore.scopeHash() !== outboxScope)
+      throw registration ? registrationFailure() : voiceError('auth_needed');
     await outboxStore.put({
       kind: 'text',
       id: options.optimisticId ?? request_id,
       createdAt: row?.created_at ?? Date.now(),
       streamId:
         row?.stream_id ?? String(payload.stream_id ?? `${payload.host}:${payload.session_name}`),
-      originGeneration, registration, draftRevision: bound ? bound.draftRevision : undefined,
+      originGeneration, registration, draftRevision,
       frame: { ...payload, request_id },
-    });
+    }, outboxScope);
     if (
       scopeGeneration !== voiceScopeGeneration ||
       outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope)
@@ -6183,6 +6199,9 @@ export async function createThreadSendBinding(currentShow: () => { show: ThreadS
   });
   return { coordinator, isCurrent: () => access.current() && isCurrent(scope), snapshot: () => isCurrent(scope) ? outboxStore.snapshot() : null,
     setDraft: async (text: string, revision?: string, media?: ThreadMedia) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); await outboxStore.setThreadDraft(draftKey, text, revision, media); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); },
+    submitDraft: (text: string, revision: string) => { if (isCurrent(scope)) outboxStore.submitThreadDraft(draftKey, text, revision); },
+    // Returning words is local work. It needs only the captured account, never the connection.
+    settleDraft: (revision: string) => outboxStore.scopeHash() === scope ? outboxStore.settleSubmitted(revision) : undefined,
     clearDraftIfRevision: async (revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(draftKey, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },
     restoreDraft: async (requestId: string, revision: string, automatic = false) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const restored = await outboxStore.restoreThreadIntentDraft(originalThreadId, requestId, revision, automatic); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return restored; },
     consumeResumedDraft: async (requestId: string, revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(draftKey, revision, requestId); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },

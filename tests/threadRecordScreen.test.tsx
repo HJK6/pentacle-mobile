@@ -3671,6 +3671,392 @@ describe('ordinary desk thread reading and sending', () => {
     expect(before).toBe(line);
   });
 
+  // Process death after Send: a fresh store reads a copy of the disk after every completed write.
+  describe('send then edit survives a kill', () => {
+    const line = 'Original words', edit = 'New words', unrelated = 'Independent home draft';
+    const outgoingKind = (route: string) => route === 'ledger' || route === 'addressedSaved' ? 'thread_intent'
+      : route === 'registered' || route === 'addressedRegistered' ? 'registered_text' : 'text';
+    type Cut = {op: string; files: Map<string, string>; dirs: Set<string>};
+    async function mountRoute(route: string) {
+      storage.io.now = () => Date.now();
+      if (!route.startsWith('addressed')) return mountJourney(route);
+      await mountLinkedHome(route === 'addressedRegistered' ? 'registered' : 'saved');
+      fireEvent.changeText(input(), unrelated);
+      fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+      await screen.findByText('Reply in ' + planner);
+    }
+    function owner() {
+      const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
+      return {serverIdentity, credentialId: credentialId!};
+    }
+    // Two consecutive restarts of the same snapshot must agree. Another account sees nothing.
+    async function coldRead(cut: Pick<Cut, 'files' | 'dirs'>) {
+      const copy = disk();
+      cut.files.forEach((value, path) => copy.files.set(path, value));
+      cut.dirs.forEach(path => copy.dirs.add(path));
+      const other = new Store(copy.io);
+      await other.setScope({...owner(), credentialId: 'another-account'});
+      const hidden = other.snapshot();
+      expect([...hidden.entries, ...hidden.threadIntents, ...Object.values(hidden.drafts).filter(Boolean),
+        ...Object.values(hidden.threadDrafts).filter(Boolean)]).toEqual([]);
+      const view = async () => {
+        const cold: OutboxStore = new Store(copy.io);
+        await cold.setScope(owner());
+        const s = cold.snapshot();
+        const drafts = [...Object.values(s.drafts), ...Object.values(s.threadDrafts)].filter(Boolean);
+        return {
+          composer: drafts.filter(text => text !== unrelated),
+          unrelated: drafts.includes(unrelated),
+          outgoing: [...s.entries.map(e => {
+            const frame = 'frame' in e ? e.frame as {text?: string; message?: string} : undefined;
+            return frame ? frame.text ?? frame.message : e.kind;
+          }), ...s.threadIntents.map(e => e.intent.input)],
+        };
+      };
+      const first = await view();
+      expect(await view()).toEqual(first);
+      return first;
+    }
+    function expectRecoverable(route: string, view: Awaited<ReturnType<typeof coldRead>>, op: string) {
+      const label = `${route} at ${op}: ${JSON.stringify(view)}`;
+      expect([label, view.outgoing.filter(text => text !== line)]).toEqual([label, []]);
+      if (route.startsWith('addressed')) expect([label, view.unrelated]).toEqual([label, true]);
+      if (!view.outgoing.length) expect([[line], [line + '\n\n' + edit]].map(c => JSON.stringify(c))).toContain(JSON.stringify(view.composer));
+      else {
+        expect([label, view.outgoing]).toEqual([label, [line]]);
+        expect([[], [edit]].map(c => JSON.stringify(c))).toContain(JSON.stringify(view.composer));
+      }
+    }
+    // Holds the first outgoing manifest write and records a cut after every completed write.
+    function instrument(route: string, {failOutgoing = false, failDrop = false} = {}) {
+      const kind = outgoingKind(route), cuts: Cut[] = [], write = storage.io.write;
+      let release!: () => void, held = false, outgoingSaved = false, dropFailed = false;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      storage.io.write = async (path, contents) => {
+        const row = JSON.parse(contents);
+        if (!held && row.kind === kind && path.endsWith('/manifest.tmp.json')) {
+          held = true;
+          await gate;
+          if (failOutgoing) throw new Error('Storage full');
+        }
+        if (failDrop && outgoingSaved && !dropFailed && (row.kind === 'draft' || row.kind === 'thread_draft')) {
+          dropFailed = true;
+          throw new Error('Storage full');
+        }
+        await write(path, contents);
+        if (row.kind === kind && path.endsWith('/manifest.json')) outgoingSaved = true;
+        cuts.push({op: row.kind + ' ' + path.split('/').pop(), files: new Map(storage.files), dirs: new Set(storage.dirs)});
+      };
+      return {cuts, release: () => release(), held: () => held, dropFailed: () => dropFailed, restore: () => { storage.io.write = write; release(); }};
+    }
+    const sent = () => [...frames('send'), ...frames(append)].map(frame => frame.text ?? frame.message ?? frame.input);
+
+    test.each(['registered', 'agent', 'home', 'ledger', 'addressedRegistered', 'addressedSaved'])(
+      '%s keeps the sent words and the newer edit at every cut', async route => {
+        await mountRoute(route);
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        const writes = instrument(route);
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        try {
+          fireEvent.press(sendButton());
+          await tick(250);
+          expect(writes.held()).toBe(true);
+          expect(sent()).toEqual([]);
+          fireEvent.changeText(input(), edit);
+          await tick(250);
+          expect(input().props.value).toBe(edit);
+          await act(async () => writes.release());
+          await tick(400);
+        } finally { writes.restore(); alert.mockRestore(); }
+        expect(writes.cuts.length).toBeGreaterThan(2);
+        for (const cut of writes.cuts) expectRecoverable(route, await coldRead(cut), cut.op);
+        const settled = await coldRead(storage);
+        expect(settled.composer).toEqual([edit]);
+        expect(sent()).toEqual([line]);
+        expect(input().props.value).toBe(edit);
+      }, 180_000);
+
+    test.each(['agent', 'registered'].flatMap(route => ['retry', 'discard', 'kill'].map(then => [route, then])))(
+      '%s failed outgoing write keeps the words with the failed row, then %s', async (route, then) => {
+        await mountRoute(route);
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        const writes = instrument(route, {failOutgoing: true});
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        try {
+          fireEvent.press(sendButton());
+          await tick(250);
+          fireEvent.changeText(input(), edit);
+          await tick(250);
+          await act(async () => writes.release());
+          await tick(400);
+          expect(sent()).toEqual([]);
+          // The words are in one place: the failed row while the app runs.
+          expect(input().props.value).toBe(edit);
+          expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+          for (const cut of writes.cuts) expectRecoverable(route, await coldRead(cut), cut.op);
+          // After a kill the row is gone, so the cold start returns the words ahead of the edit.
+          expect(await coldRead(storage)).toMatchObject({composer: [line + '\n\n' + edit], outgoing: []});
+          if (then === 'retry') {
+            fireEvent.press(screen.getByLabelText('Retry sending'));
+            await tick(400);
+            expect(sent()).toEqual([line]);
+            expect(await coldRead(storage)).toMatchObject({composer: [edit], outgoing: [line]});
+          } else if (then === 'discard') {
+            fireEvent.press(screen.getByLabelText('Cancel and delete'));
+            await tick(400);
+            expect(sent()).toEqual([]);
+            expect(await coldRead(storage)).toMatchObject({composer: [edit], outgoing: []});
+          }
+          expect(input().props.value).toBe(edit);
+          fireEvent.changeText(input(), 'Later words');
+          await tick(300);
+          expect((await coldRead(storage)).composer).toEqual([then === 'kill' ? line + '\n\nLater words' : 'Later words']);
+        } finally { writes.restore(); alert.mockRestore(); }
+      }, 180_000);
+
+    test.each(['ledger', 'addressedSaved'])('%s returns the words of a failed outgoing write ahead of the edit', async route => {
+      await mountRoute(route);
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const writes = instrument(route, {failOutgoing: true});
+      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+      try {
+        fireEvent.press(sendButton());
+        await tick(250);
+        fireEvent.changeText(input(), edit);
+        await tick(250);
+        await act(async () => writes.release());
+        await tick(400);
+        expect(sent()).toEqual([]);
+        expect(input().props.value).toBe(line + '\n\n' + edit);
+        for (const cut of writes.cuts) expectRecoverable(route, await coldRead(cut), cut.op);
+        expect((await coldRead(storage)).composer).toEqual([line + '\n\n' + edit]);
+        // A later save and a later send both work.
+        fireEvent.changeText(input(), 'Later words');
+        await tick(300);
+        expect((await coldRead(storage)).composer).toEqual(['Later words']);
+        fireEvent.press(sendButton());
+        await tick(400);
+        expect(sent()).toEqual(['Later words']);
+      } finally { writes.restore(); alert.mockRestore(); }
+    }, 180_000);
+
+    test.each(['registered', 'ledger'])('%s after a failed drop write never shows the sent words again and keeps later saves', async route => {
+      await mountRoute(route);
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const writes = instrument(route, {failDrop: true});
+      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+      try {
+        fireEvent.press(sendButton());
+        await tick(250);
+        fireEvent.changeText(input(), edit);
+        await tick(250);
+        await act(async () => writes.release());
+        await tick(400);
+        expect(writes.dropFailed()).toBe(true);
+        // A thread intent dispatches only after its drop is saved. It stays unsent until then.
+        const dispatched = route === 'ledger' ? [] : [line];
+        expect(sent()).toEqual(dispatched);
+        for (const cut of writes.cuts) expectRecoverable(route, await coldRead(cut), cut.op);
+        expect((await coldRead(storage)).composer).toEqual([edit]);
+        fireEvent.changeText(input(), 'Later words');
+        await tick(300);
+        expect((await coldRead(storage)).composer).toEqual(['Later words']);
+        expect(sent()).toEqual(dispatched);
+      } finally { writes.restore(); alert.mockRestore(); }
+    }, 180_000);
+
+    test.each(['registered', 'addressedRegistered', 'addressedSaved'])('%s keeps an edit made during a slow destination check', async route => {
+      await mountRoute(route);
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const sendFrame = socket.send.bind(socket);
+      const held: string[] = [];
+      let hold = true;
+      jest.spyOn(socket, 'send').mockImplementation(raw => {
+        const frame = JSON.parse(raw);
+        if (!hold || frame.type !== detail) return sendFrame(raw);
+        hold = false;
+        held.push(frame.request_id);
+        socket.sent.push(frame);
+      });
+      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+      try {
+        fireEvent.press(sendButton());
+        await tick(150);
+        expect(held).toHaveLength(1);
+        fireEvent.changeText(input(), edit);
+        await tick(300);
+        // The tap already saved the submitted words beside the edit.
+        expect((await coldRead(storage)).composer).toEqual([line + '\n\n' + edit]);
+        await act(async () => socket.message({...show, request_id: held[0]}));
+        await tick(400);
+        if (route !== 'addressedSaved') {
+          // The shared composer still treats an edit during the check as a new draft.
+          expect(sent()).toEqual([]);
+          expect(input().props.value).toBe(line + '\n\n' + edit);
+          expect((await coldRead(storage)).composer).toEqual([line + '\n\n' + edit]);
+        } else {
+          expect(sent()).toEqual([line]);
+          expect(input().props.value).toBe(edit);
+          expect((await coldRead(storage)).composer).toEqual([edit]);
+        }
+      } finally { alert.mockRestore(); }
+    }, 180_000);
+
+    test('a reply cancelled during a slow lookup sends nothing and keeps its words for that thread', async () => {
+      await mountRoute('addressedSaved');
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const sendFrame = socket.send.bind(socket);
+      const held: string[] = [];
+      jest.spyOn(socket, 'send').mockImplementation(raw => {
+        const frame = JSON.parse(raw);
+        if (frame.type !== detail || held.length) return sendFrame(raw);
+        held.push(frame.request_id);
+        socket.sent.push(frame);
+      });
+      fireEvent.press(sendButton());
+      await tick(150);
+      expect(held).toHaveLength(1);
+      fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+      expect(input().props.value).toBe(unrelated);
+      await act(async () => socket.message({...show, request_id: held[0]}));
+      await tick(400);
+      expect(sent()).toEqual([]);
+      expect((await coldRead(storage)).composer).toEqual([line]);
+      fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+      await screen.findByText('Reply in ' + planner);
+      expect(input().props.value).toBe(line);
+    }, 180_000);
+
+    test('an ordinary send never stores its words under a replacement account while the scope loads', async () => {
+      await mountJourney('agent');
+      fireEvent.changeText(input(), 'Old private words');
+      await tick(300);
+      const oldScope=mockStore.scopeHash();
+      const original=mockStore.setScope.bind(mockStore);
+      let held=false, release!:()=>void;
+      const gate=new Promise<void>(resolve=>{release=resolve;});
+      const spy=jest.spyOn(mockStore,'setScope').mockImplementation(async next=>{
+        await original(next);
+        if (!held && next?.credentialId==='123e4567-e89b-12d3-a456-426614174000') { held=true; await gate; }
+      });
+      const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
+      try {
+        fireEvent.press(sendButton());
+        await tick(250);
+        expect(held).toBe(true);
+        expect(frames('send')).toHaveLength(0);
+        const replacement='123e4567-e89b-12d3-a456-426614174002';
+        await act(async()=>stream.setPentacleAuthToken(credential(replacement)));
+        await tick(100);
+        expect(mockStore.scopeHash()).not.toBe(oldScope);
+        const newScope=mockStore.scopeHash();
+        expect(newScope).toBeTruthy();
+        await act(async()=>release());
+        await tick(300);
+        const copy=disk(); storage.files.forEach((v,k)=>copy.files.set(k,v)); storage.dirs.forEach(k=>copy.dirs.add(k));
+        const cold: OutboxStore=new Store(copy.io);
+        await cold.setScope({serverIdentity:stream.voiceTransportSnapshot().serverIdentity, credentialId:replacement});
+        expect(cold.scopeHash()).toBe(newScope);
+        expect(cold.snapshot().entries.map(row=>row.kind==='text' ? {stream:row.streamId, body:row.frame.text??row.frame.message} : row.kind)).toEqual([]);
+      } finally { release(); spy.mockRestore(); alert.mockRestore(); }
+    }, 180_000);
+
+    test('a landed registered send never comes back while the composer clear is held', async () => {
+      const {stream_id}=await mountJourney('registered');
+      fireEvent.changeText(input(),'Submitted once');
+      await tick(300);
+      const original=storage.io.write;
+      let held=false, release!:()=>void;
+      const gate=new Promise<void>(resolve=>{release=resolve;});
+      storage.io.write=async (path,value)=>{
+        const row=JSON.parse(value);
+        if (row.kind==='draft' && row.text==='' && path.endsWith('/manifest.tmp.json')) {
+          held=true; await gate;
+        }
+        await original(path,value);
+      };
+      try {
+        fireEvent.press(sendButton());
+        await tick(300);
+        expect(held).toBe(true);
+        expect(frames('send')).toHaveLength(1);
+        const frame=frames('send')[0];
+        await act(async()=>socket.message({type:'send.result',request_id:frame.request_id,delivery:'landed',to_stream_id:stream_id}));
+        await tick(300);
+        const copy=disk(); storage.files.forEach((v,k)=>copy.files.set(k,v)); storage.dirs.forEach(k=>copy.dirs.add(k));
+        const cold=new Store(copy.io);
+        const {serverIdentity,credentialId}=stream.voiceTransportSnapshot();
+        await cold.setScope({serverIdentity,credentialId:credentialId!});
+        expect(Object.values(cold.snapshot().drafts).filter(Boolean)).toEqual([]);
+      } finally { release(); storage.io.write=original; await tick(250); }
+    }, 180_000);
+
+    test('a same-account reconnect before an addressed saved intent returns the words to the live draft', async () => {
+      await mountLinkedHome('saved');
+      fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+      await screen.findByText('Reply in ' + planner);
+      fireEvent.changeText(input(),'Original words');
+      await tick(300);
+      const oldScope=mockStore.scopeHash();
+      const sendFrame=socket.send.bind(socket), held:string[]=[];
+      const spy=jest.spyOn(socket,'send').mockImplementation(raw=>{
+        const frame=JSON.parse(raw);
+        if(frame.type!==detail||held.length)return sendFrame(raw);
+        held.push(frame.request_id);socket.sent.push(frame);
+      });
+      const oldSocket=socket;
+      try {
+        fireEvent.press(sendButton());await tick(150);
+        expect(held).toHaveLength(1);
+        fireEvent.changeText(input(),'New words');await tick(300);
+        await act(async()=>oldSocket.close());await tick(250);
+        expect(oldSocket.sent.filter(frame=>[append,'send'].includes(String(frame.type)))).toEqual([]);
+        expect(mockStore.scopeHash()).toBe(oldScope);
+        expect(mockStore.snapshot().threadIntents).toEqual([]);
+        await cleanupAsync();
+        await tick(5000);await act(async()=>welcome());
+        expect(mockStore.scopeHash()).toBe(oldScope);
+        await mountLinkedHome('saved');
+        fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+        await screen.findByText('Reply in ' + planner);
+        expect(input().props.value).toBe('Original words\n\nNew words');
+      } finally {spy.mockRestore();}
+    }, 180_000);
+
+    test('a refused registration returns the words ahead of an edit made during the check', async () => {
+      await mountRoute('registered');
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const sendFrame = socket.send.bind(socket);
+      const held: string[] = [];
+      jest.spyOn(socket, 'send').mockImplementation(raw => {
+        const frame = JSON.parse(raw);
+        if (frame.type !== detail || held.length) return sendFrame(raw);
+        held.push(frame.request_id);
+        socket.sent.push(frame);
+      });
+      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+      try {
+        fireEvent.press(sendButton());
+        await tick(150);
+        fireEvent.changeText(input(), edit);
+        await tick(300);
+        const successor = {...lead, generation: 'successor'};
+        await act(async () => socket.message({...show, lead: successor, chat: successor, request_id: held[0]}));
+        await tick(400);
+        expect(sent()).toEqual([]);
+        expect(input().props.value).toBe(line + '\n\n' + edit);
+        expect((await coldRead(storage)).composer).toEqual([line + '\n\n' + edit]);
+      } finally { alert.mockRestore(); }
+    }, 180_000);
+  });
+
   test.each(['changed', 'unknown'] as const)('registered send stops on %s registration without losing the draft', async reason => {
     storage.io.now = () => Date.now();
     const {session} = await mountJourney('registered');

@@ -568,3 +568,199 @@ test.each([[false,false],[false,true],[true,false],[true,true]])('registered res
   expect(settled.snapshot().drafts[key]).toBe(retyped ? text.frame.text : '');
   if (addressed) expect(settled.snapshot().drafts[text.streamId]).toBe('Independent thread draft');
 });
+
+describe('submitted words stay beside the draft until the outgoing record is durable', () => {
+  // A cold start reads a copy, so its own recovery writes never reach the running store's disk.
+  const restart = async (f: ReturnType<typeof disk>, as = scope) => {
+    const copy = disk();
+    f.files.forEach((value, path) => copy.files.set(path, value));
+    f.dirs.forEach(path => copy.dirs.add(path));
+    const cold = new OutboxStore(copy.io);
+    await cold.setScope(as);
+    return cold.snapshot();
+  };
+  const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+  const send = (store: OutboxStore, id: string, body: string, draftRevision?: string) =>
+    store.put({...text, id, frame: {...text.frame, request_id: id, optimistic_id: id, text: body}, draftRevision});
+
+  test('a draft writer queued before Send writes the submission with the newest edit', async () => {
+    const f = disk(), store = new OutboxStore(f.io);
+    await store.setScope(scope);
+    const write = f.io.write;
+    let release!: () => void, entered!: () => void;
+    const held = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let first = true;
+    f.io.write = async (path, value) => {
+      if (first) { first = false; entered(); await gate; }
+      await write(path, value);
+    };
+    const saving = store.setDraft('hosta:chat', 'Original');
+    await held;
+    const queued = store.setDraft('hosta:chat', 'Original words');
+    const revision = store.submitDraft('hosta:chat', 'Original words')!;
+    const editing = store.setDraft('hosta:chat', 'New words');
+    release();
+    await Promise.all([saving, queued, editing]);
+    expect((await restart(f)).drafts['hosta:chat']).toBe('Original words\n\nNew words');
+    await send(store, 'send-a', 'Original words', revision);
+    await flush();
+    expect(await restart(f)).toMatchObject({drafts: {'hosta:chat': 'New words'}, entries: [{id: 'send-a'}]});
+  });
+
+  test('two sends before either is durable return in order ahead of the draft, and only the unsaved one', async () => {
+    const f = disk(), store = new OutboxStore(f.io);
+    await store.setScope(scope);
+    await store.setDraft('hosta:chat', 'First');
+    const a = store.submitDraft('hosta:chat', 'First')!;
+    await store.setDraft('hosta:chat', 'Second');
+    const b = store.submitDraft('hosta:chat', 'Second')!;
+    await store.setDraft('hosta:chat', 'Third');
+    expect((await restart(f)).drafts['hosta:chat']).toBe('First\n\nSecond\n\nThird');
+    await send(store, 'send-b', 'Second', b);
+    await flush();
+    expect((await restart(f)).drafts['hosta:chat']).toBe('First\n\nThird');
+    expect(store.settleSubmitted(b)).toBeUndefined();
+    expect(store.settleSubmitted(a)).toEqual({text: 'First\n\nThird', revision: expect.any(String)});
+    expect(store.snapshot().draftReturns).toEqual({'hosta:chat': 'First\n\nThird'});
+    await flush();
+    expect(await restart(f)).toMatchObject({drafts: {'hosta:chat': 'First\n\nThird'}, entries: [{id: 'send-b'}]});
+    // A settled submission never comes back and later saves work.
+    await store.setDraft('hosta:chat', 'Later');
+    expect((await restart(f)).drafts['hosta:chat']).toBe('Later');
+  });
+
+  test('an unchanged draft is returned once, and an identical retype after a durable send survives', async () => {
+    const f = disk(), store = new OutboxStore(f.io);
+    await store.setScope(scope);
+    await store.setDraft('hosta:chat', 'Same words');
+    const refused = store.submitDraft('hosta:chat', 'Same words')!;
+    expect(store.settleSubmitted(refused)).toEqual({text: 'Same words', revision: refused});
+    await flush();
+    expect((await restart(f)).drafts['hosta:chat']).toBe('Same words');
+    const sent = store.submitDraft('hosta:chat', 'Same words')!;
+    await send(store, 'send-c', 'Same words', sent);
+    await store.setDraft('hosta:chat', '');
+    await store.setDraft('hosta:chat', 'Same words');
+    expect(await restart(f)).toMatchObject({drafts: {'hosta:chat': 'Same words'}, entries: [{id: 'send-c'}]});
+  });
+
+  test('a cold start before the clear drops the copy and clears exactly the consumed ordinary revision', async () => {
+    const f = disk(), store = new OutboxStore(f.io);
+    await store.setScope(scope);
+    await store.setDraft('hosta:chat', 'Only words');
+    const revision = store.submitDraft('hosta:chat', 'Only words')!;
+    await flush();
+    const write = f.io.write;
+    let outgoing = false;
+    f.io.write = async (path, value) => {
+      if (outgoing && JSON.parse(value).kind === 'draft') throw new Error('killed');
+      await write(path, value);
+      if (JSON.parse(value).kind === 'text' && path.endsWith('/manifest.json')) outgoing = true;
+    };
+    await send(store, 'send-d', 'Only words', revision);
+    await flush();
+    expect(JSON.parse([...f.files].find(([p]) => p.includes('/draft-') && p.endsWith('/manifest.json'))![1]).submitted).toHaveLength(1);
+    f.io.write = write;
+    expect(await restart(f)).toMatchObject({drafts: {'hosta:chat': ''}, entries: [{id: 'send-d'}]});
+  });
+
+  test('the outgoing record stays until its drop is saved', async () => {
+    const f = disk(), store = new OutboxStore(f.io);
+    await store.setScope(scope);
+    await store.setDraft('hosta:chat', 'Kept words');
+    const revision = store.submitDraft('hosta:chat', 'Kept words')!;
+    await flush();
+    const write = f.io.write;
+    let release!: () => void, outgoing = false;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    f.io.write = async (path, value) => {
+      if (outgoing && JSON.parse(value).kind === 'draft') await gate;
+      await write(path, value);
+      if (JSON.parse(value).kind === 'text' && path.endsWith('/manifest.json')) outgoing = true;
+    };
+    await send(store, 'send-e', 'Kept words', revision);
+    const removing = store.remove('send-e');
+    await flush();
+    expect((await restart(f)).entries).toHaveLength(1);
+    release();
+    await removing;
+    // The draft still held exactly the sent words, so the drop cleared it too.
+    expect(await restart(f)).toMatchObject({drafts: {'hosta:chat': ''}, entries: []});
+  });
+
+  test('an account change writes nothing under the new account and the old record keeps its words', async () => {
+    const f = disk(), store = new OutboxStore(f.io);
+    await store.setScope(scope);
+    await store.setDraft('hosta:chat', 'Old account words');
+    const revision = store.submitDraft('hosta:chat', 'Old account words')!;
+    await store.setDraft('hosta:chat', '');
+    const other = {...scope, credentialId: 'operator-b'};
+    await store.setScope(other);
+    expect(store.settleSubmitted(revision)).toBeUndefined();
+    await flush();
+    expect(await restart(f, other)).toMatchObject({drafts: {}, entries: []});
+    expect((await restart(f)).drafts['hosta:chat']).toBe('Old account words');
+  });
+
+  test('a thread intent drops its copy before dispatch, and an existing identical intent drops it too', async () => {
+    const f = disk(), store = new OutboxStore(f.io);
+    await store.setScope(scope);
+    const intent = {threadId: 'thread-a', requestId: 'thread-1', input: 'Thread words', draftRevision: 'rev-1', protocol: 'composite_v2' as const};
+    await store.setThreadDraft('thread-a', 'Thread words', 'rev-1');
+    store.submitThreadDraft('thread-a', 'Thread words', 'rev-1');
+    await store.setThreadDraft('thread-a', 'Newer', 'rev-2');
+    expect((await restart(f)).threadDrafts['thread-a']).toBe('Thread words\n\nNewer');
+    await store.prepareThreadIntent(intent);
+    expect(await restart(f)).toMatchObject({threadDrafts: {'thread-a': 'Newer'}, threadIntents: [{intent}]});
+    store.submitThreadDraft('thread-a', 'Thread words', 'rev-1');
+    await store.prepareThreadIntent(intent);
+    expect(store.settleSubmitted('rev-1')).toBeUndefined();
+    expect(await restart(f)).toMatchObject({threadDrafts: {'thread-a': 'Newer'}});
+  });
+});
+
+test('a landed registered send clears its exact draft with the drop before the clear is saved', async () => {
+  const f=disk(), store=new OutboxStore(f.io); await store.setScope(scope);
+  const registration={threadId:'thread-a',streamId:text.streamId,generation:'agent-1'};
+  const key=require('../src/services/threadSendProtocol').registeredDraftKey(registration);
+  await store.setDraft(key,'Submitted once');
+  const rev=store.submitDraft(key,'Submitted once')!;
+  const flush=()=>new Promise(resolve=>setTimeout(resolve,0));
+  await flush();
+  await store.put({...text,registration,originGeneration:registration.generation,draftRevision:rev,frame:{...text.frame,text:'Submitted once'}});
+  await flush();
+  const write=f.io.write;
+  let held=false,release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  f.io.write=async(path,value)=>{
+    const row=JSON.parse(value);
+    if(row.kind==='draft'&&row.text===''&&path.endsWith('/manifest.tmp.json')){held=true;await gate;}
+    await write(path,value);
+  };
+  const clear=store.setDraft(key,'');
+  try {
+    await flush(); expect(held).toBe(true);
+    // An ack/echo may retire the outgoing record while the composer clear is still queued.
+    void store.remove(text.id);
+    await flush();
+    const copy=disk();f.files.forEach((v,k)=>copy.files.set(k,v));f.dirs.forEach(k=>copy.dirs.add(k));
+    const cold=new OutboxStore(copy.io);await cold.setScope(scope);
+    expect(cold.snapshot().drafts[key]).toBe('');
+  } finally {release(); await clear;}
+});
+
+// Two pre-admission failures have no outgoing row and no Retry owner.
+test('two sends that end before any outgoing record return in tap order', async () => {
+  const f=disk(), store=new OutboxStore(f.io);await store.setScope(scope);
+  await store.setDraft('hosta:chat','First words');
+  const first=store.submitDraft('hosta:chat','First words')!;
+  await store.setDraft('hosta:chat','Second words');
+  const second=store.submitDraft('hosta:chat','Second words')!;
+  await store.setDraft('hosta:chat','Newest words');
+  store.settleSubmitted(first);
+  store.settleSubmitted(second);
+  await new Promise(resolve=>setTimeout(resolve,0));
+  const cold=new OutboxStore(f.io);await cold.setScope(scope);
+  expect(cold.snapshot().drafts['hosta:chat']).toBe('First words\n\nSecond words\n\nNewest words');
+});
