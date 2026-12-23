@@ -1,7 +1,7 @@
 import React from 'react';
-import type { OpenThreadQuestion, ThreadQuestionBinding } from '../../services/threadStatusContext';
+import type { ThreadQuestionBinding } from '../../services/threadStatusContext';
 
-export const ReviewReturn = React.createContext<{current?: OpenThreadQuestion; inline?: ThreadQuestionBinding} | null>(null);
+export const ReviewReturn = React.createContext<{inline?: ThreadQuestionBinding} | null>(null);
 
 // Design's answer bar stored an answer and went back. The questions screen that opened Design for that
 // review closes when the answer left it empty, as a send from the deck does; every other screen ignores it.

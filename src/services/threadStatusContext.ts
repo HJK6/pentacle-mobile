@@ -132,7 +132,7 @@ export function retainedReview(value: unknown, origin: string, link: ReviewLink,
   return { title: identity(board.title) ? board.title : card.designId, screens };
 }
 
-export type MilestoneEvent = { id: string; happenedAt: string; label: string; text: string; reviewQuestionId?: string };
+export type MilestoneEvent = { id: string; happenedAt: string; label: string; text: string; questionId?: string; reviewQuestionId?: string; reviewRevisionId?: string };
 const registryLabels: Record<string, string> = {
   opened: 'Thread opened', renamed: 'Title changed', parked: 'Thread parked', deferred: 'Thread deferred',
   reopened: 'Thread reopened', finished: 'Thread finished', retired: 'Thread retired', filed: 'Filing changed',
@@ -147,15 +147,21 @@ export function milestoneEvents(entries: readonly ThreadTimelineEntry[], threadI
     const id = JSON.stringify(timelineEntryKey(row));
     const milestone = object(row.milestone) ? row.milestone : null;
     let label: string | undefined;
+    let questionId: string | undefined;
     let reviewQuestionId: string | undefined;
+    let reviewRevisionId: string | undefined;
     if (row.subject_kind === 'thread_event' && row.entry_kind === 'thread_event' && row.pointer.thread_id === threadId) label = registryLabels[row.detail];
-    else if (row.subject_kind === 'question' && row.entry_kind === 'question' && row.subject_stream === '') label = milestone?.kind === 'design_review' ? 'Design review' : 'Question';
-    else if (row.subject_kind === 'answer' && row.entry_kind === 'answer' && row.subject_stream === '') {
-      label = milestone?.kind === 'design_result' && milestone.outcome === 'approved' ? 'Design approved'
-        : milestone?.kind === 'design_result' ? 'Design response' : 'Answer';
-      if (milestone?.kind === 'design_result' && milestone.outcome === 'approved' && milestone.question_id === row.subject_id) reviewQuestionId = row.subject_id;
+    else if (row.subject_kind === 'question' && row.entry_kind === 'question' && row.subject_stream === '') {
+      label = milestone?.kind === 'design_review' ? 'Design review' : 'Question';
+      if (row.pointer.question_id === row.subject_id) questionId = row.subject_id;
     }
-    if (label) events.push({ id, happenedAt: row.happened_at, label, text: row.full_text === true && typeof row.text === 'string' ? row.text : row.opening_words, reviewQuestionId });
+    else if (row.subject_kind === 'answer' && row.entry_kind === 'answer' && row.subject_stream === '') {
+      const accepted = milestone?.kind === 'design_result' && milestone.outcome === 'approved'
+        && milestone.question_id === row.subject_id && row.pointer.question_id === row.subject_id && revisionId(milestone.revision_id);
+      label = accepted ? 'Design accepted' : milestone?.kind === 'design_result' ? 'Design response' : 'Answer';
+      if (accepted) { reviewQuestionId = row.subject_id; reviewRevisionId = milestone.revision_id as string; }
+    }
+    if (label) events.push({ id, happenedAt: row.happened_at, label, text: row.full_text === true && typeof row.text === 'string' ? row.text : row.opening_words, questionId, reviewQuestionId, reviewRevisionId });
   }
   return events;
 }

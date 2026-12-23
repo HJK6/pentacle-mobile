@@ -10,21 +10,26 @@ export function useThreadStatusContext(reader: FixtureThreadReader, show: Thread
     active.current = scope;
     return () => { if (active.current === scope) active.current = null; };
   }, [scope]);
+  const activeRefresh = useRef(refresh);
+  activeRefresh.current = refresh;
   const id = show?.thread_id;
   const version = useRef(0);
-  const [questionState, setQuestionState] = useState<{scope: object; questions: OpenThreadQuestion[]}>();
-  const [catalogState, setCatalogState] = useState<{ scope: object; catalog: CatalogRevision[] }>();
-  const [refused, setRefused] = useState<{ scope: object; questions: string[] }>();
-  const questions = questionState?.scope === scope ? questionState.questions : [];
-  const catalog = catalogState?.scope === scope ? catalogState.catalog : [];
-  const reviews = useMemo(() => approvedReviews(milestones, catalog).filter(link => refused?.scope !== scope || !refused.questions.includes(link.questionId)),
+  const [questionState, setQuestionState] = useState<{scope: object; refresh: number; questions: OpenThreadQuestion[]}>();
+  const [catalogState, setCatalogState] = useState<{ scope: object; refresh: number; catalog: CatalogRevision[] }>();
+  const [refused, setRefused] = useState<{ scope: object; reviews: string[] }>();
+  // A background refresh must not unmount a feedback draft or an in-flight answer.
+  // Status links require a fresh result. Actual answers always recheck the binding.
+  const chatQuestions = questionState?.scope === scope ? questionState.questions : [];
+  const questions = questionState?.refresh === refresh ? chatQuestions : [];
+  const catalog = catalogState?.scope === scope && catalogState.refresh === refresh ? catalogState.catalog : [];
+  const reviews = useMemo(() => approvedReviews(milestones, catalog).filter(link => refused?.scope !== scope || !refused.reviews.includes(reviewKey(link))),
     [milestones, catalog, refused, scope]);
   async function readQuestions() {
     if (!id || !reader.questions) return [];
     const token = ++version.current;
     const questions = await reader.questions(id).catch(() => []);
-    if (active.current !== scope || token !== version.current) return [];
-    setQuestionState({scope, questions});
+    if (active.current !== scope || activeRefresh.current !== refresh || token !== version.current) return [];
+    setQuestionState({scope, refresh, questions});
     return questions;
   }
   useLayoutEffect(() => subscribeThreadReviewInvalidation((link, denied) => {
@@ -32,7 +37,7 @@ export function useThreadStatusContext(reader: FixtureThreadReader, show: Thread
     version.current++;
     if (denied) rejectRead(id, true);
     else setQuestionState(old => old?.scope === scope
-      ? {scope, questions: old.questions.filter(q => !sameThreadQuestion(q, link))} : old);
+      ? {...old, questions: old.questions.filter(q => !sameThreadQuestion(q, link))} : old);
   }), [scope, id, rejectRead]);
   const liveReviews = useRef(reviews);
   liveReviews.current = reviews;
@@ -46,26 +51,26 @@ export function useThreadStatusContext(reader: FixtureThreadReader, show: Thread
     if (!id || !reader.catalog) return;
     let current = true;
     void reader.catalog().then(catalog => {
-      if (current && active.current === scope) setCatalogState({ scope, catalog });
+      if (current && active.current === scope) setCatalogState({ scope, refresh, catalog });
     }).catch(() => {
-      if (current && active.current === scope) setCatalogState({ scope, catalog: [] });
+      if (current && active.current === scope) setCatalogState({ scope, refresh, catalog: [] });
     });
     return () => { current = false; };
-  }, [reader, id, scope]);
+  }, [reader, id, scope, refresh]);
 
   async function openQuestion(link: OpenThreadQuestion) {
-    if (!id || !(await recheckAccess(id)) || active.current !== scope) return null;
+    if (!id || !(await recheckAccess(id)) || active.current !== scope || activeRefresh.current !== refresh) return null;
     return (await readQuestions()).find(q => sameThreadQuestion(q, link)) ?? null;
   }
 
   async function refuseReview(link: ReviewLink) {
-    if (active.current !== scope) return;
-    setRefused(old => ({ scope, questions: [...(old?.scope === scope ? old.questions : []), link.questionId] }));
+    if (active.current !== scope || activeRefresh.current !== refresh) return;
+    setRefused(old => ({ scope, reviews: [...(old?.scope === scope ? old.reviews : []), reviewKey(link)] }));
     if (id) await recheckAccess(id);
   }
 
   async function openReview(link: ReviewLink) {
-    const stillSelected = () => active.current === scope && liveReviews.current.some(review => review.questionId === link.questionId
+    const stillSelected = () => active.current === scope && activeRefresh.current === refresh && liveReviews.current.some(review => review.questionId === link.questionId
       && review.revisionId === link.revisionId && review.projectId === link.projectId);
     if (!id || !reader.review || !stillSelected()) return null;
     try {
@@ -77,6 +82,10 @@ export function useThreadStatusContext(reader: FixtureThreadReader, show: Thread
     return null;
   }
 
-  return { questions, questionsReady: questionState?.scope === scope, reviews, openQuestion, openReview, refuseReview };
+  return { chatQuestions, questions, reviews, openQuestion, openReview, refuseReview };
 }
 export type ThreadStatusContext = ReturnType<typeof useThreadStatusContext>;
+
+function reviewKey(link: ReviewLink) {
+  return JSON.stringify([link.questionId, link.revisionId, link.projectId]);
+}

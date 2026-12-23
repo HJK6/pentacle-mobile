@@ -18,6 +18,8 @@ export type LegacyColorKey =
 export type ThemePalette = {
   ink: string;
   panel: string;
+  /** Lifted conversation status sheet, distinct from the chat canvas. */
+  statusSheet: string;
   panelAlt: string;
   codePanel: string;
   text: string;

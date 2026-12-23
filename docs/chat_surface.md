@@ -360,49 +360,50 @@ starts with a new position and read authority.
 
 ## Ordinary thread status and sources
 
-Selected ordinary Threads details open on Thread. Status and Event log share the
-authorized thread header with its lane-colored mark and standard theme background. Both the registered Chat and
-ledger transcript remain mounted behind the read panels, with their composer,
-media, native reading position and send authority intact.
+Selected ordinary Threads details open directly on Chat. A single Status chip in
+its header covers the conversation with a lifted Status sheet. Cosmic uses its
+own theme sheet, starfield and ring decoration. The registered Chat and ledger
+transcript stay mounted with draft, media and native reading position intact;
+covered conversation controls pass voice ownership to the global voice bar.
 
 The selected contextual show identifies the physical, unmerged thread and its
 current binding. The client reads `thread_ledger.thread.status` for that ID on
-open, tab entry, foreground and reconnect. The response must match the request
-ID, operation and thread. Current objective, criteria, active decisions, progress
-and freshness come from the independent server fold. Each authored log has its
-own exclusive sequence cursor; the decisions-only filter and all-events filter
-retain separate cursors. Older pages extend history without replacing current.
-An unavailable status read offers a retry, preserving separately authorized
-conversation content.
+open, Status entry, filter change, foreground and reconnect. The response must
+match the request ID, operation and thread. Objective, criteria, progress and
+freshness come from the independent server fold. The criteria ring uses only the
+verified denominator and met count. Status and its inline event log use one
+scroller; freshness at the bottom distinguishes zero from unknown.
 
-`ThreadFixtureBrowser` owns the supplemental full timeline with
-`include_milestones: true` on open and contextual refresh, independently of
-conversation paging. Event log combines the loaded authored records and
-authorized registry, question and review occurrences in day groups. A partial or
-unavailable feed is labeled and has an independent More or retry action.
-Supplemental data and pending navigation retire with the selected credential,
-socket, physical thread or binding boundary. A refused optional tap rechecks
-ordinary contextual access before retaining the conversation.
+The supplemental full timeline with `include_milestones: true` is independent of
+conversation paging. The log merges authorized authored and supplemental rows by
+time and groups by day. Decisions includes authored choices, superseded choices
+and accepted design results from the loaded supplemental pages. Each feed has
+its own More and retry action; a missing paired design review leaves event text
+without a link. Contextual refresh retires an outstanding older milestone read
+and revalidates the loaded window. Question and catalog data must match the
+selected scope and current refresh. Refused optional actions recheck ordinary
+contextual access before retaining the conversation.
 
-A source tap captures the origin tab, decisions filter, native panel offset and
-visible record. Ledger source keys use the complete timeline tuple, preserving
-the stable echoed-input key. Registered Chat joins a server USER request ID or
-ASSIST event sequence to its rendered event key under the verified stream and
-generation. An optimistic ID, generic message ID or text match alone provides
-no source proof. Positive native viewability certifies an exact row highlight;
-a failed index jump uses one ordinary full timeline anchor read with
-`limit: 1`. Its sole row must have the exact tuple and a visible full body.
-Back restores the captured row and offset, including a numeric fallback after
-reflow, and restores the conversation's position after a loaded-row jump.
+An expanded decision shows its reason and an exact Show in thread action. A
+source tap captures the filter, panel offset and visible record. Ledger source
+keys use the complete timeline tuple. Registered Chat joins a server USER
+request ID or ASSIST event sequence to its rendered event key under the verified
+stream and generation. Native viewability proves the loaded target. For an
+off-page action, the exact ordinary anchor read is verified before handing its
+row to the shared transcript navigator. An arbitrary nearby row cannot satisfy
+the jump. A failed action remains unavailable with Back to Status. Back restores
+the captured sheet row and its native offset, while the shared navigator restores
+the conversation's prior reading position.
 
-Needs you combines fresh contextual waiting IDs with visible open question
-records. A tap revalidates the question and notification pair. The exact
-question deck is scoped to that pair and disappears from the navigation path
-when access or identity is lost.
+Needs you uses a visible exact open question. A tap revalidates the question and
+notification pair before selecting that inline card in the mounted conversation.
+If the question is no longer visible or authorized, the card and jump are retired.
+A proven waiting flag may still decorate the header chip while the exact card is
+unavailable.
 
 Accepted design links require both the authorized approval and its matching
-review annotation. One authenticated Design catalog read on the selected
-surface proves a unique verified project and complete retained revision.
+review annotation. An authenticated Design catalog read on the selected surface and contextual
+refresh proves a unique verified project and complete retained revision.
 On tap, the original question, selected thread, project, revision, board and
 screen IDs are checked against the question and the exact retained manifest.
 The server's retained manifest must supply its `designs` board membership

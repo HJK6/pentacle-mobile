@@ -7,7 +7,8 @@ type Geometry = { y: number; height: number };
 
 /** ScrollView children report their content coordinates. Capture before an
  * asynchronous tap so reflow or a later read cannot replace the return place. */
-export function useStatusPanelPosition(panel: 'Status' | 'Event log') {
+export function useStatusPanelPosition() {
+  const panel = 'Status';
   const scrollRef = useRef<ScrollView>(null);
   const rows = useRef(new Map<string, Geometry>());
   const y = useRef(0);

@@ -74,10 +74,14 @@ test('real overview mapping gives each thread its own mark across sorting and de
 test('history uses the chat pill, shows a busy state once and hides at the end', async () => {
   let finish!: (value: unknown) => void;
   mockRead.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-  render(<ThreadsScreen />);
+  const host = render(<ThreadsScreen />);
   fireEvent.press(await screen.findByLabelText('Open Existing'));
   const button = await screen.findByText('Load earlier messages');
+  // An unrelated refresh between touch down and release must keep the target mounted.
+  host.rerender(<ThreadsScreen />);
+  expect(screen.getByText('Load earlier messages') === button).toBe(true);
   fireEvent.press(button);
+  expect(mockRead.mock.calls[3][0].after_key).toEqual(mockData.timeline.next_key);
   expect(await screen.findByText('Loading earlier messages')).toBeTruthy();
   const more = screen.getByRole('button', { name: 'Loading earlier messages' });
   expect(more).toBeDisabled();
