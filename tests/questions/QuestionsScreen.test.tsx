@@ -367,6 +367,9 @@ describe('partial submit (T14, AC4)', () => {
     goTo(2); answerCurrentPage();
     await press('questions-submit');
     expect(text('questions-toast')).toBe('Sent 2 answers · 1 left');
+    const receiptLine = screen.getByTestId('questions-toast-line');
+    expect(StyleSheet.flatten(receiptLine.props.style)?.position).not.toBe('absolute');
+    expect(screen.getAllByTestId(/^(questions-toast-line|questions-scroll)$/).map(row => row.props.testID)).toEqual(['questions-toast-line', 'questions-scroll']);
     expect(counter()).toBe('QUESTION 1 / 1');
   });
 

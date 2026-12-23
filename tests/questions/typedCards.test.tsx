@@ -1,8 +1,10 @@
 import React from 'react';
+import { Dimensions, StyleSheet, View } from 'react-native';
+import { within } from '@testing-library/react-native';
 import QuestionDeckCard from '../../src/components/questions/QuestionDeckCard';
 import { durableQuestion, SESSION_B } from './fixtures';
 import {
-  act, checked, deckOf, fireEvent, fixtureCard, flush, harness, inOrder, joined, notificationFor, press, render, resetHarness, screen, texts,
+  act, checked, deckOf, fireEvent, fixtureCard, flush, harness, inOrder, joined, notificationFor, notify, press, render, resetHarness, screen, texts,
 } from './typedHarness';
 import { selectQuestionDeck } from '../../src/components/questions/questionSelectors';
 
@@ -275,6 +277,51 @@ describe('footers', () => {
 });
 
 describe('one Send, one question', () => {
+  it.each([{ width: 320, height: 568, fontScale: 2, expire: true }, { width: 390, height: 844, fontScale: 1, expire: false }])(
+    'reserves a quiet receipt above the next embedded card and clears it on the last answer (%o)', async ({ width, height, fontScale, expire }) => {
+    jest.useFakeTimers();
+    const window = Dimensions.get('window');
+    const display = Dimensions.get('screen');
+    act(() => Dimensions.set({ window: { ...window, width, height, fontScale }, screen: { ...display, width, height, fontScale } }));
+    try {
+      deckOf([fixtureCard('spend'), fixtureCard('check')]);
+      harness.actions.beginOptimisticQuestionAnswer = jest.fn(({ notificationId }: { notificationId: string }) => {
+        harness.state = { ...harness.state, notifications: harness.state.notifications.filter((row: any) => row.notification_id !== notificationId) };
+        notify();
+        return `optimistic-${notificationId}`;
+      });
+      render(<View testID="embedded-questions-host"><QuestionDeckCard embedded /></View>);
+      await press('questions-typed-send');
+      const receipt = screen.getByTestId('questions-toast');
+      const next = screen.getByTestId('question-deck-card');
+      expect(receipt).toHaveTextContent('Sent 1 answer · 1 left');
+      const line = screen.getByTestId('questions-toast-line');
+      expect(StyleSheet.flatten(line.props.style)?.position).not.toBe('absolute');
+      expect(StyleSheet.flatten(line.props.style)?.flexShrink).toBe(0);
+      expect(within(next).queryByTestId('questions-toast')).toBeNull();
+      expect(screen.getAllByTestId(/^(questions-toast-line|question-deck-card)$/).map(row => row.props.testID)).toEqual(['questions-toast-line', 'question-deck-card']);
+      expect(receipt.props.numberOfLines).toBeUndefined();
+      expect(receipt.props.allowFontScaling).not.toBe(false);
+      expect(StyleSheet.flatten(receipt.props.style)?.backgroundColor).toBeUndefined();
+      expect(StyleSheet.flatten(line.props.style)?.height).toBeUndefined();
+      fireEvent.press(screen.getByTestId('questions-option-2'));
+      expect(checked('questions-option-2')).toBe(true);
+      if (expire) {
+        act(() => { jest.advanceTimersByTime(2199); });
+        expect(screen.getByTestId('questions-toast')).toBeTruthy();
+        act(() => { jest.advanceTimersByTime(1); });
+        expect(screen.queryByTestId('questions-toast')).toBeNull();
+      } else expect(screen.getByTestId('questions-toast')).toBeTruthy();
+      expect(screen.getByTestId('question-deck-card')).toBe(next);
+      await press('questions-typed-send');
+      expect(answered()).toHaveLength(2);
+      expect(screen.queryByTestId('questions-toast')).toBeNull();
+      expect(screen.queryByTestId('question-deck-card')).toBeNull();
+    } finally {
+      act(() => Dimensions.set({ window, screen: display }));
+      jest.useRealTimers();
+    }
+  });
   it('a mixed deck: Send on the answered check sends only the check, never the untouched spend', async () => {
     deckOf([fixtureCard('spend'), fixtureCard('check')]);
     render(<QuestionDeckCard embedded />);

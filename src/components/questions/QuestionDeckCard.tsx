@@ -509,7 +509,12 @@ function DeckContent({ notificationId, exactQuestionId, onClose, item, navigatio
   };
   const outlineSubmit = !(allDone || isLast);
   const voicePageState = voice.pageState(current.key);
-  return (
+  const receipt = toast ? (
+    <View testID="questions-toast-line" pointerEvents="none" style={styles.receiptLine}>
+      <Text testID="questions-toast" accessibilityLiveRegion="polite" style={styles.receiptText}>{toast}</Text>
+    </View>
+  ) : null;
+  const deckView = (
     <Animated.View testID={embedded ? "question-deck-card" : "questions-overlay"} accessibilityViewIsModal={!embedded} style={[styles.root, embedded && styles.card, embedded && { borderColor: `${accent}88` }]}>
       {embedded ? null : <Starfield />}
       <View style={[styles.header, { paddingTop: topPad, borderBottomColor: `${accent}33` }, onLaneDismiss && { borderBottomWidth: 0 }]}>
@@ -547,6 +552,7 @@ function DeckContent({ notificationId, exactQuestionId, onClose, item, navigatio
         )}
         {closeButton}
       </View>
+      {!embedded && receipt}
       <Animated.View style={[styles.bodyWrap, embedded && styles.cardBody, riseStyle]}>
         <KeyboardAvoidingView style={[styles.body, embedded && styles.cardBody]} enabled={!embedded} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <ScrollView
@@ -603,11 +609,6 @@ function DeckContent({ notificationId, exactQuestionId, onClose, item, navigatio
         </KeyboardAvoidingView>
       </Animated.View>
       {legacyBanner}
-      {toast ? (
-        <View pointerEvents="none" style={[styles.toastDock, voice.recording && styles.toastDockVoice]}>
-          <Text testID="questions-toast" style={styles.toast}>{toast}</Text>
-        </View>
-      ) : null}
       <View ref={footerRef} onLayout={measureFooter} style={[styles.footer, { borderTopColor: `${accent}22`, paddingBottom: embedded ? 14 : 26 + insets.bottom }, onLaneDismiss && { borderTopWidth: 0 }]}>
         {voiceBar}
         {typedCard && total === 1 ? null : <DeckDots entries={deck} activeIndex={index} answered={answeredKeys} onChange={(next) => setPageKey(deck[next]?.key ?? null)} />}
@@ -724,6 +725,7 @@ function DeckContent({ notificationId, exactQuestionId, onClose, item, navigatio
       {currentSecret && appState !== 'active' ? <View testID="questions-secret-mask" style={styles.secretMask} /> : null}
     </Animated.View>
   );
+  return embedded ? <>{receipt}{deckView}</> : deckView;
 }
 
 const styles = themedStyles(() => ({
@@ -758,10 +760,9 @@ const styles = themedStyles(() => ({
   legacyActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   legacyDismiss: { width: 26, height: 26, alignItems: 'center', justifyContent: 'center' },
   legacyDismissText: { color: Tokens.palette.dim, fontSize: 20 },
-  toastDock: { position: 'absolute', left: 16, right: 16, bottom: 150, zIndex: 3 },
-  toastDockVoice: { bottom: 196 },
+  receiptLine: { flexShrink: 0, paddingVertical: 6, paddingHorizontal: 16 },
   voiceDock: { paddingHorizontal: 16, paddingBottom: 26, zIndex: 1 },
-  toast: { textAlign: 'center', fontFamily: Fonts.rajdhani.bold, fontSize: 14, color: Tokens.palette.ink, backgroundColor: Tokens.palette.green, borderRadius: 4, paddingVertical: 9, paddingHorizontal: 12, overflow: 'hidden' },
+  receiptText: { textAlign: 'center', fontFamily: Fonts.rajdhani.medium, fontSize: 14, color: Tokens.palette.muted },
   footer: { borderTopWidth: 1, paddingTop: 12, paddingHorizontal: 16, gap: 13, backgroundColor: Tokens.palette.ink, zIndex: 1 },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   navButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, borderWidth: 1, borderRadius: 4, paddingVertical: 12, paddingHorizontal: 14 },
