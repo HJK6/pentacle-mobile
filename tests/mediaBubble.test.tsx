@@ -174,6 +174,7 @@ function projectedDesignRow(
   text: string,
   attachments?: PentacleEvent['attachments'],
   ingress: 'live' | 'history' | 'snapshot' = 'live',
+  registeredThread = false,
 ) {
   const stream = 'fixture:design-chat';
   const time = '2026-11-21T00:00:00.000Z';
@@ -183,7 +184,12 @@ function projectedDesignRow(
   };
   const event: PentacleEvent = {
     stream_id: stream, session_id: stream, host: 'fixture', provider: 'codex', session_name: 'design-chat',
-    timestamp: time, daemon_seq: 7, kind: 'ASSIST', text, raw: { dashboard_link: dashboardLink }, attachments,
+    timestamp: time, daemon_seq: 7, kind: registeredThread ? 'ASSIST_TEXT' : 'ASSIST', text,
+    ...(registeredThread && { message_id: 'publication:thread-post:fixture:design', publish_kind: 'prose' }),
+    raw: { dashboard_link: dashboardLink, ...(registeredThread && {
+      assistant_composite: true, publish_kind: 'prose', dispatch_id: '', thread: { id: 'fixture-thread', title: 'Fixture' },
+      published_by: { stream_id: stream, generation: 'fixture-generation' }, actor_stream_id: stream,
+    }) }, attachments,
   };
   const initial = { ...initialPentacleStreamState, connected: true, sessions: [session] };
   const state = ingress === 'snapshot' ? applyPentacleSnapshotMessage(initial, { events: [event], sessions: [session] })
@@ -193,6 +199,17 @@ function projectedDesignRow(
   if (!item) throw new Error('Expected a durable assistant row');
   return item;
 }
+
+test.each(['live', 'history', 'snapshot'] as const)('registered thread Design publication uses ordinary Chat on %s', ingress => {
+  const open = jest.fn();
+  const link = { dashboard: 'design', target: designTarget, title: 'Fixture prototype', subtitle: 'Delivery board', revision_id: 'a'.repeat(64) };
+  const item = projectedDesignRow(link, '', [{ key: 'b'.repeat(64), mime: 'image/png' }], ingress, true);
+  expect(item.dashboardLink).toEqual(link);
+  render(<TranscriptRow item={item} chrome={chrome} attachments={[twoThumbs[0]]} onOpenDesign={open} />);
+  expect(screen.getByTestId('design-link-image').props.source).toEqual({ uri: twoThumbs[0].uri });
+  fireEvent.press(screen.getByTestId('design-link-preview'));
+  expect(open).toHaveBeenCalledWith(designTarget);
+});
 
 test('a typed assistant preview retains the caption and opens the exact target, including after an image error', () => {
   const item = projectedDesignRow(
