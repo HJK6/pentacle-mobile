@@ -58,18 +58,44 @@ export function threadLaneDecoration(filing: ThreadOverview['filing'], inventory
 }
 
 /** View decoration is supplied by the existing design; no thread or stream ID is displayed as a lane. */
-export function threadOverviewViews(overviews: readonly ThreadOverview[], inventory: LaneInventory, current: boolean, decorate: (thread: ThreadOverview) => ThreadDecoration): ThreadView[] {
-  const ordered = orderThreadsByRecent(overviews);
-  const byId = threadMarks(overviews.map(thread => thread.thread_id));
+export function threadOverviewViews(overviews: readonly ThreadOverview[], inventory: LaneInventory, current: boolean, decorate: (thread: ThreadOverview) => ThreadDecoration, selectableOnly = false): ThreadView[] {
+  const ordered = orderThreadsByRecent(selectableOnly ? overviews.filter(thread => thread.canonical_thread_id === thread.thread_id
+    && thread.merged_into === null && thread.state !== 'unregistered') : overviews);
+  const byId = threadMarks(ordered.map(thread => thread.thread_id));
   return ordered.map((thread, index) => ({
     ...decorate(thread),
     mark: byId.get(thread.thread_id)!,
     id: thread.thread_id,
     title: thread.title,
     lane: threadLaneLabel(thread, inventory, current),
-    preview: '',
-    activity: typeof thread.last_visible_at === 'string' ? thread.last_visible_at : '',
+    laneId: thread.filing?.home_lane,
+    ...threadListStatusFacts(thread),
     activityOrder: ordered.length - index,
     messages: [],
   }));
+}
+
+/** Phone projection of the shared threadListStatusFacts, retaining unknown attention. */
+export function threadListStatusFacts(thread: ThreadOverview) {
+  return {
+    waiting: typeof thread.waiting === 'boolean' ? thread.waiting : null,
+    preview: typeof thread.status_preview === 'string' ? thread.status_preview : '',
+    activity: typeof thread.last_visible_at === 'string' && Number.isFinite(Date.parse(thread.last_visible_at)) ? thread.last_visible_at : '',
+  };
+}
+
+/** Port of shared groupThreadsByLane for projected phone rows. Lane identity is independent of title. */
+export function groupThreadsByLane(threads: readonly ThreadView[]) {
+  const groups = new Map<string, { key: string; title: string; rows: ThreadView[] }>();
+  for (const thread of threads) {
+    const id = thread.laneId;
+    const key = id === undefined ? 'unknown' : id === null ? 'none' : `lane:${id}`;
+    const group = groups.get(key);
+    if (group) group.rows.push(thread);
+    else groups.set(key, { key, title: thread.lane ?? 'No lane', rows: [thread] });
+  }
+  return [...groups.values()].map(group => ({ ...group,
+    waitingCount: group.rows.filter(row => row.waiting === true).length,
+    unknownAttention: group.rows.some(row => row.waiting == null),
+  })).sort((a, b) => a.title.localeCompare(b.title) || a.key.localeCompare(b.key));
 }

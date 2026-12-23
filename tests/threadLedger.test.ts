@@ -50,9 +50,9 @@ test('overview list resolves only current authorized lane titles and keeps missi
   const list = decodeThreadList(wire.list)!;
   const base = list.threads[0];
   const overviews = [
-    { ...base, thread_id: 'a', filing: { home_lane: 'lane-a', color_key: 'gray' } },
-    { ...base, thread_id: 'b', filing: { home_lane: null, color_key: 'gray' } },
-    { ...base, thread_id: 'c', filing: undefined },
+    { ...base, thread_id: 'a', canonical_thread_id: 'a', merged_into: null, filing: { home_lane: 'lane-a', color_key: 'gray' } },
+    { ...base, thread_id: 'b', canonical_thread_id: 'b', merged_into: null, filing: { home_lane: null, color_key: 'gray' } },
+    { ...base, thread_id: 'c', canonical_thread_id: 'c', merged_into: null, filing: undefined },
   ];
   const inventory = { lanes: [{ lane_id: 'lane-a', title: 'Projects' }] };
   const decorate = () => ({ color: '#aaa', lightColor: '#777' });
@@ -79,4 +79,42 @@ test('thread marks stay distinct through collisions and activity reordering', ()
   const marks = threadMarks(ids);
   expect(new Set(marks.values()).size).toBe(ids.length);
   expect(threadMarks([...ids].reverse())).toEqual(marks);
+});
+
+test('overview preserves the row while treating malformed attention and progress as unknown', () => {
+  const row = wire.list.threads[0];
+  const decoded = decodeThreadList({ ...wire.list, threads: [
+    { ...row, waiting: true, status_preview: 'Newest progress' },
+    { ...row, thread_id: 'older', canonical_thread_id: 'older', merged_into: null, waiting: null, status_preview: { text: 'Bad' } },
+    { ...row, thread_id: 'invalid', canonical_thread_id: 'invalid', merged_into: null, waiting: 'true', status_preview: ' ' },
+  ] })!;
+  expect(decoded.threads).toHaveLength(3);
+  const views = threadOverviewViews(decoded.threads, null, false, () => ({color: 'gray', lightColor: 'gray'}));
+  expect(views.find(x => x.id === row.thread_id)).toMatchObject({ waiting: true, preview: 'Newest progress' });
+  expect(views.find(x => x.id === 'older')).toMatchObject({ waiting: null, preview: '' });
+  expect(views.find(x => x.id === 'invalid')).toMatchObject({ waiting: null, preview: '' });
+});
+
+test.each(['default', 'open-attention', 'unknown-attention', 'older-service', 'malformed-client-input'])('projects service fixture %s without losing authorized rows', fixture => {
+  const raw = require(`./fixtures/thread-list/${fixture}.json`);
+  const list = decodeThreadList(raw)!;
+  expect(list.threads).toHaveLength(raw.threads.length);
+  const inventory = { lanes: [{ lane_id: 'wl-a', title: 'Same name' }, { lane_id: 'wl-b', title: 'Same name' }] };
+  const views = threadOverviewViews(list.threads, inventory, true, () => ({ color: 'gray', lightColor: 'gray' }));
+  expect(views).toHaveLength(raw.threads.length);
+  if (fixture === 'unknown-attention') expect(views.every(row => row.waiting === null)).toBe(true);
+  if (fixture === 'older-service' || fixture === 'malformed-client-input') expect(views.every(row => row.preview === '')).toBe(true);
+  if (fixture === 'open-attention') {
+    expect(views.filter(row => row.waiting === true)).toHaveLength(1);
+    expect(views.find(row => row.id.endsWith('a'.repeat(32)))?.preview).toBe(raw.threads[0].status_preview);
+    expect(views.filter(row => row.lane === 'Same name').map(row => row.laneId)).toEqual(expect.arrayContaining(['wl-a', 'wl-b']));
+  }
+});
+
+
+test('selectable browse omits merged identities without changing legacy inventory', () => {
+  const rows = decodeThreadList(wire.list)!.threads;
+  const decorate = () => ({color: 'gray', lightColor: 'gray'});
+  expect(threadOverviewViews(rows, null, false, decorate)).toHaveLength(2);
+  expect(threadOverviewViews(rows, null, false, decorate, true)).toHaveLength(1);
 });

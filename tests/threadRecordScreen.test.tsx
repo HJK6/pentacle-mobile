@@ -5,7 +5,7 @@ import { TOP_INSET } from '../constants/Colors';
 import { disk } from './helpers/threadDisk';
 import { resetStagedAttachments } from '../src/services/composerAttachments';
 import type { OutboxStore } from '../src/services/outboxStore';
-import { decodeThreadShow, type ThreadTimeline, type ThreadTimelineEntry, type ThreadTimelineKey } from '../src/services/threadLedger';
+import { decodeThreadShow, type ThreadOverview, type ThreadTimeline, type ThreadTimelineEntry, type ThreadTimelineKey } from '../src/services/threadLedger';
 import * as stream from '../src/services/pentacleStream';
 let ThreadsScreen: typeof import('../app/(tabs)/threads').default;
 
@@ -2124,7 +2124,7 @@ describe('open_attention browsing', () => {
   const browse = 'thread_ledger.thread.list';
   const detail = 'thread_ledger.thread.show';
   const history = 'thread_ledger.timeline';
-  const filtered = (threads: typeof list.threads = []) => ({ ...wire.list, threads, view: 'open_attention' });
+  const filtered = (threads: typeof list.threads = []) => ({ ...wire.list, threads: threads.map((row: ThreadOverview) => row === wire.list.threads[1] ? { ...row, canonical_thread_id: row.thread_id, merged_into: null } : row), view: 'open_attention' });
   function noWrites() {
     for (const verb of [append, legacy, start, spawn, 'send']) expect(frames(verb)).toHaveLength(0);
   }
@@ -2261,7 +2261,7 @@ describe('open_attention browsing', () => {
 describe('history and destination authorization', () => {
   const detail = 'thread_ledger.thread.show';
   const history = 'thread_ledger.timeline';
-  const filtered = (threads: typeof list.threads = []) => ({ ...wire.list, threads, view: 'open_attention' });
+  const filtered = (threads: typeof list.threads = []) => ({ ...wire.list, threads: threads.map((row: ThreadOverview) => row === wire.list.threads[1] ? { ...row, canonical_thread_id: row.thread_id, merged_into: null } : row), view: 'open_attention' });
 
   test.each(['full', 'filtered'])('a currently authorized historical source can be opened from a %s listing', async mode => {
     const origin = { ...wire.list.threads[1], canonical_thread_id: wire.list.threads[1].thread_id, merged_into: null };

@@ -107,13 +107,13 @@ test('list rows distinguish absent filing from explicit no lane without leaking 
   ];
   const inventory = { lanes: [{ lane_id: 'lane-fixture', title: 'Projects' }] };
   const view = render(<ThreadFixtureBrowser threads={threads} overviews={views} reader={reader} laneInventory={inventory} laneInventoryCurrent />);
-  expect(screen.getByText('PROJECTS')).toBeTruthy();
-  expect(screen.getByText('LANE UNAVAILABLE')).toBeTruthy();
-  expect(screen.queryByText('NO LANE')).toBeNull();
+  expect(screen.getByText('Projects')).toBeTruthy();
+  expect(screen.getByText('Lane unavailable')).toBeTruthy();
+  expect(screen.queryByText('No lane')).toBeNull();
   expect(screen.queryByText('LANE-FIXTURE')).toBeNull();
   view.rerender(<ThreadFixtureBrowser threads={threads} overviews={views} reader={reader} laneInventory={inventory} laneInventoryCurrent={false} />);
-  expect(screen.queryByText('PROJECTS')).toBeNull();
-  expect(screen.getByText('LANE UNAVAILABLE')).toBeTruthy();
+  expect(screen.queryByText('Projects')).toBeNull();
+  expect(screen.getAllByText('Lane unavailable')).toHaveLength(2);
 });
 
 test('refresh rereads the selected thread and clears stale history when show becomes unavailable', async () => {
@@ -566,4 +566,21 @@ test.each(['retired-first', 'replacement-first'])('retired older page cannot own
   expect(screen.queryByLabelText('Loading events')).toBeNull();
   expect(screen.queryByText('Retired wrong older event', { includeHiddenElements: true })).toBeNull();
   expect(within(screen.getByTestId('thread-event-log-scroll')).getByText(older.events.at(-1).text)).toBeTruthy();
+});
+
+test('refresh suppresses stale attention and progress until the new list is current', () => {
+  const reader: FixtureThreadReader = { show: jest.fn(), timeline: jest.fn() };
+  const rows = [{ ...threads[0], preview: 'Current progress', waiting: true }, threads[1]];
+  const overview = [{ ...overviews[0], waiting: true }, overviews[1]];
+  const view = render(<ThreadFixtureBrowser threads={rows} overviews={overview} reader={reader} />);
+  expect(screen.getByText('Current progress')).toBeTruthy();
+  expect(screen.getByText('Needs you · 1')).toBeTruthy();
+  view.rerender(<ThreadFixtureBrowser threads={rows} overviews={overview} reader={reader} listPending />);
+  expect(screen.queryByText('Current progress')).toBeNull();
+  expect(screen.queryByText('Needs you · 1')).toBeNull();
+  expect(screen.getByText('Attention unavailable')).toBeTruthy();
+  view.rerender(<ThreadFixtureBrowser threads={[{ ...rows[0], preview: 'Fresh progress', waiting: false }, rows[1]]} overviews={[{ ...overview[0], waiting: false }, overview[1]]} reader={reader} />);
+  expect(screen.getByText('Fresh progress')).toBeTruthy();
+  expect(screen.queryByText('Current progress')).toBeNull();
+  expect(screen.queryByText('Needs you · 1')).toBeNull();
 });

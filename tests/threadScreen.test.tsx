@@ -1,6 +1,7 @@
 jest.mock('../src/components/threads/ThreadOpeningComposer', () => ({ ThreadOpeningComposer: () => null }));
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import type { ThreadOverview } from '../src/services/threadLedger';
 
 const mockWire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 let mockListeners = new Set<() => void>();
@@ -167,7 +168,7 @@ test('a protected route never resolves the original link under a replacement sco
   render(<ThreadRoute />);
   await screen.findByText('Existing,Prior');
   expect(resolutions()).toHaveLength(1);
-  mockRead.mockResolvedValue({ ...mockWire.list, threads: mockWire.list.threads.slice(1), view: 'open_attention' });
+  mockRead.mockResolvedValue({ ...mockWire.list, threads: mockWire.list.threads.slice(1).map((row: ThreadOverview) => ({ ...row, canonical_thread_id: row.thread_id, merged_into: null })), view: 'open_attention' });
   await act(async () => {
     mockSnapshot = { ...mockSnapshot, scopeGeneration: 2, credentialId: 'second' };
     updateTransport(false, 2);

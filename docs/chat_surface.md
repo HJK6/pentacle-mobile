@@ -322,6 +322,17 @@ cancel and destination change), `voiceDelivery.test.ts` (retention/retry/empty),
 `voiceSendMetadata.test.ts` (actual wire, optimistic caption and retry), and
 `voiceRecording.test.ts` (cap, metering and stop lifecycle).
 
+## Thread list
+
+The full-screen thread list opens on Recent. A row counts as Needs you only
+when the current authorized overview reports `waiting: true`. Unknown attention
+is shown as unavailable; it never creates a zero claim. Recent and Lanes use
+the same selectable rows. Lanes group by stable ID, preserve distinct equal
+titles, and distinguish no lane from unknown filing. Bounded `status_preview`
+is the only progress line. The shared list decoder drops a malformed optional
+fact independently, and pending refresh hides stale preview and attention.
+Back retains the tab, expanded lanes, scroll offset and existing draft.
+
 ## Ordinary thread status and sources
 
 Selected ordinary Threads details open on Thread. Status and Event log share the

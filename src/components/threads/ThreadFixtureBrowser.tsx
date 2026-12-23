@@ -393,6 +393,9 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
     loading: selected?.threadId === thread.id && ((!selected.show && !selected.unavailable) || (!!show?.chat && selected.verifiedOn !== refreshKey)
       || (!!show && !show.chat && !selected.unavailable && localProjectionPending)),
     lane,
+    laneId: overview?.filing?.home_lane,
+    waiting: !listPending && typeof overview?.waiting === 'boolean' ? overview.waiting : null,
+    preview: listPending ? '' : thread.preview,
     lifecycle: verified ? show.state : undefined,
     title: selected?.threadId === thread.id && selected.show ? selected.show.title ?? thread.title : thread.title,
     unavailable: selected?.threadId === thread.id && selected.unavailable,

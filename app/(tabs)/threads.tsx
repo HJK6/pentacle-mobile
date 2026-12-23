@@ -281,8 +281,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
   const choice = savedChoice?.route === 'existing' && !destinations.some(row => row.thread_id === savedChoice.destination_id)
     ? undefined : savedChoice;
   const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, thread =>
-    threadLaneDecoration(filingReads.filing(thread.thread_id, 'list'), inventory, inventoryCurrent, palette.muted)),
-  [overviews, inventory, inventoryCurrent, palette.muted, filingReads, filingVersion]);
+    threadLaneDecoration(filingReads.filing(thread.thread_id, 'list'), inventory, inventoryCurrent, palette.muted), threadList?.filtered),
+  [overviews, inventory, inventoryCurrent, palette.muted, filingReads, filingVersion, threadList?.filtered]);
   const openCreated = (id: string, chat: ThreadLead) => {
     onLeaveLink?.();
     const created = { scope: transport.scopeGeneration, id, chat };

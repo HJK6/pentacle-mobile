@@ -1,6 +1,8 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { ThreadBrowser, type ThreadView } from '../src/components/threads/ThreadBrowser';
+import { getActiveTheme, setActiveTheme } from '../constants/themes';
+import { StyleSheet } from 'react-native';
 
 jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
 jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
@@ -29,14 +31,14 @@ const page = (entries: ReturnType<typeof sourceRow>[], next_key: readonly [strin
   ({ type: 'thread_ledger.timeline.ok' as const, entries, next_key });
 
 const threads: ThreadView[] = [
-  { id: 'thread-a', title: 'Garden notes', lane: 'Projects', mark: 'M2 10c2.5-6 4.5-6 6 0s3.5 6 6 0', color: '#baa0ff', lightColor: '#960ee7', preview: 'Plants are ready.', activity: '10:00', activityOrder: 1, unread: true, messages: [{ id: 'a1', kind: 'input', text: 'How is the garden?' }, { id: 'a2', kind: 'reply', text: 'The plants are ready.' }] },
-  { id: 'thread-b', title: 'Travel notes', lane: null, mark: 'M2 11l3.5-6 3 5 3-5 2.5 4', color: '#fd962c', lightColor: '#753f30', preview: 'Tickets are ready.', activity: '11:00', activityOrder: 2, messages: [{ id: 'b1', kind: 'reply', text: 'The tickets are ready.' }] },
+  { id: 'thread-a', title: 'Garden notes', lane: 'Projects', laneId: 'lane-projects', mark: 'M2 10c2.5-6 4.5-6 6 0s3.5 6 6 0', color: '#baa0ff', lightColor: '#960ee7', preview: 'Plants are ready.', activity: '10:00', activityOrder: 1, unread: true, messages: [{ id: 'a1', kind: 'input', text: 'How is the garden?' }, { id: 'a2', kind: 'reply', text: 'The plants are ready.' }] },
+  { id: 'thread-b', title: 'Travel notes', lane: null, laneId: null, mark: 'M2 11l3.5-6 3 5 3-5 2.5 4', color: '#fd962c', lightColor: '#753f30', preview: 'Tickets are ready.', activity: '11:00', activityOrder: 2, messages: [{ id: 'b1', kind: 'reply', text: 'The tickets are ready.' }] },
 ];
 
 test('opens the selected existing thread and returns to the list', () => {
   render(<ThreadBrowser threads={threads} />);
-  expect(screen.getByText('NO LANE')).toBeTruthy();
-  expect(screen.getByText('PROJECTS')).toBeTruthy();
+  expect(screen.getByText('No lane')).toBeTruthy();
+  expect(screen.getByText('Projects')).toBeTruthy();
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
   expect(screen.getByText('How is the garden?')).toBeTruthy();
   expect(screen.getByText('The plants are ready.')).toBeTruthy();
@@ -50,11 +52,13 @@ test('opens the selected existing thread and returns to the list', () => {
 
 test('switches grouping and stops displaying a thread removed by its caller', () => {
   const view = render(<ThreadBrowser threads={threads} />);
-  fireEvent.press(screen.getByText('RECENT'));
-  expect(screen.queryByText('NO LANE')).toBeNull();
+  fireEvent.press(screen.getByText('Lanes'));
+  expect(screen.queryByLabelText('Open Garden notes')).toBeNull();
+  fireEvent.press(screen.getByTestId('thread-lane-group-lane:lane-projects'));
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
   view.rerender(<ThreadBrowser threads={[threads[1]]} />);
   expect(screen.queryByText('The plants are ready.')).toBeNull();
+  fireEvent.press(screen.getByTestId('thread-lane-group-none'));
   expect(screen.getByLabelText('Open Travel notes')).toBeTruthy();
 });
 
@@ -410,4 +414,44 @@ test('a confirmed local row stays last in chat regardless of an older unresolved
   expect(screen.getByTestId('transcript-list').props.data.map((row: {text: string}) => row.text))
     .toEqual(['Confirmed later send', 'Recent saved reply', 'Older unresolved send']);
   expect(rendered('Confirmed later send').timestamp).toBeUndefined();
+});
+
+test('opens Recent with confirmed attention first and preserves lane expansion and selection', () => {
+  const rows: ThreadView[] = [
+    { ...threads[0], waiting: true, laneId: 'lane-one' },
+    { ...threads[1], waiting: false, lane: 'Projects', laneId: 'lane-two' },
+    { ...threads[0], id: 'thread-c', title: 'Unknown attention', waiting: null, laneId: 'lane-one' },
+  ];
+  render(<ThreadBrowser threads={rows} />);
+  expect(screen.getByRole('button', { name: 'Recent' })).toHaveProp('accessibilityState', { selected: true });
+  expect(screen.getByText('Needs you · 1')).toBeTruthy();
+  expect(screen.getByText('Attention unavailable')).toBeTruthy();
+  fireEvent.press(screen.getByRole('button', { name: 'Lanes' }));
+  fireEvent.press(screen.getByTestId('thread-lane-group-lane:lane-one'));
+  expect(screen.getByLabelText('Open Garden notes')).toBeTruthy();
+  expect(screen.queryByLabelText('Open Travel notes')).toBeNull();
+  fireEvent.scroll(screen.getByTestId('thread-list-scroll'), { nativeEvent: { contentOffset: { x: 0, y: 64 } } });
+  fireEvent.press(screen.getByLabelText('Open Garden notes'));
+  fireEvent.press(screen.getByLabelText('Back to threads'));
+  expect(screen.getByRole('button', { name: 'Lanes' })).toHaveProp('accessibilityState', { selected: true });
+  expect(screen.getByTestId('thread-list-scroll').props.contentOffset).toEqual({ x: 0, y: 64 });
+  expect(screen.getByLabelText('Open Garden notes')).toBeTruthy();
+  expect(screen.queryByLabelText('Open Travel notes')).toBeNull();
+});
+
+
+test.each(['cosmic', 'light'] as const)('the %s list uses theme attention and bounded progress in both tabs', theme => {
+  const prior = getActiveTheme().name;
+  setActiveTheme(theme);
+  const long = 'Progress '.repeat(25);
+  const view = render(<ThreadBrowser threads={[{ ...threads[0], waiting: true, preview: long }, { ...threads[1], waiting: false }]} />);
+  try {
+    expect(StyleSheet.flatten(screen.getByText('Needs you · 1').props.style).color).toBe(getActiveTheme().palette.amber);
+    expect(screen.getByText(long).props.numberOfLines).toBe(1);
+    fireEvent.press(screen.getByRole('button', { name: 'Lanes' }));
+    expect(StyleSheet.flatten(screen.getByText('Needs you · 1').props.style).color).toBe(getActiveTheme().palette.amber);
+    fireEvent.press(screen.getByTestId('thread-lane-group-lane:lane-projects'));
+    expect(screen.getByText('Needs you')).toBeTruthy();
+    expect(screen.getByText(long).props.numberOfLines).toBe(1);
+  } finally { view.unmount(); setActiveTheme(prior); }
 });
