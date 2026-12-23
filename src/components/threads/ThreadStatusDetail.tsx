@@ -1,8 +1,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useActiveTheme } from '../../../constants/themes';
-import type { HostChrome } from '../../../app/pentacle/session/[streamId]';
-import type { OpenThreadQuestion, RetainedReview, ReviewLink } from '../../services/threadStatusContext';
+import { useIsFocused } from '@react-navigation/native';
+import { sameThreadQuestion, type OpenThreadQuestion, type RetainedReview, type ReviewLink } from '../../services/threadStatusContext';
 import { compareTimelineKeys, timelineEntryKey, type ThreadTimelineEntry, type ThreadTimelineKey } from '../../services/threadLedger';
 import { statusSourceKey, type StatusSource } from '../../services/threadStatus';
 import type { ThreadSourceNavigation, SourceNavigator } from './threadSourceNavigation';
@@ -25,11 +25,10 @@ type Props = {
   sourceHeader: React.ReactNode;
   mark: React.ReactNode;
   laneColor: string;
-  chrome: HostChrome;
   conversation: (header: React.ReactNode, navigation: ThreadSourceNavigation | undefined, visible: boolean) => React.ReactNode;
 };
 type Origin = { scope: object; decisions: boolean; place: PanelPlace };
-type SourceDetail = Origin & { mode: 'loading' | 'jumping' | 'unavailable'; question?: boolean };
+type SourceDetail = Origin & { mode: 'loading' | 'jumping' | 'unavailable'; question?: OpenThreadQuestion; row?: ThreadTimelineEntry };
 type ReviewDetail = Origin & { link: ReviewLink; review?: RetainedReview; failed?: boolean };
 
 function Back({ onPress }: { onPress: () => void }) {
@@ -40,7 +39,7 @@ function Back({ onPress }: { onPress: () => void }) {
 
 /** One header and a covering sheet. The conversation never unmounts during a Status visit. */
 export function ThreadStatusDetail({ status, waiting, milestones, context, readSource, titleHeader, sourceHeader,
-  mark, laneColor, statusVisible, conversation }: Props) {
+  mark, laneColor, statusVisible, onStatusVisibleChange, conversation }: Props) {
   const { palette: p } = useActiveTheme();
   const navigator = useRef<SourceNavigator | null>(null);
   const attempt = useRef(0);
@@ -83,7 +82,7 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
     return [...new Map(records.map(record => [record.sequence, record])).values()];
   }, [status.all, status.decisions, status.current]);
   const navigation = useMemo<ThreadSourceNavigation | undefined>(() => status.scope.threadId
-    ? { scope: status.scope, records: sourceRecords, navigator } : undefined, [status.scope, sourceRecords]);
+    ? { scope: status.scope, records: sourceRecords, navigator, exact: source?.row } : undefined, [status.scope, sourceRecords, source?.row]);
 
   const origin = (): Origin => ({ scope: status.scope, decisions, place: position.capture() });
   const begin = () => {
@@ -109,6 +108,23 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
     setReviewDetail(undefined);
   };
 
+  const focused = useIsFocused();
+  const back = () => {
+    if (source) backFromSource();
+    else if (review) closeReview();
+    else onStatusVisibleChange(false);
+  };
+  useEffect(() => {
+    if (!focused || !statusVisible) return;
+    const listener = BackHandler.addEventListener('hardwareBackPress', () => { back(); return true; });
+    return () => listener.remove();
+  }, [focused, statusVisible, back]);
+  useLayoutEffect(() => {
+    // Never leave the jump on another card if this question is retired.
+    const link = source?.question;
+    if (link && source.mode === 'jumping' && !context?.questions.some(item => sameThreadQuestion(item, link))) backFromSource();
+  }, [source, context?.questions]);
+
   const openSource = async (key: StatusSource) => {
     if (!statusVisible) return;
     const isCurrent = begin();
@@ -128,8 +144,8 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
       const row = candidate && candidate.full_text === true && candidate.source_missing === false
         && typeof candidate.text === 'string' && compareTimelineKeys(timelineEntryKey(candidate), anchor) === 0 ? candidate : null;
       const liveAdapter = navigator.current;
-      if (liveAdapter?.jumpSource) {
-        setSourceDetail({ ...from, mode: 'jumping' });
+      if (liveAdapter?.jumpSource && row) {
+        setSourceDetail({ ...from, mode: 'jumping', row });
         if (await liveAdapter.jumpSource(key, row) && isCurrent()) return;
         if (!isCurrent()) return;
         liveAdapter.restore();
@@ -143,19 +159,19 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
     if (!statusVisible || !context) return;
     const isCurrent = begin();
     const from = origin();
-    setSourceDetail({ ...from, mode: 'loading', question: true });
+    setSourceDetail({ ...from, mode: 'loading', question: link });
     try {
       const exact = await context.openQuestion(link);
       if (!isCurrent()) return;
       const adapter = navigator.current;
       if (exact && adapter?.jumpQuestion) {
-        setSourceDetail({ ...from, mode: 'jumping', question: true });
+        setSourceDetail({ ...from, mode: 'jumping', question: link });
         if (await adapter.jumpQuestion(exact) && isCurrent()) return;
         if (!isCurrent()) return;
         adapter.restore();
       }
     } catch { /* No arbitrary nearby card is selected after failure. */ }
-    if (isCurrent()) { navigator.current?.restore(); setSourceDetail({ ...from, mode: 'unavailable', question: true }); }
+    if (isCurrent()) { navigator.current?.restore(); setSourceDetail({ ...from, mode: 'unavailable', question: link }); }
   };
   const openReview = async (link: ReviewLink) => {
     if (!statusVisible || !context) return;
@@ -176,13 +192,13 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
   const sourceOverlay = !!source && !jumping;
   const reviewAvailable = review?.review && context?.reviews.some(link => link.questionId === review.link.questionId
     && link.revisionId === review.link.revisionId && link.projectId === review.link.projectId);
-  return <View style={styles.screen}>
+  return <View style={styles.screen} onAccessibilityEscape={statusVisible ? back : undefined}>
     {source || review ? sourceHeader : titleHeader}
     {jumping && <Back onPress={backFromSource} />}
     <View style={styles.screen}>
       <View style={[styles.screen, covering && styles.hidden]} pointerEvents={covering ? 'none' : 'auto'}
         accessibilityElementsHidden={covering} importantForAccessibility={covering ? 'no-hide-descendants' : 'auto'}>
-        {conversation(null, navigation, !covering)}
+        {conversation(null, navigation, !covering && !source?.row)}
       </View>
       <View style={[StyleSheet.absoluteFill, sheetHidden && styles.hidden]} pointerEvents={sheetHidden ? 'none' : 'auto'}
         accessibilityElementsHidden={sheetHidden} importantForAccessibility={sheetHidden ? 'no-hide-descendants' : 'auto'}>

@@ -162,9 +162,9 @@ test('optional status denial preserves the actual ledger conversation and a retr
   await screen.findByText('history thread-a');
   // Opening with an unsupported daemon still leaves the selected conversation available.
   expect(screen.getByLabelText('Message input').props.value).toBe('Retained draft');
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
   expect(await screen.findByText('Current objective')).toBeTruthy();
-  fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
   expect(screen.getByText('history thread-a')).toBeTruthy();
   expect(screen.getByLabelText('Message input').props.value).toBe('Retained draft');
 });
@@ -178,12 +178,13 @@ test('late status replies from selection or account change never reappear in ano
   const view = render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} refreshKey="account-1" />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
   await screen.findByText('history thread-a');
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
   expect(reader.status).toHaveBeenCalledTimes(1);
+  fireEvent.press(screen.getByLabelText('Back to conversation'));
   fireEvent.press(screen.getByLabelText('Back to threads'));
   fireEvent.press(screen.getByLabelText('Open thread-b'));
   await screen.findByText('history thread-b');
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
   expect(await screen.findByText('New thread objective')).toBeTruthy();
   await act(async () => old.resolve(statusPage('Old private objective')));
   expect(screen.queryByText('Old private objective')).toBeNull();
@@ -203,11 +204,12 @@ test('waiting remains independently visible without the exact notification', asy
   render(<ThreadFixtureBrowser threads={threads} overviews={[{ ...overviews[0], waiting: true }, overviews[1]]} reader={reader} />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
   await screen.findByText('history thread-a');
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
   await waitFor(() => expect(reader.questions).toHaveBeenCalledWith('thread-a'));
   expect(screen.queryByTestId('question-fab')).toBeNull();
   expect(screen.queryByTestId('questions-overlay')).toBeNull();
-  expect(screen.getByText('Needs you')).toBeTruthy();
+  expect(screen.getByTestId('thread-status-attention')).toBeTruthy();
+  expect(screen.queryByText('Needs you')).toBeNull();
   expect(screen.queryByLabelText('Approve fixture')).toBeNull();
 });
 
@@ -222,18 +224,18 @@ test.each([false, true])('refused source rechecks contextual access and withdraw
   render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} drafts={{ 'thread-a': 'Private draft' }} onDraftChange={jest.fn()} sendEnabled />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
   await screen.findByText('history thread-a');
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
   fireEvent.press(await screen.findByLabelText('Objective source'));
   expect(reader.anchor).toHaveBeenCalledTimes(1);
   if (revoke) {
     expect(await screen.findByText('Thread unavailable')).toBeTruthy();
     expect(screen.queryByText('history thread-a')).toBeNull();
     expect(screen.queryByDisplayValue('Private draft')).toBeNull();
-    expect(screen.queryByRole('tab', { name: 'Status' })).toBeNull();
+    expect(screen.queryByTestId('thread-status-chip')).toBeNull();
   } else {
     expect(await screen.findByText('Source unavailable')).toBeTruthy();
     fireEvent.press(screen.getByLabelText('Back to Status'));
-    fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
+    fireEvent.press(screen.getByTestId('thread-status-chip'));
     expect(screen.getByLabelText('Message input').props.value).toBe('Private draft');
   }
   expect(reader.show).toHaveBeenCalledTimes(2);
@@ -248,7 +250,7 @@ test('event log keeps partial coverage and retries independent history even with
   render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
   await screen.findByText('history thread-a');
-  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
   expect(await screen.findByText('Thread activity unavailable')).toBeTruthy();
   expect(screen.getByText('Partial history')).toBeTruthy();
   await act(async () => { fireEvent.press(screen.getByLabelText('Retry thread activity')); await Promise.resolve(); });
@@ -267,18 +269,20 @@ test('authored and exact lifecycle changes appear once, grouped by day and in ap
   }));
   const retained = { type: 'thread_ledger.timeline.ok' as const, entries, next_key: null };
   const reader: FixtureThreadReader = {
-    show: jest.fn(async id => show(id)), timeline: jest.fn(async id => page(id)),
+    show: jest.fn(async id => ({ ...show(id), waiting_for_operator: ['q-one'] })), timeline: jest.fn(async id => page(id)),
     status: jest.fn(async () => statusFixture), milestones: jest.fn(async () => retained),
+    questions: jest.fn(async () => [{ threadId:'thread-a', questionId: 'q-one', notificationId: 'notice-one', title: 'Exact question' }]),
   };
   render(<ThreadFixtureBrowser threads={threads} overviews={[{ ...overviews[0], waiting: true }, overviews[1]]} reader={reader} />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
   await screen.findByText('history thread-a');
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
-  await screen.findByText(statusFixture.current.progress.result);
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
+  await screen.findAllByText(statusFixture.current.progress.result);
+  expect(screen.getByTestId('thread-status-attention')).toBeTruthy();
+  expect(screen.queryByText('Needs you')).toBeNull();
   const body = screen.getByTestId('thread-status-scroll').findAllByType(require('react-native').Text).flatMap(node => typeof node.props.children === 'string' ? [node.props.children] : []).join('\n');
-  const ordered = [statusFixture.current.objective.text, statusFixture.current.progress.result, 'Needs you', 'Success criteria', 'Recent decisions'];
+  const ordered = [statusFixture.current.objective.text, statusFixture.current.progress.result, 'Success criteria', 'Event log'];
   for (let index = 1; index < ordered.length; index += 1) expect(body.indexOf(ordered[index])).toBeGreaterThan(body.indexOf(ordered[index - 1]));
-  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
   expect(await screen.findAllByText(/Thread parked/)).toHaveLength(1);
   expect(screen.getAllByText(/Thread finished/)).toHaveLength(2);
   expect(screen.getAllByText(/Thread reopened/)).toHaveLength(2);
@@ -305,21 +309,19 @@ test('paired review across pages opens exact retained design from the log row an
   render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
   await screen.findByText('history thread-a');
-  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
-  expect(await screen.findByText(/Design approved/)).toBeTruthy();
-  expect(screen.queryByLabelText('View approved design')).toBeNull();
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
+  fireEvent.press(screen.getByLabelText('Decisions'));
+  expect(await screen.findByText(/Design accepted/)).toBeTruthy();
+  expect(screen.queryByLabelText(/^View approved design:/)).toBeNull();
   fireEvent.press(screen.getByLabelText('More thread activity'));
-  await screen.findByLabelText('View approved design');
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
-  await screen.findByLabelText('View approved design');
+  await screen.findByLabelText(/^View approved design:/);
   const date = (value: string) => new Date(value).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric',
     ...(new Date(value).getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) });
   expect(screen.getByText(date(result.happened_at))).toBeTruthy();
   for (const decision of statusFixture.current.decisions) {
     expect(screen.getAllByText(date(decision.saved_at)).length).toBeGreaterThan(0);
   }
-  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
-  fireEvent.press(await screen.findByLabelText('View approved design'));
+  fireEvent.press(await screen.findByLabelText(/^View approved design:/));
   expect(reader.review).toHaveBeenCalledTimes(1);
   expect(reader.review).toHaveBeenCalledWith('thread-a', link, expect.any(Function));
   const image = await screen.findByLabelText('Retained screen', { includeHiddenElements: true });
@@ -327,9 +329,9 @@ test('paired review across pages opens exact retained design from the log row an
   expect(await screen.findByText(retained.title)).toBeTruthy();
   fireEvent(image, 'error', { nativeEvent: {} });
   expect(await screen.findByText('Source unavailable')).toBeTruthy();
-  fireEvent.press(screen.getByLabelText('Back to Event log'));
-  expect(screen.getByText(/Design approved/)).toBeTruthy();
-  expect(screen.queryByLabelText('View approved design')).toBeNull();
+  fireEvent.press(screen.getByLabelText('Back to Status'));
+  expect(screen.getByText(/Design accepted/)).toBeTruthy();
+  expect(screen.queryByLabelText(/^View approved design:/)).toBeNull();
   expect(reader.catalog).toHaveBeenCalledTimes(1);
 });
 
@@ -344,9 +346,9 @@ test('status refusal rechecks selected thread authority and clears visible and h
   render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} drafts={{ 'thread-a': 'Private draft' }} onDraftChange={jest.fn()} sendEnabled />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
   await screen.findByText('history thread-a');
-  await screen.findByText(statusFixture.current.objective.text, { includeHiddenElements: true });
+  await screen.findAllByText(statusFixture.current.objective.text, { includeHiddenElements: true });
   revoked = true;
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
   await screen.findByText('Thread unavailable');
   const hiddenHistory = screen.queryByText('history thread-a', { includeHiddenElements: true });
   const hiddenDraft = screen.queryByDisplayValue('Private draft', { includeHiddenElements: true });
@@ -375,18 +377,18 @@ test('a fresh all-events fold removing a decision source clears the hidden decis
   render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
   await screen.findByText('history thread-a');
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
   await screen.findByText(missing.choice);
-  fireEvent.press(screen.getByLabelText('All decisions'));
+  fireEvent.press(screen.getByLabelText('Decisions'));
   await screen.findByText(missing.choice);
   expect(screen.getByText('Decision ⌄', { includeHiddenElements: true })).toBeTruthy();
   revoked = true;
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
-  await screen.findByText('Message count unknown');
+  fireEvent.press(screen.getByLabelText('All events'));
+  await screen.findByText(/Message count unknown/);
   const hidden = screen.queryAllByText(missing.choice, { includeHiddenElements: true });
   expect(hidden).toHaveLength(0);
   expect(screen.queryByText('Decision ⌄', { includeHiddenElements: true })).toBeNull();
-  fireEvent.press(screen.getByLabelText('All decisions'));
+  fireEvent.press(screen.getByLabelText('Decisions'));
   await waitFor(() => expect(reader.status).toHaveBeenCalledWith('thread-a', true, undefined));
   expect(screen.queryByText(missing.choice, { includeHiddenElements: true })).toBeNull();
 });
@@ -408,11 +410,11 @@ test('design tap actual scope loss unmounts the hidden event log and transcript'
   render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} drafts={{ 'thread-a': 'Private draft' }} onDraftChange={jest.fn()} sendEnabled />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
   await screen.findByText('history thread-a');
-  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
-  fireEvent.press(await screen.findByLabelText('View approved design'));
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
+  fireEvent.press(await screen.findByLabelText(/^View approved design:/));
   await screen.findByText('Thread unavailable');
   expect(screen.queryByText('history thread-a', { includeHiddenElements: true })).toBeNull();
-  expect(screen.queryByText(/Design approved/, { includeHiddenElements: true })).toBeNull();
+  expect(screen.queryByText(/Design accepted/, { includeHiddenElements: true })).toBeNull();
   expect(screen.queryByText(statusFixture.current.objective.text, { includeHiddenElements: true })).toBeNull();
   expect(screen.queryByDisplayValue('Private draft', { includeHiddenElements: true })).toBeNull();
 });
@@ -426,11 +428,11 @@ test('typed status refusal with ordinary authority intact keeps Chat and offers 
   render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} drafts={{ 'thread-a': 'Retained draft' }} onDraftChange={jest.fn()} sendEnabled />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
   await screen.findByText('history thread-a');
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
   await screen.findByText('Status unavailable');
-  expect(screen.getByLabelText('Retry')).toBeTruthy();
+  expect(screen.getByLabelText('Retry status')).toBeTruthy();
   await waitFor(() => expect(reader.show).toHaveBeenCalledTimes(1 + (reader.status as jest.Mock).mock.calls.length));
-  fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
   expect(screen.getByText('history thread-a')).toBeTruthy();
   expect(screen.getByDisplayValue('Retained draft')).toBeTruthy();
 });
@@ -447,7 +449,7 @@ test('milestone refusal during Retry rechecks actual thread authority', async ()
   render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} drafts={{ 'thread-a': 'Private draft' }} onDraftChange={jest.fn()} sendEnabled />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
   await screen.findByText('history thread-a');
-  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
   await screen.findByText('Thread activity unavailable');
   expect(screen.getByLabelText('Retry thread activity')).toBeTruthy();
   revoked = true;
@@ -471,11 +473,11 @@ test('typed milestone refusal with ordinary authority intact preserves Chat and 
   render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} drafts={{ 'thread-a': 'Retained draft' }} onDraftChange={jest.fn()} sendEnabled />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
   await screen.findByText('history thread-a');
-  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
   await screen.findByText('Thread activity unavailable');
   await waitFor(() => expect(reader.show).toHaveBeenCalledTimes(2));
   expect(screen.getByLabelText('Retry thread activity')).toBeTruthy();
-  fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
   expect(screen.getByText('history thread-a')).toBeTruthy();
   expect(screen.getByDisplayValue('Retained draft')).toBeTruthy();
 });
@@ -499,10 +501,10 @@ test.each(['all-first', 'decisions-first'])('rapid filter switch back to All eve
   render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} />);
   await act(async () => fireEvent.press(screen.getByLabelText('Open thread-a')));
   await screen.findByText('history thread-a', {}, { timeout: 10000 });
-  await screen.findByText(statusFixture.current.objective.text, { includeHiddenElements: true }, { timeout: 10000 });
-  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
+  await screen.findAllByText(statusFixture.current.objective.text, { includeHiddenElements: true }, { timeout: 10000 });
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
   await waitFor(() => expect(status).toHaveBeenCalledTimes(2));
-  fireEvent.press(screen.getByLabelText('Decisions only'));
+  fireEvent.press(screen.getByLabelText('Decisions'));
   await waitFor(() => expect(status).toHaveBeenCalledTimes(3));
   fireEvent.press(screen.getByLabelText('All events'));
   if (order === 'all-first') {
@@ -516,9 +518,9 @@ test.each(['all-first', 'decisions-first'])('rapid filter switch back to All eve
     objective: { ...statusFixture.current.objective, text: 'Retired old fold' } } };
   await act(async () => retiredAll.resolve(staleFold));
   expect(screen.queryByText('Retired old fold', { includeHiddenElements: true })).toBeNull();
-  expect(screen.getByLabelText('Decisions only')).toBeTruthy();
+  expect(screen.getByLabelText('Decisions')).toBeTruthy();
   expect(screen.queryByLabelText('Loading events')).toBeNull();
-  expect(within(screen.getByTestId('thread-event-log-scroll')).getByText(statusFixture.events[0].result)).toBeTruthy();
+  expect(within(screen.getByTestId('thread-status-scroll')).getAllByText(statusFixture.events[0].result).length).toBeGreaterThan(0);
   expect(screen.getByLabelText('More status events')).toBeTruthy();
   expect(status).toHaveBeenCalledTimes(4);
 });
@@ -543,12 +545,12 @@ test.each(['retired-first', 'replacement-first'])('retired older page cannot own
   render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} />);
   await act(async () => fireEvent.press(screen.getByLabelText('Open thread-a')));
   await screen.findByText('history thread-a');
-  await screen.findByText(statusFixture.current.objective.text, { includeHiddenElements: true });
-  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
+  await screen.findAllByText(statusFixture.current.objective.text, { includeHiddenElements: true });
+  fireEvent.press(screen.getByTestId('thread-status-chip'));
   await waitFor(() => expect(status).toHaveBeenCalledTimes(2));
   fireEvent.press(screen.getByLabelText('More status events'));
   await waitFor(() => expect(olderReads).toBe(1));
-  fireEvent.press(screen.getByLabelText('Decisions only'));
+  fireEvent.press(screen.getByLabelText('Decisions'));
   await waitFor(() => expect(status).toHaveBeenCalledTimes(4));
   fireEvent.press(screen.getByLabelText('All events'));
   await waitFor(() => expect(status).toHaveBeenCalledTimes(5));
@@ -567,7 +569,7 @@ test.each(['retired-first', 'replacement-first'])('retired older page cannot own
   }
   expect(screen.queryByLabelText('Loading events')).toBeNull();
   expect(screen.queryByText('Retired wrong older event', { includeHiddenElements: true })).toBeNull();
-  expect(within(screen.getByTestId('thread-event-log-scroll')).getByText(older.events.at(-1).text)).toBeTruthy();
+  expect(within(screen.getByTestId(`thread-status-source-${older.events.at(-1).sequence}`)).getByText(older.events.at(-1).text)).toBeTruthy();
 });
 
 test('ordinary pending refresh retains projected attention and progress until new list facts arrive', () => {

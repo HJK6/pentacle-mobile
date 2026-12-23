@@ -330,7 +330,7 @@ const deferredRead = () => {
 };
 const poll = async () => { await act(async () => { jest.advanceTimersByTime(15_000); }); };
 
-function laneJourney(route: 'registered' | 'ledger', linked = false) {
+function laneJourney(route: 'registered' | 'ledger', linked = false, waiting = false) {
   const lead = { stream_id: STREAM_ID, generation: 'g1' };
   mockState.sessions = [{ ...session(), session_generation: lead.generation, bootstrap_state: 'ready' }];
   mockState.workLanes = inventory as unknown as PentacleStreamState['workLanes'];
@@ -341,24 +341,26 @@ function laneJourney(route: 'registered' | 'ledger', linked = false) {
   const row = mockWire.list.threads[0];
   const show = { ...mockWire.show, ...(route === 'registered' ? { chat: lead, lead, lead_qualifies: true } : {}) };
   const reply = {
-    list: { ...mockWire.list, view: 'open_attention', threads: linked ? [] : [{ ...row, filing: filed(1) }] },
+    list: { ...mockWire.list, view: 'open_attention', threads: linked ? [] : [{ ...row, waiting, filing: filed(1) }] },
     show: { ...show, filing: filed(1) },
     status: require('./fixtures/thread-status/status-empty.json') as Record<string, unknown>,
   };
   let nextList: Promise<unknown> | undefined;
   let nextShow: Promise<unknown> | undefined;
-  mockRead.mockImplementation((request: {type: string; anchor_key?: readonly string[]}, requestId: string) => {
+  mockRead.mockImplementation((request: {type: string; anchor_key?: readonly string[]; decisions?: boolean}, requestId: string) => {
     if (request.type === 'thread_ledger.thread.list') {
       const pending = nextList; nextList = undefined; return pending ?? Promise.resolve(reply.list);
     }
     if (request.type === 'thread_ledger.thread.show') {
       const pending = nextShow; nextShow = undefined; return pending ?? Promise.resolve(reply.show);
     }
-    if (request.type === 'thread_ledger.thread.status') return Promise.resolve({ ...reply.status, thread_id: threadId, request_id: requestId });
+    if (request.type === 'thread_ledger.thread.status') return Promise.resolve({
+      ...reply.status, ...(request.decisions && { events: [], next_before: null }), thread_id: threadId, request_id: requestId,
+    });
     if (request.type === 'thread_ledger.timeline') {
       if (request.anchor_key) {
         const row = mockWire.timeline.entries.find((entry: ThreadTimelineEntry) => entry.subject_id === request.anchor_key?.[1]);
-        return Promise.resolve({ ...mockWire.timeline, entries: row ? [row] : [], next_key: row ? request.anchor_key : null });
+        return Promise.resolve({ ...mockWire.timeline, request_id: requestId, thread_id: threadId, entries: row ? [row] : [], next_key: row ? request.anchor_key : null });
       }
       return Promise.resolve(mockWire.timeline);
     }
@@ -384,6 +386,42 @@ function laneJourney(route: 'registered' | 'ledger', linked = false) {
     holdShow: () => { const d = deferredRead(); nextShow = d.promise; return d; } };
 }
 
+function statusButton(expanded: boolean) {
+  const chip = screen.getByTestId('thread-status-chip');
+  expect(chip.props.accessibilityLabel).toBe('Status');
+  expect(chip.props.accessibilityState.expanded).toBe(expanded);
+  return chip;
+}
+
+test.each(['registered', 'ledger'] as const)('%s waiting without an authorized question lights only the Status dot and Back restores Chat', async route => {
+  const journey = laneJourney(route, false, true);
+  await journey.open();
+  const chip = statusButton(false);
+  expect(within(chip).getByTestId('thread-status-attention')).toBeTruthy();
+  expect(chip.props.accessibilityValue.text).toBe('Progress unknown, needs you');
+  const input = screen.getByTestId('composer-input');
+  const list = screen.getByTestId('transcript-list');
+  fireEvent.changeText(input, 'Waiting for an exact question');
+  mockKeyboardDismiss.mockClear();
+  fireEvent.press(chip);
+  await act(async () => { await Promise.resolve(); });
+  expect(mockKeyboardDismiss).toHaveBeenCalled();
+  expect(statusButton(true)).toBe(chip);
+  expect(screen.queryAllByRole('tab')).toHaveLength(0);
+  expect(screen.queryByTestId('composer-input')).toBeNull();
+  expect(screen.queryByTestId('transcript-list')).toBeNull();
+  expect(screen.getByText('No status yet')).toBeTruthy();
+  expect(screen.queryByText('Needs you')).toBeNull();
+  expect(screen.queryByLabelText(/^Open question:/)).toBeNull();
+  fireEvent.press(screen.getByLabelText('Back to conversation'));
+  expect(statusButton(false)).toBe(chip);
+  expect(screen.getByTestId('transcript-list')).toBe(list);
+  expect(screen.getByTestId('composer-input')).toBe(input);
+  expect(input.props.value).toBe('Waiting for an exact question');
+  expect(mockActions.sendTurn).not.toHaveBeenCalled();
+  expect(mockActions.sendMessage).not.toHaveBeenCalled();
+});
+
 test.each([false, true])('covered registered thread releases its chat voice surface and restores its mounted composer (linked %s)', async linked => {
   const journey = laneJourney('registered', linked);
   const wire = require('./fixtures/thread-status/status-current.json');
@@ -392,26 +430,46 @@ test.each([false, true])('covered registered thread releases its chat voice surf
     source: { happened_at: row.happened_at, subject_id: row.subject_id, subject_kind: row.subject_kind, subject_stream: row.subject_stream } } } };
   await journey.open();
   const composer = screen.getByTestId('composer-input');
+  const transcript = screen.getByTestId('transcript-list');
+  expect(screen.queryByTestId('thread-status-attention')).toBeNull();
   fireEvent.changeText(composer, 'Draft remains mounted');
+  const scrollToOffset = jest.spyOn(screen.UNSAFE_getByType(FlatList).instance, 'scrollToOffset');
+  fireEvent.scroll(transcript, { nativeEvent: {
+    contentOffset: { x: 0, y: 312 }, layoutMeasurement: { height: 360, width: 360 }, contentSize: { height: 1440, width: 360 },
+  } });
   const activeChat = () => voicePresentationSnapshot().surface?.chat === true;
   expect(activeChat()).toBe(true);
-  fireEvent.press(screen.getByRole('tab', {name: 'Status'}));
+  fireEvent.press(statusButton(false));
   await act(async () => { await Promise.resolve(); });
   expect(activeChat()).toBe(false);
   expect(screen.queryByTestId('composer-input')).toBeNull();
-  fireEvent.press(screen.getByRole('tab', {name: 'Event log'}));
-  expect(activeChat()).toBe(false);
-  fireEvent.press(screen.getByRole('tab', {name: 'Status'}));
+  const position = screen.getByTestId('thread-status-scroll');
+  fireEvent.press(screen.getByLabelText('Decisions'));
   await act(async () => { await Promise.resolve(); });
+  expect(activeChat()).toBe(false);
+  expect(screen.getByLabelText('Decisions').props.accessibilityState.selected).toBe(true);
+  scrollToOffset.mockClear();
   fireEvent.press(await screen.findByLabelText('Objective source'));
-  expect(await screen.findByTestId('thread-status-source-reader')).toBeTruthy();
+  expect(await screen.findByText(row.text)).toBeTruthy();
+  expect(screen.getByTestId('thread-status-source-reader')).toBeTruthy();
+  expect(screen.getByTestId('transcript-list')).toBe(transcript);
+  expect(screen.queryByTestId('composer-input')).toBeNull();
   expect(activeChat()).toBe(false);
+  await act(async () => { jest.advanceTimersByTime(50); });
+  expect(scrollToOffset).toHaveBeenCalledWith({ offset: 0, animated: false });
+  scrollToOffset.mockClear();
   fireEvent.press(screen.getByLabelText('Back to Status'));
+  await act(async () => { jest.advanceTimersByTime(50); });
+  expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 312, animated: false });
   expect(activeChat()).toBe(false);
-  fireEvent.press(screen.getByRole('tab', {name: 'Thread'}));
+  expect(screen.getByTestId('thread-status-scroll')).toBe(position);
+  expect(screen.getByLabelText('Decisions').props.accessibilityState.selected).toBe(true);
+  fireEvent.press(statusButton(true));
   expect(activeChat()).toBe(true);
   expect(screen.getByTestId('composer-input')).toBe(composer);
   expect(composer.props.value).toBe('Draft remains mounted');
+  expect(screen.getByTestId('transcript-list')).toBe(transcript);
+  expect(mockActions.sendTurn).not.toHaveBeenCalled();
 });
 
 test.each(['registered', 'ledger'] as const)('all pinned lane hues color the %s header mark on a standard background, including a link omitted from attention', async route => {
@@ -641,16 +699,18 @@ test.each(['direct_message', 'direct_reply'] as const)('registered thread jumps 
   expect(row).toBeTruthy();
   const sourceProbe = list.props.viewabilityConfigCallbackPairs[1].onViewableItemsChanged;
   act(() => sourceProbe({ viewableItems: [{ item: row, index: list.props.data.indexOf(row), isViewable: true, key: row.id }], changed: [] }));
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  fireEvent.press(statusButton(false));
   await act(async () => { await Promise.resolve(); });
   expect(screen.getByText(objective.text)).toBeTruthy();
   fireEvent.press(screen.getByLabelText('Objective source'));
   await act(async () => { jest.advanceTimersByTime(50); });
   expect(screen.getByTestId('thread-status-source-highlight')).toBeTruthy();
+  expect(screen.UNSAFE_getByType(FlatList)).toBe(list);
+  expect(screen.queryByTestId('thread-status-source-reader')).toBeNull();
   expect(mockRead.mock.calls.filter(([request]) => request.anchor_key)).toHaveLength(0);
   fireEvent.press(screen.getByLabelText('Back to Status'));
   expect(screen.getByText(objective.text)).toBeTruthy();
-  fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
+  fireEvent.press(statusButton(true));
   expect(screen.getByTestId('composer-input')).toBe(composer);
 });
 
@@ -670,7 +730,7 @@ test('registered generic message ID cannot certify a source and never pages nati
   await journey.open();
   const requestHistory = require('../src/services/pentacleStream').requestStreamEvents as jest.Mock;
   const before = requestHistory.mock.calls.length;
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  fireEvent.press(statusButton(false));
   await act(async () => { await Promise.resolve(); });
   fireEvent.press(screen.getByLabelText('Objective source'));
   await act(async () => { await Promise.resolve(); });

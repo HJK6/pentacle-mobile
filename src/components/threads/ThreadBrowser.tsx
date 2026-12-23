@@ -3,7 +3,7 @@ import type { DashboardLink, ThreadMedia } from 'pentacle-chat-core';
 import type { RecordSend, ThreadMediaDraft } from '../../services/threadSendProtocol';
 import React, { useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import Svg, { Path } from 'react-native-svg';
+import Svg, { Circle, Path } from 'react-native-svg';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
 import { createThreadListPosition, groupThreadsByLane, type ThreadListPosition } from '../../services/threadViewModels';
@@ -13,7 +13,7 @@ import { hostChrome } from '../../../app/pentacle/session/[streamId]';
 import { usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
 import Starfield from '../Starfield';
 import { useTabInsets } from '../TabScreen';
-import { Chat } from '../chat/Chat';
+import { Chat, ThreadQuestions, useChatQuestions } from '../chat/Chat';
 import type { ThreadTimeline, ThreadLead, ThreadTimelineKey, ThreadTimelineEntry } from '../../services/threadLedger';
 import { ThreadStatusDetail } from './ThreadStatusDetail';
 import type { ThreadStatusContext } from './useThreadStatusContext';
@@ -87,11 +87,17 @@ export function ThreadBrowser({ newThread, threads, listPosition, selectedThread
   const color = (thread: ThreadView) => scheme === 'light' ? thread.lightColor : thread.color;
   const mark = (thread: ThreadView) => <View testID="thread-mark" style={[styles.mark, { backgroundColor: color(thread) }]}><ThreadMark path={thread.mark} color={p.onAccent} /></View>;
 
-  const titleHeader = selected && <View style={[styles.header, { borderBottomColor: p.line }]}>
-      <Pressable testID="thread-detail-back" accessibilityRole="button" accessibilityLabel="Back to threads" onPress={() => select(null)} style={[styles.back, { borderColor: p.lineStrong }]}><Text style={[styles.backText, { color: p.dim }]}>‹</Text></Pressable>
+  const [statusScope, setStatusScope] = useState<object | null>(null);
+  const open = !!status && statusScope === status.scope;
+  const { questions, threadDeck } = useChatQuestions(statusContext?.questions);
+  const header = (chip: boolean) => selected && <View style={[styles.header, { borderBottomColor: p.line }]}>
+      <Pressable testID="thread-detail-back" accessibilityRole="button" accessibilityLabel={open ? 'Back to conversation' : 'Back to threads'} onPress={() => open ? setStatusScope(null) : select(null)} style={[styles.back, { borderColor: p.lineStrong }]}><Text style={[styles.backText, { color: p.dim }]}>‹</Text></Pressable>
       {mark(selected)}
-      <View style={styles.headerTitle}><Text style={[styles.title, { color: p.text }]}>{selected.title}</Text><Text style={[styles.meta, { color: p.muted }]}>{(selected.lane || 'No lane').toUpperCase()}</Text>{selected.lifecycle && <Text style={[styles.meta, { color: p.muted }]}>{selected.lifecycle.toUpperCase()}</Text>}</View>
+      <View style={styles.headerTitle}><Text numberOfLines={1} style={[styles.title, { color: p.text }]}>{selected.title}</Text><Text style={[styles.meta, { color: p.muted }]}>{(selected.lane || 'No lane').toUpperCase()}</Text>{selected.lifecycle && <Text style={[styles.meta, { color: p.muted }]}>{selected.lifecycle.toUpperCase()}</Text>}</View>
+      {chip && status && <StatusChip status={status} attention={!!waiting || !!statusContext?.questions.length} open={open}
+        toggle={() => setStatusScope(open ? null : status.scope)} />}
     </View>;
+  const titleHeader = header(!!status && !selected?.hideContent && !selected?.loading);
   if (selected?.loading) return <View style={styles.screen}>{titleHeader}<ActivityIndicator accessibilityLabel="Opening thread" /></View>;
   if (selected) {
     const chrome = { ...hostChrome(session?.host || '', session?.session_kind), title: selected.title };
@@ -113,9 +119,13 @@ export function ThreadBrowser({ newThread, threads, listPosition, selectedThread
             onSend: onSend ? (...args) => onSend(selected.id, ...args) : undefined,
           }} extras={{chrome}} />}
       </View>;
-    return status && !selected.hideContent ? <ThreadStatusDetail key={selected.id} status={status} waiting={waiting} milestones={milestones}
-      context={statusContext} readSource={readSource} titleHeader={titleHeader} chrome={chrome}
-      conversation={conversation} /> : conversation(titleHeader);
+    return status && !selected.hideContent ? <ThreadQuestions.Provider key={selected.id} value={threadDeck}>
+      <ThreadStatusDetail status={status} waiting={waiting} milestones={milestones}
+      context={statusContext && { ...statusContext, questions }} readSource={readSource} titleHeader={titleHeader}
+      sourceHeader={header(false)} mark={<ThreadMark path={selected.mark} color={color(selected)} />} laneColor={color(selected)}
+      statusVisible={open} onStatusVisibleChange={shown => setStatusScope(shown ? status.scope : null)}
+      conversation={conversation} />
+    </ThreadQuestions.Provider> : conversation(titleHeader);
   }
 
   const renderRow = (thread: ThreadView, recent: boolean) => <Pressable key={thread.id} testID={`thread-list-row-${thread.id}`} accessibilityRole="button" accessibilityLabel={`Open ${thread.title}`} onPress={() => select(thread.id)} style={[styles.row, { borderBottomColor: p.rowLine }]}>
@@ -157,6 +167,39 @@ export function ThreadBrowser({ newThread, threads, listPosition, selectedThread
   </View>;
 }
 
+function StatusChip({ status, attention, open, toggle }: {
+  status: ThreadStatusController; attention: boolean; open: boolean; toggle: () => void;
+}) {
+  const { palette: p, name } = useActiveTheme();
+  const checks = status.current?.current.checks ?? [];
+  const met = checks.filter(item => item.state === 'met').length;
+  const progress = checks.length ? met / checks.length : 0;
+  const value = checks.length ? met + ' of ' + checks.length + ' criteria met' : 'Progress unknown';
+  const accent = open ? p.green : p.dim;
+  return <Pressable accessibilityRole="button" accessibilityLabel="Status" testID="thread-status-chip"
+    accessibilityState={{ expanded: open }} accessibilityValue={{ text: value + (attention ? ', needs you' : '') }}
+    onPress={toggle} style={styles.chipTarget}>
+    {({ pressed }) => <View style={[styles.chip, name === 'cosmic' ? styles.cut : styles.round,
+      { backgroundColor: p.greenWash, borderColor: open || pressed ? p.green : 'transparent' }]}>
+      <View>
+        <Svg width={20} height={20} viewBox="0 0 20 20" fill="none">
+          <Circle cx={10} cy={10} r={7} stroke={p.lineStrong} strokeWidth={2} />
+          {!!progress && <Circle cx={10} cy={10} r={7} stroke={p.green} strokeWidth={2}
+            strokeDasharray={[44 * progress, 44]} transform="rotate(-90 10 10)" />}
+        </Svg>
+        {attention && <View testID="thread-status-attention" style={[styles.attention, { backgroundColor: p.amber, borderColor: p.ink }]} />}
+      </View>
+      <Text style={[styles.chipText, { color: accent }]}>Status</Text>
+      {open && <Svg width={12} height={12} viewBox="0 0 12 12"><Path d="M2 2L10 10M2 10L10 2" stroke={accent} strokeWidth={1.6} strokeLinecap="round" /></Svg>}
+    </View>}
+  </Pressable>;
+}
+
 const styles = StyleSheet.create({
   screen: { flex: 1 }, header: { minHeight: 64, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: StyleSheet.hairlineWidth }, heading: { fontFamily: Fonts.rajdhani.bold, fontSize: 21, flex: 1 }, headerTitle: { flex: 1 }, title: { fontFamily: Fonts.rajdhani.bold, fontSize: 17 }, meta: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 9, letterSpacing: 0.3 }, toggle: { flexDirection: 'row', borderWidth: 1, borderRadius: 3 }, toggleButton: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 10 }, toggleText: { fontFamily: Fonts.rajdhani.bold, fontSize: 17 }, list: { paddingHorizontal: 14, paddingBottom: 24 }, group: { fontFamily: Fonts.rajdhani.bold, fontSize: 17, marginTop: 18, marginBottom: 4 }, row: { flexDirection: 'row', alignItems: 'center', minHeight: 68, gap: 11, borderBottomWidth: StyleSheet.hairlineWidth }, mark: { width: 36, height: 36, justifyContent: 'center', alignItems: 'center', borderTopLeftRadius: 6, borderBottomRightRadius: 6 }, rowText: { flex: 1, minWidth: 0, gap: 2 }, listHeader: { paddingHorizontal: 14, gap: 12, paddingBottom: 8 }, listHeading: { minHeight: 48, flexDirection: 'row', alignItems: 'center' }, laneHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 60, borderBottomWidth: StyleSheet.hairlineWidth }, preview: { fontFamily: Fonts.rajdhani.medium, fontSize: 14, lineHeight: 17 }, rowEnd: { alignSelf: 'stretch', alignItems: 'flex-end', justifyContent: 'center', gap: 9 }, dot: { width: 7, height: 7, borderRadius: 4 }, back: { width: 40, height: 40, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' }, backText: { fontSize: 28, lineHeight: 30 },
+  chipTarget: { minHeight: 44, justifyContent: 'center' },
+  chip: { minHeight: 36, borderWidth: 1, flexDirection: 'row', gap: 7, paddingHorizontal: 10, alignItems: 'center' },
+  chipText: { fontFamily: Fonts.rajdhani.bold, fontSize: 15 },
+  cut: { borderTopLeftRadius: 6, borderBottomRightRadius: 6 }, round: { borderRadius: 12 },
+  attention: { position: 'absolute', top: -2, right: -2, width: 10, height: 10, borderRadius: 5, borderWidth: 1.5 },
 });

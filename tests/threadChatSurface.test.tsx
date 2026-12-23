@@ -48,12 +48,19 @@ async function open(reply?: string, input?: object, replyFields?: object) {
   await screen.findByText('Load earlier messages');
 }
 
-test('selected thread exposes the status tabs with conversation mounted', async () => {
+function statusChip(expanded: boolean) {
+  const chip = screen.getByRole('button', { name: 'Status' });
+  expect(chip.props.testID).toBe('thread-status-chip');
+  expect(chip.props.accessibilityState.expanded).toBe(expanded);
+  return chip;
+}
+
+test('selected thread opens directly to Chat with one collapsed Status button', async () => {
   await open();
   expect(screen.getByTestId('transcript-list')).toBeTruthy();
-  expect(screen.getByRole('tab', { name: 'Thread' })).toBeTruthy();
-  expect(screen.getByRole('tab', { name: 'Status' })).toBeTruthy();
-  expect(screen.getByRole('tab', { name: 'Event log' })).toBeTruthy();
+  statusChip(false);
+  expect(screen.queryAllByRole('tab')).toHaveLength(0);
+  expect(screen.queryByTestId('thread-status-sheet')).toBeNull();
 });
 
 test('Threads uses the chat transcript list, content spacing and keyboard interaction', async () => {
@@ -347,7 +354,7 @@ test('authorized cyan filing colors list and header marks while the transcript u
     expect(StyleSheet.flatten(screen.getByTestId('thread-mark').props.style).backgroundColor).toBe('#55cfe7');
   } finally {
     mockLaneInventory = null;
-    setActiveTheme(priorTheme);
+    act(() => { setActiveTheme(priorTheme); });
   }
 });
 
@@ -361,7 +368,11 @@ const timelineType = 'thread_ledger.timeline';
 const responseFor = (requestId: string, value: any) => ({ ...value, request_id: requestId, thread_id: mockData.show.thread_id });
 const sourceOf = (entry: any) => ({ happened_at: entry.happened_at, subject_id: entry.subject_id, subject_kind: entry.subject_kind, subject_stream: entry.subject_stream });
 
+afterEach(() => { jest.useRealTimers(); });
+
 async function openStatus(initial = statusWire, anchor?: (request: any, requestId: string) => unknown) {
+  // Advance list layout and the exact-source positioning deadline inside act.
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
   const entries = mockData.timeline.entries.slice(0, 2);
   const last = entries[1];
   const page = { ...mockData.timeline, entries, next_key: [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream] };
@@ -380,47 +391,66 @@ async function openStatus(initial = statusWire, anchor?: (request: any, requestI
   await act(async () => { await Promise.resolve(); });
 }
 
-test('status renders the frozen hierarchy and independent event and decision pagination', async () => {
+test('one Status sheet retains the summary while its log pages and filters decisions', async () => {
   await openStatus();
-  expect(screen.getByRole('tab', { name: 'Thread' }).props.accessibilityState.selected).toBe(true);
   const composer = screen.getByTestId('composer-input');
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  const transcript = screen.getByTestId('transcript-list');
+  const chip = statusChip(false);
+  expect(chip.props.accessibilityValue.text).toBe('2 of 2 criteria met');
+  fireEvent.press(chip);
   expect(await screen.findByText(statusWire.current.objective.text)).toBeTruthy();
-  expect(screen.getByText(statusWire.current.progress.result)).toBeTruthy();
+  expect(statusChip(true)).toBe(chip);
+  expect(screen.queryByTestId('composer-input')).toBeNull();
+  expect(screen.queryByTestId('transcript-list')).toBeNull();
+  const scroll = screen.getByTestId('thread-status-scroll');
+  expect(screen.getByLabelText('2 of 2 success criteria met')).toBeTruthy();
+  expect(screen.getByText('Next ' + statusWire.current.progress.next)).toBeTruthy();
   expect(screen.getByText(/2 messages from you/)).toBeTruthy();
   expect(screen.queryByText(/May be behind/)).toBeNull();
-  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
-  expect(await screen.findByText('Partial history')).toBeTruthy();
-  // The compact All events view still offers an expandable decision reason.
+  expect(screen.getByRole('header', { name: 'Event log' })).toBeTruthy();
+  expect(screen.queryByText(/^(Recent decisions|Accepted design|Needs you)$/i)).toBeNull();
+  expect(screen.getByLabelText('All events').props.accessibilityState.selected).toBe(true);
+  expect(screen.getByText('Partial history')).toBeTruthy();
   const decision = statusWire.events.find((entry: any) => entry.kind === 'decision');
   expect(screen.queryByText(decision.reason)).toBeNull();
-  fireEvent.press(screen.getByTestId('thread-status-reason-' + decision.sequence));
+  const toggle = screen.getByTestId('thread-status-reason-' + decision.sequence);
+  fireEvent.press(toggle);
+  expect(toggle.props.accessibilityState.expanded).toBe(true);
   expect(screen.getByText(decision.reason)).toBeTruthy();
+  expect(screen.getByLabelText('Show in thread: ' + decision.choice)).toBeTruthy();
   fireEvent.press(screen.getByLabelText('More status events'));
-  expect(await screen.findByText(olderStatusWire.events.at(-1).text)).toBeTruthy();
+  const older = olderStatusWire.events.at(-1);
+  expect(await screen.findByLabelText('Source: ' + older.text)).toBeTruthy();
   expect(mockRead.mock.calls.filter(([request]) => request.type === statusType && request.before).map(([request]) => request.before)).toEqual([6]);
-  fireEvent.press(screen.getByLabelText('Decisions only'));
-  expect(await screen.findAllByText(/Superseded/)).toHaveLength(2);
-  expect(screen.queryByText(statusWire.current.progress.result)).toBeNull();
-  expect(screen.queryByLabelText('Show reason')).toBeNull();
-  expect(screen.getByText(decisionsStatusWire.events[0].reason)).toBeTruthy();
-  expect(mockRead.mock.calls.filter(([request]) => request.type === statusType && request.decisions === true).length).toBe(1);
-  fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
+  fireEvent.press(screen.getByLabelText('Decisions'));
+  const prior = decisionsStatusWire.events.at(-1);
+  expect(StyleSheet.flatten((await screen.findByText(prior.choice)).props.style).textDecorationLine).toBe('line-through');
+  expect(screen.getAllByText('Superseded')).toHaveLength(2);
+  expect(screen.getByLabelText('Decisions').props.accessibilityState.selected).toBe(true);
+  expect(screen.queryByLabelText('Source: ' + older.text)).toBeNull();
+  expect(screen.getByText(statusWire.current.progress.result)).toBeTruthy();
+  expect(screen.getByTestId('thread-status-scroll')).toBe(scroll);
+  expect(mockRead.mock.calls.filter(([request]) => request.type === statusType && request.decisions === true)).toHaveLength(1);
+  fireEvent.press(statusChip(true));
+  expect(statusChip(false)).toBe(chip);
   expect(screen.getByTestId('composer-input')).toBe(composer);
+  expect(screen.getByTestId('transcript-list')).toBe(transcript);
   expect(mockRead.mock.calls.filter(([request]) => request.type === timelineType && request.include_milestones === true)).toHaveLength(1);
 });
 
 test.each([
   [emptyStatusWire, 'No status yet'],
-  [unknownStatusWire, 'Message count unknown'],
+  [unknownStatusWire, /Message count unknown/],
+  [{ ...statusWire, freshness: { ...statusWire.freshness, operator_messages_since_save: 0 } }, /0 messages from you since this update/],
   [{ ...statusWire, freshness: { ...statusWire.freshness, operator_messages_since_save: 3 } }, /May be behind/],
-])('status distinguishes empty, unknown and stale readings', async (value, expected) => {
+])('status distinguishes empty, unknown, zero and stale readings', async (value, expected) => {
   await openStatus(value);
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  fireEvent.press(statusChip(false));
   expect(await screen.findByText(expected)).toBeTruthy();
+  if (value === emptyStatusWire) expect(screen.getByLabelText('Success criteria unavailable')).toBeTruthy();
 });
 
-test('loaded source follows the exact durable echoed input key and returns to the originating tab', async () => {
+test('loaded source follows the exact durable echoed input key and returns to the same Status sheet', async () => {
   const entry = mockData.timeline.entries[1];
   const objective = { ...statusWire.current.objective, source: sourceOf(entry) };
   await openStatus({ ...statusWire, current: { ...statusWire.current, objective } });
@@ -429,19 +459,23 @@ test('loaded source follows the exact durable echoed input key and returns to th
   const row = list.props.data.find((item: any) => item.isUser);
   expect(row.id).toBe('thread-input-fixture-request');
   act(() => list.props.onViewableItemsChanged({ viewableItems: [{ item: row, index: 1, isViewable: true, key: row.id }] }));
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  fireEvent.press(statusChip(false));
   expect(await screen.findByLabelText('Objective source')).toBeTruthy();
   fireEvent.press(screen.getByLabelText('Objective source'));
   expect(await screen.findByTestId('thread-status-source-highlight')).toBeTruthy();
+  expect(screen.UNSAFE_getByType(FlatList)).toBe(list);
+  expect(screen.queryByTestId('thread-status-source-reader')).toBeNull();
   expect(mockRead.mock.calls.filter(([request]) => request.anchor_key)).toHaveLength(0);
   fireEvent.press(screen.getByLabelText('Back to Status'));
-  expect(screen.getByRole('tab', { name: 'Status' }).props.accessibilityState.selected).toBe(true);
-  fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
+  expect(screen.getByText(objective.text)).toBeTruthy();
+  fireEvent.press(statusChip(true));
   expect(screen.getByTestId('composer-input')).toBe(composer);
 });
 
-test.each([false, true])('unloaded source makes one exact ordinary read and preserves Back (old-server mismatch %s)', async mismatch => {
-  const source = statusWire.current.objective.source;
+test.each(['objective', 'decision', 'old-server mismatch'])('unloaded %s source makes one exact ordinary read and preserves Back', async kind => {
+  const mismatch = kind === 'old-server mismatch';
+  const decision = kind === 'decision' ? decisionsStatusWire.events.at(-1) : null;
+  const source = (decision ?? statusWire.current.objective).source;
   const key = [source.happened_at, source.subject_id, source.subject_kind, source.subject_stream];
   const row = {
     ...mockData.timeline.entries[1], ...source, text: 'Exact older source', opening_words: 'Exact older source',
@@ -451,17 +485,32 @@ test.each([false, true])('unloaded source makes one exact ordinary read and pres
   await openStatus(statusWire, (_request, requestId) => ({ ...mockData.timeline, request_id: requestId, entries: [row],
     next_key: [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream] }));
   const composer = screen.getByTestId('composer-input');
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
-  fireEvent.press(await screen.findByLabelText('Objective source'));
+  const transcript = screen.getByTestId('transcript-list');
+  fireEvent.press(statusChip(false));
+  if (decision) {
+    fireEvent.press(await screen.findByLabelText('Decisions'));
+    fireEvent.press(await screen.findByLabelText('Decision: ' + decision.choice));
+    fireEvent.press(screen.getByLabelText('Show in thread: ' + decision.choice));
+  } else fireEvent.press(await screen.findByLabelText('Objective source'));
   expect(await screen.findByText(mismatch ? 'Source unavailable' : 'Exact older source')).toBeTruthy();
   expect(screen.queryByText('Adjacent unrelated text')).toBeNull();
+  if (!mismatch) {
+    expect(screen.getByTestId('thread-status-source-reader')).toBeTruthy();
+    expect(screen.getByTestId('transcript-list')).toBe(transcript);
+  }
   const calls = mockRead.mock.calls.filter(([request]) => request.anchor_key);
   expect(calls.map(([request]) => request)).toEqual([{ type: timelineType, thread: mockData.show.thread_id, full: true, limit: 1, anchor_key: key }]);
   expect(screen.queryByTestId('composer-input')).toBeNull();
   fireEvent.press(screen.getByLabelText('Back to Status'));
   expect(screen.getByText(statusWire.current.objective.text)).toBeTruthy();
-  fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
+  if (decision) {
+    expect(screen.getByLabelText('Decisions').props.accessibilityState.selected).toBe(true);
+    expect(screen.getByText(decision.reason)).toBeTruthy();
+  }
+  fireEvent.press(statusChip(true));
   expect(screen.getByTestId('composer-input')).toBe(composer);
+  expect(screen.getByTestId('transcript-list')).toBe(transcript);
+  expect(screen.queryByText('Exact older source')).toBeNull();
 });
 
 test('failed positioning of a loaded ledger source uses the one exact fallback without ordinary paging', async () => {
@@ -471,7 +520,7 @@ test('failed positioning of a loaded ledger source uses the one exact fallback w
     ...mockData.timeline, request_id: requestId, entries: [{ ...entry, text: 'Position failure exact source' }],
     next_key: [entry.happened_at, entry.subject_id, entry.subject_kind, entry.subject_stream],
   }));
-  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  fireEvent.press(statusChip(false));
   fireEvent.press(await screen.findByLabelText('Objective source'));
   // No native visible target was certified; a measured-index failure or the
   // bounded position deadline must take the exact ordinary read instead.

@@ -6,7 +6,6 @@ import type { ThreadStatusController } from '../src/components/threads/useThread
 import type { ThreadMilestones } from '../src/components/threads/useThreadMilestones';
 import type { ThreadStatusContext } from '../src/components/threads/useThreadStatusContext';
 import type { ThreadSourceNavigation, SourceNavigator } from '../src/components/threads/threadSourceNavigation';
-import type { HostChrome } from '../app/pentacle/session/[streamId]';
 import { approvedReviews } from '../src/services/threadStatusContext';
 import { getActiveTheme, setActiveTheme } from '../constants/themes';
 
@@ -25,7 +24,7 @@ const scope = { reader: undefined, threadId: 'thread-a', boundary: 'fixture', bi
 const status = (): ThreadStatusController => ({ scope, read: jest.fn(async () => {}),
   current: { current: current.current, freshness: current.freshness },
   all: { events: current.events, next: current.next_before }, decisions: { events: decisions.events, next: decisions.next_before } });
-const question = { questionId: 'q-one', notificationId: 'notice-one', title: 'Choose the phone' };
+const question = { threadId: scope.threadId, questionId: 'q-one', notificationId: 'notice-one', title: 'Choose the phone' };
 const milestoneRows = pages.flatMap((page: any) => page.entries);
 const revision = milestoneRows.find((row: any) => row.milestone?.kind === 'design_result').milestone.revision_id;
 const reviews = approvedReviews(milestoneRows, [{ projectId: 'fixture', revisionId: revision, title: 'Retained phone design' }]);
@@ -41,7 +40,6 @@ function pane(statusValue = status(), extra: Record<string, unknown> = {}) {
   return <ThreadStatusDetail {...({ status: statusValue, waiting: true, statusVisible: true,
     onStatusVisibleChange: jest.fn(), milestones: milestones(), context: context(), titleHeader: <Text>Thread header</Text>,
     sourceHeader: <Text>Source header</Text>, mark: <Text>Mark</Text>, laneColor: getActiveTheme().palette.green,
-    chrome: {} as HostChrome,
     conversation: (_header: React.ReactNode, navigation: ThreadSourceNavigation | undefined, visible: boolean) => <Conversation navigation={navigation} visible={visible} adapter={adapter} />,
     ...extra } as React.ComponentProps<typeof ThreadStatusDetail>)} />;
 }

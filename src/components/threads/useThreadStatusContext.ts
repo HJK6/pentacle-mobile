@@ -14,10 +14,10 @@ export function useThreadStatusContext(reader: FixtureThreadReader, show: Thread
   activeRefresh.current = refresh;
   const id = show?.thread_id;
   const version = useRef(0);
-  const [questionState, setQuestionState] = useState<{scope: object; questions: OpenThreadQuestion[]}>();
+  const [questionState, setQuestionState] = useState<{scope: object; refresh: number; questions: OpenThreadQuestion[]}>();
   const [catalogState, setCatalogState] = useState<{ scope: object; refresh: number; catalog: CatalogRevision[] }>();
   const [refused, setRefused] = useState<{ scope: object; reviews: string[] }>();
-  const questions = questionState?.scope === scope ? questionState.questions : [];
+  const questions = questionState?.scope === scope && questionState.refresh === refresh ? questionState.questions : [];
   const catalog = catalogState?.scope === scope && catalogState.refresh === refresh ? catalogState.catalog : [];
   const reviews = useMemo(() => approvedReviews(milestones, catalog).filter(link => refused?.scope !== scope || !refused.reviews.includes(reviewKey(link))),
     [milestones, catalog, refused, scope]);
@@ -25,8 +25,8 @@ export function useThreadStatusContext(reader: FixtureThreadReader, show: Thread
     if (!id || !reader.questions) return [];
     const token = ++version.current;
     const questions = await reader.questions(id).catch(() => []);
-    if (active.current !== scope || token !== version.current) return [];
-    setQuestionState({scope, questions});
+    if (active.current !== scope || activeRefresh.current !== refresh || token !== version.current) return [];
+    setQuestionState({scope, refresh, questions});
     return questions;
   }
   useLayoutEffect(() => subscribeThreadReviewInvalidation((link, denied) => {
@@ -34,7 +34,7 @@ export function useThreadStatusContext(reader: FixtureThreadReader, show: Thread
     version.current++;
     if (denied) rejectRead(id, true);
     else setQuestionState(old => old?.scope === scope
-      ? {scope, questions: old.questions.filter(q => !sameThreadQuestion(q, link))} : old);
+      ? {...old, questions: old.questions.filter(q => !sameThreadQuestion(q, link))} : old);
   }), [scope, id, rejectRead]);
   const liveReviews = useRef(reviews);
   liveReviews.current = reviews;

@@ -1411,7 +1411,7 @@ describe('thread media on the shared composer', () => {
     await screen.findByTestId('voice-record-ring-0');
     expect(screen.getByLabelText('Stop and send')).toBeTruthy();
     expect(screen.getByLabelText('Discard recording')).toBeTruthy();
-    fireEvent.press(screen.getByRole('tab', {name:'Status'}));
+    fireEvent.press(screen.getByTestId('thread-status-chip'));
     await screen.findByLabelText('Objective source');
     // Covering sheets retain the process-owned capture and its visible controls.
     const controls = () => {
@@ -1420,15 +1420,15 @@ describe('thread media on the shared composer', () => {
       expect(screen.getByLabelText('Discard recording')).toBeTruthy();
     };
     controls();
-    fireEvent.press(screen.getByRole('tab', {name:'Event log'}));
+    fireEvent.press(screen.getByLabelText('Decisions'));
     controls();
-    fireEvent.press(screen.getByRole('tab', {name:'Status'}));
+    fireEvent.press(screen.getByLabelText('All events'));
     fireEvent.press(await screen.findByLabelText('Objective source'));
     expect(await screen.findByTestId('thread-status-source-reader')).toBeTruthy();
     controls();
     fireEvent.press(screen.getByLabelText('Back to Status'));
     controls();
-    fireEvent.press(screen.getByRole('tab', {name:'Thread'}));
+    fireEvent.press(screen.getByTestId('thread-status-chip'));
     expect(screen.getByTestId('transcript-list')).toBe(transcript);
     controls();
   });
@@ -1439,15 +1439,15 @@ describe('thread media on the shared composer', () => {
     fireEvent.press(await screen.findByLabelText('Stop and send'));
     await waitFor(() => expect(frames('upload_blob_init')).toHaveLength(1));
     expect(screen.getByTestId('voice-send-sending')).toHaveTextContent('Uploading');
-    fireEvent.press(screen.getByRole('tab', {name:'Status'}));
+    fireEvent.press(screen.getByTestId('thread-status-chip'));
     await screen.findByText('No status yet');
     expect(screen.queryByTestId('voice-send-sending')).toBeNull();
     expect(voiceServices().voiceDelivery.snapshot().takes[0].status).toBe('uploading');
     expect(screen.getByLabelText('View voice message')).toBeTruthy();
-    fireEvent.press(screen.getByRole('tab', {name:'Event log'}));
+    fireEvent.press(screen.getByLabelText('Decisions'));
     fireEvent.press(screen.getByLabelText('View voice message'));
     expect(require('expo-router').useRouter().push).toHaveBeenLastCalledWith({ pathname: '/pentacle/thread/[threadId]', params: { threadId: thread_id } });
-    fireEvent.press(screen.getByRole('tab', {name:'Thread'}));
+    fireEvent.press(screen.getByTestId('thread-status-chip'));
     expect(screen.getByTestId('voice-send-sending')).toHaveTextContent('Uploading');
   });
 
@@ -1472,7 +1472,7 @@ describe('thread media on the shared composer', () => {
     const objective = {...statusWire.current.objective, source:{subject_id:echo.subject_id, subject_kind:echo.subject_kind, subject_stream:echo.subject_stream, happened_at:echo.happened_at}};
     statusResponse = {...statusWire, current:{...statusWire.current, objective}};
     timelineReply = frame => frame.anchor_key ? {...wire.timeline, entries:[echo], next_key:key} : timeline;
-    fireEvent.press(screen.getByRole('tab',{name:'Status'}));
+    fireEvent.press(screen.getByTestId('thread-status-chip'));
     // Move the presentation clock without expiring the synthetic socket.
     jest.setSystemTime(Date.now() + 131_000);
     fireEvent.press(await screen.findByLabelText('Objective source'));
@@ -1490,7 +1490,7 @@ describe('thread media on the shared composer', () => {
     expect(screen.queryByTestId('voice-send-discard')).toBeNull();
     fireEvent.press(screen.getByLabelText('Back to Status'));
     expect(screen.getByText(objective.text)).toBeTruthy();
-    fireEvent.press(screen.getByRole('tab', {name:'Thread'}));
+    fireEvent.press(screen.getByTestId('thread-status-chip'));
     expect(screen.getByTestId('voice-send-retry')).toBeTruthy();
     expect(screen.getByTestId('voice-send-discard')).toBeTruthy();
     expect(frames(append)).toHaveLength(1);
@@ -2524,7 +2524,24 @@ describe('ordinary desk thread reading and sending', () => {
       await screen.findByTestId('question-deck-card');
       if (kind === 'both') {
         expect(screen.getByTestId('questions-option-1')).toBeTruthy();
-        fireEvent.press(screen.getByTestId('questions-next'));
+        const mounted = screen.getByTestId('transcript-bottom-item');
+        const composer = screen.getByTestId('composer-input');
+        fireEvent.changeText(composer, 'Keep my message');
+        fireEvent.press(screen.getByTestId('thread-status-chip'));
+        expect(screen.getByTestId('thread-status-attention')).toBeTruthy();
+        expect(screen.queryByTestId('composer-input')).toBeNull();
+        expect(screen.getByText('Needs you')).toBeTruthy();
+        const checks = frames('prompt.status').length;
+        fireEvent.press(await screen.findByLabelText(question!.envelope.title));
+        await screen.findByTestId('questions-review');
+        expect(frames('prompt.status').length).toBeGreaterThan(checks);
+        expect(screen.getByTestId('transcript-bottom-item')).toBe(mounted);
+        expect(screen.queryByTestId('questions-overlay')).toBeNull();
+        fireEvent.press(screen.getByLabelText('Back to Status'));
+        expect(screen.getByText('Needs you')).toBeTruthy();
+        fireEvent.press(screen.getByTestId('thread-status-chip'));
+        expect(screen.getByTestId('composer-input')).toBe(composer);
+        expect(composer.props.value).toBe('Keep my message');
         expect(screen.getByTestId('questions-review')).toBeTruthy();
       } else expect(screen.queryByTestId('questions-next')).toBeNull();
       if (kind === 'plain') {
@@ -2567,7 +2584,7 @@ describe('ordinary desk thread reading and sending', () => {
         fireEvent.press(screen.getByText('Status'));
         question!.current_thread_id = 'other';
         fireEvent.press(await screen.findByLabelText(question!.envelope.title));
-        await screen.findByText('Source unavailable');
+        await screen.findByText('Question unavailable');
         expect(screen.queryByTestId('questions-overlay')).toBeNull();
         return;
       }

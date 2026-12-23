@@ -1011,7 +1011,13 @@ const receiptKey = (row: ThreadRow) => row.isUser ? row.threadRequestId ?? row.o
 
 // Match once by exact identity. A receipt without its event fills one slot.
 // Retained audio owns that slot until the destination can show its receipt.
-export function assembleChatRows({events = [], ledger, takes = [], authoritative = [], projections = {}, timestamps}: ChatFeed): ThreadRow[] {
+export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry): ThreadRow[] {
+  // An authorized off-page source temporarily supplies one read-only page to
+  // the same list. Never reconcile it with a live recording or pending send.
+  const source: ChatFeed = exact ? {ledger: { readOnly: true, sourceDetail: true, messages: [],
+    pages: [{ type: 'thread_ledger.timeline.ok', entries: [exact], next_key: null }] }} : feed;
+  let {events = []} = source;
+  const {ledger, takes = [], authoritative = [], projections = {}, timestamps} = source;
   const covered = ledger?.coveredConfirmed;
   if (ledger) {
     const inline = new Set(ledger.inlineHome);
@@ -1090,9 +1096,9 @@ export function assembleChatRows({events = [], ledger, takes = [], authoritative
   return orderChatRows(visible, answers, entries, timestamps, !!ledger);
 }
 
-function useChatTranscript(feed: ChatFeed) {
+function useChatTranscript(feed: ChatFeed, exact?: ThreadTimelineEntry) {
   const zone = useChatTimeZone();
-  return useMemo(() => assembleChatRows(feed), [feed, zone]);
+  return useMemo(() => assembleChatRows(feed, exact), [feed, zone, exact]);
 }
 
 export type SessionScreenProps = {
@@ -2080,7 +2086,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     timestamps: questionEventTimestamps, takes: voiceState.takes.filter(t => t.streamId === streamId),
   }), [authoritativeQuestionAnswerProjections, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
     questionAnswerProjections, questionEventTimestamps, voiceState, streamId, timeZone]);
-  const transcriptData = useChatTranscript(feed);
+  const transcriptData = useChatTranscript(feed, sourceNavigation?.exact);
   const threadSources = usePentacleStreamSelectorWhen(!!sourceNavigation && !!threadBinding && isFocused, state => {
     if (!sourceNavigation || !threadBinding || !state.sessions.some(item => item.stream_id === threadBinding.stream_id
       && item.session_generation === threadBinding.generation)) return undefined;
@@ -4761,14 +4767,6 @@ export function useChatQuestions(links?: OpenThreadQuestion[]) {
   }, [links, deck, store]);
 }
 
-export function ChatQuestion({link, onClose}: {link: OpenThreadQuestion; onClose: () => void}) {
-  const restore = React.useContext(ReviewReturn);
-  const {title, ...binding} = link;
-  return <QuestionDeckCard key={JSON.stringify([link.threadId, link.notificationId, link.questionId, link.design])}
-    onDesignOpen={() => { if (restore) restore.current = link; }}
-    threadQuestion={binding} notificationId={link.notificationId} exactQuestionId={link.questionId} onClose={onClose} />;
-}
-
 function chatRows<T extends PentacleTranscriptItem>(items: T[], timestamp?: (row: T) => string | undefined) {
   const ordered = orderTranscriptRows(items, timestamp, !timestamp);
   // Preserve clocks already assigned by the session reader.
@@ -4846,7 +4844,7 @@ function LedgerChat({source, actions, extras, history}: LedgerConversation & His
     ledger: {pages, messages, home, preview, inlineHome:source.inlineHome, readOnly, sourceDetail, intents, coveredConfirmed},
     takes:retainedTakes,
   }), [pages, messages, home, preview, source.inlineHome, retainedTakes, readOnly, sourceDetail, intents, coveredConfirmed]);
-  const transcriptData = useChatTranscript(feed);
+  const transcriptData = useChatTranscript(feed, sourceNavigation?.exact);
   const nextKey = pages?.at(-1)?.next_key;
   return <ChatPane history={history} newestEntry={pages?.[0]?.entries[0]} chrome={chrome} streamId={threadId}
       sourceNavigation={sourceNavigation} transcriptData={transcriptData} loadingEarlier={loadingEarlier}
@@ -5035,7 +5033,8 @@ function ChatViewport({
     if (page) threadDeck.store.setPageKey(page.key);
     restore.inline = undefined;
   }, [restore, threadDeck]);
-  const cards = composer && (threadDeck ? threadDeck.links.length > 0 : homeQuestions) ? (
+  const inspecting = !!sourceNavigation?.exact;
+  const cards = !inspecting && composer && (threadDeck ? threadDeck.links.length > 0 : homeQuestions) ? (
     <View testID="transcript-bottom-item">
       <QuestionDeckCard embedded threadDeck={threadDeck ?? undefined}
         onDesignOpen={link => { if (restore) restore.inline = link; }} />
@@ -5048,7 +5047,13 @@ function ChatViewport({
   const { isAtBottom, isAtBottomRef, setAtBottom, transcriptRef } = scroll;
   const router = useRouter();
   const isFocused = useIsFocused();
-  const sourceAdapter = useThreadSourceNavigation(sourceNavigation, sourceRows, transcriptData, transcriptRef, setAtBottom);
+  const sourceAdapter = useThreadSourceNavigation(sourceNavigation, sourceRows, transcriptData, transcriptRef, setAtBottom, link => {
+    const page = threadDeck?.entries.find(entry => entry.thread && sameThreadQuestion(link, entry.thread));
+    if (!threadDeck || !page) return false;
+    threadDeck.store.setPageKey(page.key);
+    threadDeck.store.show();
+    return true;
+  });
   // Only the iOS host reports an extended selection, so Android and web skip the block lists.
   const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(transcriptData) : NO_SELECTION_ROWS, [transcriptData, timeZone]);
   const extendedSelection = useTranscriptExtendedSelection(selectionRows);
@@ -5058,7 +5063,7 @@ function ChatViewport({
   const openDesign = useCallback((target?: DesignTarget) => {
     router.push(designDashboardHref(target));
   }, [router]);
-  const readOnly = composer === null;
+  const readOnly = inspecting || composer === null;
   const renderTranscriptItem = useCallback(({ item, index }: { item: ThreadRow; index: number }) => (
     <ChatMessageRow readOnly={readOnly} expanded={harnessExpandedRowId === item.id}
       item={item} notice={item.notice}
@@ -5189,10 +5194,10 @@ function ChatViewport({
     };
   }, [isFocused]);
   return (
-    <View style={styles.screenContent}>
+    <View style={styles.screenContent} testID={inspecting ? 'thread-status-source-reader' : undefined}>
       <ImageViewerModal gallery={viewerGallery} onClose={() => setViewerGallery(null)} />
       <View style={styles.sessionBody}>
-        {renderPlaceholder && !(cards && emptyStateVisible) ? (
+        {!inspecting && renderPlaceholder && !(cards && emptyStateVisible) ? (
           <View style={[styles.transcript, {marginBottom: composerHeight + keyboardHeight}]}>
             {renderPlaceholder()}
             {threadDeck && cards}
@@ -5207,7 +5212,7 @@ function ChatViewport({
           <FlatList
             ref={transcriptRef}
             testID="transcript-list"
-            style={[styles.transcript, { marginBottom: composer ? composerHeight + keyboardHeight : 0 }]}
+            style={[styles.transcript, { marginBottom: !readOnly ? composerHeight + keyboardHeight : 0 }]}
             data={transcriptData}
             keyExtractor={(item) => item.id}
             renderItem={renderTranscriptItem}
@@ -5215,8 +5220,8 @@ function ChatViewport({
               if (onExactIndexFailure?.()) return;
               transcriptRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
             }}
-            ListFooterComponent={renderTranscriptFooter}
-            ListHeaderComponent={cards ? <>{bottomContent}{cards}</> : bottomContent}
+            ListFooterComponent={inspecting ? null : renderTranscriptFooter}
+            ListHeaderComponent={inspecting ? null : cards ? <>{bottomContent}{cards}</> : bottomContent}
             inverted
             keyboardShouldPersistTaps="always"
             keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
@@ -5300,7 +5305,8 @@ function ChatViewport({
         ) : null}
       </View>
       {composer ? <View
-        style={[styles.composerWrap, { bottom: keyboardHeight, paddingBottom: composerInset }]}
+        style={[styles.composerWrap, { bottom: keyboardHeight, paddingBottom: composerInset }, inspecting && { display: 'none' }]}
+        accessibilityElementsHidden={inspecting} importantForAccessibility={inspecting ? 'no-hide-descendants' : 'auto'}
         testID="composer-wrap"
         collapsable={false}
         onLayout={(event) => {
@@ -5525,6 +5531,15 @@ export function ComposerBar({
     } finally { voiceBusyRef.current = false; setVoiceBusy(false); }
   };
   const inputRef = useRef<TextInputInstance | null>(null);
+  const restoreFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!conversationVisible) {
+      if (inputRef.current?.isFocused?.()) { restoreFocus.current = true; inputRef.current.blur(); }
+    } else if (restoreFocus.current) {
+      restoreFocus.current = false;
+      if (focused) inputRef.current?.focus();
+    }
+  }, [conversationVisible, focused]);
   const inputEpochRef = useRef(0);
   const [inputEpoch, setInputEpoch] = useState(0);
   useEffect(() => { if (voiceHidesComposer) inputRef.current?.blur(); }, [voiceHidesComposer]);
