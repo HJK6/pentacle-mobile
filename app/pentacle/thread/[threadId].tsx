@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useNavigation, type NavigationProp, type ParamListBase } from '@react-navigation/native';
 import { uuid } from 'expo-modules-core';
 import { decodeThreadTimelineKey, type ThreadTimelineKey } from 'pentacle-chat-core';
 import ThreadsScreen from '../../(tabs)/threads';
@@ -23,6 +24,7 @@ function ThreadLink({ source, messageId, ledgerParam }: {
   const [activeLink, setActiveLink] = useState(source);
   const leaveLink = useCallback(() => setActiveLink(undefined), []);
   const router = useRouter();
+  const navigation = useNavigation<NavigationProp<ParamListBase>>();
   const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
   // A cold link belongs to the first authenticated scope. A socket reconnect can
   // resolve it again, but changing accounts must not forward the old ID.
@@ -67,6 +69,19 @@ function ThreadLink({ source, messageId, ledgerParam }: {
     }).catch(() => { if (current) setOrdinary(true); });
     return () => { current = false; };
   }, [ledgerParam, messageId, router, stamp, supported, threadId, transport.ready]);
-  if (scope === undefined || (supported && threadId && !ordinary)) return null;
-  return <ThreadsScreen initialThreadId={threadId} onLeaveLink={leaveLink} />;
+  const resolving = scope === undefined || !!(supported && threadId && !ordinary);
+  // Supply a native pop destination only for a cold link. Preserve the link's
+  // key and never reconstruct a stack that already has a caller.
+  useEffect(() => {
+    if (resolving) return;
+    const state = navigation.getState();
+    if (state?.routes.length !== 1 || state.routes[0].name !== 'pentacle/thread/[threadId]') return;
+    const { key, name, path, params } = state.routes[0];
+    navigation.reset({ index: 1, routes: [
+      { name: '(tabs)', state: { routes: [{ name: 'threads' }] } },
+      { key, name, path, params },
+    ] });
+  }, [navigation, resolving]);
+  if (resolving) return null;
+  return <ThreadsScreen initialThreadId={threadId} onLeaveLink={leaveLink} onBack={navigation.goBack} />;
 }

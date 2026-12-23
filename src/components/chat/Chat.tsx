@@ -1,3 +1,4 @@
+import { NavigationContainerRefContext } from '@react-navigation/core';
 import { openExistingThread } from '../../services/threadNavigation';
 import { OriginContext, ThreadOriginRow, type Quote } from './ThreadOriginRow';
 import { useThreadLabels } from './useThreadLabels';
@@ -2910,11 +2911,14 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
 	    }
 	  }, [historyBackfillReadyKey, streamId, transcriptData]);
 
+  const rootNavigation = React.useContext(NavigationContainerRefContext);
+  const { linkReturn } = history;
   useEffect(() => {
     if (!isFocused) {
       setTranscriptReady(false);
       setLoadingEarlier(false);
-      setAtBottom(true);
+      linkReturn.away = linkReturn.offset > 0 && rootNavigation?.getCurrentRoute()?.name === 'pentacle/thread/[threadId]';
+      setAtBottom(!linkReturn.away);
       return;
     }
 
@@ -2959,7 +2963,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       if (timer) clearTimeout(timer);
       interaction.cancel();
     };
-  }, [isFocused, setAtBottom, streamId]);
+  }, [isFocused, setAtBottom, streamId, linkReturn, rootNavigation]);
 
   useEffect(() => {
     if (!detail || animatedRowIds.size <= 600) return;
@@ -3499,6 +3503,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         }}
         onOffset={(y, atBottom) => {
           transcriptScrollOffsetRef.current = y;
+          if (isFocused && !linkReturn.away) linkReturn.offset = y;
           const telemetryKey = `${atBottom}:${isDragging}`;
           if (lastScrollTelemetryRef.current !== telemetryKey) {
             lastScrollTelemetryRef.current = telemetryKey;
@@ -5055,6 +5060,9 @@ function useChatHistory(streamId: string) {
   const previousLengthRef = useRef(0);
   const timeZone = useChatTimeZone();
   const scope = voiceTransportSnapshot?.()?.scopeGeneration;
+  // A pushed link unmounts the list on blur. Only the same account and
+  // conversation can restore the tap-time offset when the list lays out again.
+  const linkReturn = useMemo(() => ({offset: 0, away: false}), [scope, streamId]);
   useLayoutEffect(() => {
     setViewerGallery(null);
     setCopiedTargetId(null);
@@ -5085,7 +5093,7 @@ function useChatHistory(streamId: string) {
     }
   }, []);
 
-  return { scroll, timeZone, viewerGallery, setViewerGallery, copyFromChat, copiedTargetId, isDragging, setIsDragging,
+  return { scroll, linkReturn, timeZone, viewerGallery, setViewerGallery, copyFromChat, copiedTargetId, isDragging, setIsDragging,
     unreadCount, setUnreadCount, lastSeenIdRef, previousLengthRef, hasInitializedLastSeenRef };
 }
 
@@ -5318,8 +5326,15 @@ function ChatViewport({
             // The state is still what re-renders us (it drives the pill below), so the ref
             // read here always lands on a render the state change also schedules.
             maintainVisibleContentPosition={isAtBottomRef.current ? undefined : TRANSCRIPT_BOTTOM_ANCHOR}
-            onContentSizeChange={() => {
-              if (isAtBottomRef.current && !loadingEarlier) {
+            onContentSizeChange={(_width, height) => {
+              const position = history.linkReturn;
+              if (position.away && height <= 0) return;
+              if (isFocused && position.away && transcriptData.length) {
+                const offset = position.offset;
+                position.away = false;
+                setAtBottom(offset <= NEAR_BOTTOM_OFFSET);
+                transcriptRef.current?.scrollToOffset({offset, animated: false});
+              } else if (isAtBottomRef.current && !loadingEarlier) {
                 transcriptRef.current?.scrollToOffset({ offset: 0, animated: false });
               }
             }}

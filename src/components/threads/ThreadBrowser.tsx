@@ -49,10 +49,10 @@ export type ThreadView = {
   coveredConfirmed?: ReadonlySet<string>;
 };
 
-type Props = { listPosition?: ThreadListPosition; status?: ThreadStatusController; statusContext?: ThreadStatusContext; milestones?: ThreadMilestones; readSource?: (key: ThreadTimelineKey) => Promise<ThreadTimelineEntry | null>; waiting?: boolean; newThread?: NewThreadAction; threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; delivery?: Delivery };
+type Props = { onBack?: () => void; listPosition?: ThreadListPosition; status?: ThreadStatusController; statusContext?: ThreadStatusContext; milestones?: ThreadMilestones; readSource?: (key: ThreadTimelineKey) => Promise<ThreadTimelineEntry | null>; waiting?: boolean; newThread?: NewThreadAction; threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; delivery?: Delivery };
 
 /** The base view deliberately performs no network requests or sends. */
-export function ThreadBrowser({ newThread, threads, listPosition, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents, remote, delivery, status, waiting, milestones, readSource, statusContext }: Props) {
+export function ThreadBrowser({ onBack, newThread, threads, listPosition, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents, remote, delivery, status, waiting, milestones, readSource, statusContext }: Props) {
   const { palette: p, scheme } = useActiveTheme();
   const localPosition = useMemo(createThreadListPosition, []);
   const position = listPosition ?? localPosition;
@@ -85,8 +85,12 @@ export function ThreadBrowser({ newThread, threads, listPosition, selectedThread
   const [statusScope, setStatusScope] = useState<object | null>(null);
   const open = !!status && statusScope === status.scope;
   const { questions, threadDeck } = useChatQuestions(statusContext?.chatQuestions);
+  const back = <Pressable testID="thread-detail-back" accessibilityRole="button"
+    accessibilityLabel={open ? 'Back to conversation' : onBack ? 'Back' : 'Back to threads'}
+    onPress={open ? () => setStatusScope(null) : onBack ?? (() => select(null))}
+    style={[styles.back, { borderColor: p.lineStrong }]}><Text style={[styles.backText, { color: p.dim }]}>‹</Text></Pressable>;
   const header = (chip: boolean) => selected && <View style={[styles.header, { borderBottomColor: p.line }]}>
-      <Pressable testID="thread-detail-back" accessibilityRole="button" accessibilityLabel={open ? 'Back to conversation' : 'Back to threads'} onPress={() => open ? setStatusScope(null) : select(null)} style={[styles.back, { borderColor: p.lineStrong }]}><Text style={[styles.backText, { color: p.dim }]}>‹</Text></Pressable>
+      {back}
       {mark(selected)}
       <View style={styles.headerTitle}><Text numberOfLines={1} style={[styles.title, { color: p.text }]}>{selected.title}</Text><Text style={[styles.meta, { color: p.muted }]}>{(selected.lane || 'No lane').toUpperCase()}</Text>{selected.lifecycle && <Text style={[styles.meta, { color: p.muted }]}>{selected.lifecycle.toUpperCase()}</Text>}</View>
       {chip && status && <StatusChip status={status} attention={!!waiting || !!statusContext?.questions.length} open={open}
@@ -135,7 +139,7 @@ export function ThreadBrowser({ newThread, threads, listPosition, selectedThread
   </Pressable>;
   return <View style={[styles.screen, { backgroundColor: p.ink }]}>
     <View style={styles.listHeader}>
-      <View style={styles.listHeading}><Text accessibilityRole="header" style={[styles.heading, { color: p.text }]}>Threads</Text>{newThread ? <NewThreadButton {...newThread} /> : null}</View>
+      <View style={styles.listHeading}>{onBack && back}<Text accessibilityRole="header" style={[styles.heading, { color: p.text }]}>Threads</Text>{newThread ? <NewThreadButton {...newThread} /> : null}</View>
       <View style={[styles.toggle, { borderColor: p.lineStrong }]}>
         {(['recent', 'lane'] as const).map(value => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: order === value }} onPress={() => chooseOrder(value)} style={[styles.toggleButton, order === value && { backgroundColor: p.greenWash }]}><Text style={[styles.toggleText, { color: order === value ? p.green : p.muted }]}>{value === 'lane' ? 'Lanes' : 'Recent'}</Text></Pressable>)}
       </View>
