@@ -5,6 +5,7 @@ import { classifyWelcomeRange } from './clientProtocolRange';
 import { uuid } from 'expo-modules-core';
 import { getAppIdentity } from '../config/appIdentity';
 import { observeSnoozedQuestionCards } from '../components/questions/questionCardStore';
+import { accountLaneFeed } from '../components/lanes/useLaneUpdates';
 import { isOpenDurableNotification, mergeCappedNotificationRead, mergeCompleteQuestionRead, type OpenQuestionRow } from './questionNotificationReads';
 import { outboxStore, type OutboxEntry, type OutboxPhoto, type OutboxText, type ThreadOutboxIntent } from './outboxStore';
 import { createThreadOpening, openingRefusal, type OpeningChange, type ThreadMedia, type ThreadOpening } from 'pentacle-chat-core';
@@ -886,6 +887,9 @@ let snapshotReceivedGeneration: number | null = null;
 let socketOpenedAt: number | null = null;
 let sendInventoryGeneration: number | null = null;
 let threadLaneInventoryGeneration: number | null = null;
+// The connection whose snapshot advertised the lane updates feed. `workLaneUpdatesSupported` is the
+// last known answer, which keeps an open list on screen; requests need this connection's own.
+let laneUpdatesConfirmedGeneration: number | null = null;
 let reconnectAttempt = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let preOpenConnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -3093,7 +3097,7 @@ function forceCloseSocketForLiveness(
   livenessCloseGeneration = null;
   livenessCloseErrorMessage = 'Pentacle stream disconnected';
   failPendingRequests(new Error(pendingErrorMessage));
-  updateState({ connected: false, connecting: true, workLaneUpdatesSupported: false });
+  updateState({ connected: false, connecting: true });
   scheduleDisconnectBanner(generation, pendingErrorMessage);
   try {
     socket.close(4000, reason);
@@ -4494,6 +4498,7 @@ function handleMessageInner(raw: string) {
       events || [],
       'snapshot',
     );
+    laneUpdatesConfirmedGeneration = capabilities?.work_lane_updates_v1 === true ? currentSocketGeneration : null;
     const nextState = {
       ...reconciledSnapshot.next,
       workLaneUpdatesSupported: capabilities?.work_lane_updates_v1 === true,
@@ -6723,9 +6728,29 @@ export const pauseRecurringSchedule = (recurringId: string) => recurringCommand(
 export const resumeRecurringSchedule = (recurringId: string) => recurringCommand('resume', recurringId);
 export const updateRecurringSchedule = (recurringId: string, edit: RecurringEdit) => recurringCommand('update', recurringId, edit);
 
+/** The generation of this connection once its snapshot advertised the feed, otherwise null. */
+export function laneUpdatesConnection(): number | null {
+  return state.connected && state.workLaneUpdatesSupported === true && laneUpdatesConfirmedGeneration === currentSocketGeneration
+    ? currentSocketGeneration : null;
+}
+export function useLaneUpdatesConnection(): number | null {
+  return useSyncExternalStore(subscribePentacleStream, laneUpdatesConnection, () => null);
+}
+/** Feed requests bound to one account scope. The same account always gets the same pair, across reconnects. */
+let laneUpdatesBound: { account: number; feed: ReturnType<typeof accountLaneFeed> } | undefined;
+export function laneUpdatesFor(account: number) {
+  if (laneUpdatesBound?.account !== account) {
+    laneUpdatesBound = { account, feed: accountLaneFeed(account, () => voiceScopeGeneration, requestWorkLaneUpdates, requestWorkLaneUpdatesSeen) };
+  }
+  return laneUpdatesBound.feed;
+}
+/** Moves with a credential or endpoint change, never with a reconnect. */
+export function useAccountScope(): number {
+  return useSyncExternalStore(subscribeVoiceTransport, () => voiceTransportSnapshot().scopeGeneration, () => 0);
+}
 /** Feed RPCs are never sent until this connection advertises the contract. */
 function laneUpdatesCommand(request: WorkLaneUpdatesRequest, prefix: string): Promise<WorkLaneUpdatesReply> {
-  if (!state.workLaneUpdatesSupported || !state.connected) return Promise.reject(new Error('Lane updates unavailable'));
+  if (laneUpdatesConnection() === null) return Promise.reject(new Error('Lane updates unavailable'));
   if (!parseWorkLaneUpdatesRequest(request)) return Promise.reject(new Error('Invalid lane updates request'));
   return sendCommand<Record<string, unknown>>(request, prefix).then(raw => {
     const result = parseWorkLaneUpdatesReply(raw);
@@ -9232,6 +9257,7 @@ export function reconnectPentacleStream(
     drafts: crossesAccountBoundary ? {} : state.drafts,
     sessions: crossesAccountBoundary ? [] : state.sessions,
     hosts: crossesAccountBoundary ? {} : state.hosts,
+    workLaneUpdatesSupported: crossesAccountBoundary ? false : state.workLaneUpdatesSupported,
     updates: crossesAccountBoundary ? [] : state.updates,
     optimisticSends: crossesAccountBoundary ? {} : state.optimisticSends,
     optimisticByRequestId: crossesAccountBoundary ? {} : state.optimisticByRequestId,

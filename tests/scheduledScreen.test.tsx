@@ -38,6 +38,14 @@ beforeEach(() => {
   (updateRecurringSchedule as jest.Mock).mockResolvedValue({});
 });
 
+test('a daily job whose newest start was refused shows as failed with the reason from the snapshot', () => {
+  replaceScheduledFromSnapshot({ recurring: [rule({ last_result: 'fired', last_result_reason: null,
+    last_schedule_state: 'failed', last_schedule_reason: 'spawn_parent_closed' })], schedules: [] });
+  const view = render(<ScheduledRoute />);
+  expect(view.getByText('Last: failed: spawn_parent_closed')).toBeTruthy();
+  expect(view.queryByText('Last: fired')).toBeNull();
+});
+
 test('renders the rules first with zone text, state and last run, then the pending one-shots', () => {
   replaceScheduledFromSnapshot({ recurring: [rule()], schedules: [oneShot] });
   const view = render(<ScheduledRoute />);

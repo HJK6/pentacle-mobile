@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { gitFailureText } = require('./gate-code-provenance.cjs');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SHA = /^[0-9a-f]{40}$/;
@@ -34,7 +35,7 @@ function git(root, args, { allowFile = false } = {}) {
     encoding: 'utf8',
     env: gitEnvironment(allowFile),
   });
-  if (result.error || result.status !== 0) throw new Error(`GATE_CODE_SNAPSHOT_GIT:${args[0]}:${result.status}`);
+  if (result.error || result.status !== 0) throw new Error(`GATE_CODE_SNAPSHOT_GIT:${args[0]}:${result.status}: ${gitFailureText(result)}`);
   return String(result.stdout || '').trim();
 }
 
@@ -48,7 +49,7 @@ function tryGit(root, args) {
 
 function gitRaw(root, args) {
   const result = spawnSync('/usr/bin/git', args, { cwd: root, encoding: 'utf8', env: gitEnvironment() });
-  if (result.error || result.status !== 0) throw new Error(`GATE_CODE_SNAPSHOT_GIT:${args[0]}:${result.status}`);
+  if (result.error || result.status !== 0) throw new Error(`GATE_CODE_SNAPSHOT_GIT:${args[0]}:${result.status}: ${gitFailureText(result)}`);
   return String(result.stdout || '');
 }
 

@@ -14,7 +14,7 @@ import { act, fireEvent, render, within } from '@testing-library/react-native';
 import { applyWorkLanesInventory, initialPentacleStreamState, type WorkLaneFeedKind, type WorkLaneFeedRow, type WorkLanesInventory } from 'pentacle-chat-core';
 import LanesOverlay from '../../../src/components/lanes/LanesOverlay';
 import { groupByDay, UpdateMark, updateDay } from '../../../src/components/lanes/LaneUpdates';
-import { markShown, unseenIds } from '../../../src/components/lanes/useLaneUpdates';
+import { accountLaneFeed, markShown, unseenIds } from '../../../src/components/lanes/useLaneUpdates';
 import { selectLaneCardViewModels } from '../../../src/services/workLanes';
 import { gid, laneFeedDaemon, laneUpdatesFixture } from '../../../src/harness/laneUpdatesFixture';
 import { setActiveTheme } from '../../../constants/themes';
@@ -36,7 +36,7 @@ function setup({ feed = true, rows, change, markFails = false, showPending = fal
   const daemon = laneFeedDaemon(rows ? rows(f.rows) : f.rows, f.inventory);
   const read = jest.fn(daemon.read), mark = jest.fn(markFails ? async () => { throw new Error('offline'); } : daemon.mark);
   const readShow = jest.fn(showPending ? () => new Promise<never>(() => {}) : async (id: string) => f.shows[id]), onClose = jest.fn();
-  let supported = feed, active = true;
+  let supported = feed, active = true, connection: number | null = 1, generation = 1;
   const frame = () => {
     if (supported) return daemon.inventory();
     // A daemon without the capability sends none of the feed fields.
@@ -45,15 +45,19 @@ function setup({ feed = true, rows, change, markFails = false, showPending = fal
   };
   const element = () => { const state = applyWorkLanesInventory(initialPentacleStreamState, frame());
     return <LanesOverlay active={active} lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0}
-      onChat={jest.fn()} onClose={onClose} readShow={readShow} feedSupported={supported} readUpdates={read} markUpdates={mark} />; };
+      onChat={jest.fn()} onClose={onClose} readShow={readShow} feedSupported={supported} feedConnection={connection} readUpdates={read} markUpdates={mark} />; };
   const view = render(element());
   const push = () => view.rerender(element());
   /** The connection stops advertising the feed. */
   const drop = () => { supported = false; push(); };
+  /** The connection drops; the feed stays known but is not confirmed until the next snapshot. */
+  const gap = () => { connection = null; push(); };
+  /** A later connection's snapshot advertises the feed again; `skipped` connections came and went without a render. */
+  const confirm = (skipped = 0) => { generation += 1 + skipped; connection = generation; push(); };
   /** Lanes loses focus. */
   const hide = () => { active = false; push(); };
   const sent = () => mark.mock.calls.map(([request]) => request);
-  return { view, daemon, read, mark, sent, readShow, onClose, push, drop, hide, f };
+  return { view, daemon, read, mark, sent, readShow, onClose, push, drop, gap, confirm, hide, f };
 }
 const settle = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
 const top = (view: ReturnType<typeof render>) => within(view.getByTestId('lanes-layer-top'));
@@ -353,6 +357,95 @@ test('an open list keeps its header when the connection stops advertising the fe
   await press(s.view, 'lanes-back');
   expect(top(s.view).queryByTestId('updates-unavailable')).toBeNull();
   expect(s.view.queryByTestId('updates-tile-all')).toBeNull();
+});
+
+/* ---------- a dropped connection ---------- */
+const rowIds = (view: ReturnType<typeof render>) => view.queryAllByTestId(/^update-row-/).map(n => n.props.testID);
+const listReads = (read: jest.Mock) => read.mock.calls.filter(([request]) => !request.goal_id).length;
+
+test('a loaded list keeps its rows and dots across a dropped connection and reads or marks nothing again', async () => {
+  const s = setup(); await settle();
+  await press(s.view, 'updates-tile-all');
+  const rows = rowIds(s.view), shown = dots(s.view), reads = listReads(s.read), sent = s.sent().length;
+  expect(rows.length).toBeGreaterThan(0);
+  s.gap(); await settle();
+  expect(rowIds(s.view)).toEqual(rows);
+  s.confirm(); await settle();
+  expect({ rows: rowIds(s.view), dots: dots(s.view), reads: listReads(s.read), sent: s.sent().length }).toEqual({ rows, dots: shown, reads, sent });
+});
+
+test('a paged list keeps both pages across a dropped connection', async () => {
+  const s = setup({ rows: many }); await settle();
+  await press(s.view, 'updates-tile-all');
+  fireEvent.scroll(s.view.getByTestId('updates-scroll'), { nativeEvent: { contentOffset: { y: 2000 }, contentSize: { height: 2400, width: 393 }, layoutMeasurement: { height: 800, width: 393 } } });
+  await settle();
+  expect(s.view.getAllByTestId(/^update-row-/)).toHaveLength(40);
+  s.gap(); await settle(); s.confirm(); await settle();
+  expect(s.view.getAllByTestId(/^update-row-/)).toHaveLength(40);
+  expect(listReads(s.read)).toBe(2);
+  expect(s.sent()).toHaveLength(1);
+});
+
+test('a first page still loading when the connection drops loads by itself once the feed is confirmed', async () => {
+  const s = setup(); await settle();
+  let fail!: (error: Error) => void;
+  s.read.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+  await press(s.view, 'updates-tile-all');
+  s.gap();
+  await act(async () => { fail(new Error('Pentacle stream disconnected')); });
+  await settle();
+  s.confirm(); await settle();
+  expect(rowIds(s.view).length).toBeGreaterThan(0);
+  expect(listReads(s.read)).toBe(2);
+  expect(s.sent()).toEqual([{ type: 'work_lanes.updates.seen', scope: 'all', through: expect.any(Number) }]);
+});
+
+test('a first page refused at the drop loads when two later connections confirm the feed before the next render', async () => {
+  const s = setup(); await settle();
+  let fail!: (error: Error) => void;
+  s.read.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+  await press(s.view, 'updates-tile-all');
+  // No render sees the gap: the drop refuses the read, then two connections confirm the feed in turn.
+  await act(async () => { fail(new Error('Pentacle stream disconnected')); });
+  s.confirm(1); await settle();
+  expect(rowIds(s.view).length).toBeGreaterThan(0);
+  expect(listReads(s.read)).toBe(2);
+  expect(s.sent()).toEqual([{ type: 'work_lanes.updates.seen', scope: 'all', through: expect.any(Number) }]);
+});
+
+test('a list opened before the new connection confirms the feed reads nothing, then loads once it does', async () => {
+  const s = setup(); await settle();
+  s.gap(); await settle();
+  await press(s.view, 'updates-tile-all');
+  expect(listReads(s.read)).toBe(0);
+  expect(top(s.view).getByTestId('updates-loading')).toBeTruthy();
+  s.confirm(); await settle();
+  expect(rowIds(s.view).length).toBeGreaterThan(0);
+  expect(listReads(s.read)).toBe(1);
+  expect(s.sent()).toHaveLength(1);
+});
+
+test('a feed bound to an account refuses requests and late answers once the account has changed', async () => {
+  let account = 1, answer!: (reply: unknown) => void;
+  const read = jest.fn(() => new Promise<never>(resolve => { answer = resolve as (reply: unknown) => void; }));
+  const mark = jest.fn(async () => ({ type: 'work_lanes.updates.seen.ok' as const, mark: 2, marked: 1 }));
+  const feed = accountLaneFeed(1, () => account, read, mark);
+  await expect(feed.mark({ type: 'work_lanes.updates.seen', update_ids: ['a-1'] })).resolves.toMatchObject({ mark: 2 });
+  const page = feed.read({ type: 'work_lanes.updates', limit: 30 });
+  account = 2;
+  answer({ type: 'work_lanes.updates.ok', rows: [], head: 0, next: null, new_total: 0 });
+  await expect(page).rejects.toThrow('another account');
+  await expect(feed.mark({ type: 'work_lanes.updates.seen', update_ids: ['a-2'] })).rejects.toThrow('another account');
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(mark).toHaveBeenCalledTimes(1);
+});
+
+test('a feed the next connection no longer advertises says updates are unavailable', async () => {
+  const s = setup(); await settle();
+  await press(s.view, 'updates-tile-all');
+  s.gap(); await settle();
+  s.drop(); await settle();
+  expect(top(s.view).getByTestId('updates-unavailable')).toBeTruthy();
 });
 
 /* ---------- marks, rules ---------- */

@@ -1,4 +1,4 @@
-import { autoscrollTelemetryReason, planScroll, type ScrollInputs } from '../src/services/sessionScreenScroll';
+import { autoscrollTelemetryReason, planScroll, queueBottomScroll, type ScrollInputs } from '../src/services/sessionScreenScroll';
 jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
 
 const baseInputs: ScrollInputs = {
@@ -40,4 +40,37 @@ test('autoscrollTelemetryReason explains every scroll decision branch', () => {
   expect(autoscrollTelemetryReason({ ...baseInputs, previousLength: 10, transcriptLength: 10 }, { kind: 'none' })).toBe('no_transcript_growth');
   expect(autoscrollTelemetryReason({ ...baseInputs, previousLength: 11, transcriptLength: 10 }, { kind: 'none' })).toBe('no_transcript_growth');
   expect(autoscrollTelemetryReason(baseInputs, { kind: 'none' })).toBe('suppressed');
+});
+
+// The history backfill queues its bottom frame while pinned. The reader can drag before it runs.
+describe('a queued bottom frame decides when it runs', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+  const queue = () => {
+    const list = { atBottom: { current: true }, gesture: { current: false }, scroll: jest.fn() };
+    queueBottomScroll(list.atBottom, list.gesture, list.scroll);
+    return list;
+  };
+
+  test('a drag that ends away from the bottom before the frame keeps the reader there', () => {
+    const list = queue();
+    list.gesture.current = true;
+    list.atBottom.current = false;
+    list.gesture.current = false;
+    jest.runOnlyPendingTimers();
+    expect(list.scroll).not.toHaveBeenCalled();
+  });
+
+  test('a drag still under the finger when the frame runs is not scrolled', () => {
+    const list = queue();
+    list.gesture.current = true;
+    jest.runOnlyPendingTimers();
+    expect(list.scroll).not.toHaveBeenCalled();
+  });
+
+  test('with no drag the frame scrolls to the bottom', () => {
+    const list = queue();
+    jest.runOnlyPendingTimers();
+    expect(list.scroll).toHaveBeenCalledTimes(1);
+  });
 });

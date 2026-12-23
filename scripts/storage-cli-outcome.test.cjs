@@ -11,6 +11,8 @@
 // Every negative has a positive control, or a CLI that always exited non-zero would pass them all.
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
@@ -22,12 +24,17 @@ const LOCK_TOKEN = 'b'.repeat(64);
 
 // A MINIMAL environment, deliberately: the CLI's real rejectEnvironmentAuthority refuses inherited
 // PENTACLE_GATE_* variables, and inheriting the runner's environment would make a rejection look like
-// a wrong exit code.
+// a wrong exit code. Each run gets its own empty home, so storage state on the machine cannot change the outcome.
 function cli(argv, { result, thrown } = {}) {
-  const env = { PATH: process.env.PATH || '', HOME: process.env.HOME || '' };
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'storage-cli-outcome-'));
+  const env = { PATH: process.env.PATH || '', HOME: home };
   if (result !== undefined) env.STORAGE_CLI_OUTCOME_RESULT = JSON.stringify(result);
   if (thrown !== undefined) env.STORAGE_CLI_OUTCOME_THROW = JSON.stringify(thrown);
-  return spawnSync(process.execPath, ['--require', PRELOAD, CLI, ...argv], { encoding: 'utf8', env });
+  try {
+    return spawnSync(process.execPath, ['--require', PRELOAD, CLI, ...argv], { encoding: 'utf8', env });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 }
 
 test('a failed gate exits non-zero through the real CLI process', () => {
