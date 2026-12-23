@@ -147,6 +147,18 @@ Saved replies and thread openings keep staged selections in memory for
 the owning account. Switching accounts clears stream-only selections.
 Unsubmitted selections do not survive a process restart.
 
+The plus button opens camera, photo library and, on iPhone, Files ("Choose
+file"). The open menu is one row taller so the Files button never sits on the
+mic or Send. Files uses the system document picker with no type filter, one
+file per pick. The bytes decide: JPEG, PNG and other still images the phone can
+decode (HEIC, WebP, the first GIF frame) are accepted; anything else gets "Only
+images can be attached." A source over 25 MiB gets "Each image must be 25 MiB
+or smaller." before decoding. An accepted image is measured, compressed once
+like a library photo and staged as the same item, so preview, remove, limits,
+failed send, Retry and discard are the photo path. Only the picker's copy in the
+app's cache or tmp folder is deleted afterwards. A binary without the picker
+shows "Could not open Files." Documents are not sent from the phone yet.
+
 Wire attachments contain a blob key, MIME type, and optional dimensions/size
 and hash. Local `file://` preview URIs are display-only and never go over the
 wire. A user bubble renders media above its caption and retains local preview

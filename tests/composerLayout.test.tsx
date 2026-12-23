@@ -19,6 +19,7 @@ const mockKeyboardDismiss = jest.fn();
 const mockKeyboardAddListener = jest.fn(() => ({ remove: jest.fn() }));
 const mockInputFocus = jest.fn();
 const mockInputBlur = jest.fn();
+let mockPlatformOS = 'ios';
 const mockActions = {
   sendMessage: jest.fn(),
   sendTurn: jest.fn(),
@@ -52,6 +53,9 @@ jest.mock('react-native', () => {
         };
       }
       if (prop === 'TextInput') return MockTextInput;
+      if (prop === 'Platform' && mockPlatformOS !== target.Platform.OS) {
+        return { ...target.Platform, OS: mockPlatformOS, select: (options: any) => options[mockPlatformOS] ?? options.default };
+      }
       return target[prop as keyof typeof target];
     },
   });
@@ -102,9 +106,11 @@ jest.mock('../src/services/userPreferences', () => ({
 // press exercises the wiring without touching the native ImagePicker.
 jest.mock('../src/services/imageCapture', () => ({
   pickImagesFromLibrary: jest.fn().mockResolvedValue([]),
+  pickImageFromFiles: jest.fn().mockResolvedValue(null),
   captureImageFromCamera: jest.fn().mockResolvedValue(null),
   compressForUpload: jest.fn(),
   MediaTooLargeError: class MediaTooLargeError extends Error {},
+  ImageFileRefusedError: class ImageFileRefusedError extends Error {},
 }));
 
 function session(overrides: Partial<PentacleSessionSummary> = {}): PentacleSessionSummary {
@@ -321,4 +327,124 @@ test('sending collapses the menu and still dispatches the message', () => {
   expect(screen.queryByTestId('composer-photo-button')).toBeNull();
   expect(mockActions.sendTurn).toHaveBeenCalledWith('hostc:codex:one', 'hello there');
   expect(screen.getByTestId('composer-input').props.value).toBe('');
+});
+
+// The open menu stacks camera, photo and Files in the right gutter. Frames are
+// resolved from the absolute styles inside the bar at its minimum open height,
+// the tightest case; touch areas include each button's hitSlop.
+type Frame = { top: number; bottom: number; left: number; right: number };
+const BAR_WIDTH = 320;
+function composerBarStyle() {
+  let node = screen.getByTestId('composer-input').parent;
+  while (node && !((node.type as unknown) === 'View' && StyleSheet.flatten(node.props.style)?.minHeight)) node = node.parent;
+  return StyleSheet.flatten(node!.props.style);
+}
+function touchFrame(testID: string, barHeight: number): Frame {
+  const element = screen.getByTestId(testID);
+  const style = StyleSheet.flatten(element.props.style);
+  const slop = typeof element.props.hitSlop === 'number' ? element.props.hitSlop : 0;
+  const top = typeof style.top === 'number' ? style.top : barHeight - style.bottom - style.height;
+  const left = BAR_WIDTH - style.right - style.width;
+  return { top: top - slop, bottom: top + style.height + slop, left: left - slop, right: left + style.width + slop };
+}
+const overlaps = (a: Frame, b: Frame) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+
+test('expanding stacks Files under photo with the same size and spacing', () => {
+  render(<SessionScreen />);
+  act(() => {
+    fireEvent.press(screen.getByTestId('composer-plus-button'));
+  });
+  const photoStyle = StyleSheet.flatten(screen.getByTestId('composer-photo-button').props.style);
+  const file = screen.getByTestId('composer-file-button');
+  const fileStyle = StyleSheet.flatten(file.props.style);
+  expect(file.props.accessibilityLabel).toBe('Choose file');
+  expect(fileStyle.right).toBe(photoStyle.right);
+  expect(fileStyle.top).toBe(photoStyle.top + 34);
+  expect([fileStyle.width, fileStyle.height]).toEqual([photoStyle.width, photoStyle.height]);
+  expect(file.props.hitSlop).toBe(screen.getByTestId('composer-photo-button').props.hitSlop);
+});
+
+test.each([
+  ['empty text', 'composer-mic-button', ''],
+  ['typed text', 'composer-send-button', 'typed probe'],
+])('with the menu open and %s, no menu button touches %s', (_state, control, text) => {
+  render(<SessionScreen />);
+  const collapsed = composerBarStyle().minHeight;
+  if (text) fireEvent.changeText(screen.getByTestId('composer-input'), text);
+  act(() => {
+    fireEvent.press(screen.getByTestId('composer-plus-button'));
+  });
+  const height = composerBarStyle().minHeight;
+  expect(height).toBeGreaterThanOrEqual(108 + 34);
+  const action = touchFrame(control, height);
+  for (const button of ['composer-camera-button', 'composer-photo-button', 'composer-file-button']) {
+    expect(overlaps(touchFrame(button, height), action)).toBe(false);
+  }
+
+  act(() => {
+    fireEvent.press(screen.getByTestId('composer-tap-away'));
+  });
+  expect(screen.queryByTestId('composer-file-button')).toBeNull();
+  expect(composerBarStyle().minHeight).toBe(collapsed);
+});
+
+test('with staged media and the menu open, no menu button touches the mic or Send', async () => {
+  const imageCapture = require('../src/services/imageCapture');
+  const photo = { uri: 'file:///tmp/staged.jpg', fileName: 'staged.jpg', mimeType: 'image/jpeg', width: 10, height: 10, bytes: 10 };
+  imageCapture.pickImagesFromLibrary.mockResolvedValueOnce([photo]);
+  imageCapture.compressForUpload.mockResolvedValueOnce(photo);
+  render(<SessionScreen />);
+  act(() => {
+    fireEvent.press(screen.getByTestId('composer-plus-button'));
+  });
+  await act(async () => {
+    fireEvent.press(screen.getByTestId('composer-photo-button'));
+  });
+  expect(screen.getByTestId('composer-attachment-thumb-0')).toBeTruthy();
+  act(() => {
+    fireEvent.press(screen.getByTestId('composer-plus-button'));
+  });
+  const height = composerBarStyle().minHeight;
+  for (const control of ['composer-mic-button', 'composer-send-button']) {
+    const action = touchFrame(control, height);
+    for (const button of ['composer-camera-button', 'composer-photo-button', 'composer-file-button']) {
+      expect(overlaps(touchFrame(button, height), action)).toBe(false);
+    }
+  }
+});
+
+test('a press on Files opens the picker and neither sends nor records', async () => {
+  const imageCapture = require('../src/services/imageCapture');
+  const { voiceRecorder } = require('../src/services/voiceRecordingEngine');
+  const start = jest.spyOn(voiceRecorder, 'start');
+  render(<SessionScreen />);
+  fireEvent.changeText(screen.getByTestId('composer-input'), 'not yet');
+  act(() => {
+    fireEvent.press(screen.getByTestId('composer-plus-button'));
+  });
+  await act(async () => {
+    fireEvent.press(screen.getByTestId('composer-file-button'));
+  });
+  expect(imageCapture.pickImageFromFiles).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId('composer-file-button')).toBeNull();
+  expect(mockActions.sendTurn).not.toHaveBeenCalled();
+  expect(mockActions.sendMessage).not.toHaveBeenCalled();
+  expect(start).not.toHaveBeenCalled();
+  expect(screen.getByTestId('composer-input').props.value).toBe('not yet');
+  start.mockRestore();
+});
+
+test('on a non-iOS platform the Files button is absent', () => {
+  mockPlatformOS = 'android';
+  try {
+    render(<SessionScreen />);
+    act(() => {
+      fireEvent.press(screen.getByTestId('composer-plus-button'));
+    });
+    expect(screen.getByTestId('composer-camera-button')).toBeTruthy();
+    expect(screen.getByTestId('composer-photo-button')).toBeTruthy();
+    expect(screen.queryByTestId('composer-file-button')).toBeNull();
+  } finally {
+    mockPlatformOS = 'ios';
+  }
 });

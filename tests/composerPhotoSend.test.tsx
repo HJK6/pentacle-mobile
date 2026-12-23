@@ -29,6 +29,8 @@ const mockActions = {
   markOptimisticFailed: jest.fn(),
   retainUploadForRetry: jest.fn(),
   replaceOptimisticAttachments: jest.fn(),
+  retryOptimisticSend: jest.fn(),
+  discardFailedOptimisticSend: jest.fn(),
   clearDraft: jest.fn(),
   closeSession: jest.fn(),
   renameSession: jest.fn(),
@@ -108,9 +110,11 @@ jest.mock('../src/services/userPreferences', () => ({ useUserPreference: jest.fn
 // (HEIC→JPEG) — we assert it is invoked before staging.
 jest.mock('../src/services/imageCapture', () => ({
   pickImagesFromLibrary: jest.fn(),
+  pickImageFromFiles: jest.fn(),
   captureImageFromCamera: jest.fn(),
   compressForUpload: jest.fn(),
   MediaTooLargeError: class MediaTooLargeError extends Error {},
+  ImageFileRefusedError: class ImageFileRefusedError extends Error {},
 }));
 // Upload leg — mocked so send produces blob-backed wire keys without daemon I/O.
 jest.mock('../src/services/attachmentUpload', () => ({
@@ -713,4 +717,221 @@ test('the 5-photo cap still applies to a chat after leaving and coming back', as
   expect(imageCapture.pickImagesFromLibrary).toHaveBeenCalledWith(5);
   expect(screen.getByTestId('composer-attachment-thumb-0')).toBeTruthy();
   expect(screen.queryByTestId('composer-attachment-thumb-1')).toBeNull();
+});
+
+// Files app source: the staged item is the same kind of item as a library photo,
+// so everything after the pick is the photo path.
+const { Alert } = require('react-native');
+const core = require('pentacle-chat-core');
+
+function filesAsset(i: number) {
+  return {
+    asset: {
+      uri: `file:///tmp/org.example-Inbox/scan-${i}.png`,
+      fileName: `scan-${i}.jpg`,
+      mimeType: 'image/jpeg',
+      width: 4000 + i,
+      height: 3000 + i,
+      bytes: 0,
+    } as ProcessedAsset,
+    release: jest.fn().mockResolvedValue(undefined),
+  };
+}
+
+async function stageViaFiles() {
+  act(() => {
+    fireEvent.press(screen.getByTestId('composer-plus-button'));
+  });
+  await act(async () => {
+    fireEvent.press(screen.getByTestId('composer-file-button'));
+  });
+}
+
+describe('Files app attachments', () => {
+  let alertSpy: jest.SpyInstance;
+  beforeEach(() => {
+    alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+  });
+  afterEach(() => alertSpy.mockRestore());
+
+  test('a Files pick stages a thumbnail, compresses it once, releases the copy, and X removes it', async () => {
+    const file = filesAsset(0);
+    imageCapture.pickImageFromFiles.mockResolvedValueOnce(file);
+    render(<SessionScreen />);
+    await stageViaFiles();
+
+    expect(imageCapture.pickImageFromFiles).toHaveBeenCalledTimes(1);
+    expect(imageCapture.compressForUpload).toHaveBeenCalledTimes(1);
+    expect(imageCapture.compressForUpload).toHaveBeenCalledWith(file.asset);
+    expect(file.release).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('composer-file-button')).toBeNull();
+    expect(screen.getByTestId('composer-attachment-thumb-0').props.source).toEqual({ uri: file.asset.uri });
+    expect(screen.queryByTestId('composer-attachment-thumb-1')).toBeNull();
+
+    act(() => {
+      fireEvent.press(screen.getByTestId('composer-attachment-remove-0'));
+    });
+    expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+  });
+
+  test('a fifth item from Files is accepted and a sixth refused with the photo limit message', async () => {
+    imageCapture.pickImagesFromLibrary.mockResolvedValueOnce([0, 1, 2, 3].map(libraryAsset));
+    imageCapture.pickImageFromFiles.mockResolvedValueOnce(filesAsset(4));
+    render(<SessionScreen />);
+    await stagePhotosViaLibrary();
+    await stageViaFiles();
+    expect(screen.getByTestId('composer-attachment-thumb-4').props.source).toEqual({ uri: filesAsset(4).asset.uri });
+
+    imageCapture.pickImageFromFiles.mockClear();
+    await stageViaFiles();
+    expect(imageCapture.pickImageFromFiles).not.toHaveBeenCalled();
+    expect(alertSpy).toHaveBeenCalledWith('Pentacle', 'You can attach up to 5 photos.');
+    expect(screen.queryByTestId('composer-attachment-thumb-5')).toBeNull();
+  });
+
+  test.each([
+    ['a refused file', () => Promise.reject(new imageCapture.ImageFileRefusedError('Only images can be attached.')), 'Only images can be attached.'],
+    ['an oversized file', () => Promise.reject(new imageCapture.ImageFileRefusedError('Each image must be 25 MiB or smaller.')), 'Each image must be 25 MiB or smaller.'],
+    ['a binary without the picker', () => Promise.reject(new Error('files_unavailable')), 'Could not open Files.'],
+  ])('%s shows its message and stages nothing', async (_kind, outcome, message) => {
+    imageCapture.pickImageFromFiles.mockImplementationOnce(outcome);
+    render(<SessionScreen />);
+    await stageViaFiles();
+    expect(alertSpy).toHaveBeenCalledWith('Pentacle', message);
+    expect(imageCapture.compressForUpload).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('composer-attachment-strip')).toBeNull();
+    expect(mockActions.sendTurn).not.toHaveBeenCalled();
+  });
+
+  test('a cancelled Files pick does nothing', async () => {
+    imageCapture.pickImageFromFiles.mockResolvedValueOnce(null);
+    render(<SessionScreen />);
+    await stageViaFiles();
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(imageCapture.compressForUpload).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('composer-attachment-strip')).toBeNull();
+  });
+
+  test('a Files image the compressor cannot shrink uses the photo message and is still released', async () => {
+    const file = filesAsset(0);
+    imageCapture.pickImageFromFiles.mockResolvedValueOnce(file);
+    imageCapture.compressForUpload.mockRejectedValueOnce(new imageCapture.MediaTooLargeError());
+    render(<SessionScreen />);
+    await stageViaFiles();
+    expect(alertSpy).toHaveBeenCalledWith('Pentacle', 'That photo is too large to send.');
+    expect(file.release).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('composer-attachment-strip')).toBeNull();
+  });
+
+  test('a mixed library and Files message sends both in order', async () => {
+    imageCapture.pickImagesFromLibrary.mockResolvedValueOnce([libraryAsset(0)]);
+    imageCapture.pickImageFromFiles.mockResolvedValueOnce(filesAsset(1));
+    render(<SessionScreen />);
+    await stagePhotosViaLibrary();
+    await stageViaFiles();
+    fireEvent.changeText(screen.getByTestId('composer-input'), 'library and files');
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('composer-send-button'));
+    });
+
+    const uploaded = attachmentUpload.uploadStagedAttachments.mock.calls[0][0];
+    expect(uploaded.map((a: ProcessedAsset) => a.uri)).toEqual(['file:///tmp/lib-0.heic', filesAsset(1).asset.uri]);
+    expect(uploaded.every((a: ProcessedAsset) => a.mimeType === 'image/jpeg')).toBe(true);
+    expect(mockActions.sendMessage).toHaveBeenCalledTimes(1);
+    const sendArg = mockActions.sendMessage.mock.calls[0][0];
+    expect(sendArg.text).toBe('library and files');
+    expect(sendArg.attachments.map((a: ChatAttachment) => a.key)).toEqual(['0'.repeat(64), '1'.repeat(64)]);
+    expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+  });
+
+  test('after a failed upload, Retry re-sends the Files image without a new pick and discard removes the row', async () => {
+    const optimisticId = 'optimistic_hostc_codex_one_1';
+    imageCapture.pickImageFromFiles.mockResolvedValueOnce(filesAsset(0));
+    attachmentUpload.uploadStagedAttachments.mockRejectedValueOnce(new Error('upload_blob_disk_full'));
+    const retained = new Map<string, () => Promise<ChatAttachment[]>>();
+    mockActions.retainUploadForRetry.mockImplementation((id: string, reupload: () => Promise<ChatAttachment[]>) => retained.set(id, reupload));
+    mockActions.sendTurn.mockImplementation((streamId: string, text: string, attachments?: ChatAttachment[]) => {
+      mockState = core.sendOptimisticMessage(mockState, { streamId, text, optimisticId, requestId: 'request-1', createdAt: Date.now(), attachments });
+      return optimisticId;
+    });
+    mockActions.markOptimisticFailed.mockImplementation((id: string, reason: string) => {
+      mockState = core.markOptimisticFailedByOptimisticId(mockState, id, reason);
+    });
+    mockActions.retryOptimisticSend.mockImplementation(async (id: string) => !!(await retained.get(id)?.()));
+    mockActions.discardFailedOptimisticSend.mockImplementation(async (id: string) => {
+      mockState = { ...mockState, events: mockState.events.filter((item) => item.optimistic_id !== id) };
+    });
+
+    const view = render(<SessionScreen />);
+    await stageViaFiles();
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('composer-send-button'));
+      await Promise.resolve();
+    });
+    expect(mockActions.markOptimisticFailed).toHaveBeenCalledWith(optimisticId, 'upload_blob_disk_full');
+    view.rerender(<SessionScreen />);
+    await act(async () => { jest.runOnlyPendingTimers(); });
+    expect(screen.getByTestId('user-send-failed')).toBeTruthy();
+
+    imageCapture.pickImageFromFiles.mockClear();
+    attachmentUpload.uploadStagedAttachments.mockClear();
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('user-send-retry'));
+    });
+    expect(mockActions.retryOptimisticSend).toHaveBeenCalledWith(optimisticId);
+    expect(attachmentUpload.uploadStagedAttachments).toHaveBeenCalledTimes(1);
+    expect(attachmentUpload.uploadStagedAttachments.mock.calls[0][0].map((a: ProcessedAsset) => a.uri)).toEqual([filesAsset(0).asset.uri]);
+    expect(imageCapture.pickImageFromFiles).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('user-send-discard'));
+    });
+    expect(mockActions.discardFailedOptimisticSend).toHaveBeenCalledWith(optimisticId);
+    view.rerender(<SessionScreen />);
+    expect(screen.queryByTestId('user-send-failed')).toBeNull();
+  });
+
+  test('in a thread chat the Files button follows the media gate', async () => {
+    const { ComposerBar } = require('../src/components/chat/Chat');
+    const chrome = { header: '#000000', accent: '#22aa66', surface: '#111111', border: '#222222', title: 'Synthetic thread' };
+    const thread = (enabled: boolean) => <ComposerBar host="hostc" chrome={chrome} disabled={false} dismissToken={0} refocusToken={0}
+      onFocus={() => undefined} onError={() => undefined}
+      record={{ value: '', edit: jest.fn(), send: jest.fn(), media: { stagingKey: 'thread:synthetic', revision: 1, currentRevision: () => 1, enabled, remove: jest.fn() } }} />;
+    imageCapture.pickImageFromFiles.mockResolvedValueOnce(filesAsset(0));
+    const view = render(thread(true));
+    act(() => {
+      fireEvent.press(screen.getByTestId('composer-plus-button'));
+    });
+    expect(screen.getByTestId('composer-camera-button')).toBeTruthy();
+    expect(screen.getByTestId('composer-photo-button')).toBeTruthy();
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('composer-file-button'));
+    });
+    expect(screen.getByTestId('composer-attachment-thumb-0')).toBeTruthy();
+    view.unmount();
+
+    render(thread(false));
+    expect(screen.getByTestId('composer-plus-button')).toBeDisabled();
+    fireEvent.press(screen.getByTestId('composer-plus-button'));
+    expect(screen.queryByTestId('composer-camera-button')).toBeNull();
+    expect(screen.queryByTestId('composer-file-button')).toBeNull();
+  });
+
+  test('camera and photo buttons behave as before alongside Files', async () => {
+    imageCapture.pickImagesFromLibrary.mockResolvedValueOnce([libraryAsset(0)]);
+    render(<SessionScreen />);
+    await stagePhotosViaLibrary();
+    expect(imageCapture.pickImagesFromLibrary).toHaveBeenCalledWith(5);
+    act(() => {
+      fireEvent.press(screen.getByTestId('composer-plus-button'));
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('composer-camera-button'));
+    });
+    expect(imageCapture.captureImageFromCamera).toHaveBeenCalledTimes(1);
+    expect(imageCapture.pickImageFromFiles).not.toHaveBeenCalled();
+    expect(imageCapture.compressForUpload).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('composer-attachment-thumb-1')).toBeTruthy();
+  });
 });
