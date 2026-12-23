@@ -22,7 +22,7 @@ let failVoiceUpload = false;
 let holdVoiceTranscript = false;
 const voiceUploads = new Map<string, string>();
 let mockJourney = false;
-jest.mock('../src/hooks/usePentacleToken', () => () => ({isReady: true, token: 'fixture'}));
+jest.mock('../src/hooks/usePentacleToken', () => ({__esModule:true, default: () => ({isReady: true, token: 'fixture'})}));
 const mockImage = {key: 'a'.repeat(64), mime: 'image/jpeg', bytes: 123, width: 10, height: 10};
 const mockUpload = jest.fn();
 let mockRouteParams: Record<string, string> = {};
@@ -182,9 +182,12 @@ function connect(account = id) {
   jest.advanceTimersByTime(0);
   welcome();
 }
+function greet(peer: ThreadSocket) {
+  peer.open(); peer.message({ type: 'welcome', auth: { operator: { protocol_version: 2, scheme: 'hmac-sha256-v2', nonce: 'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8', expires_at: Date.now() / 1000 + 10 } } });
+}
 function welcome() {
   socket = ThreadSocket.instances.at(-1)!;
-  socket.open(); socket.message({ type: 'welcome', auth: { operator: { protocol_version: 2, scheme: 'hmac-sha256-v2', nonce: 'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8', expires_at: Date.now() / 1000 + 10 } } });
+  greet(socket);
   socket.message({ type: 'snapshot', sessions: mockRealVoice ? [assistantVoiceOrigin()] : [], events: [] });
 }
 function assistantVoiceOrigin() {
@@ -3047,6 +3050,53 @@ describe('ordinary desk thread reading and sending', () => {
         }
       } finally { offset.mockRestore(); jump.mockRestore(); }
     });
+
+  test('cold thread URL hydrates the saved credential and endpoint before resolving the link', async () => {
+    // Drop the suite's warm session. No tab or chat is mounted to start sign-in.
+    unsubscribe();
+    unsubscribe = () => {};
+    stream.setPentacleAuthToken(null);
+    const start = ThreadSocket.instances.length;
+    const endpoint = 'ws://saved.example/ws';
+    const read = jest.spyOn(require('expo-secure-store'), 'getItemAsync').mockImplementation(async key =>
+      key === 'pentacle-stream-token-durable' ? credential(id) : key === 'pentacle-stream-ws-url' ? endpoint : null);
+    const hook = jest.spyOn(require('../src/hooks/usePentacleToken'), 'default')
+      .mockImplementation(jest.requireActual('../src/hooks/usePentacleToken').default);
+    const type = 'thread_ledger.assistant.home.resolve';
+    try {
+      expect(stream.voiceTransportSnapshot().credentialId).toBeNull();
+      mockRouteParams = {threadId:thread_id};
+      const stack = threadStack(true);
+      stack.mount();
+      await tick(0);
+      expect(stream.voiceTransportSnapshot().credentialId).toBe(id);
+      socket = ThreadSocket.instances.at(-1)!;
+      expect(socket.url).toBe(endpoint);
+      const superseded = ThreadSocket.instances.slice(start, -1);
+      await act(async () => {
+        for (const peer of superseded) greet(peer);
+        greet(socket);
+      });
+      expect(superseded.flatMap(peer => peer.sent)).toEqual([]);
+      expect(frames('hello')).toHaveLength(1);
+      expect(frames('hello')[0].auth_v2).toBeDefined();
+      expect(frames(type)).toHaveLength(0);
+      await act(async () => socket.message({type:'snapshot', events:[], sessions:[{
+        ...assistantVoiceOrigin(), session_kind:'assistant_composite', capabilities:{protected_home_v1:true},
+      }]}));
+      expect(frames(type)).toHaveLength(1);
+      expect(frames(type)[0].thread_id).toBe(thread_id);
+      await act(async () => socket.message({type:type + '.error', request_id:frames(type)[0].request_id, error_code:'thread_not_found'}));
+      await screen.findByTestId('thread-transcript-shell');
+      expect(frames(detail).some(frame => frame.thread_id === thread_id)).toBe(true);
+      expect(stack.ref.canGoBack()).toBe(true);
+    } finally {
+      await cleanupAsync();
+      hook.mockRestore();
+      read.mockRestore();
+      stream.setPentacleWsUrl(null);
+    }
+  });
 
   test.each(['header', 'swipe', 'system'])('cold thread returns to the real Threads tab via %s', async via => {
     const stack = threadStack(true);
