@@ -38,6 +38,28 @@ provided by the application. Its public seams are event interpretation,
 reducer state, selectors, host configuration, telemetry names, and shared
 types. This document does not prescribe a repository layout or dependency pin.
 
+## Thread links in assistant chat
+
+Only authorized primary assistant history requests set `include_thread_origins`.
+`replaceThreadOrigins` applies the response to the same stream, sequence,
+message ID and kind. A fresh omission clears the link. Corrections refresh
+loaded ranges without adding rows or moving the history cursor. Reconnect
+and access loss retire old evidence. Quote previews stay out of saved history.
+
+One destination shows its mark and name. Several show individual marks in
+the supplied order. The thread list and chat resolve collisions over the same
+authorized browse results. Looking up an off-list thread leaves that set
+unchanged. A reply quotes a verified sole parent or shows the thread name.
+Tap a mark to open the thread. Tap a quote to find the exact input, then
+use Back to return to the reply.
+
+A link alone grants no write access. The reply arrow selects a writable
+thread in the shared composer. Selection and sending both check the target.
+Registered replies use the existing session and generation checks. Saved
+replies use the thread outbox. Cancel restores the assistant draft. A changed
+binding requires reselection and keeps the prior draft separate. Recovery
+consumes only the submitted revision.
+
 ## Transcript filter
 
 `selectSessionDetail` accepts `showToolActions`. When true, tool and system
