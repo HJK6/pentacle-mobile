@@ -17,7 +17,7 @@ const deferred = <T,>() => {
   return { promise, resolve, reject };
 };
 
-test('status coalesces identical first and older reads; older pages never replace current or decisions', async () => {
+test('status coalesces reads; a fresh alternate filter retires the old feed and its pending page', async () => {
   const waiting = deferred<typeof current>();
   const previous = deferred<typeof older>();
   const reader = jest.fn((_id, filter, before) => filter ? Promise.resolve(decisions) : before ? previous.promise : waiting.promise);
@@ -30,10 +30,26 @@ test('status coalesces identical first and older reads; older pages never replac
   expect(reader.mock.calls.filter(([, , before]) => before === 6)).toHaveLength(1);
   await act(async () => { await result.current.read(true); });
   expect(result.current.decisions?.events).toHaveLength(4);
+  expect(result.current.all).toBeUndefined();
   await act(async () => previous.resolve({ ...older, current: { ...older.current, objective: { ...older.current.objective, text: 'Old page fold' } } }));
   expect(result.current.current?.current.objective?.text).toBe(current.current.objective.text);
-  expect(result.current.all?.events).toHaveLength(30);
+  expect(result.current.all).toBeUndefined();
   expect(result.current.decisions?.events).toHaveLength(4);
+  await act(async () => { await result.current.read(); });
+  expect(result.current.all?.events).toHaveLength(25);
+  expect(result.current.decisions).toBeUndefined();
+});
+
+
+test('an older page extends only its current feed and cannot replace the fresh fold', async () => {
+  const reader = jest.fn(async (_id, _filter, before) => before
+    ? { ...older, current: { ...older.current, objective: { ...older.current.objective, text: 'Stale objective' } } }
+    : current);
+  const { result } = renderHook(() => useThreadStatus(reader, 'fixture', 'scope', 'generation'));
+  await act(async () => { await result.current.read(); });
+  await act(async () => { await result.current.read(false, 6); });
+  expect(result.current.all?.events).toHaveLength(30);
+  expect(result.current.current?.current.objective?.text).toBe(current.current.objective.text);
 });
 
 test('a newer first page supersedes an in-flight older page and reconnect retires a late response', async () => {
@@ -51,6 +67,19 @@ test('a newer first page supersedes an in-flight older page and reconnect retire
   await act(async () => { await result.current.read(); });
   await act(async () => page.resolve(older));
   expect(result.current.current?.current.objective?.text).toBe('Newer fold');
+  expect(result.current.all?.events).toHaveLength(25);
+});
+
+test('a late alternate first page cannot repopulate a feed after a newer fold clears it', async () => {
+  const pending = deferred<typeof decisions>();
+  const reader = jest.fn((_id, filter) => filter ? pending.promise : Promise.resolve(current));
+  const { result } = renderHook(() => useThreadStatus(reader, 'fixture', 'scope', 'generation'));
+  await act(async () => { await result.current.read(); });
+  await act(async () => { void result.current.read(true); });
+  await act(async () => { await result.current.read(); });
+  expect(result.current.decisions).toBeUndefined();
+  await act(async () => pending.resolve(decisions));
+  expect(result.current.decisions).toBeUndefined();
   expect(result.current.all?.events).toHaveLength(25);
 });
 

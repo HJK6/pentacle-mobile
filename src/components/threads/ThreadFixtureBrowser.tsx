@@ -3,7 +3,7 @@ import type { ThreadMediaDraft } from '../../services/threadSendProtocol';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { NewThreadAction } from './ThreadChat';
 import { ThreadBrowser, type ThreadMessageView, type ThreadView } from './ThreadBrowser';
-import { decodeThreadShow, decodeThreadTimeline, compareTimelineKeys as compareKeys, timelineEntryKey as entryKey, type ThreadShow, type ThreadLead, type ThreadTimeline, type ThreadTimelineEntry, type ThreadTimelineKey, type ThreadOverview } from '../../services/threadLedger';
+import { decodeThreadShow, decodeThreadTimeline, threadReadAccessDenied, compareTimelineKeys as compareKeys, timelineEntryKey as entryKey, type ThreadShow, type ThreadLead, type ThreadTimeline, type ThreadTimelineEntry, type ThreadTimelineKey, type ThreadOverview } from '../../services/threadLedger';
 import { useActiveTheme } from '../../../constants/themes';
 import { laneHue, ThreadFilingReads, type LaneInventory } from '../../services/threadLaneColors';
 import { threadLaneDecoration, threadLaneLabel, threadMarks } from '../../services/threadViewModels';
@@ -71,11 +71,6 @@ function transientReadFailure(error: unknown) {
     || ['internal_error', 'thread_ledger_unavailable'].includes((error as { code?: string }).code ?? ''));
 }
 
-function accessDenied(error: unknown) {
-  return error instanceof Error && ['thread_not_found', 'thread_ledger_unauthorized',
-    'thread_public_read_unauthorized', 'thread_direct_unauthorized', 'thread_disabled']
-    .includes((error as { code?: string }).code ?? '');
-}
 
 type ReadState = { threadId: string; reader: FixtureThreadReader; show: Detail | null; pages: ThreadTimeline[]; coveredConfirmed?: ReadonlySet<string>; verifiedOn?: string | symbol; earlierRequest?: symbol; unavailable: boolean; accessDenied?: boolean } | null;
 
@@ -162,7 +157,7 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
         onShow?.(threadId, show);
       } catch (error) {
         if (isShowCurrent(version, token)) {
-          rejectRead(threadId, accessDenied(error));
+          rejectRead(threadId, threadReadAccessDenied(error));
           onReadFailure?.(threadId);
         }
       }
@@ -191,7 +186,7 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
         const latest = active.current;
         if (!isCurrent(version) || latest?.earlierRequest !== request) return;
         // A local paging timeout says nothing about the current authorized window.
-        const denied = accessDenied(error);
+        const denied = threadReadAccessDenied(error);
         if (denied || (reader.filtered && !transientReadFailure(error))) rejectRead(threadId, denied);
         else setRead({ ...latest, earlierRequest: undefined });
         onReadFailure?.(threadId);
@@ -304,7 +299,7 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
           if (isShowCurrent(version, token)) {
             reads.acceptShow(id, token);
             if (active.current?.show && transientReadFailure(error)) return;
-            rejectRead(id, accessDenied(error));
+            rejectRead(id, threadReadAccessDenied(error));
             onReadFailure?.(id);
           }
         } finally { inFlight = false; }
@@ -347,7 +342,7 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
       if (isShowCurrent(version, token)) {
         reads.acceptShow(id, token);
         if (!transientReadFailure(error)) {
-          rejectRead(id, accessDenied(error));
+          rejectRead(id, threadReadAccessDenied(error));
           onReadFailure?.(id);
         }
       }
@@ -359,8 +354,8 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
     && selected.show.thread_id === selected.threadId && selected.show.canonical_thread_id === selected.threadId
     && selected.show.merged_into === null && !selected.unavailable;
   const status = useThreadStatus(reader.status, authorized ? selected?.threadId : undefined, refreshKey,
-    authorized && selected?.show ? detailBinding(selected.show) : undefined);
-  const milestones = useThreadMilestones(reader.milestones, authorized ? selected?.threadId : undefined, status.scope, milestoneRefresh);
+    authorized && selected?.show ? detailBinding(selected.show) : undefined, recheckAccess);
+  const milestones = useThreadMilestones(reader.milestones, authorized ? selected?.threadId : undefined, status.scope, milestoneRefresh, recheckAccess);
   const context = useThreadStatusContext(reader, authorized ? selected?.show ?? null : null, status.scope, milestones.entries, milestoneRefresh, recheckAccess);
   // A filtered-out destination exists only in the detail view. Never add it to the list or chooser.
   let visible = threads;

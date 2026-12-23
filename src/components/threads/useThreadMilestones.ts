@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { compareTimelineKeys, timelineEntryKey, type ThreadTimeline, type ThreadTimelineKey } from '../../services/threadLedger';
+import { compareTimelineKeys, timelineEntryKey, threadReadAccessDenied, type ThreadTimeline, type ThreadTimelineKey } from '../../services/threadLedger';
 
 type Reader = (id: string, cursor?: ThreadTimelineKey) => Promise<ThreadTimeline>;
 type State = { pages: ThreadTimeline[]; failed?: boolean };
 const EMPTY: State = { pages: [] };
 
 // This supplementary window never changes the ordinary conversation pages.
-export function useThreadMilestones(reader: Reader | undefined, id: string | undefined, boundary: unknown, refresh: number) {
+export function useThreadMilestones(reader: Reader | undefined, id: string | undefined, boundary: unknown, refresh: number, recheckAccess?: (id: string) => Promise<unknown>) {
   const scope = useMemo(() => ({ reader, id, boundary }), [reader, id, boundary]);
   const active = useRef<typeof scope | null>(scope);
   active.current = scope;
@@ -15,6 +15,8 @@ export function useThreadMilestones(reader: Reader | undefined, id: string | und
   retained.current = snapshot;
   const state = snapshot.scope === scope ? snapshot.state : EMPTY;
   const inflight = useMemo(() => ({ pending: false }), [scope]);
+  const recheck = useRef(recheckAccess);
+  recheck.current = recheckAccess;
   const read = useCallback((cursor?: ThreadTimelineKey) => {
     if (!reader || !id || inflight.pending || active.current !== scope) return;
     inflight.pending = true;
@@ -40,8 +42,11 @@ export function useThreadMilestones(reader: Reader | undefined, id: string | und
           if (cursor && (!last || compareTimelineKeys(last, cursor) !== 0)) return old;
           return { scope, state: { pages: cursor ? [...existing, ...pages] : pages } };
         });
-      } catch {
-        if (active.current === scope) setSnapshot({ scope, state: { pages: [], failed: true } });
+      } catch (error) {
+        if (active.current === scope) {
+          setSnapshot({ scope, state: { pages: [], failed: true } });
+          if (threadReadAccessDenied(error)) await recheck.current?.(id);
+        }
       } finally {
         inflight.pending = false;
       }

@@ -4,6 +4,12 @@ export { decodeThreadList, decodeThreadShow, decodeThreadTimeline, decodeThreadA
 export type { ThreadLead, ThreadShow, ThreadOverview, ThreadTimelineEntry, ThreadTimelinePage, ThreadTimelineKey } from 'pentacle-chat-core';
 export type ThreadTimeline = ThreadTimelinePage;
 
+export function threadReadAccessDenied(error: unknown) {
+  return error instanceof Error && ['thread_not_found', 'thread_ledger_unauthorized',
+    'thread_public_read_unauthorized', 'thread_direct_unauthorized', 'thread_disabled']
+    .includes((error as { code?: string }).code ?? '');
+}
+
 /** Pages are newest first; do not alter source rows or their opaque pointers. */
 export function mergeThreadTimelinePages(pages: readonly ThreadTimelinePage[]): ThreadTimelineEntry[] {
   const seen = new Set<string>();

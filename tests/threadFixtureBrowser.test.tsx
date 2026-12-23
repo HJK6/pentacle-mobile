@@ -311,6 +311,16 @@ test('paired review across pages opens exact retained design from the log row an
   expect(await screen.findByText(/Design approved/)).toBeTruthy();
   expect(screen.queryByLabelText('View approved design')).toBeNull();
   fireEvent.press(screen.getByLabelText('More thread activity'));
+  await screen.findByLabelText('View approved design');
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  await screen.findByLabelText('View approved design');
+  const date = (value: string) => new Date(value).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric',
+    ...(new Date(value).getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) });
+  expect(screen.getByText(date(result.happened_at))).toBeTruthy();
+  for (const decision of statusFixture.current.decisions) {
+    expect(screen.getAllByText(date(decision.saved_at)).length).toBeGreaterThan(0);
+  }
+  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
   fireEvent.press(await screen.findByLabelText('View approved design'));
   expect(reader.review).toHaveBeenCalledTimes(1);
   expect(reader.review).toHaveBeenCalledWith('thread-a', link, expect.any(Function));
@@ -323,4 +333,151 @@ test('paired review across pages opens exact retained design from the log row an
   expect(screen.getByText(/Design approved/)).toBeTruthy();
   expect(screen.queryByLabelText('View approved design')).toBeNull();
   expect(reader.catalog).toHaveBeenCalledTimes(1);
+});
+
+test('status refusal rechecks selected thread authority and clears visible and hidden content', async () => {
+  let revoked = false;
+  const denied = Object.assign(new Error('Thread request unavailable'), { code: 'thread_ledger_unauthorized' });
+  const reader: FixtureThreadReader = {
+    show: jest.fn(async id => { if (revoked) throw denied; return show(id); }),
+    timeline: jest.fn(async id => page(id)),
+    status: jest.fn(async () => { if (revoked) throw denied; return statusFixture; }),
+  };
+  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} drafts={{ 'thread-a': 'Private draft' }} onDraftChange={jest.fn()} sendEnabled />);
+  fireEvent.press(screen.getByLabelText('Open thread-a'));
+  await screen.findByText('history thread-a');
+  await screen.findByText(statusFixture.current.objective.text, { includeHiddenElements: true });
+  revoked = true;
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  await screen.findByText('Thread unavailable');
+  const hiddenHistory = screen.queryByText('history thread-a', { includeHiddenElements: true });
+  const hiddenDraft = screen.queryByDisplayValue('Private draft', { includeHiddenElements: true });
+  expect(reader.show).toHaveBeenCalledTimes(2);
+  expect(hiddenHistory).toBeNull();
+  expect(hiddenDraft).toBeNull();
+});
+
+test('a fresh all-events fold removing a decision source clears the hidden decisions filter', async () => {
+  let revoked = false;
+  const decisions = require('./fixtures/thread-status/status-decisions.json');
+  const missing = decisions.events[0];
+  const visible = (value: any) => revoked ? {
+    ...value,
+    current: { ...value.current, decisions: value.current.decisions.filter((row: any) => row.sequence !== missing.sequence) },
+    events: value.events.filter((row: any) => row.sequence !== missing.sequence),
+    freshness: { ...value.freshness, operator_messages_since_save: null },
+  } : value;
+  const sourcePage = page('thread-a');
+  const exact = { ...sourcePage.entries[0], ...missing.source };
+  const reader: FixtureThreadReader = {
+    show: jest.fn(async id => show(id)), timeline: jest.fn(async () => ({ ...sourcePage, entries: [exact],
+      next_key: [exact.happened_at, exact.subject_id, exact.subject_kind, exact.subject_stream] })),
+    status: jest.fn(async (_id, filter) => visible(filter ? decisions : statusFixture)),
+  };
+  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} />);
+  fireEvent.press(screen.getByLabelText('Open thread-a'));
+  await screen.findByText('history thread-a');
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  await screen.findByText(missing.choice);
+  fireEvent.press(screen.getByLabelText('All decisions'));
+  await screen.findByText(missing.choice);
+  expect(screen.getByText('Decision ⌄', { includeHiddenElements: true })).toBeTruthy();
+  revoked = true;
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  await screen.findByText('Message count unknown');
+  const hidden = screen.queryAllByText(missing.choice, { includeHiddenElements: true });
+  expect(hidden).toHaveLength(0);
+  expect(screen.queryByText('Decision ⌄', { includeHiddenElements: true })).toBeNull();
+  fireEvent.press(screen.getByLabelText('All decisions'));
+  await waitFor(() => expect(reader.status).toHaveBeenCalledWith('thread-a', true, undefined));
+  expect(screen.queryByText(missing.choice, { includeHiddenElements: true })).toBeNull();
+});
+
+test('design tap actual scope loss unmounts the hidden event log and transcript', async () => {
+  let revoked = false;
+  const denied = Object.assign(new Error('Thread request unavailable'), { code: 'thread_ledger_unauthorized' });
+  const rows = require('./fixtures/thread-status/review-pages.json').opted_in.flatMap((p: any) => p.entries);
+  const result = rows.find((r: any) => r.milestone?.kind === 'design_result');
+  const review = rows.find((r: any) => r.milestone?.kind === 'design_review');
+  const reader: FixtureThreadReader = {
+    show: jest.fn(async id => { if (revoked) throw denied; return show(id); }),
+    timeline: jest.fn(async id => page(id)),
+    status: jest.fn(async () => statusFixture),
+    milestones: jest.fn(async () => ({ type: 'thread_ledger.timeline.ok' as const, entries: [result, review], next_key: null })),
+    catalog: jest.fn(async () => [{ projectId: 'fixture', revisionId: result.milestone.revision_id }]),
+    review: jest.fn(async () => { revoked = true; return null; }),
+  };
+  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} drafts={{ 'thread-a': 'Private draft' }} onDraftChange={jest.fn()} sendEnabled />);
+  fireEvent.press(screen.getByLabelText('Open thread-a'));
+  await screen.findByText('history thread-a');
+  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
+  fireEvent.press(await screen.findByLabelText('View approved design'));
+  await screen.findByText('Thread unavailable');
+  expect(screen.queryByText('history thread-a', { includeHiddenElements: true })).toBeNull();
+  expect(screen.queryByText(/Design approved/, { includeHiddenElements: true })).toBeNull();
+  expect(screen.queryByText(statusFixture.current.objective.text, { includeHiddenElements: true })).toBeNull();
+  expect(screen.queryByDisplayValue('Private draft', { includeHiddenElements: true })).toBeNull();
+});
+
+test('typed status refusal with ordinary authority intact keeps Chat and offers Retry', async () => {
+  const denied = Object.assign(new Error('Thread request unavailable'), { code: 'thread_ledger_unauthorized' });
+  const reader: FixtureThreadReader = {
+    show: jest.fn(async id => show(id)), timeline: jest.fn(async id => page(id)),
+    status: jest.fn(async () => { throw denied; }),
+  };
+  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} drafts={{ 'thread-a': 'Retained draft' }} onDraftChange={jest.fn()} sendEnabled />);
+  fireEvent.press(screen.getByLabelText('Open thread-a'));
+  await screen.findByText('history thread-a');
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  await screen.findByText('Status unavailable');
+  expect(screen.getByLabelText('Retry')).toBeTruthy();
+  await waitFor(() => expect(reader.show).toHaveBeenCalledTimes(1 + (reader.status as jest.Mock).mock.calls.length));
+  fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
+  expect(screen.getByText('history thread-a')).toBeTruthy();
+  expect(screen.getByDisplayValue('Retained draft')).toBeTruthy();
+});
+
+test('milestone refusal during Retry rechecks actual thread authority', async () => {
+  let revoked = false;
+  const denied = Object.assign(new Error('Thread request unavailable'), { code: 'thread_ledger_unauthorized' });
+  const reader: FixtureThreadReader = {
+    show: jest.fn(async id => { if (revoked) throw denied; return show(id); }),
+    timeline: jest.fn(async id => page(id)),
+    status: jest.fn(async () => statusFixture),
+    milestones: jest.fn(async () => { if (revoked) throw denied; throw new Error('Pentacle command timed out'); }),
+  };
+  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} drafts={{ 'thread-a': 'Private draft' }} onDraftChange={jest.fn()} sendEnabled />);
+  fireEvent.press(screen.getByLabelText('Open thread-a'));
+  await screen.findByText('history thread-a');
+  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
+  await screen.findByText('Thread activity unavailable');
+  expect(screen.getByLabelText('Retry thread activity')).toBeTruthy();
+  revoked = true;
+  await act(async () => fireEvent.press(screen.getByLabelText('Retry thread activity')));
+  expect(reader.milestones).toHaveBeenCalledTimes(2);
+  await screen.findByText('Thread unavailable');
+  const hiddenHistory = screen.queryByText('history thread-a', { includeHiddenElements: true });
+  const hiddenObjective = screen.queryAllByText(statusFixture.current.objective.text, { includeHiddenElements: true });
+  expect(reader.show).toHaveBeenCalledTimes(2);
+  expect(hiddenHistory).toBeNull();
+  expect(hiddenObjective).toHaveLength(0);
+});
+
+test('typed milestone refusal with ordinary authority intact preserves Chat and retry', async () => {
+  const denied = Object.assign(new Error('Thread request unavailable'), { code: 'thread_ledger_unauthorized' });
+  const reader: FixtureThreadReader = {
+    show: jest.fn(async id => show(id)), timeline: jest.fn(async id => page(id)),
+    status: jest.fn(async () => statusFixture),
+    milestones: jest.fn(async () => { throw denied; }),
+  };
+  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} drafts={{ 'thread-a': 'Retained draft' }} onDraftChange={jest.fn()} sendEnabled />);
+  fireEvent.press(screen.getByLabelText('Open thread-a'));
+  await screen.findByText('history thread-a');
+  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
+  await screen.findByText('Thread activity unavailable');
+  await waitFor(() => expect(reader.show).toHaveBeenCalledTimes(2));
+  expect(screen.getByLabelText('Retry thread activity')).toBeTruthy();
+  fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
+  expect(screen.getByText('history thread-a')).toBeTruthy();
+  expect(screen.getByDisplayValue('Retained draft')).toBeTruthy();
 });

@@ -402,13 +402,18 @@ test('status renders the frozen hierarchy and independent event and decision pag
   expect(screen.queryByText(/May be behind/)).toBeNull();
   fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
   expect(await screen.findByText('Partial history')).toBeTruthy();
+  // The compact All events view still offers an expandable decision reason.
+  const decision = statusWire.events.find((entry: any) => entry.kind === 'decision');
+  expect(screen.queryByText(decision.reason)).toBeNull();
+  fireEvent.press(screen.getByTestId('thread-status-reason-' + decision.sequence));
+  expect(screen.getByText(decision.reason)).toBeTruthy();
   fireEvent.press(screen.getByLabelText('More status events'));
   expect(await screen.findByText(olderStatusWire.events.at(-1).text)).toBeTruthy();
   expect(mockRead.mock.calls.filter(([request]) => request.type === statusType && request.before).map(([request]) => request.before)).toEqual([6]);
   fireEvent.press(screen.getByLabelText('Decisions only'));
   expect(await screen.findAllByText(/Superseded/)).toHaveLength(2);
   expect(screen.queryByText(statusWire.current.progress.result)).toBeNull();
-  fireEvent.press(screen.getAllByLabelText('Show reason')[0]);
+  expect(screen.queryByLabelText('Show reason')).toBeNull();
   expect(screen.getByText(decisionsStatusWire.events[0].reason)).toBeTruthy();
   expect(mockRead.mock.calls.filter(([request]) => request.type === statusType && request.decisions === true).length).toBe(1);
   fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));

@@ -38,7 +38,7 @@ function Link({ label, onPress, accessibilityLabel }: { label: string; onPress: 
   </Pressable>;
 }
 
-function RecordRow({ entry, history = false, onSource }: { entry: StatusEvent; history?: boolean; onSource?: (source: StatusSource) => void }) {
+function RecordRow({ entry, history = false, inlineReason = false, onSource }: { entry: StatusEvent; history?: boolean; inlineReason?: boolean; onSource?: (source: StatusSource) => void }) {
   const { palette: p } = useActiveTheme();
   const [expanded, setExpanded] = useState(false);
   const decision = entry.kind === 'decision';
@@ -46,6 +46,7 @@ function RecordRow({ entry, history = false, onSource }: { entry: StatusEvent; h
   const inactive = decision && !entry.active;
   const label = decision ? 'Decision' : entry.kind === 'check' ? (entry.state === 'met' ? 'Criterion met' : 'Criterion open') : entry.kind === 'objective' ? 'Objective' : 'Progress';
   const body = <>
+    {!history && decision && <Text style={[styles.small, { color: p.muted }]}>{day(entry.saved_at)}</Text>}
     {history && <Text style={[styles.small, { color: p.muted }]}>{time(entry.saved_at)} · {label}{inactive ? ' · Superseded' : ''}</Text>}
     <Text style={[styles.body, { color: inactive ? p.muted : p.text }, inactive && { textDecorationLine: 'line-through' }]}>{title}</Text>
     {entry.kind === 'progress' && entry.next && <Text style={[styles.body, { color: p.dim }]}>Next {entry.next} · {entry.owner}</Text>}
@@ -56,12 +57,12 @@ function RecordRow({ entry, history = false, onSource }: { entry: StatusEvent; h
         onPress={() => onSource(entry.source!)} style={styles.recordTarget}>
         <View style={styles.recordCopy}>{body}</View><Text style={[styles.chevron, { color: p.muted }]}>›</Text>
       </Pressable> : <View style={styles.recordCopy}>{body}</View>}
-      {decision && entry.reason && <Pressable accessibilityRole="button" testID={`thread-status-reason-${entry.sequence}`} accessibilityLabel={expanded ? 'Hide reason' : 'Show reason'}
+      {decision && entry.reason && !inlineReason && <Pressable accessibilityRole="button" testID={`thread-status-reason-${entry.sequence}`} accessibilityLabel={expanded ? 'Hide reason' : 'Show reason'}
         accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)} style={styles.reasonTarget}>
         <Text style={[styles.chevron, { color: p.green }]}>{expanded ? '⌃' : '⌄'}</Text>
       </Pressable>}
     </View>
-    {decision && expanded && entry.reason && <Text style={[styles.body, { color: p.dim }]}>{entry.reason}</Text>}
+    {decision && (inlineReason || expanded) && entry.reason && <Text style={[styles.body, { color: p.dim }]}>{entry.reason}</Text>}
   </View>;
 }
 
@@ -132,6 +133,7 @@ export function ThreadStatusView({ status, waiting, context, position, onDecisio
     </View>)}
     {review && onReview && <View onLayout={position.layout('design')}>
       <Section title="Accepted design" />
+      <Text style={[styles.small, { color: p.muted }]}>{day(review.happenedAt)}</Text>
       <Link label={review.title || "View approved design"} accessibilityLabel="View approved design" onPress={() => onReview(review)} />
     </View>}
     {freshness?.last_visible_save_at && freshness.operator_messages_since_save !== 0 && <Text onLayout={position.layout('freshness')} style={[styles.small, { color: (freshness.operator_messages_since_save ?? 0) >= 3 ? p.amber : p.muted, marginTop: 12 }]}>
@@ -169,7 +171,7 @@ export function ThreadEventLog({ status, milestones, context, position, decision
       const review = 'milestone' in row ? context?.reviews.find(link => link.questionId === row.milestone.reviewQuestionId) : undefined;
       return <View key={row.id} onLayout={position.layout(row.id)}>
         {newDay && <Text style={[styles.small, styles.day, { color: p.muted }]}>{group}</Text>}
-        {'event' in row ? <RecordRow entry={row.event} history onSource={onSource} /> : <View style={[styles.record, { borderBottomColor: p.rowLine }]}>
+        {'event' in row ? <RecordRow entry={row.event} history inlineReason={decisions} onSource={onSource} /> : <View style={[styles.record, { borderBottomColor: p.rowLine }]}>
           <Text style={[styles.small, { color: p.muted }]}>{time(row.at)} · {row.milestone.label}</Text>
           {!!row.milestone.text && <Text style={[styles.body, { color: p.text }]}>{row.milestone.text}</Text>}
           {review && onReview && <Link label={review.title || "View approved design"} accessibilityLabel="View approved design" onPress={() => onReview(review)} />}
