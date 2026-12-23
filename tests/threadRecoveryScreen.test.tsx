@@ -1,4 +1,4 @@
-jest.mock('../src/components/threads/ThreadOpeningComposer', () => ({ ThreadOpeningComposer: () => null }));
+jest.mock('../src/components/chat/Opening', () => ({ ChatOpening: () => null }));
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 const mockWire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
@@ -48,7 +48,7 @@ jest.mock('../src/components/threads/ThreadFixtureBrowser', () => ({
     return React.createElement(View, null,
       React.createElement(Text, { accessibilityLabel: 'draft' }, props.drafts[mockId] ?? ''),
       React.createElement(Text, { accessibilityLabel: 'turns' }, JSON.stringify(props.intents ?? [])),
-      props.recovery,
+      props.delivery && React.createElement(require('../src/components/chat/Delivery').DeliveryControls, props.delivery),
       React.createElement(Pressable, { accessibilityLabel: 'select', onPress: () => props.onSelection(mockId) }),
       React.createElement(Pressable, { accessibilityLabel: 'show', onPress: () => props.onShow(mockId, mockShow) }),
       React.createElement(Pressable, { accessibilityLabel: 'edit', onPress: () => props.onDraftChange(mockId, 'Independent message') }),

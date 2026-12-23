@@ -5,25 +5,24 @@ import { getHostedDashboardPolicy } from '../../src/services/pentacleStream';
 import { decodeThreadStatus, threadStatusRequest } from '../../src/services/threadStatus';
 import { withTabScreen } from '../../src/components/TabScreen';
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
-import { Fonts } from '../../constants/Colors';
+import { ActivityIndicator, Text, View } from 'react-native';
+import type { Delivery } from '../../src/components/chat/Delivery';
 import { useActiveTheme } from '../../constants/themes';
 import { useIsFocused } from '@react-navigation/native';
 import { ASSISTANT_STREAM_ID } from '../../src/services/assistantIdentity';
 import { threadMedia, type ThreadMedia, canWriteThreadRecord, closedRevision, type ClosedDecision } from 'pentacle-chat-core';
 import { isThreadVoiceRequestId, supportsThreadMedia, threadPhotoInput, threadTargetMatches } from '../../src/services/threadSendProtocol';
-import { consumeStagedAttachments, useStagedAttachments } from '../../src/services/composerAttachments';
+import type { PhotoClaim } from '../../src/services/threadSendProtocol';
 import { voiceScopeHash } from '../../src/services/voiceTakeStore';
 import { uuid } from 'expo-modules-core';
 import { ReviewReturn } from '../../src/components/questions/designAnswerReturn';
 import { ThreadFixtureBrowser, type FixtureThreadReader } from '../../src/components/threads/ThreadFixtureBrowser';
-import Bevel from '../../src/components/Bevel';
 import { createSpawnIntentKeeper } from '../../src/services/spawnIntent';
-import { ThreadOpeningComposer } from '../../src/components/threads/ThreadOpeningComposer';
-import { decodeThreadList, hasThreadAppendTarget, threadBrowseRequest, threadListRequest, threadShowRequest, threadTimelineRequest, type ThreadLead, type ThreadOverview, type ThreadShow } from '../../src/services/threadLedger';
+import { ChatOpening } from '../../src/components/chat/Opening';
+import { decodeThreadList, threadReadAccessDenied, hasThreadAppendTarget, threadBrowseRequest, threadListRequest, threadShowRequest, threadTimelineRequest, type ThreadLead, type ThreadOverview, type ThreadShow } from '../../src/services/threadLedger';
 import { ThreadFilingReads } from '../../src/services/threadLaneColors';
-import { threadLaneDecoration, threadOverviewViews } from '../../src/services/threadViewModels';
-import { mergeRemoteTurns, threadTurnAccepted, threadIntentDetail, threadIntentStatus, type RemoteTurn } from '../../src/services/threadTurnPresentation';
+import { createThreadListPosition, threadLaneDecoration, threadOverviewViews } from '../../src/services/threadViewModels';
+import { mergeRemoteTurns, threadTurnAccepted, type RemoteTurn } from '../../src/services/threadTurnPresentation';
 import { createThreadSendBinding, readThreadLedger, readLatestThreadTimeline, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../src/services/pentacleStream';
 import type { ThreadIntentEntry, ThreadOutboxIntent } from '../../src/services/outboxStore';
 import type { ThreadReadStatus } from '../../src/services/threadSendCoordinator';
@@ -38,6 +37,8 @@ const resumable = (entry: ThreadIntentEntry) => (!entry.transportStarted && !ent
   || (entry.intent.protocol === 'composite_v2' && !!entry.refusalCode);
 const newId = () => `thread-${uuid.v4()}`;
 const NO_OVERVIEWS: readonly ThreadOverview[] = [];
+const ATTENTION_REFRESH_LIMIT = 60_000;
+type ListAuthority = { generation: number; denied: Map<string, number>; timer?: ReturnType<typeof setTimeout> };
 const threadViewScope = ({ scopeGeneration, serverIdentity, credentialId, authNeeded }: ReturnType<typeof voiceTransportSnapshot>) =>
   JSON.stringify([scopeGeneration, serverIdentity, credentialId, authNeeded]);
 
@@ -56,6 +57,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
     protection.current = { authScope, enabled: protectedHome === true };
   const viewScope = JSON.stringify([authScope, protection.current.enabled]);
   const returnToReview = useMemo(() => ({}), [viewScope]);
+  const listPosition = useMemo(createThreadListPosition, [viewScope]);
   const currentStamp = useRef(stamp);
   currentStamp.current = stamp;
   const inventory = usePentacleStreamSelectorWhen(focused, (state) => state.workLanes ?? null);
@@ -67,8 +69,10 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
   const filingVersion = useSyncExternalStore(filingReads.subscribe, filingReads.snapshot, filingReads.snapshot);
   const currentReadBoundary = useRef(readBoundary);
   currentReadBoundary.current = readBoundary;
-  const [threadList, setThreadList] = useState<{ boundary: symbol; version: number; filtered: boolean; rows: readonly ThreadOverview[] } | null>(null);
-  const overviews = threadList?.boundary === readBoundary ? threadList.rows : NO_OVERVIEWS;
+  const listAuthority = useMemo<ListAuthority>(() => ({ generation: 0, denied: new Map() }), [readBoundary]);
+  const [threadList, setThreadList] = useState<{ boundary: symbol; version: number; filtered: boolean; attentionFresh: boolean; rows: readonly ThreadOverview[] } | null>(null);
+  const currentList = threadList?.boundary === readBoundary ? threadList : null;
+  const overviews = useMemo(() => currentList?.attentionFresh ? currentList.rows : currentList?.rows.map(({ waiting: _waiting, ...row }) => row) ?? NO_OVERVIEWS, [currentList]);
   const [opening, setOpening] = useState<{stamp: string; enabled: boolean; media: boolean; spawn: boolean} | null>(null);
   // The picker unmounts during reconnect. Keep an uncertain launch only for the same operator scope.
   const intent = useMemo(createSpawnIntentKeeper, [transport.scopeGeneration]);
@@ -84,8 +88,6 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
     : entry !== 'list' && entry.scope === transport.scopeGeneration ? entry.id : undefined;
   const [listVersion, setListVersion] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
-  const staging = useStagedAttachments(accountScope && selected
-    ? JSON.stringify(['thread-reply', accountScope, selected]) : undefined);
   const [choices, setChoices] = useState(() => new Map<string, ClosedDecision>());
   const selectedRef = useRef<string | null>(null);
   const showRef = useRef<StampedShow | null>(null);
@@ -123,29 +125,63 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
   const [error, setError] = useState('');
   const [retryProofs, setRetryProofs] = useState<Readonly<Record<string, ThreadReadStatus>>>({});
   const reload = useCallback(() => setListVersion(v => v + 1), []);
+  const retireListThread = useCallback((id: string) => {
+    if (currentReadBoundary.current !== readBoundary) return;
+    // A list already requested when this refusal arrived cannot restore it.
+    listAuthority.denied.set(id, listAuthority.generation);
+    setThreadList(previous => previous?.boundary === readBoundary
+      ? { ...previous, rows: previous.rows.filter(row => row.thread_id !== id) } : previous);
+  }, [readBoundary, listAuthority]);
+  useEffect(() => () => { clearTimeout(listAuthority.timer); }, [listAuthority]);
   const refreshOverview = useCallback(async () => {
     if (!focused || !transport.ready) return;
+    const generation = ++listAuthority.generation;
     const token = filingReads.beginList();
-    const current = () => {
+    const boundaryCurrent = () => {
       const now = voiceTransportSnapshot();
       return currentReadBoundary.current === readBoundary && currentStamp.current === stamp
         && now.ready && now.socketGeneration === transport.socketGeneration && threadViewScope(now) === authScope;
     };
+    const current = () => boundaryCurrent() && listAuthority.generation === generation;
+    const stopTimer = () => { clearTimeout(listAuthority.timer); listAuthority.timer = undefined; };
+    if (listAuthority.timer === undefined) listAuthority.timer = setTimeout(() => {
+      listAuthority.timer = undefined;
+      if (boundaryCurrent()) setThreadList(previous => previous?.boundary === readBoundary && previous.attentionFresh
+        ? { ...previous, attentionFresh: false } : previous);
+    }, ATTENTION_REFRESH_LIMIT);
     try {
       const raw = await readThreadLedger(threadBrowseRequest(), newId());
       if (!current()) return;
       const result = decodeThreadList(raw);
       if (!result) throw new Error('Invalid thread list');
-      if (!filingReads.acceptList(token, result.threads)) return;
+      const rows = result.threads.filter(row => (listAuthority.denied.get(row.thread_id) ?? -1) < generation);
+      if (!filingReads.acceptList(token, rows)) return;
+      // Only a read issued after a denial can establish authority for that row.
+      for (const [id, deniedAt] of listAuthority.denied) if (deniedAt < generation) listAuthority.denied.delete(id);
+      stopTimer();
       setOpening({ stamp, spawn: (raw as {chat_spawn?: boolean}).chat_spawn === true, media: supportsThreadMedia(raw), enabled: (raw as {start_protocol?: string}).start_protocol === 'composite_v2' });
-      setThreadList({ boundary: readBoundary, version: listVersion, rows: result.threads,
+      setThreadList({ boundary: readBoundary, version: listVersion, rows, attentionFresh: true,
         filtered: 'view' in result && result.view === 'open_attention' });
+      setError(previous => previous === 'Threads unavailable' ? '' : previous);
     } catch (error) {
+      if (!boundaryCurrent()) return;
+      // A refusal on this account/socket invalidates even another outstanding browse.
+      if (threadReadAccessDenied(error) || error instanceof Error && error.message === 'Invalid thread list') {
+        listAuthority.generation += 1;
+        stopTimer();
+        filingReads.failList(filingReads.beginList());
+        setOpening(null);
+        setThreadList(null);
+        setError('Threads unavailable');
+        throw error;
+      }
       if (!current()) return;
+      // Transport or service interruption retains the confirmed facts. The timer
+      // retires attention only if a new authorized page has not arrived in time.
       filingReads.failList(token);
       throw error;
     }
-  }, [focused, transport.ready, transport.socketGeneration, authScope, filingReads, readBoundary, stamp, listVersion]);
+  }, [focused, transport.ready, transport.socketGeneration, authScope, filingReads, readBoundary, stamp, listVersion, listAuthority]);
   const refreshOverviewRef = useRef(refreshOverview);
   refreshOverviewRef.current = refreshOverview;
   useEffect(() => {
@@ -161,12 +197,12 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
     appliedScope.current = viewScope;
     showRef.current = null; bindingRef.current = null; busyRef.current = false;
     pendingInput.current = null; draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1;
-    setChoices(new Map()); setBinding(null); setSavedMedia(undefined); setDrafts({}); setThreadList(null); setBusy(false); setError(''); setRetryProofs({});
+    setChoices(new Map()); setBinding(null); setSavedMedia(undefined); setDrafts({}); setThreadList(previous => previous?.boundary === readBoundary ? previous : null); setBusy(false); setError(''); setRetryProofs({});
     if (focused && transport.ready) void refreshOverview().catch(() => { if (active && (!selectedRef.current || launch?.id === entryId)) setError('Threads unavailable'); });
     return () => { active = false; showRef.current = null; bindingRef.current = null; };
   }, [focused, stamp, transport.ready, listVersion, viewScope, refreshOverview]);
   const listCurrent = threadList?.boundary === readBoundary && threadList.version === listVersion;
-  const filtered = listCurrent && threadList.filtered;
+  const filtered = currentList?.filtered === true;
   const readerContext = useRef({ viewScope, launch, filtered, overviews });
   readerContext.current = { viewScope, launch, filtered, overviews };
   // A socket replacement retires reads, but the same operator can keep reading
@@ -281,8 +317,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
   const choice = savedChoice?.route === 'existing' && !destinations.some(row => row.thread_id === savedChoice.destination_id)
     ? undefined : savedChoice;
   const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, thread =>
-    threadLaneDecoration(filingReads.filing(thread.thread_id, 'list'), inventory, inventoryCurrent, palette.muted)),
-  [overviews, inventory, inventoryCurrent, palette.muted, filingReads, filingVersion]);
+    threadLaneDecoration(filingReads.filing(thread.thread_id, 'list'), inventory, inventoryCurrent, palette.muted), filtered),
+  [overviews, inventory, inventoryCurrent, palette.muted, filingReads, filingVersion, filtered]);
   const openCreated = (id: string, chat: ThreadLead) => {
     onLeaveLink?.();
     const created = { scope: transport.scopeGeneration, id, chat };
@@ -459,7 +495,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
     const notSent = (failure as { definitive?: boolean })?.definitive || !entry || !entry.transportStarted || !!entry.refusalCode;
     setError(notSent ? 'Message was not sent' : 'Delivery unresolved');
   }, [retireInput]);
-  const send = useCallback((id: string, text: string, onConsumed?: () => void, media?: ThreadMedia) => {
+  const send = useCallback((id: string, text: string, onConsumed?: () => void, media?: ThreadMedia, claim?: PhotoClaim) => {
     const current = bindingRef.current, target = showRef.current;
     if (busyRef.current || !current?.isCurrent() || selectedRef.current !== id || !target || (!text.trim() && !media?.attachments?.length)) return;
     const closed = closedRevision(target.show, id);
@@ -480,7 +516,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
       return;
     }
     const intent: ThreadOutboxIntent = resumed?.intent ?? {
-      threadId: id, requestId: newId(), input, draftRevision: revision, ...media,
+      threadId: id, requestId: claim?.requestId ?? newId(), input, draftRevision: revision, ...media,
       ...(closed && choice ? {closedDecision: choice} : {}),
       ...(record ? { protocol: 'composite_v2' as const } : { expectedLead: { ...target.show.append_target! } }),
     };
@@ -488,7 +524,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
     const token = ++sendToken.current;
     busyRef.current = true; setBusy(true); setError('');
     setSubmitting(previous => [...previous, { requestId: intent.requestId, token }]);
-    void (async () => {
+    const sending = (async () => {
       if (resumed) {
         return current.coordinator.resumeUnstarted(resumed.intent, () => {
           updateIntents(current, id);
@@ -531,7 +567,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
         if (sendToken.current === token) { busyRef.current = false; setBusy(false); }
       };
       if (media?.attachments) {
-        return current.coordinator.send(intent, onPrepared, () => consumeStagedAttachments(staging));
+        return current.coordinator.send(intent, onPrepared, claim?.onPersisted);
       }
       return current.coordinator.send(intent, onPrepared);
     })().catch((failure) => failedSend(current, intent, failure)).finally(() => {
@@ -545,7 +581,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
       next.delete(id);
       return next;
     });
-  }, [updateIntents, failedSend, choice, retireInput, savedMedia, staging]);
+    return sending.then(() => undefined);
+  }, [updateIntents, failedSend, choice, retireInput, savedMedia]);
   const checkStatus = useCallback((entry: ThreadIntentEntry) => {
     const current = bindingRef.current, id = selectedRef.current;
     if (!current?.isCurrent() || !id || entry.intent.threadId !== id || statusInFlight.current.has(entry.intent.requestId) || !activeIntents(current.snapshot()?.threadIntents ?? []).some((item) => item.intent.threadId === id && item.intent.requestId === entry.intent.requestId)) return;
@@ -621,93 +658,46 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
     return <ActivityIndicator accessibilityLabel="Opening thread" style={{flex: 1}} />;
   const recoverable = binding?.isCurrent() ? intents.filter(entry => !isThreadVoiceRequestId(entry.intent.requestId) && active.has(entry) && !threadTurnAccepted(entry)
     && !submitting.some(send => send.requestId === entry.intent.requestId)) : [];
-  const counts = new Map<string, number>();
-  for (const entry of recoverable) { const prefix = entry.intent.input.trim().replace(/\s+/g, ' ').slice(0, 64); counts.set(prefix, (counts.get(prefix) ?? 0) + 1); }
-  // The transcript owns accepted messages. Only unresolved sends need recovery controls.
-  const recovery = recoverable.map((entry) => {
-    const prefix = entry.intent.input.trim().replace(/\s+/g, ' ').slice(0, 64);
-    const excerpt = !prefix && entry.intent.attachments?.length ? 'Photo'
-      : (counts.get(prefix) ?? 0) > 1 ? entry.intent.input : prefix;
-    const restored = draftResumeIds.current[selected ?? ''] === entry.intent.requestId;
-    const legacyDraft = restored && entry.kind === 'thread_intent' && entry.intent.protocol !== 'composite_v2';
-    const title = legacyDraft ? 'Draft restored' : threadIntentStatus(entry);
-    const detail = legacyDraft ? 'Unsent' : threadIntentDetail(entry, threadTitle);
-    const description = <View style={styles.recoveryText}>
-      <Text accessibilityRole="text" style={[styles.recoveryTitle, { color: palette.text }]}>{title}</Text>
-      {detail || (recoverable.length > 1 && excerpt) ? <Text style={[styles.recoveryDetail, { color: palette.dim }]}>{[detail, recoverable.length > 1 ? excerpt : ''].filter(Boolean).join(' · ')}</Text> : null}
-    </View>;
-    const record = entry.intent.protocol === 'composite_v2';
-    const canResume = resumable(entry) && !restored && (!record || !!entry.refusalCode);
-    const canCheck = record ? !!entry.transportStarted && !entry.refusalCode && !entry.state && showRef.current?.show.pending_protocol === 'composite_v2'
-      : entry.transportStarted && !entry.refusalCode && (!entry.state || entry.state === 'admitted' || entry.state === 'delivered' || (entry.state === 'not_delivered' && retryProofs[entry.intent.requestId]?.state !== 'not_delivered'));
-    const canRetry = record ? !entry.transportStarted && !entry.refusalCode && !restored : entry.state === 'not_delivered' && retryProofs[entry.intent.requestId]?.state === 'not_delivered';
-    return <View key={entry.intent.requestId} style={[styles.recovery, { borderColor: palette.line }]}>
-      {description}
-      {canResume ? <Pressable accessibilityRole="button" accessibilityLabel={`Resume message “${excerpt}”`} accessibilityState={{ disabled: !binding?.isCurrent() }} disabled={!binding?.isCurrent()} onPress={() => resume(entry)} style={{ opacity: binding?.isCurrent() ? 1 : 0.45 }}><Bevel cut={6} fill={palette.green} stroke={palette.green} contentStyle={styles.recoveryButton}><Text style={[styles.recoveryButtonText, { color: palette.ink }]}>Resume</Text></Bevel></Pressable> : null}
-      {canCheck ? <Pressable accessibilityRole="button" accessibilityLabel={`Check delivery status for message “${excerpt}”`} onPress={() => checkStatus(entry)} style={{ opacity: 1 }}><Bevel cut={6} fill={palette.green} stroke={palette.green} contentStyle={styles.recoveryButton}><Text style={[styles.recoveryButtonText, { color: palette.ink }]}>Check status</Text></Bevel></Pressable> : null}
-      {canRetry ? <Pressable accessibilityRole="button" accessibilityLabel={`Retry message “${excerpt}”`} accessibilityState={{ disabled: !targetMatches(entry) }} disabled={!targetMatches(entry)} onPress={() => retry(entry)} style={{ opacity: targetMatches(entry) ? 1 : 0.45 }}><Bevel cut={6} fill={palette.green} stroke={palette.green} contentStyle={styles.recoveryButton}><Text style={[styles.recoveryButtonText, { color: palette.ink }]}>Retry</Text></Bevel></Pressable> : null}
-    </View>;
-  });
-  function renderLinks(navigate: (id: string | null) => void) {
-    if (!selected || !binding?.isCurrent()) return null;
-    const source = showRef.current?.show.linked_from;
-    if (typeof source !== 'string' || !source.trim() || source === selected) return null;
-    // An authorized show may link to finished history outside the browsing view.
-    if (!filtered && !overviews.some(row => row.thread_id === source)) return null;
-    return <Pressable accessibilityRole="button" accessibilityLabel="Open source" disabled={busy}
-      onPress={() => navigate(source)} style={{ minHeight: 44, justifyContent: 'center' }}>
-      <Text style={{ color: palette.green }}>Open source</Text>
-    </Pressable>;
-  }
-  if (selected && closed && binding?.isCurrent()) {
-    const option = (label: string, decision: ClosedDecision) => {
-      const active = choice?.route === decision.route && choice.destination_id === decision.destination_id
-        && choice.expected_revision === closed;
-      return <Pressable key={decision.destination_id ?? decision.route} accessibilityRole="radio"
-        accessibilityLabel={label} accessibilityState={{checked: active, disabled: busy}} disabled={busy}
-        onPress={() => {
-          // An upload can finish in the same batch, before the new choice renders.
-          if (!active) destinationRevision.current++;
-          setChoices(previous => new Map(previous).set(selected, decision));
-        }} style={{paddingVertical: 10}}>
-        <Text style={{color: active ? palette.green : palette.text}}>{active ? '● ' : '○ '}{label}</Text>
-      </Pressable>;
-    };
-    recovery.push(<View key="destination">
-      <Text style={{color: palette.dim}}>Choose a destination</Text>
-      {option('Reopen this thread', {route:'reopen', expected_revision:closed})}
-      {option('Start a new thread', {route:'new', expected_revision:closed})}
-      {destinations.map(row =>
-        option('Post in ' + row.title, {route:'existing', expected_revision:closed, destination_id:row.thread_id}))}
-    </View>);
-  }
+  const linked = showRef.current?.show.linked_from;
+  const delivery: Delivery | undefined = selected && binding?.isCurrent() ? {
+    source: {
+      threadTitle, busy, choice, destinations, closed: closed || undefined,
+      linkedFrom: typeof linked === 'string' && linked.trim() && linked !== selected
+        && (filtered || overviews.some(row => row.thread_id === linked)) ? linked : undefined,
+      pending: recoverable.map(entry => {
+        const restored = resumedId === entry.intent.requestId;
+        const record = entry.intent.protocol === 'composite_v2';
+        const canResume = resumable(entry) && !restored && (!record || !!entry.refusalCode);
+        const canCheck = record ? !!entry.transportStarted && !entry.refusalCode && !entry.state && showRef.current?.show.pending_protocol === 'composite_v2'
+          : !!entry.transportStarted && !entry.refusalCode && (!entry.state || entry.state === 'admitted' || entry.state === 'delivered' || (entry.state === 'not_delivered' && retryProofs[entry.intent.requestId]?.state !== 'not_delivered'));
+        const canRetry = record ? !entry.transportStarted && !entry.refusalCode && !restored : entry.state === 'not_delivered' && retryProofs[entry.intent.requestId]?.state === 'not_delivered';
+        return {entry, restored, canResume, canCheck, canRetry, matches: targetMatches(entry)};
+      }),
+    },
+    actions: { resume, retry, checkStatus, choose: decision => {
+      destinationRevision.current++;
+      setChoices(previous => new Map(previous).set(selected, decision));
+    }},
+  } : undefined;
   return <View style={{ flex: 1 }}>
     {error ? <Text accessibilityRole="alert">{error}</Text> : null}
     {focused && transport.ready && !selected && opening?.stamp === stamp
-      ? <ThreadOpeningComposer key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} accountScope={accountScope} threads={overviews} onSaved={reload} /> : null}
+      ? <ChatOpening key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} accountScope={accountScope} threads={overviews} onSaved={reload} /> : null}
     <ReviewReturn.Provider value={returnToReview}>
-    <ThreadFixtureBrowser key={viewScope} refreshKey={focused && transport.ready ? readBoundary : null} filingReads={filingReads} listPending={!listCurrent} initialThreadId={
+    <ThreadFixtureBrowser key={viewScope} refreshKey={focused && transport.ready ? readBoundary : null} filingReads={filingReads} listPending={!listCurrent} listPosition={listPosition} onReadDenied={retireListThread} initialThreadId={
       entry === 'link' && linkScope.current !== transport.scopeGeneration && !threads.some(row => row.id === entryId)
         ? undefined : entryId}
       newThread={opening?.stamp === stamp && opening.spawn ? { intent, onCreated: openCreated } : undefined}
       threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent}
       onSelection={select} onShow={onShow} onRefresh={refresh} localProjectionPending={localProjectionPending} drafts={drafts}
       onDraftChange={binding?.isCurrent() ? edit : undefined} intents={intents} remote={remote} onSend={send}
-      mediaDraft={{target: choice, staging, revision: uploadRevision(), currentRevision: uploadRevision,
+      mediaDraft={{target: choice, stagingKey: accountScope && selected ? JSON.stringify(['thread-reply', accountScope, selected]) : undefined,
+        revision: uploadRevision(), currentRevision: uploadRevision,
         enabled: recordEnabled && supportsThreadMedia(showRef.current?.show), saved: savedMedia,
         remove: index => { if (selected) edit(selected, drafts[selected] ?? '', savedMedia?.attachments?.filter((_, i) => i !== index)); }}}
-      sendEnabled={canSend} sendPending={busy} recovery={recovery} renderLinks={renderLinks} />
+      sendEnabled={canSend} sendPending={busy} delivery={delivery} />
     </ReviewReturn.Provider>
   </View>;
 }
-
-const styles = StyleSheet.create({
-  recovery: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, borderTopWidth: StyleSheet.hairlineWidth, marginTop: 10, paddingTop: 12, paddingBottom: 6 },
-  recoveryText: { flex: 1, gap: 3 },
-  recoveryTitle: { fontFamily: Fonts.rajdhani.bold, fontSize: 17, lineHeight: 20 },
-  recoveryDetail: { fontFamily: Fonts.rajdhani.medium, fontSize: 15, lineHeight: 20 },
-  recoveryButton: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14 },
-  recoveryButtonText: { fontFamily: Fonts.rajdhani.bold, fontSize: 15, lineHeight: 20 },
-});
 
 export default withTabScreen(ThreadsScreen);

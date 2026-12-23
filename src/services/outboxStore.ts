@@ -25,6 +25,8 @@ type Base = {
 };
 export type OutboxText = Base & {
   kind: 'text';
+  registration?: import('./pentacleStream').ChatRegistration;
+  draftRevision?: string;
   streamId: string;
   originGeneration?: string | null;
   frame: Record<string, unknown>;
@@ -92,7 +94,7 @@ export type OutboxEntry =
       send: Omit<OutboxText, 'scopeHash'>;
       legs: { dismissed: boolean };
     })
-  | (Base & { kind: 'draft'; streamId: string; text: string });
+  | (Base & { kind: 'draft'; streamId: string; text: string; revision?: string });
 type Input<T> = T extends OutboxEntry ? Omit<T, 'scopeHash'> : never;
 type GenericOutboxEntry = Exclude<OutboxEntry, { kind: 'draft' | 'thread_draft' | 'thread_intent' | 'thread_opening' }>;
 export type ThreadIntentEntry = Extract<OutboxEntry, { kind: 'thread_intent' }>;
@@ -237,7 +239,9 @@ export class OutboxStore {
     const dir = this.directory(e),
       value = clone(e);
     await this.io.mkdir(dir);
-    const json = JSON.stringify(value);
+    // Older readers skip these units rather than dispatching them without a registration check.
+    const json = JSON.stringify('registration' in value && value.registration
+      ? { ...value, kind: 'registered_' + value.kind } : value);
     await this.io.write(dir + 'manifest.tmp.json', json);
     if (Platform.OS === 'ios') {
       await this.io.write(dir + 'manifest.json', json);
@@ -271,7 +275,15 @@ export class OutboxStore {
       for (const id of await this.io.list(this.io.root + scopeHash + '/')) {
         try {
           const dir = this.directory({ scopeHash, id });
-          const e = JSON.parse(await this.io.read(dir + 'manifest.json')) as OutboxEntry;
+          const raw = JSON.parse(await this.io.read(dir + 'manifest.json'));
+          if (raw.kind === 'registered_text' || raw.kind === 'registered_photo') {
+            const r = raw.registration;
+            if (!r || ![r.threadId, r.streamId, r.generation].every(v => typeof v === 'string' && v.trim())
+              || r.streamId !== raw.streamId || r.generation !== raw.originGeneration || raw.frame?.type !== 'send'
+              || !raw.frame.optimistic_id || raw.committed) continue;
+            raw.kind = raw.kind.slice('registered_'.length);
+          } else if ('registration' in raw) continue;
+          const e = raw as OutboxEntry;
           if (
             e.id !== id ||
             e.scopeHash !== scopeHash ||
@@ -323,6 +335,14 @@ export class OutboxStore {
           /* Partial staging is retained and counted; it has never transferred ownership. */
         }
       }
+    }
+    // A crash between writing the send and clearing its input leaves both on disk.
+    // Only the exact claimed revision was consumed, even after identical retyping.
+    for (const entry of this.records.values()) {
+      if ((entry.kind !== 'text' && entry.kind !== 'photo') || !entry.registration || !entry.draftRevision) continue;
+      const draft = this.records.get(this.key(entry.scopeHash, this.draftId(entry.streamId)));
+      if (draft?.kind === 'draft' && draft.text && (draft.revision ?? 'legacy') === entry.draftRevision)
+        await this.commit({...draft, text: '', revision: this.io.uuid()});
     }
     this.loaded = true;
     this.publish();
@@ -407,16 +427,25 @@ export class OutboxStore {
     this.admission = work;
     return work;
   }
+  private draftId(streamId: string) {
+    return 'draft-' + voiceScopeHash({ serverIdentity: streamId, credentialId: 'draft' });
+  }
+  draftRevision(streamId: string) {
+    if (!this.scope) return;
+    const id = this.draftId(streamId);
+    const draft = this.pendingDrafts.get(this.key(this.scope, id)) ?? this.get(id);
+    if (draft?.kind === 'draft') return draft.revision ?? 'legacy';
+  }
   async setDraft(streamId: string, text: string) {
     const scopeHash = this.scope;
     if (!scopeHash) throw new VoiceStorageError('auth_needed');
-    const id = 'draft-' + voiceScopeHash({ serverIdentity: streamId, credentialId: 'draft' });
+    const id = this.draftId(streamId);
     const key = this.key(scopeHash, id);
     // Start saving immediately, but let the next serial write take the latest
     // edit. Saving every obsolete keystroke can leave the visible tail queued
     // for seconds after typing stops. An in-flight atomic write still finishes.
     this.pendingDrafts.set(key, {
-      kind: 'draft', id, scopeHash, createdAt: this.io.now(), streamId, text,
+      kind: 'draft', id, scopeHash, createdAt: this.io.now(), streamId, text, revision: this.io.uuid(),
     });
     await this.restore();
     await this.serial(key, async () => {

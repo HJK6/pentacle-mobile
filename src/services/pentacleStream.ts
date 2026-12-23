@@ -238,7 +238,9 @@ export type VoiceOperation = {
   version: 1; operation_id: string; origin_stream_id: string; origin_generation: string;
   operation_kind: 'voice_chat' | 'voice_answer'; client_build: string;
 };
+export type ChatRegistration = Readonly<{ threadId: string; streamId: string; generation: string }>;
 export type VoiceDispatchIntent = {
+  registration?: ChatRegistration;
   version: 1; recordingId: string; sequence: number; streamId: string; originGeneration: string;
   serverIdentity: string; credentialId: string; optimisticId: string; requestId: string;
   msgId?: string; createdAt: number; originalRequest: VoiceOriginalRequest;
@@ -406,6 +408,8 @@ export function validateVoiceDispatchIntent(value: unknown): value is VoiceDispa
     if (intent.version !== 1 || typeof intent.serverIdentity !== 'string' || !intent.serverIdentity
       || voiceServerIdentity(intent.serverIdentity) !== intent.serverIdentity || !VOICE_UUID.test(intent.credentialId)
       || !voiceString(intent.optimisticId, 256) || !Number.isSafeInteger(intent.createdAt) || intent.createdAt < 0) return false;
+    if (intent.registration && (!intent.registration.threadId || intent.registration.streamId !== intent.streamId
+      || intent.registration.generation !== intent.originGeneration)) return false;
     const proof = voiceOriginalRequest(intent.recordingId, intent.streamId, intent.originGeneration, intent.sequence);
     if (!intent.originalRequest || Object.keys(intent.originalRequest).sort().join(',') !== 'generation,logical_id,protocol,sequence,target'
       || Object.keys(proof).some(key => proof[key as keyof VoiceOriginalRequest] !== intent.originalRequest[key as keyof VoiceOriginalRequest])
@@ -427,7 +431,7 @@ export function validateVoiceDispatchIntent(value: unknown): value is VoiceDispa
 export function prepareVoiceDispatchIntent(args: {
   recordingId: string; sequence: number; streamId: string; originGeneration: string;
   text?: string; attachments?: ChatAttachment[]; meta?: PentacleEvent['meta']; operationId: string;
-  previousIntent?: VoiceDispatchIntent;
+  previousIntent?: VoiceDispatchIntent; registration?: ChatRegistration;
 }): VoiceDispatchIntent {
   const proof = voiceOriginalRequest(args.recordingId, args.streamId, args.originGeneration, args.sequence);
   if (args.operationId !== args.recordingId) throw voiceError('invalid_voice_operation');
@@ -443,7 +447,9 @@ export function prepareVoiceDispatchIntent(args: {
     ...sendPayloadForSession(origin, { text: args.text ?? '', attachments: args.attachments, meta: args.meta, optimisticId }),
     operation_id: args.operationId, request_id: requestId,
   };
+  const registration = prior ? prior.registration : args.registration;
   const intent: VoiceDispatchIntent = {
+    ...(registration && { registration: { ...registration } }),
     version: 1, recordingId: args.recordingId, sequence: args.sequence, streamId: args.streamId,
     originGeneration: args.originGeneration, serverIdentity: scope.serverIdentity, credentialId: scope.credentialId!,
     optimisticId, requestId, ...(prior?.msgId || (!prior && isPentacleAssistantCompositeSession(origin)) ? { msgId: optimisticId } : {}),
@@ -467,6 +473,7 @@ export function hydrateVoiceDispatchIntent(intent: VoiceDispatchIntent, serverDi
   if (priorEntry && priorEntry.intent.requestId !== intent.requestId) {
     if (intent.sequence !== priorEntry.intent.sequence + 1 || priorEntry.intent.recordingId !== intent.recordingId
       || priorEntry.intent.streamId !== intent.streamId || priorEntry.intent.originGeneration !== intent.originGeneration
+      || priorEntry.intent.registration?.threadId !== intent.registration?.threadId
       || JSON.stringify({ ...priorEntry.intent.payload, request_id: intent.requestId }) !== JSON.stringify(intent.payload)) throw voiceError('invalid_voice_retry');
     voiceReceiptWaiters.get(priorEntry.intent.requestId)?.finish(voiceUnknown(priorEntry.intent));
     voiceIntents.delete(priorEntry.intent.requestId);
@@ -617,18 +624,22 @@ export async function dispatchVoiceDispatchIntent(intent: VoiceDispatchIntent): 
   if (confirmed?.state === 'landed') return confirmed;
   const prior = voiceDispatches.get(intent.requestId);
   if (prior) return prior;
-  requireVoiceOrigin(intent.streamId, intent.originGeneration);
+  if (!intent.registration) requireVoiceOrigin(intent.streamId, intent.originGeneration);
   const promise = sendCommand<VoiceSendEvidence>(intent.payload, 'send', {
-    requestId: intent.requestId, optimisticId: intent.optimisticId,
+    requestId: intent.requestId, optimisticId: intent.optimisticId, registration: intent.registration,
     onSocketSent: (requestId, generation) => {
       if (!voiceEvidence.get(requestId) || voiceEvidence.get(requestId)?.state === 'unknown') {
         setState(markOptimisticDispatchedByRequestId(state, requestId, Date.now(), generation));
       }
     },
   }).then(result => result && typeof result === 'object' && ['landed', 'not_landed', 'unknown'].includes(result.state)
-    ? result : voiceUnknown(intent, 'send.result')).catch(() => voiceEvidence.get(intent.requestId) ?? voiceUnknown(intent, 'send.result'));
+    ? result : voiceUnknown(intent, 'send.result')).catch(error => {
+      if (chatRegistrationError(error?.code)) throw error;
+      return voiceEvidence.get(intent.requestId) ?? voiceUnknown(intent, 'send.result');
+    });
   voiceDispatches.set(intent.requestId, promise);
-  void promise.then(() => { if (voiceDispatches.get(intent.requestId) === promise) settledVoiceDispatches.add(intent.requestId); });
+  void promise.then(() => { if (voiceDispatches.get(intent.requestId) === promise) settledVoiceDispatches.add(intent.requestId); },
+    () => { if (voiceDispatches.get(intent.requestId) === promise) voiceDispatches.delete(intent.requestId); });
   return promise;
 }
 /**
@@ -1904,6 +1915,7 @@ function setState(next: PentacleStreamState, notify = true) {
   if (next.optimisticSends !== state.optimisticSends) {
     for (const row of Object.values(state.optimisticSends ?? {})) {
       const current = next.optimisticSends?.[row.optimistic_id];
+      if (!current) registeredSends.delete(row.optimistic_id);
       if ((!current || current.status === 'acked' || current.status === 'echoed') && row.status !== 'returned_to_prompt') {
         const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || e.kind === 'photo') && e.frame.request_id === row.request_id);
         if (saved && (saved.kind === 'text' || saved.kind === 'photo')) void outboxStore.remove(saved.id).catch(() => undefined);
@@ -1912,7 +1924,7 @@ function setState(next: PentacleStreamState, notify = true) {
   }
   if (next.optimisticSends !== state.optimisticSends) for (const row of Object.values(next.optimisticSends ?? {})) {
     if (row.status === 'failed' && state.optimisticSends?.[row.optimistic_id]?.status !== 'failed') {
-      const saved = outboxStore.snapshot().entries.find(e => e.kind === 'text' && e.frame.request_id === row.request_id);
+      const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || (e.kind === 'photo' && e.registration)) && e.frame.request_id === row.request_id);
       if (saved) void outboxStore.update(saved.id,e => ({...e,error:row.failure_reason ?? 'send_failed'})).catch(() => undefined);
     }
   }
@@ -4025,6 +4037,8 @@ function handleExplicitSendRejection(
         replacementOptimisticId,
         nextRequestId,
       );
+      const registration = registeredSends.get(priorOptimisticId);
+      if (registration) registeredSends.set(replacementOptimisticId, registration);
       const answerIdentity = optimisticQuestionAnswers.get(priorOptimisticId);
       if (answerIdentity) {
         optimisticQuestionAnswers.delete(priorOptimisticId);
@@ -5744,47 +5758,80 @@ function releaseSubscription() {
 function voiceScopeHashForOutbox(scope: { serverIdentity: string; credentialId: string }) {
   return voiceJsonHash([scope.serverIdentity, scope.credentialId]);
 }
+const registeredSends = new Map<string, { binding: ChatRegistration; scope: number; draftRevision?: string; stored?: () => void }>();
+export function onRegisteredAdmission(id: string, stored: () => void) {
+  const bound = registeredSends.get(id);
+  if (!bound) throw registrationFailure();
+  bound.draftRevision = outboxStore.draftRevision(bound.binding.streamId);
+  bound.stored = () => { delete bound.stored; stored(); };
+}
+export function chatRegistrationError(code: string) {
+  if (code === 'chat_agent_changed') return 'The thread’s agent changed.';
+  if (code === 'chat_agent_unknown') return 'Couldn’t verify the thread’s agent. Your draft is saved.';
+}
+function registrationFailure(code: 'chat_agent_unknown' | 'chat_agent_changed' = 'chat_agent_unknown') {
+  return Object.assign(new Error(chatRegistrationError(code)), { code });
+}
+
+export async function verifyChatRegistration({ threadId, streamId, generation }: ChatRegistration, access = threadAccess(threadId)) {
+  if (!access.current()) throw registrationFailure();
+  const show = decodeThreadShow(await readThreadLedger(threadShowRequest(threadId), requestId('thread')).catch(() => null), threadId);
+  if (!access.current() || !show) throw registrationFailure();
+  const session = state.sessions.find(s => s.stream_id === streamId);
+  if (show.state !== 'open' || show.merged_into !== null || show.canonical_thread_id !== threadId
+    || !show.lead_qualifies || ![show.chat, show.lead].every(value => {
+      const lead = value as Partial<ThreadLead> | null;
+      return lead?.stream_id === streamId && lead.generation === generation;
+    }) || session?.session_generation !== generation || ('status' in session && session.status === 'closed'))
+    throw registrationFailure('chat_agent_changed');
+  if (session.bootstrap_state !== 'ready') throw registrationFailure();
+}
+
+type CommandOptions = {
+  threadAccess?: ThreadAccess;
+  requestId?: string;
+  onDispatched?: (requestId: string, generation: number) => void;
+  onSocketSent?: (requestId: string, generation: number) => void;
+  optimisticId?: string;
+  retryOnOptimisticIdConflict?: boolean;
+  retryTelemetry?: RetryTelemetryContext;
+  blobMaxBytes?: number;
+  timeoutMs?: number;
+  voiceUploadId?: string;
+  registration?: ChatRegistration;
+};
 function sendCommand<T>(
   payload: Record<string, unknown>,
   requestPrefix: string,
-  options: {
-    requestId?: string;
-    onDispatched?: (requestId: string, generation: number) => void;
-    onSocketSent?: (requestId: string, generation: number) => void;
-    optimisticId?: string;
-    retryOnOptimisticIdConflict?: boolean;
-    retryTelemetry?: RetryTelemetryContext;
-    blobMaxBytes?: number;
-    timeoutMs?: number;
-    voiceUploadId?: string;
-  } = {},
+  options: CommandOptions = {},
 ): Promise<T> {
   if (requestPrefix !== 'send' || String(options.requestId ?? '').startsWith('voice-send-'))
     return sendCommandOnSocket<T>(payload, requestPrefix, options);
-  const photo = Object.values(state.optimisticSends ?? {}).find(
-    (e) => e.optimistic_id === options.optimisticId && e.request_id.startsWith('photo-'),
-  );
-  if (photo) return Promise.resolve(true as T); // The photo worker is the sole send owner.
+  const row = options.optimisticId ? state.optimisticSends?.[options.optimisticId] : undefined;
+  if (row?.request_id.startsWith('photo-')) return Promise.resolve(true as T);
+  const bound = options.optimisticId && registeredSends.get(options.optimisticId);
+  if (bound && bound.scope !== voiceScopeGeneration) return Promise.reject(registrationFailure());
+  const registration = bound ? bound.binding : undefined;
+  const access = registration && threadAccess(registration.threadId);
   const scope = currentOutboxScope();
-  if (!scope) return sendCommandOnSocket<T>(payload, requestPrefix, options); // Legacy credentials retain their compatibility route.
+  if (!scope) return sendCommandOnSocket<T>(payload, requestPrefix, { ...options, registration, threadAccess: access });
   const scopeGeneration = voiceScopeGeneration;
   const request_id = options.requestId ?? requestId(requestPrefix);
-  const row = options.optimisticId ? state.optimisticSends?.[options.optimisticId] : undefined;
-  const originGeneration =
-    row?.origin_generation ??
+  const originGeneration = registration?.generation ?? row?.origin_generation ??
     state.sessions.find((s) => s.stream_id === row?.stream_id)?.session_generation;
   const key = `${scopeGeneration}:${request_id}`;
   const inFlight = outboxTextWork.get(key);
   if (inFlight) return inFlight as Promise<T>;
   const work = (async () => {
     await outboxStore.setScope(scope);
+    if (registration && scopeGeneration !== voiceScopeGeneration) throw registrationFailure();
     await outboxStore.put({
       kind: 'text',
       id: options.optimisticId ?? request_id,
       createdAt: row?.created_at ?? Date.now(),
       streamId:
         row?.stream_id ?? String(payload.stream_id ?? `${payload.host}:${payload.session_name}`),
-      originGeneration,
+      originGeneration, registration, draftRevision: bound ? bound.draftRevision : undefined,
       frame: { ...payload, request_id },
     });
     if (
@@ -5792,7 +5839,8 @@ function sendCommand<T>(
       outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope)
     )
       throw voiceError('auth_needed');
-    return sendCommandOnSocket<T>(payload, requestPrefix, { ...options, requestId: request_id });
+    if (bound) bound.stored?.();
+    return sendCommandOnSocket<T>(payload, requestPrefix, { ...options, requestId: request_id, registration, threadAccess: access });
   })().finally(() => {
     outboxTextWork.delete(key);
   });
@@ -5802,22 +5850,44 @@ function sendCommand<T>(
 function sendCommandOnSocket<T>(
   payload: Record<string, unknown>,
   requestPrefix: string,
-  options: {
-    requestId?: string;
-    onDispatched?: (requestId: string, generation: number) => void;
-    onSocketSent?: (requestId: string, generation: number) => void;
-    optimisticId?: string;
-    retryOnOptimisticIdConflict?: boolean;
-    retryTelemetry?: RetryTelemetryContext;
-    blobMaxBytes?: number;
-    timeoutMs?: number;
-    voiceUploadId?: string;
-    threadAccess?: ThreadAccess;
-  } = {},
+  options: CommandOptions = {},
 ): Promise<T> {
-  if (!ws || ws.readyState !== WebSocket.OPEN) {
-    return Promise.reject(new Error('Pentacle stream is not connected'));
+  // Return the socket promise directly so an acknowledgment retires its
+  // reconnect survivor before a subsequent disconnect can re-arm it.
+  const write = () => writeSocketCommand<T>(payload, requestPrefix, options);
+  return options.registration ? sendRegistered(options.registration) : write();
+
+  async function sendRegistered(registration: ChatRegistration) {
+    // Re-read after staging and persistence, then write without another await.
+    const { optimisticId } = options;
+    if (!optimisticId) throw registrationFailure();
+    const scope = voiceScopeGeneration, socket = ws;
+    try {
+      const access = options.threadAccess ?? threadAccess(registration.threadId);
+      await verifyChatRegistration(registration, access);
+      const current = state.optimisticSends?.[optimisticId];
+      const target = state.sessions.find(s => s.stream_id === registration.streamId);
+      if (!access.current() || socket !== ws || scope !== voiceScopeGeneration || !voiceTransportSnapshot().ready
+        || !current || current.request_id !== options.requestId || current.stream_id !== registration.streamId
+        || !['queued', 'dispatched'].includes(current.status)) throw registrationFailure();
+      if (!target || target.session_generation !== registration.generation || payload.host !== target.host
+        || payload.session_name !== target.session_name || payload.optimistic_id !== optimisticId)
+        throw registrationFailure('chat_agent_changed');
+    } catch (error) {
+      const current = state.optimisticSends?.[optimisticId];
+      if (scope === voiceScopeGeneration && current && current.request_id === options.requestId
+        && !isVoiceOwnedSend(current) && ['queued', 'dispatched'].includes(current.status)) {
+        queuedOptimisticDispatchRequests.delete(optimisticId);
+        markOptimisticFailed(optimisticId, (error as Error).message);
+      }
+      throw error;
+    }
+    return write();
   }
+}
+
+function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: string, options: CommandOptions): Promise<T> {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Pentacle stream is not connected'));
   // Every ordinary/queued/reconnect/conflict-rekey send reaches this boundary.
   // A pre-retry check is insufficient: inventory can change during its awaits.
   const boundSend = options.optimisticId ? state.optimisticSends?.[options.optimisticId] : undefined;
@@ -5976,16 +6046,19 @@ export async function readLatestThreadTimeline(threadId: string, requestId: stri
   return { page, coveredConfirmed };
 }
 
-export async function bindThreadOpening(enabled: boolean, mediaEnabled = false) {
+export async function bindThreadOpening(enabled: boolean, mediaEnabled = false,
+  voice?: { requestId: string; guard: () => void; release: () => Promise<void> }) {
   const { scope, isCurrent } = await threadScope();
   const updateOpening = (change: OpeningChange, onPersisted?: () => void) => {
     if (!isCurrent(scope)) throw new Error('Thread authorization changed');
     return outboxStore.changeOpening(scope, change, onPersisted);
   };
   const options: Parameters<typeof createThreadOpening>[0] = {
-    nextId: () => `thread-${uuid.v4()}`, online: () => isCurrent(scope) && enabled,
+    nextId: () => voice?.requestId ?? `thread-${uuid.v4()}`, online: () => isCurrent(scope) && enabled,
     update: updateOpening,
     async transport(frame) {
+      // The persisted opening owns lookup and retry before the first write leaves the phone.
+      if (voice) await voice.release();
       if (!isCurrent(scope) || ('input' in frame && (!enabled || ((frame.attachments || frame.voice) && !mediaEnabled)))) throw new Error('Opening unavailable');
       return threadLedgerRpc(frame, frame.request_id);
     },
@@ -5995,23 +6068,24 @@ export async function bindThreadOpening(enabled: boolean, mediaEnabled = false) 
     ...opening,
     submit(raw: string, retryId?: string, onConsumed?: (saved: ThreadOpening) => void, source?: string, media?: ThreadMedia,
       photoDraft?: { isCurrent: () => boolean; onPersisted: () => void }) {
-      if (retryId || !media?.attachments?.length) return opening.submit(raw, retryId, onConsumed, source, media);
+      if (!voice && (retryId || !media?.attachments?.length)) return opening.submit(raw, retryId, onConsumed, source, media);
       const input = threadPhotoInput(raw, media);
-      // Compare the actual draft inside the opening transaction. Only the
-      // core's initial admission sees the empty photo caption.
+      // Claim only the original opening. A later edit still belongs to the composer.
       let admitting = true;
-      const photoOpening = createThreadOpening({
+      const mediaOpening = createThreadOpening({
         ...options,
         update(change) {
           if (!admitting) return updateOpening(change);
           admitting = false;
           return updateOpening(previous => {
-            if (!photoDraft?.isCurrent() || previous.draft !== raw) throw new Error('First message changed');
+            voice?.guard();
+            if (voice ? previous.draft || previous.resumedMedia : !photoDraft?.isCurrent() || previous.draft !== raw)
+              throw new Error('First message changed');
             return change(input === raw ? previous : {...previous, draft: input});
           }, photoDraft?.onPersisted);
         },
       });
-      return photoOpening.submit(input, undefined, onConsumed, source, media);
+      return mediaOpening.submit(input, undefined, onConsumed, source, media);
     },
   };
 }
@@ -6520,6 +6594,7 @@ export function appendOptimisticUserMessage(
   // attachments accompany the send to bypass the empty-text guard.
   attachmentsOrHasAttachments: ChatAttachment[] | boolean = false,
   replyMetadata?: OptimisticReplyMetadata,
+  options: { queued?: boolean; steer?: boolean; registration?: ChatRegistration } = {},
 ) {
   const attachments = Array.isArray(attachmentsOrHasAttachments) ? attachmentsOrHasAttachments : undefined;
   const hasAttachments = Array.isArray(attachmentsOrHasAttachments)
@@ -6535,18 +6610,22 @@ export function appendOptimisticUserMessage(
     optimistic_id,
     stream_id: streamId,
   });
-  setState(reduceSendOptimisticMessage(state, {
+  if (options.registration) registeredSends.set(optimistic_id, { binding: { ...options.registration }, scope: voiceScopeGeneration });
+  const row = {
     streamId,
     text: trimmed,
     optimisticId: optimistic_id,
     requestId: request_id,
     createdAt: now,
-    windowStartedAt: state.connected ? now : null,
-    socketGeneration: currentSocketGeneration,
     ...(attachments?.length ? { attachments } : {}),
     ...(replyMetadata?.replyToMessageId ? { replyToMessageId: replyMetadata.replyToMessageId } : {}),
     ...(replyMetadata?.replyToQuestionId ? { replyToQuestionId: replyMetadata.replyToQuestionId } : {}),
-  }));
+  };
+  setState(options.queued && !options.steer
+    ? reduceEnqueueOptimisticMessage(state, { ...row, queuedAt: now })
+    : reduceSendOptimisticMessage(state, {
+      ...row, windowStartedAt: state.connected ? now : null, socketGeneration: currentSocketGeneration, beginTurn: !options.queued,
+    }));
   return optimistic_id;
 }
 
@@ -6711,6 +6790,7 @@ export function sendTurn(
   text: string,
   attachments?: ChatAttachment[],
   replyMetadata?: OptimisticReplyMetadata,
+  registration?: ChatRegistration,
 ) {
   const trimmed = String(text || '').trim();
   const hasAttachments = (attachments?.length ?? 0) > 0;
@@ -6725,9 +6805,7 @@ export function sendTurn(
     return '';
   }
 
-  const optimistic_id = appendOptimisticUserMessage(streamId, trimmed, attachments, replyMetadata);
-  if (!optimistic_id) return '';
-  return optimistic_id;
+  return appendOptimisticUserMessage(streamId, trimmed, attachments, replyMetadata, { registration });
 }
 
 // B1 (send-while-working queue): the user sent a message while a turn was already
@@ -6743,35 +6821,9 @@ export function enqueueTurn(
   replyMetadata?: OptimisticReplyMetadata,
   // Steer now: the row is a plain sent row (no queued marker) that the screen
   // sends directly with `urgent`, bypassing the held dispatcher.
-  options: { steer?: boolean } = {},
+  options: { steer?: boolean; registration?: ChatRegistration } = {},
 ) {
-  const trimmed = String(text || '').trim();
-  const hasAttachments = (attachments?.length ?? 0) > 0;
-  if (!streamId || (!trimmed && !hasAttachments)) return '';
-
-  const now = Date.now();
-  const optimistic_id = nextOptimisticId(streamId);
-  const request_id = requestId('send');
-  logTelemetry(TELEMETRY_EVENTS.CHAT_COMPOSE_OPTIMISTIC_INSERT, {
-    optimistic_id,
-    stream_id: streamId,
-  });
-  const row = {
-    streamId,
-    text: trimmed,
-    optimisticId: optimistic_id,
-    requestId: request_id,
-    createdAt: now,
-    ...(attachments?.length ? { attachments } : {}),
-    ...(replyMetadata?.replyToMessageId ? { replyToMessageId: replyMetadata.replyToMessageId } : {}),
-    ...(replyMetadata?.replyToQuestionId ? { replyToQuestionId: replyMetadata.replyToQuestionId } : {}),
-  };
-  setState(options.steer === true
-    ? reduceSendOptimisticMessage(state, {
-      ...row, windowStartedAt: state.connected ? now : null, socketGeneration: currentSocketGeneration, beginTurn: false,
-    })
-    : reduceEnqueueOptimisticMessage(state, { ...row, queuedAt: now }));
-  return optimistic_id;
+  return appendOptimisticUserMessage(streamId, text, attachments, replyMetadata, { ...options, queued: true });
 }
 
 // B1: dispatch a queued optimistic send on the wire by its optimistic_id — NOT by
@@ -7366,10 +7418,11 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
   const id = String(e.frame.optimistic_id ?? e.frame.msg_id ?? '');
   if (!id || state.optimisticSends?.[id]) return false;
   const now = Date.now();
-  const restoresFailed = e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
+  const restoresFailed = Boolean(e.registration && e.error) || e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
   // A scoped, already observed same-generation echo wins before the reducer
   // can replace its event with a client-origin row for the same logical ID.
   if (e.kind === 'text' && restoresFailed && hasObservedAuthoritativeUser(e, scopeHash, state)) return false;
+  if (e.registration) registeredSends.set(id, { binding: e.registration, scope: voiceScopeGeneration });
   const attachments =
     e.kind === 'photo'
       ? e.attachments.map((a) => ({
@@ -7407,7 +7460,7 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
             : {}),
           ...(e.originGeneration !== undefined ? { origin_generation: e.originGeneration } : {}),
           ...(restoresFailed
-            ? { status: 'failed' as const, failure_reason: 'Delivery unconfirmed. Try again.' }
+            ? { status: 'failed' as const, failure_reason: e.registration && e.error || 'Delivery unconfirmed. Try again.' }
             : {}),
         },
       },
@@ -7488,8 +7541,11 @@ export async function sendPhotoOutbox(
   optimisticId: string,
   assets: ProcessedAsset[],
 ): Promise<ChatAttachment[]> {
-  const row = state.optimisticSends?.[optimisticId],
-    scope = currentOutboxScope();
+  const row = state.optimisticSends?.[optimisticId], scope = currentOutboxScope();
+  const bound = registeredSends.get(optimisticId);
+  if (bound && (!row || !scope || bound.scope !== voiceScopeGeneration)) throw registrationFailure();
+  const registration = bound?.binding;
+  const access = registration && threadAccess(registration.threadId);
   if (!row || !scope)
     return (
       require('./attachmentUpload') as typeof import('./attachmentUpload')
@@ -7497,6 +7553,7 @@ export async function sendPhotoOutbox(
   const session = state.sessions.find((s) => s.stream_id === row.stream_id);
   if (!session) throw voiceError('origin_unavailable');
   await outboxStore.setScope(scope);
+  if (bound && bound.scope !== voiceScopeGeneration) throw registrationFailure();
   const id = row.request_id.startsWith('photo-') ? row.request_id : requestId('photo');
   const frame = {
     ...sendPayloadForSession(session, {
@@ -7513,7 +7570,7 @@ export async function sendPhotoOutbox(
       id,
       createdAt: row.created_at,
       streamId: row.stream_id,
-      originGeneration: session.session_generation,
+      originGeneration: registration?.generation ?? session.session_generation, registration, draftRevision: bound?.draftRevision,
       frame,
       operationId: uuid.v4(),
       committed: false,
@@ -7522,6 +7579,7 @@ export async function sendPhotoOutbox(
     },
     assets,
   );
+  if (bound && (bound.scope !== voiceScopeGeneration || !state.optimisticSends?.[optimisticId])) throw registrationFailure();
   const byRequest = { ...state.optimisticByRequestId };
   delete byRequest[row.request_id];
   byRequest[id] = optimisticId;
@@ -7530,10 +7588,11 @@ export async function sendPhotoOutbox(
     optimisticByRequestId: byRequest,
     optimisticSends: {
       ...state.optimisticSends,
-      [optimisticId]: { ...row, request_id: id, origin_generation: session.session_generation },
+      [optimisticId]: { ...row, request_id: id, origin_generation: entry.originGeneration },
     },
   });
-  return drivePhotoEntry(entry.id);
+  bound?.stored?.();
+  return drivePhotoEntry(entry.id, access);
 }
 export async function discardPhotoOutbox(
   optimisticId: string,
@@ -7568,12 +7627,13 @@ export async function discardPhotoOutbox(
   setState(next);
   return true;
 }
-function drivePhotoEntry(id: string): Promise<ChatAttachment[]> {
+function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<ChatAttachment[]> {
   const active = outboxPhotoWork.get(id);
   if (active) return active;
   const work = (async () => {
     let e = outboxStore.get(id);
     if (e?.kind !== 'photo') return [];
+    const access = initialAccess ?? (e.registration && threadAccess(e.registration.threadId));
     if (e.error) throw voiceError(e.error);
     const scope = outboxStore.scopeHash(),
       generation = voiceScopeGeneration;
@@ -7600,9 +7660,14 @@ function drivePhotoEntry(id: string): Promise<ChatAttachment[]> {
       height,
     }));
     guard();
-    if (e.originGeneration && voiceOriginStatus(e.streamId, e.originGeneration) !== 'available')
-      throw voiceError('origin_unavailable');
-    if (!e.committed && !e.mandateFailed && supportsOutboundCommit()) {
+    const origin = e.originGeneration && voiceOriginStatus(e.streamId, e.originGeneration);
+    if (origin && origin !== 'available') {
+      if (!e.registration) throw voiceError('origin_unavailable');
+      const error = registrationFailure(origin === 'unavailable' ? 'chat_agent_changed' : 'chat_agent_unknown');
+      markOptimisticFailed(optimisticId, error.message);
+      throw error;
+    }
+    if (!e.registration && !e.committed && !e.mandateFailed && supportsOutboundCommit()) {
       const build = getAppIdentity();
       const client_build = `${build.version} (${build.buildNumber})`;
       await sendCommand(
@@ -7686,7 +7751,7 @@ function drivePhotoEntry(id: string): Promise<ChatAttachment[]> {
     } else {
       await sendCommandOnSocket({ ...e.frame, attachments }, 'send', {
         requestId: String(e.frame.request_id),
-        optimisticId,
+        optimisticId, registration: e.registration, threadAccess: access,
         onDispatched: (req, gen) =>
           setState(markOptimisticDispatchedByRequestId(state, req, Date.now(), gen)),
       });
@@ -7731,12 +7796,14 @@ export async function sendPentacleMessage(args: {
   // the pane). The explicit-identity branch is untouched: the in-pane question answer
   // legitimately dispatches its own row when the caller passes its optimistic_id.
   if (isVoiceOwnedSend(explicitOptimistic)) throw voiceError('voice_delivery_owner_required');
+  // A discarded unit or photo already reconciled by its own worker must never bind to another same-text row.
+  if (args.optimisticId && (!explicitOptimistic || explicitOptimistic.stream_id !== streamId)) return false;
   let optimistic = explicitOptimistic?.stream_id === streamId
     ? explicitOptimistic
     : Object.values(state.optimisticSends ?? {}).find((send) => (
       send.status === 'queued' &&
       !isVoiceOwnedSend(send) &&
-      !optimisticQuestionAnswers.has(send.optimistic_id) &&
+      !optimisticQuestionAnswers.has(send.optimistic_id) && !registeredSends.has(send.optimistic_id) &&
       send.stream_id === streamId &&
       send.text === trimmed
     ));

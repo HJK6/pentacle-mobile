@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import { StyleSheet } from 'react-native';
 import ThreadsScreen from '../app/(tabs)/threads';
 
@@ -57,13 +57,18 @@ test.each([0, 59])('the list and opened thread share one safe header inset at %i
 test('real overview mapping gives each thread its own mark across sorting and detail', async () => {
   render(<ThreadsScreen />);
   await screen.findByLabelText('Open Existing');
-  const paths = () => screen.queryAllByTestId('thread-mark-path').map(mark => mark.props.d);
-  const before = [...paths(), ...screen.queryAllByText('∿').map(mark => mark.props.children)];
-  expect(new Set(before).size).toBe(2);
-  fireEvent.press(screen.getByText('RECENT'));
-  expect(paths().sort()).toEqual([...before].sort());
+  const rowMark = (title: string) => within(screen.getByLabelText(`Open ${title}`)).getByTestId('thread-mark-path').props.d;
+  const before = { existing: rowMark('Existing'), prior: rowMark('Prior') };
+  expect(before.existing).not.toBe(before.prior);
+  expect(screen.getByRole('button', { name: 'Recent' })).toHaveProp('accessibilityState', { selected: true });
+  fireEvent.press(screen.getByRole('button', { name: 'Lanes' }));
+  expect(screen.getByRole('button', { name: 'Lanes' })).toHaveProp('accessibilityState', { selected: true });
+  fireEvent.press(screen.getByTestId('thread-lane-group-none'));
+  expect({ existing: rowMark('Existing'), prior: rowMark('Prior') }).toEqual(before);
+  fireEvent.press(screen.getByRole('button', { name: 'Recent' }));
+  expect({ existing: rowMark('Existing'), prior: rowMark('Prior') }).toEqual(before);
   fireEvent.press(screen.getByLabelText('Open Existing'));
-  await waitFor(() => expect(paths()).toEqual([before[0]]));
+  await waitFor(() => expect(screen.queryAllByTestId('thread-mark-path').map(mark => mark.props.d)).toEqual([before.existing]));
 });
 
 test('history uses the chat pill, shows a busy state once and hides at the end', async () => {
@@ -73,7 +78,7 @@ test('history uses the chat pill, shows a busy state once and hides at the end',
   fireEvent.press(await screen.findByLabelText('Open Existing'));
   const button = await screen.findByText('Load earlier messages');
   fireEvent.press(button);
-  expect(screen.queryByText('Loading earlier messages')).toBeTruthy();
+  expect(await screen.findByText('Loading earlier messages')).toBeTruthy();
   const more = screen.getByRole('button', { name: 'Loading earlier messages' });
   expect(more).toBeDisabled();
   fireEvent.press(more);

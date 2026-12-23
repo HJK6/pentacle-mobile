@@ -34,7 +34,7 @@ export default function VoiceMessageStatus({ take, answerCount = 0, accent }: { 
   const now = useVoiceSendTime([take]);
   const failed = take.status !== 'unsent' && voiceSendNeedsAttention(take, now);
   const serverOwned = !!take.manifest.serverMandate && !take.manifest.serverMandateFailed;
-  const uncertain = take.status !== 'not_landed' && (!!take.manifest.dispatchIntent
+  const uncertain = take.status !== 'not_landed' && take.status !== 'failed' && (!!take.manifest.dispatchIntent
     || !!take.manifest.threadDestination && take.status === 'checking'
     || serverOwned && ['server_owned', 'checking'].includes(take.status));
   const canReplay = uncertain && take.receiptAbsent && !serverOwned;
@@ -63,6 +63,7 @@ export default function VoiceMessageStatus({ take, answerCount = 0, accent }: { 
   return <View testID="voice-transcription-status" style={styles.container}>
     {extras.length ? <View style={styles.caption}>{extras.map(text =>
       <Text key={text} testID={text.startsWith('ANSWERS') ? 'voice-answers-label' : undefined} style={styles.text}>{text}</Text>)}</View> : null}
+    {take.manifest.origin?.registration && take.error ? <Text accessibilityRole="alert" style={styles.text}>{take.error}</Text> : null}
     <VoiceBubble levels={take.levels} durationS={take.durationS} failed={failed} />
     {take.status === 'unsent' ? <View style={styles.actions}>
       <Text style={styles.text}>UNSENT</Text>

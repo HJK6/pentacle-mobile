@@ -1,18 +1,17 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, cleanupAsync } from '@testing-library/react-native';
-import { FlatList, Modal, StyleSheet } from 'react-native';
+import { Alert, FlatList, Modal, StyleSheet } from 'react-native';
 import { TOP_INSET } from '../constants/Colors';
 import { disk } from './helpers/threadDisk';
 import { resetStagedAttachments } from '../src/services/composerAttachments';
 import type { OutboxStore } from '../src/services/outboxStore';
-import { decodeThreadShow, type ThreadTimeline, type ThreadTimelineEntry, type ThreadTimelineKey } from '../src/services/threadLedger';
+import { decodeThreadShow, type ThreadOverview, type ThreadTimeline, type ThreadTimelineEntry, type ThreadTimelineKey } from '../src/services/threadLedger';
 import * as stream from '../src/services/pentacleStream';
 let ThreadsScreen: typeof import('../app/(tabs)/threads').default;
 
 let mockFocused = true;
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused }));
 jest.mock('../src/components/ImageViewerModal', () => ({ ImageViewerModal: () => null }));
-let mockRealComposer = false;
 let mockRealVoice = false;
 let holdVoiceUpload = false;
 let failVoiceUpload = false;
@@ -22,8 +21,6 @@ let mockJourney = false;
 jest.mock('../src/hooks/usePentacleToken', () => () => ({isReady: true, token: 'fixture'}));
 const mockImage = {key: 'a'.repeat(64), mime: 'image/jpeg', bytes: 123, width: 10, height: 10};
 const mockUpload = jest.fn();
-const mockStartVoice = jest.fn();
-const mockStopVoice = jest.fn();
 let mockRouteParams: Record<string, string> = {};
 jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock({ getParams: () => mockRouteParams }));
 jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
@@ -38,24 +35,10 @@ jest.mock('../src/services/imageCapture', () => ({
   compressForUpload: async () => ({uri:'file:///example.jpg',bytes:123,mimeType:'image/jpeg',width:10,height:10}),
 }));
 jest.mock('../src/services/attachmentUpload', () => ({ uploadStagedAttachments: (...args: unknown[]) => mockUpload(...args) }));
-jest.mock('../src/services/questionDictation', () => ({
-  productionDictation: () => ({start: mockStartVoice, stopWithDuration: mockStopVoice, cancel: async () => {}}),
-  dictationMessage: () => 'Could not transcribe',
-}));
 jest.mock('../app/pentacle/session/[streamId]', () => {
   const React = require('react');
-  const { Text, TextInput, Pressable, View } = require('react-native');
-  const ComposerBar = (props: any) => {
-    if (mockRealComposer) return React.createElement(jest.requireActual('../app/pentacle/session/[streamId]').ComposerBar, props);
-    const { draft, chrome, disabled, submissionDisabled, onSend } = props;
-    return React.createElement(View, null,
-    React.createElement(TextInput, { accessibilityLabel: chrome.title === 'New thread' ? 'First message' : `Message ${chrome.title}`,
-      value: draft.value, editable: !disabled, onChangeText: draft.onChange }),
-    React.createElement(Pressable, { accessibilityRole: 'button', accessibilityLabel: chrome.title === 'New thread' ? 'Send first message' : 'Send message',
-      accessibilityState: { disabled: disabled || submissionDisabled || !draft.value.trim() },
-      disabled: disabled || submissionDisabled || !draft.value.trim(), onPress: () => { void onSend(draft.value, undefined, undefined, undefined, () => {}); } }, React.createElement(Text, null, 'Send')));
-  };
-  const mock = { ComposerBar,
+  const { Text, View } = require('react-native');
+  const mock = {
     hostChrome: (host: string, kind?: string | null) =>
       jest.requireActual('../app/pentacle/session/[streamId]').hostChrome(host, kind),
     SessionScreen: ({streamId, header}: any) => React.createElement(View, null, header,
@@ -70,11 +53,25 @@ jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: mockTop, left: 0, bottom: 0, right: 0 }),
 }));
 let mockStore: OutboxStore;
+// Module-level scope listeners outlive a simulated process restart. Attach
+// them to the active store only, never a cold reader or a retired store.
+const mockListeners = new Set<() => void>();
+function mockSubscribe(listener: () => void) {
+  mockListeners.add(listener);
+  return () => { mockListeners.delete(listener); };
+}
+let detachStore: (() => void) | undefined;
+function installStore(io: ReturnType<typeof disk>['io']) {
+  detachStore?.();
+  mockStore = new Store(io);
+  detachStore = mockStore.subscribe(() => { for (const listener of mockListeners) listener(); });
+}
 jest.mock('../src/services/outboxStore', () => ({
   ...jest.requireActual('../src/services/outboxStore'),
   // Replace only the process-local singleton on restart, keeping its disk and production implementation.
   outboxStore: new Proxy({}, {
     get(_, key) {
+      if (key === 'subscribe') return mockSubscribe;
       const value = Reflect.get(mockStore, key);
       return typeof value === 'function' ? value.bind(mockStore) : value;
     },
@@ -88,6 +85,7 @@ class ThreadSocket {
   static instances: ThreadSocket[] = [];
   readyState = ThreadSocket.CONNECTING;
   sent: Record<string, unknown>[] = [];
+  sentAt = new Map<Record<string, unknown>, number>();
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
   onerror: (() => void) | null = null;
@@ -96,6 +94,7 @@ class ThreadSocket {
   send(raw: string) {
     const frame = JSON.parse(raw);
     this.sent.push(frame);
+    this.sentAt.set(frame, Date.now());
     const reply = respond(frame);
     if (reply) void Promise.resolve().then(() => this.message({ request_id: frame.request_id, ...reply }));
   }
@@ -193,7 +192,7 @@ const voiceServices = () => ({ ...require('../src/services/voiceDelivery'), ...r
 beforeAll(() => {
   // The picker subscribes to the store on import. Load both screens here so the
   // first hostChrome call does not pay for the real session screen during a test.
-  mockStore = new Store(disk().io);
+  installStore(disk().io);
   ThreadsScreen = require('../app/(tabs)/threads').default;
   ThreadRoute = require('../app/pentacle/thread/[threadId]').default;
   jest.requireActual('../app/pentacle/session/[streamId]');
@@ -202,7 +201,7 @@ beforeAll(() => {
 beforeEach(() => {
   jest.useFakeTimers({doNotFake: ['nextTick', 'setImmediate']});
   storage = disk();
-  mockStore = new Store(storage.io);
+  installStore(storage.io);
   mockTop = 0;
   mockRouteParams = {};
   mockRealVoice = false;
@@ -647,7 +646,7 @@ test('recovered first send survives lost thread ID and rollback without resubmit
   await cleanupAsync();
   unsubscribe();
   stream.setPentacleAuthToken(null);
-  mockStore = new Store(storage.io);
+  installStore(storage.io);
   list = wire.list;
   connect();
   render(<ThreadsScreen />);
@@ -687,7 +686,7 @@ async function restart(account = id) {
   await cleanupAsync();
   unsubscribe();
   stream.setPentacleAuthToken(null);
-  mockStore = new Store(storage.io);
+  installStore(storage.io);
   connect(account);
   await open();
 }
@@ -1208,7 +1207,7 @@ test('a missing first message reuses the original ID on a writable restart', asy
   missingStart = true;
   unsubscribe();
   stream.setPentacleAuthToken(null);
-  mockStore = new Store(storage.io);
+  installStore(storage.io);
   connect();
   render(<ThreadsScreen />);
   await waitFor(() => expect(frames(startStatus)).toHaveLength(1));
@@ -1246,7 +1245,7 @@ test('disabled first send keeps both drafts after restart and never schedules a 
   await cleanupAsync();
   unsubscribe();
   stream.setPentacleAuthToken(null);
-  mockStore = new Store(storage.io);
+  installStore(storage.io);
   connect();
   render(<ThreadsScreen />);
   await waitFor(() => expect(screen.getByLabelText('First message').props.value).toBe('Newer draft'));
@@ -1276,7 +1275,7 @@ test('identical opening retyping survives a delayed refusal and restart', async 
   expect(screen.getByLabelText('First message').props.value).toBe('Same opening');
   await cleanupAsync();
   unsubscribe(); stream.setPentacleAuthToken(null);
-  mockStore = new Store(storage.io); connect(); render(<ThreadsScreen />);
+  installStore(storage.io); connect(); render(<ThreadsScreen />);
   await waitFor(() => expect(screen.getByLabelText('First message').props.value).toBe('Same opening'));
   expect(frames(start)).toHaveLength(0);
 });
@@ -1305,7 +1304,7 @@ test('a linked opening names its source and recovers the original request after 
   missingStart = true;
   unsubscribe();
   stream.setPentacleAuthToken(null);
-  mockStore = new Store(storage.io);
+  installStore(storage.io);
   connect();
   render(<ThreadsScreen />);
   await waitFor(() => expect(frames(startStatus)[0]?.original_request_id).toBe(first.request_id));
@@ -1362,16 +1361,13 @@ test('linking cannot silently claim a different opening draft', async () => {
 
 describe('thread media on the shared composer', () => {
   beforeEach(() => {
-    mockRealComposer = true;
     list = {...wire.list, start_protocol:'composite_v2', media_protocol:'thread_media_v1'};
     show = {...capable, media_protocol:'thread_media_v1'};
     mockUpload.mockReset().mockResolvedValue([mockImage]);
-    mockStopVoice.mockReset().mockResolvedValue({text:'Voice note', duration_s:2.5});
   });
-  afterEach(() => { mockRealComposer = false; });
 
   async function editor(first: boolean, control = "composer-plus-button", entry: 'link' | 'list' = 'link') {
-    if (!first && control === 'composer-mic-button') {
+    if (control === 'composer-mic-button') {
       mockRealVoice = true;
       const { setVoiceLifecycle, voiceDelivery, resetVoicePresentationForTests } = voiceServices();
       resetVoicePresentationForTests();
@@ -1384,8 +1380,8 @@ describe('thread media on the shared composer', () => {
     if (first) await seedOpening();
     if (mockRealVoice) {
       const Overlay = require('../src/components/voice/VoiceRecordingOverlay').default;
-      mockRouteParams = entry === 'link' ? { threadId: thread_id } : {};
-      render(<>{entry === 'link' ? <ThreadRoute /> : <ThreadsScreen />}<Overlay /></>);
+      mockRouteParams = !first && entry === 'link' ? { threadId: thread_id } : {};
+      render(<>{!first && entry === 'link' ? <ThreadRoute /> : <ThreadsScreen />}<Overlay /></>);
     } else render(<ThreadsScreen initialThreadId={first || entry === 'list' ? undefined : thread_id} />);
     if (!first && entry === 'list') fireEvent.press(await screen.findByLabelText('Open Existing'));
     if (first) fireEvent.changeText(await screen.findByTestId('composer-input'), '');
@@ -1708,7 +1704,7 @@ describe('thread media on the shared composer', () => {
     await cleanupAsync();
     unsubscribe();
     stream.setPentacleAuthToken(null);
-    mockStore = new Store(storage.io);
+    installStore(storage.io);
     connect();
     render(<ThreadsScreen initialThreadId={first ? undefined : thread_id} />);
   }
@@ -1807,7 +1803,7 @@ describe('thread media on the shared composer', () => {
   });
 
   test('a resumed voice opening submits the same take once and retires the draft', async () => {
-    await editor(true);
+    await editor(true, 'composer-mic-button');
     fireEvent.press(screen.getByTestId('composer-mic-button'));
     fireEvent.press(await screen.findByLabelText('Stop and send'));
     await waitFor(() => expect(frames(start)).toHaveLength(1));
@@ -1820,7 +1816,7 @@ describe('thread media on the shared composer', () => {
     await waitFor(() => expect(frames(start)).toHaveLength(2));
     expect(frames(start)[1]).toMatchObject({input:'Voice note',voice:{duration_s:2.5}});
     expect(screen.getByTestId('composer-input').props.value).toBe('');
-    expect(mockStopVoice).toHaveBeenCalledTimes(1);
+    expect(frames('transcribe_blob')).toHaveLength(1);
   });
 
   test('a photo-only resumed opening cannot be silently linked to a different source', async () => {
@@ -1859,17 +1855,54 @@ describe('thread media on the shared composer', () => {
 
   test('changing accounts during first-message voice transcription drops the result', async () => {
     let finish!: (value: unknown) => void;
-    mockStopVoice.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-    await editor(true);
+    holdVoiceTranscript = true;
+    await editor(true, 'composer-mic-button');
     fireEvent.press(screen.getByTestId('composer-mic-button'));
     fireEvent.press(await screen.findByLabelText('Stop and send'));
-    await waitFor(() => expect(mockStopVoice).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(frames('transcribe_blob')).toHaveLength(1));
+    const old = socket, request_id = frames('transcribe_blob')[0].request_id;
+    finish = payload => old.message({type: 'transcribe_blob.ok', request_id, ...(payload as object)});
     await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
     await act(async () => { welcome(); finish({text:'Previous account', duration_s:1}); });
     for (const type of [append, start, legacy]) {
       expect(ThreadSocket.instances.slice(-2).flatMap(s => s.sent).filter(row => row.type === type)).toHaveLength(0);
     }
     expect(mockStore.snapshot().threadIntents).toHaveLength(0);
+  });
+
+  test('a held photo keeps one row through admission, another send and the delayed saved echo', async () => {
+    let finish!: (value: unknown) => void;
+    mockUpload.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    receipt = undefined;
+    await editor(false);
+    const caption = 'Waiting photo';
+    const images = () => screen.UNSAFE_getByType(FlatList).props.data.filter((row: {text:string}) => row.text === caption);
+    fireEvent.changeText(screen.getByTestId('composer-input'), caption);
+    await photo();
+    await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
+    expect(frames(append)).toHaveLength(0);
+    expect(images()).toHaveLength(1);
+    const {id, threadRequestId: request_id} = images()[0];
+    expect(id).toBe('thread-input-' + request_id);
+    expect(images()[0].attachments).toEqual([expect.objectContaining({uri: 'file:///example.jpg'})]);
+    await act(async () => { finish([mockImage]); });
+    await waitFor(() => expect(frames(append)).toMatchObject([{request_id,input:caption,attachments:[mockImage]}]));
+    expect(images()).toMatchObject([{id,localIntent:true,attachments:[mockImage]}]);
+    expect(screen.getByTestId('composer-input').props.value).toBe('');
+    fireEvent.changeText(screen.getByTestId('composer-input'), 'Second message');
+    fireEvent.press(screen.getByTestId('composer-send-button'));
+    await waitFor(() => expect(frames(append)).toHaveLength(2));
+    expect(frames(append)[1].input).toBe('Second message');
+    fireEvent.changeText(screen.getByTestId('composer-input'), caption);
+    await act(async () => socket.message({type:append+'.ok', request_id, thread_id, dispatch_id:'route', state:'saved'}));
+    expect(images()).toMatchObject([{id,localIntent:true}]);
+    const echo = {...wire.timeline.entries[1], subject_id:request_id, request_id, opening_words:caption, text:caption, attachments:[mockImage]};
+    timeline = {...wire.timeline, entries:[echo], next_key:[echo.happened_at, echo.subject_id, echo.subject_kind, echo.subject_stream]};
+    await refresh();
+    await waitFor(() => expect(images()).toMatchObject([{id,threadSourcePointer:echo.pointer,attachments:[mockImage]}]));
+    expect(images()[0].localIntent).toBeFalsy();
+    expect(screen.getByTestId('composer-input').props.value).toBe(caption);
+    expect(frames(append)).toHaveLength(2);
   });
 
   test('a staff change during photo upload keeps the thread and caption, with no seat address', async () => {
@@ -1963,7 +1996,7 @@ describe('thread media on the shared composer', () => {
     await screen.findByTestId('composer-input');
     expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
     fireEvent.press(unlink);
-    await screen.findByTestId('composer-attachment-thumb-0');
+    expect((await screen.findByTestId('composer-attachment-thumb-0')).props.source.uri).toBe('file:///example.jpg');
     expect(mockUpload).not.toHaveBeenCalled();
     expect(frames(start)).toHaveLength(0);
   });
@@ -1980,7 +2013,7 @@ describe('thread media on the shared composer', () => {
 
     await act(async () => { stream.setPentacleAuthToken(credential(id)); });
     await act(async () => { welcome(); });
-    await screen.findByTestId('composer-attachment-thumb-0');
+    expect((await screen.findByTestId('composer-attachment-thumb-0')).props.source.uri).toBe('file:///example.jpg');
     expect(mockUpload).not.toHaveBeenCalled();
     expect(frames(first ? start : append)).toHaveLength(0);
   });
@@ -2124,7 +2157,7 @@ describe('open_attention browsing', () => {
   const browse = 'thread_ledger.thread.list';
   const detail = 'thread_ledger.thread.show';
   const history = 'thread_ledger.timeline';
-  const filtered = (threads: typeof list.threads = []) => ({ ...wire.list, threads, view: 'open_attention' });
+  const filtered = (threads: typeof list.threads = []) => ({ ...wire.list, threads: threads.map((row: ThreadOverview) => row === wire.list.threads[1] ? { ...row, canonical_thread_id: row.thread_id, merged_into: null } : row), view: 'open_attention' });
   function noWrites() {
     for (const verb of [append, legacy, start, spawn, 'send']) expect(frames(verb)).toHaveLength(0);
   }
@@ -2261,7 +2294,7 @@ describe('open_attention browsing', () => {
 describe('history and destination authorization', () => {
   const detail = 'thread_ledger.thread.show';
   const history = 'thread_ledger.timeline';
-  const filtered = (threads: typeof list.threads = []) => ({ ...wire.list, threads, view: 'open_attention' });
+  const filtered = (threads: typeof list.threads = []) => ({ ...wire.list, threads: threads.map((row: ThreadOverview) => row === wire.list.threads[1] ? { ...row, canonical_thread_id: row.thread_id, merged_into: null } : row), view: 'open_attention' });
 
   test.each(['full', 'filtered'])('a currently authorized historical source can be opened from a %s listing', async mode => {
     const origin = { ...wire.list.threads[1], canonical_thread_id: wire.list.threads[1].thread_id, merged_into: null };
@@ -2409,6 +2442,22 @@ describe('ordinary desk thread reading and sending', () => {
   const reply = (n: number, text: string) => ({
     ...entry(n, text), subject_kind: 'publication', entry_kind: 'publication', author: lead.stream_id,
   });
+  test('a publication with a null request ID keeps its full page and older cursor in shared chat', async () => {
+    const entries = Array.from({ length: 50 }, (_, index) => entry(50 - index, 'Prompt ' + (50 - index)));
+    entries[0] = reply(50, 'Survey screen');
+    const page = asPage(entries);
+    timelineReply = frame => frame.after_key ? asPage([]) : {
+      ...page, entries: [{...entries[0], request_id: null}, ...entries.slice(1)],
+    };
+    await openPlanner();
+    await screen.findByText('Survey screen');
+    expect(rows().map(row => row.text)).toEqual(entries.map(row => row.text));
+    expect(rows()[0].threadSourcePointer).toEqual(entries[0].pointer);
+    readEarlier();
+    await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+    expect(historyFrames().at(-1)?.after_key).toEqual(page.next_key);
+  });
+
   const threadEvent = (n: number, detail: string, opening_words: string) => ({
     ...entry(n, ''), subject_kind: 'thread_event', entry_kind: 'thread_event', subject_stream: '',
     detail, author: 'fixture:desk', opening_words, full_text: false,
@@ -2754,32 +2803,175 @@ describe('ordinary desk thread reading and sending', () => {
     expect(observe).toHaveBeenCalledWith(thread, mode === 'denied');
   });
 
+  async function mountJourney(route: string) {
+    mockJourney = true;
+    const home = route === 'home';
+    const saved = route.startsWith('ledger');
+    const stream_id = home ? require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID : lead.stream_id;
+    const session = { stream_id, session_generation: lead.generation, host: 'hostc', provider: 'codex',
+      session_name: 'fixture-planner', bootstrap_state: 'ready', title: planner, online: true,
+      ...(home && {session_kind: 'assistant_composite'}) };
+    if (route.startsWith('registered')) show = {...show, chat: lead};
+    const event = (n: number, text: string) => ({ ...session, session_id: stream_id, daemon_seq: n,
+      kind: n === 2 ? 'USER' : 'ASSIST', timestamp: entry(n, text).happened_at, text });
+    const events = [event(2, 'Planner input'), event(3, 'Planner response')];
+    socket.message({ type: 'snapshot', sessions: [session], events: saved ? [] : events });
+    mockRouteParams = {streamId: encodeURIComponent(stream_id), threadId: thread_id};
+    const Home = require('../app/(tabs)/assistant').default;
+    const Agent = jest.requireActual('../app/pentacle/session/[streamId]').default;
+    if (home) render(<Home />);
+    else if (route === 'agent') render(<Agent />);
+    else if (route.endsWith('link')) render(<ThreadRoute />);
+    else {
+      render(<ThreadsScreen />);
+      fireEvent.press(await screen.findByLabelText('Open ' + planner));
+    }
+    await screen.findByText('Planner response');
+    return {home, saved, session, stream_id, event, events};
+  }
+
+  test.each(['registered', 'agent', 'home'])('%s never presents a staged photo to another account on the same stream', async route => {
+    const {session} = await mountJourney(route);
+    fireEvent.press(await screen.findByTestId('composer-plus-button'));
+    fireEvent.press(await screen.findByTestId('composer-photo-button'));
+    await screen.findByTestId('composer-attachment-thumb-0');
+    const owner = mockStore.scopeHash();
+    await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+    await act(async () => { welcome(); socket.message({type:'snapshot', events:[], sessions:[session]}); });
+    if (route === 'registered') fireEvent.press(await screen.findByLabelText('Open ' + planner));
+    await screen.findByTestId('composer-input');
+    expect(mockStore.scopeHash()).toBeTruthy();
+    expect(mockStore.scopeHash()).not.toBe(owner);
+    expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+    expect(frames('send')).toHaveLength(0);
+  });
+
+  test.each(['home', 'agent'])('%s keeps the next draft while the first send awaits a receipt', async route => {
+    await mountJourney(route);
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    try {
+      for (const text of ['First', 'Second']) {
+        fireEvent.changeText(input(), text);
+        fireEvent.press(sendButton());
+        await tick(120);
+      }
+      expect(frames('send').map(frame => frame.text ?? frame.message)).toEqual(['First']);
+      expect(input().props.value).toBe('Second');
+      expect(alert).toHaveBeenCalledWith('Pentacle', 'A message is already sending. Please wait.');
+    } finally { alert.mockRestore(); }
+  });
+
+  test.each(['original', 'reopened'])('one registered draft sends once across Back when %s check finishes first', async first => {
+    storage.io.now = () => Date.now();
+    await mountJourney('registered');
+    const line = 'Send once';
+    fireEvent.changeText(input(), line);
+    await tick(150);
+    const sendFrame = socket.send.bind(socket);
+    const held: string[] = [];
+    let hold = false;
+    jest.spyOn(socket, 'send').mockImplementation(raw => {
+      const frame = JSON.parse(raw);
+      if (!hold || frame.type !== detail) return sendFrame(raw);
+      hold = false;
+      held.push(frame.request_id);
+      socket.sent.push(frame);
+    });
+    for (const reopened of [false, true]) {
+      if (reopened) {
+        await back();
+        fireEvent.press(await screen.findByLabelText('Open ' + planner));
+        expect((await screen.findByTestId('composer-input')).props.value).toBe(line);
+      }
+      hold = true;
+      fireEvent.press(sendButton());
+      await tick(150);
+      hold = false;
+      // A shared claim may reject the second tap before a second check.
+      if (!reopened) expect(held).toHaveLength(1);
+    }
+    expect(frames('send')).toHaveLength(0);
+    for (const request_id of first === 'original' ? held : held.reverse()) {
+      await act(async () => socket.message({...show, request_id}));
+      await tick(250);
+    }
+    expect(frames('send').map(frame => frame.text)).toEqual([line]);
+  });
+
+  test.each([false, true])('registered text survives durable handoff (identical retype %s)', async retype => {
+    storage.io.now = () => Date.now();
+    await mountJourney('registered');
+    const line = 'Recover after restart';
+    fireEvent.changeText(input(), line);
+    await tick(300);
+    expect(mockStore.snapshot().drafts[lead.stream_id]).toBe(line);
+    const write = storage.io.write;
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    let held = false;
+    storage.io.write = async (path, contents) => {
+      if (!held && JSON.parse(contents).kind === 'registered_text') {
+        held = true;
+        await barrier;
+      }
+      await write(path, contents);
+    };
+    const coldDraft = async () => {
+      const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
+      const cold = new Store(storage.io);
+      await cold.setScope({serverIdentity, credentialId});
+      return cold.snapshot().drafts[lead.stream_id] ?? '';
+    };
+    fireEvent.press(sendButton());
+    await tick(500);
+    expect(held).toBe(true);
+    expect(frames('send')).toHaveLength(0);
+    const before = await coldDraft();
+    if (retype) {
+      fireEvent.changeText(input(), '');
+      fireEvent.changeText(input(), line);
+    }
+    await act(async () => release());
+    await tick(250);
+    expect(frames('send').map(frame => frame.text)).toEqual([line]);
+    expect(input().props.value).toBe(retype ? line : '');
+    expect(await coldDraft()).toBe(retype ? line : '');
+    expect(before).toBe(line);
+  });
+
+  test.each(['changed', 'unknown'] as const)('registered send stops on %s registration without losing the draft', async reason => {
+    storage.io.now = () => Date.now();
+    const {session} = await mountJourney('registered');
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    try {
+      fireEvent.changeText(input(), 'Do not forward');
+      const successor = {...lead, generation: 'successor'};
+      show = reason === 'unknown' ? {type: detail + '.error', error_code: 'thread_ledger_unavailable'} : {...show, lead: successor, chat: successor};
+      fireEvent.press(sendButton());
+      await tick(100);
+      expect(frames('send')).toHaveLength(0);
+      expect(frames(append)).toHaveLength(0);
+      expect(frames(legacy)).toHaveLength(0);
+      expect(input().props.value).toBe('Do not forward');
+      expect(alert).toHaveBeenCalledWith('Pentacle', reason === 'unknown'
+        ? 'Couldn’t verify the thread’s agent. Your draft is saved.' : 'The thread’s agent changed.');
+      if (reason === 'changed') {
+        await back();
+        await act(async () => socket.message({type:'snapshot', sessions:[{...session, session_generation:successor.generation}], events:[]}));
+        fireEvent.press(await screen.findByLabelText('Open ' + planner));
+        expect((await screen.findByTestId('composer-input')).props.value).toBe('Do not forward');
+        expect(frames('send')).toHaveLength(0);
+        fireEvent.press(sendButton());
+        await tick(250);
+        expect(frames('send')).toEqual([expect.objectContaining({text:'Do not forward'})]);
+      }
+    } finally { alert.mockRestore(); }
+  });
+
   let referenceTrace: unknown;
   test.each(['home', 'agent', 'registered', 'ledger', 'registered link', 'ledger link'])(
     'shared chat journey through %s', async route => {
-      mockJourney = true;
-      const home = route === 'home';
-      const saved = route.startsWith('ledger');
-      const stream_id = home ? require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID : lead.stream_id;
-      const session = { stream_id, session_generation: lead.generation, host: 'hostc', provider: 'codex',
-        session_name: 'fixture-planner', bootstrap_state: 'ready', title: planner, online: true,
-        ...(home && {session_kind: 'assistant_composite'}) };
-      if (route.startsWith('registered')) show = {...show, chat: lead};
-      const event = (n: number, text: string) => ({ ...session, session_id: stream_id, daemon_seq: n,
-        kind: n === 2 ? 'USER' : 'ASSIST', timestamp: entry(n, text).happened_at, text });
-      const events = [event(2, 'Planner input'), event(3, 'Planner response')];
-      socket.message({ type: 'snapshot', sessions: [session], events: saved ? [] : events });
-      mockRouteParams = {streamId: encodeURIComponent(stream_id), threadId: thread_id};
-      const Home = require('../app/(tabs)/assistant').default;
-      const Agent = jest.requireActual('../app/pentacle/session/[streamId]').default;
-      if (home) render(<Home />);
-      else if (route === 'agent') render(<Agent />);
-      else if (route.endsWith('link')) render(<ThreadRoute />);
-      else {
-        render(<ThreadsScreen />);
-        fireEvent.press(await screen.findByLabelText('Open ' + planner));
-      }
-      await screen.findByText('Planner response');
+      const {home, saved, session, stream_id, event, events} = await mountJourney(route);
       expect(screen.UNSAFE_getAllByType(require('../src/components/chat/Chat').Chat)).toHaveLength(1);
       expect(screen.UNSAFE_getAllByType(FlatList)).toHaveLength(1);
       const keys = new Map(rows().map((row, i) => [row.id, ['reply', 'input'][i]]));
@@ -2968,7 +3160,7 @@ describe('ordinary desk thread reading and sending', () => {
     await cleanupAsync();
     unsubscribe();
     stream.setPentacleAuthToken(null);
-    mockStore = new Store(storage.io);
+    installStore(storage.io);
     connect();
     await openPlanner();
     expect(rows().map(row => row.text)).toEqual(['Later reply', 'Thread lead changed']);
@@ -3346,7 +3538,7 @@ describe('ordinary desk thread reading and sending', () => {
     await cleanupAsync();
     unsubscribe();
     stream.setPentacleAuthToken(null);
-    mockStore = new Store(storage.io);
+    installStore(storage.io);
     connect();
     await openPlanner();
     expect(frames(append)).toHaveLength(0);
@@ -3379,7 +3571,7 @@ describe('ordinary desk thread reading and sending', () => {
     await cleanupAsync();
     unsubscribe();
     stream.setPentacleAuthToken(null);
-    mockStore = new Store(storage.io);
+    installStore(storage.io);
     connect();
     await openPlanner();
     expect(local()).toHaveLength(0);
@@ -3475,7 +3667,7 @@ describe('ordinary desk thread reading and sending', () => {
     await cleanupAsync();
     unsubscribe();
     stream.setPentacleAuthToken(null);
-    mockStore = new Store(storage.io);
+    installStore(storage.io);
     connect();
     await openPlanner();
     expect(local()).toHaveLength(0);
@@ -3567,4 +3759,204 @@ test('status and exact supplemental reads are correlated on the existing socket 
   expect(frames('thread_ledger.thread.update')).toHaveLength(0);
   expect(frames('prompt.status')).toHaveLength(0);
   expect(frames('prompt.list').filter(row => String(row.request_id).startsWith('refuse-'))).toHaveLength(0);
+});
+
+describe('retained opening voice handoff', () => {
+  const enabled = {...wire.list, start_protocol:'composite_v2', media_protocol:'thread_media_v1'};
+  async function recordOpening() {
+    mockRealVoice = true;
+    list = enabled;
+    const { voiceDelivery, voiceRecorder, setVoiceLifecycle } = voiceServices();
+    setVoiceLifecycle({foreground:true, unlocked:true});
+    const origin = assistantVoiceOrigin();
+    socket.message({ type:'snapshot', sessions:[origin], events:[] });
+    await voiceDelivery.initialize();
+    const service = await stream.bindThreadOpening(true, true);
+    await service.setSource(thread_id);
+    const recording = await voiceRecorder.start(origin.stream_id, {
+      originGeneration: origin.session_generation, originLabel: 'Opening', textPrefix:'', images:[], opening:{linkedFrom:thread_id},
+    });
+    await voiceRecorder.send();
+    return {service, voiceDelivery, recording};
+  }
+  test('a lost acknowledgement leaves one durable opening, then restart looks up exactly that request', async () => {
+    const {service, voiceDelivery, recording} = await recordOpening();
+    await waitFor(() => expect(frames(start)).toHaveLength(1));
+    const request_id = 'thread-voice-' + recording;
+    const input = {request_id, input:'Voice note', voice:{duration_s:2.5}, linked_from:thread_id};
+    expect(frames(start)).toEqual([{type:start,...input}]);
+    expect((await service.load()).pending).toEqual({...input,state:'sending'});
+    expect(voiceDelivery.snapshot().takes).toEqual([]);
+    expect(frames('send')).toEqual([]);
+    socket.message({type:start + '.ok', request_id, original_request_id:'another-intent', thread_id, dispatch_id:'stale', state:'saved'});
+    await voiceDelivery.drain();
+    expect((await service.load()).pending).toEqual({...input,state:'sending'});
+    unsubscribe();
+    stream.setPentacleAuthToken(null);
+    installStore(storage.io);
+    connect();
+    const reopened = await stream.bindThreadOpening(true,true);
+    expect((await reopened.load()).pending).toEqual({...input,state:'sending'});
+    expect((await reopened.check(request_id)).threadId).toBe(thread_id);
+    expect(frames(startStatus)).toMatchObject([{original_request_id: request_id}]);
+    expect(frames(start)).toEqual([]);
+    expect(frames('transcribe_blob')).toEqual([]);
+  });
+  test.each([true, false])('a crash between admission and cleanup only hands off to an identical saved intent (match %s)', async match => {
+    holdVoiceTranscript = true;
+    const {service, voiceDelivery, recording} = await recordOpening();
+    await waitFor(() => expect(frames('transcribe_blob')).toHaveLength(1));
+    const request_id = 'thread-voice-' + recording;
+    const admitted = {request_id, input:'Voice note', voice:{duration_s:2.5}, ...(match ? {linked_from:thread_id} : {}), state:'sending' as const};
+    await mockStore.changeOpening(mockStore.scopeHash()!, () => ({draft:'Newer text',pending:admitted}));
+    socket.message({type:'transcribe_blob.ok', request_id:frames('transcribe_blob')[0].request_id, text:'Voice note', duration_s:2.5});
+    await voiceDelivery.drain();
+    expect(voiceDelivery.snapshot().takes).toMatchObject(match ? [] : [{recordingId:recording,status:'failed'}]);
+    expect(await service.load()).toMatchObject({draft:'Newer text', pending:admitted});
+    expect([...frames(start), ...frames('send')]).toEqual([]);
+  });
+  test.each(['draft', 'media', 'link'])('a later %s change keeps the take without any send', async field => {
+    holdVoiceTranscript = true;
+    const {service, voiceDelivery, recording} = await recordOpening();
+    await waitFor(() => expect(frames('transcribe_blob')).toHaveLength(1));
+    if (field === 'draft') await service.edit('Newer text');
+    if (field === 'link') await service.setSource();
+    if (field === 'media') list = {...enabled, media_protocol:undefined};
+    socket.message({ type:'transcribe_blob.ok', request_id: frames('transcribe_blob')[0].request_id, text:'Voice note', duration_s:2.5 });
+    await waitFor(() => expect(voiceDelivery.snapshot().takes[0]).toMatchObject({recordingId:recording,status:'failed'}));
+    const saved = await service.load();
+    expect(saved.pending).toBeUndefined();
+    expect(saved.draft).toBe(field === 'draft' ? 'Newer text' : '');
+    expect(saved.linked_from).toBe(field === 'link' ? undefined : thread_id);
+    expect([...frames(start), ...frames(append), ...frames('send')]).toEqual([]);
+  });
+});
+
+describe('Independent phone list QA', () => {
+  const browse = 'thread_ledger.thread.list';
+  const secret = 'QA prior authorized progress';
+  const setup = async () => {
+    list = { ...wire.list, view: 'open_attention', threads: [{ ...wire.list.threads[0], waiting: true, status_preview: secret }] };
+    render(<ThreadsScreen />);
+    expect(await screen.findByText(secret)).toBeTruthy();
+    expect(screen.getByText('Needs you · 1')).toBeTruthy();
+    expect(frames(browse)).toHaveLength(1);
+    fireEvent.press(screen.getByLabelText('Open Existing'));
+    await waitFor(() => expect(composer().props.editable).toBe(true));
+  };
+  test('QA ordinary refresh keeps confirmed attention and preview on Back', async () => {
+    await setup();
+    holdBrowse = true;
+    await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+    expect(frames(browse)).toHaveLength(2);
+    await back();
+    expect({ preview: !!screen.queryByText(secret), count: !!screen.queryByText('Needs you · 1') }).toEqual({ preview: true, count: true });
+  });
+  test('QA attention becomes unknown after sixty seconds without a successful refresh and recovers on fresh browse', async () => {
+    await setup();
+    // Keep the authenticated socket live while only the browse RPC fails.
+    const heartbeat = setInterval(() => socket.message({ type: 'pong' }), 1000);
+    try {
+      const confirmed = list;
+      list = { type: 'thread_ledger.thread.list.error', error_code: 'internal_error' };
+      await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+      const refreshAt = socket.sentAt.get(frames(browse).at(-1)!)!;
+      await back();
+      await act(async () => { await jest.advanceTimersByTimeAsync(60_000 - (Date.now() - refreshAt) - 1); });
+      expect(screen.getByText('Needs you · 1')).toBeTruthy();
+      expect(screen.getByText(secret)).toBeTruthy();
+      await act(async () => { await jest.advanceTimersByTimeAsync(1); });
+      expect(screen.queryByText('Needs you · 1')).toBeNull();
+      expect(screen.getByText('Attention unavailable')).toBeTruthy();
+      expect(screen.getByText(secret)).toBeTruthy();
+      list = confirmed;
+      fireEvent.press(screen.getByLabelText('Open Existing'));
+      await waitFor(() => expect(composer().props.editable).toBe(true));
+      await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+      await back();
+      expect(screen.getByText('Needs you · 1')).toBeTruthy();
+    } finally { clearInterval(heartbeat); }
+  });
+  test('QA denied selected read never restores previously authorized list facts on Back even while browse is pending', async () => {
+    await setup();
+    holdBrowse = true;
+    show = { type: 'thread_ledger.thread.show.error', error_code: 'thread_not_found' };
+    await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+    expect(screen.getByText('Thread unavailable')).toBeTruthy();
+    expect(screen.queryByText('Existing')).toBeNull();
+    await back();
+    expect({ row: !!screen.queryByLabelText('Open Existing'), preview: !!screen.queryByText(secret), count: !!screen.queryByText('Needs you · 1') }).toEqual({ row: false, preview: false, count: false });
+    const late = frames(browse).at(-1)!;
+    await act(async () => socket.message({ ...list, request_id: late.request_id }));
+    expect(screen.queryByLabelText('Open Existing')).toBeNull();
+    expect(screen.queryByText(secret)).toBeNull();
+    expect(screen.queryByText('Needs you · 1')).toBeNull();
+  });
+  test('QA a refused detail response arriving after Back still retires the list row', async () => {
+    await setup();
+    holdBrowse = true;
+    show = undefined;
+    await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+    const heldShow = frames('thread_ledger.thread.show').at(-1)!;
+    await back();
+    expect(screen.getByText(secret)).toBeTruthy();
+    await act(async () => socket.message({ type: 'thread_ledger.thread.show.error', request_id: heldShow.request_id, error_code: 'thread_not_found' }));
+    expect(screen.queryByLabelText('Open Existing')).toBeNull();
+    expect(screen.queryByText(secret)).toBeNull();
+    expect(screen.queryByText('Needs you · 1')).toBeNull();
+  });
+  test('QA a newer browse removes an absent row and an older response cannot bring it back', async () => {
+    await setup();
+    const confirmed = list;
+    holdBrowse = true;
+    await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+    const older = frames(browse).at(-1)!;
+    holdBrowse = false;
+    list = { ...confirmed, threads: [] };
+    await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+    await back();
+    expect(screen.queryByLabelText('Open Existing')).toBeNull();
+    expect(screen.queryByText(secret)).toBeNull();
+    expect(screen.queryByText('Needs you · 1')).toBeNull();
+    await act(async () => socket.message({ ...confirmed, request_id: older.request_id }));
+    expect(screen.queryByLabelText('Open Existing')).toBeNull();
+    expect(screen.queryByText(secret)).toBeNull();
+  });
+  test('QA a failed periodic browse denies the old list on Back', async () => {
+    await setup();
+    list = { type: 'thread_ledger.thread.list.error', error_code: 'thread_ledger_unauthorized' };
+    await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+    expect(frames(browse)).toHaveLength(2);
+    await back();
+    expect({ row: !!screen.queryByLabelText('Open Existing'), preview: !!screen.queryByText(secret), count: !!screen.queryByText('Needs you · 1') }).toEqual({ row: false, preview: false, count: false });
+  });
+});
+
+test('QA same-account list reconnect retains Lanes, expansion and scroll', async () => {
+  const row = { ...wire.list.threads[0], waiting: true, status_preview: 'Persisted preview', filing: { home_lane: null, color_key: 'gray' } };
+  list = { ...wire.list, view: 'open_attention', threads: [row] };
+  render(<ThreadsScreen />);
+  expect(await screen.findByLabelText('Open Existing')).toBeTruthy();
+  fireEvent.press(screen.getByRole('button', { name: 'Lanes' }));
+  fireEvent.press(screen.getByTestId('thread-lane-group-none'));
+  expect(screen.getByLabelText('Open Existing')).toBeTruthy();
+  fireEvent.scroll(screen.getByTestId('thread-list-scroll'), { nativeEvent: { contentOffset: { x: 0, y: 64 } } });
+  await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+  await act(async () => welcome());
+  await screen.findByText('Persisted preview');
+  expect(screen.getByRole('button', { name: 'Lanes' })).toHaveProp('accessibilityState', { selected: true });
+  expect(screen.getByTestId('thread-lane-group-none')).toHaveProp('accessibilityState', { expanded: true });
+  expect(screen.getByTestId('thread-list-scroll').props.contentOffset).toEqual({ x: 0, y: 64 });
+});
+
+test('QA current replacement account does not display prior account list facts', async () => {
+  list = { ...wire.list, view: 'open_attention', threads: [{ ...wire.list.threads[0], waiting: true, status_preview: 'Old account progress' }] };
+  render(<ThreadsScreen />);
+  expect(await screen.findByText('Old account progress')).toBeTruthy();
+  expect(screen.getByText('Needs you · 1')).toBeTruthy();
+  list = { ...wire.list, view: 'open_attention', threads: [] };
+  await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+  await act(async () => welcome());
+  await waitFor(() => expect(frames('thread_ledger.thread.list')).toHaveLength(1));
+  expect({ row: !!screen.queryByLabelText('Open Existing'), preview: !!screen.queryByText('Old account progress'), count: !!screen.queryByText('Needs you · 1') }).toEqual({ row: false, preview: false, count: false });
 });

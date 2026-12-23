@@ -33,7 +33,7 @@ export default function VoiceTakeControls({ recording, take, onReturn, storageEr
   const id = target.recordingId;
   const paused = recording?.status === 'paused';
   const busy = recording?.status === 'starting' || recording?.status === 'stopping';
-  const unknown = !!take && (!!take.manifest.dispatchIntent || !!(take.manifest.serverMandate || take.manifest.threadDestination) && take.status === 'checking') && take.status !== 'not_landed';
+  const unknown = !!take && (!!take.manifest.dispatchIntent || !!(take.manifest.serverMandate || take.manifest.threadDestination) && take.status === 'checking') && take.status !== 'not_landed' && take.status !== 'failed';
   const title = recording?.originLabel || take?.draft?.originLabel || target.streamId;
   const label = recording ? recording.status === 'recording' ? 'Recording' : paused ? 'Paused' : recording.status === 'starting' ? 'Starting' : recording.status === 'stopping' ? 'Saving' : 'Unsent' : labels[take!.status];
   const error = recording?.error ?? take?.error ?? storageError;

@@ -1,0 +1,111 @@
+{
+  "type": "thread_ledger.thread.list.ok",
+  "threads": [
+    {
+      "thread_id": "thr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "title": "Review waveform",
+      "state": "open",
+      "canonical_thread_id": "thr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "merged_into": null,
+      "stream_id": "fixture:assistant",
+      "last_visible_at": "2026-12-23T05:31:00.000000Z",
+      "filing": {
+        "sequence": 1,
+        "home_lane": "wl-a",
+        "linked_lanes": [],
+        "goal": null,
+        "operator_override": false,
+        "color_key": "cyan",
+        "mark": "thr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "waiting": true,
+      "status_preview": "Waveform playback now follows the selection."
+    },
+    {
+      "thread_id": "thr-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "title": "Composer",
+      "state": "open",
+      "canonical_thread_id": "thr-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "merged_into": null,
+      "stream_id": "fixture:assistant",
+      "last_visible_at": "2026-12-23T05:32:00.000000Z",
+      "filing": {
+        "sequence": 1,
+        "home_lane": "wl-b",
+        "linked_lanes": [],
+        "goal": null,
+        "operator_override": false,
+        "color_key": "mint",
+        "mark": "thr-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "waiting": false,
+      "status_preview": "Approved the final mobile layout."
+    },
+    {
+      "thread_id": "thr-cccccccccccccccccccccccccccccccc",
+      "title": "Composer",
+      "state": "open",
+      "canonical_thread_id": "thr-cccccccccccccccccccccccccccccccc",
+      "merged_into": null,
+      "stream_id": "fixture:assistant",
+      "last_visible_at": "2026-12-23T05:30:00.000000Z",
+      "filing": {
+        "sequence": 1,
+        "home_lane": "wl-a",
+        "linked_lanes": [],
+        "goal": null,
+        "operator_override": false,
+        "color_key": "cyan",
+        "mark": "thr-cccccccccccccccccccccccccccccccc"
+      },
+      "waiting": false,
+      "status_preview": "🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵🎵…"
+    },
+    {
+      "thread_id": "thr-dddddddddddddddddddddddddddddddd",
+      "title": "Unfiled",
+      "state": "open",
+      "canonical_thread_id": "thr-dddddddddddddddddddddddddddddddd",
+      "merged_into": null,
+      "stream_id": "fixture:assistant",
+      "last_visible_at": "2026-12-23T05:29:00.000000Z",
+      "filing": {
+        "sequence": 0,
+        "home_lane": null,
+        "linked_lanes": [],
+        "goal": null,
+        "operator_override": false,
+        "color_key": "gray",
+        "mark": "thr-dddddddddddddddddddddddddddddddd"
+      },
+      "waiting": false
+    },
+    {
+      "thread_id": "thr-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "title": "Historical outcome",
+      "state": "finished",
+      "canonical_thread_id": "thr-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "merged_into": null,
+      "stream_id": "fixture:assistant",
+      "last_visible_at": "2026-12-23T05:20:00.000000Z",
+      "filing": {
+        "sequence": 1,
+        "home_lane": "wl-b",
+        "linked_lanes": [],
+        "goal": null,
+        "operator_override": false,
+        "color_key": "mint",
+        "mark": "thr-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      },
+      "waiting": false
+    },
+    {
+      "thread_id": "thr-ffffffffffffffffffffffffffffffff",
+      "title": "Private thread",
+      "state": "open",
+      "canonical_thread_id": "thr-ffffffffffffffffffffffffffffffff",
+      "merged_into": null
+    }
+  ],
+  "text": "thr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa open Review waveform\nthr-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb open Composer\nthr-cccccccccccccccccccccccccccccccc open Composer\nthr-dddddddddddddddddddddddddddddddd open Unfiled\nthr-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee finished Historical outcome\nthr-ffffffffffffffffffffffffffffffff open Private thread"
+}

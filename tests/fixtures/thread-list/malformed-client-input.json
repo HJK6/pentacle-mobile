@@ -1,0 +1,147 @@
+{
+  "type": "thread_ledger.thread.list.ok",
+  "threads": [
+    {
+      "thread_id": "thr-11111111111111111111111111111111",
+      "title": "Malformed preview 1",
+      "state": "open",
+      "canonical_thread_id": "thr-11111111111111111111111111111111",
+      "merged_into": null,
+      "stream_id": "fixture:assistant",
+      "last_visible_at": "2026-12-23T05:32:00.000000Z",
+      "filing": {
+        "sequence": 0,
+        "home_lane": null,
+        "linked_lanes": [],
+        "goal": null,
+        "operator_override": false,
+        "color_key": "gray",
+        "mark": "thr-11111111111111111111111111111111"
+      },
+      "waiting": false,
+      "status_preview": null
+    },
+    {
+      "thread_id": "thr-22222222222222222222222222222222",
+      "title": "Malformed preview 2",
+      "state": "open",
+      "canonical_thread_id": "thr-22222222222222222222222222222222",
+      "merged_into": null,
+      "stream_id": "fixture:assistant",
+      "last_visible_at": "2026-12-23T05:32:00.000000Z",
+      "filing": {
+        "sequence": 0,
+        "home_lane": null,
+        "linked_lanes": [],
+        "goal": null,
+        "operator_override": false,
+        "color_key": "gray",
+        "mark": "thr-22222222222222222222222222222222"
+      },
+      "waiting": false,
+      "status_preview": 23
+    },
+    {
+      "thread_id": "thr-33333333333333333333333333333333",
+      "title": "Malformed preview 3",
+      "state": "open",
+      "canonical_thread_id": "thr-33333333333333333333333333333333",
+      "merged_into": null,
+      "stream_id": "fixture:assistant",
+      "last_visible_at": "2026-12-23T05:32:00.000000Z",
+      "filing": {
+        "sequence": 0,
+        "home_lane": null,
+        "linked_lanes": [],
+        "goal": null,
+        "operator_override": false,
+        "color_key": "gray",
+        "mark": "thr-33333333333333333333333333333333"
+      },
+      "waiting": false,
+      "status_preview": {}
+    },
+    {
+      "thread_id": "thr-44444444444444444444444444444444",
+      "title": "Malformed preview 4",
+      "state": "open",
+      "canonical_thread_id": "thr-44444444444444444444444444444444",
+      "merged_into": null,
+      "stream_id": "fixture:assistant",
+      "last_visible_at": "2026-12-23T05:32:00.000000Z",
+      "filing": {
+        "sequence": 0,
+        "home_lane": null,
+        "linked_lanes": [],
+        "goal": null,
+        "operator_override": false,
+        "color_key": "gray",
+        "mark": "thr-44444444444444444444444444444444"
+      },
+      "waiting": false,
+      "status_preview": []
+    },
+    {
+      "thread_id": "thr-55555555555555555555555555555555",
+      "title": "Malformed preview 5",
+      "state": "open",
+      "canonical_thread_id": "thr-55555555555555555555555555555555",
+      "merged_into": null,
+      "stream_id": "fixture:assistant",
+      "last_visible_at": "2026-12-23T05:32:00.000000Z",
+      "filing": {
+        "sequence": 0,
+        "home_lane": null,
+        "linked_lanes": [],
+        "goal": null,
+        "operator_override": false,
+        "color_key": "gray",
+        "mark": "thr-55555555555555555555555555555555"
+      },
+      "waiting": false,
+      "status_preview": ""
+    },
+    {
+      "thread_id": "thr-66666666666666666666666666666666",
+      "title": "Malformed preview 6",
+      "state": "open",
+      "canonical_thread_id": "thr-66666666666666666666666666666666",
+      "merged_into": null,
+      "stream_id": "fixture:assistant",
+      "last_visible_at": "2026-12-23T05:32:00.000000Z",
+      "filing": {
+        "sequence": 0,
+        "home_lane": null,
+        "linked_lanes": [],
+        "goal": null,
+        "operator_override": false,
+        "color_key": "gray",
+        "mark": "thr-66666666666666666666666666666666"
+      },
+      "waiting": false,
+      "status_preview": "a\nline"
+    },
+    {
+      "thread_id": "thr-77777777777777777777777777777777",
+      "title": "Malformed preview 7",
+      "state": "open",
+      "canonical_thread_id": "thr-77777777777777777777777777777777",
+      "merged_into": null,
+      "stream_id": "fixture:assistant",
+      "last_visible_at": "2026-12-23T05:32:00.000000Z",
+      "filing": {
+        "sequence": 0,
+        "home_lane": null,
+        "linked_lanes": [],
+        "goal": null,
+        "operator_override": false,
+        "color_key": "gray",
+        "mark": "thr-77777777777777777777777777777777"
+      },
+      "waiting": false,
+      "status_preview": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+    }
+  ],
+  "text": "thr-11111111111111111111111111111111 open Malformed preview 1\nthr-22222222222222222222222222222222 open Malformed preview 2\nthr-33333333333333333333333333333333 open Malformed preview 3\nthr-44444444444444444444444444444444 open Malformed preview 4\nthr-55555555555555555555555555555555 open Malformed preview 5\nthr-66666666666666666666666666666666 open Malformed preview 6\nthr-77777777777777777777777777777777 open Malformed preview 7",
+  "view": "open_attention"
+}
