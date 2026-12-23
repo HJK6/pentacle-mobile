@@ -4126,7 +4126,8 @@ export const TranscriptRow = memo(function TranscriptRow({
                 key={i}
                 kind={att.kind}
                 attachment={att.attachment}
-                pending={Boolean(item.sendState)}
+                // Save only once the daemon's copy is there: only it carries the upload id.
+                pending={Boolean(item.sendState) || (att.kind === 'file' && !att.attachment?.upload_id)}
                 uri={att.uri}
                 width={att.width}
                 height={att.height}

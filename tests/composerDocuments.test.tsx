@@ -436,6 +436,20 @@ describe('documents from Files', () => {
     expect(JSON.stringify(mockState.events)).not.toContain('composer-documents');
   });
 
+  test('the operator\'s own document row offers Save only once the daemon\'s copy, with its upload id, is there', async () => {
+    const doc = { key: 'c'.repeat(64), mime: 'application/pdf', filename: 'Fixture plan.pdf', size: 25 };
+    // Delivered, but the row still holds the phone's own descriptor: name and size, no Save.
+    mockState = { ...mockState, events: [event({ kind: 'USER', text: 'Please read', attachments: [doc], daemon_seq: 2 })] };
+    const first = render(<SessionScreen />);
+    expect(screen.getByTestId('message-image-0-file-pending')).toBeTruthy();
+    expect(screen.queryByTestId('message-image-0-file-share')).toBeNull();
+    first.unmount();
+    mockState = { ...mockState, events: [event({ kind: 'USER', text: 'Please read', attachments: [{ ...doc, upload_id: 'up-made-up' }], daemon_seq: 2 })] };
+    render(<SessionScreen />);
+    expect(screen.getByTestId('message-image-0-file-share')).toBeTruthy();
+    expect(screen.queryByTestId('message-image-0-file-pending')).toBeNull();
+  });
+
   test('in a thread chat the Files pick asks for images only', async () => {
     const { ComposerBar } = require('../src/components/chat/Chat');
     const chrome = { header: '#000000', accent: '#22aa66', surface: '#111111', border: '#222222', title: 'Synthetic thread' };

@@ -34,7 +34,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSyncExternalStoreWithSelector } from 'use-sync-external-store/shim/with-selector';
 import { getAssistantStreamId } from '../config/local';
 import { getDefaultPentacleWsUrl } from '../config/pentacle';
-import { decodeThreadRead, logTelemetry, getHostTheme } from 'pentacle-chat-core';
+import { decodeThreadRead, logTelemetry, getHostTheme, parseServerEventTimeStrict, serverUserEchoMatchesAttachmentWrapper } from 'pentacle-chat-core';
 import { buildDaemonQuestionAnswer } from './daemonQuestionAnswer';
 import { TELEMETRY_EVENTS } from 'pentacle-chat-core';
 import { applyScheduleLifecycle, replaceScheduledFromSnapshot, type RecurringEdit, type RecurringRule } from './recurringSchedules';
@@ -7624,7 +7624,14 @@ export function replaceOptimisticAttachments(
   attachments: ChatAttachment[],
 ) {
   const optimistic = state.optimisticSends?.[optimistic_id];
-  if (!optimistic || isVoiceOwnedSend(optimistic) || optimistic.request_id.startsWith('photo-') || !attachments.length) return;
+  if (!optimistic || optimistic.request_id.startsWith('photo-')) return;
+  installOptimisticAttachments(optimistic_id, attachments);
+}
+
+/** Puts `attachments` on the live row and its optimistic event. */
+function installOptimisticAttachments(optimistic_id: string, attachments: ChatAttachment[]) {
+  const optimistic = state.optimisticSends?.[optimistic_id];
+  if (!optimistic || isVoiceOwnedSend(optimistic) || !attachments.length) return;
   const optimisticSends = {
     ...(state.optimisticSends ?? {}),
     [optimistic_id]: {
@@ -7794,6 +7801,21 @@ export async function persistLegacyAnswer(args: {
   });
   return { id, dispatch: () => dispatchOutboxAnswer(id) };
 }
+/**
+ * Whether this chat's history already holds the daemon's copy of a document message:
+ * its row stamped with this optimistic id, or the bare wrapper carrying its keys and
+ * caption, written after the entry. Then the message was delivered.
+ */
+function daemonHoldsDocumentMessage(e: OutboxPhoto): boolean {
+  if (e.damaged) return false;
+  const optimisticId = String(e.frame.optimistic_id ?? e.frame.msg_id ?? '');
+  const caption = String(e.frame.text ?? e.frame.message ?? '');
+  const attachments = rowAttachments(e);
+  return peekEventsForStream(state, e.streamId).some((event) => event.kind === 'USER' && event.client_origin !== true && (
+    event.optimistic_id ? event.optimistic_id === optimisticId
+      : (parseServerEventTimeStrict(event) ?? 0) > e.createdAt && serverUserEchoMatchesAttachmentWrapper(attachments, caption, event.text)));
+}
+
 function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): boolean {
   const id = String(e.frame.optimistic_id ?? e.frame.msg_id ?? '');
   if (!id || state.optimisticSends?.[id]) return false;
@@ -7887,6 +7909,11 @@ async function restoreOutboxOnConnection() {
       return;
     let folded = 0;
     for (const e of outboxStore.snapshot().entries) {
+      // A delivered document message: the daemon's copy is its row; it is not shown twice or sent again.
+      if (e.kind === 'photo' && isDocumentEntry(e) && daemonHoldsDocumentMessage(e)) {
+        void outboxStore.remove(e.id).catch(() => undefined);
+        continue;
+      }
       if (e.kind === 'text' || e.kind === 'photo') {
         if (hydrateOutboxText(e, scopeHash)) folded++;
       } else if (e.kind === 'notification_resolve') {
@@ -7973,6 +8000,12 @@ export async function sendPhotoOutbox(
       [optimisticId]: { ...row, request_id: id, origin_generation: entry.originGeneration },
     },
   });
+  // A message with a document: the live row and its event take the content hashes now, before
+  // dispatch, so the daemon's wrapper and echo match this one row. A photo keeps its thumbnail.
+  if (isDocumentEntry(entry)) installOptimisticAttachments(optimisticId, rowAttachments(entry).map((a, i) => {
+    const uri = (row.attachments?.[i] as { uri?: unknown } | undefined)?.uri;
+    return !a.filename && typeof uri === 'string' && uri ? { ...a, uri } : a;
+  }));
   bound?.stored?.();
   // The outbox holds its own copy of each document now; the composer's copy is not needed.
   for (const asset of assets) void releaseStagedDocument(asset);
