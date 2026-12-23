@@ -52,7 +52,8 @@ import { validateSpawnCatalog, type SpawnCatalog, type SpawnProvider } from './s
 import { AccountStatusError, validateAccountStatus, type AccountStatus } from './accountStatus';
 import { selectSendNowVersion, type SendNowStreamState } from './sendNowVersion';
 import {
-  DOCUMENT_UPLOAD_PURPOSE, documentRefusalText, isDocumentEntry, OPERATOR_DOCUMENTS_CAPABILITY, operatorDocumentsOffered, setOperatorDocumentsOffered,
+  DOCUMENT_UPLOAD_PURPOSE, documentRefusalText, DOCUMENTS_UNAVAILABLE, isDocumentEntry, OPERATOR_DOCUMENTS_CAPABILITY, operatorDocumentsEpoch,
+  operatorDocumentsOffered, setOperatorDocumentsOffered,
 } from './documentAttachments';
 import { DOCUMENT_UPLOAD_PIECE_BYTES, driveDocumentEntry, rowAttachments } from './documentSend';
 import { releaseStagedDocument } from './stagedDocuments';
@@ -8066,14 +8067,26 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
     if (isDocumentEntry(e)) {
       const { readAttachmentBase64 } = require('./attachmentUpload') as typeof import('./attachmentUpload');
       const registration = e.registration;
+      // The uploads and the send belong to this connection and this showing of the ability.
+      const socketGeneration = currentSocketGeneration, documentsEpoch = operatorDocumentsEpoch();
+      const documentGuard = () => {
+        guard();
+        if (socketGeneration !== currentSocketGeneration) throw voiceError('disconnected');
+        if (!supportsOperatorDocuments() || documentsEpoch !== operatorDocumentsEpoch())
+          throw Object.assign(new Error(DOCUMENTS_UNAVAILABLE), { code: DOCUMENTS_UNAVAILABLE });
+      };
       return driveDocumentEntry(e, {
-        guard, save, retired,
+        guard: documentGuard, save, retired,
         supported: supportsOperatorDocuments,
         fail: async (code) => {
           if (await save((v) => ({ ...v, error: code }))) markOptimisticFailed(optimisticId, documentRefusalText(code) ?? code);
         },
-        uploadImage: async (a) => uploadBlobBase64(await readAttachmentBase64(a.staged_path), a.bytes),
-        uploadDocument: uploadDocumentBlob,
+        uploadImage: async (a) => {
+          const encoded = await readAttachmentBase64(a.staged_path);
+          documentGuard();
+          return uploadBlobBase64(encoded, a.bytes);
+        },
+        uploadDocument: (args) => uploadDocumentBlob({ ...args, guard: documentGuard }),
         send: (frame) => sendCommandOnSocket(frame, 'send', {
           requestId: String(frame.request_id),
           optimisticId, registration, threadAccess: access,
@@ -8446,7 +8459,10 @@ export async function uploadDocumentBlob(args: {
   filename: string;
   bytes: number;
   readPiece: (offset: number, length: number) => Promise<string>;
+  /** Throws when the connection or the ability this upload started on is gone; checked before every write. */
+  guard?: () => void;
 }): Promise<UploadBlobResult> {
+  args.guard?.();
   await sendCommand<boolean>(
     { type: 'upload_blob_init', size_hint_bytes: args.bytes, purpose: DOCUMENT_UPLOAD_PURPOSE, filename: args.filename },
     'upload_blob',
@@ -8456,6 +8472,7 @@ export async function uploadDocumentBlob(args: {
   for (let offset = 0; ;) {
     const length = Math.min(DOCUMENT_UPLOAD_PIECE_BYTES, args.bytes - offset);
     const piece = await args.readPiece(offset, length);
+    args.guard?.();
     offset += length;
     if (offset >= args.bytes) return sendBlobChunk(args.requestId, piece, true);
     sendBlobChunk(args.requestId, piece, false);

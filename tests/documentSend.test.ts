@@ -217,6 +217,22 @@ test('another refusal of the send is not a new attempt', async () => {
   expect(h.rotations).toEqual([]);
 });
 
+test('a connection that ends during the work stops it without failing the row; the ability withdrawn fails it', async () => {
+  const gone = Object.assign(new Error('disconnected'), { code: 'disconnected' });
+  let calls = 0;
+  const lost = harness(entry());
+  lost.deps.guard = jest.fn(() => { if (++calls === 3) throw gone; });
+  await expect(driveDocumentEntry(entry(), lost.deps)).rejects.toBe(gone);
+  expect(lost.failures).toEqual([]);
+  expect(lost.sends()).toEqual([]);
+  calls = 0;
+  const withdrawn = harness(entry());
+  withdrawn.deps.guard = jest.fn(() => { if (++calls === 3) throw Object.assign(new Error('off'), { code: 'operator_documents_unavailable' }); });
+  await driveDocumentEntry(entry(), withdrawn.deps);
+  expect(withdrawn.failures).toEqual(['operator_documents_unavailable']);
+  expect(withdrawn.sends()).toEqual([]);
+});
+
 test('without the ability on this connection the row fails with Retry and nothing goes up', async () => {
   const h = harness(entry(), { supported: false });
   await driveDocumentEntry(entry(), h.deps);

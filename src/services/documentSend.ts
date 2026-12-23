@@ -13,7 +13,10 @@ import { documentEntryProblem, DOCUMENTS_UNAVAILABLE } from './documentAttachmen
  * entry before the first byte, so a repeat after a kill or a lost reply gets the
  * same upload back. Images in the same message go up as they do today. When
  * every file is up, one ordinary `send` goes out under the entry's own request
- * id. The send-on-my-behalf mandate is never used. Only a definite
+ * id. The send-on-my-behalf mandate is never used. The uploads and the send
+ * belong to the connection they started on: when it ends, the work stops and
+ * resumes later from the saved ids; when the ability is withdrawn, the row fails
+ * with Retry. Only a definite
  * `attachment_missing` for that exact send starts one new attempt: the missing
  * file is uploaded once more under a new request id and the message is sent once
  * more under a new send request id, both saved before they are used.
@@ -94,77 +97,85 @@ export async function driveDocumentEntry(start: OutboxPhoto, deps: DocumentSendD
     await deps.fail(DOCUMENTS_UNAVAILABLE);
     return rowAttachments(e);
   }
-  for (let attempt = 0; ; attempt += 1) {
-    // Stable ids, saved before any byte goes up.
-    if (e.attachments.some((a) => a.filename && !a.upload_request)) {
-      const sendId = String(e.frame.request_id);
-      const saved = await deps.save((v) => ({
-        ...v,
-        attachments: v.attachments.map((a, i) => a.filename && !a.upload_request ? { ...a, upload_request: uploadRequestId(sendId, i) } : a),
-      }));
-      if (!saved) return rowAttachments(e);
-      e = saved;
-    }
-    for (const [index, a] of e.attachments.entries()) {
-      if (a.filename ? a.upload_id : e.uploaded.includes(a.sha256)) continue;
-      deps.guard();
-      if (!a.filename) {
-        const result = await deps.uploadImage(a);
-        deps.guard();
-        if (result.blob_sha !== a.sha256) throw Object.assign(new Error('digest_mismatch'), { code: 'digest_mismatch' });
-        const saved = await deps.save((v) => ({ ...v, uploaded: [...v.uploaded, a.sha256] }));
+  try {
+    for (let attempt = 0; ; attempt += 1) {
+      // Stable ids, saved before any byte goes up.
+      if (e.attachments.some((a) => a.filename && !a.upload_request)) {
+        const sendId = String(e.frame.request_id);
+        const saved = await deps.save((v) => ({
+          ...v,
+          attachments: v.attachments.map((a, i) => a.filename && !a.upload_request ? { ...a, upload_request: uploadRequestId(sendId, i) } : a),
+        }));
         if (!saved) return rowAttachments(e);
         e = saved;
-        continue;
       }
-      let result: { blob_sha: string; upload_id?: string };
-      try {
-        result = await deps.uploadDocument({
-          requestId: a.upload_request!,
-          filename: a.filename,
-          bytes: a.bytes,
-          readPiece: (offset, length) => readPieceBase64(a.staged_path, offset, length),
-        });
-      } catch (error) {
-        const code = errorCode(error);
-        // A definite refusal of this file fails the row; a transport loss repeats the same request id later.
-        if (/^(operator_documents_disabled|attachment_empty|type_mismatch|unsupported_type|upload_identity_invalid|upload_purpose_invalid|too_large|attachment_too_large)$/.test(code)) {
-          await deps.fail(code);
-          return rowAttachments(e);
+      for (const [index, a] of e.attachments.entries()) {
+        if (a.filename ? a.upload_id : e.uploaded.includes(a.sha256)) continue;
+        deps.guard();
+        if (!a.filename) {
+          const result = await deps.uploadImage(a);
+          deps.guard();
+          if (result.blob_sha !== a.sha256) throw Object.assign(new Error('digest_mismatch'), { code: 'digest_mismatch' });
+          const saved = await deps.save((v) => ({ ...v, uploaded: [...v.uploaded, a.sha256] }));
+          if (!saved) return rowAttachments(e);
+          e = saved;
+          continue;
         }
-        throw error;
+        let result: { blob_sha: string; upload_id?: string };
+        try {
+          result = await deps.uploadDocument({
+            requestId: a.upload_request!,
+            filename: a.filename,
+            bytes: a.bytes,
+            readPiece: (offset, length) => readPieceBase64(a.staged_path, offset, length),
+          });
+        } catch (error) {
+          const code = errorCode(error);
+          // A definite refusal of this file fails the row; a transport loss repeats the same request id later.
+          if (/^(operator_documents_disabled|attachment_empty|type_mismatch|unsupported_type|upload_identity_invalid|upload_purpose_invalid|too_large|attachment_too_large)$/.test(code)) {
+            await deps.fail(code);
+            return rowAttachments(e);
+          }
+          throw error;
+        }
+        deps.guard();
+        if (result.blob_sha !== a.sha256 || typeof result.upload_id !== 'string' || !result.upload_id)
+          throw Object.assign(new Error('digest_mismatch'), { code: 'digest_mismatch' });
+        const uploadId = result.upload_id;
+        const saved = await deps.save((v) => ({
+          ...v,
+          attachments: v.attachments.map((x, i) => i === index ? { ...x, upload_id: uploadId } : x),
+        }));
+        if (!saved) return rowAttachments(e);
+        e = saved;
       }
+      // A discard can still be saving when the send is due. Wait for it, then send without another await.
+      if (await deps.retired()) return rowAttachments(e);
       deps.guard();
-      if (result.blob_sha !== a.sha256 || typeof result.upload_id !== 'string' || !result.upload_id)
-        throw Object.assign(new Error('digest_mismatch'), { code: 'digest_mismatch' });
-      const uploadId = result.upload_id;
+      try {
+        await deps.send({ ...e.frame, attachments: wireAttachments(e) });
+        return rowAttachments(e);
+      } catch (error) {
+        // Only a definite attachment_missing for this exact send starts a new attempt, and only once per drive.
+        if (errorCode(error) !== 'attachment_missing' || attempt > 0) throw error;
+      }
+      const previous = String(e.frame.request_id), next = deps.newRequestId();
       const saved = await deps.save((v) => ({
         ...v,
-        attachments: v.attachments.map((x, i) => i === index ? { ...x, upload_id: uploadId } : x),
+        sendAttempt: (v.sendAttempt ?? 0) + 1,
+        error: undefined,
+        frame: { ...v.frame, request_id: next },
+        // Every document goes up once more under the new send's ids; the daemon may have lost any of them.
+        attachments: v.attachments.map((a) => a.filename ? { ...a, upload_request: undefined, upload_id: undefined } : a),
       }));
       if (!saved) return rowAttachments(e);
       e = saved;
+      deps.rotate(previous, next);
     }
-    // A discard can still be saving when the send is due. Wait for it, then send without another await.
-    if (await deps.retired()) return rowAttachments(e);
-    try {
-      await deps.send({ ...e.frame, attachments: wireAttachments(e) });
-      return rowAttachments(e);
-    } catch (error) {
-      // Only a definite attachment_missing for this exact send starts a new attempt, and only once per drive.
-      if (errorCode(error) !== 'attachment_missing' || attempt > 0) throw error;
-    }
-    const previous = String(e.frame.request_id), next = deps.newRequestId();
-    const saved = await deps.save((v) => ({
-      ...v,
-      sendAttempt: (v.sendAttempt ?? 0) + 1,
-      error: undefined,
-      frame: { ...v.frame, request_id: next },
-      // Every document goes up once more under the new send's ids; the daemon may have lost any of them.
-      attachments: v.attachments.map((a) => a.filename ? { ...a, upload_request: undefined, upload_id: undefined } : a),
-    }));
-    if (!saved) return rowAttachments(e);
-    e = saved;
-    deps.rotate(previous, next);
+  } catch (error) {
+    // The ability withdrawn fails the row; a lost connection resumes later from the saved ids.
+    if (errorCode(error) !== DOCUMENTS_UNAVAILABLE) throw error;
+    await deps.fail(DOCUMENTS_UNAVAILABLE);
+    return rowAttachments(e);
   }
 }

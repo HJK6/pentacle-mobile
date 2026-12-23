@@ -61,6 +61,45 @@ test('a refresh, an unsubscribe or a forced close withdraws the ability at once,
   j.cleanup();
 });
 
+test('an upload started on one connection writes nothing on the next one', async () => {
+  const BIG = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(1_300_000, 0x42)]);
+  const big: ProcessedAsset = { ...asset, uri: 'file:///cache/composer-documents/k3-ef56.pdf', bytes: BIG.length };
+  mockDisk.set(big.uri, BIG);
+  const j = await connect();
+  withUploadIds(j.socket);
+  offerDocuments(j);
+  const legacy = jest.requireMock('expo-file-system/legacy') as { readAsStringAsync: jest.Mock };
+  const read = legacy.readAsStringAsync.getMockImplementation()!;
+  let next: MockWebSocket | undefined;
+  legacy.readAsStringAsync.mockImplementation(async (uri: string, options?: unknown) => {
+    if (String(uri).endsWith('/file-0.asset') && !next && j.socket.sent.some((f) => f.type === 'upload_blob_chunk')) {
+      // A piece is being read after the first went up when the connection is replaced by a ready one with the ability.
+      j.stream.reconnectPentacleStream('refresh');
+      next = MockWebSocket.instances.at(-1)!;
+      authenticate(next);
+      withUploadIds(next);
+      next.message({ type: 'snapshot', sessions: [origin], events: [], capabilities: { operator_documents_v1: true } });
+    }
+    return read(uri, options);
+  });
+  const optimisticId = j.stream.sendTurn(originId, 'Please read', [{ ...pending[0], size: BIG.length }])!;
+  const work = j.stream.sendPhotoOutbox(optimisticId, [big]).catch(() => undefined);
+  await settle(() => !!next);
+  for (let i = 0; i < 20; i++) await flush();
+  legacy.readAsStringAsync.mockImplementation(read);
+  const frames = next!.sent;
+  const firstInit = frames.findIndex((f) => f.type === 'upload_blob_init');
+  const firstChunk = frames.findIndex((f) => f.type === 'upload_blob_chunk');
+  // Any chunk on the new connection follows a fresh init of its own; no send leaves before its uploads.
+  if (firstChunk >= 0) expect(firstInit).toBeGreaterThanOrEqual(0);
+  if (firstChunk >= 0) expect(firstInit).toBeLessThan(firstChunk);
+  expect(j.socket.sent.filter((f) => f.type === 'upload_blob_chunk').length).toBeGreaterThan(0);
+  const sendAt = frames.findIndex((f) => f.type === 'send');
+  if (sendAt >= 0) expect(frames.slice(0, sendAt).filter((f) => f.type === 'upload_blob_chunk' && f.final).length).toBe(1);
+  await work;
+  j.cleanup();
+});
+
 test('a PDF goes up first as a managed upload in bounded reads, then one ordinary send carries its id and name', async () => {
   const j = await connect();
   withUploadIds(j.socket);
