@@ -6281,6 +6281,8 @@ let assistantInventory: PentacleSessionSummary | undefined;
 // After a plain socket close the accepted colours stay on screen for the
 // identity they were proven for, until the next connection's first inventory.
 let heldOriginIdentity: OriginIdentity | undefined;
+// Moves whenever the front desk identity is retired, never on a plain close that holds it.
+let assistantHomeIdentityEpoch = 0;
 let originEpoch = 0, originOrder = 0;
 let originRefreshAgain = false;
 const originRead = (): OriginRead => ({epoch:originEpoch, order:++originOrder});
@@ -6307,6 +6309,7 @@ function fenceAssistantOrigins() {
 
 function retireAssistantOrigins(next: PentacleStreamState) {
   fenceAssistantOrigins();
+  assistantHomeIdentityEpoch++;
   const held = heldOriginIdentity;
   heldOriginIdentity = undefined;
   if (held && held.streamId !== assistantInventory?.stream_id) next = replaceThreadOrigins(next, held.streamId, null);
@@ -6324,6 +6327,11 @@ function holdAssistantOriginsForSocketClose() {
   fenceAssistantOrigins();
   if (assistantInventory) heldOriginIdentity = originIdentity(assistantInventory);
   assistantInventory = undefined;
+}
+
+/** The same value across a plain drop of one front desk identity; another identity, account or an explicit reconnect moves it. */
+export function assistantHomeIdentity(): number {
+  return assistantHomeIdentityEpoch;
 }
 
 export function invalidateAssistantThreadOrigins() {

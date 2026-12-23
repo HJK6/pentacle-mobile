@@ -103,6 +103,30 @@ test('a plain socket close keeps the colours; the same identity keeps them and r
   expect(labels()).toEqual([undefined, undefined]);
 });
 
+test('the front desk identity holds through a plain close and moves on another generation, an explicit reconnect or an auth error', async () => {
+  await fetchPage([user(10)]);
+  const held = stream.assistantHomeIdentity();
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(stream.assistantHomeIdentity()).toBe(held);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome([{...session, session_generation:'successor'}]);
+  const successor = stream.assistantHomeIdentity();
+  expect(successor).not.toBe(held);
+  stream.reconnectPentacleStream('refresh');
+  const refreshed = stream.assistantHomeIdentity();
+  expect(refreshed).not.toBe(successor);
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome([{...session, session_generation:'successor'}]);
+  expect(stream.assistantHomeIdentity()).not.toBe(refreshed);
+  const proven = stream.assistantHomeIdentity();
+  socket.message({type:'auth.error', error:'revoked'});
+  expect(stream.assistantHomeIdentity()).not.toBe(proven);
+});
+
 test('a second close before the next inventory still keeps the colours for the same identity', async () => {
   await fetchPage([user(10)]);
   socket.close();
