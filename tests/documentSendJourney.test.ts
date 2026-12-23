@@ -34,6 +34,12 @@ const outbox = () => require('../src/services/outboxStore').outboxStore as typeo
 const sentFrame = (e: unknown) => ((e as { frame?: Record<string, unknown> }).frame ?? {});
 
 beforeEach(() => mockDisk.set(asset.uri, PDF));
+// A document the composer staged in this app session: only such a copy is ever released.
+async function stageDocument(): Promise<ProcessedAsset> {
+  mockDisk.set('file:///picker/Fixture plan.pdf', PDF);
+  const { keepDocument } = require('../src/services/stagedDocuments') as typeof import('../src/services/stagedDocuments');
+  return keepDocument('file:///picker/Fixture plan.pdf', 'Fixture plan.pdf', 'application/pdf', PDF.length);
+}
 
 test('the ability comes from this connection\'s snapshot and is forgotten on disconnect', async () => {
   const j = await connect();
@@ -106,9 +112,10 @@ test('a PDF goes up first as a managed upload in bounded reads, then one ordinar
   withUploadIds(j.socket);
   offerDocuments(j);
   const optimisticId = j.stream.sendTurn(originId, 'Please read', pending)!;
+  const staged = await stageDocument();
   const legacy = jest.requireMock('expo-file-system/legacy') as { readAsStringAsync: jest.Mock };
   legacy.readAsStringAsync.mockClear();
-  const work = j.stream.sendPhotoOutbox(optimisticId, [asset]);
+  const work = j.stream.sendPhotoOutbox(optimisticId, [staged]);
   await settle(() => j.socket.sends().length === 1);
   expect(j.socket.frames('outbound.commit')).toEqual([]);
   const [init] = j.socket.frames('upload_blob_init');
@@ -124,9 +131,9 @@ test('a PDF goes up first as a managed upload in bounded reads, then one ordinar
   expect(JSON.stringify(j.socket.sent)).not.toContain('send_mandate');
   // Every read of a document is a bounded range, never the whole file.
   for (const [uri, options] of legacy.readAsStringAsync.mock.calls)
-    if (String(uri).includes('file-0.asset') || uri === asset.uri) expect(options?.length).toBeLessThanOrEqual(65536);
+    if (String(uri).includes('file-0.asset') || uri === staged.uri) expect(options?.length).toBeLessThanOrEqual(65536);
   // The outbox holds its own copy, so the composer's copy is gone; the outbox copy is what went up.
-  expect(mockDisk.has(asset.uri)).toBe(false);
+  expect(mockDisk.has(staged.uri)).toBe(false);
   expect([...mockDisk.keys()].some((uri) => uri.endsWith('/file-0.asset'))).toBe(true);
   // The row keeps the name and size, never the saved copy's path.
   const row = j.stream.getPentacleStreamState().optimisticSends![optimisticId];
@@ -399,9 +406,9 @@ test('an outbox copy that cannot be read is saved on the entry and fails the row
 });
 
 // Finding 3: before the outbox holds a document message, its words and files stay owned by the row.
-function composerLeg(j: Journey, optimisticId: string) {
+function composerLeg(j: Journey, optimisticId: string, file: ProcessedAsset = asset) {
   const { beginStagedUpload, settleUploadLeg } = require('../src/services/optimisticSendUnit') as typeof import('../src/services/optimisticSendUnit');
-  return settleUploadLeg({ optimisticId, optimisticAttachments: pending, upload: beginStagedUpload([asset]), actions: j.stream });
+  return settleUploadLeg({ optimisticId, optimisticAttachments: pending, upload: beginStagedUpload([file]), actions: j.stream });
 }
 async function retryLandsOnce(j: Journey, optimisticId: string) {
   const retried = j.stream.retryOptimisticSend(optimisticId);
@@ -447,13 +454,14 @@ test('Discard of a document message the outbox never held releases the composer\
   const j = await connect();
   offerDocuments(j);
   const optimisticId = j.stream.sendTurn(originId, 'Please read', pending)!;
+  const staged = await stageDocument();
   const legacy = jest.requireMock('expo-file-system/legacy') as { getFreeDiskStorageAsync: jest.Mock };
   legacy.getFreeDiskStorageAsync.mockResolvedValueOnce(0);
-  await composerLeg(j, optimisticId).catch(() => undefined);
-  expect(mockDisk.get(asset.uri)).toEqual(PDF);
+  await composerLeg(j, optimisticId, staged).catch(() => undefined);
+  expect(mockDisk.get(staged.uri)).toEqual(PDF);
   await expect(j.stream.discardFailedOptimisticSend(optimisticId)).resolves.toBe(true);
   await flush();
-  expect(mockDisk.has(asset.uri)).toBe(false);
+  expect(mockDisk.has(staged.uri)).toBe(false);
   j.cleanup();
 });
 
@@ -543,11 +551,12 @@ test('the composer\'s document copy stays when the outbox cannot store the messa
   const j = await connect();
   offerDocuments(j);
   const optimisticId = j.stream.sendTurn(originId, 'Please read', pending)!;
+  const staged = await stageDocument();
   const legacy = jest.requireMock('expo-file-system/legacy') as { getFreeDiskStorageAsync: jest.Mock };
   legacy.getFreeDiskStorageAsync.mockResolvedValueOnce(0);
-  await expect(j.stream.sendPhotoOutbox(optimisticId, [asset])).rejects.toThrow('Could not save the message. Free storage and retry.');
+  await expect(j.stream.sendPhotoOutbox(optimisticId, [staged])).rejects.toThrow('Could not save the message. Free storage and retry.');
   await flush();
-  expect(mockDisk.get(asset.uri)).toEqual(PDF);
+  expect(mockDisk.get(staged.uri)).toEqual(PDF);
   expect(j.socket.frames('upload_blob_init')).toEqual([]);
   j.cleanup();
 });

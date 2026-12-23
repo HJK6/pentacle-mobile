@@ -13,8 +13,10 @@ function canonicalFileUri(uri: string): string | undefined {
 // bytes, to its own file in the app cache. The picked name travels on the asset,
 // not in the path. The picker's copy is then released by the caller as for an image.
 export const STAGED_DOCUMENTS_FOLDER = 'composer-documents/';
-// The only names this module creates, and so the only files it ever deletes.
+// The only names this module creates.
 const STAGED_NAME = /^[0-9a-z]+-[0-9a-z]+\.[0-9a-z]+$/;
+// The copies this module issued in this app session: the only files it ever deletes.
+const issued = new Set<string>();
 export async function keepDocument(uri: string, fileName: string, mimeType: string, size: number): Promise<ProcessedAsset> {
   const cache = FileSystem.cacheDirectory;
   if (!cache) throw new Error('No app cache for the document');
@@ -33,23 +35,27 @@ export async function keepDocument(uri: string, fileName: string, mimeType: stri
     if (!left?.isDirectory) await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => undefined);
     throw error;
   }
+  const own = canonicalFileUri(target);
+  if (own) issued.add(own);
   return { uri: target, fileName: name, mimeType, width: null, height: null, bytes: size, document: true };
 }
 
 /**
- * Deletes a staged document's own file. Only a file this module named, directly
- * inside {@link STAGED_DOCUMENTS_FOLDER} in the app cache, is touched; a folder
- * and any other path are left alone. It never rejects.
+ * Deletes a staged document's own file. Only a file this module issued in this app
+ * session, directly inside {@link STAGED_DOCUMENTS_FOLDER} in the app cache, is
+ * touched; a folder, a sibling with the same kind of name and any other path are
+ * left alone. It never rejects.
  */
 export async function releaseStagedDocument(asset: Pick<ProcessedAsset, 'uri' | 'document'>): Promise<void> {
   if (asset.document !== true || !FileSystem.cacheDirectory) return;
   const root = canonicalFileUri(FileSystem.cacheDirectory + STAGED_DOCUMENTS_FOLDER);
   const path = canonicalFileUri(asset.uri);
-  if (!root || !path || !path.startsWith(root) || !STAGED_NAME.test(path.slice(root.length))) return;
+  if (!root || !path || !path.startsWith(root) || !STAGED_NAME.test(path.slice(root.length)) || !issued.has(path)) return;
   // Never rejects: callers release without waiting.
   try {
     const info = await FileSystem.getInfoAsync(asset.uri);
     if (!info.exists || info.isDirectory) return;
     await FileSystem.deleteAsync(asset.uri, { idempotent: true });
+    issued.delete(path);
   } catch { /* the cache copy stays until iOS clears the cache */ }
 }

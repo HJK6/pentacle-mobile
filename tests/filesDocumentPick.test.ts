@@ -220,3 +220,33 @@ test('a stat that throws after the copy leaves no owned file', async () => {
   } finally { info.mockImplementation(real); }
   expect(stagedFiles()).toEqual([]);
 });
+
+// Review finding 13: ownership is the set of files this composer issued, not a name pattern.
+test('a file with a staged name that this app never issued is never deleted', async () => {
+  const folder = `${CACHE}${STAGED_DOCUMENTS_FOLDER}`;
+  const sibling = `${folder}k1-ab12.pdf`;
+  mockDisk.set(sibling, PDF);
+  await releaseStagedDocument({ uri: sibling, document: true });
+  expect(mockDisk.get(sibling)).toEqual(PDF);
+  expect(legacy.deleteAsync).not.toHaveBeenCalled();
+  // An issued copy beside it is released; the sibling stays.
+  const result = await (place('Fixture plan.pdf', PDF), pickImageFromFiles('offered'));
+  await releaseStagedDocument(result!.asset);
+  expect(mockDisk.has(result!.asset.uri)).toBe(false);
+  expect(mockDisk.get(sibling)).toEqual(PDF);
+});
+
+test('a reset releases the staged documents it drops and keeps a scoped thread\'s', async () => {
+  const { resetStagedAttachments, setStagedAttachments } = require('../src/services/composerAttachments') as typeof import('../src/services/composerAttachments');
+  const direct = await (place('Fixture plan.pdf', PDF), pickImageFromFiles('offered'));
+  const thread = await (place('parts list.csv', CSV), pickImageFromFiles('offered'));
+  setStagedAttachments('hostc:codex:one', [direct!.asset]);
+  setStagedAttachments('thread:made-up', [thread!.asset], true);
+  resetStagedAttachments(true);
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(mockDisk.has(direct!.asset.uri)).toBe(false);
+  expect(mockDisk.get(thread!.asset.uri)).toEqual(CSV);
+  resetStagedAttachments();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(mockDisk.has(thread!.asset.uri)).toBe(false);
+});
