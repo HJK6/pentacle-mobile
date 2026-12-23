@@ -555,10 +555,11 @@ const NAV_ALLOWLIST: { file: string; argExpression: string; count: number; reaso
   { file: "app/enroll.tsx", argExpression: "HOME_ROUTE as any", count: 1, reason: "product: enrollment lands on the home tab (non-session)" },
   { file: "src/components/chat/Chat.tsx", argExpression: "HOME_ROUTE as any", count: 2, reason: "product: session back and missing-session redirect return to the home tab (non-session)" },
   { file: "app/(tabs)/dashboards.tsx", argExpression: "designDashboardHref()", count: 1, reason: "product: Design selection opens the fixed native dashboard route at Home" },
-  { file: "app/(tabs)/dashboards.tsx", argExpression: "snowReportHref()", count: 1, reason: "product: Snow Report selection opens the fixed native dashboard route by typed id only" },
+  { file: "app/(tabs)/dashboards.tsx", argExpression: "catalogDashboardHref(id)", count: 1, reason: "product: an iPhone catalog row opens the fixed native dashboard route by its typed catalog id only" },
   { file: "app/(tabs)/dashboards.tsx", argExpression: "reviewDesignHref(tile)", count: 1, reason: "product: an In review tile opens the fixed native Design dashboard route on the review's screens as a set with its deck key (non-session route)" },
   { file: "src/features/dashboards/DesignAnswerBar.tsx", argExpression: "reviewQuestionHref({ notificationId: entry.action.id, itemIndex: entry.itemIndex })", count: 1, reason: "product: Open question on Design's answer bar opens the fixed Questions route on that review's notification and item (non-session route)" },
   { file: "src/components/chat/Chat.tsx", argExpression: "designDashboardHref(target)", count: 1, reason: "product: a typed Design preview opens the fixed native dashboard route with target parameters" },
+  { file: "src/components/chat/Chat.tsx", argExpression: "catalogDashboardHref(dashboard, path)", count: 1, reason: "product: a typed catalog dashboard preview opens the fixed native dashboard route by its catalog id and target segments (non-session route)" },
   { file: "src/components/questions/QuestionDeckCard.tsx", argExpression: "designDashboardHref(target, current.key, current.thread)", count: 1, reason: "product: a design review card opens its tapped screen in the fixed native Design dashboard route with target parameters (typed question cards)" },
   { file: "src/components/personal/ListsIndex.tsx", argExpression: "{ pathname: '/pentacle/personal/list/[id]', params: { id } }", count: 1, reason: "product: Personal list detail (non-session route; id is a fixed Cosmo list name); granted by integration owner (S5)" },
 ];
@@ -757,7 +758,7 @@ test('drift guard 1 (insertion regression): imports and blank lines do not chang
     .map((call) => ({ rel, call }));
   const original = entries(source);
   const shifted = entries("import 'navigation-census-insertion-probe';\n\n// unrelated insertion\n" + source);
-  expect(original).toHaveLength(5); // 2 harness session opens, 2 home-route returns, and 1 Design preview open
+  expect(original).toHaveLength(6); // 2 harness session opens, 2 home-route returns, 1 Design preview open and 1 catalog dashboard preview open
   expect(shifted.map(({ call }) => call.line)).toEqual(original.map(({ call }) => call.line + 3));
   expect(censusNavCalls(original, grants)).toEqual({ offenders: [], stale: [] });
   expect(censusNavCalls(shifted, grants)).toEqual({ offenders: [], stale: [] });

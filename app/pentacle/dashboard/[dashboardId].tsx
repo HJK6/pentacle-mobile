@@ -6,7 +6,9 @@ import { WebView, type WebViewProps } from 'react-native-webview';
 import { Tokens } from '@/constants/Colors';
 import { themedStyles } from '@/constants/themes';
 import { createDesignEmbed, isDesignEmbedNavigationAllowed, isPinnedReviewAddress, readPinnedReviewRevision, type DesignWebViewRequest, type PinnedReviewTarget } from '../../../src/features/dashboards/designEmbed';
-import { createSnowReportResolver, isSnowNavigationAllowed, snowReportUrl, SNOW_REPORT_ID, type SnowWebViewRequest } from '../../../src/features/dashboards/snowReport';
+import { createCatalogDashboardResolver, dashboardAddress, isDashboardNavigationAllowed, offeredInApp, opensInApp, routeTarget, type DashboardSource, type DashboardWebViewRequest } from '../../../src/features/dashboards/catalogDashboard';
+import { hostedDashboardOrigin } from '../../../src/features/dashboards/catalogLoader';
+import { useLiveDashboardPolicy } from '../../../src/features/dashboards/dashboardCatalogStore';
 import { sameThreadQuestion, subscribeThreadReviewInvalidation, type ThreadQuestionBinding } from '../../../src/services/threadStatusContext';
 import { getHostedDashboardPolicy, subscribeChatDenial, subscribeVoiceTransport, verifyThreadQuestion, voiceTransportSnapshot } from '../../../src/services/pentacleStream';
 import { BOARD_DATE_TIMEOUT_MS, markDesignOpened } from '../../../src/features/dashboards/designGlance';
@@ -15,6 +17,8 @@ import DesignAnswerBar from '../../../src/features/dashboards/DesignAnswerBar';
 
 type RouteParams = {
   dashboardId?: string | string[];
+  // Catalog dashboards: up to three target segments joined by `/`.
+  target?: string | string[];
   projectId?: string | string[];
   designId?: string | string[];
   viewId?: string | string[];
@@ -54,13 +58,15 @@ function ThreadDesign({thread, children}: {thread: ThreadQuestionBinding; childr
 export default function DashboardScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { dashboardId, projectId, designId, viewId, viewIds, revisionId, reviewKey, reviewThread, reviewQuestion, reviewNotification } = useLocalSearchParams<RouteParams>();
+  const { dashboardId, target, projectId, designId, viewId, viewIds, revisionId, reviewKey, reviewThread, reviewQuestion, reviewNotification } = useLocalSearchParams<RouteParams>();
   const goBack = () => router.canGoBack() ? router.back() : router.replace('/dashboards');
   // Back tapped is a departure for an answer under way in the bar: it then never navigates itself.
   const answerBack = useRef<(() => void) | null>(null);
 
   const showDesign = Platform.OS === 'ios' && dashboardId === 'design';
-  const showSnow = Platform.OS === 'ios' && dashboardId === SNOW_REPORT_ID;
+  // Every other id is looked up in the catalog; the screen's header shows its catalog name once found.
+  const catalogId = Platform.OS === 'ios' && !showDesign && typeof dashboardId === 'string' ? dashboardId : undefined;
+  const [title, setTitle] = useState<string>();
   // The bar shows only when the key's open review is the board and set on screen (DesignAnswerBar checks it).
   const answer = showDesign && typeof projectId === 'string' && typeof designId === 'string' && typeof viewIds === 'string' && viewIds
     && typeof reviewKey === 'string' && (viewId === undefined || typeof viewId === 'string')
@@ -93,10 +99,10 @@ export default function DashboardScreen() {
           <Text style={styles.backLabel}>‹</Text>
         </Pressable>
         {/* The embedded viewer owns its title and the Design/Reload control. */}
-        {!showDesign ? <Text accessibilityRole="header" style={styles.title}>{showSnow ? 'Snow Report' : 'Dashboard'}</Text> : null}
+        {!showDesign ? <Text accessibilityRole="header" style={styles.title}>{catalogId && title || 'Dashboard'}</Text> : null}
       </View>
-      {thread ? <ThreadDesign key={JSON.stringify(thread)} thread={thread}>{design}</ThreadDesign> : design ? design : showSnow ? (
-        <SnowReportEmbed />
+      {thread ? <ThreadDesign key={JSON.stringify(thread)} thread={thread}>{design}</ThreadDesign> : design ? design : catalogId ? (
+        <CatalogDashboardEmbed key={JSON.stringify([catalogId, target])} id={catalogId} target={target} onTitle={setTitle} />
       ) : (
         <View style={styles.status}><Text style={styles.message}>Dashboard unavailable</Text></View>
       )}
@@ -225,36 +231,72 @@ function DesignEmbed({ answer, thread, goBack, answerBack, ...target }: Omit<Rou
   </>;
 }
 
-type SnowState = { status: 'loading' } | { status: 'failed' } | { status: 'ready'; uri: string };
+type CatalogState =
+  | { status: 'loading' }
+  | { status: 'unavailable' }
+  | { status: 'unreadable' }
+  | { status: 'failed'; name: string }
+  | { status: 'ready'; name: string; source: DashboardSource };
 
-function SnowReportEmbed() {
-  const [resolver] = useState(createSnowReportResolver);
+function CatalogDashboardEmbed({ id, target, onTitle }: { id: string; target: RouteParams['target']; onTitle: (title?: string) => void }) {
+  const [resolver] = useState(createCatalogDashboardResolver);
   const generation = useRef(0);
-  const [state, setState] = useState<SnowState>({ status: 'loading' });
+  const [state, setState] = useState<CatalogState>({ status: 'loading' });
 
-  // Each mount and retry re-resolves catalog membership, then reads the live policy with no await before mounting.
+  // Each mount and retry re-reads the catalog (or its valid cache), then reads the live policy with no await before mounting.
   const load = useCallback(async () => {
     const token = ++generation.current;
     setState({ status: 'loading' });
-    let board = null;
-    try { board = await resolver.board(); } catch { /* Unresolved membership is a failure below. */ }
+    let result = null;
+    try { result = await resolver.catalog(); } catch { /* An unread catalog is the unreadable state below. */ }
     if (token !== generation.current) return;
-    const uri = snowReportUrl(board, getHostedDashboardPolicy());
-    setState(uri ? { status: 'ready', uri } : { status: 'failed' });
-  }, [resolver]);
+    const path = routeTarget(target);
+    if (result?.status === 'unset') { setState({ status: 'unavailable' }); return; }
+    if (!result?.catalog) { setState({ status: 'unreadable' }); return; }
+    const board = result.catalog.boards.find(item => item.id === id);
+    if (!opensInApp(board) || !path || (board.kind === 'hosted-view' && path.length)) { setState({ status: 'unavailable' }); return; }
+    const policy = getHostedDashboardPolicy();
+    // An adapter waits for the live policy to admit its embed page; without one it is unavailable, not unreadable.
+    if (board.kind === 'web-adapter' && !offeredInApp(board, policy)) { setState({ status: 'unavailable' }); return; }
+    try { hostedDashboardOrigin(policy); } catch { setState({ status: 'unreadable' }); return; }
+    const address = dashboardAddress(board, path, policy);
+    setState(address ? { status: 'ready', name: board.name, source: { board, path, address } } : { status: 'failed', name: board.name });
+  }, [id, resolver, target]);
 
   useEffect(() => {
     void load();
     return () => { ++generation.current; resolver.cancel(); };
   }, [load, resolver]);
 
+  // A present policy that no longer builds the open address unmounts the page and resolves again, as does
+  // any present policy while a state is shown; an unchanged address keeps the page. While the policy is
+  // absent (the connection is down or reconnecting) the page stays as it is: the guard refuses every load.
+  const policy = useLiveDashboardPolicy();
+  const shownPolicy = useRef(policy);
+  const shown = useRef(state);
+  shown.current = state;
+  useEffect(() => {
+    if (shownPolicy.current === policy || policy == null) return;
+    shownPolicy.current = policy;
+    const current = shown.current;
+    if (current.status === 'loading') return;
+    if (current.status === 'ready' && dashboardAddress(current.source.board, current.source.path, policy) === current.source.address) return;
+    void load();
+  }, [load, policy]);
+
+  const name = state.status === 'ready' || state.status === 'failed' ? state.name : undefined;
+  useEffect(() => { onTitle(name); }, [name, onTitle]);
+
   if (state.status === 'loading') {
-    return <View style={styles.status}><ActivityIndicator accessibilityLabel="Loading Snow Report" color={Tokens.palette.green} /></View>;
+    return <View style={styles.status}><ActivityIndicator accessibilityLabel="Loading dashboard" color={Tokens.palette.green} /></View>;
   }
-  if (state.status === 'failed') {
+  if (state.status === 'unavailable') {
+    return <View style={styles.status}><Text style={styles.message}>Dashboard unavailable</Text></View>;
+  }
+  if (state.status !== 'ready') {
     return (
       <View style={styles.status}>
-        <Text accessibilityLiveRegion="polite" style={styles.message}>Snow Report did not load</Text>
+        <Text accessibilityLiveRegion="polite" style={styles.message}>{state.status === 'failed' ? `${state.name} did not load` : 'Dashboard did not load'}</Text>
         <Pressable accessibilityRole="button" onPress={() => void load()} style={styles.retry}>
           <Text style={styles.retryLabel}>Try again</Text>
         </Pressable>
@@ -262,19 +304,24 @@ function SnowReportEmbed() {
     );
   }
 
-  const { uri } = state;
+  const { source } = state;
+  const uri = source.address;
+  // A hosted view is admitted by the catalog and opened only at its exact address, so its page may play sound and inline media.
+  const media: Pick<WebViewProps, 'allowsInlineMediaPlayback' | 'mediaPlaybackRequiresUserAction'> = source.board.kind === 'hosted-view'
+    ? { allowsInlineMediaPlayback: true, mediaPlaybackRequiresUserAction: false } : {};
   // Callbacks from a replaced WebView find a newer state and change nothing.
-  const fail = () => setState(current => current === state ? { status: 'failed' } : current);
+  const fail = () => setState(current => current === state ? { status: 'failed', name: state.name } : current);
   return (
     <WebView
-      testID="snow-report-webview"
+      testID="dashboard-webview"
+      {...media}
       source={{ uri }}
       style={styles.webview}
       // Route every URL to our exact guard. Whitelist misses in the wrapper invoke the system opener.
       originWhitelist={['*']}
-      onShouldStartLoadWithRequest={(request: SnowWebViewRequest) => {
-        const allowed = isSnowNavigationAllowed(uri, request, getHostedDashboardPolicy());
-        // Tapped links (resort sites) are discarded in place; any other refused page load fails visibly.
+      onShouldStartLoadWithRequest={(request: DashboardWebViewRequest) => {
+        const allowed = isDashboardNavigationAllowed(source, request, getHostedDashboardPolicy());
+        // Tapped links are discarded in place; any other refused page load (a redirect, a sign-in page) fails visibly.
         if (!allowed && request.isTopFrame !== false && request.hasTargetFrame !== false && request.navigationType !== 'click') fail();
         return allowed;
       }}
@@ -288,10 +335,12 @@ function SnowReportEmbed() {
       allowFileAccess={false}
       mixedContentMode="never"
       allowsBackForwardNavigationGestures={false}
+      // A long press must not preview, and so load, a link outside the one address.
+      allowsLinkPreview={false}
       startInLoadingState
       renderLoading={() => (
         <View style={styles.status}>
-          <ActivityIndicator accessibilityLabel="Loading Snow Report" color={Tokens.palette.green} />
+          <ActivityIndicator accessibilityLabel={`Loading ${state.name}`} color={Tokens.palette.green} />
         </View>
       )}
       onHttpError={({ nativeEvent }) => {

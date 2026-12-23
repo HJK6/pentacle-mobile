@@ -81,7 +81,7 @@ import { ASSISTANT_STREAM_ID, selectAssistantIdentity } from '../../../src/servi
 import VoiceMessageStatus, { removeVoiceMessage } from '../../../src/components/voice/VoiceMessageStatus';
 import { VoiceAnswersStatusNote, voiceAnswersItemCount } from '../../../src/components/questions/voice';
 import { MicGlyph, VoiceRecordFace } from '../../../src/components/voice/VoiceGlyphs';
-import { parseDashboardLinkEvent, threadMedia, type ThreadMedia } from 'pentacle-chat-core';
+import { isDesignLink, parseDashboardLinkEvent, threadMedia, type ThreadMedia } from 'pentacle-chat-core';
 import type { ThreadMediaDraft, RecordSend } from '../../../src/services/threadSendProtocol';
 import { orderTranscriptRows } from '../../../src/services/transcriptOrdering';
 import { uuid } from 'expo-modules-core';
@@ -107,7 +107,9 @@ import { AgentThreadHistoryModal, type AgentThreadHistoryTarget } from '../../..
 import { Spinner } from '../../../src/components/ArcaneAtoms';
 import { AttachmentBubble } from '../../../src/components/AttachmentBubble';
 import { ImageViewerModal } from '../../../src/components/ImageViewerModal';
-import { DesignLinkPreview } from '../../../src/features/dashboards/DesignLinkPreview';
+import { DashboardLinkPreview } from '../../../src/features/dashboards/DashboardLinkPreview';
+import { catalogDashboardHref } from '../../../src/features/dashboards/catalogDashboard';
+import { refreshDashboardCatalog, useInAppDashboard } from '../../../src/features/dashboards/dashboardCatalogStore';
 import { designDashboardHref } from '../../../src/features/dashboards/designEmbed';
 import { createImageGallery, type ImageGallery } from '../../../src/services/imageGallery';
 import ReportViewerModal from '../../../src/components/ReportViewerModal';
@@ -267,6 +269,10 @@ const TRANSCRIPT_RENDER_BATCH_ROWS = 2;
 const COMPOSER_CLOSED_BOTTOM_INSET = 24;
 const COMPOSER_KEYBOARD_BOTTOM_INSET = 8;
 const NEAR_BOTTOM_OFFSET = 2;
+// Native row measurements continued for up to 155 ms between callbacks in
+// the captured resize burst. Only start this quiet period after landing.
+const RETURN_LAYOUT_QUIET_MS = 200;
+const RETURN_LIMIT_MS = 2000;
 // Hoisted so the transcript's anchoring prop keeps a stable identity across renders — this
 // screen has an explicit render-stability contract (tests/sessionScreenRenderStability).
 const TRANSCRIPT_BOTTOM_ANCHOR = { minIndexForVisible: 0 } as const;
@@ -3954,6 +3960,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   queuedWhileWorking = false,
   onPressAttachment,
   onOpenDesign,
+  onOpenDashboard,
   onAttachmentError,
   onRetry,
   onDiscard,
@@ -3979,6 +3986,8 @@ export const TranscriptRow = memo(function TranscriptRow({
   queuedWhileWorking?: boolean;
   onPressAttachment?: (uri: string, attachmentIndex: number) => void;
   onOpenDesign?: (target?: DesignTarget) => void;
+  // A link to a catalog dashboard the app can open: its catalog id and target path.
+  onOpenDashboard?: (dashboard: string, path: string[]) => void;
   onAttachmentError?: () => void;
   // FEAT-SEND-RETRY: tap-to-retry a "failed sending" row (re-arm → re-transmit).
   onRetry?: (optimisticId: string) => void;
@@ -3994,6 +4003,9 @@ export const TranscriptRow = memo(function TranscriptRow({
 }) {
   const voiceState = useVoiceDelivery();
   const timeZone = useChatTimeZone();
+  // A catalog dashboard link draws its card only while the catalog holds a board the app opens.
+  const linkedBoard = useInAppDashboard(Platform.OS === 'ios' && onOpenDashboard && item.dashboardLink && !isDesignLink(item.dashboardLink)
+    ? item.dashboardLink.dashboard : undefined);
   const selectionOrder = useMemo(() => selectionRowPosition === undefined ? null : {
     rowPosition: selectionRowPosition,
     blockPositions: new Map(rowSelectionBlocks(item).map((block, index) => [block.blockId, index] as const)),
@@ -4330,9 +4342,13 @@ export const TranscriptRow = memo(function TranscriptRow({
 
   const blocks = parseAssistantBlocks(item.text);
   const messageTargetId = messageCopyTargetId(item.id);
-  const dashboardLink = Platform.OS === 'ios' && onOpenDesign ? item.dashboardLink : undefined;
-  // The sender pairs a targeted link with one recorded preview attachment.
-  const previewIndex = dashboardLink?.target
+  const link = Platform.OS === 'ios' ? item.dashboardLink : undefined;
+  const designLink = link && onOpenDesign && isDesignLink(link) ? link : undefined;
+  // Any other link opens only a board the catalog holds; a hosted view takes no target. Otherwise it is an ordinary message.
+  const catalogLink = link && !isDesignLink(link) && linkedBoard?.id === link.dashboard
+    && !(linkedBoard.kind === 'hosted-view' && link.target) ? link : undefined;
+  // The sender pairs a targeted Design link, or any catalog link, with at most one recorded picture.
+  const previewIndex = designLink?.target || catalogLink
     ? (attachments?.findIndex(attachment => attachment.kind !== 'file' && Boolean(attachment.uri)) ?? -1)
     : -1;
   const hasOrdinaryAttachments = (attachments?.length ?? 0) > (previewIndex < 0 ? 0 : 1);
@@ -4340,13 +4356,20 @@ export const TranscriptRow = memo(function TranscriptRow({
   return (
     <Animated.View style={[styles.assistantRow, animatedStyle]}
       accessibilityHint={response === 'acknowledged' ? 'Acknowledgment' : response === 'final' ? 'Final reply' : undefined}>
-      {dashboardLink && onOpenDesign ? <DesignLinkPreview
-        link={dashboardLink}
+      {designLink && onOpenDesign ? <DashboardLinkPreview
+        link={designLink}
         caption={item.text}
         imageUri={attachments?.[previewIndex]?.uri}
-        onOpen={() => onOpenDesign(dashboardLink.target && dashboardLink.revision_id
-          ? { ...dashboardLink.target, revision_id: dashboardLink.revision_id }
-          : dashboardLink.target)}
+        onOpen={() => onOpenDesign(designLink.target && designLink.revision_id
+          ? { ...designLink.target, revision_id: designLink.revision_id }
+          : designLink.target)}
+        onImageError={onAttachmentError}
+      /> : catalogLink && linkedBoard && onOpenDashboard ? <DashboardLinkPreview
+        link={catalogLink}
+        name={linkedBoard.name}
+        caption={item.text}
+        imageUri={attachments?.[previewIndex]?.uri}
+        onOpen={() => onOpenDashboard(catalogLink.dashboard, catalogLink.target?.path ?? [])}
         onImageError={onAttachmentError}
       /> : null}
       {hasOrdinaryAttachments ? (
@@ -5184,6 +5207,11 @@ function ChatViewport({
   const openDesign = useCallback((target?: DesignTarget) => {
     router.push(designDashboardHref(target));
   }, [router]);
+  const openDashboard = useCallback((dashboard: string, path: string[]) => {
+    router.push(catalogDashboardHref(dashboard, path));
+  }, [router]);
+  // Link rows read the dashboard catalog again whenever this chat gains focus.
+  useEffect(() => { if (isFocused) refreshDashboardCatalog(); }, [isFocused]);
   const readOnly = inspecting || composer === null;
   const renderTranscriptItem = useCallback(({ item, index }: { item: ThreadRow; index: number }) => (
     <ChatMessageRow readOnly={readOnly} expanded={harnessExpandedRowId === item.id}
@@ -5198,6 +5226,7 @@ function ChatViewport({
       queuedWhileWorking={item.queuedWhileWorking === true}
       onPressAttachment={(_uri, attachmentIndex) => openImageViewer(item.id, attachmentIndex)}
       onOpenDesign={openDesign}
+      onOpenDashboard={openDashboard}
       onRetry={retryFromChat}
       onDiscard={discardFromChat}
       canSendNow={item.queuedWhileWorking === true && Boolean(item.optimisticId) && (actions?.canSendQueuedNow?.(streamId!, item.optimisticId as string) ?? false)}
@@ -5210,7 +5239,7 @@ function ChatViewport({
       selectionRowPosition={transcriptData.length - 1 - index}
       onOpenDirectChildThread={openChild}
     />
-	  ), [openImageViewer, openDesign, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.highlighted, readOnly]);
+	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.highlighted, readOnly]);
   // A callback used as a component type remounts the active paging button
   // whenever its props change. Keep the element mounted through refreshes.
   const transcriptFooter = useMemo(() => (
@@ -5303,20 +5332,38 @@ function ChatViewport({
   const onViewableItemsChanged = native ? undefined : sourceAdapter.onViewable;
   const viewabilityConfig = native ? undefined : ledgerVisibility;
   const viewabilityConfigCallbackPairs = native ? sourceViewabilityPairs : undefined;
+  // During a linked return the list can resize after the first successful scroll.
+  // Give the explicit return sole control until the measured layout settles.
+  const [, refreshAnchor] = React.useReducer((n: number) => n + 1, 0);
+  const settleReturn = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const measuredOffset = useRef(0);
   const cancelReturn = useRef<(() => void) | undefined>(undefined);
-  useLayoutEffect(() => () => {
-    measuredOffset.current = 0;
-    cancelReturn.current?.();
-    cancelReturn.current = undefined;
-  }, [isFocused, history.linkReturn]);
-  const stopReturn = () => {
-    if (!history.linkReturn.away) return;
-    history.linkReturn.away = false;
-    history.linkReturn.offset = measuredOffset.current;
+  const { linkReturn } = history;
+  const stopReturn = useCallback(() => {
+    if (!linkReturn.away) return;
+    clearTimeout(settleReturn.current);
+    linkReturn.away = false;
+    linkReturn.offset = measuredOffset.current;
     setAtBottom(measuredOffset.current <= NEAR_BOTTOM_OFFSET);
     cancelReturn.current?.();
     cancelReturn.current = undefined;
+    refreshAnchor();
+  }, [linkReturn, setAtBottom]);
+  useLayoutEffect(() => {
+    // A shorter transcript may never reach the saved offset. Allow the exact
+    // row search to finish, but never extend this deadline on further resizes.
+    const deadline = isFocused && linkReturn.away ? setTimeout(stopReturn, RETURN_LIMIT_MS) : undefined;
+    return () => {
+      clearTimeout(deadline);
+      clearTimeout(settleReturn.current);
+      measuredOffset.current = 0;
+      cancelReturn.current?.();
+      cancelReturn.current = undefined;
+    };
+  }, [isFocused, linkReturn, stopReturn]);
+  const confirmReturn = () => {
+    clearTimeout(settleReturn.current);
+    settleReturn.current = setTimeout(stopReturn, RETURN_LAYOUT_QUIET_MS);
   };
   const onExactIndexFailure = sourceNavigation || native?.quoteTarget ? sourceAdapter.onIndexFailure : undefined;
   const [keyboardHeight, setKeyboardHeight] = useState(0);
@@ -5395,16 +5442,17 @@ function ChatViewport({
             // append would yank the viewport the user just scrolled — contract point 4.
             // The state is still what re-renders us (it drives the pill below), so the ref
             // read here always lands on a render the state change also schedules.
-            maintainVisibleContentPosition={isAtBottomRef.current ? undefined : TRANSCRIPT_BOTTOM_ANCHOR}
+            maintainVisibleContentPosition={isAtBottomRef.current || linkReturn.away ? undefined : TRANSCRIPT_BOTTOM_ANCHOR}
             onContentSizeChange={(_width, height) => {
-              const position = history.linkReturn;
+              const position = linkReturn;
+              if (position.away) clearTimeout(settleReturn.current);
               if (position.away && (height <= 0 || cancelReturn.current)) return;
               if (isFocused && position.away && transcriptData.length) {
                 const {offset, anchor} = position;
                 const index = anchor?.id ? transcriptData.findIndex(row => row.id === anchor.id) : -1;
                 if (anchor?.id && index < 0 && loadedEarlierRemaining) return;
                 const restoreOffset = () => {
-                  setAtBottom(offset <= NEAR_BOTTOM_OFFSET);
+                  if (Math.abs(measuredOffset.current - offset) <= NEAR_BOTTOM_OFFSET) return confirmReturn();
                   transcriptRef.current?.scrollToOffset({offset, animated: false});
                 };
                 // The inverted list remounts after a push. Newer rows move the
@@ -5413,7 +5461,7 @@ function ChatViewport({
                   cancelReturn.current = sourceAdapter.restoreReading(anchor.id, visibleOffset => {
                     cancelReturn.current = undefined;
                     if (visibleOffset === null) { position.anchor = null; restoreOffset(); }
-                    else { position.offset = visibleOffset; position.away = false; }
+                    else { position.offset = visibleOffset; confirmReturn(); }
                   });
                 } else restoreOffset();
               } else if (isAtBottomRef.current && !loadingEarlier) {
@@ -5427,13 +5475,17 @@ function ChatViewport({
               dismissComposer();
             }}
             onScroll={(event) => {
-              const y = event.nativeEvent.contentOffset.y;
+              // iOS can report negative offsets during a resize or bounce.
+              // Never reuse that overscroll as a destination for Back to reply.
+              const y = Math.max(0, event.nativeEvent.contentOffset.y);
               measuredOffset.current = y;
               // A remounted list can clamp to zero until the labels have height.
-              // Only a measured return or the exact row can release bottom-follow.
-              const position = history.linkReturn;
-              if (position.away && !cancelReturn.current && Math.abs(y - position.offset) <= NEAR_BOTTOM_OFFSET)
-                position.away = false;
+              // While restoring, keep bottom follow off until landing or cancellation.
+              const position = linkReturn;
+              if (position.away && !cancelReturn.current) {
+                clearTimeout(settleReturn.current);
+                if (Math.abs(y - position.offset) <= NEAR_BOTTOM_OFFSET) confirmReturn();
+              }
               const atBottom = !position.away && y <= NEAR_BOTTOM_OFFSET;
               setAtBottom(atBottom);
               sourceAdapter.onOffset(y, atBottom); onOffset?.(y, atBottom);

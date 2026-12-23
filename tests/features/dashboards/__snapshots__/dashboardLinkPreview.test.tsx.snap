@@ -1,0 +1,329 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`Design link, unchanged Home chip 1`] = `
+<View
+  accessibilityLabel="Open Design Home"
+  accessibilityRole="button"
+  accessibilityState={
+    {
+      "busy": undefined,
+      "checked": undefined,
+      "disabled": undefined,
+      "expanded": undefined,
+      "selected": undefined,
+    }
+  }
+  accessibilityValue={
+    {
+      "max": undefined,
+      "min": undefined,
+      "now": undefined,
+      "text": undefined,
+    }
+  }
+  accessible={true}
+  collapsable={false}
+  focusable={true}
+  onBlur={[Function]}
+  onClick={[Function]}
+  onFocus={[Function]}
+  onResponderGrant={[Function]}
+  onResponderMove={[Function]}
+  onResponderRelease={[Function]}
+  onResponderTerminate={[Function]}
+  onResponderTerminationRequest={[Function]}
+  onStartShouldSetResponder={[Function]}
+  style={
+    [
+      {
+        "alignSelf": "flex-start",
+        "backgroundColor": "#0d1411",
+        "borderColor": "rgba(120,255,160,0.16)",
+        "borderRadius": 12,
+        "borderWidth": 0.5,
+        "gap": 4,
+        "marginBottom": 6,
+        "padding": 10,
+      },
+      {
+        "justifyContent": "center",
+        "minHeight": 44,
+        "paddingHorizontal": 14,
+      },
+    ]
+  }
+  testID="design-link-chip"
+>
+  <Text
+    numberOfLines={2}
+    style={
+      {
+        "color": "#e6fff2",
+        "fontSize": 15,
+        "fontWeight": "600",
+      }
+    }
+  >
+    Design
+  </Text>
+</View>
+`;
+
+exports[`Design link, unchanged captionless preview 1`] = `
+<View
+  accessibilityLabel="Open Design: Design"
+  accessibilityRole="button"
+  accessibilityState={
+    {
+      "busy": undefined,
+      "checked": undefined,
+      "disabled": undefined,
+      "expanded": undefined,
+      "selected": undefined,
+    }
+  }
+  accessibilityValue={
+    {
+      "max": undefined,
+      "min": undefined,
+      "now": undefined,
+      "text": undefined,
+    }
+  }
+  accessible={true}
+  collapsable={false}
+  focusable={true}
+  onBlur={[Function]}
+  onClick={[Function]}
+  onFocus={[Function]}
+  onResponderGrant={[Function]}
+  onResponderMove={[Function]}
+  onResponderRelease={[Function]}
+  onResponderTerminate={[Function]}
+  onResponderTerminationRequest={[Function]}
+  onStartShouldSetResponder={[Function]}
+  style={
+    [
+      {
+        "alignSelf": "flex-start",
+        "backgroundColor": "#0d1411",
+        "borderColor": "rgba(120,255,160,0.16)",
+        "borderRadius": 12,
+        "borderWidth": 0.5,
+        "gap": 4,
+        "marginBottom": 6,
+        "padding": 10,
+      },
+      {
+        "maxWidth": 296,
+        "width": "100%",
+      },
+    ]
+  }
+  testID="design-link-preview"
+>
+  <Text
+    numberOfLines={2}
+    style={
+      {
+        "color": "#e6fff2",
+        "fontSize": 15,
+        "fontWeight": "600",
+      }
+    }
+  >
+    Design
+  </Text>
+  <Text
+    numberOfLines={1}
+    style={
+      {
+        "color": "#7fa896",
+        "fontSize": 12,
+      }
+    }
+  >
+    Design · 
+    delivery-board
+  </Text>
+</View>
+`;
+
+exports[`Design link, unchanged preview with picture 1`] = `
+<View
+  accessibilityLabel="Open Design: Fixture prototype"
+  accessibilityRole="button"
+  accessibilityState={
+    {
+      "busy": undefined,
+      "checked": undefined,
+      "disabled": undefined,
+      "expanded": undefined,
+      "selected": undefined,
+    }
+  }
+  accessibilityValue={
+    {
+      "max": undefined,
+      "min": undefined,
+      "now": undefined,
+      "text": undefined,
+    }
+  }
+  accessible={true}
+  collapsable={false}
+  focusable={true}
+  onBlur={[Function]}
+  onClick={[Function]}
+  onFocus={[Function]}
+  onResponderGrant={[Function]}
+  onResponderMove={[Function]}
+  onResponderRelease={[Function]}
+  onResponderTerminate={[Function]}
+  onResponderTerminationRequest={[Function]}
+  onStartShouldSetResponder={[Function]}
+  style={
+    [
+      {
+        "alignSelf": "flex-start",
+        "backgroundColor": "#0d1411",
+        "borderColor": "rgba(120,255,160,0.16)",
+        "borderRadius": 12,
+        "borderWidth": 0.5,
+        "gap": 4,
+        "marginBottom": 6,
+        "padding": 10,
+      },
+      {
+        "maxWidth": 296,
+        "width": "100%",
+      },
+    ]
+  }
+  testID="design-link-preview"
+>
+  <Image
+    accessible={false}
+    onError={[Function]}
+    resizeMode="cover"
+    source={
+      {
+        "uri": "file:///tmp/sample-picture.png",
+      }
+    }
+    style={
+      {
+        "aspectRatio": 1.6,
+        "backgroundColor": "#080b0a",
+        "borderRadius": 8,
+        "width": "100%",
+      }
+    }
+    testID="design-link-image"
+  />
+  <Text
+    numberOfLines={2}
+    style={
+      {
+        "color": "#e6fff2",
+        "fontSize": 15,
+        "fontWeight": "600",
+      }
+    }
+  >
+    Fixture prototype
+  </Text>
+  <Text
+    numberOfLines={1}
+    style={
+      {
+        "color": "#7fa896",
+        "fontSize": 12,
+      }
+    }
+  >
+    Design · 
+    Delivery board
+  </Text>
+</View>
+`;
+
+exports[`Design link, unchanged preview without picture or subtitle 1`] = `
+<View
+  accessibilityLabel="Open Design: Caption"
+  accessibilityRole="button"
+  accessibilityState={
+    {
+      "busy": undefined,
+      "checked": undefined,
+      "disabled": undefined,
+      "expanded": undefined,
+      "selected": undefined,
+    }
+  }
+  accessibilityValue={
+    {
+      "max": undefined,
+      "min": undefined,
+      "now": undefined,
+      "text": undefined,
+    }
+  }
+  accessible={true}
+  collapsable={false}
+  focusable={true}
+  onBlur={[Function]}
+  onClick={[Function]}
+  onFocus={[Function]}
+  onResponderGrant={[Function]}
+  onResponderMove={[Function]}
+  onResponderRelease={[Function]}
+  onResponderTerminate={[Function]}
+  onResponderTerminationRequest={[Function]}
+  onStartShouldSetResponder={[Function]}
+  style={
+    [
+      {
+        "alignSelf": "flex-start",
+        "backgroundColor": "#0d1411",
+        "borderColor": "rgba(120,255,160,0.16)",
+        "borderRadius": 12,
+        "borderWidth": 0.5,
+        "gap": 4,
+        "marginBottom": 6,
+        "padding": 10,
+      },
+      {
+        "maxWidth": 296,
+        "width": "100%",
+      },
+    ]
+  }
+  testID="design-link-preview"
+>
+  <Text
+    numberOfLines={2}
+    style={
+      {
+        "color": "#e6fff2",
+        "fontSize": 15,
+        "fontWeight": "600",
+      }
+    }
+  >
+    Caption
+  </Text>
+  <Text
+    numberOfLines={1}
+    style={
+      {
+        "color": "#7fa896",
+        "fontSize": 12,
+      }
+    }
+  >
+    Design · 
+    delivery-board
+  </Text>
+</View>
+`;

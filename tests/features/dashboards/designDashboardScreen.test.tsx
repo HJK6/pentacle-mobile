@@ -18,6 +18,7 @@ jest.mock('react-native-safe-area-context', () => ({
 }));
 jest.mock('../../../src/services/pentacleStream', () => ({
   getHostedDashboardPolicy: () => mockPolicy,
+  subscribeHostedDashboardPolicy: () => () => {},
 }));
 jest.mock('react-native-webview', () => ({
   WebView: require('react-native').View,
@@ -124,10 +125,11 @@ test('unrelated route parameters cannot supply a URL', () => {
   expect(webView().props.source).toEqual({ uri: origin + path });
 });
 
-test('unsupported dashboard IDs do not mount a WebView', () => {
+test('unsupported dashboard IDs do not mount a WebView', async () => {
   mockParams.dashboardId = 'unknown';
   render(<DashboardScreen />);
-  expect(screen.getByText('Dashboard unavailable')).toBeVisible();
+  // Any id other than Design is looked up in the catalog first.
+  expect(await screen.findByText('Dashboard unavailable')).toBeVisible();
   expect(screen.queryByTestId('design-webview')).toBeNull();
 });
 

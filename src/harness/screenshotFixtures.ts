@@ -1151,6 +1151,8 @@ export const FIXTURES: Record<string, HarnessFixture> = {
   // dashboards:home — the iPhone Dashboards home: three open design reviews (one of phone screens), Design and Snow Report glances.
   'dashboards:home': dashboardsHomeFixture(),
   'dashboards:home_quiet': { snapshot: EMPTY_SNAPSHOT, opts: SEEDED, dashboard: 'home' },
+  // dashboards:catalog — the iPhone list with made-up catalog boards, for the generic viewer's header and states.
+  'dashboards:catalog': { snapshot: EMPTY_SNAPSHOT, opts: SEEDED, dashboard: 'catalog' },
   "enroll:default": { snapshot: POPULATED_SNAPSHOT, opts: SEEDED },
   'chats:populated': { snapshot: POPULATED_SNAPSHOT, opts: SEEDED },
   'chats:tool_call_latest': { snapshot: TOOL_CALL_LATEST_SNAPSHOT, opts: SEEDED },

@@ -1,0 +1,274 @@
+jest.mock('../src/components/chat/Opening', () => ({ ChatOpening: () => null }));
+import React from 'react';
+import { act, render, screen } from '@testing-library/react-native';
+
+// The Threads tab paints the last confirmed list at once from memory and refreshes behind it. The
+// service here is slow (5 s) or never answers. Nothing is kept on disk.
+const mockWire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
+const [mockExisting, mockPrior] = mockWire.list.threads;
+const mockListeners = new Set<() => void>();
+let mockChildProps: any;
+let mockFocused = true;
+const mockRead = jest.fn();
+let mockSnapshot: any;
+let mockProtectedHome = false;
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 59, bottom: 34, left: 0, right: 0 }) }));
+jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock({ getParams: () => ({}) }));
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused, useNavigation: () => ({getState: () => undefined, goBack: jest.fn()}) }));
+jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => 'fixture-uuid' } }));
+jest.mock('../src/hooks/usePentacleToken', () => () => ({ isReady: true, token: 'fixture' }));
+jest.mock('../src/services/pentacleStream', () => ({
+  voiceTransportSnapshot: () => mockSnapshot,
+  subscribeVoiceTransport: (fn: () => void) => { mockListeners.add(fn); return () => mockListeners.delete(fn); },
+  usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: unknown) => unknown) => select({
+    sessions: [{ stream_id: require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID, capabilities: { protected_home_v1: mockProtectedHome } }],
+  }),
+  useThreadLaneInventoryCurrent: () => false,
+  readThreadLedger: (...args: unknown[]) => mockRead(...args),
+  readLatestThreadTimeline: async () => ({ page: null, coveredConfirmed: new Set<string>() }),
+  createThreadSendBinding: async () => ({ isCurrent: () => true, snapshot: () => ({ threadDrafts: {}, threadDraftRevisions: {}, threadIntents: [] }),
+    clearDraftIfRevision: async () => false, setDraft: async () => undefined, coordinator: {}, subscribe: () => () => {} }),
+}));
+jest.mock('../src/components/threads/ThreadFixtureBrowser', () => ({
+  ThreadFixtureBrowser: (props: any) => {
+    mockChildProps = props;
+    const { Text } = require('react-native');
+    return require('react').createElement(Text, { testID: 'rows' }, props.threads.map((t: any) => t.title).join(','));
+  },
+}));
+
+const account = (credentialId: string, ready = true) =>
+  ({ ready, socketGeneration: 1, scopeGeneration: 1, credentialId, serverIdentity: 'ws://fixture', authNeeded: false, inventoryFresh: ready, origins: [] });
+const setTransport = (next: any) => { mockSnapshot = next; mockListeners.forEach(fn => fn()); };
+const slow = (ms: number, reply: unknown) => () => new Promise(resolve => setTimeout(() => resolve(reply), ms));
+const never = () => new Promise(() => undefined);
+const rows = () => screen.queryByTestId('rows')?.props.children ?? null;
+const listReads = () => mockRead.mock.calls.filter(([request]) => request.type === 'thread_ledger.thread.list').length;
+const flush = async () => { await act(async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); }); };
+let Screen: React.ComponentType;
+const scopeOf = (credentialId: string) => require('../src/services/voiceTakeStore').voiceScopeHash({ serverIdentity: 'ws://fixture', credentialId });
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  mockFocused = true; mockProtectedHome = false;
+  // The kept list watches the transport for the whole file, so every account change is announced.
+  setTransport(account('first'));
+  mockRead.mockReset().mockResolvedValue({ ...mockWire.list, threads: [{ ...mockExisting, waiting: true }, mockPrior] });
+  Screen = require('../app/(tabs)/threads').default;
+});
+afterEach(async () => {
+  act(() => { require('../src/services/threadListCache').threadListCache.clear(); });
+  jest.useRealTimers();
+});
+
+async function confirmedOnce() {
+  const view = render(<Screen />);
+  await flush();
+  expect(rows()).toBe('Existing,Prior');
+  await flush();
+  return view;
+}
+async function leaveAndReturn(view: ReturnType<typeof render>) {
+  mockFocused = false; view.rerender(<Screen />); await flush();
+  mockFocused = true; view.rerender(<Screen />);
+}
+
+const kept = () => require('../src/services/threadListCache').threadListCache.peek(scopeOf('first'));
+const keptTitles = () => kept()?.rows.map((row: any) => row.title) ?? null;
+
+test('a second open of the tab shows the last list at once while a 5 s refresh runs behind it', async () => {
+  const view = await confirmedOnce();
+  mockRead.mockImplementation(slow(5000, { ...mockWire.list, threads: [mockExisting] }));
+  await leaveAndReturn(view);
+  expect(rows()).toBe('Existing,Prior');
+  expect(mockChildProps.listPending).toBe(true);
+  // Needs you is live-only: the kept row carries no attention.
+  expect(mockChildProps.overviews.every((row: any) => row.waiting === undefined)).toBe(true);
+  await act(async () => { jest.advanceTimersByTime(5000); });
+  await flush();
+  expect(rows()).toBe('Existing');
+  expect(mockChildProps.listPending).toBe(false);
+});
+
+test('a reconnect keeps the list on screen while nothing can be sent or read live', async () => {
+  await confirmedOnce();
+  mockRead.mockImplementation(never);
+  await act(async () => { setTransport({ ...account('first', false), socketGeneration: 2 }); });
+  expect(rows()).toBe('Existing,Prior');
+  expect(mockChildProps.refreshKey).toBeNull();
+  expect(mockChildProps.sendEnabled).toBe(false);
+  expect(mockChildProps.onDraftChange).toBeUndefined();
+  await act(async () => { setTransport({ ...account('first'), socketGeneration: 2 }); });
+  await flush();
+  expect(rows()).toBe('Existing,Prior');
+  expect(mockChildProps.listPending).toBe(true);
+});
+
+test('another account, offline, sees nothing of the first account', async () => {
+  const view = await confirmedOnce();
+  mockRead.mockImplementation(never);
+  await act(async () => { setTransport(account('second', false)); });
+  view.rerender(<Screen />);
+  await flush();
+  expect(rows()).toBeNull();
+  await act(async () => { setTransport(account('second')); });
+  await flush();
+  expect(rows() ?? '').toBe('');
+});
+
+test('a failed refresh keeps the list and changes nothing in it', async () => {
+  const view = await confirmedOnce();
+  const before = kept();
+  mockRead.mockRejectedValue(new Error('Pentacle stream disconnected'));
+  await leaveAndReturn(view);
+  await flush();
+  expect(rows()).toBe('Existing,Prior');
+  expect(kept()).toBe(before);
+});
+
+test('a list confirmed under the other protection is never shown once the connection is ready', async () => {
+  const view = await confirmedOnce();
+  view.unmount();
+  mockRead.mockImplementation(never);
+  mockProtectedHome = true;
+  render(<Screen />);
+  await flush();
+  expect(rows() ?? '').toBe('');
+  expect(kept()).toBeNull();
+});
+
+test('the kept list holds no attention', async () => {
+  await confirmedOnce();
+  expect(kept().rows.some((row: any) => 'waiting' in row)).toBe(false);
+});
+
+// Each race holds a live answer back and releases it after the event it must lose to.
+const held = () => { let answer!: (reply: unknown) => void; return { read: () => new Promise(resolve => { answer = resolve; }), answer: (reply: unknown) => answer(reply) }; };
+
+test('a whole list refused while an earlier answer is held back stays empty when that answer arrives', async () => {
+  const view = await confirmedOnce();
+  const late = held();
+  mockRead.mockImplementation(late.read);
+  await leaveAndReturn(view);
+  await flush();
+  mockRead.mockImplementation(async () => { throw Object.assign(new Error('refused'), { code: 'thread_ledger_unauthorized' }); });
+  await leaveAndReturn(view);
+  await flush();
+  expect(kept()).toBeNull();
+  await act(async () => { late.answer(mockWire.list); });
+  await flush();
+  expect(rows() ?? '').toBe('');
+  expect(kept()).toBeNull();
+});
+
+test('one thread refused while the list answer is held back is neither on screen nor kept when it arrives', async () => {
+  const view = await confirmedOnce();
+  const late = held();
+  mockRead.mockImplementation(late.read);
+  await leaveAndReturn(view);
+  await flush();
+  await act(async () => { mockChildProps.onReadDenied(mockExisting.thread_id); });
+  expect(rows()).toBe('Prior');
+  expect(keptTitles()).toEqual(['Prior']);
+  await act(async () => { late.answer(mockWire.list); });
+  await flush();
+  expect(rows()).toBe('Prior');
+  expect(keptTitles()).toEqual(['Prior']);
+});
+
+test('sign-out while the list answer is held back leaves nothing kept when it arrives', async () => {
+  const view = await confirmedOnce();
+  const late = held();
+  mockRead.mockImplementation(late.read);
+  await leaveAndReturn(view);
+  await flush();
+  await act(async () => { setTransport({ ...account('first'), credentialId: null, authNeeded: true, ready: false }); });
+  expect(kept()).toBeNull();
+  // Signed in again; only the answer asked for before the sign-out arrives.
+  mockRead.mockImplementation(never);
+  await act(async () => { setTransport(account('first')); });
+  await act(async () => { late.answer(mockWire.list); });
+  await flush();
+  expect(kept()).toBeNull();
+});
+
+test('a late live list for the previous account never reaches the next one', async () => {
+  const late = held();
+  mockRead.mockImplementation(late.read);
+  render(<Screen />);
+  await flush();
+  mockRead.mockImplementation(never);
+  await act(async () => { setTransport(account('second')); });
+  await act(async () => { late.answer(mockWire.list); });
+  await flush();
+  expect(rows() ?? '').toBe('');
+  expect(kept()).toBeNull();
+});
+
+test('an older answer of a closed screen arriving after the newer list of the next screen does not replace it', async () => {
+  const late = held();
+  mockRead.mockImplementation(late.read);
+  const first = render(<Screen />);
+  await flush();
+  first.unmount();
+  mockRead.mockImplementation(async () => ({ ...mockWire.list, threads: [mockPrior] }));
+  render(<Screen />);
+  await flush();
+  expect(keptTitles()).toEqual(['Prior']);
+  await act(async () => { late.answer(mockWire.list); });
+  await flush();
+  expect(keptTitles()).toEqual(['Prior']);
+});
+
+// The same four at the cache itself: an answer asked for before the clearing is never kept.
+describe('the kept list itself', () => {
+  const transport = () => {
+    const listeners = new Set<() => void>();
+    let now: any = account('first');
+    return { subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); }, snapshot: () => now,
+      change: (next: any) => { now = next; listeners.forEach(fn => fn()); } };
+  };
+  const setup = () => {
+    const wire = transport();
+    const cache = require('../src/services/threadListCache').createThreadListCache(wire);
+    cache.subscribe(() => undefined);
+    cache.keep(cache.ticket(), 's', [mockExisting, mockPrior], false);
+    return { wire, cache, ticket: cache.ticket() };
+  };
+  const ids = (cache: any) => cache.peek('s')?.rows.map((row: any) => row.thread_id) ?? null;
+  test('whole list refused', () => {
+    const { cache, ticket } = setup();
+    cache.clear();
+    cache.keep(ticket, 's', [mockExisting, mockPrior], false);
+    expect(ids(cache)).toBeNull();
+  });
+  test('one thread refused', () => {
+    const { cache, ticket } = setup();
+    cache.drop(mockExisting.thread_id);
+    expect(ids(cache)).toEqual([mockPrior.thread_id]);
+    cache.keep(ticket, 's', [mockExisting, mockPrior], false);
+    expect(ids(cache)).toEqual([mockPrior.thread_id]);
+  });
+  test('sign-out', () => {
+    const { wire, cache, ticket } = setup();
+    wire.change({ ...account('first'), credentialId: null, authNeeded: true });
+    expect(ids(cache)).toBeNull();
+    cache.keep(ticket, 's', [mockExisting], false);
+    expect(ids(cache)).toBeNull();
+  });
+  test('account change', () => {
+    const { wire, cache, ticket } = setup();
+    wire.change(account('second'));
+    expect(ids(cache)).toBeNull();
+    cache.keep(ticket, 's', [mockExisting], false);
+    expect(ids(cache)).toBeNull();
+  });
+  test('of two lists asked for before either answers, the older answer arriving last does not replace the newer', () => {
+    const { cache } = setup();
+    const older = cache.ticket();
+    const newer = cache.ticket();
+    cache.keep(newer, 's', [mockPrior], false);
+    cache.keep(older, 's', [mockExisting], false);
+    expect(ids(cache)).toEqual([mockPrior.thread_id]);
+  });
+});

@@ -35,6 +35,7 @@ jest.mock('../../../src/services/pentacleStream', () => {
   return {
     ...jest.requireActual('../../../src/services/pentacleStream'),
     getHostedDashboardPolicy: () => mockPolicy,
+    subscribeHostedDashboardPolicy: () => () => {},
     verifyThreadQuestion: (binding: unknown) => mockVerify(binding),
     subscribeChatDenial(listener: (id:string) => void) {
       mockDenied.add(listener);

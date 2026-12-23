@@ -781,13 +781,7 @@ function sameTranscriptItem(a: PentacleTranscriptItem, b: PentacleTranscriptItem
     a.publishKind === b.publishKind &&
     a.laneUpdate?.update_id === b.laneUpdate?.update_id &&
     a.laneUpdate?.summary === b.laneUpdate?.summary &&
-    a.dashboardLink?.dashboard === b.dashboardLink?.dashboard &&
-    a.dashboardLink?.target?.project_id === b.dashboardLink?.target?.project_id &&
-    a.dashboardLink?.target?.design_id === b.dashboardLink?.target?.design_id &&
-    a.dashboardLink?.target?.view_id === b.dashboardLink?.target?.view_id &&
-    a.dashboardLink?.title === b.dashboardLink?.title &&
-    a.dashboardLink?.subtitle === b.dashboardLink?.subtitle &&
-    a.dashboardLink?.revision_id === b.dashboardLink?.revision_id &&
+    JSON.stringify(a.dashboardLink) === JSON.stringify(b.dashboardLink) &&
     a.eventCase === b.eventCase &&
     a.displayRule === b.displayRule &&
     a.notificationId === b.notificationId &&

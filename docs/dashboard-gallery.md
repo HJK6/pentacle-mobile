@@ -1,7 +1,9 @@
-# Design and Snow Report on iOS
+# Design and catalog dashboards on iOS
 
 Open **Design** from the Dashboards tab to browse the shared design library
-inside Pentacle. A Design preview in chat opens the linked board or screen.
+inside Pentacle. A Design preview in chat opens the linked board or screen; a
+link to any other catalog dashboard draws the same card (see
+[A dashboard linked in a chat](#a-dashboard-linked-in-a-chat)).
 A Design chip opens Home. Use native **Back** to return to the originating
 screen. The preview uses the recorded image attached to the message and keeps
 the caption visible. If the image is unavailable, the text preview still opens
@@ -9,8 +11,9 @@ the linked design.
 
 The shared catalog keeps the built-in ID `ui-review`, its current label, and
 its membership, visibility and order. The iOS app displays the Design label
-for that ID. The iOS list shows only Design and, when eligible, Snow Report;
-other boards stay hidden until they are ready for the app.
+for that ID. The iOS list shows Design and then every catalog board that opens
+in the app (see [Catalog dashboards in the app](#catalog-dashboards-in-the-app));
+other boards stay hidden on iPhone.
 
 The native view loads the exact HTTPS origin admitted by the current hosted
 dashboard policy. It accepts only the standalone Design Home, board and screen
@@ -37,9 +40,9 @@ design is no longer current opens the same way. A review without a durable
 notification is not listed. An answered, snoozed or dismissed question leaves the row with the
 deck, and with none open the group is absent.
 
-**Dashboards** then lists one card per dashboard the tab listed before, in the
-same order (Design, then Snow Report when the catalog admits it). Tapping a
-card opens the dashboard exactly as its button did. A card has a glance, its
+**Dashboards** then lists one card per dashboard: Design, then every catalog
+board that opens in the app, by catalog name in catalog order. Tapping a card
+opens the dashboard inside Pentacle. A card has a glance, its
 name, a line and a chevron. While a glance loads its area is an empty panel of
 the same height; a glance that cannot be read leaves the card with its name
 only. The last glance read in this run of the app shows while a newer one loads.
@@ -55,7 +58,8 @@ only. The last glance read in this run of the app shows while a newer one loads.
   counts boards changed after Design was last opened in this app; the time is
   kept in AsyncStorage and set whenever the Design route mounts, whether from
   the card, a chat preview or a review card.
-- **Snow Report** requests exactly the admitted page address with `data.json`
+- **Snow Report** (catalog id `snow-report`, a hosted view whose admitted
+  address ends in `/`) requests exactly that address with `data.json`
   appended and discards any response from another address (React Native's
   fetch follows a redirect inside the transport, so the app cannot stop the
   redirected request itself, only refuse its body). It draws the first three resorts
@@ -153,24 +157,120 @@ web view stays as private as before; nothing crosses into the page.
 - When the question is answered, snoozed or dismissed elsewhere the bar leaves
   and Design stays on its address.
 
-## Snow Report
+## Catalog dashboards in the app
 
-Snow Report is listed second only for a visible catalog `hosted-view` with
-exact ID `snow-report` whose address is canonical: `https://`, a lowercase DNS
-host, explicit port `8444` and path `/snow-report/`, with nothing else. Labels
-never select it. A valid cached catalog can supply the row while the catalog is
-unreachable; a successful refresh that removes or hides it drops the row.
+Every dashboard besides Design opens through one viewer
+(`src/features/dashboards/catalogDashboard.ts`) from its catalog entry alone.
+A new dashboard needs only its catalog entry: no app code names a catalog board,
+apart from the Snow Report card's glance above.
 
-Tapping the row pushes the native dashboard route with only the ID. The viewer
-resolves the current catalog entry itself, then checks the live connected
-hosted-dashboard policy: the host must be inside the configured tailnet and
-differ from Pentacle's. It loads only that exact address and refuses every
-other document load. Tapped resort links and popups are discarded in place, so
-the system browser never opens. The page fetches its own data. The viewer
-sends no app credentials, injected headers or login cookies and has no message
-bridge. A missing entry, policy, refused redirect, HTTP error, network error or
-process loss shows **Snow Report did not load** with **Try again**, which
-resolves membership and policy again. Native **Back** returns to Dashboards.
+A board opens in the app when it is visible, its ID is not `design` (Design is
+bundled, not a catalog entry), and it is either:
+
+- a `hosted-view` whose catalog address is in canonical form: `https://`, a
+  lowercase DNS host, a port only when it is not 443, and a path of plain
+  segments with no dot segments, percent escapes, user info, query or fragment.
+  It opens at that address;
+- a `web-adapter` that declares no host actions, while the live
+  hosted-dashboard policy has `dashboardEmbed: true` (any other value,
+  including none, counts as absent). It opens at the Pentacle origin followed
+  by `/next/embed/dashboard/<id>[/<segment>]{0,3}`, the operator-only page Web
+  serves to mount that adapter alone. Until a host sends the field, adapters
+  are hidden from the list, their chat links stay ordinary messages and a
+  direct route shows **Dashboard unavailable**. Hosted views never depend on it.
+
+A hosted view's web view may play sound and inline media without a gesture:
+it is admitted by the catalog and opened only at its exact address.
+
+Reports, built-ins, adapters with host actions, hidden boards and
+non-canonical addresses stay off the iPhone list.
+
+While a live policy is present, the list, the chat card and the viewer use one
+admission (`offeredInApp` in `catalogDashboard.ts`): a board is offered only
+when the address the viewer would build passes that policy. A hosted view the
+policy refuses, or an adapter while the policy's Pentacle origin is unusable,
+is not offered, and its chat link stays an ordinary message. With no policy
+(offline), hosted views stay listed and are checked when they open. No catalog
+entry opens on Pentacle's own origin: the `/designs/` address the shared
+validator keeps is for the legacy gallery entry alone.
+
+The policy is a live value (`subscribeHostedDashboardPolicy` in
+`pentacleStream.ts`): it arrives with each hello and is lost with the
+connection. The list, the Snow Report glance, chat and thread link rows and
+the viewer redraw when it changes, with no refresh.
+
+The route carries the catalog ID and, for an adapter, up to three target
+segments joined by `/` in the `target` param (`catalogDashboardHref(id, path)`).
+An address is never a route input. The viewer reads the catalog, or its valid
+cached copy when the read fails, and the live hosted-dashboard policy, then
+builds the one address. A hosted view's address must also pass the live
+policy: inside the configured tailnet and not Pentacle's own host. A hosted
+view takes no target. A changed catalog address is followed on the next open.
+When a present policy changes while a page is open and no longer builds the
+same address, the page is unmounted and the screen resolves again. A policy
+that builds the same address keeps the page. While the policy is absent (the
+connection is down or reconnecting) the open page stays as it is, unreloaded,
+and the navigation rule refuses every load; when the policy returns it is
+checked the same way. A catalog change
+while a page is open is seen on the next resolve.
+
+### Navigation rule
+
+The web view may load only the address the screen built, compared as raw text
+and still built the same under the live policy. Every other main-frame load or
+redirect, every popup and every child frame is refused. Tapped links are
+discarded in place; any other refused load fails visibly. The system browser
+never opens, and a long press does not preview a link. No dashboard has an exception. The web view is incognito, shares
+no cookies, has no message bridge and receives no credential or header; the
+host recognises the phone by its Tailscale identity.
+
+### Header and states
+
+The native header shows **Back** and the board's catalog name. Back returns to
+the screen that opened it. The viewer shows one of three states instead of the
+page:
+
+- **Dashboard unavailable**, with no retry: the catalog was read, or none is
+  configured, and the ID is absent, hidden or a board that cannot open in the
+  app, or the route target is malformed or given to a hosted view. An adapter
+  is also unavailable while the live policy does not admit its embed page,
+  including when there is no policy.
+- **Dashboard did not load** with **Try again**: the catalog or the policy
+  cannot be read and there is no cached catalog. Try again reads both again.
+- **<Name> did not load** with **Try again**: the live policy refuses the
+  address, or the page fails: a failed main-frame load, an HTTP error on the
+  address, process loss, or a redirect away from it, including to a sign-in
+  page. Try again re-reads the policy and catalog and rebuilds the address.
+
+The app cannot see how the host signs people in. An adapter page on a host
+without identity sign-in answers 404, which is the last state. A hosted view
+is governed by the address policy alone.
+
+### A dashboard linked in a chat
+
+The vendored chat core parses a typed `raw.dashboard_link` for Design and for
+any catalog board ID (`dashboard_links_v2.json`, ported from the Web core). The
+core does not know the catalog, so one native preview
+(`src/features/dashboards/DashboardLinkPreview.tsx`) decides per row on iPhone:
+
+- a Design link looks and behaves exactly as before, with the same strings and
+  test IDs;
+- a link to a board the catalog holds and the app opens: with a recorded
+  picture or a title, the preview form (picture, title, and the line
+  `Name · subtitle` or `Name`); otherwise a chip with the catalog name. A tap
+  pushes the native screen with the link's ID and target. A hosted view link
+  never carries a target;
+- any other link: an ID the catalog does not hold, a board the app cannot
+  open, or a hosted view given a target, stays the ordinary message with its
+  text and picture, and the picture keeps its viewer.
+
+Rows read the catalog through `dashboardCatalogStore.ts`: the same loader and
+AsyncStorage cache as the tab, read only while a row shows a catalog link and
+again whenever the chat gains focus. Rows redraw when it arrives, changes or
+loses a board, so a card can appear late and fall back to the ordinary
+message. Thread history rows use the same row and the same rules. Back from
+the dashboard pops the native route and returns to the same place in the
+transcript.
 
 ## Legacy Mockups browser entry
 
@@ -203,7 +303,7 @@ node scripts/mockups-dashboard-render.cjs
 The browser driver uses Playwright WebKit at 390 and 375 px and exercises the
 legacy selector, browser failure/retry and empty states.
 
-The installed iOS gate exercises the Design and Snow Report entries and a seeded chat preview
+The installed iOS gate exercises the Design and catalog dashboard entries and a seeded chat preview
 with the accepted standalone viewer. Record the selected screen, native Back
 and transcript position, viewer gestures, and failure/Retry evidence along
 with the app, web and catalog revisions. Record paired-device Tailscale
