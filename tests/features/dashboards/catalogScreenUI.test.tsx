@@ -276,8 +276,10 @@ const mockupsBoard = { id: 'ui-review', name: 'Mockups', kind: 'built-in' as con
 const iosRowIds = () => within(screen.getByTestId('dashboard-selector')).getAllByRole('button').map(row => row.props.testID);
 const snowUrl = 'https://boards.example.ts.net:8444/snow-report/';
 const snowBoard: Catalog['boards'][number] = { id: 'snow-report', name: 'Snow Report', kind: 'hosted-view', hosted: { url: snowUrl } };
+const actionBoard: Catalog['boards'][number] = { id: 'example-actions', name: 'Example Actions', kind: 'web-adapter', web: { script: 'web/example-actions.js', sha256: 'c'.repeat(64) }, actions: ['household'] };
+const hiddenBoard: Catalog['boards'][number] = { id: 'example-hidden', name: 'Example Hidden', kind: 'hosted-view', hosted: { url: 'https://boards.example.ts.net:8444/hidden/' }, visible: false };
 const linking = () => jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
-test('iOS lists only Design then Snow Report, opens each in the app once and Back returns to the same list', async () => {
+test('iOS lists Design then every board that opens in the app in catalog order, opens each in the app and Back returns to the same list', async () => {
   const platform = jest.replaceProperty(Platform, 'OS', 'ios');
   const open = linking();
   const connect = jest.spyOn(dashboardHubClient, 'connect');
@@ -285,8 +287,9 @@ test('iOS lists only Design then Snow Report, opens each in the app once and Bac
   push.mockReset();
   mockDashboardBack.mockReset();
   mockPolicy = hostedPolicy;
-  // Reordered: Snow precedes the other hosted views, which iPhone hides.
-  currentCatalog = { ...catalog(), boards: [snowBoard, ...catalog().boards, ...hostedBoards, mockupsBoard] };
+  // Reordered: Snow precedes the other boards; reports, built-ins, adapters with host actions and hidden boards stay off iPhone.
+  currentCatalog = { ...catalog(), boards: [snowBoard, ...catalog().boards, ...hostedBoards, mockupsBoard, actionBoard, hiddenBoard] };
+  const rows = ['design', 'snow-report', 'example-board', 'example-hosted', 'project-map', 'modeler-3d'];
 
   function Journey() {
     const [viewing, setViewing] = React.useState(false);
@@ -307,16 +310,28 @@ test('iOS lists only Design then Snow Report, opens each in the app once and Bac
   }
 
   function expectList() {
-    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-snow-report']);
+    expect(iosRowIds()).toEqual(rows.map(id => `dashboard-selector-${id}`));
     expect(screen.getByTestId('dashboard-selector-design')).toHaveTextContent('Design');
     expect(screen.getByTestId('dashboard-selector-snow-report')).toHaveTextContent('Snow Report');
-    for (const id of ['example-hosted', 'project-map', 'modeler-3d', 'ui-review', 'example-report', 'example-board']) {
+    expect(screen.getByTestId('dashboard-selector-example-board')).toHaveTextContent('Example Board');
+    expect(screen.getByTestId('dashboard-selector-modeler-3d')).toHaveTextContent('Modeler 3D');
+    expect(screen.getByTestId('dashboards-cards-label')).toHaveTextContent(`DASHBOARDS · ${rows.length}`);
+    for (const id of ['ui-review', 'example-report', 'example-actions', 'example-hidden']) {
       expect(screen.queryByTestId(`dashboard-selector-${id}`)).toBeNull();
     }
     expect(screen.queryByTestId('dashboard-catalog-version')).toBeNull();
     expect(screen.queryByTestId('dashboard-hosted-open')).toBeNull();
     expect(screen.queryByTestId('dashboards-empty-state')).toBeNull();
     expect(screen.queryByText('DASHBOARDS')).toBeNull();
+  }
+  async function openAndReturn(id: string, header: string, uri: string) {
+    fireEvent.press(screen.getByTestId(`dashboard-selector-${id}`));
+    expect(push).toHaveBeenLastCalledWith({ pathname: '/pentacle/dashboard/[dashboardId]', params: { dashboardId: id } });
+    expect((await screen.findByTestId('dashboard-webview')).props.source).toEqual({ uri });
+    expect(screen.getByRole('header', { name: header })).toBeVisible();
+    fireEvent.press(screen.getByRole('button', { name: 'Back' }));
+    await screen.findByTestId('dashboard-selector-snow-report');
+    expectList();
   }
   try {
     render(<Journey />);
@@ -331,16 +346,11 @@ test('iOS lists only Design then Snow Report, opens each in the app once and Bac
     await screen.findByTestId('dashboard-selector-snow-report');
     expectList();
 
-    fireEvent.press(screen.getByTestId('dashboard-selector-snow-report'));
-    expect(push).toHaveBeenCalledTimes(2);
-    expect(push).toHaveBeenLastCalledWith({ pathname: '/pentacle/dashboard/[dashboardId]', params: { dashboardId: 'snow-report' } });
-    expect(screen.getByRole('header', { name: 'Snow Report' })).toBeVisible();
-    expect((await screen.findByTestId('snow-report-webview')).props.source).toEqual({ uri: snowUrl });
-    fireEvent.press(screen.getByRole('button', { name: 'Back' }));
-    await screen.findByTestId('dashboard-selector-snow-report');
-    expectList();
-    expect(mockDashboardBack).toHaveBeenCalledTimes(2);
-    expect(push).toHaveBeenCalledTimes(2);
+    await openAndReturn('snow-report', 'Snow Report', snowUrl);
+    await openAndReturn('example-board', 'Example Board', 'https://chat.example.ts.net/next/embed/dashboard/example-board');
+    await openAndReturn('modeler-3d', 'Modeler 3D', 'https://boards.example.ts.net:8443/');
+    expect(mockDashboardBack).toHaveBeenCalledTimes(4);
+    expect(push).toHaveBeenCalledTimes(4);
     expect(reportLists()).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
     expect(open).not.toHaveBeenCalled();
@@ -355,9 +365,10 @@ test('iOS lists only Design then Snow Report, opens each in the app once and Bac
 
 test.each([
   ['hidden', { ...mockupsBoard, visible: false }],
-  ['wrong kind', { id: 'ui-review', name: 'Design impostor', kind: 'hosted-view', hosted: { url: 'https://boards.example.ts.net/design/' } }],
+  ['wrong kind', { id: 'ui-review', name: 'Mockups impostor', kind: 'hosted-view', hosted: { url: 'https://boards.example.ts.net/design/' } }],
+  ['named design', { id: 'design', name: 'Design impostor', kind: 'hosted-view', hosted: { url: 'https://boards.example.ts.net/design/' } }],
   ['absent', null],
-])('iOS keeps the fixed Design row when the catalog Design entry is %s', async (_case, board) => {
+])('iOS keeps the fixed Design row first and alone when the catalog Design entry is %s', async (_case, board) => {
   const platform = jest.replaceProperty(Platform, 'OS', 'ios');
   const push = jest.mocked(router.push);
   push.mockClear();
@@ -365,7 +376,10 @@ test.each([
   try {
     render(<DashboardsScreen />);
     await screen.findByTestId('dashboard-selector-snow-report');
-    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-snow-report']);
+    const rows = ['dashboard-selector-design', 'dashboard-selector-project-map', 'dashboard-selector-modeler-3d', 'dashboard-selector-snow-report'];
+    // A catalog hosted view is a catalog row like any other, after Design; it never takes Design's place.
+    expect(iosRowIds()).toEqual(_case === 'wrong kind' ? [...rows, 'dashboard-selector-ui-review'] : rows);
+    expect(screen.getAllByText('Design')).toHaveLength(1);
     expect(screen.queryByText('Design impostor')).toBeNull();
     expect(screen.queryByText('No dashboards yet')).toBeNull();
     expect(push).not.toHaveBeenCalled();
@@ -403,7 +417,7 @@ test.each([
   } finally { platform.restore(); push.mockReset(); }
 });
 
-test('iOS refresh keeps Design, keeps Snow from valid cache on a read failure and drops it when removed or hidden', async () => {
+test('iOS refresh keeps Design, keeps catalog rows from valid cache on a read failure and drops a row when removed or hidden', async () => {
   const platform = jest.replaceProperty(Platform, 'OS', 'ios');
   const push = jest.mocked(router.push);
   push.mockClear();
@@ -415,44 +429,59 @@ test('iOS refresh keeps Design, keeps Snow from valid cache on a read failure an
     await act(async () => refresh());
     // The cache still decides membership; iPhone just does not say so (no "catalog cached" line).
     expect(screen.queryByTestId('dashboard-catalog-cached')).toBeNull();
-    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-snow-report']);
+    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-project-map', 'dashboard-selector-modeler-3d', 'dashboard-selector-snow-report']);
     currentCatalog = { ...catalog(), boards: [hostedBoards[1]] };
     await act(async () => refresh());
     await waitFor(() => expect(screen.queryByTestId('dashboard-selector-snow-report')).toBeNull());
-    expect(iosRowIds()).toEqual(['dashboard-selector-design']);
+    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-modeler-3d']);
     currentCatalog = { ...catalog(), boards: [snowBoard] };
     await act(async () => refresh());
     await screen.findByTestId('dashboard-selector-snow-report');
     currentCatalog = { ...catalog(), boards: [{ ...snowBoard, visible: false }] };
     await act(async () => refresh());
     await waitFor(() => expect(screen.queryByTestId('dashboard-selector-snow-report')).toBeNull());
+    expect(iosRowIds()).toEqual(['dashboard-selector-design']);
     expect(screen.queryByTestId('dashboards-empty-state')).toBeNull();
     expect(push).not.toHaveBeenCalled();
   } finally { platform.restore(); }
 });
 
-describe('iOS Snow Report row', () => {
+describe('iOS catalog rows', () => {
   let platform: { restore(): void };
   beforeEach(() => { platform = jest.replaceProperty(Platform, 'OS', 'ios'); jest.mocked(router.push).mockReset(); });
   afterEach(() => platform.restore());
 
   test.each([
-    ['label lookalike', { ...snowBoard, id: 'snow-reports' }],
-    ['wrong kind', { id: 'snow-report', name: 'Snow Report', kind: 'built-in' }],
+    ['report', { id: 'example-report', name: 'Example Reports', kind: 'report', report: reportDescriptor }],
+    ['built-in', { id: 'snow-report', name: 'Snow Report', kind: 'built-in' }],
+    ['adapter with host actions', actionBoard],
+    ['hidden', hiddenBoard],
     ['uppercase host', { ...snowBoard, hosted: { url: 'https://Boards.example.ts.net:8444/snow-report/' } }],
-    ['implicit port', { ...snowBoard, hosted: { url: 'https://boards.example.ts.net/snow-report/' } }],
-    ['other port', { ...snowBoard, hosted: { url: 'https://boards.example.ts.net:8443/snow-report/' } }],
-    ['other path', { ...snowBoard, hosted: { url: 'https://boards.example.ts.net:8444/snow-report' } }],
+    ['default port written out', { ...snowBoard, hosted: { url: 'https://boards.example.ts.net:443/snow-report/' } }],
     ['dotted path', { ...snowBoard, hosted: { url: 'https://boards.example.ts.net:8444/x/../snow-report/' } }],
     ['encoded path', { ...snowBoard, hosted: { url: 'https://boards.example.ts.net:8444/snow%2Dreport/' } }],
-    ['trailing dot host', { ...snowBoard, hosted: { url: 'https://boards.example.ts.net.:8444/snow-report/' } }],
   ])('a %s entry is not listed', async (_case, board) => {
     mockPolicy = hostedPolicy;
     currentCatalog = { ...catalog(), boards: [board, hostedBoards[0]] };
     render(<DashboardsScreen />);
     await waitFor(() => expect(get).toHaveBeenCalled());
     await act(async () => {});
-    expect(iosRowIds()).toEqual(['dashboard-selector-design']);
+    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-project-map']);
+  });
+
+  test.each([
+    ['look-alike id', { ...snowBoard, id: 'snow-reports' }],
+    ['implicit port', { ...snowBoard, hosted: { url: 'https://boards.example.ts.net/snow-report/' } }],
+    ['other port', { ...snowBoard, hosted: { url: 'https://boards.example.ts.net:8443/snow-report/' } }],
+    ['other path', { ...snowBoard, hosted: { url: 'https://boards.example.ts.net:8444/snow-report' } }],
+  ])('a hosted view at any canonical address is listed by its catalog id and name (%s)', async (_case, board) => {
+    mockPolicy = hostedPolicy;
+    currentCatalog = { ...catalog(), boards: [board] };
+    render(<DashboardsScreen />);
+    await screen.findByTestId(`dashboard-selector-${board.id}`);
+    expect(iosRowIds()).toEqual(['dashboard-selector-design', `dashboard-selector-${board.id}`]);
+    fireEvent.press(screen.getByTestId(`dashboard-selector-${board.id}`));
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/pentacle/dashboard/[dashboardId]', params: { dashboardId: board.id } });
   });
 
   test('listing, tapping, refocus and refresh never call the system opener', async () => {

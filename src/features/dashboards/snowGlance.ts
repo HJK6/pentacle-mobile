@@ -45,6 +45,10 @@ export function snowGlanceFromData(data: unknown): SnowGlance | null {
   return { resorts: resorts as SnowGlanceResort[], count: file.resorts.length, generatedAt: file.generated_at };
 }
 
+// The catalog board whose card carries this glance. It only adds the glance: Snow Report lists and
+// opens like any other catalog dashboard (catalogDashboard.ts).
+export const SNOW_GLANCE_BOARD_ID = 'snow-report';
+
 // Exactly the admitted page address with data.json appended.
 export const snowDataUrl = (page: string) => `${page}data.json`;
 
