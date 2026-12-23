@@ -86,8 +86,7 @@ function DesignEmbed({ answer, goBack, answerBack, ...target }: Omit<RouteParams
   const resolve = () => createDesignEmbed(getHostedDashboardPolicy(), target);
   const [source, setSource] = useState(resolve);
   const [manifest, setManifest] = useState<{ source: DesignSource; state: 'verified' | 'missing' | 'failed' } | null>(null);
-  const [loaded, setLoaded] = useState<DesignSource | null>(null);
-  const [address, setAddress] = useState<{ source: DesignSource; url: string } | null>(null);
+  const [page, setPage] = useState<{ source: DesignSource; url: string; loaded: boolean } | null>(null);
   // Every open of Design moves the Dashboards tab's changed mark.
   useEffect(() => { void markDesignOpened(); }, []);
   const review = answer?.target;
@@ -106,14 +105,14 @@ function DesignEmbed({ answer, goBack, answerBack, ...target }: Omit<RouteParams
   }, [source, review?.projectId, review?.designId, review?.revisionId, review?.viewIds, review?.viewId]);
 
   const manifestState = manifest?.source === source ? manifest?.state : undefined;
-  const currentAddress = address?.source === source ? address?.url : undefined;
+  const currentPage = page?.source === source ? page : null;
   const reason = !answer ? undefined : !source ? 'Design did not load. Review actions unavailable.'
     : !review?.revisionId ? 'The review has no recorded revision.'
-    : currentAddress && !isPinnedReviewAddress(source.origin, currentAddress, review) ? 'The saved review revision and screens are no longer on screen.'
+    : currentPage && !isPinnedReviewAddress(source.origin, currentPage.url, review) ? 'The saved review revision and screens are no longer on screen.'
     : manifestState === 'missing' ? 'The saved review revision or screens are unavailable.'
     : manifestState === 'failed' ? 'Could not verify the saved review revision.'
     : !manifestState ? 'Checking the saved review revision…'
-    : loaded !== source || !currentAddress ? 'Waiting for the saved review to load…'
+    : !currentPage?.loaded ? 'Waiting for the saved review to load…'
     : undefined;
 
   const answerBar = answer ? reason ? (
@@ -136,14 +135,19 @@ function DesignEmbed({ answer, goBack, answerBack, ...target }: Omit<RouteParams
 
   const { origin, uri } = source;
   const fail = () => setSource(current => current === source ? null : current);
-  const updateAddress = (url: string) => {
+  const updatePage = (url: string, loaded?: boolean) => {
     if (!isDesignEmbedNavigationAllowed(origin, { url })) { fail(); return; }
-    setAddress({ source, url });
+    setPage(current => ({
+      source, url,
+      loaded: loaded ?? (current?.source === source && current.url === url && current.loaded),
+    }));
   };
   const pageEvents: Pick<WebViewProps, 'onLoadStart' | 'onLoad' | 'onNavigationStateChange'> = answer ? {
-    onLoadStart: ({ nativeEvent }) => { setLoaded(null); updateAddress(nativeEvent.url); },
-    onLoad: ({ nativeEvent }) => { updateAddress(nativeEvent.url); setLoaded(source); },
-    onNavigationStateChange: navigation => updateAddress(navigation.url),
+    onLoadStart: ({ nativeEvent }) => updatePage(nativeEvent.url, false),
+    onLoad: ({ nativeEvent }) => updatePage(nativeEvent.url, nativeEvent.loading !== true),
+    // iOS reports both document and History API completion through onLoad,
+    // followed by navigationStateChange. The latter can invalidate a load but cannot certify one.
+    onNavigationStateChange: navigation => updatePage(navigation.url, navigation.loading ? false : undefined),
   } : {};
   return <>
     <WebView
@@ -157,7 +161,7 @@ function DesignEmbed({ answer, goBack, answerBack, ...target }: Omit<RouteParams
         const allowed = isDesignEmbedNavigationAllowed(origin, request);
         if (request.isTopFrame !== false && request.hasTargetFrame !== false) {
           if (!allowed) fail();
-          else if (answer) updateAddress(request.url);
+          else if (answer) updatePage(request.url, false);
         }
         return allowed;
       }}

@@ -171,12 +171,40 @@ describe('U1 the route', () => {
     expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('The saved review revision and screens are no longer on screen.');
     expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
   });
+  it('waits for the pinned return to finish after requesting navigation from the current board', async () => {
+    openDesign();
+    await settle();
+    const viewer = screen.getByTestId('design-webview');
+    const url = viewer.props.source.uri;
+    expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
+    fireEvent(viewer, 'navigationStateChange', { url: `${ORIGIN}/next/embed/design/altum/govcon`, loading: false });
+    expect(screen.queryByTestId('design-answer-approve')).toBeNull();
+    fireEvent(viewer, 'shouldStartLoadWithRequest', { url, isTopFrame: true, hasTargetFrame: true });
+    await settle();
+    expect(screen.queryByTestId('design-answer-approve')).toBeNull();
+    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('Waiting for the saved review to load…');
+    fireEvent(viewer, 'loadStart', { nativeEvent: { url, loading: true } });
+    fireEvent(viewer, 'navigationStateChange', { url, loading: true });
+    expect(screen.queryByTestId('design-answer-approve')).toBeNull();
+    fireEvent(viewer, 'navigationStateChange', { url, loading: false });
+    expect(screen.queryByTestId('design-answer-approve')).toBeNull();
+    fireEvent(viewer, 'load', { nativeEvent: { url, loading: false } });
+    fireEvent(viewer, 'navigationStateChange', { url, loading: false });
+    await settle();
+    expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
+    await press('design-answer-approve');
+    expect(answers()).toEqual([{ questionId: 'q-n-one', selections: ['approve'] }]);
+  });
   it('keeps review actions available when the reader steps inside the exact pinned review set', async () => {
     openDesign();
     await settle();
     const uri = screen.getByTestId('design-webview').props.source.uri;
     const [board, query] = uri.split('?');
-    fireEvent(screen.getByTestId('design-webview'), 'navigationStateChange', { url: `${board}/${SET.split(',')[1]}?${query}`, loading: false });
+    const url = `${board}/${SET.split(',')[1]}?${query}`;
+    const viewer = screen.getByTestId('design-webview');
+    // The iOS History API callback emits onLoad before navigationStateChange.
+    fireEvent(viewer, 'load', { nativeEvent: { url, loading: false } });
+    fireEvent(viewer, 'navigationStateChange', { url, loading: false });
     expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
     await press('design-answer-approve');
     expect(answers()).toEqual([{ questionId: 'q-n-one', selections: ['approve'] }]);
