@@ -16,7 +16,7 @@ import { useTranscriptExtendedSelection } from '../../hooks/useTranscriptExtende
 import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline, type ThreadTimelineEntry } from '../../services/threadLedger';
 import type { ThreadMessageView } from './ThreadBrowser';
 import { orderTranscriptRows } from '../../services/transcriptOrdering';
-import { threadProjectionCovered, threadProjectionWindow, threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
+import { threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 
 const inputKey = (requestId: string) => `thread-input-${requestId}`;
 
@@ -51,7 +51,7 @@ function conversationActivity(entry: ThreadTimelineEntry, seenLeadEvents: Set<st
 }
 
 /** Adapt thread records to the same chat UI without opening a session transport. */
-export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery, readOnly,
+export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery, readOnly,
   draft, onDraftChange, onSend, mediaDraft, canSend }: {
   draft: string;
   onDraftChange?: (text: string) => void;
@@ -63,6 +63,7 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
   intents?: readonly ThreadTurn[];
   recovery?: React.ReactNode;
   pages?: readonly ThreadTimeline[];
+  coveredConfirmed?: ReadonlySet<string>;
   loadingEarlier?: boolean;
   onLoadEarlier?: (cursor: unknown) => void;
   chrome: HostChrome;
@@ -96,30 +97,27 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
     for (const row of timeline) if (row.kind === 'input' && row.requestId)
       inputCounts.set(row.requestId, (inputCounts.get(row.requestId) ?? 0) + 1);
     const retired = new Set(intents.flatMap((entry) => entry.intent.retryOf ? [entry.intent.retryOf] : []));
-    // Confirmed records use server chronology. The fallback head at receipt
-    // time keeps the local key at the tail while that same page awaits its
-    // echo. A later server head establishes the history window; earlier
-    // confirmed records then render only from their saved source.
-    const window = threadProjectionWindow(pages);
-    const local = intents.filter((entry) => entry.kind === 'thread_intent')
+    // A successful newest-page request started after confirmation covers the
+    // saved input. Until then keep one local row at the end of the chat.
+    // Older continuations only retire a local row by its exact saved identity.
+    const pending = intents.filter((entry) => entry.kind === 'thread_intent')
       .filter((entry) => entry.transportStarted && !entry.refusalCode && !retired.has(entry.intent.requestId)
         && (entry.intent.protocol === 'composite_v2' || !entry.state || entry.state === 'admitted' || entry.state === 'delivered')
-        && !inputCounts.has(entry.intent.requestId) && !threadProjectionCovered(entry, window))
-      .map((entry) => {
-        const accepted = threadTurnAccepted(entry);
-        const order = entry.receiptOrder;
-        const timestamp = accepted ? order?.serverAt ?? order?.headAt ?? undefined
-          : Number.isFinite(new Date(entry.createdAt).getTime()) ? new Date(entry.createdAt).toISOString() : undefined;
-        return {
-          ...threadMedia(entry.intent),
-          id: inputKey(entry.intent.requestId), text: entry.intent.input, kind: 'input' as const,
-          timestamp, author: 'You', requestId: entry.intent.requestId, localIntent: true,
-        };
-      });
+        && !inputCounts.has(entry.intent.requestId)
+        && !(threadTurnAccepted(entry) && coveredConfirmed?.has(entry.intent.requestId)));
+    // Place untimed confirmed placeholders after every timestamped row so
+    // an older unresolved send cannot pull a later saved reply past them.
+    const local = [...pending.filter(entry => !threadTurnAccepted(entry)), ...pending.filter(threadTurnAccepted)]
+      .map((entry) => ({
+      ...threadMedia(entry.intent),
+      id: inputKey(entry.intent.requestId), text: entry.intent.input, kind: 'input' as const,
+      timestamp: !threadTurnAccepted(entry) && Number.isFinite(new Date(entry.createdAt).getTime()) ? new Date(entry.createdAt).toISOString() : undefined,
+      author: 'You', requestId: entry.intent.requestId, localIntent: true,
+    }));
     // The durable echo replaces the local bubble without changing its list key.
     return [...timeline.map(row => row.kind === 'input' && row.requestId && inputCounts.get(row.requestId) === 1
       ? { ...row, id: inputKey(row.requestId) } : row), ...local];
-  }, [messages, pages, intents, readOnly]);
+  }, [messages, pages, coveredConfirmed, intents, readOnly]);
   const working = readOnly ? [] : intents.filter(threadTurnWorking);
   const oldest = working[0];
   const scroll = useChatScroll();

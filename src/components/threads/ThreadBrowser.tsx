@@ -34,6 +34,7 @@ export type ThreadView = {
   hideContent?: boolean;
   messages: readonly ThreadMessageView[];
   pages?: readonly ThreadTimeline[];
+  coveredConfirmed?: ReadonlySet<string>;
 };
 
 type Props = { newThread?: NewThreadAction; threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (threadId: string, text: string, onConsumed?: () => void, media?: ThreadMedia) => void; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; recovery?: React.ReactNode };
@@ -90,6 +91,7 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
       key={selected.id}
       messages={selected.messages}
       pages={selected.pages}
+      coveredConfirmed={selected.coveredConfirmed}
       recovery={recovery}
       intents={intents}
       loadingEarlier={loadingEarlier}

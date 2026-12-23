@@ -2164,7 +2164,7 @@ describe('ordinary desk thread reading and sending', () => {
     },
   );
 
-  test('a restarted ledger reader pages a retained acknowledged photo beneath newer replies', async () => {
+  test.each(['saved', 'answered'] as const)('a restarted ledger reader pages a retained acknowledged photo beneath newer replies (%s)', async state => {
     const requestId = 'old-acknowledged-photo';
     const photoAt = Date.UTC(2026, 0, 1, 0, 1);
     const photo = { ...entry(1, 'Earlier photo', requestId), attachments: [mockImage] };
@@ -2176,7 +2176,7 @@ describe('ordinary desk thread reading and sending', () => {
     await act(async () => {
       await mockStore.prepareThreadIntent({ threadId: thread_id, requestId, protocol: 'composite_v2', input: photo.text!, attachments: [mockImage] });
       await mockStore.beginThreadDispatch(requestId, thread_id);
-      await mockStore.recordThreadDelivery(requestId, thread_id, 'answered', 'old-dispatch');
+      await mockStore.recordThreadDelivery(requestId, thread_id, state, 'old-dispatch');
     });
     storage.io.now = () => Date.UTC(2026, 0, 1, 0, 4);
     timelineReply = frame => frame.after_key ? asPage([photo]) : timeline;
@@ -2188,7 +2188,7 @@ describe('ordinary desk thread reading and sending', () => {
     connect();
     await openPlanner();
     expect(rows().map(row => row.text)).toEqual(['Later reply', 'Thread lead changed']);
-    expect(mockStore.snapshot().threadIntents).toEqual([expect.objectContaining({ state: 'answered' })]);
+    expect(mockStore.snapshot().threadIntents).toEqual([expect.objectContaining({ state })]);
     readEarlier();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(rows().map(row => row.text)).toEqual(['Later reply', 'Thread lead changed', 'Earlier photo']);
@@ -2431,7 +2431,11 @@ describe('ordinary desk thread reading and sending', () => {
     fireEvent.changeText(input(), 'Keep across reconnect');
     const before = rows();
     expect(before.some(row => row.text === 'Already submitted here')).toBe(true);
-    const good = timeline;
+    // The send is committed before its confirmation. The fresh request after
+    // reconnect therefore brings the saved source, while the old window
+    // remains mounted through the outage.
+    const echo = entry(4, 'Already submitted here', frames(append)[0].request_id as string);
+    const good = asPage([echo, ...timeline.entries]);
     timeline = undefined;
     await tick(45_500);
     expect(stream.voiceTransportSnapshot().ready).toBe(false);
@@ -2448,7 +2452,8 @@ describe('ordinary desk thread reading and sending', () => {
     await act(async () => socket.message({ ...good, request_id: read.request_id }));
     await waitFor(() => expect(input().props.editable).toBe(true));
     expect(input().props.value).toBe('Keep across reconnect');
-    expect(rows()).toEqual(before);
+    expect(rows().map(row => row.id)).toEqual(before.map(row => row.id));
+    expect(rows()[0]).toMatchObject({ text: echo.text, timestamp: echo.happened_at, threadSourcePointer: echo.pointer });
     expect(latest()).toBeTruthy();
     expect(frames(append)).toHaveLength(0);
 
@@ -2512,8 +2517,8 @@ describe('ordinary desk thread reading and sending', () => {
     expect(optimistic).toHaveLength(1);
     await act(async () => socket.message({ ...saved, request_id }));
     const afterReceipt = rows().filter(row => row.text === 'Delayed echo');
-    expect(afterReceipt).toEqual([expect.objectContaining({ id: optimistic[0].id, timestamp: entry(3, '').happened_at })]);
-    expect(mockStore.snapshot().threadIntents[0].receiptOrder).toEqual({ headAt: entry(3, '').happened_at });
+    expect(afterReceipt).toEqual([expect.objectContaining({ id: optimistic[0].id, timestamp: undefined })]);
+    expect(rows()[0].text).toBe('Delayed echo');
     const echo = entry(4, 'Delayed echo', request_id as string);
     timeline = asPage([echo, ...timeline.entries]);
     await tick(15_000);
@@ -2522,7 +2527,7 @@ describe('ordinary desk thread reading and sending', () => {
     expect(afterReceipt.map(row => row.id)).toEqual([optimistic[0].id]);
   });
 
-  test('a send prepared offline uses the server head at its later receipt and survives restart before echo', async () => {
+  test('a send prepared offline remains visible through its receipt and is restored by the committed source on restart', async () => {
     const requestId = 'prepared-offline';
     const text = 'Offline prepared message';
     await stream.synchronizeOutbox();
@@ -2540,47 +2545,141 @@ describe('ordinary desk thread reading and sending', () => {
     await tick(15_000);
     await act(async () => socket.message({ ...saved, request_id: requestId }));
     const local = () => rows().filter(row => row.text === text);
-    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: newer.happened_at })]);
-    expect(mockStore.snapshot().threadIntents[0].receiptOrder).toEqual({ headAt: newer.happened_at });
+    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: undefined })]);
     lookup = { state: 'saved', dispatch_id: 'route' };
     page = () => ({ pending: [{ thread_id, request_id: requestId, state: 'saved', dispatch_id: 'route' }], next_key: null });
+    // A restart requests its head after the durable confirmation. The service's
+    // committed source must be present here (or in an older page).
+    const echo = entry(5, text, requestId);
+    timeline = asPage([echo, ...timeline.entries]);
     await cleanupAsync();
     unsubscribe();
     stream.setPentacleAuthToken(null);
     mockStore = new Store(storage.io);
     connect();
     await openPlanner();
-    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: newer.happened_at })]);
     expect(frames(append)).toHaveLength(0);
-    const echo = entry(5, text, requestId);
-    timeline = asPage([echo, ...timeline.entries]);
-    await tick(15_000);
     expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: echo.happened_at, threadSourcePointer: echo.pointer })]);
   });
 
-  test('exact receipt time takes precedence over the device clock and a later page retires the missing echo', async () => {
+  test('a confirmed send is untimed until a causal latest page covers it and older history supplies the exact row', async () => {
     storage.io.now = () => Date.UTC(2026, 0, 1, 0, 10);
     await openPlanner();
     const exact = entry(4, '').happened_at;
     receipt = { ...receipt, saved_at: exact };
-    fireEvent.changeText(input(), 'Exact server timed send');
+    fireEvent.changeText(input(), 'Exact saved send');
     fireEvent.press(sendButton());
     await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
     const requestId = frames(append)[0].request_id as string;
-    const local = () => rows().filter(row => row.text === 'Exact server timed send');
-    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: exact })]);
-    expect(mockStore.snapshot().threadIntents[0].receiptOrder).toEqual({ serverAt: exact, headAt: entry(3, '').happened_at });
-    const newer = reply(5, 'New authoritative head');
-    timeline = asPage([newer, ...timeline.entries]);
+    const local = () => rows().filter(row => row.text === 'Exact saved send');
+    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: undefined })]);
+    expect(rows()[0].text).toBe('Exact saved send');
+    const newer = reply(6, 'New authoritative head');
+    const second = reply(5, 'Second newer reply');
+    const echo = entry(4, 'Exact saved send', requestId);
+    const historyPages = [newer, second, echo, ...timeline.entries];
+    timelineReply = frame => {
+      const start = frame.after_key ? historyPages.findIndex(row => JSON.stringify(cursor(row)) === JSON.stringify(frame.after_key)) + 1 : 0;
+      return asPage(historyPages.slice(start, start + 2));
+    };
     await tick(15_000);
+    // The reader bridges its previous page automatically, so re-opening
+    // establishes the actual newest-only window.
+    await cleanupAsync();
+    unsubscribe();
+    stream.setPentacleAuthToken(null);
+    mockStore = new Store(storage.io);
+    connect();
+    await openPlanner();
     expect(local()).toHaveLength(0);
     expect(rows()[0].text).toBe(newer.text);
-    expect(mockStore.snapshot().threadIntents[0].receiptOrder).toEqual({ serverAt: exact, headAt: entry(3, '').happened_at });
-    await waitFor(() => expect(mockStore.snapshot().threadIntents[0].historyObserved).toBe(true));
-    // The authorized window can contract. A previously covered receipt must
-    // not become a local body again after a restart.
-    const prior = timeline;
-    timeline = asPage(timeline.entries.slice(1));
+    readEarlier();
+    await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: exact, threadSourcePointer: echo.pointer })]);
+    expect(frames(append)).toHaveLength(0);
+  });
+
+  test.each([false, true])('a pre-confirmation newest read and a later older-only read cannot retire the send (%s)', async explicitTime => {
+    storage.io.now = () => Date.UTC(2026, 0, 1, 0, 0);
+    await openPlanner();
+    const preSend = asPage([reply(4, 'Earlier concurrent publication'), ...timeline.entries]);
+    timeline = undefined;
+    await tick(15_000);
+    expect(frames(history)).toHaveLength(2);
+    const preSendRead = frames(history)[1];
+    const saved = { ...receipt, ...(explicitTime && { saved_at: entry(5, '').happened_at }) };
+    receipt = undefined;
+    fireEvent.changeText(input(), 'Send after the captured page');
+    fireEvent.press(sendButton());
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    const requestId = frames(append)[0].request_id as string;
+    const local = () => rows().filter(row => row.text === 'Send after the captured page');
+    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId })]);
+    await act(async () => socket.message({ ...saved, request_id: requestId }));
+    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: undefined })]);
+    const older = entry(1, 'Older page content');
+    timelineReply = frame => frame.after_key ? asPage([older]) : preSend;
+    await act(async () => socket.message({ ...preSend, request_id: preSendRead.request_id }));
+    expect(rows()[0].text).toBe('Send after the captured page');
+    expect(local()).toHaveLength(1);
+    readEarlier();
+    await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+    expect(rows().map(row => row.text)).toContain('Older page content');
+    expect(local()).toHaveLength(1);
+    const echo = entry(5, 'Send after the captured page', requestId);
+    timelineReply = frame => frame.after_key ? asPage([older]) : asPage([echo, ...preSend.entries]);
+    await tick(15_000);
+    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: echo.happened_at, threadSourcePointer: echo.pointer })]);
+  });
+
+  test('an identical latest page requested after confirmation retires an old saved input until its older page', async () => {
+    const requestId = 'older-saved-request';
+    const text = 'Old saved input without local chronology';
+    const old = entry(1, text, requestId);
+    await stream.synchronizeOutbox();
+    await mockStore.prepareThreadIntent({ protocol: 'composite_v2', threadId: thread_id, requestId, input: text });
+    await mockStore.beginThreadDispatch(requestId, thread_id);
+    lookup = { state: 'saved', dispatch_id: 'route' };
+    page = () => ({ pending: [{ thread_id, request_id: requestId, dispatch_id: 'route', state: 'saved' }], next_key: null });
+    timelineReply = frame => frame.after_key ? asPage([old]) : timeline;
+    await openPlanner();
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0].state).toBe('saved'));
+    const local = () => rows().filter(row => row.text === text);
+    // The first head read began when the local state was unknown.
+    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: undefined })]);
+    readEarlier();
+    await tick(15_000);
+    // A byte-identical server page now covers the confirmed request.
+    expect(local()).toHaveLength(0);
+    expect(latest()).toBeTruthy();
+    await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, threadSourcePointer: old.pointer, timestamp: old.happened_at })]);
+    expect(frames(append)).toHaveLength(0);
+  });
+
+  test('an exact echo before confirmation uses its stable key; confirmed restart follows authoritative paging', async () => {
+    const text = 'Echo before receipt';
+    await openPlanner();
+    const saved = receipt;
+    receipt = undefined;
+    fireEvent.changeText(input(), text);
+    fireEvent.press(sendButton());
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    const requestId = frames(append)[0].request_id as string;
+    const local = () => rows().filter(row => row.text === text);
+    const echo = entry(4, text, requestId);
+    const initial = timeline.entries;
+    timeline = asPage([echo, ...initial]);
+    await tick(15_000);
+    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, threadSourcePointer: echo.pointer })]);
+    expect(mockStore.snapshot().threadIntents[0].state).toBeUndefined();
+    await act(async () => socket.message({ ...saved, request_id: requestId }));
+    expect(local()).toHaveLength(1);
+    const later = [reply(6, 'Newest publication'), reply(5, 'Another recent publication'), echo, ...initial];
+    timelineReply = frame => {
+      const start = frame.after_key ? later.findIndex(row => JSON.stringify(cursor(row)) === JSON.stringify(frame.after_key)) + 1 : 0;
+      return asPage(later.slice(start, start + 2));
+    };
     lookup = { state: 'saved', dispatch_id: 'route' };
     await cleanupAsync();
     unsubscribe();
@@ -2590,11 +2689,9 @@ describe('ordinary desk thread reading and sending', () => {
     await openPlanner();
     expect(local()).toHaveLength(0);
     expect(frames(append)).toHaveLength(0);
-    timeline = prior;
-    const echo = entry(4, 'Exact server timed send', requestId);
-    timeline = asPage([newer, echo, ...timeline.entries.slice(1)]);
-    await tick(15_000);
-    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: exact })]);
+    readEarlier();
+    await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, threadSourcePointer: echo.pointer, timestamp: echo.happened_at })]);
   });
 
   test.each([false, true])('delayed successful send keeps one stable bubble (claim overlaps refresh %s)', async overlap => {

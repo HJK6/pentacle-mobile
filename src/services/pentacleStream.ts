@@ -9,7 +9,8 @@ import { outboxStore, type OutboxEntry, type OutboxPhoto, type OutboxText, type 
 import { createThreadOpening, openingRefusal, type OpeningChange, type ThreadMedia, type ThreadOpening } from 'pentacle-chat-core';
 import { isRecordRefusal, threadPhotoInput, threadTargetMatches } from './threadSendProtocol';
 import { ThreadSendCoordinator } from './threadSendCoordinator';
-import { decodeThreadAppend, decodeThreadAppendStatus, type ThreadLead, type ThreadShow } from './threadLedger';
+import { confirmedThreadRequests } from './threadTurnPresentation';
+import { decodeThreadAppend, decodeThreadAppendStatus, threadTimelineRequest, type ThreadLead, type ThreadShow } from './threadLedger';
 import {
   carryColdOutboxPreviews,
   earlierLocalMessageIds,
@@ -5905,6 +5906,15 @@ async function threadScope() {
   return { origin, scope, isCurrent };
 }
 
+/** The confirmation snapshot belongs to this head RPC, even if its reply is delayed. */
+export async function readLatestThreadTimeline(threadId: string, requestId: string) {
+  const { scope, isCurrent } = await threadScope();
+  const coveredConfirmed = confirmedThreadRequests(outboxStore.snapshot().threadIntents, threadId);
+  const page = await threadLedgerRpc(threadTimelineRequest(threadId), requestId);
+  if (!isCurrent(scope)) throw new Error('Thread authorization changed');
+  return { page, coveredConfirmed };
+}
+
 export async function bindThreadOpening(enabled: boolean, mediaEnabled = false) {
   const { scope, isCurrent } = await threadScope();
   const updateOpening = (change: OpeningChange, onPersisted?: () => void) => {
@@ -5946,7 +5956,7 @@ export async function bindThreadOpening(enabled: boolean, mediaEnabled = false) 
 }
 
 /** Recreate after reconnect: a previous show or outbox binding is never fresh on a new socket. */
-export async function createThreadSendBinding(currentShow: () => { show: ThreadShow; socketGeneration: number; scopeGeneration: number } | null, originalThreadId: string, newestServerRow?: () => string | null) {
+export async function createThreadSendBinding(currentShow: () => { show: ThreadShow; socketGeneration: number; scopeGeneration: number } | null, originalThreadId: string) {
   const { origin, scope, isCurrent } = await threadScope();
   const coordinator = new ThreadSendCoordinator({
     outbox: outboxStore,
@@ -5964,7 +5974,6 @@ export async function createThreadSendBinding(currentShow: () => { show: ThreadS
         && target.socketGeneration === origin.socketGeneration && target.scopeGeneration === origin.scopeGeneration && isCurrent(scope);
     },
     newReadRequestId: () => `thread-status-${uuid.v4()}`,
-    newestServerRow: id => id === originalThreadId ? newestServerRow?.() ?? null : null,
     decodeAdmission: (raw, intent, expected) => {
       const response = decodeThreadAppend(raw, intent.threadId, intent.requestId, expected);
       if (!response) throw new Error('Invalid thread admission');
@@ -5977,13 +5986,6 @@ export async function createThreadSendBinding(currentShow: () => { show: ThreadS
     },
   });
   return { coordinator, isCurrent: () => isCurrent(scope), snapshot: () => isCurrent(scope) ? outboxStore.snapshot() : null,
-    observeThreadHistory: async (requestIds: string[]) => {
-      for (const requestId of requestIds) {
-        if (!isCurrent(scope)) throw new Error('Thread authorization changed');
-        await outboxStore.recordThreadHistoryObserved(requestId, originalThreadId);
-      }
-      if (!isCurrent(scope)) throw new Error('Thread authorization changed');
-    },
     setDraft: async (text: string, revision?: string, media?: ThreadMedia) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); await outboxStore.setThreadDraft(originalThreadId, text, revision, media); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); },
     clearDraftIfRevision: async (revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(originalThreadId, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },
     restoreDraft: async (requestId: string, revision: string, automatic = false) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const restored = await outboxStore.restoreThreadIntentDraft(originalThreadId, requestId, revision, automatic); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return restored; },

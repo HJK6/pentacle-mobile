@@ -324,7 +324,7 @@ test.each(['saved', 'answered', 'dropped'] as const)('retained V2 %s input outsi
     intent: { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'old-v2', input: 'Old settled input' },
   };
   const firstPage = page([newer], cursor);
-  const tree = (pages: ThreadView['pages']) => <ThreadBrowser selectedThreadId="thread-a" threads={[{ ...threads[0], pages }]} intents={[intent]} />;
+  const tree = (pages: ThreadView['pages']) => <ThreadBrowser selectedThreadId="thread-a" threads={[{ ...threads[0], pages, coveredConfirmed: new Set(['old-v2']) }]} intents={[intent]} />;
   const view = render(tree([firstPage]));
   expect(screen.queryByText('Old settled input')).toBeNull();
   view.rerender(tree([firstPage, page([old])]));
@@ -339,7 +339,7 @@ test('tied ledger timestamps retain their exact service cursor order even with a
     .toEqual(['First tied row', 'Second tied row']);
 });
 
-test.each(['legacy', 'exact', 'fallback'] as const)('ahead-clock old confirmed message cannot become newest before history loads (%s)', mode => {
+test('ahead-clock old confirmed message cannot become newest before history loads', () => {
   const old = { ...sourceRow('old', 'direct_message', 'direct_message', 'Earlier sent photo', true, false),
     happened_at: '2026-12-23T00:38:00Z', request_id: 'skewed' };
   const recent = { ...sourceRow('recent', 'direct_reply', 'direct_reply', 'Later publication', true, false),
@@ -347,14 +347,13 @@ test.each(['legacy', 'exact', 'fallback'] as const)('ahead-clock old confirmed m
   const intent = {
     kind: 'thread_intent' as const, id: 'thread-intent-skewed', scopeHash: 'fixture',
     createdAt: Date.parse('2026-12-23T00:43:00Z'), // device five minutes fast
-    ...(mode !== 'legacy' && { receiptOrder: { headAt: old.happened_at, ...(mode === 'exact' && { serverAt: old.happened_at }) } }),
     state: 'answered' as const, dispatchId: 'dispatch-skewed', transportStarted: true,
     intent: { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'skewed', input: old.text! },
   };
   const cursor = [recent.happened_at, recent.subject_id, recent.subject_kind, recent.subject_stream] as const;
   const latest = page([recent], cursor);
   const tree = (pages: ThreadView['pages']) => <ThreadBrowser selectedThreadId="thread-a"
-    threads={[{ ...threads[0], pages }]} intents={[intent]} />;
+    threads={[{ ...threads[0], pages, coveredConfirmed: new Set(['skewed']) }]} intents={[intent]} />;
   const view = render(tree([latest]));
   const beforePaging = screen.getByTestId('transcript-list').props.data.map((row: { text: string }) => row.text);
   view.rerender(tree([latest, page([old])]));
@@ -369,7 +368,6 @@ test.each(['missing', 'empty', 'unresolved', 'recent-confirmed'] as const)('loca
   const local = {
     kind: 'thread_intent' as const, id: 'thread-intent-local', scopeHash: 'fixture',
     createdAt: Date.parse(mode === 'recent-confirmed' ? '2026-12-23T00:42:00Z' : '2026-12-22T18:30:00Z'),
-    ...(mode === 'recent-confirmed' && { receiptOrder: { headAt: recent.happened_at } }),
     transportStarted: true, ...(mode !== 'unresolved' ? { state: 'saved' as const, dispatchId: 'dispatch-local' } : {}),
     intent: { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'local', input: 'Local send' },
   };
@@ -377,4 +375,18 @@ test.each(['missing', 'empty', 'unresolved', 'recent-confirmed'] as const)('loca
   const pages = mode === 'missing' ? undefined : mode === 'empty' ? [page([])] : [page([recent], cursor)];
   render(<ThreadBrowser selectedThreadId="thread-a" threads={[{ ...threads[0], pages }]} intents={[local]} />);
   expect(rendered('Local send')).toMatchObject({ id: 'thread-input-local' });
+});
+
+test('a confirmed local row stays last in chat regardless of an older unresolved preparation time', () => {
+  const recent = { ...sourceRow('recent', 'direct_reply', 'direct_reply', 'Recent saved reply', true, false),
+    happened_at: '2026-12-23T00:41:22Z' };
+  const base = { kind: 'thread_intent' as const, scopeHash: 'fixture', transportStarted: true };
+  const confirmed = { ...base, id: 'thread-intent-confirmed', createdAt: 1, state: 'saved' as const, dispatchId: 'dispatch',
+    intent: { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'confirmed', input: 'Confirmed later send' } };
+  const unresolved = { ...base, id: 'thread-intent-unresolved', createdAt: 2,
+    intent: { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'unresolved', input: 'Older unresolved send' } };
+  render(<ThreadBrowser selectedThreadId="thread-a" threads={[{ ...threads[0], pages: [page([recent])] }]} intents={[confirmed, unresolved]} />);
+  expect(screen.getByTestId('transcript-list').props.data.map((row: {text: string}) => row.text))
+    .toEqual(['Confirmed later send', 'Recent saved reply', 'Older unresolved send']);
+  expect(rendered('Confirmed later send').timestamp).toBeUndefined();
 });

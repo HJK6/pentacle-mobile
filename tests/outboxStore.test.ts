@@ -547,27 +547,3 @@ test('a durable V2 request cannot change its body, thread, protocol or dispatch 
   expect(next.snapshot().threadIntents).toEqual([expect.objectContaining({ intent, state: 'saved', dispatchId: 'route' })]);
   expect(next.snapshot().entries).toHaveLength(0);
 });
-
-test('receipt chronology and authorized history observation survive restart and late exact receipt upgrades', async () => {
-  const { io } = disk();
-  const store = new OutboxStore(io);
-  await store.setScope(scope);
-  const intent = { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'receipt-time', input: 'Earlier prepared message' };
-  await store.prepareThreadIntent(intent);
-  await store.beginThreadDispatch(intent.requestId, intent.threadId);
-  const firstHead = '2026-01-01T00:00:00.000Z';
-  const serverAt = '2026-01-01T00:01:00.000Z';
-  const laterHead = '2026-01-01T00:02:00.000Z';
-  await store.recordThreadDelivery(intent.requestId, intent.threadId, 'saved', 'route', undefined, { headAt: firstHead });
-  await store.recordThreadDelivery(intent.requestId, intent.threadId, 'answered', 'route', undefined, { headAt: laterHead });
-  expect(store.snapshot().threadIntents[0].receiptOrder).toEqual({ headAt: firstHead });
-  await store.recordThreadHistoryObserved(intent.requestId, intent.threadId);
-  await store.recordThreadDelivery(intent.requestId, intent.threadId, 'saved', 'route', undefined, { serverAt, headAt: laterHead });
-  const next = new OutboxStore(io);
-  await next.setScope(scope);
-  expect(next.snapshot().threadIntents[0]).toMatchObject({
-    intent, state: 'answered', dispatchId: 'route', receiptOrder: { serverAt, headAt: firstHead }, historyObserved: true,
-  });
-  await next.recordThreadDelivery(intent.requestId, intent.threadId, 'answered', 'route', undefined, { headAt: laterHead, serverAt: laterHead });
-  expect(next.snapshot().threadIntents[0].receiptOrder).toEqual({ serverAt, headAt: firstHead });
-});
