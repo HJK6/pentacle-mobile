@@ -5,6 +5,7 @@ import type { ThreadStatusPage, StatusEvent } from '../../services/threadStatus'
 
 export type StatusReader = (threadId: string, decisions?: boolean, before?: number) => Promise<ThreadStatusPage>;
 type Feed = { events: StatusEvent[]; next: number | null; error?: boolean };
+type PendingRead = { before?: number; promise: Promise<void> };
 type State = {
   current?: Pick<ThreadStatusPage, 'current' | 'freshness'>;
   unavailable?: boolean;
@@ -19,22 +20,27 @@ export function useThreadStatus(reader: StatusReader | undefined, threadId: stri
   const active = useRef<typeof scope | null>(scope);
   active.current = scope;
   const [snapshot, setSnapshot] = useState<{ scope: typeof scope; state: State }>({ scope, state: EMPTY });
-  const requests = useMemo(() => ({ all: new Map<number | undefined, Promise<void>>(), decisions: new Map<number | undefined, Promise<void>>() }), [scope]);
+  const requests = useMemo<{ all?: PendingRead; decisions?: PendingRead }>(() => ({}), [scope]);
   const recheck = useRef(recheckAccess);
   recheck.current = recheckAccess;
   const latest = useMemo(() => ({ current: 0, all: 0, decisions: 0, filter: false }), [scope]);
   const state = snapshot.scope === scope ? snapshot.state : EMPTY;
   const read = useCallback((decisions = false, before?: number) => {
     if (!reader || !threadId || boundary === null) return Promise.resolve();
+    if (before !== undefined && decisions !== latest.filter) return Promise.resolve();
     const feed = decisions ? 'decisions' : 'all';
-    if (before === undefined) latest.filter = decisions;
     const other = decisions ? 'all' : 'decisions';
-    const pending = requests[feed];
-    const existing = pending.get(before);
-    if (existing) return existing;
-    // A page belongs to the first-page cursor currently on screen.
-    const refreshing = before !== undefined ? pending.get(undefined) : undefined;
-    if (refreshing) return refreshing;
+    if (before === undefined && latest.filter !== decisions) {
+      // Leaving a filter retires its outstanding read immediately. Returning
+      // cannot coalesce a first page whose visibility version was superseded.
+      latest.filter = decisions;
+      latest[other] += 1;
+      requests[other] = undefined;
+    }
+    const existing = requests[feed];
+    if (existing && (existing.before === before || before !== undefined)) return existing.promise;
+    // A new first page supersedes an earlier-cursor read, even if the new
+    // response contains that same cursor. The next More owns a fresh request.
     const feedVersion = ++latest[feed];
     const currentVersion = before === undefined ? ++latest.current : undefined;
     const update = (fn: (old: State) => State) => {
@@ -52,7 +58,7 @@ export function useThreadStatus(reader: StatusReader | undefined, threadId: stri
         // A newer fold reestablishes visibility for this filter only.
         // Retire the alternate feed, including responses that are still pending.
         latest[other] += 1;
-        requests[other].clear();
+        requests[other] = undefined;
       }
       update(old => {
         if (feedVersion !== latest[feed] || (firstPage && currentVersion !== latest.current)) return old;
@@ -81,8 +87,8 @@ export function useThreadStatus(reader: StatusReader | undefined, threadId: stri
         latest.all += 1;
         latest.decisions += 1;
         latest.current += 1;
-        requests.all.clear();
-        requests.decisions.clear();
+        requests.all = undefined;
+        requests.decisions = undefined;
       }
       update(old => {
         return {
@@ -93,9 +99,9 @@ export function useThreadStatus(reader: StatusReader | undefined, threadId: stri
       });
       if (denied) await recheck.current?.(threadId);
     }).finally(() => {
-      if (pending.get(before) === promise) pending.delete(before);
+      if (requests[feed]?.promise === promise) requests[feed] = undefined;
     });
-    pending.set(before, promise);
+    requests[feed] = { before, promise };
     return promise;
   }, [reader, threadId, boundary, scope, requests, latest]);
   useEffect(() => {

@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import { ThreadFixtureBrowser, type FixtureThreadReader } from '../src/components/threads/ThreadFixtureBrowser';
 import type { ThreadView } from '../src/components/threads/ThreadBrowser';
 
@@ -480,4 +480,94 @@ test('typed milestone refusal with ordinary authority intact preserves Chat and 
   fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
   expect(screen.getByText('history thread-a')).toBeTruthy();
   expect(screen.getByDisplayValue('Retained draft')).toBeTruthy();
+});
+
+test.each(['all-first', 'decisions-first'])('rapid filter switch back to All events completes its read (%s)', async order => {
+  const retiredAll = deferred<typeof statusFixture>();
+  const allResponse = deferred<typeof statusFixture>();
+  const decisionsResponse = deferred<any>();
+  const decisionsFixture = require('./fixtures/thread-status/status-decisions.json');
+  let allReads = 0;
+  const status = jest.fn((_id, filter) => {
+    if (filter) return decisionsResponse.promise;
+    if (++allReads === 1) return Promise.resolve(statusFixture);
+    return allReads === 2 ? retiredAll.promise : allResponse.promise;
+  });
+  const reader: FixtureThreadReader = {
+    show: jest.fn(async id => show(id)),
+    timeline: jest.fn(async id => page(id)),
+    status,
+  };
+  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} />);
+  await act(async () => fireEvent.press(screen.getByLabelText('Open thread-a')));
+  await screen.findByText('history thread-a', {}, { timeout: 10000 });
+  await screen.findByText(statusFixture.current.objective.text, { includeHiddenElements: true }, { timeout: 10000 });
+  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
+  await waitFor(() => expect(status).toHaveBeenCalledTimes(2));
+  fireEvent.press(screen.getByLabelText('Decisions only'));
+  await waitFor(() => expect(status).toHaveBeenCalledTimes(3));
+  fireEvent.press(screen.getByLabelText('All events'));
+  if (order === 'all-first') {
+    await act(async () => allResponse.resolve(statusFixture));
+    await act(async () => decisionsResponse.resolve(decisionsFixture));
+  } else {
+    await act(async () => decisionsResponse.resolve(decisionsFixture));
+    await act(async () => allResponse.resolve(statusFixture));
+  }
+  const staleFold = { ...statusFixture, current: { ...statusFixture.current,
+    objective: { ...statusFixture.current.objective, text: 'Retired old fold' } } };
+  await act(async () => retiredAll.resolve(staleFold));
+  expect(screen.queryByText('Retired old fold', { includeHiddenElements: true })).toBeNull();
+  expect(screen.getByLabelText('Decisions only')).toBeTruthy();
+  expect(screen.queryByLabelText('Loading events')).toBeNull();
+  expect(within(screen.getByTestId('thread-event-log-scroll')).getByText(statusFixture.events[0].result)).toBeTruthy();
+  expect(screen.getByLabelText('More status events')).toBeTruthy();
+  expect(status).toHaveBeenCalledTimes(4);
+});
+
+test.each(['retired-first', 'replacement-first'])('retired older page cannot own the next More request (%s)', async order => {
+  const older = require('./fixtures/thread-status/status-log-page.json');
+  const decisionsFixture = require('./fixtures/thread-status/status-decisions.json');
+  const retired = deferred<typeof older>();
+  const replacement = deferred<typeof older>();
+  const decisionsResponse = deferred<typeof decisionsFixture>();
+  const freshAll = deferred<typeof statusFixture>();
+  let allReads = 0;
+  let olderReads = 0;
+  const status = jest.fn((_id, filter, before) => {
+    if (before !== undefined) return ++olderReads === 1 ? retired.promise : replacement.promise;
+    if (filter) return decisionsResponse.promise;
+    return ++allReads <= 2 ? Promise.resolve(statusFixture) : freshAll.promise;
+  });
+  const reader: FixtureThreadReader = {
+    show: jest.fn(async id => show(id)), timeline: jest.fn(async id => page(id)), status,
+  };
+  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} />);
+  await act(async () => fireEvent.press(screen.getByLabelText('Open thread-a')));
+  await screen.findByText('history thread-a');
+  await screen.findByText(statusFixture.current.objective.text, { includeHiddenElements: true });
+  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
+  await waitFor(() => expect(status).toHaveBeenCalledTimes(2));
+  fireEvent.press(screen.getByLabelText('More status events'));
+  await waitFor(() => expect(olderReads).toBe(1));
+  fireEvent.press(screen.getByLabelText('Decisions only'));
+  await waitFor(() => expect(status).toHaveBeenCalledTimes(4));
+  fireEvent.press(screen.getByLabelText('All events'));
+  await waitFor(() => expect(status).toHaveBeenCalledTimes(5));
+  await act(async () => freshAll.resolve(statusFixture));
+  await act(async () => decisionsResponse.resolve(decisionsFixture));
+  fireEvent.press(await screen.findByLabelText('More status events'));
+  await waitFor(() => expect(olderReads).toBe(2));
+  const stale = { ...older, events: older.events.map((event: any) => ({ ...event, text: 'Retired wrong older event' })) };
+  if (order === 'retired-first') {
+    await act(async () => retired.resolve(stale));
+    expect(screen.getByLabelText('More status events')).toBeTruthy();
+    await act(async () => replacement.resolve(older));
+  } else {
+    await act(async () => replacement.resolve(older));
+    await act(async () => retired.resolve(stale));
+  }
+  expect(screen.queryByLabelText('Loading events')).toBeNull();
+  expect(screen.queryByText('Retired wrong older event', { includeHiddenElements: true })).toBeNull();
+  expect(within(screen.getByTestId('thread-event-log-scroll')).getByText(older.events.at(-1).text)).toBeTruthy();
 });
