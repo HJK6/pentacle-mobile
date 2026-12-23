@@ -193,9 +193,9 @@ test('opening consumes its durable revision before a delayed reply and keeps ide
   const service = { load: async () => ({ draft: 'Previous opening' }), edit: async () => ({}),
     submit: jest.fn((_text, _id, onConsumed) => { consume = onConsumed; return response; }) };
   mockBindOpening.mockResolvedValueOnce(service);
-  const { ThreadOpeningComposer } = require('../src/components/threads/ThreadOpeningComposer');
+  const { ChatOpening } = require('../src/components/chat/Opening');
   const saved = jest.fn();
-  render(<ThreadOpeningComposer enabled onSaved={saved} />);
+  render(<ChatOpening enabled onSaved={saved} />);
   await screen.findByTestId('composer-input');
   const input = () => screen.queryByTestId('composer-input') ?? screen.getByLabelText('First message');
   fireEvent.changeText(input(), 'Same text');
@@ -212,8 +212,8 @@ test('opening consumes its durable revision before a delayed reply and keeps ide
 test('opening local write failure keeps the draft and native input', async () => {
   const service = { load: async () => ({draft: 'Previous opening'}), edit: async () => ({}), submit: jest.fn(async () => { throw Error('disk'); }) };
   mockBindOpening.mockResolvedValueOnce(service);
-  const { ThreadOpeningComposer } = require('../src/components/threads/ThreadOpeningComposer');
-  render(<ThreadOpeningComposer enabled onSaved={jest.fn()} />);
+  const { ChatOpening } = require('../src/components/chat/Opening');
+  render(<ChatOpening enabled onSaved={jest.fn()} />);
   await screen.findByTestId('composer-input');
   fireEvent.changeText(screen.getByTestId('composer-input'), 'Keep me');
   fireEvent.press(screen.getByTestId('composer-send-button'));
@@ -228,8 +228,8 @@ test('an opening callback cannot clear identical text retyped before durable con
   const service = { load: async () => ({draft: 'Previous opening'}), edit: async () => ({}),
     submit: jest.fn((_text, _id, onConsumed) => { consume = onConsumed; return response; }) };
   mockBindOpening.mockResolvedValueOnce(service);
-  const { ThreadOpeningComposer } = require('../src/components/threads/ThreadOpeningComposer');
-  render(<ThreadOpeningComposer enabled onSaved={jest.fn()} />);
+  const { ChatOpening } = require('../src/components/chat/Opening');
+  render(<ChatOpening enabled onSaved={jest.fn()} />);
   await screen.findByTestId('composer-input');
   const input = () => screen.getByTestId('composer-input');
   fireEvent.changeText(input(), 'Identical');

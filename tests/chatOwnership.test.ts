@@ -11,6 +11,7 @@ const adapters = [
 const owned = new Set(['FlatList', 'SectionList', 'VirtualizedList', 'FlashList', 'TranscriptRow',
   'ChatMessageRow', 'TranscriptRowWithFetchedAttachments', 'ChatViewport', 'WorkingIndicatorRow',
   'QuestionDeckCard', 'orderTranscriptRows', 'orderSessionTranscriptRows', 'assembleSessionTranscriptRows',
+  'ComposerBar', 'DeliveryControls', 'threadIntentDetail', 'threadIntentStatus', 'TextInput', 'useThreadVoice', 'useStagedAttachments',
   'ChatPane', 'useChatTranscript', 'assembleChatRows', 'orderChatRows', 'chatRows', 'mergeThreadTimelinePages', 'ul', 'ol', 'li', 'div']);
 
 // Use the compiler's scoped bindings and re-export resolution, without loading the
@@ -155,6 +156,9 @@ test.each(adapters)('%s delegates conversation rendering and assembly to Chat', 
 });
 
 test.each([
+  ['delivery controls', "import {DeliveryControls as Retry} from './Delivery'; const pane = <Retry />;"],
+  ['delivery status', "import {threadIntentStatus as label} from './presentation'; label(entry);"],
+  ['composer mount', "import { ComposerBar as Entry } from './Chat'; const pane = <Entry />;"],
   ['aliased mount', "import {ChatMessageRow as Bubble} from './Chat'; const pane = <Bubble />;"],
   ['re-export', "export {ChatMessageRow as Bubble} from './Chat';"],
   ['destructured row', "const {TranscriptRow: Bubble} = require('./Chat'); const pane = <Bubble />;"],
@@ -256,6 +260,11 @@ test('Chat owns one row assembly and one viewport mount', () => {
     if (!value || !ts.isIdentifier(value)) throw Error(`${key} must forward the unmodified transcript`);
     return checker.getSymbolAtLocation(value)?.valueDeclaration;
   }
+  const composer = only('ComposerBar');
+  expect(composer.owner?.name?.text).toBe('ChatViewport');
+  expect(only('useChatDraft').owner?.name?.text).toBe('ComposerBar');
+  expect(only('useStagedAttachments').owner?.name?.text).toBe('useChatDraft');
+  expect(only('DeliveryControls').owner?.name?.text).toBe('LedgerChat');
   const assembly = only('assembleChatRows');
   const ordered = only('orderChatRows');
   expect(ordered.owner?.name?.text).toBe('assembleChatRows');

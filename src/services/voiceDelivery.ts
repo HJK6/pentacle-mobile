@@ -11,9 +11,11 @@ import type { VoiceUploadTranscribeResult } from './voiceSendUnit';
 import type { FinishedRecording } from './voiceRecording';
 import * as stream from './pentacleStream';
 import { deliverThreadVoice, discardThreadVoice, type ThreadVoiceDeliveryResult } from './threadVoiceDelivery';
-import { threadInputRowId, threadVoiceRequestId } from './threadSendProtocol';
+import { uuid } from 'expo-modules-core';
+import { decodeThreadList, threadBrowseRequest } from './threadLedger';
+import { supportsThreadMedia, threadInputRowId, threadVoiceRequestId } from './threadSendProtocol';
 import {
-  voiceTakeStore,
+  voiceTakeStore, OPENING_VOICE_ID,
   VoiceTakeStore,
   VoiceStorageError,
   voiceLifecycle,
@@ -61,6 +63,7 @@ export type VoiceLandedReceipt = {
 type TransportSnapshot = ReturnType<typeof stream.voiceTransportSnapshot>;
 export interface VoiceDeliveryIO {
   serverOwned?: () => boolean;
+  openThread?: (take: VoiceTakeManifest, text: string, guard: () => void, release: () => Promise<void>) => Promise<void>;
   deliverThread?: (take: VoiceTakeManifest, text: string, guard: () => void, allowRefusedRetry: boolean) => Promise<ThreadVoiceDeliveryResult>;
   discardThread?: (take: VoiceTakeManifest) => Promise<void>;
   outboundGet?: typeof stream.getOutboundOperation;
@@ -143,6 +146,7 @@ const authFailure = (error: unknown): boolean =>
   /upload_forbidden|auth_needed|credential|revoked|unauthenticated/i.test(errorCode(error));
 function errorMessage(error: unknown): string {
   const code = errorCode(error);
+  if (code.startsWith('chat_agent_')) return stream.chatRegistrationError(code) ?? 'Original thread unavailable';
   if (code === 'thread_destination_unavailable') return 'Original thread unavailable';
   if (code.startsWith('thread_') || code === 'local_destination_changed') return 'Thread declined the message. Retry when ready.';
   if (code === 'server_update_required') return 'Server update required';
@@ -242,8 +246,8 @@ export class VoiceDelivery {
         .filter((t) => !['recording', 'paused'].includes(t.storage))
         .map((t) => ({
           recordingId: t.recordingId,
-          streamId: t.threadDestination?.threadId ?? t.origin.streamId,
-          ...(t.threadDestination ? { threadId: t.threadDestination.threadId } : {}),
+          streamId: t.origin.opening ? OPENING_VOICE_ID : t.threadDestination?.threadId ?? t.origin.streamId,
+          threadId: t.threadDestination?.threadId ?? t.origin.registration?.threadId,
           uri: t.audio ? this.store.audioUri(t) : (t.nativeUri ?? ''),
           mime: t.audio?.mime ?? 'audio/mp4',
           durationS: t.capturedAudioMs / 1000,
@@ -254,7 +258,7 @@ export class VoiceDelivery {
           interrupted: t.storage === 'interrupted',
           draft: {
             originGeneration: t.origin.generation,
-            originLabel: t.origin.label,
+            originLabel: t.origin.label, registration: t.origin.registration, opening: t.origin.opening,
             ...(t.threadDestination ? { threadDestination: t.threadDestination } : {}),
             textPrefix: t.draft.textPrefix,
             images: this.store.images(t),
@@ -463,7 +467,8 @@ export class VoiceDelivery {
         await this.drain(); return;
       }
       if (t.dispatchIntent) {
-        if (t.delivery.phase !== 'not_landed') {
+        const blocked = t.origin.registration && t.delivery.phase === 'failed' && stream.chatRegistrationError(t.delivery.error ?? '');
+        if (!blocked && t.delivery.phase !== 'not_landed') {
           await this.checkAgain(id);
           return;
         }
@@ -472,16 +477,17 @@ export class VoiceDelivery {
           runtime = this.runtimeEpoch;
         try {
           this.requireOrigin(t);
-          const intent = this.io.prepare({
+          const intent = blocked ? t.dispatchIntent : this.io.prepare({
             recordingId: id,
             sequence: t.sequence + 1,
             streamId: t.origin.streamId,
-            originGeneration: t.origin.generation,
+            originGeneration: t.origin.generation, registration: t.origin.registration,
             text: this.intentText(t.dispatchIntent),
             operationId: id,
             previousIntent: t.dispatchIntent,
           });
-          await this.store.replaceRetryIntent(id, intent);
+          if (blocked) await this.store.setDelivery(id, {phase: 'checking', error: undefined});
+          else await this.store.replaceRetryIntent(id, intent);
           this.guard(id, epoch, runtime);
           this.io.hydrate(intent);
           const evidence = await this.io.dispatch(intent);
@@ -595,6 +601,7 @@ export class VoiceDelivery {
   }
   private requireOrigin(t: VoiceTakeManifest) {
     const status = this.io.origin(t.origin.streamId, t.origin.generation);
+    if (t.origin.registration && status !== 'available') throw new VoiceStorageError(status === 'unavailable' ? 'chat_agent_changed' : 'chat_agent_unknown');
     if (status === 'unavailable') throw new VoiceStorageError('origin_unavailable');
     if (status !== 'available') throw new VoiceStorageError('origin_unverifiable');
     if (!this.io.transport().inventoryFresh) throw new VoiceStorageError('voice_suspended');
@@ -647,7 +654,7 @@ export class VoiceDelivery {
         await this.store.setDelivery(t.recordingId, {
           phase: 'origin_unavailable',
           retryAt: null,
-          error: 'origin_unavailable',
+          error: t.origin.registration ? 'chat_agent_changed' : 'origin_unavailable',
         });
         continue;
       }
@@ -739,7 +746,7 @@ export class VoiceDelivery {
         guard();
         take = this.store.get(id)!;
       }
-      if (!take.threadDestination && this.io.serverOwned?.() && !take.serverMandate && !take.serverMandateFailed) {
+      if (!take.threadDestination && !take.origin.opening && !take.origin.registration && this.io.serverOwned?.() && !take.serverMandate && !take.serverMandateFailed) {
         const meta = this.voiceMeta(take);
         const intent = this.io.prepare({ recordingId:id,sequence:take.sequence,streamId:take.origin.streamId,originGeneration:take.origin.generation,operationId:id,text:'',meta,attachments:take.attachments });
         const mandate = { version:1,request_id:intent.requestId,optimistic_id:intent.optimisticId,...(intent.msgId ? {msg_id:intent.msgId}:{}),sequence:take.sequence,original_request:intent.originalRequest,text_prefix:take.draft.textPrefix,attachments:take.attachments ?? [],meta,client_build:take.operation.client_build };
@@ -773,7 +780,7 @@ export class VoiceDelivery {
         });
         guard();
         if (result.serverOwned) {
-          if (take.threadDestination) throw new VoiceStorageError('server_update_required');
+          if (take.threadDestination || take.origin.opening || take.origin.registration) throw new VoiceStorageError('server_update_required');
           if (take.serverMandate) { await this.store.saveDispatchIntent(id,take.serverMandate.intent); guard(); this.io.hydrate(take.serverMandate.intent); }
           await this.store.setDelivery(id,{phase:'server_owned',error:undefined,retryAt:null});
           return;
@@ -793,6 +800,11 @@ export class VoiceDelivery {
       const text = [take.draft.textPrefix, take.transcription!.result.text.trim()]
         .filter(Boolean)
         .join('\n');
+      if (take.origin.opening) {
+        if (!this.io.openThread) throw new VoiceStorageError('thread_destination_unavailable');
+        await this.io.openThread(take, text, guard, () => this.store.discard(id));
+        return;
+      }
       if (take.threadDestination) {
         if (!this.io.deliverThread) throw new VoiceStorageError('thread_destination_unavailable');
         await this.store.setDelivery(id, { phase: 'checking', retryAt: null, error: undefined });
@@ -816,7 +828,7 @@ export class VoiceDelivery {
         recordingId: id,
         sequence: take.sequence,
         streamId: take.origin.streamId,
-        originGeneration: take.origin.generation,
+        originGeneration: take.origin.generation, registration: take.origin.registration,
         text,
         operationId: id,
         meta,
@@ -855,6 +867,10 @@ export class VoiceDelivery {
       }
       if (t.serverMandate && !t.serverMandateFailed && (t.delivery.phase === 'server_owned' || t.upload?.serverSend && t.upload.complete)) {
         await this.store.setDelivery(id,{phase:'server_owned',retryAt:null}); return;
+      }
+      if (t.origin.registration && stream.chatRegistrationError(errorCode(error))) {
+        await this.store.setDelivery(id, { phase: 'failed', retryAt: null, error: errorCode(error) });
+        return;
       }
       if (hasIntent) {
         // Persisted intent is an ambiguity boundary even when dispatch threw synchronously.
@@ -971,7 +987,7 @@ export class VoiceDelivery {
     // Only matching durable proof may show Sent, within the same unlocked scope.
     if (this.enabled() && proofEpoch === this.runtimeEpoch && this.store.scopeHash() === t.scopeHash) {
       const receipt = Object.freeze({ recordingId: t.recordingId, streamId, originLabel: t.origin.label, landedAt,
-        ...(t.threadDestination ? { threadId: streamId } : {}) });
+        threadId: t.threadDestination ? streamId : t.origin.registration?.threadId });
       for (const listener of this.landedListeners) listener(receipt);
     }
   }
@@ -1010,6 +1026,24 @@ export class VoiceDelivery {
 }
 const defaultIO: VoiceDeliveryIO = {
   serverOwned: () => stream.supportsOutboundCommit(),
+  async openThread(take, text, guard, release) {
+    const requestId = threadVoiceRequestId(take.recordingId);
+    const service = await stream.bindThreadOpening(true, true, { requestId, guard, release });
+    const saved = await service.load();
+    guard();
+    const source = take.origin.opening?.linkedFrom, duration_s = take.capturedAudioMs / 1000;
+    const admitted = saved.pending?.request_id === requestId ? saved.pending : saved.refused?.find(item => item.request_id === requestId);
+    if (admitted) {
+      if (admitted.input !== text || admitted.linked_from !== source || admitted.voice?.duration_s !== duration_s || admitted.attachments?.length)
+        throw new VoiceStorageError('thread_destination_unavailable');
+      return release();
+    }
+    const list = await stream.readThreadLedger(threadBrowseRequest(), `voice-thread-list-${uuid.v4()}`);
+    guard();
+    if (!decodeThreadList(list) || (list as {start_protocol?: string}).start_protocol !== 'composite_v2' || !supportsThreadMedia(list))
+      throw new VoiceStorageError('thread_destination_unavailable');
+    await service.submit(text, undefined, undefined, source, { voice: { duration_s } });
+  },
   deliverThread: deliverThreadVoice,
   discardThread: discardThreadVoice,
   outboundGet: id => stream.getOutboundOperation(id),

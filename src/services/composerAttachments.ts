@@ -5,7 +5,10 @@ import type { ProcessedAsset } from './imageCapture';
 type Update = ProcessedAsset[] | ((current: ProcessedAsset[]) => ProcessedAsset[]);
 const EMPTY: ProcessedAsset[] = [];
 const staged = new Map<string, ProcessedAsset[]>();
+export const hasStagedAttachments = (key?: string) => !!key && staged.has(key);
 const listeners = new Set<() => void>();
+let generation = 0;
+export const stagingGeneration = () => generation;
 export function setStagedAttachments(streamId: string, value: Update) {
   const next = typeof value === 'function' ? value(staged.get(streamId) ?? EMPTY) : value;
   if (next.length) staged.set(streamId, next);
@@ -13,6 +16,7 @@ export function setStagedAttachments(streamId: string, value: Update) {
   for (const listener of listeners) listener();
 }
 export function resetStagedAttachments() {
+  generation++;
   staged.clear();
   for (const listener of listeners) listener();
 }

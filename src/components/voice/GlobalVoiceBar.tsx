@@ -10,6 +10,7 @@ import { clearVoiceFailureNotice, clearVoiceReceipt, clampVoiceDy, setVoiceBarDy
 import { discardVoiceTake, sendVoiceTake, voiceRecorder } from '../../services/voiceRecordingEngine';
 import { formatDuration } from '../../services/voiceRecording';
 import { performChatOpenNavigation } from '../../services/chatOpenNavigation';
+import { OPENING_VOICE_ID } from '../../services/voiceTakeStore';
 import { openExistingThread } from '../../services/threadNavigation';
 import RecordingStrip from './RecordingStrip';
 import SendingIndicator from '../SendingIndicator';
@@ -21,7 +22,7 @@ const labels = { unsent: 'UNSENT', queued: 'SENDING', uploading: 'SENDING', tran
 const run = (work: () => Promise<unknown>) => { void work().catch(error => Alert.alert('Voice recording', error instanceof Error ? error.message : 'Could not update recording.')); };
 /** Geometry-only projection. Capture, durable queue and dispatch remain their existing owners. */
 export default function GlobalVoiceBar({ anchored = false, docked = false, surfaceId, onReturn, bottom, top }: {
-  anchored?: boolean; docked?: boolean; surfaceId?: string; onReturn?: (streamId: string, threadId?: string) => void; bottom?: number; top?: number;
+  anchored?: boolean; docked?: boolean; surfaceId?: string; onReturn?: () => void; bottom?: number; top?: number;
 }) {
   const value = useVoicePresentation();
   const { recording, take, receipt } = value;
@@ -58,10 +59,9 @@ export default function GlobalVoiceBar({ anchored = false, docked = false, surfa
   const busy = !!recording && ['starting','stopping'].includes(recording.status);
   const sending = !recording && !!take && !failed && take.status !== 'unsent';
   const open = (destination: { streamId: string; threadId?: string }) => {
-    if (onReturn) {
-      if (destination.threadId) onReturn(destination.streamId, destination.threadId);
-      else onReturn(destination.streamId);
-    } else if (destination.threadId) openExistingThread(destination.threadId, router.push);
+    onReturn?.();
+    if (destination.streamId === OPENING_VOICE_ID) router.push('/(tabs)/threads');
+    else if (destination.threadId) openExistingThread(destination.threadId, router.push);
     else performChatOpenNavigation(destination.streamId, router as unknown as Parameters<typeof performChatOpenNavigation>[1]);
   };
   const status = <View style={styles.status}>{receipt && !target ? <VoiceCheckGlyph /> : sending ? <SendingIndicator /> : busy ? <VoiceSpinner size={12} color={tone} /> : null}<View style={styles.stateCopy}>{interrupted ? <Text numberOfLines={1} style={styles.origin}>{originLabel}</Text> : null}<Text numberOfLines={1} style={[styles.state, { color: tone }]}>{stateLabel}</Text></View></View>;

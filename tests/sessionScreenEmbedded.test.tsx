@@ -34,7 +34,7 @@ const mockBind = jest.fn(async () => ({
   setDraft: async (text: string, revision: string) => { mockSavedDraft = text; mockSavedRevision = revision; },
   coordinator: {},
 }));
-jest.mock('../src/components/threads/ThreadOpeningComposer', () => ({ ThreadOpeningComposer: () => null }));
+jest.mock('../src/components/chat/Opening', () => ({ ChatOpening: () => null }));
 
 const mockActions = {
   sendMessage: jest.fn(),

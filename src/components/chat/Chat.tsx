@@ -1,3 +1,4 @@
+import { DeliveryControls, type Delivery } from './Delivery';
 import type { ThreadMessageView } from '../threads/ThreadBrowser';
 import { threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 import { isThreadVoiceRequestId, threadInputRowId, threadVoiceRequestId } from '../../services/threadSendProtocol';
@@ -12,7 +13,7 @@ import { selectSessionDetail, decodeThreadTimelineKey, QUESTION_SKIP_TEXT, worki
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
 import { useChatTimeZone } from '../../../src/services/chatTimeZone';
 import { useComposerDraft, draftRevision, restoreDraft } from '../../../src/services/composerDrafts';
-import { useStagedAttachments } from '../../../src/services/composerAttachments';
+import { consumeStagedAttachments, stagingGeneration, useStagedAttachments } from '../../../src/services/composerAttachments';
 import { getPentacleStreamState, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
 import { presentEarlierLocalMessages } from '../../../src/services/coldOutboxPresentation';
 import { selectSendNowVersion } from '../../../src/services/sendNowVersion';
@@ -66,7 +67,7 @@ import StatusTag from '../../../src/components/StatusTag';
 import { StatusOverlay } from '../../../src/components/SessionStatusCard';
 import SendingIndicator from '../../../src/components/SendingIndicator';
 import { SendFailedRow } from '../../../src/components/SendStatusRow';
-import GlobalVoiceBar, { VoiceBar } from '../../../src/components/voice/GlobalVoiceBar';
+import GlobalVoiceBar from '../../../src/components/voice/GlobalVoiceBar';
 import HeaderVoiceMic from '../../../src/components/voice/HeaderVoiceMic';
 import { compactHeaderLayout } from '../../../src/components/headerLayout';
 import { useVoiceSurface, useVoiceBarVisible, useVoiceBarOccupiesComposer, useVoiceChatStart } from '../../../src/services/voicePresentation';
@@ -75,12 +76,12 @@ import VoiceMessageStatus, { removeVoiceMessage } from '../../../src/components/
 import { VoiceAnswersStatusNote, voiceAnswersItemCount } from '../../../src/components/questions/voice';
 import { MicGlyph, VoiceRecordFace } from '../../../src/components/voice/VoiceGlyphs';
 import { parseDashboardLinkEvent, threadMedia, type ThreadMedia } from 'pentacle-chat-core';
-import type { ThreadMediaDraft } from '../../../src/services/threadSendProtocol';
+import type { ThreadMediaDraft, RecordSend } from '../../../src/services/threadSendProtocol';
 import { orderTranscriptRows } from '../../../src/services/transcriptOrdering';
-import { useThreadVoice } from '../../../src/components/threads/useThreadVoice';
+import { uuid } from 'expo-modules-core';
 import { uploadStagedAttachments } from '../../../src/services/attachmentUpload';
 import { voiceRecorder } from '../../../src/services/voiceRecordingEngine';
-import type { ThreadVoiceDestination } from '../../../src/services/voiceTakeStore';
+import { OPENING_VOICE_ID, type ThreadVoiceDestination } from '../../../src/services/voiceTakeStore';
 import VoiceRecordingOverlay from '../../../src/components/voice/VoiceRecordingOverlay';
 import { formatDuration, PermissionDeniedError, CaptureUnsupportedError, type RecordingSnapshot } from '../../../src/services/voiceRecording';
 import { voiceDelivery, useVoiceDelivery, voiceTakeRow, voiceTakeRowId, retryVoiceMessage } from '../../../src/services/voiceDelivery';
@@ -999,7 +1000,7 @@ export function orderChatRows(
 type ChatFeed = {
   events?: readonly ThreadRow[];
   ledger?: Pick<LedgerSource, 'pages' | 'messages' | 'intents' | 'coveredConfirmed' | 'readOnly' | 'sourceDetail' | 'inlineHome'>
-    & { home?: readonly PentacleTranscriptItem[] };
+    & { home?: readonly PentacleTranscriptItem[]; preview?: ThreadMessageView };
   takes?: readonly VoiceTake[];
   authoritative?: ReturnType<typeof resolvedDurableQuestionProjections>;
   projections?: Record<string, SessionQuestionAnswerProjection>;
@@ -1029,11 +1030,14 @@ export function assembleChatRows({events = [], ledger, takes = [], authoritative
   // Keep confirmed placeholders untimed at the tail until the exact echo
   // or a successful head requested after confirmation covers the receipt.
   const provisional: ThreadRow[] = [], confirmed: ThreadRow[] = [];
+  let upload = ledger?.preview;
   for (const receipt of ledgerReceipts(ledger?.intents ?? [])) {
     const id = receiptKey(receipt.row);
+    if (id === upload?.requestId) upload = undefined;
     if (!id || echoes.has(id) || (receipt.confirmed && covered?.has(id))) continue;
     (receipt.confirmed ? confirmed : provisional).push(receipt.row);
   }
+  if (upload?.requestId && !echoes.has(upload.requestId)) provisional.push(ledgerMessage(upload));
   const retained = new Map<string, ThreadRow>();
   for (const take of takes) {
     const row: ThreadRow = voiceTakeRow(take);
@@ -1097,7 +1101,7 @@ export type SessionScreenProps = {
   // screen is embedded outside the session route, e.g. the assistant home tab
   // (docs/assistant_home_contracts.md). Embedded screens never redirect away on a missing session.
   header?: React.ReactNode;
-  threadBinding?: ThreadLead;
+  threadBinding?: ThreadLead & {threadId: string};
   sourceNavigation?: ThreadSourceNavigation;
   /** A covering parent keeps this conversation mounted but owns visible controls. */
   conversationVisible?: boolean;
@@ -2934,6 +2938,10 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     return () => clearTimeout(timer);
   }, [connecting, embedded, hasHydrated, isFocused, isReady, router, session, token]);
 
+  const registration = useMemo(() => threadBinding && ({
+    threadId: threadBinding.threadId, streamId: threadBinding.stream_id, generation: threadBinding.generation,
+  }), [threadBinding]);
+
   const handleComposerSend = useCallback(async (
     text: string,
     optimisticAttachments?: ChatAttachment[],
@@ -2941,6 +2949,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     upload?: StagedUpload,
     onAdmitted?: () => void,
   ) => {
+    if (registration) await pentacleStreamRuntime.verifyChatRegistration(registration);
     const liveSession = pentacleStreamRuntime.getPentacleStreamState().sessions
       .find((item) => item.stream_id === streamId);
     if (!session || !isPentacleSessionSendEligible(liveSession)) {
@@ -2998,7 +3007,9 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     };
     setComposerNotice(null);
     if (isWorkingRef.current) {
-      const optimisticId = actions.enqueueTurn(streamId, text, optimisticRowAttachments);
+      const optimisticId = registration
+        ? actions.enqueueTurn(streamId, text, optimisticRowAttachments, undefined, { registration })
+        : actions.enqueueTurn(streamId, text, optimisticRowAttachments);
       if (!optimisticId) return;
       logHarnessUiTrace('send_optimistic_queued', {
         stream_id: streamId,
@@ -3016,7 +3027,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       return;
     }
 
-    const optimisticId = hasAttachments
+    const optimisticId = registration ? actions.sendTurn(streamId, text, optimisticRowAttachments, undefined, registration) : hasAttachments
       ? actions.sendTurn(streamId, text, optimisticRowAttachments)
       : actions.sendTurn(streamId, text);
     if (!optimisticId) return;
@@ -3036,11 +3047,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       });
     }
     try {
-      await actions.sendMessage(
-        wireAttachments?.length
-          ? { host: session.host, sessionName: session.session_name, text, attachments: wireAttachments }
-          : { host: session.host, sessionName: session.session_name, text },
-      );
+      await actions.sendMessage({host: session.host, sessionName: session.session_name, text,
+        ...((registration || upload) && { optimisticId }), ...(wireAttachments?.length && { attachments: wireAttachments })});
       logHarnessUiTrace('send_rpc_resolved', {
         stream_id: streamId,
         optimistic_id: optimisticId,
@@ -3066,7 +3074,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       }
       markFailedAndThrow(optimisticId, error);
     }
-  }, [actions, isFocused, jumpToLatest, session, streamId]);
+  }, [actions, isFocused, jumpToLatest, session, streamId, registration]);
 
   const handleHarnessSend = useCallback(async (request: HarnessSendRequest) => {
     const text = typeof request === 'string' ? request : request.text ?? '';
@@ -3511,7 +3519,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
               ) : null}
             </View>)}
         composer={{
-          streamId, voiceSurfaceId, voiceOriginLabel: title, host: hostTitle, conversationVisible,
+          streamId, registration, voiceSurfaceId, voiceOriginLabel: title, host: hostTitle, conversationVisible,
           disabled: false, submissionDisabled: !sessionSendEligible,
           refocusToken: 0, guardedPrefillText: returnedDraftPrefill?.text,
           guardedPrefillToken: returnedDraftPrefill?.token, onFocus: handleComposerFocus,
@@ -4802,6 +4810,7 @@ type LedgerSource = {
   loadingEarlier?: boolean;
   draft?: string;
   mediaDraft?: ThreadMediaDraft;
+  delivery?: Delivery['source'];
   canSend?: boolean;
 };
 export type Conversation = {
@@ -4809,9 +4818,11 @@ export type Conversation = {
   actions: {
     onLoadEarlier?: (cursor: unknown) => void;
     onDraftChange?: (text: string) => void;
-    onSend?: (text: string, onConsumed?: () => void, media?: ThreadMedia) => void;
+    delivery?: Delivery['actions'];
+    onSource?: (id: string) => void;
+    onSend?: RecordSend;
   };
-  extras: { chrome: HostChrome; recovery?: React.ReactNode };
+  extras: { chrome: HostChrome };
 } | {
   source: Pick<SessionScreenProps, 'streamId' | 'threadBinding' | 'sourceNavigation'>;
   actions: Pick<SessionScreenProps, 'onHomeAnchorMissing'>;
@@ -4831,36 +4842,35 @@ function LedgerChat({source, actions, extras, history}: LedgerConversation & His
   const {threadId, messages, pages, coveredConfirmed, loadingEarlier = false, intents, readOnly,
     sourceDetail, sourceNavigation, draft = '', mediaDraft, canSend} = source;
   const {onLoadEarlier, onDraftChange, onSend} = actions;
-  const {chrome, recovery} = extras;
+  const {chrome} = extras;
+  const [preview, setPreview] = useState<ThreadMessageView>();
   const {scroll} = history;
   const voice = useVoiceDelivery();
   const retainedTakes = useMemo(() => {
     if (readOnly || !threadId) return NO_THREAD_TAKES;
-    const takes = voice.takes.filter(take => take.threadId === threadId && voiceRecorder.isOwnedByCurrentScope(take.recordingId));
+    const takes = voice.takes.filter(take => take.manifest.threadDestination?.threadId === threadId && voiceRecorder.isOwnedByCurrentScope(take.recordingId));
     return takes.length ? takes : NO_THREAD_TAKES;
   }, [voice, threadId, readOnly]);
   const home = usePentacleStreamSelectorWhen(!!source.inlineHome, state => source.inlineHome
     ? selectSessionDetail(state, ASSISTANT_STREAM_ID, {visibleCount: 'all', includeDraft: false})?.transcriptItems : undefined);
   const feed = useMemo<ChatFeed>(() => ({
-    ledger: {pages, messages, home, inlineHome:source.inlineHome, readOnly, sourceDetail, intents, coveredConfirmed},
+    ledger: {pages, messages, home, preview, inlineHome:source.inlineHome, readOnly, sourceDetail, intents, coveredConfirmed},
     takes:retainedTakes,
-  }), [pages, messages, home, source.inlineHome, retainedTakes, readOnly, sourceDetail, intents, coveredConfirmed]);
+  }), [pages, messages, home, preview, source.inlineHome, retainedTakes, readOnly, sourceDetail, intents, coveredConfirmed]);
   const transcriptData = useChatTranscript(feed);
   const nextKey = pages?.at(-1)?.next_key;
   return <ChatPane history={history} newestEntry={pages?.[0]?.entries[0]} chrome={chrome} streamId={threadId}
       sourceNavigation={sourceNavigation} transcriptData={transcriptData} loadingEarlier={loadingEarlier}
       loadEarlier={nextKey && onLoadEarlier ? () => onLoadEarlier(nextKey) : undefined}
-      bottomContent={recovery ? <>{recovery}</> : null}
+      bottomContent={!readOnly && source.delivery && actions.delivery
+        ? <DeliveryControls source={source.delivery} actions={actions.delivery} navigate={actions.onSource} /> : null}
       intents={readOnly ? undefined : intents} remote={readOnly ? undefined : source.remote}
       composer={readOnly ? null : {
-        host: chrome.title, conversationVisible: source.conversationVisible, mediaDraft,
-        ...(threadId ? { threadVoiceDestination: { threadId, ...(typeof mediaDraft?.target === 'object' ? { closedDecision: mediaDraft.target } : {}) } } : {}),
-        draft: { value: draft, onChange: (text) => onDraftChange?.(text) },
+        host: chrome.title, conversationVisible: source.conversationVisible,
+        record: {value: draft, edit: onDraftChange, media: mediaDraft, setPreview,
+          send: (text, consumed, media, claim) => onSend?.(text, () => { consumed?.(); scroll.jumpToLatest(); }, media, claim)},
+        ...(threadId && { threadVoiceDestination: { threadId, ...(typeof mediaDraft?.target === 'object' && { closedDecision: mediaDraft.target }) } }),
         disabled: !onDraftChange, submissionDisabled: !canSend || !onSend, refocusToken: 0,
-        onSend: async (text, _attachments, _thumbs, _upload, onAdmitted, media) => onSend?.(text, () => {
-          onAdmitted?.();
-          scroll.jumpToLatest();
-        }, media),
         onError: (message) => Alert.alert(message),
       }}
     />;
@@ -5353,8 +5363,59 @@ function RestoredPhoto({ image, index }: { image: NonNullable<ThreadMedia['attac
   return uri ? <Image source={{uri}} style={styles.attachmentThumb} /> : <Text style={{color: P.text}}>Photo {index+1}</Text>;
 }
 
+type RecordDraft = {
+  value: string;
+  edit?: (text: string) => void;
+  send: RecordSend;
+  media?: ThreadMediaDraft;
+  setPreview?: (row?: ThreadMessageView) => void;
+};
+type Send = (text: string, attachments?: ChatAttachment[], thumbs?: RenderAttachment[], upload?: StagedUpload,
+  onAdmitted?: () => void) => Promise<void>;
+
+// The outboxes have different admission boundaries. Stream photos are durable
+// before upload. Record photos claim their original draft after upload.
+function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
+  const [value, edit] = useComposerDraft(streamId);
+  const media = record?.media;
+  const staging = useStagedAttachments(media?.stagingKey ?? streamId);
+  const [assets, , selection] = staging;
+  const submit = async (admitted: () => void, cancelled: () => boolean) => {
+    const revision = streamId ? draftRevision(streamId) : undefined;
+    const current = () => (!streamId || draftRevision(streamId) === revision)
+      && media?.currentRevision() === media?.revision && selection() === assets;
+    if (!current()) return;
+    const thumbs = assets.map(({uri, width, height}) => ({uri, width: width ?? undefined, height: height ?? undefined}));
+    const optimistic = assets.length ? optimisticAttachmentsForStaged(assets) : undefined;
+    if (!record) return send?.(value.trim(), optimistic, assets.length ? thumbs : undefined,
+      assets.length ? beginStagedUpload(assets) : undefined, () => {
+        if (current()) { edit(''); admitted(); }
+        consumeStagedAttachments(staging);
+      });
+    if (!assets.length) return record.send(record.value, admitted, media?.saved);
+    const scope = voiceTransportSnapshot();
+    if (!scope.ready || !scope.credentialId || !scope.serverIdentity) throw new Error('Thread unavailable');
+    const changed = () => {
+      const now = voiceTransportSnapshot();
+      return cancelled() || !current() || !now.ready || now.scopeGeneration !== scope.scopeGeneration
+        || now.serverIdentity !== scope.serverIdentity || now.credentialId !== scope.credentialId;
+    };
+    const requestId = `thread-${uuid.v4()}`;
+    record.setPreview?.({ id: inputKey(requestId), requestId, text: record.value, kind: 'input',
+      author: 'You', localIntent: true, attachments: withRenderUris(optimistic, thumbs) });
+    const uploaded = await uploadStagedAttachments(assets, {
+      scope: {...scope, credentialId:scope.credentialId, serverIdentity:scope.serverIdentity}, isCancelled: changed,
+    });
+    if (changed()) return;
+    if (uploaded.length !== assets.length) throw new Error('Unable to upload all photos.');
+    return record.send(record.value, admitted, threadMedia({attachments: [...(media?.saved?.attachments ?? []), ...uploaded]}),
+      {requestId, onPersisted: () => consumeStagedAttachments(staging)});
+  };
+  return {composer: record?.value ?? value, setComposer: record?.edit ?? edit, staging, submit};
+}
+
 export function ComposerBar({
-  draft, mediaDraft, threadVoiceDestination,
+  record, registration, threadVoiceDestination,
   streamId,
   voiceSurfaceId,
   conversationVisible = true,
@@ -5365,19 +5426,15 @@ export function ComposerBar({
   submissionDisabled = false,
   dismissToken,
   refocusToken,
-  prefillText,
-  prefillToken,
   guardedPrefillText,
   guardedPrefillToken,
   onFocus,
   onSend,
   onError,
-  onRegisterSendHandler,
 }: {
-  mediaDraft?: ThreadMediaDraft;
+  record?: RecordDraft;
+  registration?: pentacleStreamRuntime.ChatRegistration;
   threadVoiceDestination?: ThreadVoiceDestination;
-  /** A controlled owner keeps the exact draft revision until it observes admission. */
-  draft?: { value: string; onChange: (value: string) => void };
   streamId?: string;
   voiceSurfaceId?: string;
   conversationVisible?: boolean;
@@ -5388,30 +5445,20 @@ export function ComposerBar({
   submissionDisabled?: boolean;
   dismissToken: number;
   refocusToken: number;
-  prefillText?: string;
-  prefillToken?: number;
   guardedPrefillText?: string;
   guardedPrefillToken?: number;
   onFocus: () => void;
-  // A1 (photo/camera send): a send carries text AND/OR up to 5 image attachments.
-  // `attachments` are daemon blob refs (wire payload, FIFO); `thumbs` are the
-  // local file:// URIs for the optimistic bubble render.
-  onSend: (
-    text: string,
-    optimisticAttachments?: ChatAttachment[],
-    thumbs?: RenderAttachment[],
-    upload?: StagedUpload,
-    onAdmitted?: () => void,
-    media?: ThreadMedia,
-  ) => Promise<void>;
+  onSend?: Send;
   onError: (message: string) => void;
-  onRegisterSendHandler?: (fn: ((request: HarnessSendRequest) => Promise<void>) | null) => void;
 }) {
+  const {composer, setComposer, staging, submit} = useChatDraft(streamId, record, onSend);
+  const mediaDraft = record?.media;
+  const opening = !!record && !threadVoiceDestination;
   const focused = useIsFocused();
   const voiceSessions = getPentacleStreamState?.()?.sessions ?? [];
   const visibleVoiceSession = voiceSessions.find(session => session.stream_id === streamId);
-  const voiceDestinationId = threadVoiceDestination?.threadId ?? streamId;
-  const visibleVoiceTitle = threadVoiceDestination ? chrome.title : streamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity({ sessions: voiceSessions }).name : visibleVoiceSession?.display_name || visibleVoiceSession?.title || 'Chat';
+  const voiceDestinationId = opening ? OPENING_VOICE_ID : threadVoiceDestination?.threadId ?? streamId;
+  const visibleVoiceTitle = record ? chrome.title : streamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity({ sessions: voiceSessions }).name : visibleVoiceSession?.display_name || visibleVoiceSession?.title || 'Chat';
   const ownVoiceSurfaceId = useVoiceSurface({ page_id: voiceDestinationId === ASSISTANT_STREAM_ID ? 'assistant' : 'chat', title: visibleVoiceTitle, ...(voiceDestinationId === ASSISTANT_STREAM_ID ? {} : { entity_id: voiceDestinationId }) }, conversationVisible && !voiceSurfaceId && focused && !!voiceDestinationId, { chat: true });
   const surfaceId = voiceSurfaceId ?? ownVoiceSurfaceId;
   const voiceBarVisible = useVoiceBarVisible(surfaceId);
@@ -5423,36 +5470,30 @@ export function ComposerBar({
   const [voiceBusy, setVoiceBusy] = useState(false);
   const voiceBusyRef = useRef(false);
   useEffect(() => voiceRecorder.subscribe(setRecording), []);
-  const mediaEnabled = !!draft && !!mediaDraft?.enabled && focused && !disabled && !submissionDisabled;
-  const openingVoice = useThreadVoice(mediaEnabled && !threadVoiceDestination, mediaDraft?.target, onError);
-  const voiceHidesComposer = draft && !threadVoiceDestination ? openingVoice.listening : voiceBarOccupies || !!recording;
+  const mediaEnabled = (!record || mediaDraft?.enabled) && focused && !disabled && !submissionDisabled;
+  const voiceHidesComposer = voiceBarOccupies || !!recording;
   const voiceBarDocked = voiceBarVisible && !voiceHidesComposer;
   const [uploading, setUploading] = useState(false);
   const savedImages = mediaDraft?.saved?.attachments;
   const savedCount = savedImages?.length ?? 0;
-  const sessionStaging = useStagedAttachments(streamId);
-  const [stagedAttachments, setStagedAttachments] = mediaDraft?.staging ?? sessionStaging;
+  const [stagedAttachments, setStagedAttachments] = staging;
   const mediaEpoch = useRef(0);
   useLayoutEffect(() => () => { mediaEpoch.current++; }, [mediaEnabled, mediaDraft?.target, mediaDraft?.revision, setStagedAttachments]);
+  const [moreExpanded, setMoreExpanded] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const sendInFlightRef = useRef(false);
+  const captureBlocked = !mediaEnabled || !voiceDestinationId || picking || uploading ||
+    !!record && !!(stagedAttachments.length || savedCount || composer.trim());
   const handleVoicePress = async () => {
     if (voiceBusyRef.current) return;
     voiceBusyRef.current = true;
     setVoiceBusy(true);
     try {
-      if (draft && !threadVoiceDestination) {
-        if (!mediaEnabled || picking || uploading || stagedAttachments.length || savedCount || composer.trim()) return;
-        Keyboard.dismiss();
-        setMoreExpanded(false);
-        const take = await openingVoice.press();
-        if (take) await onSend(take.text, undefined, undefined, undefined, undefined, threadMedia({voice: {duration_s: take.duration_s}}));
-        return;
-      }
       if (voiceRecorder.isActive()) {
         await voiceRecorder.send();
       } else {
-        const captureStreamId = threadVoiceDestination ? ASSISTANT_STREAM_ID : streamId;
-        if (disabled || submissionDisabled || !captureStreamId || picking || sendInFlightRef.current) return;
-        if (threadVoiceDestination && (!mediaEnabled || uploading || stagedAttachments.length || savedCount || composer.trim())) return;
+        const captureStreamId = record ? ASSISTANT_STREAM_ID : streamId;
+        if (captureBlocked || !captureStreamId || sendInFlightRef.current) return;
         setMicrophoneDenied(false);
         Keyboard.dismiss();
         setMoreExpanded(false);
@@ -5463,16 +5504,17 @@ export function ComposerBar({
           onError('The original chat is not ready for recording. Check your connection and sign-in.');
           return;
         }
-        const revision = threadVoiceDestination ? undefined : draftRevision(captureStreamId);
+        const revision = record ? undefined : draftRevision(captureStreamId);
         const capturedImages = stagedAttachments;
         if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../../../src/utils/m1Diagnostic').m1Diagnostic('recorder_start', { origin: 'composer_or_chat_delegation', stream_id: captureStreamId, operation_kind: 'voice_chat' });
         await voiceRecorder.start(captureStreamId, {
           originGeneration: capturedOrigin.session_generation,
-          originLabel: threadVoiceDestination ? chrome.title : captureStreamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity(getPentacleStreamState()).name : voiceOriginLabel || (origin?.title || origin?.display_name ? displayTitleForShell(origin) : 'Chat'),
+          originLabel: record ? chrome.title : captureStreamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity(getPentacleStreamState()).name : voiceOriginLabel || (origin?.title || origin?.display_name ? displayTitleForShell(origin) : 'Chat'),
           textPrefix: composer.trim(),
           images: capturedImages.slice(),
-          ...(threadVoiceDestination ? { threadDestination: threadVoiceDestination } : {}),
-        }, threadVoiceDestination ? undefined : () => {
+          threadDestination: threadVoiceDestination, registration,
+          ...(opening && {opening: {linkedFrom: typeof mediaDraft?.target === 'string' ? mediaDraft.target : undefined}}),
+        }, record ? undefined : () => {
           // A later storage-recovery Send clears only the unchanged captured revision.
           restoreDraft(captureStreamId, revision!, '');
           setStagedAttachments(current => current.filter(asset => !capturedImages.includes(asset)));
@@ -5484,22 +5526,11 @@ export function ComposerBar({
       else onError(error instanceof Error && /storage|save|take_limit|origin|auth_needed/i.test(error.message) ? 'Could not safely save this recording. Check storage and the original signed-in chat.' : 'Could not record audio. Try again.');
     } finally { voiceBusyRef.current = false; setVoiceBusy(false); }
   };
-  const [sessionDraft, setComposer] = useComposerDraft(streamId);
-  const composer = draft ? draft.value : sessionDraft;
-  // Expanded state for the top-right "+" more-menu (photo + camera actions).
-  const [moreExpanded, setMoreExpanded] = useState(false);
-  // True while a library/camera pick is being compressed — disables re-entry.
-  const [picking, setPicking] = useState(false);
-  // Synchronous double-send latch — `sendDisabled`/state only flip on re-render,
-  // so a fast second tap can fire a second upload+send before React re-renders.
-  // Mirrors altum's `sendInFlightRef` (commit 8ad1987).
-  const sendInFlightRef = useRef(false);
   const inputRef = useRef<TextInputInstance | null>(null);
   const inputEpochRef = useRef(0);
   const [inputEpoch, setInputEpoch] = useState(0);
   useEffect(() => { if (voiceHidesComposer) inputRef.current?.blur(); }, [voiceHidesComposer]);
-  useVoiceChatStart(conversationVisible ? surfaceId : undefined, handleVoicePress, voiceBusy || disabled || submissionDisabled || !voiceDestinationId || picking || sendInFlightRef.current
-    || !!threadVoiceDestination && (!mediaEnabled || uploading || !!stagedAttachments.length || !!savedCount || !!composer.trim()));
+  useVoiceChatStart(conversationVisible ? surfaceId : undefined, handleVoicePress, voiceBusy || captureBlocked || sendInFlightRef.current);
 
   useEffect(() => {
     inputRef.current?.blur();
@@ -5512,249 +5543,71 @@ export function ComposerBar({
   }, [refocusToken]);
 
   useEffect(() => {
-    if (!prefillToken || prefillText === undefined) return;
-    setComposer(prefillText);
-    inputRef.current?.focus();
-  }, [prefillText, prefillToken]);
-
-  useEffect(() => {
     if (!guardedPrefillToken || guardedPrefillText === undefined) return;
-    setComposer((current) => (current ? current : guardedPrefillText));
+    if (!composer) setComposer(guardedPrefillText);
     inputRef.current?.focus();
   }, [guardedPrefillText, guardedPrefillToken]);
 
-  // Harness-driven send entry point. Mirrors `handleSend` below but accepts a
-  // caller-supplied text rather than reading the local `composer` state — this
-  // lets `dispatchSend` drive the same code path without having to mutate the
-  // TextInput. Keeps user-typed text intact when the harness sends.
-  const fixtureImageToAsset = useCallback(async (request: Exclude<HarnessSendRequest, string>): Promise<ProcessedAsset> => {
-    const directory = FileSystem.cacheDirectory || FileSystem.documentDirectory;
-    if (!directory) throw new Error('No writable fixture image directory');
-    const safeName = String(request.fixtureImage.name || `harness-fixture-${Date.now()}`)
-      .replace(/[^A-Za-z0-9_.-]/g, '_');
-    const ext = request.fixtureImage.mimeType === 'image/jpeg' ? 'jpg' : 'png';
-    const uri = `${directory}${safeName.endsWith(`.${ext}`) ? safeName : `${safeName}.${ext}`}`;
-    await FileSystem.writeAsStringAsync(uri, request.fixtureImage.base64, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
-    return {
-      uri,
-      fileName: uri.split('/').pop() || `harness-fixture.${ext}`,
-      mimeType: request.fixtureImage.mimeType,
-      width: request.fixtureImage.width ?? null,
-      height: request.fixtureImage.height ?? null,
-      bytes: request.fixtureImage.bytes ?? Math.max(0, Math.floor((request.fixtureImage.base64.length * 3) / 4)),
-    };
-  }, []);
-
-  const handleHarnessSend = useCallback(
-    async (request: HarnessSendRequest) => {
-      const text = typeof request === 'string' ? request : request.text ?? '';
-      const trimmed = String(text || '').trim();
-      const fixtureRequest = typeof request === 'string' ? null : request;
-      if (!trimmed && !fixtureRequest) return;
-      try {
-        if (!fixtureRequest) {
-          await onSend(trimmed);
-          return;
-        }
-        const staged = [await fixtureImageToAsset(fixtureRequest)];
-        const thumbs: RenderAttachment[] = staged.map((asset) => ({
-          uri: asset.uri,
-          width: asset.width ?? undefined,
-          height: asset.height ?? undefined,
-        }));
-        const optimisticAttachments = optimisticAttachmentsForStaged(staged);
-        await onSend(trimmed, optimisticAttachments, thumbs, beginStagedUpload(staged));
-      } catch (error) {
-        onError(error instanceof Error ? error.message : `Failed to send message to ${host}`);
-        throw error;
-      }
-    },
-    [fixtureImageToAsset, host, onError, onSend],
-  );
-
-  useEffect(() => {
-    if (!onRegisterSendHandler) return;
-    onRegisterSendHandler(handleHarnessSend);
-    return () => {
-      onRegisterSendHandler(null);
-    };
-  }, [handleHarnessSend, onRegisterSendHandler]);
-
-  // A1: add picked/captured photos to the draft, compressing each (HEIC→JPEG,
-  // D2) before staging. The 5-image cap (D2) is enforced here — the library pick
-  // is limited to the remaining slots, the camera is blocked at the cap, and a
-  // belt-and-braces slice keeps the staged list ≤5. A `MediaTooLargeError` (a
-  // photo that won't fit the ceiling) surfaces via onError without aborting the
-  // others already staged.
-  const stageProcessed = useCallback(
-    (processed: ProcessedAsset[]) => {
-      if (!processed.length) return;
-      setStagedAttachments((prev) => [...prev, ...processed].slice(0, MAX_CHAT_ATTACHMENTS));
-    },
-    [setStagedAttachments],
-  );
-
-  const handlePickPhoto = useCallback(async () => {
-    if ((draft && !mediaEnabled) || picking || sendInFlightRef.current) return;
+  const pick = async (camera: boolean) => {
+    if (!mediaEnabled || picking || sendInFlightRef.current) return;
     const remaining = MAX_CHAT_ATTACHMENTS - stagedAttachments.length - savedCount;
-    if (remaining <= 0) {
-      onError(`You can attach up to ${MAX_CHAT_ATTACHMENTS} photos.`);
-      return;
-    }
+    if (remaining <= 0) return onError(`You can attach up to ${MAX_CHAT_ATTACHMENTS} photos.`);
+    const epoch = mediaEpoch.current, scope = stagingGeneration();
     setPicking(true);
     try {
-      const picked = await pickImagesFromLibrary(remaining);
-      const processed: ProcessedAsset[] = [];
+      const picked = camera ? [await captureImageFromCamera()] : await pickImagesFromLibrary(remaining);
+      const photos: ProcessedAsset[] = [];
       for (const asset of picked) {
-        try {
-          processed.push(await compressForUpload(asset));
-        } catch (error) {
-          onError(
-            error instanceof MediaTooLargeError
-              ? 'That photo is too large to send.'
-              : 'Could not process that photo.',
-          );
-        }
+        if (!asset) continue;
+        try { photos.push(await compressForUpload(asset)); }
+        catch (error) { onError(error instanceof MediaTooLargeError ? 'That photo is too large to send.' : 'Could not process that photo.'); }
       }
-      stageProcessed(processed);
-    } finally {
-      setPicking(false);
-    }
-  }, [onError, picking, stageProcessed, stagedAttachments.length, savedCount, draft, mediaEnabled]);
-
-  const handlePickCamera = useCallback(async () => {
-    if ((draft && !mediaEnabled) || picking || sendInFlightRef.current) return;
-    if (stagedAttachments.length + savedCount >= MAX_CHAT_ATTACHMENTS) {
-      onError(`You can attach up to ${MAX_CHAT_ATTACHMENTS} photos.`);
-      return;
-    }
-    setPicking(true);
-    try {
-      const shot = await captureImageFromCamera();
-      if (!shot) return;
-      try {
-        stageProcessed([await compressForUpload(shot)]);
-      } catch (error) {
-        onError(
-          error instanceof MediaTooLargeError
-            ? 'That photo is too large to send.'
-            : 'Could not process that photo.',
-        );
-      }
-    } catch (error) {
-      // B4: surface a friendly error instead of failing silently if the native
-      // camera launch throws (e.g. a permission-state mismatch).
-      onError('Could not open the camera.');
-    } finally {
-      setPicking(false);
-    }
-  }, [onError, picking, stageProcessed, stagedAttachments.length, savedCount, draft, mediaEnabled]);
+      if (photos.length && scope === stagingGeneration() && (!record || epoch === mediaEpoch.current))
+        setStagedAttachments(prev => [...prev, ...photos].slice(0, MAX_CHAT_ATTACHMENTS));
+    } catch { onError(camera ? 'Could not open the camera.' : 'Could not open the photo library.'); }
+    finally { setPicking(false); }
+  };
 
   const removeStagedAttachment = useCallback((index: number) => {
     setStagedAttachments((prev) => prev.filter((_, i) => i !== index));
   }, [setStagedAttachments]);
 
-  const handleSend = () => {
-    const text = draft ? draft.value : composer.trim();
-    const staged = stagedAttachments;
-    if (draft && (picking || uploading || openingVoice.listening || ((staged.length || savedCount || mediaDraft?.saved?.voice) && !mediaEnabled))) return;
-    // Send when there is text OR at least one photo (photo-only is allowed). B1
-    // removed the working-state block — the user may send while the agent works
-    // (the parent queues it). The connection `disabled` gate, the empty-input
-    // guard, and the synchronous double-send latch still hold.
-    if (disabled || submissionDisabled || voiceBusyRef.current || (!text.trim() && staged.length === 0 && !savedCount)) return;
-    if (sendInFlightRef.current) {
-      onError('A message is already sending. Please wait.');
-      return;
-    }
-    sendInFlightRef.current = true;
-
-    const clearAdmittedDraft = () => {
-      // Only a queued or optimistic transcript row owns the attempted message.
-      // Retire its native input before dismissal: a delayed IME event from
-      // that input cannot write the submitted text back into the draft.
-      if (inputEpochRef.current !== inputEpoch) return;
-      setInputEpoch(++inputEpochRef.current);
-      if (!draft) {
-        setComposer('');
-        setStagedAttachments([]);
-      }
-      inputRef.current?.clear();
-      Keyboard.dismiss();
-      inputRef.current?.clear();
-    };
-
-    void (async () => {
-      try {
-        if (draft && mediaDraft && (staged.length || savedCount || mediaDraft.saved?.voice)) {
-          const epoch = mediaEpoch.current;
-          const attachments = [...(savedImages ?? [])];
-          if (staged.length) {
-            setUploading(true);
-            const scope = voiceTransportSnapshot();
-            if (!scope.ready || !scope.credentialId || !scope.serverIdentity) throw new Error('Thread unavailable');
-            // Native edits update the owner before React flushes the next render.
-            const revision = mediaDraft.currentRevision();
-            const [, , selection] = mediaDraft.staging;
-            const changed = () => {
-              const now = voiceTransportSnapshot();
-              return mediaEpoch.current !== epoch || mediaDraft.currentRevision() !== revision
-                || selection() !== staged || !now.ready || now.scopeGeneration !== scope.scopeGeneration
-                || now.serverIdentity !== scope.serverIdentity || now.credentialId !== scope.credentialId;
-            };
-            if (revision !== mediaDraft.revision || changed()) return;
-            const uploaded = await uploadStagedAttachments(staged, {
-              scope: {...scope, credentialId:scope.credentialId, serverIdentity:scope.serverIdentity},
-              isCancelled: changed,
-            });
-            if (changed()) return;
-            if (uploaded.length !== staged.length) throw new Error('Unable to upload all photos.');
-            attachments.push(...uploaded);
-          }
-          const media = threadMedia(attachments.length ? {attachments} : mediaDraft.saved);
-          await onSend(text, undefined, undefined, undefined, clearAdmittedDraft, media);
-          return;
-        }
-        if (!staged.length) {
-          await onSend(text, undefined, undefined, undefined, clearAdmittedDraft);
-          return;
-        }
-        const thumbs: RenderAttachment[] = staged.map((asset) => ({
-          uri: asset.uri,
-          width: asset.width ?? undefined,
-          height: asset.height ?? undefined,
-        }));
-        const optimisticAttachments = optimisticAttachmentsForStaged(staged);
-        await onSend(text, optimisticAttachments, thumbs, beginStagedUpload(staged), clearAdmittedDraft);
-      } catch (error) {
-        onError(error instanceof Error ? error.message : `Failed to send message to ${host}`);
-      } finally {
-        if (mediaDraft) setUploading(false);
-        sendInFlightRef.current = false;
-      }
-    })();
-  };
-
-  // The "+" toggles the more-menu; any other composer interaction (typing/
-  // focusing the input, sending, or a tap-away on the bar background) collapses
-  // it. The collapse stays out of the way of the underlying action — focusing
-  // still focuses, sending still sends.
   const collapseMore = useCallback(() => setMoreExpanded(false), []);
-  const toggleMore = useCallback(() => setMoreExpanded((open) => !open), []);
-
-  // Send is active when there is text OR at least one staged photo (a photo-only
-  // message is allowed), unless the composer is disabled (connection/editable).
-  // B1: the working state no longer disables send — sending mid-turn is allowed.
+  const toggleMore = useCallback(() => setMoreExpanded(open => !open), []);
   const hasPhotos = !!(savedCount || stagedAttachments.length);
-  const mediaBusy = !!draft && (uploading || picking || voiceBusy || openingVoice.listening
-    || (submissionDisabled && (hasPhotos || !!mediaDraft?.saved?.voice)));
-  const plusDisabled = !!draft && (!mediaEnabled || mediaBusy || !!mediaDraft?.saved?.voice);
-  const micDisabled = voiceBusy || voiceHidesComposer || disabled || submissionDisabled ||
-    (draft ? !mediaEnabled || picking || uploading || hasPhotos : !streamId);
+  const requiresMedia = hasPhotos || !!mediaDraft?.saved?.voice;
+  const mediaBusy = picking || uploading || voiceBusy;
+  const plusDisabled = !mediaEnabled || mediaBusy || !!mediaDraft?.saved?.voice;
+  const micDisabled = mediaBusy || voiceHidesComposer || !voiceDestinationId || !mediaEnabled || (!!record && hasPhotos);
   const sendInactive = (!composer.trim() && !hasPhotos) || disabled || submissionDisabled || voiceHidesComposer || mediaBusy
-    || (!!draft && !mediaEnabled && (hasPhotos || !!mediaDraft?.saved?.voice));
+    || (!mediaEnabled && requiresMedia);
+  const handleSend = async () => {
+    if (sendInactive || voiceBusyRef.current || inputEpoch !== inputEpochRef.current) return;
+    if (sendInFlightRef.current) return onError('A message is already sending. Please wait.');
+    sendInFlightRef.current = true;
+    // An admitted send may still be awaiting its receipt when the next upload begins.
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      sendInFlightRef.current = false;
+      record?.setPreview?.();
+      setUploading(false);
+    };
+    const epoch = mediaEpoch.current;
+    if (stagedAttachments.length) setUploading(true);
+    try {
+      await submit(() => {
+        if (inputEpochRef.current !== inputEpoch) return;
+        // Retire the native input so a delayed IME commit cannot resurrect this draft.
+        release();
+        setInputEpoch(++inputEpochRef.current);
+        inputRef.current?.clear();
+        Keyboard.dismiss();
+      }, () => mediaEpoch.current !== epoch);
+    } catch (error) { onError(error instanceof Error ? error.message : `Failed to send message to ${host}`); }
+    finally { release(); }
+  };
 
   // Measure the real draft layout even on a cold chat handoff. The retained
   // layout is inert and inaccessible while the single bar occupies its slot;
@@ -5796,7 +5649,7 @@ export function ComposerBar({
                 testID={`composer-attachment-remove-${index}`}
                 accessibilityLabel="Remove photo"
                 accessibilityRole="button"
-                disabled={!!draft && (mediaBusy || submissionDisabled)}
+                disabled={mediaBusy || submissionDisabled}
                 onPress={() => removeStagedAttachment(index)}
                 style={styles.attachmentRemove}
                 hitSlop={8}
@@ -5846,7 +5699,7 @@ export function ComposerBar({
         <TextInput
           key={inputEpoch}
           testID="composer-input"
-          accessibilityLabel="Message input"
+          accessibilityLabel={opening ? 'First message' : 'Message input'}
           ref={inputRef}
           style={styles.composerInput}
           value={composer}
@@ -5855,15 +5708,14 @@ export function ComposerBar({
             if (moreExpanded) {
               collapseMore();
             }
-            if (draft) draft.onChange(text);
-            else setComposer(text);
+            setComposer(text);
           }}
           placeholder=""
           placeholderTextColor={P.muted}
           multiline
           textAlignVertical="center"
           keyboardAppearance={getActiveTheme().scheme}
-          editable={!disabled && !voiceHidesComposer && !mediaBusy}
+          editable={!disabled && !voiceHidesComposer}
           returnKeyType="default"
           blurOnSubmit={false}
           onFocus={() => {
@@ -5901,7 +5753,7 @@ export function ComposerBar({
             accessibilityRole="button"
             onPress={() => {
               collapseMore();
-              void handlePickCamera();
+              void pick(true);
             }}
             style={styles.cameraButton}
             hitSlop={8}
@@ -5926,7 +5778,7 @@ export function ComposerBar({
             accessibilityRole="button"
             onPress={() => {
               collapseMore();
-              void handlePickPhoto();
+              void pick(false);
             }}
             style={styles.photoButton}
             hitSlop={8}
@@ -5951,7 +5803,7 @@ export function ComposerBar({
         ) : null}
         {(composer.trim() || hasPhotos) ? <Pressable
           testID="composer-send-button"
-          accessibilityLabel="Send message"
+          accessibilityLabel={opening ? 'Send first message' : 'Send message'}
           accessibilityRole="button"
           accessibilityState={{ disabled: sendInactive }}
           disabled={sendInactive}
@@ -5967,12 +5819,8 @@ export function ComposerBar({
         </View>
       </View>
       </View>
-      {voiceHidesComposer && (openingVoice.listening || voiceBarVisible) ? <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { justifyContent: 'center' }]}>
-        {openingVoice.listening
-          ? <VoiceBar anchored waveform={{displayLevels: openingVoice.samples.levels, sampleCount: openingVoice.samples.count,
-              durationS: openingVoice.samples.seconds, destinationLabel: chrome.title}}
-              onDiscard={openingVoice.cancel} onSend={handleVoicePress} />
-          : <GlobalVoiceBar anchored surfaceId={surfaceId} />}
+      {voiceHidesComposer && voiceBarVisible ? <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { justifyContent: 'center' }]}>
+        <GlobalVoiceBar anchored surfaceId={surfaceId} />
       </View> : null}
     </View>
   );
