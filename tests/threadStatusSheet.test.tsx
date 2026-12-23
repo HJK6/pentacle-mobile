@@ -163,6 +163,10 @@ test.each(['cosmic', 'light', 'dark'] as const)('the %s covering sheet uses the 
     const sheet = screen.getByTestId('thread-status-sheet');
     expect(require('react-native').StyleSheet.flatten(sheet.props.style).backgroundColor).toBe(getActiveTheme().palette.statusSheet);
     expect(screen.getByLabelText(/\d of 2 success criteria met/)).toBeTruthy();
+    if (theme === 'cosmic') {
+      for (const label of ['Objective', 'Needs you', 'Success criteria', 'Event log'])
+        expect(within(sheet).getByText(label)).toHaveStyle({textTransform: 'uppercase'});
+    }
     view.rerender(pane(loaded, { statusVisible: false }));
     expect(screen.getByText('Draft retained')).toBeTruthy();
     expect(screen.queryByTestId('thread-status-scroll')).toBeNull();

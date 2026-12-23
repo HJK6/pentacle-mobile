@@ -27,9 +27,9 @@ function Link({ label, onPress, accessibilityLabel, testID }: { label: string; o
   </Pressable>;
 }
 
-function Section({ title, action, topSpacing = 14 }: { title: string; action?: React.ReactNode; topSpacing?: number }) {
+function Section({ title, action, topSpacing = 14, literal }: { literal?: boolean; title: string; action?: React.ReactNode; topSpacing?: number }) {
   const { palette: p, name } = useActiveTheme();
-  return <View style={[styles.section, { marginTop: topSpacing }]}><Text accessibilityRole="header" style={[styles.heading, { color: p.muted }, name === 'cosmic' && styles.cosmicLabel]}>{title}</Text>{action}</View>;
+  return <View style={[styles.section, { marginTop: topSpacing }]}><Text accessibilityRole="header" style={[styles.heading, { color: p.muted }, name === 'cosmic' && styles.cosmicLabel, !literal && name === 'cosmic' && styles.capitals]}>{title}</Text>{action}</View>;
 }
 
 function Ring({ met, total, mark }: { met: number; total: number; mark: React.ReactNode }) {
@@ -183,7 +183,7 @@ export function ThreadStatusView({ status, context, position, milestones, mark, 
         </>}
       {!!questions.length && <View onLayout={position.layout('attention')} style={styles.attention}>
         <CutFill color={p.amberWash} />
-        <Text style={[styles.heading, styles.attentionLabel, cosmic && [styles.cosmicLabel, styles.attentionCosmicLabel], { color: p.amber }]}>Needs you</Text>
+        <Text style={[styles.heading, styles.attentionLabel, cosmic && [styles.cosmicLabel, styles.capitals, styles.attentionCosmicLabel], { color: p.amber }]}>Needs you</Text>
         {questions.map(question => onQuestion && <Pressable key={question.questionId} accessibilityRole="button" accessibilityLabel={question.title} onPress={() => onQuestion(question)} style={styles.attentionTarget}>
           <Text style={[styles.progressTitle, { color: p.text, flex: 1 }]}>{question.title}</Text><Text style={[styles.body, { color: p.amber }]}>›</Text>
         </Pressable>)}
@@ -237,7 +237,7 @@ export function RetainedDesignReview({ review, onFailure }: { review: RetainedRe
     {!ready && <ActivityIndicator accessibilityLabel="Loading approved design" />}
     <ScrollView contentContainerStyle={styles.content} style={{ opacity: ready ? 1 : 0 }}
       accessibilityElementsHidden={!ready} importantForAccessibility={ready ? 'auto' : 'no-hide-descendants'}>
-      <Section title={review.title} />
+      <Section literal title={review.title} />
       {review.screens.map(screen => <View key={screen.id} style={{ gap: 6, marginVertical: 8 }}>
         <Text style={[styles.heading, { color: p.text }]}>{screen.title}</Text>
         <Image source={{ uri: screen.uri, cache: 'reload' }} accessibilityLabel={screen.title} resizeMode="contain"
@@ -255,6 +255,7 @@ const styles = StyleSheet.create({
   ring: { width: 66, height: 66, alignItems: 'center', justifyContent: 'center' },
   objectiveRow: { flexDirection: 'row', alignItems: 'center', gap: 12 }, objectiveCopy: { flex: 1, minWidth: 0 },
   objective: { fontSize: 24, fontFamily: Fonts.rajdhani.bold, lineHeight: 27 },
+  capitals: { textTransform: 'uppercase' },
   heading: { fontSize: 14, fontFamily: Fonts.rajdhani.bold }, cosmicLabel: { fontFamily: Fonts.cinzel.medium, fontSize: 12, letterSpacing: 1.2 },
   progress: { marginTop: 14, gap: 4 }, progressTitle: { fontSize: 19, fontFamily: Fonts.rajdhani.bold, lineHeight: 23 },
   body: { fontSize: 17, fontFamily: Fonts.rajdhani.medium, lineHeight: 21 }, emphasis: { fontFamily: Fonts.rajdhani.bold },
