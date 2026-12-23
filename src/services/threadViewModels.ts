@@ -99,3 +99,13 @@ export function groupThreadsByLane(threads: readonly ThreadView[]) {
     unknownAttention: group.rows.some(row => row.waiting == null),
   })).sort((a, b) => a.title.localeCompare(b.title) || a.key.localeCompare(b.key));
 }
+
+/** Navigation state belongs to the authorized account, independent of a socket replacement. */
+export type ThreadListPosition = {
+  order: 'recent' | 'lane';
+  expanded: ReadonlySet<string>;
+  offsets: Record<'recent' | 'lane', number>;
+};
+export function createThreadListPosition(): ThreadListPosition {
+  return { order: 'recent', expanded: new Set(), offsets: { recent: 0, lane: 0 } };
+}

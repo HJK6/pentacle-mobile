@@ -88,6 +88,7 @@ class ThreadSocket {
   static instances: ThreadSocket[] = [];
   readyState = ThreadSocket.CONNECTING;
   sent: Record<string, unknown>[] = [];
+  sentAt = new Map<Record<string, unknown>, number>();
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
   onerror: (() => void) | null = null;
@@ -96,6 +97,7 @@ class ThreadSocket {
   send(raw: string) {
     const frame = JSON.parse(raw);
     this.sent.push(frame);
+    this.sentAt.set(frame, Date.now());
     const reply = respond(frame);
     if (reply) void Promise.resolve().then(() => this.message({ request_id: frame.request_id, ...reply }));
   }
@@ -3567,4 +3569,133 @@ test('status and exact supplemental reads are correlated on the existing socket 
   expect(frames('thread_ledger.thread.update')).toHaveLength(0);
   expect(frames('prompt.status')).toHaveLength(0);
   expect(frames('prompt.list').filter(row => String(row.request_id).startsWith('refuse-'))).toHaveLength(0);
+});
+
+describe('Independent phone list QA', () => {
+  const browse = 'thread_ledger.thread.list';
+  const secret = 'QA prior authorized progress';
+  const setup = async () => {
+    list = { ...wire.list, view: 'open_attention', threads: [{ ...wire.list.threads[0], waiting: true, status_preview: secret }] };
+    render(<ThreadsScreen />);
+    expect(await screen.findByText(secret)).toBeTruthy();
+    expect(screen.getByText('Needs you · 1')).toBeTruthy();
+    expect(frames(browse)).toHaveLength(1);
+    fireEvent.press(screen.getByLabelText('Open Existing'));
+    await waitFor(() => expect(composer().props.editable).toBe(true));
+  };
+  test('QA ordinary refresh keeps confirmed attention and preview on Back', async () => {
+    await setup();
+    holdBrowse = true;
+    await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+    expect(frames(browse)).toHaveLength(2);
+    await back();
+    expect({ preview: !!screen.queryByText(secret), count: !!screen.queryByText('Needs you · 1') }).toEqual({ preview: true, count: true });
+  });
+  test('QA attention becomes unknown after sixty seconds without a successful refresh and recovers on fresh browse', async () => {
+    await setup();
+    // Keep the authenticated socket live while only the browse RPC fails.
+    const heartbeat = setInterval(() => socket.message({ type: 'pong' }), 1000);
+    try {
+      const confirmed = list;
+      list = { type: 'thread_ledger.thread.list.error', error_code: 'internal_error' };
+      await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+      const refreshAt = socket.sentAt.get(frames(browse).at(-1)!)!;
+      await back();
+      await act(async () => { await jest.advanceTimersByTimeAsync(60_000 - (Date.now() - refreshAt) - 1); });
+      expect(screen.getByText('Needs you · 1')).toBeTruthy();
+      expect(screen.getByText(secret)).toBeTruthy();
+      await act(async () => { await jest.advanceTimersByTimeAsync(1); });
+      expect(screen.queryByText('Needs you · 1')).toBeNull();
+      expect(screen.getByText('Attention unavailable')).toBeTruthy();
+      expect(screen.getByText(secret)).toBeTruthy();
+      list = confirmed;
+      fireEvent.press(screen.getByLabelText('Open Existing'));
+      await waitFor(() => expect(composer().props.editable).toBe(true));
+      await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+      await back();
+      expect(screen.getByText('Needs you · 1')).toBeTruthy();
+    } finally { clearInterval(heartbeat); }
+  });
+  test('QA denied selected read never restores previously authorized list facts on Back even while browse is pending', async () => {
+    await setup();
+    holdBrowse = true;
+    show = { type: 'thread_ledger.thread.show.error', error_code: 'thread_not_found' };
+    await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+    expect(screen.getByText('Thread unavailable')).toBeTruthy();
+    expect(screen.queryByText('Existing')).toBeNull();
+    await back();
+    expect({ row: !!screen.queryByLabelText('Open Existing'), preview: !!screen.queryByText(secret), count: !!screen.queryByText('Needs you · 1') }).toEqual({ row: false, preview: false, count: false });
+    const late = frames(browse).at(-1)!;
+    await act(async () => socket.message({ ...list, request_id: late.request_id }));
+    expect(screen.queryByLabelText('Open Existing')).toBeNull();
+    expect(screen.queryByText(secret)).toBeNull();
+    expect(screen.queryByText('Needs you · 1')).toBeNull();
+  });
+  test('QA a refused detail response arriving after Back still retires the list row', async () => {
+    await setup();
+    holdBrowse = true;
+    show = undefined;
+    await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+    const heldShow = frames('thread_ledger.thread.show').at(-1)!;
+    await back();
+    expect(screen.getByText(secret)).toBeTruthy();
+    await act(async () => socket.message({ type: 'thread_ledger.thread.show.error', request_id: heldShow.request_id, error_code: 'thread_not_found' }));
+    expect(screen.queryByLabelText('Open Existing')).toBeNull();
+    expect(screen.queryByText(secret)).toBeNull();
+    expect(screen.queryByText('Needs you · 1')).toBeNull();
+  });
+  test('QA a newer browse removes an absent row and an older response cannot bring it back', async () => {
+    await setup();
+    const confirmed = list;
+    holdBrowse = true;
+    await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+    const older = frames(browse).at(-1)!;
+    holdBrowse = false;
+    list = { ...confirmed, threads: [] };
+    await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+    await back();
+    expect(screen.queryByLabelText('Open Existing')).toBeNull();
+    expect(screen.queryByText(secret)).toBeNull();
+    expect(screen.queryByText('Needs you · 1')).toBeNull();
+    await act(async () => socket.message({ ...confirmed, request_id: older.request_id }));
+    expect(screen.queryByLabelText('Open Existing')).toBeNull();
+    expect(screen.queryByText(secret)).toBeNull();
+  });
+  test('QA a failed periodic browse denies the old list on Back', async () => {
+    await setup();
+    list = { type: 'thread_ledger.thread.list.error', error_code: 'thread_ledger_unauthorized' };
+    await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+    expect(frames(browse)).toHaveLength(2);
+    await back();
+    expect({ row: !!screen.queryByLabelText('Open Existing'), preview: !!screen.queryByText(secret), count: !!screen.queryByText('Needs you · 1') }).toEqual({ row: false, preview: false, count: false });
+  });
+});
+
+test('QA same-account list reconnect retains Lanes, expansion and scroll', async () => {
+  const row = { ...wire.list.threads[0], waiting: true, status_preview: 'Persisted preview', filing: { home_lane: null, color_key: 'gray' } };
+  list = { ...wire.list, view: 'open_attention', threads: [row] };
+  render(<ThreadsScreen />);
+  expect(await screen.findByLabelText('Open Existing')).toBeTruthy();
+  fireEvent.press(screen.getByRole('button', { name: 'Lanes' }));
+  fireEvent.press(screen.getByTestId('thread-lane-group-none'));
+  expect(screen.getByLabelText('Open Existing')).toBeTruthy();
+  fireEvent.scroll(screen.getByTestId('thread-list-scroll'), { nativeEvent: { contentOffset: { x: 0, y: 64 } } });
+  await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+  await act(async () => welcome());
+  await screen.findByText('Persisted preview');
+  expect(screen.getByRole('button', { name: 'Lanes' })).toHaveProp('accessibilityState', { selected: true });
+  expect(screen.getByTestId('thread-lane-group-none')).toHaveProp('accessibilityState', { expanded: true });
+  expect(screen.getByTestId('thread-list-scroll').props.contentOffset).toEqual({ x: 0, y: 64 });
+});
+
+test('QA current replacement account does not display prior account list facts', async () => {
+  list = { ...wire.list, view: 'open_attention', threads: [{ ...wire.list.threads[0], waiting: true, status_preview: 'Old account progress' }] };
+  render(<ThreadsScreen />);
+  expect(await screen.findByText('Old account progress')).toBeTruthy();
+  expect(screen.getByText('Needs you · 1')).toBeTruthy();
+  list = { ...wire.list, view: 'open_attention', threads: [] };
+  await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+  await act(async () => welcome());
+  await waitFor(() => expect(frames('thread_ledger.thread.list')).toHaveLength(1));
+  expect({ row: !!screen.queryByLabelText('Open Existing'), preview: !!screen.queryByText('Old account progress'), count: !!screen.queryByText('Needs you · 1') }).toEqual({ row: false, preview: false, count: false });
 });

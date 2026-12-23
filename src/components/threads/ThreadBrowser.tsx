@@ -1,11 +1,11 @@
 import type { DashboardLink, ThreadMedia } from 'pentacle-chat-core';
 import type { ThreadMediaDraft } from '../../services/threadSendProtocol';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
-import { groupThreadsByLane } from '../../services/threadViewModels';
+import { createThreadListPosition, groupThreadsByLane, type ThreadListPosition } from '../../services/threadViewModels';
 import { formatRelativeTime } from '../NotificationCard';
 import { ConnectedChat, NewThreadButton, type NewThreadAction } from './ThreadChat';
 import { hostChrome } from '../../../app/pentacle/session/[streamId]';
@@ -47,7 +47,7 @@ export type ThreadView = {
   coveredConfirmed?: ReadonlySet<string>;
 };
 
-type Props = { status?: ThreadStatusController; statusContext?: ThreadStatusContext; milestones?: ThreadMilestones; readSource?: (key: ThreadTimelineKey) => Promise<ThreadTimelineEntry | null>; waiting?: boolean; newThread?: NewThreadAction; threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (threadId: string, text: string, onConsumed?: () => void, media?: ThreadMedia) => void; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; recovery?: React.ReactNode };
+type Props = { listPosition?: ThreadListPosition; status?: ThreadStatusController; statusContext?: ThreadStatusContext; milestones?: ThreadMilestones; readSource?: (key: ThreadTimelineKey) => Promise<ThreadTimelineEntry | null>; waiting?: boolean; newThread?: NewThreadAction; threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (threadId: string, text: string, onConsumed?: () => void, media?: ThreadMedia) => void; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; recovery?: React.ReactNode };
 
 function ThreadMark({ path, color }: { path: string; color: string }) {
   return <Svg width={20} height={20} viewBox="0 0 16 16" accessible={false}>
@@ -56,9 +56,12 @@ function ThreadMark({ path, color }: { path: string; color: string }) {
 }
 
 /** The base view deliberately performs no network requests or sends. */
-export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents, remote, recovery, status, waiting, milestones, readSource, statusContext }: Props) {
+export function ThreadBrowser({ newThread, threads, listPosition, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents, remote, recovery, status, waiting, milestones, readSource, statusContext }: Props) {
   const { palette: p, scheme } = useActiveTheme();
-  const [order, setOrder] = useState<'lane' | 'recent'>('recent');
+  const localPosition = useMemo(createThreadListPosition, []);
+  const position = listPosition ?? localPosition;
+  const [order, setOrder] = useState(position.order);
+  const chooseOrder = (value: ThreadListPosition['order']) => { position.order = value; setOrder(value); };
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
   const selectedId = selectedThreadId === undefined ? localSelectedId : selectedThreadId;
   const select = (id: string | null) => { if (selectedThreadId === undefined) setLocalSelectedId(id); onSelectThread?.(id); };
@@ -73,13 +76,13 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
   const latest = sorted.filter(thread => thread.waiting !== true);
   const attentionUnknown = sorted.some(thread => thread.waiting == null);
   const groups = useMemo(() => groupThreadsByLane(sorted), [sorted]);
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
-  const scroll = useRef({ recent: 0, lane: 0 });
-  const toggleGroup = (key: string) => setExpanded(previous => {
-    const next = new Set(previous);
+  const [expanded, setExpanded] = useState(position.expanded);
+  const toggleGroup = (key: string) => {
+    const next = new Set(position.expanded);
     if (next.has(key)) next.delete(key); else next.add(key);
-    return next;
-  });
+    position.expanded = next;
+    setExpanded(next);
+  };
   const color = (thread: ThreadView) => scheme === 'light' ? thread.lightColor : thread.color;
   const mark = (thread: ThreadView) => <View testID="thread-mark" style={[styles.mark, { backgroundColor: color(thread) }]}><ThreadMark path={thread.mark} color={p.onAccent} /></View>;
 
@@ -127,10 +130,10 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
     <View style={styles.listHeader}>
       <View style={styles.listHeading}><Text accessibilityRole="header" style={[styles.heading, { color: p.text }]}>Threads</Text>{newThread ? <NewThreadButton {...newThread} /> : null}</View>
       <View style={[styles.toggle, { borderColor: p.lineStrong }]}>
-        {(['recent', 'lane'] as const).map(value => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: order === value }} onPress={() => setOrder(value)} style={[styles.toggleButton, order === value && { backgroundColor: p.greenWash }]}><Text style={[styles.toggleText, { color: order === value ? p.green : p.muted }]}>{value === 'lane' ? 'Lanes' : 'Recent'}</Text></Pressable>)}
+        {(['recent', 'lane'] as const).map(value => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: order === value }} onPress={() => chooseOrder(value)} style={[styles.toggleButton, order === value && { backgroundColor: p.greenWash }]}><Text style={[styles.toggleText, { color: order === value ? p.green : p.muted }]}>{value === 'lane' ? 'Lanes' : 'Recent'}</Text></Pressable>)}
       </View>
     </View>
-    <ScrollView key={order} testID="thread-list-scroll" contentOffset={{ x: 0, y: scroll.current[order] }} onScroll={event => { scroll.current[order] = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16} contentContainerStyle={styles.list}>
+    <ScrollView key={order} testID="thread-list-scroll" contentOffset={{ x: 0, y: position.offsets[order] }} onScroll={event => { position.offsets[order] = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16} contentContainerStyle={styles.list}>
       {order === 'recent' ? <>
         {needsYou.length > 0 && <><Text accessibilityRole="header" style={[styles.group, { color: p.amber }]}>Needs you · {needsYou.length}</Text>{needsYou.map(thread => renderRow(thread, true))}</>}
         {attentionUnknown && <Text style={[styles.preview, { color: p.muted }]}>Attention unavailable</Text>}

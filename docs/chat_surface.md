@@ -330,8 +330,12 @@ is shown as unavailable; it never creates a zero claim. Recent and Lanes use
 the same selectable rows. Lanes group by stable ID, preserve distinct equal
 titles, and distinguish no lane from unknown filing. Bounded `status_preview`
 is the only progress line. The shared list decoder drops a malformed optional
-fact independently, and pending refresh hides stale preview and attention.
-Back retains the tab, expanded lanes, scroll offset and existing draft.
+fact independently. Ordinary pending refresh keeps the last authorized facts.
+A denied or removed thread and an unauthorized list clear the affected rows;
+late reads cannot restore them. After sixty seconds without a successful refresh,
+attention becomes unknown until the next authorized page. Back and same-account
+reconnect retain the tab, expanded lanes and scroll offset. A replacement account
+starts with a new position and read authority.
 
 ## Ordinary thread status and sources
 
