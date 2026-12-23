@@ -1,8 +1,7 @@
 # Personal, Lists and Calendar
 
-The Personal tab and its Lists and Calendar pages show the operator's to-do lists
-and calendar events. Routes and file ownership are in the assistant home contracts document
-in this folder.
+Existing links open Lists and Calendar directly. The former Personal tab redirects
+to the assistant. On iOS, open Alarms from Settings.
 
 ## Where the data lives
 

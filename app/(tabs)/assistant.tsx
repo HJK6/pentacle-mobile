@@ -43,12 +43,12 @@ function AssistantScreen() {
       logFocusedTab('assistant');
     } else { setEarlier(null); }
   }, [isFocused]);
-  // The header count is the daemon's open-lane count; its tap opens the lanes list.
+  // The header count is the daemon's open-lane count; its tap opens Atlas.
   const openLanes = useCallback(() => {
     if (!isFocused || lanesOpening.current) return;
     lanesOpening.current = true;
     Keyboard.dismiss();
-    try { router.push('/pentacle/lanes'); }
+    try { router.navigate('/(tabs)/atlas'); }
     catch { lanesOpening.current = false; }
   }, [isFocused, router]);
   const hasSnoozedQuestions = (state.notifications ?? []).some(notification => !!snoozedAgentQuestionUntil(notification));

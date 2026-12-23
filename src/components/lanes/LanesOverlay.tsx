@@ -14,7 +14,7 @@ export default function LanesOverlay(props: {
   top: number;
   bottom: number;
   onChat(model: LaneCardViewModel): void;
-  onClose(): void;
+  onClose?(): void;
   readShow?: ReadWorkLaneShow;
   listVariant?: 'current' | 'bars' | 'compact';
   active?: boolean;

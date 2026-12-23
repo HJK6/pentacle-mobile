@@ -4,6 +4,7 @@ import { act, render } from '@testing-library/react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { setActiveTheme } from '../../../constants/themes';
 import TabLayout from '../../../app/(tabs)/_layout';
 
 let mockIdentityState = { sessions: [] as any[] };
@@ -31,7 +32,10 @@ jest.mock('expo-router', () => {
 const Tabs = createBottomTabNavigator();
 const Empty = () => <View />;
 
-test('the actual tab bar applies compact icon/label/button geometry within the safe bar', () => {
+afterEach(() => { setActiveTheme('cosmic'); jest.useRealTimers(); });
+
+test.each(['cosmic', 'light', 'dark'] as const)('the %s bar keeps the five tabs within the safe bar', theme => {
+  setActiveTheme(theme);
   mockIdentityState = { sessions: [{ stream_id: 'home:assistant', host: 'hostc' }] };
   jest.useFakeTimers();
   const keyboard = jest.spyOn(Keyboard, 'addListener');
@@ -43,7 +47,10 @@ test('the actual tab bar applies compact icon/label/button geometry within the s
   const button = view.getByTestId('assistant-tab-button');
   expect(StyleSheet.flatten(button.props.style)).toMatchObject({ padding: 0, gap: 3 });
   expect(view.getByText('ZEPHYR')).toHaveStyle({ fontSize: 9, lineHeight: 11 });
-  expect(view.getByText('PERSONAL')).toBeTruthy();
+  expect(view.getByText('THREADS')).toBeTruthy();
+  expect(view.getByText('ATLAS')).toBeTruthy();
+  expect(view.getByTestId('atlas-tab-button')).toBeTruthy();
+  expect(view.queryByText('PERSONAL')).toBeNull();
   expect(view.getByText('DASHBOARDS')).toBeTruthy();
   expect(view.getByText('SETTINGS')).toBeTruthy();
   const show = keyboard.mock.calls.find(([name]) => name === 'keyboardWillShow')![1];

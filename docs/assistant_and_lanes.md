@@ -115,7 +115,7 @@ lane's time. Last activity is `state_at` for a paused lane and `progress_at`
 otherwise. The core's `lanesMap.ts` owns grouping, ordering and map geometry;
 the outer search uses the app's coarser radius and angle steps.
 
-Open `/pentacle/lanes` from the assistant header. The header counts lanes
+Open Atlas from the tab bar or the assistant header. The header counts lanes
 working, in progress, needing an answer and quiet (idle plus paused). Home shows,
 in order, the map, one Updates tile, lane cards under Working now and In
 progress, then two collapsed rows: Quiet lanes and Parked lanes. A card has the

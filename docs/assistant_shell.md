@@ -4,10 +4,9 @@ For what these screens look like and how to use them, see
 [Assistant and work lanes](assistant_and_lanes.md). This page covers the implementation.
 
 The tab bar is implemented in [`app/(tabs)/_layout.tsx`](../app/(tabs)/_layout.tsx):
-**Zephyr · Threads · Personal · Dashboards · Settings**, using the configured assistant
+**Zephyr · Threads · Atlas · Dashboards · Settings**, using the configured assistant
 name instead of the default. The `assistant` route is the navigator’s initial tab.
-Chats, Unified, and Updates remain registered routes with `href: null`; they are
-not shown in the bar. Existing Dashboards content is unchanged.
+Chats, Unified, Updates and Personal stay hidden. Saved Personal links return to the assistant.
 
 [`app/(tabs)/assistant.tsx`](../app/(tabs)/assistant.tsx) composes the exported `SessionScreen`
 for `ASSISTANT_STREAM_ID`. Transcript rendering, composer, session questions, and voice
@@ -23,8 +22,7 @@ replacement point for a future shared identity selector.
 - The right button opens `/pentacle/questions`. Its badge counts pending question
   pages across all chats, including the assistant, following the frozen Questions contract
 - Zero counts hide badges. Opening or closing a surface never clears a question
-- The name block (and the lamp ring) opens the open work lanes list, `/pentacle/lanes`; so does the
-  lanes count
+- The name block, lamp ring and lanes count open the Atlas tab
 - The locked `StatusSurface` is no longer opened from the header; `AssistantStatusOverlay` is kept
   but unmounted, and the status surface stays reachable from the hidden `Updates` route
 
@@ -45,10 +43,7 @@ for shared selectors and harness navigation.
 See the [frozen shared contracts](assistant_home_contracts.md) for ownership. The
 startup redirect, session back/missing-session targets, and push-tap home target
 are integration-owner changes (S3). Setting the tab navigator's initial route
-does not override those explicit routes. The Questions overlay and Personal
-content are separate packets. A minimal Personal placeholder is permitted only
-until that packet lands. README design section 10 does not replace the existing
-Dashboards screen.
+does not override those explicit routes. Calendar and list links keep their existing destinations.
 
 Source tests use synthetic fixtures. Jest and TypeScript checks do not certify
 native rendering, a device build, or live daemon operations. The assembled-home

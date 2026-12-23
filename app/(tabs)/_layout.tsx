@@ -10,10 +10,13 @@ import { AssistantIcon } from '../../src/components/assistant/assistantIdentity'
 import { spokenAssistantName, useAssistantIdentity } from '../../src/services/assistantIdentity';
 import { logTabPressed } from '../../src/services/mobileTabsTelemetry';
 
-function PersonIcon({ color }: { color: string }) {
-  return <Svg testID="assistant-tab-person" width={20} height={20} viewBox="0 0 24 24"
+function AtlasIcon({ color }: { color: string }) {
+  return <Svg testID="atlas-tab-stars" width={22} height={22} viewBox="0 0 24 24"
     fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-    <Circle cx={12} cy={8} r={3.5} /><Path d="M5 20c1-3.6 3.8-5.5 7-5.5s6 1.9 7 5.5" />
+    <Path d="M4 16l5-9 6 6 5-9M15 13l4 7" />
+    <Circle cx={4} cy={16} r={1.5} fill={color} /><Circle cx={9} cy={7} r={1.5} fill={color} />
+    <Circle cx={15} cy={13} r={1.5} fill={color} /><Circle cx={20} cy={4} r={1} fill={color} />
+    <Circle cx={19} cy={20} r={1} fill={color} />
   </Svg>;
 }
 
@@ -56,18 +59,19 @@ export default function TabLayout() {
       title: 'Threads', tabBarLabel: 'THREADS', tabBarButtonTestID: 'threads-tab-button',
       tabBarIcon: ({ color }) => <YarnIcon color={color} />,
     }} />
+    <Tabs.Screen name="atlas" listeners={{ tabPress: () => logTabPressed('atlas') }} options={{
+      title: 'Atlas', tabBarLabel: 'ATLAS', tabBarButtonTestID: 'atlas-tab-button',
+      tabBarIcon: ({ color }) => <AtlasIcon color={color} />,
+    }} />
     <Tabs.Screen name="dashboards" listeners={{ tabPress: () => logTabPressed('dashboards') }} options={{
       title: 'Dashboards', tabBarLabel: 'DASHBOARDS', tabBarButtonTestID: 'dashboards-tab-button',
       tabBarIcon: ({ color }) => <GridIcon color={color} />,
-    }} />
-    <Tabs.Screen name="personal" listeners={{ tabPress: () => logTabPressed('personal') }} options={{
-      title: 'Personal', tabBarLabel: 'PERSONAL', tabBarButtonTestID: 'personal-tab-button',
-      tabBarIcon: ({ color }) => <PersonIcon color={color} />,
     }} />
     <Tabs.Screen name="settings" listeners={{ tabPress: () => logTabPressed('settings') }} options={{
       title: 'Settings', tabBarLabel: 'SETTINGS', tabBarButtonTestID: 'settings-tab-button',
       tabBarIcon: ({ color }) => <Text style={[styles.settings, { color }]}>⊹</Text>,
     }} />
+    <Tabs.Screen name="personal" options={{ href: null }} />
     <Tabs.Screen name="chats" options={{ href: null }} />
     <Tabs.Screen name="unified" options={{ href: null }} />
     <Tabs.Screen name="updates" options={{ href: null }} />

@@ -59,6 +59,7 @@ jest.mock('react-native', () => {
 });
 jest.mock('expo-router', () => {
   const mock = require('../../helpers/mocks/expoRouter').makeMock();
+  mock.router.navigate = jest.fn();
   return {
     ...mock,
     useLocalSearchParams: () => mockParams,
@@ -232,7 +233,7 @@ test('The assistant renders its synthetic transcript and composer through the re
   expect(mockActions.sendTurn).toHaveBeenCalledWith(STREAM_ID, 'Synthetic request');
 });
 
-test('the header lanes tap opens the lanes route once per focus visit without losing the assistant focus pin', async () => {
+test('the header lanes tap opens Atlas once per focus visit without losing the assistant focus pin', async () => {
   const stream = jest.requireActual('../../../src/services/pentacleStream');
   const registration = require('../../../src/services/pentacleStream').registerFocusedPentacleStream;
   const view = render(<AssistantScreen />);
@@ -242,8 +243,8 @@ test('the header lanes tap opens the lanes route once per focus visit without lo
   const lanes = screen.getByLabelText('Lews status, 0 open lanes');
   fireEvent.press(lanes);
   fireEvent.press(lanes);
-  expect(router.push).toHaveBeenCalledTimes(1);
-  expect(router.push).toHaveBeenCalledWith('/pentacle/lanes');
+  expect(router.navigate).toHaveBeenCalledTimes(1);
+  expect(router.navigate).toHaveBeenCalledWith('/(tabs)/atlas');
   expect(screen.queryByTestId('assistant-status-overlay')).toBeNull();
   expect(registration).toHaveBeenCalledTimes(1);
   mockIsFocused = false;
@@ -251,7 +252,7 @@ test('the header lanes tap opens the lanes route once per focus visit without lo
   mockIsFocused = true;
   view.rerender(<AssistantScreen />);
   fireEvent.press(screen.getByLabelText('Lews status, 0 open lanes'));
-  expect(router.push).toHaveBeenCalledTimes(2);
+  expect(router.navigate).toHaveBeenCalledTimes(2);
   expect(stream.__getFocusedPentacleStreamForTests()).toBe(STREAM_ID);
   view.unmount();
   expect(stream.__getFocusedPentacleStreamForTests()).toBeNull();
@@ -261,10 +262,10 @@ test('a failed lanes router dispatch can be retried', async () => {
   render(<AssistantScreen />);
   await act(async () => {});
   const router = expoRouter.useRouter();
-  router.push.mockImplementationOnce(() => { throw new Error('Synthetic router unavailable'); });
+  router.navigate.mockImplementationOnce(() => { throw new Error('Synthetic router unavailable'); });
   fireEvent.press(screen.getByLabelText('Lews status, 0 open lanes'));
   fireEvent.press(screen.getByLabelText('Lews status, 0 open lanes'));
-  expect(router.push).toHaveBeenCalledTimes(2);
+  expect(router.navigate).toHaveBeenCalledTimes(2);
 });
 
 test('zero pending Questions tap is a no-op across focus visits', async () => {
