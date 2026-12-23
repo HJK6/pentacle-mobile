@@ -7,10 +7,12 @@ const mockListeners = new Set<() => void>();
 const mockDenials = new Set<(id: string) => void>();
 const mockLists: string[][] = [];
 const mockGone = new Set<string>();
+// One store state, as the real store keeps between updates: selectors return the same values on each render.
+const mockStore = {sessions:[], workLanes:null};
 jest.mock('../../../src/services/pentacleStream', () => ({
   subscribeVoiceTransport: (fn: () => void) => { mockListeners.add(fn); return () => mockListeners.delete(fn); },
   voiceTransportSnapshot: () => mockTransport.snap,
-  usePentacleStreamSelectorWhen: (_on: boolean, select: (s: object) => unknown) => select({sessions:[], workLanes:null}),
+  usePentacleStreamSelectorWhen: (_on: boolean, select: (s: object) => unknown) => select(mockStore),
   threadLaneInventoryCurrent: () => mockTransport.snap.ready,
   getPentacleStreamState: () => ({sessions:[]}),
   invalidateAssistantThreadOrigins: jest.fn(),
@@ -39,7 +41,8 @@ jest.mock('../../../constants/themes', () => ({useActiveTheme: () => ({palette:{
 jest.mock('expo-modules-core', () => ({uuid:{v4: () => 'made-up-id'}}));
 jest.mock('pentacle-chat-core', () => ({canWriteThreadRecord: () => false}));
 
-import { act, renderHook } from '@testing-library/react-native';
+import React, { Suspense, startTransition } from 'react';
+import { act, render, renderHook } from '@testing-library/react-native';
 import { useThreadLabels } from '../../../src/components/chat/useThreadLabels';
 
 const a = 'thr-' + 'a'.repeat(32), b = 'thr-' + 'b'.repeat(32);
@@ -142,4 +145,28 @@ test('a changed credential or account clears the labels at once', async () => {
   setTransport({scopeGeneration:2});
   await notify();
   expect(shown(view.result.current)).toEqual([]);
+});
+
+// A render React abandons (here a transition that suspends) must not end the hold: only a committed departure does.
+test('an abandoned render that leaves the chat does not end the hold for a later drop', async () => {
+  mockLists.push([a, b]);
+  const seen: string[][] = [];
+  const never = new Promise<never>(() => {});
+  function Probe({active, suspend}: {active: boolean; suspend: boolean}) {
+    const labels = useThreadLabels('home:assistant', active, rows);
+    if (suspend) throw never;
+    seen.push(shown(labels));
+    return null;
+  }
+  const view = render(<Suspense fallback={null}><Probe active suspend={false} /></Suspense>);
+  await flush();
+  expect(seen.at(-1)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+  await act(async () => { startTransition(() => view.rerender(<Suspense fallback={null}><Probe active={false} suspend /></Suspense>)); });
+  await flush();
+  // The transition is still waiting: the committed chat is the active one.
+  expect(seen.at(-1)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+  view.rerender(<Suspense fallback={null}><Probe active suspend={false} /></Suspense>);
+  await drop();
+  expect(seen.at(-1)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+  view.unmount();
 });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { uuid } from 'expo-modules-core';
 import { canWriteThreadRecord, type ThreadOrigin } from 'pentacle-chat-core';
 import { useActiveTheme } from '../../../constants/themes';
@@ -94,11 +94,13 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
     const timer = setInterval(load, 15_000);
     return () => { live = false; off(); clearInterval(timer); };
   }, [members, scope, ready]);
+  // Leaving the chat (inactive, or no row with an origin) ends any hold, so a
+  // return waits for its list as before. Only a committed departure does: a
+  // render React abandons shares this ref and must not clear it.
+  useLayoutEffect(() => { if (!members) last.current = undefined; }, [members]);
   return useMemo(() => {
     const labels = new Map<string, Destination>();
-    // Leaving the chat (inactive, or no row with an origin) ends any hold, so a
-    // return waits for its list as before.
-    if (!members) { last.current = undefined; return labels; }
+    if (!members) return labels;
     const linked = new Set(members.split(','));
     if (!ready || data?.scope !== scope) {
       // Through a plain drop while the chat stays active, and until the new
