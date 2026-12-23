@@ -114,7 +114,8 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
     const browse = new Map(project(data.rows).map(row => [row.id, row]));
     for (const [id, show] of data.shows) {
       if (!linked.has(id)) continue;
-      // An authorized exact lookup outside the browse set cannot change its collisions.
+      // An authorized exact lookup outside the browse set cannot change its collisions. This read replaces the
+      // held labels: a linked thread keeps a label exactly when its exact show was authorized here.
       const row = browse.get(id) ?? project([show])[0];
       if (!row) continue;
       const chat = show.chat as ThreadLead | undefined;

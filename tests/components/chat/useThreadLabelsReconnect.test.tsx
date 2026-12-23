@@ -87,7 +87,9 @@ test('labels stay unchanged across a close and a reconnect until the new list an
   expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`]);
 });
 
-test('a thread the new list no longer names loses its label when that list answers', async () => {
+// The new connection's read replaces the held labels in one update. A label stays only for a linked thread whose
+// exact show that read authorized; the list decides marks and collisions, not whether the label exists.
+test('a thread whose exact show is no longer available loses its label when the new list answers', async () => {
   const view = await start();
   await drop();
   expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
@@ -95,6 +97,14 @@ test('a thread the new list no longer names loses its label when that list answe
   await reconnect([a]);
   await flush();
   expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`]);
+});
+
+test('a thread the new list omits keeps a label from its freshly authorized exact show', async () => {
+  const view = await start();
+  await drop();
+  await reconnect([a]);
+  await flush();
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
 });
 
 test('a denial clears the labels at once', async () => {
