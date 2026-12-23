@@ -11,13 +11,18 @@ jest.mock('expo-file-system/legacy', () => ({
   makeDirectoryAsync: jest.fn(async () => undefined),
   writeAsStringAsync: jest.fn(async (uri: string, text: string) => { mockSaved.set(uri, text); }),
   readAsStringAsync: jest.fn(async (uri: string) => mockSaved.get(uri) ?? ''),
+  getInfoAsync: jest.fn(async (uri: string) => ({ exists: true, isDirectory: false, uri })),
+  copyAsync: jest.fn(async () => undefined),
   deleteAsync: jest.fn(async () => undefined),
 }));
 
 import { createHash } from 'crypto';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { downloadAndShareAttachment, fileDisplayName, fileType } from '../src/services/fileAttachmentShare';
+import type { ChatAttachment } from 'pentacle-chat-core';
+import { renderAttachmentsWithLocalUris } from '../src/services/attachmentFetch';
+import { downloadAndShareAttachment, fileDisplayName, fileType, isImageAttachment } from '../src/services/fileAttachmentShare';
+import { shareImage } from '../src/services/imageShare';
 import {
   DOCUMENT_TYPES, documentEntryProblem, documentRefusalText, documentType, formatFileSize, isDocumentAttachment,
   isDocumentEntry, messageLimitRefusal, MESSAGE_MAX_BYTES, MESSAGE_TOO_LARGE, pendingDocumentAttachment,
@@ -58,6 +63,33 @@ test.each(Object.entries(fixture.types).filter(([, mime]) => !IMAGE_TYPES.includ
     await downloadAndShareAttachment(attachment);
     expect(mockShare).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`${extension.replace('.', '\\.')}$`)), expect.objectContaining({ mimeType: mime }));
   });
+
+// Finding 14: every suffix in the shared fixture, images included, reaches its
+// own save path. A document saves as a file; an image goes to the viewer's
+// share, never to the file Save, and the file Save refuses it.
+test.each(Object.entries(fixture.types))('%s goes to exactly one save path, the one for its type', async (extension, mime) => {
+  const body = Buffer.from(`synthetic ${extension} bytes`);
+  const key = createHash('sha256').update(body).digest('hex');
+  mockShare.mockReset();
+  const image = IMAGE_TYPES.includes(mime);
+  expect(isImageAttachment(mime)).toBe(image);
+  expect(fileType(mime) === undefined).toBe(image);
+  const uri = `file:///cache/received/Fixture item${extension}`;
+  const [routed] = renderAttachmentsWithLocalUris([{ key, mime, size: body.length, filename: `Fixture item${extension}`, uri } as ChatAttachment])!;
+  expect('kind' in routed && routed.kind === 'file').toBe(!image);
+  if (image) {
+    await expect(downloadAndShareAttachment({ key, mime, size: body.length })).rejects.toMatchObject({ code: 'attachment_invalid' });
+    await shareImage(uri, mime, new AbortController().signal);
+    expect(mockShare).toHaveBeenCalledTimes(1);
+    expect(mockShare).toHaveBeenCalledWith(uri, expect.objectContaining({ mimeType: mime }));
+  } else {
+    mockFetch.mockResolvedValue({ blob_sha: key, size_bytes: body.length, content_b64: body.toString('base64') });
+    await downloadAndShareAttachment({ key, mime, size: body.length, filename: `Fixture item${extension}` });
+    await expect(shareImage(uri, mime, new AbortController().signal)).rejects.toThrow('Image unavailable');
+    expect(mockShare).toHaveBeenCalledTimes(1);
+    expect(mockShare).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`${extension.replace('.', '\\.')}$`)), expect.objectContaining({ mimeType: mime }));
+  }
+});
 
 test('documents are split from images the way the daemon splits them', () => {
   expect(isDocumentAttachment({ mime: 'image/png' })).toBe(false);
