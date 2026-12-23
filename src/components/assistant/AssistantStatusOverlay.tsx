@@ -19,6 +19,10 @@ import {
 import { performChatOpenNavigation } from '../../services/chatOpenNavigation';
 
 
+// One Status demand reads at most this many older pages: three pages of 300 leave the user's own chat paging room
+// within the service's six older reads a minute, and the colour work's three.
+const STATUS_OLDER_PAGES = 3;
+
 // Preserve the Updates history wiring while composing the locked surface in a modal.
 export default function AssistantStatusOverlay({ onClose }: { onClose(): void }) {
   const rise = useRef(new Animated.Value(0)).current;
@@ -85,14 +89,19 @@ export default function AssistantStatusOverlay({ onClose }: { onClose(): void })
       .map((event) => event.daemon_seq).filter(Number.isFinite));
     try {
       // A filtered-out page leaves the list height unchanged, so onEndReached
-      // will not fire again. Continue this one demand until a status is found.
+      // will not fire again. Continue this one demand until a status is found,
+      // for at most STATUS_OLDER_PAGES pages. An empty page ends it: the start
+      // of history, or the service's limit on older reads, which only pauses
+      // paging; the next demand can read again.
+      let pages = 0;
       do {
         const page = await requestStreamEvents(ASSISTANT_STREAM_ID, 300, { purpose: 'older-page' });
+        pages += 1;
         if (!logActive.current || page.some((event) => event.publish_kind === 'status')) break;
         const nextOldest = Math.min(...page.map((event) => event.daemon_seq));
         if (!Number.isFinite(nextOldest) || nextOldest >= oldest) break;
         oldest = nextOldest;
-      } while (selectStreamSlice(getPentacleStreamState(), ASSISTANT_STREAM_ID).hasOlderHistoryPage);
+      } while (pages < STATUS_OLDER_PAGES && selectStreamSlice(getPentacleStreamState(), ASSISTANT_STREAM_ID).hasOlderHistoryPage);
     } catch {
       if (logActive.current) setError(true);
     } finally {
@@ -100,8 +109,15 @@ export default function AssistantStatusOverlay({ onClose }: { onClose(): void })
     }
   }, [hasOlderHistoryPage, loading]);
 
+  // An empty log asks once per opening; a reconnect does not start a walk by itself.
+  const openedEmpty = useRef(false);
   useEffect(() => {
-    if (showLog && !loading && !error && (updates.length === 0 || pendingHistoryDemand.current)) void loadEarlier();
+    if (!showLog) { openedEmpty.current = false; return; }
+    if (loading || error) return;
+    if (pendingHistoryDemand.current || (updates.length === 0 && !openedEmpty.current)) {
+      openedEmpty.current = true;
+      void loadEarlier();
+    }
   }, [showLog, loading, error, updates.length, loadEarlier]);
 
   const openSession = useCallback((streamId: string) => {

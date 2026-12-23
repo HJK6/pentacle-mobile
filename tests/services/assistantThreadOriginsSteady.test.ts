@@ -482,3 +482,44 @@ test('a short page within the count is the real beginning of history and ends pa
   await page;
   expect(older()).toBe(false);
 });
+
+// The front desk's case (review 3b5bb51a): a sparse Status demand walks ordinary pages into the service's limit.
+// A limited answer is a pause: the cursor and the way to older messages stay, and a later pull works.
+const pageReads = () => reads().filter(r => !String(r.request_id).startsWith('assistant-origins-'));
+async function sparseStatusWalk() {
+  admitted = []; served.clear();
+  await fetchPage([user(5000)]);
+  for (let n = 0; n < 7; n++) {
+    const sent = pageReads().length;
+    const page = stream.requestStreamEvents(primary, 300, {purpose:'older-page'});
+    if (pageReads().length > sent) {
+      const read = pageReads().at(-1)!;
+      serviceReply(read, Array.from({length:300}, (_, i) => user(read.before_daemon_seq - 300 + i)));
+    }
+    await page;
+  }
+  expect(older()).toBe(true);
+}
+async function chatPullsOlder() {
+  const page = stream.requestStreamEvents(primary, 48, {purpose:'older-page'});
+  const read = pageReads().at(-1)!;
+  serviceReply(read, Array.from({length:48}, (_, i) => user(read.before_daemon_seq - 48 + i)));
+  expect(await page).toHaveLength(48);
+  expect(older()).toBe(true);
+}
+
+test('a sparse Status walk that reaches the limit pauses; the chat gets its older messages after the minute', async () => {
+  await sparseStatusWalk();
+  await serveOrigins([], 70);
+  await chatPullsOlder();
+});
+
+test('a sparse Status walk that reaches the limit pauses; after a reconnect the chat gets its older messages at once', async () => {
+  await sparseStatusWalk();
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  admitted = [];
+  await jest.advanceTimersByTimeAsync(1000);
+  await chatPullsOlder();
+});

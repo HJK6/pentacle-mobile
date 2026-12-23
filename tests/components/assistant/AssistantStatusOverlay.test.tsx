@@ -219,3 +219,60 @@ test('closing status leaves the real parent-owned focused stream registration in
   expect(stream.__getFocusedPentacleStreamForTests()).toBeNull();
   stream.__resetPentacleStreamForTests();
 });
+
+// Target State 2: one Status demand reads at most three older pages; a reconnect does not start a walk by itself.
+const olderCalls = () => (requestStreamEvents as jest.Mock).mock.calls.filter(call => call[2]?.purpose === 'older-page');
+// Twelve pages of prose without a status (more than any bounded walk reads), then nothing.
+function endlessProse() {
+  let top = 1000, served = 0;
+  (requestStreamEvents as jest.Mock).mockReset().mockImplementation(async (_id: string, _limit: number, options: { purpose: string }) => {
+    if (options.purpose !== 'older-page' || ++served > 12) return [];
+    const page = Array.from({ length: 300 }, (_, i) => event(top - 300 + i, `Synthetic prose ${top + i}`, { publish_kind: 'prose' }));
+    top -= 300;
+    mockState = mutatePentacleEventBuckets(mockState, { type: 'append', events: page });
+    return page;
+  });
+}
+function reachEnd(rendered: ReturnType<typeof render>, length = 160) {
+  const VirtualizedList = require('react-native/Libraries/Lists/VirtualizedList').default;
+  const list = rendered.UNSAFE_getByType(VirtualizedList).instance as any;
+  list._listMetrics.hasContentLength = () => true;
+  list._listMetrics.getContentLength = () => length;
+  list._scrollMetrics.visibleLength = 600;
+  list._scrollMetrics.offset = 0;
+  list.state.pendingScrollUpdateCount = 0;
+  list.state.cellsAroundViewport = { first: 0, last: 0 };
+  return act(async () => list._maybeCallOnEdgeReached());
+}
+
+test('one Status demand reads at most three older pages, and the next demand may read three more', async () => {
+  mockState = mutatePentacleEventBuckets(mockState, { type: 'append', events: [event(1000, 'Retained status')] });
+  mockHasOlderHistory = true;
+  const rendered = render(<AssistantStatusOverlay onClose={mockClose} />);
+  await act(async () => {});
+  endlessProse();
+  fireEvent.press(screen.getByText('All updates · 1 ›'));
+  await reachEnd(rendered);
+  expect(olderCalls()).toHaveLength(3);
+  rendered.rerender(<AssistantStatusOverlay onClose={mockClose} />);
+  await reachEnd(rendered, 170);
+  expect(olderCalls()).toHaveLength(6);
+});
+
+test('a reconnect does not start a Status walk by itself', async () => {
+  mockHasOlderHistory = true;
+  const rendered = render(<AssistantStatusOverlay onClose={mockClose} />);
+  await act(async () => {});
+  endlessProse();
+  fireEvent.press(screen.getByText('All updates · 0 ›'));
+  await act(async () => {});
+  const walked = olderCalls().length;
+  expect(walked).toBeGreaterThan(0);
+  expect(walked).toBeLessThanOrEqual(3);
+  mockState = { ...mockState, connected: false };
+  await act(async () => rendered.rerender(<AssistantStatusOverlay onClose={mockClose} />));
+  mockState = { ...mockState, connected: true };
+  await act(async () => rendered.rerender(<AssistantStatusOverlay onClose={mockClose} />));
+  await act(async () => {});
+  expect(olderCalls()).toHaveLength(walked);
+});
