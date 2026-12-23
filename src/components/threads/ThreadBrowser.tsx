@@ -12,6 +12,7 @@ import Starfield from '../Starfield';
 import { useTabInsets } from '../TabScreen';
 import { ThreadTranscript } from './ThreadTranscript';
 import type { ThreadTimeline, ThreadLead } from '../../services/threadLedger';
+import { blendLaneColor } from '../../services/threadLaneColors';
 import type { ThreadTurn } from '../../services/threadTurnPresentation';
 
 /** View data is supplied by the caller. It is not an authorization or wire contract. */
@@ -23,6 +24,7 @@ export type ThreadView = {
   mark: string;
   color: string;
   lightColor: string;
+  laneHue?: string;
   preview: string;
   activity: string;
   activityOrder: number;
@@ -53,6 +55,7 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
   const select = (id: string | null) => { if (selectedThreadId === undefined) setLocalSelectedId(id); onSelectThread?.(id); };
   const selected = threads.find((thread) => thread.id === selectedId);
   const { headerTop } = useTabInsets();
+  const canvas = selected?.laneHue && blendLaneColor(p.ink, selected.laneHue);
   const target = selected?.accentTarget;
   const session = usePentacleStreamSelectorWhen(!!target, state => target && state.sessions.find(
     item => item.stream_id === target.stream_id && item.session_generation === target.generation,
@@ -80,10 +83,10 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
       <View style={styles.headerTitle}><Text style={[styles.title, { color: p.text }]}>{selected.title}</Text><Text style={[styles.meta, { color: p.muted }]}>{(selected.lane || 'No lane').toUpperCase()}</Text></View>
     </View>;
   if (selected?.loading) return <View style={styles.screen}>{header}<ActivityIndicator accessibilityLabel="Opening thread" /></View>;
-  if (selected?.chat) return <ConnectedChat key={selected.id} binding={selected.chat} header={header} />;
-  if (selected) return <View style={[styles.screen, { backgroundColor: p.ink }]}>
+  if (selected?.chat) return <ConnectedChat key={selected.id} binding={selected.chat} header={header} threadCanvasColor={canvas} />;
+  if (selected) return <View testID="thread-transcript-shell" style={[styles.screen, { backgroundColor: canvas ?? p.ink }]}>
     {/* Chat paints from the screen origin. The tab has already reserved the top inset. */}
-    <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -headerTop }]}><Starfield /></View>
+    <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -headerTop, backgroundColor: canvas }]}><Starfield /></View>
     {header}
     {selected.unavailable ? <Text accessibilityRole="alert" style={{ color: p.muted, padding: 14 }}>Thread unavailable</Text> : null}
     {!selected.hideContent && <ThreadTranscript

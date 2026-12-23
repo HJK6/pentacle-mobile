@@ -32,6 +32,7 @@ export function threadTimelineRequest(threadId: string, afterKey?: unknown) {
 export type ThreadLaneResolution = { kind: 'none' } | { kind: 'resolved'; laneId: string; title: string } | { kind: 'unavailable'; laneId: string };
 export function resolveThreadLane(laneId: string | null, inventory: { lanes: readonly { lane_id: string; title: string }[] } | null, current: boolean): ThreadLaneResolution {
   if (laneId === null) return { kind: 'none' };
-  const lane = current ? inventory?.lanes.find((item) => item.lane_id === laneId) : undefined;
+  const matches = current ? inventory?.lanes.filter((item) => item.lane_id === laneId) : undefined;
+  const lane = matches?.length === 1 ? matches[0] : undefined;
   return lane && lane.title ? { kind: 'resolved', laneId, title: lane.title } : { kind: 'unavailable', laneId };
 }
