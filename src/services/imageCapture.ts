@@ -4,7 +4,7 @@ import * as ImageManipulator from 'expo-image-manipulator';
 import * as FileSystem from 'expo-file-system/legacy';
 import { toByteArray } from 'base64-js';
 import {
-  documentType, EMPTY_FILE_REFUSED, FILE_TYPE_REFUSED, MESSAGE_MAX_BYTES, MESSAGE_TOO_LARGE, THREAD_DOCUMENT_REFUSED,
+  documentType, EMPTY_FILE_REFUSED, FILE_STORAGE_REFUSED, FILE_TYPE_REFUSED, MESSAGE_MAX_BYTES, MESSAGE_TOO_LARGE, THREAD_DOCUMENT_REFUSED,
 } from './documentAttachments';
 import { keepDocument } from './stagedDocuments';
 
@@ -280,7 +280,7 @@ function isAppScratchFile(uri: string): boolean {
  * the caller runs `compressForUpload` once and then calls `release`. On refusal
  * or error the picker's copy is already released.
  */
-export async function pickImageFromFiles(documents?: FilesDocuments): Promise<PickedImageFile | null> {
+export async function pickImageFromFiles(documents?: FilesDocuments, remainingBytes = MESSAGE_MAX_BYTES): Promise<PickedImageFile | null> {
   const pickFile = filePicker();
   if (!pickFile) throw new FilesUnavailableError();
   let picked: Awaited<ReturnType<PickFile>>;
@@ -310,8 +310,12 @@ export async function pickImageFromFiles(documents?: FilesDocuments): Promise<Pi
       if (documents === 'thread') throw new ImageFileRefusedError(THREAD_DOCUMENT_REFUSED);
       if (documents !== 'offered') throw new ImageFileRefusedError(NOT_AN_IMAGE);
       if (!(info.size > 0)) throw new ImageFileRefusedError(EMPTY_FILE_REFUSED);
-      if (info.size > MESSAGE_MAX_BYTES) throw new ImageFileRefusedError(MESSAGE_TOO_LARGE);
-      return { asset: await keepDocument(uri, fileName!, mimeType, info.size), release };
+      // What the message has left, checked before anything is copied.
+      if (info.size > Math.min(MESSAGE_MAX_BYTES, remainingBytes)) throw new ImageFileRefusedError(MESSAGE_TOO_LARGE);
+      let kept: ProcessedAsset;
+      try { kept = await keepDocument(uri, fileName!, mimeType, info.size); }
+      catch { throw new ImageFileRefusedError(FILE_STORAGE_REFUSED); }
+      return { asset: kept, release };
     }
     const notImage = documents === 'offered' ? FILE_TYPE_REFUSED : NOT_AN_IMAGE;
     if (info.size > FILE_IMAGE_MAX_BYTES) throw new ImageFileRefusedError('Each image must be 25 MiB or smaller.');

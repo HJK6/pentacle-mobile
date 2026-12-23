@@ -40,7 +40,7 @@ jest.mock('expo-file-system/legacy', () => ({
     mockDirs.delete(uri);
   }),
 }));
-const legacy = jest.requireMock('expo-file-system/legacy') as { deleteAsync: jest.Mock; copyAsync: jest.Mock };
+const legacy = jest.requireMock('expo-file-system/legacy') as { deleteAsync: jest.Mock; copyAsync: jest.Mock; getInfoAsync: jest.Mock };
 const getSize = jest.spyOn(Image, 'getSize').mockImplementation((() => Promise.resolve({ width: 10, height: 10 })) as never);
 
 const PDF = Buffer.from('%PDF-1.7\nmade-up plan\n');
@@ -181,4 +181,42 @@ test('a copy that does not match the picked size is removed as a file and the pi
   expect(left).toEqual([]);
   for (const [uri] of legacy.deleteAsync.mock.calls) expect(String(uri).endsWith('/')).toBe(false);
   expect(mockDisk.has(picked)).toBe(false);
+});
+
+// Review finding 10: the message's remaining bytes are checked before any copy; a failed copy leaves nothing owned.
+const stagedFiles = () => [...mockDisk.keys()].filter((k) => k.startsWith(`${CACHE}${STAGED_DOCUMENTS_FOLDER}`));
+test('with files already staged, a document over the remaining bytes is refused before any copy; exactly the rest passes', async () => {
+  place('Fixture plan.pdf', PDF);
+  await expect(pickImageFromFiles('offered', PDF.length - 1)).rejects.toThrow('Files in one message must total 20 MiB or less.');
+  expect(legacy.copyAsync).not.toHaveBeenCalled();
+  expect(stagedFiles()).toEqual([]);
+  place('Fixture plan.pdf', PDF);
+  await expect(pickImageFromFiles('offered', PDF.length)).resolves.toMatchObject({ asset: { bytes: PDF.length } });
+});
+
+test('a full disk while keeping a document gives the storage sentence and leaves no copy', async () => {
+  const picked = place('Fixture plan.pdf', PDF);
+  legacy.copyAsync.mockImplementationOnce(async ({ to }: { to: string }) => {
+    mockDisk.set(to, PDF.subarray(0, 4));
+    throw new Error(`ENOSPC: no space left writing ${to}`);
+  });
+  const refused = pickImageFromFiles('offered');
+  await expect(refused).rejects.toBeInstanceOf(ImageFileRefusedError);
+  await expect(refused).rejects.toThrow('Could not keep this file. Free storage and retry.');
+  expect(stagedFiles()).toEqual([]);
+  expect(mockDisk.has(picked)).toBe(false);
+});
+
+test('a stat that throws after the copy leaves no owned file', async () => {
+  place('Fixture plan.pdf', PDF);
+  const info = legacy.getInfoAsync as unknown as jest.Mock;
+  const real = info.getMockImplementation()!;
+  info.mockImplementation(async (uri: string) => {
+    if (uri.startsWith(`${CACHE}${STAGED_DOCUMENTS_FOLDER}`) && mockDisk.has(uri)) throw new Error(`stat failed for ${uri}`);
+    return real(uri);
+  });
+  try {
+    await expect(pickImageFromFiles('offered')).rejects.toThrow('Could not keep this file. Free storage and retry.');
+  } finally { info.mockImplementation(real); }
+  expect(stagedFiles()).toEqual([]);
 });

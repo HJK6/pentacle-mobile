@@ -340,7 +340,7 @@ describe('documents from Files', () => {
     render(<SessionScreen />);
     await openFiles();
     await openFiles();
-    expect(imageCapture.pickImageFromFiles).toHaveBeenNthCalledWith(1, 'offered');
+    expect(imageCapture.pickImageFromFiles).toHaveBeenNthCalledWith(1, 'offered', 20 * MiB);
     expect(imageCapture.compressForUpload).not.toHaveBeenCalled();
     expect(screen.getByTestId('composer-attachment-file-0').props.accessibilityLabel).toBe('Fixture plan.pdf, 2.0 KB');
     expect(screen.getByTestId('composer-attachment-file-1').props.accessibilityLabel).toBe('parts list.csv, 18 B');
@@ -392,11 +392,26 @@ describe('documents from Files', () => {
     const over = documentAsset('large.zip', 'application/zip', 20 * MiB - 1100 + 1);
     imageCapture.pickImageFromFiles.mockResolvedValueOnce(over);
     await openFiles();
+    // The picker is told what is left, so it refuses before copying anything.
+    expect(imageCapture.pickImageFromFiles).toHaveBeenLastCalledWith('offered', 20 * MiB - 1100);
     expect(alertSpy).toHaveBeenCalledWith('Pentacle', 'Files in one message must total 20 MiB or less.');
     expect(screen.queryByTestId('composer-attachment-file-1')).toBeNull();
     imageCapture.pickImageFromFiles.mockResolvedValueOnce(documentAsset('exact.zip', 'application/zip', 20 * MiB - 1100));
     await openFiles();
     expect(screen.getByTestId('composer-attachment-file-1')).toBeTruthy();
+  });
+
+  test('a document then photos: exactly 20 MiB passes through the composer', async () => {
+    imageCapture.pickImageFromFiles.mockResolvedValueOnce(documentAsset('plan.pdf', 'application/pdf', 20 * MiB - 1100));
+    imageCapture.pickImagesFromLibrary.mockResolvedValueOnce([{
+      uri: 'file:///tmp/lib-0.heic', fileName: 'lib-0.heic', mimeType: 'image/heic', width: 100, height: 200, bytes: 0,
+    }]);
+    render(<SessionScreen />);
+    await openFiles();
+    await openLibrary(); // compressed to 1100 bytes by the harness
+    expect(screen.getByTestId('composer-attachment-file-0')).toBeTruthy();
+    expect(screen.getByTestId('composer-attachment-thumb-1')).toBeTruthy();
+    expect(alertSpy).not.toHaveBeenCalledWith('Pentacle', 'Files in one message must total 20 MiB or less.');
   });
 
   test('a document then photos: one byte over is refused before staging, and nothing is staged', async () => {

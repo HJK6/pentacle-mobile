@@ -129,7 +129,7 @@ import {
   type ProcessedAsset,
 } from '../../../src/services/imageCapture';
 import {
-  FILE_TYPE_REFUSED, formatFileSize, isDocumentAsset, messageLimitRefusal, operatorDocumentsEpoch, operatorDocumentsOffered,
+  FILE_TYPE_REFUSED, formatFileSize, isDocumentAsset, MESSAGE_MAX_BYTES, messageBytes, messageLimitRefusal, operatorDocumentsEpoch, operatorDocumentsOffered,
   pendingDocumentAttachment, THREAD_DOCUMENT_REFUSED,
 } from '../../../src/services/documentAttachments';
 import { releaseStagedDocument } from '../../../src/services/stagedDocuments';
@@ -5856,7 +5856,9 @@ export function ComposerBar({
     try {
       let picked: (ProcessedAsset | null)[];
       if (source === 'files') {
-        const file = await pickImageFromFiles(documents);
+        // A document picker is told what the message has left, so it refuses before copying.
+        const file = documents === 'offered'
+          ? await pickImageFromFiles(documents, MESSAGE_MAX_BYTES - messageBytes(stagedAttachments)) : await pickImageFromFiles(documents);
         release = file?.release;
         picked = [file?.asset ?? null];
       } else picked = source === 'camera' ? [await captureImageFromCamera()] : await pickImagesFromLibrary(remaining);

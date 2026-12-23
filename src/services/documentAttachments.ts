@@ -44,6 +44,8 @@ export const PHOTO_MAX_BYTES = 4 * 1024 * 1024;
 export const FILE_TYPE_REFUSED = 'This file type cannot be attached.';
 export const THREAD_DOCUMENT_REFUSED = 'Only images can be attached in a thread.';
 export const MESSAGE_TOO_LARGE = 'Files in one message must total 20 MiB or less.';
+/** A picked document the app could not keep a copy of. */
+export const FILE_STORAGE_REFUSED = 'Could not keep this file. Free storage and retry.';
 export const EMPTY_FILE_REFUSED = 'Empty files cannot be attached.';
 /** The row's failure when the connection does not offer documents or nothing durable holds them. */
 export const DOCUMENTS_UNAVAILABLE = 'operator_documents_unavailable';

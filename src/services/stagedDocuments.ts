@@ -23,11 +23,15 @@ export async function keepDocument(uri: string, fileName: string, mimeType: stri
   const extension = name.slice(name.lastIndexOf('.') + 1).toLowerCase().replace(/[^0-9a-z]/g, '');
   await FileSystem.makeDirectoryAsync(folder, { intermediates: true });
   const target = `${folder}${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10) || '0'}.${extension}`;
-  await FileSystem.copyAsync({ from: uri, to: target });
-  const copied = await FileSystem.getInfoAsync(target);
-  if (!copied.exists || copied.isDirectory || copied.size !== size) {
-    if (copied.exists && !copied.isDirectory) await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => undefined);
-    throw new Error('Picked file is not readable');
+  try {
+    await FileSystem.copyAsync({ from: uri, to: target });
+    const copied = await FileSystem.getInfoAsync(target);
+    if (!copied.exists || copied.isDirectory || copied.size !== size) throw new Error('Picked file is not readable');
+  } catch (error) {
+    // The target is this call's own new name: whatever a failed copy left there is removed, never a folder.
+    const left = await FileSystem.getInfoAsync(target).catch(() => undefined);
+    if (!left?.isDirectory) await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => undefined);
+    throw error;
   }
   return { uri: target, fileName: name, mimeType, width: null, height: null, bytes: size, document: true };
 }
