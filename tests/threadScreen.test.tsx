@@ -1,4 +1,4 @@
-jest.mock('../src/components/threads/ThreadOpeningComposer', () => ({ ThreadOpeningComposer: () => null }));
+jest.mock('../src/components/chat/Opening', () => ({ ChatOpening: () => null }));
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import type { ThreadOverview } from '../src/services/threadLedger';

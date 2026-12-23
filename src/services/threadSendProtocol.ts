@@ -1,6 +1,7 @@
 import { acceptsThreadMedia, threadMedia, type ThreadMedia, matchesRecordTarget, hasThreadAppendTarget, threadRecordAppend, type ThreadShow } from 'pentacle-chat-core';
 import type { ThreadOutboxIntent } from './outboxStore';
-import type { useStagedAttachments } from './composerAttachments';
+export type PhotoClaim = { requestId: string; onPersisted: () => void };
+export type RecordSend = (text: string, onConsumed?: () => void, media?: ThreadMedia, claim?: PhotoClaim) => void | Promise<void>;
 
 const recordRefusals = ['thread_transition_invalid', 'thread_public_append_unauthorized', 'thread_revision_conflict', 'thread_evolution_disabled',
   'thread_direct_unauthorized', 'thread_public_append_audience_unavailable', 'thread_append_v2_disabled',
@@ -24,7 +25,7 @@ export function supportsThreadMedia(row: unknown) {
 
 export type ThreadMediaDraft = {
   target?: string | ThreadOutboxIntent['closedDecision'];
-  staging: ReturnType<typeof useStagedAttachments>;
+  stagingKey?: string;
   revision?: string | number;
   currentRevision: () => string | number | undefined;
   enabled: boolean;

@@ -1,14 +1,11 @@
 import React from 'react';
 import { Alert, StyleSheet, Text, View } from 'react-native';
-import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { TOP_INSET, Tokens } from '../../../constants/Colors';
 import { themedStyles } from '../../../constants/themes';
 import { voiceRecorder } from '../../services/voiceRecordingEngine';
 import { voiceDelivery } from '../../services/voiceDelivery';
 import { voiceTakeStore } from '../../services/voiceTakeStore';
-import { performChatOpenNavigation } from '../../services/chatOpenNavigation';
-import { openExistingThread } from '../../services/threadNavigation';
 import { useVoiceOverlayHost, useVoicePresentation, useVoicePresentationState } from '../../services/voicePresentation';
 import { VoiceControlButton } from './VoiceTakeControls';
 import GlobalVoiceBar from './GlobalVoiceBar';
@@ -25,23 +22,18 @@ export default function VoiceRecordingOverlay({ visible = true, priority = 0, on
 function ActiveOverlay({ onReturn, hostName }: { onReturn?: () => void; hostName: string }) {
   const value = useVoicePresentation();
   const { capture, recording, delivery } = value;
-  const router = useRouter(); const insets = useSafeAreaInsets();
+  const insets = useSafeAreaInsets();
   const takes = value.takes.filter(take => take.recordingId !== recording?.recordingId);
   const hiddenIds = new Set(delivery.takes.filter(take => !voiceRecorder.isOwnedByCurrentScope(take.recordingId)).map(take => take.recordingId));
   if (capture && !recording) hiddenIds.add(capture.recordingId);
   const heldCount = Math.max(delivery.heldCount, hiddenIds.size);
   const count = takes.length + (recording ? 1 : 0);
-  const open = (streamId: string, threadId?: string) => {
-    onReturn?.();
-    if (threadId) openExistingThread(threadId, router.push);
-    else performChatOpenNavigation(streamId, router as unknown as Parameters<typeof performChatOpenNavigation>[1]);
-  };
   const removeHeld = () => Alert.alert('Discard held recordings?', 'This deletes the local recordings held for another signed-in account or server.', [
     { text: 'Keep', style: 'cancel' }, { text: 'Discard', style: 'destructive', onPress: () => { void (async () => { if (capture && !recording) await voiceRecorder.discard(); await voiceDelivery.discardHeld(); })().catch(() => Alert.alert('Pentacle', 'Could not discard held recordings.')); } },
   ]);
   if (!count && !heldCount && !delivery.recoveryFailures.length && !delivery.storageError && !value.receipt) return null;
   return <View pointerEvents="box-none" style={StyleSheet.absoluteFill} testID="voice-recording-overlay" accessibilityLabel={`Recording controls, ${hostName}`}>
-    {!value.anchored ? <GlobalVoiceBar onReturn={open} /> : null}
+    {!value.anchored ? <GlobalVoiceBar onReturn={onReturn} /> : null}
     <View pointerEvents="box-none" style={[styles.recovery, { top: value.surface?.top ?? Math.max(insets.top, TOP_INSET) + 72 }]}>
       {heldCount ? <View style={styles.notice}><Text style={styles.text}>{heldCount} held recording{heldCount === 1 ? '' : 's'}</Text><VoiceControlButton label="Discard held recordings" onPress={removeHeld}>Discard</VoiceControlButton></View> : null}
       {delivery.recoveryFailures.map(failure => <View style={styles.notice} key={failure.id}><Text style={styles.text}>Recording recovery failed</Text><VoiceControlButton label="Discard unrecoverable recording" onPress={() => { void voiceTakeStore.removeRecoveryFailure(failure.id).catch(() => Alert.alert('Pentacle', 'Could not discard the recording.')); }}>Discard</VoiceControlButton></View>)}

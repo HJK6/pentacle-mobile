@@ -651,13 +651,14 @@ test('a removed photo stays removed after leaving the chat', async () => {
   expect(screen.queryByTestId('composer-attachment-thumb-1')).toBeNull();
 });
 
-test('a pick that finishes after navigation stages into the chat it started in', async () => {
+test.each([false, true])('a pick returning after navigation stays with its original chat and account (account reset %s)', async reset => {
   let finishPick: (assets: ProcessedAsset[]) => void = () => {};
   imageCapture.pickImagesFromLibrary.mockImplementationOnce(() => new Promise<ProcessedAsset[]>((resolve) => { finishPick = resolve; }));
   const b = openStream(STREAM_B);
   await stagePhotosViaLibrary();
   b.unmount();
 
+  if (reset) resetStagedAttachments();
   const c = openStream(STREAM_C);
   await act(async () => {
     finishPick([libraryAsset(0)]);
@@ -667,7 +668,7 @@ test('a pick that finishes after navigation stages into the chat it started in',
   c.unmount();
 
   openStream(STREAM_B);
-  expect(screen.getByTestId('composer-attachment-thumb-0')).toBeTruthy();
+  expect(!!screen.queryByTestId('composer-attachment-thumb-0')).toBe(!reset);
 });
 
 test('a camera capture that finishes after navigation stages into the chat it started in', async () => {

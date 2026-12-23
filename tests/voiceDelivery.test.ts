@@ -163,6 +163,7 @@ function harness() {
       sequence: args.sequence,
       streamId: args.streamId,
       originGeneration: args.originGeneration,
+      ...(args.registration ? { registration: args.registration } : {}),
       optimisticId,
       requestId,
       createdAt: now,
@@ -207,7 +208,7 @@ function harness() {
     options: {
       images?: boolean;
       question?: boolean;
-      origin?: typeof ORIGIN;
+      origin?: VoiceTakeManifest['origin'];
       context_v1?: NonNullable<VoiceTakeManifest['context_v1']>;
       threadDestination?: VoiceTakeManifest['threadDestination'];
     } = {},
@@ -604,5 +605,70 @@ test('a malformed thread destination cannot become an assistant voice send', asy
   await expect(h.take({ threadDestination: { threadId: 'invalid-thread' } })).rejects.toThrow('invalid_manifest');
   expect(h.delivery.snapshot().takes).toHaveLength(0);
   expect(h.io.prepare).not.toHaveBeenCalled();
+  h.delivery.dispose();
+});
+
+const registration = { threadId: 'thr-' + 'a'.repeat(32), streamId: ORIGIN.streamId, generation: ORIGIN.generation };
+test.each([
+  ['chat_agent_changed', 'The thread’s agent changed.'],
+  ['chat_agent_unknown', 'Couldn’t verify the thread’s agent. Your draft is saved.'],
+])('registered voice refuses server-owned dispatch, retains %s on restart and retries the same request', async (code, message) => {
+  const h = harness();
+  h.io.serverOwned = () => true;
+  await h.ready();
+  const take = await h.take({ origin: { ...ORIGIN, registration } });
+  (h.io.dispatch as jest.Mock).mockRejectedValueOnce(Object.assign(new Error(message), { code }));
+  await h.delivery.send(take.recordingId);
+  const retained = h.delivery.snapshot().takes[0];
+  expect(retained).toMatchObject({ status: 'failed', error: message, manifest: {version: 2, dispatchIntent: {registration}} });
+  expect(retained.manifest.serverMandate).toBeUndefined();
+  expect(retained.manifest.dispatchIntent?.payload).not.toHaveProperty('registration');
+  await h.restart();
+  expect(h.delivery.snapshot().takes[0]).toMatchObject({ status: 'failed', error: message });
+  expect(h.io.query).not.toHaveBeenCalled();
+  await h.delivery.retry(take.recordingId);
+  expect((h.io.dispatch as jest.Mock).mock.calls.map(([intent]) => intent)).toEqual([retained.manifest.dispatchIntent, retained.manifest.dispatchIntent]);
+  expect(h.io.transcribe).toHaveBeenCalledTimes(1);
+  expect(h.delivery.snapshot().takes).toHaveLength(0);
+  h.delivery.dispose();
+});
+
+test('an opening voice stays out of assistant and hands off only after durable admission', async () => {
+  const h = harness();
+  h.io.serverOwned = () => true;
+  await h.ready();
+  const opening = {linkedFrom: registration.threadId};
+  const take = await h.take({ origin: { ...ORIGIN, opening } });
+  const barrier = deferred<void>();
+  h.io.openThread = jest.fn(async (saved, text, guard, release) => {
+    expect(saved.origin.opening).toEqual(opening);
+    expect(text).toBe('spoken detail');
+    await barrier.promise;
+    guard();
+    await release();
+  });
+  const sending = h.delivery.send(take.recordingId);
+  await flush();
+  expect(h.delivery.snapshot().takes[0]).toMatchObject({ streamId: 'thread-opening-v2', draft: {opening}, manifest: {version: 2} });
+  expect(h.io.openThread).toHaveBeenCalledTimes(1);
+  expect(h.io.prepare).not.toHaveBeenCalled();
+  barrier.resolve();
+  await sending;
+  expect(h.io.dispatch).not.toHaveBeenCalled();
+  expect(h.delivery.snapshot().takes).toHaveLength(0);
+  h.delivery.dispose();
+});
+
+test('no ambiguous take can be restored as ordinary voice', async () => {
+  const h = harness();
+  await h.ready();
+  await expect(h.take({ origin: { ...ORIGIN, registration: {...registration, generation:'successor'} } })).rejects.toThrow('invalid_manifest');
+  await expect(h.take({ origin: { ...ORIGIN, registration, opening: {} } })).rejects.toThrow('invalid_manifest');
+  const take = await h.take({ origin: { ...ORIGIN, registration } });
+  const path = h.store.ownedUri(take,'manifest.json');
+  h.files.set(path, JSON.stringify({...take, origin: ORIGIN}));
+  await h.restart();
+  expect(h.store.snapshot().recoveryFailures).toHaveLength(1);
+  expect(h.io.dispatch).not.toHaveBeenCalled();
   h.delivery.dispose();
 });

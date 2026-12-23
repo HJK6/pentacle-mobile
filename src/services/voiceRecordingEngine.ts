@@ -176,10 +176,10 @@ export const voiceRecorder = new VoiceRecorder(new NativeCaptureEngine(state => 
     if (!context.credentialId || context.authNeeded) throw new VoiceStorageError('auth_needed');
     if (!origin?.session_generation || voiceOriginStatus(streamId, origin.session_generation) !== 'available') throw new VoiceStorageError('origin_unverifiable');
     if (draft?.originGeneration && draft.originGeneration !== origin.session_generation) throw new VoiceStorageError('origin_unverifiable');
-    const captured: RecordingDraft = { originGeneration: origin.session_generation, originLabel: draft?.originLabel || origin.title || 'Chat',
-      textPrefix: draft?.textPrefix ?? '', images: draft?.images.slice() ?? [], operationKind: draft?.operationKind ?? 'voice_chat', questionBinding: draft?.questionBinding, threadDestination: draft?.threadDestination };
+    const captured: RecordingDraft = { ...draft, originGeneration: origin.session_generation, originLabel: draft?.originLabel || origin.title || 'Chat',
+      textPrefix: draft?.textPrefix ?? '', images: draft?.images.slice() ?? [], operationKind: draft?.operationKind ?? 'voice_chat' };
     const take = await voiceTakeStore.create({ scope: { serverIdentity: context.serverIdentity, credentialId: context.credentialId },
-      origin: { streamId, generation: origin.session_generation, label: captured.originLabel }, draft: captured, operationKind: captured.operationKind, questionBinding: captured.questionBinding, threadDestination: captured.threadDestination });
+      origin: { streamId, generation: origin.session_generation, label: captured.originLabel, opening: draft?.opening, registration: draft?.registration }, draft: captured, operationKind: captured.operationKind, questionBinding: captured.questionBinding, threadDestination: captured.threadDestination });
     return { recordingId: take.recordingId, draft: { ...captured, images: voiceTakeStore.images(take) } };
   },
   checkpoint: async (snapshot, nativeUri, questionBinding) => {

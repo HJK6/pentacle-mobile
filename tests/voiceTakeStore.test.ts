@@ -95,12 +95,18 @@ function fixture() {
 beforeEach(() => {
   counter = 0;
 });
-test.each([false, true])('retained recording manifest uses the destination-specific format from capture through restore (thread %s)', async thread => {
+const threadId = 'thr-' + 'a'.repeat(32);
+const registration = { threadId, streamId: origin.streamId, generation: origin.generation };
+test.each([
+  { kind: 'ordinary', version: 1, target: {} },
+  { kind: 'saved', version: 2, target: {} },
+  { kind: 'registered', version: 2, target: {registration} },
+  { kind: 'opening', version: 2, target: {opening: {linkedFrom: threadId}} },
+])('retained $kind recording keeps the destination-specific format from capture through restore', async ({kind, version:expectedVersion, target}) => {
   const { store, io, files, finish } = fixture();
   await store.setScope(scope);
-  const threadDestination = thread ? { threadId: 'thr-' + 'a'.repeat(32) } : undefined;
-  const expectedVersion = thread ? 2 : 1;
-  const take = await store.create({ scope, origin, threadDestination });
+  const threadDestination = kind === 'saved' ? {threadId} : undefined;
+  const take = await store.create({ scope, origin: {...origin, ...target}, threadDestination });
   const manifest = `${io.root}${take.scopeHash}/${take.recordingId}/manifest.json`;
   expect(JSON.parse(files.get(manifest)!)).toMatchObject({ version: expectedVersion, recordingId: take.recordingId });
   expect(take.threadDestination).toEqual(threadDestination);
@@ -115,7 +121,15 @@ test.each([false, true])('retained recording manifest uses the destination-speci
   const recovered = reopened.get(take.recordingId)!;
   expect(recovered).toMatchObject({ version: expectedVersion, audio: finalized.audio, delivery: { phase: 'queued' } });
   expect(recovered.threadDestination).toEqual(threadDestination);
+  expect(recovered.origin).toEqual({...origin, ...target});
   expect(files.get(reopened.audioUri(recovered))).toBe('audio-bytes');
+});
+
+test.each([{registration}, {opening: {}}])('rejects mixed thread and contextual targets %o', async context => {
+  const {store} = fixture();
+  await store.setScope(scope);
+  await expect(store.create({scope, origin:{...origin, ...context}, threadDestination:{threadId}})).rejects.toThrow('invalid_manifest');
+  expect(store.snapshot().takes).toEqual([]);
 });
 
 test.each([{thread: true, version: 1}, {thread: false, version: 2}, {thread: true, version: 3}])('rejects incompatible destination/version pair without removing audio (%o)', async ({thread, version}) => {

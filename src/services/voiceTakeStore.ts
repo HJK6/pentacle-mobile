@@ -15,13 +15,15 @@ import {
 } from '../components/questions/voice/voiceAnswersBinding';
 import {
   validateVoiceDispatchIntent,
-  type VoiceDispatchIntent,
+  type VoiceDispatchIntent, type ChatRegistration,
   type TranscribeBlobResult,
 } from './pentacleStream';
 import { inspectVoiceAudio } from './voiceUpload';
 import { finalizeVoiceContext, validVoiceContext, type VoiceContextV1 } from './voiceContext';
 
 export const VOICE_TAKE_VERSION = 1;
+export const OPENING_VOICE_ID = 'thread-opening-v2';
+export type VoiceContextDestination = { registration?: ChatRegistration; opening?: { linkedFrom?: string } };
 export const VOICE_MAX_TAKES = 10;
 export const VOICE_MAX_OWNED_BYTES = 128 * 1024 * 1024;
 export const VOICE_MAX_AUDIO_BYTES = 16 * 1024 * 1024;
@@ -82,7 +84,7 @@ function validThreadVoiceDestination(value: unknown): value is ThreadVoiceDestin
     && (target.closedDecision === undefined || validDecision(target.closedDecision, target.threadId));
 }
 export type VoiceTakeManifest = {
-  // Thread takes use V2 so older V1-only readers cannot replay them as chat sends.
+  // V1 readers must never replay a contextual take to the underlying stream.
   version: 1 | 2;
   scopeHash: string;
   recordingId: string;
@@ -90,7 +92,7 @@ export type VoiceTakeManifest = {
   sendRequestedAt: number | null;
   epoch: number;
   storage: VoiceStorageState;
-  origin: { streamId: string; generation: string; label: string };
+  origin: { streamId: string; generation: string; label: string } & VoiceContextDestination;
   threadDestination?: ThreadVoiceDestination;
   draft: {
     textPrefix: string;
@@ -180,6 +182,9 @@ function leaf(value: string): string {
 function terminal(take: VoiceTakeManifest): boolean {
   return take.storage === 'landed' || take.storage === 'discarded';
 }
+function manifestVersion({ origin, threadDestination }: Pick<VoiceTakeManifest, 'origin' | 'threadDestination'>) {
+  return threadDestination || origin?.registration || origin?.opening ? 2 : VOICE_TAKE_VERSION;
+}
 function validManifest(
   value: unknown,
   scopeHash: string,
@@ -189,7 +194,7 @@ function validManifest(
   const t = value as VoiceTakeManifest;
   try {
     if (
-      t.version !== (t.threadDestination === undefined ? 1 : 2) ||
+      t.version !== manifestVersion(t) ||
       t.scopeHash !== scopeHash ||
       t.recordingId !== recordingId ||
       !UUID.test(t.recordingId) ||
@@ -286,9 +291,17 @@ function validManifest(
     )
       return false;
     if (t.storage === 'finalized' && !t.audio) return false;
-    if (t.threadDestination !== undefined && (!validThreadVoiceDestination(t.threadDestination)
-      || t.operation.operation_kind !== 'voice_chat' || t.dispatchIntent || t.serverMandate
-      || t.draft.textPrefix || t.draft.images.length || t.questionBinding || t.frozenAnswers?.length)) return false;
+    const { registration, opening } = t.origin;
+    if (t.version === 2 && (t.operation.operation_kind !== 'voice_chat' || t.serverMandate || t.upload?.serverSend)) return false;
+    if (t.threadDestination !== undefined && (opening || registration || !validThreadVoiceDestination(t.threadDestination))) return false;
+    if (registration !== undefined && (!registration || registration.streamId !== t.origin.streamId
+      || registration.generation !== t.origin.generation || typeof registration.threadId !== 'string' || !/^thr-[0-9a-f]{32}$/.test(registration.threadId))) return false;
+    if (t.dispatchIntent && JSON.stringify(t.dispatchIntent.registration) !== JSON.stringify(registration)) return false;
+    if (opening !== undefined && (!opening || typeof opening !== 'object' || Array.isArray(opening)
+      || Object.keys(opening).some(key => key !== 'linkedFrom') || registration
+      || (opening.linkedFrom !== undefined && (typeof opening.linkedFrom !== 'string' || !/^thr-[0-9a-f]{32}$/.test(opening.linkedFrom))))) return false;
+    if ((opening || t.threadDestination) && (t.dispatchIntent || t.draft.textPrefix || t.draft.images.length
+      || t.questionBinding || t.frozenAnswers?.length)) return false;
     if (t.serverMandate && (!validateVoiceDispatchIntent(t.serverMandate.intent)
       || t.serverMandate.intent.recordingId !== recordingId
       || t.serverMandate.intent.streamId !== t.origin.streamId
@@ -569,7 +582,7 @@ export class VoiceTakeStore {
                 error: 'origin_unverifiable',
               },
             });
-          } else if (t.dispatchIntent && t.delivery.phase !== 'not_landed') {
+          } else if (t.dispatchIntent && t.delivery.phase !== 'not_landed' && !(t.origin.registration && t.delivery.phase === 'failed')) {
             await this.commit({
               ...t,
               delivery: { ...t.delivery, phase: 'checking', retryAt: null },
@@ -690,7 +703,7 @@ export class VoiceTakeStore {
           throw new VoiceStorageError('invalid_recording_id');
         const identity = getAppIdentity();
         const take: VoiceTakeManifest = {
-          version: input.threadDestination === undefined ? 1 : 2,
+          version: manifestVersion(input),
           scopeHash,
           recordingId: id,
           createdAt: this.io.now(),

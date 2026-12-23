@@ -193,7 +193,7 @@ describe.each(['claude', 'codex'] as const)('new-chat live render for %s', (prov
   test('the bound thread waits for its generation and renders the native Chat composer and reply', async () => {
     const socket = await seedSpawnedSession(provider);
     const row = {...session(provider), stream_id:'hostc:' + provider + ':thread', session_name:'thread'};
-    const binding = {stream_id: row.stream_id, generation: 'target'};
+    const binding = {threadId: 'fixture-thread', stream_id: row.stream_id, generation: 'target'};
     const snapshot = (generation: string, bootstrap_state: string) => act(async () => {
       socket.message({type:'snapshot', sessions:[{...row, session_generation:generation, bootstrap_state}], events:[]});
     });

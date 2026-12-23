@@ -40,7 +40,7 @@ jest.mock('../src/services/voiceRecordingEngine', () => ({
   subscribeVoiceLifecycle: (fn: any) => { mockLifecycleListeners.add(fn); return () => mockLifecycleListeners.delete(fn); },
   sendVoiceTake: (id: string) => mockSend(id), discardVoiceTake: (id: string, options?: any) => options ? mockDiscard(id, options) : mockDiscard(id),
 }));
-jest.mock('../src/services/voiceTakeStore', () => ({ voiceTakeStore: { get: () => ({ recordingId: 'take-1' }) } }));
+jest.mock('../src/services/voiceTakeStore', () => ({ OPENING_VOICE_ID: 'thread-opening-v2', voiceTakeStore: { get: () => ({ recordingId: 'take-1' }) } }));
 jest.mock('../src/services/voiceDelivery', () => ({
   voiceDelivery: { snapshot: () => mockDelivery, subscribeLanded: (fn: any) => { mockLandedListeners.add(fn); return () => mockLandedListeners.delete(fn); } },
   useVoiceDelivery: () => require('react').useSyncExternalStore((fn: any) => { mockDeliveryListeners.add(fn); return () => mockDeliveryListeners.delete(fn); }, () => mockDelivery),
@@ -625,4 +625,13 @@ test('the header mic draws with the Cosmic palette inside a host that pins it, i
     expect(face(render(<PinnedTheme theme={cosmic}><HeaderVoiceMic /></PinnedTheme>)))
       .toMatchObject({ borderColor: `${cosmic.palette.green}55`, backgroundColor: `${cosmic.palette.green}14` });
   } finally { setActiveTheme('cosmic'); }
+});
+
+test.each([false,true])('opening progress returns to the thread list from anchored=%s', anchored => {
+  mockDelivery = { ...mockDelivery, takes: [{ ...take('transcribing'), streamId:'thread-opening-v2' }] };
+  const close = jest.fn();
+  const view = render(<><VoiceRecordingOverlay onReturn={close} /><Page chat={anchored} entityId="other" /></>);
+  fireEvent.press(view.getByLabelText('View voice message'));
+  expect(mockRouter.push).toHaveBeenCalledWith('/(tabs)/threads');
+  expect(close).toHaveBeenCalledTimes(anchored ? 0 : 1);
 });

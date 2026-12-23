@@ -25,6 +25,7 @@ type Base = {
 };
 export type OutboxText = Base & {
   kind: 'text';
+  registration?: import('./pentacleStream').ChatRegistration;
   streamId: string;
   originGeneration?: string | null;
   frame: Record<string, unknown>;
@@ -237,7 +238,9 @@ export class OutboxStore {
     const dir = this.directory(e),
       value = clone(e);
     await this.io.mkdir(dir);
-    const json = JSON.stringify(value);
+    // Older readers skip these units rather than dispatching them without a registration check.
+    const json = JSON.stringify('registration' in value && value.registration
+      ? { ...value, kind: 'registered_' + value.kind } : value);
     await this.io.write(dir + 'manifest.tmp.json', json);
     if (Platform.OS === 'ios') {
       await this.io.write(dir + 'manifest.json', json);
@@ -271,7 +274,15 @@ export class OutboxStore {
       for (const id of await this.io.list(this.io.root + scopeHash + '/')) {
         try {
           const dir = this.directory({ scopeHash, id });
-          const e = JSON.parse(await this.io.read(dir + 'manifest.json')) as OutboxEntry;
+          const raw = JSON.parse(await this.io.read(dir + 'manifest.json'));
+          if (raw.kind === 'registered_text' || raw.kind === 'registered_photo') {
+            const r = raw.registration;
+            if (!r || ![r.threadId, r.streamId, r.generation].every(v => typeof v === 'string' && v.trim())
+              || r.streamId !== raw.streamId || r.generation !== raw.originGeneration || raw.frame?.type !== 'send'
+              || !raw.frame.optimistic_id || raw.committed) continue;
+            raw.kind = raw.kind.slice('registered_'.length);
+          } else if ('registration' in raw) continue;
+          const e = raw as OutboxEntry;
           if (
             e.id !== id ||
             e.scopeHash !== scopeHash ||

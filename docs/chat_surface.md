@@ -96,13 +96,27 @@ The composer stays editable while work is in progress. The Send action follows
 the turn-phase and connection gates. The attachment menu collapses when the
 user types, focuses the field, taps Send, or chooses an attachment.
 
+Chat shares the input, photo staging, recording and progress controls across
+sessions, existing threads and thread openings. A send claims a draft revision
+and a photo selection. Admission releases the input for the next message.
+A later edit survives even if the user retypes the same words. A retained
+recording owns its status and recovery controls until acknowledgement.
+
+Registered chat checks the original thread, stream and session generation
+again before dispatch, including retry and reconnect. When that check fails,
+keep the original draft or pending send for recovery. Never route it to a
+replacement agent. Saved thread messages keep their original protocol and
+destination. Closed history requires an advertised choice at the current
+revision. Checking delivery status is read-only.
+
 ### Photo attachments
 
 The composer accepts text, one to five synthetic or user-selected photos, or a
 photo-only message. Items are staged FIFO, removable, and bounded by
 `MAX_CHAT_ATTACHMENTS`. Before upload, the client validates type/size and may
-transcode HEIC to JPEG. A batch send is all-or-nothing: if upload or send
-fails, text and staged photos are restored.
+transcode HEIC to JPEG. A failed upload leaves the selection with its
+original draft or retained send. In a saved thread the preview, locally
+admitted send and delayed saved row share the same request identity.
 
 Wire attachments contain a blob key, MIME type, and optional dimensions/size
 and hash. Local `file://` preview URIs are display-only and never go over the
