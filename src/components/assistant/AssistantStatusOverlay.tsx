@@ -19,8 +19,8 @@ import {
 import { performChatOpenNavigation } from '../../services/chatOpenNavigation';
 
 
-// One Status demand reads at most this many older pages: three pages of 300 leave the user's own chat paging room
-// within the service's six older reads a minute, and the colour work's three.
+// One Status demand reads at most this many older pages of 300: a sparse log stops there instead of walking the
+// whole history, and the next demand reads that many more.
 const STATUS_OLDER_PAGES = 3;
 
 // Preserve the Updates history wiring while composing the locked surface in a modal.

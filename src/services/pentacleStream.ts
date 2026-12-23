@@ -6288,7 +6288,8 @@ const ORIGIN_REFRESH = 'assistant-origins';
 const ORIGIN_PAGE_LIMIT = 500;
 // The service answers a phone's older reads (before_daemon_seq) for one stream and connection with no rows past
 // six in a minute, three of them for origin reads. The phone keeps its own count, with a margin for the
-// service's clock, so origin work never takes the room of the user's own paging.
+// service's clock: origin work waits for room, and the count reads an empty answer to the user's own paging,
+// which is always sent, as a pause rather than the start of history.
 const OLDER_READS_PER_MINUTE = 6;
 const ORIGIN_OLDER_READS_PER_MINUTE = 3;
 const OLDER_READ_WINDOW_MS = 65_000;
@@ -6802,8 +6803,6 @@ export async function requestStreamEvents(
     return Promise.reject(new Error('harness forced request_stream_events failure'));
   }
   const payload = buildStreamEventsRequestPayload(trimmed, limit, purpose);
-  // At the service's limit an older page would come back empty: it waits for the minute and paging stays open.
-  if (typeof payload.before_daemon_seq === 'number' && recentOlderReads(trimmed).length >= OLDER_READS_PER_MINUTE) return [];
   const inFlightKey = streamEventsInFlightKey(trimmed, purpose);
   const promise = sendCommand<PentacleEvent[]>(payload, 'request_stream_events', {
     onDispatched: (requestId, generation) => {

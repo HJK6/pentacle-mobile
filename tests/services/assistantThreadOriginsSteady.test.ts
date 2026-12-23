@@ -453,7 +453,7 @@ test('an origin answer marked history_limited is retried later, never taken as p
   expect(labels()).toEqual([forThread(b)]);
 });
 
-test.each([true, false])('an empty limited page (field %s) does not end paging; the next page waits for the minute', async field => {
+test.each([true, false])('an empty limited page (field %s) is a pause: it is sent, ends nothing, and a pull after the minute gets rows', async field => {
   admitted = []; served.clear();
   await fetchPage([user(5000)]);
   for (let n = 0; n < 6; n++) {
@@ -464,14 +464,28 @@ test.each([true, false])('an empty limited page (field %s) does not end paging; 
   }
   const sent = reads().length;
   const seventh = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
-  if (reads().length > sent) serviceReply(latest(), [], field);
-  await seventh;
+  expect(reads()).toHaveLength(sent + 1);
+  serviceReply(latest(), [], field);
+  expect(await seventh).toEqual([]);
   expect(older()).toBe(true);
   await wait(70);
   const eighth = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
   const top = latest().before_daemon_seq;
   serviceReply(latest(), Array.from({length:100}, (_, i) => user(top - 100 + i)), field);
   expect(await eighth).toHaveLength(100);
+});
+
+test('seven quick pages against a service without a limit all arrive without a wait', async () => {
+  await fetchPage([user(5000)]);
+  for (let n = 0; n < 7; n++) {
+    const sent = reads().length;
+    const page = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+    expect(reads()).toHaveLength(sent + 1);
+    const top = latest().before_daemon_seq;
+    reply(latest(), Array.from({length:100}, (_, i) => user(top - 100 + i)));
+    expect(await page).toHaveLength(100);
+  }
+  expect(older()).toBe(true);
 });
 
 test('a short page within the count is the real beginning of history and ends paging', async () => {
