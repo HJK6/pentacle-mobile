@@ -168,6 +168,8 @@ The default static dashboard registry is empty and shows **No dashboards yet**.
 On iPhone the tab instead always lists **Design** first, then every catalog
 board that opens inside Pentacle: a visible `hosted-view` at a canonical
 address, or a visible `web-adapter` with no host actions, in catalog order.
+Adapter dashboards appear only while the server reports that it serves their
+embed page (`dashboardEmbed: true` in the live hosted-dashboard policy).
 Other boards are hidden on iPhone. See [Design and catalog dashboards on iOS](docs/dashboard-gallery.md).
 To opt in, copy `pentacle.config.example.ts` to the gitignored
 `pentacle.config.local.ts` and set the optional `dashboardCatalogSpecId` to your

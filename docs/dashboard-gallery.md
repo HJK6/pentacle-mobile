@@ -185,6 +185,20 @@ it is admitted by the catalog and opened only at its exact address.
 Reports, built-ins, adapters with host actions, hidden boards and
 non-canonical addresses stay off the iPhone list.
 
+While a live policy is present, the list, the chat card and the viewer use one
+admission (`offeredInApp` in `catalogDashboard.ts`): a board is offered only
+when the address the viewer would build passes that policy. A hosted view the
+policy refuses, or an adapter while the policy's Pentacle origin is unusable,
+is not offered, and its chat link stays an ordinary message. With no policy
+(offline), hosted views stay listed and are checked when they open. No catalog
+entry opens on Pentacle's own origin: the `/designs/` address the shared
+validator keeps is for the legacy gallery entry alone.
+
+The policy is a live value (`subscribeHostedDashboardPolicy` in
+`pentacleStream.ts`): it arrives with each hello and is lost with the
+connection. The list, the Snow Report glance, chat and thread link rows and
+the viewer redraw when it changes, with no refresh.
+
 The route carries the catalog ID and, for an adapter, up to three target
 segments joined by `/` in the `target` param (`catalogDashboardHref(id, path)`).
 An address is never a route input. The viewer reads the catalog, or its valid
@@ -192,6 +206,11 @@ cached copy when the read fails, and the live hosted-dashboard policy, then
 builds the one address. A hosted view's address must also pass the live
 policy: inside the configured tailnet and not Pentacle's own host. A hosted
 view takes no target. A changed catalog address is followed on the next open.
+When the policy changes while a page is open and no longer builds the same
+address, the page is unmounted and the screen resolves again: a lost policy
+shows the matching state, and the page returns on reconnect or Try again. A
+policy change that builds the same address keeps the page. A catalog change
+while a page is open is seen on the next resolve.
 
 ### Navigation rule
 
@@ -199,7 +218,7 @@ The web view may load only the address the screen built, compared as raw text
 and still built the same under the live policy. Every other main-frame load or
 redirect, every popup and every child frame is refused. Tapped links are
 discarded in place; any other refused load fails visibly. The system browser
-never opens. No dashboard has an exception. The web view is incognito, shares
+never opens, and a long press does not preview a link. No dashboard has an exception. The web view is incognito, shares
 no cookies, has no message bridge and receives no credential or header; the
 host recognises the phone by its Tailscale identity.
 
@@ -211,7 +230,9 @@ page:
 
 - **Dashboard unavailable**, with no retry: the catalog was read, or none is
   configured, and the ID is absent, hidden or a board that cannot open in the
-  app, or the route target is malformed or given to a hosted view.
+  app, or the route target is malformed or given to a hosted view. An adapter
+  is also unavailable while the live policy does not admit its embed page,
+  including when there is no policy.
 - **Dashboard did not load** with **Try again**: the catalog or the policy
   cannot be read and there is no cached catalog. Try again reads both again.
 - **<Name> did not load** with **Try again**: the live policy refuses the
