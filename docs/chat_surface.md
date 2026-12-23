@@ -14,8 +14,9 @@ after confirmation also retires the placeholder. An earlier page can retire
 it only by exact identity. Timestamps order timed rows but never prove delivery.
 The jump button counts new replies above the saved cursor. Empty events and
 the generic Activity label stay out of the conversation. The Event log still
-uses the full source. Session unread counts include messages sent elsewhere,
-even when a burst of replies displaces the anchor. An open photo gallery
+uses the full source. Session unread counts include messages sent elsewhere
+and start above the newest read row still loaded. A confirmed copy of a read
+input stays read. With no read row left, only later rows count. An open photo gallery
 keeps its snapshot until the reader closes it, leaves or loses access.
 
 The operator's open question list supplies candidates independently of tags.

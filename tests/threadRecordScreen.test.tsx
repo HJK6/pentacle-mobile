@@ -4136,6 +4136,163 @@ describe('ordinary desk thread reading and sending', () => {
     });
   });
 
+  describe('new message count', () => {
+    let ledger: ThreadTimelineEntry[];
+    let delivered: ThreadTimelineEntry[][];
+    const sameKey = (row: ThreadTimelineEntry, key: unknown) => JSON.stringify(cursor(row)) === JSON.stringify(key);
+    // The service names the last row as the cursor. Only an empty page has none.
+    const served = (size = 50) => ({ after_key }: Record<string, any>) => {
+      const start = after_key ? ledger.findIndex(row => sameKey(row, after_key)) + 1 : 0;
+      if (after_key && !start) throw new Error('Unexpected ledger cursor');
+      const entries = ledger.slice(start, start + size);
+      delivered.push(entries);
+      return asPage(entries);
+    };
+    const jump = () => screen.getByTestId('new-messages-pill').props.accessibilityLabel;
+    const counted = (n: number) => 'Scroll to ' + n + ' new message' + (n === 1 ? '' : 's');
+    const texts = () => rows().map(row => row.text);
+    const arrivals = (count: number, first = 4) => Array.from({ length: count }, (_, i) => reply(first + count - 1 - i, 'Arrival ' + (first + count - 1 - i)));
+    const read = [reply(3, 'Read reply'), entry(2, 'Read input'), reply(1, 'First reply')];
+
+    beforeEach(() => {
+      ledger = read;
+      delivered = [];
+      timelineReply = served();
+    });
+
+    test('a whole thread keeps its read rows and counts more than one page of replies', async () => {
+      await openPlanner();
+      readEarlier();
+      const before = rows().map(row => row.id);
+      ledger = [...arrivals(52), ...read];
+      await tick(15_000);
+      expect(jump()).toBe(counted(52));
+      expect(rows()).toHaveLength(55);
+      expect(rows().slice(-3).map(row => row.id)).toEqual(before);
+
+      ledger = [...arrivals(52).filter(row => row.subject_id !== 'planner-20'), ...read];
+      await tick(15_000);
+      expect(jump()).toBe(counted(51));
+      ledger = [...arrivals(51, 5), ...read.slice(0, 2)];
+      await tick(15_000);
+      expect(jump()).toBe(counted(51));
+      ledger = read;
+      await tick(15_000);
+      expect(jump()).toBe('Scroll to latest messages');
+      expect(texts()).toEqual(read.map(row => row.text));
+
+      ledger = [...arrivals(52), ...read];
+      await tick(15_000);
+      expect(jump()).toBe(counted(52));
+      await act(async () => fireEvent.press(screen.getByTestId('new-messages-pill')));
+      expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+      readEarlier();
+      expect(jump()).toBe('Scroll to latest messages');
+    });
+
+    test('replies with one timestamp are counted across the page boundary', async () => {
+      await openPlanner();
+      readEarlier();
+      const tied = Array.from({ length: 52 }, (_, i) => ({ ...reply(3, 'Tied ' + i), subject_id: 'planner-' + (100 + i) }));
+      ledger = [...tied, ...read];
+      await tick(15_000);
+      expect(jump()).toBe(counted(52));
+      expect(texts().slice(-3)).toEqual(read.map(row => row.text));
+    });
+
+    test('a failed middle page keeps the old rows and count until every page arrives', async () => {
+      await openPlanner();
+      readEarlier();
+      ledger = [...arrivals(1), ...read];
+      await tick(15_000);
+      const before = rows();
+      expect(jump()).toBe(counted(1));
+
+      ledger = [...arrivals(120), ...read];
+      const page = served();
+      timelineReply = frame => delivered.length === 2 && frame.after_key
+        ? { type: history + '.error', error_code: 'internal_error' } as any : page(frame);
+      delivered = [];
+      await tick(15_000);
+      expect(delivered.map(entries => entries.length)).toEqual([50, 50]);
+      expect(rows()).toEqual(before);
+      expect(jump()).toBe(counted(1));
+      timelineReply = page;
+      await tick(15_000);
+      expect(jump()).toBe(counted(120));
+      expect(rows()).toHaveLength(123);
+    });
+
+    test('an earlier page that arrives during a refresh does not change the count', async () => {
+      ledger = [...read, reply(0, 'Older reply'), reply(-1, 'Oldest reply')];
+      const page = served(2);
+      timelineReply = page;
+      await openPlanner();
+      readEarlier();
+      timelineReply = () => undefined;
+      await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+      const earlier = historyFrames().at(-1)!;
+      ledger = [...arrivals(3), ...ledger];
+      await tick(15_000);
+      const head = historyFrames().at(-1)!;
+      expect(head.after_key).toBeUndefined();
+      await act(async () => socket.message({ ...page(earlier), request_id: earlier.request_id }));
+      expect(jump()).toBe('Scroll to latest messages');
+      timelineReply = page;
+      await act(async () => socket.message({ ...page(head), request_id: head.request_id }));
+      expect(jump()).toBe(counted(3));
+      expect(texts().slice(-4)).toEqual([...read.map(row => row.text), 'Older reply']);
+    });
+
+    test('the count starts again after Back and on another account', async () => {
+      await openPlanner();
+      readEarlier();
+      ledger = [...arrivals(52), ...read];
+      await tick(15_000);
+      expect(jump()).toBe(counted(52));
+      await back();
+      fireEvent.press(await screen.findByLabelText('Open ' + planner));
+      await waitFor(() => expect(screen.getByTestId('transcript-list')).toBeTruthy());
+      expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+      readEarlier();
+      expect(jump()).toBe('Scroll to latest messages');
+
+      ledger = [...arrivals(1, 56), ...ledger];
+      await tick(15_000);
+      expect(jump()).toBe(counted(1));
+      await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+      expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+      await act(async () => { welcome(); });
+      if (!screen.queryByTestId('transcript-list')) fireEvent.press(await screen.findByLabelText('Open ' + planner));
+      await waitFor(() => expect(screen.getByTestId('transcript-list')).toBeTruthy());
+      expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+      readEarlier();
+      expect(jump()).toBe('Scroll to latest messages');
+    });
+
+    test.each([1, 50])('a removed reply leaves the count when a %i-row poll crosses its old boundary', async size => {
+      const older = reply(2, 'Reply past the old tail');
+      const fresh = reply(4, 'Unread reply at the old tail');
+      const notices = Array.from({ length: size === 1 ? 2 : 50 }, (_, i) => threadEvent(60 - i, 'renamed', 'Notice ' + i));
+      timelineReply = served(size);
+      ledger = [reply(3, 'Read reply')];
+      await openPlanner();
+      readEarlier();
+      ledger = [fresh, older];
+      await tick(15_000);
+      ledger = [...notices, fresh, older];
+      await tick(15_000);
+      expect(jump()).toBe(counted(1));
+
+      ledger = [...notices, older];
+      delivered = [];
+      await tick(15_000);
+      expect(delivered.at(-1)).toEqual([older]);
+      expect(texts()).not.toContain(fresh.text);
+      expect(jump()).toBe('Scroll to latest messages');
+    });
+  });
+
   test('keeps the same-account reader across a real RPC timeout and revalidates before writing', async () => {
     await openPlanner();
     fireEvent.changeText(input(), 'Already submitted here');

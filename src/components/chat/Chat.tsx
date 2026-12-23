@@ -5056,6 +5056,11 @@ type ChatSurfaceProps = HistoryProps & {
   onLatest?: () => void;
 };
 
+// The rows loaded when the reader was last at the bottom. A confirmed copy can
+// carry a new row ID, so an input is also known by its request.
+type ReadRows = { ids: Set<string>; at: number };
+const rowIdentities = (row: ThreadRow) => [row.id, receiptKey(row) ?? row.id];
+
 function useChatHistory(streamId: string) {
   const [isDragging, setIsDragging] = useState(false);
   const scroll = useChatScroll();
@@ -5064,7 +5069,8 @@ function useChatHistory(streamId: string) {
   const [copiedTargetId, setCopiedTargetId] = useState<string | null>(null);
   const [viewerGallery, setViewerGallery] = useState<ImageGallery | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastSeenIdRef = useRef<string | ThreadTimelineKey | null>(null);
+  const lastSeenKeyRef = useRef<ThreadTimelineKey | null>(null);
+  const readRowsRef = useRef<ReadRows | null>(null);
   const hasInitializedLastSeenRef = useRef(false);
   const previousLengthRef = useRef(0);
   const timeZone = useChatTimeZone();
@@ -5079,7 +5085,8 @@ function useChatHistory(streamId: string) {
     setCopiedTargetId(null);
     setAtBottom(true);
     setUnreadCount(0);
-    lastSeenIdRef.current = null;
+    lastSeenKeyRef.current = null;
+    readRowsRef.current = null;
     hasInitializedLastSeenRef.current = false;
     previousLengthRef.current = 0;
   }, [streamId, scope, setAtBottom]);
@@ -5105,7 +5112,7 @@ function useChatHistory(streamId: string) {
   }, []);
 
   return { scroll, linkReturn, timeZone, viewerGallery, setViewerGallery, copyFromChat, copiedTargetId, isDragging, setIsDragging,
-    unreadCount, setUnreadCount, lastSeenIdRef, previousLengthRef, hasInitializedLastSeenRef };
+    unreadCount, setUnreadCount, lastSeenKeyRef, readRowsRef, previousLengthRef, hasInitializedLastSeenRef };
 }
 
 function ChatViewport({
@@ -5130,7 +5137,7 @@ function ChatViewport({
     </View>
   ) : null;
   const { scroll, timeZone, viewerGallery, setViewerGallery, copyFromChat, copiedTargetId, isDragging, setIsDragging,
-    unreadCount, setUnreadCount, lastSeenIdRef, previousLengthRef, hasInitializedLastSeenRef } = history;
+    unreadCount, setUnreadCount, lastSeenKeyRef, readRowsRef, previousLengthRef, hasInitializedLastSeenRef } = history;
   const { actions, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
     retryFromChat, discardFromChat, directChildForTranscript, openChild, onTranscriptViewableItemsChanged } = native ?? {};
   const { isAtBottom, isAtBottomRef, setAtBottom, transcriptRef } = scroll;
@@ -5234,14 +5241,18 @@ function ChatViewport({
     // cursor, so backfill and local confirmations never increase its count.
     if (!hasInitializedLastSeenRef.current || isAtBottomRef.current) {
       hasInitializedLastSeenRef.current = true;
-      lastSeenIdRef.current = newestEntry ? timelineEntryKey(newestEntry) : transcriptData[0]?.id ?? null;
+      lastSeenKeyRef.current = newestEntry ? timelineEntryKey(newestEntry) : null;
+      readRowsRef.current = !newestEntry && transcriptData.length
+        ? { ids: new Set(transcriptData.flatMap(rowIdentities)), at: Date.parse(transcriptData[0].timestamp ?? '') } : null;
       setUnreadCount(0);
       return schedulePlannedScroll();
     }
-    const boundary = lastSeenIdRef.current;
-    if (typeof boundary === 'string') {
-      const index = transcriptData.findIndex(row => row.id === boundary);
-      if (index !== 0) setUnreadCount(index < 0 ? transcriptData.length : index);
+    const boundary = lastSeenKeyRef.current, read = readRowsRef.current;
+    if (read) {
+      const index = transcriptData.findIndex(row => rowIdentities(row).some(id => read.ids.has(id)));
+      // Follow a read row through each replacement.
+      if (index >= 0) for (const row of transcriptData.slice(index)) for (const id of rowIdentities(row)) read.ids.add(id);
+      setUnreadCount(index >= 0 ? index : transcriptData.filter(row => Date.parse(row.timestamp ?? '') > read.at).length);
     } else if (!native) {
       setUnreadCount(transcriptData.filter(row => row.eventCase === 'assistant-message' &&
         (!boundary || row.ledgerKey && compareTimelineKeys(row.ledgerKey, boundary) < 0)).length);
