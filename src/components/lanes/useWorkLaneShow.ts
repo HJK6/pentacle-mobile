@@ -4,8 +4,13 @@ import { requestWorkLaneShow } from '../../services/pentacleStream';
 
 export type ReadWorkLaneShow = (laneId: string, options?: WorkLaneShowOptions) => Promise<WorkLaneShow>;
 const protocolError = () => new Error('Incomplete member list. Please retry.');
+/** The service refuses slices on a read that cannot carry them; the lane is read again once without them. */
+const SLICES_REFUSED = 'work_lane_slice_read_invalid';
 
-/** One epoch owns the entire sequential load, including its single source-churn restart. */
+/**
+ * One epoch owns the entire sequential load, including its single source-churn restart. Every first unfiltered page asks for
+ * the lane's slices; they replace what the load had and stay across its later pages.
+ */
 export function useWorkLaneShow(laneId: string, connected: boolean, enabled = true,
   readShow: ReadWorkLaneShow = requestWorkLaneShow, revision?: string, goalId?: string, loadMembers = true) {
   const epoch = useRef(0);
@@ -23,12 +28,23 @@ export function useWorkLaneShow(laneId: string, connected: boolean, enabled = tr
     try {
       let accumulation: WorkLaneShow | null = null;
       let after: string | undefined;
-      let restarted = false;
+      let restarted = false, slicesRefused = false;
+      let slices: WorkLaneShow['slices'];
       const cursors = new Set<string>();
       while (mine === epoch.current) {
-        const page = await readShow(laneId, { members_limit: 32,
-          ...(after ? { members_after: after } : {}), ...(goalId ? { goal_id: goalId } : {}) });
+        const asking = !after && !goalId && !slicesRefused;
+        let page: WorkLaneShow;
+        try {
+          page = await readShow(laneId, { members_limit: 32,
+            ...(after ? { members_after: after } : {}), ...(goalId ? { goal_id: goalId } : {}), ...(asking ? { with_slices: true } : {}) });
+        } catch (failure) {
+          if (mine !== epoch.current) return;
+          if (!asking || (failure as { errorCode?: string } | null)?.errorCode !== SLICES_REFUSED) throw failure;
+          slicesRefused = true;
+          continue;
+        }
         if (mine !== epoch.current) return;
+        if (!after) slices = page.slices;
         if (page.lane_id !== laneId) throw protocolError();
         // Overview publication summaries need only one response, never every historical member page.
         if (!loadMembers) { setData(page); setComplete(true); break; }
@@ -48,7 +64,8 @@ export function useWorkLaneShow(laneId: string, connected: boolean, enabled = tr
         if (accumulation && (!paged || page.members_total !== accumulation.members_total)) throw protocolError();
         const members: Map<string, WorkLaneMember> = new Map((accumulation?.members ?? []).map(member => [member.spec_id, member]));
         for (const member of page.members) if (!members.has(member.spec_id)) members.set(member.spec_id, member);
-        accumulation = { ...page, members: [...members.values()] };
+        const { slices: _pageSlices, ...rest } = page;
+        accumulation = { ...rest, members: [...members.values()], ...(slices ? { slices } : {}) };
         setData(accumulation);
         const next = page.members_next;
         if (!paged || next === null) {
