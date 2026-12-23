@@ -11,16 +11,22 @@ not yet run. It needs:
   simulator, and `idb` for the accessibility taps;
 - the build's harness actions `autoaccept_biometric` and `open_existing_chat`.
 
-The scenario places `Fixture plan.pdf` (made-up bytes) in On My iPhone, opens the
-synthetic chat, opens the plus menu, taps Files, picks the PDF in the system
-picker, checks the file chip and that the mic is off, types a caption, sends,
-and then requires the daemon's receipt of a document send (a managed upload
-with purpose and name, one send carrying that upload's id and no local path)
-and the named file row. No operator chat is used.
+The scenario creates this run's own made-up PDF in On My iPhone
+(`Fixture plan <run>-<token>.pdf`, never an existing file) and deletes that one
+file when it ends. It opens the synthetic chat, opens the plus menu, taps Files,
+walks Browse and On My iPhone in the system picker (reading the tree again after
+every tap) and picks the PDF, checks the file chip and that the mic is off,
+types a caption, sends, and then requires the daemon's receipt of a document
+send (a managed upload with purpose and name, one send carrying that upload's id
+and no local path) and the named file row. A fixture that cannot be placed, or a
+picker that opens but does not lead to the fixture, is SETUP_FAIL, apart from a
+product FAIL. No operator chat is used.
 """
 from __future__ import annotations
 
 import json
+import re
+import secrets
 import subprocess
 import time
 from pathlib import Path
@@ -33,13 +39,22 @@ from ..harness.asserts import Verdict
 SCENARIO_META = {"target_compat": {"simulator"}, "requires": []}
 
 name = "mock_document_files_send"
-FILE_NAME = "Fixture plan.pdf"
-FILE_LABEL = "Fixture plan"
 # Made-up PDF bytes; the phone and the mock decide the type by the extension.
 FILE_BYTES = b"%PDF-1.4\n% made-up plan for the document journey\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n"
 CAPTION = "Synthetic document caption"
 REPLIES = ["Synthetic reply to the document.", "Synthetic second reply."]
 LOCAL_STORAGE_GROUP = "group.com.apple.FileProvider.LocalStorage"
+RUN_UNSAFE = re.compile(r"[^A-Za-z0-9-]+")
+
+
+class PickerSetupError(RuntimeError):
+    """The system picker opened but did not lead to the fixture: simulator set-up, not the app."""
+
+
+def fixture_name(config: dict) -> str:
+    """This run's own file name: the run id and a fresh token, so no two runs share it."""
+    run = RUN_UNSAFE.sub("-", str(config.get("scenario_run_id") or config.get("RUN_ID") or "")).strip("-")[:24] or "run"
+    return f"Fixture plan {run}-{secrets.token_hex(4)}.pdf"
 
 
 def _loopback(url: str) -> bool:
@@ -102,11 +117,17 @@ def preflight(config: dict, repo_root=None) -> str | None:
     return None
 
 
-def place_fixture(config: dict) -> Path:
+def place_fixture(config: dict, file_name: str) -> Path:
+    """Create this run's file; an existing file of that name is never overwritten."""
     folder = _local_storage(config)
     folder.mkdir(parents=True, exist_ok=True)
-    target = folder / FILE_NAME
-    target.write_bytes(FILE_BYTES)
+    target = folder / file_name
+    with open(target, "xb") as handle:
+        try:
+            handle.write(FILE_BYTES)
+        except OSError:
+            target.unlink(missing_ok=True)
+            raise
     return target
 
 
@@ -134,25 +155,47 @@ def _observed(control, event: str, timeout: float = 30.0) -> dict | None:
     return None
 
 
-def _pick_in_files(ui, timeout: float = 30.0) -> None:
-    """Choose the fixture in the system picker. The picker is system UI, so this
-    reads and taps the accessibility tree directly, without the app foreground check."""
+PICKER_PLACES = ("On My iPhone", "Browse")
+PICKER_SIGNS = PICKER_PLACES + ("Recents", "Shared")
+PICKER_TAPS_PER_PLACE = 3
+
+
+def _element(elements: list[dict], labels) -> dict | None:
+    return next((e for e in elements if e.get("AXLabel") in labels and isinstance(e.get("frame"), dict)), None)
+
+
+def _tap(ui, element: dict) -> None:
+    frame = element["frame"]
+    ui._command("tap", str(int(frame["x"] + frame["width"] / 2)), str(int(frame["y"] + frame["height"] / 2)))
+
+
+def _pick_in_files(ui, file_name: str, timeout: float = 30.0) -> None:
+    """Choose this run's fixture in the system picker. The picker is system UI, so
+    this reads and taps the accessibility tree directly, without the app
+    foreground check. It may open in Recents: it walks Browse, then On My iPhone,
+    and reads the tree again after every tap before deciding the next one."""
+    labels = (file_name, file_name.rsplit(".", 1)[0])
     deadline = time.monotonic() + timeout
+    taps = {place: 0 for place in PICKER_PLACES}
+    picker_seen = False
     while time.monotonic() < deadline:
         elements = ui.elements()
-        for label in ("Browse", "On My iPhone"):
-            tabs = [e for e in elements if e.get("AXLabel") == label and isinstance(e.get("frame"), dict)]
-            if label == "On My iPhone" and tabs and not any(e.get("AXLabel") == FILE_LABEL for e in elements):
-                frame = tabs[0]["frame"]
-                ui._command("tap", str(int(frame["x"] + frame["width"] / 2)), str(int(frame["y"] + frame["height"] / 2)))
-                time.sleep(1)
-        files = [e for e in elements if e.get("AXLabel") in (FILE_LABEL, FILE_NAME) and isinstance(e.get("frame"), dict)]
-        if files:
-            frame = files[0]["frame"]
-            ui._command("tap", str(int(frame["x"] + frame["width"] / 2)), str(int(frame["y"] + frame["height"] / 2)))
+        fixture = _element(elements, labels)
+        if fixture:
+            _tap(ui, fixture)
             return
+        picker_seen = picker_seen or _element(elements, PICKER_SIGNS) is not None
+        # On My iPhone when it is in view, otherwise Browse to bring it into view.
+        place = next((e for e in (_element(elements, (p,)) for p in PICKER_PLACES if taps[p] < PICKER_TAPS_PER_PLACE) if e), None)
+        if place is not None:
+            taps[place["AXLabel"]] += 1
+            _tap(ui, place)
+            time.sleep(1)
+            continue
         time.sleep(.5)
-    raise RuntimeError("fixture PDF not found in the Files picker")
+    if picker_seen:
+        raise PickerSetupError(f"the Files picker opened but did not lead to {file_name} under Browse, On My iPhone")
+    raise RuntimeError("the Files picker did not open from the composer")
 
 
 def run(config: dict, stream, cap=None) -> Verdict:
@@ -160,8 +203,15 @@ def run(config: dict, stream, cap=None) -> Verdict:
     from ._m1_mock_control import MockControl
 
     control = None
+    target = None
+    file_name = fixture_name(config)
     try:
-        place_fixture(config)
+        try:
+            target = place_fixture(config, file_name)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            return Verdict(name=name, verdict="SETUP_FAIL", error=f"fixture not placed: {exc}", extras={
+                "reason_code": "fixture_placement",
+            }).finish()
         control = MockControl(str(config["DOCUMENTS_MOCK_WS_URL"]))
         _configure_mock(control)
         early = M.await_mock_session_open(stream, name=name)
@@ -171,9 +221,9 @@ def run(config: dict, stream, cap=None) -> Verdict:
         ui.wait(identifier="composer-input")
         ui.tap(identifier="composer-plus-button")
         ui.tap(identifier="composer-file-button")
-        _pick_in_files(ui)
+        _pick_in_files(ui, file_name)
         ui.wait(identifier="composer-attachment-file-0", timeout=20)
-        if not ui.present(label=f"{FILE_NAME}, {len(FILE_BYTES)} B"):
+        if not ui.present(label=f"{file_name}, {len(FILE_BYTES)} B"):
             return Verdict(name=name, verdict="FAIL", error="file chip missing its name and size").finish()
         mic = ui.wait(identifier="composer-mic-button")
         if mic.get("enabled") is not False:
@@ -187,7 +237,7 @@ def run(config: dict, stream, cap=None) -> Verdict:
         upload = _observed(control, "upload.ok")
         sent = _observed(control, "send.received")
         echoed = _observed(control, "send.echoed")
-        if not upload_init or upload_init.get("purpose") != "chat_attachment" or upload_init.get("filename") != FILE_NAME:
+        if not upload_init or upload_init.get("purpose") != "chat_attachment" or upload_init.get("filename") != file_name:
             return Verdict(name=name, verdict="FAIL", error=f"no managed upload with purpose and name: {upload_init}").finish()
         if not upload or not upload.get("upload_id"):
             return Verdict(name=name, verdict="FAIL", error=f"daemon recorded no managed upload: {upload}").finish()
@@ -195,7 +245,7 @@ def run(config: dict, stream, cap=None) -> Verdict:
             return Verdict(name=name, verdict="FAIL", error=f"daemon refused or saw a local path: {sent}").finish()
         wire = sent.get("attachments") or []
         if (len(wire) != 1 or wire[0].get("upload_id") != upload["upload_id"] or wire[0].get("key") != upload["blob_sha"]
-                or wire[0].get("filename") != FILE_NAME):
+                or wire[0].get("filename") != file_name):
             return Verdict(name=name, verdict="FAIL", error=f"send does not carry the upload by its id: {wire}").finish()
         if not str(sent.get("request_id") or "").startswith("photo-") or upload_init.get("request_id") != f"{sent['request_id']}-file-0":
             return Verdict(name=name, verdict="FAIL", error="upload and send request ids are not the entry's stable ids").finish()
@@ -208,7 +258,7 @@ def run(config: dict, stream, cap=None) -> Verdict:
         ui.wait(identifier="message-image-0-file-share", timeout=30)
         if ui.present(identifier="message-image-0-file-pending"):
             return Verdict(name=name, verdict="FAIL", error="the pending row stayed beside the echo").finish()
-        if ui.count(FILE_NAME) != 1:
+        if ui.count(file_name) != 1:
             return Verdict(name=name, verdict="FAIL", error="the named file row is missing or doubled").finish()
         if cap:
             cap.screenshot("document_row_sent")
@@ -222,8 +272,15 @@ def run(config: dict, stream, cap=None) -> Verdict:
         return Verdict(name=name, verdict="SETUP_FAIL", error=str(exc), extras={
             "reason_code": "system_ui_interception", "frontmost_bundle_id": exc.foreground,
         }).finish()
+    except PickerSetupError as exc:
+        return Verdict(name=name, verdict="SETUP_FAIL", error=str(exc), extras={
+            "reason_code": "files_picker_setup",
+        }).finish()
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         return Verdict(name=name, verdict="FAIL", error=str(exc)).finish()
     finally:
         if control is not None:
             control.close()
+        # Only this run's own file, never the folder or another file.
+        if target is not None:
+            target.unlink(missing_ok=True)
