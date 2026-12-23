@@ -854,6 +854,7 @@ type PendingRequest = {
   streamEventsHadResumeCursor?: boolean;
   streamEventsWindow?: EventBucketRequestWindow;
   streamEventsBefore?: number | null;
+  streamEventsFirst?: number;
 };
 
 type CurrentTailReducerOptions = {
@@ -2238,11 +2239,12 @@ function socketGenerationMatches(generation: number) {
   return generation === currentSocketGeneration;
 }
 
-function invalidateCurrentSocketGeneration() {
+function invalidateCurrentSocketGeneration(socketClosed = false) {
   resetConsentConnection();
   resetHostedDashboardPolicy();
   currentSocketGeneration += 1;
-  if (assistantInventory) {
+  if (socketClosed && (assistantInventory || heldOriginIdentity)) holdAssistantOrigins();
+  else if (assistantInventory || heldOriginIdentity) {
     const next = retireAssistantOrigins(state);
     assistantInventory = undefined;
     setState(next);
@@ -3082,7 +3084,7 @@ function forceCloseSocketForLiveness(
       ? 'delivery_unconfirmed_after_rpc_timeout'
       : 'delivery_unconfirmed_after_disconnect',
   );
-  invalidateCurrentSocketGeneration();
+  invalidateCurrentSocketGeneration(true);
   ws = null;
   clearTimers();
   resumePendingAfterClose = true;
@@ -5260,7 +5262,8 @@ function handleMessageInner(raw: string) {
         refreshPendingRequestTimeout(message.request_id);
       } else {
         settlePendingRequest(message.request_id)?.resolve(undefined);
-        setState(applyAssistantOrigins(state, pending.assistantOrigins, [...(pending.streamEvents ?? []), ...events]));
+        setState(applyAssistantOrigins(state, pending.assistantOrigins, originWindowPage(message.stream_id,
+          pending.streamEventsFirst!, pending.streamEventsBefore!, [...(pending.streamEvents ?? []), ...events])));
       }
       return;
     }
@@ -5782,7 +5785,7 @@ function connect() {
     pendingReconnectSurvivorGeneration = myGen;
     failAmbiguousOptimisticSends(myGen, 'delivery_unconfirmed_after_disconnect');
     flushLiveStreamEventBatch();
-    invalidateCurrentSocketGeneration();
+    invalidateCurrentSocketGeneration(true);
     ws = null;
     clearTimers();
     resumePendingAfterClose = true;
@@ -6267,10 +6270,15 @@ export function subscribePentacleAssetFrames(
 // Only an authenticated inventory can nominate the primary assistant. A new
 // scope or invalidation retires every already-issued page, including chunks.
 type OriginRead = { epoch: number; order: number; covered?: Set<number> };
+type OriginIdentity = { streamId: string; generation?: string; protectedHome?: boolean };
 const ORIGIN_REFRESH = 'assistant-origins';
 const ORIGIN_PAGE_LIMIT = 500;
 let assistantInventory: PentacleSessionSummary | undefined;
+// After a plain socket close the accepted colours stay on screen for the
+// identity they were proven for, until the next connection's first inventory.
+let heldOriginIdentity: OriginIdentity | undefined;
 let originEpoch = 0, originOrder = 0;
+let originRefreshAgain = false;
 const originRead = (): OriginRead => ({epoch:originEpoch, order:++originOrder});
 
 function withoutThreadOrigin(event: PentacleEvent) {
@@ -6286,15 +6294,34 @@ function historyRows(events: PentacleEvent[], read?: OriginRead) {
   return rows.map(withoutThreadOrigin);
 }
 
-function retireAssistantOrigins(next: PentacleStreamState) {
+function fenceAssistantOrigins() {
   originEpoch++;
+  originRefreshAgain = false;
   for (const [id, pending] of pendingRequests)
     if (pending.requestPrefix === ORIGIN_REFRESH) settlePendingRequest(id)?.resolve(undefined);
+}
+
+function retireAssistantOrigins(next: PentacleStreamState) {
+  fenceAssistantOrigins();
+  const held = heldOriginIdentity;
+  heldOriginIdentity = undefined;
+  if (held && held.streamId !== assistantInventory?.stream_id) next = replaceThreadOrigins(next, held.streamId, null);
   return assistantInventory ? replaceThreadOrigins(next, assistantInventory.stream_id, null) : next;
 }
 
+const originIdentity = (session: PentacleSessionSummary): OriginIdentity => ({streamId:session.stream_id,
+  generation:session.session_generation, protectedHome:session.capabilities?.protected_home_v1});
+
+// A plain socket close, also one before the next inventory: late answers are
+// fenced, nothing is read, the colours stay.
+function holdAssistantOrigins() {
+  fenceAssistantOrigins();
+  if (assistantInventory) heldOriginIdentity = originIdentity(assistantInventory);
+  assistantInventory = undefined;
+}
+
 export function invalidateAssistantThreadOrigins() {
-  if (assistantInventory) setState(retireAssistantOrigins(state));
+  if (assistantInventory || heldOriginIdentity) setState(retireAssistantOrigins(state));
 }
 
 function withAssistantInventory(next: PentacleStreamState) {
@@ -6304,7 +6331,18 @@ function withAssistantInventory(next: PentacleStreamState) {
     ? candidate : undefined;
   const prior = assistantInventory;
   if (prior?.stream_id === session?.stream_id && prior?.session_generation === session?.session_generation &&
-      prior?.capabilities?.protected_home_v1 === session?.capabilities?.protected_home_v1) return next;
+      prior?.capabilities?.protected_home_v1 === session?.capabilities?.protected_home_v1) {
+    // Without a ready connection this inventory proves nothing; held colours wait for one that is.
+    if (!heldOriginIdentity || !voiceTransportSnapshot().ready) return next;
+  }
+  const held = heldOriginIdentity;
+  if (held && session && !prior && held.streamId === session.stream_id && held.generation === session.session_generation &&
+      held.protectedHome === session.capabilities?.protected_home_v1) {
+    // The same identity on the new connection keeps what was proven for it, with no sweep.
+    heldOriginIdentity = undefined;
+    assistantInventory = session;
+    return next;
+  }
   next = retireAssistantOrigins(next);
   assistantInventory = session;
   if (session && peekEventsForStream(next, session.stream_id).length) {
@@ -6332,31 +6370,44 @@ function isAssistantPublication(event: PentacleEvent) {
     (String(event.message_id ?? '').startsWith('publication:') || event.publish_kind);
 }
 
+const originRows = (id: string) => peekEventsForStream(state, id)
+  .filter(e => !e.client_origin && Number.isSafeInteger(e.daemon_seq) && e.daemon_seq >= 0 &&
+    e.daemon_seq < Number.MAX_SAFE_INTEGER && (e.kind === 'USER' || e.kind === 'ASSIST_TEXT'));
+
+// Reads the newest window only, one read at a time: a trigger during a read
+// runs exactly one more after it. Colours stay until an accepted answer replaces
+// them. These bounded reads never insert rows, change cursors or claim coverage.
 function refreshAssistantOrigins() {
   if (!assistantInventory || !voiceTransportSnapshot().ready) return;
+  if ([...pendingRequests.values()].some(p => p.requestPrefix === ORIGIN_REFRESH)) { originRefreshAgain = true; return; }
   const id = assistantInventory.stream_id;
-  invalidateAssistantThreadOrigins();
+  const seqs = originRows(id).map(e => e.daemon_seq);
+  if (!seqs.length) return;
+  const before = Math.max(...seqs) + 1;
+  const first = Math.min(...seqs.filter(seq => before - 1 - seq < ORIGIN_PAGE_LIMIT));
   const epoch = originEpoch;
-  // Oldest first so a loaded parent is proved before any quote depending on
-  // it. These bounded reads never insert rows, change cursors or claim coverage.
-  const seqs = peekEventsForStream(state, id)
-    .filter(e => !e.client_origin && Number.isSafeInteger(e.daemon_seq) && e.daemon_seq >= 0 &&
-      e.daemon_seq < Number.MAX_SAFE_INTEGER && (e.kind === 'USER' || e.kind === 'ASSIST_TEXT'))
-    .map(e => e.daemon_seq).sort((a, b) => a - b);
-  void (async () => {
-    for (let i = 0; i < seqs.length && epoch === originEpoch;) {
-      const first = seqs[i++];
-      while (i < seqs.length && seqs[i] - first < ORIGIN_PAGE_LIMIT) i++;
-      const before = seqs[i - 1] + 1;
-      await sendCommand<void>({
-        ...buildStreamEventsRequestPayload(id, before - first, 'focused-refetch'), before_daemon_seq:before,
-      }, ORIGIN_REFRESH, {onDispatched: key => {
-        const pending = pendingRequests.get(key)!;
-        pending.assistantOrigins = originRead();
-        pending.streamEventsBefore = before;
-      }});
-    }
-  })().catch(() => undefined);
+  void sendCommand<void>({
+    ...buildStreamEventsRequestPayload(id, before - first, 'focused-refetch'), before_daemon_seq:before,
+  }, ORIGIN_REFRESH, {onDispatched: key => {
+    const pending = pendingRequests.get(key)!;
+    pending.assistantOrigins = originRead();
+    pending.streamEventsBefore = before;
+    pending.streamEventsFirst = first;
+  }}).catch(() => undefined).finally(() => {
+    if (epoch !== originEpoch || !originRefreshAgain) return;
+    originRefreshAgain = false;
+    refreshAssistantOrigins();
+  });
+}
+
+// The window's loaded rows the answer does not name lose their colour, as a
+// refreshed row without evidence does.
+function originWindowPage(id: string, first: number, before: number, events: PentacleEvent[]) {
+  const named = new Set(events.map(e => `${e.daemon_seq}|${e.kind}|${e.message_id}`));
+  const unnamed = originRows(id).filter(e => e.daemon_seq >= first && e.daemon_seq < before &&
+    !named.has(`${e.daemon_seq}|${e.kind}|${e.message_id}`))
+    .map(e => withoutThreadOrigin(e));
+  return [...events, ...unnamed];
 }
 
 function buildStreamEventsRequestPayload(
