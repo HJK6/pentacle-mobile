@@ -3671,6 +3671,472 @@ describe('ordinary desk thread reading and sending', () => {
     expect(before).toBe(line);
   });
 
+  // Process death after Send: a fresh store reads a copy of the disk after every completed write.
+  describe('send then edit survives a kill', () => {
+    const line = 'Original words', edit = 'New words', unrelated = 'Independent home draft';
+    const outgoingKind = (route: string) => route === 'ledger' || route === 'addressedSaved' ? 'thread_intent'
+      : route === 'registered' || route === 'addressedRegistered' ? 'registered_text' : 'text';
+    type Cut = {op: string; files: Map<string, string>; dirs: Set<string>};
+    async function mountRoute(route: string) {
+      storage.io.now = () => Date.now();
+      if (!route.startsWith('addressed')) return mountJourney(route);
+      await mountLinkedHome(route === 'addressedRegistered' ? 'registered' : 'saved');
+      fireEvent.changeText(input(), unrelated);
+      fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+      await screen.findByText('Reply in ' + planner);
+    }
+    function owner() {
+      const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
+      return {serverIdentity, credentialId: credentialId!};
+    }
+    // Two consecutive restarts of the same snapshot must agree. Another account sees nothing.
+    async function coldRead(cut: Pick<Cut, 'files' | 'dirs'>) {
+      const copy = disk();
+      cut.files.forEach((value, path) => copy.files.set(path, value));
+      cut.dirs.forEach(path => copy.dirs.add(path));
+      const other = new Store(copy.io);
+      await other.setScope({...owner(), credentialId: 'another-account'});
+      const hidden = other.snapshot();
+      expect([...hidden.entries, ...hidden.threadIntents, ...Object.values(hidden.drafts).filter(Boolean),
+        ...Object.values(hidden.threadDrafts).filter(Boolean)]).toEqual([]);
+      const view = async () => {
+        const cold: OutboxStore = new Store(copy.io);
+        await cold.setScope(owner());
+        const s = cold.snapshot();
+        const drafts = [...Object.values(s.drafts), ...Object.values(s.threadDrafts)].filter(Boolean);
+        return {
+          composer: drafts.filter(text => text !== unrelated),
+          unrelated: drafts.includes(unrelated),
+          outgoing: [...s.entries.map(e => {
+            const frame = 'frame' in e ? e.frame as {text?: string; message?: string} : undefined;
+            return frame ? frame.text ?? frame.message : e.kind;
+          }), ...s.threadIntents.map(e => e.intent.input)],
+        };
+      };
+      const first = await view();
+      expect(await view()).toEqual(first);
+      return first;
+    }
+    function expectRecoverable(route: string, view: Awaited<ReturnType<typeof coldRead>>, op: string) {
+      const label = `${route} at ${op}: ${JSON.stringify(view)}`;
+      expect([label, view.outgoing.filter(text => text !== line)]).toEqual([label, []]);
+      if (route.startsWith('addressed')) expect([label, view.unrelated]).toEqual([label, true]);
+      if (!view.outgoing.length) expect([[line], [line + '\n\n' + edit]].map(c => JSON.stringify(c))).toContain(JSON.stringify(view.composer));
+      else {
+        expect([label, view.outgoing]).toEqual([label, [line]]);
+        expect([[], [edit]].map(c => JSON.stringify(c))).toContain(JSON.stringify(view.composer));
+      }
+    }
+    // Holds the first outgoing manifest write and records a cut after every completed write.
+    function instrument(route: string, {failOutgoing = false, failDrop = false} = {}) {
+      const kind = outgoingKind(route), cuts: Cut[] = [], write = storage.io.write;
+      let release!: () => void, held = false, outgoingSaved = false, dropFailed = false;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      storage.io.write = async (path, contents) => {
+        const row = JSON.parse(contents);
+        if (!held && row.kind === kind && path.endsWith('/manifest.tmp.json')) {
+          held = true;
+          await gate;
+          if (failOutgoing) throw new Error('Storage full');
+        }
+        if (failDrop && outgoingSaved && !dropFailed && (row.kind === 'draft' || row.kind === 'thread_draft')) {
+          dropFailed = true;
+          throw new Error('Storage full');
+        }
+        await write(path, contents);
+        if (row.kind === kind && path.endsWith('/manifest.json')) outgoingSaved = true;
+        cuts.push({op: row.kind + ' ' + path.split('/').pop(), files: new Map(storage.files), dirs: new Set(storage.dirs)});
+      };
+      return {cuts, release: () => release(), held: () => held, dropFailed: () => dropFailed, restore: () => { storage.io.write = write; release(); }};
+    }
+    const sent = () => [...frames('send'), ...frames(append)].map(frame => frame.text ?? frame.message ?? frame.input);
+
+    test.each(['registered', 'agent', 'home', 'ledger', 'addressedRegistered', 'addressedSaved'])(
+      '%s keeps the sent words and the newer edit at every cut', async route => {
+        await mountRoute(route);
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        const writes = instrument(route);
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        try {
+          fireEvent.press(sendButton());
+          await tick(250);
+          expect(writes.held()).toBe(true);
+          expect(sent()).toEqual([]);
+          fireEvent.changeText(input(), edit);
+          await tick(250);
+          expect(input().props.value).toBe(edit);
+          await act(async () => writes.release());
+          await tick(400);
+        } finally { writes.restore(); alert.mockRestore(); }
+        expect(writes.cuts.length).toBeGreaterThan(2);
+        for (const cut of writes.cuts) expectRecoverable(route, await coldRead(cut), cut.op);
+        const settled = await coldRead(storage);
+        expect(settled.composer).toEqual([edit]);
+        expect(sent()).toEqual([line]);
+        expect(input().props.value).toBe(edit);
+      }, 180_000);
+
+    test.each(['agent', 'registered'].flatMap(route => ['retry', 'discard', 'kill'].map(then => [route, then])))(
+      '%s failed outgoing write keeps the words with the failed row, then %s', async (route, then) => {
+        await mountRoute(route);
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        const writes = instrument(route, {failOutgoing: true});
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        try {
+          fireEvent.press(sendButton());
+          await tick(250);
+          fireEvent.changeText(input(), edit);
+          await tick(250);
+          await act(async () => writes.release());
+          await tick(400);
+          expect(sent()).toEqual([]);
+          // The words are in one place: the failed row while the app runs.
+          expect(input().props.value).toBe(edit);
+          expect(screen.getByLabelText('Retry sending')).toBeTruthy();
+          for (const cut of writes.cuts) expectRecoverable(route, await coldRead(cut), cut.op);
+          // After a kill the row is gone, so the cold start returns the words ahead of the edit.
+          expect(await coldRead(storage)).toMatchObject({composer: [line + '\n\n' + edit], outgoing: []});
+          if (then === 'retry') {
+            fireEvent.press(screen.getByLabelText('Retry sending'));
+            await tick(400);
+            expect(sent()).toEqual([line]);
+            expect(await coldRead(storage)).toMatchObject({composer: [edit], outgoing: [line]});
+          } else if (then === 'discard') {
+            fireEvent.press(screen.getByLabelText('Cancel and delete'));
+            await tick(400);
+            expect(sent()).toEqual([]);
+            expect(await coldRead(storage)).toMatchObject({composer: [edit], outgoing: []});
+          }
+          expect(input().props.value).toBe(edit);
+          fireEvent.changeText(input(), 'Later words');
+          await tick(300);
+          expect((await coldRead(storage)).composer).toEqual([then === 'kill' ? line + '\n\nLater words' : 'Later words']);
+        } finally { writes.restore(); alert.mockRestore(); }
+      }, 180_000);
+
+    test.each(['ledger', 'addressedSaved'])('%s returns the words of a failed outgoing write ahead of the edit', async route => {
+      await mountRoute(route);
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const writes = instrument(route, {failOutgoing: true});
+      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+      try {
+        fireEvent.press(sendButton());
+        await tick(250);
+        fireEvent.changeText(input(), edit);
+        await tick(250);
+        await act(async () => writes.release());
+        await tick(400);
+        expect(sent()).toEqual([]);
+        expect(input().props.value).toBe(line + '\n\n' + edit);
+        for (const cut of writes.cuts) expectRecoverable(route, await coldRead(cut), cut.op);
+        expect((await coldRead(storage)).composer).toEqual([line + '\n\n' + edit]);
+        // A later save and a later send both work.
+        fireEvent.changeText(input(), 'Later words');
+        await tick(300);
+        expect((await coldRead(storage)).composer).toEqual(['Later words']);
+        fireEvent.press(sendButton());
+        await tick(400);
+        expect(sent()).toEqual(['Later words']);
+      } finally { writes.restore(); alert.mockRestore(); }
+    }, 180_000);
+
+    test.each(['registered', 'ledger'])('%s after a failed drop write never shows the sent words again and keeps later saves', async route => {
+      await mountRoute(route);
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const writes = instrument(route, {failDrop: true});
+      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+      try {
+        fireEvent.press(sendButton());
+        await tick(250);
+        fireEvent.changeText(input(), edit);
+        await tick(250);
+        await act(async () => writes.release());
+        await tick(400);
+        expect(writes.dropFailed()).toBe(true);
+        // A thread intent dispatches only after its drop is saved. It stays unsent until then.
+        const dispatched = route === 'ledger' ? [] : [line];
+        expect(sent()).toEqual(dispatched);
+        for (const cut of writes.cuts) expectRecoverable(route, await coldRead(cut), cut.op);
+        expect((await coldRead(storage)).composer).toEqual([edit]);
+        fireEvent.changeText(input(), 'Later words');
+        await tick(300);
+        expect((await coldRead(storage)).composer).toEqual(['Later words']);
+        expect(sent()).toEqual(dispatched);
+      } finally { writes.restore(); alert.mockRestore(); }
+    }, 180_000);
+
+    test.each(['registered', 'addressedRegistered', 'addressedSaved'])('%s keeps an edit made during a slow destination check', async route => {
+      await mountRoute(route);
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const sendFrame = socket.send.bind(socket);
+      const held: string[] = [];
+      let hold = true;
+      jest.spyOn(socket, 'send').mockImplementation(raw => {
+        const frame = JSON.parse(raw);
+        if (!hold || frame.type !== detail) return sendFrame(raw);
+        hold = false;
+        held.push(frame.request_id);
+        socket.sent.push(frame);
+      });
+      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+      try {
+        fireEvent.press(sendButton());
+        await tick(150);
+        expect(held).toHaveLength(1);
+        fireEvent.changeText(input(), edit);
+        await tick(300);
+        // The tap already saved the submitted words beside the edit.
+        expect((await coldRead(storage)).composer).toEqual([line + '\n\n' + edit]);
+        await act(async () => socket.message({...show, request_id: held[0]}));
+        await tick(400);
+        if (route !== 'addressedSaved') {
+          // The shared composer still treats an edit during the check as a new draft.
+          expect(sent()).toEqual([]);
+          expect(input().props.value).toBe(line + '\n\n' + edit);
+          expect((await coldRead(storage)).composer).toEqual([line + '\n\n' + edit]);
+        } else {
+          expect(sent()).toEqual([line]);
+          expect(input().props.value).toBe(edit);
+          expect((await coldRead(storage)).composer).toEqual([edit]);
+        }
+      } finally { alert.mockRestore(); }
+    }, 180_000);
+
+    test('a reply cancelled during a slow lookup sends nothing and keeps its words for that thread', async () => {
+      await mountRoute('addressedSaved');
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const sendFrame = socket.send.bind(socket);
+      const held: string[] = [];
+      jest.spyOn(socket, 'send').mockImplementation(raw => {
+        const frame = JSON.parse(raw);
+        if (frame.type !== detail || held.length) return sendFrame(raw);
+        held.push(frame.request_id);
+        socket.sent.push(frame);
+      });
+      fireEvent.press(sendButton());
+      await tick(150);
+      expect(held).toHaveLength(1);
+      fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+      expect(input().props.value).toBe(unrelated);
+      await act(async () => socket.message({...show, request_id: held[0]}));
+      await tick(400);
+      expect(sent()).toEqual([]);
+      expect((await coldRead(storage)).composer).toEqual([line]);
+      fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+      await screen.findByText('Reply in ' + planner);
+      expect(input().props.value).toBe(line);
+    }, 180_000);
+
+    test('an ordinary send never stores its words under a replacement account while the scope loads', async () => {
+      await mountJourney('agent');
+      fireEvent.changeText(input(), 'Old private words');
+      await tick(300);
+      const oldScope=mockStore.scopeHash();
+      const original=mockStore.setScope.bind(mockStore);
+      let held=false, release!:()=>void;
+      const gate=new Promise<void>(resolve=>{release=resolve;});
+      const spy=jest.spyOn(mockStore,'setScope').mockImplementation(async next=>{
+        await original(next);
+        if (!held && next?.credentialId==='123e4567-e89b-12d3-a456-426614174000') { held=true; await gate; }
+      });
+      const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
+      try {
+        fireEvent.press(sendButton());
+        await tick(250);
+        expect(held).toBe(true);
+        expect(frames('send')).toHaveLength(0);
+        const replacement='123e4567-e89b-12d3-a456-426614174002';
+        await act(async()=>stream.setPentacleAuthToken(credential(replacement)));
+        await tick(100);
+        expect(mockStore.scopeHash()).not.toBe(oldScope);
+        const newScope=mockStore.scopeHash();
+        expect(newScope).toBeTruthy();
+        await act(async()=>release());
+        await tick(300);
+        const copy=disk(); storage.files.forEach((v,k)=>copy.files.set(k,v)); storage.dirs.forEach(k=>copy.dirs.add(k));
+        const cold: OutboxStore=new Store(copy.io);
+        await cold.setScope({serverIdentity:stream.voiceTransportSnapshot().serverIdentity, credentialId:replacement});
+        expect(cold.scopeHash()).toBe(newScope);
+        expect(cold.snapshot().entries.map(row=>row.kind==='text' ? {stream:row.streamId, body:row.frame.text??row.frame.message} : row.kind)).toEqual([]);
+      } finally { release(); spy.mockRestore(); alert.mockRestore(); }
+    }, 180_000);
+
+    test('a landed registered send never comes back while the composer clear is held', async () => {
+      const {stream_id}=await mountJourney('registered');
+      fireEvent.changeText(input(),'Submitted once');
+      await tick(300);
+      const original=storage.io.write;
+      let held=false, release!:()=>void;
+      const gate=new Promise<void>(resolve=>{release=resolve;});
+      storage.io.write=async (path,value)=>{
+        const row=JSON.parse(value);
+        if (row.kind==='draft' && row.text==='' && path.endsWith('/manifest.tmp.json')) {
+          held=true; await gate;
+        }
+        await original(path,value);
+      };
+      try {
+        fireEvent.press(sendButton());
+        await tick(300);
+        expect(held).toBe(true);
+        expect(frames('send')).toHaveLength(1);
+        const frame=frames('send')[0];
+        await act(async()=>socket.message({type:'send.result',request_id:frame.request_id,delivery:'landed',to_stream_id:stream_id}));
+        await tick(300);
+        const copy=disk(); storage.files.forEach((v,k)=>copy.files.set(k,v)); storage.dirs.forEach(k=>copy.dirs.add(k));
+        const cold=new Store(copy.io);
+        const {serverIdentity,credentialId}=stream.voiceTransportSnapshot();
+        await cold.setScope({serverIdentity,credentialId:credentialId!});
+        expect(Object.values(cold.snapshot().drafts).filter(Boolean)).toEqual([]);
+      } finally { release(); storage.io.write=original; await tick(250); }
+    }, 180_000);
+
+    test('a same-account reconnect before an addressed saved intent returns the words to the live draft', async () => {
+      await mountLinkedHome('saved');
+      fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+      await screen.findByText('Reply in ' + planner);
+      fireEvent.changeText(input(),'Original words');
+      await tick(300);
+      const oldScope=mockStore.scopeHash();
+      const sendFrame=socket.send.bind(socket), held:string[]=[];
+      const spy=jest.spyOn(socket,'send').mockImplementation(raw=>{
+        const frame=JSON.parse(raw);
+        if(frame.type!==detail||held.length)return sendFrame(raw);
+        held.push(frame.request_id);socket.sent.push(frame);
+      });
+      const oldSocket=socket;
+      try {
+        fireEvent.press(sendButton());await tick(150);
+        expect(held).toHaveLength(1);
+        fireEvent.changeText(input(),'New words');await tick(300);
+        await act(async()=>oldSocket.close());await tick(250);
+        expect(oldSocket.sent.filter(frame=>[append,'send'].includes(String(frame.type)))).toEqual([]);
+        expect(mockStore.scopeHash()).toBe(oldScope);
+        expect(mockStore.snapshot().threadIntents).toEqual([]);
+        await cleanupAsync();
+        await tick(5000);await act(async()=>welcome());
+        expect(mockStore.scopeHash()).toBe(oldScope);
+        await mountLinkedHome('saved');
+        fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+        await screen.findByText('Reply in ' + planner);
+        expect(input().props.value).toBe('Original words\n\nNew words');
+      } finally {spy.mockRestore();}
+    }, 180_000);
+
+    test('a reply cancelled at its claim by an account switch shows Retry after storage recovers and sends once', async () => {
+      await mountRoute('ledger');
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const write = storage.io.write, first = socket;
+      let claimed = false, failing = 1;
+      storage.io.write = async (path, contents) => {
+        const row = JSON.parse(contents);
+        if (row.kind === 'thread_intent' && claimed && !row.transportStarted && failing > 0) {
+          failing--;
+          throw new Error('Storage full');
+        }
+        await write(path, contents);
+        if (row.kind === 'thread_intent' && row.transportStarted && path.endsWith('/manifest.json') && !claimed) {
+          claimed = true;
+          stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174005'));
+        }
+      };
+      try {
+        fireEvent.press(sendButton());
+        await tick(300);
+        expect(claimed).toBe(true);
+        expect(failing).toBe(0);
+        // The same account returns and storage works again.
+        await act(async () => { stream.setPentacleAuthToken(credential(id)); });
+        await act(async () => welcome());
+        await tick(1000);
+        expect(first.sent.filter(frame => frame.type === append)).toEqual([]);
+        expect(frames(append)).toEqual([]);
+        // Restored to the unsent record from before the claim.
+        expect(mockStore.snapshot().threadIntents).toMatchObject([{intent: {input: line}}]);
+        expect(mockStore.snapshot().threadIntents[0].transportStarted ?? false).toBe(false);
+        fireEvent.press(await screen.findByLabelText('Open ' + planner));
+        fireEvent.press(await screen.findByLabelText(/Retry message/));
+        await tick(400);
+        expect(frames(append).map(frame => frame.input)).toEqual([line]);
+      } finally { storage.io.write = write; }
+    }, 180_000);
+
+    test('a lead-bound reply cancelled at its claim restores on the first Resume tap after storage recovers', async () => {
+      show = wire.show;
+      await open();
+      fireEvent.changeText(composer(), line);
+      await tick(300);
+      const write = storage.io.write;
+      let claimed = false, failing = true;
+      storage.io.write = async (path, contents) => {
+        const row = JSON.parse(contents);
+        if (row.kind === 'thread_intent' && claimed && !row.transportStarted && failing) throw new Error('Storage full');
+        await write(path, contents);
+        if (row.kind === 'thread_intent' && row.transportStarted && path.endsWith('/manifest.json') && !claimed) {
+          claimed = true;
+          stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174005'));
+        }
+      };
+      try {
+        fireEvent.press(screen.getByLabelText('Send message'));
+        await tick(300);
+        expect(claimed).toBe(true);
+        // The same account returns while the restore still fails.
+        await act(async () => { stream.setPentacleAuthToken(credential(id)); });
+        await act(async () => welcome());
+        await tick(1000);
+        const [saved] = mockStore.snapshot().threadIntents;
+        expect(saved).toMatchObject({intent: {input: line}});
+        expect(mockStore.hasCancelledClaim(saved.intent.requestId)).toBe(true);
+        expect(frames(legacy)).toEqual([]);
+        // Storage works again; the first tap restores before any refresh or other write.
+        failing = false;
+        fireEvent.press(await screen.findByLabelText(`Resume message “${line}”`));
+        await tick(300);
+        expect(screen.queryByText('A newer draft is already in the composer')).toBeNull();
+        expect(mockStore.hasCancelledClaim(saved.intent.requestId)).toBe(false);
+        expect(composer().props.value).toBe(line);
+        fireEvent.press(screen.getByLabelText('Send message'));
+        await tick(300);
+        expect(frames(legacy).map(frame => frame.input)).toEqual([line]);
+      } finally { storage.io.write = write; }
+    }, 180_000);
+
+    test('a refused registration returns the words ahead of an edit made during the check', async () => {
+      await mountRoute('registered');
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const sendFrame = socket.send.bind(socket);
+      const held: string[] = [];
+      jest.spyOn(socket, 'send').mockImplementation(raw => {
+        const frame = JSON.parse(raw);
+        if (frame.type !== detail || held.length) return sendFrame(raw);
+        held.push(frame.request_id);
+        socket.sent.push(frame);
+      });
+      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+      try {
+        fireEvent.press(sendButton());
+        await tick(150);
+        fireEvent.changeText(input(), edit);
+        await tick(300);
+        const successor = {...lead, generation: 'successor'};
+        await act(async () => socket.message({...show, lead: successor, chat: successor, request_id: held[0]}));
+        await tick(400);
+        expect(sent()).toEqual([]);
+        expect(input().props.value).toBe(line + '\n\n' + edit);
+        expect((await coldRead(storage)).composer).toEqual([line + '\n\n' + edit]);
+      } finally { alert.mockRestore(); }
+    }, 180_000);
+  });
+
   test.each(['changed', 'unknown'] as const)('registered send stops on %s registration without losing the draft', async reason => {
     storage.io.now = () => Date.now();
     const {session} = await mountJourney('registered');
@@ -4133,6 +4599,163 @@ describe('ordinary desk thread reading and sending', () => {
       expect(rows()[0].text).toBe('Newest planner row');
       expect(rows().slice(1).map(row => row.id)).toEqual(before);
       expect(latest()).toBeTruthy();
+    });
+  });
+
+  describe('new message count', () => {
+    let ledger: ThreadTimelineEntry[];
+    let delivered: ThreadTimelineEntry[][];
+    const sameKey = (row: ThreadTimelineEntry, key: unknown) => JSON.stringify(cursor(row)) === JSON.stringify(key);
+    // The service names the last row as the cursor. Only an empty page has none.
+    const served = (size = 50) => ({ after_key }: Record<string, any>) => {
+      const start = after_key ? ledger.findIndex(row => sameKey(row, after_key)) + 1 : 0;
+      if (after_key && !start) throw new Error('Unexpected ledger cursor');
+      const entries = ledger.slice(start, start + size);
+      delivered.push(entries);
+      return asPage(entries);
+    };
+    const jump = () => screen.getByTestId('new-messages-pill').props.accessibilityLabel;
+    const counted = (n: number) => 'Scroll to ' + n + ' new message' + (n === 1 ? '' : 's');
+    const texts = () => rows().map(row => row.text);
+    const arrivals = (count: number, first = 4) => Array.from({ length: count }, (_, i) => reply(first + count - 1 - i, 'Arrival ' + (first + count - 1 - i)));
+    const read = [reply(3, 'Read reply'), entry(2, 'Read input'), reply(1, 'First reply')];
+
+    beforeEach(() => {
+      ledger = read;
+      delivered = [];
+      timelineReply = served();
+    });
+
+    test('a whole thread keeps its read rows and counts more than one page of replies', async () => {
+      await openPlanner();
+      readEarlier();
+      const before = rows().map(row => row.id);
+      ledger = [...arrivals(52), ...read];
+      await tick(15_000);
+      expect(jump()).toBe(counted(52));
+      expect(rows()).toHaveLength(55);
+      expect(rows().slice(-3).map(row => row.id)).toEqual(before);
+
+      ledger = [...arrivals(52).filter(row => row.subject_id !== 'planner-20'), ...read];
+      await tick(15_000);
+      expect(jump()).toBe(counted(51));
+      ledger = [...arrivals(51, 5), ...read.slice(0, 2)];
+      await tick(15_000);
+      expect(jump()).toBe(counted(51));
+      ledger = read;
+      await tick(15_000);
+      expect(jump()).toBe('Scroll to latest messages');
+      expect(texts()).toEqual(read.map(row => row.text));
+
+      ledger = [...arrivals(52), ...read];
+      await tick(15_000);
+      expect(jump()).toBe(counted(52));
+      await act(async () => fireEvent.press(screen.getByTestId('new-messages-pill')));
+      expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+      readEarlier();
+      expect(jump()).toBe('Scroll to latest messages');
+    });
+
+    test('replies with one timestamp are counted across the page boundary', async () => {
+      await openPlanner();
+      readEarlier();
+      const tied = Array.from({ length: 52 }, (_, i) => ({ ...reply(3, 'Tied ' + i), subject_id: 'planner-' + (100 + i) }));
+      ledger = [...tied, ...read];
+      await tick(15_000);
+      expect(jump()).toBe(counted(52));
+      expect(texts().slice(-3)).toEqual(read.map(row => row.text));
+    });
+
+    test('a failed middle page keeps the old rows and count until every page arrives', async () => {
+      await openPlanner();
+      readEarlier();
+      ledger = [...arrivals(1), ...read];
+      await tick(15_000);
+      const before = rows();
+      expect(jump()).toBe(counted(1));
+
+      ledger = [...arrivals(120), ...read];
+      const page = served();
+      timelineReply = frame => delivered.length === 2 && frame.after_key
+        ? { type: history + '.error', error_code: 'internal_error' } as any : page(frame);
+      delivered = [];
+      await tick(15_000);
+      expect(delivered.map(entries => entries.length)).toEqual([50, 50]);
+      expect(rows()).toEqual(before);
+      expect(jump()).toBe(counted(1));
+      timelineReply = page;
+      await tick(15_000);
+      expect(jump()).toBe(counted(120));
+      expect(rows()).toHaveLength(123);
+    });
+
+    test('an earlier page that arrives during a refresh does not change the count', async () => {
+      ledger = [...read, reply(0, 'Older reply'), reply(-1, 'Oldest reply')];
+      const page = served(2);
+      timelineReply = page;
+      await openPlanner();
+      readEarlier();
+      timelineReply = () => undefined;
+      await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+      const earlier = historyFrames().at(-1)!;
+      ledger = [...arrivals(3), ...ledger];
+      await tick(15_000);
+      const head = historyFrames().at(-1)!;
+      expect(head.after_key).toBeUndefined();
+      await act(async () => socket.message({ ...page(earlier), request_id: earlier.request_id }));
+      expect(jump()).toBe('Scroll to latest messages');
+      timelineReply = page;
+      await act(async () => socket.message({ ...page(head), request_id: head.request_id }));
+      expect(jump()).toBe(counted(3));
+      expect(texts().slice(-4)).toEqual([...read.map(row => row.text), 'Older reply']);
+    });
+
+    test('the count starts again after Back and on another account', async () => {
+      await openPlanner();
+      readEarlier();
+      ledger = [...arrivals(52), ...read];
+      await tick(15_000);
+      expect(jump()).toBe(counted(52));
+      await back();
+      fireEvent.press(await screen.findByLabelText('Open ' + planner));
+      await waitFor(() => expect(screen.getByTestId('transcript-list')).toBeTruthy());
+      expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+      readEarlier();
+      expect(jump()).toBe('Scroll to latest messages');
+
+      ledger = [...arrivals(1, 56), ...ledger];
+      await tick(15_000);
+      expect(jump()).toBe(counted(1));
+      await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+      expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+      await act(async () => { welcome(); });
+      if (!screen.queryByTestId('transcript-list')) fireEvent.press(await screen.findByLabelText('Open ' + planner));
+      await waitFor(() => expect(screen.getByTestId('transcript-list')).toBeTruthy());
+      expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+      readEarlier();
+      expect(jump()).toBe('Scroll to latest messages');
+    });
+
+    test.each([1, 50])('a removed reply leaves the count when a %i-row poll crosses its old boundary', async size => {
+      const older = reply(2, 'Reply past the old tail');
+      const fresh = reply(4, 'Unread reply at the old tail');
+      const notices = Array.from({ length: size === 1 ? 2 : 50 }, (_, i) => threadEvent(60 - i, 'renamed', 'Notice ' + i));
+      timelineReply = served(size);
+      ledger = [reply(3, 'Read reply')];
+      await openPlanner();
+      readEarlier();
+      ledger = [fresh, older];
+      await tick(15_000);
+      ledger = [...notices, fresh, older];
+      await tick(15_000);
+      expect(jump()).toBe(counted(1));
+
+      ledger = [...notices, older];
+      delivered = [];
+      await tick(15_000);
+      expect(delivered.at(-1)).toEqual([older]);
+      expect(texts()).not.toContain(fresh.text);
+      expect(jump()).toBe('Scroll to latest messages');
     });
   });
 

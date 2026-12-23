@@ -14,8 +14,10 @@ after confirmation also retires the placeholder. An earlier page can retire
 it only by exact identity. Timestamps order timed rows but never prove delivery.
 The jump button counts new replies above the saved cursor. Empty events and
 the generic Activity label stay out of the conversation. The Event log still
-uses the full source. Session unread counts include messages sent elsewhere,
-even when a burst of replies displaces the anchor. An open photo gallery
+uses the full source. Session unread counts include messages sent elsewhere
+above the newest read row that is not a pending or confirmed input. Such an
+input can move or change its row ID and stays read. With no such row left,
+only later unread rows count. An open photo gallery
 keeps its snapshot until the reader closes it, leaves or loses access.
 
 The operator's open question list supplies candidates independently of tags.
@@ -146,6 +148,19 @@ admitted send and delayed saved row share the same request identity.
 Saved replies and thread openings keep staged selections in memory for
 the owning account. Switching accounts clears stream-only selections.
 Unsubmitted selections do not survive a process restart.
+
+The plus button opens camera, photo library and, on iPhone only (not iPad),
+Files ("Choose file"). The open menu is one row taller so the Files button
+never sits on the mic or Send. Files uses the system document picker with no
+type filter, one file per pick. The bytes decide, not the reported type. The
+accepted formats are JPEG, PNG, HEIC or HEIF, WebP and GIF (first frame). Every
+other file gets "Only images can be attached.", even a format the phone could
+open, and so does an accepted format that will not decode. A source over 25 MiB
+gets "Each image must be 25 MiB or smaller." before decoding. An accepted image is measured, compressed once
+like a library photo and staged as the same item, so preview, remove, limits,
+failed send, Retry and discard are the photo path. Only the picker's copy in the
+app's cache or tmp folder is deleted afterwards. A binary without the picker
+shows "Could not open Files." Documents are not sent from the phone yet.
 
 Wire attachments contain a blob key, MIME type, and optional dimensions/size
 and hash. Local `file://` preview URIs are display-only and never go over the

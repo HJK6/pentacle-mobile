@@ -521,6 +521,9 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       ...(record ? { protocol: 'composite_v2' as const } : { expectedLead: { ...target.show.append_target! } }),
     };
     pendingInput.current = onConsumed ? { binding: current, id, revision, retire: onConsumed } : null;
+    // Text keeps its words beside the draft from the tap until the intent is durable.
+    const submitted = !resumed && !media;
+    if (submitted) current.submitDraft(text, revision);
     const token = ++sendToken.current;
     busyRef.current = true; setBusy(true); setError('');
     setSubmitting(previous => [...previous, { requestId: intent.requestId, token }]);
@@ -571,6 +574,12 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       }
       return current.coordinator.send(intent, onPrepared);
     })().catch((failure) => failedSend(current, intent, failure)).finally(() => {
+      // Words without a durable intent return ahead of anything typed since.
+      const back = submitted ? current.settleDraft(revision) : undefined;
+      if (back && bindingRef.current === current && selectedRef.current === id) {
+        draftRevisions.current[id] = back.revision;
+        setDrafts((old) => ({ ...old, [id]: back.text }));
+      }
       setSubmitting(previous => previous.filter(send => send.token !== token));
       if (bindingRef.current !== current || !current.isCurrent()) return;
       updateIntents(current, id);
@@ -635,7 +644,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const refresh = useCallback((id: string) => {
     if (selectedRef.current !== id) return;
     const current = bindingRef.current;
-    if (current?.isCurrent()) void reconcile(current, id);
+    // A refresh also retries a failed restore of a reply that never reached the socket.
+    if (current?.isCurrent()) void current.retryRestores().then(() => reconcile(current, id));
     else if (showRef.current) onShow(id, showRef.current.show);
   }, [onShow, reconcile]);
   const targetMatches = (entry: ThreadIntentEntry) => !!binding?.isCurrent() && selected === entry.intent.threadId
