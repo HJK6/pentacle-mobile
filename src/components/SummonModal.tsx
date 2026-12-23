@@ -33,6 +33,8 @@ type Props = {
   catalog: SpawnCatalog | null;
   catalogLoading: boolean;
   catalogError: string | null;
+  // The providers this sheet may offer; a thread's sheet passes THREAD_SPAWN_PROVIDERS.
+  allowedProviders?: readonly SpawnProvider[];
   // Provider account inventory. `accountsError` is 'refused' when the daemon answered with an
   // error or an unusable reply, and 'unavailable' when no answer arrived (timeout, transport).
   accounts?: AccountStatus | null;
@@ -64,6 +66,7 @@ export default function SummonModal({
   catalog,
   catalogLoading,
   catalogError,
+  allowedProviders,
   accounts = null,
   accountsLoading = false,
   accountsError = null,
@@ -77,7 +80,7 @@ export default function SummonModal({
   useVoiceSurface({ page_id: 'agents', title: 'Summon' }, visible, { priority: 2, bottom: 24 });
   const [selected, setSelected] = useState<SummonMachine | null>(null);
   const [preferredProvider, setProvider] = useState<SpawnProvider>('codex');
-  const providers = catalog ? spawnPickerProviders(catalog) : [];
+  const providers = catalog ? spawnPickerProviders(catalog, allowedProviders) : [];
   const provider = providers.includes(preferredProvider) ? preferredProvider
     : providers.includes('codex') ? 'codex' : providers[0] ?? 'codex';
   const [byProvider, setByProvider] = useState<Partial<Record<SpawnProvider, { model: string; effort: string }>>>({});
@@ -119,9 +122,9 @@ export default function SummonModal({
     if (!visible || !catalog) return;
     logTelemetry(MOBILE_TELEMETRY_EVENTS.SPAWN_PICKER_VISIBILITY as Parameters<typeof logTelemetry>[0], {
       subsystem: 'new_chat', bug_ref: 'provider_visibility_followup_2026_10',
-      offered_providers: spawnPickerProviders(catalog),
+      offered_providers: spawnPickerProviders(catalog, allowedProviders),
     });
-  }, [catalog, visible]);
+  }, [allowedProviders, catalog, visible]);
 
   const grid = useMemo(
     () =>

@@ -22,6 +22,9 @@ const OPTIONAL_PROVIDERS: SpawnProvider[] = ['cursor'];
 // What the catalog request names as showable (`accept_providers`); the service narrows the
 // phone's offered providers to Claude, Codex and these.
 export const SPAWN_PROVIDERS: SpawnProvider[] = [...REQUIRED_PROVIDERS, ...OPTIONAL_PROVIDERS];
+// Threads need a final answer that only Claude and Codex transcripts give, so a thread's picker
+// offers these alone (Cursor in threads is a non-goal).
+export const THREAD_SPAWN_PROVIDERS: readonly SpawnProvider[] = REQUIRED_PROVIDERS;
 
 // A present advertised map is exhaustive, including when it offers no
 // supported providers. Full models are only the legacy, absent-map fallback.
@@ -29,10 +32,13 @@ export function spawnPickerModels(catalog: SpawnCatalog) {
   return catalog.available_models ?? catalog.models;
 }
 
-export function spawnPickerProviders(catalog: SpawnCatalog): SpawnProvider[] {
+export function spawnPickerProviders(
+  catalog: SpawnCatalog,
+  allowed: readonly SpawnProvider[] = SPAWN_PROVIDERS,
+): SpawnProvider[] {
   const offered = spawnPickerModels(catalog);
   return Object.keys(offered).filter((provider): provider is SpawnProvider =>
-    SPAWN_PROVIDERS.includes(provider as SpawnProvider) &&
+    allowed.includes(provider as SpawnProvider) &&
     (!OPTIONAL_PROVIDERS.includes(provider as SpawnProvider) || optionalProviderUsable(catalog, provider)) &&
     Object.keys(offered[provider as SpawnProvider] ?? {}).length > 0);
 }
