@@ -467,6 +467,10 @@ test.each(['registered', 'ledger'] as const)('malformed, ambiguous, offline and 
     expect(journey.canvas()).toBe(base);
     journey.reply.show = { ...journey.show, filing: filed(2, laneB) };
     await poll();
+    expect(journey.canvas()).toBe(base);
+    journey.reply.list.threads = [{ ...journey.row, filing: filed(3, laneB) }];
+    journey.reply.show = { ...journey.show, filing: filed(3, laneB) };
+    await poll();
     expect(journey.canvas()).toBe(cyan);
     for (const sequence of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, undefined, true, '2', 0]) {
       journey.reply.show = { ...journey.show, filing: filed(sequence, laneB) };
@@ -474,11 +478,11 @@ test.each(['registered', 'ledger'] as const)('malformed, ambiguous, offline and 
       expect(journey.canvas()).toBe(base);
     }
     for (const key of ['gray', '#ff00ff', 'Cyan', 'unknown']) {
-      journey.reply.show = { ...journey.show, filing: filed(2, laneB, key) };
+      journey.reply.show = { ...journey.show, filing: filed(3, laneB, key) };
       await poll();
       expect(journey.canvas()).toBe(base);
     }
-    journey.reply.show = { ...journey.show, filing: filed(2, laneB) };
+    journey.reply.show = { ...journey.show, filing: filed(3, laneB) };
     await poll();
     expect(journey.canvas()).toBe(cyan);
     mockState.workLanes = { lanes: [] } as unknown as PentacleStreamState['workLanes'];
@@ -512,9 +516,9 @@ test.each(['registered', 'ledger'] as const)('malformed, ambiguous, offline and 
     mockFocused = true;
     await act(async () => journey.view.rerender(<ThreadsScreen />));
     expect(journey.canvas()).toBe(base);
-    await act(async () => beforeFocus.resolve({ ...journey.show, filing: filed(2, laneB) }));
+    await act(async () => beforeFocus.resolve({ ...journey.show, filing: filed(3, laneB) }));
     expect(journey.canvas()).toBe(base);
-    journey.reply.show = { ...journey.show, filing: filed(2, laneB) };
+    journey.reply.show = { ...journey.show, filing: filed(3, laneB) };
     await poll();
     expect(journey.canvas()).toBe(cyan);
     const pending = journey.holdShow();
@@ -527,7 +531,7 @@ test.each(['registered', 'ledger'] as const)('malformed, ambiguous, offline and 
     await act(async () => { mockTransport = { ...mockTransport, ready: true, socketGeneration: 2 }; mockTransportListeners.forEach(fn => fn()); });
     expect(journey.canvas()).toBe(cyan);
     const afterReconnect = journey.holdShow();
-    journey.reply.list.threads = [{ ...journey.row, filing: filed(3, null, 'gray') }];
+    journey.reply.list.threads = [{ ...journey.row, filing: filed(4, null, 'gray') }];
     await poll();
     expect(journey.canvas()).toBe(base);
     await act(async () => afterReconnect.resolve(journey.reply.show));
@@ -545,4 +549,28 @@ test('standalone and protected Home session shells always use the existing theme
   mockState.sessions = [{ ...session(), stream_id: ASSISTANT_STREAM_ID, session_kind: 'assistant_composite', capabilities: { protected_home_v1: true } }];
   view.rerender(<SessionScreen streamId={ASSISTANT_STREAM_ID} header={<Text>Assistant</Text>} threadCanvasColor="#233444" />);
   expect(StyleSheet.flatten(screen.getByTestId('session-shell').props.style).backgroundColor).toBe(ink);
+});
+
+// An omitted attention row must still retain a same-sequence contradiction.
+test.each(['registered', 'ledger'] as const)('contradictory linked %s shows stay neutral until a greater sequence', async route => {
+  const priorTheme = getActiveTheme().name;
+  setActiveTheme('dark');
+  const journey = laneJourney(route, true);
+  const base = getActiveTheme().palette.ink;
+  try {
+    await journey.open();
+    expect(journey.canvas()).toBe(blend(base, '#55cfe7'));
+    journey.reply.show = { ...journey.show, filing: filed(1, laneA, 'rose') };
+    await poll();
+    expect(journey.canvas()).toBe(blend(base, '#f5a3c1'));
+    journey.reply.show = { ...journey.show, filing: filed(1, laneB, 'chartreuse') };
+    await poll();
+    expect(journey.canvas()).toBe(base);
+    journey.reply.show = { ...journey.show, filing: filed(1, laneA, 'cyan') };
+    await poll();
+    expect(journey.canvas()).toBe(base);
+    journey.reply.show = { ...journey.show, filing: filed(2, laneB, 'chartreuse') };
+    await poll();
+    expect(journey.canvas()).toBe(blend(base, '#a4e444'));
+  } finally { journey.view.unmount(); setActiveTheme(priorTheme); }
 });

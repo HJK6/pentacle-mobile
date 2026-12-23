@@ -67,13 +67,16 @@ test('invalid or missing reads cannot erase a sequence bound or settle a same-se
   expect(reads.filing('thread-a', 'show')).toBeUndefined();
   reads.acceptShow('thread-a', reads.beginShow(), row(4, 'lane-b'));
   reads.acceptList(reads.beginList(), [row(4, 'lane-b')]);
+  expect(reads.filing('thread-a', 'show')).toBeUndefined();
+  reads.acceptShow('thread-a', reads.beginShow(), row(5, 'lane-b'));
+  reads.acceptList(reads.beginList(), [row(5, 'lane-b')]);
   expect(reads.filing('thread-a', 'show')?.home_lane).toBe('lane-b');
-  reads.acceptList(reads.beginList(), [row(5, null, 'gray')]);
+  reads.acceptList(reads.beginList(), [row(6, null, 'gray')]);
   expect(reads.filing('thread-a', 'show')).toBeUndefined();
   reads.invalidateShow('thread-a');
-  reads.acceptShow('thread-a', reads.beginShow(), row(4, 'lane-b'));
+  reads.acceptShow('thread-a', reads.beginShow(), row(5, 'lane-b'));
   expect(reads.filing('thread-a', 'show')).toBeUndefined();
-  reads.acceptShow('thread-a', reads.beginShow(), row(5, null, 'gray'));
+  reads.acceptShow('thread-a', reads.beginShow(), row(6, null, 'gray'));
   expect(reads.filing('thread-a', 'show')?.home_lane).toBeNull();
 });
 
@@ -96,4 +99,23 @@ test('a filtered omission after failed authority cannot revive a previously pain
   expect(reads.filing('thread-a', 'show')).toBeUndefined();
   reads.acceptShow('thread-a', reads.beginShow(), row(1));
   expect(reads.filing('thread-a', 'show')).toBeDefined();
+});
+
+
+test.each(['list', 'show'] as const)('same-source %s lane identity conflict stays neutral until a greater sequence', source => {
+  const reads = new ThreadFilingReads();
+  const accept = (value: ThreadOverview) => {
+    if (source === 'list') reads.acceptList(reads.beginList(), [value]);
+    else reads.acceptShow('thread-a', reads.beginShow(), value);
+  };
+  accept(row(1));
+  accept(row(1, 'lane-a', 'rose'));
+  expect(reads.filing('thread-a', source)?.color_key).toBe('rose');
+  accept(row(1, 'lane-b', 'chartreuse'));
+  expect(reads.filing('thread-a', source)).toBeUndefined();
+  accept(row('1', 'lane-b'));
+  accept(row(1, 'lane-a', 'mint'));
+  expect(reads.filing('thread-a', source)).toBeUndefined();
+  accept(row(2, 'lane-b', 'chartreuse'));
+  expect(reads.filing('thread-a', source)?.color_key).toBe('chartreuse');
 });
