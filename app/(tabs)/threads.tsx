@@ -14,9 +14,9 @@ import { ThreadFixtureBrowser, type FixtureThreadReader } from '../../src/compon
 import Bevel from '../../src/components/Bevel';
 import { createSpawnIntentKeeper } from '../../src/services/spawnIntent';
 import { ThreadOpeningComposer } from '../../src/components/threads/ThreadOpeningComposer';
-import { decodeThreadList, hasThreadAppendTarget, threadBrowseRequest, threadListRequest, threadShowRequest, threadTimelineRequest, type ThreadLead, type ThreadOverview, type ThreadShow } from '../../src/services/threadLedger';
+import { decodeThreadList, hasThreadAppendTarget, threadBrowseRequest, threadListRequest, threadShowRequest, threadTimelineRequest, type ThreadLead, type ThreadOverview, type ThreadShow, type ThreadTimeline } from '../../src/services/threadLedger';
 import { threadOverviewViews } from '../../src/services/threadViewModels';
-import { mergeRemoteTurns, threadTurnAccepted, threadIntentDetail, threadIntentStatus, type RemoteTurn } from '../../src/services/threadTurnPresentation';
+import { mergeRemoteTurns, threadProjectionCovered, threadProjectionWindow, threadTurnAccepted, type ThreadProjectionWindow, threadIntentDetail, threadIntentStatus, type RemoteTurn } from '../../src/services/threadTurnPresentation';
 import { createThreadSendBinding, readThreadLedger, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../src/services/pentacleStream';
 import type { ThreadIntentEntry, ThreadOutboxIntent } from '../../src/services/outboxStore';
 import type { ThreadReadStatus } from '../../src/services/threadSendCoordinator';
@@ -73,6 +73,9 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
     ? JSON.stringify(['thread-reply', accountScope, selected]) : undefined);
   const [choices, setChoices] = useState(() => new Map<string, ClosedDecision>());
   const selectedRef = useRef<string | null>(null);
+  // Keep the last authorized server head in the binding's own selection
+  // object so an in-flight receipt cannot inherit a different thread's time.
+  const timelineHead = useRef<{ id: string | null; window?: ThreadProjectionWindow }>({ id: null });
   const showRef = useRef<StampedShow | null>(null);
   const [, setShowVersion] = useState(0);
   const bindingRef = useRef<Binding | null>(null);
@@ -196,7 +199,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
     setNavigation(previous => previous.entry === 'link' && id && id === initialThreadId
       ? previous : { ...previous, entry: id ? { scope: transport.scopeGeneration, id } : 'list' });
     if (!id || id !== initialThreadId) onLeaveLink?.();
-    selectedRef.current = id; setSelected(id); showRef.current = null; bindingRef.current = null; busyRef.current = false;
+    selectedRef.current = id; timelineHead.current = { id }; setSelected(id); showRef.current = null; bindingRef.current = null; busyRef.current = false;
     pendingInput.current = null; draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1;
     setBusy(false); setBinding(null); setDrafts({}); setSavedMedia(undefined); setIntents([]); setRemote([]); setError(''); setRetryProofs({});
   }, [initialThreadId, onLeaveLink, transport.scopeGeneration]);
@@ -205,12 +208,28 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
     const state = current.snapshot();
     if (!state) return;
     const local = state.threadIntents.filter((entry) => entry.intent.threadId === id);
+    const window = timelineHead.current.id === id ? timelineHead.current.window : undefined;
+    if (window) {
+      const covered = local.filter(entry => entry.intent.protocol === 'composite_v2' && entry.transportStarted
+        && !entry.refusalCode && !entry.historyObserved && threadProjectionCovered(entry, window));
+      if (covered.length) void current.observeThreadHistory(covered.map(entry => entry.intent.requestId)).then(() => {
+        if (bindingRef.current !== current || !current.isCurrent() || selectedRef.current !== id) return;
+        const updated = current.snapshot()?.threadIntents.filter(entry => entry.intent.threadId === id);
+        if (updated) setIntents(previous => previous.length === updated.length && previous.every((entry, index) => entry === updated[index]) ? previous : updated);
+      }).catch(() => { /* The next authorized read can retry the local evidence write. */ });
+    }
     setIntents(previous => previous.length === local.length && previous.every((entry, index) => entry === local[index])
       ? previous : local);
     if (!local.some((entry) => entry.transportStarted && !entry.refusalCode && !entry.state)) {
       setError((previous) => previous === 'Delivery unresolved' ? '' : previous);
     }
   }, []);
+  const onTimelineWindow = useCallback((id: string, pages: readonly ThreadTimeline[]) => {
+    if (selectedRef.current !== id || timelineHead.current.id !== id) return;
+    timelineHead.current.window = threadProjectionWindow(pages);
+    const current = bindingRef.current;
+    if (current) updateIntents(current, id);
+  }, [updateIntents]);
   const readPending = useCallback(async (current: Binding, id: string) => {
     if (scanning.current === current || showRef.current?.show.pending_protocol !== 'composite_v2') return;
     scanning.current = current;
@@ -278,7 +297,9 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
     if (bindingRef.current?.isCurrent()) return;
     let attempt: Binding | undefined;
     const generation = selection.current;
-    void createThreadSendBinding(() => selection.current === generation ? showRef.current : null, id).then(async (next) => {
+    const head = timelineHead.current;
+    void createThreadSendBinding(() => selection.current === generation ? showRef.current : null, id,
+      () => head.id === id ? head.window?.headAt ?? null : null).then(async (next) => {
       attempt = next;
       if (selection.current !== generation || selectedRef.current !== id || showRef.current !== target || !next.isCurrent()) return;
       bindingRef.current = next;
@@ -581,7 +602,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
         ? undefined : entryId}
       newThread={opening?.stamp === stamp && opening.spawn ? { intent, onCreated: openCreated } : undefined}
       threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent}
-      onSelection={select} onShow={onShow} onRefresh={refresh} drafts={drafts}
+      onSelection={select} onShow={onShow} onTimelineWindow={onTimelineWindow} onRefresh={refresh} drafts={drafts}
       onDraftChange={binding?.isCurrent() ? edit : undefined} intents={turns} onSend={send}
       mediaDraft={{target: choice, staging, revision: uploadRevision(), currentRevision: uploadRevision,
         enabled: recordEnabled && supportsThreadMedia(showRef.current?.show), saved: savedMedia,

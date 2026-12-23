@@ -42,6 +42,28 @@ export function threadTargetMatches(intent: ThreadOutboxIntent, show: ThreadShow
     && show?.append_target?.stream_id === intent.expectedLead.stream_id && show.append_target.generation === intent.expectedLead.generation;
 }
 
+/** Chronology captured only from correlated server reads, never the device clock. */
+export type ThreadReceiptOrder = { serverAt?: string; headAt: string | null };
+
+function serverTime(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(value)) return undefined;
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : undefined;
+}
+
+export function threadReceiptOrder(receipt: unknown, newestServerRow: string | null): ThreadReceiptOrder {
+  const row = receipt as { happened_at?: unknown; saved_at?: unknown } | null;
+  const serverAt = serverTime(row?.happened_at) ?? serverTime(row?.saved_at);
+  return { ...(serverAt && { serverAt }), headAt: serverTime(newestServerRow) ?? null };
+}
+
+export function validThreadReceiptOrder(value: unknown): value is ThreadReceiptOrder {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const receipt = value as ThreadReceiptOrder;
+  return (receipt.headAt === null || typeof receipt.headAt === 'string' && serverTime(receipt.headAt) === receipt.headAt)
+    && (receipt.serverAt === undefined || serverTime(receipt.serverAt) === receipt.serverAt);
+}
+
 export function threadRecordIdentity(intent: ThreadOutboxIntent) {
   return { thread_id: intent.threadId, request_id: intent.requestId };
 }

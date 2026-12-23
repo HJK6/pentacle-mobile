@@ -1,6 +1,7 @@
 import { threadRecordPresentation } from 'pentacle-chat-core';
 import type { PendingRecord } from './threadSendCoordinator';
 import type { ThreadIntentEntry } from './outboxStore';
+import { threadEntryPresentation, type ThreadTimeline } from './threadLedger';
 
 // A pending read supplies identity and state, never an invented body or a local send intent.
 export type RemoteTurn = { kind: 'remote'; intent: { requestId: string; retryOf?: never }; dispatchId: string; working: boolean };
@@ -33,6 +34,31 @@ function recordPresentation(entry: ThreadIntentEntry) {
 
 export function threadTurnAccepted(entry: ThreadIntentEntry): boolean {
   return recordPresentation(entry)?.state === 'sent' || entry.state === 'answered';
+}
+
+export type ThreadProjectionWindow = {
+  headAt: string | null;
+  complete: boolean;
+  inputs: ReadonlySet<string>;
+};
+
+export function threadProjectionWindow(pages: readonly ThreadTimeline[] = []): ThreadProjectionWindow {
+  const inputs = new Set<string>();
+  for (const page of pages) for (const row of page.entries) {
+    if (threadEntryPresentation(row) === 'input' && row.request_id) inputs.add(row.request_id);
+  }
+  return { headAt: pages[0]?.entries[0]?.happened_at ?? null, complete: pages.at(-1)?.next_key === null, inputs };
+}
+
+export function threadProjectionCovered(entry: ThreadIntentEntry, window: ThreadProjectionWindow): boolean {
+  if (entry.historyObserved || window.inputs.has(entry.intent.requestId)) return true;
+  if (!threadTurnAccepted(entry)) return false;
+  const head = Date.parse(window.headAt ?? '');
+  if (!Number.isFinite(head)) return false;
+  const order = entry.receiptOrder;
+  if (!order) return true; // A legacy confirmed record has no server chronology.
+  const at = order.serverAt ?? order.headAt;
+  return at ? head > Date.parse(at) : window.complete;
 }
 
 export function threadTurnWorking(entry: ThreadTurn): boolean {

@@ -71,7 +71,7 @@ function accessDenied(error: unknown) {
 
 type ReadState = { threadId: string; reader: FixtureThreadReader; show: Detail | null; pages: ThreadTimeline[]; verifiedOn?: string; earlierRequest?: symbol; unavailable: boolean; accessDenied?: boolean } | null;
 
-export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onSend, mediaDraft, sendEnabled, sendPending, initialThreadId, intents, onRefresh, recovery, renderLinks, refreshKey = 'fixture', listPending = false }: { refreshKey?: string | null; listPending?: boolean; threads: readonly ThreadView[]; newThread?: NewThreadAction; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: { lanes: readonly { lane_id: string; title: string }[] } | null; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onSend?: (id: string, text: string, onConsumed?: () => void, media?: ThreadMedia) => void; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string; intents?: readonly ThreadTurn[]; onRefresh?: (id: string) => void; recovery?: React.ReactNode; renderLinks?: (select: (id: string | null) => void) => React.ReactNode }) {
+export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onTimelineWindow, onSend, mediaDraft, sendEnabled, sendPending, initialThreadId, intents, onRefresh, recovery, renderLinks, refreshKey = 'fixture', listPending = false }: { refreshKey?: string | null; listPending?: boolean; threads: readonly ThreadView[]; newThread?: NewThreadAction; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: { lanes: readonly { lane_id: string; title: string }[] } | null; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onTimelineWindow?: (id: string, pages: readonly ThreadTimeline[]) => void; onSend?: (id: string, text: string, onConsumed?: () => void, media?: ThreadMedia) => void; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string; intents?: readonly ThreadTurn[]; onRefresh?: (id: string) => void; recovery?: React.ReactNode; renderLinks?: (select: (id: string | null) => void) => React.ReactNode }) {
   const [current, setCurrent] = useState<ReadState>(null);
   const epoch = useRef(0);
   const active = useRef<ReadState>(null);
@@ -82,7 +82,12 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
   currentRefreshKey.current = refreshKey;
   const isCurrent = useCallback((version: number) => version === epoch.current
     && currentReader.current === reader && currentRefreshKey.current === refreshKey, [reader, refreshKey]);
-  const setRead = useCallback((next: ReadState) => { active.current = next; setCurrent(next); }, []);
+  const setRead = useCallback((next: ReadState) => {
+    active.current = next;
+    if (next?.show && next.reader === currentReader.current && next.verifiedOn === currentRefreshKey.current && next.pages.length)
+      onTimelineWindow?.(next.threadId, next.pages);
+    setCurrent(next);
+  }, [onTimelineWindow]);
   const rejectRead = useCallback((threadId: string, denied: boolean) => {
     epoch.current += 1;
     setRead({ threadId, reader, show: null, pages: [], unavailable: true, accessDenied: denied });

@@ -1,4 +1,4 @@
-import { isRecordRefusal, sameThreadIntent, type RecordRefusal } from './threadSendProtocol';
+import { isRecordRefusal, sameThreadIntent, validThreadReceiptOrder, type RecordRefusal, type ThreadReceiptOrder } from './threadSendProtocol';
 import { threadMedia, type ThreadMedia, logTelemetry, validThreadOpening, validDecision, type ClosedDecision, type ThreadOpening, type OpeningChange } from 'pentacle-chat-core';
 import { MOBILE_TELEMETRY_EVENTS } from './mobileTelemetryEvents';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -69,7 +69,7 @@ function validRefusal(intent: ThreadOutboxIntent, code: string) {
 export type OutboxEntry =
   | (Base & { kind: 'thread_opening'; opening: ThreadOpening })
   | (Base & { kind: 'thread_draft'; threadId: string; text: string; revision?: string; media?: ThreadMedia; resumeRequestId?: string })
-  | (Base & { kind: 'thread_intent'; intent: ThreadOutboxIntent; destinationThreadId?: string; transportStarted?: boolean; refusalCode?: ThreadRefusal; state?: ThreadDelivery; dispatchId?: string })
+  | (Base & { kind: 'thread_intent'; intent: ThreadOutboxIntent; destinationThreadId?: string; transportStarted?: boolean; refusalCode?: ThreadRefusal; state?: ThreadDelivery; dispatchId?: string; receiptOrder?: ThreadReceiptOrder; historyObserved?: true })
   | OutboxText
   | OutboxPhoto
   | (Base & {
@@ -298,6 +298,8 @@ export class OutboxStore {
           if (e.kind === 'thread_intent' && (!validThreadIntent(e.intent) || e.id !== `thread-intent-${e.intent.requestId}`
               || (e.transportStarted !== undefined && typeof e.transportStarted !== 'boolean')
               || (e.state !== undefined && (!validDelivery(e.intent, e.state) || e.transportStarted !== true || typeof e.dispatchId !== 'string' || !e.dispatchId.trim()))
+              || (e.historyObserved !== undefined && (e.historyObserved !== true || e.intent.protocol !== 'composite_v2' || e.transportStarted !== true))
+              || (e.receiptOrder !== undefined && (e.intent.protocol !== 'composite_v2' || !e.state || !validThreadReceiptOrder(e.receiptOrder)))
               || (e.dispatchId !== undefined && (typeof e.dispatchId !== 'string' || !e.dispatchId.trim() || !e.state))
               || (e.refusalCode !== undefined && (!validRefusal(e.intent, e.refusalCode) || !e.transportStarted || !!e.state || !!e.dispatchId)))) continue;
           if (
@@ -576,7 +578,7 @@ export class OutboxStore {
     });
   }
   /** Retain a validated admission or read-only status without changing the Send intent. */
-  async recordThreadDelivery(requestId: string, threadId: string, state: 'unknown' | ThreadDelivery, dispatchId: string | null, destinationThreadId?: string): Promise<ThreadIntentEntry> {
+  async recordThreadDelivery(requestId: string, threadId: string, state: 'unknown' | ThreadDelivery, dispatchId: string | null, destinationThreadId?: string, receiptOrder?: ThreadReceiptOrder): Promise<ThreadIntentEntry> {
     const scopeHash = this.scope;
     if (!scopeHash) throw new VoiceStorageError('auth_needed');
     const key = this.key(scopeHash, leaf(`thread-intent-${requestId}`));
@@ -589,20 +591,44 @@ export class OutboxStore {
       if (!validDelivery(previous.intent, state)) throw new Error('Invalid thread status');
       if (!previous.transportStarted || previous.refusalCode) throw new Error('Thread dispatch not started');
       if (!dispatchId || (previous.dispatchId && previous.dispatchId !== dispatchId)) throw new Error('Thread dispatch conflict');
-      if (state === 'saved' && (previous.state === 'answered' || previous.state === 'dropped')) return previous;
       const terminal = previous.state === 'dropped' || previous.state === 'answered' || previous.state === 'failed_after_delivery' || previous.state === 'not_delivered';
-      // A status lookup can report a final before a slower admission reply arrives.
-      if (terminal && state === 'admitted') return previous;
-      if ((previous.state === 'answered' || previous.state === 'failed_after_delivery') && state === 'delivered') return previous;
-      if ((terminal && previous.state !== state) || (previous.state === 'delivered' && state === 'not_delivered')) throw new Error('Thread status conflict');
-      if (previous.state === 'delivered' && state === 'admitted') return previous;
-      if (previous.state === state && previous.dispatchId === dispatchId) return previous;
+      // A lookup can settle the record before the earlier admission reply.
+      // It may still supply the exact immutable input timestamp.
+      const earlier = (state === 'saved' && (previous.state === 'answered' || previous.state === 'dropped'))
+        || (state === 'admitted' && (terminal || previous.state === 'delivered'))
+        || (state === 'delivered' && (previous.state === 'answered' || previous.state === 'failed_after_delivery'));
+      if (!earlier && ((terminal && previous.state !== state) || (previous.state === 'delivered' && state === 'not_delivered'))) throw new Error('Thread status conflict');
+      const nextState = earlier ? previous.state! : state;
+      if (receiptOrder !== undefined && (previous.intent.protocol !== 'composite_v2' || !validThreadReceiptOrder(receiptOrder))) throw new Error('Invalid thread receipt chronology');
+      // Keep the first receipt's server-head anchor immutable. A later exact
+      // server timestamp can improve it, including for an older stored receipt.
+      const order = previous.receiptOrder?.serverAt ? previous.receiptOrder
+        : receiptOrder?.serverAt ? { ...receiptOrder, headAt: previous.receiptOrder ? previous.receiptOrder.headAt : receiptOrder.headAt }
+        : previous.receiptOrder ?? (!previous.state ? receiptOrder : undefined);
+      if (previous.state === nextState && previous.dispatchId === dispatchId && order === previous.receiptOrder) return previous;
       if (previous.destinationThreadId && previous.destinationThreadId !== destinationThreadId) throw new Error('Destination changed');
-      const saved = await this.commit({ ...previous, state, dispatchId, ...(destinationThreadId && {destinationThreadId}) }) as ThreadIntentEntry;
+      const saved = await this.commit({ ...previous, state: nextState, dispatchId, ...(destinationThreadId && {destinationThreadId}),
+        ...(order && { receiptOrder: order }) }) as ThreadIntentEntry;
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       return saved;
     });
   }
+  /** Keep an authorized history observation across a restart and later page changes. */
+  async recordThreadHistoryObserved(requestId: string, threadId: string): Promise<void> {
+    const scopeHash = this.scope;
+    if (!scopeHash) throw new VoiceStorageError('auth_needed');
+    const key = this.key(scopeHash, leaf(`thread-intent-${requestId}`));
+    await this.restore();
+    await this.serial(key, async () => {
+      if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      const entry = this.records.get(key);
+      if (!entry || entry.removed || entry.kind !== 'thread_intent' || entry.intent.threadId !== threadId
+        || entry.intent.protocol !== 'composite_v2' || !entry.transportStarted || entry.refusalCode || entry.historyObserved) return;
+      await this.commit({ ...entry, historyObserved: true });
+      if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+    });
+  }
+
   /** An explicit retry must carry a matching read-only not-delivered result. */
   async prepareThreadRetry(originalRequestId: string, requestId: string, proof: { threadId: string; originalRequestId: string; readRequestId: string; state: string; dispatchId: string | null }): Promise<ThreadIntentEntry> {
     const scopeHash = this.scope;

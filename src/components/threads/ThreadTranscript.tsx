@@ -16,7 +16,7 @@ import { useTranscriptExtendedSelection } from '../../hooks/useTranscriptExtende
 import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline, type ThreadTimelineEntry } from '../../services/threadLedger';
 import type { ThreadMessageView } from './ThreadBrowser';
 import { orderTranscriptRows } from '../../services/transcriptOrdering';
-import { threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
+import { threadProjectionCovered, threadProjectionWindow, threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 
 const inputKey = (requestId: string) => `thread-input-${requestId}`;
 
@@ -96,23 +96,26 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
     for (const row of timeline) if (row.kind === 'input' && row.requestId)
       inputCounts.set(row.requestId, (inputCounts.get(row.requestId) ?? 0) + 1);
     const retired = new Set(intents.flatMap((entry) => entry.intent.retryOf ? [entry.intent.retryOf] : []));
-    // Receipts remain durable for recovery and deduplication. A confirmed input
-    // older than the newest server page belongs to history, where its exact
-    // source row will appear when paged in. Keep unresolved sends and the local
-    // bubble for a recent receipt while its authoritative echo is in flight.
-    const newestPage = pages?.[0];
-    const historyBoundary = Date.parse(newestPage?.next_key?.[0] ?? newestPage?.entries.at(-1)?.happened_at ?? '');
+    // Confirmed records use server chronology. The fallback head at receipt
+    // time keeps the local key at the tail while that same page awaits its
+    // echo. A later server head establishes the history window; earlier
+    // confirmed records then render only from their saved source.
+    const window = threadProjectionWindow(pages);
     const local = intents.filter((entry) => entry.kind === 'thread_intent')
       .filter((entry) => entry.transportStarted && !entry.refusalCode && !retired.has(entry.intent.requestId)
         && (entry.intent.protocol === 'composite_v2' || !entry.state || entry.state === 'admitted' || entry.state === 'delivered')
-        && !inputCounts.has(entry.intent.requestId)
-        && !(threadTurnAccepted(entry) && entry.createdAt < historyBoundary))
-      .map((entry) => ({
-      ...threadMedia(entry.intent),
-      id: inputKey(entry.intent.requestId), text: entry.intent.input, kind: 'input' as const,
-      timestamp: Number.isFinite(new Date(entry.createdAt).getTime()) ? new Date(entry.createdAt).toISOString() : undefined,
-      author: 'You', requestId: entry.intent.requestId, localIntent: true,
-    }));
+        && !inputCounts.has(entry.intent.requestId) && !threadProjectionCovered(entry, window))
+      .map((entry) => {
+        const accepted = threadTurnAccepted(entry);
+        const order = entry.receiptOrder;
+        const timestamp = accepted ? order?.serverAt ?? order?.headAt ?? undefined
+          : Number.isFinite(new Date(entry.createdAt).getTime()) ? new Date(entry.createdAt).toISOString() : undefined;
+        return {
+          ...threadMedia(entry.intent),
+          id: inputKey(entry.intent.requestId), text: entry.intent.input, kind: 'input' as const,
+          timestamp, author: 'You', requestId: entry.intent.requestId, localIntent: true,
+        };
+      });
     // The durable echo replaces the local bubble without changing its list key.
     return [...timeline.map(row => row.kind === 'input' && row.requestId && inputCounts.get(row.requestId) === 1
       ? { ...row, id: inputKey(row.requestId) } : row), ...local];

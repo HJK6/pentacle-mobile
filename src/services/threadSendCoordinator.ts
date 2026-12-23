@@ -1,6 +1,6 @@
 import type { OutboxStore, ThreadIntentEntry, ThreadOutboxIntent } from './outboxStore';
 import { createThreadReplayBackoff, decodeThreadRecord, threadRecordLookup, decodeThreadPending, threadPendingLookup, type ThreadRecordResult } from 'pentacle-chat-core';
-import { isRecordRefusal, sameThreadIntent, threadAppendFrame, threadRecordIdentity, threadStatusFrame } from './threadSendProtocol';
+import { isRecordRefusal, sameThreadIntent, threadAppendFrame, threadRecordIdentity, threadReceiptOrder, threadStatusFrame, type ThreadReceiptOrder } from './threadSendProtocol';
 
 /** Normalized outputs must come from the reviewed shared decoder, not this module. */
 export type ThreadAdmission = { threadId: string; requestId: string; state: 'unknown' | 'admitted' | 'delivered' | 'answered' | 'failed_after_delivery' | 'not_delivered'; dispatchId: string | null };
@@ -12,6 +12,7 @@ type Dependencies = {
   isScopeAuthorized: (scopeHash: string) => boolean;
   isTargetCurrent: (intent: ThreadOutboxIntent) => boolean;
   newReadRequestId: () => string;
+  newestServerRow?: (threadId: string) => string | null;
   canReadRecords?: (threadId: string) => boolean;
   decodeAdmission: (raw: unknown, intent: ThreadOutboxIntent, expectedDispatchId?: string) => ThreadAdmission;
   decodeStatus: (raw: unknown, threadId: string, originalRequestId: string, readRequestId: string, expectedDispatchId?: string) => ThreadReadStatus;
@@ -127,7 +128,7 @@ export class ThreadSendCoordinator {
     if (frame.type === 'thread_ledger.thread.append.v2') {
       const receipt = decodeThreadRecord(raw, frame, expectedDispatchId);
       if (!receipt || receipt.state === 'unknown') throw new Error('Invalid thread receipt');
-      const saved = await this.deps.outbox.recordThreadDelivery(frame.request_id, frame.thread_id, receipt.state, receipt.dispatch_id, receipt.destination_thread_id);
+      const saved = await this.deps.outbox.recordThreadDelivery(frame.request_id, frame.thread_id, receipt.state, receipt.dispatch_id, receipt.destination_thread_id, threadReceiptOrder(raw, this.deps.newestServerRow?.(frame.thread_id) ?? null));
       this.checkScope(scope);
       return { kind: 'admitted' as const, entry: saved };
     }
@@ -168,7 +169,8 @@ export class ThreadSendCoordinator {
       const result = decodeThreadRecord(raw, frame, expectedDispatchId, intent.closedDecision);
       if (!result || !this.deps.canReadRecords?.(intent.threadId)) throw new Error('Invalid record lookup');
       const saved = await this.deps.outbox.recordThreadDelivery(intent.requestId, intent.threadId, result.state,
-        result.state === 'unknown' ? null : result.dispatch_id, result.state === 'unknown' ? undefined : result.destination_thread_id);
+        result.state === 'unknown' ? null : result.dispatch_id, result.state === 'unknown' ? undefined : result.destination_thread_id,
+        result.state === 'unknown' ? undefined : threadReceiptOrder(raw, this.deps.newestServerRow?.(intent.threadId) ?? null));
       this.checkScope(scope);
       return { threadId: intent.threadId, originalRequestId: intent.requestId, readRequestId,
         state: saved.state ?? 'unknown', dispatchId: saved.dispatchId ?? null };
@@ -180,10 +182,10 @@ export class ThreadSendCoordinator {
     return status;
   }
   // Continue long scans on the next refresh. Never treat a partial page set as proof of resolution.
-  private scan?: { threadId: string; cursor?: number; items: Map<string, PendingRecord> };
+  private scan?: { threadId: string; cursor?: number; items: Map<string, { item: PendingRecord; order: ThreadReceiptOrder }> };
   async pending(threadId: string) {
     const scope = this.scope();
-    const scan = this.scan ?? { threadId, cursor: undefined, items: new Map<string, PendingRecord>() };
+    const scan = this.scan ?? { threadId, cursor: undefined, items: new Map<string, { item: PendingRecord; order: ThreadReceiptOrder }>() };
     this.scan = undefined;
     const check = () => {
       this.checkScope(scope);
@@ -198,22 +200,22 @@ export class ThreadSendCoordinator {
       if (!page) throw new Error('Invalid pending response');
       for (const item of page.pending) {
         if (scan.items.has(item.request_id)) throw new Error('Repeated pending request');
-        scan.items.set(item.request_id, item);
+        scan.items.set(item.request_id, { item, order: threadReceiptOrder(item, this.deps.newestServerRow?.(threadId) ?? null) });
       }
       if (page.next_key === null) break;
       scan.cursor = page.next_key;
       if (pageNumber + 1 === pagesPerRefresh) this.scan = scan;
     }
     const local = new Map(this.deps.outbox.snapshot().threadIntents.map((item) => [item.intent.requestId, item]));
-    for (const item of scan.items.values()) {
+    for (const { item, order } of scan.items.values()) {
       const entry = local.get(item.request_id);
       if (entry?.intent.protocol !== 'composite_v2' || entry.intent.closedDecision || entry.intent.threadId !== threadId
           || !entry.transportStarted || entry.refusalCode || entry.state) continue;
       check();
-      await this.deps.outbox.recordThreadDelivery(item.request_id, threadId, 'saved', item.dispatch_id);
+      await this.deps.outbox.recordThreadDelivery(item.request_id, threadId, 'saved', item.dispatch_id, undefined, order);
     }
     check();
-    return { items: [...scan.items.values()], complete: !this.scan };
+    return { items: [...scan.items.values()].map(({ item }) => item), complete: !this.scan };
   }
   /** Only an explicit user retry after a validated not-delivered lookup creates a successor. */
   async retry(intent: ThreadOutboxIntent, requestId: string, proof: ThreadReadStatus, onClaimed?: (entry: ThreadIntentEntry) => void) {

@@ -338,3 +338,43 @@ test('tied ledger timestamps retain their exact service cursor order even with a
   expect(screen.getByTestId('transcript-list').props.data.map((row: {text: string}) => row.text))
     .toEqual(['First tied row', 'Second tied row']);
 });
+
+test.each(['legacy', 'exact', 'fallback'] as const)('ahead-clock old confirmed message cannot become newest before history loads (%s)', mode => {
+  const old = { ...sourceRow('old', 'direct_message', 'direct_message', 'Earlier sent photo', true, false),
+    happened_at: '2026-12-23T00:38:00Z', request_id: 'skewed' };
+  const recent = { ...sourceRow('recent', 'direct_reply', 'direct_reply', 'Later publication', true, false),
+    happened_at: '2026-12-23T00:41:00Z' };
+  const intent = {
+    kind: 'thread_intent' as const, id: 'thread-intent-skewed', scopeHash: 'fixture',
+    createdAt: Date.parse('2026-12-23T00:43:00Z'), // device five minutes fast
+    ...(mode !== 'legacy' && { receiptOrder: { headAt: old.happened_at, ...(mode === 'exact' && { serverAt: old.happened_at }) } }),
+    state: 'answered' as const, dispatchId: 'dispatch-skewed', transportStarted: true,
+    intent: { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'skewed', input: old.text! },
+  };
+  const cursor = [recent.happened_at, recent.subject_id, recent.subject_kind, recent.subject_stream] as const;
+  const latest = page([recent], cursor);
+  const tree = (pages: ThreadView['pages']) => <ThreadBrowser selectedThreadId="thread-a"
+    threads={[{ ...threads[0], pages }]} intents={[intent]} />;
+  const view = render(tree([latest]));
+  const beforePaging = screen.getByTestId('transcript-list').props.data.map((row: { text: string }) => row.text);
+  view.rerender(tree([latest, page([old])]));
+  expect(screen.getByTestId('transcript-list').props.data.map((row: { text: string }) => row.text))
+    .toEqual(['Later publication', 'Earlier sent photo']);
+  expect(beforePaging[0]).toEqual('Later publication');
+});
+
+test.each(['missing', 'empty', 'unresolved', 'recent-confirmed'] as const)('local projection survives %s before echo', mode => {
+  const recent = { ...sourceRow('recent', 'direct_reply', 'direct_reply', 'Recent reply', true, false),
+    happened_at: '2026-12-23T00:41:22Z' };
+  const local = {
+    kind: 'thread_intent' as const, id: 'thread-intent-local', scopeHash: 'fixture',
+    createdAt: Date.parse(mode === 'recent-confirmed' ? '2026-12-23T00:42:00Z' : '2026-12-22T18:30:00Z'),
+    ...(mode === 'recent-confirmed' && { receiptOrder: { headAt: recent.happened_at } }),
+    transportStarted: true, ...(mode !== 'unresolved' ? { state: 'saved' as const, dispatchId: 'dispatch-local' } : {}),
+    intent: { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'local', input: 'Local send' },
+  };
+  const cursor = [recent.happened_at, recent.subject_id, recent.subject_kind, recent.subject_stream] as const;
+  const pages = mode === 'missing' ? undefined : mode === 'empty' ? [page([])] : [page([recent], cursor)];
+  render(<ThreadBrowser selectedThreadId="thread-a" threads={[{ ...threads[0], pages }]} intents={[local]} />);
+  expect(rendered('Local send')).toMatchObject({ id: 'thread-input-local' });
+});

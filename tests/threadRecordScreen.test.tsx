@@ -2499,6 +2499,104 @@ describe('ordinary desk thread reading and sending', () => {
     expect(frames(append)).toHaveLength(0);
   });
 
+  test.each([-5, 0, 5])('receipt before echo with device clock offset %s minutes', async offset => {
+    storage.io.now = () => Date.UTC(2026, 0, 1, 0, 3, 30) + offset * 60_000;
+    await openPlanner();
+    const saved = receipt;
+    receipt = undefined;
+    fireEvent.changeText(input(), 'Delayed echo');
+    fireEvent.press(sendButton());
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    const request_id = frames(append)[0].request_id;
+    const optimistic = rows().filter(row => row.text === 'Delayed echo');
+    expect(optimistic).toHaveLength(1);
+    await act(async () => socket.message({ ...saved, request_id }));
+    const afterReceipt = rows().filter(row => row.text === 'Delayed echo');
+    expect(afterReceipt).toEqual([expect.objectContaining({ id: optimistic[0].id, timestamp: entry(3, '').happened_at })]);
+    expect(mockStore.snapshot().threadIntents[0].receiptOrder).toEqual({ headAt: entry(3, '').happened_at });
+    const echo = entry(4, 'Delayed echo', request_id as string);
+    timeline = asPage([echo, ...timeline.entries]);
+    await tick(15_000);
+    const afterEcho = rows().filter(row => row.text === echo.text);
+    expect(afterEcho.map(row => row.id)).toEqual([optimistic[0].id]);
+    expect(afterReceipt.map(row => row.id)).toEqual([optimistic[0].id]);
+  });
+
+  test('a send prepared offline uses the server head at its later receipt and survives restart before echo', async () => {
+    const requestId = 'prepared-offline';
+    const text = 'Offline prepared message';
+    await stream.synchronizeOutbox();
+    storage.io.now = () => Date.UTC(2026, 0, 1, 0, 0);
+    await mockStore.prepareThreadIntent({ threadId: thread_id, requestId, protocol: 'composite_v2', input: text });
+    storage.io.now = () => Date.UTC(2026, 0, 1, 0, 4);
+    const saved = receipt;
+    receipt = undefined;
+    await openPlanner();
+    fireEvent.press(screen.getByLabelText(/Retry message/));
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    expect(frames(append)[0]).toMatchObject({ request_id: requestId, input: text });
+    const newer = reply(4, 'New head while upload waits');
+    timeline = asPage([newer, ...timeline.entries]);
+    await tick(15_000);
+    await act(async () => socket.message({ ...saved, request_id: requestId }));
+    const local = () => rows().filter(row => row.text === text);
+    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: newer.happened_at })]);
+    expect(mockStore.snapshot().threadIntents[0].receiptOrder).toEqual({ headAt: newer.happened_at });
+    lookup = { state: 'saved', dispatch_id: 'route' };
+    page = () => ({ pending: [{ thread_id, request_id: requestId, state: 'saved', dispatch_id: 'route' }], next_key: null });
+    await cleanupAsync();
+    unsubscribe();
+    stream.setPentacleAuthToken(null);
+    mockStore = new Store(storage.io);
+    connect();
+    await openPlanner();
+    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: newer.happened_at })]);
+    expect(frames(append)).toHaveLength(0);
+    const echo = entry(5, text, requestId);
+    timeline = asPage([echo, ...timeline.entries]);
+    await tick(15_000);
+    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: echo.happened_at, threadSourcePointer: echo.pointer })]);
+  });
+
+  test('exact receipt time takes precedence over the device clock and a later page retires the missing echo', async () => {
+    storage.io.now = () => Date.UTC(2026, 0, 1, 0, 10);
+    await openPlanner();
+    const exact = entry(4, '').happened_at;
+    receipt = { ...receipt, saved_at: exact };
+    fireEvent.changeText(input(), 'Exact server timed send');
+    fireEvent.press(sendButton());
+    await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+    const requestId = frames(append)[0].request_id as string;
+    const local = () => rows().filter(row => row.text === 'Exact server timed send');
+    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: exact })]);
+    expect(mockStore.snapshot().threadIntents[0].receiptOrder).toEqual({ serverAt: exact, headAt: entry(3, '').happened_at });
+    const newer = reply(5, 'New authoritative head');
+    timeline = asPage([newer, ...timeline.entries]);
+    await tick(15_000);
+    expect(local()).toHaveLength(0);
+    expect(rows()[0].text).toBe(newer.text);
+    expect(mockStore.snapshot().threadIntents[0].receiptOrder).toEqual({ serverAt: exact, headAt: entry(3, '').happened_at });
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0].historyObserved).toBe(true));
+    // The authorized window can contract. A previously covered receipt must
+    // not become a local body again after a restart.
+    const prior = timeline;
+    timeline = asPage(timeline.entries.slice(1));
+    lookup = { state: 'saved', dispatch_id: 'route' };
+    await cleanupAsync();
+    unsubscribe();
+    stream.setPentacleAuthToken(null);
+    mockStore = new Store(storage.io);
+    connect();
+    await openPlanner();
+    expect(local()).toHaveLength(0);
+    expect(frames(append)).toHaveLength(0);
+    timeline = prior;
+    const echo = entry(4, 'Exact server timed send', requestId);
+    timeline = asPage([newer, echo, ...timeline.entries.slice(1)]);
+    await tick(15_000);
+    expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: exact })]);
+  });
+
   test.each([false, true])('delayed successful send keeps one stable bubble (claim overlaps refresh %s)', async overlap => {
     await openPlanner();
     const saved = receipt;
