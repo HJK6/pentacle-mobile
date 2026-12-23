@@ -199,5 +199,5 @@ test('captures wait for transitions and disable CSS animations', {timeout:2000},
 });
 
 test('project list capture scrolls its section to the top', {timeout:2000}, async () => {
-  const {receipt,scrollCalls}=await execute({mode:'projects'}); assert.equal(receipt.passed,true); assert(scrollCalls.some(c=>c.selector.includes('readable-section-in-progress') && c.options?.block==='start'));
+  const {receipt,scrollCalls}=await execute({mode:'projects'}); assert.equal(receipt.passed,true); assert(scrollCalls.some(c=>c.selector.includes('readable-group-in-progress') && c.options?.block==='start'));
 });
