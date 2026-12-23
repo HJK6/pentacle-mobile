@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { ThreadFilingReads, blendLaneColor, filingSequence, laneHue } from '../src/services/threadLaneColors';
+import { ThreadFilingReads, filingSequence, laneHue } from '../src/services/threadLaneColors';
 import palette from '../src/services/lane_hues.json';
 import type { ThreadOverview } from '../src/services/threadLedger';
 
@@ -29,7 +29,6 @@ test('neutral resolution requires exact current lane identity and a valid filing
   expect(filingSequence(row(0, null).filing)).toBe(0);
   expect(filingSequence(row(0).filing)).toBeUndefined();
   expect(filingSequence(row(1, ' ').filing)).toBeUndefined();
-  expect(blendLaneColor('#121416', undefined)).toBe('#121416');
 });
 
 test('equal-sequence hue follows request order in both completion orders', () => {

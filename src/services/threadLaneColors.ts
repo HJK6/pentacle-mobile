@@ -28,9 +28,8 @@ export function filingSequence(filing: Filing | undefined): number | undefined {
   return typeof home === 'string' && home.length > 0 && home.trim() === home && sequence > 0 ? sequence : undefined;
 }
 
-/** Opaque sRGB mix; the conversation's original theme ink is the base. */
-export function blendLaneColor(base: string, hue: string | undefined, weight = 0.08): string {
-  if (!hue) return base;
+/** Opaque sRGB mix for the accessible light-theme lane mark. */
+export function blendLaneColor(base: string, hue: string, weight: number): string {
   const channels = [1, 3, 5].map(index => Math.round(
     parseInt(base.slice(index, index + 2), 16) * (1 - weight)
     + parseInt(hue.slice(index, index + 2), 16) * weight,

@@ -12,7 +12,6 @@ import Starfield from '../Starfield';
 import { useTabInsets } from '../TabScreen';
 import { ThreadTranscript } from './ThreadTranscript';
 import type { ThreadTimeline, ThreadLead, ThreadTimelineKey, ThreadTimelineEntry } from '../../services/threadLedger';
-import { blendLaneColor } from '../../services/threadLaneColors';
 import { ThreadStatusDetail } from './ThreadStatusDetail';
 import type { ThreadStatusContext } from './useThreadStatusContext';
 import type { ThreadMilestones } from './useThreadMilestones';
@@ -30,7 +29,6 @@ export type ThreadView = {
   mark: string;
   color: string;
   lightColor: string;
-  laneHue?: string;
   preview: string;
   activity: string;
   activityOrder: number;
@@ -62,7 +60,6 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
   const select = (id: string | null) => { if (selectedThreadId === undefined) setLocalSelectedId(id); onSelectThread?.(id); };
   const selected = threads.find((thread) => thread.id === selectedId);
   const { headerTop } = useTabInsets();
-  const canvas = selected?.laneHue && blendLaneColor(p.ink, selected.laneHue);
   const target = selected?.accentTarget;
   const session = usePentacleStreamSelectorWhen(!!target, state => target && state.sessions.find(
     item => item.stream_id === target.stream_id && item.session_generation === target.generation,
@@ -82,7 +79,7 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
       .map(([title, rows]) => ({ title: title.toUpperCase(), threads: rows }));
   }, [threads, order]);
   const color = (thread: ThreadView) => scheme === 'light' ? thread.lightColor : thread.color;
-  const mark = (thread: ThreadView) => <View style={[styles.mark, { backgroundColor: color(thread) }]}><ThreadMark path={thread.mark} color={p.onAccent} /></View>;
+  const mark = (thread: ThreadView) => <View testID="thread-mark" style={[styles.mark, { backgroundColor: color(thread) }]}><ThreadMark path={thread.mark} color={p.onAccent} /></View>;
 
   const titleHeader = selected && <View style={[styles.header, { borderBottomColor: p.line }]}>
       <Pressable testID="thread-detail-back" accessibilityRole="button" accessibilityLabel="Back to threads" onPress={() => select(null)} style={[styles.back, { borderColor: p.lineStrong }]}><Text style={[styles.backText, { color: p.dim }]}>‹</Text></Pressable>
@@ -93,10 +90,10 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
   if (selected) {
     const chrome = { ...hostChrome(session?.host || '', session?.session_kind), title: selected.title };
     const conversation = (header: React.ReactNode, navigation?: ThreadSourceNavigation, visible = true) => selected.chat
-      ? <ConnectedChat key={selected.id} binding={selected.chat} header={header} threadCanvasColor={canvas} sourceNavigation={navigation} conversationVisible={visible} />
-      : <View testID="thread-transcript-shell" style={[styles.screen, { backgroundColor: canvas ?? p.ink }]}>
+      ? <ConnectedChat key={selected.id} binding={selected.chat} header={header} sourceNavigation={navigation} conversationVisible={visible} />
+      : <View testID="thread-transcript-shell" style={[styles.screen, { backgroundColor: p.ink }]}>
         {/* Chat paints from the screen origin. The tab has already reserved the top inset. */}
-        <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -headerTop, backgroundColor: canvas }]}><Starfield /></View>
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -headerTop }]}><Starfield /></View>
         {header}
         {selected.unavailable ? <Text accessibilityRole="alert" style={{ color: p.muted, padding: 14 }}>Thread unavailable</Text> : null}
         {!selected.hideContent && <ThreadTranscript
@@ -121,7 +118,7 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
       </View>;
     return status && !selected.hideContent ? <ThreadStatusDetail key={selected.id} status={status} waiting={waiting} milestones={milestones}
       context={statusContext} readSource={readSource} titleHeader={titleHeader} chrome={chrome}
-      canvas={canvas || p.ink} conversation={conversation} /> : conversation(titleHeader);
+      conversation={conversation} /> : conversation(titleHeader);
   }
 
   return <View style={[styles.screen, { backgroundColor: p.ink }]}>

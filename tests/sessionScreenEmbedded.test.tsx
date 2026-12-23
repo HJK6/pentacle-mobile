@@ -316,8 +316,8 @@ const laneA = 'lane-a';
 const laneB = 'lane-b';
 const inventory = { lanes: [{ lane_id: laneA, title: 'Projects' }, { lane_id: laneB, title: 'Projects' }] };
 const filed = (sequence: unknown, home_lane: string | null = laneA, color_key = 'cyan') => ({ sequence, home_lane, color_key });
-const blend = (base: string, hue: string) => '#' + [1, 3, 5].map(index =>
-  Math.round(Number.parseInt(base.slice(index, index + 2), 16) * 0.92 + Number.parseInt(hue.slice(index, index + 2), 16) * 0.08).toString(16).padStart(2, '0')).join('');
+const lightMark = (hue: string) => '#' + [1, 3, 5].map(index =>
+  Math.round(Number.parseInt(hue.slice(index, index + 2), 16) * 0.42).toString(16).padStart(2, '0')).join('');
 const luminance = (hex: string) => [1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16) / 255)
   .map(value => value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4))
   .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
@@ -367,6 +367,7 @@ function laneJourney(route: 'registered' | 'ledger', linked = false) {
   const view = render(<ThreadsScreen initialThreadId={linked ? threadId : undefined} />);
   const shell = () => screen.getByTestId(route === 'registered' ? 'session-shell' : 'thread-transcript-shell');
   const canvas = () => StyleSheet.flatten(shell().props.style).backgroundColor;
+  const markColor = () => StyleSheet.flatten(screen.getByTestId('thread-mark').props.style).backgroundColor;
   const wait = async () => { await act(async () => { await Promise.resolve(); }); };
   const open = async () => {
     await wait();
@@ -379,7 +380,7 @@ function laneJourney(route: 'registered' | 'ledger', linked = false) {
     await act(async () => { jest.advanceTimersByTime(300); });
     expect(shell()).toBeTruthy();
   };
-  return { reply, view, shell, canvas, open, row, show, holdList: () => { const d = deferredRead(); nextList = d.promise; return d; },
+  return { reply, view, shell, canvas, markColor, open, row, show, holdList: () => { const d = deferredRead(); nextList = d.promise; return d; },
     holdShow: () => { const d = deferredRead(); nextShow = d.promise; return d; } };
 }
 
@@ -413,7 +414,7 @@ test.each([false, true])('covered registered thread releases its chat voice surf
   expect(composer.props.value).toBe('Draft remains mounted');
 });
 
-test.each(['registered', 'ledger'] as const)('all pinned lane hues paint the real %s thread, including a link omitted from attention', async route => {
+test.each(['registered', 'ledger'] as const)('all pinned lane hues color the %s header mark on a standard background, including a link omitted from attention', async route => {
   const priorTheme = getActiveTheme().name;
   setActiveTheme('dark');
   const journey = laneJourney(route, true);
@@ -426,16 +427,13 @@ test.each(['registered', 'ledger'] as const)('all pinned lane hues paint the rea
       for (const { key, hex } of laneHues.palette) {
         journey.reply.show = { ...journey.show, filing: filed(1, laneA, key) };
         await poll();
-        expect(journey.canvas()).toBe(blend(p.ink, hex));
+        expect(journey.canvas()).toBe(p.ink);
         expect(journey.shell()).toBe(firstShell);
         expect(contrast(p.text, journey.canvas())).toBeGreaterThanOrEqual(4.5);
         expect(contrast(p.muted, journey.canvas())).toBeGreaterThanOrEqual(4.5);
         expect(contrast(p.dim, journey.canvas())).toBeGreaterThanOrEqual(4.5);
-        const glyph = screen.getByTestId('thread-mark-path');
-        let mark = glyph.parent;
-        while (mark && StyleSheet.flatten(mark.props.style)?.width !== 36) mark = mark.parent;
-        expect(mark).not.toBeNull();
-        const markColor = StyleSheet.flatten(mark!.props.style).backgroundColor;
+        const markColor = journey.markColor();
+        expect(markColor).toBe(theme === 'light' ? lightMark(hex) : hex);
         expect(contrast(p.onAccent, markColor)).toBeGreaterThanOrEqual(3);
         expect(contrast(journey.canvas(), markColor)).toBeGreaterThanOrEqual(3);
       }
@@ -443,16 +441,16 @@ test.each(['registered', 'ledger'] as const)('all pinned lane hues paint the rea
   } finally { journey.view.unmount(); setActiveTheme(priorTheme); }
 });
 
-test.each(['registered', 'ledger'] as const)('a newer list move or clear neutralizes %s immediately until a current show; draft and anchor survive', async route => {
+test.each(['registered', 'ledger'] as const)('a newer list move or clear neutralizes the %s mark immediately until a current show; draft and anchor survive', async route => {
   const priorTheme = getActiveTheme().name;
   setActiveTheme('dark');
   const journey = laneJourney(route);
-  const base = getActiveTheme().palette.ink;
-  const cyan = blend(base, '#55cfe7');
-  const chartreuse = blend(base, '#a4e444');
+  const neutral = getActiveTheme().palette.muted;
+  const cyan = '#55cfe7';
+  const chartreuse = '#a4e444';
   try {
     await journey.open();
-    expect(journey.canvas()).toBe(cyan);
+    expect(journey.markColor()).toBe(cyan);
     const shell = journey.shell();
     const input = () => screen.getByTestId('composer-input');
     await act(async () => { fireEvent.changeText(input(), 'Keep this draft'); });
@@ -464,29 +462,29 @@ test.each(['registered', 'ledger'] as const)('a newer list move or clear neutral
     const moved = filed(2, laneB, 'chartreuse');
     journey.reply.list.threads = [{ ...journey.row, filing: moved }];
     await poll();
-    expect(journey.canvas()).toBe(base);
+    expect(journey.markColor()).toBe(neutral);
     await act(async () => oldShow.resolve(journey.reply.show));
-    expect(journey.canvas()).toBe(base);
+    expect(journey.markColor()).toBe(neutral);
     journey.reply.show = { ...journey.show, filing: moved };
     await poll();
-    expect(journey.canvas()).toBe(chartreuse);
+    expect(journey.markColor()).toBe(chartreuse);
     // The show at 3 arrives before an older overview, and therefore wins.
     const olderList = journey.holdList();
     journey.reply.show = { ...journey.show, filing: filed(3) };
     await poll();
-    expect(journey.canvas()).toBe(cyan);
+    expect(journey.markColor()).toBe(cyan);
     await act(async () => olderList.resolve(journey.reply.list));
-    expect(journey.canvas()).toBe(cyan);
+    expect(journey.markColor()).toBe(cyan);
     const late = journey.holdShow();
     const cleared = filed(4, null, 'gray');
     journey.reply.list.threads = [{ ...journey.row, filing: cleared }];
     await poll();
-    expect(journey.canvas()).toBe(base);
+    expect(journey.markColor()).toBe(neutral);
     await act(async () => late.resolve(journey.reply.show));
-    expect(journey.canvas()).toBe(base);
+    expect(journey.markColor()).toBe(neutral);
     journey.reply.show = { ...journey.show, filing: cleared };
     await poll();
-    expect(journey.canvas()).toBe(base);
+    expect(journey.markColor()).toBe(neutral);
     expect(journey.shell()).toBe(shell);
     expect(input().props.value).toBe('Keep this draft');
     expect(screen.getByTestId('transcript-list').props.maintainVisibleContentPosition).toBeTruthy();
@@ -494,59 +492,59 @@ test.each(['registered', 'ledger'] as const)('a newer list move or clear neutral
   } finally { journey.view.unmount(); setActiveTheme(priorTheme); }
 });
 
-test.each(['registered', 'ledger'] as const)('malformed, ambiguous, offline and revoked lane reads stay neutral on %s', async route => {
+test.each(['registered', 'ledger'] as const)('malformed, ambiguous, offline and revoked lane reads keep the %s mark neutral', async route => {
   const priorTheme = getActiveTheme().name;
   setActiveTheme('dark');
   const journey = laneJourney(route);
-  const base = getActiveTheme().palette.ink;
-  const cyan = blend(base, '#55cfe7');
+  const neutral = getActiveTheme().palette.muted;
+  const cyan = '#55cfe7';
   try {
     await journey.open();
-    expect(journey.canvas()).toBe(cyan);
+    expect(journey.markColor()).toBe(cyan);
     journey.reply.list.threads = [{ ...journey.row, filing: filed(2, laneB, 'cyan') }];
     journey.reply.show = { ...journey.show, filing: filed(2) };
     await poll();
-    expect(journey.canvas()).toBe(base);
+    expect(journey.markColor()).toBe(neutral);
     journey.reply.show = { ...journey.show, filing: filed(2, laneB) };
     await poll();
-    expect(journey.canvas()).toBe(base);
+    expect(journey.markColor()).toBe(neutral);
     journey.reply.list.threads = [{ ...journey.row, filing: filed(3, laneB) }];
     journey.reply.show = { ...journey.show, filing: filed(3, laneB) };
     await poll();
-    expect(journey.canvas()).toBe(cyan);
+    expect(journey.markColor()).toBe(cyan);
     for (const sequence of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, undefined, true, '2', 0]) {
       journey.reply.show = { ...journey.show, filing: filed(sequence, laneB) };
       await poll();
-      expect(journey.canvas()).toBe(base);
+      expect(journey.markColor()).toBe(neutral);
     }
     for (const key of ['gray', '#ff00ff', 'Cyan', 'unknown']) {
       journey.reply.show = { ...journey.show, filing: filed(3, laneB, key) };
       await poll();
-      expect(journey.canvas()).toBe(base);
+      expect(journey.markColor()).toBe(neutral);
     }
     journey.reply.show = { ...journey.show, filing: filed(3, laneB) };
     await poll();
-    expect(journey.canvas()).toBe(cyan);
+    expect(journey.markColor()).toBe(cyan);
     mockState.workLanes = { lanes: [] } as unknown as PentacleStreamState['workLanes'];
     journey.view.rerender(<ThreadsScreen />);
-    expect(journey.canvas()).toBe(base);
+    expect(journey.markColor()).toBe(neutral);
     mockState.workLanes = inventory as unknown as PentacleStreamState['workLanes'];
     journey.view.rerender(<ThreadsScreen />);
-    expect(journey.canvas()).toBe(cyan);
+    expect(journey.markColor()).toBe(cyan);
     mockLaneCurrent = false;
     journey.view.rerender(<ThreadsScreen />);
-    expect(journey.canvas()).toBe(base);
+    expect(journey.markColor()).toBe(neutral);
     mockLaneCurrent = true;
     journey.view.rerender(<ThreadsScreen />);
-    expect(journey.canvas()).toBe(cyan);
-    // Failed contextual authority must remove tint even when transient history is retained.
+    expect(journey.markColor()).toBe(cyan);
+    // Failed contextual authority must remove mark color even when transient history is retained.
     const failure = journey.holdShow();
     await poll();
     await act(async () => failure.reject(new Error('Pentacle command timed out')));
-    expect(journey.canvas()).toBe(base);
+    expect(journey.markColor()).toBe(neutral);
     expect(screen.getByTestId('transcript-list')).toBeTruthy();
     await poll();
-    expect(journey.canvas()).toBe(cyan);
+    expect(journey.markColor()).toBe(cyan);
     // Focus replacement must reject a late read even on the same socket.
     const beforeFocus = journey.holdShow();
     await poll();
@@ -557,27 +555,30 @@ test.each(['registered', 'ledger'] as const)('malformed, ambiguous, offline and 
     journey.reply.list.threads = [{ ...journey.row, filing: stale }];
     mockFocused = true;
     await act(async () => journey.view.rerender(<ThreadsScreen />));
-    expect(journey.canvas()).toBe(base);
+    expect(journey.markColor()).toBe(neutral);
     await act(async () => beforeFocus.resolve({ ...journey.show, filing: filed(3, laneB) }));
-    expect(journey.canvas()).toBe(base);
+    expect(journey.markColor()).toBe(neutral);
     journey.reply.show = { ...journey.show, filing: filed(3, laneB) };
     await poll();
-    expect(journey.canvas()).toBe(cyan);
+    expect(journey.markColor()).toBe(cyan);
     const pending = journey.holdShow();
     await poll();
     await act(async () => { mockTransport = { ...mockTransport, ready: false }; mockTransportListeners.forEach(fn => fn()); });
-    const visibleCanvas = () => StyleSheet.flatten((screen.queryByTestId('session-shell') ?? screen.queryByTestId('thread-transcript-shell') ?? screen.getByTestId('tab-screen')).props.style).backgroundColor;
-    expect(visibleCanvas()).toBe(base);
+    const visibleMark = () => {
+      const mark = screen.queryByTestId('thread-mark');
+      return mark ? StyleSheet.flatten(mark.props.style).backgroundColor : neutral;
+    };
+    expect(visibleMark()).toBe(neutral);
     await act(async () => pending.resolve(journey.reply.show));
-    expect(visibleCanvas()).toBe(base);
+    expect(visibleMark()).toBe(neutral);
     await act(async () => { mockTransport = { ...mockTransport, ready: true, socketGeneration: 2 }; mockTransportListeners.forEach(fn => fn()); });
-    expect(journey.canvas()).toBe(cyan);
+    expect(journey.markColor()).toBe(cyan);
     const afterReconnect = journey.holdShow();
     journey.reply.list.threads = [{ ...journey.row, filing: filed(4, null, 'gray') }];
     await poll();
-    expect(journey.canvas()).toBe(base);
+    expect(journey.markColor()).toBe(neutral);
     await act(async () => afterReconnect.resolve(journey.reply.show));
-    expect(journey.canvas()).toBe(base);
+    expect(journey.markColor()).toBe(neutral);
     await act(async () => { mockTransport = { ...mockTransport, credentialId: 'next-fixture', scopeGeneration: 2 }; mockTransportListeners.forEach(fn => fn()); });
     expect(screen.queryByTestId('session-shell')).toBeNull();
     expect(screen.queryByTestId('thread-transcript-shell')).toBeNull();
@@ -586,34 +587,34 @@ test.each(['registered', 'ledger'] as const)('malformed, ambiguous, offline and 
 
 test('standalone and protected Home session shells always use the existing theme ink', () => {
   const ink = getActiveTheme().palette.ink;
-  const view = render(<SessionScreen streamId={STREAM_ID} threadCanvasColor="#233444" />);
+  const view = render(<SessionScreen streamId={STREAM_ID} />);
   expect(StyleSheet.flatten(screen.getByTestId('session-shell').props.style).backgroundColor).toBe(ink);
   mockState.sessions = [{ ...session(), stream_id: ASSISTANT_STREAM_ID, session_kind: 'assistant_composite', capabilities: { protected_home_v1: true } }];
-  view.rerender(<SessionScreen streamId={ASSISTANT_STREAM_ID} header={<Text>Assistant</Text>} threadCanvasColor="#233444" />);
+  view.rerender(<SessionScreen streamId={ASSISTANT_STREAM_ID} header={<Text>Assistant</Text>} />);
   expect(StyleSheet.flatten(screen.getByTestId('session-shell').props.style).backgroundColor).toBe(ink);
 });
 
 // An omitted attention row must still retain a same-sequence contradiction.
-test.each(['registered', 'ledger'] as const)('contradictory linked %s shows stay neutral until a greater sequence', async route => {
+test.each(['registered', 'ledger'] as const)('contradictory linked %s marks stay neutral until a greater sequence', async route => {
   const priorTheme = getActiveTheme().name;
   setActiveTheme('dark');
   const journey = laneJourney(route, true);
-  const base = getActiveTheme().palette.ink;
+  const neutral = getActiveTheme().palette.muted;
   try {
     await journey.open();
-    expect(journey.canvas()).toBe(blend(base, '#55cfe7'));
+    expect(journey.markColor()).toBe('#55cfe7');
     journey.reply.show = { ...journey.show, filing: filed(1, laneA, 'rose') };
     await poll();
-    expect(journey.canvas()).toBe(blend(base, '#f5a3c1'));
+    expect(journey.markColor()).toBe('#f5a3c1');
     journey.reply.show = { ...journey.show, filing: filed(1, laneB, 'chartreuse') };
     await poll();
-    expect(journey.canvas()).toBe(base);
+    expect(journey.markColor()).toBe(neutral);
     journey.reply.show = { ...journey.show, filing: filed(1, laneA, 'cyan') };
     await poll();
-    expect(journey.canvas()).toBe(base);
+    expect(journey.markColor()).toBe(neutral);
     journey.reply.show = { ...journey.show, filing: filed(2, laneB, 'chartreuse') };
     await poll();
-    expect(journey.canvas()).toBe(blend(base, '#a4e444'));
+    expect(journey.markColor()).toBe('#a4e444');
   } finally { journey.view.unmount(); setActiveTheme(priorTheme); }
 });
 
