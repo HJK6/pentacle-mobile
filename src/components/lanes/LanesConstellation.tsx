@@ -45,12 +45,12 @@ function Link({ id, from, to, kind, motion, strokeOpacity }: { id: string; from:
   );
 }
 /** A lane on the single-ring map: 52 point ring, name and age under it. */
-function Node({ node, point, size, labelOpacity }: { node: ConstellationNode; point: MapPoint; size: number; labelOpacity?: Animated.AnimatedInterpolation<number> }) {
+function Node({ node, point, size, labelOpacity, hidden = false }: { node: ConstellationNode; point: MapPoint; size: number; labelOpacity?: Animated.AnimatedInterpolation<number>; hidden?: boolean }) {
   const width = 124, ring = useRef<View>(null), Label = labelOpacity ? Animated.View : View;
   return (
     <View style={{ position: "absolute", left: point.x - width / 2, top: point.y - size / 2, width, alignItems: "center" }}>
       <Pressable testID={`lanes-map-lane-${node.id}`} accessibilityRole="button" accessibilityLabel={`${node.title}, ${node.state}`}
-        ref={ring} onPress={e => node.onPress(e, ring)} hitSlop={2}
+        ref={ring} onPress={e => node.onPress(e, ring)} hitSlop={2} disabled={hidden || undefined}
         style={{ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center", backgroundColor: p.ink }}>
         <GoalRings lane={node.lane} size={size} color={p.green} />
         <LaneIcon lane={node.lane} size={size * 0.42} color={p.text} />
@@ -70,12 +70,12 @@ function Node({ node, point, size, labelOpacity }: { node: ConstellationNode; po
   );
 }
 /** A lane on the two-circle map: inner lanes carry the name and age, outer lanes the name only (at most two lines). */
-function RingedNode({ node, point, outer, labelOpacity }: { node: ConstellationNode; point: MapPoint; outer: boolean; labelOpacity?: Animated.AnimatedInterpolation<number> }) {
+function RingedNode({ node, point, outer, labelOpacity, hidden = false }: { node: ConstellationNode; point: MapPoint; outer: boolean; labelOpacity?: Animated.AnimatedInterpolation<number>; hidden?: boolean }) {
   const quiet = node.kind === 'quiet', size = outer ? OUTER.size : INNER.size, width = outer ? OUTER.max : INNER.max, ring = useRef<View>(null), Label = labelOpacity ? Animated.View : View;
   return (
     <View style={{ position: "absolute", left: point.x - width / 2, top: point.y - size / 2, width, alignItems: "center" }}>
       <Pressable testID={`lanes-map-lane-${node.id}`} accessibilityRole="button" accessibilityLabel={outer ? node.title : `${node.title}, ${node.state}`}
-        ref={ring} onPress={e => node.onPress(e, ring)} hitSlop={4}
+        ref={ring} onPress={e => node.onPress(e, ring)} hitSlop={4} disabled={hidden || undefined}
         style={{ width: size, height: size, borderRadius: size / 2, alignItems: "center", justifyContent: "center", backgroundColor: p.ink }}>
         {quiet ? <View pointerEvents="none" style={{ position: 'absolute', width: size, height: size, borderRadius: size / 2, borderWidth: 1, borderColor: `${p.muted}55` }} />
           : <GoalRings lane={node.lane} size={size} color={p.green} rings={outer ? 1 : 2} />}
@@ -93,10 +93,10 @@ function RingedNode({ node, point, outer, labelOpacity }: { node: ConstellationN
   );
 }
 /** +N on the outer circle: busy lanes that did not fit in the active green, quiet lanes muted. */
-function More({ point, count, busy, onPress }: { point: MapPoint; count: number; busy: boolean; onPress(): void }) {
+function More({ point, count, busy, onPress, hidden = false }: { point: MapPoint; count: number; busy: boolean; onPress(): void; hidden?: boolean }) {
   const size = OUTER.size, tone = busy ? p.green : p.muted;
   return (
-    <Pressable testID={busy ? 'lanes-map-more-busy' : 'lanes-map-more'} accessibilityRole="button" accessibilityLabel={`${count} more lanes`} onPress={onPress} hitSlop={4}
+    <Pressable testID={busy ? 'lanes-map-more-busy' : 'lanes-map-more'} accessibilityRole="button" accessibilityLabel={`${count} more lanes`} onPress={onPress} hitSlop={4} disabled={hidden || undefined}
       style={{ position: "absolute", left: point.x - size / 2, top: point.y - size / 2, width: size, height: size, borderRadius: size / 2,
         borderWidth: 1, borderStyle: "dashed", borderColor: tone, backgroundColor: p.ink, alignItems: "center", justifyContent: "center" }}>
       <Text style={{ ...label, letterSpacing: 0, textTransform: "none", fontSize: 11, color: busy ? p.green : p.text }}>+{count}</Text>
@@ -188,8 +188,15 @@ function ProjectsMap({width, entries, nodes, assistantName, assistantSigil = 'dj
     Animated.timing(value, {toValue:1,duration:460,easing:Easing.out(Easing.cubic),useNativeDriver:true}).start();
   };
   const A = states.at[transition.from] ?? states.at[''], B = states.at[transition.to] ?? states.at[''];
-  const plan = states.plans[transition.to] ?? states.plans[''], nodeById = new Map(nodes.map(n => [n.id,n]));
+  const plan = states.plans[transition.to] ?? states.plans[''], planA = states.plans[transition.from] ?? states.plans[''], nodeById = new Map(nodes.map(n => [n.id,n]));
   const ids = new Set([...Object.keys(A),...Object.keys(B)]);
+  // An outer place an opened inner project's names would cover steps back: it fades where it stands, at its own size, and a
+  // place that returns fades in at its place in the new state. While it is stepped back it cannot be pressed or focused.
+  // A place absent at one end counts as it is at the other, so one stepped back and then folded stays hidden.
+  const backA = new Set(states.back[transition.from] ?? []), backB = new Set(states.back[transition.to] ?? []);
+  const hiddenA = (id: string) => backA.has(id) || !A[id] && backB.has(id), hiddenB = (id: string) => backB.has(id) || !B[id] && backA.has(id);
+  const stepping = (id: string) => hiddenA(id) !== hiddenB(id);
+  const fade = (id: string) => hiddenB(id) ? value.interpolate({inputRange:[0,1],outputRange:[1,0]}) : value.interpolate({inputRange:[0,1],outputRange:[0,1]});
   const atDot = (place: typeof A[string], laneId: string) => {
     const ids = states.dots[place.node.id], index = ids?.indexOf(laneId) ?? -1;
     return index >= 0 ? projectDotAt(place,place.ring === 'in' ? plan.size : 40,index,ids.length) : place;
@@ -197,21 +204,27 @@ function ProjectsMap({width, entries, nodes, assistantName, assistantSigil = 'dj
   const visible = [...ids].map(id => {
     const a=A[id], b=B[id], source=a ?? (b?.node.group ? A[b.node.group] : b), target=b ?? (a?.node.group ? B[a.node.group] : a);
     if (!source || !target) return null;
-    const from = !a && b ? atDot(source,id) : source, to = !b && a ? atDot(target,id) : target;
+    if (hiddenA(id) && hiddenB(id)) return null;
+    const still = stepping(id) ? (hiddenB(id) ? source : target) : null;
+    const from = still ?? (!a && b ? atDot(source,id) : source), to = still ?? (!b && a ? atDot(target,id) : target);
     const current = b ?? a, entry = current.node.entry, isProject = !!entry.project && !current.node.group;
-    if (reduceMotion !== false && !b) return null;
+    if (reduceMotion !== false && (!b || backB.has(id))) return null;
+    // A place leaving the map, or stepping back, is gone once the move ends; while it goes it cannot be pressed or focused.
+    const inert = !b || hiddenB(id);
+    if (inert && progress >= 1) return null;
     const inputRange=Array.from({length:16},(_,i)=>i/15), paths=inputRange.map(t=>mapSwing(from,to,t));
     const translateX=value.interpolate({inputRange,outputRange:paths.map(p=>plan.cx+p.x)}), translateY=value.interpolate({inputRange,outputRange:paths.map(p=>plan.cy+p.y)});
-    const opacity = isProject ? (!a ? value.interpolate({inputRange:[0.45,1],outputRange:[0,1],extrapolate:'clamp'}) : !b ? value.interpolate({inputRange:[0,0.45],outputRange:[1,0],extrapolate:'clamp'}) : 1)
+    const opacity = still ? fade(id) : isProject ? (!a ? value.interpolate({inputRange:[0.45,1],outputRange:[0,1],extrapolate:'clamp'}) : !b ? value.interpolate({inputRange:[0,0.45],outputRange:[1,0],extrapolate:'clamp'}) : 1)
       : !b ? value.interpolate({inputRange:[0.88,1],outputRange:[1,0],extrapolate:'clamp'}) : 1;
-    const scale = !a ? value.interpolate({inputRange:[0,1],outputRange:[isProject?0.55:9/(current.ring==='in'?plan.size:40),1]}) : !b ? value.interpolate({inputRange:isProject?[0,0.45]:[0,1],outputRange:[1,isProject?0.55:9/(current.ring==='in'?plan.size:40)],extrapolate:'clamp'}) : 1;
-    const labelOpacity = !a ? value.interpolate({inputRange:isProject?[0.7,1]:[0.5,1],outputRange:[0,1],extrapolate:'clamp'}) : !b ? value.interpolate({inputRange:[0,0.3],outputRange:[1,0],extrapolate:'clamp'}) : undefined;
-    const size=current.ring==='in'?plan.size:40;
-    return <Animated.View key={id} style={{position:'absolute',left:-size/2,top:-size/2,width:size,height:size,opacity,transform:[{translateX},{translateY},{scale}]}}>
-      {isProject ? <ProjectNode entry={entry} point={current} size={size} dots={states.dots[id] ?? []} motion={motion} labelOpacity={labelOpacity} hideDots={!!a && !b || !a && !!b && progress < 1} onPress={()=>move(id)} /> : (() => {
+    const scale = still ? 1 : !a ? value.interpolate({inputRange:[0,1],outputRange:[isProject?0.55:9/(current.ring==='in'?plan.size:40),1]}) : !b ? value.interpolate({inputRange:isProject?[0,0.45]:[0,1],outputRange:[1,isProject?0.55:9/(current.ring==='in'?plan.size:40)],extrapolate:'clamp'}) : 1;
+    const labelOpacity = still ? undefined : !a ? value.interpolate({inputRange:isProject?[0.7,1]:[0.5,1],outputRange:[0,1],extrapolate:'clamp'}) : !b ? value.interpolate({inputRange:[0,0.3],outputRange:[1,0],extrapolate:'clamp'}) : undefined;
+    const size=current.ring==='in'?plan.size:40, hidden=inert;
+    return <Animated.View key={id} pointerEvents={hidden ? 'none' : 'box-none'} accessibilityElementsHidden={hidden} importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
+      style={{position:'absolute',left:-size/2,top:-size/2,width:size,height:size,opacity,transform:[{translateX},{translateY},{scale}]}}>
+      {isProject ? <ProjectNode entry={entry} point={still ?? current} size={size} dots={states.dots[id] ?? []} motion={motion} labelOpacity={labelOpacity} hideDots={!!a && !b || !a && !!b && progress < 1} hidden={hidden} onPress={()=>move(id)} /> : (() => {
         const node=nodeById.get(id); if(!node) return null;
         const wrapped={...node,state:current.node.group && current.ring==='in' && node.kind==='quiet' ? (entry.cls === 'moving' ? 'in progress' : entry.cls) : node.state,onPress:(e:GestureResponderEvent,ref:React.RefObject<View|null>)=>{if(open && current.node.group!==open) move(''); node.onPress(e,ref);}};
-        return plan.size===52 && current.ring==='in' ? <Node node={wrapped} point={{x:size/2,y:size/2}} size={size} labelOpacity={labelOpacity} /> : <RingedNode node={wrapped} point={{x:size/2,y:size/2}} outer={current.ring==='out'} labelOpacity={labelOpacity} />;
+        return plan.size===52 && current.ring==='in' ? <Node node={wrapped} point={{x:size/2,y:size/2}} size={size} labelOpacity={labelOpacity} hidden={hidden} /> : <RingedNode node={wrapped} point={{x:size/2,y:size/2}} outer={current.ring==='out'} labelOpacity={labelOpacity} hidden={hidden} />;
       })()}
     </Animated.View>;
   });
@@ -222,9 +235,11 @@ function ProjectsMap({width, entries, nodes, assistantName, assistantSigil = 'dj
   const linksInMotion = [...ids].flatMap(id => {
     const a=A[id], b=B[id], current=b ?? a;
     if (!current || (!b && (reduceMotion !== false || progress >= 1))) return [];
+    if (hiddenA(id) && hiddenB(id) || hiddenB(id) && (reduceMotion !== false || progress >= 1)) return [];
     const source=a ?? (b?.node.group ? A[b.node.group] : b), target=b ?? (a?.node.group ? B[a.node.group] : a);
     if (!source || !target) return [];
-    const from=!a && b ? atDot(source,id) : source, to=!b && a ? atDot(target,id) : target, point=mapSwing(from,to,progress);
+    const still=stepping(id) ? (hiddenB(id) ? source : target) : null;
+    const from=still ?? (!a && b ? atDot(source,id) : source), to=still ?? (!b && a ? atDot(target,id) : target), point=mapSwing(from,to,progress);
     positions.set(id, point);
     if (current.ring === 'out' && current.node.entry.cls !== 'working') return [];
     const distance=Math.hypot(point.x,point.y), ux=point.x/distance, uy=point.y/distance, half=plan.size/2;
@@ -233,7 +248,8 @@ function ProjectsMap({width, entries, nodes, assistantName, assistantSigil = 'dj
     const outer=current.ring==='out', edge=20+(current.node.entry.project?11:2);
     const linkFrom=outer ? {x:plan.cx+point.x-ux*(edge+14),y:plan.cy+point.y-uy*(edge+14)} : {x:plan.cx+ux*half,y:plan.cy+uy*half};
     const linkTo=outer ? {x:plan.cx+point.x-ux*edge,y:plan.cy+point.y-uy*edge} : {x:plan.cx+point.x-ux*half,y:plan.cy+point.y-uy*half};
-    return [<View key={id} pointerEvents="none" style={{opacity:!a?progress:!b?1-progress:1}}><Link id={outer?`stub-${id}`:id} from={linkFrom} to={linkTo} kind={tone} motion={motion} strokeOpacity={tone==='quiet'?0.22:undefined} /></View>];
+    const shown=still ? (hiddenB(id) ? 1-progress : progress) : !a?progress:!b?1-progress:1;
+    return [<View key={id} pointerEvents="none" style={{opacity:shown}}><Link id={outer?`stub-${id}`:id} from={linkFrom} to={linkTo} kind={tone} motion={motion} strokeOpacity={tone==='quiet'?0.22:undefined} /></View>];
   });
   return <Pressable accessible={false} testID="lanes-map-open" accessibilityLabel={`Open project: ${open}`} accessibilityValue={{text:open}} onPress={()=>{if(open)move('');}} style={{width,height:plan.height}}>
     <View testID="lanes-constellation" style={{width,height:plan.height}}>
@@ -246,14 +262,22 @@ function ProjectsMap({width, entries, nodes, assistantName, assistantSigil = 'dj
       {linksInMotion}
       <Pressable onPress={()=>{if(open)move('');}}><Hub point={{x:plan.cx,y:plan.cy}} size={plan.hub} assistantName={assistantName} assistantSigil={assistantSigil} /></Pressable>
       {visible}
-      {plan.outer?.filter(o=>o.kind==='more').map(o=>o.kind==='more' ? <More key={o.tone} point={o} count={o.ids.length} busy={o.tone==='busy'} onPress={()=>onMore?.(o.ids.flatMap(id=>entries.find(e=>e.id===id)?.lanes.map(l=>l.lane.lane_id) ?? [id]))} /> : null)}
+      {(['busy','quiet'] as const).map(tone=>{
+        // A +N is in neither `at` table, so whether it stands at each end comes from that end's plan.
+        const id=`+${tone}`, chipOf=(p: typeof plan)=>p.outer?.find(o=>o.kind==='more' && o.tone===tone), ca=chipOf(planA), cb=chipOf(plan);
+        const offA=backA.has(id) || !ca && backB.has(id), offB=backB.has(id) || !cb && backA.has(id), o=offB ? ca ?? cb : cb;
+        if (!o || o.kind!=='more' || offA && offB || offB && (reduceMotion !== false || progress >= 1)) return null;
+        const chip=<More key={tone} point={o} count={o.ids.length} busy={tone==='busy'} hidden={offB} onPress={()=>onMore?.(o.ids.flatMap(id=>entries.find(e=>e.id===id)?.lanes.map(l=>l.lane.lane_id) ?? [id]))} />;
+        return offA !== offB ? <Animated.View key={tone} testID={`lanes-map-more-fade-${tone}`} pointerEvents={offB ? 'none' : 'box-none'} accessibilityElementsHidden={offB} importantForAccessibility={offB ? 'no-hide-descendants' : 'auto'}
+          style={{position:'absolute',left:0,top:0,width,height:plan.height,opacity:value.interpolate({inputRange:[0,1],outputRange:offB ? [1,0] : [0,1]})}}>{chip}</Animated.View> : chip;
+      })}
     </View>
   </Pressable>;
 }
-function ProjectNode({entry,point,size,dots,motion,onPress,labelOpacity,hideDots}: {entry:ReadableLaneEntry;point:{x:number;y:number};size:number;dots:string[];motion:Motion;onPress():void;labelOpacity?:Animated.AnimatedInterpolation<number>;hideDots:boolean}) {
+function ProjectNode({entry,point,size,dots,motion,onPress,labelOpacity,hideDots,hidden=false}: {entry:ReadableLaneEntry;point:{x:number;y:number};size:number;dots:string[];motion:Motion;onPress():void;labelOpacity?:Animated.AnimatedInterpolation<number>;hideDots:boolean;hidden?:boolean}) {
   const quiet=entry.cls==='idle'||entry.cls==='paused', tone=quiet?p.muted:p.green;
   return <View style={{position:'absolute',left:0,top:0,width:size,alignItems:'center'}}>
-    <Pressable testID={`lanes-map-project-${entry.id}`} accessibilityRole="button" accessibilityLabel={`${entry.title}, project, ${entry.lanes.length} lanes`} onPress={onPress} style={{width:size,height:size,borderRadius:size/2,borderWidth:1,borderColor:tone,backgroundColor:p.ink,alignItems:'center',justifyContent:'center'}}>
+    <Pressable testID={`lanes-map-project-${entry.id}`} accessibilityRole="button" accessibilityLabel={`${entry.title}, project, ${entry.lanes.length} lanes`} onPress={onPress} disabled={hidden || undefined} style={{width:size,height:size,borderRadius:size/2,borderWidth:1,borderColor:tone,backgroundColor:p.ink,alignItems:'center',justifyContent:'center'}}>
       <LaneIcon lane={{...entry.lanes[0].lane,icon:entry.project!.icon}} size={size*.42} color={quiet?p.muted:p.text} />
       {entry.question && !quiet ? <View testID={`lane-needs-you-${entry.id}`} style={{position:'absolute',right:-5,top:-4}}><Bang question color={p.yellow} size={15} filled /></View> : null}
       <Svg pointerEvents="none" width={size+18} height={size+18} style={{position:'absolute',left:-9,top:-9}}><Circle testID={`lanes-map-project-ring-${entry.id}`} cx={(size+18)/2} cy={(size+18)/2} r={size/2+7} stroke={tone} strokeDasharray={[1.5,3.5]} fill="none" /></Svg>

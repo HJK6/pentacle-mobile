@@ -16,7 +16,7 @@ import { selectLaneCardViewModels } from '../../../src/services/workLanes';
 import { readableLanesFixture } from '../../../src/harness/readableLanesFixture';
 import { lanesRoadmapFixture } from '../../../src/harness/lanesRoadmapFixture';
 import { lanesProjectsFixture } from '../../../src/harness/lanesProjectsFixture';
-import { lanesMapStates as exhaustiveStates } from '../../../pentacle-chat-core/tests/support/lanesMapExhaustive';
+import { lanesMapStates as exhaustiveStates, closedMapPlan } from '../../../pentacle-chat-core/tests/support/lanesMapExhaustive';
 
 beforeEach(() => jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true));
 afterEach(() => jest.restoreAllMocks());
@@ -319,14 +319,20 @@ test('no projects: roadmap list uses relevance order, placing needs-you Web clie
   expect(order).toEqual([2,4,3,5,6,7].map(i=>`lane-row-road-lane-views-${i}`));
 });
 
-test('optimized geometry equals exhaustive reference on the actual real-mix, roadmap, projects and large fixtures', () => {
+/* The frozen reference decides the closed map; open projects follow the ring rules the shared tests check, and a map without
+   projects now returns places relative to the hub, so only its plans are compared. */
+test('optimized closed geometry equals exhaustive reference on the actual real-mix, roadmap, projects and large fixtures', () => {
   const time=Date.parse('2026-11-14T18:00:00Z');
   const real=lanesRoadmapFixture('map_real',time).inventory,roadmap=lanesRoadmapFixture('views',time).inventory,projects=lanesProjectsFixture(time).inventory;
   const six:WorkProject[]=Array.from({length:6},(_,i)=>({project_id:`p${i}`,title:`Project ${i}`,icon:'eye',version:1,lanes:Array.from({length:5},(_,j)=>`l${i*5+j}`)}));
   const large={projects:six,lanes:Array.from({length:70},(_,i)=>({lane_id:`l${i}`,title:`Lane ${i}`,project_id:i<30?`p${Math.floor(i/5)}`:undefined,state:'active',activity:i<30?'working':null,goal_counts:i<30?[1,0,0,0]:[0,0,1,0],visible_chat:{available:'unavailable'}} as unknown as WorkLane))};
   for(const inventory of [real,roadmap,projects,large]) {
     const entries=readableLaneEntries({projects:inventory.projects ?? []},inventory.lanes.map(lane=>({lane,cls:readableLaneClass(lane),question:!!lane.members?.some(m=>(m.open_questions?.count ?? 0)>0)})));
-    expect(lanesMapStates(entries,440)).toEqual(exhaustiveStates(entries,440));
+    const states=lanesMapStates(entries,440);
+    if (!entries.some(e=>e.project)) { expect(states.plans).toEqual(exhaustiveStates(entries,440).plans); continue; }
+    const plan=states.plans[''], reference=closedMapPlan(entries as never,440,plan.outerRadius), rel=(p:{x:number;y:number},cx=0,cy=0)=>({x:Math.round((p.x-cx)*1e6)/1e6+0,y:Math.round((p.y-cy)*1e6)/1e6+0});
+    expect([plan.radius,plan.outerRadius,plan.size,plan.inner.map(p=>rel(p,plan.cx,plan.cy)),plan.outer.map(p=>rel(p,plan.cx,plan.cy))]).toEqual([reference.radius,reference.outerRadius,reference.size,reference.inner.map(p=>rel(p)),reference.outer.map(p=>rel(p))]);
+    expect(plan.outer.map(o=>o.kind==='lane'?o.id:[o.tone,o.ids])).toEqual(reference.outer.map(o=>o.node?o.node.id:[o.chip!.tone,o.chip!.ids]));
   }
 });
 test('a busy project with a needs-you lane shows the project question mark and amber dot', () => {
@@ -416,4 +422,165 @@ test('the Quiet lanes fold puts needs-you first and a project\'s lanes at its mo
   const ids=within(view.getByTestId('fold-quiet-rows')).getAllByTestId(/^lane-fold-row-/).map(node=>node.props.testID);
   expect(ids).toEqual([d,c,a,b].map(l=>`lane-fold-row-${l.lane_id}`));
   expect(view.getByTestId(`lane-question-${d.lane_id}`)).toBeTruthy();
+});
+
+/* Rings hold still (spec_pentacle__web_lanes_graph_cleanup_2026_12): read from the drawn transforms, motion on. */
+import { lanesRingsFixture } from '../../../src/harness/lanesRingsFixture';
+type Drawn = number | { __getValue(): number };
+const drawn = (v: Drawn) => typeof v === 'number' ? v : v.__getValue();
+/* The places stepped back in each inner project's state of lanes:rings, fixed here so a renderer without the rule fails on what it
+   draws. A +N is named by its tone. */
+const BACK: Record<number, Record<string, string[]>> = {
+  440: { 'rings-pa': ['rings-pq', 'rings-pr', 'rings-lane-q1', 'rings-lane-wy', 'rings-lane-q2', 'rings-lane-q6'], 'rings-pb': [] },
+  402: { 'rings-pa': ['rings-lane-wy', 'rings-pq', 'rings-pr', 'rings-lane-q0', 'rings-lane-q1', 'rings-lane-q2', 'rings-lane-q3'],
+    'rings-pb': ['rings-lane-wy', 'rings-pq', 'rings-pr', 'rings-lane-q0', 'rings-lane-q1', 'rings-lane-q2', 'rings-lane-q3', '+quiet'] },
+};
+const INNER_KEYS = ['rings-pa', 'rings-pb'], OUTER_KEYS = ['rings-pq', 'rings-pr'], KEYS = ['', ...INNER_KEYS, ...OUTER_KEYS];
+const hiddenToo = { includeHiddenElements: true };
+function ringsSetup(width = 440) {
+  (AccessibilityInfo.isReduceMotionEnabled as jest.Mock).mockResolvedValue(false);
+  const { Dimensions } = jest.requireActual('react-native') as typeof import('react-native');
+  jest.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 956, scale: 3, fontScale: 1 });
+  // The map's one 460 ms move is held so each test can set it to any point and read what is drawn there.
+  let move: Animated.Value | null = null;
+  const timing = Animated.timing;
+  jest.spyOn(Animated, 'timing').mockImplementation(((value: Animated.Value, config: Animated.TimingAnimationConfig) => {
+    if (config.duration !== 460) return timing(value, config);
+    move = value; return { start: () => {}, stop: () => {}, reset: () => {} };
+  }) as typeof Animated.timing);
+  const fixture = lanesRingsFixture(Date.parse('2026-12-20T12:00:00Z')), state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
+  const readShow = jest.fn(async (id: string) => fixture.shows[id]);
+  const view = render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={readShow} />);
+  const ids = [...fixture.inventory.lanes.map(l => l.lane_id), ...(fixture.inventory.projects ?? []).map(p => p.project_id)];
+  const placeOf = (id: string) => view.queryByTestId(`lanes-map-lane-${id}`, hiddenToo) ?? view.queryByTestId(`lanes-map-project-${id}`, hiddenToo);
+  /** A place as drawn now: centre, scale, opacity, and whether it can be pressed or reached by accessibility; null when not drawn. */
+  const read = (id: string) => {
+    if (id.startsWith('+')) {
+      const tone = id.slice(1), node = view.queryByTestId(tone === 'busy' ? 'lanes-map-more-busy' : 'lanes-map-more', hiddenToo);
+      if (!node) return null;
+      const wrap = view.queryByTestId(`lanes-map-more-fade-${tone}`, hiddenToo), st = StyleSheet.flatten(node.props.style);
+      return { x: st.left + st.width / 2, y: st.top + st.height / 2, scale: 1, opacity: wrap ? drawn(StyleSheet.flatten(wrap.props.style).opacity) : 1,
+        inert: wrap?.props.pointerEvents === 'none', disabled: !!(node.props.accessibilityState?.disabled ?? node.props.disabled),
+        exposed: !!view.queryByTestId(tone === 'busy' ? 'lanes-map-more-busy' : 'lanes-map-more') };
+    }
+    const button = placeOf(id); let node = button;
+    while (node && !StyleSheet.flatten(node.props.style)?.transform) node = node.parent;
+    if (!node || !button) return null;
+    const style = StyleSheet.flatten(node.props.style), [x, y, s] = style.transform as { [k: string]: Drawn }[];
+    return { x: drawn(x.translateX), y: drawn(y.translateY), scale: drawn(s.scale), opacity: drawn(style.opacity ?? 1),
+      inert: node.props.pointerEvents === 'none' && node.props.importantForAccessibility === 'no-hide-descendants',
+      disabled: !!(button.props.accessibilityState?.disabled ?? button.props.disabled),
+      exposed: !!(view.queryByTestId(`lanes-map-lane-${id}`) ?? view.queryByTestId(`lanes-map-project-${id}`)) };
+  };
+  const dots = (id: string) => view.queryAllByTestId(/^lanes-map-project-dot-/, hiddenToo).filter(d => { let n = d.parent; while (n && n.props.testID !== `lanes-map-project-${id}`) n = n.parent; return !!n; })
+    .map(d => { const st = StyleSheet.flatten(d.props.style); return [d.props.testID, st.left, st.top]; });
+  const to = (t: number) => act(() => { move!.setValue(t); });
+  const press = (key: string) => fireEvent.press(key ? view.getByTestId(`lanes-map-project-${key}`) : view.getByTestId('lanes-map-open'));
+  const hub = StyleSheet.flatten(view.getByTestId('lanes-map-assistant').props.style), cx = hub.left + hub.width / 2, cy = hub.top + hub.height / 2;
+  // Where the closed map draws each place, and which ring it stands on, read from the screen before anything opens.
+  const closed = new Map<string, { x: number; y: number; ring: 'in' | 'out' }>();
+  for (const id of [...ids, '+busy', '+quiet']) { const r = read(id); if (r) closed.set(id, { x: r.x, y: r.y, ring: Math.hypot(r.x - cx, r.y - cy) < 130 ? 'in' : 'out' }); }
+  const states = () => (lanesMapStates as jest.Mock).mock.results.at(-1)!.value as ReturnType<typeof lanesMapStates>;
+  return { view, readShow, read, dots, to, press, closed, ids, states };
+}
+const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+/** After a move ends nothing is left half done: every drawn place is whole, pressable and exposed, and every stepped-back one gone. */
+function settled(r: ReturnType<typeof ringsSetup>, key: string, width: number, tag: string) {
+  const back = new Set(key ? BACK[width][key] ?? [] : []);
+  for (const id of [...r.ids, '+busy', '+quiet']) {
+    const p = r.read(id);
+    if (back.has(id)) { expect([tag, id, p]).toEqual([tag, id, null]); continue; }
+    if (!p) continue;
+    expect([tag, id, near(p.opacity, 1), p.inert, p.disabled, p.exposed]).toEqual([tag, id, true, false, false, true]);
+  }
+}
+test('rings: opening one inner project and then the other straight after leaves every outer place where it stood, at every point of both moves', async () => {
+  const r = ringsSetup(440); await act(async () => {});
+  const outer = [...r.closed].filter(([, p]) => p.ring === 'out').map(([id]) => id);
+  expect(outer.length).toBeGreaterThan(4);
+  for (const key of ['rings-pa', 'rings-pb']) {
+    r.press(key);
+    for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+      r.to(t);
+      for (const id of outer) {
+        const p = r.read(id), at = r.closed.get(id)!, tag = `${key} ${id} at ${t}`;
+        if (!p) { expect([tag, t, BACK[440][key].includes(id)]).toEqual([tag, 1, true]); continue; }
+        expect([tag, near(p.x, at.x), near(p.y, at.y), p.scale]).toEqual([tag, true, true, 1]);
+      }
+    }
+  }
+});
+test('rings: every reachable move between the closed map and each project holds the other ring still, fades stepped-back places in place, and leaves nothing half done', async () => {
+  const skipped: string[] = [];
+  for (const width of [440, 402]) for (const from of KEYS) for (const target of KEYS) {
+    if (from === target) continue;
+    const r = ringsSetup(width); await act(async () => {});
+    if (from) { r.press(from); r.to(1); }
+    const tag0 = `${width} ${from || 'closed'} -> ${target || 'closed'}`, goal = target && r.read(target);
+    if (target && (!goal || goal.inert)) { skipped.push(tag0); r.view.unmount(); jest.restoreAllMocks(); continue; }
+    const ringOf = (k: string) => INNER_KEYS.includes(k) ? 'in' : OUTER_KEYS.includes(k) ? 'out' : '';
+    const rings = new Set([ringOf(from), ringOf(target)].filter(Boolean)), still = rings.size === 2 ? null : rings.has('out') ? 'in' : 'out';
+    const backA = new Set(from ? BACK[width][from] ?? [] : []), backB = new Set(target ? BACK[width][target] ?? [] : []);
+    const firstDots = new Map<string, unknown>();
+    r.press(target);
+    const A = r.states().at[from] ?? r.states().at[''], B = r.states().at[target] ?? r.states().at[''];
+    for (const t of [0, 0.5, 1]) {
+      r.to(t); const tag = `${tag0} at ${t}`;
+      // The ring that does not hold a project of this move stands still, +N included.
+      if (still) for (const [id, at] of r.closed) {
+        if (at.ring !== still || id === from || id === target) continue;
+        const p = r.read(id);
+        if (!p) continue;
+        expect([tag, id, near(p.x, at.x), near(p.y, at.y)]).toEqual([tag, id, true, true]);
+      }
+      for (const id of new Set([...backA, ...backB])) {
+        // A place absent at one end (an opened project, a +N not on that plan) counts as it is at the other.
+        const there = (at: typeof A, key: string) => id.startsWith('+') ? !!(r.states().plans[key] ?? r.states().plans['']).outer.some(o => o.kind === 'more' && `+${o.tone}` === id) : !!at[id];
+        const offA = backA.has(id) || !there(A, from) && backB.has(id), offB = backB.has(id) || !there(B, target) && backA.has(id);
+        const p = r.read(id), going = offB && !offA, coming = offA && !offB;
+        if (!going && !coming) { expect([tag, id, p]).toEqual([tag, id, null]); continue; }
+        if (going && t >= 1) { expect([tag, id, p]).toEqual([tag, id, null]); continue; }
+        expect([tag, id, 'drawn while it fades', !!p]).toEqual([tag, id, 'drawn while it fades', true]);
+        if (!p) continue;
+        expect([tag, id, near(p.opacity, going ? 1 - t : t), p.scale]).toEqual([tag, id, true, 1]);
+        if (going) expect([tag, id, p.inert, p.disabled, p.exposed]).toEqual([tag, id, true, true, false]);
+        if (coming && t > 0) expect([tag, id, p.inert, p.exposed]).toEqual([tag, id, false, true]);
+        // A project that steps back or returns keeps its dots where they are while it fades.
+        if (OUTER_KEYS.includes(id) && t < 1) { if (!firstDots.has(id)) firstDots.set(id, r.dots(id)); else expect([tag, id, r.dots(id)]).toEqual([tag, id, firstDots.get(id)]); }
+      }
+      // A place that leaves the map (a project's lanes on close, a lane left out or folded) cannot be pressed on its way out.
+      if (t === 0.5) for (const id of Object.keys(A)) if (!B[id]) {
+        const p = r.read(id);
+        if (p) expect([tag, id, p.inert, p.exposed]).toEqual([tag, id, true, false]);
+      }
+    }
+    settled(r, target, width, `${tag0} end`);
+    // A shown lane on the map still opens its page.
+    const lane = ['rings-lane-q7', 'rings-lane-q5', 'rings-lane-wx'].find(id => { const p = r.read(id); return p && p.exposed && !p.disabled; });
+    expect([tag0, !!lane]).toEqual([tag0, true]);
+    fireEvent.press(r.view.getByTestId(`lanes-map-lane-${lane}`)); await act(async () => {});
+    expect([tag0, r.readShow.mock.calls.some(call => call[0] === lane)]).toEqual([tag0, true]);
+    r.view.unmount(); jest.restoreAllMocks();
+    // Cut off halfway and sent elsewhere, the map still ends whole.
+    const cut = ringsSetup(width); await act(async () => {});
+    if (from) { cut.press(from); cut.to(1); }
+    cut.press(target); cut.to(0.5);
+    const next = target ? '' : from;
+    cut.press(next); cut.to(0.5); cut.to(1);
+    settled(cut, next, width, `${tag0} cut off to ${next || 'closed'}`);
+    cut.view.unmount(); jest.restoreAllMocks();
+  }
+  // Pairs a press cannot reach: the target project is stepped back, or folded into +N, in the state the move would start from.
+  expect(skipped.sort()).toEqual(['402 rings-pa -> rings-pq', '402 rings-pa -> rings-pr', '402 rings-pb -> rings-pq', '402 rings-pb -> rings-pr', '402 rings-pq -> rings-pr', '440 rings-pa -> rings-pq', '440 rings-pa -> rings-pr']);
+}, 600000);
+test('rings: with reduced motion an opened inner project draws its stepped-back places not at all', async () => {
+  (AccessibilityInfo.isReduceMotionEnabled as jest.Mock).mockResolvedValue(true);
+  const fixture = lanesRingsFixture(Date.parse('2026-12-20T12:00:00Z')), state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
+  const view = render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async (id: string) => fixture.shows[id])} />);
+  await act(async () => {});
+  for (const key of INNER_KEYS) {
+    fireEvent.press(view.getByTestId(`lanes-map-project-${key}`));
+    const hidden = { includeHiddenElements: true };
+    for (const id of BACK[440][key]) if (!id.startsWith('+')) expect([id, view.queryByTestId(`lanes-map-lane-${id}`, hidden) ?? view.queryByTestId(`lanes-map-project-${id}`, hidden)]).toEqual([id, null]);
+  }
 });
