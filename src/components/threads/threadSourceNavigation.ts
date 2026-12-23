@@ -78,6 +78,9 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
   latest.current = { navigation, identities, rows, setAtBottom, selectQuestion };
   const offset = useRef({ y: 0, atBottom: true });
   const visible = useRef(new Set<string>());
+  // The covered chat replaces its list with a placeholder. A previous
+  // viewport cannot certify a row in the remounted list.
+  useLayoutEffect(() => { if (!ref.current) visible.current.clear(); });
   const previousOffset = useRef<{ y: number; atBottom: boolean } | null>(null);
   const restoreTarget = useRef<number | null>(null);
   const pending = useRef<{ id: string; retry: boolean; finish: (ok: boolean) => void } | null>(null);
@@ -205,6 +208,16 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
       }
     },
     onViewable,
+    restoreReading: (id: string, fallback: () => void) => {
+      const list = ref.current;
+      let live = true;
+      const current = () => live && ref.current === list;
+      void scrollToRow(id, current, true).then(ok => {
+        if (!ok && current() && !pending.current) fallback();
+      });
+      const request = pending.current;
+      return () => { live = false; request?.finish(false); };
+    },
     onIndexFailure: () => {
       if (!pending.current) return false;
       if (pending.current.retry) return false;

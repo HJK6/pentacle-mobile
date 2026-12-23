@@ -2913,11 +2913,20 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
 
   const rootNavigation = React.useContext(NavigationContainerRefContext);
   const { linkReturn } = history;
+  useLayoutEffect(() => { transcriptVisibleAnchorRef.current = null; }, [linkReturn]);
+  // New arrivals can push the anchor outside the first render window. Include
+  // already retained history before positioning without requesting older pages.
+  useLayoutEffect(() => {
+    const id = linkReturn.away && linkReturn.anchor?.id;
+    if (!id || !shouldRenderTranscript || !loadedEarlierRemaining || transcriptData.some(row => row.id === id)) return;
+    setVisibleRows(visibleRows + loadedEarlierRemaining);
+  }, [linkReturn, shouldRenderTranscript, loadedEarlierRemaining, transcriptData, visibleRows]);
   useEffect(() => {
     if (!isFocused) {
       setTranscriptReady(false);
       setLoadingEarlier(false);
       linkReturn.away = linkReturn.offset > 0 && rootNavigation?.getCurrentRoute()?.name === 'pentacle/thread/[threadId]';
+      linkReturn.anchor = linkReturn.away ? transcriptVisibleAnchorRef.current ?? linkReturn.partial : null;
       setAtBottom(!linkReturn.away);
       return;
     }
@@ -5062,7 +5071,9 @@ function useChatHistory(streamId: string) {
   const scope = voiceTransportSnapshot?.()?.scopeGeneration;
   // A pushed link unmounts the list on blur. Only the same account and
   // conversation can restore the tap-time offset when the list lays out again.
-  const linkReturn = useMemo(() => ({offset: 0, away: false}), [scope, streamId]);
+  type Anchor = { id: string | null; index: number | null } | null;
+  const linkReturn = useMemo<{offset: number; away: boolean; anchor: Anchor; partial: Anchor}>(
+    () => ({offset: 0, away: false, anchor: null, partial: null}), [scope, streamId]);
   useLayoutEffect(() => {
     setViewerGallery(null);
     setCopiedTargetId(null);
@@ -5120,7 +5131,7 @@ function ChatViewport({
   ) : null;
   const { scroll, timeZone, viewerGallery, setViewerGallery, copyFromChat, copiedTargetId, isDragging, setIsDragging,
     unreadCount, setUnreadCount, lastSeenIdRef, previousLengthRef, hasInitializedLastSeenRef } = history;
-  const { actions, threadBinding, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
+  const { actions, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
     retryFromChat, discardFromChat, directChildForTranscript, openChild, onTranscriptViewableItemsChanged } = native ?? {};
   const { isAtBottom, isAtBottomRef, setAtBottom, transcriptRef } = scroll;
   const router = useRouter();
@@ -5240,14 +5251,24 @@ function ChatViewport({
   const ledgerVisibility = useMemo(() => ({ viewAreaCoveragePercentThreshold: 20 }), []);
   // Thread source jumps need a positive visible row even when a long message
   // cannot fit in the viewport. Keep the existing 100% anchor probe separate.
+  const positionRef = useRef(history.linkReturn);
+  positionRef.current = history.linkReturn;
   const sourceViewabilityPairs = useRef([
     { viewabilityConfig: transcriptViewabilityConfig, onViewableItemsChanged: onTranscriptViewableItemsChanged! },
-    { viewabilityConfig: { viewAreaCoveragePercentThreshold: 20 }, onViewableItemsChanged: sourceAdapter.onViewable },
+    { viewabilityConfig: { viewAreaCoveragePercentThreshold: 20 }, onViewableItemsChanged: (info: {viewableItems: ViewToken[]}) => {
+      const row = info.viewableItems.find(token => token.isViewable && token.item);
+      positionRef.current.partial = row ? {id: row.item.id, index: row.index} : null;
+      sourceAdapter.onViewable(info);
+    } },
   ]).current;
-  const tracksSources = !!threadBinding || (!!native && streamId === ASSISTANT_STREAM_ID);
-  const onViewableItemsChanged = native ? (tracksSources ? undefined : onTranscriptViewableItemsChanged) : sourceAdapter.onViewable;
-  const viewabilityConfig = native ? (tracksSources ? undefined : transcriptViewabilityConfig) : ledgerVisibility;
-  const viewabilityConfigCallbackPairs = tracksSources ? sourceViewabilityPairs : undefined;
+  const onViewableItemsChanged = native ? undefined : sourceAdapter.onViewable;
+  const viewabilityConfig = native ? undefined : ledgerVisibility;
+  const viewabilityConfigCallbackPairs = native ? sourceViewabilityPairs : undefined;
+  const cancelReturn = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => () => {
+    cancelReturn.current?.();
+    cancelReturn.current = undefined;
+  }, [isFocused, history.linkReturn]);
   const onExactIndexFailure = sourceNavigation || native?.quoteTarget ? sourceAdapter.onIndexFailure : undefined;
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [dismissComposerToken, setDismissComposerToken] = useState(0);
@@ -5330,16 +5351,27 @@ function ChatViewport({
               const position = history.linkReturn;
               if (position.away && height <= 0) return;
               if (isFocused && position.away && transcriptData.length) {
-                const offset = position.offset;
+                const {offset, anchor} = position;
+                const index = anchor?.id ? transcriptData.findIndex(row => row.id === anchor.id) : -1;
+                if (anchor?.id && index < 0 && loadedEarlierRemaining) return;
                 position.away = false;
-                setAtBottom(offset <= NEAR_BOTTOM_OFFSET);
-                transcriptRef.current?.scrollToOffset({offset, animated: false});
+                const restoreOffset = () => {
+                  setAtBottom(offset <= NEAR_BOTTOM_OFFSET);
+                  transcriptRef.current?.scrollToOffset({offset, animated: false});
+                };
+                // The inverted list remounts after a push. Newer rows move the
+                // previous visible message even when the saved offset is valid.
+                if (anchor?.id && index >= 0 && index !== anchor.index) {
+                  cancelReturn.current = sourceAdapter.restoreReading(anchor.id, restoreOffset);
+                } else restoreOffset();
               } else if (isAtBottomRef.current && !loadingEarlier) {
                 transcriptRef.current?.scrollToOffset({ offset: 0, animated: false });
               }
             }}
             onTouchStart={onTouch}
             onScrollBeginDrag={() => {
+              history.linkReturn.away = false;
+              cancelReturn.current?.();
               setIsDragging(true); onDrag?.(true);
               dismissComposer();
             }}
@@ -5370,6 +5402,8 @@ function ChatViewport({
           <Pressable
             style={[styles.newMessagesPill, { bottom: composerHeight + keyboardHeight + 8 }]}
             onPress={() => {
+              history.linkReturn.away = false;
+              cancelReturn.current?.();
               onLatest?.();
               scroll.jumpToLatest();
             }}

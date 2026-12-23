@@ -2955,6 +2955,73 @@ describe('ordinary desk thread reading and sending', () => {
     } finally { scroll.mockRestore(); }
   });
 
+  test.each(['arrivals', 'long row', 'unmeasured', 'timeout', 'drag', 'latest', 'unchanged', 'older window'])(
+    'linked return restores the prior reading anchor (%s)', async mode => {
+      const stack = threadStack();
+      const offset = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});
+      const jump = jest.spyOn(FlatList.prototype,'scrollToIndex').mockImplementation(() => {});
+      try {
+        const {request, answer, accept} = await mountLinkedHome('saved', [thread_id], false, stack.mount);
+        const list = () => screen.UNSAFE_queryAllByType(FlatList).find(row => row.props.testID === 'transcript-list');
+        const before = list()!;
+        const oldIndex = before.props.data.findIndex((row:any) => row.messageId === 'prompt-10');
+        expect(oldIndex).toBeGreaterThanOrEqual(0);
+        const anchor = before.props.data[oldIndex];
+        const visible = (at: number, probe = 1) => {
+          const row = list()!;
+          row.props.viewabilityConfigCallbackPairs[probe].onViewableItemsChanged({
+            viewableItems:[{item:row.props.data[at],index:at,isViewable:true}], changed:[],
+          });
+        };
+        if (mode !== 'long row') visible(oldIndex, 0);
+        visible(oldIndex);
+        readEarlier();
+        fireEvent.press(await screen.findByTestId('thread-origin-' + thread_id));
+        await screen.findByTestId('thread-detail-back');
+        expect(screen.UNSAFE_queryAllByType(FlatList).some(row =>
+          row.props.data?.some?.((item: any) => item.id === anchor.id))).toBe(false);
+        const count = mode === 'unchanged' ? 0 : mode === 'older window' ? 24 : 12;
+        const arrivals = Array.from({length:count}, (_, i) => ({...request, daemon_seq:12+i,
+          message_id:'away-message-'+i, timestamp:new Date(Date.parse(request.timestamp)+(i+30)*1000).toISOString(),
+          text:'New message '+i+' '+('while away '.repeat(100)), raw:{assistant_composite:true}}));
+        await accept([request, answer, ...arrivals]);
+        offset.mockClear(); jump.mockClear();
+        fireEvent.press(screen.getByTestId('thread-detail-back'));
+        const locate = () => list()?.props.data.findIndex((row:any) => row.id === anchor.id);
+        await waitFor(() => expect(locate()).toBeGreaterThanOrEqual(0));
+        const index = locate();
+        expect(list()!.props.inverted).toBe(true);
+        fireEvent(screen.getByTestId('transcript-list'), 'contentSizeChange', 360, 12000);
+        await tick(60);
+        if (mode === 'unchanged') {
+          expect(index).toBe(oldIndex);
+          expect(jump).not.toHaveBeenCalled();
+          expect(offset).toHaveBeenLastCalledWith({offset:420, animated:false});
+          return;
+        }
+        expect(index).toBeGreaterThan(oldIndex);
+        expect(jump).toHaveBeenCalledWith({index, animated:false, viewPosition:0.5});
+        if (mode === 'unmeasured') {
+          await act(async () => list()!.props.onScrollToIndexFailed({index,highestMeasuredFrameIndex:0,averageItemLength:50}));
+          visible(0);
+          await tick(200);
+          expect(jump).toHaveBeenCalledTimes(2);
+        }
+        if (mode === 'drag') fireEvent(screen.getByTestId('transcript-list'), 'scrollBeginDrag');
+        else if (mode === 'latest') fireEvent.press(screen.getByTestId('new-messages-pill'));
+        else if (mode !== 'timeout') visible(index);
+        const attempts = jump.mock.calls.length;
+        await tick(1800);
+        if (mode === 'timeout') {
+          expect(jump.mock.calls.length).toBeLessThanOrEqual(4);
+          expect(offset).toHaveBeenLastCalledWith({offset:420, animated:false});
+        } else {
+          expect(jump).toHaveBeenCalledTimes(attempts);
+          expect(offset).not.toHaveBeenCalledWith({offset:420, animated:false});
+        }
+      } finally { offset.mockRestore(); jump.mockRestore(); }
+    });
+
   test.each(['header', 'swipe', 'system'])('cold thread returns to the real Threads tab via %s', async via => {
     const stack = threadStack(true);
     mockRouteParams = {threadId: thread_id};
