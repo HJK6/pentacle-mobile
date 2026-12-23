@@ -1,0 +1,32 @@
+import React from 'react';
+import { processColor, StyleSheet, Text } from 'react-native';
+import { render, screen, within } from '@testing-library/react-native';
+import { OriginContext, ThreadOriginRow } from '../src/components/chat/ThreadOriginRow';
+
+const parseBackground = require('react-native/Libraries/StyleSheet/processBackgroundImage').default;
+
+test.each(['named', 'quoted'])('%s reply paints the tint on the full text container as it grows', async kind => {
+  const label = { id:'music', title:'Music composer', mark:'M1 5L9 2', color:'#55cfe7', writable:true };
+  const parent = kind === 'quoted' ? { streamId:'home', messageId:'prompt', daemonSeq:1, preview:'Ready?' } : undefined;
+  const row = (loaded: boolean, body: string, fontSize: number) =>
+    <OriginContext.Provider value={{labels:new Map(loaded ? [[label.id, label]] : []), open:jest.fn(), quote:jest.fn(), reply:jest.fn()}}>
+      <ThreadOriginRow origin={{direction:'from', threadId:label.id, parent}}>
+        <Text style={{fontSize}}>{body}</Text>
+      </ThreadOriginRow>
+    </OriginContext.Provider>;
+  const id = 'thread-' + kind + '-answer-music';
+  const view = render(row(false, 'First line', 14));
+  expect(screen.queryByTestId(id)).toBeNull();
+  for (const [text, size] of [['First line', 14], ['First line\nSecond line\nThird line', 14], ['Larger text\nLast line', 26]] as const) {
+    await view.rerender(row(true, text, size));
+    const answer = screen.getByTestId(id);
+    expect(within(answer).getByText(text)).toBeTruthy();
+    const style = StyleSheet.flatten(answer.props.style);
+    expect(style.borderLeftColor).toBe(label.color);
+    expect(style.height).toBeUndefined();
+    expect(parseBackground(style.experimental_backgroundImage)).toMatchObject([{
+      type:'linear-gradient', direction:{type:'angle', value:90},
+      colorStops:[{color:processColor('#55cfe71a')}, {color:processColor('#55cfe700')}],
+    }]);
+  }
+});
