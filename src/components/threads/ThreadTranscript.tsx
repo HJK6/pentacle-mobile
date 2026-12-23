@@ -1,7 +1,9 @@
-import { threadMedia, type ThreadMedia } from 'pentacle-chat-core';
+import { parseDashboardLinkEvent, threadMedia, type ThreadMedia } from 'pentacle-chat-core';
 import type { ThreadMediaDraft } from '../../services/threadSendProtocol';
 import React, { useMemo, useState } from 'react';
 import { Alert, Platform } from 'react-native';
+import { useRouter } from 'expo-router';
+import { designDashboardHref } from '../../features/dashboards/designEmbed';
 import useFluidWorkingSeconds from '../../hooks/useFluidWorkingSeconds';
 import { useChatTimeZone } from '../../services/chatTimeZone';
 import { ImageViewerModal } from '../ImageViewerModal';
@@ -64,6 +66,7 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
   onLoadEarlier?: (cursor: unknown) => void;
   chrome: HostChrome;
 }) {
+  const router = useRouter();
   const visible = useMemo<ThreadMessageView[]>(() => {
     const seenLeadEvents = new Set<string>();
     const timeline = pages ? mergeThreadTimelinePages(pages).flatMap<ThreadMessageView>((entry) => {
@@ -73,6 +76,8 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
       const text = !readOnly && entry.subject_kind === 'thread_event' && entry.entry_kind === 'thread_event'
         ? conversationActivity(entry, seenLeadEvents, sourceText) : sourceText;
       if (text === undefined) return [];
+      const dashboardLink = presentation === 'reply' && body.full && !body.sourceMissing
+        ? parseDashboardLinkEvent({ raw: { dashboard_link: entry.dashboard_link } }) : null;
       return [{
         id: JSON.stringify([entry.subject_kind, entry.subject_id, entry.subject_stream]),
         text,
@@ -83,6 +88,7 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
         source: entry.pointer,
         requestId: entry.request_id,
         ...(!readOnly && presentation === 'input' && body.full && !body.sourceMissing && visibleMedia(entry)),
+        ...(dashboardLink && { dashboardLink, ...visibleMedia(entry) }),
       }];
     }) : messages;
     const inputCounts = new Map<string, number>();
@@ -128,6 +134,7 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
         threadSourcePointer: message.source, threadRequestId: message.requestId,
         replyToInputId: message.kind === 'reply' && message.requestId ? inputs.get(message.requestId) ?? undefined : undefined,
         ...(message.attachments && {attachments: [...message.attachments]}), ...(message.voice && {voice: message.voice}),
+        ...(message.dashboardLink && { dashboardLink: message.dashboardLink }),
         notice: message.label, text: message.text, kind: input ? 'USER' : event ? 'SYSTEM' : 'ASSIST',
         isUser: input, eventCase: input ? 'user-message' : event ? 'unknown' : 'assistant-message',
         displayRule: input ? 'bubble:user' : event ? 'activity:system' : 'bubble:assistant',
@@ -155,6 +162,7 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
           chrome={chrome}
           notice={rows[index].notice}
           onPressAttachment={(_uri, position) => setGallery(createImageGallery(rows, item.id, position))}
+          onOpenDesign={(target) => router.push(designDashboardHref(target))}
           selectionRowPosition={rows.length - 1 - index}
           onCopy={async ({ text }) => { await Clipboard.setStringAsync(text); }}
         />

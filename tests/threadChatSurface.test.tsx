@@ -6,6 +6,7 @@ import ThreadsScreen from '../app/(tabs)/threads';
 const mockData = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 const mockSocket = { ready: true, socketGeneration: 1, scopeGeneration: 1 };
 const mockRead = jest.fn();
+const mockFetchBlob = jest.fn();
 let mockUuid = 0;
 const mockBind = jest.fn(async (): Promise<unknown> => ({ isCurrent: () => false }));
 const mockBindOpening = jest.fn(async (): Promise<unknown> => ({}));
@@ -18,6 +19,7 @@ jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {},
   usePentacleStreamSelectorWhen: () => null, useThreadLaneInventoryCurrent: () => false,
   readThreadLedger: (...args: unknown[]) => mockRead(...args), createThreadSendBinding: () => mockBind(),
+  fetchBlobBase64: (...args: unknown[]) => mockFetchBlob(...args),
   bindThreadOpening: () => mockBindOpening(),
 }));
 jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
@@ -29,10 +31,11 @@ jest.mock('expo-secure-store', () => ({
 import { ComposerBar, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import { SCREEN_PAD } from '../constants/Colors';
 
-async function open(reply?: string, input?: object) {
+async function open(reply?: string, input?: object, replyFields?: object) {
   const entries = mockData.timeline.entries.slice(0, 2);
   if (reply) entries[0] = { ...entries[0], text: reply, opening_words: reply };
   if (input) entries[1] = {...entries[1], ...input};
+  if (replyFields) entries[0] = {...entries[0], ...replyFields};
   const last = entries[1];
   mockRead.mockReset().mockResolvedValueOnce(mockData.list).mockResolvedValueOnce(mockData.show)
     .mockResolvedValueOnce({ ...mockData.timeline, entries, next_key: [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream] });
@@ -266,4 +269,57 @@ test('a failed transport claim retires a durably consumed detail draft', async (
     expect(screen.getByTestId('composer-input').props.value).toBe('');
     expect(dismiss).toHaveBeenCalledTimes(1);
   } finally { dismiss.mockRestore(); }
+});
+
+
+test('thread Design preview uses the normal chat row and opens the exact published screen', async () => {
+  const target = { project_id: 'example', design_id: 'orders', view_id: 'phone' };
+  const dashboard_link = { dashboard: 'design', target, title: 'Phone screen', subtitle: 'Orders', revision_id: 'a'.repeat(64) };
+  const attachments = [{ key: 'b'.repeat(64), mime: 'image/png' }];
+  const fs = require('expo-file-system/legacy');
+  const makeDir = jest.spyOn(fs, 'makeDirectoryAsync').mockResolvedValue(undefined);
+  const getInfo = jest.spyOn(fs, 'getInfoAsync').mockResolvedValue({ exists: false });
+  const write = jest.spyOn(fs, 'writeAsStringAsync').mockResolvedValue(undefined);
+  mockFetchBlob.mockResolvedValueOnce({ blob_sha: attachments[0].key,
+    content_b64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=' });
+  try {
+    await open('Review the phone screen', undefined, { dashboard_link, attachments });
+    const reply = screen.UNSAFE_getAllByType((TranscriptRow as any).type).find(row => !row.props.item.isUser)!;
+    expect(reply.props.item.dashboardLink).toEqual(dashboard_link);
+    expect(reply.props.item.attachments).toEqual(attachments);
+    const image = await screen.findByTestId('design-link-image');
+    expect(image.props.source.uri).toContain(`${attachments[0].key}.png`);
+    expect(mockFetchBlob).toHaveBeenCalledWith(attachments[0].key);
+    fireEvent.press(screen.getByTestId('design-link-preview'));
+    const { router } = require('expo-router');
+    expect(router.push).toHaveBeenLastCalledWith({ pathname: '/pentacle/dashboard/[dashboardId]', params: {
+      dashboardId: 'design', projectId: 'example', designId: 'orders', viewId: 'phone',
+    }});
+  } finally { makeDir.mockRestore(); getInfo.mockRestore(); write.mockRestore(); }
+});
+
+test.each([{ full_text: false }, { source_missing: true }])('thread history hides Design metadata for an incomplete source', async patch => {
+  await open('Review', undefined, { ...patch, dashboard_link: { dashboard: 'design', target: {
+    project_id: 'example', design_id: 'orders', view_id: 'phone' }, title: 'Phone screen' }, attachments: [{ key: 'b'.repeat(64), mime: 'image/png' }] });
+  expect(screen.queryByTestId('design-link-preview')).toBeNull();
+});
+
+test('a finished thread opened from its original link retains the exact Design target', async () => {
+  const id = mockData.show.thread_id;
+  const row = { ...mockData.timeline.entries[0], dashboard_link: { dashboard: 'design', target: {
+    project_id: 'example', design_id: 'orders', view_id: 'phone' }, title: 'Phone screen' },
+    attachments: [{ key: 'c'.repeat(64), mime: 'image/png' }] };
+  mockRead.mockReset().mockImplementation(async ({ type }) => {
+    if (type === 'thread_ledger.thread.list') return { ...mockData.list, view: 'open_attention', threads: [] };
+    if (type === 'thread_ledger.thread.show') return { ...mockData.show, state: 'finished', lead: null,
+      lead_qualifies: false, append_target: null, closed_protocol: 'composite_v2' };
+    if (type === 'thread_ledger.timeline') return { ...mockData.timeline, entries: [row],
+      next_key: [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream] };
+    throw new Error('Unexpected fixture request');
+  });
+  render(<ThreadsScreen initialThreadId={id} />);
+  fireEvent.press(await screen.findByTestId('design-link-preview'));
+  expect(require('expo-router').router.push).toHaveBeenLastCalledWith({ pathname: '/pentacle/dashboard/[dashboardId]', params: {
+    dashboardId: 'design', projectId: 'example', designId: 'orders', viewId: 'phone',
+  }});
 });

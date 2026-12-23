@@ -31,6 +31,12 @@ thread links through native selection and fallback text. Only an exact
 `/next/?thread=thr-` path with 32 lowercase hex digits opens the thread
 screen. Other destinations keep their existing system link behavior.
 
+`tests/threadChatSurface.test.tsx` checks that a full authorized thread reply
+shows its Design preview, retrieves the recorded PNG, and opens the exact
+screen from the thread including a finished thread link. The registered Chat
+uses the ordinary event path covered on live, history and snapshot ingress by
+`tests/mediaBubble.test.tsx`.
+
 The main Threads browser asks for `view: "open_attention"` with context and
 overview. The server decides which rows need attention. A reply that echoes
 the view may omit an accessible thread. Test cold links and reconnects with
