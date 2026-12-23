@@ -20,7 +20,7 @@ let scope: string | null = null;
 const hydrateDrafts = () => {
   const currentScope = outboxStore.scopeHash(), snapshot = outboxStore.snapshot();
   let changed = scope !== currentScope;
-  if (changed) { drafts.clear(); resetStagedAttachments(); scope = currentScope; }
+  if (changed) { drafts.clear(); resetStagedAttachments(true); scope = currentScope; }
   if (!snapshot.ready) { if (changed) for (const listener of listeners) listener(); return; }
   for (const [streamId,text] of Object.entries(snapshot.drafts)) if (!drafts.has(streamId)) {
     drafts.set(streamId,{text,revision:0}); changed = true;

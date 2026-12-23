@@ -98,14 +98,18 @@ user types, focuses the field, taps Send, or chooses an attachment.
 
 Chat shares the input, photo staging, recording and progress controls across
 sessions, existing threads and thread openings. A send claims a draft revision
-and a photo selection. Admission releases the input for the next message.
-A later edit survives even if the user retypes the same words. A retained
-recording owns its status and recovery controls until acknowledgement.
+and a photo selection across screen changes. A registered send saves its
+outbox entry before clearing the claimed draft. A later edit survives even
+if the user retypes the same words. In assistant and agent chats, a second
+tap while the first send is pending keeps the new text and asks the user
+to wait. In a saved thread the next send can start after local admission.
+A retained recording owns its status and controls until acknowledgement.
 
 Registered chat checks the original thread, stream and session generation
 again before dispatch, including retry and reconnect. When that check fails,
 keep the original draft or pending send for recovery. Never route it to a
-replacement agent. Saved thread messages keep their original protocol and
+replacement agent automatically. After reopening the thread, a new tap
+checks the current agent again. Saved thread messages keep their original protocol and
 destination. Closed history requires an advertised choice at the current
 revision. Checking delivery status is read-only.
 
@@ -117,6 +121,9 @@ photo-only message. Items are staged FIFO, removable, and bounded by
 transcode HEIC to JPEG. A failed upload leaves the selection with its
 original draft or retained send. In a saved thread the preview, locally
 admitted send and delayed saved row share the same request identity.
+Saved replies and thread openings keep staged selections in memory for
+the owning account. Switching accounts clears stream-only selections.
+Unsubmitted selections do not survive a process restart.
 
 Wire attachments contain a blob key, MIME type, and optional dimensions/size
 and hash. Local `file://` preview URIs are display-only and never go over the

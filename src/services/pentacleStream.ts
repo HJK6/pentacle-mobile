@@ -5758,7 +5758,13 @@ function releaseSubscription() {
 function voiceScopeHashForOutbox(scope: { serverIdentity: string; credentialId: string }) {
   return voiceJsonHash([scope.serverIdentity, scope.credentialId]);
 }
-const registeredSends = new Map<string, { binding: ChatRegistration; scope: number }>();
+const registeredSends = new Map<string, { binding: ChatRegistration; scope: number; draftRevision?: string; stored?: () => void }>();
+export function onRegisteredAdmission(id: string, stored: () => void) {
+  const bound = registeredSends.get(id);
+  if (!bound) throw registrationFailure();
+  bound.draftRevision = outboxStore.draftRevision(bound.binding.streamId);
+  bound.stored = () => { delete bound.stored; stored(); };
+}
 export function chatRegistrationError(code: string) {
   if (code === 'chat_agent_changed') return 'The thread’s agent changed.';
   if (code === 'chat_agent_unknown') return 'Couldn’t verify the thread’s agent. Your draft is saved.';
@@ -5825,7 +5831,7 @@ function sendCommand<T>(
       createdAt: row?.created_at ?? Date.now(),
       streamId:
         row?.stream_id ?? String(payload.stream_id ?? `${payload.host}:${payload.session_name}`),
-      originGeneration, registration,
+      originGeneration, registration, draftRevision: bound ? bound.draftRevision : undefined,
       frame: { ...payload, request_id },
     });
     if (
@@ -5833,6 +5839,7 @@ function sendCommand<T>(
       outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope)
     )
       throw voiceError('auth_needed');
+    if (bound) bound.stored?.();
     return sendCommandOnSocket<T>(payload, requestPrefix, { ...options, requestId: request_id, registration, threadAccess: access });
   })().finally(() => {
     outboxTextWork.delete(key);
@@ -7554,7 +7561,7 @@ export async function sendPhotoOutbox(
       id,
       createdAt: row.created_at,
       streamId: row.stream_id,
-      originGeneration: registration?.generation ?? session.session_generation, registration,
+      originGeneration: registration?.generation ?? session.session_generation, registration, draftRevision: bound?.draftRevision,
       frame,
       operationId: uuid.v4(),
       committed: false,
@@ -7575,6 +7582,7 @@ export async function sendPhotoOutbox(
       [optimisticId]: { ...row, request_id: id, origin_generation: entry.originGeneration },
     },
   });
+  bound?.stored?.();
   return drivePhotoEntry(entry.id, access);
 }
 export async function discardPhotoOutbox(
