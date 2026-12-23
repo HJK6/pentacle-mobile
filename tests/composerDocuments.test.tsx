@@ -475,6 +475,43 @@ describe('documents from Files', () => {
     submit.mockRestore();
   });
 
+  // Finding 1: a registration (ThreadChat, an addressed reply) is a thread context like a record.
+  const threadChrome = { header: '#000000', accent: '#22aa66', surface: '#111111', border: '#222222', title: 'Synthetic thread' };
+  function registeredComposer(registration: Record<string, unknown>, onSend = jest.fn(async () => undefined), onError = jest.fn()) {
+    const { ComposerBar } = require('../src/components/chat/Chat');
+    render(<ComposerBar streamId="hostc:codex:one" host="hostc" chrome={threadChrome} disabled={false} dismissToken={0} refocusToken={0}
+      onFocus={() => undefined} onError={onError} onSend={onSend} registration={registration} />);
+    return { onSend, onError };
+  }
+  test('a ThreadChat composer and an addressed reply ask Files for images only, with the ability on', async () => {
+    for (const registration of [
+      { threadId: 'thread-made-up', streamId: 'hostc:codex:one', generation: 'generation-1' },
+      { threadId: 'thread-made-up', streamId: 'hostc:codex:one', generation: 'generation-1', addressed: true },
+    ]) {
+      imageCapture.pickImageFromFiles.mockClear();
+      const view = registeredComposer(registration);
+      await openFiles();
+      expect([registration.addressed ?? false, imageCapture.pickImageFromFiles.mock.calls[0]?.[0]]).toEqual([registration.addressed ?? false, 'thread']);
+      expect(view.onSend).not.toHaveBeenCalled();
+      screen.unmount();
+    }
+  });
+
+  test('a document staged in the direct chat is refused before admission when sent from a thread composer', async () => {
+    imageCapture.pickImageFromFiles.mockResolvedValueOnce(documentAsset('Fixture plan.pdf', 'application/pdf', 25));
+    const direct = render(<SessionScreen />);
+    await openFiles();
+    expect(screen.getByTestId('composer-attachment-file-0')).toBeTruthy();
+    direct.unmount();
+    const view = registeredComposer({ threadId: 'thread-made-up', streamId: 'hostc:codex:one', generation: 'generation-1' });
+    expect(screen.getByTestId('composer-attachment-file-0')).toBeTruthy();
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('composer-send-button'));
+    });
+    expect(view.onError).toHaveBeenCalledWith('Only images can be attached in a thread.');
+    expect(view.onSend).not.toHaveBeenCalled();
+  });
+
   test('in a thread chat the Files pick asks for images only', async () => {
     const { ComposerBar } = require('../src/components/chat/Chat');
     const chrome = { header: '#000000', accent: '#22aa66', surface: '#111111', border: '#222222', title: 'Synthetic thread' };

@@ -52,7 +52,7 @@ import { validateSpawnCatalog, type SpawnCatalog, type SpawnProvider } from './s
 import { AccountStatusError, validateAccountStatus, type AccountStatus } from './accountStatus';
 import { selectSendNowVersion, type SendNowStreamState } from './sendNowVersion';
 import {
-  ATTACHMENT_UNREADABLE, DOCUMENT_UPLOAD_PURPOSE, documentRefusalText, DOCUMENTS_UNAVAILABLE, isDocumentAsset, isDocumentEntry, OPERATOR_DOCUMENTS_CAPABILITY, operatorDocumentsEpoch,
+  ATTACHMENT_UNREADABLE, DOCUMENT_UPLOAD_PURPOSE, documentRefusalText, DOCUMENTS_IN_THREAD, DOCUMENTS_UNAVAILABLE, isDocumentAsset, isDocumentEntry, OPERATOR_DOCUMENTS_CAPABILITY, operatorDocumentsEpoch,
   operatorDocumentsOffered, setOperatorDocumentsOffered,
 } from './documentAttachments';
 import { DOCUMENT_UPLOAD_PIECE_BYTES, driveDocumentEntry, rowAttachments } from './documentSend';
@@ -7971,6 +7971,8 @@ export async function sendPhotoOutbox(
   const registration = bound?.binding;
   const access = registration && threadAccess(registration.threadId);
   const documents = assets.some(isDocumentAsset);
+  // A thread takes images only: nothing with a document is admitted for a registration.
+  if (registration && documents) throw Object.assign(new Error(documentRefusalText(DOCUMENTS_IN_THREAD)!), { code: DOCUMENTS_IN_THREAD });
   if (row && !scope && documents) {
     // A document never goes up another way: the row keeps its files for Retry.
     documentAdmissions.set(optimisticId, assets);
@@ -8133,6 +8135,11 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
     }
     // A message with a document goes up first and is sent plainly; it never uses the mandate.
     if (isDocumentEntry(e)) {
+      // A registered entry with a document (written by an earlier build) is failed, never uploaded or sent.
+      if (e.registration) {
+        if (await save((v) => ({ ...v, error: DOCUMENTS_IN_THREAD }))) markOptimisticFailed(optimisticId, documentRefusalText(DOCUMENTS_IN_THREAD)!);
+        return rowAttachments(e);
+      }
       const { readAttachmentBase64 } = require('./attachmentUpload') as typeof import('./attachmentUpload');
       const registration = e.registration;
       // The uploads and the send belong to this connection and this showing of the ability.

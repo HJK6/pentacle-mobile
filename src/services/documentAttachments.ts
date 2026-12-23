@@ -47,6 +47,8 @@ export const MESSAGE_TOO_LARGE = 'Files in one message must total 20 MiB or less
 export const EMPTY_FILE_REFUSED = 'Empty files cannot be attached.';
 /** The row's failure when the connection does not offer documents or nothing durable holds them. */
 export const DOCUMENTS_UNAVAILABLE = 'operator_documents_unavailable';
+/** The row's failure when a thread (a record or a registration) holds a document. */
+export const DOCUMENTS_IN_THREAD = 'documents_in_thread';
 /** The row's failure when the outbox's own copy of a file cannot be read. */
 export const ATTACHMENT_UNREADABLE = 'attachment_unreadable';
 
@@ -60,6 +62,7 @@ export const DOCUMENT_REFUSALS: Readonly<Record<string, string>> = Object.freeze
   unsupported_type: FILE_TYPE_REFUSED,
   [DOCUMENTS_UNAVAILABLE]: 'Files cannot be sent right now. Retry when the server offers them.',
   [ATTACHMENT_UNREADABLE]: 'This file could not be read. Attach it again.',
+  [DOCUMENTS_IN_THREAD]: THREAD_DOCUMENT_REFUSED,
 });
 
 /** The extension-chosen type, or undefined when the name is not a document. */

@@ -495,6 +495,37 @@ test('the words of a document message come back after a kill during the copy, ah
   fourth.cleanup();
 });
 
+// Finding 1: a registration is a thread; nothing with a document is admitted or replayed for it.
+test('a thread registration never admits or replays a document message', async () => {
+  const j = await connect();
+  withUploadIds(j.socket);
+  offerDocuments(j);
+  const registration = { threadId: 'thread-made-up', streamId: originId, generation: String(origin.session_generation) };
+  const optimisticId = j.stream.sendTurn(originId, 'Please read', pending, undefined, registration)!;
+  const sent = j.stream.sendPhotoOutbox(optimisticId, [asset]).then(() => 'admitted', (error: Error) => error.message);
+  await flush();
+  expect(j.socket.frames('upload_blob_init')).toEqual([]);
+  expect(outbox().snapshot().entries).toEqual([]);
+  await expect(sent).resolves.toBe('Only images can be attached in a thread.');
+  // A registered document entry already on disk fails on replay and never goes up.
+  await outbox().putPhoto({
+    kind: 'photo', id: 'photo-thread-1', createdAt: Date.now(), streamId: originId, originGeneration: registration.generation, registration,
+    frame: { type: 'send', request_id: 'photo-thread-1', optimistic_id: 'opt-thread-1', text: 'Please read', to_stream_id: originId },
+    operationId: 'op-thread-1', committed: false, uploaded: [], attachments: [],
+  }, [asset]);
+  j.cleanup();
+  const k = await connect();
+  withUploadIds(k.socket);
+  offerDocuments(k);
+  for (let i = 0; i < 10; i++) await flush();
+  expect(k.socket.frames('upload_blob_init')).toEqual([]);
+  expect(k.socket.sends()).toEqual([]);
+  // Failed with the thread sentence; the registered path saves the row's reason as the entry's error.
+  expect(k.stream.getPentacleStreamState().optimisticSends?.['opt-thread-1']).toMatchObject({ status: 'failed', failure_reason: 'Only images can be attached in a thread.' });
+  expect(outbox().snapshot().entries).toEqual([expect.objectContaining({ id: 'photo-thread-1', error: expect.stringMatching(/./) })]);
+  k.cleanup();
+});
+
 test('the composer\'s document copy stays when the outbox cannot store the message', async () => {
   const j = await connect();
   offerDocuments(j);

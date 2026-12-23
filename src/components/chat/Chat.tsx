@@ -130,7 +130,7 @@ import {
 } from '../../../src/services/imageCapture';
 import {
   FILE_TYPE_REFUSED, formatFileSize, isDocumentAsset, messageLimitRefusal, operatorDocumentsEpoch, operatorDocumentsOffered,
-  pendingDocumentAttachment,
+  pendingDocumentAttachment, THREAD_DOCUMENT_REFUSED,
 } from '../../../src/services/documentAttachments';
 import { releaseStagedDocument } from '../../../src/services/stagedDocuments';
 import {
@@ -5846,8 +5846,8 @@ export function ComposerBar({
     setPicking(true);
     // A Files image is the picker's copy; it is released once compressed.
     let release: (() => Promise<void>) | undefined;
-    // Documents only in a direct chat whose connection shows the ability now.
-    const documents = record ? 'thread' as const : operatorDocumentsOffered() ? 'offered' as const : undefined;
+    // Documents only in a direct chat whose connection shows the ability now; a record or a registration is a thread.
+    const documents = record || registration ? 'thread' as const : operatorDocumentsOffered() ? 'offered' as const : undefined;
     const documentsEpoch = operatorDocumentsEpoch();
     try {
       let picked: (ProcessedAsset | null)[];
@@ -5910,6 +5910,8 @@ export function ComposerBar({
   const handleSend = async () => {
     if (sendInactive || voiceBusyRef.current || inputEpoch !== inputEpochRef.current) return;
     if (sendInFlightRef.current) return onError('A message is already sending. Please wait.');
+    // A thread takes images only: a document staged elsewhere is refused before anything is admitted.
+    if ((record || registration) && stagedAttachments.some(isDocumentAsset)) return onError(THREAD_DOCUMENT_REFUSED);
     sendInFlightRef.current = true;
     // An admitted send may still be awaiting its receipt when the next upload begins.
     let released = false;
