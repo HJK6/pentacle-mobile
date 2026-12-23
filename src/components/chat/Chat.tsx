@@ -1,9 +1,13 @@
+import { openExistingThread } from '../../services/threadNavigation';
+import { OriginContext, ThreadOriginRow, type Quote } from './ThreadOriginRow';
+import { useThreadLabels } from './useThreadLabels';
+import { useThreadReply } from './useThreadReply';
 import { DeliveryControls, type Delivery } from './Delivery';
 import type { ThreadMessageView } from '../threads/ThreadBrowser';
 import { threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
-import { isThreadVoiceRequestId, threadInputRowId, threadVoiceRequestId } from '../../services/threadSendProtocol';
+import { registeredDraftKey, isThreadVoiceRequestId, threadInputRowId, threadVoiceRequestId } from '../../services/threadSendProtocol';
 import type { VoiceTake } from '../../services/voiceDelivery';
-import { sourceIdentity, EMPTY_SOURCE_ROWS, nativeSourceRows, useThreadSourceNavigation, type ThreadSourceNavigation } from '../../../src/components/threads/threadSourceNavigation';
+import { sourceIdentity, EMPTY_SOURCE_ROWS, nativeSourceRows, useThreadSourceNavigation, type QuoteTarget, type ThreadSourceNavigation } from '../../../src/components/threads/threadSourceNavigation';
 import { compareTimelineKeys, timelineEntryKey, mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline, type ThreadTimelineEntry, type ThreadLead } from '../../../src/services/threadLedger';
 import type { StatusEvent } from '../../../src/services/threadStatus';
 import { LoadEarlierButton, historyStyles } from '../../../src/components/LoadEarlierButton';
@@ -22,6 +26,7 @@ import {
   ActivityIndicator,
   Alert,
   AccessibilityInfo,
+  BackHandler,
   Animated,
   AppState,
   FlatList,
@@ -2189,9 +2194,30 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       });
   }, [detail?.remainingCount, hasOlderHistoryPage, loadingEarlier, logTranscriptAnchorSample, streamId]);
   handleLoadEarlierRef.current = handleLoadEarlier;
-  const homeAnchor = streamId === ASSISTANT_STREAM_ID && session?.capabilities?.protected_home_v1 === true
-    && typeof params.homeMessageId === 'string' ? params.homeMessageId : undefined;
-  const earlierSource = streamId === ASSISTANT_STREAM_ID && session?.capabilities?.shared_home_history_v1 === true
+  const labels = useThreadLabels(ASSISTANT_STREAM_ID,
+    isFocused && compositeSession && streamId === ASSISTANT_STREAM_ID && !threadBinding, transcriptData);
+  const address = useThreadReply(labels);
+  const [quoteJump, setQuoteJump] = useState<{ parent: Quote; id: string; offset: number; missing?: boolean }>();
+  const leaveQuote = useCallback(() => {
+    if (!quoteJump) return;
+    setQuoteJump(undefined);
+    transcriptRef.current?.scrollToOffset({ offset: quoteJump.offset, animated: false });
+    setAtBottom(quoteJump.offset <= NEAR_BOTTOM_OFFSET);
+  }, [quoteJump, transcriptRef, setAtBottom]);
+  useEffect(() => {
+    if (!quoteJump || !isFocused) return;
+    if (!labels.has(quoteJump.id)) { leaveQuote(); return; }
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { leaveQuote(); return true; });
+    return () => sub.remove();
+  }, [quoteJump, labels, isFocused, leaveQuote]);
+  const links = useMemo(() => ({
+    labels, reply:address.select,
+    open: (threadId: string) => openExistingThread(threadId, router.push),
+    quote: (parent: Quote, id: string) => setQuoteJump({parent, id, offset:transcriptScrollOffsetRef.current}),
+  }), [labels, router, address.select]);
+  const homeAnchor = quoteJump?.parent.messageId ?? (streamId === ASSISTANT_STREAM_ID && session?.capabilities?.protected_home_v1 === true
+    && typeof params.homeMessageId === 'string' ? params.homeMessageId : undefined);
+  const earlierSource = !quoteJump && streamId === ASSISTANT_STREAM_ID && session?.capabilities?.shared_home_history_v1 === true
     && typeof params.homeHistorySource === 'string' ? params.homeHistorySource : undefined;
   const ledgerAnchor = useMemo(() => {
     if (!earlierSource) return undefined;
@@ -2202,15 +2228,29 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     return homeAnchor ? null : undefined;
   }, [earlierSource, homeAnchor, params.homeHistoryAnchor]);
   const homeAnchorKey = JSON.stringify([streamId, params.homeMessageId, params.homeHistorySource, params.homeHistoryAnchor]);
+  const quoteRow = quoteJump && !quoteJump.missing && isFocused && transcriptReady
+    ? transcriptData.find(item => item.messageId === quoteJump.parent.messageId &&
+      item.eventKey === quoteJump.parent.streamId + ':' + quoteJump.parent.daemonSeq &&
+      item.threadOrigin?.direction === 'for' && item.threadOrigin.threadIds.length === 1 &&
+      item.threadOrigin.threadIds[0] === quoteJump.id)?.id : undefined;
+  const quoteTarget = useMemo(() => quoteRow && quoteJump ? {
+    id: quoteRow,
+    unavailable: () => setQuoteJump(current => current === quoteJump ? {...current, missing:true} : current),
+  } : undefined, [quoteRow, quoteJump]);
+  const quoteProgress = useRef<{ id?: string; oldest?: string; settled?: boolean }>({});
   const homeAnchorProgress = useRef<{ id?: string; oldest?: string; settled?: boolean }>({});
   useEffect(() => {
-    if (homeAnchorProgress.current.id !== homeAnchorKey) homeAnchorProgress.current = { id: homeAnchorKey };
-    const progress = homeAnchorProgress.current;
+    const ref = quoteJump ? quoteProgress : homeAnchorProgress;
+    if (!quoteJump) quoteProgress.current = {};
+    const key = quoteJump ? JSON.stringify([quoteJump.parent, quoteJump.id]) : homeAnchorKey;
+    if (ref.current.id !== key) ref.current = { id:key };
+    const progress = ref.current;
     if ((!homeAnchor && !earlierSource) || !isFocused || !transcriptReady || progress.settled || loadingEarlier) return;
-    const index = homeAnchor ? transcriptData.findIndex(item => item.messageId === homeAnchor) : -1;
+    if (quoteTarget || quoteJump?.missing) return;
+    const index = !quoteJump && homeAnchor ? transcriptData.findIndex(item => item.messageId === homeAnchor) : -1;
     if (index >= 0 && transcriptRef.current) {
       const frame = requestAnimationFrame(() => {
-        if (homeAnchorProgress.current !== progress || !transcriptRef.current) return;
+        if (ref.current !== progress || !transcriptRef.current) return;
         progress.settled = true;
         setAtBottom(false);
         transcriptRef.current.scrollToIndex({ index, viewPosition: 0.5, animated: false });
@@ -2223,12 +2263,17 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       handleLoadEarlierRef.current();
       return;
     }
+    if (quoteJump) {
+      progress.settled = true;
+      setQuoteJump({...quoteJump, missing:true});
+      return;
+    }
     if (earlierSource && onHomeAnchorMissing) {
       progress.settled = true;
       onHomeAnchorMissing(earlierSource, new Set(transcriptData.flatMap(item => item.messageId ? [item.messageId] : [])), ledgerAnchor);
     }
   }, [detail?.remainingCount, earlierSource, hasOlderHistoryPage, homeAnchor, homeAnchorKey, isFocused, ledgerAnchor, loadingEarlier,
-    onHomeAnchorMissing, setAtBottom, transcriptData, transcriptReady, transcriptRef]);
+    quoteJump, quoteTarget, onHomeAnchorMissing, setAtBottom, transcriptData, transcriptReady, transcriptRef]);
   useEffect(() => {
     if (process.env.EXPO_PUBLIC_HARNESS !== '1' || !harnessRuntime?.isArmed() || !isFocused || !streamId) return;
     if (!harnessRuntime.hasAction('transcript_load_earlier_probe')) return;
@@ -2944,9 +2989,10 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     return () => clearTimeout(timer);
   }, [connecting, embedded, hasHydrated, isFocused, isReady, router, session, token]);
 
-  const registration = useMemo(() => threadBinding && ({
+  const registration = useMemo(() => address.target?.registration ?? (threadBinding && ({
     threadId: threadBinding.threadId, streamId: threadBinding.stream_id, generation: threadBinding.generation,
-  }), [threadBinding]);
+  })), [threadBinding, address.target]);
+  const replyStreamId = registration?.streamId ?? streamId;
 
   const handleComposerSend = useCallback(async (
     text: string,
@@ -2956,16 +3002,25 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     onAdmitted?: () => void,
     current?: () => boolean,
   ) => {
+    if (address.target && (!registration || !address.current())) throw new Error('Choose the thread again.');
     if (registration) {
-      await pentacleStreamRuntime.verifyChatRegistration(registration);
-      if (current && !current()) return;
+      try { await pentacleStreamRuntime.verifyChatRegistration(registration); }
+      catch (error) {
+        if (!address.target) throw error;
+        address.lock();
+        return;
+      }
+      if ((current && !current()) || (address.target && !address.current())) return;
     }
-    const liveSession = pentacleStreamRuntime.getPentacleStreamState().sessions
+    const live = pentacleStreamRuntime.getPentacleStreamState();
+    const streamId = replyStreamId;
+    const liveSession = live.sessions
       .find((item) => item.stream_id === streamId);
-    if (!session || !isPentacleSessionSendEligible(liveSession)) {
+    const target = address.target ? liveSession : session;
+    if (!target || !isPentacleSessionSendEligible(liveSession)) {
       throw new Error('Chat session is not ready');
     }
-    probeFocusedLiveness('send');
+    if (!address.target) probeFocusedLiveness('send');
     const hasAttachments = Boolean(optimisticAttachments?.length);
     const optimisticRowAttachments = withRenderUris(optimisticAttachments, thumbs);
     logHarnessUiTrace('send_submit_started', {
@@ -2976,8 +3031,10 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     });
     const afterSend = () => {
       onAdmitted?.();
-      actions.clearDraft(streamId);
-      jumpToLatest();
+      if (!address.target) {
+        actions.clearDraft(streamId);
+        jumpToLatest();
+      }
     };
     const markFailedAndThrow = (optimisticId: string, error: unknown) => {
       logHarnessUiTrace('send_mark_failed', {
@@ -3016,14 +3073,16 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       }
     };
     setComposerNotice(null);
-    const queued = isWorkingRef.current;
+    const queued = address.target
+      ? ['pending', 'working'].includes(selectStreamSlice(live, streamId, { visibleCount: 1, includeDraft:false }).turn.phase)
+      : isWorkingRef.current;
     const optimisticId = queued
       ? registration ? actions.enqueueTurn(streamId, text, optimisticRowAttachments, undefined, { registration })
         : actions.enqueueTurn(streamId, text, optimisticRowAttachments)
       : registration ? actions.sendTurn(streamId, text, optimisticRowAttachments, undefined, registration)
         : hasAttachments ? actions.sendTurn(streamId, text, optimisticRowAttachments) : actions.sendTurn(streamId, text);
     if (!optimisticId) return;
-    isWorkingRef.current = true;
+    if (!address.target) isWorkingRef.current = true;
     const trace = {stream_id: streamId, optimistic_id: optimisticId, attachment_count: optimisticRowAttachments?.length ?? 0};
     logHarnessUiTrace(queued ? 'send_optimistic_queued' : 'send_optimistic_inserted', trace);
     if (registration) pentacleStreamRuntime.onRegisteredAdmission(optimisticId, afterSend);
@@ -3042,7 +3101,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       });
     }
     try {
-      await actions.sendMessage({host: session.host, sessionName: session.session_name, text,
+      await actions.sendMessage({host: target.host, sessionName: target.session_name, text,
         ...((registration || upload) && { optimisticId }), ...(wireAttachments?.length && { attachments: wireAttachments })});
       logHarnessUiTrace('send_rpc_resolved', {
         stream_id: streamId,
@@ -3069,7 +3128,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       }
       markFailedAndThrow(optimisticId, error);
     }
-  }, [actions, isFocused, jumpToLatest, session, streamId, registration]);
+  }, [actions, isFocused, jumpToLatest, session, replyStreamId, registration, address]);
 
   const handleHarnessSend = useCallback(async (request: HarnessSendRequest) => {
     const text = typeof request === 'string' ? request : request.text ?? '';
@@ -3425,10 +3484,11 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           })}
         /> : null}
       </StatusOverlay> : null}
+      <OriginContext.Provider value={links}>
       <ChatPane
         history={history} streamId={streamId} ready={!!detail} visibleRows={visibleRows}
         chrome={chrome} transcriptData={transcriptData} sourceNavigation={sourceNavigation} threadSources={threadSources}
-        native={{ actions, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
+        native={{ actions, quoteTarget, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
           directChildForTranscript, retryFromChat, discardFromChat, onTranscriptViewableItemsChanged, threadBinding,
           openChild: child => setAgentThreadTarget({parentStreamId: streamId, parentGeneration: session?.session_generation ?? null, child}) }}
         emptyStateVisible={emptyStateVisible} loadedEarlierRemaining={loadedEarlierRemaining}
@@ -3514,10 +3574,14 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
               ) : null}
             </View>)}
         composer={{
-          streamId, registration, voiceSurfaceId, voiceOriginLabel: title, host: hostTitle, conversationVisible,
-          disabled: false, submissionDisabled: !sessionSendEligible,
-          refocusToken: 0, guardedPrefillText: returnedDraftPrefill?.text,
-          guardedPrefillToken: returnedDraftPrefill?.token, onFocus: handleComposerFocus,
+          streamId: address.record ? undefined : replyStreamId, registration,
+          record: address.record,
+          threadVoiceDestination: address.record && address.target ? {threadId:address.target.id} : undefined,
+          voiceSurfaceId: address.target ? undefined : voiceSurfaceId,
+          voiceOriginLabel: address.target?.title ?? title, host: hostTitle, conversationVisible,
+          disabled: !!address.target && !address.valid, submissionDisabled: address.target ? !address.valid : !sessionSendEligible,
+          refocusToken: 0, guardedPrefillText: address.target ? undefined : returnedDraftPrefill?.text,
+          guardedPrefillToken: address.target ? undefined : returnedDraftPrefill?.token, onFocus: handleComposerFocus,
           onSend: handleComposerSend, onError: presentSendError,
         }}
         questions={{count: questionOverlayOpen || questionsInHeader ? 0 : visibleQuestionFlow.unansweredCount,
@@ -3529,12 +3593,17 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         working={showWorking ? {onCancel: handleInterruptPress, streamId, workingIdentity, elapsedSeconds: fluidWorkingSeconds,
           retryNotice: interruptRetryIdentity === workingIdentity ? 'Stop did not take. Tap again to retry.' : null} : undefined}
       >
+        {quoteJump && <Pressable onPress={leaveQuote} accessibilityRole="button" accessibilityLabel="Back to reply"
+          style={{minHeight:44, justifyContent:'center'}}><Text style={styles.composerNotice}>
+          {quoteJump.missing ? 'Original message unavailable · ' : ''}‹ Back to reply</Text></Pressable>}
+        {address.banner}
         {composerNotice && (showWorking || hasQueuedRows) && !compositeSession ? (
           <Text {...NON_SELECTABLE_TEXT} testID="composer-notice" style={styles.composerNotice}>
             {composerNotice}
           </Text>
         ) : null}
       </ChatPane>
+      </OriginContext.Provider>
       {questionOverlayOpen ? (
         <View testID="question-card" style={styles.questionOverlayHost}>
           <QuestionOverlay
@@ -4948,6 +5017,7 @@ type ChatSurfaceProps = HistoryProps & {
   native?: {
     actions: ReturnType<typeof usePentacleStreamActions>;
     threadBinding?: ThreadLead;
+    quoteTarget?: QuoteTarget;
     onTranscriptViewableItemsChanged: NonNullable<ChatListProps['onViewableItemsChanged']>;
     harnessExpandedRowId: string | null;
     latestThinkingRowId?: string | null;
@@ -5053,7 +5123,7 @@ function ChatViewport({
     threadDeck.store.setPageKey(page.key);
     threadDeck.store.show();
     return true;
-  });
+  }, native?.quoteTarget);
   // Only the iOS host reports an extended selection, so Android and web skip the block lists.
   const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(transcriptData) : NO_SELECTION_ROWS, [transcriptData, timeZone]);
   const extendedSelection = useTranscriptExtendedSelection(selectionRows);
@@ -5166,10 +5236,11 @@ function ChatViewport({
     { viewabilityConfig: transcriptViewabilityConfig, onViewableItemsChanged: onTranscriptViewableItemsChanged! },
     { viewabilityConfig: { viewAreaCoveragePercentThreshold: 20 }, onViewableItemsChanged: sourceAdapter.onViewable },
   ]).current;
-  const onViewableItemsChanged = native ? (threadBinding ? undefined : onTranscriptViewableItemsChanged) : sourceAdapter.onViewable;
-  const viewabilityConfig = native ? (threadBinding ? undefined : transcriptViewabilityConfig) : ledgerVisibility;
-  const viewabilityConfigCallbackPairs = threadBinding ? sourceViewabilityPairs : undefined;
-  const onExactIndexFailure = sourceNavigation ? sourceAdapter.onIndexFailure : undefined;
+  const tracksSources = !!threadBinding || (!!native && streamId === ASSISTANT_STREAM_ID);
+  const onViewableItemsChanged = native ? (tracksSources ? undefined : onTranscriptViewableItemsChanged) : sourceAdapter.onViewable;
+  const viewabilityConfig = native ? (tracksSources ? undefined : transcriptViewabilityConfig) : ledgerVisibility;
+  const viewabilityConfigCallbackPairs = tracksSources ? sourceViewabilityPairs : undefined;
+  const onExactIndexFailure = sourceNavigation || native?.quoteTarget ? sourceAdapter.onIndexFailure : undefined;
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [dismissComposerToken, setDismissComposerToken] = useState(0);
   const [composerHeight, setComposerHeight] = useState(82);
@@ -5319,13 +5390,14 @@ function ChatViewport({
         {!threadDeck && questions && <QuestionFab {...questions} accent={chrome.accent} />}
         {working && <WorkingIndicatorRow key={working.workingIdentity} chrome={chrome} {...working} />}
         {children}
-        <ComposerBar {...composer} onFocus={() => { extendedSelection.clear(); composer.onFocus?.(); }} chrome={chrome} dismissToken={dismissComposerToken} />
+        <ComposerBar key={composer.registration?.addressed ? registeredDraftKey(composer.registration) : composer.threadVoiceDestination?.threadId ?? composer.streamId} {...composer} onFocus={() => { extendedSelection.clear(); composer.onFocus?.(); }} chrome={chrome} dismissToken={dismissComposerToken} />
       </View> : null}
     </View>
   );
 }
 
 export function ChatMessageRow({ expanded, notice, statusMarkers, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; statusMarkers?: readonly StatusEvent[]; sourceHighlighted?: boolean }) {
+  const content = <TranscriptRowWithFetchedAttachments {...props} />;
   return (
     <View style={[styles.machineGroup, expanded && styles.harnessExpandedRow,
       sourceHighlighted && { borderColor: props.chrome.accent, borderWidth: 1, borderRadius: 5 }]}
@@ -5333,7 +5405,7 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, sourceHighligh
       {!!statusMarkers?.length && <ThreadStatusMarker entries={statusMarkers} color={props.chrome.accent} />}
       {props.item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{props.item.timestampLabel}</Text> : null}
       {notice ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{notice}</Text> : null}
-      <TranscriptRowWithFetchedAttachments {...props} />
+      {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin}>{content}</ThreadOriginRow> : content}
     </View>
   );
 }
@@ -5457,7 +5529,8 @@ export function ComposerBar({
   onSend?: Send;
   onError: (message: string) => void;
 }) {
-  const {composer, setComposer, staging, submit} = useChatDraft(streamId, record, onSend);
+  const inputKey = registration?.addressed ? registeredDraftKey(registration) : streamId;
+  const {composer, setComposer, staging, submit} = useChatDraft(inputKey, record, onSend);
   const mediaDraft = record?.media;
   const opening = !!record && !threadVoiceDestination;
   const focused = useIsFocused();
@@ -5510,19 +5583,19 @@ export function ComposerBar({
           onError('The original chat is not ready for recording. Check your connection and sign-in.');
           return;
         }
-        const revision = record ? undefined : draftRevision(captureStreamId);
+        const revision = record ? undefined : draftRevision(inputKey ?? captureStreamId);
         const capturedImages = stagedAttachments;
         if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../../../src/utils/m1Diagnostic').m1Diagnostic('recorder_start', { origin: 'composer_or_chat_delegation', stream_id: captureStreamId, operation_kind: 'voice_chat' });
         await voiceRecorder.start(captureStreamId, {
           originGeneration: capturedOrigin.session_generation,
-          originLabel: record ? chrome.title : captureStreamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity(getPentacleStreamState()).name : voiceOriginLabel || (origin?.title || origin?.display_name ? displayTitleForShell(origin) : 'Chat'),
+          originLabel: record ? voiceOriginLabel ?? chrome.title : captureStreamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity(getPentacleStreamState()).name : voiceOriginLabel || (origin?.title || origin?.display_name ? displayTitleForShell(origin) : 'Chat'),
           textPrefix: composer.trim(),
           images: capturedImages.slice(),
           threadDestination: threadVoiceDestination, registration,
           ...(opening && {opening: {linkedFrom: typeof mediaDraft?.target === 'string' ? mediaDraft.target : undefined}}),
         }, record ? undefined : () => {
           // A later storage-recovery Send clears only the unchanged captured revision.
-          restoreDraft(captureStreamId, revision!, '');
+          restoreDraft(inputKey ?? captureStreamId, revision!, '');
           setStagedAttachments(current => current.filter(asset => !capturedImages.includes(asset)));
         });
       }

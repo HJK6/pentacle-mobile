@@ -2847,6 +2847,68 @@ describe('ordinary desk thread reading and sending', () => {
     return {home, saved, session, stream_id, event, events};
   }
 
+  async function mountLinkedHome(mode: 'saved' | 'registered' = 'saved', ids: string[] = [thread_id], offPage = false) {
+    const { session, stream_id, event } = await mountJourney('home');
+    if (mode === 'registered') {
+      show = { ...show, chat: lead };
+      socket.message({ type: 'snapshot', sessions: [session, { ...session, stream_id:lead.stream_id,
+        session_kind:'agent', session_name:'fixture-handler', session_generation:lead.generation }], events: [] });
+    }
+    const request = { ...event(10, 'Will this fit?'), kind:'USER', message_id:'prompt-10',
+      raw:{ assistant_composite:true, thread_origin:{direction:'for', thread_ids:ids} } };
+    const answer = { ...event(11, 'It fits on a phone.'), kind:'ASSIST_TEXT', publish_kind:'prose', message_id:'publication:11',
+      reply_to_message_id:'prompt-10', raw:{ assistant_composite:true, publish_kind:'prose', thread_origin:{
+        direction:'from', thread_id, ...(ids.length === 1 && {parent:{stream_id, daemon_seq:10, message_id:'prompt-10', preview:'Will this fit?'}}),
+      }}};
+    async function accept(events: unknown[]) {
+      await act(async () => {
+        const done = stream.requestStreamEvents(stream_id, 100, {purpose:'focused-refetch'});
+        const req = frames('request_stream_events').at(-1)!;
+        expect(req.include_thread_origins).toBe(true);
+        socket.message({type:'request_stream_events.ok', stream_id, session_generation:session.session_generation,
+          request_id:req.request_id, events});
+        await done;
+      });
+    }
+    await accept(offPage ? [answer] : [request, answer]);
+    await screen.findByText('It fits on a phone.');
+    return {request, answer, accept, stream_id};
+  }
+
+  test('Assistant labels one input, quotes only its exact parent and clears both on fresh omission', async () => {
+    const { request, answer, accept } = await mountLinkedHome();
+    const mark = await screen.findByTestId('thread-origin-' + thread_id);
+    expect(mark.props.accessibilityLabel).toBe('Open ' + planner);
+    const quote = screen.getByText('“Will this fit?”');
+    expect(quote.props.numberOfLines).toBe(1);
+    expect(StyleSheet.flatten(quote.props.style).fontSize).toBe(14.5);
+    expect(screen.getByTestId('thread-reply-' + thread_id)).toBeTruthy();
+    // The fixture names Assistant's session and the thread alike. Inspect the reply itself.
+    const answerRow = screen.getByTestId('thread-quoted-answer-' + thread_id);
+    expect(require('@testing-library/react-native').within(answerRow).queryByText(planner)).toBeNull();
+    await accept([{...request, raw:{assistant_composite:true}}, {...answer,raw:{assistant_composite:true,publish_kind:'prose'}}]);
+    await waitFor(() => expect(screen.queryByTestId('thread-origin-' + thread_id)).toBeNull());
+    expect(screen.queryByText('“Will this fit?”')).toBeNull();
+    expect(screen.queryByTestId('thread-reply-' + thread_id)).toBeNull();
+    expect(screen.getByText('It fits on a phone.')).toBeTruthy();
+  });
+
+  test.each(['saved','registered'] as const)('Assistant retains separate %s and ordinary drafts across Cancel', async mode => {
+    await mountLinkedHome(mode);
+    fireEvent.changeText(input(), 'Ordinary draft');
+    fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+    const cancel = await screen.findByLabelText('Cancel thread reply');
+    expect(input().props.value).toBe('');
+    fireEvent.changeText(input(), 'Thread draft');
+    fireEvent.press(cancel);
+    expect(input().props.value).toBe('Ordinary draft');
+    fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
+    await screen.findByLabelText('Cancel thread reply');
+    await waitFor(() => expect(input().props.value).toBe('Thread draft'));
+    expect(frames('send')).toHaveLength(0);
+    expect(frames(append)).toHaveLength(0);
+  });
+
   test.each(['registered', 'agent', 'home'])('%s never presents a staged photo to another account on the same stream', async route => {
     const {session} = await mountJourney(route);
     fireEvent.press(await screen.findByTestId('composer-plus-button'));
@@ -2861,6 +2923,281 @@ describe('ordinary desk thread reading and sending', () => {
     expect(mockStore.scopeHash()).not.toBe(owner);
     expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
     expect(frames('send')).toHaveLength(0);
+  });
+
+  test.each(['saved','registered'] as const)('Assistant sends exactly once to the addressed %s thread and keeps the ordinary draft', async mode => {
+    await mountLinkedHome(mode);
+    fireEvent.changeText(input(), 'Unrelated');
+    fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+    await screen.findByText('Reply in ' + planner);
+    fireEvent.changeText(input(), 'Addressed reply');
+    await tick(150);
+    const send = sendButton();
+    fireEvent.press(send);
+    fireEvent.press(send);
+    await tick(150);
+    if (mode === 'saved') {
+      expect(frames(append)).toEqual([expect.objectContaining({thread_id, input:'Addressed reply'})]);
+      expect(frames('send')).toHaveLength(0);
+    } else {
+      expect(frames('send')).toEqual([expect.objectContaining({host:'hostc', session_name:'fixture-handler'})]);
+      expect(frames('send')[0].text ?? frames('send')[0].message).toBe('Addressed reply');
+      expect(frames(append)).toHaveLength(0);
+    }
+    expect(input().props.value).toBe('');
+    fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+    expect(input().props.value).toBe('Unrelated');
+  });
+
+  test.each(['saved','registered'] as const)('Assistant locks a changed %s binding until reselected and preserves the original draft', async mode => {
+    await mountLinkedHome(mode);
+    fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+    await screen.findByText('Reply in ' + planner);
+    fireEvent.changeText(input(), 'Keep me');
+    await tick(150);
+    const original = show;
+    show = {...show, lead:{...lead,generation:'rotated'}};
+    fireEvent.press(sendButton());
+    await tick(150);
+    expect(frames('send')).toHaveLength(0);
+    expect(frames(append)).toHaveLength(0);
+    expect(input().props.editable).toBe(false);
+    expect(input().props.value).toBe('Keep me');
+    show = original;
+    await tick(15000);
+    expect(input().props.editable).toBe(false);
+    fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
+    await waitFor(() => expect(input().props.editable).toBe(true));
+    expect(input().props.value).toBe('Keep me');
+  });
+
+  test.each(['saved','registered'] as const)('Assistant never sends a %s reply to Home on denial', async mode => {
+    await mountLinkedHome(mode);
+    fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+    await screen.findByText('Reply in ' + planner);
+    fireEvent.changeText(input(), 'Private');
+    await tick(150);
+    show = {type:'thread_ledger.thread.show.error',error_code:'thread_not_found'};
+    fireEvent.press(sendButton());
+    await tick(150);
+    expect(frames('send')).toHaveLength(0);
+    expect(frames(append)).toHaveLength(0);
+    expect(screen.queryByTestId('thread-origin-' + thread_id)).toBeNull();
+    expect(screen.queryByText('“Will this fit?”')).toBeNull();
+    expect(input().props.editable).toBe(false);
+    expect(input().props.value).toBe('Private');
+  });
+
+  test('Assistant uses the complete browse set for collisions, refreshes names, and reads off-list marks separately', async () => {
+    const {threadMarks} = require('../src/services/threadViewModels');
+    const path = () => require('@testing-library/react-native').within(screen.getByTestId('thread-origin-' + thread_id))
+      .getByTestId('thread-mark-path').props.d;
+    const initial = threadMarks([thread_id]).get(thread_id);
+    const collision = Array.from({length:128}, (_,i) => 'thr-' + i.toString(16).padStart(32,'0'))
+      .find(id => threadMarks([id]).get(id) === initial)!;
+    const hidden = {...list.threads[0],thread_id:collision,canonical_thread_id:collision,title:'Not linked'};
+    list = {...list, threads:[...list.threads,hidden]};
+    await mountLinkedHome();
+    const mark = await screen.findByTestId('thread-origin-' + thread_id);
+    expect(path()).toBe(threadMarks([collision,thread_id]).get(thread_id));
+    expect(path()).not.toBe(initial);
+    fireEvent.press(mark);
+    expect(require('expo-router').useRouter().push).toHaveBeenLastCalledWith({pathname:'/pentacle/thread/[threadId]',params:{threadId:thread_id}});
+    list = {...list,threads:[hidden]};
+    show = {...show,title:'Renamed offline project'};
+    await tick(15000);
+    expect(path()).toBe(initial);
+    expect(screen.getByLabelText('Reply in Renamed offline project')).toBeTruthy();
+    expect(frames('thread_ledger.thread.list').every(frame => frame.view === 'open_attention')).toBe(true);
+  });
+
+  test('Assistant preserves eight individual targets and names two out-of-order replies without quoting', async () => {
+    const ids = [thread_id, ...Array.from({length:7}, (_,i) => 'thr-' + i.toString(16).repeat(32))];
+    const targets = ids.map((id,i) => ({...show,thread_id:id,canonical_thread_id:id,title:'Destination '+i}));
+    list = {...list, threads:targets};
+    const original = stream.readThreadLedger;
+    const read = jest.spyOn(stream,'readThreadLedger').mockImplementation((...args) => {
+      const [frame] = args;
+      if (frame.type !== 'thread_ledger.thread.show') return original(...args);
+      return Promise.resolve(targets.find(row => row.thread_id === frame.thread_id));
+    });
+    try {
+      const {answer,accept} = await mountLinkedHome('saved',ids);
+      const other = {...answer,message_id:'publication:12',daemon_seq:12,text:'Last item answered.',
+        raw:{...answer.raw,thread_origin:{direction:'from',thread_id:ids[7]}}};
+      await accept([other]);
+      await screen.findByTestId('thread-named-answer-' + ids[7]);
+      expect(screen.getAllByTestId(/^thread-origin-/).map(mark => mark.props.testID)).toEqual(ids.map(id => 'thread-origin-'+id));
+      const within = require('@testing-library/react-native').within;
+      for (const [i,id] of ids.entries()) {
+        const mark = screen.getByTestId('thread-origin-'+id);
+        expect(StyleSheet.flatten(mark.props.style)).toMatchObject({minWidth:44,minHeight:44});
+        expect(mark.props.accessibilityLabel).toBe('Open Destination '+i);
+        expect(within(mark).queryByText('Destination '+i)).toBeNull();
+      }
+      for (const i of [0,7]) {
+        const answerRow = within(screen.getByTestId('thread-named-answer-'+ids[i]));
+        expect(answerRow.getByText('Destination '+i)).toBeTruthy();
+        expect(answerRow.getByText(i === 7 ? 'Last item answered.' : 'It fits on a phone.')).toBeTruthy();
+      }
+      expect(screen.queryByTestId(/^thread-quote-/)).toBeNull();
+    } finally { read.mockRestore(); }
+  });
+
+  test('Assistant quote jumps to the exact original and Back restores the offset', async () => {
+    const jump = jest.spyOn(FlatList.prototype,'scrollToIndex').mockImplementation(() => {});
+    const back = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});
+    try {
+      await mountLinkedHome();
+      const quote = await screen.findByTestId('thread-quote-'+thread_id);
+      readEarlier();
+      fireEvent.press(quote);
+      await tick(60);
+      const rows = screen.UNSAFE_getAllByType(FlatList).find(row => row.props.testID === 'transcript-list')!.props.data;
+      expect(jump).toHaveBeenCalledWith(expect.objectContaining({index:rows.findIndex((row:any) => row.messageId === 'prompt-10')}));
+      fireEvent.press(screen.getByLabelText('Back to reply'));
+      expect(back).toHaveBeenCalledWith({offset:420,animated:false});
+    } finally { jump.mockRestore(); back.mockRestore(); }
+  });
+
+  test.each(['visible', 'timeout', 'back'] as const)('Assistant unmeasured quote requires exact visibility (%s)', async mode => {
+    const scrollIndex = jest.spyOn(FlatList.prototype,'scrollToIndex').mockImplementation(() => {});
+    const scrollOffset = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});
+    try {
+      await mountLinkedHome();
+      const quote = await screen.findByTestId('thread-quote-'+thread_id);
+      const list = screen.UNSAFE_getAllByType(FlatList).find(row => row.props.testID === 'transcript-list')!;
+      const index = list.props.data.findIndex((row:any) => row.messageId === 'prompt-10');
+      expect(index).toBeGreaterThanOrEqual(0);
+      readEarlier();
+      fireEvent.press(quote);
+      await tick(60);
+      expect(scrollIndex).toHaveBeenCalledWith(expect.objectContaining({index}));
+      const before = scrollIndex.mock.calls.length;
+      // React Native signals that the requested index is not measured and
+      // the attempted exact position could not be reached.
+      await act(async () => list.props.onScrollToIndexFailed({index,highestMeasuredFrameIndex:0,averageItemLength:20}));
+      expect(scrollOffset).toHaveBeenCalledWith({offset:index*20,animated:false});
+      const prove = (at: number) => list.props.viewabilityConfigCallbackPairs[1].onViewableItemsChanged({
+        viewableItems:[{isViewable:true,item:list.props.data[at],index:at}],changed:[],
+      });
+      prove(index === 0 ? 1 : 0);
+      if (mode === 'back') {
+        fireEvent.press(screen.getByLabelText('Back to reply'));
+        await tick(2000);
+        expect(scrollIndex).toHaveBeenCalledTimes(before);
+        expect(scrollOffset).toHaveBeenLastCalledWith({offset:420,animated:false});
+        return;
+      }
+      await tick(200);
+      expect(scrollIndex.mock.calls.length).toBeGreaterThan(before);
+      expect(scrollIndex).toHaveBeenLastCalledWith(expect.objectContaining({index}));
+      if (mode === 'visible') prove(index);
+      const attempts = scrollIndex.mock.calls.length;
+      await tick(2000);
+      expect(!!screen.queryByText(/Original message unavailable/)).toBe(mode === 'timeout');
+      if (mode === 'visible') expect(scrollIndex).toHaveBeenCalledTimes(attempts);
+      expect(scrollIndex.mock.calls.length).toBeLessThanOrEqual(4);
+      fireEvent.press(screen.getByLabelText('Back to reply'));
+      expect(scrollOffset).toHaveBeenLastCalledWith({offset:420,animated:false});
+    } finally { scrollIndex.mockRestore(); scrollOffset.mockRestore(); }
+  });
+
+
+  test('Assistant shows an unavailable original when an off-page quote cannot be located and keeps Back', async () => {
+    await mountLinkedHome('saved', [thread_id], true);
+    readEarlier();
+    fireEvent.press(await screen.findByTestId('thread-quote-'+thread_id));
+    await tick(2000);
+    expect(screen.getByText(/Original message unavailable/)).toBeTruthy();
+    fireEvent.press(screen.getByLabelText('Back to reply'));
+    expect(screen.queryByLabelText('Back to reply')).toBeNull();
+    expect(screen.getByText('It fits on a phone.')).toBeTruthy();
+  });
+
+  test('Assistant never offers a reply for a registration pointing to Home or an unavailable thread', async () => {
+    const home = require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID;
+    const protectedLead = {...lead,stream_id:home};
+    show = {...show,lead:protectedLead,chat:protectedLead};
+    await mountLinkedHome();
+    await screen.findByTestId('thread-origin-'+thread_id);
+    expect(screen.queryByTestId('thread-reply-'+thread_id)).toBeNull();
+    show = {...show,merged_into:'thr-'+'c'.repeat(32)};
+    await tick(15000);
+    expect(screen.queryByTestId('thread-origin-'+thread_id)).toBeNull();
+    expect(screen.getByText('It fits on a phone.')).toBeTruthy();
+  });
+
+  test.each([false,true])('Assistant clears only a persisted saved reply on restart (retyped %s)', async retyped => {
+    await mountLinkedHome();
+    fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+    await screen.findByText('Reply in ' + planner);
+    fireEvent.changeText(input(), 'Saved before exit');
+    await tick(150);
+    const [key] = Object.keys(mockStore.snapshot().threadDrafts);
+    const draftRevision = mockStore.snapshot().threadDraftRevisions[key];
+    await act(async () => {
+      await mockStore.prepareThreadIntent({threadId:thread_id,requestId:'interrupted-claim',
+        input:'Saved before exit',draftRevision,protocol:'composite_v2'});
+      if (retyped) await mockStore.setThreadDraft(key,'Saved before exit','later-edit');
+    });
+    fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+    const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
+    await act(async () => {
+      installStore(storage.io);
+      await mockStore.setScope({serverIdentity,credentialId:credentialId!});
+    });
+    fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
+    await screen.findByText('Reply in ' + planner);
+    expect(input().props.value).toBe(retyped ? 'Saved before exit' : '');
+    expect(mockStore.snapshot().threadIntents.map(row => row.intent.requestId)).toEqual(['interrupted-claim']);
+    expect(frames(append)).toHaveLength(0);
+  });
+
+  test.each(['saved','registered'] as const)('Assistant preserves one %s delivery on disk after a lost receipt without redirecting it', async mode => {
+    receipt = undefined;
+    await mountLinkedHome(mode);
+    fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+    await screen.findByText('Reply in ' + planner);
+    fireEvent.changeText(input(), 'Missing receipt');
+    await tick(150);
+    fireEvent.press(sendButton());
+    await tick(150);
+    const sent = [...frames('send'),...frames(append)];
+    expect(sent).toHaveLength(1);
+    const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
+    fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+    await act(async () => socket.close());
+    const restart = new Store(storage.io);
+    await restart.setScope({serverIdentity,credentialId:credentialId!});
+    if (mode === 'saved') expect(restart.snapshot().threadIntents).toEqual([
+      expect.objectContaining({transportStarted:true,intent:expect.objectContaining({threadId:thread_id,
+        requestId:sent[0].request_id,input:'Missing receipt'})})]);
+    else expect(restart.snapshot().entries).toEqual([
+      expect.objectContaining({registration:{threadId:thread_id,streamId:lead.stream_id,generation:lead.generation,addressed:true},
+        frame:expect.objectContaining({text:'Missing receipt',session_name:'fixture-handler'})})]);
+    expect(Object.values(restart.snapshot().drafts)).not.toContain('Missing receipt');
+    expect(Object.values(restart.snapshot().threadDrafts)).not.toContain('Missing receipt');
+  });
+
+  test.each(['saved','registered'] as const)('Assistant isolates a %s photo and draft across account replacement', async mode => {
+    show = {...show,media_protocol:'thread_media_v1'};
+    await mountLinkedHome(mode);
+    fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+    await screen.findByText('Reply in ' + planner);
+    fireEvent.changeText(input(),'Scoped draft');
+    fireEvent.press(screen.getByTestId('composer-plus-button'));
+    fireEvent.press(screen.getByTestId('composer-photo-button'));
+    await screen.findByTestId('composer-attachment-thumb-0');
+    await tick(150);
+    await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+    await act(async () => welcome());
+    expect(screen.queryByDisplayValue('Scoped draft')).toBeNull();
+    expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+    expect(screen.queryByText('Reply in ' + planner)).toBeNull();
+    expect(screen.queryByTestId('thread-origin-' + thread_id)).toBeNull();
+    expect(frames('send')).toHaveLength(0);
+    expect(frames(append)).toHaveLength(0);
   });
 
   test.each(['home', 'agent'])('%s keeps the next draft while the first send awaits a receipt', async route => {

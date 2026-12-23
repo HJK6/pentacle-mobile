@@ -548,20 +548,23 @@ test('a durable V2 request cannot change its body, thread, protocol or dispatch 
   expect(next.snapshot().entries).toHaveLength(0);
 });
 
-test.each([false, true])('restart after the registered send is saved consumes only its exact revision (retyped %s)', async retyped => {
+test.each([[false,false],[false,true],[true,false],[true,true]])('registered restart consumes only its exact revision (retyped %s, addressed %s)', async (retyped,addressed) => {
   const {io} = disk();
   const store = new OutboxStore(io);
   await store.setScope(scope);
-  await store.setDraft(text.streamId, text.frame.text);
-  const registration = {threadId:'thread-a', streamId:text.streamId, generation:'agent-1'};
-  await store.put({...text, registration, originGeneration:registration.generation, draftRevision:store.draftRevision(text.streamId)});
-  if (retyped) await store.setDraft(text.streamId, text.frame.text);
+  const registration = {threadId:'thread-a', streamId:text.streamId, generation:'agent-1', ...(addressed && {addressed:true as const})};
+  const key = require('../src/services/threadSendProtocol').registeredDraftKey(registration);
+  if (addressed) await store.setDraft(text.streamId,'Independent thread draft');
+  await store.setDraft(key, text.frame.text);
+  await store.put({...text, registration, originGeneration:registration.generation, draftRevision:store.draftRevision(key)});
+  if (retyped) await store.setDraft(key, text.frame.text);
   const restart = new OutboxStore(io);
   await restart.setScope(scope);
   expect(restart.snapshot().entries).toMatchObject([{id:text.id, registration}]);
-  expect(restart.snapshot().drafts[text.streamId]).toBe(retyped ? text.frame.text : '');
+  expect(restart.snapshot().drafts[key]).toBe(retyped ? text.frame.text : '');
   await restart.remove(text.id);
   const settled = new OutboxStore(io);
   await settled.setScope(scope);
-  expect(settled.snapshot().drafts[text.streamId]).toBe(retyped ? text.frame.text : '');
+  expect(settled.snapshot().drafts[key]).toBe(retyped ? text.frame.text : '');
+  if (addressed) expect(settled.snapshot().drafts[text.streamId]).toBe('Independent thread draft');
 });

@@ -1,3 +1,4 @@
+import { acceptedOrigin, type OriginEvent, type ThreadOrigin } from './threadOrigins';
 import type {
   ChatAttachment,
   PentacleEvent,
@@ -155,6 +156,7 @@ export type PentacleTranscriptItem = {
   replyToMessageId?: string;
   replyToQuestionId?: string;
   assistantPublication?: AssistantHistoryPublication;
+  threadOrigin?: ThreadOrigin;
   laneId?: string;
   publishKind?: PentacleAssistantPublishKind;
   // Typed work-lane update carried by a `publish_kind: 'lane_update'` composite event;
@@ -773,6 +775,7 @@ function sameTranscriptItem(a: PentacleTranscriptItem, b: PentacleTranscriptItem
     a.messageId === b.messageId &&
     a.replyToMessageId === b.replyToMessageId &&
     a.replyToQuestionId === b.replyToQuestionId &&
+    a.threadOrigin === b.threadOrigin &&
     JSON.stringify(a.assistantPublication) === JSON.stringify(b.assistantPublication) &&
     a.laneId === b.laneId &&
     a.publishKind === b.publishKind &&
@@ -1832,6 +1835,7 @@ function buildSessionTranscriptRows(
       if (seenLaneUpdateKeys.has(laneUpdateKey)) continue;
       seenLaneUpdateKeys.add(laneUpdateKey);
     }
+    const threadOrigin = isPentacleAssistantCompositeSession(session) ? (event as OriginEvent)[acceptedOrigin] : undefined;
     const assistantPublication = isPentacleAssistantCompositeSession(session)
       && session.capabilities?.shared_home_history_v1 === true ? assistantHistoryPublication(event) : undefined;
     const nextItem: PentacleTranscriptItem = {
@@ -1863,6 +1867,7 @@ function buildSessionTranscriptRows(
       ...(event.lane_id ? { laneId: event.lane_id } : {}),
       ...(event.publish_kind ? { publishKind: event.publish_kind } : {}),
       ...(assistantPublication ? { assistantPublication } : {}),
+      ...(threadOrigin ? { threadOrigin } : {}),
       ...(laneUpdate ? { laneUpdate } : {}),
       ...(dashboardLink ? { dashboardLink } : {}),
       ...(item.notificationId ? { notificationId: item.notificationId } : {}),

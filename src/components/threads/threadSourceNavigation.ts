@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 import type { FlatList, ViewToken } from 'react-native';
 import type { PentacleEvent, PentacleTranscriptItem } from 'pentacle-chat-core';
@@ -7,6 +7,7 @@ import type { ThreadTimelineEntry } from '../../services/threadLedger';
 import type { OpenThreadQuestion } from '../../services/threadStatusContext';
 import { statusSourceKey, type StatusEvent, type StatusSource } from '../../services/threadStatus';
 
+export type QuoteTarget = { id: string; unavailable: () => void };
 export type SourceNavigator = {
   has: (source: StatusSource) => boolean;
   jump: (source: StatusSource) => Promise<boolean>;
@@ -72,17 +73,56 @@ export function nativeSourceRows(events: readonly PentacleEvent[], rows: readonl
 export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | undefined,
   identities: SourceRows = EMPTY_SOURCE_ROWS, rows: readonly PentacleTranscriptItem[],
   ref: MutableRefObject<FlatList<PentacleTranscriptItem> | null>, setAtBottom: (value: boolean) => void,
-  selectQuestion?: (link: OpenThreadQuestion) => boolean) {
+  selectQuestion?: (link: OpenThreadQuestion) => boolean, quote?: QuoteTarget) {
   const latest = useRef({ navigation, identities, rows, setAtBottom, selectQuestion });
   latest.current = { navigation, identities, rows, setAtBottom, selectQuestion };
   const offset = useRef({ y: 0, atBottom: true });
   const visible = useRef(new Set<string>());
   const previousOffset = useRef<{ y: number; atBottom: boolean } | null>(null);
   const restoreTarget = useRef<number | null>(null);
-  const pending = useRef<{ id: string; source: string; finish: (ok: boolean) => void } | null>(null);
+  const pending = useRef<{ id: string; retry: boolean; finish: (ok: boolean) => void } | null>(null);
   const [highlight, setHighlight] = useState<{ scope: object; id: string } | null>(null);
   const scope = navigation?.scope;
   const navigatorRef = navigation?.navigator;
+  // An estimated offset only helps the list measure more cells. The same
+  // visibility callback must prove the requested row for Status and quotes.
+  const scrollToRow = useCallback((id: string, current: () => boolean, retry: boolean) => {
+    pending.current?.finish(false);
+    return new Promise<boolean>(resolve => {
+      let frame: number, retryTimer: ReturnType<typeof setTimeout> | undefined;
+      let retries = 0;
+      const finish = (ok: boolean) => {
+        clearTimeout(timeout);
+        clearTimeout(retryTimer);
+        cancelAnimationFrame(frame);
+        if (pending.current?.finish !== finish) return;
+        pending.current = null;
+        resolve(ok && current());
+      };
+      const attempt = () => {
+        if (!current() || !ref.current) return finish(false);
+        const index = latest.current.rows.findIndex(row => row.id === id);
+        if (index < 0) return finish(false);
+        if (visible.current.has(id)) return finish(true);
+        latest.current.setAtBottom(false);
+        try { ref.current.scrollToIndex({ index, animated: false, viewPosition: 0.5 }); }
+        catch { return finish(false); }
+        if (retry && retries++ < 3 && pending.current?.finish === finish)
+          retryTimer = setTimeout(attempt, 180);
+      };
+      const timeout = setTimeout(() => finish(false), 1500);
+      pending.current = { id, finish, retry };
+      frame = requestAnimationFrame(attempt);
+    });
+  }, [ref]);
+  useLayoutEffect(() => {
+    if (!quote) return;
+    let live = true;
+    void scrollToRow(quote.id, () => live, true).then(ok => {
+      if (live && !ok) quote.unavailable();
+    });
+    return () => { live = false; pending.current?.finish(false); };
+  }, [quote, scrollToRow]);
   useLayoutEffect(() => {
     if (!scope || !navigatorRef) return;
     const reveal = (available: () => boolean) => {
@@ -104,35 +144,13 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
         const identity = sourceIdentity(source);
         const id = latest.current.identities.get(identity);
         if (!id || latest.current.navigation?.scope !== scope) return Promise.resolve(false);
-        pending.current?.finish(false);
         previousOffset.current = offset.current;
-        return new Promise<boolean>(resolve => {
-          let timer: ReturnType<typeof setTimeout>;
-          let frame: number;
-          const finish = (ok: boolean) => {
-            clearTimeout(timer);
-            cancelAnimationFrame(frame);
-            if (pending.current?.finish !== finish) return;
-            pending.current = null;
-            const proven = ok && latest.current.navigation?.scope === scope
-              && latest.current.identities.get(identity) === id;
-            if (proven) {
-              setHighlight({ scope, id });
-              traceThreadStatus('thread_status_source_landed', { row_id: id, source_id: source.subject_id, offset: offset.current.y });
-            }
-            resolve(proven);
-          };
-          pending.current = { id, source: identity, finish };
-          timer = setTimeout(() => finish(false), 1500);
-          frame = requestAnimationFrame(() => {
-            if (latest.current.identities.get(identity) !== id || latest.current.navigation?.scope !== scope) return finish(false);
-            const index = latest.current.rows.findIndex(row => row.id === id);
-            if (index < 0 || !ref.current) return finish(false);
-            if (visible.current.has(id)) return finish(true);
-            latest.current.setAtBottom(false);
-            try { ref.current.scrollToIndex({ index, animated: false, viewPosition: 0.5 }); }
-            catch { finish(false); }
-          });
+        const current = () => latest.current.navigation?.scope === scope && latest.current.identities.get(identity) === id;
+        return scrollToRow(id, current, false).then(proven => {
+          if (!proven || !current()) return false;
+          setHighlight({ scope, id });
+          traceThreadStatus('thread_status_source_landed', { row_id: id, source_id: source.subject_id, offset: offset.current.y });
+          return true;
         });
       },
       restore: () => {
@@ -162,7 +180,7 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
       restoreTarget.current = null;
       if (navigatorRef.current === adapter) navigatorRef.current = null;
     };
-  }, [scope, navigatorRef, ref]);
+  }, [scope, navigatorRef, ref, scrollToRow]);
   const onViewable = useRef(({ viewableItems }: { viewableItems: ViewToken[] }) => {
     visible.current = new Set(viewableItems.filter(token => token.isViewable).map(token => token.item.id));
     if (pending.current && visible.current.has(pending.current.id)) pending.current.finish(true);
@@ -189,6 +207,7 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
     onViewable,
     onIndexFailure: () => {
       if (!pending.current) return false;
+      if (pending.current.retry) return false;
       pending.current.finish(false);
       return true;
     },

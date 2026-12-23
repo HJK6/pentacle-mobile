@@ -13,6 +13,7 @@ export * from './services/pentacleEventFlowDiagnostics';
 export * from './services/optimisticMatch';
 export * from './services/pentacleStreamReducer';
 export * from './services/pentacleChatModel';
+export { decodeThreadOrigin, type ThreadOrigin } from './services/threadOrigins';
 export * from './services/workLanes';
 export * from './services/laneIcons';
 export * from './services/markdown';
@@ -47,3 +48,4 @@ export type { LaneViewDefaultGoal, LaneViewExternal, LaneViewGoal, LaneViewGoalS
 
 export * from './services/threadTimeline';
 export * from './services/threadRecord';
+export * from './services/threadMarks';
