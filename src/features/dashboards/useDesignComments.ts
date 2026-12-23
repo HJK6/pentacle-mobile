@@ -4,7 +4,7 @@ import { subscribePentacleAssetFrames, usePentacleStreamSelector } from '../../s
 import type { QuestionDeckEntry } from '../../components/questions/questionSelectors';
 import { typedCardOf } from '../../components/questions/typed/typedAnswer';
 import {
-  addDesignComment, commentTotal, deleteDesignComment, designCommentFailure, designGroups, designReviewAssetId, designStatusLine,
+  addDesignComment, commentOf, commentTotal, deleteDesignComment, designCommentFailure, designGroups, designReviewAssetId, designStatusLine,
   editDesignComment, isDesignReviewUpdate, isTransportLoss, listDesignComments, pinNumber,
   type DesignAnchor, type DesignComment, type DesignGroup, type DesignPlace, type DesignReviewRef,
 } from './designComments';
@@ -243,7 +243,13 @@ export function useDesignComments(entry: QuestionDeckEntry | null, enabled: bool
     }
     sent.current = null;
     const blockId = (saved?.comment as { block_id?: unknown } | undefined)?.block_id;
-    if (where.kind === 'new' && typeof blockId === 'string' && pinNumber(blockId) !== null) setSelection({ key: blockId });
+    if (where.kind === 'new' && typeof blockId === 'string' && pinNumber(blockId) !== null) {
+      // A replayed pin another client deleted is not in the newest list: text still in the field stays with
+      // that pin's line and Cancel, as under any deleted pin, instead of being held out of sight.
+      const stored = commentOf(saved?.comment);
+      if (stored) lastSelected.current = designGroups([stored], drawable)[0] ?? lastSelected.current;
+      setSelection({ key: blockId });
+    }
     if (add.body === body) setDraft('');
     else setError('Your earlier text was saved. Save again to add this text.');
   };

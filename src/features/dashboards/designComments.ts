@@ -37,7 +37,7 @@ function anchorOf(value: unknown): DesignAnchor | null {
   return { v: 1, view_id: raw.view_id, x: raw.x, y: raw.y };
 }
 
-function commentOf(value: unknown): DesignComment | null {
+export function commentOf(value: unknown): DesignComment | null {
   // A comment an agent resolved stays listed and counted, as the daemon counts it.
   if (!isObj(value)) return null;
   const { comment_id, section_id, block_id, excerpt, body } = value;

@@ -993,12 +993,17 @@ describe('replayed adds and the huge anchor (fixture efe5a85e)', () => {
     await press('design-comment-save');
     expect(adds()).toEqual([sent('retry-after-delete'), sent('retry-after-delete')]);
     expect(adds()[1].client_ref).toBe(adds()[0].client_ref);
-    expect(field().props.value).toBe('');
+    // The pin is gone with its only comment, and so are its group and composer: nothing typed is left behind.
+    expect(screen.queryByTestId('design-comment-field')).toBeNull();
+    expect(screen.getByTestId('design-comment-empty')).toBeVisible();
     expect(screen.queryByTestId(`design-comment-pin-${STEPS['retry-after-delete'].reply.comment.block_id}`)).toBeNull();
     expect(screen.getByTestId('design-comment-count')).toHaveTextContent('0');
+    expect(screen.getByTestId('design-answer')).toBeTruthy();
   });
   it('retry-with-other-text: the phone never sends other text under a sent client_ref; the new text gets its own add', async () => {
+    // An empty review, as in the fixture: the first add is pin 1, which the replay names.
     rows = [];
+    nextPin = 1;
     await openDesign();
     await comment();
     await tap(W * 0.62, H * 0.18);
@@ -1016,6 +1021,29 @@ describe('replayed adds and the huge anchor (fixture efe5a85e)', () => {
     await press('design-comment-save');
     const third = adds()[2];
     expect([third.body, third.client_ref === first.client_ref]).toEqual([STEPS['retry-with-other-text'].request.body, false]);
+  });
+  it('retry-with-other-text after another client deleted the pin: the new text stays in sight with its line and Cancel', async () => {
+    rows = [];
+    nextPin = 1;
+    await openDesign();
+    await comment();
+    await tap(W * 0.62, H * 0.18);
+    type(String(STEPS['add-pin'].request.body));
+    lost();
+    await press('design-comment-save');
+    rows = [];
+    type(String(STEPS['retry-with-other-text'].request.body));
+    mockAsset.mockImplementationOnce(() => Promise.resolve(STEPS['retry-with-other-text'].reply));
+    await press('design-comment-save');
+    expect(adds()).toHaveLength(2);
+    expect(field().props.value).toBe(STEPS['retry-with-other-text'].request.body);
+    expect(screen.getByTestId('design-comment-gone')).toHaveTextContent('This pin was deleted on another client. Copy your text or cancel.');
+    expect(screen.getByTestId('design-comment-save').props.accessibilityState.disabled).toBe(true);
+    expect(screen.queryByTestId('design-answer')).toBeNull();
+    await press('design-comment-cancel');
+    expect(screen.queryByTestId('design-comment-field')).toBeNull();
+    expect(screen.getByTestId('design-answer')).toBeTruthy();
+    expect(adds()).toHaveLength(2);
   });
   it('refuse-anchor-huge-integer: the phone never sends it, reads it as unanchored, and names the refusal', () => {
     const huge = STEPS['refuse-anchor-huge-integer'].request.anchor as Record<string, number>;
