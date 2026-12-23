@@ -284,3 +284,109 @@ test('ordinary threads use the shared Chat backdrop and the current host accent'
     expect(chrome()).toEqual({ ...hostChrome(''), title: 'Garden notes' });
   } finally { selector.mockRestore(); }
 });
+
+test('late local photo is ordered by its send time through a lead change and older-page load', () => {
+  const oldAt = '2026-12-22T18:30:00Z';
+  const photo = { key: 'a'.repeat(64), mime: 'image/jpeg', bytes: 123, width: 10, height: 10 };
+  const intent = {
+    kind: 'thread_intent' as const, id: 'thread-intent-photo', scopeHash: 'fixture',
+    createdAt: Date.parse(oldAt), transportStarted: true,
+    intent: { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'photo', input: 'Old photo', attachments: [photo] },
+  };
+  const lead = { ...sourceRow('lead', 'thread_event', 'thread_event', 'Codex @ new replaces Codex @ old', false, false),
+    detail: 'lead_set', happened_at: '2026-12-22T19:00:00Z', pointer: { thread_id: 'thread-a' } };
+  const recent = { ...sourceRow('reply', 'direct_reply', 'direct_reply', 'Recent reply', true, false),
+    happened_at: '2026-12-23T00:41:22Z' };
+  const old = { ...sourceRow('photo', 'direct_message', 'direct_message', 'Old photo', true, false),
+    happened_at: oldAt, request_id: 'photo', attachments: [photo], pointer: { input_id: 'photo' } };
+  const cursor = [lead.happened_at, lead.subject_id, lead.subject_kind, lead.subject_stream] as const;
+  const firstPage = page([recent, lead], cursor);
+  const tree = (pages: ThreadView['pages']) => <ThreadBrowser selectedThreadId="thread-a"
+    threads={[{ ...threads[0], pages }]} intents={[intent]} />;
+  const view = render(tree([firstPage]));
+  const rows = () => screen.getByTestId('transcript-list').props.data;
+  expect(rows().map((row: {text: string}) => row.text)).toEqual(['Recent reply', 'Thread lead changed', 'Old photo']);
+  expect(rendered('Old photo')).toMatchObject({ attachments: [photo], id: 'thread-input-photo' });
+  view.rerender(tree([firstPage, page([old])]));
+  expect(rows().map((row: {text: string}) => row.text)).toEqual(['Recent reply', 'Thread lead changed', 'Old photo']);
+  expect(rendered('Old photo')).toMatchObject({ attachments: [photo], id: 'thread-input-photo', threadSourcePointer: old.pointer });
+});
+
+test.each(['saved', 'answered', 'dropped'] as const)('retained V2 %s input outside the loaded page does not reappear as a local send', state => {
+  const old = { ...sourceRow('old-v2', 'direct_message', 'direct_message', 'Old settled input', true, false),
+    happened_at: '2026-12-22T18:30:00Z', request_id: 'old-v2' };
+  const newer = { ...sourceRow('newer-v2', 'direct_reply', 'direct_reply', 'Newer reply', true, false),
+    happened_at: '2026-12-23T00:41:22Z' };
+  const cursor = [newer.happened_at, newer.subject_id, newer.subject_kind, newer.subject_stream] as const;
+  const intent = {
+    kind: 'thread_intent' as const, id: 'thread-intent-old-v2', scopeHash: 'fixture', state, dispatchId: 'dispatch-old-v2',
+    createdAt: Date.parse(old.happened_at), transportStarted: true,
+    intent: { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'old-v2', input: 'Old settled input' },
+  };
+  const firstPage = page([newer], cursor);
+  const tree = (pages: ThreadView['pages']) => <ThreadBrowser selectedThreadId="thread-a" threads={[{ ...threads[0], pages, coveredConfirmed: new Set(['old-v2']) }]} intents={[intent]} />;
+  const view = render(tree([firstPage]));
+  expect(screen.queryByText('Old settled input')).toBeNull();
+  view.rerender(tree([firstPage, page([old])]));
+  expect(rendered('Old settled input')).toMatchObject({ id: 'thread-input-old-v2', threadSourcePointer: old.pointer });
+});
+
+test('tied ledger timestamps retain their exact service cursor order even with an aliased input key', () => {
+  const a = { ...sourceRow('a', 'direct_reply', 'direct_reply', 'First tied row', true, false), request_id: 'input' };
+  const b = { ...sourceRow('b', 'direct_message', 'direct_message', 'Second tied row', true, false), request_id: 'input' };
+  render(<ThreadBrowser selectedThreadId="thread-a" threads={[{ ...threads[0], pages: [page([a, b])] }]} />);
+  expect(screen.getByTestId('transcript-list').props.data.map((row: {text: string}) => row.text))
+    .toEqual(['First tied row', 'Second tied row']);
+});
+
+test('ahead-clock old confirmed message cannot become newest before history loads', () => {
+  const old = { ...sourceRow('old', 'direct_message', 'direct_message', 'Earlier sent photo', true, false),
+    happened_at: '2026-12-23T00:38:00Z', request_id: 'skewed' };
+  const recent = { ...sourceRow('recent', 'direct_reply', 'direct_reply', 'Later publication', true, false),
+    happened_at: '2026-12-23T00:41:00Z' };
+  const intent = {
+    kind: 'thread_intent' as const, id: 'thread-intent-skewed', scopeHash: 'fixture',
+    createdAt: Date.parse('2026-12-23T00:43:00Z'), // device five minutes fast
+    state: 'answered' as const, dispatchId: 'dispatch-skewed', transportStarted: true,
+    intent: { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'skewed', input: old.text! },
+  };
+  const cursor = [recent.happened_at, recent.subject_id, recent.subject_kind, recent.subject_stream] as const;
+  const latest = page([recent], cursor);
+  const tree = (pages: ThreadView['pages']) => <ThreadBrowser selectedThreadId="thread-a"
+    threads={[{ ...threads[0], pages, coveredConfirmed: new Set(['skewed']) }]} intents={[intent]} />;
+  const view = render(tree([latest]));
+  const beforePaging = screen.getByTestId('transcript-list').props.data.map((row: { text: string }) => row.text);
+  view.rerender(tree([latest, page([old])]));
+  expect(screen.getByTestId('transcript-list').props.data.map((row: { text: string }) => row.text))
+    .toEqual(['Later publication', 'Earlier sent photo']);
+  expect(beforePaging[0]).toEqual('Later publication');
+});
+
+test.each(['missing', 'empty', 'unresolved', 'recent-confirmed'] as const)('local projection survives %s before echo', mode => {
+  const recent = { ...sourceRow('recent', 'direct_reply', 'direct_reply', 'Recent reply', true, false),
+    happened_at: '2026-12-23T00:41:22Z' };
+  const local = {
+    kind: 'thread_intent' as const, id: 'thread-intent-local', scopeHash: 'fixture',
+    createdAt: Date.parse(mode === 'recent-confirmed' ? '2026-12-23T00:42:00Z' : '2026-12-22T18:30:00Z'),
+    transportStarted: true, ...(mode !== 'unresolved' ? { state: 'saved' as const, dispatchId: 'dispatch-local' } : {}),
+    intent: { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'local', input: 'Local send' },
+  };
+  const cursor = [recent.happened_at, recent.subject_id, recent.subject_kind, recent.subject_stream] as const;
+  const pages = mode === 'missing' ? undefined : mode === 'empty' ? [page([])] : [page([recent], cursor)];
+  render(<ThreadBrowser selectedThreadId="thread-a" threads={[{ ...threads[0], pages }]} intents={[local]} />);
+  expect(rendered('Local send')).toMatchObject({ id: 'thread-input-local' });
+});
+
+test('a confirmed local row stays last in chat regardless of an older unresolved preparation time', () => {
+  const recent = { ...sourceRow('recent', 'direct_reply', 'direct_reply', 'Recent saved reply', true, false),
+    happened_at: '2026-12-23T00:41:22Z' };
+  const base = { kind: 'thread_intent' as const, scopeHash: 'fixture', transportStarted: true };
+  const confirmed = { ...base, id: 'thread-intent-confirmed', createdAt: 1, state: 'saved' as const, dispatchId: 'dispatch',
+    intent: { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'confirmed', input: 'Confirmed later send' } };
+  const unresolved = { ...base, id: 'thread-intent-unresolved', createdAt: 2,
+    intent: { protocol: 'composite_v2' as const, threadId: 'thread-a', requestId: 'unresolved', input: 'Older unresolved send' } };
+  render(<ThreadBrowser selectedThreadId="thread-a" threads={[{ ...threads[0], pages: [page([recent])] }]} intents={[confirmed, unresolved]} />);
+  expect(screen.getByTestId('transcript-list').props.data.map((row: {text: string}) => row.text))
+    .toEqual(['Confirmed later send', 'Recent saved reply', 'Older unresolved send']);
+  expect(rendered('Confirmed later send').timestamp).toBeUndefined();
+});

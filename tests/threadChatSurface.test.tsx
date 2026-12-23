@@ -18,7 +18,8 @@ jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {},
   usePentacleStreamSelectorWhen: () => null, useThreadLaneInventoryCurrent: () => false,
-  readThreadLedger: (...args: unknown[]) => mockRead(...args), createThreadSendBinding: () => mockBind(),
+  readThreadLedger: (...args: unknown[]) => mockRead(...args),
+  readLatestThreadTimeline: async (id: string, requestId: string) => ({ page: await mockRead({ type: 'thread_ledger.timeline', thread: id, full: true }, requestId), coveredConfirmed: new Set<string>() }), createThreadSendBinding: () => mockBind(),
   fetchBlobBase64: (...args: unknown[]) => mockFetchBlob(...args),
   bindThreadOpening: () => mockBindOpening(),
 }));

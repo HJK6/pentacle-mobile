@@ -9,7 +9,8 @@ import { outboxStore, type OutboxEntry, type OutboxPhoto, type OutboxText, type 
 import { createThreadOpening, openingRefusal, type OpeningChange, type ThreadMedia, type ThreadOpening } from 'pentacle-chat-core';
 import { isRecordRefusal, threadPhotoInput, threadTargetMatches } from './threadSendProtocol';
 import { ThreadSendCoordinator } from './threadSendCoordinator';
-import { decodeThreadAppend, decodeThreadAppendStatus, type ThreadLead, type ThreadShow } from './threadLedger';
+import { confirmedThreadRequests } from './threadTurnPresentation';
+import { decodeThreadAppend, decodeThreadAppendStatus, threadTimelineRequest, type ThreadLead, type ThreadShow } from './threadLedger';
 import {
   carryColdOutboxPreviews,
   earlierLocalMessageIds,
@@ -5903,6 +5904,15 @@ async function threadScope() {
   };
   if (!scope || !isCurrent(scope)) throw new Error('Thread authorization changed');
   return { origin, scope, isCurrent };
+}
+
+/** The confirmation snapshot belongs to this head RPC, even if its reply is delayed. */
+export async function readLatestThreadTimeline(threadId: string, requestId: string) {
+  const { scope, isCurrent } = await threadScope();
+  const coveredConfirmed = confirmedThreadRequests(outboxStore.snapshot().threadIntents, threadId);
+  const page = await threadLedgerRpc(threadTimelineRequest(threadId), requestId);
+  if (!isCurrent(scope)) throw new Error('Thread authorization changed');
+  return { page, coveredConfirmed };
 }
 
 export async function bindThreadOpening(enabled: boolean, mediaEnabled = false) {

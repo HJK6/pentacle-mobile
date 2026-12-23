@@ -35,6 +35,12 @@ export function threadTurnAccepted(entry: ThreadIntentEntry): boolean {
   return recordPresentation(entry)?.state === 'sent' || entry.state === 'answered';
 }
 
+/** Snapshot confirmed V2 request identities before issuing a latest-history read. */
+export function confirmedThreadRequests(turns: readonly ThreadTurn[], threadId: string): ReadonlySet<string> {
+  return new Set(turns.flatMap(entry => entry.kind === 'thread_intent' && entry.intent.protocol === 'composite_v2'
+    && entry.intent.threadId === threadId && threadTurnAccepted(entry) ? [entry.intent.requestId] : []));
+}
+
 export function threadTurnWorking(entry: ThreadTurn): boolean {
   return entry.kind === 'remote' ? entry.working : recordPresentation(entry)?.working === true;
 }

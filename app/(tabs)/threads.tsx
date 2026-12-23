@@ -17,7 +17,7 @@ import { ThreadOpeningComposer } from '../../src/components/threads/ThreadOpenin
 import { decodeThreadList, hasThreadAppendTarget, threadBrowseRequest, threadListRequest, threadShowRequest, threadTimelineRequest, type ThreadLead, type ThreadOverview, type ThreadShow } from '../../src/services/threadLedger';
 import { threadOverviewViews } from '../../src/services/threadViewModels';
 import { mergeRemoteTurns, threadTurnAccepted, threadIntentDetail, threadIntentStatus, type RemoteTurn } from '../../src/services/threadTurnPresentation';
-import { createThreadSendBinding, readThreadLedger, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../src/services/pentacleStream';
+import { createThreadSendBinding, readThreadLedger, readLatestThreadTimeline, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../src/services/pentacleStream';
 import type { ThreadIntentEntry, ThreadOutboxIntent } from '../../src/services/outboxStore';
 import type { ThreadReadStatus } from '../../src/services/threadSendCoordinator';
 
@@ -137,7 +137,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
   // A socket replacement retires reads, but the same operator can keep reading
   // the last verified ledger window while the new socket proves access again.
   const reader = useMemo<FixtureThreadReader>(() => {
-    const read = async (payload: Record<string, unknown>) => {
+    const scopedRead = async <T,>(request: () => Promise<T>) => {
       const socketGeneration = voiceTransportSnapshot().socketGeneration;
       const started = currentStamp.current;
       const valid = () => { const now = voiceTransportSnapshot(); return currentStamp.current === started
@@ -145,11 +145,12 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
         && now.socketGeneration === socketGeneration; };
       if (!valid()) throw new Error('Thread authorization changed');
       try {
-        return await readThreadLedger(payload, newId());
+        return await request();
       } finally {
         if (!valid()) throw new Error('Thread authorization changed');
       }
     };
+    const read = (payload: Record<string, unknown>) => scopedRead(() => readThreadLedger(payload, newId()));
     return {
       get launch() { return readerContext.current.launch; },
       get filtered() { return readerContext.current.filtered; },
@@ -161,6 +162,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
         return read(threadShowRequest(id));
       },
       timeline: (id, cursor) => read(threadTimelineRequest(id, cursor)),
+      latest: id => scopedRead(() => readLatestThreadTimeline(id, newId())),
     };
   }, [authScope, viewScope]);
   // Posting a closed reply can target a parked thread outside the browse view.

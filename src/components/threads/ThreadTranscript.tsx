@@ -15,7 +15,8 @@ import { ChatSurface, ChatMessageRow, WorkingIndicatorRow, useChatScroll, transc
 import { useTranscriptExtendedSelection } from '../../hooks/useTranscriptExtendedSelection';
 import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline, type ThreadTimelineEntry } from '../../services/threadLedger';
 import type { ThreadMessageView } from './ThreadBrowser';
-import { threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
+import { orderTranscriptRows } from '../../services/transcriptOrdering';
+import { threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 
 const inputKey = (requestId: string) => `thread-input-${requestId}`;
 
@@ -50,7 +51,7 @@ function conversationActivity(entry: ThreadTimelineEntry, seenLeadEvents: Set<st
 }
 
 /** Adapt thread records to the same chat UI without opening a session transport. */
-export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery, readOnly,
+export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery, readOnly,
   draft, onDraftChange, onSend, mediaDraft, canSend }: {
   draft: string;
   onDraftChange?: (text: string) => void;
@@ -62,6 +63,7 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
   intents?: readonly ThreadTurn[];
   recovery?: React.ReactNode;
   pages?: readonly ThreadTimeline[];
+  coveredConfirmed?: ReadonlySet<string>;
   loadingEarlier?: boolean;
   onLoadEarlier?: (cursor: unknown) => void;
   chrome: HostChrome;
@@ -95,20 +97,27 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
     for (const row of timeline) if (row.kind === 'input' && row.requestId)
       inputCounts.set(row.requestId, (inputCounts.get(row.requestId) ?? 0) + 1);
     const retired = new Set(intents.flatMap((entry) => entry.intent.retryOf ? [entry.intent.retryOf] : []));
-    const local = intents.filter((entry) => entry.kind === 'thread_intent')
+    // A successful newest-page request started after confirmation covers the
+    // saved input. Until then keep one local row at the end of the chat.
+    // Older continuations only retire a local row by its exact saved identity.
+    const pending = intents.filter((entry) => entry.kind === 'thread_intent')
       .filter((entry) => entry.transportStarted && !entry.refusalCode && !retired.has(entry.intent.requestId)
         && (entry.intent.protocol === 'composite_v2' || !entry.state || entry.state === 'admitted' || entry.state === 'delivered')
-        && !inputCounts.has(entry.intent.requestId))
+        && !inputCounts.has(entry.intent.requestId)
+        && !(threadTurnAccepted(entry) && coveredConfirmed?.has(entry.intent.requestId)));
+    // Place untimed confirmed placeholders after every timestamped row so
+    // an older unresolved send cannot pull a later saved reply past them.
+    const local = [...pending.filter(entry => !threadTurnAccepted(entry)), ...pending.filter(threadTurnAccepted)]
       .map((entry) => ({
       ...threadMedia(entry.intent),
       id: inputKey(entry.intent.requestId), text: entry.intent.input, kind: 'input' as const,
-      timestamp: Number.isFinite(new Date(entry.createdAt).getTime()) ? new Date(entry.createdAt).toISOString() : undefined,
+      timestamp: !threadTurnAccepted(entry) && Number.isFinite(new Date(entry.createdAt).getTime()) ? new Date(entry.createdAt).toISOString() : undefined,
       author: 'You', requestId: entry.intent.requestId, localIntent: true,
     }));
     // The durable echo replaces the local bubble without changing its list key.
     return [...timeline.map(row => row.kind === 'input' && row.requestId && inputCounts.get(row.requestId) === 1
       ? { ...row, id: inputKey(row.requestId) } : row), ...local];
-  }, [messages, pages, intents, readOnly]);
+  }, [messages, pages, coveredConfirmed, intents, readOnly]);
   const working = readOnly ? [] : intents.filter(threadTurnWorking);
   const oldest = working[0];
   const scroll = useChatScroll();
@@ -120,15 +129,11 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
       if (row.kind !== 'input' || !row.requestId || row.localIntent) continue;
       inputs.set(row.requestId, inputs.has(row.requestId) ? null : row.id);
     }
-    let lastMinute: number | undefined;
-    return visible.map<ThreadRow>((message) => {
-      const minute = message.timestamp ? Math.floor(Date.parse(message.timestamp) / 60000) : NaN;
-      const timestampLabel = Number.isFinite(minute) && lastMinute !== minute ? answerClock(message.timestamp) : '';
-      if (Number.isFinite(minute)) lastMinute = minute;
+    const adapted = visible.map<ThreadRow>((message) => {
       const input = message.kind === 'input';
       const event = message.kind === 'event';
       return {
-        id: message.id, timestamp: message.timestamp, timestampLabel,
+        id: message.id, timestamp: message.timestamp, timestampLabel: '',
         label: message.author || (event ? 'Thread event' : 'Unknown'),
         tone: input ? 'user' : event ? 'system' : 'assistant', provider: '', source: 'thread-timeline',
         threadSourcePointer: message.source, threadRequestId: message.requestId,
@@ -139,7 +144,18 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
         isUser: input, eventCase: input ? 'user-message' : event ? 'unknown' : 'assistant-message',
         displayRule: input ? 'bubble:user' : event ? 'activity:system' : 'bubble:assistant',
       };
-    }).reverse();
+    });
+    const ordered = orderTranscriptRows(adapted, undefined, true);
+    let lastMinute: number | undefined;
+    for (let index = ordered.length - 1; index >= 0; index--) {
+      const row = ordered[index];
+      const minute = Math.floor(Date.parse(row.timestamp ?? '') / 60000);
+      if (Number.isFinite(minute)) {
+        if (lastMinute !== minute) row.timestampLabel = answerClock(row.timestamp);
+        lastMinute = minute;
+      }
+    }
+    return ordered;
   }, [visible, timeZone]);
   const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(rows) : [], [rows]);
   const selection = useTranscriptExtendedSelection(selectionRows);

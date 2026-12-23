@@ -38,6 +38,7 @@ jest.mock('../src/services/pentacleStream', () => ({
   subscribeVoiceTransport: (fn: () => void) => { mockListeners.add(fn); return () => mockListeners.delete(fn); },
   usePentacleStreamSelectorWhen: () => null, useThreadLaneInventoryCurrent: () => false,
   readThreadLedger: async () => mockWire.list,
+  readLatestThreadTimeline: async () => ({ page: mockWire.list, coveredConfirmed: new Set<string>() }),
   createThreadSendBinding: async () => mockBinding,
 }));
 jest.mock('../src/components/threads/ThreadFixtureBrowser', () => ({
