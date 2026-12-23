@@ -165,10 +165,10 @@ only for an identified build problem, preserving existing native edits first.
 ## Runtime dashboard catalog
 
 The default static dashboard registry is empty and shows **No dashboards yet**.
-On iPhone the tab instead always lists **Design** first, then **Snow Report**
-only when the catalog has a visible `hosted-view` with ID `snow-report` at a
-supported address. Both open inside Pentacle; other boards are hidden until they
-are ready for the app. See [Design and Snow Report on iOS](docs/dashboard-gallery.md).
+On iPhone the tab instead always lists **Design** first, then every catalog
+board that opens inside Pentacle: a visible `hosted-view` at a canonical
+address, or a visible `web-adapter` with no host actions, in catalog order.
+Other boards are hidden on iPhone. See [Design and catalog dashboards on iOS](docs/dashboard-gallery.md).
 To opt in, copy `pentacle.config.example.ts` to the gitignored
 `pentacle.config.local.ts` and set the optional `dashboardCatalogSpecId` to your
 catalog's spec ID. The example uses only the synthetic placeholder
