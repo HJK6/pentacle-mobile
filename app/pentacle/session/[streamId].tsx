@@ -77,9 +77,10 @@ import { orderTranscriptRows } from '../../../src/services/transcriptOrdering';
 import { useThreadVoice } from '../../../src/components/threads/useThreadVoice';
 import { uploadStagedAttachments } from '../../../src/services/attachmentUpload';
 import { voiceRecorder } from '../../../src/services/voiceRecordingEngine';
+import type { ThreadVoiceDestination } from '../../../src/services/voiceTakeStore';
 import VoiceRecordingOverlay from '../../../src/components/voice/VoiceRecordingOverlay';
 import { formatDuration, PermissionDeniedError, CaptureUnsupportedError, type RecordingSnapshot } from '../../../src/services/voiceRecording';
-import { voiceDelivery, useVoiceDelivery, voiceTakeRow, retryVoiceMessage } from '../../../src/services/voiceDelivery';
+import { voiceDelivery, useVoiceDelivery, voiceTakeRow, voiceTakeRowId, retryVoiceMessage } from '../../../src/services/voiceDelivery';
 
 import { WandCastSendIcon } from '../../../src/components/SendGlyphs';
 import ChatActionSheet from '../../../src/components/ChatActionSheet';
@@ -4160,7 +4161,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     rowPosition: selectionRowPosition,
     blockPositions: new Map(rowSelectionBlocks(item).map((block, index) => [block.blockId, index] as const)),
   }, [item, selectionRowPosition, timeZone]);
-  const voiceTake = voiceState.takes.find(t => `voice:${t.recordingId}` === item.id);
+  const voiceTake = voiceState.takes.find(t => voiceTakeRowId(t) === item.id);
   const rowKind = transcriptRowKind(item, showTurnDuration);
   const hidesTurnDuration = rowKind === 'hidden';
   const shouldAnimate = !animatedRowIds.has(item.id);
@@ -5293,7 +5294,7 @@ function RestoredPhoto({ image, index }: { image: NonNullable<ThreadMedia['attac
 }
 
 export function ComposerBar({
-  draft, mediaDraft,
+  draft, mediaDraft, threadVoiceDestination,
   streamId,
   voiceSurfaceId,
   voiceOriginLabel,
@@ -5313,6 +5314,7 @@ export function ComposerBar({
   onRegisterSendHandler,
 }: {
   mediaDraft?: ThreadMediaDraft;
+  threadVoiceDestination?: ThreadVoiceDestination;
   /** A controlled owner keeps the exact draft revision until it observes admission. */
   draft?: { value: string; onChange: (value: string) => void };
   streamId?: string;
@@ -5346,8 +5348,9 @@ export function ComposerBar({
   const focused = useIsFocused();
   const voiceSessions = getPentacleStreamState?.()?.sessions ?? [];
   const visibleVoiceSession = voiceSessions.find(session => session.stream_id === streamId);
-  const visibleVoiceTitle = streamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity({ sessions: voiceSessions }).name : visibleVoiceSession?.display_name || visibleVoiceSession?.title || 'Chat';
-  const ownVoiceSurfaceId = useVoiceSurface({ page_id: streamId === ASSISTANT_STREAM_ID ? 'assistant' : 'chat', title: visibleVoiceTitle, ...(streamId === ASSISTANT_STREAM_ID ? {} : { entity_id: streamId }) }, !voiceSurfaceId && focused && !!streamId, { chat: true });
+  const voiceDestinationId = threadVoiceDestination?.threadId ?? streamId;
+  const visibleVoiceTitle = threadVoiceDestination ? chrome.title : streamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity({ sessions: voiceSessions }).name : visibleVoiceSession?.display_name || visibleVoiceSession?.title || 'Chat';
+  const ownVoiceSurfaceId = useVoiceSurface({ page_id: voiceDestinationId === ASSISTANT_STREAM_ID ? 'assistant' : 'chat', title: visibleVoiceTitle, ...(voiceDestinationId === ASSISTANT_STREAM_ID ? {} : { entity_id: voiceDestinationId }) }, !voiceSurfaceId && focused && !!voiceDestinationId, { chat: true });
   const surfaceId = voiceSurfaceId ?? ownVoiceSurfaceId;
   const voiceBarVisible = useVoiceBarVisible(surfaceId);
   const [composerSlotHeight, setComposerSlotHeight] = useState<number | null>(null);
@@ -5359,8 +5362,8 @@ export function ComposerBar({
   const voiceBusyRef = useRef(false);
   useEffect(() => voiceRecorder.subscribe(setRecording), []);
   const mediaEnabled = !!draft && !!mediaDraft?.enabled && focused && !disabled && !submissionDisabled;
-  const threadVoice = useThreadVoice(mediaEnabled, mediaDraft?.target, onError);
-  const voiceHidesComposer = draft ? threadVoice.listening : voiceBarOccupies || !!recording;
+  const openingVoice = useThreadVoice(mediaEnabled && !threadVoiceDestination, mediaDraft?.target, onError);
+  const voiceHidesComposer = draft && !threadVoiceDestination ? openingVoice.listening : voiceBarOccupies || !!recording;
   const voiceBarDocked = voiceBarVisible && !voiceHidesComposer;
   const [uploading, setUploading] = useState(false);
   const savedImages = mediaDraft?.saved?.attachments;
@@ -5374,39 +5377,42 @@ export function ComposerBar({
     voiceBusyRef.current = true;
     setVoiceBusy(true);
     try {
-      if (draft) {
+      if (draft && !threadVoiceDestination) {
         if (!mediaEnabled || picking || uploading || stagedAttachments.length || savedCount || composer.trim()) return;
         Keyboard.dismiss();
         setMoreExpanded(false);
-        const take = await threadVoice.press();
+        const take = await openingVoice.press();
         if (take) await onSend(take.text, undefined, undefined, undefined, undefined, threadMedia({voice: {duration_s: take.duration_s}}));
         return;
       }
       if (voiceRecorder.isActive()) {
         await voiceRecorder.send();
       } else {
-        if (disabled || submissionDisabled || !streamId || picking || sendInFlightRef.current) return;
+        const captureStreamId = threadVoiceDestination ? ASSISTANT_STREAM_ID : streamId;
+        if (disabled || submissionDisabled || !captureStreamId || picking || sendInFlightRef.current) return;
+        if (threadVoiceDestination && (!mediaEnabled || uploading || stagedAttachments.length || savedCount || composer.trim())) return;
         setMicrophoneDenied(false);
         Keyboard.dismiss();
         setMoreExpanded(false);
-        const origin = getPentacleStreamState().sessions.find(session => session.stream_id === streamId);
+        const origin = getPentacleStreamState().sessions.find(session => session.stream_id === captureStreamId);
         const transport = voiceTransportSnapshot();
-        const capturedOrigin = transport.origins.find(session => session.stream_id === streamId);
-        if (!transport.ready || transport.authNeeded || !capturedOrigin?.session_generation || voiceOriginStatus(streamId, capturedOrigin.session_generation) !== 'available') {
+        const capturedOrigin = transport.origins.find(session => session.stream_id === captureStreamId);
+        if (!transport.ready || transport.authNeeded || !capturedOrigin?.session_generation || voiceOriginStatus(captureStreamId, capturedOrigin.session_generation) !== 'available') {
           onError('The original chat is not ready for recording. Check your connection and sign-in.');
           return;
         }
-        const revision = draftRevision(streamId);
+        const revision = threadVoiceDestination ? undefined : draftRevision(captureStreamId);
         const capturedImages = stagedAttachments;
-        if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../../../src/utils/m1Diagnostic').m1Diagnostic('recorder_start', { origin: 'composer_or_chat_delegation', stream_id: streamId, operation_kind: 'voice_chat' });
-        await voiceRecorder.start(streamId, {
+        if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../../../src/utils/m1Diagnostic').m1Diagnostic('recorder_start', { origin: 'composer_or_chat_delegation', stream_id: captureStreamId, operation_kind: 'voice_chat' });
+        await voiceRecorder.start(captureStreamId, {
           originGeneration: capturedOrigin.session_generation,
-          originLabel: streamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity(getPentacleStreamState()).name : voiceOriginLabel || (origin?.title || origin?.display_name ? displayTitleForShell(origin) : 'Chat'),
+          originLabel: threadVoiceDestination ? chrome.title : captureStreamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity(getPentacleStreamState()).name : voiceOriginLabel || (origin?.title || origin?.display_name ? displayTitleForShell(origin) : 'Chat'),
           textPrefix: composer.trim(),
           images: capturedImages.slice(),
-        }, () => {
+          ...(threadVoiceDestination ? { threadDestination: threadVoiceDestination } : {}),
+        }, threadVoiceDestination ? undefined : () => {
           // A later storage-recovery Send clears only the unchanged captured revision.
-          restoreDraft(streamId, revision, '');
+          restoreDraft(captureStreamId, revision!, '');
           setStagedAttachments(current => current.filter(asset => !capturedImages.includes(asset)));
         });
       }
@@ -5430,7 +5436,8 @@ export function ComposerBar({
   const inputEpochRef = useRef(0);
   const [inputEpoch, setInputEpoch] = useState(0);
   useEffect(() => { if (voiceHidesComposer) inputRef.current?.blur(); }, [voiceHidesComposer]);
-  useVoiceChatStart(surfaceId, handleVoicePress, voiceBusy || disabled || submissionDisabled || !streamId || picking || sendInFlightRef.current);
+  useVoiceChatStart(surfaceId, handleVoicePress, voiceBusy || disabled || submissionDisabled || !voiceDestinationId || picking || sendInFlightRef.current
+    || !!threadVoiceDestination && (!mediaEnabled || uploading || !!stagedAttachments.length || !!savedCount || !!composer.trim()));
 
   useEffect(() => {
     inputRef.current?.blur();
@@ -5590,7 +5597,7 @@ export function ComposerBar({
   const handleSend = () => {
     const text = draft ? draft.value : composer.trim();
     const staged = stagedAttachments;
-    if (draft && (picking || uploading || threadVoice.listening || ((staged.length || savedCount || mediaDraft?.saved?.voice) && !mediaEnabled))) return;
+    if (draft && (picking || uploading || openingVoice.listening || ((staged.length || savedCount || mediaDraft?.saved?.voice) && !mediaEnabled))) return;
     // Send when there is text OR at least one photo (photo-only is allowed). B1
     // removed the working-state block — the user may send while the agent works
     // (the parent queues it). The connection `disabled` gate, the empty-input
@@ -5679,7 +5686,7 @@ export function ComposerBar({
   // message is allowed), unless the composer is disabled (connection/editable).
   // B1: the working state no longer disables send — sending mid-turn is allowed.
   const hasPhotos = !!(savedCount || stagedAttachments.length);
-  const mediaBusy = !!draft && (uploading || picking || voiceBusy || threadVoice.listening
+  const mediaBusy = !!draft && (uploading || picking || voiceBusy || openingVoice.listening
     || (submissionDisabled && (hasPhotos || !!mediaDraft?.saved?.voice)));
   const plusDisabled = !!draft && (!mediaEnabled || mediaBusy || !!mediaDraft?.saved?.voice);
   const micDisabled = voiceBusy || voiceHidesComposer || disabled || submissionDisabled ||
@@ -5898,11 +5905,11 @@ export function ComposerBar({
         </View>
       </View>
       </View>
-      {voiceHidesComposer && (threadVoice.listening || voiceBarVisible) ? <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { justifyContent: 'center' }]}>
-        {threadVoice.listening
-          ? <VoiceBar anchored waveform={{displayLevels: threadVoice.samples.levels, sampleCount: threadVoice.samples.count,
-              durationS: threadVoice.samples.seconds, destinationLabel: chrome.title}}
-              onDiscard={threadVoice.cancel} onSend={handleVoicePress} />
+      {voiceHidesComposer && (openingVoice.listening || voiceBarVisible) ? <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { justifyContent: 'center' }]}>
+        {openingVoice.listening
+          ? <VoiceBar anchored waveform={{displayLevels: openingVoice.samples.levels, sampleCount: openingVoice.samples.count,
+              durationS: openingVoice.samples.seconds, destinationLabel: chrome.title}}
+              onDiscard={openingVoice.cancel} onSend={handleVoicePress} />
           : <GlobalVoiceBar anchored surfaceId={surfaceId} />}
       </View> : null}
     </View>

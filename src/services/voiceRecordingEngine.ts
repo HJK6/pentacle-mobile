@@ -177,9 +177,9 @@ export const voiceRecorder = new VoiceRecorder(new NativeCaptureEngine(state => 
     if (!origin?.session_generation || voiceOriginStatus(streamId, origin.session_generation) !== 'available') throw new VoiceStorageError('origin_unverifiable');
     if (draft?.originGeneration && draft.originGeneration !== origin.session_generation) throw new VoiceStorageError('origin_unverifiable');
     const captured: RecordingDraft = { originGeneration: origin.session_generation, originLabel: draft?.originLabel || origin.title || 'Chat',
-      textPrefix: draft?.textPrefix ?? '', images: draft?.images.slice() ?? [], operationKind: draft?.operationKind ?? 'voice_chat', questionBinding: draft?.questionBinding };
+      textPrefix: draft?.textPrefix ?? '', images: draft?.images.slice() ?? [], operationKind: draft?.operationKind ?? 'voice_chat', questionBinding: draft?.questionBinding, threadDestination: draft?.threadDestination };
     const take = await voiceTakeStore.create({ scope: { serverIdentity: context.serverIdentity, credentialId: context.credentialId },
-      origin: { streamId, generation: origin.session_generation, label: captured.originLabel }, draft: captured, operationKind: captured.operationKind, questionBinding: captured.questionBinding });
+      origin: { streamId, generation: origin.session_generation, label: captured.originLabel }, draft: captured, operationKind: captured.operationKind, questionBinding: captured.questionBinding, threadDestination: captured.threadDestination });
     return { recordingId: take.recordingId, draft: { ...captured, images: voiceTakeStore.images(take) } };
   },
   checkpoint: async (snapshot, nativeUri, questionBinding) => {
@@ -189,7 +189,7 @@ export const voiceRecorder = new VoiceRecorder(new NativeCaptureEngine(state => 
     refreshQuestionKeys(take.recordingId);
     const frozenAnswers = freezeVoiceQuestionAnswers(take.recordingId, take.capturedAudioMs ?? take.durationS * 1000) ?? take.frozenAnswers;
     take.frozenAnswers = frozenAnswers; take.questionBinding = voiceQuestionSnapshot(take.recordingId);
-    await voiceTakeStore.adoptFinalized(take.recordingId, { uri: take.uri, mime: take.mime, capturedAudioMs: take.capturedAudioMs ?? take.durationS * 1000, levels: take.levels, frozenAnswers, questionBinding: take.questionBinding, context_v1: take.context_v1 });
+    await voiceTakeStore.adoptFinalized(take.recordingId, { uri: take.uri, mime: take.mime, capturedAudioMs: take.capturedAudioMs ?? take.durationS * 1000, levels: take.levels, frozenAnswers: take.frozenAnswers, questionBinding: take.questionBinding, context_v1: take.context_v1 });
   },
   requestSend: async take => {
     if (take.draft?.operationKind === 'voice_answer' && !take.frozenAnswers?.length) {

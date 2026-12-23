@@ -18,8 +18,12 @@ import type { ThreadMessageView } from './ThreadBrowser';
 import { useThreadSourceNavigation, sourceIdentity, type ThreadSourceNavigation } from './threadSourceNavigation';
 import { orderTranscriptRows } from '../../services/transcriptOrdering';
 import { threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
+import { useVoiceDelivery, voiceTakeRow, voiceTakeRowId, type VoiceTake } from '../../services/voiceDelivery';
+import { voiceRecorder } from '../../services/voiceRecordingEngine';
+import { isThreadVoiceRequestId, threadInputRowId, threadVoiceRequestId } from '../../services/threadSendProtocol';
 
-const inputKey = (requestId: string) => `thread-input-${requestId}`;
+const inputKey = threadInputRowId;
+const NO_THREAD_TAKES: readonly VoiceTake[] = [];
 
 type ThreadRow = PentacleTranscriptItem & {
   threadSourcePointer?: Readonly<Record<string, unknown>>;
@@ -52,8 +56,9 @@ function conversationActivity(entry: ThreadTimelineEntry, seenLeadEvents: Set<st
 }
 
 /** Adapt thread records to the same chat UI without opening a session transport. */
-export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery, readOnly, sourceDetail, sourceNavigation,
+export function ThreadTranscript({ threadId, messages, pages, coveredConfirmed, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery, readOnly, sourceDetail, sourceNavigation,
   draft, onDraftChange, onSend, mediaDraft, canSend }: {
+  threadId?: string;
   draft: string;
   onDraftChange?: (text: string) => void;
   onSend?: (text: string, onConsumed?: () => void, media?: ThreadMedia) => void;
@@ -72,6 +77,12 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
   chrome: HostChrome;
 }) {
   const router = useRouter();
+  const voice = useVoiceDelivery();
+  const retainedTakes = useMemo(() => {
+    if (readOnly || !threadId) return NO_THREAD_TAKES;
+    const takes = voice.takes.filter(take => take.threadId === threadId && voiceRecorder.isOwnedByCurrentScope(take.recordingId));
+    return takes.length ? takes : NO_THREAD_TAKES;
+  }, [voice, threadId, readOnly]);
   const visible = useMemo<ThreadMessageView[]>(() => {
     const seenLeadEvents = new Set<string>();
     const timeline = pages ? mergeThreadTimelinePages(pages).flatMap<ThreadMessageView>((entry) => {
@@ -106,6 +117,7 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
     // Older continuations only retire a local row by its exact saved identity.
     const pending = intents.filter((entry) => entry.kind === 'thread_intent')
       .filter((entry) => entry.transportStarted && !entry.refusalCode && !retired.has(entry.intent.requestId)
+        && (!isThreadVoiceRequestId(entry.intent.requestId) || !!entry.state)
         && (entry.intent.protocol === 'composite_v2' || !entry.state || entry.state === 'admitted' || entry.state === 'delivered')
         && !inputCounts.has(entry.intent.requestId)
         && !(threadTurnAccepted(entry) && coveredConfirmed?.has(entry.intent.requestId)));
@@ -149,6 +161,17 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
         displayRule: input ? 'bubble:user' : event ? 'activity:system' : 'bubble:assistant',
       };
     });
+    for (const take of retainedTakes) {
+      const requestId = threadVoiceRequestId(take.recordingId);
+      const row: ThreadRow = { ...voiceTakeRow(take), timestampLabel: '', threadRequestId: requestId };
+      const match = adapted.findIndex(item => item.id === voiceTakeRowId(take));
+      if (match >= 0) {
+        const matched = adapted[match];
+        // Preserve the saved source and the untimed confirmed placeholder while
+        // the common voice row owns presentation during audio cleanup.
+        adapted[match] = { ...row, timestamp: matched.timestamp, threadSourcePointer: matched.threadSourcePointer };
+      } else if (!coveredConfirmed?.has(requestId)) adapted.push(row);
+    }
     const ordered = orderTranscriptRows(adapted, undefined, true);
     let lastMinute: number | undefined;
     for (let index = ordered.length - 1; index >= 0; index--) {
@@ -160,7 +183,7 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
       }
     }
     return ordered;
-  }, [visible, timeZone]);
+  }, [visible, retainedTakes, coveredConfirmed, timeZone]);
   const sourceRows = useMemo(() => new Map(visible.flatMap(row => row.sourceKey ? [[row.sourceKey, row.id] as const] : [])), [visible]);
   const sourceAdapter = useThreadSourceNavigation(sourceNavigation, sourceRows, rows, scroll.transcriptRef, scroll.setAtBottom);
   const viewability = useMemo(() => ({ viewAreaCoveragePercentThreshold: 20 }), []);
@@ -201,6 +224,7 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
         : null}
       composer={readOnly ? null : {
         host: chrome.title, mediaDraft,
+        ...(threadId ? { threadVoiceDestination: { threadId, ...(typeof mediaDraft?.target === 'object' ? { closedDecision: mediaDraft.target } : {}) } } : {}),
         draft: { value: draft, onChange: (text) => onDraftChange?.(text) },
         disabled: !onDraftChange,
         submissionDisabled: !canSend || !onSend,

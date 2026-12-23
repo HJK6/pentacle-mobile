@@ -11,7 +11,7 @@ import { useActiveTheme } from '../../constants/themes';
 import { useIsFocused } from '@react-navigation/native';
 import { ASSISTANT_STREAM_ID } from '../../src/services/assistantIdentity';
 import { threadMedia, type ThreadMedia, canWriteThreadRecord, closedRevision, type ClosedDecision } from 'pentacle-chat-core';
-import { supportsThreadMedia, threadPhotoInput, threadTargetMatches } from '../../src/services/threadSendProtocol';
+import { isThreadVoiceRequestId, supportsThreadMedia, threadPhotoInput, threadTargetMatches } from '../../src/services/threadSendProtocol';
 import { consumeStagedAttachments, useStagedAttachments } from '../../src/services/composerAttachments';
 import { voiceScopeHash } from '../../src/services/voiceTakeStore';
 import { uuid } from 'expo-modules-core';
@@ -299,6 +299,14 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
       setError((previous) => previous === 'Delivery unresolved' ? '' : previous);
     }
   }, []);
+  // Background voice delivery commits through the same outbox. Observe its
+  // durable receipt before the retained audio row is removed.
+  useEffect(() => {
+    if (!binding || !selected) return;
+    const refresh = () => updateIntents(binding, selected);
+    refresh();
+    return binding.subscribe?.(refresh);
+  }, [binding, selected, updateIntents]);
   const readPending = useCallback(async (current: Binding, id: string) => {
     if (scanning.current === current || showRef.current?.show.pending_protocol !== 'composite_v2') return;
     scanning.current = current;
@@ -328,7 +336,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
         setDrafts((old) => ({ ...old, [id]: updated?.threadDrafts[id] ?? '' }));
       }
     }
-    const pending = activeIntents(state.threadIntents).filter((entry) => entry.intent.threadId === id && entry.transportStarted && !entry.refusalCode && (entry.intent.protocol === 'composite_v2'
+    const pending = activeIntents(state.threadIntents).filter((entry) => (!isThreadVoiceRequestId(entry.intent.requestId) || !!entry.state) && entry.intent.threadId === id && entry.transportStarted && !entry.refusalCode && (entry.intent.protocol === 'composite_v2'
       ? showRef.current?.show.pending_protocol === 'composite_v2' && (!entry.state || entry.state === 'saved')
       : !entry.state || entry.state === 'admitted' || entry.state === 'delivered' || entry.state === 'not_delivered'));
     // A large restored outbox must not generate an unbounded status sweep.
@@ -598,7 +606,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
     return <View style={{ flex: 1 }} />;
   if (!error && launch && launch.id === entryId && !listCurrent)
     return <ActivityIndicator accessibilityLabel="Opening thread" style={{flex: 1}} />;
-  const recoverable = binding?.isCurrent() ? intents.filter(entry => active.has(entry) && !threadTurnAccepted(entry)
+  const recoverable = binding?.isCurrent() ? intents.filter(entry => !isThreadVoiceRequestId(entry.intent.requestId) && active.has(entry) && !threadTurnAccepted(entry)
     && !submitting.some(send => send.requestId === entry.intent.requestId)) : [];
   const counts = new Map<string, number>();
   for (const entry of recoverable) { const prefix = entry.intent.input.trim().replace(/\s+/g, ' ').slice(0, 64); counts.set(prefix, (counts.get(prefix) ?? 0) + 1); }

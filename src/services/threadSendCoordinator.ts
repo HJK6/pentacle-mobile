@@ -138,11 +138,11 @@ export class ThreadSendCoordinator {
     this.checkScope(scope);
     return { kind: admission.state === 'not_delivered' ? 'not_delivered' as const : 'admitted' as const, entry: saved };
   }
-  async recover(intent: ThreadOutboxIntent) {
+  async recover(intent: ThreadOutboxIntent, replayDue = this.replayDue) {
     const scope = this.scope();
     const status = await this.status(intent);
     this.checkScope(scope);
-    if (intent.protocol === 'composite_v2' && this.replayDue(intent.requestId, status.state === 'unknown')) {
+    if (intent.protocol === 'composite_v2' && replayDue(intent.requestId, status.state === 'unknown')) {
       const current = this.savedIntent(intent);
       if (!current.state && !current.refusalCode && current.transportStarted && this.deps.isTargetCurrent(current.intent)) {
         await this.transmit(current, threadAppendFrame(current.intent), scope, true);

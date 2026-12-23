@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import { uuid } from 'expo-modules-core';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
-import { logTelemetry, type ChatAttachment } from 'pentacle-chat-core';
+import { logTelemetry, validDecision, type ClosedDecision, type ChatAttachment } from 'pentacle-chat-core';
 import { MOBILE_TELEMETRY_EVENTS } from './mobileTelemetryEvents';
 import { getAppIdentity } from '../config/appIdentity';
 import type { ProcessedAsset } from './imageCapture';
@@ -72,6 +72,15 @@ export type VoiceUploadProgress = {
   blobSha?: string;
   serverSend?: boolean;
 };
+export type ThreadVoiceDestination = { threadId: string; closedDecision?: ClosedDecision };
+
+function validThreadVoiceDestination(value: unknown): value is ThreadVoiceDestination {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const target = value as ThreadVoiceDestination;
+  return Object.keys(target).every(key => key === 'threadId' || key === 'closedDecision')
+    && typeof target.threadId === 'string' && /^thr-[0-9a-f]{32}$/.test(target.threadId)
+    && (target.closedDecision === undefined || validDecision(target.closedDecision, target.threadId));
+}
 export type VoiceTakeManifest = {
   version: 1;
   scopeHash: string;
@@ -81,6 +90,7 @@ export type VoiceTakeManifest = {
   epoch: number;
   storage: VoiceStorageState;
   origin: { streamId: string; generation: string; label: string };
+  threadDestination?: ThreadVoiceDestination;
   draft: {
     textPrefix: string;
     images: Array<Omit<ProcessedAsset, 'uri'> & { path: string }>;
@@ -275,6 +285,9 @@ function validManifest(
     )
       return false;
     if (t.storage === 'finalized' && !t.audio) return false;
+    if (t.threadDestination !== undefined && (!validThreadVoiceDestination(t.threadDestination)
+      || t.operation.operation_kind !== 'voice_chat' || t.dispatchIntent || t.serverMandate
+      || t.draft.textPrefix || t.draft.images.length || t.questionBinding || t.frozenAnswers?.length)) return false;
     if (t.serverMandate && (!validateVoiceDispatchIntent(t.serverMandate.intent)
       || t.serverMandate.intent.recordingId !== recordingId
       || t.serverMandate.intent.streamId !== t.origin.streamId
@@ -625,11 +638,14 @@ export class VoiceTakeStore {
   create(input: {
     scope: VoiceScope;
     origin: VoiceTakeManifest['origin'];
+    threadDestination?: ThreadVoiceDestination;
     draft?: { textPrefix: string; images: ProcessedAsset[] };
     operationKind?: VoiceOperation['operation_kind'];
     questionBinding?: VoiceQuestionSessionSnapshot;
   }): Promise<VoiceTakeManifest> {
     input = clone(input);
+    if (input.threadDestination !== undefined && !validThreadVoiceDestination(input.threadDestination))
+      return Promise.reject(new VoiceStorageError('invalid_manifest'));
     const work = this.createTail
       .catch(() => undefined)
       .then(async () => {
@@ -681,6 +697,7 @@ export class VoiceTakeStore {
           epoch: 0,
           storage: 'recording',
           origin,
+          ...(input.threadDestination !== undefined ? { threadDestination: clone(input.threadDestination) } : {}),
           draft: { textPrefix: input.draft?.textPrefix ?? '', images: [] },
           operation: {
             version: 1,

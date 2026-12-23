@@ -13,7 +13,7 @@ export type VoiceSurfacePage = { page_id: string; title: string; entity_id?: str
 export type VoiceSurfaceOptions = { chat?: boolean; priority?: number; bottom?: number; top?: number };
 type Surface = VoiceSurfaceOptions & { id: string; page: VoiceSurfacePage; sequence: number };
 type Host = { id: string; priority: number; sequence: number; name: string };
-export type VoicePresentationReceipt = { recordingId: string; streamId: string; originLabel: string; landedAt: number };
+export type VoicePresentationReceipt = { recordingId: string; streamId: string; originLabel: string; landedAt: number; threadId?: string };
 /** A send that failed while its chat was not open (operator, 2026-11-15): Go to chat for 5 s. */
 export type VoiceFailureNotice = { recordingId: string; streamId: string };
 export const VOICE_RECEIPT_MS = 3000;

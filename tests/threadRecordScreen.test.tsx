@@ -16,6 +16,11 @@ jest.mock('../src/components/ImageViewerModal', () => ({ ImageViewerModal: () =>
 let mockRealComposer = false;
 let mockRealTimer = false;
 let mockRealSurface = false;
+let mockRealVoice = false;
+let holdVoiceUpload = false;
+let failVoiceUpload = false;
+let holdVoiceTranscript = false;
+const voiceUploads = new Map<string, string>();
 const mockImage = {key: 'a'.repeat(64), mime: 'image/jpeg', bytes: 123, width: 10, height: 10};
 const mockUpload = jest.fn();
 const mockStartVoice = jest.fn();
@@ -24,6 +29,9 @@ let mockRouteParams: Record<string, string> = {};
 jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock({ getParams: () => mockRouteParams }));
 jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
 jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
+jest.mock('expo-file-system/legacy', () => require('./questions/voiceHarness').makeVoiceCaptureFsMock());
+jest.mock('../modules/pentacle-voice-capture', () => require('./questions/voiceHarness').makeRetainedNativeCaptureMock({ capturedMs: () => 2500 }));
+jest.mock('../src/config/appIdentity', () => ({ getAppIdentity: () => ({ version: '1', buildNumber: '101' }) }));
 jest.mock('expo-clipboard', () => ({setStringAsync: jest.fn()}));
 jest.mock('../src/services/imageCapture', () => ({
   ...jest.requireActual('../src/services/imageCapture'),
@@ -56,7 +64,9 @@ jest.mock('../app/pentacle/session/[streamId]', () => {
     answerClock: () => '', useChatScroll: () => mockRealSurface
       ? jest.requireActual('../app/pentacle/session/[streamId]').useChatScroll()
       : { jumpToLatest: () => {} }, transcriptSelectionRows: () => [],
-    ChatMessageRow: ({ item }: any) => React.createElement(Text, null, item.text),
+    ChatMessageRow: (props: any) => mockRealVoice
+      ? React.createElement(jest.requireActual('../app/pentacle/session/[streamId]').ChatMessageRow, props)
+      : React.createElement(Text, null, props.item.text),
     WorkingIndicatorRow: ({pendingCount, ...props}: any) => mockRealTimer
       ? React.createElement(jest.requireActual('../app/pentacle/session/[streamId]').WorkingIndicatorRow, {pendingCount, ...props})
       : React.createElement(Text,
@@ -68,7 +78,7 @@ jest.mock('../app/pentacle/session/[streamId]', () => {
         React.createElement(ComposerBar, { ...composer, chrome }));
     } };
 });
-jest.mock('../src/components/MessageSelectableText', () => ({ TranscriptSelectionHost: ({ children }: { children: React.ReactNode }) => children }));
+jest.mock('../src/components/MessageSelectableText', () => ({ __esModule: true, ...jest.requireActual('../src/components/MessageSelectableText'), TranscriptSelectionHost: ({ children }: { children: React.ReactNode }) => children }));
 jest.mock('../src/hooks/useTranscriptExtendedSelection', () => ({ useTranscriptExtendedSelection: () => ({ clearRequest: 0 }) }));
 let mockTop = 0;
 jest.mock('react-native-safe-area-context', () => ({
@@ -133,6 +143,16 @@ let socket: ThreadSocket;
 let ThreadRoute: typeof import('../app/pentacle/thread/[threadId]').default;
 function respond(frame: Record<string, any>) {
   switch (frame.type) {
+    case 'upload_blob_init': {
+      voiceUploads.set(frame.upload_id, frame.sha256);
+      if (failVoiceUpload) return { type: 'upload_blob.error', error_code: 'upload_failed' };
+      if (holdVoiceUpload) return undefined;
+      return { type: 'upload_blob.ok', protocol: 2, upload_id: frame.upload_id, next_offset: 0, complete: false };
+    }
+    case 'upload_blob_chunk': return { type: 'upload_blob.ok', protocol: 2, upload_id: frame.upload_id,
+      next_offset: frame.offset + Buffer.from(frame.data_b64, 'base64').length, complete: frame.final,
+      ...(frame.final ? { blob_sha: voiceUploads.get(frame.upload_id) } : {}) };
+    case 'transcribe_blob': return holdVoiceTranscript ? undefined : { type: 'transcribe_blob.ok', text:'Voice note', duration_s:2.5 };
     case 'thread_ledger.thread.list': return holdBrowse ? undefined : !frame.view && inventory ? inventory : list;
     case startStatus: if (missingStart) return {type: startStatus + '.ok', original_request_id: frame.original_request_id, state:'unknown'};
       return { type: startStatus + '.ok', original_request_id: frame.original_request_id, thread_id, state: 'saved', dispatch_id: 'route' };
@@ -167,8 +187,14 @@ function connect(account = id) {
 function welcome() {
   socket = ThreadSocket.instances.at(-1)!;
   socket.open(); socket.message({ type: 'welcome', auth: { operator: { protocol_version: 2, scheme: 'hmac-sha256-v2', nonce: 'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8', expires_at: Date.now() / 1000 + 10 } } });
-  socket.message({ type: 'snapshot', sessions: [], events: [] });
+  socket.message({ type: 'snapshot', sessions: mockRealVoice ? [assistantVoiceOrigin()] : [], events: [] });
 }
+function assistantVoiceOrigin() {
+  const { ASSISTANT_STREAM_ID } = require('../src/services/assistantIdentity');
+  return { stream_id: ASSISTANT_STREAM_ID, session_generation: 'fixture-generation', host: 'hostc', provider: 'codex',
+    session_id: 'assistant', session_name: 'assistant', title: 'Assistant', online: true, working: false, last_event_at: '2026-01-01T00:00:00Z' };
+}
+const voiceServices = () => ({ ...require('../src/services/voiceDelivery'), ...require('../src/services/voiceRecordingEngine'), ...require('../src/services/voicePresentation') });
 beforeAll(() => {
   // The picker subscribes to the store on import. Load both screens here so the
   // first hostChrome call does not pay for the real session screen during a test.
@@ -186,6 +212,11 @@ beforeEach(() => {
   mockRouteParams = {};
   mockRealTimer = false;
   mockRealSurface = false;
+  mockRealVoice = false;
+  holdVoiceUpload = false;
+  failVoiceUpload = false;
+  holdVoiceTranscript = false;
+  voiceUploads.clear();
   timelineReply = undefined;
   holdBrowse = false;
   missingStart = false;
@@ -200,11 +231,23 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await cleanupAsync();
+  if (mockRealVoice) {
+    const { voiceRecorder, voiceDelivery, resetVoicePresentationForTests, setVoiceLifecycle } = voiceServices();
+    await voiceRecorder.discard();
+    for (const take of voiceDelivery.snapshot().takes) await voiceDelivery.discard(take.recordingId);
+    await voiceDelivery.discardHeld();
+    setVoiceLifecycle({ foreground: false, unlocked: false });
+    resetVoicePresentationForTests();
+  }
   resetStagedAttachments();
   unsubscribe();
   stream.setPentacleAuthToken(null);
   global.WebSocket = originalSocket;
   jest.useRealTimers();
+});
+afterAll(() => {
+  voiceServices().voiceDelivery.dispose();
+  stream.__resetPentacleStreamForTests();
 });
 const composer = () => screen.getByLabelText('Message Existing');
 async function open() {
@@ -1330,9 +1373,24 @@ describe('thread media on the shared composer', () => {
   });
   afterEach(() => { mockRealComposer = false; });
 
-  async function editor(first: boolean, control = "composer-plus-button") {
+  async function editor(first: boolean, control = "composer-plus-button", entry: 'link' | 'list' = 'link') {
+    if (!first && control === 'composer-mic-button') {
+      mockRealVoice = true;
+      const { setVoiceLifecycle, voiceDelivery, resetVoicePresentationForTests } = voiceServices();
+      resetVoicePresentationForTests();
+      setVoiceLifecycle({ foreground: true, unlocked: true });
+      await act(async () => {
+        socket.message({ type: 'snapshot', sessions: [assistantVoiceOrigin()], events: [] });
+        await voiceDelivery.initialize();
+      });
+    }
     if (first) await seedOpening();
-    render(<ThreadsScreen initialThreadId={first ? undefined : thread_id} />);
+    if (mockRealVoice) {
+      const Overlay = require('../src/components/voice/VoiceRecordingOverlay').default;
+      mockRouteParams = entry === 'link' ? { threadId: thread_id } : {};
+      render(<>{entry === 'link' ? <ThreadRoute /> : <ThreadsScreen />}<Overlay /></>);
+    } else render(<ThreadsScreen initialThreadId={first || entry === 'list' ? undefined : thread_id} />);
+    if (!first && entry === 'list') fireEvent.press(await screen.findByLabelText('Open Existing'));
     if (first) fireEvent.changeText(await screen.findByTestId('composer-input'), '');
     await screen.findByTestId('composer-mic-button');
     await waitFor(() => expect(screen.getByTestId(control).props.accessibilityState.disabled).toBe(false));
@@ -1394,6 +1452,126 @@ describe('thread media on the shared composer', () => {
     await waitFor(() => expect(frames(type)).toHaveLength(1));
     expect(frames(type)[0]).toMatchObject({input:'Voice note',voice:{duration_s:2.5},request_id:expect.any(String)});
     expect(frames(legacy)).toHaveLength(0);
+  });
+
+  test.each(['link', 'list'] as const)('retained voice row survives leaving and reopening the existing thread (%s)', async entry => {
+    holdVoiceUpload = true;
+    holdVoiceTranscript = true;
+    receipt = undefined;
+    await editor(false, 'composer-mic-button', entry);
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    fireEvent.press(await screen.findByLabelText('Stop and send'));
+    await waitFor(() => expect(frames('upload_blob_init')).toHaveLength(1));
+    const { voiceDelivery, voiceTakeRowId } = voiceServices();
+    const take = voiceDelivery.snapshot().takes[0];
+    expect(take.threadId).toBe(thread_id);
+    expect(screen.getByTestId('voice-send-sending')).toHaveTextContent('Uploading');
+    expect(screen.getAllByTestId('voice-transcription-status')).toHaveLength(1);
+    expect(screen.getByTestId('voice-bubble-duration')).toHaveTextContent('0:02');
+    const rowId = voiceTakeRowId(take);
+    await back();
+    const viewVoice = await screen.findByLabelText('View voice message');
+    fireEvent.press(viewVoice);
+    expect(require('expo-router').useRouter().push).toHaveBeenLastCalledWith({ pathname: '/pentacle/thread/[threadId]', params: { threadId: thread_id } });
+    fireEvent.press(await screen.findByLabelText('Open Existing'));
+    expect(await screen.findByTestId('voice-send-sending')).toHaveTextContent('Uploading');
+    expect(voiceTakeRowId(voiceDelivery.snapshot().takes[0])).toBe(rowId);
+    const init = frames('upload_blob_init')[0];
+    holdVoiceUpload = false;
+    await act(async () => socket.message({ type: 'upload_blob.ok', request_id: init.request_id,
+      protocol: 2, upload_id: init.upload_id, next_offset: 0, complete: false }));
+    await waitFor(() => expect(frames('transcribe_blob')).toHaveLength(1));
+    expect(screen.getByTestId('voice-send-sending')).toHaveTextContent('Sending');
+    expect(screen.getAllByTestId('voice-transcription-status')).toHaveLength(1);
+    const transcribe = frames('transcribe_blob')[0];
+    await act(async () => socket.message({ type: 'transcribe_blob.ok', request_id: transcribe.request_id, text: 'Voice note', duration_s: 2.5 }));
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    const message = frames(append)[0];
+    expect(message).toMatchObject({ thread_id, input: 'Voice note', voice: { duration_s: 2.5 } });
+    expect(rowId).toBe(`thread-input-${message.request_id}`);
+    expect(frames(legacy)).toHaveLength(0);
+    expect(socket.sent.filter(frame => ['send', 'send.v2'].includes(String(frame.type)))).toHaveLength(0);
+    expect(screen.getAllByTestId('voice-transcription-status')).toHaveLength(1);
+    await act(async () => socket.message({ type: append + '.ok', thread_id, request_id: message.request_id, state: 'saved', dispatch_id: 'route' }));
+    await waitFor(() => expect(screen.queryByTestId('voice-transcription-status')).toBeNull());
+    expect(screen.getAllByText('Voice note')).toHaveLength(1);
+    expect(screen.getByTestId(`message-bubble-${rowId}`)).toBeTruthy();
+    expect(screen.getByTestId('voice-message-caption')).toBeTruthy();
+    expect(voiceDelivery.snapshot().takes).toHaveLength(0);
+    lookup = { state: 'answered', dispatch_id: 'route' };
+    await act(async () => { jest.advanceTimersByTime(15_000); });
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0].state).toBe('answered'));
+    expect(screen.queryByLabelText('Working on 1 messages')).toBeNull();
+  });
+
+  test('a failed thread upload shows the shared Retry row and resends the same take', async () => {
+    failVoiceUpload = true;
+    await editor(false, 'composer-mic-button');
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    fireEvent.press(await screen.findByLabelText('Stop and send'));
+    await screen.findByTestId('voice-send-failed');
+    const { voiceDelivery } = voiceServices();
+    const take = voiceDelivery.snapshot().takes[0];
+    expect(take.threadId).toBe(thread_id);
+    expect(frames(append)).toHaveLength(0);
+    failVoiceUpload = false;
+    fireEvent.press(screen.getByTestId('voice-send-retry'));
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    expect(frames(append)[0].request_id).toBe(`thread-voice-${take.recordingId}`);
+    expect(frames('upload_blob_init').map(frame => frame.upload_id)).toEqual([take.manifest.audio.uploadId, take.manifest.audio.uploadId]);
+    await waitFor(() => expect(screen.getAllByText('Voice note')).toHaveLength(1));
+  });
+
+  test('changing accounts during existing-thread transcription keeps the old take held and never appends to the new account', async () => {
+    holdVoiceTranscript = true;
+    await editor(false, 'composer-mic-button');
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    fireEvent.press(await screen.findByLabelText('Stop and send'));
+    await waitFor(() => expect(frames('transcribe_blob')).toHaveLength(1));
+    const original = socket;
+    const read = frames('transcribe_blob')[0];
+    const { voiceDelivery } = voiceServices();
+    expect(voiceDelivery.snapshot().takes[0].threadId).toBe(thread_id);
+    await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+    await act(async () => { welcome(); original.message({ type: 'transcribe_blob.ok', request_id: read.request_id, text: 'Previous account' }); });
+    await waitFor(() => expect(voiceDelivery.snapshot().takes).toHaveLength(0));
+    expect(original.sent.filter(frame => frame.type === append)).toHaveLength(0);
+    expect(frames(append)).toHaveLength(0);
+    expect(mockStore.snapshot().threadIntents).toHaveLength(0);
+  });
+
+  test('a thread voice send with a lost receipt reopens and looks up the exact original request', async () => {
+    receipt = undefined;
+    await editor(false, 'composer-mic-button');
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    fireEvent.press(await screen.findByLabelText('Stop and send'));
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    const submitted = frames(append)[0];
+    const { voiceDelivery } = voiceServices();
+    expect(voiceDelivery.snapshot().takes[0].recordingId).toBe(String(submitted.request_id).slice('thread-voice-'.length));
+    lookup = { state: 'saved', dispatch_id: 'route' };
+    await reopen(false);
+    await act(async () => { jest.advanceTimersByTime(2000); });
+    await waitFor(() => expect(frames(status).some(frame => frame.original_request_id === submitted.request_id)).toBe(true));
+    expect(frames(append)).toHaveLength(0);
+    await waitFor(() => expect(screen.getAllByText('Voice note')).toHaveLength(1));
+    expect(voiceDelivery.snapshot().takes).toHaveLength(0);
+  });
+
+  test('a definite thread refusal waits for explicit Retry and keeps the transcribed request identity', async () => {
+    receipt = { type: append + '.error', error_code: 'thread_transition_invalid' };
+    await editor(false, 'composer-mic-button');
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    fireEvent.press(await screen.findByLabelText('Stop and send'));
+    await screen.findByTestId('voice-send-failed');
+    const original = frames(append)[0];
+    await act(async () => { jest.advanceTimersByTime(10_000); });
+    expect(frames(append)).toEqual([original]);
+    receipt = { type: append + '.ok', thread_id, state: 'saved', dispatch_id: 'route' };
+    fireEvent.press(screen.getByTestId('voice-send-retry'));
+    await waitFor(() => expect(frames(append)).toEqual([original, original]));
+    await waitFor(() => expect(screen.getAllByText('Voice note')).toHaveLength(1));
+    expect(frames('transcribe_blob')).toHaveLength(1);
   });
 
   async function reopen(first: boolean) {
@@ -1549,10 +1727,10 @@ describe('thread media on the shared composer', () => {
     expect(frames(legacy)).toHaveLength(0);
   });
 
-  test.each([false, true])('changing accounts during voice transcription drops the result (opening %s)', async first => {
+  test('changing accounts during first-message voice transcription drops the result', async () => {
     let finish!: (value: unknown) => void;
     mockStopVoice.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-    await editor(first);
+    await editor(true);
     fireEvent.press(screen.getByTestId('composer-mic-button'));
     fireEvent.press(await screen.findByLabelText('Stop and send'));
     await waitFor(() => expect(mockStopVoice).toHaveBeenCalledTimes(1));

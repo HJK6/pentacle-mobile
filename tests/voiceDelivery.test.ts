@@ -209,6 +209,7 @@ function harness() {
       question?: boolean;
       origin?: typeof ORIGIN;
       context_v1?: NonNullable<VoiceTakeManifest['context_v1']>;
+      threadDestination?: VoiceTakeManifest['threadDestination'];
     } = {},
   ) => {
     files.set('file:///picker/image.jpg', 'image');
@@ -218,6 +219,7 @@ function harness() {
         credentialId: transport.credentialId,
       },
       origin: options.origin ?? ORIGIN,
+      ...(options.threadDestination ? { threadDestination: options.threadDestination } : {}),
       operationKind: options.question ? 'voice_answer' : 'voice_chat',
       draft: {
         textPrefix: options.images ? 'photo note' : '',
@@ -553,5 +555,54 @@ test.each([
   await h.restart(); await flush();
   expect(JSON.stringify(h.store.get(take.recordingId)!.dispatchIntent)).toBe(JSON.stringify(intent));
   expect(h.store.snapshot().recoveryFailures).toHaveLength(0);
+  h.delivery.dispose();
+});
+
+test('retains a thread voice take through upload, sending and exact thread receipt', async () => {
+  const h = harness();
+  const threadId = 'thr-' + 'a'.repeat(32);
+  const destination = { threadId };
+  const proof = deferred<{ state: 'landed'; destinationThreadId: string }>();
+  h.io.deliverThread = jest.fn(() => proof.promise);
+  await h.ready();
+  const take = await h.take({ threadDestination: destination });
+  expect(h.store.get(take.recordingId)?.threadDestination).toEqual(destination);
+  expect(h.delivery.snapshot().takes[0].streamId).toBe(threadId);
+  const send = h.delivery.send(take.recordingId);
+  await flush();
+  expect(h.io.deliverThread).toHaveBeenCalledTimes(1);
+  expect(h.io.prepare).not.toHaveBeenCalled();
+  expect(h.io.dispatch).not.toHaveBeenCalled();
+  expect(h.delivery.snapshot().takes[0]).toMatchObject({ streamId: threadId, status: 'checking' });
+  proof.resolve({ state: 'landed', destinationThreadId: threadId });
+  await send;
+  expect(h.delivery.snapshot().takes).toHaveLength(0);
+  h.delivery.dispose();
+});
+
+test('a restarted retained thread voice take checks its original receipt without another transcription', async () => {
+  const h = harness();
+  const threadId = 'thr-' + 'b'.repeat(32);
+  h.io.deliverThread = jest.fn().mockResolvedValueOnce({ state: 'checking' }).mockResolvedValue({ state: 'landed', destinationThreadId: threadId });
+  await h.ready();
+  const take = await h.take({ threadDestination: { threadId } });
+  await h.delivery.send(take.recordingId);
+  expect(h.delivery.snapshot().takes[0]).toMatchObject({ recordingId: take.recordingId, streamId: threadId, status: 'checking' });
+  expect(h.files.has(h.store.audioUri(take))).toBe(true);
+  await h.restart();
+  await h.delivery.drain();
+  expect(h.io.transcribe).toHaveBeenCalledTimes(1);
+  expect((h.io.deliverThread as jest.Mock).mock.calls.map(([manifest]) => manifest.recordingId)).toEqual([take.recordingId, take.recordingId]);
+  expect(h.io.dispatch).not.toHaveBeenCalled();
+  expect(h.delivery.snapshot().takes).toHaveLength(0);
+  h.delivery.dispose();
+});
+
+test('a malformed thread destination cannot become an assistant voice send', async () => {
+  const h = harness();
+  await h.ready();
+  await expect(h.take({ threadDestination: { threadId: 'invalid-thread' } })).rejects.toThrow('invalid_manifest');
+  expect(h.delivery.snapshot().takes).toHaveLength(0);
+  expect(h.io.prepare).not.toHaveBeenCalled();
   h.delivery.dispose();
 });

@@ -57,3 +57,8 @@ export function threadStatusFrame(threadId: string, originalRequestId: string, r
   if (!threadId || !originalRequestId || !readRequestId || readRequestId === originalRequestId) throw new Error('Invalid thread status request');
   return { type: 'thread_ledger.thread.append.status', thread_id: threadId, original_request_id: originalRequestId, request_id: readRequestId } as const;
 }
+
+/** Voice uses the same thread record identity before and after transcription. */
+export const threadVoiceRequestId = (recordingId: string) => `thread-voice-${recordingId}`;
+export const isThreadVoiceRequestId = (requestId: string) => /^thread-voice-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId);
+export const threadInputRowId = (requestId: string) => `thread-input-${requestId}`;

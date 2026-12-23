@@ -102,6 +102,7 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
         {!selected.hideContent && <ThreadTranscript
           key={selected.id}
           sourceNavigation={navigation}
+          threadId={selected.id}
           messages={selected.messages}
           pages={selected.pages}
           coveredConfirmed={selected.coveredConfirmed}
