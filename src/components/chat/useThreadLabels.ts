@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { uuid } from 'expo-modules-core';
 import { canWriteThreadRecord, type ThreadOrigin } from 'pentacle-chat-core';
 import { useActiveTheme } from '../../../constants/themes';
@@ -53,6 +53,8 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
   const ready = transport?.ready;
   const scope = useMemo(() => ({}), [ready, transport?.scopeGeneration, transport?.socketGeneration]);
   const [data, setData] = useState<LabelsRead>();
+  const account = transport?.scopeGeneration;
+  const last = useRef<{ account?: number; labels: Map<string, Destination> }>(undefined);
   useEffect(() => {
     if (!ready || !members) return;
     let live = true, busy = false;
@@ -94,8 +96,17 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
   }, [members, scope, ready]);
   return useMemo(() => {
     const labels = new Map<string, Destination>();
-    if (!members || !ready || data?.scope !== scope) return labels;
+    if (!members) return labels;
     const linked = new Set(members.split(','));
+    if (!ready || data?.scope !== scope) {
+      // Through a plain drop and until the new connection's first list answer,
+      // the last labels proven for this account stay. A denial or failed read
+      // (no data) and another account clear them at once.
+      const held = last.current;
+      if (!data || !held || held.account !== account) return labels;
+      for (const [id, label] of held.labels) if (linked.has(id)) labels.set(id, label);
+      return labels;
+    }
     const project = (overviews: readonly ThreadOverview[]) => threadOverviewViews(overviews, inventory, current,
       row => threadLaneDecoration(row.filing, inventory, current, palette.muted), true);
     const browse = new Map(project(data.rows).map(row => [row.id, row]));
@@ -109,6 +120,7 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
         show, key:destinationKey(show), writable:writable(show, home),
         registration:chat ? {addressed:true, threadId:id, streamId:chat.stream_id, generation:chat.generation} : undefined});
     }
+    last.current = {account, labels};
     return labels;
-  }, [members, scope, ready, data, inventory, current, sessions, home, scheme, palette.muted]);
+  }, [members, scope, ready, data, account, inventory, current, sessions, home, scheme, palette.muted]);
 }
