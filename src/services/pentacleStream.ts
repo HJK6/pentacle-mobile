@@ -5847,14 +5847,19 @@ function sendCommand<T>(
   outboxTextWork.set(key, work);
   return work;
 }
-async function sendCommandOnSocket<T>(
+function sendCommandOnSocket<T>(
   payload: Record<string, unknown>,
   requestPrefix: string,
   options: CommandOptions = {},
 ): Promise<T> {
-  // Re-read after all staging and persistence. A prior refresh cannot authorize a later retry.
-  const { registration, optimisticId } = options;
-  if (registration) {
+  // Return the socket promise directly so an acknowledgment retires its
+  // reconnect survivor before a subsequent disconnect can re-arm it.
+  const write = () => writeSocketCommand<T>(payload, requestPrefix, options);
+  return options.registration ? sendRegistered(options.registration) : write();
+
+  async function sendRegistered(registration: ChatRegistration) {
+    // Re-read after staging and persistence, then write without another await.
+    const { optimisticId } = options;
     if (!optimisticId) throw registrationFailure();
     const scope = voiceScopeGeneration, socket = ws;
     try {
@@ -5877,8 +5882,12 @@ async function sendCommandOnSocket<T>(
       }
       throw error;
     }
+    return write();
   }
-  if (!ws || ws.readyState !== WebSocket.OPEN) throw new Error('Pentacle stream is not connected');
+}
+
+function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: string, options: CommandOptions): Promise<T> {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Pentacle stream is not connected'));
   // Every ordinary/queued/reconnect/conflict-rekey send reaches this boundary.
   // A pre-retry check is insufficient: inventory can change during its awaits.
   const boundSend = options.optimisticId ? state.optimisticSends?.[options.optimisticId] : undefined;
