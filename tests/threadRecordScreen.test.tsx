@@ -2442,6 +2442,22 @@ describe('ordinary desk thread reading and sending', () => {
   const reply = (n: number, text: string) => ({
     ...entry(n, text), subject_kind: 'publication', entry_kind: 'publication', author: lead.stream_id,
   });
+  test('a publication with a null request ID keeps its full page and older cursor in shared chat', async () => {
+    const entries = Array.from({ length: 50 }, (_, index) => entry(50 - index, 'Prompt ' + (50 - index)));
+    entries[0] = reply(50, 'Survey screen');
+    const page = asPage(entries);
+    timelineReply = frame => frame.after_key ? asPage([]) : {
+      ...page, entries: [{...entries[0], request_id: null}, ...entries.slice(1)],
+    };
+    await openPlanner();
+    await screen.findByText('Survey screen');
+    expect(rows().map(row => row.text)).toEqual(entries.map(row => row.text));
+    expect(rows()[0].threadSourcePointer).toEqual(entries[0].pointer);
+    readEarlier();
+    await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+    expect(historyFrames().at(-1)?.after_key).toEqual(page.next_key);
+  });
+
   const threadEvent = (n: number, detail: string, opening_words: string) => ({
     ...entry(n, ''), subject_kind: 'thread_event', entry_kind: 'thread_event', subject_stream: '',
     detail, author: 'fixture:desk', opening_words, full_text: false,
