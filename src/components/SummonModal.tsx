@@ -2,11 +2,11 @@ import { useVoiceSurface } from '../services/voicePresentation';
 import VoiceRecordingOverlay from './voice/VoiceRecordingOverlay';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, Text, View } from 'react-native';
-import { Fonts, MACHINE_ORDER, MACHINES, Tokens, type ProviderName } from '@/constants/Colors';
+import { Fonts, MACHINE_ORDER, MACHINES, Tokens } from '@/constants/Colors';
 import { themedStyles } from '@/constants/themes';
 import ArcaneRingFrame from './ArcaneRingFrame';
 import ProviderTag from './ProviderTag';
-import { modelDisplayName } from '../services/modelDisplay';
+import { providerDisplayName, providerModelDisplayName } from '../services/modelDisplay';
 import type { SpawnCatalog, SpawnProvider } from '../services/pentacleStream';
 import { getHostMachineName, getSpawnAccountSettings } from '../config/local';
 import {
@@ -250,8 +250,8 @@ export default function SummonModal({
                   style={[styles.providerRow, provider === candidate && styles.choiceSelected]}
                   onPress={() => setProvider(candidate)}
                 >
-                  <ProviderTag provider={candidate as Extract<ProviderName, 'claude' | 'codex'>} color={Tokens.palette.green} />
-                  <Text style={styles.providerName}>{candidate === 'claude' ? 'Claude' : 'Codex'}</Text>
+                  <ProviderTag provider={candidate} color={Tokens.palette.green} />
+                  <Text style={styles.providerName}>{providerDisplayName(candidate, candidate)}</Text>
                 </Pressable>
               ))}
               </View>
@@ -281,7 +281,7 @@ export default function SummonModal({
                         disabled={pending}
                         onPress={() => chooseModel(model)}
                         style={[styles.choiceChip, selection.model === model && styles.choiceSelected]}
-                      ><Text style={styles.choiceText}>{modelDisplayName(model)}</Text></Pressable>
+                      ><Text style={styles.choiceText}>{providerModelDisplayName(provider, model)}</Text></Pressable>
                     ))}
                   </View>
                   {supportsAccounts(provider) && (offeredForProvider.length > 0 || accountsBlocked) ? (
