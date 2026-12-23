@@ -5394,10 +5394,13 @@ function handleMessageInner(raw: string) {
     }
     if (cursorChanged || stateChanged) emit();
   flushPendingHarnessLiveApplyTiming();
+    // An answered newest window as large as the catch-up is that catch-up: it is not read again.
+    const coversCatchUp = latestPurpose && !pending.streamEventsHadResumeCursor &&
+      (pending.streamEventsLimit ?? 0) >= FOCUSED_STREAM_REFETCH_LIMIT;
     if (
       result.authoritativeAccepted &&
       pending.streamEventsPurpose !== 'freshness-guard' &&
-      pending.streamEventsPurpose !== 'older-page' &&
+      pending.streamEventsPurpose !== 'older-page' && !coversCatchUp &&
       ((pending.streamEvents?.length || 0) > 0 || pending.streamEventsHadResumeCursor)
     ) {
       scheduleStreamEventsTailCatchUp(token.streamId, pending.streamEventsEntrySource);

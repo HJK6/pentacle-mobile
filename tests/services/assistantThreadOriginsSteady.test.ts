@@ -545,6 +545,7 @@ function chunked(request: Frame, events: Frame[]) {
   socket.message({type:'request_stream_events.ok', stream_id:request.stream_id, request_id:request.request_id,
     session_generation:session.session_generation, events:[], complete:true});
 }
+const tailReads = () => reads().filter(r => !String(r.request_id).startsWith('assistant-origins-') && typeof r.before_daemon_seq !== 'number');
 async function serveFocused(rows: Frame[], seconds: number, thread = a) {
   const done = new Set<string>();
   for (let t = 0; t < seconds; t += 5) {
@@ -578,5 +579,23 @@ test('a focused reconnect re-proves every loaded window even when the tail answe
   welcome();
   await serveFocused(history(b), 240, b);
   expect(labels().every(label => JSON.stringify(label) === JSON.stringify(forThread(b)))).toBe(true);
+  release();
+});
+
+test('one newest-window read per reconnect for the focused front desk: the catch-up shares the refetch', async () => {
+  admitted = []; served.clear();
+  const rows = Array.from({length:40}, (_, i) => user(i + 1));
+  const release = stream.registerFocusedPentacleStream(primary);
+  const mount = stream.requestStreamEvents(primary, 25, {purpose:'mount-fetch'});
+  await serveFocused(rows, 20);
+  await mount;
+  // Opening the chat: the small first paint and then the newest window; no third read.
+  expect(tailReads().map(r => r.limit)).toEqual([25, 300]);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await serveFocused(rows, 20);
+  // The new connection's reads only: its focused refetch, and no catch-up of the same window.
+  expect(tailReads().map(r => r.limit)).toEqual([300]);
   release();
 });
