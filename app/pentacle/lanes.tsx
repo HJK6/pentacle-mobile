@@ -10,7 +10,7 @@ import VoiceRecordingOverlay from '../../src/components/voice/VoiceRecordingOver
 import LanesOverlay from '../../src/components/lanes/LanesOverlay';
 import { logFocusedTab } from '../../src/services/mobileTabsTelemetry';
 import { selectAssistantIdentity } from '../../src/services/assistantIdentity';
-import { requestWorkLaneUpdates, requestWorkLaneUpdatesSeen, usePentacleStreamSelectorWhen } from '../../src/services/pentacleStream';
+import { laneUpdatesFor, useAccountScope, useLaneUpdatesConnection, usePentacleStreamSelectorWhen } from '../../src/services/pentacleStream';
 import { selectLaneCardViewModels, selectLaneUpdates } from '../../src/services/workLanes';
 
 export default function LanesRoute() {
@@ -34,11 +34,17 @@ export function LanesOverview({ onClose }: { onClose?(): void }) {
   const lanes = useMemo(() => selectLaneCardViewModels(state, now), [state, now]);
   const updates = useMemo(() => selectLaneUpdates(state), [state]);
   const identity = selectAssistantIdentity(state);
+  const connection = useLaneUpdatesConnection();
+  // Read even while the tab is hidden: another account starts with fresh screens, and answers for the old one land nowhere.
+  const account = useAccountScope();
+  // Bound to that account, so the old screens' last marks and late answers cannot reach the new one.
+  const feed = useMemo(() => laneUpdatesFor(account), [account]);
   return <View style={styles.root}>
     <Starfield />
-    <LanesOverlay active={isFocused} lanes={lanes} inventory={state.workLanes} assistantName={identity.name} connected={state.connected} updates={updates} feedSupported={state.workLaneUpdatesSupported === true}
-      readUpdates={process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' ? require('../../src/harness/workLaneUpdates').readScreenshotLaneUpdates : requestWorkLaneUpdates}
-      markUpdates={process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' ? require('../../src/harness/workLaneUpdates').markScreenshotLaneUpdates : requestWorkLaneUpdatesSeen}
+    <LanesOverlay key={account} active={isFocused} lanes={lanes} inventory={state.workLanes} assistantName={identity.name} connected={state.connected} updates={updates} feedSupported={state.workLaneUpdatesSupported === true}
+      feedConnection={process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' ? undefined : connection}
+      readUpdates={process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' ? require('../../src/harness/workLaneUpdates').readScreenshotLaneUpdates : feed.read}
+      markUpdates={process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' ? require('../../src/harness/workLaneUpdates').markScreenshotLaneUpdates : feed.mark}
       readShow={process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' ? require('../../src/harness/workLaneShows').readScreenshotWorkLaneShow : undefined}
       top={Math.max(insets.top, TOP_INSET)} bottom={onClose ? Math.max(insets.bottom, 18) : 47 + Math.max(insets.bottom, 22)} onChat={() => {}} onClose={onClose} />
     {onClose && <VoiceRecordingOverlay visible={isFocused} priority={1} hostName="lanes" />}

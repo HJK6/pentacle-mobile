@@ -7594,3 +7594,100 @@ test('lane feed negotiates capability and matches typed page and seen replies', 
   await expect(seen).resolves.toMatchObject({ mark: 1, marked: 0 });
   unsubscribe();
 });
+
+// D3: whether the feed was last known to exist (the screen) and whether this connection confirmed it (requests) are kept apart.
+async function laneFeedConfirmed(stream: typeof import('../../src/services/pentacleStream'), socket: MockWebSocket) {
+  socket.open();
+  socket.message({ type: 'snapshot', sessions: [], events: [], capabilities: { work_lane_updates_v1: true } });
+  await flushMicrotasks();
+  expect(stream.getPentacleStreamState().workLaneUpdatesSupported).toBe(true);
+}
+async function expectFeedRefused(stream: typeof import('../../src/services/pentacleStream'), socket: MockWebSocket) {
+  const request = stream.requestWorkLaneUpdates({ type: 'work_lanes.updates' });
+  request.catch(() => undefined);
+  expect(sentFrames(socket, 'work_lanes.updates')).toHaveLength(0);
+  await expect(request).rejects.toThrow('Lane updates unavailable');
+}
+
+test.each([
+  ['a plain close', (socket: MockWebSocket) => { socket.closeFromServer(); }],
+  ['a liveness close', () => { jest.advanceTimersByTime(45_000); }],
+])('the lane feed stays known across %s, and nothing is requested until the next snapshot confirms it', async (_name, close) => {
+  const stream = loadStream();
+  const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
+  await laneFeedConfirmed(stream, socket);
+  const first = stream.laneUpdatesConnection(), account = stream.voiceTransportSnapshot().scopeGeneration;
+  expect(first).toEqual(expect.any(Number));
+  close(socket);
+  expect(socket.readyState).toBe(MockWebSocket.CLOSED);
+  expect(stream.getPentacleStreamState().workLaneUpdatesSupported).toBe(true);
+  expect(stream.laneUpdatesConnection()).toBeNull();
+  await expectFeedRefused(stream, socket);
+  jest.advanceTimersByTime(5_000);
+  const next = MockWebSocket.instances.at(-1) as MockWebSocket;
+  expect(next).not.toBe(socket);
+  next.open();
+  // Connected again, but this connection has not said whether it still has the feed.
+  expect(stream.getPentacleStreamState().connected).toBe(true);
+  await expectFeedRefused(stream, next);
+  next.message({ type: 'snapshot', sessions: [], events: [], capabilities: { work_lane_updates_v1: true } });
+  // A new connection has a generation of its own; the account it belongs to has not changed.
+  expect(stream.laneUpdatesConnection()).toEqual(expect.any(Number));
+  expect(stream.laneUpdatesConnection()).not.toBe(first);
+  expect(stream.voiceTransportSnapshot().scopeGeneration).toBe(account);
+  void stream.requestWorkLaneUpdates({ type: 'work_lanes.updates' }).catch(() => undefined);
+  expect(sentFrames(next, 'work_lanes.updates')).toHaveLength(1);
+  unsubscribe();
+});
+
+test('a new snapshot without the feed withdraws it', async () => {
+  const stream = loadStream();
+  const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
+  await laneFeedConfirmed(stream, socket);
+  socket.closeFromServer();
+  jest.advanceTimersByTime(5_000);
+  const next = MockWebSocket.instances.at(-1) as MockWebSocket;
+  next.open();
+  next.message({ type: 'snapshot', sessions: [], events: [], capabilities: {} });
+  expect(stream.getPentacleStreamState().workLaneUpdatesSupported).toBe(false);
+  await expectFeedRefused(stream, next);
+  unsubscribe();
+});
+
+test('lane feed requests stay the same across a reconnect and send nothing once the account has changed', async () => {
+  const stream = loadStream();
+  const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
+  await laneFeedConfirmed(stream, socket);
+  const account = stream.voiceTransportSnapshot().scopeGeneration;
+  const feed = stream.laneUpdatesFor(account);
+  socket.closeFromServer();
+  jest.advanceTimersByTime(5_000);
+  await laneFeedConfirmed(stream, MockWebSocket.instances.at(-1) as MockWebSocket);
+  expect(stream.laneUpdatesFor(account)).toBe(feed);
+  // Another endpoint is another account, and this harness connects to it without an operator handshake.
+  stream.setPentacleWsUrl('ws://other.example/ws');
+  jest.advanceTimersByTime(5_000);
+  const next = MockWebSocket.instances.at(-1) as MockWebSocket;
+  await laneFeedConfirmed(stream, next);
+  const refused = feed.mark({ type: 'work_lanes.updates.seen', update_ids: ['a-1'] });
+  refused.catch(() => undefined);
+  expect(sentFrames(next, 'work_lanes.updates.seen')).toHaveLength(0);
+  await expect(refused).rejects.toThrow('another account');
+  // The new account's own pair does send.
+  void stream.laneUpdatesFor(account + 1).mark({ type: 'work_lanes.updates.seen', update_ids: ['b-1'] }).catch(() => undefined);
+  expect(sentFrames(next, 'work_lanes.updates.seen')).toHaveLength(1);
+  unsubscribe();
+});
+
+test('an account change forgets the lane feed until the new account confirms it', async () => {
+  const stream = loadStream();
+  const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
+  await laneFeedConfirmed(stream, socket);
+  const account = stream.voiceTransportSnapshot().scopeGeneration;
+  stream.setPentacleAuthToken(OPERATOR_V2_ENVELOPE);
+  expect(stream.voiceTransportSnapshot().scopeGeneration).toBe(account + 1);
+  expect(stream.getPentacleStreamState().workLaneUpdatesSupported).toBe(false);
+  expect(stream.laneUpdatesConnection()).toBeNull();
+  await expectFeedRefused(stream, MockWebSocket.instances.at(-1) as MockWebSocket);
+  unsubscribe();
+});

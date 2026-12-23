@@ -10,7 +10,8 @@ import {
 } from "pentacle-chat-core";
 import LanesRoute from "../../../app/pentacle/lanes";
 import { resetChatOpenNavigationIntents } from "../../../src/services/chatOpenNavigationIntent";
-import { requestWorkLaneShow } from "../../../src/services/pentacleStream";
+import { requestWorkLaneShow, requestWorkLaneUpdates, requestWorkLaneUpdatesSeen } from "../../../src/services/pentacleStream";
+import { laneFeedDaemon, laneUpdatesFixture } from "../../../src/harness/laneUpdatesFixture";
 
 const fixture = JSON.parse(
   readFileSync(
@@ -22,6 +23,21 @@ const fixture = JSON.parse(
   ),
 );
 let mockState: PentacleStreamState;
+// What a hidden tab still shows: the stream selector stops following while it is blurred.
+let mockShown: PentacleStreamState;
+let mockFocused = true;
+// The connection and account hooks follow their own store, as the real ones do, whether or not the tab is focused.
+const mockFeedStore = { connection: 1 as number | null, account: 1, listeners: new Set<() => void>() };
+function mockUseFeedStore<T>(get: () => T): T {
+  return require('react').useSyncExternalStore((listener: () => void) => {
+    mockFeedStore.listeners.add(listener);
+    return () => mockFeedStore.listeners.delete(listener);
+  }, get);
+}
+const setFeedStore = (next: Partial<Pick<typeof mockFeedStore, 'connection' | 'account'>>) => {
+  Object.assign(mockFeedStore, next);
+  mockFeedStore.listeners.forEach(listener => listener());
+};
 
 jest.mock("expo-router", () =>
   require("../../helpers/mocks/expoRouter").makeMock(),
@@ -29,22 +45,31 @@ jest.mock("expo-router", () =>
 jest.mock("expo-constants", () =>
   require("../../helpers/stubs/expoConstants.cjs"),
 );
-jest.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
+jest.mock("@react-navigation/native", () => ({ useIsFocused: () => mockFocused }));
 jest.mock("../../../src/components/questions/QuestionDeckCard", () => () => null);
 jest.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
-jest.mock("../../../src/services/pentacleStream", () => ({
-  usePentacleStreamSelectorWhen: jest.fn((_enabled, selector) =>
-    selector(mockState),
-  ),
-  LANE_HISTORY_PAGE_LIMIT: 60,
-  requestLaneHistory: jest.fn(),
-  requestWorkLaneShow: jest.fn(),
-  requestWorkLaneUpdates: jest.fn(async () => ({ type: 'work_lanes.updates.ok', rows: [], head: 0, next: null, new_total: 0 })),
-  requestWorkLaneUpdatesSeen: jest.fn(async () => ({ type: 'work_lanes.updates.seen.ok', mark: 1, marked: 0 })),
-  selectOptimisticQuestionAnswerIdentities: () => [],
-}));
+jest.mock("../../../src/services/pentacleStream", () => {
+  const stream = {
+    usePentacleStreamSelectorWhen: jest.fn((enabled, selector) =>
+      selector(enabled ? (mockShown = mockState) : mockShown),
+    ),
+    LANE_HISTORY_PAGE_LIMIT: 60,
+    requestLaneHistory: jest.fn(),
+    requestWorkLaneShow: jest.fn(),
+    useLaneUpdatesConnection: () => mockUseFeedStore(() => mockFeedStore.connection),
+    useAccountScope: () => mockUseFeedStore(() => mockFeedStore.account),
+    requestWorkLaneUpdates: jest.fn(async () => ({ type: 'work_lanes.updates.ok', rows: [], head: 0, next: null, new_total: 0 })),
+    requestWorkLaneUpdatesSeen: jest.fn(async () => ({ type: 'work_lanes.updates.seen.ok', mark: 1, marked: 0 })),
+    selectOptimisticQuestionAnswerIdentities: () => [],
+  };
+  // The real account binding, over the request stand-ins and the account of the store above.
+  const { accountLaneFeed } = jest.requireActual('../../../src/components/lanes/useLaneUpdates');
+  return { ...stream, laneUpdatesFor: (account: number) => accountLaneFeed(account, () => mockFeedStore.account,
+    (request: unknown) => (stream.requestWorkLaneUpdates as jest.Mock)(request),
+    (request: unknown) => (stream.requestWorkLaneUpdatesSeen as jest.Mock)(request)) };
+});
 
 const router = () => require("expo-router").useRouter();
 
@@ -57,6 +82,9 @@ beforeEach(() => {
     { ...initialPentacleStreamState, connected: true, hasHydrated: true },
     fixture.inventory_frame,
   );
+  mockShown = mockState;
+  mockFocused = true;
+  Object.assign(mockFeedStore, { connection: 1, account: 1 });
   (requestWorkLaneShow as jest.Mock).mockImplementation(async (lane_id: string) => ({ lane_id, projection: null, members: [], updates: [], spec_changes: [], events: [] }));
 });
 afterEach(() => jest.restoreAllMocks());
@@ -231,4 +259,100 @@ test('Atlas keeps the overview, microphone and detail Back without a close butto
   fireEvent.press(screen.getByLabelText('Back'));
   expect(screen.getByText('Atlas')).toBeTruthy();
   expect(router().back).not.toHaveBeenCalled();
+});
+
+/* ---------- another account, a reconnect ---------- */
+const settleFeed = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
+const feedRows = (prefix: string, newest: number, seen: number | null) => { const f = laneUpdatesFixture(Date.now());
+  return Array.from({ length: 40 }, (_, i) => ({ ...f.rows[i % f.rows.length]!, seq: newest - i, update_id: `${prefix}-${newest - i}`, seen_mark: seen })); };
+const feedDaemon = (prefix: string, newest: number, seen: number | null) => laneFeedDaemon(feedRows(prefix, newest, seen), laneUpdatesFixture(Date.now()).inventory);
+const feedState = (daemon: ReturnType<typeof laneFeedDaemon>) => applyWorkLanesInventory(
+  { ...initialPentacleStreamState, connected: true, hasHydrated: true, workLaneUpdatesSupported: true }, daemon.inventory());
+const seenIds = () => (requestWorkLaneUpdatesSeen as jest.Mock).mock.calls.flatMap(([request]) => request.update_ids ?? []);
+
+test('another account starts Atlas afresh, even when it changed while the tab was hidden and unconfirmed', async () => {
+  const settle = settleFeed;
+  // A's rows are unseen and its visit gets mark 2. B's rows carry mark 2 too, from B's own past, so a mark left
+  // over from A would show them as new.
+  const a = feedDaemon('a', 1040, null), b = feedDaemon('b', 40, 2);
+  let daemon = a;
+  (requestWorkLaneUpdates as jest.Mock).mockImplementation(request => daemon.read(request));
+  (requestWorkLaneUpdatesSeen as jest.Mock).mockImplementation(request => daemon === a ? a.mark(request) : new Promise(() => {}));
+  const stateOf = feedState;
+  const scrollToEnd = () => fireEvent.scroll(screen.getByTestId('updates-scroll'), { nativeEvent: { contentOffset: { y: 2000 }, contentSize: { height: 2400, width: 393 }, layoutMeasurement: { height: 800, width: 393 } } });
+  mockState = stateOf(a);
+  const view = render(<LanesRoute />);
+  await settle();
+  fireEvent.press(screen.getByTestId('updates-tile-all')); await settle();
+  expect(screen.getAllByTestId(/^update-row-a-/)).toHaveLength(30);
+  expect(screen.queryAllByTestId(/^update-new-/).length).toBeGreaterThan(0);
+
+  mockFocused = false; view.rerender(<LanesRoute />); await settle();
+  const since = (requestWorkLaneUpdates as jest.Mock).mock.calls.length;
+  daemon = b; mockState = stateOf(b);
+  await act(async () => { setFeedStore({ connection: null, account: 2 }); });
+  await act(async () => { setFeedStore({ connection: 2 }); });
+  await settle();
+  mockFocused = true; view.rerender(<LanesRoute />); await settle();
+
+  expect(screen.queryAllByTestId(/^update-row-a-/)).toHaveLength(0);
+  fireEvent.press(screen.getByTestId('updates-tile-all')); await settle();
+  scrollToEnd(); await settle();
+  expect(screen.queryAllByTestId(/^update-row-a-/)).toHaveLength(0);
+  expect(screen.getAllByTestId(/^update-row-b-/)).toHaveLength(40);
+  expect(screen.queryAllByTestId(/^update-new-/)).toHaveLength(0);
+  // B's second page follows B's own cursor.
+  const before = (requestWorkLaneUpdates as jest.Mock).mock.calls.slice(since).flatMap(([request]) => request.before === undefined ? [] : [request.before]);
+  expect(before).toEqual([11]);
+});
+
+test('the old account\'s home sends none of its ids when the new account confirms before the next render', async () => {
+  const a = feedDaemon('a', 1040, null), b = feedDaemon('b', 40, 2);
+  (requestWorkLaneUpdates as jest.Mock).mockImplementation(request => a.read(request));
+  (requestWorkLaneUpdatesSeen as jest.Mock).mockImplementation(request => a.mark(request));
+  mockState = feedState(a);
+  render(<LanesRoute />);
+  await settleFeed();
+  // The Updates tile shows A's newest line, still unseen; leaving the home screen would mark it.
+  expect(screen.getByTestId('updates-tile-all')).toBeTruthy();
+  expect(a.rows()[0]!.seen_mark).toBeNull();
+  await act(async () => { mockState = feedState(b); setFeedStore({ account: 2, connection: 2 }); });
+  await settleFeed();
+  expect(seenIds().filter(id => id.startsWith('a-'))).toEqual([]);
+  expect(requestWorkLaneUpdatesSeen).not.toHaveBeenCalled();
+});
+
+test('a page of the old account that arrives after the change sends no seen request', async () => {
+  const a = feedDaemon('a', 1040, null), b = feedDaemon('b', 40, 2);
+  let answer!: () => void;
+  (requestWorkLaneUpdates as jest.Mock).mockImplementation(request => new Promise(resolve => { answer = () => resolve(a.read(request)); }));
+  (requestWorkLaneUpdatesSeen as jest.Mock).mockImplementation(request => a.mark(request));
+  mockState = feedState(a);
+  render(<LanesRoute />);
+  await settleFeed();
+  fireEvent.press(screen.getByTestId('updates-tile-all')); await settleFeed();
+  await act(async () => { mockState = feedState(b); setFeedStore({ account: 2, connection: 2 }); });
+  await act(async () => { answer(); });
+  await settleFeed();
+  expect(requestWorkLaneUpdatesSeen).not.toHaveBeenCalled();
+  expect(screen.queryAllByTestId(/^update-row-a-/)).toHaveLength(0);
+});
+
+test('a reconnect of the same account keeps the open list without reading or marking again', async () => {
+  const a = feedDaemon('a', 1040, null);
+  (requestWorkLaneUpdates as jest.Mock).mockImplementation(request => a.read(request));
+  (requestWorkLaneUpdatesSeen as jest.Mock).mockImplementation(request => a.mark(request));
+  mockState = feedState(a);
+  render(<LanesRoute />);
+  await settleFeed();
+  fireEvent.press(screen.getByTestId('updates-tile-all')); await settleFeed();
+  const rows = screen.getAllByTestId(/^update-row-a-/).map(row => row.props.testID);
+  const reads = (requestWorkLaneUpdates as jest.Mock).mock.calls.length, marks = (requestWorkLaneUpdatesSeen as jest.Mock).mock.calls.length;
+  expect(rows).toHaveLength(30);
+  await act(async () => { setFeedStore({ connection: null }); });
+  await act(async () => { setFeedStore({ connection: 3 }); });
+  await settleFeed();
+  expect(screen.getAllByTestId(/^update-row-a-/).map(row => row.props.testID)).toEqual(rows);
+  expect((requestWorkLaneUpdates as jest.Mock).mock.calls.length).toBe(reads);
+  expect((requestWorkLaneUpdatesSeen as jest.Mock).mock.calls.length).toBe(marks);
 });

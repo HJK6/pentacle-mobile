@@ -452,9 +452,9 @@ function UpdatesScreen({ laneId, lane, feed, laneOpen, onOpen, onBack, onClose, 
     onLane={(row, e) => onOpen({ kind: 'lane', laneId: row.lane_id }, e)} />;
 }
 
-export default function ReadableLanes({ lanes, inventory, assistantName, connected, top, bottom, onClose, readShow, active = true, feedSupported = false, readUpdates, markUpdates }: {
+export default function ReadableLanes({ lanes, inventory, assistantName, connected, top, bottom, onClose, readShow, active = true, feedSupported = false, feedConnection, readUpdates, markUpdates }: {
   lanes: LaneCardViewModel[]; inventory?: WorkLanesInventory | null; assistantName: string; connected: boolean; top: number; bottom: number; onClose?(): void; readShow?: ReadWorkLaneShow; active?: boolean;
-  feedSupported?: boolean; readUpdates?: ReadLaneUpdates; markUpdates?: MarkLaneUpdates;
+  feedSupported?: boolean; feedConnection?: number | null; readUpdates?: ReadLaneUpdates; markUpdates?: MarkLaneUpdates;
 }) {
   const reduceMotion = useReduceMotion();
   const stack = useScreenStack<Entry>({ kind: 'home' }, reduceMotion);
@@ -463,7 +463,8 @@ export default function ReadableLanes({ lanes, inventory, assistantName, connect
   const goalId = entries.reduce<string | null | undefined>((id, e) => e.kind === 'goal' || e.kind === 'item' ? e.goalId : id, undefined);
   const selected = lanes.find(m => m.lane.lane_id === laneId);
   // Until the daemon advertises the feed nothing is read or marked, and no tile, list or dot exists.
-  const feed = useMemo<LaneFeed | null>(() => feedSupported && readUpdates && markUpdates ? { read: readUpdates, mark: markUpdates } : null, [feedSupported, readUpdates, markUpdates]);
+  const feed = useMemo<LaneFeed | null>(() => feedSupported && readUpdates && markUpdates
+    ? { read: readUpdates, mark: markUpdates, connection: feedConnection } : null, [feedSupported, feedConnection, readUpdates, markUpdates]);
   const show = useWorkLaneShow(laneId ?? '', connected, !!laneId, readShow, selected?.lane.detail_revision);
   const goalShow = useWorkLaneShow(laneId ?? '', connected, !!laneId && typeof goalId === 'string', readShow, selected?.lane.detail_revision, typeof goalId === 'string' ? goalId : undefined);
   const laneData = show.data?.lane_id === laneId ? show.data : null;

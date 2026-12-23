@@ -19,6 +19,7 @@ export default function LanesOverlay(props: {
   listVariant?: 'current' | 'bars' | 'compact';
   active?: boolean;
   feedSupported?: boolean;
+  feedConnection?: number | null;
   readUpdates?: ReadLaneUpdates;
   markUpdates?: MarkLaneUpdates;
 }) {
