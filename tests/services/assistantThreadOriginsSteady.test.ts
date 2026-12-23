@@ -537,3 +537,46 @@ test('a sparse Status walk that reaches the limit pauses; after a reconnect the 
   await jest.advanceTimersByTimeAsync(1000);
   await chatPullsOlder();
 });
+
+// The focused path: answers come in chunks of eight, as the service sends them.
+function chunked(request: Frame, events: Frame[]) {
+  for (let i = events.length; i > 0; i -= 8) socket.message({type:'request_stream_events.chunk', stream_id:request.stream_id,
+    request_id:request.request_id, session_generation:session.session_generation, events:events.slice(Math.max(0, i - 8), i)});
+  socket.message({type:'request_stream_events.ok', stream_id:request.stream_id, request_id:request.request_id,
+    session_generation:session.session_generation, events:[], complete:true});
+}
+async function serveFocused(rows: Frame[], seconds: number, thread = a) {
+  const done = new Set<string>();
+  for (let t = 0; t < seconds; t += 5) {
+    for (const read of reads()) {
+      if (done.has(read.request_id)) continue;
+      done.add(read.request_id);
+      if (String(read.request_id).startsWith('assistant-origins-')) reply(read, windowRows(read, rows.map(r => r.daemon_seq), thread));
+      else chunked(read, rows.filter(r => typeof read.before_daemon_seq !== 'number' || r.daemon_seq < read.before_daemon_seq).slice(-(read.limit ?? 300)));
+    }
+    await wait(5);
+  }
+}
+
+test('a focused reconnect re-proves every loaded window even when the tail answer lands with the inventory', async () => {
+  admitted = []; served.clear();
+  const history = (thread: string) => Array.from({length:600}, (_, i) => user((i + 1) * 3, thread));
+  const release = stream.registerFocusedPentacleStream(primary);
+  const mount = stream.requestStreamEvents(primary, 25, {purpose:'mount-fetch'});
+  await serveFocused(history(a), 10);
+  await mount;
+  for (let n = 0; n < 2; n++) {
+    const older = stream.requestStreamEvents(primary, 300, {purpose:'older-page'});
+    await serveFocused(history(a), 5);
+    await older;
+  }
+  expect(labels().length).toBeGreaterThan(500);
+  expect(labels().every(label => JSON.stringify(label) === JSON.stringify(forThread(a)))).toBe(true);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  // The tail read of the new connection is answered at once, in the same turn as its inventory.
+  welcome();
+  await serveFocused(history(b), 240, b);
+  expect(labels().every(label => JSON.stringify(label) === JSON.stringify(forThread(b)))).toBe(true);
+  release();
+});

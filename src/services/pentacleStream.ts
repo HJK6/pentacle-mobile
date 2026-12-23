@@ -5405,7 +5405,10 @@ function handleMessageInner(raw: string) {
     settlePendingRequest(message.request_id);
     pending.resolve(accumulated.map(withoutThreadOrigin));
     if (result.authoritativeAccepted && pending.awaitingAssistantInventory &&
-        token.streamId === assistantInventory?.stream_id) refreshAssistantOrigins();
+        token.streamId === assistantInventory?.stream_id && acceptedEvents.length) {
+      const seqs = acceptedEvents.map(e => e.daemon_seq);
+      refreshAssistantOrigins({ first:Math.min(...seqs), before:Math.max(...seqs) + 1 });
+    }
     return;
   }
 
@@ -6404,20 +6407,31 @@ function withAssistantInventory(next: PentacleStreamState) {
   if (held && session && !prior && held.streamId === session.stream_id && held.generation === session.session_generation &&
       held.protectedHome === session.capabilities?.protected_home_v1) {
     // The same identity on the new connection keeps what was proven for it and
-    // re-proves only the newest window, once.
+    // re-proves every loaded window.
     heldOriginIdentity = undefined;
     assistantInventory = session;
-    const epoch = originEpoch;
-    void Promise.resolve().then(() => { if (epoch === originEpoch) refreshAssistantOrigins('all'); });
+    sweepAssistantOriginsSoon(session);
     return next;
   }
   next = retireAssistantOrigins(next);
   assistantInventory = session;
-  if (session && peekEventsForStream(next, session.stream_id).length) {
-    const epoch = originEpoch;
-    void Promise.resolve().then(() => { if (epoch === originEpoch) refreshAssistantOrigins('all'); });
-  }
+  if (session && peekEventsForStream(next, session.stream_id).length) sweepAssistantOriginsSoon(session);
   return next;
+}
+
+// Every loaded window, after the state that carries this inventory is published. The close or retirement
+// before it already fenced older proof, so a colour read sent since is for this inventory: it is neither
+// fenced nor sent twice. Another trigger in the same turn does not cancel the sweep; another identity,
+// a close or a retirement does.
+function sweepAssistantOriginsSoon(session: PentacleSessionSummary) {
+  const identity = assistantHomeIdentityEpoch;
+  void Promise.resolve().then(() => {
+    if (assistantInventory !== session || identity !== assistantHomeIdentityEpoch || !voiceTransportSnapshot().ready) return;
+    const running = originInFlight;
+    queueOriginWindows(originWindows(session.stream_id)
+      .filter(w => !(running && w.first === running.first && w.before === running.before)));
+    if (![...pendingRequests.values()].some(p => p.requestPrefix === ORIGIN_REFRESH)) readNextOriginWindow();
+  });
 }
 
 function applyAssistantOrigins(next: PentacleStreamState, read: OriginRead | undefined, events: PentacleEvent[]) {
