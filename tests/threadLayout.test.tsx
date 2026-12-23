@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native';
 import ThreadsScreen from '../app/(tabs)/threads';
 
 const mockData = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
+const mockEmptyStatus = require('./fixtures/thread-status/status-empty.json');
 const mockSocket = { ready: true, socketGeneration: 1, scopeGeneration: 1 };
 const mockRead = jest.fn();
 let mockTop = 59;
@@ -14,7 +15,15 @@ jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {},
   usePentacleStreamSelectorWhen: () => null, useThreadLaneInventoryCurrent: () => false,
-  readThreadLedger: (...args: unknown[]) => mockRead(...args),
+  // The detail tabs have independent optional reads. Do not consume the
+  // ordered conversation RPC fixtures or count those reads as history paging.
+  readThreadLedger: (request: Record<string, unknown>, requestId: string) => {
+    if (request.type === 'thread_ledger.thread.status') return Promise.resolve({ ...mockEmptyStatus,
+      thread_id: request.thread_id, request_id: requestId });
+    if (request.include_milestones === true) return Promise.resolve({ ...mockData.timeline,
+      thread_id: request.thread, request_id: requestId, entries: [], next_key: null });
+    return mockRead(request, requestId);
+  },
   readLatestThreadTimeline: async (id: string, requestId: string) => ({ page: await mockRead({ type: 'thread_ledger.timeline', thread: id, full: true }, requestId), coveredConfirmed: new Set<string>() }), createThreadSendBinding: async () => ({ isCurrent: () => false }),
 }));
 jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
