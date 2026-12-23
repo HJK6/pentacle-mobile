@@ -20,6 +20,7 @@ const mockKeyboardAddListener = jest.fn(() => ({ remove: jest.fn() }));
 const mockInputFocus = jest.fn();
 const mockInputBlur = jest.fn();
 let mockPlatformOS = 'ios';
+let mockIsPad = false;
 const mockActions = {
   sendMessage: jest.fn(),
   sendTurn: jest.fn(),
@@ -53,8 +54,8 @@ jest.mock('react-native', () => {
         };
       }
       if (prop === 'TextInput') return MockTextInput;
-      if (prop === 'Platform' && mockPlatformOS !== target.Platform.OS) {
-        return { ...target.Platform, OS: mockPlatformOS, select: (options: any) => options[mockPlatformOS] ?? options.default };
+      if (prop === 'Platform' && (mockPlatformOS !== target.Platform.OS || mockIsPad)) {
+        return { ...target.Platform, OS: mockPlatformOS, isPad: mockIsPad, select: (options: any) => options[mockPlatformOS] ?? options.default };
       }
       return target[prop as keyof typeof target];
     },
@@ -106,6 +107,7 @@ jest.mock('../src/services/userPreferences', () => ({
 // press exercises the wiring without touching the native ImagePicker.
 jest.mock('../src/services/imageCapture', () => ({
   pickImagesFromLibrary: jest.fn().mockResolvedValue([]),
+  filesPickerOffered: jest.requireActual('../src/services/imageCapture').filesPickerOffered,
   pickImageFromFiles: jest.fn().mockResolvedValue(null),
   captureImageFromCamera: jest.fn().mockResolvedValue(null),
   compressForUpload: jest.fn(),
@@ -434,6 +436,22 @@ test('a press on Files opens the picker and neither sends nor records', async ()
   start.mockRestore();
 });
 
+test('an iPad keeps the two buttons and the open height it has today', () => {
+  mockIsPad = true;
+  try {
+    render(<SessionScreen />);
+    act(() => {
+      fireEvent.press(screen.getByTestId('composer-plus-button'));
+    });
+    expect(screen.getByTestId('composer-camera-button')).toBeTruthy();
+    expect(screen.getByTestId('composer-photo-button')).toBeTruthy();
+    expect(screen.queryByTestId('composer-file-button')).toBeNull();
+    expect(composerBarStyle().minHeight).toBe(108);
+  } finally {
+    mockIsPad = false;
+  }
+});
+
 test('on a non-iOS platform the Files button is absent', () => {
   mockPlatformOS = 'android';
   try {
@@ -444,6 +462,7 @@ test('on a non-iOS platform the Files button is absent', () => {
     expect(screen.getByTestId('composer-camera-button')).toBeTruthy();
     expect(screen.getByTestId('composer-photo-button')).toBeTruthy();
     expect(screen.queryByTestId('composer-file-button')).toBeNull();
+    expect(composerBarStyle().minHeight).toBe(108);
   } finally {
     mockPlatformOS = 'ios';
   }

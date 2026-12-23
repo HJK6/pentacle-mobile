@@ -119,6 +119,7 @@ import {
 import {
   pickImagesFromLibrary,
   pickImageFromFiles,
+  filesPickerOffered,
   captureImageFromCamera,
   compressForUpload,
   ImageFileRefusedError,
@@ -5723,7 +5724,11 @@ export function ComposerBar({
       for (const asset of picked) {
         if (!asset) continue;
         try { photos.push(await compressForUpload(asset)); }
-        catch (error) { onError(error instanceof MediaTooLargeError ? 'That photo is too large to send.' : 'Could not process that photo.'); }
+        catch (error) {
+          // A Files source that measured but will not decode is not an image.
+          onError(error instanceof MediaTooLargeError ? 'That photo is too large to send.'
+            : source === 'files' ? 'Only images can be attached.' : 'Could not process that photo.');
+        }
       }
       if (photos.length && scope === stagingGeneration() && (!record || epoch === mediaEpoch.current))
         setStagedAttachments(prev => [...prev, ...photos].slice(0, MAX_CHAT_ATTACHMENTS));
@@ -5740,6 +5745,7 @@ export function ComposerBar({
 
   const collapseMore = useCallback(() => setMoreExpanded(false), []);
   const toggleMore = useCallback(() => setMoreExpanded(open => !open), []);
+  const filesOffered = filesPickerOffered();
   const hasPhotos = !!(savedCount || stagedAttachments.length);
   const requiresMedia = hasPhotos || !!mediaDraft?.saved?.voice;
   const mediaBusy = picking || uploading || voiceBusy;
@@ -5849,7 +5855,7 @@ export function ComposerBar({
           testID="composer-capsule-hairline"
           style={[StyleSheet.absoluteFill, styles.composerCapsuleHairline, { borderColor: `${chrome.accent}0f` }]}
         />
-        <View style={[styles.composerBar, moreExpanded ? styles.composerBarExpanded : null]}>
+        <View style={[styles.composerBar, moreExpanded ? filesOffered ? styles.composerBarExpandedFiles : styles.composerBarExpanded : null]}>
         {moreExpanded ? (
           // Tap-away: catches presses on the bar background (the gaps not
           // covered by the input or the on-top action buttons) and collapses
@@ -5963,7 +5969,7 @@ export function ComposerBar({
             </Svg>
           </Pressable>
         ) : null}
-        {moreExpanded && Platform.OS === 'ios' ? (
+        {moreExpanded && filesOffered ? (
           <Pressable
             testID="composer-file-button"
             accessibilityLabel="Choose file"
@@ -8265,10 +8271,13 @@ const styles = themedStyles(() => ({
     paddingTop: 9,
     paddingBottom: 36,
   },
-  // iOS adds the Files row under photo; the extra height keeps its touch area
-  // clear of the mic and Send at the bottom right.
   composerBarExpanded: {
-    minHeight: Platform.OS === 'ios' ? 152 : 108,
+    minHeight: 108,
+  },
+  // iPhone adds the Files row under photo; the extra height keeps its touch
+  // area clear of the mic and Send at the bottom right.
+  composerBarExpandedFiles: {
+    minHeight: 152,
   },
   composerBarRecording: {
     flexDirection: 'row',

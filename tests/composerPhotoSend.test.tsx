@@ -110,6 +110,7 @@ jest.mock('../src/services/userPreferences', () => ({ useUserPreference: jest.fn
 // (HEIC→JPEG) — we assert it is invoked before staging.
 jest.mock('../src/services/imageCapture', () => ({
   pickImagesFromLibrary: jest.fn(),
+  filesPickerOffered: jest.requireActual('../src/services/imageCapture').filesPickerOffered,
   pickImageFromFiles: jest.fn(),
   captureImageFromCamera: jest.fn(),
   compressForUpload: jest.fn(),
@@ -720,23 +721,23 @@ test('the 5-photo cap still applies to a chat after leaving and coming back', as
 });
 
 // Files app source: the staged item is the same kind of item as a library photo,
-// so everything after the pick is the photo path.
+// so everything after the pick is the photo path. Compression writes a new JPEG
+// and releasing the pick deletes the picker's copy, so everything after the pick
+// must use the JPEG.
 const { Alert } = require('react-native');
 const core = require('pentacle-chat-core');
+const PICKER = 'file:///tmp/org.example-Inbox/';
+const COMPRESSED = 'file:///cache/ImageManipulator/';
+const deletedPickerCopies = new Set<string>();
 
 function filesAsset(i: number) {
+  const uri = `${PICKER}scan-${i}.png`;
   return {
-    asset: {
-      uri: `file:///tmp/org.example-Inbox/scan-${i}.png`,
-      fileName: `scan-${i}.jpg`,
-      mimeType: 'image/jpeg',
-      width: 4000 + i,
-      height: 3000 + i,
-      bytes: 0,
-    } as ProcessedAsset,
-    release: jest.fn().mockResolvedValue(undefined),
+    asset: { uri, fileName: `scan-${i}.jpg`, mimeType: 'image/jpeg', width: 4000 + i, height: 3000 + i, bytes: 0 } as ProcessedAsset,
+    release: jest.fn(async () => { deletedPickerCopies.add(uri); }),
   };
 }
+const jpegFor = (i: number) => `${COMPRESSED}scan-${i}.jpg`;
 
 async function stageViaFiles() {
   act(() => {
@@ -750,11 +751,27 @@ async function stageViaFiles() {
 describe('Files app attachments', () => {
   let alertSpy: jest.SpyInstance;
   beforeEach(() => {
+    deletedPickerCopies.clear();
     alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    imageCapture.compressForUpload.mockImplementation(async (a: ProcessedAsset) => {
+      if (deletedPickerCopies.has(a.uri)) throw new Error('source deleted before compression');
+      const files = a.uri.startsWith(PICKER);
+      return {
+        uri: files ? a.uri.replace(PICKER, COMPRESSED).replace(/\.[^.]+$/, '.jpg') : a.uri,
+        fileName: a.fileName.replace(/\.[^.]+$/, '.jpg'),
+        mimeType: 'image/jpeg',
+        width: files ? 2000 : a.width,
+        height: files ? 1500 : a.height,
+        bytes: 1000 + (a.width ?? 0),
+      };
+    });
   });
   afterEach(() => alertSpy.mockRestore());
 
-  test('a Files pick stages a thumbnail, compresses it once, releases the copy, and X removes it', async () => {
+  const expectNoPickerUri = (assets: ProcessedAsset[]) =>
+    expect(assets.filter((a) => a.uri.startsWith(PICKER) || deletedPickerCopies.has(a.uri))).toEqual([]);
+
+  test('a Files pick stages the compressed JPEG, compresses once, releases the copy once, and X removes it', async () => {
     const file = filesAsset(0);
     imageCapture.pickImageFromFiles.mockResolvedValueOnce(file);
     render(<SessionScreen />);
@@ -764,8 +781,9 @@ describe('Files app attachments', () => {
     expect(imageCapture.compressForUpload).toHaveBeenCalledTimes(1);
     expect(imageCapture.compressForUpload).toHaveBeenCalledWith(file.asset);
     expect(file.release).toHaveBeenCalledTimes(1);
+    expect(deletedPickerCopies.has(file.asset.uri)).toBe(true);
     expect(screen.queryByTestId('composer-file-button')).toBeNull();
-    expect(screen.getByTestId('composer-attachment-thumb-0').props.source).toEqual({ uri: file.asset.uri });
+    expect(screen.getByTestId('composer-attachment-thumb-0').props.source).toEqual({ uri: jpegFor(0) });
     expect(screen.queryByTestId('composer-attachment-thumb-1')).toBeNull();
 
     act(() => {
@@ -780,7 +798,7 @@ describe('Files app attachments', () => {
     render(<SessionScreen />);
     await stagePhotosViaLibrary();
     await stageViaFiles();
-    expect(screen.getByTestId('composer-attachment-thumb-4').props.source).toEqual({ uri: filesAsset(4).asset.uri });
+    expect(screen.getByTestId('composer-attachment-thumb-4').props.source).toEqual({ uri: jpegFor(4) });
 
     imageCapture.pickImageFromFiles.mockClear();
     await stageViaFiles();
@@ -812,7 +830,23 @@ describe('Files app attachments', () => {
     expect(screen.queryByTestId('composer-attachment-strip')).toBeNull();
   });
 
-  test('a Files image the compressor cannot shrink uses the photo message and is still released', async () => {
+  test('a damaged image that measured but will not decode is refused, released once, and never staged or sent', async () => {
+    const file = filesAsset(0);
+    imageCapture.pickImageFromFiles.mockResolvedValueOnce(file);
+    imageCapture.compressForUpload.mockRejectedValueOnce(new Error('Could not decode image'));
+    render(<SessionScreen />);
+    await stageViaFiles();
+    expect(file.asset.width).toBeGreaterThan(0);
+    expect(alertSpy).toHaveBeenCalledTimes(1);
+    expect(alertSpy).toHaveBeenCalledWith('Pentacle', 'Only images can be attached.');
+    expect(file.release).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('composer-attachment-strip')).toBeNull();
+    expect(screen.queryByTestId('composer-send-button')).toBeNull();
+    expect(mockActions.sendTurn).not.toHaveBeenCalled();
+    expect(mockActions.sendMessage).not.toHaveBeenCalled();
+  });
+
+  test('a Files image the compressor cannot shrink keeps the too-large message and is still released', async () => {
     const file = filesAsset(0);
     imageCapture.pickImageFromFiles.mockResolvedValueOnce(file);
     imageCapture.compressForUpload.mockRejectedValueOnce(new imageCapture.MediaTooLargeError());
@@ -823,7 +857,16 @@ describe('Files app attachments', () => {
     expect(screen.queryByTestId('composer-attachment-strip')).toBeNull();
   });
 
-  test('a mixed library and Files message sends both in order', async () => {
+  test('a library photo that will not decode keeps its photo message', async () => {
+    imageCapture.pickImagesFromLibrary.mockResolvedValueOnce([libraryAsset(0)]);
+    imageCapture.compressForUpload.mockRejectedValueOnce(new Error('Could not decode image'));
+    render(<SessionScreen />);
+    await stagePhotosViaLibrary();
+    expect(alertSpy).toHaveBeenCalledWith('Pentacle', 'Could not process that photo.');
+    expect(screen.queryByTestId('composer-attachment-strip')).toBeNull();
+  });
+
+  test('a mixed library and Files message uploads the library photo and the compressed JPEG in order', async () => {
     imageCapture.pickImagesFromLibrary.mockResolvedValueOnce([libraryAsset(0)]);
     imageCapture.pickImageFromFiles.mockResolvedValueOnce(filesAsset(1));
     render(<SessionScreen />);
@@ -835,9 +878,12 @@ describe('Files app attachments', () => {
       fireEvent.press(screen.getByTestId('composer-send-button'));
     });
 
-    const uploaded = attachmentUpload.uploadStagedAttachments.mock.calls[0][0];
-    expect(uploaded.map((a: ProcessedAsset) => a.uri)).toEqual(['file:///tmp/lib-0.heic', filesAsset(1).asset.uri]);
-    expect(uploaded.every((a: ProcessedAsset) => a.mimeType === 'image/jpeg')).toBe(true);
+    const uploaded = attachmentUpload.uploadStagedAttachments.mock.calls[0][0] as ProcessedAsset[];
+    expect(uploaded.map((a) => a.uri)).toEqual(['file:///tmp/lib-0.heic', jpegFor(1)]);
+    expectNoPickerUri(uploaded);
+    expect(uploaded.every((a) => a.mimeType === 'image/jpeg')).toBe(true);
+    const optimistic = mockActions.sendTurn.mock.calls[0][2] as Array<ChatAttachment & { uri?: string }>;
+    expect(optimistic.map((a) => a.uri)).toEqual(['file:///tmp/lib-0.heic', jpegFor(1)]);
     expect(mockActions.sendMessage).toHaveBeenCalledTimes(1);
     const sendArg = mockActions.sendMessage.mock.calls[0][0];
     expect(sendArg.text).toBe('library and files');
@@ -845,24 +891,17 @@ describe('Files app attachments', () => {
     expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
   });
 
-  test('after a failed upload, Retry re-sends the Files image without a new pick and discard removes the row', async () => {
-    const optimisticId = 'optimistic_hostc_codex_one_1';
+  // A failed Files send, shown through the real reducer's optimistic projection.
+  async function failFilesSend(optimisticId: string) {
     imageCapture.pickImageFromFiles.mockResolvedValueOnce(filesAsset(0));
     attachmentUpload.uploadStagedAttachments.mockRejectedValueOnce(new Error('upload_blob_disk_full'));
-    const retained = new Map<string, () => Promise<ChatAttachment[]>>();
-    mockActions.retainUploadForRetry.mockImplementation((id: string, reupload: () => Promise<ChatAttachment[]>) => retained.set(id, reupload));
     mockActions.sendTurn.mockImplementation((streamId: string, text: string, attachments?: ChatAttachment[]) => {
-      mockState = core.sendOptimisticMessage(mockState, { streamId, text, optimisticId, requestId: 'request-1', createdAt: Date.now(), attachments });
+      mockState = core.sendOptimisticMessage(mockState, { streamId, text, optimisticId, requestId: `request-${optimisticId}`, createdAt: Date.now(), attachments });
       return optimisticId;
     });
     mockActions.markOptimisticFailed.mockImplementation((id: string, reason: string) => {
       mockState = core.markOptimisticFailedByOptimisticId(mockState, id, reason);
     });
-    mockActions.retryOptimisticSend.mockImplementation(async (id: string) => !!(await retained.get(id)?.()));
-    mockActions.discardFailedOptimisticSend.mockImplementation(async (id: string) => {
-      mockState = { ...mockState, events: mockState.events.filter((item) => item.optimistic_id !== id) };
-    });
-
     const view = render(<SessionScreen />);
     await stageViaFiles();
     await act(async () => {
@@ -873,23 +912,55 @@ describe('Files app attachments', () => {
     view.rerender(<SessionScreen />);
     await act(async () => { jest.runOnlyPendingTimers(); });
     expect(screen.getByTestId('user-send-failed')).toBeTruthy();
+    return view;
+  }
+
+  test('after a failed upload, Retry re-uploads the compressed JPEG and sends exactly once without a new pick', async () => {
+    const optimisticId = 'optimistic_hostc_codex_one_1';
+    const retained = new Map<string, () => Promise<ChatAttachment[]>>();
+    mockActions.retainUploadForRetry.mockImplementation((id: string, reupload: () => Promise<ChatAttachment[]>) => retained.set(id, reupload));
+    // Fake transport: Retry re-runs the retained upload, then dispatches one send frame.
+    const transport = { send: jest.fn(async (_frame: { optimisticId: string; attachments: ChatAttachment[] }) => true) };
+    mockActions.retryOptimisticSend.mockImplementation(async (id: string) => {
+      const reupload = retained.get(id);
+      if (!reupload) return false;
+      return transport.send({ optimisticId: id, attachments: await reupload() });
+    });
+    await failFilesSend(optimisticId);
+    const failedRow = (mockState.events.find((item) => item.optimistic_id === optimisticId)?.attachments ?? []) as Array<ChatAttachment & { uri?: string }>;
+    expect(failedRow.map((a) => a.uri)).toEqual([jpegFor(0)]);
 
     imageCapture.pickImageFromFiles.mockClear();
+    imageCapture.compressForUpload.mockClear();
     attachmentUpload.uploadStagedAttachments.mockClear();
     await act(async () => {
       fireEvent.press(screen.getByTestId('user-send-retry'));
     });
     expect(mockActions.retryOptimisticSend).toHaveBeenCalledWith(optimisticId);
     expect(attachmentUpload.uploadStagedAttachments).toHaveBeenCalledTimes(1);
-    expect(attachmentUpload.uploadStagedAttachments.mock.calls[0][0].map((a: ProcessedAsset) => a.uri)).toEqual([filesAsset(0).asset.uri]);
+    const reuploaded = attachmentUpload.uploadStagedAttachments.mock.calls[0][0] as ProcessedAsset[];
+    expect(reuploaded.map((a) => a.uri)).toEqual([jpegFor(0)]);
+    expectNoPickerUri(reuploaded);
+    expect(transport.send).toHaveBeenCalledTimes(1);
+    expect(transport.send).toHaveBeenCalledWith({ optimisticId, attachments: [expect.objectContaining({ key: '0'.repeat(64), mime: 'image/jpeg' })] });
     expect(imageCapture.pickImageFromFiles).not.toHaveBeenCalled();
+    expect(imageCapture.compressForUpload).not.toHaveBeenCalled();
+  });
 
+  test('discard removes a failed Files row', async () => {
+    const optimisticId = 'optimistic_hostc_codex_one_2';
+    mockActions.discardFailedOptimisticSend.mockImplementation(async (id: string) => {
+      mockState = { ...mockState, events: mockState.events.filter((item) => item.optimistic_id !== id) };
+    });
+    const view = await failFilesSend(optimisticId);
     await act(async () => {
       fireEvent.press(screen.getByTestId('user-send-discard'));
     });
     expect(mockActions.discardFailedOptimisticSend).toHaveBeenCalledWith(optimisticId);
+    expect(mockActions.retryOptimisticSend).not.toHaveBeenCalled();
     view.rerender(<SessionScreen />);
     expect(screen.queryByTestId('user-send-failed')).toBeNull();
+    expect(imageCapture.pickImageFromFiles).toHaveBeenCalledTimes(1);
   });
 
   test('in a thread chat the Files button follows the media gate', async () => {
@@ -908,7 +979,7 @@ describe('Files app attachments', () => {
     await act(async () => {
       fireEvent.press(screen.getByTestId('composer-file-button'));
     });
-    expect(screen.getByTestId('composer-attachment-thumb-0')).toBeTruthy();
+    expect(screen.getByTestId('composer-attachment-thumb-0').props.source).toEqual({ uri: jpegFor(0) });
     view.unmount();
 
     render(thread(false));

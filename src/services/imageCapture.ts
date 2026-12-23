@@ -1,4 +1,4 @@
-import { Alert, Image } from 'react-native';
+import { Alert, Image, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -208,6 +208,11 @@ export interface PickedImageFile {
 
 type PickFile = () => Promise<{ uri: string } | { uri: string }[]>;
 
+/** Files is offered on iPhone only; iPad and other platforms keep camera and photo. */
+export function filesPickerOffered(): boolean {
+  return Platform.OS === 'ios' && !Platform.isPad;
+}
+
 // Load the package root only for a Files pick, like the share sheet, so an older
 // binary without the document picker reports unavailable instead of failing.
 function filePicker(): PickFile | undefined {
@@ -219,10 +224,11 @@ function filePicker(): PickFile | undefined {
   }
 }
 
-// Still-image signatures the phone can decode. Providers may report no type or a
-// wrong one, so the bytes decide; a PDF or any other document never reaches the
-// decoder. The decoder then has to measure real dimensions.
-const HEIF_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1', 'avif', 'avis']);
+// Accepted: JPEG, PNG, HEIC/HEIF, WebP and GIF (first frame). Providers may
+// report no type or a wrong one, so the bytes decide; every other format is
+// refused, even one the decoder could open. The decoder then has to measure
+// real dimensions.
+const HEIF_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1']);
 function hasImageSignature(bytes: Uint8Array): boolean {
   const ascii = (start: number, text: string) =>
     [...text].every((char, i) => bytes[start + i] === char.charCodeAt(0));
@@ -231,9 +237,7 @@ function hasImageSignature(bytes: Uint8Array): boolean {
     || ascii(0, '\x89PNG\r\n\x1a\n')
     || ascii(0, 'GIF87a') || ascii(0, 'GIF89a')
     || (ascii(0, 'RIFF') && ascii(8, 'WEBP'))
-    || (ascii(4, 'ftyp') && HEIF_BRANDS.has(brand))
-    || ascii(0, 'II*\0') || ascii(0, 'MM\0*')
-    || ascii(0, 'BM');
+    || (ascii(4, 'ftyp') && HEIF_BRANDS.has(brand));
 }
 
 // iOS hands paths under /private/var and /var for the same folder.
@@ -278,7 +282,10 @@ export async function pickImageFromFiles(): Promise<PickedImageFile | null> {
   const release = async () => {
     if (released) return;
     released = true;
-    if (isAppScratchFile(uri)) await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
+    if (!isAppScratchFile(uri)) return;
+    // Never a folder, even one inside the app cache.
+    const info = await FileSystem.getInfoAsync(uri).catch(() => undefined);
+    if (info?.exists && !info.isDirectory) await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
   };
   try {
     const info = await FileSystem.getInfoAsync(uri);

@@ -177,22 +177,25 @@ const PICKED = 'file:///private/var/mobile/Containers/Data/Application/APP-0001/
 const ICLOUD = 'file:///private/var/mobile/Library/Mobile%20Documents/com~apple~CloudDocs/';
 const MiB = 1024 * 1024;
 const mockDisk = new Map<string, Buffer>();
+const mockDirs = new Set<string>();
 const mockPickFileAsync = jest.fn();
 const mockSizes = new Map<string, { width: number; height: number }>();
 jest.mock('expo-file-system', () => ({ File: { pickFileAsync: (...args: unknown[]) => mockPickFileAsync(...args) } }));
 jest.mock('expo-file-system/legacy', () => ({
   cacheDirectory: 'file:///var/mobile/Containers/Data/Application/APP-0001/Library/Caches/',
   EncodingType: { Base64: 'base64' },
-  getInfoAsync: jest.fn(async (uri: string) => mockDisk.has(uri)
-    ? { exists: true, isDirectory: false, uri, size: mockDisk.get(uri)!.length }
-    : { exists: false, isDirectory: false, uri }),
+  getInfoAsync: jest.fn(async (uri: string) => mockDirs.has(uri)
+    ? { exists: true, isDirectory: true, uri, size: 0 }
+    : mockDisk.has(uri)
+      ? { exists: true, isDirectory: false, uri, size: mockDisk.get(uri)!.length }
+      : { exists: false, isDirectory: false, uri }),
   readAsStringAsync: jest.fn(async (uri: string, options?: { position?: number; length?: number }) => {
     const bytes = mockDisk.get(uri);
     if (!bytes) throw new Error('ENOENT');
     const start = options?.position ?? 0;
     return bytes.subarray(start, options?.length === undefined ? undefined : start + options.length).toString('base64');
   }),
-  deleteAsync: jest.fn(async (uri: string) => { mockDisk.delete(uri); }),
+  deleteAsync: jest.fn(async (uri: string) => { mockDisk.delete(uri); mockDirs.delete(uri); }),
 }));
 const legacy = jest.requireMock('expo-file-system/legacy') as { readAsStringAsync: jest.Mock; deleteAsync: jest.Mock };
 const getSize = jest.spyOn(Image, 'getSize').mockImplementation(((uri: string) => {
@@ -206,6 +209,11 @@ const FIXTURES = {
   heic: Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x18]), Buffer.from('ftypheic\0\0\0\0mif1heic')]),
   webp: Buffer.from('RIFF\x24\x00\x00\x00WEBPVP8 synthetic', 'latin1'),
   pdf: Buffer.from('%PDF-1.7\nsynthetic receipt\n'),
+  gif: Buffer.from('GIF89a\x01\x00\x01\x00synthetic', 'latin1'),
+  heif: Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x18]), Buffer.from('ftypmif1\0\0\0\0mif1heic')]),
+  tiff: Buffer.from('II*\x00\x08\x00\x00\x00synthetic', 'latin1'),
+  bmp: Buffer.from('BM\x36\x00\x00\x00synthetic', 'latin1'),
+  avif: Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x1c]), Buffer.from('ftypavif\0\0\0\0avifmif1miaf')]),
 };
 
 function placeFile(uri: string, bytes: Buffer, size?: { width: number; height: number }) {
@@ -218,6 +226,7 @@ function placeFile(uri: string, bytes: Buffer, size?: { width: number; height: n
 describe('pickImageFromFiles', () => {
   beforeEach(() => {
     mockDisk.clear();
+    mockDirs.clear();
     mockSizes.clear();
     mockPickFileAsync.mockReset();
   });
@@ -227,6 +236,8 @@ describe('pickImageFromFiles', () => {
     ['PNG', 'diagram.png', FIXTURES.png],
     ['HEIC', 'portrait.heic', FIXTURES.heic],
     ['WebP', 'sticker.webp', FIXTURES.webp],
+    ['GIF', 'loop.gif', FIXTURES.gif],
+    ['HEIF', 'burst.heif', FIXTURES.heif],
   ])('a picked %s returns one raw asset with measured width and height', async (_kind, name, bytes) => {
     const uri = placeFile(PICKED + name, bytes, { width: 4000, height: 3000 });
     const picked = await pickImageFromFiles();
@@ -267,6 +278,9 @@ describe('pickImageFromFiles', () => {
     ['an image header the decoder cannot read', 'broken.jpg', FIXTURES.jpeg, undefined],
     ['an image the decoder measures as empty', 'empty.png', FIXTURES.png, { width: 0, height: 0 }],
     ['an empty file', 'zero.png', Buffer.alloc(0), undefined],
+    ['a TIFF the decoder could open', 'scan.tiff', FIXTURES.tiff, { width: 10, height: 10 }],
+    ['a BMP the decoder could open', 'paint.bmp', FIXTURES.bmp, { width: 10, height: 10 }],
+    ['an AVIF the decoder could open', 'photo.avif', FIXTURES.avif, { width: 10, height: 10 }],
   ])('%s is refused with the fixed message', async (_kind, name, bytes, size) => {
     const uri = placeFile(PICKED + name, bytes, size);
     const result = pickImageFromFiles();
@@ -317,6 +331,15 @@ describe('pickImageFromFiles', () => {
     legacy.readAsStringAsync.mockRejectedValueOnce(new Error('EIO'));
     await expect(pickImageFromFiles()).rejects.toThrow('EIO');
     expect(mockDisk.has(failed)).toBe(false);
+  });
+
+  test('a folder is never deleted, even inside the app cache', async () => {
+    const folder = `${APP}Library/Caches/DocumentPicker/`;
+    mockDirs.add(folder);
+    mockPickFileAsync.mockResolvedValueOnce({ uri: folder });
+    await expect(pickImageFromFiles()).rejects.toThrow('Picked file is not readable');
+    expect(mockDirs.has(folder)).toBe(true);
+    expect(legacy.deleteAsync).not.toHaveBeenCalled();
   });
 
   test.each([
