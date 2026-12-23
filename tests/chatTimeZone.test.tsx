@@ -111,6 +111,18 @@ describe('message rows show UTC times in the device zone', () => {
     expect(listed(item)).toEqual(mounted(item));
   }));
 
+  test('chat renders prose colons following UTC times, including bold and ranges', () => inZone(CHICAGO, () => {
+    for (const [text, expected] of [
+      ['about 2026-12-23T07:05Z: the list', 'about Dec 23, 1:05 AM CST: the list'],
+      ['about **2026-12-23T07:05Z: the list**', 'about Dec 23, 1:05 AM CST: the list'],
+      ['window 07:05Z–08:05Z: the list', 'window 1:05 AM CST–2:05 AM CST: the list'],
+    ]) {
+      const item = assistant(text);
+      expect(mounted(item)[0][1]).toBe(expected);
+      expect(listed(item)).toEqual(mounted(item));
+    }
+  }));
+
   test('a bold time after a written date stays as written; a whole bold date phrase converts', () => inZone(KOLKATA, () => {
     const split = assistant('Freeze Dec 15 at **02:00 UTC**, deploy at **18:30 UTC**.');
     expect(mounted(split)[0][1]).toBe('Freeze Dec 15 at 02:00 UTC, deploy at 18:30 UTC.');
