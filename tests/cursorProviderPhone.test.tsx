@@ -3,6 +3,7 @@
 // reads as its sentence with the form left editable. Cursor is optional: a catalog without it,
 // or with a Cursor entry this build cannot use, still serves Claude and Codex as before.
 import React from 'react';
+import { StyleSheet } from 'react-native';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import ChatsScreen from '../app/(tabs)/chats';
 import ProviderTag from '../src/components/ProviderTag';
@@ -125,6 +126,20 @@ test('the picker lists Cursor with Cursor Auto and starts it like a Claude or Co
   }));
   expect(mockActions.spawnSessionV2.mock.calls[0][0]).not.toHaveProperty('account', expect.anything());
   await waitFor(() => expect(require('expo-router').router.push).toHaveBeenCalledWith('/pentacle/session/hostc%3Acursor%3Anew'));
+});
+
+// P1 fit: three cells cannot hold the tag and the name on one line at 375 pt, so each cell
+// stacks them. Two providers keep today's single line.
+test('provider cells stack the tag above the name only when a third provider is offered', async () => {
+  const direction = (id: string) => StyleSheet.flatten(screen.getByTestId(`summon-provider-${id}`).props.style).flexDirection;
+  mockActions.getSpawnCatalog.mockResolvedValue(cursorCatalog());
+  await openPicker();
+  expect(['cursor', 'claude', 'codex'].map(direction)).toEqual(['column', 'column', 'column']);
+  screen.unmount();
+
+  mockActions.getSpawnCatalog.mockResolvedValue(legacyCatalog());
+  await openPicker();
+  expect(['claude', 'codex'].map(direction)).toEqual(['row', 'row']);
 });
 
 // P1: Cursor is optional, so a Cursor entry this build cannot use drops Cursor only.

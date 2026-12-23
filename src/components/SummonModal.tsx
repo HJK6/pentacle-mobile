@@ -250,7 +250,7 @@ export default function SummonModal({
                   accessibilityRole="radio"
                   accessibilityState={{ selected: provider === candidate, disabled: pending }}
                   disabled={pending}
-                  style={[styles.providerRow, provider === candidate && styles.choiceSelected]}
+                  style={[styles.providerRow, providers.length > 2 && styles.providerRowStacked, provider === candidate && styles.choiceSelected]}
                   onPress={() => setProvider(candidate)}
                 >
                   <ProviderTag provider={candidate} color={Tokens.palette.green} />
@@ -440,6 +440,8 @@ const styles = themedStyles(() => ({
     padding: 16,
     flex: 1,
   },
+  // Three cells cannot hold the tag and the name on one line at 375 pt.
+  providerRowStacked: { flexDirection: 'column', justifyContent: 'center', gap: 6, paddingHorizontal: 8 },
   providerName: {
     fontFamily: Fonts.rajdhani.bold,
     fontSize: 17,
