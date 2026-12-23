@@ -2984,6 +2984,76 @@ describe('ordinary desk thread reading and sending', () => {
     } finally { scroll.mockRestore(); }
   });
 
+  test.each(['labels', 'touch', 'early touch', 'arrival', 'arrival touch'])('linked return during layout (%s)', async mode => {
+    const stack = threadStack();
+    const scroll = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});
+    const jump = jest.spyOn(FlatList.prototype,'scrollToIndex').mockImplementation(() => {});
+    try {
+      const { request, answer, accept } = await mountLinkedHome('saved', [thread_id], false, stack.mount);
+      const transcript = () => screen.getByTestId('transcript-list');
+      const props = () => screen.UNSAFE_getAllByType(FlatList).find(row => row.props.testID === 'transcript-list')!.props;
+      const locate = () => props().data.findIndex((row:any) => row.messageId === 'prompt-10');
+      const visible = (index: number) => props().viewabilityConfigCallbackPairs.forEach((pair:any) =>
+        pair.onViewableItemsChanged({viewableItems:[{item:props().data[index], index, isViewable:true}], changed:[]}));
+      const measure = (height: number) => fireEvent(transcript(), 'contentSizeChange', 360, height);
+      const offset = (y: number, height: number) => fireEvent.scroll(transcript(), { nativeEvent: {
+        contentOffset:{x:0, y}, layoutMeasurement:{width:360, height:400}, contentSize:{width:360, height},
+      }});
+      const original = locate();
+      expect(original).toBeGreaterThanOrEqual(0);
+      visible(original);
+      offset(323, 723);
+      fireEvent.press(await screen.findByTestId('thread-origin-' + thread_id));
+      await screen.findByTestId('thread-detail-back');
+      holdBrowse = true;
+      const browse = 'thread_ledger.thread.list';
+      const prior = frames(browse).length;
+      fireEvent.press(screen.getByTestId('thread-detail-back'));
+      await screen.findByText('It fits on a phone.');
+      await waitFor(() => expect(frames(browse).length).toBeGreaterThan(prior));
+      expect(screen.queryByTestId('thread-origin-' + thread_id)).toBeNull();
+      // iOS can clamp the first requested offset to zero before captions have height.
+      if (mode === 'early touch') fireEvent(transcript(), 'touchStart');
+      measure(380);
+      if (mode === 'early touch') expect(scroll).not.toHaveBeenCalledWith({offset:323, animated:false});
+      offset(0, 380);
+      if (mode === 'touch') fireEvent(transcript(), 'touchStart');
+      if (mode.startsWith('arrival')) await accept([request, answer, {...request, daemon_seq:12,
+        message_id:'new-input', text:'While away', raw:{assistant_composite:true}}]);
+      holdBrowse = false;
+      await act(async () => socket.message({...list, request_id:frames(browse).at(-1)!.request_id}));
+      await screen.findByTestId('thread-origin-' + thread_id);
+      scroll.mockClear();
+      measure(860);
+      await tick(60);
+      if (mode.startsWith('arrival')) {
+        expect(locate()).toBeGreaterThan(original);
+        expect(jump).toHaveBeenCalledWith({index:locate(), animated:false, viewPosition:0.5});
+        offset(0, 860);
+        measure(890);
+        expect(scroll).not.toHaveBeenCalledWith({offset:0, animated:false});
+        if (mode === 'arrival touch') fireEvent(transcript(), 'touchStart');
+        else { offset(451, 890); visible(locate()); }
+      } else if (mode === 'labels') {
+        expect(scroll).toHaveBeenLastCalledWith({offset:323, animated:false});
+        offset(323, 860);
+      } else expect(scroll).not.toHaveBeenCalledWith({offset:323, animated:false});
+      scroll.mockClear(); jump.mockClear();
+      measure(920);
+      await tick(1800);
+      expect(scroll).not.toHaveBeenCalledWith({offset:323, animated:false});
+      expect(jump).not.toHaveBeenCalled();
+      if (mode === 'arrival') {
+        // The next push starts from the newly measured position.
+        await act(async () => stack.ref.navigate('pentacle/thread/[threadId]', {threadId:thread_id}));
+        fireEvent.press(await screen.findByTestId('thread-detail-back'));
+        await screen.findByTestId('thread-origin-' + thread_id);
+        measure(920);
+        expect(scroll).toHaveBeenLastCalledWith({offset:451, animated:false});
+      }
+    } finally { scroll.mockRestore(); jump.mockRestore(); }
+  });
+
   test.each(['arrivals', 'long row', 'unmeasured', 'timeout', 'drag', 'latest', 'unchanged', 'older window'])(
     'linked return restores the prior reading anchor (%s)', async mode => {
       const stack = threadStack();

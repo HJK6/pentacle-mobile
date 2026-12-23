@@ -5269,6 +5269,11 @@ function ChatViewport({
     cancelReturn.current?.();
     cancelReturn.current = undefined;
   }, [isFocused, history.linkReturn]);
+  const stopReturn = () => {
+    history.linkReturn.away = false;
+    cancelReturn.current?.();
+    cancelReturn.current = undefined;
+  };
   const onExactIndexFailure = sourceNavigation || native?.quoteTarget ? sourceAdapter.onIndexFailure : undefined;
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [dismissComposerToken, setDismissComposerToken] = useState(0);
@@ -5296,7 +5301,7 @@ function ChatViewport({
     };
   }, [isFocused]);
   return (
-    <View style={styles.screenContent} testID={inspecting ? 'thread-status-source-reader' : undefined}>
+    <View style={styles.screenContent} onTouchStart={stopReturn} testID={inspecting ? 'thread-status-source-reader' : undefined}>
       <ImageViewerModal gallery={viewerGallery} onClose={() => setViewerGallery(null)} />
       <View style={styles.sessionBody}>
         {!inspecting && renderPlaceholder && !(cards && emptyStateVisible) ? (
@@ -5349,12 +5354,11 @@ function ChatViewport({
             maintainVisibleContentPosition={isAtBottomRef.current ? undefined : TRANSCRIPT_BOTTOM_ANCHOR}
             onContentSizeChange={(_width, height) => {
               const position = history.linkReturn;
-              if (position.away && height <= 0) return;
+              if (position.away && (height <= 0 || cancelReturn.current)) return;
               if (isFocused && position.away && transcriptData.length) {
                 const {offset, anchor} = position;
                 const index = anchor?.id ? transcriptData.findIndex(row => row.id === anchor.id) : -1;
                 if (anchor?.id && index < 0 && loadedEarlierRemaining) return;
-                position.away = false;
                 const restoreOffset = () => {
                   setAtBottom(offset <= NEAR_BOTTOM_OFFSET);
                   transcriptRef.current?.scrollToOffset({offset, animated: false});
@@ -5362,22 +5366,30 @@ function ChatViewport({
                 // The inverted list remounts after a push. Newer rows move the
                 // previous visible message even when the saved offset is valid.
                 if (anchor?.id && index >= 0 && index !== anchor.index) {
-                  cancelReturn.current = sourceAdapter.restoreReading(anchor.id, restoreOffset);
+                  cancelReturn.current = sourceAdapter.restoreReading(anchor.id, visibleOffset => {
+                    cancelReturn.current = undefined;
+                    if (visibleOffset === null) { position.anchor = null; restoreOffset(); }
+                    else { position.offset = visibleOffset; position.away = false; }
+                  });
                 } else restoreOffset();
               } else if (isAtBottomRef.current && !loadingEarlier) {
                 transcriptRef.current?.scrollToOffset({ offset: 0, animated: false });
               }
             }}
-            onTouchStart={onTouch}
+            onTouchStart={() => { stopReturn(); onTouch?.(); }}
             onScrollBeginDrag={() => {
-              history.linkReturn.away = false;
-              cancelReturn.current?.();
+              stopReturn();
               setIsDragging(true); onDrag?.(true);
               dismissComposer();
             }}
             onScroll={(event) => {
               const y = event.nativeEvent.contentOffset.y;
-              const atBottom = y <= NEAR_BOTTOM_OFFSET;
+              // A remounted list can clamp to zero until the labels have height.
+              // Only a measured return or the exact row can release bottom-follow.
+              const position = history.linkReturn;
+              if (position.away && !cancelReturn.current && Math.abs(y - position.offset) <= NEAR_BOTTOM_OFFSET)
+                position.away = false;
+              const atBottom = !position.away && y <= NEAR_BOTTOM_OFFSET;
               setAtBottom(atBottom);
               sourceAdapter.onOffset(y, atBottom); onOffset?.(y, atBottom);
             }}
@@ -5402,8 +5414,7 @@ function ChatViewport({
           <Pressable
             style={[styles.newMessagesPill, { bottom: composerHeight + keyboardHeight + 8 }]}
             onPress={() => {
-              history.linkReturn.away = false;
-              cancelReturn.current?.();
+              stopReturn();
               onLatest?.();
               scroll.jumpToLatest();
             }}
