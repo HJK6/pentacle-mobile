@@ -77,6 +77,9 @@ export type OutboxEntry =
       frame: Record<string, unknown>;
       notificationId?: string;
     })
+  // Older clients must leave a bound answer on disk instead of replaying it as an ordinary prompt.
+  | (Base & { kind: 'thread_prompt_answer'; thread: import('./threadStatusContext').ThreadQuestionBinding;
+      frame: Record<string, unknown>; notificationId: string })
   | (Base & { kind: 'prompt_snooze'; frame: Record<string, unknown> })
   | (Base & {
       kind: 'notification_resolve';
@@ -281,12 +284,16 @@ export class OutboxStore {
               'thread_opening',
               'draft',
               'prompt_answer',
+              'thread_prompt_answer',
               'prompt_snooze',
               'legacy_answer',
               'notification_resolve',
             ].includes(e.kind)
           )
             continue;
+          if (e.kind === 'thread_prompt_answer' && (!e.thread?.threadId || !e.thread.questionId || !e.thread.notificationId
+            || e.thread.notificationId !== e.notificationId || e.frame?.type !== 'prompt.answer'
+            || e.thread.questionId !== e.frame.question_id || e.frame.request_id !== e.id)) continue;
           if (e.kind === 'thread_draft' && (typeof e.threadId !== 'string' || !e.threadId || typeof e.text !== 'string' || (e.revision !== undefined && (typeof e.revision !== 'string' || !e.revision)) || (e.resumeRequestId !== undefined && (typeof e.resumeRequestId !== 'string' || !e.resumeRequestId || !e.revision)) || e.id !== 'thread-draft-' + voiceScopeHash({ serverIdentity: e.threadId, credentialId: 'thread-draft' }))) continue;
           if (e.kind === 'thread_opening' && (e.id !== 'thread-opening-v2' || !validThreadOpening(e.opening))) continue;
           if (e.kind === 'thread_draft' && e.media) threadMedia(e.media);

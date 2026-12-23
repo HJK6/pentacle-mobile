@@ -84,7 +84,7 @@ test('title-adjacent microphone stops propagation to a surrounding status/header
 });
 test('ordinary session header microphone has no accessible Pressable ancestor grouping it with status', () => {
   const ts = require('typescript') as typeof import('typescript');
-  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '../app/pentacle/session/[streamId].tsx'), 'utf8');
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/components/chat/Chat.tsx'), 'utf8');
   const file = ts.createSourceFile('Session.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let found = 0;
   const visit = (node: import('typescript').Node) => {

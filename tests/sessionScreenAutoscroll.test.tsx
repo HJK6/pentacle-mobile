@@ -590,3 +590,39 @@ test('a zone change keeps the scrolled transcript, stream data and unsent draft 
   expect(mockScrollToOffset).not.toHaveBeenCalled();
   fireEvent.changeText(screen.getByTestId('composer-input'), '');
 });
+
+test.each(['user', 'burst'])('counts arrivals when reading above the latest agent reply (%s)', async mode => {
+  const socket = await mountAtBottom();
+  await scrollTo(SCROLLED_UP_OFFSET);
+  const count = mode === 'user' ? 1 : 16;
+  await act(async () => {
+    for (let n = 4; n < 4 + count; n++) socket.message({type: 'chat.event',
+      event: event(n, 'Arrival ' + n, mode === 'user' ? 'USER' : 'ASSIST')});
+  });
+  await settle();
+  expect(lastFlatListProps.data[0].text).toBe('Arrival ' + (3 + count));
+  expect(screen.getByTestId('new-messages-pill').props.accessibilityLabel)
+    .toBe('Scroll to ' + count + ' new message' + (count === 1 ? '' : 's'));
+});
+
+let mockOpenGallery: {openingId: string} | null;
+jest.mock('../src/components/ImageViewerModal', () => ({
+  ImageViewerModal: ({gallery}: {gallery: typeof mockOpenGallery}) => { mockOpenGallery = gallery; return null; },
+}));
+test('an open gallery outlives its photo scrolling out of the loaded window', async () => {
+  const socket = await mountAtBottom();
+  await act(async () => socket.message({type:'chat.event', event:{...event(4, 'A photo', 'USER'),
+    attachments:[{mime:'image/jpeg', width:100, height:100, key:'a'.repeat(64), uri:'data:image/jpeg;base64,abcd'}]}}));
+  await settle();
+  fireEvent.press(screen.getByTestId('message-image-0'));
+  await settle();
+  const opened = mockOpenGallery?.openingId;
+  expect(opened).toBeTruthy();
+  await act(async () => {
+    for (let n = 5; n <= 20; n++) socket.message({type:'chat.event', event:event(n, 'Reply ' + n)});
+  });
+  await settle();
+  expect(lastFlatListProps.data[0].text).toBe('Reply 20');
+  expect(lastFlatListProps.data.some((row: {text:string}) => row.text === 'A photo')).toBe(false);
+  expect(mockOpenGallery?.openingId).toBe(opened);
+});

@@ -125,19 +125,6 @@ test('the shared composer and transcript clear the keyboard together', async () 
   } finally { spy.mockRestore(); }
 });
 
-test('the embedded chat and Threads cannot fork the shared surface', () => {
-  const source = (path: string) => require('node:fs').readFileSync(require('node:path').resolve(path), 'utf8');
-  const chat = source('app/pentacle/session/[streamId].tsx');
-  const threads = source('src/components/threads/ThreadTranscript.tsx');
-  expect(source('app/(tabs)/assistant.tsx')).toContain('<SessionScreen');
-  expect(chat.includes('<ChatSurface')).toBe(true);
-  for (const source of [chat, threads]) {
-    expect(source).toContain('<ChatSurface');
-    expect(source).toContain('<ChatMessageRow');
-  }
-  expect(threads + source('src/components/threads/ThreadBrowser.tsx')).not.toMatch(/<FlatList|<TextInput|literalText|Keyboard\.addListener/);
-});
-
 test.each(['send', 'resume', 'edited', 'refused'])('native input retirement follows the consumed thread revision (%s)', async (kind) => {
   const id = mockData.show.thread_id;
   let draft = 'My original';

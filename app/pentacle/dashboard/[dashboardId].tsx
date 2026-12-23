@@ -7,8 +7,10 @@ import { Tokens } from '@/constants/Colors';
 import { themedStyles } from '@/constants/themes';
 import { createDesignEmbed, isDesignEmbedNavigationAllowed, isPinnedReviewAddress, readPinnedReviewRevision, type DesignWebViewRequest, type PinnedReviewTarget } from '../../../src/features/dashboards/designEmbed';
 import { createSnowReportResolver, isSnowNavigationAllowed, snowReportUrl, SNOW_REPORT_ID, type SnowWebViewRequest } from '../../../src/features/dashboards/snowReport';
-import { getHostedDashboardPolicy } from '../../../src/services/pentacleStream';
+import { sameThreadQuestion, subscribeThreadReviewInvalidation, type ThreadQuestionBinding } from '../../../src/services/threadStatusContext';
+import { getHostedDashboardPolicy, subscribeChatDenial, subscribeVoiceTransport, verifyThreadQuestion, voiceTransportSnapshot } from '../../../src/services/pentacleStream';
 import { BOARD_DATE_TIMEOUT_MS, markDesignOpened } from '../../../src/features/dashboards/designGlance';
+import { rememberReviewView } from '../../../src/components/questions/designAnswerReturn';
 import DesignAnswerBar from '../../../src/features/dashboards/DesignAnswerBar';
 
 type RouteParams = {
@@ -20,12 +22,39 @@ type RouteParams = {
   viewIds?: string | string[];
   // The deck key of the design review these screens are; read only together with a set.
   reviewKey?: string | string[];
+  reviewThread?: string;
+  reviewQuestion?: string;
+  reviewNotification?: string;
 };
+
+function ThreadDesign({thread, children}: {thread: ThreadQuestionBinding; children: React.ReactNode}) {
+  const transport = React.useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot);
+  const original = useRef(transport.scopeGeneration).current;
+  const [verified, setVerified] = useState<number>();
+  const [failed, setFailed] = useState(false);
+  const [retired, setRetired] = useState(false);
+  React.useLayoutEffect(() => subscribeChatDenial(id => {
+    if (id === thread.threadId) setRetired(true);
+  }), [thread.threadId]);
+  React.useLayoutEffect(() => subscribeThreadReviewInvalidation((link, denied) => {
+    if (denied ? link.threadId === thread.threadId : sameThreadQuestion(link, thread)) setRetired(true);
+  }), [thread]);
+  useEffect(() => {
+    if (retired || !transport.ready || transport.scopeGeneration !== original) return;
+    let current = true;
+    void verifyThreadQuestion(thread).catch(() => false).then(ok => {
+      if (current) { setFailed(!ok); setVerified(ok ? transport.socketGeneration : undefined); }
+    });
+    return () => { current = false; };
+  }, [retired, original, transport.scopeGeneration, transport.socketGeneration, transport.ready, thread.threadId, thread.questionId, thread.notificationId, thread.design]);
+  if (retired || failed || original !== transport.scopeGeneration || !transport.ready) return <Text style={styles.message}>Review unavailable</Text>;
+  return verified === transport.socketGeneration ? <>{children}</> : <ActivityIndicator accessibilityLabel="Checking review" />;
+}
 
 export default function DashboardScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { dashboardId, projectId, designId, viewId, viewIds, revisionId, reviewKey } = useLocalSearchParams<RouteParams>();
+  const { dashboardId, projectId, designId, viewId, viewIds, revisionId, reviewKey, reviewThread, reviewQuestion, reviewNotification } = useLocalSearchParams<RouteParams>();
   const goBack = () => router.canGoBack() ? router.back() : router.replace('/dashboards');
   // Back tapped is a departure for an answer under way in the bar: it then never navigates itself.
   const answerBack = useRef<(() => void) | null>(null);
@@ -36,7 +65,21 @@ export default function DashboardScreen() {
   const answer = showDesign && typeof projectId === 'string' && typeof designId === 'string' && typeof viewIds === 'string' && viewIds
     && typeof reviewKey === 'string' && (viewId === undefined || typeof viewId === 'string')
     && (revisionId === undefined || typeof revisionId === 'string' && /^[0-9a-f]{64}$/.test(revisionId))
+    && ([reviewThread, reviewQuestion, reviewNotification].every(v => v === undefined)
+      || !!revisionId && [reviewThread, reviewQuestion, reviewNotification].every(v => typeof v === 'string' && !!v))
     ? { key: reviewKey, target: { projectId, designId, viewIds, viewId, revisionId } } : undefined;
+  const thread = answer && reviewThread && reviewQuestion && reviewNotification ? {
+    threadId: reviewThread, questionId: reviewQuestion, notificationId: reviewNotification,
+    design: JSON.stringify([projectId, designId, revisionId, answer.target.viewIds.split(',')]),
+  } : undefined;
+  const scoped = [reviewThread, reviewQuestion, reviewNotification].some(value => value !== undefined);
+  const design = showDesign && (!scoped || thread) ? (
+    <KeyboardAvoidingView style={styles.fill} behavior="padding" enabled={!!answer}>
+      <DesignEmbed key={JSON.stringify([projectId, designId, viewId, viewIds, revisionId, reviewKey])}
+        projectId={projectId} designId={designId} viewId={viewId} viewIds={viewIds} revisionId={revisionId}
+        answer={answer} thread={thread} goBack={goBack} answerBack={answerBack} />
+    </KeyboardAvoidingView>
+  ) : null;
   return (
     <View style={[styles.screen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
       <View style={styles.header}>
@@ -52,22 +95,7 @@ export default function DashboardScreen() {
         {/* The embedded viewer owns its title and the Design/Reload control. */}
         {!showDesign ? <Text accessibilityRole="header" style={styles.title}>{showSnow ? 'Snow Report' : 'Dashboard'}</Text> : null}
       </View>
-      {showDesign ? (
-        // With a review's key the answer bar sits under the web view, which ends above it, and rises with the keyboard.
-        <KeyboardAvoidingView style={styles.fill} behavior="padding" enabled={!!answer}>
-          <DesignEmbed
-            key={JSON.stringify([projectId, designId, viewId, viewIds, revisionId, reviewKey])}
-            projectId={projectId}
-            designId={designId}
-            viewId={viewId}
-            viewIds={viewIds}
-            revisionId={revisionId}
-            answer={answer}
-            goBack={goBack}
-            answerBack={answerBack}
-          />
-        </KeyboardAvoidingView>
-      ) : showSnow ? (
+      {thread ? <ThreadDesign key={JSON.stringify(thread)} thread={thread}>{design}</ThreadDesign> : design ? design : showSnow ? (
         <SnowReportEmbed />
       ) : (
         <View style={styles.status}><Text style={styles.message}>Dashboard unavailable</Text></View>
@@ -78,8 +106,9 @@ export default function DashboardScreen() {
 
 type DesignSource = NonNullable<ReturnType<typeof createDesignEmbed>>;
 
-function DesignEmbed({ answer, goBack, answerBack, ...target }: Omit<RouteParams, 'dashboardId'> & {
+function DesignEmbed({ answer, thread, goBack, answerBack, ...target }: Omit<RouteParams, 'dashboardId'> & {
   answer?: { key: string; target: PinnedReviewTarget };
+  thread?: ThreadQuestionBinding;
   goBack: () => void;
   answerBack: React.MutableRefObject<(() => void) | null>;
 }) {
@@ -115,10 +144,17 @@ function DesignEmbed({ answer, goBack, answerBack, ...target }: Omit<RouteParams
     : !currentPage?.loaded ? 'Waiting for the saved review to load…'
     : undefined;
 
+  useEffect(() => {
+    if (reason || !thread?.design || !review || !currentPage?.loaded) return;
+    const views = review.viewIds.split(',');
+    const path = currentPage.url.split('?')[0];
+    const view = views.find(id => path.endsWith('/' + id)) ?? review.viewId ?? views[0];
+    if (view) rememberReviewView(thread.questionId, thread.design, view);
+  }, [reason, thread, review, currentPage]);
   const answerBar = answer ? reason ? (
     <Text style={styles.reviewUnavailable} accessibilityLiveRegion="polite" testID="design-review-unavailable">{reason}</Text>
   ) : (
-    <DesignAnswerBar reviewKey={answer.key} target={answer.target} goBack={goBack} backTapped={answerBack} />
+    <DesignAnswerBar thread={thread} reviewKey={answer.key} target={answer.target} goBack={goBack} backTapped={answerBack} />
   ) : null;
 
   if (!source) {

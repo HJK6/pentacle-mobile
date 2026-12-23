@@ -1,8 +1,7 @@
 // Public synthetic fixtures preserve the reviewed notification-answer wire shapes.
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import {
-  assembleSessionTranscriptRows,
+  assembleChatRows,
   formatNotificationAnswerTellItem,
   resolvedDurableQuestionProjections,
 } from '../app/pentacle/session/[streamId]';
@@ -99,7 +98,7 @@ function assemble(input: {
   eventTimestamps?: Map<string, string>;
 }): PentacleTranscriptItem[] {
   const { detail, authoritative, local = {}, eventTimestamps = new Map<string, string>() } = input;
-  return assembleSessionTranscriptRows(authoritative, local, detail, eventTimestamps);
+  return assembleChatRows({authoritative, projections:local, events:detail, timestamps:eventTimestamps});
 }
 
 function answerRows(rows: PentacleTranscriptItem[]) {
@@ -181,7 +180,7 @@ test('the native staged fixture reaches every real selector and durable-projecti
   expect(selectChatOpenLoadState({ ...shell, preview: Boolean(shell.preview) }).list).toBe('authoritative');
   for (const [events, authoritative] of [[fixture.snapshot.events, []], [fixture.snapshot.events, projections], [[...fixture.snapshot.events, fixture.echo], projections]] as const) {
     const detail = selectSessionDetail({ ...base, events }, streamId, { includeTools: false, visibleCount: 'all' });
-    const rows = assembleSessionTranscriptRows([...authoritative], {}, detail!.transcriptItems, new Map());
+    const rows = assembleChatRows({authoritative:[...authoritative], events:detail!.transcriptItems});
     expect(rows).toHaveLength(1);
     expect(rows[0].text).toBe('Operator answered: Keep one answer.');
   }
@@ -407,57 +406,31 @@ test('AC1/AC6: the live continue-answer notice clears "sending" for this notific
 
 // --- Source-wiring guard: pin the real transcriptData memo to the pipeline reproduced above ------
 
-test('the transcriptData memo delegates to the exported assembleSessionTranscriptRows helper', () => {
-  // The tests above run the REAL helper; this guard ensures the SCREEN memo still routes through it
-  // (a regression that stopped calling the helper, or post-processed its rows, would otherwise pass
-  // the behavioral tests while the FlatList diverged — the cycle-1 hole).
-  const source = readFileSync(resolve('app/pentacle/session/[streamId].tsx'), 'utf8');
-  // The shared notice parser (the AC2 regression fix) stays imported and used by the helper.
-  expect(source).toContain("import { parseNotificationAnswerNotice } from 'pentacle-chat-core';");
-  expect(source).toContain('export function assembleSessionTranscriptRows(');
-
-  // The screen delegates to the tested answer assembly with the projected transcript items.
-  // Earlier local messages are projected before assembly, alongside the other unchanged inputs.
-  const memoStart = source.indexOf('const transcriptData = useMemo(');
-  expect(memoStart).toBeGreaterThan(-1);
-  const memoEnd = source.indexOf('useEffect(', memoStart);
-  expect(memoEnd).toBeGreaterThan(memoStart);
-  const memo = source.slice(memoStart, memoEnd);
-  expect(memo).toMatch(
-    /assembleSessionTranscriptRows\(\s*authoritativeQuestionAnswerProjections,\s*questionAnswerProjections,\s*presentEarlierLocalMessages\(\s*detail\?\.transcriptItems\s*\?\?\s*\[\],\s*earlierLocalMessageIds,\s*earlierLocalRows\s*\),\s*questionEventTimestamps,\s*voiceState\.takes\.filter\(t => t\.streamId === streamId\)\.map\(voiceTakeRow\),\s*\)/,
-  );
-  // The assembly primitives live ONLY in the helper now, never re-inlined in the memo.
-  expect(memo.includes('orderSessionTranscriptRows(')).toBe(false);
-  expect(memo.includes('formatNotificationAnswerTellItem')).toBe(false);
-  expect(memo.includes('fullyCoveredAnswerNotificationIds(')).toBe(false);
-});
-
-
 test('screen assembly interleaves a retained voice take by createdAt', () => {
   const chat = (id: string, timestamp: string) => ({...detailNoticeEcho(id, 'chat'), timestamp});
-  const take = voiceTakeRow({recordingId: 'retained-take', createdAt: Date.parse('2026-10-17T05:15:00Z'), durationS: 3} as VoiceTake);
-  const rows = assembleSessionTranscriptRows([], {}, [
+  const take = {recordingId: 'retained-take', createdAt: Date.parse('2026-10-17T05:15:00Z'), durationS: 3} as VoiceTake;
+  const rows = assembleChatRows({events:[
     chat('10', '2026-10-17T05:10:00Z'), chat('20', '2026-10-17T05:20:00Z'),
-  ], new Map(), [take]);
+  ], takes:[take]});
   expect(rows.map(row => row.id)).toEqual(['20', 'voice:retained-take', '10']);
-  expect(take.timestamp).toBe('2026-10-17T05:15:00.000Z');
+  expect(rows[1].timestamp).toBe('2026-10-17T05:15:00.000Z');
 });
 
 test('a retained voice take shows one transcript from receipt acceptance through provider queueing', () => {
   const optimisticId = 'voice-send-row';
-  const take = { ...detailNoticeEcho('voice:retained-take', ''), optimisticId, voice: { duration_s: 3 } };
+  const take = {recordingId: 'retained-take', createdAt: 1, durationS: 3, manifest:{dispatchIntent:{optimisticId}}} as VoiceTake;
   const spoken = 'The provider is holding this message.';
   const attachments = [{ key: 'a'.repeat(64), mime: 'image/jpeg' }];
   const accepted: PentacleTranscriptItem = {
     ...detailNoticeEcho(optimisticId, spoken), optimisticId, attachments, pending: true,
-    voice: take.voice, sendState: 'sending', receiptCaption: 'sending',
+    voice: {duration_s:take.durationS}, sendState: 'sending', receiptCaption: 'sending',
   };
-  const assemble = (items: PentacleTranscriptItem[], takes: PentacleTranscriptItem[]) =>
-    assembleSessionTranscriptRows([], {}, items, new Map(), takes);
+  const assemble = (items: PentacleTranscriptItem[], takes: VoiceTake[]) =>
+    assembleChatRows({events:items, takes});
 
   expect(assemble([{ ...accepted, text: '' }], [take])).toHaveLength(1);
   expect(assemble([accepted], [take])).toEqual([expect.objectContaining({
-    id: take.id, text: spoken, attachments,
+    id: 'voice:retained-take', text: spoken, attachments,
   })]);
   const queued = { ...accepted, receiptCaption: 'queued' as const };
   expect(assemble([queued], [take])).toEqual([queued]);
@@ -469,16 +442,16 @@ test('an accepted retained voice timestamp outside Date range cannot crash scree
   expect(() => voiceTakeRow(take)).not.toThrow();
   const row = voiceTakeRow(take);
   expect(row.timestamp).toBeUndefined();
-  expect(assembleSessionTranscriptRows([], {}, [], new Map(), [row]).map(item => item.id))
+  expect(assembleChatRows({events:[], takes:[take]}).map(item => item.id))
     .toEqual(['voice:retained-invalid-date']);
 });
 
 test('restored answers interleave without a separate event timestamp lookup', () => {
   const projection = {...authoritativeProjection(), answeredAt: '2026-10-17T05:48:00Z'};
   const chat = (id: string, timestamp: string) => ({...detailNoticeEcho(id, 'chat'), timestamp});
-  const rows = assembleSessionTranscriptRows([projection], {}, [
+  const rows = assembleChatRows({authoritative:[projection], events:[
     chat('10', '2026-10-17T06:26:00Z'), chat('11', '2026-10-17T06:26:20Z'),
-  ], new Map());
+  ]});
   expect(rows.map(row => row.timestamp)).toEqual([
     '2026-10-17T06:26:20Z', '2026-10-17T06:26:00Z', '2026-10-17T05:48:00Z',
   ]);
@@ -488,6 +461,6 @@ test('a late question echo cannot anchor an old answer below a newer message', (
   const projection = {...authoritativeProjection(), answeredAt: '2026-10-17T05:48:00Z'};
   const echo = {...detailNoticeEcho('12', LIVE_NOTICE), timestamp: '2026-10-17T05:48:00Z'};
   const newer = {...detailNoticeEcho('10', 'newer message'), timestamp: '2026-10-17T06:26:00Z'};
-  const rows = assembleSessionTranscriptRows([projection], {}, [newer, echo], new Map());
+  const rows = assembleChatRows({authoritative:[projection], events:[newer, echo]});
   expect(rows.map(row => row.timestamp)).toEqual(['2026-10-17T06:26:00Z', '2026-10-17T05:48:00Z']);
 });

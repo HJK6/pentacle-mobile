@@ -36,7 +36,7 @@ export default function TypedCardBody(props: TypedCardBodyProps) {
   const { question, draft, hasDraft, accent, disabled, onChange, onInputFocus, onSendAnswer, later, review, secret, testPrefix } = props;
   const card = typedCardOf(question)!;
   if (card.kind === 'review') {
-    return <ReviewCard {...review} question={question} accent={accent} disabled={disabled} testPrefix={testPrefix} />;
+    return <ReviewCard key={JSON.stringify([review.questionId, card.design?.revision_id])} {...review} question={question} accent={accent} disabled={disabled} testPrefix={testPrefix} />;
   }
   const secretCard = secretCardOf(card);
   if (secretCard && secret) {

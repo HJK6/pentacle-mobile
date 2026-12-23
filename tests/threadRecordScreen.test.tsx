@@ -5,20 +5,21 @@ import { TOP_INSET } from '../constants/Colors';
 import { disk } from './helpers/threadDisk';
 import { resetStagedAttachments } from '../src/services/composerAttachments';
 import type { OutboxStore } from '../src/services/outboxStore';
-import type { ThreadTimeline, ThreadTimelineEntry, ThreadTimelineKey } from '../src/services/threadLedger';
+import { decodeThreadShow, type ThreadTimeline, type ThreadTimelineEntry, type ThreadTimelineKey } from '../src/services/threadLedger';
 import * as stream from '../src/services/pentacleStream';
 let ThreadsScreen: typeof import('../app/(tabs)/threads').default;
 
-jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+let mockFocused = true;
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused }));
 jest.mock('../src/components/ImageViewerModal', () => ({ ImageViewerModal: () => null }));
 let mockRealComposer = false;
-let mockRealTimer = false;
-let mockRealSurface = false;
 let mockRealVoice = false;
 let holdVoiceUpload = false;
 let failVoiceUpload = false;
 let holdVoiceTranscript = false;
 const voiceUploads = new Map<string, string>();
+let mockJourney = false;
+jest.mock('../src/hooks/usePentacleToken', () => () => ({isReady: true, token: 'fixture'}));
 const mockImage = {key: 'a'.repeat(64), mime: 'image/jpeg', bytes: 123, width: 10, height: 10};
 const mockUpload = jest.fn();
 const mockStartVoice = jest.fn();
@@ -54,30 +55,16 @@ jest.mock('../app/pentacle/session/[streamId]', () => {
       accessibilityState: { disabled: disabled || submissionDisabled || !draft.value.trim() },
       disabled: disabled || submissionDisabled || !draft.value.trim(), onPress: () => { void onSend(draft.value, undefined, undefined, undefined, () => {}); } }, React.createElement(Text, null, 'Send')));
   };
-  return { ComposerBar,
+  const mock = { ComposerBar,
     hostChrome: (host: string, kind?: string | null) =>
       jest.requireActual('../app/pentacle/session/[streamId]').hostChrome(host, kind),
     SessionScreen: ({streamId, header}: any) => React.createElement(View, null, header,
       React.createElement(Text, {testID:'chat-stream'}, streamId)),
-    answerClock: () => '', useChatScroll: () => mockRealSurface
-      ? jest.requireActual('../app/pentacle/session/[streamId]').useChatScroll()
-      : { jumpToLatest: () => {} }, transcriptSelectionRows: () => [],
-    ChatMessageRow: (props: any) => mockRealVoice
-      ? React.createElement(jest.requireActual('../app/pentacle/session/[streamId]').ChatMessageRow, props)
-      : React.createElement(Text, null, props.item.text),
-    WorkingIndicatorRow: ({pendingCount, ...props}: any) => mockRealTimer
-      ? React.createElement(jest.requireActual('../app/pentacle/session/[streamId]').WorkingIndicatorRow, {pendingCount, ...props})
-      : React.createElement(Text,
-      {accessibilityLabel: `Working on ${pendingCount} messages`}, 'Working'),
-    ChatSurface: (props: any) => {
-      if (mockRealSurface) return React.createElement(jest.requireActual('../app/pentacle/session/[streamId]').ChatSurface, props);
-      const { children, transcriptData, renderTranscriptItem, renderTranscriptFooter, bottomContent, composer, chrome } = props;
-      return React.createElement(View, null, children, bottomContent, transcriptData.map((item: any, index: number) => React.createElement(React.Fragment, { key: item.id }, renderTranscriptItem({ item, index }))), renderTranscriptFooter,
-        React.createElement(ComposerBar, { ...composer, chrome }));
-    } };
+  };
+  return new Proxy(mock, {get(target, key) {
+    return mockJourney ? jest.requireActual('../app/pentacle/session/[streamId]')[key] : Reflect.get(target, key);
+  }});
 });
-jest.mock('../src/components/MessageSelectableText', () => ({ __esModule: true, ...jest.requireActual('../src/components/MessageSelectableText'), TranscriptSelectionHost: ({ children }: { children: React.ReactNode }) => children }));
-jest.mock('../src/hooks/useTranscriptExtendedSelection', () => ({ useTranscriptExtendedSelection: () => ({ clearRequest: 0 }) }));
 let mockTop = 0;
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: mockTop, left: 0, bottom: 0, right: 0 }),
@@ -126,6 +113,11 @@ const status = 'thread_ledger.thread.append.status.v2';
 const legacy = 'thread_ledger.thread.append.v1';
 const pending = 'thread_ledger.thread.pending.v2';
 let show = capable;
+let question: Record<string, any> | undefined;
+let notification: Record<string, unknown> | undefined;
+let otherQuestion: typeof question;
+let otherNotification: typeof notification;
+let answerAck = true;
 const start = 'thread_ledger.thread.start.v2';
 const startStatus = 'thread_ledger.thread.start.status.v2';
 let missingStart = false;
@@ -152,6 +144,10 @@ function respond(frame: Record<string, any>) {
       next_offset: frame.offset + Buffer.from(frame.data_b64, 'base64').length, complete: frame.final,
       ...(frame.final ? { blob_sha: voiceUploads.get(frame.upload_id) } : {}) };
     case 'transcribe_blob': return holdVoiceTranscript ? undefined : { type: 'transcribe_blob.ok', text:'Voice note', duration_s:2.5 };
+    case 'prompt.list': return {type: 'prompt.list.ok', ok: true, questions: [otherQuestion, question].filter(Boolean)};
+    case 'prompt.status': return {type: 'prompt.status.ok', ok: true, question: frame.question_id === otherQuestion?.question_id ? otherQuestion : question};
+    case 'notification.list': return {type: 'notification.list.ok', notifications: [notification, otherNotification].filter(Boolean)};
+    case 'prompt.answer': return answerAck ? {type: 'prompt.answer.ok', ok: true} : undefined;
     case 'thread_ledger.thread.list': return holdBrowse ? undefined : !frame.view && inventory ? inventory : list;
     case startStatus: if (missingStart) return {type: startStatus + '.ok', original_request_id: frame.original_request_id, state:'unknown'};
       return { type: startStatus + '.ok', original_request_id: frame.original_request_id, thread_id, state: 'saved', dispatch_id: 'route' };
@@ -159,7 +155,7 @@ function respond(frame: Record<string, any>) {
     case 'thread_ledger.timeline':
       if (frame.include_milestones === true) return { ...wire.timeline, entries: [], next_key: null };
       return timelineReply ? timelineReply(frame) : timeline;
-    case 'thread_ledger.thread.status': return {
+    case 'thread_ledger.thread.status': return frame.request_id === 'held-status' ? undefined : {
       ...(statusResponse ?? require('./fixtures/thread-status/status-empty.json')), thread_id: frame.thread_id, request_id: frame.request_id,
     };
     case legacy: return { ...wire.append, request_id: frame.request_id };
@@ -204,18 +200,20 @@ beforeAll(() => {
 }, 60_000);
 
 beforeEach(() => {
-  jest.useFakeTimers();
+  jest.useFakeTimers({doNotFake: ['nextTick', 'setImmediate']});
   storage = disk();
   mockStore = new Store(storage.io);
   mockTop = 0;
   mockRouteParams = {};
-  mockRealTimer = false;
-  mockRealSurface = false;
   mockRealVoice = false;
   holdVoiceUpload = false;
   failVoiceUpload = false;
   holdVoiceTranscript = false;
   voiceUploads.clear();
+  mockJourney = false;
+  mockFocused = true;
+  question = notification = otherQuestion = otherNotification = undefined;
+  answerAck = true;
   timelineReply = undefined;
   holdBrowse = false;
   statusResponse = undefined;
@@ -249,7 +247,7 @@ afterAll(() => {
   voiceServices().voiceDelivery.dispose();
   stream.__resetPentacleStreamForTests();
 });
-const composer = () => screen.getByLabelText('Message Existing');
+const composer = () => screen.getByTestId('composer-input');
 async function open() {
   render(<ThreadsScreen initialThreadId={thread_id} />);
   await waitFor(() => expect(composer().props.editable).toBe(true));
@@ -298,7 +296,7 @@ test('Back restores separate drafts and destinations without sending', async () 
   show = { ...finished('rev'), title: 'Other', thread_id: second, canonical_thread_id: second };
   timeline = { ...timeline, thread_id: second };
   fireEvent.press(screen.getByLabelText('Open Other'));
-  const other = () => screen.getByLabelText('Message Other');
+  const other = () => screen.getByTestId('composer-input');
   await waitFor(() => expect(other().props.editable).toBe(true));
   expect(other().props.value).toBe('');
   fireEvent.changeText(other(), 'Two');
@@ -469,7 +467,7 @@ test.each(['stream','generation','missing'])('the first open rejects a changed %
   else expect(screen.getByText('Thread unavailable')).toBeTruthy();
   await act(async () => jest.advanceTimersByTimeAsync(15000));
   expect(screen.queryByTestId('chat-stream')).toBeNull();
-  expect(screen.queryByLabelText('Message Existing')?.props.editable).not.toBe(true);
+  expect(screen.queryByTestId('composer-input')?.props.editable).not.toBe(true);
   expect([...frames('send'), ...frames(append)]).toEqual([]);
 });
 
@@ -504,7 +502,7 @@ test.each(['stream', 'generation', 'missing', 'unbound'])(
     for (let pass = 0; pass < 2; pass++) {
       if (pass) await refresh();
       expect(screen.queryByTestId('chat-stream')?.props.children ?? null).toBeNull();
-      expect(screen.queryByLabelText('Message Existing')?.props.editable).not.toBe(true);
+      expect(screen.queryByTestId('composer-input')?.props.editable).not.toBe(true);
       if (waiting) expect(screen.getByLabelText('Opening thread')).toBeTruthy();
       else expect(screen.getByText('Thread unavailable')).toBeTruthy();
     }
@@ -568,7 +566,7 @@ test('Back to the list after launching a new Chat does not replay a previous lin
   await back();
   expect(reads()).toEqual(before);
   expect(screen.queryByTestId('chat-stream')).toBeNull();
-  expect(screen.queryByLabelText('Message Existing')).toBeNull();
+  expect(screen.queryByTestId('composer-input')).toBeNull();
   expect(screen.getByLabelText('Open Existing')).toBeTruthy();
   expect(frames(spawn)).toHaveLength(1);
   expect([...frames(start), ...frames(append), ...frames('send')]).toEqual([]);
@@ -583,7 +581,7 @@ test('Back leaves a deep link closed across a socket change', async () => {
   await act(async () => welcome());
   expect(frames('thread_ledger.thread.show')).toHaveLength(0);
   expect(await screen.findByLabelText('Open Existing')).toBeTruthy();
-  expect(screen.queryByLabelText('Message Existing')).toBeNull();
+  expect(screen.queryByTestId('composer-input')).toBeNull();
 });
 
 test('Threads plus opens the chosen agent once in an empty bound Chat', async () => {
@@ -612,7 +610,6 @@ test('Threads plus opens the chosen agent once in an empty bound Chat', async ()
 });
 
 test('accepted thread work ticks in the Chat row until answered without a qualified lead', async () => {
-  mockRealTimer = true;
   storage.io.now = () => Date.now();
   receipt = undefined;
   await open();
@@ -666,7 +663,7 @@ test('mounted composer saves without a lead through the opted-in socket and keep
   await open();
   const input = 'One line\n  two';
   send(input);
-  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  await waitFor(() => expect(screen.getByTestId('working-indicator-timer')).toBeTruthy());
   expect(frames('thread_ledger.thread.show')[0]).toMatchObject({ include_context: true, append_protocol: 'composite_v2' });
   const [entry] = mockStore.snapshot().threadIntents;
   expect(entry.intent.input).toBe(input);
@@ -764,7 +761,7 @@ test('lost receipt across restart uses only fresh status reads even after rollba
   expect(screen.getByText('Sending')).toBeTruthy();
   lookup = { state: 'saved', dispatch_id: 'route' };
   fireEvent.press(screen.getByLabelText(/Check delivery status for message/));
-  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  await waitFor(() => expect(screen.getByTestId('working-indicator-timer')).toBeTruthy());
   expect(frames(status)[1].request_id).not.toBe(first.request_id);
   expect(frames(append)).toEqual([]);
   expect(frames(legacy)).toEqual([]);
@@ -784,12 +781,12 @@ test.each(['answered', 'dropped'])('the %s status wins over a late save and an o
   page = () => ({ pending: [{ thread_id, request_id, state: 'saved', dispatch_id: 'route' }], next_key: null });
   await refresh();
   expect(mockStore.snapshot().threadIntents[0].state).toBe(state);
-  expect(screen.queryByText('Working')).toBeNull();
+  expect(screen.queryByTestId('working-indicator-timer')).toBeNull();
   expect(screen.queryAllByText('Sent')).toHaveLength(0);
   expect(screen.queryByText('Retry')).toBeNull();
   await restart();
   expect(screen.queryByText('Sent')).toBeNull();
-  expect(screen.queryByText('Working')).toBeNull();
+  expect(screen.queryByTestId('working-indicator-timer')).toBeNull();
   expect(frames(append)).toHaveLength(0);
 });
 
@@ -804,7 +801,7 @@ test('a failed local claim can only retry explicitly with the same ID and unchan
   expect(frames(status)).toHaveLength(0);
   expect(frames(append)).toHaveLength(0);
   fireEvent.press(screen.getByLabelText(/Retry message/));
-  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  await waitFor(() => expect(screen.getByTestId('working-indicator-timer')).toBeTruthy());
   expect(frames(append)).toEqual([{ type: append, thread_id, input: 'Not yet submitted', request_id: entry.intent.requestId }]);
   expect(mockStore.snapshot().threadIntents).toHaveLength(1);
   expect(screen.queryByText('Retry')).toBeNull();
@@ -850,7 +847,7 @@ test.each(['thread_transition_invalid', 'thread_public_append_unauthorized'])('d
   await restart();
   expect(frames(append)).toHaveLength(0);
   fireEvent.press(screen.getByLabelText('Send message'));
-  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  await waitFor(() => expect(screen.getByTestId('working-indicator-timer')).toBeTruthy());
   expect(frames(append)).toEqual([{ type: append, request_id, thread_id, input: 'My unsent text' }]);
   expect(mockStore.snapshot().threadIntents).toHaveLength(1);
 });
@@ -868,7 +865,7 @@ test('account replacement cannot import another account’s draft, request or la
   await act(async () => { old.message({ type: append + '.ok', request_id, thread_id, state: 'saved', dispatch_id: 'route' }); });
   expect(mockStore.snapshot().threadIntents).toHaveLength(0);
   expect(composer().props.value).toBe('');
-  expect(screen.queryByText('Working')).toBeNull();
+  expect(screen.queryByTestId('working-indicator-timer')).toBeNull();
   expect(frames(status)).toHaveLength(0);
   await restart();
   expect(composer().props.value).toBe('Private draft');
@@ -904,7 +901,7 @@ test('a complete pending scan confirms a lost receipt and history renders the or
   const row = { ...wire.timeline.entries[1], request_id, text: 'From this device' };
   timeline = { ...wire.timeline, entries: [row], next_key: [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream] };
   await restart();
-  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  await waitFor(() => expect(screen.getByTestId('working-indicator-timer')).toBeTruthy());
   expect(screen.getAllByText('From this device')).toHaveLength(1);
   expect(screen.queryByText('Sent')).toBeNull();
   expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ state: 'saved', dispatchId: 'confirmed' });
@@ -912,7 +909,7 @@ test('a complete pending scan confirms a lost receipt and history renders the or
   page = () => ({ pending: [], next_key: null });
   lookup = { state: 'answered', dispatch_id: 'confirmed' };
   await refresh();
-  await waitFor(() => expect(screen.queryByText('Working')).toBeNull());
+  await waitFor(() => expect(screen.queryByTestId('working-indicator-timer')).toBeNull());
   expect(screen.queryByText('Sent')).toBeNull();
 });
 
@@ -920,7 +917,7 @@ test('replacing a history cursor keeps the draft and shows a pending message onc
   timeline = wire.timeline;
   await open();
   send('Pending during paging');
-  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  await waitFor(() => expect(screen.getByTestId('working-indicator-timer')).toBeTruthy());
   const { request_id } = frames(append)[0];
   page = () => ({ pending: [{ request_id, thread_id, state: 'saved', dispatch_id: 'route' }], next_key: null });
   fireEvent.changeText(composer(), 'Next draft');
@@ -953,7 +950,7 @@ test('replacing a history cursor keeps the draft and shows a pending message onc
   expect(screen.queryByText(/earlier messages/)).toBeNull();
   expect(screen.queryByText('Stale page')).toBeNull();
   expect(screen.getAllByText('Pending during paging')).toHaveLength(1);
-  expect(screen.getByText('Working')).toBeTruthy();
+  expect(screen.getByTestId('working-indicator-timer')).toBeTruthy();
   expect(composer().props.value).toBe('Next draft');
   expect(frames(append)).toHaveLength(1);
 });
@@ -972,10 +969,10 @@ test('a bounded cold scan continues across refreshes, rejects corrupt pages and 
   expect(screen.getByLabelText('Working on 5 messages')).toBeTruthy();
   page = () => ({ pending: [], next_key: null });
   await refresh();
-  expect(screen.queryByText('Working')).toBeNull();
+  expect(screen.queryByTestId('working-indicator-timer')).toBeNull();
   page = () => ({ pending: [item(0)], next_key: null });
   await refresh();
-  expect(screen.queryByText('Working')).toBeNull();
+  expect(screen.queryByTestId('working-indicator-timer')).toBeNull();
   expect(screen.queryAllByText('Sent')).toHaveLength(0);
 });
 
@@ -995,17 +992,17 @@ test('a prepared V1 receipt stays on the legacy status route after enabling V2',
 test('switching account while mounted clears local text and remote work before the next snapshot', async () => {
   page = () => ({ pending: [{ thread_id, request_id: 'other', dispatch_id: 'remote', state: 'saved' }], next_key: null });
   await open();
-  expect(screen.getByText('Working')).toBeTruthy();
+  expect(screen.getByTestId('working-indicator-timer')).toBeTruthy();
   fireEvent.changeText(composer(), 'Draft for A');
   await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Draft for A'));
   await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
-  expect(screen.queryByLabelText('Message Existing')).toBeNull();
-  expect(screen.queryByText('Working')).toBeNull();
+  expect(screen.queryByTestId('composer-input')).toBeNull();
+  expect(screen.queryByTestId('working-indicator-timer')).toBeNull();
   page = () => ({ pending: [], next_key: null });
   await act(async () => { welcome(); });
   await waitFor(() => expect(composer().props.editable).toBe(true));
   expect(composer().props.value).toBe('');
-  expect(screen.queryByText('Working')).toBeNull();
+  expect(screen.queryByTestId('working-indicator-timer')).toBeNull();
   expect(frames(append)).toHaveLength(0);
 });
 
@@ -1029,16 +1026,16 @@ test.each([false, true])('a cold backlog rotates status reads and paces missing 
 test('a saved dispatch cannot be reset to unknown or replaced by an unrelated dispatch', async () => {
   await open();
   send('Working until resolved');
-  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  await waitFor(() => expect(screen.getByTestId('working-indicator-timer')).toBeTruthy());
   for (const response of [{ state: 'unknown' }, { state: 'answered', dispatch_id: 'wrong' }]) {
     lookup = response;
     await refresh();
-    expect(screen.getByText('Working')).toBeTruthy();
+    expect(screen.getByTestId('working-indicator-timer')).toBeTruthy();
     expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ state: 'saved', dispatchId: 'route' });
   }
   lookup = { state: 'dropped', dispatch_id: 'route' };
   await refresh();
-  expect(screen.queryByText('Working')).toBeNull();
+  expect(screen.queryByTestId('working-indicator-timer')).toBeNull();
   expect(screen.queryByText('Sent')).toBeNull();
   expect(screen.queryByText('Retry')).toBeNull();
   expect(frames(append)).toHaveLength(1);
@@ -1082,7 +1079,7 @@ test('after an ambiguous error a pending read confirms the original and clears t
   const { request_id } = frames(append)[0];
   page = () => ({ pending: [{ thread_id, request_id, state: 'saved', dispatch_id: 'confirmed' }], next_key: null });
   await refresh();
-  expect(screen.getByText('Working')).toBeTruthy();
+  expect(screen.getByTestId('working-indicator-timer')).toBeTruthy();
   expect(screen.queryByText('Delivery unresolved')).toBeNull();
   expect(frames(append)).toHaveLength(1);
 });
@@ -1100,7 +1097,7 @@ test('rapid independent sends keep their own receipt and match a cold second-dev
     socket.message({ type: append + '.ok', request_id: second.request_id, thread_id, state: 'answered', dispatch_id: 'second' });
     socket.message({ type: append + '.ok', request_id: first.request_id, thread_id, state: 'saved', dispatch_id: 'first' });
   });
-  expect(screen.getAllByText(/^Working/)).toHaveLength(1);
+  expect(screen.getAllByTestId('working-indicator-timer')).toHaveLength(1);
   expect(mockStore.snapshot().threadIntents.map((entry) => entry.state)).toEqual(['saved', 'answered']);
   storage = disk();
   const row = { ...wire.timeline.entries[1], request_id: first.request_id, text: 'First' };
@@ -1109,7 +1106,7 @@ test('rapid independent sends keep their own receipt and match a cold second-dev
   await restart('123e4567-e89b-12d3-a456-426614174004');
   expect(screen.getAllByText('First')).toHaveLength(1);
   expect(screen.queryByText('Sent')).toBeNull();
-  expect(screen.getByText('Working')).toBeTruthy();
+  expect(screen.getByTestId('working-indicator-timer')).toBeTruthy();
   expect(mockStore.snapshot().threadIntents).toHaveLength(0);
   expect(frames(append)).toHaveLength(0);
 });
@@ -1125,7 +1122,7 @@ test('a local V2 draft stays in the editor and remains editable after restart wi
   expect(composer().props.value).toBe('Still drafting');
   expect(frames(append)).toHaveLength(0);
   fireEvent.press(screen.getByLabelText('Send message'));
-  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  await waitFor(() => expect(screen.getByTestId('working-indicator-timer')).toBeTruthy());
   expect(screen.queryByText('Draft')).toBeNull();
 });
 
@@ -1135,7 +1132,7 @@ test('Deferred without a lead sends once, stays Working while Active and returns
   show = deferred;
   await open();
   send('Quick question');
-  await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+  await waitFor(() => expect(screen.getByTestId('working-indicator-timer')).toBeTruthy());
   const [entry] = mockStore.snapshot().threadIntents;
   const request_id = entry.intent.requestId;
   expect(frames(append)).toEqual([{ type: append, request_id, thread_id, input: 'Quick question' }]);
@@ -1144,13 +1141,13 @@ test('Deferred without a lead sends once, stays Working while Active and returns
   lookup = { state: 'saved', dispatch_id: 'route' };
   page = () => ({ pending: [{ thread_id, request_id, ...lookup }], next_key: null });
   await refresh();
-  expect(screen.getByText('Working')).toBeTruthy();
+  expect(screen.getByTestId('working-indicator-timer')).toBeTruthy();
 
   show = deferred;
   lookup = { state: 'answered', dispatch_id: 'route' };
   page = () => ({ pending: [], next_key: null });
   await refresh();
-  expect(screen.queryByText('Working')).toBeNull();
+  expect(screen.queryByTestId('working-indicator-timer')).toBeNull();
   expect(screen.queryByText('Sent')).toBeNull();
   expect(mockStore.snapshot().threadIntents).toEqual([expect.objectContaining({ state: 'answered', intent: entry.intent })]);
   expect(frames('thread_ledger.thread.show')).toHaveLength(3);
@@ -1405,7 +1402,7 @@ describe('thread media on the shared composer', () => {
     fireEvent.press(screen.getByTestId('composer-send-button'));
   }
   test.each(['link','list'] as const)('integration covering Status preserves global voice controls during active capture (%s)', async entry => {
-    mockRealSurface = true;
+    mockJourney = true;
     const row = wire.timeline.entries[1];
     const key = [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream];
     const statusWire = require('./fixtures/thread-status/status-current.json');
@@ -1460,7 +1457,7 @@ describe('thread media on the shared composer', () => {
 
   test('integration exact older voice source remains read-only while its delivery acknowledgement is missing', async () => {
     receipt = undefined;
-    mockRealSurface = true;
+    mockJourney = true;
     await editor(false, 'composer-mic-button');
     fireEvent.press(screen.getByTestId('composer-mic-button'));
     fireEvent.press(await screen.findByLabelText('Stop and send'));
@@ -1600,7 +1597,7 @@ describe('thread media on the shared composer', () => {
     lookup = { state: 'answered', dispatch_id: 'route' };
     await act(async () => { jest.advanceTimersByTime(15_000); });
     await waitFor(() => expect(mockStore.snapshot().threadIntents[0].state).toBe('answered'));
-    expect(screen.queryByLabelText('Working on 1 messages')).toBeNull();
+    expect(screen.queryByLabelText('Working on 1 message')).toBeNull();
   });
 
   test('a failed thread upload shows the shared Retry row and resends the same take', async () => {
@@ -2208,7 +2205,7 @@ describe('open_attention browsing', () => {
     list = filtered();
     lookup = { state: 'saved', dispatch_id: 'route' };
     await restart();
-    await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('working-indicator-timer')).toBeTruthy());
     expect(frames(status).map(frame => frame.original_request_id)).toEqual([request_id]);
     expect(screen.getAllByText('Pending on this device')).toHaveLength(1);
     noWrites();
@@ -2221,12 +2218,12 @@ describe('open_attention browsing', () => {
     await open();
     show = { ...capable, ...source };
     fireEvent.press(screen.getByLabelText('Open source'));
-    await screen.findByLabelText('Message Prior');
+    await screen.findByText('Prior');
     list = filtered();
     await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
     await act(async () => welcome());
     expect(frames(detail).map(frame => frame.thread_id)).toEqual([source.thread_id]);
-    expect(await screen.findByLabelText('Message Prior')).toBeTruthy();
+    expect(await screen.findByText('Prior')).toBeTruthy();
     noWrites();
   });
 
@@ -2275,7 +2272,7 @@ describe('history and destination authorization', () => {
     show = { ...capable, ...origin, state: 'finished' };
     timeline = { ...timeline, thread_id: origin.thread_id };
     fireEvent.press(screen.getByLabelText('Open source'));
-    expect(await screen.findByLabelText('Message Prior')).toBeTruthy();
+    expect(await screen.findByText('Prior')).toBeTruthy();
     expect(frames(detail).map(frame => frame.thread_id)).toEqual([thread_id, origin.thread_id]);
     expect(historyFrames().map(frame => frame.thread)).toEqual([thread_id, origin.thread_id]);
     expect([...frames(append), ...frames(legacy), ...frames(start), ...frames('send')]).toEqual([]);
@@ -2335,7 +2332,7 @@ describe('history and destination authorization', () => {
     await act(async () => { socket.message({ ...reply, request_id: initial.request_id }); });
     expect(frames(append)).toHaveLength(0);
     expect(screen.queryByText(row.text)).toBeNull();
-    expect(screen.queryByLabelText('Message Existing')).toBeNull();
+    expect(screen.queryByTestId('composer-input')).toBeNull();
     if (boundary === 'deny') expect(screen.getByText('Thread unavailable')).toBeTruthy();
   });
 
@@ -2427,7 +2424,6 @@ describe('ordinary desk thread reading and sending', () => {
   });
 
   beforeEach(() => {
-    mockRealSurface = true;
     // The fixture's client clock follows its synthetic server history.
     storage.io.now = () => Date.UTC(2026, 0, 1, 0, 3, 30);
     show = { ...capable, title: planner, lead, lead_qualifies: true };
@@ -2435,6 +2431,472 @@ describe('ordinary desk thread reading and sending', () => {
     timeline = asPage([{
       ...entry(3, 'Planner response'), subject_kind: 'publication', entry_kind: 'publication', author: lead.stream_id,
     }, entry(2, 'Planner input')]);
+  });
+
+  function seedReview() {
+    const { fixtureCard, notificationFor } = require('./questions/typedFixture');
+    require('../src/components/questions/typed/ReviewCard').resetReviewIndexForTests();
+    const card = fixtureCard('review');
+    const record = notificationFor(card);
+    notification = record;
+    const { producer_stream_id, question_id } = record.question;
+    question = {question_id, notification_id: record.notification_id, state: 'open', current_thread_id: thread_id,
+      handler: {stream_id: 'fixture:handler', generation: 'original'},
+      producer_stream_id, envelope: {...record.question, title: card.title}};
+    socket.message({type:'snapshot', sessions:[require('./questions/fixtures').session(producer_stream_id, 'Review')], events:[]});
+    return {threadId: thread_id, notificationId: record.notification_id, questionId: question_id,
+      design: require('../src/services/threadStatusContext').designManifest(card.card.design)};
+  }
+
+  test.each(['saved', 'registered'].flatMap(route => ['none', 'plain', 'review', 'both'].map(kind => [route, kind])))(
+    '%s shows the existing cards only for this thread (%s)', async (route, kind) => {
+      mockJourney = true;
+      const link = seedReview();
+      const plain = require('./questions/fixtures').durableQuestion(question!.producer_stream_id, 'yesno');
+      otherNotification = plain;
+      otherQuestion = {question_id: plain.question.question_id, notification_id: plain.notification_id, state: 'open',
+        current_thread_id: kind === 'both' || kind === 'plain' ? thread_id : 'another-thread',
+        producer_stream_id: plain.question.producer_stream_id, envelope: {...plain.question, title: plain.title}};
+      if (kind === 'none' || kind === 'plain') question!.current_thread_id = 'another-thread';
+      if (route === 'registered') show = {...show, chat: lead};
+      await act(async () => activity(0));
+      const pane = render(<ThreadsScreen />);
+      fireEvent.press(await screen.findByLabelText('Open ' + planner));
+      await screen.findByTestId('composer-input');
+      await waitFor(() => expect(new Set(frames('prompt.status').map(frame => frame.question_id))).toEqual(new Set([link.questionId, 'q-yesno'])));
+      await tick(80);
+      expect(!!screen.queryByTestId('question-fab', {includeHiddenElements: true})).toBe(false);
+      expect(screen.queryByLabelText(/^Questions, .* pending$/, {includeHiddenElements: true})).toBeNull();
+      expect(screen.queryByTestId('questions-overlay')).toBeNull();
+      if (kind === 'none') {
+        expect(screen.queryByTestId('question-deck-card')).toBeNull();
+        return;
+      }
+      await screen.findByTestId('question-deck-card');
+      if (kind === 'both') {
+        expect(screen.getByTestId('questions-option-1')).toBeTruthy();
+        fireEvent.press(screen.getByTestId('questions-next'));
+        expect(screen.getByTestId('questions-review')).toBeTruthy();
+      } else expect(screen.queryByTestId('questions-next')).toBeNull();
+      if (kind === 'plain') {
+        fireEvent.press(screen.getByTestId('questions-option-1'));
+        fireEvent.press(screen.getByTestId('questions-submit'));
+        await waitFor(() => expect(frames('prompt.answer')).toEqual([expect.objectContaining({question_id: 'q-yesno'})]));
+        return;
+      }
+      fireEvent.press(screen.getByTestId('questions-review-next'));
+      fireEvent.press(screen.getByTestId('questions-review-picture'));
+      const push = require('expo-router').useRouter().push;
+      await waitFor(() => expect(push.mock.calls.at(-1)?.[0].params).toMatchObject({reviewThread:thread_id,
+        reviewQuestion:link.questionId, reviewNotification:link.notificationId, viewId:'overview'}));
+      const params = push.mock.calls.at(-1)[0].params;
+      mockFocused = false;
+      pane.rerender(<ThreadsScreen />);
+      await tick(30);
+      expect(screen.queryByTestId('questions-review')).toBeNull();
+      require('../src/components/questions/designAnswerReturn').rememberReviewView(link.questionId, link.design, params.viewIds.split(',')[2]);
+      mockFocused = true;
+      pane.rerender(<ThreadsScreen />);
+      await tick(100);
+      expect(screen.getByTestId('questions-review-thumb-2').props.accessibilityState.selected).toBe(true);
+      expect(frames('prompt.answer')).toHaveLength(0);
+    });
+
+  test.each(['ordinary', 'handoff', 'unbound', 'no notification', 'moved before tap', 'moved', 'changed revision', 'wrong notification', 'closed'])(
+    'an untagged review uses the operator question from this thread only (%s)', async mode => {
+      const link = seedReview();
+      if (mode === 'no notification') notification = undefined;
+      if (mode === 'unbound') question!.current_thread_id = null;
+      await openPlanner();
+      await waitFor(() => expect(frames('prompt.status').length).toBeGreaterThan(0));
+      if (mode === 'unbound' || mode === 'no notification') {
+        expect(screen.queryByTestId('question-fab')).toBeNull();
+        return;
+      }
+      await screen.findByTestId('question-deck-card');
+      if (mode === 'moved before tap') {
+        fireEvent.press(screen.getByText('Status'));
+        question!.current_thread_id = 'other';
+        fireEvent.press(await screen.findByLabelText(question!.envelope.title));
+        await screen.findByText('Source unavailable');
+        expect(screen.queryByTestId('questions-overlay')).toBeNull();
+        return;
+      }
+      await screen.findByTestId('questions-review');
+      fireEvent.press(screen.getByTestId('questions-review-next'));
+      expect(screen.getByText(/2 \/ 8/)).toBeTruthy();
+      const checks = frames('prompt.status').length;
+      if (mode === 'handoff') question!.handler = {stream_id: 'fixture:successor', generation: 'next'};
+      if (mode === 'moved') question!.current_thread_id = 'other';
+      if (mode === 'closed') question!.state = 'answered';
+      if (mode === 'wrong notification') question!.notification_id = 'other';
+      if (mode === 'changed revision') question!.envelope.card.design.revision_id = 'a'.repeat(64);
+      fireEvent.press(screen.getByTestId('questions-review-approve'));
+      await waitFor(() => expect(frames('prompt.status')).toHaveLength(checks + 1));
+      if (mode === 'ordinary' || mode === 'handoff') {
+        expect(frames('prompt.answer')).toEqual([expect.objectContaining({question_id: link.questionId, selections: expect.any(Array)})]);
+        expect(frames('prompt.answer')[0]).not.toHaveProperty('thread');
+        expect(frames('prompt.answer')[0]).not.toHaveProperty('handler');
+        await screen.findByTestId('questions-review-result');
+      } else {
+        expect(frames('prompt.answer')).toHaveLength(0);
+        expect(mockStore.snapshot().entries).toContainEqual(expect.objectContaining({error: 'thread_question_changed'}));
+        expect(screen.queryByTestId('questions-review', {includeHiddenElements: true})).toBeNull();
+        expect(!!screen.queryByTestId('question-fab', {includeHiddenElements: true})).toBe(false);
+        expect(screen.getByTestId('composer-input', {includeHiddenElements: true})).toBeTruthy();
+      }
+      for (const type of [append, legacy, 'send']) expect(frames(type)).toHaveLength(0);
+    });
+
+  test.each(['denied', 'registered denial', 'moved', 'handoff'])('feedback during %s retires only invalid authority', async mode => {
+    const link = seedReview();
+    if (mode === 'registered denial') {
+      mockJourney = true;
+      show = {...show, chat: lead};
+      await act(async () => activity(0));
+      render(<ThreadsScreen />);
+      fireEvent.press(await screen.findByLabelText('Open ' + planner));
+    } else await openPlanner();
+    fireEvent.changeText(await screen.findByTestId('composer-input'), 'Unsubmitted draft');
+    await screen.findByTestId('question-deck-card');
+    fireEvent.press(await screen.findByTestId('questions-review-next'));
+    expect(screen.getByText(/2 \/ 8/)).toBeTruthy();
+    const reads = frames(detail).length;
+    if (mode === 'moved') question!.current_thread_id = 'other';
+    else if (mode === 'handoff') question!.handler = {stream_id: 'fixture:successor', generation: 'next'};
+    else show = {type: detail + '.error', error_code: 'thread_not_found'};
+    fireEvent.press(screen.getByTestId('questions-feedback-open'));
+    fireEvent.changeText(screen.getByTestId('questions-feedback-input'), 'Revise the heading');
+    fireEvent.press(screen.getByTestId('questions-feedback-send'));
+    await waitFor(() => expect(frames(detail).length).toBeGreaterThan(reads));
+    await tick(100);
+    if (mode === 'handoff') {
+      expect(frames('prompt.answer')).toEqual([expect.objectContaining({question_id:link.questionId, text:'Revise the heading'})]);
+      return;
+    }
+    expect(frames('prompt.answer')).toEqual([]);
+    expect(mockStore.snapshot().entries).toContainEqual(expect.objectContaining({error: 'thread_question_changed',
+      frame: expect.objectContaining({text:'Revise the heading'})}));
+    const present = (testID: string) => !!screen.queryByTestId(testID, {includeHiddenElements:true});
+    expect({review:present('questions-review'), history:present('transcript-list'), composer:present('composer-input')})
+      .toEqual({review:false, history:mode === 'moved', composer:mode === 'moved'});
+    if (mode !== 'registered denial') expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Unsubmitted draft');
+  });
+
+  async function holdOverlappingDenial() {
+    const type = 'thread_ledger.thread.status';
+    const before = stream.voiceTransportSnapshot();
+    const held = stream.readThreadLedger({type, thread_id}, 'held-status').catch(error => error);
+    statusResponse = {type:type+'.error', error_code:'thread_not_found'};
+    await expect(stream.readThreadLedger({type, thread_id}, 'fast-status')).rejects.toMatchObject({code:'thread_not_found'});
+    statusResponse = undefined;
+    return (error_code: string) => {
+      const {scopeGeneration, socketGeneration} = stream.voiceTransportSnapshot();
+      expect([scopeGeneration, socketGeneration]).toEqual([before.scopeGeneration, before.socketGeneration]);
+      socket.message({type:type+'.error', request_id:'held-status', thread_id, error_code});
+      return held;
+    };
+  }
+
+  test('an overlapping status refusal cancels a reopened V2 append at claim', async () => {
+    const deny = await holdOverlappingDenial();
+    const actual = await stream.readThreadLedger({type:detail, thread_id, append_protocol:'composite_v2'}, 'reopen');
+    const viewed = {show:decodeThreadShow(actual, thread_id)!, ...stream.voiceTransportSnapshot()};
+    const binding = await stream.createThreadSendBinding(() => viewed, thread_id);
+    const intent = {threadId:thread_id, requestId:'save-after-reopen', input:'Preserved text', protocol:'composite_v2' as const};
+    let refusal: Promise<unknown> | undefined;
+    await binding.coordinator.send(intent, entry => {
+      if (entry.transportStarted && !refusal) refusal = deny('thread_disabled');
+    }).catch(() => undefined);
+    expect(await refusal).toMatchObject({code:'thread_disabled'});
+    expect(frames(append)).toEqual([]);
+    expect(mockStore.snapshot().threadIntents.map(entry => entry.intent.input)).toContain(intent.input);
+  });
+
+  test.each([
+    ['saved', 'show'], ['saved', 'timeline'], ['saved', 'unregistered'], ['registered', 'show'],
+    ['saved', 'allowed'], ['registered', 'allowed'], ['saved', 'overlap'], ['registered', 'overlap'],
+  ])('late feedback status after %s link poll (%s)', async (route, read) => {
+    mockJourney = true;
+    const deny = read === 'overlap' ? await holdOverlappingDenial() : undefined;
+    const link = seedReview();
+    if (route === 'registered') show = {...show, chat: lead};
+    const session = {stream_id: lead.stream_id, session_generation: lead.generation, host:'hostc',
+      provider:'codex', session_name:'fixture-planner', bootstrap_state:'ready', online:true};
+    socket.message({type:'snapshot', sessions:[session], events:[{...session, session_id:lead.stream_id,
+      daemon_seq:3, kind:'ASSIST', timestamp:entry(3, '').happened_at, text:'Planner response'}]});
+    mockRouteParams = {threadId: thread_id};
+    render(<ThreadRoute/>);
+    await screen.findByTestId('questions-review');
+    fireEvent.changeText(input(), 'Unsubmitted draft');
+    await tick(13_800);
+    fireEvent.press(await screen.findByTestId('questions-feedback-open'));
+    fireEvent.changeText(screen.getByTestId('questions-feedback-input'), 'Original feedback');
+    const sendFrame = socket.send.bind(socket);
+    let held: Record<string, unknown> | undefined;
+    jest.spyOn(socket, 'send').mockImplementation(raw => {
+      const frame = JSON.parse(raw);
+      if (frame.type !== 'prompt.status' || held) return sendFrame(raw);
+      socket.sent.push(held = frame);
+    });
+    fireEvent.press(screen.getByTestId('questions-feedback-send'));
+    await waitFor(() => expect(held).toBeDefined());
+    expect(held!.question_id).toBe(link.questionId);
+    if (deny) await act(async () => {
+      expect(await deny('thread_public_read_unauthorized')).toMatchObject({code:'thread_public_read_unauthorized'});
+    });
+    const reads = frames(detail).length;
+    if (read === 'unregistered') show = {...capable, state:'unregistered'};
+    else if (read === 'timeline') timelineReply = () => ({type:'thread_ledger.timeline.error', error_code:'thread_not_found'});
+    else if (read === 'show') show = {type:detail + '.error', error_code:'thread_not_found'};
+    if (!deny) {
+      await tick(1500);
+      expect(frames(detail).length).toBeGreaterThan(reads);
+    }
+    expect(frames('prompt.answer')).toEqual([]);
+    const visible = ['questions-review', 'transcript-list', 'composer-input'].map(id =>
+      !!screen.queryByTestId(id, {includeHiddenElements:true}));
+    const beforeLate = mockStore.snapshot().entries;
+    await act(async () => socket.message({type:'prompt.status.ok', ok:true, question, request_id:held!.request_id}));
+    await tick(100);
+    if (read === 'allowed') {
+      expect(visible).toEqual([true, true, true]);
+      expect(frames('prompt.answer')).toEqual([expect.objectContaining({question_id:link.questionId, text:'Original feedback'})]);
+      return;
+    }
+    expect(frames('prompt.answer')).toEqual([]);
+    expect(visible).toEqual([false, false, false]);
+    if (route === 'saved') expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Unsubmitted draft');
+    expect(beforeLate).toContainEqual(expect.objectContaining({kind:'thread_prompt_answer', error:'thread_question_changed',
+      frame:expect.objectContaining({text:'Original feedback'})}));
+    show = {...capable, title:planner, lead, lead_qualifies:true};
+    await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); welcome(); });
+    await tick(100);
+    expect(frames('prompt.answer')).toEqual([]);
+  });
+
+  test('an initial show cannot restore access after another read was denied', async () => {
+    const sendFrame = socket.send.bind(socket);
+    jest.spyOn(socket, 'send').mockImplementation(raw => {
+      const frame = JSON.parse(raw);
+      if (frame.type === detail) socket.sent.push(frame);
+      else sendFrame(raw);
+    });
+    mockRouteParams = {threadId:thread_id};
+    render(<ThreadRoute/>);
+    await waitFor(() => expect(frames(detail)).toHaveLength(1));
+    const type = 'thread_ledger.thread.status';
+    statusResponse = {type:type+'.error', error_code:'thread_not_found'};
+    await act(async () => {
+      await stream.readThreadLedger({type, thread_id}, 'other-read').catch(() => null);
+      socket.message({...show, request_id:frames(detail)[0].request_id});
+    });
+    await tick(100);
+    expect(screen.queryByTestId('composer-input')).toBeNull();
+    expect(screen.queryByTestId('transcript-list')).toBeNull();
+    expect(historyFrames()).toHaveLength(0);
+  });
+
+  test.each(['same', 'different'])('a %s thread refusal during durable feedback admission', async which => {
+    const thread = seedReview();
+    const type = 'thread_ledger.thread.status';
+    statusResponse = {type:type+'.error', error_code:'thread_not_found'};
+    const answer = stream.answerDaemonPrompt({questionId:thread.questionId, text:'Preserve this edit', thread}).catch(e => e);
+    await stream.readThreadLedger({type, thread_id:which === 'same' ? thread_id : 'other'}, 'other-read').catch(() => null);
+    await answer;
+    expect(frames('prompt.answer')).toHaveLength(which === 'same' ? 0 : 1);
+    if (which === 'same') expect(mockStore.snapshot().entries).toContainEqual(expect.objectContaining({
+      kind:'thread_prompt_answer', error:'thread_question_changed', frame:expect.objectContaining({text:'Preserve this edit'}),
+    }));
+  });
+
+  test('a restart retains the exact guarded answer and ignores it under another account', async () => {
+    const thread = seedReview();
+    answerAck = false;
+    const work = stream.answerDaemonPrompt({questionId: thread.questionId, text:'Original feedback', thread});
+    await waitFor(() => expect(frames('prompt.answer')).toHaveLength(1));
+    const first = frames('prompt.answer')[0];
+    socket.close();
+    await work;
+    const {credentialId, serverIdentity} = stream.voiceTransportSnapshot();
+    const scope = {credentialId: credentialId!, serverIdentity};
+    const diskStore = new Store(storage.io);
+    await diskStore.setScope({...scope, credentialId:'another-account'});
+    expect(diskStore.snapshot().entries).toHaveLength(0);
+    await diskStore.setScope(scope);
+    expect(diskStore.snapshot().entries).toEqual([expect.objectContaining({kind:'thread_prompt_answer', thread, id:first.request_id})]);
+    mockStore = diskStore;
+    answerAck = true;
+    await act(async () => { await jest.advanceTimersByTimeAsync(5000); welcome(); });
+    await waitFor(() => expect(frames('prompt.answer')).toEqual([first]));
+    expect(frames('prompt.status')).toHaveLength(1);
+    expect(mockStore.snapshot().entries).toHaveLength(0);
+  });
+
+  test.each(['moved', 'denied'])('a lost acknowledgement rechecks and retires a %s question before replay', async mode => {
+    const observe = jest.fn();
+    const off = require('../src/services/threadStatusContext').subscribeThreadReviewInvalidation(observe);
+    const thread = seedReview();
+    answerAck = false;
+    const work = stream.answerDaemonPrompt({questionId: thread.questionId, text:'New wording', thread});
+    await waitFor(() => expect(frames('prompt.answer')).toHaveLength(1));
+    const original = frames('prompt.answer')[0];
+    socket.close();
+    await work;
+    if (mode === 'denied') show = {type: detail + '.error', error_code: 'thread_ledger_unauthorized'};
+    else question!.current_thread_id = 'other';
+    await act(async () => { await jest.advanceTimersByTimeAsync(5000); welcome(); });
+    off();
+    await waitFor(() => expect(mockStore.snapshot().entries).toContainEqual(
+      expect.objectContaining({id: original.request_id, error:'thread_question_changed'})));
+    expect(frames('prompt.status')).toHaveLength(mode === 'denied' ? 0 : 1);
+    expect(frames('prompt.answer')).toHaveLength(0);
+    expect(observe).toHaveBeenCalledWith(thread, mode === 'denied');
+  });
+
+  let referenceTrace: unknown;
+  test.each(['home', 'agent', 'registered', 'ledger', 'registered link', 'ledger link'])(
+    'shared chat journey through %s', async route => {
+      mockJourney = true;
+      const home = route === 'home';
+      const saved = route.startsWith('ledger');
+      const stream_id = home ? require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID : lead.stream_id;
+      const session = { stream_id, session_generation: lead.generation, host: 'hostc', provider: 'codex',
+        session_name: 'fixture-planner', bootstrap_state: 'ready', title: planner, online: true,
+        ...(home && {session_kind: 'assistant_composite'}) };
+      if (route.startsWith('registered')) show = {...show, chat: lead};
+      const event = (n: number, text: string) => ({ ...session, session_id: stream_id, daemon_seq: n,
+        kind: n === 2 ? 'USER' : 'ASSIST', timestamp: entry(n, text).happened_at, text });
+      const events = [event(2, 'Planner input'), event(3, 'Planner response')];
+      socket.message({ type: 'snapshot', sessions: [session], events: saved ? [] : events });
+      mockRouteParams = {streamId: encodeURIComponent(stream_id), threadId: thread_id};
+      const Home = require('../app/(tabs)/assistant').default;
+      const Agent = jest.requireActual('../app/pentacle/session/[streamId]').default;
+      if (home) render(<Home />);
+      else if (route === 'agent') render(<Agent />);
+      else if (route.endsWith('link')) render(<ThreadRoute />);
+      else {
+        render(<ThreadsScreen />);
+        fireEvent.press(await screen.findByLabelText('Open ' + planner));
+      }
+      await screen.findByText('Planner response');
+      expect(screen.UNSAFE_getAllByType(require('../src/components/chat/Chat').Chat)).toHaveLength(1);
+      expect(screen.UNSAFE_getAllByType(FlatList)).toHaveLength(1);
+      const keys = new Map(rows().map((row, i) => [row.id, ['reply', 'input'][i]]));
+      const trace = () => ({
+        keys: rows().map(row => keys.get(row.id) ?? 'arrival'),
+        working: !!screen.queryByTestId('working-indicator-timer'),
+        messages: rows().map(row => row.text),
+        jump: screen.queryByTestId('new-messages-pill')?.props.accessibilityLabel,
+        sends: frames('send').length + frames(append).length + frames(legacy).length,
+      });
+      const before = trace();
+      const anchor = rows()[0].id;
+      readEarlier();
+      const reading = trace();
+      timeline = asPage([reply(4, 'New reply'), ...timeline.entries]);
+      if (!saved) await act(async () => socket.message({type:'snapshot', sessions:[session],
+        events: [...events, event(4, 'New reply')]}));
+      await act(async () => { jest.advanceTimersByTime(15_000); });
+      const arrived = trace();
+      expect(rows()[1]?.id).toBe(anchor);
+      fireEvent.press(screen.getByTestId('new-messages-pill'));
+      const initial = { keys: ['reply', 'input'], working: false, messages: ['Planner response', 'Planner input'], sends: 0, jump: undefined };
+      const updated = {...initial, keys: ['arrival', ...initial.keys], messages: ['New reply', ...initial.messages]};
+      const jumped = trace();
+      storage.io.now = () => Date.now();
+      receipt = undefined;
+      fireEvent.changeText(input(), 'One reply');
+      fireEvent.press(sendButton());
+      await tick(100);
+      expect(input().props.value).toBe('');
+      const sent = rows().filter(row => row.text === 'One reply');
+      expect(sent).toHaveLength(1);
+      const [frame] = frames(saved ? append : 'send');
+      if (saved) {
+        expect(frame).toMatchObject({thread_id, input:'One reply'});
+        expect(frame.expected_lead ?? null).toBeNull();
+      } else if (home) expect(frame).toMatchObject({stream_id, message:'One reply'});
+      else expect(frame).toMatchObject({host:session.host, session_name:session.session_name, text:'One reply'});
+      keys.set(sent[0].id, 'outgoing');
+      const pending = trace();
+      if (typeof frame.request_id !== 'string') throw Error('Missing durable request identity');
+      expect(saved ? mockStore.snapshot().threadIntents.find(item => item.intent.requestId === frame.request_id)?.transportStarted
+        : stream.getPentacleStreamState().optimisticSends?.[String(frame.optimistic_id ?? frame.msg_id)]?.status === 'dispatched').toBe(true);
+      const request_id = frame.request_id;
+      await act(async () => {
+        socket.message(saved ? {type:append + '.ok', thread_id, request_id, state:'saved', dispatch_id:'route'}
+          : {type:'send.result', request_id, delivery:'landed', to_stream_id:stream_id});
+        if (!saved) socket.message({type:'session.inventory', sessions:[{...session, working:true, working_turn_started_ms:Date.now()}]});
+      });
+      await tick(1250);
+      const active = trace();
+      if (saved) {
+        timeline = asPage([entry(5, 'One reply', request_id), ...timeline.entries]);
+        await tick(15000);
+      } else {
+        await act(async () => socket.message({type:'chat.event', event:{...event(5,'One reply'),kind:'USER',
+          optimistic_id:frame.optimistic_id ?? frame.msg_id, message_id:frame.msg_id}}));
+        await tick(100);
+      }
+      const echo = trace();
+      const result = [before, reading, arrived, jumped, pending, active, echo];
+      const outbound = {...updated, keys:['outgoing', ...updated.keys], messages:['One reply', ...updated.messages], sends:1};
+      expect(result).toEqual([initial, {...initial, jump:'Scroll to latest messages'},
+        {...updated, jump:'Scroll to 1 new message'}, updated, outbound, {...outbound, working:true}, {...outbound, working:true}]);
+      referenceTrace ??= result;
+      expect(result).toEqual(referenceTrace);
+    });
+
+
+  test('wordless activity stays out of conversation without swallowing the next page or meaningful notices', async () => {
+    const empty = threadEvent(5, 'unknown', '  ');
+    const label = threadEvent(4, 'unknown', 'Activity');
+    const punctuation = threadEvent(6, 'unknown', '…');
+    const meaningful = threadEvent(3, 'unknown', 'Document published');
+    timeline = asPage([punctuation, empty, label, meaningful, threadEvent(2, 'unknown', '')]);
+    await openPlanner();
+    expect(rows().map(row => row.text)).toEqual(['Document published']);
+    expect(screen.queryByText('Activity')).toBeNull();
+    timelineReply = frame => frame.after_key ? asPage([reply(1, 'Earlier response')]) : timeline;
+    fireEvent.press(screen.getByText('Load earlier messages'));
+    await screen.findByText('Earlier response');
+    expect(rows().map(row => row.text)).toEqual(['Document published', 'Earlier response']);
+  });
+
+  test('an invisible setup event still bounds backfill when all visible inputs are local', async () => {
+    const setup = threadEvent(3, 'opened', planner);
+    timeline = asPage([setup]);
+    await openPlanner();
+    receipt = undefined;
+    fireEvent.changeText(input(), 'Pending while reading');
+    fireEvent.press(sendButton());
+    await screen.findByText('Pending while reading');
+    readEarlier();
+    timelineReply = frame => frame.after_key ? asPage([reply(2, 'From an earlier page')]) : timeline;
+    fireEvent.press(screen.getByText('Load earlier messages'));
+    await screen.findByText('From an earlier page');
+    expect(latest()).toBeTruthy();
+    expect(rows().filter(row => row.text === 'Pending while reading')).toHaveLength(1);
+    expect(frames(append)).toHaveLength(1);
+  });
+
+  test('a user-only page anchors overlapping backfill without counting older replies', async () => {
+    const input = entry(2, 'Planner input');
+    timeline = asPage([input]);
+    await openPlanner();
+    readEarlier();
+    const anchor = rows()[0].id;
+    timelineReply = frame => frame.after_key ? asPage([input, reply(1, 'Old reply')]) : timeline;
+    fireEvent.press(screen.getByText('Load earlier messages'));
+    await screen.findByText('Old reply');
+    expect(rows().map(row => row.text)).toEqual(['Planner input', 'Old reply']);
+    expect(rows()[0].id).toBe(anchor);
+    expect(latest()).toBeTruthy();
+    timeline = asPage([reply(3, 'New reply'), input]);
+    await refresh();
+    expect(screen.getByLabelText('Scroll to 1 new message')).toBeTruthy();
+    expect(rows()[1].id).toBe(anchor);
   });
 
   async function openPlanner(active = false, byId = false) {
@@ -2603,7 +3065,7 @@ describe('ordinary desk thread reading and sending', () => {
     expect(latest()).toBeNull();
   });
 
-  test('a changed first cursor retires a pending tap even when the loaded history boundary stays put', async () => {
+  test.each(['thread_ledger_unavailable', 'thread_not_found'])('changed cursor retires a pending tap but honors access refusal (%s)', async error_code => {
     await openPlanner();
     const earlier = entry(1, 'Previously read planner evidence');
     const first = timeline.entries;
@@ -2632,7 +3094,14 @@ describe('ordinary desk thread reading and sending', () => {
     await tick(15_000);
     const refresh = historyFrames().at(-1)!;
     expect(refresh.after_key).toEqual(middleCursor);
-    await act(async () => socket.message({ type: history + '.error', request_id: stale.request_id, error_code: 'thread_not_found' }));
+    await act(async () => socket.message({ type: history + '.error', request_id: stale.request_id, error_code }));
+    if (error_code === 'thread_not_found') {
+      await act(async () => socket.message({ ...pageAfter(refresh), request_id: refresh.request_id }));
+      expect(screen.getByText('Thread unavailable')).toBeTruthy();
+      expect(screen.queryByTestId('composer-input')).toBeNull();
+      expect(screen.queryByTestId('transcript-list')).toBeNull();
+      return;
+    }
     expect(screen.queryByText('Thread unavailable')).toBeNull();
     expect(rows().map(row => row.id)).toEqual(before);
     expect(latest()).toBeTruthy();
@@ -2747,7 +3216,7 @@ describe('ordinary desk thread reading and sending', () => {
     await openPlanner();
     fireEvent.changeText(input(), 'Already submitted here');
     fireEvent.press(sendButton());
-    await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('working-indicator-timer')).toBeTruthy());
     expect(frames(append)).toHaveLength(1);
     readEarlier();
     fireEvent.changeText(input(), 'Keep across reconnect');
@@ -2891,7 +3360,7 @@ describe('ordinary desk thread reading and sending', () => {
     receipt = { ...receipt, saved_at: exact };
     fireEvent.changeText(input(), 'Exact saved send');
     fireEvent.press(sendButton());
-    await waitFor(() => expect(screen.getByText('Working')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('working-indicator-timer')).toBeTruthy());
     const requestId = frames(append)[0].request_id as string;
     const local = () => rows().filter(row => row.text === 'Exact saved send');
     expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: undefined })]);
@@ -3058,7 +3527,7 @@ describe('ordinary desk thread reading and sending', () => {
     const optimistic = rows().find(row => row.text === 'One planner submission');
     expect(optimistic).toBeDefined();
     await act(async () => socket.message({ ...saved, request_id }));
-    expect(screen.getByText('Working')).toBeTruthy();
+    expect(screen.getByTestId('working-indicator-timer')).toBeTruthy();
     const echo = entry(4, 'One planner submission', request_id as string);
     timeline = asPage([echo, ...timeline.entries]);
     page = () => ({ pending: [{ request_id, thread_id, dispatch_id: 'route', state: 'saved' }], next_key: null });
@@ -3068,7 +3537,7 @@ describe('ordinary desk thread reading and sending', () => {
     lookup = { state: 'answered', dispatch_id: 'route' };
     page = () => ({ pending: [], next_key: null });
     await tick(15_000);
-    expect(screen.queryByText('Working')).toBeNull();
+    expect(screen.queryByTestId('working-indicator-timer')).toBeNull();
     expect(frames(append)).toHaveLength(1);
     expect(frames(legacy)).toHaveLength(0);
     expect(frames('send')).toHaveLength(0);

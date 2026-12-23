@@ -1,3 +1,4 @@
+import type { ThreadQuestionBinding } from '../../services/threadStatusContext';
 import { buildDesignPath, type DesignTarget } from 'pentacle-chat-core';
 import { hostedDashboardOrigin } from './catalogLoader';
 
@@ -20,7 +21,7 @@ export type DesignWebViewRequest = {
 
 // `reviewKey` is the deck key of the design review these screens are, written only together with a set:
 // Design then shows that review's answer bar (docs/dashboard-gallery.md § Answering a review in Design).
-export function designDashboardHref(target?: DesignTarget, reviewKey?: string) {
+export function designDashboardHref(target?: DesignTarget, reviewKey?: string, thread?: ThreadQuestionBinding) {
   // A set the builder refuses is left out, so the screen still opens as it would without one.
   const set = target?.view_ids !== undefined && buildDesignPath(target, 'embed') ? target.view_ids.join(',') : undefined;
   return {
@@ -29,6 +30,7 @@ export function designDashboardHref(target?: DesignTarget, reviewKey?: string) {
       dashboardId: 'design',
       ...(target ? {
         projectId: target.project_id,
+        ...(thread && reviewKey && set ? {reviewThread: thread.threadId, reviewQuestion: thread.questionId, reviewNotification: thread.notificationId} : {}),
         designId: target.design_id,
         ...(target.revision_id === undefined ? {} : { revisionId: target.revision_id }),
         ...(target.view_id === undefined ? {} : { viewId: target.view_id }),

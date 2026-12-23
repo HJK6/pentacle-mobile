@@ -1,19 +1,18 @@
 import { withTabScreen } from '../../src/components/TabScreen';
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Keyboard, Modal, Pressable, Text, View } from 'react-native';
 import { uuid } from 'expo-modules-core';
 import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import { SessionScreen, hostChrome, type SessionScreenProps } from '../pentacle/session/[streamId]';
-import { decodeAssistantHomeHistory, selectSessionDetail, type ThreadTimelineKey, type ThreadTimelinePage } from 'pentacle-chat-core';
+import { decodeAssistantHomeHistory, type ThreadTimelineKey, type ThreadTimelinePage } from 'pentacle-chat-core';
 import { selectAssistantIdentity, ASSISTANT_STREAM_ID } from '../../src/services/assistantIdentity';
 import AssistantHeader from '../../src/components/assistant/AssistantHeader';
 import { selectPendingQuestionCount } from '../../src/components/questions/questionSelectors';
 import { selectOpenLaneCount, selectWorkLaneCounts } from '../../src/services/workLanes';
 import { readThreadLedger, subscribeVoiceTransport, usePentacleStreamSelectorWhen, voiceTransportSnapshot } from '../../src/services/pentacleStream';
-import { ThreadTranscript } from '../../src/components/threads/ThreadTranscript';
+import { Chat } from '../../src/components/chat/Chat';
 import { resetChatOpenNavigationIntents } from '../../src/services/chatOpenNavigationIntent';
-import QuestionDeckCard from '../../src/components/questions/QuestionDeckCard';
 import { snoozedAgentQuestionUntil } from '../../src/services/agentQuestionNotifications';
 import { questionCardStore } from '../../src/components/questions/questionCardStore';
 import { logFocusedTab } from '../../src/services/mobileTabsTelemetry';
@@ -68,7 +67,7 @@ function AssistantScreen() {
 
 // The real SessionScreen keeps its own narrow live subscriptions.
 const AssistantThread = React.memo(function AssistantThread({ onHomeAnchorMissing, ...props }: React.ComponentProps<typeof AssistantHeader> & Pick<SessionScreenProps, 'onHomeAnchorMissing'>) {
-  return <SessionScreen streamId={ASSISTANT_STREAM_ID} header={<AssistantHeader {...props} />} questionsInHeader bottomItem={<QuestionDeckCard embedded />} onHomeAnchorMissing={onHomeAnchorMissing} />;
+  return <SessionScreen streamId={ASSISTANT_STREAM_ID} header={<AssistantHeader {...props} />} questionsInHeader onHomeAnchorMissing={onHomeAnchorMissing} />;
 });
 
 function AssistantEarlierHistory({ source, visible, anchor, host, onClose }: {
@@ -81,16 +80,6 @@ function AssistantEarlierHistory({ source, visible, anchor, host, onClose }: {
   const [pages, setPages] = useState<ThreadTimelinePage[]>([]);
   const [loading, setLoading] = useState(false);
   const [unavailable, setUnavailable] = useState(anchor === null);
-  const transcript = usePentacleStreamSelectorWhen(current, state =>
-    selectSessionDetail(state, ASSISTANT_STREAM_ID, { visibleCount: 'all', includeDraft: false })?.transcriptItems);
-  const visiblePages = useMemo(() => {
-    const inline = new Set(visible);
-    for (const item of transcript ?? []) if (item.messageId) inline.add(item.messageId);
-    return pages.map(page => ({ ...page, entries: page.entries.filter(entry => {
-      const message = entry.subject_kind === 'publication' ? `publication:${entry.subject_id}` : entry.subject_id;
-      return entry.subject_stream !== ASSISTANT_STREAM_ID || !inline.has(message);
-    }) }));
-  }, [pages, transcript, visible]);
   const mounted = useRef(false);
   const inFlight = useRef(false);
   const load = useCallback(async (cursor?: ThreadTimelineKey) => {
@@ -123,8 +112,9 @@ function AssistantEarlierHistory({ source, visible, anchor, host, onClose }: {
     <View style={styles.earlier}>
       <Pressable accessibilityRole="button" onPress={onClose}><Text style={styles.historyBack}>Back to conversation</Text></Pressable>
       {unavailable ? <Text accessibilityRole="alert" style={styles.historyBack}>Earlier history unavailable</Text> : null}
-      <ThreadTranscript chrome={hostChrome(host)} draft="" canSend={false} readOnly messages={[]} pages={visiblePages}
-        loadingEarlier={loading} onLoadEarlier={() => { const cursor = pages.at(-1)?.next_key; if (cursor) void load(cursor); }} />
+      <Chat source={{readOnly: true, messages: [], pages, inlineHome: visible, loadingEarlier: loading}}
+        actions={{onLoadEarlier: () => { const cursor = pages.at(-1)?.next_key; if (cursor) void load(cursor); }}}
+        extras={{chrome: hostChrome(host)}} />
     </View>
   </Modal>;
 }

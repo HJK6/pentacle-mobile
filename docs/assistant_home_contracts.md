@@ -179,9 +179,9 @@ checks and fixture renders do not certify a signed app or a live-daemon journey.
 
 ## Assistant home mounts the session screen
 
-The assistant tab renders the same session screen as every other chat for the assistant stream. The
-integration owner exports a named component from `app/pentacle/session/[streamId].tsx` (shared
-edit S1):
+The assistant tab mounts `Chat` through the same `SessionScreen` entry as
+the agent route. The session route re-exports that entry from
+`src/components/chat/Chat.tsx`.
 
 ```ts
 export function SessionScreen(props: {
@@ -191,8 +191,6 @@ export function SessionScreen(props: {
   header?: React.ReactNode;
   // The header already carries the Questions button, so the in-chat question FAB is not drawn.
   questionsInHeader?: boolean;
-  // Optional newest transcript item at the composer edge, only for the Assistant stream.
-  bottomItem?: React.ReactNode;
 }): JSX.Element
 ```
 
@@ -202,10 +200,11 @@ options, no back/menu header, and no redirect away when the session is missing. 
 back button and missing-session redirect return to the home destination `HOME_ROUTE`
 (`'/(tabs)/assistant'`, `src/services/homeRoute.ts`, shared edit S3), which is also the app's launch
 redirect (`app/index.tsx`), the post-enrollment target and the push-tap stack seed. `app/(tabs)/assistant.tsx` renders
-`<SessionScreen streamId={ASSISTANT_STREAM_ID} header={<AssistantHeader … />} questionsInHeader bottomItem={<QuestionDeckCard embedded />} />`: the header's
-Questions button toggles that card when its pending count is above zero, with unchanged button styling. At zero it is a no-op. It never navigates to the overlay. The glowing in-chat FAB
-(`QuestionFab`) stays on every other chat, where it is the sole affordance. P3 does not fork or copy
-the session screen.
+`<SessionScreen streamId={ASSISTANT_STREAM_ID} header={<AssistantHeader … />} questionsInHeader />`.
+Chat places the embedded card above the composer. The header Questions button
+toggles it when the pending count is positive. At zero the button does nothing.
+Ordinary agent chats use the in-chat question button. Registered and saved threads
+embed the verified questions for that thread without a question button.
 
 ## Answering questions
 

@@ -543,8 +543,8 @@ const NAV_ALLOWLIST: { file: string; argExpression: string; count: number; reaso
   { file: "app/(tabs)/chats.tsx", argExpression: "href as any", count: 2, reason: "shared-unit navigator adapter (openChat push+replace)" },
   { file: "app/(tabs)/chats.tsx", argExpression: "{ pathname: '/pentacle/session/[streamId]', params: { streamId, openStatus: '1' } } as any", count: 1, reason: "product: status open" },
   { file: "app/(tabs)/chats.tsx", argExpression: "{\n      pathname: '/pentacle/session/[streamId]',\n      params: {\n        streamId: parent.streamId,\n        openStatus: '1',\n        agentHistory: child.stream_id,\n        agentHistoryGeneration: child.session_generation,\n      },\n    } as any", count: 1, reason: "product: routeAgentHistoryId direct-child history enters the status stack" },
-  { file: "app/pentacle/session/[streamId].tsx", argExpression: "`/pentacle/session/${encodeURIComponent(nextStreamId)}` as any", count: 1, reason: "harness: in-session next" },
-  { file: "app/pentacle/session/[streamId].tsx", argExpression: "`/pentacle/session/${encodeURIComponent(returnStreamId)}` as any", count: 1, reason: "harness: in-session return" },
+  { file: "src/components/chat/Chat.tsx", argExpression: "`/pentacle/session/${encodeURIComponent(nextStreamId)}` as any", count: 1, reason: "harness: in-session next" },
+  { file: "src/components/chat/Chat.tsx", argExpression: "`/pentacle/session/${encodeURIComponent(returnStreamId)}` as any", count: 1, reason: "harness: in-session return" },
   { file: "app/_layout.tsx", argExpression: "{\n      pathname: '/pentacle/session/[streamId]',\n      params: { streamId, reportHarness: '1' },\n    } as never", count: 1, reason: "harness report viewer (not a chat open)" },
   { file: "src/services/pentacleAssets.ts", argExpression: "{\n    pathname: \"/pentacle/session/[streamId]\",\n    params: { streamId, reports: \"1\" },\n  } as never", count: 1, reason: "product: reports viewer" },
   { file: "src/hooks/usePushNotifications.ts", argExpression: "route as any", count: 1, reason: "product: notification tap deep-link" },
@@ -553,14 +553,13 @@ const NAV_ALLOWLIST: { file: string; argExpression: string; count: number; reaso
   { file: "src/services/harnessActions.ts", argExpression: "route", count: 1, reason: "harness tab nav smoke; non-session" },
   { file: "src/hooks/usePushNotifications.ts", argExpression: "HOME_ROUTE as any", count: 1, reason: "product: push-tap seeds the home tab under a session route (non-session; src/services/homeRoute.ts)" },
   { file: "app/enroll.tsx", argExpression: "HOME_ROUTE as any", count: 1, reason: "product: enrollment lands on the home tab (non-session)" },
-  { file: "app/pentacle/session/[streamId].tsx", argExpression: "HOME_ROUTE as any", count: 2, reason: "product: session back and missing-session redirect return to the home tab (non-session)" },
+  { file: "src/components/chat/Chat.tsx", argExpression: "HOME_ROUTE as any", count: 2, reason: "product: session back and missing-session redirect return to the home tab (non-session)" },
   { file: "app/(tabs)/dashboards.tsx", argExpression: "designDashboardHref()", count: 1, reason: "product: Design selection opens the fixed native dashboard route at Home" },
   { file: "app/(tabs)/dashboards.tsx", argExpression: "snowReportHref()", count: 1, reason: "product: Snow Report selection opens the fixed native dashboard route by typed id only" },
   { file: "app/(tabs)/dashboards.tsx", argExpression: "reviewDesignHref(tile)", count: 1, reason: "product: an In review tile opens the fixed native Design dashboard route on the review's screens as a set with its deck key (non-session route)" },
   { file: "src/features/dashboards/DesignAnswerBar.tsx", argExpression: "reviewQuestionHref({ notificationId: entry.action.id, itemIndex: entry.itemIndex })", count: 1, reason: "product: Open question on Design's answer bar opens the fixed Questions route on that review's notification and item (non-session route)" },
-  { file: "app/pentacle/session/[streamId].tsx", argExpression: "designDashboardHref(target)", count: 1, reason: "product: a typed Design preview opens the fixed native dashboard route with target parameters" },
-  { file: "src/components/threads/ThreadTranscript.tsx", argExpression: "designDashboardHref(target)", count: 1, reason: "product: a typed thread Design preview opens the fixed native dashboard route with target parameters" },
-  { file: "src/components/questions/QuestionDeckCard.tsx", argExpression: "designDashboardHref(target, current.key)", count: 1, reason: "product: a design review card opens its tapped screen in the fixed native Design dashboard route with target parameters (typed question cards)" },
+  { file: "src/components/chat/Chat.tsx", argExpression: "designDashboardHref(target)", count: 1, reason: "product: a typed Design preview opens the fixed native dashboard route with target parameters" },
+  { file: "src/components/questions/QuestionDeckCard.tsx", argExpression: "designDashboardHref(target, current.key, current.thread)", count: 1, reason: "product: a design review card opens its tapped screen in the fixed native Design dashboard route with target parameters (typed question cards)" },
   { file: "src/components/personal/ListsIndex.tsx", argExpression: "{ pathname: '/pentacle/personal/list/[id]', params: { id } }", count: 1, reason: "product: Personal list detail (non-session route; id is a fixed Cosmo list name); granted by integration owner (S5)" },
 ];
 
@@ -750,7 +749,7 @@ test('drift guard 1 (falsifiability): grants bind to file and actual argument te
 });
 
 test('drift guard 1 (insertion regression): imports and blank lines do not change real session grants', () => {
-  const rel = 'app/pentacle/session/[streamId].tsx';
+  const rel = 'src/components/chat/Chat.tsx';
   const source = readFileSync(join(REPO_ROOT, rel), 'utf8');
   const grants = NAV_ALLOWLIST.filter((grant) => grant.file === rel);
   const entries = (text: string) => collectNavCalls(text, rel)

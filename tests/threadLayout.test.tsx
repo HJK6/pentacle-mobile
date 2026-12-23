@@ -18,6 +18,7 @@ jest.mock('../src/services/pentacleStream', () => ({
   // The detail tabs have independent optional reads. Do not consume the
   // ordered conversation RPC fixtures or count those reads as history paging.
   readThreadLedger: (request: Record<string, unknown>, requestId: string) => {
+    if (request.type === 'prompt.list') return Promise.resolve({type:'prompt.list.ok', request_id:requestId, ok:true, questions:[]});
     if (request.type === 'thread_ledger.thread.status') return Promise.resolve({ ...mockEmptyStatus,
       thread_id: request.thread_id, request_id: requestId });
     if (request.include_milestones === true) return Promise.resolve({ ...mockData.timeline,

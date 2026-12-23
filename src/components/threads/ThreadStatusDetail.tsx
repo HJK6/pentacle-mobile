@@ -2,13 +2,13 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { ActivityIndicator, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useActiveTheme } from '../../../constants/themes';
 import type { HostChrome } from '../../../app/pentacle/session/[streamId]';
-import QuestionDeckCard from '../questions/QuestionDeckCard';
-import type { OpenThreadQuestion, RetainedReview, ReviewLink } from '../../services/threadStatusContext';
+import { sameThreadQuestion, type OpenThreadQuestion, type RetainedReview, type ReviewLink } from '../../services/threadStatusContext';
 import type { ThreadTimelineEntry, ThreadTimelineKey } from '../../services/threadLedger';
 import { statusSourceKey, type StatusSource } from '../../services/threadStatus';
 import type { ThreadSourceNavigation, SourceNavigator } from './threadSourceNavigation';
 import { ThreadStatusTabs, ThreadStatusView, ThreadEventLog, RetainedDesignReview, type DetailTab } from './ThreadStatusViews';
-import { ThreadTranscript } from './ThreadTranscript';
+import { Chat, ChatQuestion, ThreadQuestions, useChatQuestions } from '../chat/Chat';
+import { ReviewReturn } from '../questions/designAnswerReturn';
 import { traceThreadStatus } from './threadStatusTrace';
 import { useStatusPanelPosition, type PanelPlace } from './useStatusPanelPosition';
 import type { ThreadStatusController } from './useThreadStatus';
@@ -143,6 +143,15 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
     const question = await context.openQuestion(link);
     if (isCurrent()) setContextDetail({ ...from, question: question ?? undefined, failed: !question });
   };
+  // Design covers this tab. On return wait for fresh authorization and the exact original manifest.
+  const restore = React.useContext(ReviewReturn);
+  useEffect(() => {
+    if (!restore?.current || !context?.questionsReady) return;
+    const link = restore.current;
+    restore.current = undefined;
+    if (link.threadId === status.scope.threadId && context.questions.some(q => sameThreadQuestion(q, link))) void openQuestion(link);
+  }, [restore, status.scope, context?.questionsReady]);
+
   const openReview = async (link: ReviewLink) => {
     if (!context) return;
     const isCurrent = begin();
@@ -166,17 +175,22 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
       {children}
     </View>;
   };
+  const {questions, threadDeck} = useChatQuestions(context?.questions);
   const question = contextual?.question;
-  const questionCurrent = question && context?.questions.some(item => item.questionId === question.questionId
-    && item.notificationId === question.notificationId);
+  const questionCurrent = question && !contextual?.failed && context?.questions.some(item => sameThreadQuestion(item, question));
+  useEffect(() => {
+    if (contextual && question && !questionCurrent && !contextual.failed) setContextDetail({...contextual, failed:true});
+  }, [contextual, question, questionCurrent]);
   const reviewAvailable = contextual?.review && contextual.link && context?.reviews.some(link =>
     link.questionId === contextual.link?.questionId && link.revisionId === contextual.link?.revisionId && link.projectId === contextual.link?.projectId);
   return <View style={styles.screen}>
     <View style={[styles.screen, hideConversation && styles.hidden]} pointerEvents={hideConversation ? 'none' : 'auto'}
       accessibilityElementsHidden={hideConversation} importantForAccessibility={hideConversation ? 'no-hide-descendants' : 'auto'}>
-      {conversation(header, navigation, !hideConversation)}
+      <ThreadQuestions.Provider value={hideConversation ? null : threadDeck}>
+        {conversation(header, navigation, !hideConversation)}
+      </ThreadQuestions.Provider>
     </View>
-    {panel('Status', <ThreadStatusView status={status} waiting={waiting} context={context} position={statusPosition} onQuestion={openQuestion}
+    {panel('Status', <ThreadStatusView status={status} waiting={waiting || !!context?.questions.length} context={context && {...context, questions}} position={statusPosition} onQuestion={openQuestion}
       onReview={openReview} onDecisions={() => changeTab('Event log', true)} onSource={readSource ? openSource : undefined} />)}
     {panel('Event log', <ThreadEventLog status={status} milestones={milestones} context={context} position={logPosition} onReview={openReview}
       decisions={decisions} onFilter={value => changeTab('Event log', value)} onSource={readSource ? openSource : undefined} />)}
@@ -185,11 +199,12 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
       <Back tab={source.tab} onPress={backFromSource} />
       {source.row === undefined ? <ActivityIndicator accessibilityLabel="Loading source" />
         : source.row === null ? <Text accessibilityRole="alert" style={[styles.unavailable, { color: p.text }]}>Source unavailable</Text>
-        : <ThreadTranscript readOnly sourceDetail messages={[]} pages={[{ type: 'thread_ledger.timeline.ok', entries: [source.row], next_key: null }]}
-          draft="" canSend={false} chrome={chrome} />}
+        : <Chat source={{ readOnly: true, sourceDetail: true, messages: [],
+            pages: [{ type: 'thread_ledger.timeline.ok', entries: [source.row], next_key: null }] }}
+            actions={{}} extras={{chrome}} />}
     </View>}
     {contextual && <View style={[StyleSheet.absoluteFill, { backgroundColor: p.ink }]} accessibilityViewIsModal>
-      {question && questionCurrent ? <QuestionDeckCard key={`${question.notificationId}:${question.questionId}`} notificationId={question.notificationId} exactQuestionId={question.questionId} onClose={closeContext} /> : <>
+      {question && questionCurrent ? <ChatQuestion link={question} onClose={closeContext} /> : <>
         {titleHeader}
         <Back tab={contextual.tab} onPress={closeContext} />
         {contextual.failed || question || contextual.review && !reviewAvailable

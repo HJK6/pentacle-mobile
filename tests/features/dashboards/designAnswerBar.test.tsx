@@ -15,6 +15,9 @@ import { resetReviewIndexForTests } from '../../../src/components/questions/type
 let mockParams: Record<string, string> = {};
 let mockFocused = true;
 let mockPolicy: unknown;
+const mockVerify = jest.fn();
+const mockDenied = new Set<(id:string) => void>();
+const mockTransport = {scopeGeneration: 1, socketGeneration: 1, ready: true};
 jest.mock('expo-constants', () => require('../../helpers/stubs/expoConstants.cjs'));
 jest.mock('expo-router', () => ({
   useRouter: () => require('../../questions/typedHarness').harness.router,
@@ -32,6 +35,13 @@ jest.mock('../../../src/services/pentacleStream', () => {
   return {
     ...jest.requireActual('../../../src/services/pentacleStream'),
     getHostedDashboardPolicy: () => mockPolicy,
+    verifyThreadQuestion: (binding: unknown) => mockVerify(binding),
+    subscribeChatDenial(listener: (id:string) => void) {
+      mockDenied.add(listener);
+      return () => mockDenied.delete(listener);
+    },
+    voiceTransportSnapshot: () => mockTransport,
+    subscribeVoiceTransport: () => () => {},
     fetchBlobBase64: (...args: unknown[]) => h().blobs(...args),
     usePentacleStreamActions: () => h().actions,
     usePentacleStreamSelector: (selector: (state: any) => unknown) => {
@@ -102,6 +112,7 @@ beforeEach(() => {
   resetReviewIndexForTests();
   resetDesignGlanceForTests();
   mockFocused = true;
+  mockVerify.mockReset().mockResolvedValue(true);
   mockPolicy = { pentacleOrigin: ORIGIN, tailnetSuffix: 'example.ts.net' };
   replies = [{ status: 200, changedAt: EARLIER, etag: '"e1"' }];
   fetchMock.mockClear();
@@ -292,6 +303,98 @@ async function cardSends(action: (card: () => void) => Promise<void>) {
   replies = [{ status: 200, changedAt: EARLIER }];
   return sent;
 }
+
+describe('review from a thread', () => {
+  const design = fixtureCard('review').card.design;
+  const link = (revision = design.revision_id) => ({threadId: 'thread-a', questionId: 'q-n-one', notificationId: 'n-one',
+    design: JSON.stringify([design.project_id, design.design_id, revision, SET.split(',')])});
+  const card = (revision?: string) => <QuestionDeckCard threadQuestion={link(revision)} notificationId="n-one" exactQuestionId="q-n-one" />;
+  it.each(['card choice', 'card feedback', 'dashboard choice', 'dashboard feedback'])('%s sends one bound answer', async mode => {
+    const view = render(card());
+    await press('questions-review-next');
+    const dashboard = mode.startsWith('dashboard');
+    if (dashboard) {
+      await press('questions-review-picture');
+      expect(router.push).toHaveBeenCalledTimes(1);
+      mockParams = router.push.mock.calls[0][0].params;
+      expect(mockParams).toMatchObject({viewId: SET.split(',')[1], viewIds: SET, revisionId: design.revision_id,
+        reviewKey: 'n-one:0', reviewThread: 'thread-a', reviewQuestion: 'q-n-one', reviewNotification: 'n-one'});
+      view.unmount();
+      render(<DashboardScreen />);
+      await settle();
+      finishDesignLoad();
+      await settle();
+      expect(mockVerify).toHaveBeenCalledWith(link());
+      const viewer = screen.getByTestId('design-webview');
+      const url = viewer.props.source.uri.replace('/' + SET.split(',')[1] + '?', '/' + SET.split(',')[2] + '?');
+      fireEvent(viewer, 'loadStart', {nativeEvent: {url, loading:true}});
+      expect(screen.queryByTestId('design-answer-approve')).toBeNull();
+      fireEvent(viewer, 'load', {nativeEvent: {url, loading:false}});
+      fireEvent(viewer, 'navigationStateChange', {url, loading:false});
+      await settle();
+    }
+    const feedback = mode.endsWith('feedback');
+    if (feedback) {
+      await press(dashboard ? 'design-answer-feedback' : 'questions-feedback-open');
+      fireEvent.changeText(screen.getByTestId(dashboard ? 'design-answer-feedback-input' : 'questions-feedback-input'), ' Please enlarge this. ');
+      await press(dashboard ? 'design-answer-send' : 'questions-feedback-send');
+    } else await press(dashboard ? 'design-answer-approve' : 'questions-review-approve');
+    expect(answers()).toEqual([{questionId: 'q-n-one', thread: {...link(), viewId: SET.split(',')[dashboard ? 2 : 1]}, ...(feedback
+      ? {text:'Please enlarge this.'} : {selections: expect.any(Array)})}]);
+    expect(harness.actions.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('keeps the selected view on return, separate from an identical set in a new revision', async () => {
+    const first = render(card());
+    await press('questions-review-next');
+    await press('questions-review-picture');
+    first.unmount();
+    const returned = render(card());
+    expect(screen.getByTestId('questions-review-thumb-1').props.accessibilityState.selected).toBe(true);
+    const next = 'c'.repeat(64);
+    await act(async () => seed([review('n-one', source => { source.card.design.revision_id = next; })]));
+    expect(screen.queryByTestId('questions-review-approve')).toBeNull();
+    returned.rerender(card(next));
+    expect(screen.getByTestId('questions-review-thumb-0').props.accessibilityState.selected).toBe(true);
+    expect(answers()).toEqual([]);
+  });
+
+  it('does not show a thread board for a partial binding', async () => {
+    openDesign('n-one:0', {reviewThread:'thread-a', reviewNotification:'n-one'}, false);
+    await settle();
+    expect(screen.queryByTestId('design-webview')).toBeNull();
+    expect(screen.queryByTestId('design-answer-approve')).toBeNull();
+  });
+
+  it.each(['changed', 'denied', 'browse'])('retires the board on an exact mismatch or thread denial (%s)', async mode => {
+    const { invalidateThreadReview } = require('../../../src/services/threadStatusContext');
+    openDesign('n-one:0', {reviewThread:'thread-a', reviewQuestion:'q-n-one', reviewNotification:'n-one'}, false);
+    await settle();
+    finishDesignLoad();
+    await settle();
+    const other = link('c'.repeat(64));
+    act(() => invalidateThreadReview(other, false));
+    act(() => invalidateThreadReview({...link(), threadId:'another'}, true));
+    expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
+    act(() => mockDenied.forEach(fn => fn('another')));
+    expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
+    if (mode === 'browse') act(() => mockDenied.forEach(fn => fn('thread-a')));
+    else act(() => invalidateThreadReview(mode === 'denied' ? other : link(), mode === 'denied'));
+    expect(screen.getByText('Review unavailable')).toBeTruthy();
+    expect(screen.queryByTestId('design-webview', {includeHiddenElements:true})).toBeNull();
+    expect(screen.queryByTestId('design-answer-approve', {includeHiddenElements:true})).toBeNull();
+  });
+
+  it('withdraws both the board and answer actions if membership changed before Design opened', async () => {
+    mockVerify.mockResolvedValue(false);
+    openDesign('n-one:0', {revisionId: design.revision_id, reviewThread: 'thread-a',
+      reviewQuestion: 'q-n-one', reviewNotification: 'n-one'}, false);
+    await settle();
+    expect(screen.getByText('Review unavailable')).toBeTruthy();
+    expect(screen.queryByTestId('design-answer-approve')).toBeNull();
+    expect(answers()).toEqual([]);
+  });
+});
 
 describe('U3 answers', () => {
   it('Approve sends exactly what the card footer sends: the option alone', async () => {

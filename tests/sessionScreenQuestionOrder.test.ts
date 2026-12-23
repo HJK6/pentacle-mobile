@@ -1,4 +1,4 @@
-import { orderSessionTranscriptRows, formatNotificationAnswerTellItem, suppressLocalQuestionAnswerEchoes } from '../app/pentacle/session/[streamId]';
+import { orderChatRows, formatNotificationAnswerTellItem, suppressLocalQuestionAnswerEchoes } from '../app/pentacle/session/[streamId]';
 import type { PentacleTranscriptItem } from 'pentacle-chat-core';
 
 jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
@@ -63,7 +63,7 @@ test('an answered mid-chat question keeps its position — answer sits right aft
   ];
   const projections = [answerProjection('a', 'Operator answered: blue', 'notif-abc')];
 
-  const ordered = orderSessionTranscriptRows(detailItems, projections);
+  const ordered = orderChatRows(detailItems, projections);
   const ids = idsBottomToTop(ordered);
   // newest->oldest: 4 (bottom), 3, answer, 2 (ask), 1 (top)
   expect(ids).toEqual(['4', '3', 'session-question-answer-a', '2', '1']);
@@ -78,7 +78,7 @@ test('a projection whose ask row is not loaded falls back to the newest end (bot
   ];
   const projections = [answerProjection('a', 'Operator answered: blue', 'notif-missing')];
 
-  const ordered = orderSessionTranscriptRows(detailItems, projections);
+  const ordered = orderChatRows(detailItems, projections);
   // The unanchored answer is the newest -> bottom -> index 0.
   expect(ordered[0].id).toBe('session-question-answer-a');
 });
@@ -93,7 +93,7 @@ test('partial multi-question answers all anchor to the same ask row, in order', 
     answerProjection('child-1', 'Operator answered: B', 'notif-multi'),
   ];
 
-  const ordered = orderSessionTranscriptRows(detailItems, projections);
+  const ordered = orderChatRows(detailItems, projections);
   const ids = idsBottomToTop(ordered);
   // newest->oldest: 2 (bottom), child-1, child-0, 1 (ask, top)
   expect(ids).toEqual(['2', 'session-question-answer-child-1', 'session-question-answer-child-0', '1']);
@@ -104,7 +104,7 @@ test('an unanswered question with no projection leaves the transcript untouched 
     detailRow('1', 'user-message', 'first'),
     detailRow('2', 'agent-question-ask', 'Asked: Pick a color', { notificationId: 'notif-abc' }),
   ];
-  const ordered = orderSessionTranscriptRows(detailItems, []);
+  const ordered = orderChatRows(detailItems, []);
   expect(idsBottomToTop(ordered)).toEqual(['2', '1']);
 });
 
@@ -114,7 +114,7 @@ test('a duplicate notification anchor is consumed once — no double insertion',
     detailRow('2', 'agent-question-ask', 'Asked again same notif', { notificationId: 'notif-dup' }),
   ];
   const projections = [answerProjection('a', 'Operator answered: X', 'notif-dup')];
-  const ordered = orderSessionTranscriptRows(detailItems, projections);
+  const ordered = orderChatRows(detailItems, projections);
   const answers = ordered.filter((item) => item.id === 'session-question-answer-a');
   expect(answers).toHaveLength(1);
 });
@@ -129,11 +129,11 @@ test('a resolved plaintext answer keeps its received position after its echo is 
   const source = [echo, detailRow('560', 'user-message', 'use the simulator'), later];
   const filtered = suppressLocalQuestionAnswerEchoes(source, new Set([notificationId]));
   const projections = [answerProjection('received', 'Operator answered: Proceed with the documented checks', notificationId)];
-  const ordered = orderSessionTranscriptRows(filtered, projections, source);
+  const ordered = orderChatRows(filtered, projections, source);
   expect(idsBottomToTop(ordered)).toEqual(['581', '560', 'session-question-answer-received']);
   expect(ordered[2].timestampLabel).toBe('07:44 PM');
   const next = detailRow('600', 'assistant-message', 'more progress');
-  expect(idsBottomToTop(orderSessionTranscriptRows([...filtered, next], projections, [...source, next])))
+  expect(idsBottomToTop(orderChatRows([...filtered, next], projections, [...source, next])))
     .toEqual(['600', '581', '560', 'session-question-answer-received']);
   expect(ordered.filter((item) => item.eventCase === 'agent-question-answer')).toHaveLength(1);
 });
@@ -146,7 +146,7 @@ test('the actual answer receipt takes precedence over an older ask anchor', () =
     detailRow('4', 'assistant-message', 'work after answer'),
   ];
   const filtered = suppressLocalQuestionAnswerEchoes(source, new Set(['q']));
-  expect(idsBottomToTop(orderSessionTranscriptRows(filtered, [answerProjection('a', 'answer', 'q')], source)))
+  expect(idsBottomToTop(orderChatRows(filtered, [answerProjection('a', 'answer', 'q')], source)))
     .toEqual(['4', 'session-question-answer-a', '2', '1']);
 });
 
@@ -154,7 +154,7 @@ test('a restored resolved answer without a loaded echo uses its recorded time, n
   const source = [detailRow('1', 'assistant-message', 'before'), detailRow('2', 'assistant-message', 'after')];
   const projection = { ...answerProjection('a', 'answer', 'q'), answerTimestamp: '2026-09-10T00:44:02.971Z' };
   const times = new Map([['1', '2026-09-10T00:43:00Z'], ['2', '2026-09-10T00:48:16.961Z']]);
-  expect(idsBottomToTop(orderSessionTranscriptRows(source, [projection], source, times)))
+  expect(idsBottomToTop(orderChatRows(source, [projection], source, times)))
     .toEqual(['2', 'session-question-answer-a', '1']);
 });
 
@@ -165,6 +165,6 @@ test('resolved answer precedes later sent rows retaining optimistic identity', (
   ];
   const projection = { ...answerProjection('restored', 'Operator answered: Continue', 'question-restored'), answerTimestamp: '2026-10-08T21:51:00Z' };
   const eventTimes = new Map([['12', '2026-10-08T22:07:00Z'], ['13', '2026-10-08T22:07:20Z']]);
-  expect(orderSessionTranscriptRows(source, [projection], source, eventTimes).map(row => row.id))
+  expect(orderChatRows(source, [projection], source, eventTimes).map(row => row.id))
     .toEqual(['optimistic-second', 'optimistic-first', 'session-question-answer-restored']);
 });
