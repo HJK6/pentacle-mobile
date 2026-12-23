@@ -7821,14 +7821,30 @@ export async function persistLegacyAnswer(args: {
  * its row stamped with this optimistic id, or the bare wrapper carrying its keys and
  * caption, written after the entry. Then the message was delivered.
  */
-function daemonHoldsDocumentMessage(e: OutboxPhoto): boolean {
+function newestDaemonSeq(streamId: string): number {
+  let newest = 0;
+  for (const event of peekEventsForStream(state, streamId)) {
+    const seq = Number(event.daemon_seq);
+    if (event.client_origin !== true && Number.isSafeInteger(seq) && seq > newest) newest = seq;
+  }
+  return newest;
+}
+
+// A copy without an optimistic id counts only if the phone had not seen it when the
+// entry was written (the daemon's order, not the phone's clock), and settles one entry.
+function daemonHoldsDocumentMessage(e: OutboxPhoto, claimed: Set<number>): boolean {
   if (e.damaged) return false;
   const optimisticId = String(e.frame.optimistic_id ?? e.frame.msg_id ?? '');
   const caption = String(e.frame.text ?? e.frame.message ?? '');
   const attachments = rowAttachments(e);
-  return peekEventsForStream(state, e.streamId).some((event) => event.kind === 'USER' && event.client_origin !== true && (
+  const seen = Number.isSafeInteger(e.historySeq) && (e.historySeq as number) >= 0 ? e.historySeq as number : undefined;
+  const copy = peekEventsForStream(state, e.streamId).find((event) => event.kind === 'USER' && event.client_origin !== true && (
     event.optimistic_id ? event.optimistic_id === optimisticId
-      : (parseServerEventTimeStrict(event) ?? 0) > e.createdAt && serverUserEchoMatchesAttachmentWrapper(attachments, caption, event.text)));
+      : seen !== undefined && Number.isSafeInteger(Number(event.daemon_seq)) && Number(event.daemon_seq) > seen
+        && !claimed.has(Number(event.daemon_seq))
+        && (parseServerEventTimeStrict(event) ?? 0) > e.createdAt && serverUserEchoMatchesAttachmentWrapper(attachments, caption, event.text)));
+  if (copy && !copy.optimistic_id) claimed.add(Number(copy.daemon_seq));
+  return Boolean(copy);
 }
 
 function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): boolean {
@@ -7923,9 +7939,10 @@ async function restoreOutboxOnConnection() {
     )
       return;
     let folded = 0;
+    const claimed = new Set<number>();
     for (const e of outboxStore.snapshot().entries) {
       // A delivered document message: the daemon's copy is its row; it is not shown twice or sent again.
-      if (e.kind === 'photo' && isDocumentEntry(e) && daemonHoldsDocumentMessage(e)) {
+      if (e.kind === 'photo' && isDocumentEntry(e) && daemonHoldsDocumentMessage(e, claimed)) {
         void outboxStore.remove(e.id).catch(() => undefined);
         continue;
       }
@@ -8007,6 +8024,7 @@ export async function sendPhotoOutbox(
         createdAt: row.created_at,
         streamId: row.stream_id,
         originGeneration: registration?.generation ?? session.session_generation, registration, draftRevision,
+        ...(documents ? { historySeq: newestDaemonSeq(row.stream_id) } : {}),
         frame,
         operationId: uuid.v4(),
         committed: false,

@@ -42,6 +42,8 @@ export type OutboxPhoto = Omit<OutboxText, 'kind'> & {
   documents?: true;
   // A document entry found damaged on restore: shown failed, discardable, never sent.
   damaged?: true;
+  // Documents only: the newest daemon_seq this phone had seen in the chat when the entry was written.
+  historySeq?: number;
   attachments: Array<{
     sha256: string;
     mime: string;
