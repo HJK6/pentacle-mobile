@@ -516,6 +516,33 @@ test('the words of a document message come back after a kill during the copy, ah
   fourth.cleanup();
 });
 
+// Finding 14: send, then edit. What the operator types after Send is the new
+// draft; it never joins the message that is going up, and once the outbox
+// holds that message a restart brings back only the edit.
+test('an edit typed after Send stays the draft once the outbox holds the message, and the send carries only the words sent', async () => {
+  const draftText = () => (outbox().snapshot().drafts as Record<string, string>)[originId] ?? '';
+  const j = await connect();
+  withUploadIds(j.socket);
+  offerDocuments(j);
+  const revision = outbox().submitDraft(originId, 'Please read')!;
+  const optimisticId = j.stream.sendTurn(originId, 'Please read', pending)!;
+  j.stream.onTextAdmission(optimisticId, revision);
+  // The composer clears its input at Send; the operator types again before the outbox holds the message.
+  await outbox().setDraft(originId, '');
+  await outbox().setDraft(originId, 'Also check the bracket');
+  void j.stream.sendPhotoOutbox(optimisticId, [asset]).catch(() => undefined);
+  await settle(() => j.socket.sends().length === 1);
+  expect(draftText()).toBe('Also check the bracket');
+  const sent = j.socket.sends()[0];
+  expect(sent.message ?? sent.text).toBe('Please read');
+  expect(JSON.stringify(j.socket.sent)).not.toContain('Also check the bracket');
+  j.cleanup();
+  const k = await connect();
+  await flush();
+  expect(draftText()).toBe('Also check the bracket');
+  k.cleanup();
+});
+
 // Finding 1: a registration is a thread; nothing with a document is admitted or replayed for it.
 test('a thread registration never admits or replays a document message', async () => {
   const j = await connect();
