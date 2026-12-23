@@ -5,7 +5,7 @@ import { TOP_INSET } from '../constants/Colors';
 import { disk } from './helpers/threadDisk';
 import { resetStagedAttachments } from '../src/services/composerAttachments';
 import type { OutboxStore } from '../src/services/outboxStore';
-import type { ThreadTimeline, ThreadTimelineEntry, ThreadTimelineKey } from '../src/services/threadLedger';
+import { decodeThreadShow, type ThreadTimeline, type ThreadTimelineEntry, type ThreadTimelineKey } from '../src/services/threadLedger';
 import * as stream from '../src/services/pentacleStream';
 let ThreadsScreen: typeof import('../app/(tabs)/threads').default;
 
@@ -155,7 +155,7 @@ function respond(frame: Record<string, any>) {
     case 'thread_ledger.timeline':
       if (frame.include_milestones === true) return { ...wire.timeline, entries: [], next_key: null };
       return timelineReply ? timelineReply(frame) : timeline;
-    case 'thread_ledger.thread.status': return {
+    case 'thread_ledger.thread.status': return frame.request_id === 'held-status' ? undefined : {
       ...(statusResponse ?? require('./fixtures/thread-status/status-empty.json')), thread_id: frame.thread_id, request_id: frame.request_id,
     };
     case legacy: return { ...wire.append, request_id: frame.request_id };
@@ -2583,11 +2583,42 @@ describe('ordinary desk thread reading and sending', () => {
     if (mode !== 'registered denial') expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Unsubmitted draft');
   });
 
+  async function holdOverlappingDenial() {
+    const type = 'thread_ledger.thread.status';
+    const before = stream.voiceTransportSnapshot();
+    const held = stream.readThreadLedger({type, thread_id}, 'held-status').catch(error => error);
+    statusResponse = {type:type+'.error', error_code:'thread_not_found'};
+    await expect(stream.readThreadLedger({type, thread_id}, 'fast-status')).rejects.toMatchObject({code:'thread_not_found'});
+    statusResponse = undefined;
+    return (error_code: string) => {
+      const {scopeGeneration, socketGeneration} = stream.voiceTransportSnapshot();
+      expect([scopeGeneration, socketGeneration]).toEqual([before.scopeGeneration, before.socketGeneration]);
+      socket.message({type:type+'.error', request_id:'held-status', thread_id, error_code});
+      return held;
+    };
+  }
+
+  test('an overlapping status refusal cancels a reopened V2 append at claim', async () => {
+    const deny = await holdOverlappingDenial();
+    const actual = await stream.readThreadLedger({type:detail, thread_id, append_protocol:'composite_v2'}, 'reopen');
+    const viewed = {show:decodeThreadShow(actual, thread_id)!, ...stream.voiceTransportSnapshot()};
+    const binding = await stream.createThreadSendBinding(() => viewed, thread_id);
+    const intent = {threadId:thread_id, requestId:'save-after-reopen', input:'Preserved text', protocol:'composite_v2' as const};
+    let refusal: Promise<unknown> | undefined;
+    await binding.coordinator.send(intent, entry => {
+      if (entry.transportStarted && !refusal) refusal = deny('thread_disabled');
+    }).catch(() => undefined);
+    expect(await refusal).toMatchObject({code:'thread_disabled'});
+    expect(frames(append)).toEqual([]);
+    expect(mockStore.snapshot().threadIntents.map(entry => entry.intent.input)).toContain(intent.input);
+  });
+
   test.each([
     ['saved', 'show'], ['saved', 'timeline'], ['saved', 'unregistered'], ['registered', 'show'],
-    ['saved', 'allowed'], ['registered', 'allowed'],
+    ['saved', 'allowed'], ['registered', 'allowed'], ['saved', 'overlap'], ['registered', 'overlap'],
   ])('late feedback status after %s link poll (%s)', async (route, read) => {
     mockJourney = true;
+    const deny = read === 'overlap' ? await holdOverlappingDenial() : undefined;
     const link = seedReview();
     if (route === 'registered') show = {...show, chat: lead};
     const session = {stream_id: lead.stream_id, session_generation: lead.generation, host:'hostc',
@@ -2611,23 +2642,30 @@ describe('ordinary desk thread reading and sending', () => {
     fireEvent.press(screen.getByTestId('questions-feedback-send'));
     await waitFor(() => expect(held).toBeDefined());
     expect(held!.question_id).toBe(link.questionId);
+    if (deny) await act(async () => {
+      expect(await deny('thread_public_read_unauthorized')).toMatchObject({code:'thread_public_read_unauthorized'});
+    });
     const reads = frames(detail).length;
     if (read === 'unregistered') show = {...capable, state:'unregistered'};
     else if (read === 'timeline') timelineReply = () => ({type:'thread_ledger.timeline.error', error_code:'thread_not_found'});
     else if (read === 'show') show = {type:detail + '.error', error_code:'thread_not_found'};
-    await tick(1500);
-    expect(frames(detail).length).toBeGreaterThan(reads);
+    if (!deny) {
+      await tick(1500);
+      expect(frames(detail).length).toBeGreaterThan(reads);
+    }
     expect(frames('prompt.answer')).toEqual([]);
-    for (const id of ['questions-review', 'transcript-list', 'composer-input'])
-      expect(!!screen.queryByTestId(id, {includeHiddenElements:true})).toBe(read === 'allowed');
+    const visible = ['questions-review', 'transcript-list', 'composer-input'].map(id =>
+      !!screen.queryByTestId(id, {includeHiddenElements:true}));
     const beforeLate = mockStore.snapshot().entries;
     await act(async () => socket.message({type:'prompt.status.ok', ok:true, question, request_id:held!.request_id}));
     await tick(100);
     if (read === 'allowed') {
+      expect(visible).toEqual([true, true, true]);
       expect(frames('prompt.answer')).toEqual([expect.objectContaining({question_id:link.questionId, text:'Original feedback'})]);
       return;
     }
     expect(frames('prompt.answer')).toEqual([]);
+    expect(visible).toEqual([false, false, false]);
     if (route === 'saved') expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Unsubmitted draft');
     expect(beforeLate).toContainEqual(expect.objectContaining({kind:'thread_prompt_answer', error:'thread_question_changed',
       frame:expect.objectContaining({text:'Original feedback'})}));

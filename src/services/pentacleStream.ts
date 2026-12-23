@@ -5867,7 +5867,7 @@ function sendCommandOnSocket<T>(
 }
 
 // A refusal retires all work admitted on this thread, including any check waiting on another RPC.
-type ThreadAccess = {threadId: string; current: () => boolean};
+type ThreadAccess = {threadId: string; sameScope: () => boolean; current: () => boolean};
 const threadAccessById = new Map<string, ThreadAccess>();
 const chatDenials = new Set<(threadId: string) => void>();
 export function subscribeChatDenial(listener: (threadId: string) => void) {
@@ -5876,13 +5876,16 @@ export function subscribeChatDenial(listener: (threadId: string) => void) {
 }
 export function threadAccess(threadId: string): ThreadAccess {
   const prior = threadAccessById.get(threadId);
-  if (prior) return prior;
-  const access: ThreadAccess = {threadId, current: () => threadAccessById.get(threadId) === access};
+  if (prior?.sameScope()) return prior;
+  const account = voiceScopeGeneration, socket = currentSocketGeneration;
+  const sameScope = () => account === voiceScopeGeneration && socket === currentSocketGeneration;
+  const access: ThreadAccess = {threadId, sameScope, current: () => sameScope() && threadAccessById.get(threadId) === access};
   threadAccessById.set(threadId, access);
   return access;
 }
 function denyThreadAccess(access: ThreadAccess) {
-  if (!access.current()) return;
+  // A slower refusal still retires work begun after a faster refusal on this connection.
+  if (!access.sameScope()) return;
   threadAccessById.delete(access.threadId);
   for (const listener of chatDenials) listener(access.threadId);
 }
