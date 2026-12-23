@@ -2239,7 +2239,7 @@ function invalidateCurrentSocketGeneration(socketClosed = false) {
   resetConsentConnection();
   resetHostedDashboardPolicy();
   currentSocketGeneration += 1;
-  if (socketClosed && (assistantInventory || heldOriginIdentity)) holdAssistantOrigins();
+  if (socketClosed && (assistantInventory || heldOriginIdentity)) holdAssistantOriginsForSocketClose();
   else if (assistantInventory || heldOriginIdentity) {
     const next = retireAssistantOrigins(state);
     assistantInventory = undefined;
@@ -3072,6 +3072,7 @@ function forceCloseSocketForLiveness(
   livenessCloseErrorMessage = reason === 'rpc_timeout'
     ? 'Pentacle command timed out'
     : 'Pentacle stream disconnected';
+  holdAssistantOriginsForSocketClose();
   updateState({ connected: false });
   pendingReconnectSurvivorGeneration = generation;
   failAmbiguousOptimisticSends(
@@ -4552,6 +4553,7 @@ function handleMessageInner(raw: string) {
   }
 
   if (message.type === 'auth.error') {
+    invalidateAssistantThreadOrigins();
     updateState({
       connected: false,
       connecting: false,
@@ -5597,6 +5599,7 @@ function connect() {
     }
     livenessCloseGeneration = myGen;
     livenessCloseErrorMessage = reason;
+    invalidateAssistantThreadOrigins();
     updateState({ connected: false, connecting: false, lastError: reason });
     socket.close(4001, reason);
   };
@@ -5751,6 +5754,7 @@ function connect() {
       teardownPreOpenSocket('preopen_socket_error');
       return;
     }
+    holdAssistantOriginsForSocketClose();
     updateState({
       connected: false,
       connecting: false,
@@ -6307,9 +6311,11 @@ function retireAssistantOrigins(next: PentacleStreamState) {
 const originIdentity = (session: PentacleSessionSummary): OriginIdentity => ({streamId:session.stream_id,
   generation:session.session_generation, protectedHome:session.capabilities?.protected_home_v1});
 
-// A plain socket close, also one before the next inventory: late answers are
-// fenced, nothing is read, the colours stay.
-function holdAssistantOrigins() {
+// A plain socket close, timeout or error, also one before the next inventory:
+// late answers are fenced, nothing is read, the colours stay. It runs before the
+// disconnected state is published, which would otherwise retire them.
+function holdAssistantOriginsForSocketClose() {
+  if (!assistantInventory && !heldOriginIdentity) return;
   fenceAssistantOrigins();
   if (assistantInventory) heldOriginIdentity = originIdentity(assistantInventory);
   assistantInventory = undefined;
@@ -6333,9 +6339,12 @@ function withAssistantInventory(next: PentacleStreamState) {
   const held = heldOriginIdentity;
   if (held && session && !prior && held.streamId === session.stream_id && held.generation === session.session_generation &&
       held.protectedHome === session.capabilities?.protected_home_v1) {
-    // The same identity on the new connection keeps what was proven for it, with no sweep.
+    // The same identity on the new connection keeps what was proven for it and
+    // re-proves only the newest window, once.
     heldOriginIdentity = undefined;
     assistantInventory = session;
+    const epoch = originEpoch;
+    void Promise.resolve().then(() => { if (epoch === originEpoch) refreshAssistantOrigins(); });
     return next;
   }
   next = retireAssistantOrigins(next);
@@ -6374,13 +6383,15 @@ const originRows = (id: string) => peekEventsForStream(state, id)
 // them. These bounded reads never insert rows, change cursors or claim coverage.
 function refreshAssistantOrigins() {
   if (!assistantInventory || !voiceTransportSnapshot().ready) return;
+  // Older proof, the running read's included, cannot apply after this trigger;
+  // what is shown stays until the next accepted answer.
+  originEpoch++;
   if ([...pendingRequests.values()].some(p => p.requestPrefix === ORIGIN_REFRESH)) { originRefreshAgain = true; return; }
   const id = assistantInventory.stream_id;
   const seqs = originRows(id).map(e => e.daemon_seq);
   if (!seqs.length) return;
   const before = Math.max(...seqs) + 1;
   const first = Math.min(...seqs.filter(seq => before - 1 - seq < ORIGIN_PAGE_LIMIT));
-  const epoch = originEpoch;
   void sendCommand<void>({
     ...buildStreamEventsRequestPayload(id, before - first, 'focused-refetch'), before_daemon_seq:before,
   }, ORIGIN_REFRESH, {onDispatched: key => {
@@ -6389,7 +6400,7 @@ function refreshAssistantOrigins() {
     pending.streamEventsBefore = before;
     pending.streamEventsFirst = first;
   }}).catch(() => undefined).finally(() => {
-    if (epoch !== originEpoch || !originRefreshAgain) return;
+    if (!originRefreshAgain) return;
     originRefreshAgain = false;
     refreshAssistantOrigins();
   });
@@ -6397,7 +6408,8 @@ function refreshAssistantOrigins() {
 
 // The window's loaded rows the answer does not name lose their colour, as a
 // refreshed row without evidence does.
-function originWindowPage(id: string, first: number, before: number, events: PentacleEvent[]) {
+function originWindowPage(id: string, first: number, before: number, answered: PentacleEvent[]) {
+  const events = answered.filter(e => e.daemon_seq >= first && e.daemon_seq < before);
   const named = new Set(events.map(e => `${e.daemon_seq}|${e.kind}|${e.message_id}`));
   const unnamed = originRows(id).filter(e => e.daemon_seq >= first && e.daemon_seq < before &&
     !named.has(`${e.daemon_seq}|${e.kind}|${e.message_id}`))

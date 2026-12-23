@@ -12,6 +12,7 @@ class Socket {
   onopen?: () => void;
   onmessage?: (event: {data: string}) => void;
   onclose?: (event: {code:number}) => void;
+  onerror?: () => void;
   constructor(public url: string) { socket = this; }
   send(raw: string) { this.sent.push(JSON.parse(raw)); }
   message(data: Frame) { this.onmessage?.({data: JSON.stringify(data)}); }
@@ -81,18 +82,23 @@ afterEach(() => {
 });
 
 
-test('a plain socket close keeps the colours; the same identity keeps them with no sweep, another retires them', async () => {
+test('a plain socket close keeps the colours; the same identity keeps them and re-reads the newest window once, another retires them', async () => {
   await fetchPage([user(9), user(10)]);
   socket.close();
   expect(labels()).toEqual([forThread(a), forThread(a)]);
   await jest.advanceTimersByTimeAsync(5000);
   welcome();
-  await jest.advanceTimersByTimeAsync(1000);
-  expect(reads()).toHaveLength(0);
   expect(labels()).toEqual([forThread(a), forThread(a)]);
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(reads()).toHaveLength(1);
+  expect(latest()).toMatchObject({include_thread_origins:true, before_daemon_seq:11, limit:2});
+  expect(labels()).toEqual([forThread(a), forThread(a)]);
+  reply(latest(), [user(9), user(10, b)]);
+  await Promise.resolve();
+  expect(labels()).toEqual([forThread(a), forThread(b)]);
   socket.close();
   await jest.advanceTimersByTimeAsync(5000);
-  expect(labels()).toEqual([forThread(a), forThread(a)]);
+  expect(labels()).toEqual([forThread(a), forThread(b)]);
   welcome([{...session, session_generation:'successor'}]);
   expect(labels()).toEqual([undefined, undefined]);
 });
@@ -107,8 +113,54 @@ test('a second close before the next inventory still keeps the colours for the s
   expect(labels()).toEqual([forThread(a)]);
   welcome();
   await jest.advanceTimersByTimeAsync(1000);
-  expect(reads()).toHaveLength(0);
+  expect(reads()).toHaveLength(1);
   expect(labels()).toEqual([forThread(a)]);
+});
+
+test.each(['liveness timeout', 'socket error then close'])('a %s keeps the colours for the same identity', async mode => {
+  await fetchPage([user(10)]);
+  if (mode === 'liveness timeout') {
+    // An unanswered read and no inbound frame for the watchdog window: the phone closes the socket itself.
+    const first = socket;
+    const silent = stream.requestStreamEvents(primary, 100, {purpose:'focused-refetch'}).catch(() => []);
+    await jest.advanceTimersByTimeAsync(35_000);
+    await silent;
+    expect(first.readyState).toBe(Socket.CLOSED);
+    expect(socket).not.toBe(first);
+  } else {
+    socket.onerror?.();
+    expect(labels()).toEqual([forThread(a)]);
+    socket.close();
+  }
+  expect(labels()).toEqual([forThread(a)]);
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(labels()).toEqual([forThread(a)]);
+});
+
+test.each(['after', 'before'])('with the front desk focused, a tail answer %s the inventory gives at most two colour reads', async order => {
+  await fetchPage([user(9), user(10)]);
+  stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome(null);
+  const tail = reads().find(f => !f.include_thread_origins);
+  expect(tail).toBeDefined();
+  if (order === 'before') reply(tail!, [user(9), user(10)]);
+  socket.message({type:'snapshot', sessions:[session], events:[]});
+  await jest.advanceTimersByTimeAsync(0);
+  if (order === 'after') reply(tail!, [user(9), user(10)]);
+  for (let i = 0; i < 3; i++) {
+    await jest.advanceTimersByTimeAsync(0);
+    const open = reads().filter(f => f.request_id.startsWith('assistant-origins')).at(-1);
+    if (open) reply(open, [user(9), user(10, b)]);
+  }
+  await jest.advanceTimersByTimeAsync(1000);
+  const colourReads = reads().filter(f => f.request_id.startsWith('assistant-origins'));
+  expect(colourReads.length).toBeGreaterThanOrEqual(1);
+  expect(colourReads.length).toBeLessThanOrEqual(2);
+  expect(labels()).toEqual([forThread(a), forThread(b)]);
 });
 
 test.each([
@@ -155,7 +207,7 @@ test('the newest window ends at the newest row and leaves older rows as they wer
   changed();
   const read = latest();
   expect(read).toMatchObject({before_daemon_seq:901, limit:201});
-  reply(read, [user(900, b)]);
+  reply(read, [user(10, b), user(900, b)]);
   await Promise.resolve();
   expect(labels()).toEqual([forThread(a), undefined, forThread(b)]);
 });

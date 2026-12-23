@@ -155,7 +155,7 @@ test('a correction fences an in-flight history result and a later revocation fen
   const late = latest();
   changed();
   const fresh = latest();
-  reply(late, [user(10)]);
+  reply(late, [user(10, b)]);
   await old;
   expect(fresh.request_id).not.toBe(late.request_id);
   expect(labels()).toEqual([forThread(a)]);
@@ -222,8 +222,17 @@ test('an advisory correction accepts only an exact complete page and cannot mirr
   changed();
   const old = latest();
   changed();
-  reply(latest(), [user(10, b)]);
+  expect(latest().request_id).toBe(old.request_id);
+  reply(old, [user(10, b)]);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(labels()).toEqual([undefined]);
+  const fresh = latest();
+  expect(fresh.request_id).not.toBe(old.request_id);
+  reply(fresh, [user(10, b)]);
+  await Promise.resolve();
+  expect(labels()).toEqual([forThread(b)]);
   reply(old, [user(10)]);
+  reply(fresh, [user(10)]);
   await Promise.resolve();
   expect(labels()).toEqual([forThread(b)]);
 });
@@ -236,9 +245,6 @@ test('reconnect requires fresh operator inventory before revalidating cached his
   expect(reads()).toHaveLength(0);
   welcome();
   await Promise.resolve();
-  expect(reads()).toHaveLength(0);
-  expect(labels()).toEqual([forThread(a)]);
-  changed();
   expect(latest()).toMatchObject({stream_id:primary, include_thread_origins:true});
   reply(latest(), [user(10, b)]);
   await Promise.resolve();
