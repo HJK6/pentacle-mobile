@@ -450,6 +450,31 @@ describe('documents from Files', () => {
     expect(screen.queryByTestId('message-image-0-file-pending')).toBeNull();
   });
 
+  test('a document message keeps its words beside the draft until the outbox holds it; a photo-only message as before', async () => {
+    const submit = jest.spyOn(require('../src/services/composerDrafts'), 'submitDraft');
+    imageCapture.pickImageFromFiles.mockResolvedValueOnce(documentAsset('Fixture plan.pdf', 'application/pdf', 25));
+    const first = render(<SessionScreen />);
+    await openFiles();
+    fireEvent.changeText(screen.getByTestId('composer-input'), 'Please read');
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('composer-send-button'));
+    });
+    expect(submit).toHaveBeenCalledWith('hostc:codex:one', 'Please read');
+    first.unmount();
+    submit.mockClear();
+    imageCapture.pickImagesFromLibrary.mockResolvedValueOnce([{
+      uri: 'file:///tmp/lib-0.heic', fileName: 'lib-0.heic', mimeType: 'image/heic', width: 100, height: 200, bytes: 0,
+    }]);
+    render(<SessionScreen />);
+    await openLibrary();
+    fireEvent.changeText(screen.getByTestId('composer-input'), 'Synthetic photo');
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('composer-send-button'));
+    });
+    expect(submit).not.toHaveBeenCalled();
+    submit.mockRestore();
+  });
+
   test('in a thread chat the Files pick asks for images only', async () => {
     const { ComposerBar } = require('../src/components/chat/Chat');
     const chrome = { header: '#000000', accent: '#22aa66', surface: '#111111', border: '#222222', title: 'Synthetic thread' };

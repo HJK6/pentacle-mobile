@@ -52,7 +52,7 @@ import { validateSpawnCatalog, type SpawnCatalog, type SpawnProvider } from './s
 import { AccountStatusError, validateAccountStatus, type AccountStatus } from './accountStatus';
 import { selectSendNowVersion, type SendNowStreamState } from './sendNowVersion';
 import {
-  ATTACHMENT_UNREADABLE, DOCUMENT_UPLOAD_PURPOSE, documentRefusalText, DOCUMENTS_UNAVAILABLE, isDocumentEntry, OPERATOR_DOCUMENTS_CAPABILITY, operatorDocumentsEpoch,
+  ATTACHMENT_UNREADABLE, DOCUMENT_UPLOAD_PURPOSE, documentRefusalText, DOCUMENTS_UNAVAILABLE, isDocumentAsset, isDocumentEntry, OPERATOR_DOCUMENTS_CAPABILITY, operatorDocumentsEpoch,
   operatorDocumentsOffered, setOperatorDocumentsOffered,
 } from './documentAttachments';
 import { DOCUMENT_UPLOAD_PIECE_BYTES, driveDocumentEntry, rowAttachments } from './documentSend';
@@ -954,6 +954,9 @@ const listeners = new Set<() => void>();
 // once the optimistic_id leaves optimisticSends (landed, cancelled, rekeyed) —
 // and never persist across app restarts.
 const uploadRetryByOptimisticId = new Map<string, () => Promise<ChatAttachment[]>>();
+// A message with a document that the outbox does not hold yet keeps its files with
+// its row: Retry admits the same files, and a discarded row releases them.
+const documentAdmissions = new Map<string, ProcessedAsset[]>();
 
 function pruneUploadRetries(next: PentacleStreamState) {
   if (!uploadRetryByOptimisticId.size) return;
@@ -1982,6 +1985,9 @@ function setState(next: PentacleStreamState, notify = true) {
         if (submitted) outboxStore.discardSubmitted(submitted);
         registeredSends.delete(row.optimistic_id);
         textSubmissions.delete(row.optimistic_id);
+        const files = documentAdmissions.get(row.optimistic_id);
+        documentAdmissions.delete(row.optimistic_id);
+        for (const asset of files ?? []) void releaseStagedDocument(asset);
       }
       if ((!current || current.status === 'acked' || current.status === 'echoed') && row.status !== 'returned_to_prompt') {
         const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || e.kind === 'photo') && e.frame.request_id === row.request_id);
@@ -7542,6 +7548,15 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
     if (nextId !== optimistic.request_id) setState(rotateOptimisticSendRequestId(state,optimisticId,nextId));
     await drivePhotoEntry(saved.id); return true;
   }
+  // A message with a document that the outbox did not hold: admit the same files again.
+  const unadmitted = documentAdmissions.get(optimisticId);
+  if (unadmitted) {
+    setState(reduceRetryOptimisticSend(state, optimisticId, Date.now()));
+    return sendPhotoOutbox(optimisticId, unadmitted).then(() => true, (error) => {
+      markOptimisticFailed(optimisticId, error instanceof Error ? error.message : 'upload_error');
+      return false;
+    });
+  }
   const session = state.sessions.find((item) => item.stream_id === optimistic.stream_id);
   if (!session) return false;
   // idempotent_mobile_send §A: explicit retry mints a NEW request_id (keeping
@@ -7955,39 +7970,56 @@ export async function sendPhotoOutbox(
   if (bound && (!row || !scope || bound.scope !== voiceScopeGeneration)) throw registrationFailure();
   const registration = bound?.binding;
   const access = registration && threadAccess(registration.threadId);
+  const documents = assets.some(isDocumentAsset);
+  if (row && !scope && documents) {
+    // A document never goes up another way: the row keeps its files for Retry.
+    documentAdmissions.set(optimisticId, assets);
+    throw Object.assign(new Error(documentRefusalText(DOCUMENTS_UNAVAILABLE) ?? DOCUMENTS_UNAVAILABLE), { code: DOCUMENTS_UNAVAILABLE });
+  }
   if (!row || !scope)
     return (
       require('./attachmentUpload') as typeof import('./attachmentUpload')
     ).uploadStagedAttachments(assets);
-  const session = state.sessions.find((s) => s.stream_id === row.stream_id);
-  if (!session) throw voiceError('origin_unavailable');
-  await outboxStore.setScope(scope);
-  if (bound && bound.scope !== voiceScopeGeneration) throw registrationFailure();
-  const id = row.request_id.startsWith('photo-') ? row.request_id : requestId('photo');
-  const frame = {
-    ...sendPayloadForSession(session, {
-      text: row.text,
-      optimisticId,
-      replyToMessageId: row.reply_to_message_id,
-      replyToQuestionId: row.reply_to_question_id,
-    }),
-    request_id: id,
-  };
-  const entry = await outboxStore.putPhoto(
-    {
-      kind: 'photo',
-      id,
-      createdAt: row.created_at,
-      streamId: row.stream_id,
-      originGeneration: registration?.generation ?? session.session_generation, registration, draftRevision: bound?.draftRevision,
-      frame,
-      operationId: uuid.v4(),
-      committed: false,
-      uploaded: [],
-      attachments: [],
-    },
-    assets,
-  );
+  let entry: OutboxPhoto;
+  try {
+    const session = state.sessions.find((s) => s.stream_id === row.stream_id);
+    if (!session) throw voiceError('origin_unavailable');
+    await outboxStore.setScope(scope);
+    if (bound && bound.scope !== voiceScopeGeneration) throw registrationFailure();
+    const id = row.request_id.startsWith('photo-') ? row.request_id : requestId('photo');
+    const frame = {
+      ...sendPayloadForSession(session, {
+        text: row.text,
+        optimisticId,
+        replyToMessageId: row.reply_to_message_id,
+        replyToQuestionId: row.reply_to_question_id,
+      }),
+      request_id: id,
+    };
+    // The words of a message with a document stay beside the draft until this entry is durable.
+    const draftRevision = bound?.draftRevision ?? (documents ? textSubmissions.get(optimisticId) : undefined);
+    entry = await outboxStore.putPhoto(
+      {
+        kind: 'photo',
+        id,
+        createdAt: row.created_at,
+        streamId: row.stream_id,
+        originGeneration: registration?.generation ?? session.session_generation, registration, draftRevision,
+        frame,
+        operationId: uuid.v4(),
+        committed: false,
+        uploaded: [],
+        attachments: [],
+      },
+      assets,
+    );
+  } catch (error) {
+    // Not admitted: the row keeps a message with a document's files for Retry.
+    if (documents && state.optimisticSends?.[optimisticId]) documentAdmissions.set(optimisticId, assets);
+    throw error;
+  }
+  documentAdmissions.delete(optimisticId);
+  const id = entry.id;
   if (bound && (bound.scope !== voiceScopeGeneration || !state.optimisticSends?.[optimisticId])) throw registrationFailure();
   const byRequest = { ...state.optimisticByRequestId };
   delete byRequest[row.request_id];

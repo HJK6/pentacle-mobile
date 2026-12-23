@@ -31,6 +31,7 @@ async function settle(predicate: () => boolean) {
 const agentId = 'hostb:agent';
 const agent = { stream_id: agentId, host: 'hostb', session_name: 'agent', provider: 'codex', online: true, session_generation: 'agent-generation-1' };
 const outbox = () => require('../src/services/outboxStore').outboxStore as typeof import('../src/services/outboxStore').outboxStore;
+const sentFrame = (e: unknown) => ((e as { frame?: Record<string, unknown> }).frame ?? {});
 
 beforeEach(() => mockDisk.set(asset.uri, PDF));
 
@@ -308,7 +309,7 @@ test('a row restored after a kill before the result stays one row beside the dae
     if (form === 'older') {
       // The earlier message and this one: the newer entry is not taken for delivered.
       expect([form, rows.length, rows.some((row) => row.optimisticId === optimisticId)]).toEqual([form, 2, true]);
-      expect(outbox().snapshot().entries.map((e) => e.frame.optimistic_id)).toContain(optimisticId);
+      expect(outbox().snapshot().entries.map((e) => sentFrame(e).optimistic_id)).toContain(optimisticId);
     } else {
       // Delivered: the daemon's copy is the one row, and the entry is settled, not sent again.
       expect([form, rows.length]).toEqual([form, 1]);
@@ -395,6 +396,103 @@ test('an outbox copy that cannot be read is saved on the entry and fails the row
   expect(j.stream.getPentacleStreamState().optimisticSends![optimisticId]).toMatchObject({ status: 'failed' });
   expect(outbox().snapshot().entries).toEqual([expect.objectContaining({ error: 'attachment_unreadable' })]);
   j.cleanup();
+});
+
+// Finding 3: before the outbox holds a document message, its words and files stay owned by the row.
+function composerLeg(j: Journey, optimisticId: string) {
+  const { beginStagedUpload, settleUploadLeg } = require('../src/services/optimisticSendUnit') as typeof import('../src/services/optimisticSendUnit');
+  return settleUploadLeg({ optimisticId, optimisticAttachments: pending, upload: beginStagedUpload([asset]), actions: j.stream });
+}
+async function retryLandsOnce(j: Journey, optimisticId: string) {
+  const retried = j.stream.retryOptimisticSend(optimisticId);
+  await settle(() => j.socket.sends().length === 1);
+  const [send] = j.socket.sends();
+  expect(send.request_id).toMatch(/^photo-/);
+  expect(j.socket.frames('upload_blob_init')).toEqual([expect.objectContaining({ purpose: 'chat_attachment', filename: 'Fixture plan.pdf' })]);
+  j.socket.message({ type: 'send.result', request_id: send.request_id, to_stream_id: originId, delivery: 'landed' });
+  await retried;
+  await flush();
+  expect(j.socket.sends()).toHaveLength(1);
+}
+
+test('a document message refused for low disk keeps its file, and Retry after space returns admits the same file and sends once', async () => {
+  const j = await connect();
+  withUploadIds(j.socket);
+  offerDocuments(j);
+  const optimisticId = j.stream.sendTurn(originId, 'Please read', pending)!;
+  const legacy = jest.requireMock('expo-file-system/legacy') as { getFreeDiskStorageAsync: jest.Mock };
+  legacy.getFreeDiskStorageAsync.mockResolvedValueOnce(0);
+  await expect(composerLeg(j, optimisticId)).rejects.toThrow('Could not save the message. Free storage and retry.');
+  expect(j.stream.getPentacleStreamState().optimisticSends![optimisticId]).toMatchObject({ status: 'failed' });
+  expect(mockDisk.get(asset.uri)).toEqual(PDF);
+  await retryLandsOnce(j, optimisticId);
+  j.cleanup();
+});
+
+test('a document message sent while the outbox is unavailable is admitted by Retry once it is back', async () => {
+  const j = await connect();
+  withUploadIds(j.socket);
+  offerDocuments(j);
+  const optimisticId = j.stream.sendTurn(originId, 'Please read', pending)!;
+  const { VoiceStorageError } = require('../src/services/voiceTakeStore') as typeof import('../src/services/voiceTakeStore');
+  jest.spyOn(outbox(), 'setScope').mockRejectedValueOnce(new VoiceStorageError('storage_unavailable'));
+  await expect(composerLeg(j, optimisticId)).rejects.toThrow();
+  expect(j.stream.getPentacleStreamState().optimisticSends![optimisticId]).toMatchObject({ status: 'failed' });
+  expect(j.socket.frames('upload_blob_init')).toEqual([]);
+  await retryLandsOnce(j, optimisticId);
+  j.cleanup();
+});
+
+test('Discard of a document message the outbox never held releases the composer\'s copy', async () => {
+  const j = await connect();
+  offerDocuments(j);
+  const optimisticId = j.stream.sendTurn(originId, 'Please read', pending)!;
+  const legacy = jest.requireMock('expo-file-system/legacy') as { getFreeDiskStorageAsync: jest.Mock };
+  legacy.getFreeDiskStorageAsync.mockResolvedValueOnce(0);
+  await composerLeg(j, optimisticId).catch(() => undefined);
+  expect(mockDisk.get(asset.uri)).toEqual(PDF);
+  await expect(j.stream.discardFailedOptimisticSend(optimisticId)).resolves.toBe(true);
+  await flush();
+  expect(mockDisk.has(asset.uri)).toBe(false);
+  j.cleanup();
+});
+
+test('the words of a document message come back after a kill during the copy, ahead of a newer edit, and not once it is held', async () => {
+  const draftText = () => (outbox().snapshot().drafts as Record<string, string>)[originId] ?? '';
+  const first = await connect();
+  offerDocuments(first);
+  const revision = outbox().submitDraft(originId, 'Please read')!;
+  const optimisticId = first.stream.sendTurn(originId, 'Please read', pending)!;
+  first.stream.onTextAdmission(optimisticId, revision);
+  await outbox().setDraft(originId, 'Newer words');
+  const legacy = jest.requireMock('expo-file-system/legacy') as { copyAsync: jest.Mock };
+  legacy.copyAsync.mockImplementationOnce(() => new Promise(() => undefined));
+  void first.stream.sendPhotoOutbox(optimisticId, [asset]).catch(() => undefined);
+  await flush();
+  // Killed while the outbox copies the file.
+  first.cleanup();
+  const second = await connect();
+  await flush();
+  expect(draftText()).toContain('Please read');
+  expect(draftText()).toContain('Newer words');
+  second.cleanup();
+
+  // Once the outbox holds the message, a restart does not bring its words back.
+  mockDisk.set(asset.uri, PDF);
+  const third = await connect();
+  offerDocuments(third);
+  const held = outbox().submitDraft(originId, 'Second words')!;
+  const next = third.stream.sendTurn(originId, 'Second words', pending)!;
+  third.stream.onTextAdmission(next, held);
+  // The composer clears its input once the row is in; the saved words stay beside the draft.
+  await outbox().setDraft(originId, '');
+  void third.stream.sendPhotoOutbox(next, [asset]).catch(() => undefined);
+  await settle(() => outbox().snapshot().entries.some((e) => (sentFrame(e).optimistic_id ?? sentFrame(e).msg_id) === next));
+  third.cleanup();
+  const fourth = await connect();
+  await flush();
+  expect(draftText()).not.toContain('Second words');
+  fourth.cleanup();
 });
 
 test('the composer\'s document copy stays when the outbox cannot store the message', async () => {

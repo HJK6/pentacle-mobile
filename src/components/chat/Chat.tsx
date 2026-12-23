@@ -5661,8 +5661,9 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
       const key = JSON.stringify([epoch, streamId, revision]);
       if (claimedDrafts.has(key)) throw new Error('A message is already sending. Please wait.');
       claimedDrafts.add(key);
-      // Text keeps its words beside the draft until the outgoing record is durable.
-      const submitted = streamId && send && !assets.length ? submitDraft(streamId, value.trim()) : undefined;
+      // Text, and the words of a message with a document, stay beside the draft until the outgoing record is durable.
+      const keepsWords = !assets.length || (assets.some(isDocumentAsset) && !!value.trim());
+      const submitted = streamId && send && keepsWords ? submitDraft(streamId, value.trim()) : undefined;
       try {
         await send?.(value.trim(), optimistic, assets.length ? thumbs : undefined, assets.length ? beginStagedUpload(assets) : undefined, () => {
           if (current()) { edit(''); admitted(); }
