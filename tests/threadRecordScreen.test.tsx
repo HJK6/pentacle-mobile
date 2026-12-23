@@ -4029,6 +4029,86 @@ describe('ordinary desk thread reading and sending', () => {
       } finally {spy.mockRestore();}
     }, 180_000);
 
+    test('a reply cancelled at its claim by an account switch shows Retry after storage recovers and sends once', async () => {
+      await mountRoute('ledger');
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const write = storage.io.write, first = socket;
+      let claimed = false, failing = 1;
+      storage.io.write = async (path, contents) => {
+        const row = JSON.parse(contents);
+        if (row.kind === 'thread_intent' && claimed && !row.transportStarted && failing > 0) {
+          failing--;
+          throw new Error('Storage full');
+        }
+        await write(path, contents);
+        if (row.kind === 'thread_intent' && row.transportStarted && path.endsWith('/manifest.json') && !claimed) {
+          claimed = true;
+          stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174005'));
+        }
+      };
+      try {
+        fireEvent.press(sendButton());
+        await tick(300);
+        expect(claimed).toBe(true);
+        expect(failing).toBe(0);
+        // The same account returns and storage works again.
+        await act(async () => { stream.setPentacleAuthToken(credential(id)); });
+        await act(async () => welcome());
+        await tick(1000);
+        expect(first.sent.filter(frame => frame.type === append)).toEqual([]);
+        expect(frames(append)).toEqual([]);
+        // Restored to the unsent record from before the claim.
+        expect(mockStore.snapshot().threadIntents).toMatchObject([{intent: {input: line}}]);
+        expect(mockStore.snapshot().threadIntents[0].transportStarted ?? false).toBe(false);
+        fireEvent.press(await screen.findByLabelText('Open ' + planner));
+        fireEvent.press(await screen.findByLabelText(/Retry message/));
+        await tick(400);
+        expect(frames(append).map(frame => frame.input)).toEqual([line]);
+      } finally { storage.io.write = write; }
+    }, 180_000);
+
+    test('a lead-bound reply cancelled at its claim restores on the first Resume tap after storage recovers', async () => {
+      show = wire.show;
+      await open();
+      fireEvent.changeText(composer(), line);
+      await tick(300);
+      const write = storage.io.write;
+      let claimed = false, failing = true;
+      storage.io.write = async (path, contents) => {
+        const row = JSON.parse(contents);
+        if (row.kind === 'thread_intent' && claimed && !row.transportStarted && failing) throw new Error('Storage full');
+        await write(path, contents);
+        if (row.kind === 'thread_intent' && row.transportStarted && path.endsWith('/manifest.json') && !claimed) {
+          claimed = true;
+          stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174005'));
+        }
+      };
+      try {
+        fireEvent.press(screen.getByLabelText('Send message'));
+        await tick(300);
+        expect(claimed).toBe(true);
+        // The same account returns while the restore still fails.
+        await act(async () => { stream.setPentacleAuthToken(credential(id)); });
+        await act(async () => welcome());
+        await tick(1000);
+        const [saved] = mockStore.snapshot().threadIntents;
+        expect(saved).toMatchObject({intent: {input: line}});
+        expect(mockStore.hasCancelledClaim(saved.intent.requestId)).toBe(true);
+        expect(frames(legacy)).toEqual([]);
+        // Storage works again; the first tap restores before any refresh or other write.
+        failing = false;
+        fireEvent.press(await screen.findByLabelText(`Resume message “${line}”`));
+        await tick(300);
+        expect(screen.queryByText('A newer draft is already in the composer')).toBeNull();
+        expect(mockStore.hasCancelledClaim(saved.intent.requestId)).toBe(false);
+        expect(composer().props.value).toBe(line);
+        fireEvent.press(screen.getByLabelText('Send message'));
+        await tick(300);
+        expect(frames(legacy).map(frame => frame.input)).toEqual([line]);
+      } finally { storage.io.write = write; }
+    }, 180_000);
+
     test('a refused registration returns the words ahead of an edit made during the check', async () => {
       await mountRoute('registered');
       fireEvent.changeText(input(), line);

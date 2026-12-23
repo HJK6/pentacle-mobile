@@ -158,6 +158,10 @@ export class OutboxStore {
   private drops = new Map<string, Promise<void>>();
   // Words returned in this run lead the composer until its next edit, so later returns follow them.
   private returnedLead = new Map<string, { revision: string; text: string }>();
+  // Claims proven never to have reached the socket whose restore is not on disk yet. The snapshot
+  // shows the restored record. A kill forgets them, leaving an ordinary uncertain send.
+  private cancelled = new Map<string, { claimed: ThreadIntentEntry; restored: ThreadIntentEntry }>();
+  private restoring = false;
   private admission: Promise<unknown> = Promise.resolve();
   private loading?: Promise<void>;
   private loaded = false;
@@ -216,7 +220,8 @@ export class OutboxStore {
       entries: visible
         .filter((e): e is GenericOutboxEntry => e.kind !== 'draft' && e.kind !== 'thread_draft' && e.kind !== 'thread_intent' && e.kind !== 'thread_opening')
         .sort((a, b) => a.createdAt - b.createdAt),
-      threadIntents: visible.filter((e): e is ThreadIntentEntry => e.kind === 'thread_intent').sort((a, b) => a.createdAt - b.createdAt),
+      threadIntents: visible.filter((e): e is ThreadIntentEntry => e.kind === 'thread_intent')
+        .map((e) => this.cancelled.get(this.key(e.scopeHash, e.id))?.restored ?? e).sort((a, b) => a.createdAt - b.createdAt),
       threadDrafts: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, { kind: 'thread_draft' }> => e.kind === 'thread_draft').map((e) => [e.threadId, e.text])),
       threadDraftRevisions: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, { kind: 'thread_draft' }> => e.kind === 'thread_draft' && typeof e.revision === 'string').map((e) => [e.threadId, e.revision!])),
       threadDraftMedia: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, {kind:'thread_draft'}> => e.kind === 'thread_draft' && !!e.media).map(e => [e.threadId, e.media!])),
@@ -235,6 +240,7 @@ export class OutboxStore {
     this.scope = scope ? voiceScopeHash(scope) : null;
     this.publish();
     await this.restore();
+    await this.retryCancelledClaims();
   }
   get(id: string) {
     const e = this.scope && this.records.get(this.key(this.scope, id));
@@ -264,6 +270,9 @@ export class OutboxStore {
     } else await this.io.move(dir + 'manifest.tmp.json', dir + 'manifest.json');
     this.records.set(this.key(e.scopeHash, e.id), immutable(value));
     this.publish();
+    // Storage works again for this account. Retry any restore that failed.
+    if (!this.restoring && [...this.cancelled.values()].some((c) => c.claimed.scopeHash === e.scopeHash))
+      void Promise.resolve().then(() => this.retryCancelledClaims(e.scopeHash)).catch(() => undefined);
     if (e.kind !== 'draft' && e.kind !== 'thread_draft' && e.kind !== 'thread_opening')
       logTelemetry(
         MOBILE_TELEMETRY_EVENTS.OUTBOX_DELIVERY_LIFECYCLE as Parameters<typeof logTelemetry>[0],
@@ -650,10 +659,13 @@ export class OutboxStore {
     if (!threadId || !requestId || !revision) return false;
     const draftId = 'thread-draft-' + voiceScopeHash({ serverIdentity: threadId, credentialId: 'thread-draft' });
     const key = this.key(scopeHash, draftId);
+    const intentKey = this.key(scopeHash, leaf(`thread-intent-${requestId}`));
     await this.restore();
+    // A cancelled claim is first restored on disk; until then the reply stays unsent.
+    if (this.cancelled.has(intentKey)) await this.serial(intentKey, () => this.restoreClaim(intentKey));
     return this.serial(key, async () => {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
-      const intent = this.records.get(this.key(scopeHash, leaf(`thread-intent-${requestId}`)));
+      const intent = this.records.get(intentKey);
       if (!intent || intent.removed || intent.kind !== 'thread_intent' || intent.intent.threadId !== threadId) return false;
       const refused = intent.intent.protocol === 'composite_v2' && !!intent.refusalCode;
       if (!refused && (intent.transportStarted || intent.refusalCode)) return false;
@@ -711,6 +723,8 @@ export class OutboxStore {
     await this.restore();
     return this.serial(key, async () => {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      // A new claim waits until the cancelled one is restored on disk.
+      if (this.cancelled.has(key)) await this.restoreClaim(key);
       const previous = this.records.get(key);
       if (!previous || previous.removed || previous.kind !== 'thread_intent' || previous.intent.threadId !== threadId) throw new Error('Thread intent not found');
       const retry = record?.resumeRefused && previous.intent.protocol === 'composite_v2' && !!previous.refusalCode;
@@ -720,13 +734,55 @@ export class OutboxStore {
       const saved = await this.commit({ ...previous, intent, transportStarted: true, refusalCode: undefined }) as ThreadIntentEntry;
       // No transport can have observed this claim yet. Restore its original scoped
       // manifest under the same lock if authorization changed during the write.
-      if (record && previous.intent.protocol === 'composite_v2' && (scopeHash !== this.scope || !record.stillCurrent())) {
-        await this.commit(previous);
-        throw new Error('Thread destination changed before submission');
+      const moved = !!record && previous.intent.protocol === 'composite_v2' && (scopeHash !== this.scope || !record.stillCurrent());
+      if (moved || scopeHash !== this.scope) {
+        await this.cancelClaim(key, saved, previous as ThreadIntentEntry);
+        throw moved ? new Error('Thread destination changed before submission') : new VoiceStorageError('auth_needed');
       }
-      if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       return saved;
     });
+  }
+  /** The check after a claim failed before the socket. The claim is restored to an unsent reply. */
+  async cancelThreadClaim(claim: ThreadIntentEntry) {
+    const key = this.key(claim.scopeHash, claim.id);
+    await this.serial(key, async () => {
+      const stored = this.records.get(key);
+      if (stored !== claim || !claim.transportStarted || claim.state || claim.dispatchId || claim.refusalCode) throw new Error('Thread claim conflict');
+      await this.cancelClaim(key, claim, { ...claim, transportStarted: false });
+    });
+  }
+  /** While a restore is pending no lookup, replay or transport may run for that request. */
+  hasCancelledClaim(requestId: string) {
+    return !!this.scope && this.cancelled.has(this.key(this.scope, leaf(`thread-intent-${requestId}`)));
+  }
+  private async cancelClaim(key: string, claimed: ThreadIntentEntry, restored: ThreadIntentEntry) {
+    this.cancelled.set(key, { claimed, restored });
+    this.publish();
+    await this.restoreClaim(key).catch(() => undefined);
+  }
+  /** Runs under the intent's lock. Writes only over the exact claimed record. */
+  private async restoreClaim(key: string) {
+    const proof = this.cancelled.get(key);
+    if (!proof) return;
+    const stored = this.records.get(key);
+    if (stored !== proof.claimed || proof.claimed.state || proof.claimed.dispatchId || proof.claimed.refusalCode) {
+      this.cancelled.delete(key);
+      this.publish();
+      return;
+    }
+    this.restoring = true;
+    try { await this.commit(proof.restored); }
+    finally { this.restoring = false; }
+    this.cancelled.delete(key);
+    this.publish();
+  }
+  /** On a later successful write, a refresh or a reconnect of that account. */
+  async retryCancelledClaims(scopeHash = this.scope) {
+    if (!scopeHash) return;
+    for (const [key, proof] of [...this.cancelled]) {
+      if (proof.claimed.scopeHash !== scopeHash) continue;
+      await this.serial(key, () => this.restoreClaim(key)).catch(() => undefined);
+    }
   }
   /** A definitive refusal preserves the original. Only an unsent local attempt can release its claim. */
   async recordThreadRefusal(requestId: string, threadId: string, refusalCode: ThreadRefusal): Promise<ThreadIntentEntry> {

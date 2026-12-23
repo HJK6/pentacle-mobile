@@ -23,7 +23,7 @@ const mockBinding = {
   isCurrent: () => true,
   snapshot: () => ({ threadDrafts: { [mockId]: mockDraft }, threadDraftRevisions: { [mockId]: mockRevision }, threadDraftResumeIds: { [mockId]: mockResumedId }, threadIntents: mockEntries }),
   setDraft: jest.fn(async (text: string, revision: string) => { mockDraft = text; mockRevision = revision; mockResumedId = undefined; }),
-  submitDraft: () => {}, settleDraft: () => undefined,
+  submitDraft: () => {}, settleDraft: () => undefined, retryRestores: async () => {},
   restoreDraft: mockRestoreDraft, consumeResumedDraft: mockConsumeResumed,
   clearDraftIfRevision: mockClearDraft,
   coordinator: { send: mockSend, status: mockStatus, retry: jest.fn(), resumeUnstarted: mockResume },

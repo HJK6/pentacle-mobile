@@ -1,4 +1,4 @@
-import { OutboxStore, type OutboxEntry } from '../src/services/outboxStore';
+import { OutboxStore, type OutboxEntry, type ThreadIntentEntry, type ThreadOutboxIntent } from '../src/services/outboxStore';
 import { disk } from './helpers/threadDisk';
 import { ThreadSendCoordinator, type ThreadReadStatus, type ThreadAdmission } from '../src/services/threadSendCoordinator';
 const scope = {
@@ -763,4 +763,154 @@ test('two sends that end before any outgoing record return in tap order', async 
   await new Promise(resolve=>setTimeout(resolve,0));
   const cold=new OutboxStore(f.io);await cold.setScope(scope);
   expect(cold.snapshot().drafts['hosta:chat']).toBe('First words\n\nSecond words\n\nNewest words');
+});
+
+describe('a cancelled claim stays an unsent reply when its restore write fails', () => {
+  const lead = { stream_id: 'fixture:lead', generation: 'g1' };
+  const intents = {
+    V1: { threadId: 'thread-a', requestId: 'reply-v1', input: 'Original reply', draftRevision: 'rev-v1', expectedLead: lead },
+    V2: { threadId: 'thread-a', requestId: 'reply-v2', input: 'Original reply', draftRevision: 'rev-v2', protocol: 'composite_v2' as const },
+  };
+  const other = { ...scope, credentialId: 'operator-b' };
+  // The claim is cancelled at the claim-time check or at the check after the claim returns.
+  async function cancelled(protocol: 'V1' | 'V2', point: 'claim' | 'after', failures: number, change: 'target' | 'account' = 'target') {
+    const f = disk(), store = new OutboxStore(f.io), intent = intents[protocol];
+    await store.setScope(scope);
+    let current = true, claimed = false, failing = 0;
+    const write = f.io.write;
+    f.io.write = async (path, value) => {
+      const row = JSON.parse(value);
+      if (row.kind === 'thread_intent' && claimed && !row.transportStarted && failing > 0) {
+        failing--;
+        throw new Error('Storage full');
+      }
+      await write(path, value);
+      if (row.kind === 'thread_intent' && row.transportStarted && path.endsWith('/manifest.json') && !claimed) {
+        claimed = true;
+        failing = failures;
+        if (point === 'claim') change === 'target' ? current = false : void store.setScope(other);
+      }
+    };
+    const frames: Record<string, unknown>[] = [];
+    let reads = 0;
+    const engine = (outbox: OutboxStore) => new ThreadSendCoordinator({
+      outbox, isScopeAuthorized: (hash) => hash === outbox.scopeHash(), isTargetCurrent: () => current, canReadRecords: () => true,
+      newReadRequestId: () => `read-${++reads}`, decodeStatus: (raw) => raw as ThreadReadStatus, decodeAdmission: (raw) => raw as ThreadAdmission,
+      transport: jest.fn(async (frame: Record<string, unknown>) => {
+        frames.push(frame);
+        if (String(frame.type).includes('status')) return protocol === 'V2'
+          ? { type: 'thread_ledger.thread.append.status.v2.ok', thread_id: 'thread-a', original_request_id: intent.requestId, request_id: frame.request_id, state: 'unknown' }
+          : { threadId: 'thread-a', originalRequestId: intent.requestId, readRequestId: frame.request_id, state: 'unknown', dispatchId: null };
+        return protocol === 'V2'
+          ? { type: 'thread_ledger.thread.append.v2.ok', thread_id: 'thread-a', request_id: intent.requestId, dispatch_id: 'route-a', state: 'saved' }
+          : { threadId: 'thread-a', requestId: intent.requestId, state: 'admitted', dispatchId: 'route-a' };
+      }),
+    });
+    const live = engine(store);
+    await store.setThreadDraft('thread-a', intent.input, intent.draftRevision);
+    await expect(live.send(intent, (entry) => {
+      if (point === 'after' && entry.transportStarted) change === 'target' ? current = false : void store.setScope(other);
+    })).rejects.toThrow();
+    expect(frames).toEqual([]);
+    return { f, store, intent, live, engine, frames, write, setCurrent: (value: boolean) => { current = value; } };
+  }
+  const shown = (store: OutboxStore, requestId: string) => store.snapshot().threadIntents.find((e) => e.intent.requestId === requestId);
+  // A restored reply is unsent: no transport flag, or a false one, and no refusal.
+  const unsent = (entries: readonly ThreadIntentEntry[], intent: ThreadOutboxIntent) => {
+    const entry = entries.find((e) => e.intent.requestId === intent.requestId);
+    expect(entry).toMatchObject({ intent });
+    expect(entry?.transportStarted ?? false).toBe(false);
+    expect(entry?.refusalCode).toBeUndefined();
+  };
+  const appends = (frames: Record<string, unknown>[]) => frames.filter((frame) => String(frame.type).startsWith('thread_ledger.thread.append.v'));
+  const cold = async (f: ReturnType<typeof disk>) => {
+    const copy = disk();
+    f.files.forEach((value, path) => copy.files.set(path, value));
+    f.dirs.forEach((path) => copy.dirs.add(path));
+    const store = new OutboxStore(copy.io);
+    await store.setScope(scope);
+    return store;
+  };
+
+  test.each((['V1', 'V2'] as const).flatMap((protocol) => (['claim', 'after'] as const).flatMap((point) => [0, 1, 2].map((failures) => [protocol, point, failures] as const))))(
+    '%s cancelled at the %s check with %i failed restores shows the control and sends once on request', async (protocol, point, failures) => {
+      // The lead-bound protocol checks only the account at claim time.
+      const account = protocol === 'V1' && point === 'claim';
+      const { f, store, intent, live, frames, setCurrent } = await cancelled(protocol, point, failures, account ? 'account' : 'target');
+      if (account) await store.setScope(scope);
+      // While the app runs the reply is unsent with its control, even before the restore commits.
+      unsent(store.snapshot().threadIntents, intent);
+      setCurrent(true);
+      // While the restore is pending, two due lookups and a reconnect read and send nothing.
+      const pending = store.hasCancelledClaim(intent.requestId);
+      expect(pending).toBe(failures > (account ? 1 : 0));
+      for (let i = 0; i < 2; i++) {
+        await live.recover(intent, () => true).catch(() => undefined);
+        await live.status(intent).catch(() => undefined);
+      }
+      if (pending) expect(frames).toEqual([]);
+      await store.setScope(scope);
+      expect(appends(frames)).toEqual([]);
+      // A later successful write in the account retries the restore.
+      for (let i = 0; i < failures; i++) await store.setThreadDraft('thread-other', `Other ${i}`, `other-${i}`);
+      const restored = await cold(f);
+      unsent(restored.snapshot().threadIntents, intent);
+      // The durable intent consumed the draft. Its words are behind the control, in one place.
+      expect(restored.snapshot().threadDrafts['thread-a']).toBe('');
+      await live.resumeUnstarted(intent);
+      expect(appends(frames)).toEqual([expect.objectContaining({ request_id: intent.requestId, thread_id: 'thread-a' })]);
+      await live.resumeUnstarted(intent).catch(() => undefined);
+      expect(appends(frames)).toHaveLength(1);
+    });
+
+  test.each(['V1', 'V2'] as const)('%s keeps a newer draft and waits for the restore before a new claim', async (protocol) => {
+    const { store, intent, live, frames, setCurrent } = await cancelled(protocol, 'claim', 3);
+    await store.setThreadDraft('thread-a', 'Newer words', 'rev-newer').catch(() => undefined);
+    setCurrent(true);
+    await expect(live.resumeUnstarted(intent)).rejects.toThrow();
+    expect(frames).toEqual([]);
+    await store.setThreadDraft('thread-a', 'Newer words', 'rev-newest');
+    await live.resumeUnstarted(intent);
+    expect(appends(frames)).toHaveLength(1);
+    expect(store.snapshot().threadDrafts['thread-a']).toBe('Newer words');
+  });
+
+  test.each(['V1', 'V2'] as const)('%s cancelled by an account change restores only under the original account', async (protocol) => {
+    const { f, store, intent, live, frames } = await cancelled(protocol, 'claim', 1, 'account');
+    expect(store.snapshot().threadIntents).toEqual([]);
+    await store.setScope(scope);
+    unsent(store.snapshot().threadIntents, intent);
+    await store.setThreadDraft('thread-other', 'Later', 'later');
+    unsent((await cold(f)).snapshot().threadIntents, intent);
+    const elsewhere = new OutboxStore(f.io);
+    await elsewhere.setScope(other);
+    expect(elsewhere.snapshot().threadIntents).toEqual([]);
+    await live.resumeUnstarted(intent);
+    expect(appends(frames)).toHaveLength(1);
+  });
+
+  test.each(['V1', 'V2'] as const)('%s killed before the restore is an uncertain send that reaches its target at most once', async (protocol) => {
+    const { f, intent, engine, frames } = await cancelled(protocol, 'after', 5);
+    const restarted = await cold(f);
+    expect(restarted.snapshot().threadIntents).toMatchObject([{ intent, transportStarted: true }]);
+    const recovery = engine(restarted);
+    for (let i = 0; i < 3; i++) await recovery.recover(intent, () => true).catch(() => undefined);
+    expect(appends(frames).length).toBeLessThanOrEqual(1);
+    expect(appends(frames).every((frame) => frame.request_id === intent.requestId && frame.thread_id === 'thread-a')).toBe(true);
+  });
+
+  test('a transport attempt that may have reached the service is never reset', async () => {
+    const f = disk(), store = new OutboxStore(f.io), intent = intents.V2;
+    await store.setScope(scope);
+    const engine = new ThreadSendCoordinator({
+      outbox: store, isScopeAuthorized: () => true, isTargetCurrent: () => true, canReadRecords: () => true,
+      newReadRequestId: () => 'read-1', decodeStatus: (raw) => raw as ThreadReadStatus, decodeAdmission: (raw) => raw as ThreadAdmission,
+      transport: jest.fn(async () => { throw new Error('disconnected'); }),
+    });
+    await expect(engine.send(intent)).rejects.toThrow('disconnected');
+    await store.setThreadDraft('thread-other', 'Later', 'later');
+    expect(shown(store, intent.requestId)).toMatchObject({ transportStarted: true });
+    expect((await cold(f)).snapshot().threadIntents).toMatchObject([{ transportStarted: true }]);
+    await expect(engine.resumeUnstarted(intent)).rejects.toThrow('Thread intent already attempted');
+  });
 });

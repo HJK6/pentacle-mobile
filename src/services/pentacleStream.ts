@@ -6200,6 +6200,7 @@ export async function createThreadSendBinding(currentShow: () => { show: ThreadS
   return { coordinator, isCurrent: () => access.current() && isCurrent(scope), snapshot: () => isCurrent(scope) ? outboxStore.snapshot() : null,
     setDraft: async (text: string, revision?: string, media?: ThreadMedia) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); await outboxStore.setThreadDraft(draftKey, text, revision, media); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); },
     submitDraft: (text: string, revision: string) => { if (isCurrent(scope)) outboxStore.submitThreadDraft(draftKey, text, revision); },
+    retryRestores: () => outboxStore.scopeHash() === scope ? outboxStore.retryCancelledClaims(scope) : Promise.resolve(),
     // Returning words is local work. It needs only the captured account, never the connection.
     settleDraft: (revision: string) => outboxStore.scopeHash() === scope ? outboxStore.settleSubmitted(revision) : undefined,
     clearDraftIfRevision: async (revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(draftKey, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },

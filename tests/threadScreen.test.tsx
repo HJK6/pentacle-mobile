@@ -17,7 +17,7 @@ const mockBinding = {
   snapshot: () => ({ threadDrafts: { [mockWire.show.thread_id]: 'Draft text' }, threadDraftRevisions: { [mockWire.show.thread_id]: 'draft-fixture' }, threadIntents: [] }),
   clearDraftIfRevision: jest.fn(async () => false),
   setDraft: mockSetDraft,
-  submitDraft: () => {}, settleDraft: () => undefined,
+  submitDraft: () => {}, settleDraft: () => undefined, retryRestores: async () => {},
   coordinator: { send: mockSend, status: mockStatus, retry: mockRetry },
   subscribe: () => () => {},
 };

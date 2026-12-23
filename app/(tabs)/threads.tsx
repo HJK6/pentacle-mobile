@@ -644,7 +644,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const refresh = useCallback((id: string) => {
     if (selectedRef.current !== id) return;
     const current = bindingRef.current;
-    if (current?.isCurrent()) void reconcile(current, id);
+    // A refresh also retries a failed restore of a reply that never reached the socket.
+    if (current?.isCurrent()) void current.retryRestores().then(() => reconcile(current, id));
     else if (showRef.current) onShow(id, showRef.current.show);
   }, [onShow, reconcile]);
   const targetMatches = (entry: ThreadIntentEntry) => !!binding?.isCurrent() && selected === entry.intent.threadId

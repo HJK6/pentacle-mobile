@@ -32,7 +32,7 @@ const mockBind = jest.fn(async () => ({
   isCurrent: () => true, subscribe: () => () => {},
   snapshot: () => ({ threadDrafts: {[threadId]: mockSavedDraft}, threadDraftRevisions: {[threadId]: mockSavedRevision}, threadIntents: [] }),
   setDraft: async (text: string, revision: string) => { mockSavedDraft = text; mockSavedRevision = revision; },
-  submitDraft: () => {}, settleDraft: () => undefined,
+  submitDraft: () => {}, settleDraft: () => undefined, retryRestores: async () => {},
   coordinator: {},
 }));
 jest.mock('../src/components/chat/Opening', () => ({ ChatOpening: () => null }));
