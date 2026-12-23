@@ -166,27 +166,56 @@ test.each(['liveness timeout', 'socket error then close'])('a %s keeps the colou
   expect(labels()).toEqual([forThread(a)]);
 });
 
-test.each(['after', 'before'])('with the front desk focused, a tail answer %s the inventory gives at most two colour reads', async order => {
+// The focused front desk's reconnect tail waits for the connection's inventory, so it carries its own labels.
+test('with the front desk focused, the reconnect tail waits for the inventory and proves its own rows without a colour read', async () => {
   await fetchPage([user(9), user(10)]);
   stream.registerFocusedPentacleStream(primary);
   socket.close();
   await jest.advanceTimersByTimeAsync(5000);
   welcome(null);
-  const tail = reads().find(f => !f.include_thread_origins);
-  expect(tail).toBeDefined();
-  if (order === 'before') reply(tail!, [user(9), user(10)]);
+  expect(reads()).toHaveLength(0);
   socket.message({type:'snapshot', sessions:[session], events:[]});
   await jest.advanceTimersByTimeAsync(0);
-  if (order === 'after') reply(tail!, [user(9), user(10)]);
+  expect(reads()).toHaveLength(1);
+  expect(latest()).toMatchObject({include_thread_origins:true, limit:300});
+  expect(latest()).not.toHaveProperty('before_daemon_seq');
+  reply(latest(), [user(9), user(10, b)]);
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(reads().filter(f => f.request_id.startsWith('assistant-origins'))).toHaveLength(0);
+  expect(labels()).toEqual([forThread(a), forThread(b)]);
+});
+
+test('a first snapshot without an inventory still sends the held reconnect tail', async () => {
+  await fetchPage([user(9), user(10)]);
+  stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome(null);
+  expect(reads()).toHaveLength(0);
+  socket.message({type:'snapshot', events:[]});
+  await jest.advanceTimersByTimeAsync(0);
+  expect(reads()).toHaveLength(1);
+  expect(latest()).toMatchObject({limit:300});
+});
+
+test('a newest read sent before the inventory gets one colour read for its rows', async () => {
+  await fetchPage([user(9), user(10)]);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome(null);
+  const work = stream.requestStreamEvents(primary, 300, {purpose:'mount-fetch'});
+  const tail = latest();
+  expect(tail).not.toHaveProperty('include_thread_origins');
+  reply(tail, [user(9), user(10)]);
+  socket.message({type:'snapshot', sessions:[session], events:[]});
+  await work;
   for (let i = 0; i < 3; i++) {
     await jest.advanceTimersByTimeAsync(0);
     const open = reads().filter(f => f.request_id.startsWith('assistant-origins')).at(-1);
     if (open) reply(open, [user(9), user(10, b)]);
   }
   await jest.advanceTimersByTimeAsync(1000);
-  const colourReads = reads().filter(f => f.request_id.startsWith('assistant-origins'));
-  expect(colourReads.length).toBeGreaterThanOrEqual(1);
-  expect(colourReads.length).toBeLessThanOrEqual(2);
+  expect(reads().filter(f => f.request_id.startsWith('assistant-origins'))).toHaveLength(1);
   expect(labels()).toEqual([forThread(a), forThread(b)]);
 });
 
@@ -282,7 +311,7 @@ async function twoWindows() {
   expect(labels()).toEqual([forThread(a), forThread(a)]);
 }
 
-test('a correction made offline to an older window shows after a reconnect of the same identity', async () => {
+test('a correction made offline to an older window shows after a reconnect of the same identity has stayed up for 60 seconds', async () => {
   await twoWindows();
   socket.close();
   await jest.advanceTimersByTimeAsync(5000);
@@ -292,6 +321,9 @@ test('a correction made offline to an older window shows after a reconnect of th
   expect(latest()).toMatchObject({include_thread_origins:true, before_daemon_seq:901, limit:1});
   reply(latest(), [user(900)]);
   await settle();
+  await wait(55);
+  expect(reads()).toHaveLength(1);
+  await wait(5);
   expect(reads()).toHaveLength(2);
   expect(latest()).toMatchObject({include_thread_origins:true, before_daemon_seq:11, limit:1});
   reply(latest(), [user(10, b)]);
@@ -620,4 +652,58 @@ test('a focused reconnect proves each loaded row in one colour read, not again f
   expect(new Set(proven).size).toBe(proven.length);
   expect(labels().every(label => JSON.stringify(label) === JSON.stringify(forThread(a)))).toBe(true);
   release();
+});
+
+// The lead's ruling on bytes: on a reconnect the newest window at once; the older windows only after the
+// connection has stayed up for 60 seconds without a break, then paced; a changed notice sweeps at once.
+async function reconnectWithEight() {
+  admitted = []; served.clear();
+  const seqs = spread(8);
+  await fetchPage(seqs.map(seq => user(seq)));
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  return seqs;
+}
+
+test('a reconnect with eight loaded windows reads only the newest colour window in the first 60 seconds', async () => {
+  const seqs = await reconnectWithEight();
+  await serveOrigins(seqs, 55);
+  expect(originReadsSent().map(r => r.before_daemon_seq)).toEqual([seqs.at(-1)! + 1]);
+  expect(labels().at(-1)).toEqual(forThread(b));
+});
+
+test('a drop at 50 seconds and a new connection do not read the older windows', async () => {
+  const seqs = await reconnectWithEight();
+  await serveOrigins(seqs, 50);
+  const first = originReadsSent().map(r => r.before_daemon_seq);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await serveOrigins(seqs, 50);
+  const second = originReadsSent().map(r => r.before_daemon_seq);
+  expect(first).toEqual([seqs.at(-1)! + 1]);
+  expect(second).toEqual([seqs.at(-1)! + 1]);
+});
+
+test('after 60 seconds of steady connection the older windows follow at the paced rate', async () => {
+  const seqs = await reconnectWithEight();
+  const connected = Date.now();
+  const times = await serveOrigins(seqs, 300);
+  expect(originReadsSent()).toHaveLength(8);
+  expect(times.slice(1).every(t => t >= connected + 60_000)).toBe(true);
+  expect(busiestMinute(times)).toBeLessThanOrEqual(3);
+  expect(labels()).toEqual(seqs.map(() => forThread(b)));
+});
+
+test('a changed notice inside the first 60 seconds sweeps every loaded window at once, paced', async () => {
+  const seqs = await reconnectWithEight();
+  await serveOrigins(seqs, 10);
+  expect(originReadsSent()).toHaveLength(1);
+  changed();
+  await serveOrigins(seqs, 20);
+  expect(originReadsSent()).toHaveLength(3);
+  const times = await serveOrigins(seqs, 240);
+  expect(busiestMinute(times)).toBeLessThanOrEqual(3);
+  expect(labels()).toEqual(seqs.map(() => forThread(b)));
 });

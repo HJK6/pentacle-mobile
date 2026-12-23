@@ -3279,10 +3279,24 @@ function runHeartbeat(generation: number, socket: WebSocket) {
   }
 }
 
-function refetchFocusedStreamTail() {
+// The front desk's tail on a new connection waits for that connection's inventory, so the one read carries
+// the labels of its own rows and no colour read is needed for them.
+let focusedTailAfterInventory: number | null = null;
+function refetchFocusedStreamTail(afterInventory = false) {
   const streamId = focusedStreamId;
   if (!streamId || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (!afterInventory && streamId === getAssistantStreamId() && sendInventoryGeneration !== currentSocketGeneration) {
+    focusedTailAfterInventory = currentSocketGeneration;
+    return;
+  }
   void requestStreamEvents(streamId, FOCUSED_STREAM_REFETCH_LIMIT, { purpose: 'focused-refetch' }).catch(() => {});
+}
+
+// At the connection's inventory, or at its first snapshot even without one: the tail is never held longer.
+function refetchFocusedTailAfterInventory() {
+  if (focusedTailAfterInventory !== currentSocketGeneration) return;
+  focusedTailAfterInventory = null;
+  refetchFocusedStreamTail(true);
 }
 
 function probeForegroundSocket(generation: number, socket: WebSocket) {
@@ -4546,6 +4560,7 @@ function handleMessageInner(raw: string) {
       carryColdOutboxPreviews(state, nextState, sessions);
     }
     setState(sessions ? withAssistantInventory(nextState) : nextState);
+    refetchFocusedTailAfterInventory();
     if (firstSocketSnapshot) readOpenQuestions();
     dispatchOfflineQueuedSends(currentSocketGeneration);
     void restoreOutboxOnConnection().catch(() => undefined);
@@ -4654,6 +4669,7 @@ function handleMessageInner(raw: string) {
     const next = applyPentacleSessionInventory(state, sessions);
     carryColdOutboxPreviews(state, next, sessions);
     setState(withAssistantInventory(next));
+    refetchFocusedTailAfterInventory();
     dispatchOfflineQueuedSends(currentSocketGeneration);
     void restoreOutboxOnConnection().catch(() => undefined);
     void reconcilePendingSessionCloses(sessions, currentSocketGeneration);
@@ -5408,10 +5424,15 @@ function handleMessageInner(raw: string) {
     settlePendingRequest(message.request_id);
     pending.resolve(accumulated.map(withoutThreadOrigin));
     if (result.authoritativeAccepted && pending.awaitingAssistantInventory &&
-        token.streamId === assistantInventory?.stream_id && acceptedEvents.length && originSweepPending !== assistantInventory) {
+        token.streamId === assistantInventory?.stream_id && acceptedEvents.length) {
       const seqs = acceptedEvents.map(e => e.daemon_seq);
-      refreshAssistantOrigins({ first:Math.min(...seqs), before:Math.max(...seqs) + 1 });
+      if (originSweepPending === assistantInventory) originWaitingFrom = Math.min(originWaitingFrom ?? Infinity, ...seqs);
+      else refreshAssistantOrigins({ first:Math.min(...seqs), before:Math.max(...seqs) + 1 });
     }
+    // A labelled newest window proves its own rows: the older sweep starts below them.
+    if (result.authoritativeAccepted && latestWindow && pending.assistantOrigins?.epoch === originEpoch &&
+        token.streamId === assistantInventory?.stream_id && acceptedEvents.length)
+      originProvenFrom = Math.min(originProvenFrom ?? Infinity, ...acceptedEvents.map(e => e.daemon_seq));
     return;
   }
 
@@ -6333,8 +6354,15 @@ type OriginWindow = { first: number; before: number; tries?: number };
 // read ended without a complete answer while connected: they lose their colours once, when the queue is empty.
 let originQueue: OriginWindow[] = [];
 let originInFlight: OriginWindow | undefined;
-// The inventory whose sweep has not started yet; rows answered meanwhile are read by that sweep.
+// The inventory whose first proof has not started yet, and the lowest row answered meanwhile without labels:
+// that proof reads those rows too.
 let originSweepPending: PentacleSessionSummary | undefined;
+let originWaitingFrom: number | undefined;
+// Rows at or above this sequence are proven for the current inventory, newest first. The older loaded windows
+// wait until the connection has been up for ORIGIN_OLDER_AFTER_MS without a break.
+let originProvenFrom: number | undefined;
+let originOlderTimer: ReturnType<typeof setTimeout> | undefined;
+const ORIGIN_OLDER_AFTER_MS = 60_000;
 let originUnconfirmed: OriginWindow[] = [];
 let originWait: ReturnType<typeof setTimeout> | undefined;
 let originHoldUntil = 0;
@@ -6362,6 +6390,9 @@ function fenceAssistantOrigins() {
   originHoldUntil = 0;
   if (originWait) clearTimeout(originWait);
   originWait = undefined;
+  cancelOlderOriginSweep();
+  originProvenFrom = undefined;
+  originWaitingFrom = undefined;
   for (const [id, pending] of pendingRequests)
     if (pending.requestPrefix === ORIGIN_REFRESH) settlePendingRequest(id)?.resolve(undefined);
 }
@@ -6412,7 +6443,7 @@ function withAssistantInventory(next: PentacleStreamState) {
   if (held && session && !prior && held.streamId === session.stream_id && held.generation === session.session_generation &&
       held.protectedHome === session.capabilities?.protected_home_v1) {
     // The same identity on the new connection keeps what was proven for it and
-    // re-proves every loaded window.
+    // re-proves the newest window at once, the older ones once the connection has stayed up.
     heldOriginIdentity = undefined;
     assistantInventory = session;
     sweepAssistantOriginsSoon(session);
@@ -6424,21 +6455,48 @@ function withAssistantInventory(next: PentacleStreamState) {
   return next;
 }
 
-// Every loaded window, after the state that carries this inventory is published. The close or retirement
-// before it already fenced older proof, so a colour read sent since is for this inventory: it is neither
-// fenced nor sent twice. Another trigger in the same turn does not cancel the sweep; another identity,
-// a close or a retirement does.
+// After the state that carries this inventory is published: the newest window at once, unless a labelled
+// newest-window read for it is already out, and the older loaded windows after ORIGIN_OLDER_AFTER_MS of
+// unbroken connection. The close or retirement before the inventory already fenced older proof, so a colour
+// read sent since is for this inventory: it is neither fenced nor sent twice. Another trigger in the same
+// turn does not cancel this; another identity, a close or a retirement does.
 function sweepAssistantOriginsSoon(session: PentacleSessionSummary) {
   const identity = assistantHomeIdentityEpoch;
   originSweepPending = session;
   void Promise.resolve().then(() => {
     if (originSweepPending === session) originSweepPending = undefined;
+    const waiting = originWaitingFrom;
+    originWaitingFrom = undefined;
     if (assistantInventory !== session || identity !== assistantHomeIdentityEpoch || !voiceTransportSnapshot().ready) return;
-    const running = originInFlight;
-    queueOriginWindows(originWindows(session.stream_id)
-      .filter(w => !(running && w.first === running.first && w.before === running.before)));
-    if (![...pendingRequests.values()].some(p => p.requestPrefix === ORIGIN_REFRESH)) readNextOriginWindow();
+    const id = session.stream_id;
+    cancelOlderOriginSweep();
+    originOlderTimer = setTimeout(() => {
+      originOlderTimer = undefined;
+      if (assistantInventory !== session || identity !== assistantHomeIdentityEpoch || !voiceTransportSnapshot().ready) return;
+      queueOriginReads(originWindows(id, -Infinity, originProvenFrom ?? Infinity));
+    }, ORIGIN_OLDER_AFTER_MS);
+    const tailOut = [...pendingRequests.values()].some(p => p.assistantOrigins && p.streamEventsStreamId === id &&
+      !p.streamEventsHadResumeCursor && (p.streamEventsPurpose === 'mount-fetch' ||
+        p.streamEventsPurpose === 'focused-refetch' || p.streamEventsPurpose === 'freshness-guard'));
+    if (tailOut && waiting === undefined) return;
+    const newest = originWindows(id)[0];
+    const from = Math.min(newest?.first ?? Infinity, waiting ?? Infinity);
+    if (from === Infinity) return;
+    originProvenFrom = Math.min(originProvenFrom ?? Infinity, from);
+    queueOriginReads(originWindows(id, from));
   });
+}
+
+function cancelOlderOriginSweep() {
+  if (originOlderTimer) clearTimeout(originOlderTimer);
+  originOlderTimer = undefined;
+}
+
+// Queues windows for this inventory without a fence; the window being read is not queued again.
+function queueOriginReads(windows: OriginWindow[]) {
+  const running = originInFlight;
+  queueOriginWindows(windows.filter(w => !(running && w.first === running.first && w.before === running.before)));
+  if (![...pendingRequests.values()].some(p => p.requestPrefix === ORIGIN_REFRESH)) readNextOriginWindow();
 }
 
 function applyAssistantOrigins(next: PentacleStreamState, read: OriginRead | undefined, events: PentacleEvent[]) {
@@ -6496,6 +6554,7 @@ function refreshAssistantOrigins(scope: 'all' | 'newest' | OriginWindow = 'newes
     if (scope === 'all') {
       originQueue = [];
       originUnconfirmed = [];
+      cancelOlderOriginSweep();
     } else if (originInFlight) queueOriginWindows([originInFlight]);
     queueOriginWindows(scope === 'all' ? originWindows(id) : originWindows(id).slice(0, 1));
   }
@@ -9623,6 +9682,7 @@ export function __resetPentacleStreamForTests() {
   pendingClosePersistence = Promise.resolve();
   streamEventsResumeBeforeByStream.clear();
   streamEventsOlderExhaustedByStream.clear();
+  focusedTailAfterInventory = null;
   streamEventsInFlight.clear();
   streamSliceCache.clear();
   intentPrefetchQueue.clear();
