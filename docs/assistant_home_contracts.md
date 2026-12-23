@@ -129,19 +129,6 @@ Sources: every chat in `selectSmartChatList(state)` including the assistant's st
 questions are part of the deck). P4 exports the deck selector it renders from; the count selector
 must equal that deck's length for every state (a unit test asserts this).
 
-### `selectOthersNeedingYou(state): SmartChatListItem[]` — owned by P3
-
-File: `src/components/assistant/assistantSelectors.ts`. The ☰ badge shows `.length` (hidden at 0).
-
-```ts
-selectSmartChatList(state).filter((chat) => chat.streamId !== ASSISTANT_STREAM_ID && smartChatAttention(chat))
-```
-
-This is the Chats screen's needs-you rule (`smartChatAttention`: at least one open question action)
-minus the assistant's own thread. The drawer's NEEDS YOU group is exactly this list, in the same order;
-WORKING is `status === 'working'` without attention; IDLE is the rest. The assistant's thread is not listed
-in the drawer.
-
 ## New session (drawer + button)
 
 `useNewSessionFlow({ machines, onOpened })` in `src/components/useNewSessionFlow.tsx` (shared edit

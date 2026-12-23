@@ -30,7 +30,7 @@ export function openDesignReview(deck: readonly QuestionDeckEntry[], key: string
 }
 
 // The route's Design target: the review's board and its screens as a set, with an optional current screen.
-export type DesignAnswerTarget = { projectId: string; designId: string; viewIds: string; viewId?: string };
+export type DesignAnswerTarget = { projectId: string; designId: string; viewIds: string; viewId?: string; revisionId?: string };
 
 // The review is the one Design shows: same project and board, and its screens in the card's order as the
 // route's set, with distinct ids and the current screen, if any, one of them.
@@ -38,6 +38,7 @@ export function reviewShowsTarget(entry: QuestionDeckEntry, target: DesignAnswer
   const design = typedCardOf(entry.question)?.design;
   const ids = target.viewIds.split(',');
   return !!design && design.project_id === target.projectId && design.design_id === target.designId
+    && (target.revisionId === undefined || design.revision_id === target.revisionId)
     && new Set(ids).size === ids.length && ids.join(',') === design.screens.map((screen) => screen.view_id).join(',')
     && (target.viewId === undefined || ids.includes(target.viewId));
 }
@@ -75,7 +76,7 @@ export default function DesignAnswerBar({ reviewKey, target, goBack, backTapped,
   const live = useMemo(() => {
     const review = openDesignReview(deck, reviewKey);
     return review && reviewShowsTarget(review, target) ? review : null;
-  }, [deck, reviewKey, target.projectId, target.designId, target.viewIds, target.viewId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [deck, reviewKey, target.projectId, target.designId, target.viewIds, target.viewId, target.revisionId]); // eslint-disable-line react-hooks/exhaustive-deps
   const liveRef = useRef(live);
   liveRef.current = live;
   // The bar's own send keeps the entry it had at the tap, though the entry leaves the deck as the send begins.

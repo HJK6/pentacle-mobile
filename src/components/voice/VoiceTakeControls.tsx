@@ -28,12 +28,12 @@ export function discardRetainedVoiceTake(take: VoiceTake) {
   } else run(() => discardVoiceTake(id));
 }
 /** Pure projection; commands return to the single recorder/durable scheduler. */
-export default function VoiceTakeControls({ recording, take, onReturn, storageError, primaryControls = true }: { recording?: RecordingSnapshot | null; take?: VoiceTake; onReturn(streamId: string): void; storageError?: string; primaryControls?: boolean }) {
+export default function VoiceTakeControls({ recording, take, onReturn, storageError, primaryControls = true }: { recording?: RecordingSnapshot | null; take?: VoiceTake; onReturn(streamId: string, threadId?: string): void; storageError?: string; primaryControls?: boolean }) {
   const target = recording ?? take; if (!target) return null;
   const id = target.recordingId;
   const paused = recording?.status === 'paused';
   const busy = recording?.status === 'starting' || recording?.status === 'stopping';
-  const unknown = !!take && (!!take.manifest.dispatchIntent || !!take.manifest.serverMandate && take.status === 'checking') && take.status !== 'not_landed';
+  const unknown = !!take && (!!take.manifest.dispatchIntent || !!(take.manifest.serverMandate || take.manifest.threadDestination) && take.status === 'checking') && take.status !== 'not_landed';
   const title = recording?.originLabel || take?.draft?.originLabel || target.streamId;
   const label = recording ? recording.status === 'recording' ? 'Recording' : paused ? 'Paused' : recording.status === 'starting' ? 'Starting' : recording.status === 'stopping' ? 'Saving' : 'Unsent' : labels[take!.status];
   const error = recording?.error ?? take?.error ?? storageError;
@@ -43,7 +43,7 @@ export default function VoiceTakeControls({ recording, take, onReturn, storageEr
     {take?.status === 'uploading' && take.manifest.audio ? <Text style={styles.detail}>{`${take.manifest.upload?.nextOffset ?? 0} / ${take.manifest.audio.bytes} bytes`}</Text> : null}
     {error ? <Text style={styles.error}>{error}</Text> : null}
     <View style={styles.actions}>
-      <VoiceControlButton label="Return to original chat" onPress={() => onReturn(target.streamId)}>Return</VoiceControlButton>
+      <VoiceControlButton label="Return to original chat" onPress={() => target.threadId ? onReturn(target.streamId, target.threadId) : onReturn(target.streamId)}>Return</VoiceControlButton>
       {paused ? <VoiceControlButton label="Resume recording" disabled={recording?.pauseReason === 'origin'} onPress={() => run(() => voiceRecorder.resume())}>Resume</VoiceControlButton> : null}
       {primaryControls && (recording || take?.status === 'unsent') ? <VoiceControlButton label="Send recording" testID="voice-overlay-stop" disabled={busy} onPress={() => run(() => sendVoiceTake(id))}>Send</VoiceControlButton>
         : unknown && take?.receiptAbsent ? <VoiceControlButton label="Send recording again" onPress={() => run(() => voiceDelivery.sendAgain(id))}>Send again</VoiceControlButton>

@@ -63,6 +63,33 @@ export function makeVoiceCaptureFsMock(onDelete?: (...args: any[]) => unknown) {
     getFreeDiskStorageAsync: jest.fn(async () => 1024 ** 3),
   };
 }
+/** Native bridge at the capture boundary, with valid media bytes and a controlled clock. */
+export function makeRetainedNativeCaptureMock(options: { capturedMs: () => number; permission?: () => Promise<{ granted: boolean; canAskAgain?: boolean }> | null; onStart?: () => void }) {
+  let next = 0, admission = 0;
+  let status: any = { state: 'idle', reason: null, recordingId: null, pauseEpoch: 0, capturedMs: 0, uri: null, metering: -20 };
+  const contract = { contract: 'pentacle-voice-capture', revision: 1, nativeBuild: '101' };
+  const native = {
+    getCaptureContract: () => contract, getStatus: () => ({ ...status, capturedMs: options.capturedMs() }),
+    getAdmission: () => admission, revokeAdmissions: () => { admission++; },
+    getPermission: async () => options.permission?.() ?? ({ granted: true, canAskAgain: true }),
+    requestPermission: async () => ({ granted: true, canAskAgain: true }),
+    start: async (id: string, token: number) => {
+      options.onStart?.();
+      if (token !== admission) throw new Error('cancelled');
+      const uri = `file:///cache/retained-voice-${++next}.m4a`;
+      const box = (kind: string, payload: string) => { const b = Buffer.alloc(8 + payload.length); b.writeUInt32BE(b.length); b.write(kind, 4); b.write(payload, 8); return b; };
+      require('expo-file-system/legacy').__files.set(uri, Buffer.concat([box('ftyp', 'M4A \0\0\0\0'), box('moov', 'synthetic'), box('mdat', 'audio')]));
+      status = { state: 'recording', reason: null, recordingId: id, pauseEpoch: 0, capturedMs: options.capturedMs(), uri, metering: -20 };
+      return { ...status };
+    },
+    pause: async () => { if (status.state === 'recording') { status.state = 'paused'; status.pauseEpoch++; } return { ...status }; },
+    resume: async (_id: string, epoch: number, token: number) => { if (token !== admission || epoch !== status.pauseEpoch) throw new Error('cancelled'); status.state = 'recording'; return { ...status }; },
+    stop: async () => { status.state = 'stopped'; return { ...status, capturedMs: options.capturedMs() }; },
+    discard: async () => { status.state = 'discarded'; },
+  };
+  return { ACCEPTED_CAPTURE_REVISION: 1, getCaptureContract: () => contract, nativeVoiceCapture: () => native };
+}
+
 export function makeNativeVoiceMock() {
   let next = 0;
   return {

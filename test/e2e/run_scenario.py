@@ -31,7 +31,6 @@ CONFIGURED_M1 = "m1_configured_roster_history"
 CONFIGURED_M1_MODULE = "e2e.scenarios.m1_configured_roster_history"
 
 REPORT_MODULES = {
-    "all_chats_load": "e2e.scenarios.all_chats_freeze_sim_regression",
     "nexus_agents_history_questions": "e2e.scenarios.nexus_agents_history_questions",
     "mock_answer_fallback_reconcile": "e2e.scenarios.mock_answer_fallback_reconcile",
     "report_viewer_horizontal_scroll": "e2e.scenarios.report_viewer_horizontal_scroll",
@@ -39,6 +38,7 @@ REPORT_MODULES = {
     "report_viewer_comments_keyboard": "e2e.scenarios.report_viewer_comments_keyboard",
     "dashboards_home": "e2e.scenarios.dashboards_home",
     "dashboards_home_quiet": "e2e.scenarios.dashboards_home_quiet",
+    "thread_status_navigation": "e2e.scenarios.thread_status_navigation",
 }
 
 
@@ -668,7 +668,16 @@ def _execute_native(name, config, runs_dir, stem, *, _catalog_phase=None, _confi
     else:
         module = DashboardCatalogScenario() if name == "dashboard_catalog" else importlib.import_module(REPORT_MODULES[name])
         credential_token = _read_dashboard_token(config) if name == "dashboard_catalog" else None
-        mask = _SecretMask(credential_token) if credential_token else lambda value: value
+        if name == "thread_status_navigation":
+            # A fresh synthetic credential is confined to the explicitly bound
+            # loopback mock and the existing memory-only launch parameter.
+            module.fixture_url(config)
+            from e2e.tools._mock_operator_auth import encode_envelope, encode_b64url
+            synthetic_key = os.urandom(32)
+            credential_token = encode_envelope(str(uuid.uuid4()), "pentacle-mobile", synthetic_key)
+            mask = _SecretMask(credential_token, encode_b64url(synthetic_key))
+        else:
+            mask = _SecretMask(credential_token) if credential_token else lambda value: value
     raw_name, trace_name = stem + ".log", stem + ".ui.jsonl"
     stream = LogStream(udid, _DiscardLogPath(runs_dir / raw_name) if _configured else _SecretSafeLogPath(runs_dir / raw_name, mask) if credential_token else runs_dir / raw_name,
                        bundle_id=bundle, config=config)

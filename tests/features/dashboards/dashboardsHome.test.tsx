@@ -175,7 +175,7 @@ describe('U2 In review', () => {
     fireEvent.press(screen.getByTestId('dashboards-review-tile-0'));
     // The review's screens as the set, no screen current, the review's deck key; never the questions screen (U8).
     const set = fixtureCard('review').card.design.screens.map((item: any) => item.view_id).join(',');
-    const design = (key: string) => ({ pathname: '/pentacle/dashboard/[dashboardId]', params: { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewIds: set, reviewKey: key } });
+    const design = (key: string) => ({ pathname: '/pentacle/dashboard/[dashboardId]', params: { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewIds: set, reviewKey: key, revisionId: fixtureCard('review').card.design.revision_id } });
     expect(push).toHaveBeenLastCalledWith(design('n-pair:1'));
     fireEvent.press(screen.getByTestId('dashboards-review-tile-1'));
     expect(push).toHaveBeenLastCalledWith(design('n-one:0'));

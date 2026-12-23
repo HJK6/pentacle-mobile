@@ -907,7 +907,7 @@ def test_known_alert_without_exactly_one_button_dumps_before_setup_fail(tmp_path
 
 
 def test_lanes_status_button_is_the_assistant_header_label():
-    elements = [_el("Sessions, 0 need you", "Button"), _el("Assistant status, 9 open lanes, 1 blocked", "Button"),
+    elements = [_el("Assistant status, 9 open lanes, 1 blocked", "Button"),
                 _el("Questions, 0 pending", "Button")]
     assert run.lanes_status_button(elements)["AXLabel"].startswith("Assistant status")
     assert run.lanes_status_button([_el("Assistant status, 9 open lanes", "StaticText")]) is None

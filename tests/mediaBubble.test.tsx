@@ -208,7 +208,7 @@ test.each(['live', 'history', 'snapshot'] as const)('registered thread Design pu
   render(<TranscriptRow item={item} chrome={chrome} attachments={[twoThumbs[0]]} onOpenDesign={open} />);
   expect(screen.getByTestId('design-link-image').props.source).toEqual({ uri: twoThumbs[0].uri });
   fireEvent.press(screen.getByTestId('design-link-preview'));
-  expect(open).toHaveBeenCalledWith(designTarget);
+  expect(open).toHaveBeenCalledWith({ ...designTarget, revision_id: link.revision_id });
 });
 
 test('a typed assistant preview retains the caption and opens the exact target, including after an image error', () => {

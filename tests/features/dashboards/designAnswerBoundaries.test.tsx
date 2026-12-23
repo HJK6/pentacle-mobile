@@ -45,7 +45,11 @@ const LISTING = `${ORIGIN}/api/designs`;
 const ASKED = '2026-10-06T12:00:00.000Z';
 const LATER = '2026-10-07T09:00:00.000Z';
 const EARLIER = '2026-10-01T09:00:00.000Z';
-const SET = fixtureCard('review').card.design.screens.map((item: any) => item.view_id).join(',');
+const SET: string = fixtureCard('review').card.design.screens.map((item: any) => item.view_id).join(',');
+const REVISION = fixtureCard('review').card.design.revision_id;
+const manifest = { project_id: 'altum', revision_id: REVISION, complete: true,
+  views: SET.split(',').map(id => ({ id })),
+  designs: ['govcon', 'other'].map(id => ({ id, nodes: SET.split(',').map(view => ({ type: 'screen', view })) })) };
 const router = harness.router as any;
 
 type Reply = { status: number; changedAt?: string; etag?: string } | 'never';
@@ -73,9 +77,15 @@ function seed(notifications: any[], extra: Record<string, unknown> = {}) {
 }
 const answers = () => harness.actions.answerPrompt.mock.calls.map(([args]: any[]) => args);
 const text = (id: string) => { const out: string[] = []; const walk = (n: any) => { if (typeof n === 'string') out.push(n); else n?.children?.forEach(walk); }; walk(screen.getByTestId(id)); return out.join(''); };
+function finishDesignLoad() {
+  const viewer = screen.queryByTestId('design-webview');
+  if (viewer) fireEvent(viewer, 'load', { nativeEvent: { url: viewer.props.source.uri } });
+}
 function openDesign(key = 'n-one:0', extra: Record<string, string> = {}) {
-  mockParams = { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewIds: SET, reviewKey: key, ...extra };
-  return render(<DashboardScreen />);
+  mockParams = { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewIds: SET, revisionId: REVISION, reviewKey: key, ...extra };
+  const view = render(<DashboardScreen />);
+  finishDesignLoad();
+  return view;
 }
 const settle = () => act(async () => { await flush(); });
 const disabled = (id: string) => screen.getByTestId(id).props.accessibilityState?.disabled === true;
@@ -88,7 +98,7 @@ beforeEach(() => {
   mockPolicy = { pentacleOrigin: ORIGIN, tailnetSuffix: 'example.ts.net' };
   replies = [{ status: 200, changedAt: EARLIER, etag: '"e1"' }];
   fetchMock.mockClear();
-  (globalThis as any).fetch = fetchMock;
+  (globalThis as any).fetch = (url: string, init?: any) => url === LISTING ? fetchMock(url, init) : Promise.resolve({ ok: true, status: 200, json: async () => manifest });
   router.back = jest.fn();
   router.replace = jest.fn();
   router.canGoBack = jest.fn(() => true);
@@ -115,7 +125,7 @@ describe('QA answer boundaries', () => {
   it('ignores a valid key paired with a different board and set', async () => {
     openDesign('n-one:0', {designId:'other',viewIds:'other-screen'});
     await settle();
-    expect(screen.getByTestId('design-webview').props.source.uri).toContain('/altum/other?set=other-screen');
+    expect(screen.getByTestId('design-webview').props.source.uri).toContain(`/altum/other?rev=${REVISION}&set=other-screen`);
     if (screen.queryByTestId('design-answer-approve')) await press('design-answer-approve');
     expect(answers()).toEqual([]);
   });
@@ -155,8 +165,8 @@ describe('QA answer boundaries', () => {
     expect(disabled('design-answer-approve')).toBe(false);
     replies=['never'];
     mockParams={...mockParams,designId:'other',reviewKey:'n-two:0'};
-    view.rerender(<DashboardScreen/>); await settle();
-    expect(screen.getByTestId('design-webview').props.source.uri).toContain('/altum/other?set=');
+    view.rerender(<DashboardScreen/>); finishDesignLoad(); await settle();
+    expect(screen.getByTestId('design-webview').props.source.uri).toContain(`/altum/other?rev=${REVISION}&set=`);
     if(screen.queryByTestId('design-answer-approve') && !disabled('design-answer-approve')) await press('design-answer-approve');
     expect({reads:fetchMock.mock.calls.length,answers:answers()}).toEqual({reads:2,answers:[]});
   });
@@ -218,7 +228,7 @@ describe('independent feedback checks', () => {
     await press('design-answer-feedback');
     fireEvent.changeText(screen.getByTestId('design-answer-feedback-input'),'For first only');
     mockParams={...mockParams,reviewKey:'n-two:0'};
-    view.rerender(<DashboardScreen/>); await settle();
+    view.rerender(<DashboardScreen/>); finishDesignLoad(); await settle();
     if(screen.queryByTestId('design-answer-send')) await press('design-answer-send');
     expect(answers()).toEqual([]);
   });

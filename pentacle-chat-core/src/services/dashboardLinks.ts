@@ -2,8 +2,9 @@ export interface DesignTarget {
   project_id: string;
   design_id: string;
   view_id?: string;
-  // A review set: 1 to 12 distinct screen ids, written as the address's one query `?set=a,b`.
-  // Only builders take it; a chat link target that carries it is refused.
+  /** Address only: the saved revision belongs beside the target on the wire. */
+  revision_id?: string;
+  /** A set of the board's screens, 1 to 12 distinct ids. Addresses only: a chat link cannot carry one. */
   view_ids?: string[];
 }
 
@@ -58,14 +59,6 @@ export function isDesignViewSet(value: unknown): value is string[] {
     && value.every(isDesignId) && new Set(value).size === value.length;
 }
 
-// The builder's own check: the link target's keys plus a valid `view_ids`.
-function parseBuildTarget(value: unknown): DesignTarget | null {
-  if (!isRecord(value) || !hasOwn(value, 'view_ids')) return parseDesignTarget(value);
-  const { view_ids: viewIds, ...rest } = value;
-  const target = parseDesignTarget(rest);
-  return target && isDesignViewSet(viewIds) ? { ...target, view_ids: [...viewIds] } : null;
-}
-
 function displayText(value: unknown): string | undefined {
   return typeof value === 'string' ? value.trim() || undefined : undefined;
 }
@@ -94,15 +87,35 @@ export function parseDashboardLinkEvent(event: unknown): DashboardLink | null {
   return result;
 }
 
-/** Build a current-revision path using the presentation selected by the caller. */
+// An address target is a link target that may also name a set of the board's screens.
+function parseAddressTarget(value: unknown): DesignTarget | null {
+  if (!isRecord(value)) return null;
+  const { view_ids: ids, revision_id: revision, ...rest } = value;
+  const parsed = parseDesignTarget(rest);
+  if (!parsed) return null;
+  if (hasOwn(value, 'revision_id')) {
+    if (typeof revision !== 'string' || !revisionId.test(revision)) return null;
+    parsed.revision_id = revision;
+  }
+  if (hasOwn(value, 'view_ids')) {
+    if (!isDesignViewSet(ids)) return null;
+    parsed.view_ids = [...ids];
+  }
+  return parsed;
+}
+
+/** Build a Design address using the presentation selected by the caller. */
 export function buildDesignPath(target: DesignTarget | undefined, presentation: DesignPresentation): string | null {
   if (presentation !== 'workspace' && presentation !== 'embed') return null;
   const prefix = presentation === 'workspace' ? '/next/design' : '/next/embed/design';
   if (target === undefined) return prefix;
 
-  const parsed = parseBuildTarget(target);
+  const parsed = parseAddressTarget(target);
   if (!parsed) return null;
   const board = `${prefix}/${parsed.project_id}/${parsed.design_id}`;
   const path = parsed.view_id === undefined ? board : `${board}/${parsed.view_id}`;
-  return parsed.view_ids ? `${path}?set=${parsed.view_ids.join(',')}` : path;
+  const query: string[] = [];
+  if (parsed.revision_id) query.push(`rev=${parsed.revision_id}`);
+  if (parsed.view_ids) query.push(`set=${parsed.view_ids.join(',')}`);
+  return query.length ? `${path}?${query.join('&')}` : path;
 }

@@ -173,3 +173,16 @@ def assert_no_events(
         if event.message in watched or (predicate and predicate(event)):
             fired.append(event)
     return NegativeWatchResult(names=watched, fired=fired, window_s=window_s)
+
+
+def await_thread_status_landing(stream, row_id, source_id, *, not_before, panel="Status"):
+    """Observe capture and exact visible landing in order on the live stream."""
+    capture = await_event(stream, EventSpec("harness:ui_trace", {
+        "kind": "thread_status_origin_captured", "panel": panel,
+    }, 10), not_before=not_before)
+    if not capture:
+        return None, None
+    landed = await_event(stream, EventSpec("harness:ui_trace", {
+        "kind": "thread_status_source_landed", "row_id": row_id, "source_id": source_id,
+    }, 10), not_before=capture.received_at)
+    return capture, landed

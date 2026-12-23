@@ -4186,7 +4186,8 @@ function handleMessageInner(raw: string) {
     const pending = pendingRequests.get(message.request_id);
     if (pending?.requestPrefix.startsWith('thread-rpc:')) {
       const expected = pending.requestPrefix.slice('thread-rpc:'.length);
-      if (message.type === `${expected}.ok` || message.type === `${expected}.error`) {
+      if (message.type === `${expected}.ok` || message.type === `${expected}.error`
+        || (expected.startsWith('prompt.') && message.type === 'prompt.error')) {
         settlePendingRequest(message.request_id);
         if (message.type.endsWith('.error')) {
           const refused = openingRefusal(message, message.request_id);
@@ -4204,7 +4205,13 @@ function handleMessageInner(raw: string) {
             || (expected === 'thread_ledger.thread.append.v2' && isRecordRefusal(code)
               && (message.thread_id === undefined || message.thread_id === pending.threadRecordId));
           pending.reject(Object.assign(new Error('Thread request unavailable'), { code, definitive }));
-        } else pending.resolve(message);
+        } else {
+          if (expected === 'prompt.list' && message.ok === true && Array.isArray(message.questions) && pending.notificationReadVersion !== undefined
+            && pending.openQuestionReadNumber !== undefined) {
+            applyOpenQuestionRead(message.questions, pending.generation, pending.notificationReadVersion, pending.openQuestionReadNumber);
+          }
+          pending.resolve(message);
+        }
       }
       return;
     }
@@ -5855,8 +5862,11 @@ function sendCommandOnSocket<T>(
 /** Every thread RPC pins its caller's correlation ID and never enters the generic send outbox. */
 async function threadLedgerRpc(payload: Record<string, unknown>, id: string): Promise<unknown> {
   const type = payload.type;
+  const promptRead = (type === 'prompt.list' && payload.open === true && Object.keys(payload).every(key => ['type', 'open', 'request_id'].includes(key)))
+    || (type === 'prompt.status' && typeof payload.question_id === 'string' && !!payload.question_id.trim()
+      && Object.keys(payload).every(key => ['type', 'question_id', 'request_id'].includes(key)));
   if (typeof id !== 'string' || !id.trim() || (payload.request_id !== undefined && payload.request_id !== id)) throw new Error('Invalid thread request ID');
-  if (type !== 'thread_ledger.thread.spawn' && type !== 'thread_ledger.thread.list' && type !== 'thread_ledger.thread.show' && type !== 'thread_ledger.timeline' && type !== 'thread_ledger.thread.append.v1' && type !== 'thread_ledger.thread.append.status'
+  if (!promptRead && type !== 'thread_ledger.thread.spawn' && type !== 'thread_ledger.thread.list' && type !== 'thread_ledger.thread.show' && type !== 'thread_ledger.thread.status' && type !== 'thread_ledger.timeline' && type !== 'thread_ledger.thread.append.v1' && type !== 'thread_ledger.thread.append.status'
       && type !== 'thread_ledger.assistant.home.resolve' && type !== 'thread_ledger.assistant.home.history'
       && type !== 'thread_ledger.thread.start.v2' && type !== 'thread_ledger.thread.start.status.v2'
       && type !== 'thread_ledger.thread.append.v2' && type !== 'thread_ledger.thread.append.status.v2' && type !== 'thread_ledger.thread.pending.v2') throw new Error('Invalid thread request');
@@ -5887,9 +5897,26 @@ export async function spawnChatThread(choice: Parameters<typeof spawnPentacleSes
 
 /** Read access never grants append authority. */
 export function readThreadLedger(payload: Record<string, unknown>, id: string): Promise<unknown> {
-  if (payload.type !== 'thread_ledger.thread.list' && payload.type !== 'thread_ledger.thread.show'
+  if (payload.type !== 'thread_ledger.thread.list' && payload.type !== 'thread_ledger.thread.show' && payload.type !== 'thread_ledger.thread.status'
       && payload.type !== 'thread_ledger.timeline' && payload.type !== 'thread_ledger.assistant.home.resolve'
-      && payload.type !== 'thread_ledger.assistant.home.history') return Promise.reject(new Error('Invalid thread read'));
+      && payload.type !== 'thread_ledger.assistant.home.history' && payload.type !== 'prompt.list' && payload.type !== 'prompt.status') return Promise.reject(new Error('Invalid thread read'));
+  const only = (...fields: string[]) => Object.keys(payload).every(key => fields.includes(key) || key === 'type' || key === 'request_id');
+  const opaque = (value: unknown) => typeof value === 'string' && !!value.trim();
+  const timelineKey = (value: unknown) => Array.isArray(value) && value.length === 4 && value.every(part => typeof part === 'string');
+  if (payload.type === 'thread_ledger.thread.status' && (!only('thread_id', 'decisions', 'before') || !opaque(payload.thread_id)
+    || (payload.decisions !== undefined && payload.decisions !== true)
+    || (payload.before !== undefined && (typeof payload.before !== 'number' || !Number.isSafeInteger(payload.before) || payload.before <= 0)))) {
+    return Promise.reject(new Error('Invalid thread status read'));
+  }
+  if (payload.type === 'thread_ledger.timeline' && 'anchor_key' in payload && (!only('thread', 'full', 'limit', 'anchor_key')
+    || !opaque(payload.thread) || payload.full !== true || payload.limit !== 1 || !timelineKey(payload.anchor_key))) {
+    return Promise.reject(new Error('Invalid thread source read'));
+  }
+  if (payload.type === 'thread_ledger.timeline' && 'include_milestones' in payload && (!only('thread', 'full', 'include_milestones', 'after_key')
+    || !opaque(payload.thread) || payload.full !== true || payload.include_milestones !== true
+    || (payload.after_key !== undefined && !timelineKey(payload.after_key)))) {
+    return Promise.reject(new Error('Invalid thread milestone read'));
+  }
   return threadLedgerRpc(payload, id);
 }
 

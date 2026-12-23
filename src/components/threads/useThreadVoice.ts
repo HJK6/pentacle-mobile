@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ThreadMediaDraft } from '../../services/threadSendProtocol';
 import { dictationMessage, productionDictation, type Dictation } from '../../services/questionDictation';
 
-// Use the shared capture and transcription path without creating a session send.
+// Only the blank new-thread composer has no durable thread destination yet.
 export function useThreadVoice(enabled: boolean, target: ThreadMediaDraft['target'], onError: (message: string) => void) {
   const owner = useRef<Dictation | null>(null);
   const [listening, setListening] = useState(false);

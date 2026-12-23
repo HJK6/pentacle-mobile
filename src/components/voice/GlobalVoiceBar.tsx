@@ -10,6 +10,7 @@ import { clearVoiceFailureNotice, clearVoiceReceipt, clampVoiceDy, setVoiceBarDy
 import { discardVoiceTake, sendVoiceTake, voiceRecorder } from '../../services/voiceRecordingEngine';
 import { formatDuration } from '../../services/voiceRecording';
 import { performChatOpenNavigation } from '../../services/chatOpenNavigation';
+import { openExistingThread } from '../../services/threadNavigation';
 import RecordingStrip from './RecordingStrip';
 import SendingIndicator from '../SendingIndicator';
 import { discardRetainedVoiceTake, VoiceControlButton } from './VoiceTakeControls';
@@ -20,7 +21,7 @@ const labels = { unsent: 'UNSENT', queued: 'SENDING', uploading: 'SENDING', tran
 const run = (work: () => Promise<unknown>) => { void work().catch(error => Alert.alert('Voice recording', error instanceof Error ? error.message : 'Could not update recording.')); };
 /** Geometry-only projection. Capture, durable queue and dispatch remain their existing owners. */
 export default function GlobalVoiceBar({ anchored = false, docked = false, surfaceId, onReturn, bottom, top }: {
-  anchored?: boolean; docked?: boolean; surfaceId?: string; onReturn?: (streamId: string) => void; bottom?: number; top?: number;
+  anchored?: boolean; docked?: boolean; surfaceId?: string; onReturn?: (streamId: string, threadId?: string) => void; bottom?: number; top?: number;
 }) {
   const value = useVoicePresentation();
   const { recording, take, receipt } = value;
@@ -56,11 +57,17 @@ export default function GlobalVoiceBar({ anchored = false, docked = false, surfa
     : take ? failed ? 'FAILED SENDING' : `${labels[take.status]}${take.status === 'unsent' ? ` · ${formatDuration(take.durationS)} KEPT` : ''}` : `SENT TO ${originLabel.toUpperCase()}`;
   const busy = !!recording && ['starting','stopping'].includes(recording.status);
   const sending = !recording && !!take && !failed && take.status !== 'unsent';
-  const open = (streamId: string) => { if (onReturn) onReturn(streamId); else performChatOpenNavigation(streamId, router as unknown as Parameters<typeof performChatOpenNavigation>[1]); };
+  const open = (destination: { streamId: string; threadId?: string }) => {
+    if (onReturn) {
+      if (destination.threadId) onReturn(destination.streamId, destination.threadId);
+      else onReturn(destination.streamId);
+    } else if (destination.threadId) openExistingThread(destination.threadId, router.push);
+    else performChatOpenNavigation(destination.streamId, router as unknown as Parameters<typeof performChatOpenNavigation>[1]);
+  };
   const status = <View style={styles.status}>{receipt && !target ? <VoiceCheckGlyph /> : sending ? <SendingIndicator /> : busy ? <VoiceSpinner size={12} color={tone} /> : null}<View style={styles.stateCopy}>{interrupted ? <Text numberOfLines={1} style={styles.origin}>{originLabel}</Text> : null}<Text numberOfLines={1} style={[styles.state, { color: tone }]}>{stateLabel}</Text></View></View>;
   const action = failed && take ? <Pressable accessibilityRole="button" accessibilityLabel="Go to chat" testID="voice-go-to-chat"
-        onPress={() => { clearVoiceFailureNotice(take.recordingId); open(take.streamId); }} style={styles.view}><Text style={styles.viewText}>Go to chat</Text></Pressable>
-        : (interrupted || !recording && (take || receipt)) ? <Pressable accessibilityRole="button" accessibilityState={{ disabled: false }} accessibilityLabel={interrupted ? 'Return to original chat' : receipt ? 'View sent recording' : 'View voice message'} onPress={() => { if (receipt) clearVoiceReceipt(receipt.recordingId); open((recording ?? take ?? receipt)!.streamId); }} style={styles.view}><Text style={styles.viewText}>View</Text></Pressable> : null;
+        onPress={() => { clearVoiceFailureNotice(take.recordingId); open(take); }} style={styles.view}><Text style={styles.viewText}>Go to chat</Text></Pressable>
+        : (interrupted || !recording && (take || receipt)) ? <Pressable accessibilityRole="button" accessibilityState={{ disabled: false }} accessibilityLabel={interrupted ? 'Return to original chat' : receipt ? 'View sent recording' : 'View voice message'} onPress={() => { if (receipt) clearVoiceReceipt(receipt.recordingId); open((recording ?? take ?? receipt)!); }} style={styles.view}><Text style={styles.viewText}>View</Text></Pressable> : null;
   const resume = interrupted ? <VoiceControlButton label="Resume recording" disabled={recording.pauseReason === 'origin'} onPress={() => run(() => voiceRecorder.resume())}>Resume</VoiceControlButton> : null;
   return <VoiceBar anchored={anchored} docked={docked} bottom={base + dy} pan={pan}
     tone={tone} status={status} action={action} resume={resume}

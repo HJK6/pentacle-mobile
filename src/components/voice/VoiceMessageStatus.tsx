@@ -35,6 +35,7 @@ export default function VoiceMessageStatus({ take, answerCount = 0, accent }: { 
   const failed = take.status !== 'unsent' && voiceSendNeedsAttention(take, now);
   const serverOwned = !!take.manifest.serverMandate && !take.manifest.serverMandateFailed;
   const uncertain = take.status !== 'not_landed' && (!!take.manifest.dispatchIntent
+    || !!take.manifest.threadDestination && take.status === 'checking'
     || serverOwned && ['server_owned', 'checking'].includes(take.status));
   const canReplay = uncertain && take.receiptAbsent && !serverOwned;
   const pending = useRef(false);

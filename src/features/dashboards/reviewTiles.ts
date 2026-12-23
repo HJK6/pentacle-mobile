@@ -11,6 +11,7 @@ export type ReviewTile = {
   title: string;
   projectId: string;
   boardId: string;
+  revisionId: string;
   // The review's screens in the card's order: Design opens them as the set.
   viewIds: string[];
   createdAt: string;
@@ -42,6 +43,7 @@ export function reviewTilesFromDeck(deck: readonly QuestionDeckEntry[]): ReviewT
       title: entry.question.header || entry.question.prompt,
       projectId: card!.design!.project_id,
       boardId: card!.design!.design_id,
+      revisionId: card!.design!.revision_id,
       viewIds: screens.map((screen) => screen.view_id),
       createdAt: createdAt(entry),
       count: screens.length,
@@ -57,8 +59,8 @@ export function reviewTilesFromDeck(deck: readonly QuestionDeckEntry[]): ReviewT
 }
 
 // Design opened on the review's screens as a set, no screen current, with the review's answer bar.
-export function reviewDesignHref(tile: Pick<ReviewTile, 'key' | 'projectId' | 'boardId' | 'viewIds'>) {
-  return designDashboardHref({ project_id: tile.projectId, design_id: tile.boardId, view_ids: tile.viewIds }, tile.key);
+export function reviewDesignHref(tile: Pick<ReviewTile, 'key' | 'projectId' | 'boardId' | 'revisionId' | 'viewIds'>) {
+  return designDashboardHref({ project_id: tile.projectId, design_id: tile.boardId, revision_id: tile.revisionId, view_ids: tile.viewIds }, tile.key);
 }
 
 // The Questions screen opened on that review's own page.

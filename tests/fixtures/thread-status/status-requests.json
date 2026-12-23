@@ -1,0 +1,29 @@
+{
+  "current": {
+    "type": "thread_ledger.thread.status",
+    "request_id": "fixture-status-current",
+    "thread_id": "thr-0123456789abcdef0123456789abcdef"
+  },
+  "log_page": {
+    "type": "thread_ledger.thread.status",
+    "request_id": "fixture-status-log-page",
+    "thread_id": "thr-0123456789abcdef0123456789abcdef",
+    "before": 6
+  },
+  "decisions": {
+    "type": "thread_ledger.thread.status",
+    "request_id": "fixture-status-decisions",
+    "thread_id": "thr-0123456789abcdef0123456789abcdef",
+    "decisions": true
+  },
+  "empty": {
+    "type": "thread_ledger.thread.status",
+    "request_id": "fixture-status-empty",
+    "thread_id": "thr-0123456789abcdef0123456789abcdef"
+  },
+  "unknown_freshness": {
+    "type": "thread_ledger.thread.status",
+    "request_id": "fixture-status-unknown-freshness",
+    "thread_id": "thr-0123456789abcdef0123456789abcdef"
+  }
+}

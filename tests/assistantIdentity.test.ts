@@ -82,7 +82,7 @@ test('the literal scan sees through comments and covers string props', () => {
   expect(visibleLiterals('x.tsx', `<View testID="assistant-status-tag" />`)).toEqual([]);
   expect(visibleLiterals('x.tsx', `<Text>ADDED BY ${SHORT.toUpperCase()}</Text>`).some((text) => VISIBLE_NAME.test(text))).toBe(true);
   expect(visibleLiterals('x.tsx', `<Text>${SHORT} is lowercase</Text>`).some((text) => VISIBLE_NAME.test(text))).toBe(true);
-  expect(['assistant', '../assistant/ChatsDrawer', '/(tabs)/assistant'].some((text) => VISIBLE_NAME.test(text))).toBe(false);
+  expect(['assistant', '/(tabs)/assistant'].some((text) => VISIBLE_NAME.test(text))).toBe(false);
 });
 
 test('no user-visible assistant product-name literal remains in the home surfaces', () => {

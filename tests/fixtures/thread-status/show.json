@@ -1,0 +1,76 @@
+[
+  {
+    "type": "thread_ledger.thread.show.ok",
+    "thread_id": "thr-ea4dc28bed4a4679a5e92cc2b3097b8b",
+    "stream_id": "fixture-chat:assistant",
+    "title": "Clarification",
+    "state": "open",
+    "return": null,
+    "resolution": null,
+    "revision": "d8b99eb07967debf7e043587dd4cf81a972b12f3dc5edd026018ae60d4022416",
+    "canonical_thread_id": "thr-ea4dc28bed4a4679a5e92cc2b3097b8b",
+    "merged_into": null,
+    "held": [],
+    "returned": [],
+    "lead": null,
+    "lead_qualifies": false,
+    "delivery": null,
+    "text": "thr-ea4dc28bed4a4679a5e92cc2b3097b8b open Clarification\nLead none",
+    "filing": {
+      "sequence": 0,
+      "home_lane": null,
+      "linked_lanes": [],
+      "goal": null,
+      "operator_override": false,
+      "color_key": "gray",
+      "mark": "thr-ea4dc28bed4a4679a5e92cc2b3097b8b"
+    },
+    "append_protocol": "composite_v1",
+    "append_target": null,
+    "question_context": {
+      "q-example": {
+        "input_id": "message-one",
+        "prior_question_id": "q-prior"
+      }
+    },
+    "waiting_for_operator": [
+      "q-example"
+    ]
+  },
+  {
+    "type": "thread_ledger.thread.show.ok",
+    "thread_id": "thr-ea4dc28bed4a4679a5e92cc2b3097b8b",
+    "stream_id": "fixture-chat:assistant",
+    "title": "Clarification",
+    "state": "open",
+    "return": null,
+    "resolution": null,
+    "revision": "5645f5f24550e934f2318edf338793b47f7201cd52a844810213aaed737200c7",
+    "canonical_thread_id": "thr-ea4dc28bed4a4679a5e92cc2b3097b8b",
+    "merged_into": null,
+    "held": [],
+    "returned": [],
+    "lead": null,
+    "lead_qualifies": false,
+    "delivery": null,
+    "text": "thr-ea4dc28bed4a4679a5e92cc2b3097b8b open Clarification\nLead none",
+    "filing": {
+      "sequence": 0,
+      "home_lane": null,
+      "linked_lanes": [],
+      "goal": null,
+      "operator_override": false,
+      "color_key": "gray",
+      "mark": "thr-ea4dc28bed4a4679a5e92cc2b3097b8b"
+    },
+    "append_protocol": "composite_v1",
+    "append_target": null,
+    "question_context": {
+      "q-example": {
+        "input_id": "message-one",
+        "prior_question_id": "q-prior"
+      }
+    },
+    "waiting_for_operator": []
+  }
+]

@@ -1,4 +1,4 @@
-import { voiceLifecycle } from './voiceTakeStore';
+import { voiceLifecycle, type ThreadVoiceDestination } from './voiceTakeStore';
 import { createVoiceContext, appendVoiceContext, finalizeVoiceContext, voiceContextPageSnapshot, subscribeVoiceContextPage, type VoiceContextV1 } from './voiceContext';
 import { uuid } from 'expo-modules-core';
 import type { ProcessedAsset } from './imageCapture';
@@ -36,13 +36,14 @@ export const MAX_DURATION_MS = 300000;
 export interface RecordingDraft {
   originGeneration: string | null;
   originLabel: string;
+  threadDestination?: ThreadVoiceDestination;
   textPrefix: string;
   images: ProcessedAsset[];
   operationKind?: 'voice_chat' | 'voice_answer';
   questionBinding?: VoiceQuestionSessionSnapshot;
 }
 export interface RecordingSnapshot {
-  streamId: string; recordingId: string; originLabel: string;
+  streamId: string; recordingId: string; originLabel: string; threadId?: string;
   levels: number[]; displayLevels: number[]; durationS: number; capturedAudioMs: number;
   status: CapturePhase; pauseReason?: PauseReason; error?: string;
   context_v1?: VoiceContextV1;
@@ -104,7 +105,8 @@ export class VoiceRecorder {
   subscribe(listener: Listener) { this.listeners.add(listener); listener(this.snapshot()); return () => { this.listeners.delete(listener); }; }
   snapshot(): RecordingSnapshot | null {
     const a = this.active; if (!a) return null;
-    return { streamId: a.streamId, recordingId: a.recordingId, originLabel: a.draft?.originLabel || 'Chat',
+    return { streamId: a.draft?.threadDestination?.threadId ?? a.streamId, recordingId: a.recordingId, originLabel: a.draft?.originLabel || 'Chat',
+      ...(a.draft?.threadDestination ? { threadId: a.draft.threadDestination.threadId } : {}),
       levels: a.levels.slice(), displayLevels: a.levels.slice(-DISPLAY_BARS), durationS: Math.floor(a.durationMs / 1000), capturedAudioMs: a.durationMs,
       status: a.status, pauseReason: a.pauseReason, error: a.error, ...(a.context_v1 ? { context_v1: a.context_v1 } : {}) };
   }

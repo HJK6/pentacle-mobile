@@ -135,7 +135,7 @@ only when a multi-item legacy action is partly answered (it cannot be sent, so i
     The condition is the settled deck, not an arrival log: a question that arrived and was answered
     elsewhere before settlement does not keep it open.
   - **Toast:** otherwise, if at least one item was sent, toast `Sent ${k} answer(s) · ${m} left` for
-    2200 ms (k = items whose call resolved). No toast when nothing was sent.
+    2200 ms (k = items whose call resolved). The receipt occupies its own line above the next embedded card or full-screen question body and wraps with the user’s text size. No toast when nothing was sent.
   - **Landing page:** the first item whose submission threw (durable or legacy dismiss failure), which
     keeps its draft and shows its error on its page; if none threw, page 1.
   - **Legacy send failure** (`onLegacySendFailed`: dismissed by key, answer message failed): the item

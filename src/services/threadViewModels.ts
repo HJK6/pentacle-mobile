@@ -1,7 +1,8 @@
+import { Tokens } from '../../constants/Colors';
 import { orderThreadsByRecent, resolveThreadLane, type ThreadOverview } from './threadLedger';
+import { blendLaneColor, laneHue, type LaneInventory } from './threadLaneColors';
 import type { ThreadView } from '../components/threads/ThreadBrowser';
 
-type LaneInventory = { lanes: readonly { lane_id: string; title: string }[] } | null;
 type ThreadDecoration = Pick<ThreadView, 'color' | 'lightColor'>;
 
 // Paths from the approved Threads phone list, on its 16-unit grid.
@@ -48,6 +49,12 @@ export function threadLaneLabel(overview: Pick<ThreadOverview, 'filing'>, invent
   if (!overview.filing) return 'Lane unavailable';
   const lane = resolveThreadLane(overview.filing.home_lane, inventory, current);
   return lane.kind === 'none' ? null : lane.kind === 'resolved' ? lane.title : 'Lane unavailable';
+}
+
+/** Keep row backgrounds neutral. Light-theme marks need a darker fill for their white glyphs. */
+export function threadLaneDecoration(filing: ThreadOverview['filing'], inventory: LaneInventory, current: boolean, neutral: string): ThreadDecoration {
+  const hue = laneHue(filing, inventory, current);
+  return { color: hue ?? neutral, lightColor: hue ? blendLaneColor(Tokens.palette.shadow, hue, 0.42) : neutral };
 }
 
 /** View decoration is supplied by the existing design; no thread or stream ID is displayed as a lane. */

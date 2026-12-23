@@ -146,6 +146,13 @@ The portable synthetic harness gate and retained private inputs are documented i
 
 Run `npx jest --runInBand --runTestsByPath tests/threadRecordScreen.test.tsx tests/threadChatSurface.test.tsx tests/threadSendProtocol.test.ts tests/attachmentUpload.test.ts`. These tests mount the composer with synthetic capture and transport. For both first messages and replies, lose the response, return two unknown status results, refuse the retry and reopen. Confirm one late receipt for the same request with no second upload or new send ID. Verify an initial refusal restores an editable draft.
 
+Existing-thread voice also uses the native capture and durable voice store.
+The mounted checks hold the upload and ASR, leave and reopen the thread from
+both entry points, and verify the shared voice row becomes the same request-keyed
+transcript bubble. They retry a failed upload, recover a lost receipt and reject
+an old transcript across an account change. The first-message composer retains
+its existing opening flow until a thread is created.
+
 On an authorized device build, verify that the Threads composer can record with the microphone and select a photo from the photo library.
 
 ## Which checks for which change
@@ -608,53 +615,13 @@ Run the native-oracle controls with
 The fallback keeps the interpreter's notification identity; cached rows compare
 that identity so equal text from a later notification remains a separate answer.
 
-## Session list load responsiveness
+## Threads list responsiveness
 
-`all_chats_load` (`test/e2e/scenarios/all_chats_freeze_sim_regression.py`)
-checks the operator's session list under live delivery. Since the assistant
-home routes, that list is the assistant tab's sessions drawer; the older
-`chats` route is not reachable from product navigation. Start
-`python3 test/e2e/tools/mock_v2_daemon.py --port <mock-port>` (no credential
-registry), put `ws_url=ws://127.0.0.1:<mock-port>` in the env file, and run
-`python3 test/e2e/run_scenario.py all_chats_load --env-file <owned-env>
---runs-dir <fresh-output>` with an installed harness app and the owned
-simulator binding. Set `PENTACLE_ASSISTANT_STREAM_ID` when the build uses a
-non-default assistant stream id. The mock issues no operator credential, so
-the scenario arms the standard `autoaccept_biometric` and
-`disable_pentacle_auth` unblockers; without the latter the app stops at
-`operator_enrollment_required` and never opens the socket.
-
-The scenario seeds eight synthetic sessions, a trigger session and the
-assistant session. It then paces 320 events (40 per stream) at an aggregate
-10 Hz, at least 100 ms apart, recording each frame's lateness. Meanwhile it
-repeatedly taps the real `Sessions, <n> need you` header button and the
-`Close sessions` scrim. idb does not expose the drawer's container testID, so
-the probe reads the exposed scrim and `assistant-drawer-row-<id>` buttons.
-Opening counts only when the scrim and the witness row are present, no row sits
-at negative x (mid-slide), and two consecutive reads agree on the rows'
-horizontal geometry. Closing counts only when both the scrim and every drawer
-row are gone. The close tap lands right of the rows and only after
-`describe-point` confirms the scrim there; otherwise the transition fails.
-Both changes need JS to commit, so a stalled JS thread shows up as latency. A
-drawer that was already open never counts as a response. Each transition must be
-observed within 2000 ms (timeout 8000 ms, measured to the end of the observing
-`idb ui describe-all`). The run needs at least six complete cycles, with one
-starting in each third of the burst. Every injected `(stream_id, seq)` must
-appear in a distinct `chat:event_received` line. That proves JS ingestion, not
-rendering. A failed idle baseline cycle is `SETUP_FAIL`. The result claims
-sampled responsiveness at the probe instants only.
-
-`PENTACLE_ALL_CHATS_MODE=stall_control` is the fail-first control. It arms the
-harness-only `chat_list_js_stall` action. Halfway through the burst, with no
-probe in flight, the scenario sends a trigger event. When the store holds that
-event, JS blocks synchronously for 5000 ms and emits
-`chat_list_js_stall_begin`/`_end` traces, timestamped with the device wall
-clock (shared with the host on a simulator). The control is exercised only if
-a tap starts inside the stall at or before begin + 3000 ms. Its expected
-verdict is `FAIL` with a responsiveness reason; otherwise it is `SETUP_FAIL`.
-Offline controls:
-`PYTHONPATH=test:test/e2e python3 -m pytest -q test/e2e/tests/test_all_chats_load.py`
-and `npx jest --runInBand tests/harnessChatListJsStall.test.ts`.
+The assistant Sessions drawer and its native load probe have been retired. The
+loopback mock daemon seeds session events but does not implement the thread
+ledger list protocol required for a valid Threads list witness. Exercise opening
+Threads during normal load during the phone build walk. A certified synthetic
+Threads load probe requires thread-ledger fixture support.
 
 The separate [configured M1 roster/history harness](configured_m1_harness.md)
 uses explicit owned identities, an in-memory mobile credential and a bounded
@@ -709,3 +676,65 @@ The `daemon-pinned` CI job runs the mobile transport against the daemon commit
 in `config/pentacle-daemon-pin.json`. To update the daemon, change the full
 commit in that file in its own PR; review the pinned journey before merging.
 The runner is restricted to GitHub Actions and creates disposable daemon state.
+
+### Thread lane colors
+
+The Threads tab resolves the contextual filing of the selected thread against
+current authorized lane inventory. Both ledger detail and an embedded ordinary
+chat use an opaque 8% sRGB blend over the theme ink. Overview marks use the
+same palette (darkened for the light theme); list rows retain the theme ink.
+The bundled `src/services/lane_hues.json` is a byte-identical copy of the
+public Pentacle `pentacle-chat-core/lane_hues.json` at
+`fd82c3be56203367d65c20a54d065224a8847d39`, version 1. Its SHA-256 is
+`ddb7671dd5e6b16592dfa63a359adc23b0a7d1dfa0a26c04ffbaa485eaa78ca5`.
+Refresh that pin and the parity assertion together if the palette changes.
+
+A per-connection filing read state keeps the highest valid safe-integer
+sequence for each thread. Overview and contextual show are independently
+ordered. A newer overview neutralizes a stale detail until a current show
+catches up. Equal sequences with different lane identities remain neutral
+until verified. Contradictory identities from one read source stay neutral
+until a greater sequence arrives. Lost inventory, invalid filing, revoked reads and scope
+changes remove the tint. The regular selected-thread refresh also rereads the
+browse overview; it leaves the existing transcript and send binding mounted.
+
+Run `npx jest --runInBand --runTestsByPath tests/threadLaneColors.test.ts
+ tests/sessionScreenEmbedded.test.tsx tests/threadChatSurface.test.tsx
+ tests/threadRecordScreen.test.tsx tests/threadLayout.test.tsx` (one line)
+for palette parity, mounted tab and link journeys, read ordering, contrast,
+draft and reading anchor retention, standalone and Home controls, and the
+existing transport/recovery checks. Native color pixels and the configured
+Release journey require simulator or device evidence separately.
+
+## Ordinary thread status navigation
+
+The frozen status read fixtures in `tests/fixtures/thread-status/` cover current,
+older, decisions-only, empty and unknown-freshness replies. The synthetic socket
+captures also cover exact full voice sources, native receipt and event
+identities, milestone pairing, contextual question reads and retained review
+identity. The operator label in the synthetic frozen examples is localized to a
+generic agent label for the public test fixture; their wire structure and
+identities are preserved.
+
+Run the focused mounted and wire tests with:
+
+```sh
+npx jest --runInBand --runTestsByPath tests/threadStatus.test.ts tests/threadStatusState.test.tsx tests/threadFixtureBrowser.test.tsx tests/threadChatSurface.test.tsx tests/sessionScreenEmbedded.test.tsx tests/threadRecordScreen.test.tsx tests/questions/QuestionDeckCard.test.tsx
+```
+
+The portable scripted-daemon and oracle controls run through
+`PYTHONPATH=test:test/e2e python3 -m pytest -q test/e2e/tests/test_thread_status_navigation.py test/e2e/tests/test_mock_v2_daemon.py`.
+
+For native acceptance, use an installed harness and its owned simulator binding.
+Start the loopback scripted daemon without a credential registry and set
+`ws_url=ws://127.0.0.1:<mock-port>` in the owned scenario env. Run
+`python3 test/e2e/run_scenario.py thread_status_navigation --env-file <owned-env> --runs-dir <fresh-output>`.
+The runner supplies a fresh synthetic operator envelope in the existing
+memory-only launch parameter. Both real ordinary detail routes use the fixture
+daemon; the scenario verifies exact loaded input and reply landings, an
+unloaded ordinary anchor read, Back to the captured panel row and offset,
+retained drafts, accessibility snapshots and screenshots.
+
+Release acceptance also requires the deployed exact retained Design manifest
+with board membership, matched wire replies, and a configured installed-device
+walk through both ordinary thread detail paths.

@@ -10,6 +10,8 @@ import type { ProcessedAsset } from './imageCapture';
 import type { VoiceUploadTranscribeResult } from './voiceSendUnit';
 import type { FinishedRecording } from './voiceRecording';
 import * as stream from './pentacleStream';
+import { deliverThreadVoice, discardThreadVoice, type ThreadVoiceDeliveryResult } from './threadVoiceDelivery';
+import { threadInputRowId, threadVoiceRequestId } from './threadSendProtocol';
 import {
   voiceTakeStore,
   VoiceTakeStore,
@@ -28,6 +30,7 @@ import {
 
 installVoiceAnswersCarrier();
 export type VoiceTake = FinishedRecording & {
+  threadId?: string;
   status: VoiceDeliveryPhase;
   transcribeRequestId: string;
   createdAt: number;
@@ -53,11 +56,13 @@ export type VoiceDeliverySnapshot = {
 };
 /** Process-only presentation evidence. Created solely by the landed proof path. */
 export type VoiceLandedReceipt = {
-  recordingId: string; streamId: string; originLabel: string; landedAt: number;
+  recordingId: string; streamId: string; originLabel: string; landedAt: number; threadId?: string;
 };
 type TransportSnapshot = ReturnType<typeof stream.voiceTransportSnapshot>;
 export interface VoiceDeliveryIO {
   serverOwned?: () => boolean;
+  deliverThread?: (take: VoiceTakeManifest, text: string, guard: () => void, allowRefusedRetry: boolean) => Promise<ThreadVoiceDeliveryResult>;
+  discardThread?: (take: VoiceTakeManifest) => Promise<void>;
   outboundGet?: typeof stream.getOutboundOperation;
   outboundCancel?: typeof stream.cancelOutboundOperation;
   transcribe: typeof runVoiceUploadTranscribe;
@@ -121,6 +126,7 @@ const DELIVERY_ERROR_CODES = new Set([
   'no_answers',
   'no_speech',
   'image_upload_unavailable',
+  'thread_destination_unavailable',
   'voice_failed', 'transcribe_unavailable', 'credential_revoked', 'send_unconfirmed', 'not_landed',
 ]);
 const errorCode = (error: unknown): string =>
@@ -137,6 +143,8 @@ const authFailure = (error: unknown): boolean =>
   /upload_forbidden|auth_needed|credential|revoked|unauthenticated/i.test(errorCode(error));
 function errorMessage(error: unknown): string {
   const code = errorCode(error);
+  if (code === 'thread_destination_unavailable') return 'Original thread unavailable';
+  if (code.startsWith('thread_') || code === 'local_destination_changed') return 'Thread declined the message. Retry when ready.';
   if (code === 'server_update_required') return 'Server update required';
   if (
     code === 'origin_unavailable' ||
@@ -234,7 +242,8 @@ export class VoiceDelivery {
         .filter((t) => !['recording', 'paused'].includes(t.storage))
         .map((t) => ({
           recordingId: t.recordingId,
-          streamId: t.origin.streamId,
+          streamId: t.threadDestination?.threadId ?? t.origin.streamId,
+          ...(t.threadDestination ? { threadId: t.threadDestination.threadId } : {}),
           uri: t.audio ? this.store.audioUri(t) : (t.nativeUri ?? ''),
           mime: t.audio?.mime ?? 'audio/mp4',
           durationS: t.capturedAudioMs / 1000,
@@ -246,6 +255,7 @@ export class VoiceDelivery {
           draft: {
             originGeneration: t.origin.generation,
             originLabel: t.origin.label,
+            ...(t.threadDestination ? { threadDestination: t.threadDestination } : {}),
             textPrefix: t.draft.textPrefix,
             images: this.store.images(t),
           },
@@ -505,7 +515,7 @@ export class VoiceDelivery {
     if (!t) return;
     const serverChecking = t.serverMandate && !t.serverMandateFailed
       && ['server_owned', 'checking'].includes(t.delivery.phase);
-    if (!t.dispatchIntent && !serverChecking) return;
+    if (!t.dispatchIntent && !serverChecking && !(t.threadDestination && t.delivery.phase === 'checking')) return;
     if (t.dispatchIntent) this.seenReconciliation.delete(this.reconcileKey(t));
     await this.store.setDelivery(id, {
       phase: t.serverMandate && !t.serverMandateFailed ? 'server_owned' : 'checking',
@@ -559,6 +569,7 @@ export class VoiceDelivery {
     }
     try {
       await work;
+      if (t.threadDestination) await this.io.discardThread?.(t);
       this.clearStorageFailure();
       voiceLifecycle(id, 'delivery', 'cancelled');
     } catch (error) {
@@ -617,6 +628,8 @@ export class VoiceDelivery {
       const t = this.store.snapshot().takes.find((t) => {
         if (attempted.has(t.recordingId) || t.sendRequestedAt === null || !t.audio) return false;
         if (t.serverMandate && !t.serverMandateFailed && ['server_owned','checking'].includes(t.delivery.phase)) return true;
+        if (t.threadDestination && t.delivery.phase === 'checking')
+          return t.delivery.retryAt === null || t.delivery.retryAt <= this.now();
         if (t.dispatchIntent)
           return (
             t.delivery.phase === 'checking' && !this.seenReconciliation.has(this.reconcileKey(t))
@@ -629,7 +642,8 @@ export class VoiceDelivery {
       if (!t) break;
       attempted.add(t.recordingId);
       const status = this.io.origin(t.origin.streamId, t.origin.generation);
-      if (!t.dispatchIntent && status === 'unavailable') {
+      const needsOrigin = !t.dispatchIntent && !(t.threadDestination && t.transcription);
+      if (needsOrigin && status === 'unavailable') {
         await this.store.setDelivery(t.recordingId, {
           phase: 'origin_unavailable',
           retryAt: null,
@@ -637,7 +651,7 @@ export class VoiceDelivery {
         });
         continue;
       }
-      if (!t.dispatchIntent && status !== 'available') continue;
+      if (needsOrigin && status !== 'available') continue;
       await this.run(t);
     }
   }
@@ -680,7 +694,7 @@ export class VoiceDelivery {
         this.project();
         return;
       }
-      this.requireOrigin(initial);
+      if (!initial.threadDestination || !initial.transcription) this.requireOrigin(initial);
       let take = this.store.get(id)!;
       if (take.draft.images.length && !take.attachments) {
         if (!this.io.uploadImages) throw new VoiceStorageError('image_upload_unavailable');
@@ -725,7 +739,7 @@ export class VoiceDelivery {
         guard();
         take = this.store.get(id)!;
       }
-      if (this.io.serverOwned?.() && !take.serverMandate && !take.serverMandateFailed) {
+      if (!take.threadDestination && this.io.serverOwned?.() && !take.serverMandate && !take.serverMandateFailed) {
         const meta = this.voiceMeta(take);
         const intent = this.io.prepare({ recordingId:id,sequence:take.sequence,streamId:take.origin.streamId,originGeneration:take.origin.generation,operationId:id,text:'',meta,attachments:take.attachments });
         const mandate = { version:1,request_id:intent.requestId,optimistic_id:intent.optimisticId,...(intent.msgId ? {msg_id:intent.msgId}:{}),sequence:take.sequence,original_request:intent.originalRequest,text_prefix:take.draft.textPrefix,attachments:take.attachments ?? [],meta,client_build:take.operation.client_build };
@@ -746,7 +760,7 @@ export class VoiceDelivery {
             bytes: take.audio!.bytes,
           },
           transcribeRequestId: `transcribe-${id}`,
-          tags: { stream_id: take.origin.streamId, recording_id: id },
+          tags: { stream_id: take.threadDestination?.threadId ?? take.origin.streamId, recording_id: id },
           take,
           store: this.store,
           isCancelled: () =>
@@ -759,6 +773,7 @@ export class VoiceDelivery {
         });
         guard();
         if (result.serverOwned) {
+          if (take.threadDestination) throw new VoiceStorageError('server_update_required');
           if (take.serverMandate) { await this.store.saveDispatchIntent(id,take.serverMandate.intent); guard(); this.io.hydrate(take.serverMandate.intent); }
           await this.store.setDelivery(id,{phase:'server_owned',error:undefined,retryAt:null});
           return;
@@ -773,11 +788,27 @@ export class VoiceDelivery {
         take = this.store.get(id)!;
       }
       if (!take.transcription!.result.text.trim()) throw new Error(NOTHING_RECOGNIZED_MESSAGE);
-      this.requireOrigin(take);
+      if (!take.threadDestination) this.requireOrigin(take);
       guard();
       const text = [take.draft.textPrefix, take.transcription!.result.text.trim()]
         .filter(Boolean)
         .join('\n');
+      if (take.threadDestination) {
+        if (!this.io.deliverThread) throw new VoiceStorageError('thread_destination_unavailable');
+        await this.store.setDelivery(id, { phase: 'checking', retryAt: null, error: undefined });
+        guard();
+        const result = await this.io.deliverThread(take, text, guard, this.retrying.has(id));
+        guard();
+        if (result.state === 'landed') await this.finishLanded(take, result.destinationThreadId);
+        else if (result.state === 'failed') {
+          await this.store.setDelivery(id, { phase: 'failed', retryAt: null, error: result.code });
+          voiceLifecycle(id, 'delivery', 'failed', { error: result.code });
+        } else {
+          await this.store.setDelivery(id, { phase: 'checking', retryAt: this.now() + 2000 });
+          voiceLifecycle(id, 'receipt', 'stalled');
+        }
+        return;
+      }
       const meta = this.voiceMeta(take);
       if (take.operation.operation_kind === 'voice_answer' && !take.frozenAnswers?.length)
         throw new VoiceStorageError('no_answers');
@@ -909,18 +940,7 @@ export class VoiceDelivery {
         if (evidence.msgId && intent.msgId && evidence.msgId !== intent.msgId) return;
         if (!evidence.absent) this.absent.delete(t.recordingId);
         if (evidence.state === 'landed') {
-          const landedAt = this.now(), proofEpoch = this.runtimeEpoch;
-          await this.store.landed(t.recordingId);
-          this.clearStorageFailure();
-          releaseVoiceAnswersBinding(t.recordingId);
-          this.io.forget(intent);
-          voiceLifecycle(t.recordingId, 'receipt', 'landed');
-          // Never infer Sent from row disappearance or show proof across a lock,
-          // logout or changed scope while the durable cleanup was pending.
-          if (this.enabled() && proofEpoch === this.runtimeEpoch && this.store.scopeHash() === t.scopeHash) {
-            const receipt = Object.freeze({ recordingId: t.recordingId, streamId: t.origin.streamId, originLabel: t.origin.label, landedAt });
-            for (const listener of this.landedListeners) listener(receipt);
-          }
+          await this.finishLanded(t, t.origin.streamId, intent);
         } else if (evidence.state === 'not_landed') {
           await this.store.setDelivery(t.recordingId, {
             phase: 'not_landed',
@@ -941,6 +961,20 @@ export class VoiceDelivery {
     this.proofWrites.set(evidence.recordingId, work);
     return work;
   }
+  private async finishLanded(t: VoiceTakeManifest, streamId: string, intent?: stream.VoiceDispatchIntent) {
+    const landedAt = this.now(), proofEpoch = this.runtimeEpoch;
+    await this.store.landed(t.recordingId);
+    this.clearStorageFailure();
+    releaseVoiceAnswersBinding(t.recordingId);
+    if (intent) this.io.forget(intent);
+    voiceLifecycle(t.recordingId, 'receipt', 'landed');
+    // Only matching durable proof may show Sent, within the same unlocked scope.
+    if (this.enabled() && proofEpoch === this.runtimeEpoch && this.store.scopeHash() === t.scopeHash) {
+      const receipt = Object.freeze({ recordingId: t.recordingId, streamId, originLabel: t.origin.label, landedAt,
+        ...(t.threadDestination ? { threadId: streamId } : {}) });
+      for (const listener of this.landedListeners) listener(receipt);
+    }
+  }
   private scheduleRetry() {
     if (!this.enabled()) return;
     const times = this.store
@@ -949,8 +983,8 @@ export class VoiceDelivery {
         (t) =>
           !t.dispatchIntent &&
           t.sendRequestedAt !== null &&
-          t.delivery.phase === 'queued' &&
-          this.io.origin(t.origin.streamId, t.origin.generation) === 'available' &&
+          (t.delivery.phase === 'queued' || (t.threadDestination && t.delivery.phase === 'checking')) &&
+          ((t.threadDestination && t.transcription) || this.io.origin(t.origin.streamId, t.origin.generation) === 'available') &&
           t.delivery.retryAt !== null,
       )
       .map((t) => t.delivery.retryAt!);
@@ -976,6 +1010,8 @@ export class VoiceDelivery {
 }
 const defaultIO: VoiceDeliveryIO = {
   serverOwned: () => stream.supportsOutboundCommit(),
+  deliverThread: deliverThreadVoice,
+  discardThread: discardThreadVoice,
   outboundGet: id => stream.getOutboundOperation(id),
   outboundCancel: id => stream.cancelOutboundOperation(id),
   transcribe: runVoiceUploadTranscribe,
@@ -1020,11 +1056,14 @@ export function useVoiceDelivery() {
     voiceDelivery.snapshot,
   );
 }
+export function voiceTakeRowId(take: VoiceTake): string {
+  return take.manifest?.threadDestination ? threadInputRowId(threadVoiceRequestId(take.recordingId)) : `voice:${take.recordingId}`;
+}
 export function voiceTakeRow(take: VoiceTake): PentacleTranscriptItem {
   const intent = take.manifest?.dispatchIntent ?? take.manifest?.serverMandate?.intent;
   const createdAt = new Date(take.createdAt);
   return {
-    id: `voice:${take.recordingId}`,
+    id: voiceTakeRowId(take),
     timestamp: Number.isFinite(createdAt.getTime()) ? createdAt.toISOString() : undefined,
     timestampLabel: createdAt.toLocaleTimeString([], {
       hour: '2-digit',

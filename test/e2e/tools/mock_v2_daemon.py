@@ -77,6 +77,7 @@ class MockDaemon:
         self.session_summaries: dict[str, dict[str, Any]] = {}
         self.stream_events_config: dict[str, dict[str, Any]] = {}
         self.thread_history: dict[str, dict[str, Any]] = {}
+        self.ordinary_threads: dict[str, dict[str, Any]] = {}
         self.send_echo: dict[str, Any] | None = None
         # Notification state (debug-injected records, resolved by the app).
         self.notifications: dict[str, dict[str, Any]] = {}
@@ -130,6 +131,10 @@ class MockDaemon:
             "daemon.stats": self._on_daemon_stats,
             "request_stream_events": self._on_request_stream_events,
             "thread.read": self._on_thread_read,
+            "thread_ledger.thread.list": self._on_ordinary_thread_read,
+            "thread_ledger.thread.show": self._on_ordinary_thread_read,
+            "thread_ledger.thread.status": self._on_ordinary_thread_read,
+            "thread_ledger.timeline": self._on_ordinary_thread_read,
             "prompt.answer": self._on_prompt_answer,
             "send": self._on_send,
             "debug_replay_snapshot_config": self._on_snapshot_config,
@@ -286,6 +291,9 @@ class MockDaemon:
         before = msg.get("before_daemon_seq")
         events = sorted(self.recent_by_stream.get(stream_id, []), key=_event_seq)
         if before is not None:
+            if self.ordinary_threads:
+                await self._notify_observers({"type": "debug_replay_observed", "event": "ordinary_thread.native_page",
+                                              "stream_id": stream_id, "before_daemon_seq": before})
             try:
                 cutoff = int(before)
                 events = [e for e in events if _event_seq(e) < cutoff]
@@ -447,6 +455,59 @@ class MockDaemon:
             frame.update(extra)
         await self._send(ws, frame)
 
+    @staticmethod
+    def _thread_key(row: dict[str, Any]) -> list[str]:
+        return [row["happened_at"], row["subject_id"], row["subject_kind"], row["subject_stream"]]
+
+    async def _on_ordinary_thread_read(self, ws: Any, msg: dict[str, Any]) -> None:
+        """Read-only scripted ordinary Threads fixture; no mutation verbs."""
+        if not self.ordinary_threads:
+            return
+        verb = msg["type"]
+        request_id = msg.get("request_id")
+        if verb == "thread_ledger.thread.list":
+            result = {"threads": [item["overview"] for item in self.ordinary_threads.values()]}
+            if msg.get("view") == "open_attention":
+                result["view"] = "open_attention"
+        else:
+            identity = msg.get("thread") if verb == "thread_ledger.timeline" else msg.get("thread_id")
+            thread = self.ordinary_threads.get(identity) if isinstance(identity, str) else None
+            if not thread:
+                await self._send(ws, {"type": verb + ".error", "request_id": request_id, "error_code": "thread_not_found"})
+                return
+            if verb == "thread_ledger.thread.show":
+                result = thread["show"]
+            elif verb == "thread_ledger.thread.status":
+                status = thread["status"]
+                events = list(status["events"])
+                before = msg.get("before")
+                if before is not None:
+                    events = [row for row in events if row["sequence"] < before]
+                if msg.get("decisions") is True:
+                    events = [row for row in events if row["kind"] == "decision"]
+                page = events[:25]
+                result = {**status, "events": page, "next_before": page[-1]["sequence"] if len(events) > len(page) else None}
+            else:
+                rows = thread.get("milestones", []) if msg.get("include_milestones") is True else thread.get("timeline", [])
+                anchor = msg.get("anchor_key")
+                if anchor is not None:
+                    rows = [row for row in [*thread.get("timeline", []), *thread.get("older_sources", [])]
+                            if self._thread_key(row) == anchor and row.get("full_text") is True]
+                    if len(rows) != 1:
+                        await self._send(ws, {"type": verb + ".error", "request_id": request_id,
+                                             "error_code": "thread_ledger_source_unavailable"})
+                        return
+                after = msg.get("after_key")
+                if after is not None:
+                    cursor = next((index for index, row in enumerate(rows) if self._thread_key(row) == after), None)
+                    rows = rows[cursor + 1:] if cursor is not None else []
+                page = rows[:msg.get("limit", 50)]
+                result = {"entries": page, "next_key": self._thread_key(page[-1]) if page else None}
+        await self._send(ws, {**result, "type": verb + ".ok", "request_id": request_id})
+        await self._notify_observers({"type": "debug_replay_observed", "event": "ordinary_thread.read",
+                                      "verb": verb, "thread_id": msg.get("thread") or msg.get("thread_id"),
+                                      "anchor": msg.get("anchor_key"), "milestones": msg.get("include_milestones") is True})
+
     async def _on_snapshot_config(self, ws: Any, msg: dict[str, Any]) -> None:
         self.observer_clients.add(ws)
         snapshot = msg.get("snapshot")
@@ -470,6 +531,11 @@ class MockDaemon:
                 str(key): dict(value) for key, value in configured_history.items()
                 if isinstance(value, dict)
             }
+        ordinary_threads = snapshot.get("ordinary_threads")
+        if isinstance(ordinary_threads, dict):
+            self.ordinary_threads = {key: value for key, value in ordinary_threads.items()
+                                     if isinstance(key, str) and isinstance(value, dict)
+                                     and all(isinstance(value.get(field), dict) for field in ("overview", "show", "status"))}
         events = snapshot.get("events") if isinstance(snapshot.get("events"), list) else []
         count = 0
         for event in events:

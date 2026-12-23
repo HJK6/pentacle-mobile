@@ -182,3 +182,27 @@ def assert_transcript_landing_corroborated(
         "(branch:harness_timeout is non-evidence)"
     )
     return False, error, info
+
+
+def thread_status_landing(row_id, source_id, rendered_ids, capture, landed, restored):
+    """The selected row must have both exact source proof and native visibility.
+
+    A Back proof uses the row at the tap, not the row at response time. A
+    reflowed row can move, so compare the returned native offset to its target.
+    """
+    data = landed or {}
+    origin = capture or {}
+    returned = restored or {}
+    return bool(
+        data.get("kind") == "thread_status_source_landed"
+        and data.get("row_id") == row_id and data.get("source_id") == source_id
+        and row_id in rendered_ids
+        and origin.get("kind") == "thread_status_origin_captured"
+        and returned.get("kind") == "thread_status_origin_restored"
+        and origin.get("panel") == returned.get("panel")
+        and origin.get("row_id") is not None and origin["row_id"] == returned.get("row_id")
+        and returned.get("row_present") is True
+        and isinstance(returned.get("offset"), (int, float))
+        and isinstance(returned.get("target_offset"), (int, float))
+        and abs(returned["offset"] - returned["target_offset"]) <= 2
+    )

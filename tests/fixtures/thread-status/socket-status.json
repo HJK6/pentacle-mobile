@@ -1,0 +1,352 @@
+[
+  {
+    "type": "thread_ledger.thread.status.ok",
+    "thread_id": "thr-6f537b5fa6524cc4a7f96db9e0b00a37",
+    "current": {
+      "objective": {
+        "kind": "objective",
+        "saved_at": "2026-12-23T02:22:15.656455Z",
+        "sequence": 1,
+        "source": {
+          "happened_at": "2026-12-23T02:22:15.645280Z",
+          "subject_id": "voice-1",
+          "subject_kind": "operator_message",
+          "subject_stream": "thread:thr-6f537b5fa6524cc4a7f96db9e0b00a37"
+        },
+        "text": "Build the composer"
+      },
+      "checks": [],
+      "decisions": [
+        {
+          "choice": "Choose a waveform",
+          "kind": "decision",
+          "saved_at": "2026-12-23T02:22:15.656455Z",
+          "sequence": 2,
+          "source": {
+            "happened_at": "2026-12-23T02:22:15.647174Z",
+            "subject_id": "second",
+            "subject_kind": "operator_message",
+            "subject_stream": "thread:thr-6f537b5fa6524cc4a7f96db9e0b00a37"
+          },
+          "active": true
+        }
+      ],
+      "progress": null
+    },
+    "freshness": {
+      "objective_present": true,
+      "last_visible_save_at": "2026-12-23T02:22:15.656455Z",
+      "progress_at": null,
+      "operator_messages_since_save": null
+    },
+    "events": [
+      {
+        "choice": "Choose a waveform",
+        "kind": "decision",
+        "saved_at": "2026-12-23T02:22:15.656455Z",
+        "sequence": 2,
+        "source": {
+          "happened_at": "2026-12-23T02:22:15.647174Z",
+          "subject_id": "second",
+          "subject_kind": "operator_message",
+          "subject_stream": "thread:thr-6f537b5fa6524cc4a7f96db9e0b00a37"
+        },
+        "active": true
+      },
+      {
+        "kind": "objective",
+        "saved_at": "2026-12-23T02:22:15.656455Z",
+        "sequence": 1,
+        "source": {
+          "happened_at": "2026-12-23T02:22:15.645280Z",
+          "subject_id": "voice-1",
+          "subject_kind": "operator_message",
+          "subject_stream": "thread:thr-6f537b5fa6524cc4a7f96db9e0b00a37"
+        },
+        "text": "Build the composer"
+      }
+    ],
+    "next_before": null,
+    "request_id": "fixture-4"
+  },
+  {
+    "type": "thread_ledger.thread.status.ok",
+    "thread_id": "thr-6f537b5fa6524cc4a7f96db9e0b00a37",
+    "current": {
+      "objective": {
+        "kind": "objective",
+        "saved_at": "2026-12-23T02:22:15.656455Z",
+        "sequence": 1,
+        "source": {
+          "happened_at": "2026-12-23T02:22:15.645280Z",
+          "subject_id": "voice-1",
+          "subject_kind": "operator_message",
+          "subject_stream": "thread:thr-6f537b5fa6524cc4a7f96db9e0b00a37"
+        },
+        "text": "Build the composer"
+      },
+      "checks": [],
+      "decisions": [
+        {
+          "choice": "Choose a waveform",
+          "kind": "decision",
+          "saved_at": "2026-12-23T02:22:15.656455Z",
+          "sequence": 2,
+          "source": {
+            "happened_at": "2026-12-23T02:22:15.647174Z",
+            "subject_id": "second",
+            "subject_kind": "operator_message",
+            "subject_stream": "thread:thr-6f537b5fa6524cc4a7f96db9e0b00a37"
+          },
+          "active": true
+        }
+      ],
+      "progress": null
+    },
+    "freshness": {
+      "objective_present": true,
+      "last_visible_save_at": "2026-12-23T02:22:15.656455Z",
+      "progress_at": null,
+      "operator_messages_since_save": null
+    },
+    "events": [
+      {
+        "choice": "Choose a waveform",
+        "kind": "decision",
+        "saved_at": "2026-12-23T02:22:15.656455Z",
+        "sequence": 2,
+        "source": {
+          "happened_at": "2026-12-23T02:22:15.647174Z",
+          "subject_id": "second",
+          "subject_kind": "operator_message",
+          "subject_stream": "thread:thr-6f537b5fa6524cc4a7f96db9e0b00a37"
+        },
+        "active": true
+      },
+      {
+        "kind": "objective",
+        "saved_at": "2026-12-23T02:22:15.656455Z",
+        "sequence": 1,
+        "source": {
+          "happened_at": "2026-12-23T02:22:15.645280Z",
+          "subject_id": "voice-1",
+          "subject_kind": "operator_message",
+          "subject_stream": "thread:thr-6f537b5fa6524cc4a7f96db9e0b00a37"
+        },
+        "text": "Build the composer"
+      }
+    ],
+    "next_before": null,
+    "request_id": "fixture-5"
+  },
+  {
+    "type": "thread_ledger.thread.status.ok",
+    "thread_id": "thr-8454d0e5e53c46b78321da6868474dec",
+    "current": {
+      "objective": {
+        "kind": "objective",
+        "saved_at": "2026-12-23T02:22:16.044820Z",
+        "sequence": 1,
+        "source": {
+          "happened_at": "2026-12-23T02:22:16.000000Z",
+          "subject_id": "goal",
+          "subject_kind": "direct_message",
+          "subject_stream": "localhost:v2-8addf08f"
+        },
+        "text": "Music composer"
+      },
+      "checks": [],
+      "decisions": [
+        {
+          "choice": "Waveform",
+          "kind": "decision",
+          "saved_at": "2026-12-23T02:22:16.044820Z",
+          "sequence": 2,
+          "source": {
+            "happened_at": "2026-12-23T02:22:16.000000Z",
+            "subject_id": "decision",
+            "subject_kind": "direct_message",
+            "subject_stream": "localhost:v2-8addf08f"
+          },
+          "active": true
+        }
+      ],
+      "progress": null
+    },
+    "freshness": {
+      "objective_present": true,
+      "last_visible_save_at": "2026-12-23T02:22:16.044820Z",
+      "progress_at": null,
+      "operator_messages_since_save": 0
+    },
+    "events": [
+      {
+        "choice": "Waveform",
+        "kind": "decision",
+        "saved_at": "2026-12-23T02:22:16.044820Z",
+        "sequence": 2,
+        "source": {
+          "happened_at": "2026-12-23T02:22:16.000000Z",
+          "subject_id": "decision",
+          "subject_kind": "direct_message",
+          "subject_stream": "localhost:v2-8addf08f"
+        },
+        "active": true
+      },
+      {
+        "kind": "objective",
+        "saved_at": "2026-12-23T02:22:16.044820Z",
+        "sequence": 1,
+        "source": {
+          "happened_at": "2026-12-23T02:22:16.000000Z",
+          "subject_id": "goal",
+          "subject_kind": "direct_message",
+          "subject_stream": "localhost:v2-8addf08f"
+        },
+        "text": "Music composer"
+      }
+    ],
+    "next_before": null,
+    "request_id": "fixture-5"
+  },
+  {
+    "type": "thread_ledger.thread.status.ok",
+    "thread_id": "thr-8454d0e5e53c46b78321da6868474dec",
+    "current": {
+      "objective": {
+        "kind": "objective",
+        "saved_at": "2026-12-23T02:22:16.044820Z",
+        "sequence": 1,
+        "source": {
+          "happened_at": "2026-12-23T02:22:16.000000Z",
+          "subject_id": "goal",
+          "subject_kind": "direct_message",
+          "subject_stream": "localhost:v2-8addf08f"
+        },
+        "text": "Music composer"
+      },
+      "checks": [],
+      "decisions": [
+        {
+          "choice": "Waveform",
+          "kind": "decision",
+          "saved_at": "2026-12-23T02:22:16.044820Z",
+          "sequence": 2,
+          "source": {
+            "happened_at": "2026-12-23T02:22:16.000000Z",
+            "subject_id": "decision",
+            "subject_kind": "direct_message",
+            "subject_stream": "localhost:v2-8addf08f"
+          },
+          "active": true
+        }
+      ],
+      "progress": null
+    },
+    "freshness": {
+      "objective_present": true,
+      "last_visible_save_at": "2026-12-23T02:22:16.044820Z",
+      "progress_at": null,
+      "operator_messages_since_save": 0
+    },
+    "events": [
+      {
+        "choice": "Waveform",
+        "kind": "decision",
+        "saved_at": "2026-12-23T02:22:16.044820Z",
+        "sequence": 2,
+        "source": {
+          "happened_at": "2026-12-23T02:22:16.000000Z",
+          "subject_id": "decision",
+          "subject_kind": "direct_message",
+          "subject_stream": "localhost:v2-8addf08f"
+        },
+        "active": true
+      },
+      {
+        "kind": "objective",
+        "saved_at": "2026-12-23T02:22:16.044820Z",
+        "sequence": 1,
+        "source": {
+          "happened_at": "2026-12-23T02:22:16.000000Z",
+          "subject_id": "goal",
+          "subject_kind": "direct_message",
+          "subject_stream": "localhost:v2-8addf08f"
+        },
+        "text": "Music composer"
+      }
+    ],
+    "next_before": null,
+    "request_id": "fixture-1"
+  },
+  {
+    "type": "thread_ledger.thread.status.ok",
+    "thread_id": "thr-8454d0e5e53c46b78321da6868474dec",
+    "current": {
+      "objective": {
+        "kind": "objective",
+        "saved_at": "2026-12-23T02:22:16.044820Z",
+        "sequence": 1,
+        "source": {
+          "happened_at": "2026-12-23T02:22:16.000000Z",
+          "subject_id": "goal",
+          "subject_kind": "direct_message",
+          "subject_stream": "localhost:v2-8addf08f"
+        },
+        "text": "Music composer"
+      },
+      "checks": [],
+      "decisions": [
+        {
+          "choice": "Waveform",
+          "kind": "decision",
+          "saved_at": "2026-12-23T02:22:16.044820Z",
+          "sequence": 2,
+          "source": {
+            "happened_at": "2026-12-23T02:22:16.000000Z",
+            "subject_id": "decision",
+            "subject_kind": "direct_message",
+            "subject_stream": "localhost:v2-8addf08f"
+          },
+          "active": true
+        }
+      ],
+      "progress": null
+    },
+    "freshness": {
+      "objective_present": true,
+      "last_visible_save_at": "2026-12-23T02:22:16.044820Z",
+      "progress_at": null,
+      "operator_messages_since_save": 2
+    },
+    "events": [
+      {
+        "choice": "Waveform",
+        "kind": "decision",
+        "saved_at": "2026-12-23T02:22:16.044820Z",
+        "sequence": 2,
+        "source": {
+          "happened_at": "2026-12-23T02:22:16.000000Z",
+          "subject_id": "decision",
+          "subject_kind": "direct_message",
+          "subject_stream": "localhost:v2-8addf08f"
+        },
+        "active": true
+      },
+      {
+        "kind": "objective",
+        "saved_at": "2026-12-23T02:22:16.044820Z",
+        "sequence": 1,
+        "source": {
+          "happened_at": "2026-12-23T02:22:16.000000Z",
+          "subject_id": "goal",
+          "subject_kind": "direct_message",
+          "subject_stream": "localhost:v2-8addf08f"
+        },
+        "text": "Music composer"
+      }
+    ],
+    "next_before": null,
+    "request_id": "fixture-12"
+  }
+]

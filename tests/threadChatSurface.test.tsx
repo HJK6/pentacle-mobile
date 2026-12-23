@@ -1,12 +1,13 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import { Keyboard, Platform, StyleSheet } from 'react-native';
+import { FlatList, Keyboard, Platform, StyleSheet } from 'react-native';
 import ThreadsScreen from '../app/(tabs)/threads';
 
 const mockData = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 const mockSocket = { ready: true, socketGeneration: 1, scopeGeneration: 1 };
 const mockRead = jest.fn();
 const mockFetchBlob = jest.fn();
+let mockLaneInventory: { lanes: { lane_id: string; title: string }[] } | null = null;
 let mockUuid = 0;
 const mockBind = jest.fn(async (): Promise<unknown> => ({ isCurrent: () => false }));
 const mockBindOpening = jest.fn(async (): Promise<unknown> => ({}));
@@ -17,9 +18,10 @@ jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => String(++mockUuid) } }));
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {},
-  usePentacleStreamSelectorWhen: () => null, useThreadLaneInventoryCurrent: () => false,
+  usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: any) => unknown) => select({ sessions: [], workLanes: mockLaneInventory }), useThreadLaneInventoryCurrent: () => mockLaneInventory !== null,
   readThreadLedger: (...args: unknown[]) => mockRead(...args),
-  readLatestThreadTimeline: async (id: string, requestId: string) => ({ page: await mockRead({ type: 'thread_ledger.timeline', thread: id, full: true }, requestId), coveredConfirmed: new Set<string>() }), createThreadSendBinding: () => mockBind(),
+  readLatestThreadTimeline: async (id: string, requestId: string) => ({ page: await mockRead({ type: 'thread_ledger.timeline', thread: id, full: true }, requestId), coveredConfirmed: new Set<string>() }),
+  createThreadSendBinding: () => mockBind(),
   fetchBlobBase64: (...args: unknown[]) => mockFetchBlob(...args),
   bindThreadOpening: () => mockBindOpening(),
 }));
@@ -31,6 +33,7 @@ jest.mock('expo-secure-store', () => ({
 }));
 import { ComposerBar, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import { SCREEN_PAD } from '../constants/Colors';
+import { getActiveTheme, setActiveTheme } from '../constants/themes';
 
 async function open(reply?: string, input?: object, replyFields?: object) {
   const entries = mockData.timeline.entries.slice(0, 2);
@@ -44,6 +47,14 @@ async function open(reply?: string, input?: object, replyFields?: object) {
   fireEvent.press(await screen.findByLabelText('Open Existing'));
   await screen.findByText('Load earlier messages');
 }
+
+test('selected thread exposes the status tabs with conversation mounted', async () => {
+  await open();
+  expect(screen.getByTestId('transcript-list')).toBeTruthy();
+  expect(screen.getByRole('tab', { name: 'Thread' })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: 'Status' })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: 'Event log' })).toBeTruthy();
+});
 
 test('Threads uses the chat transcript list, content spacing and keyboard interaction', async () => {
   await open();
@@ -272,7 +283,6 @@ test('a failed transport claim retires a durably consumed detail draft', async (
   } finally { dismiss.mockRestore(); }
 });
 
-
 test('thread Design preview uses the normal chat row and opens the exact published screen', async () => {
   const target = { project_id: 'example', design_id: 'orders', view_id: 'phone' };
   const dashboard_link = { dashboard: 'design', target, title: 'Phone screen', subtitle: 'Orders', revision_id: 'a'.repeat(64) };
@@ -294,7 +304,7 @@ test('thread Design preview uses the normal chat row and opens the exact publish
     fireEvent.press(screen.getByTestId('design-link-preview'));
     const { router } = require('expo-router');
     expect(router.push).toHaveBeenLastCalledWith({ pathname: '/pentacle/dashboard/[dashboardId]', params: {
-      dashboardId: 'design', projectId: 'example', designId: 'orders', viewId: 'phone',
+      dashboardId: 'design', projectId: 'example', designId: 'orders', viewId: 'phone', revisionId: 'a'.repeat(64),
     }});
   } finally { makeDir.mockRestore(); getInfo.mockRestore(); write.mockRestore(); }
 });
@@ -323,4 +333,162 @@ test('a finished thread opened from its original link retains the exact Design t
   expect(require('expo-router').router.push).toHaveBeenLastCalledWith({ pathname: '/pentacle/dashboard/[dashboardId]', params: {
     dashboardId: 'design', projectId: 'example', designId: 'orders', viewId: 'phone',
   }});
+});
+
+// This is a real mounted tab and shared transcript, with only the wire isolated.
+test('authorized cyan filing replaces the fixed machine mark and colors the transcript canvas', async () => {
+  const priorTheme = getActiveTheme().name;
+  setActiveTheme('dark');
+  mockLaneInventory = { lanes: [{ lane_id: 'lane-fixture', title: 'Projects' }] };
+  const filing = { home_lane: 'lane-fixture', color_key: 'cyan', sequence: 1 };
+  mockRead.mockReset().mockResolvedValueOnce({ ...mockData.list, threads: [{ ...mockData.list.threads[0], filing }] })
+    .mockResolvedValueOnce({ ...mockData.show, filing }).mockResolvedValueOnce(mockData.timeline);
+  try {
+    render(<ThreadsScreen />);
+    const row = await screen.findByLabelText('Open Existing');
+    const mark = row.findAll(node => StyleSheet.flatten(node.props.style)?.backgroundColor !== undefined)[0];
+    expect(StyleSheet.flatten(mark.props.style).backgroundColor).toBe('#55cfe7');
+    fireEvent.press(row);
+    const list = await screen.findByTestId('transcript-list');
+    const colors = [];
+    for (let node: typeof list | null = list; node; node = node.parent) {
+      const color = StyleSheet.flatten(node.props.style)?.backgroundColor;
+      if (color) colors.push(color);
+    }
+    expect(colors).toContain('#172327');
+  } finally {
+    mockLaneInventory = null;
+    setActiveTheme(priorTheme);
+  }
+});
+
+const statusWire = require('./fixtures/thread-status/status-current.json');
+const olderStatusWire = require('./fixtures/thread-status/status-log-page.json');
+const decisionsStatusWire = require('./fixtures/thread-status/status-decisions.json');
+const emptyStatusWire = require('./fixtures/thread-status/status-empty.json');
+const unknownStatusWire = require('./fixtures/thread-status/status-unknown-freshness.json');
+const statusType = 'thread_ledger.thread.status';
+const timelineType = 'thread_ledger.timeline';
+const responseFor = (requestId: string, value: any) => ({ ...value, request_id: requestId, thread_id: mockData.show.thread_id });
+const sourceOf = (entry: any) => ({ happened_at: entry.happened_at, subject_id: entry.subject_id, subject_kind: entry.subject_kind, subject_stream: entry.subject_stream });
+
+async function openStatus(initial = statusWire, anchor?: (request: any, requestId: string) => unknown) {
+  const entries = mockData.timeline.entries.slice(0, 2);
+  const last = entries[1];
+  const page = { ...mockData.timeline, entries, next_key: [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream] };
+  mockRead.mockReset().mockImplementation((request: any, requestId: string) => {
+    switch (request.type) {
+      case 'thread_ledger.thread.list': return Promise.resolve(mockData.list);
+      case 'thread_ledger.thread.show': return Promise.resolve(mockData.show);
+      case timelineType: return Promise.resolve(request.anchor_key ? anchor?.(request, requestId) :
+        request.include_milestones ? { ...page, entries: [], next_key: null, request_id: requestId } : page);
+      case statusType: return Promise.resolve(responseFor(requestId, request.decisions ? decisionsStatusWire : request.before ? olderStatusWire : initial));
+    }
+  });
+  render(<ThreadsScreen />);
+  fireEvent.press(await screen.findByLabelText('Open Existing'));
+  await screen.findByText('Load earlier messages');
+  await act(async () => { await Promise.resolve(); });
+}
+
+test('status renders the frozen hierarchy and independent event and decision pagination', async () => {
+  await openStatus();
+  expect(screen.getByRole('tab', { name: 'Thread' }).props.accessibilityState.selected).toBe(true);
+  const composer = screen.getByTestId('composer-input');
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  expect(await screen.findByText(statusWire.current.objective.text)).toBeTruthy();
+  expect(screen.getByText(statusWire.current.progress.result)).toBeTruthy();
+  expect(screen.getByText(/2 messages from you/)).toBeTruthy();
+  expect(screen.queryByText(/May be behind/)).toBeNull();
+  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
+  expect(await screen.findByText('Partial history')).toBeTruthy();
+  // The compact All events view still offers an expandable decision reason.
+  const decision = statusWire.events.find((entry: any) => entry.kind === 'decision');
+  expect(screen.queryByText(decision.reason)).toBeNull();
+  fireEvent.press(screen.getByTestId('thread-status-reason-' + decision.sequence));
+  expect(screen.getByText(decision.reason)).toBeTruthy();
+  fireEvent.press(screen.getByLabelText('More status events'));
+  expect(await screen.findByText(olderStatusWire.events.at(-1).text)).toBeTruthy();
+  expect(mockRead.mock.calls.filter(([request]) => request.type === statusType && request.before).map(([request]) => request.before)).toEqual([6]);
+  fireEvent.press(screen.getByLabelText('Decisions only'));
+  expect(await screen.findAllByText(/Superseded/)).toHaveLength(2);
+  expect(screen.queryByText(statusWire.current.progress.result)).toBeNull();
+  expect(screen.queryByLabelText('Show reason')).toBeNull();
+  expect(screen.getByText(decisionsStatusWire.events[0].reason)).toBeTruthy();
+  expect(mockRead.mock.calls.filter(([request]) => request.type === statusType && request.decisions === true).length).toBe(1);
+  fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
+  expect(screen.getByTestId('composer-input')).toBe(composer);
+  expect(mockRead.mock.calls.filter(([request]) => request.type === timelineType && request.include_milestones === true)).toHaveLength(1);
+});
+
+test.each([
+  [emptyStatusWire, 'No status yet'],
+  [unknownStatusWire, 'Message count unknown'],
+  [{ ...statusWire, freshness: { ...statusWire.freshness, operator_messages_since_save: 3 } }, /May be behind/],
+])('status distinguishes empty, unknown and stale readings', async (value, expected) => {
+  await openStatus(value);
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  expect(await screen.findByText(expected)).toBeTruthy();
+});
+
+test('loaded source follows the exact durable echoed input key and returns to the originating tab', async () => {
+  const entry = mockData.timeline.entries[1];
+  const objective = { ...statusWire.current.objective, source: sourceOf(entry) };
+  await openStatus({ ...statusWire, current: { ...statusWire.current, objective } });
+  const composer = screen.getByTestId('composer-input');
+  const list = screen.UNSAFE_getByType(FlatList);
+  const row = list.props.data.find((item: any) => item.isUser);
+  expect(row.id).toBe('thread-input-fixture-request');
+  act(() => list.props.onViewableItemsChanged({ viewableItems: [{ item: row, index: 1, isViewable: true, key: row.id }] }));
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  expect(await screen.findByLabelText('Objective source')).toBeTruthy();
+  fireEvent.press(screen.getByLabelText('Objective source'));
+  expect(await screen.findByTestId('thread-status-source-highlight')).toBeTruthy();
+  expect(mockRead.mock.calls.filter(([request]) => request.anchor_key)).toHaveLength(0);
+  fireEvent.press(screen.getByLabelText('Back to Status'));
+  expect(screen.getByRole('tab', { name: 'Status' }).props.accessibilityState.selected).toBe(true);
+  fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
+  expect(screen.getByTestId('composer-input')).toBe(composer);
+});
+
+test.each([false, true])('unloaded source makes one exact ordinary read and preserves Back (old-server mismatch %s)', async mismatch => {
+  const source = statusWire.current.objective.source;
+  const key = [source.happened_at, source.subject_id, source.subject_kind, source.subject_stream];
+  const row = {
+    ...mockData.timeline.entries[1], ...source, text: 'Exact older source', opening_words: 'Exact older source',
+    request_id: source.subject_id, voice: { duration_s: 3 }, full_text: true,
+    ...(mismatch ? { subject_id: 'unrelated-neighbor', text: 'Adjacent unrelated text' } : {}),
+  };
+  await openStatus(statusWire, (_request, requestId) => ({ ...mockData.timeline, request_id: requestId, entries: [row],
+    next_key: [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream] }));
+  const composer = screen.getByTestId('composer-input');
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  fireEvent.press(await screen.findByLabelText('Objective source'));
+  expect(await screen.findByText(mismatch ? 'Source unavailable' : 'Exact older source')).toBeTruthy();
+  expect(screen.queryByText('Adjacent unrelated text')).toBeNull();
+  const calls = mockRead.mock.calls.filter(([request]) => request.anchor_key);
+  expect(calls.map(([request]) => request)).toEqual([{ type: timelineType, thread: mockData.show.thread_id, full: true, limit: 1, anchor_key: key }]);
+  expect(screen.queryByTestId('composer-input')).toBeNull();
+  fireEvent.press(screen.getByLabelText('Back to Status'));
+  expect(screen.getByText(statusWire.current.objective.text)).toBeTruthy();
+  fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
+  expect(screen.getByTestId('composer-input')).toBe(composer);
+});
+
+test('failed positioning of a loaded ledger source uses the one exact fallback without ordinary paging', async () => {
+  const entry = mockData.timeline.entries[1];
+  const objective = { ...statusWire.current.objective, source: sourceOf(entry) };
+  await openStatus({ ...statusWire, current: { ...statusWire.current, objective } }, (_request, requestId) => ({
+    ...mockData.timeline, request_id: requestId, entries: [{ ...entry, text: 'Position failure exact source' }],
+    next_key: [entry.happened_at, entry.subject_id, entry.subject_kind, entry.subject_stream],
+  }));
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  fireEvent.press(await screen.findByLabelText('Objective source'));
+  // No native visible target was certified; a measured-index failure or the
+  // bounded position deadline must take the exact ordinary read instead.
+  await waitFor(() => expect(screen.getByText('Position failure exact source')).toBeTruthy(), { timeout: 2600 });
+  expect(mockRead.mock.calls.filter(([request]) => request.anchor_key)).toHaveLength(1);
+  expect(mockRead.mock.calls.filter(([request]) => request.after_key)).toHaveLength(0);
+  fireEvent.press(screen.getByLabelText('Back to Status'));
+  expect(screen.getByText(objective.text)).toBeTruthy();
 });

@@ -8,30 +8,26 @@ import { assistantAccent } from '../../../src/components/assistant/assistantIden
 import MachineSigil from '../../../src/components/MachineSigil';
 import { Fonts } from '../../../constants/Colors';
 
-const props = { identity: { streamId: 'home:assistant', name: 'Lews', hostId: 'hostc', sigilKind: 'djinni' as const }, others: 2, pending: 4, lanes: 3, working: true,
-  onDrawer: jest.fn(), onStatus: jest.fn(), onQuestions: jest.fn() };
+const props = { identity: { streamId: 'home:assistant', name: 'Lews', hostId: 'hostc', sigilKind: 'djinni' as const }, pending: 4, lanes: 3, working: true,
+  onStatus: jest.fn(), onQuestions: jest.fn() };
 
 test('renders the assistant identity, lamp, lanes, authoritative counts and existing status tag', () => {
   const view = render(<AssistantHeader {...props} />);
   expect(view.getByText('Lews')).toBeTruthy();
   expect(view.getByText('3 LANES')).toBeTruthy();
   expect(view.getByTestId('status-tag-working')).toBeTruthy();
-  expect(view.getByTestId('assistant-sessions-badge').props.children).toBe(2);
+  expect(view.queryByLabelText(/^Sessions,/)).toBeNull();
   expect(view.getByTestId('assistant-questions-badge').props.children).toBe(4);
   expect(view.UNSAFE_getByType(MachineSigil).props).toMatchObject({ kind: 'djinni', color: assistantAccent(props.identity) });
-  fireEvent.press(view.getByLabelText('Sessions, 2 need you'));
   fireEvent.press(view.getByLabelText('Lews status, 3 open lanes'));
   fireEvent.press(view.getByLabelText('Questions, 4 pending'));
-  expect(props.onDrawer).toHaveBeenCalledTimes(1);
   expect(props.onStatus).toHaveBeenCalledTimes(1);
   expect(props.onQuestions).toHaveBeenCalledTimes(1);
 });
 
-test('zero hides each badge without hiding the controls', () => {
-  const view = render(<AssistantHeader {...props} others={0} pending={0} lanes={0} working={false} />);
-  expect(view.queryByTestId('assistant-sessions-badge')).toBeNull();
+test('zero hides the Questions badge without hiding the control', () => {
+  const view = render(<AssistantHeader {...props} pending={0} lanes={0} working={false} />);
   expect(view.queryByTestId('assistant-questions-badge')).toBeNull();
-  expect(view.getByLabelText('Sessions, 0 need you')).toBeTruthy();
   expect(view.getByLabelText('Questions, 0 pending')).toBeTruthy();
   expect(view.getByTestId('status-tag-idle')).toBeTruthy();
 });
@@ -44,7 +40,7 @@ test('header and badges retain approved geometry, safe top, and typography', () 
   expect(StyleSheet.flatten(view.getByTestId('assistant-header').props.style)).toMatchObject({
     paddingHorizontal: 12, paddingBottom: 12, borderBottomColor: '#3dff6633',
   });
-  expect(StyleSheet.flatten(view.getByLabelText('Sessions, 2 need you').props.style)).toMatchObject({
+  expect(StyleSheet.flatten(view.getByLabelText('Questions, 4 pending').props.style)).toMatchObject({
     width: 40, height: 40, borderRadius: 4, borderWidth: 1, backgroundColor: 'rgba(8,11,10,0.7)',
   });
   expect(StyleSheet.flatten(view.getByTestId('assistant-questions-badge').props.style)).toMatchObject({

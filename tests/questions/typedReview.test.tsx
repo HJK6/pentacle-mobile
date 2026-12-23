@@ -43,6 +43,7 @@ const name = () => { const out: string[] = []; const walk = (n: any) => { if (ty
 const answered = () => harness.actions.answerPrompt.mock.calls.map(([args]) => args);
 const SCREENS = ['LEADS', 'OVERVIEW', 'REQUIREMENTS'];
 // The card's screens in its order: a current review opens as this set.
+const REVISION = fixtureCard('review').card.design.revision_id;
 const SET = fixtureCard('review').card.design.screens.map((screen: any) => screen.view_id).join(',');
 
 beforeEach(() => { resetHarness(); resetReviewIndexForTests(); });
@@ -91,7 +92,7 @@ describe('Design hand-off', () => {
     expect(harness.router.push).toHaveBeenCalledTimes(1);
     expect(harness.router.push.mock.calls[0][0]).toEqual({
       pathname: '/pentacle/dashboard/[dashboardId]',
-      params: { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewId: 'requirements', viewIds: SET, reviewKey: 'review:0' },
+      params: { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewId: 'requirements', viewIds: SET, reviewKey: 'review:0', revisionId: REVISION },
     });
     // Back remounts the card: it returns on the tapped screen.
     view.unmount();
@@ -105,13 +106,11 @@ describe('Design hand-off', () => {
     expect(harness.actions.listNotifications).toHaveBeenCalledTimes(2);
     expect(harness.actions.listNotifications).toHaveBeenCalledWith({ notificationIds: ['review'] });
   });
-  it('says so and links to the board without a view when a newer version was published', async () => {
+  it('opens the pictured historical screen when a newer version was published', async () => {
     deckWith(reviewCard(false));
     expect(joined()).toContain('A newer version has been published. These pictures are revision 3.');
-    expect(screen.getByTestId('questions-review-open')).toHaveTextContent('OPEN THE NEWER VERSION');
     await press('questions-review-picture');
-    // A stale card opens the board as before, without a set.
-    expect(harness.router.push.mock.calls[0][0].params).toEqual({ dashboardId: 'design', projectId: 'altum', designId: 'govcon' });
+    expect(harness.router.push.mock.calls[0][0].params).toEqual({ dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewId: 'south-park-leads', viewIds: SET, reviewKey: 'review:0', revisionId: REVISION });
   });
   it('treats true and null as current', async () => {
     for (const current of [true, null]) {
@@ -131,7 +130,7 @@ describe('Design hand-off', () => {
     fireEvent.press(screen.getByTestId('questions-review-thumb-1'));
     await press('questions-review-picture');
     expect(joined()).toContain('A newer version has been published. These pictures are revision 3.');
-    expect(harness.router.push.mock.calls[0][0].params).toEqual({ dashboardId: 'design', projectId: 'altum', designId: 'govcon' });
+    expect(harness.router.push.mock.calls[0][0].params).toEqual({ dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewId: 'overview', viewIds: SET, reviewKey: 'review:0', revisionId: REVISION });
     // Its own pictures stay, and the card is still on the tapped screen.
     expect(name()).toContain('OVERVIEW');
     expect(screen.getByTestId('questions-review-screen')).toBeTruthy();
@@ -140,7 +139,7 @@ describe('Design hand-off', () => {
     deckWith(reviewCard(false));
     harness.actions.listNotifications.mockRejectedValue(new Error('offline'));
     await press('questions-review-picture');
-    expect(harness.router.push.mock.calls[0][0].params.viewId).toBeUndefined();
+    expect(harness.router.push.mock.calls[0][0].params).toMatchObject({ viewId: 'south-park-leads', revisionId: REVISION });
     expect(joined()).toContain('A newer version');
   });
 });

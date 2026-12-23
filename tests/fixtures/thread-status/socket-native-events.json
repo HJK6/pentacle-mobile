@@ -1,0 +1,137 @@
+{
+  "localhost:v2-d836f710": [
+    {
+      "attachment_count": 0,
+      "host": "localhost",
+      "kind": "USER",
+      "optimistic_id": "first-real-input",
+      "provider": "claude",
+      "raw": {
+        "host": "localhost",
+        "is_sidechain": false,
+        "jsonl_event_index": 0,
+        "jsonl_record_uuid": "native-user-1",
+        "legacy_input_events": [
+          {
+            "host": "localhost",
+            "kind": "USER",
+            "provider": "claude",
+            "raw": {
+              "host": "localhost",
+              "is_sidechain": false,
+              "jsonl_event_index": 0,
+              "jsonl_record_uuid": "native-user-1",
+              "provider": "claude",
+              "session_name": "v2-d836f710",
+              "source": "structured",
+              "source_session_identity": "native-v2-d836f710",
+              "transport": "claude-jsonl",
+              "uuid": "native-user-1"
+            },
+            "session_id": "native-v2-d836f710",
+            "session_name": "v2-d836f710",
+            "stream_id": "localhost:v2-d836f710",
+            "text": "First user input",
+            "timestamp": "2026-12-23T02:22:39.635922Z"
+          }
+        ],
+        "native_block_ordinals": [
+          0
+        ],
+        "native_block_spans": [
+          [
+            0,
+            0,
+            16
+          ]
+        ],
+        "native_input_version": 1,
+        "provider": "claude",
+        "session_name": "v2-d836f710",
+        "source": "structured",
+        "source_record": {
+          "message": {
+            "content": [
+              {
+                "text": "First user input",
+                "type": "text"
+              }
+            ],
+            "role": "user"
+          },
+          "sessionId": "native-v2-d836f710",
+          "timestamp": "2026-12-23T02:22:39.635922Z",
+          "type": "user",
+          "uuid": "native-user-1"
+        },
+        "source_session_identity": "native-v2-d836f710",
+        "transport": "claude-jsonl",
+        "uuid": "native-user-1",
+        "input_provenance": {
+          "kind": "operator",
+          "verified": true,
+          "sender": "",
+          "generation": null
+        }
+      },
+      "receipt_delivery": "accepted",
+      "receipt_id": "receipt-36f27b9a-d7a5-4971-b24e-8858b594cc5b",
+      "receipt_state": "accepted",
+      "request_id": "first-real-input",
+      "session_id": "native-v2-d836f710",
+      "session_name": "v2-d836f710",
+      "stream_id": "localhost:v2-d836f710",
+      "text": "First user input",
+      "timestamp": "2026-12-23T02:22:39.635922Z",
+      "daemon_seq": 1
+    },
+    {
+      "host": "localhost",
+      "kind": "ASSIST_TEXT",
+      "provider": "claude",
+      "raw": {
+        "host": "localhost",
+        "is_sidechain": false,
+        "jsonl_event_index": 0,
+        "jsonl_record_uuid": "first-final",
+        "provider": "claude",
+        "session_name": "v2-d836f710",
+        "source": "structured",
+        "source_session_identity": "native-v2-d836f710",
+        "stop_reason": "end_turn",
+        "transport": "claude-jsonl",
+        "uuid": "first-final"
+      },
+      "session_id": "native-v2-d836f710",
+      "session_name": "v2-d836f710",
+      "stream_id": "localhost:v2-d836f710",
+      "text": "First response",
+      "timestamp": "2026-12-23T02:22:39.637703Z",
+      "daemon_seq": 2
+    },
+    {
+      "host": "localhost",
+      "kind": "ASSIST_TEXT",
+      "provider": "claude",
+      "raw": {
+        "host": "localhost",
+        "is_sidechain": false,
+        "jsonl_event_index": 0,
+        "jsonl_record_uuid": "next-final",
+        "provider": "claude",
+        "session_name": "v2-d836f710",
+        "source": "structured",
+        "source_session_identity": "native-v2-d836f710",
+        "stop_reason": "end_turn",
+        "transport": "claude-jsonl",
+        "uuid": "next-final"
+      },
+      "session_id": "native-v2-d836f710",
+      "session_name": "v2-d836f710",
+      "stream_id": "localhost:v2-d836f710",
+      "text": "Further reply",
+      "timestamp": "2026-12-23T02:22:39.642170Z",
+      "daemon_seq": 3
+    }
+  ]
+}

@@ -1,0 +1,129 @@
+import { compareTimelineKeys, timelineEntryKey, type ThreadTimelineEntry } from './threadLedger';
+
+export type ReviewLink = { questionId: string; revisionId: string; projectId: string; happenedAt: string; title?: string };
+export type CatalogRevision = { projectId: string; revisionId: string; title?: string };
+export type RetainedReview = { title: string; screens: { id: string; title: string; uri: string; aspect: number }[] };
+export type OpenThreadQuestion = { questionId: string; notificationId: string; title: string };
+
+const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+const identity = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+const designId = (value: unknown): value is string => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,79}$/.test(value);
+const revisionId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+
+export function waitingQuestionIds(value: unknown): string[] {
+  return Array.isArray(value) ? [...new Set(value.filter(identity))] : [];
+}
+
+export function decodeOpenThreadQuestions(value: unknown, requestId: string, waiting: readonly string[]): OpenThreadQuestion[] | null {
+  if (!object(value) || value.type !== 'prompt.list.ok' || value.ok !== true || value.request_id !== requestId || !Array.isArray(value.questions)) return null;
+  const matches: OpenThreadQuestion[] = [];
+  for (const id of waiting) {
+    const rows = value.questions.filter(row => object(row) && row.question_id === id);
+    if (rows.length !== 1) continue;
+    const row = rows[0];
+    if (row.state !== 'open' || !identity(row.notification_id) || !object(row.envelope) || row.envelope.question_id !== id
+      || !identity(row.envelope.title)) continue;
+    matches.push({ questionId: id, notificationId: row.notification_id, title: row.envelope.title });
+  }
+  return matches;
+}
+
+export function catalogRevisions(value: unknown): CatalogRevision[] {
+  if (!object(value) || value.schema !== 'design-catalog.v1' || !Array.isArray(value.projects)) return [];
+  const result: CatalogRevision[] = [];
+  for (const project of value.projects) {
+    if (!object(project) || !designId(project.id) || project.sync !== 'verified' || !Array.isArray(project.revisions)
+      || value.projects.filter(other => object(other) && other.id === project.id).length !== 1) continue;
+    for (const revision of project.revisions) {
+      if (object(revision) && revisionId(revision.revision_id) && revision.complete === true
+        && project.revisions.filter(other => object(other) && other.revision_id === revision.revision_id).length === 1) {
+        result.push({ projectId: project.id, revisionId: revision.revision_id, ...(identity(project.title) ? { title: project.title } : {}) });
+      }
+    }
+  }
+  return result;
+}
+
+export function approvedReviews(entries: readonly ThreadTimelineEntry[], catalog: readonly CatalogRevision[]): ReviewLink[] {
+  const reviews = entries.filter(row => !row.source_missing && row.subject_kind === 'question' && row.entry_kind === 'question' && row.subject_stream === ''
+    && object(row.milestone) && row.milestone.kind === 'design_review' && row.milestone.question_id === row.subject_id && row.pointer.question_id === row.subject_id && revisionId(row.milestone.revision_id));
+  return entries.filter(row => !row.source_missing && row.subject_kind === 'answer' && row.entry_kind === 'answer' && row.subject_stream === '')
+    .sort((a, b) => compareTimelineKeys(timelineEntryKey(a), timelineEntryKey(b))).flatMap(row => {
+      const result = row.milestone;
+      if (!object(result) || result.kind !== 'design_result' || result.outcome !== 'approved'
+        || result.question_id !== row.subject_id || row.pointer.question_id !== row.subject_id || !revisionId(result.revision_id)) return [];
+      const pairs = reviews.filter(review => review.subject_id === result.question_id &&
+        object(review.milestone) && review.milestone.revision_id === result.revision_id);
+      const projects = catalog.filter(project => project.revisionId === result.revision_id);
+      if (pairs.length !== 1 || projects.length !== 1) return [];
+      const title = projects[0].title ?? pairs[0].opening_words;
+      return [{ questionId: row.subject_id, revisionId: result.revision_id, projectId: projects[0].projectId, happenedAt: row.happened_at,
+        ...(title ? { title } : {}) }];
+    });
+}
+
+export function decodeReviewCard(value: unknown, requestId: string, threadId: string, link: ReviewLink) {
+  if (!object(value) || value.type !== 'prompt.status.ok' || value.request_id !== requestId || value.ok !== true || !object(value.question)) return null;
+  const question = value.question;
+  if (question.question_id !== link.questionId || question.current_thread_id !== threadId || !object(question.envelope)
+    || question.envelope.question_id !== link.questionId || !object(question.envelope.card) || question.envelope.card.kind !== 'review'
+    || question.envelope.card.subkind === 'report' || !object(question.envelope.card.design)) return null;
+  const card = question.envelope.card.design;
+  if (card.project_id !== link.projectId || card.revision_id !== link.revisionId || !designId(card.design_id) || !Array.isArray(card.screens)
+    || !card.screens.length || card.screens.length > 12 || !card.screens.every(screen => object(screen) && designId(screen.view_id))
+    || new Set(card.screens.map(screen => screen.view_id)).size !== card.screens.length) return null;
+  return { designId: card.design_id, viewIds: card.screens.map(screen => screen.view_id as string) };
+}
+
+export function retainedReview(value: unknown, origin: string, link: ReviewLink, card: { designId: string; viewIds: string[] }): RetainedReview | null {
+  if (!designId(link.projectId) || !revisionId(link.revisionId) || !designId(card.designId)
+    || !card.viewIds.length || card.viewIds.length > 12 || !card.viewIds.every(designId) || new Set(card.viewIds).size !== card.viewIds.length
+    || !object(value) || value.project_id !== link.projectId || value.revision_id !== link.revisionId || value.complete !== true
+    || !Array.isArray(value.designs) || !Array.isArray(value.views)) return null;
+  const boards = value.designs.filter(board => object(board) && board.id === card.designId);
+  if (boards.length !== 1 || !Array.isArray(boards[0].nodes)) return null;
+  const board = boards[0];
+  const screens: RetainedReview['screens'] = [];
+  for (const id of card.viewIds) {
+    const nodes = board.nodes.filter((node: unknown) => object(node) && node.type === 'screen' && node.view === id);
+    const views = value.views.filter(view => object(view) && view.id === id);
+    if (nodes.length !== 1 || views.length !== 1) return null;
+    const view = views[0];
+    if (!object(view.viewport) || typeof view.viewport.width !== 'number' || typeof view.viewport.height !== 'number'
+      || !Number.isFinite(view.viewport.width) || !Number.isFinite(view.viewport.height) || view.viewport.width <= 0 || view.viewport.height <= 0
+      || !Array.isArray(view.screenshots) || !view.screenshots.some((shot: unknown) => object(shot) && typeof shot.path === 'string'
+        && shot.path.endsWith('.png') && revisionId(shot.sha256))) return null;
+    screens.push({ id, title: identity(view.title) ? view.title : id,
+      uri: `${origin}/design-media/${link.projectId}/${link.revisionId}/design-preview/${card.designId}/${id}`,
+      aspect: view.viewport.width / view.viewport.height });
+  }
+  return { title: identity(board.title) ? board.title : card.designId, screens };
+}
+
+export type MilestoneEvent = { id: string; happenedAt: string; label: string; text: string; reviewQuestionId?: string };
+const registryLabels: Record<string, string> = {
+  opened: 'Thread opened', renamed: 'Title changed', parked: 'Thread parked', deferred: 'Thread deferred',
+  reopened: 'Thread reopened', finished: 'Thread finished', retired: 'Thread retired', filed: 'Filing changed',
+  merged: 'Thread merged', merge_undo_open: 'Thread reopened', merge_undo_finished: 'Thread finished',
+  lead_set: 'Lead changed', lead_cleared: 'Lead removed',
+};
+
+export function milestoneEvents(entries: readonly ThreadTimelineEntry[], threadId: string | undefined): MilestoneEvent[] {
+  const events: MilestoneEvent[] = [];
+  for (const row of entries) {
+    if (row.source_missing) continue;
+    const id = JSON.stringify(timelineEntryKey(row));
+    const milestone = object(row.milestone) ? row.milestone : null;
+    let label: string | undefined;
+    let reviewQuestionId: string | undefined;
+    if (row.subject_kind === 'thread_event' && row.entry_kind === 'thread_event' && row.pointer.thread_id === threadId) label = registryLabels[row.detail];
+    else if (row.subject_kind === 'question' && row.entry_kind === 'question' && row.subject_stream === '') label = milestone?.kind === 'design_review' ? 'Design review' : 'Question';
+    else if (row.subject_kind === 'answer' && row.entry_kind === 'answer' && row.subject_stream === '') {
+      label = milestone?.kind === 'design_result' && milestone.outcome === 'approved' ? 'Design approved'
+        : milestone?.kind === 'design_result' ? 'Design response' : 'Answer';
+      if (milestone?.kind === 'design_result' && milestone.outcome === 'approved' && milestone.question_id === row.subject_id) reviewQuestionId = row.subject_id;
+    }
+    if (label) events.push({ id, happenedAt: row.happened_at, label, text: row.full_text === true && typeof row.text === 'string' ? row.text : row.opening_words, reviewQuestionId });
+  }
+  return events;
+}

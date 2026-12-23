@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "kind": "review",
+  "design": {
+    "project_id": "fixture",
+    "design_id": "review",
+    "revision_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "label": "Concept",
+    "screens": [
+      {
+        "view_id": "overview",
+        "title": "Overview",
+        "blob": {
+          "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "mime": "image/png",
+          "bytes": 4
+        },
+        "w": 10,
+        "h": 10
+      }
+    ]
+  }
+}

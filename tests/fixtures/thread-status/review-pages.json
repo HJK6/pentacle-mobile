@@ -1,0 +1,193 @@
+{
+  "default": [
+    {
+      "entries": [
+        {
+          "subject_kind": "thread_event",
+          "subject_stream": "",
+          "subject_id": "1",
+          "entry_kind": "thread_event",
+          "happened_at": "2026-12-23T02:08:34.743633Z",
+          "author": "operator:fixture",
+          "opening_words": "Review",
+          "detail": "opened",
+          "source_missing": false,
+          "written_at": "2026-12-23T02:08:34.743694Z",
+          "pointer": {
+            "actor_generation": null,
+            "sequence": 1,
+            "thread_id": "thr-0aad382c02ed405394e76802aec196f2"
+          }
+        }
+      ],
+      "next_key": [
+        "2026-12-23T02:08:34.743633Z",
+        "1",
+        "thread_event",
+        ""
+      ],
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none\n2026-12-23T02:08:34.743633Z thread_event opened operator:fixture thread_event:1 Review\nnext: --after-key '[\"2026-12-23T02:08:34.743633Z\", \"1\", \"thread_event\", \"\"]'"
+    },
+    {
+      "entries": [
+        {
+          "subject_kind": "answer",
+          "subject_stream": "",
+          "subject_id": "q-review",
+          "entry_kind": "answer",
+          "happened_at": "2026-12-01T00:00:00.000000Z",
+          "author": "operator",
+          "opening_words": "True",
+          "detail": "",
+          "source_missing": false,
+          "written_at": "2026-12-23T02:08:34.752566Z",
+          "pointer": {
+            "asker": "localhost:seat-s",
+            "asker_generation": "4f23e9f2f1cb4516a5d3065a2b6823a3",
+            "notification_id": "bd418f28-940e-4375-b06b-765576b3743e",
+            "question_id": "q-review"
+          }
+        }
+      ],
+      "next_key": [
+        "2026-12-01T00:00:00.000000Z",
+        "q-review",
+        "answer",
+        ""
+      ],
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none\n2026-12-01T00:00:00.000000Z answer operator answer:q-review True\nnext: --after-key '[\"2026-12-01T00:00:00.000000Z\", \"q-review\", \"answer\", \"\"]'"
+    },
+    {
+      "entries": [
+        {
+          "subject_kind": "question",
+          "subject_stream": "",
+          "subject_id": "q-review",
+          "entry_kind": "question",
+          "happened_at": "2026-12-01T00:00:00.000000Z",
+          "author": "localhost:seat-s",
+          "opening_words": "Review concept",
+          "detail": "",
+          "source_missing": false,
+          "written_at": "2026-12-23T02:08:34.751756Z",
+          "pointer": {
+            "question_id": "q-review"
+          }
+        }
+      ],
+      "next_key": [
+        "2026-12-01T00:00:00.000000Z",
+        "q-review",
+        "question",
+        ""
+      ],
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none\n2026-12-01T00:00:00.000000Z question localhost:seat-s question:q-review Review concept\nnext: --after-key '[\"2026-12-01T00:00:00.000000Z\", \"q-review\", \"question\", \"\"]'"
+    },
+    {
+      "entries": [],
+      "next_key": null,
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none"
+    }
+  ],
+  "opted_in": [
+    {
+      "entries": [
+        {
+          "subject_kind": "thread_event",
+          "subject_stream": "",
+          "subject_id": "1",
+          "entry_kind": "thread_event",
+          "happened_at": "2026-12-23T02:08:34.743633Z",
+          "author": "operator:fixture",
+          "opening_words": "Review",
+          "detail": "opened",
+          "source_missing": false,
+          "written_at": "2026-12-23T02:08:34.743694Z",
+          "pointer": {
+            "actor_generation": null,
+            "sequence": 1,
+            "thread_id": "thr-0aad382c02ed405394e76802aec196f2"
+          }
+        }
+      ],
+      "next_key": [
+        "2026-12-23T02:08:34.743633Z",
+        "1",
+        "thread_event",
+        ""
+      ],
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none\n2026-12-23T02:08:34.743633Z thread_event opened operator:fixture thread_event:1 Review\nnext: --after-key '[\"2026-12-23T02:08:34.743633Z\", \"1\", \"thread_event\", \"\"]'"
+    },
+    {
+      "entries": [
+        {
+          "subject_kind": "answer",
+          "subject_stream": "",
+          "subject_id": "q-review",
+          "entry_kind": "answer",
+          "happened_at": "2026-12-01T00:00:00.000000Z",
+          "author": "operator",
+          "opening_words": "True",
+          "detail": "",
+          "source_missing": false,
+          "written_at": "2026-12-23T02:08:34.752566Z",
+          "pointer": {
+            "asker": "localhost:seat-s",
+            "asker_generation": "4f23e9f2f1cb4516a5d3065a2b6823a3",
+            "notification_id": "bd418f28-940e-4375-b06b-765576b3743e",
+            "question_id": "q-review"
+          },
+          "milestone": {
+            "question_id": "q-review",
+            "revision_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "kind": "design_result",
+            "outcome": "approved"
+          }
+        }
+      ],
+      "next_key": [
+        "2026-12-01T00:00:00.000000Z",
+        "q-review",
+        "answer",
+        ""
+      ],
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none\n2026-12-01T00:00:00.000000Z answer operator answer:q-review True\nnext: --after-key '[\"2026-12-01T00:00:00.000000Z\", \"q-review\", \"answer\", \"\"]'"
+    },
+    {
+      "entries": [
+        {
+          "subject_kind": "question",
+          "subject_stream": "",
+          "subject_id": "q-review",
+          "entry_kind": "question",
+          "happened_at": "2026-12-01T00:00:00.000000Z",
+          "author": "localhost:seat-s",
+          "opening_words": "Review concept",
+          "detail": "",
+          "source_missing": false,
+          "written_at": "2026-12-23T02:08:34.751756Z",
+          "pointer": {
+            "question_id": "q-review"
+          },
+          "milestone": {
+            "question_id": "q-review",
+            "revision_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "kind": "design_review"
+          }
+        }
+      ],
+      "next_key": [
+        "2026-12-01T00:00:00.000000Z",
+        "q-review",
+        "question",
+        ""
+      ],
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none\n2026-12-01T00:00:00.000000Z question localhost:seat-s question:q-review Review concept\nnext: --after-key '[\"2026-12-01T00:00:00.000000Z\", \"q-review\", \"question\", \"\"]'"
+    },
+    {
+      "entries": [],
+      "next_key": null,
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none"
+    }
+  ]
+}

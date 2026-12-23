@@ -15,10 +15,15 @@ import { ChatSurface, ChatMessageRow, WorkingIndicatorRow, useChatScroll, transc
 import { useTranscriptExtendedSelection } from '../../hooks/useTranscriptExtendedSelection';
 import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline, type ThreadTimelineEntry } from '../../services/threadLedger';
 import type { ThreadMessageView } from './ThreadBrowser';
+import { useThreadSourceNavigation, sourceIdentity, type ThreadSourceNavigation } from './threadSourceNavigation';
 import { orderTranscriptRows } from '../../services/transcriptOrdering';
 import { threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
+import { useVoiceDelivery, voiceTakeRow, voiceTakeRowId, type VoiceTake } from '../../services/voiceDelivery';
+import { voiceRecorder } from '../../services/voiceRecordingEngine';
+import { isThreadVoiceRequestId, threadInputRowId, threadVoiceRequestId } from '../../services/threadSendProtocol';
 
-const inputKey = (requestId: string) => `thread-input-${requestId}`;
+const inputKey = threadInputRowId;
+const NO_THREAD_TAKES: readonly VoiceTake[] = [];
 
 type ThreadRow = PentacleTranscriptItem & {
   threadSourcePointer?: Readonly<Record<string, unknown>>;
@@ -51,14 +56,18 @@ function conversationActivity(entry: ThreadTimelineEntry, seenLeadEvents: Set<st
 }
 
 /** Adapt thread records to the same chat UI without opening a session transport. */
-export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery, readOnly,
+export function ThreadTranscript({ threadId, messages, pages, coveredConfirmed, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery, readOnly, sourceDetail, sourceNavigation, conversationVisible = true,
   draft, onDraftChange, onSend, mediaDraft, canSend }: {
+  threadId?: string;
+  conversationVisible?: boolean;
   draft: string;
   onDraftChange?: (text: string) => void;
   onSend?: (text: string, onConsumed?: () => void, media?: ThreadMedia) => void;
   mediaDraft?: ThreadMediaDraft;
   canSend: boolean;
   readOnly?: boolean;
+  sourceDetail?: boolean;
+  sourceNavigation?: ThreadSourceNavigation;
   messages: readonly ThreadMessageView[];
   intents?: readonly ThreadTurn[];
   recovery?: React.ReactNode;
@@ -69,6 +78,12 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
   chrome: HostChrome;
 }) {
   const router = useRouter();
+  const voice = useVoiceDelivery();
+  const retainedTakes = useMemo(() => {
+    if (readOnly || !threadId) return NO_THREAD_TAKES;
+    const takes = voice.takes.filter(take => take.threadId === threadId && voiceRecorder.isOwnedByCurrentScope(take.recordingId));
+    return takes.length ? takes : NO_THREAD_TAKES;
+  }, [voice, threadId, readOnly]);
   const visible = useMemo<ThreadMessageView[]>(() => {
     const seenLeadEvents = new Set<string>();
     const timeline = pages ? mergeThreadTimelinePages(pages).flatMap<ThreadMessageView>((entry) => {
@@ -88,8 +103,9 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
         author: entry.author,
         timestamp: entry.happened_at,
         source: entry.pointer,
+        sourceKey: body.full && !body.sourceMissing ? sourceIdentity(entry) : undefined,
         requestId: entry.request_id,
-        ...(!readOnly && presentation === 'input' && body.full && !body.sourceMissing && visibleMedia(entry)),
+        ...((!readOnly || sourceDetail) && presentation === 'input' && body.full && !body.sourceMissing && visibleMedia(entry)),
         ...(dashboardLink && { dashboardLink, ...visibleMedia(entry) }),
       }];
     }) : messages;
@@ -102,6 +118,7 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
     // Older continuations only retire a local row by its exact saved identity.
     const pending = intents.filter((entry) => entry.kind === 'thread_intent')
       .filter((entry) => entry.transportStarted && !entry.refusalCode && !retired.has(entry.intent.requestId)
+        && (!isThreadVoiceRequestId(entry.intent.requestId) || !!entry.state)
         && (entry.intent.protocol === 'composite_v2' || !entry.state || entry.state === 'admitted' || entry.state === 'delivered')
         && !inputCounts.has(entry.intent.requestId)
         && !(threadTurnAccepted(entry) && coveredConfirmed?.has(entry.intent.requestId)));
@@ -117,7 +134,7 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
     // The durable echo replaces the local bubble without changing its list key.
     return [...timeline.map(row => row.kind === 'input' && row.requestId && inputCounts.get(row.requestId) === 1
       ? { ...row, id: inputKey(row.requestId) } : row), ...local];
-  }, [messages, pages, coveredConfirmed, intents, readOnly]);
+  }, [messages, pages, coveredConfirmed, intents, readOnly, sourceDetail]);
   const working = readOnly ? [] : intents.filter(threadTurnWorking);
   const oldest = working[0];
   const scroll = useChatScroll();
@@ -145,6 +162,17 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
         displayRule: input ? 'bubble:user' : event ? 'activity:system' : 'bubble:assistant',
       };
     });
+    for (const take of retainedTakes) {
+      const requestId = threadVoiceRequestId(take.recordingId);
+      const row: ThreadRow = { ...voiceTakeRow(take), timestampLabel: '', threadRequestId: requestId };
+      const match = adapted.findIndex(item => item.id === voiceTakeRowId(take));
+      if (match >= 0) {
+        const matched = adapted[match];
+        // Preserve the saved source and the untimed confirmed placeholder while
+        // the common voice row owns presentation during audio cleanup.
+        adapted[match] = { ...row, timestamp: matched.timestamp, threadSourcePointer: matched.threadSourcePointer };
+      } else if (!coveredConfirmed?.has(requestId)) adapted.push(row);
+    }
     const ordered = orderTranscriptRows(adapted, undefined, true);
     let lastMinute: number | undefined;
     for (let index = ordered.length - 1; index >= 0; index--) {
@@ -156,7 +184,10 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
       }
     }
     return ordered;
-  }, [visible, timeZone]);
+  }, [visible, retainedTakes, coveredConfirmed, timeZone]);
+  const sourceRows = useMemo(() => new Map(visible.flatMap(row => row.sourceKey ? [[row.sourceKey, row.id] as const] : [])), [visible]);
+  const sourceAdapter = useThreadSourceNavigation(sourceNavigation, sourceRows, rows, scroll.transcriptRef, scroll.setAtBottom);
+  const viewability = useMemo(() => ({ viewAreaCoveragePercentThreshold: 20 }), []);
   const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(rows) : [], [rows]);
   const selection = useTranscriptExtendedSelection(selectionRows);
   const nextKey = pages?.at(-1)?.next_key ?? null;
@@ -171,12 +202,19 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
       transcriptData={rows}
       extendedSelection={selection}
       loadingEarlier={loadingEarlier}
+      onOffset={sourceAdapter.onOffset}
+      onViewableItemsChanged={sourceAdapter.onViewable}
+      viewabilityConfig={viewability}
+      onExactIndexFailure={sourceNavigation ? sourceAdapter.onIndexFailure : undefined}
       bottomContent={recovery ? <>{recovery}</> : null}
       renderTranscriptItem={({ item, index }) => (
         <ChatMessageRow
           item={item}
           chrome={chrome}
+          readOnly={readOnly}
           notice={rows[index].notice}
+          statusMarkers={sourceAdapter.markers.get(item.id)}
+          sourceHighlighted={sourceAdapter.highlighted === item.id}
           onPressAttachment={(_uri, position) => setGallery(createImageGallery(rows, item.id, position))}
           onOpenDesign={(target) => router.push(designDashboardHref(target))}
           selectionRowPosition={rows.length - 1 - index}
@@ -187,7 +225,8 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
         ? <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={() => onLoadEarlier(nextKey)} />
         : null}
       composer={readOnly ? null : {
-        host: chrome.title, mediaDraft,
+        host: chrome.title, mediaDraft, conversationVisible,
+        ...(threadId ? { threadVoiceDestination: { threadId, ...(typeof mediaDraft?.target === 'object' ? { closedDecision: mediaDraft.target } : {}) } } : {}),
         draft: { value: draft, onChange: (text) => onDraftChange?.(text) },
         disabled: !onDraftChange,
         submissionDisabled: !canSend || !onSend,

@@ -17,7 +17,8 @@ test.each(sharedFixtures.event_cases)('uses the shared embedded route for $name'
   const link = parseDashboardLinkEvent(fixture.event);
   expect(link).toEqual(fixture.link);
   if (!link) return;
-  const route = designDashboardHref(link.target);
+  const target = link.target && link.revision_id ? { ...link.target, revision_id: link.revision_id } : link.target;
+  const route = designDashboardHref(target);
   const source = createDesignEmbed(policy, route.params);
   expect(source).toEqual({ origin, uri: origin + fixture.paths?.embed });
   expect(isDesignEmbedNavigationAllowed(origin, { url: source!.uri })).toBe(true);
@@ -160,4 +161,20 @@ describe('a review set (U6)', () => {
   test('a chat link target carrying view_ids is still refused', () => {
     expect(parseDashboardLinkEvent({ raw: { dashboard_link: { dashboard: 'design', target: { project_id: 'p', design_id: 'd', view_ids: ['a'] } } } })).toBeNull();
   });
+});
+
+test('pins a review set and tapped screen to a verified-format revision', () => {
+  const revisionId = 'a'.repeat(64);
+  const params = designDashboardHref({ project_id: 'p', design_id: 'board', view_id: 'b',
+    view_ids: ['a', 'b'], revision_id: revisionId }, 'review:0').params;
+  const uri = `${origin}${home}/p/board/b?rev=${revisionId}&set=a,b`;
+  expect(params).toMatchObject({ revisionId, viewId: 'b', viewIds: 'a,b', reviewKey: 'review:0' });
+  expect(createDesignEmbed(policy, params)?.uri).toBe(uri);
+  expect(isDesignEmbedNavigationAllowed(origin, { url: uri })).toBe(true);
+  for (const url of [uri + '&rev=' + revisionId, uri + '&x=1', uri.replace('rev=', 'revision='),
+    uri.replace(revisionId, 'abc'), `${origin}${home}?rev=${revisionId}`,
+    `${origin}${home}/p/board/b?set=a,b&rev=${revisionId}`]) {
+    expect(isDesignEmbedNavigationAllowed(origin, { url })).toBe(false);
+  }
+  expect(createDesignEmbed(policy, { projectId: 'p', designId: 'board', revisionId: 'bad' })).toBeNull();
 });

@@ -6,6 +6,7 @@ import { SessionScreen } from '../../../app/pentacle/session/[streamId]';
 import { useActiveTheme } from '../../../constants/themes';
 import { isIdentityHost } from '../../config/local';
 import type { SpawnIntentKeeper } from '../../services/spawnIntent';
+import type { ThreadSourceNavigation } from './threadSourceNavigation';
 import type { ThreadLead } from '../../services/threadLedger';
 import { usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
 import { useNewSessionFlow } from '../useNewSessionFlow';
@@ -34,10 +35,10 @@ export function NewThreadButton({ intent, onCreated }: NewThreadAction) {
   </>;
 }
 
-export function ConnectedChat({ binding, header }: { binding: ThreadLead; header: React.ReactNode }) {
+export function ConnectedChat({ binding, header, threadCanvasColor, sourceNavigation, conversationVisible = true }: { binding: ThreadLead; header: React.ReactNode; threadCanvasColor?: string; sourceNavigation?: ThreadSourceNavigation; conversationVisible?: boolean }) {
   const { stream_id, generation } = binding;
   const ready = usePentacleStreamSelectorWhen(true, state => state.sessions.some(session =>
     session.stream_id === stream_id && session.session_generation === generation && !('status' in session && session.status === 'closed') && session.bootstrap_state === 'ready'));
   if (!ready) return <View style={{flex: 1}}>{header}<ActivityIndicator accessibilityLabel="Connecting to agent" /></View>;
-  return <SessionScreen streamId={stream_id} header={header} />;
+  return <SessionScreen streamId={stream_id} header={header} threadCanvasColor={threadCanvasColor} threadBinding={binding} sourceNavigation={sourceNavigation} conversationVisible={conversationVisible} />;
 }

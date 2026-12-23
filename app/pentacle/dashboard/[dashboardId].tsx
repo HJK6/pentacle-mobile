@@ -2,13 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { WebView } from 'react-native-webview';
+import { WebView, type WebViewProps } from 'react-native-webview';
 import { Tokens } from '@/constants/Colors';
 import { themedStyles } from '@/constants/themes';
-import { createDesignEmbed, isDesignEmbedNavigationAllowed, type DesignWebViewRequest } from '../../../src/features/dashboards/designEmbed';
+import { createDesignEmbed, isDesignEmbedNavigationAllowed, isPinnedReviewAddress, readPinnedReviewRevision, type DesignWebViewRequest, type PinnedReviewTarget } from '../../../src/features/dashboards/designEmbed';
 import { createSnowReportResolver, isSnowNavigationAllowed, snowReportUrl, SNOW_REPORT_ID, type SnowWebViewRequest } from '../../../src/features/dashboards/snowReport';
 import { getHostedDashboardPolicy } from '../../../src/services/pentacleStream';
-import { markDesignOpened } from '../../../src/features/dashboards/designGlance';
+import { BOARD_DATE_TIMEOUT_MS, markDesignOpened } from '../../../src/features/dashboards/designGlance';
 import DesignAnswerBar from '../../../src/features/dashboards/DesignAnswerBar';
 
 type RouteParams = {
@@ -16,6 +16,7 @@ type RouteParams = {
   projectId?: string | string[];
   designId?: string | string[];
   viewId?: string | string[];
+  revisionId?: string | string[];
   viewIds?: string | string[];
   // The deck key of the design review these screens are; read only together with a set.
   reviewKey?: string | string[];
@@ -24,7 +25,7 @@ type RouteParams = {
 export default function DashboardScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { dashboardId, projectId, designId, viewId, viewIds, reviewKey } = useLocalSearchParams<RouteParams>();
+  const { dashboardId, projectId, designId, viewId, viewIds, revisionId, reviewKey } = useLocalSearchParams<RouteParams>();
   const goBack = () => router.canGoBack() ? router.back() : router.replace('/dashboards');
   // Back tapped is a departure for an answer under way in the bar: it then never navigates itself.
   const answerBack = useRef<(() => void) | null>(null);
@@ -34,7 +35,8 @@ export default function DashboardScreen() {
   // The bar shows only when the key's open review is the board and set on screen (DesignAnswerBar checks it).
   const answer = showDesign && typeof projectId === 'string' && typeof designId === 'string' && typeof viewIds === 'string' && viewIds
     && typeof reviewKey === 'string' && (viewId === undefined || typeof viewId === 'string')
-    ? { key: reviewKey, target: { projectId, designId, viewIds, viewId } } : undefined;
+    && (revisionId === undefined || typeof revisionId === 'string' && /^[0-9a-f]{64}$/.test(revisionId))
+    ? { key: reviewKey, target: { projectId, designId, viewIds, viewId, revisionId } } : undefined;
   return (
     <View style={[styles.screen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
       <View style={styles.header}>
@@ -54,16 +56,16 @@ export default function DashboardScreen() {
         // With a review's key the answer bar sits under the web view, which ends above it, and rises with the keyboard.
         <KeyboardAvoidingView style={styles.fill} behavior="padding" enabled={!!answer}>
           <DesignEmbed
-            key={JSON.stringify([projectId, designId, viewId, viewIds])}
+            key={JSON.stringify([projectId, designId, viewId, viewIds, revisionId, reviewKey])}
             projectId={projectId}
             designId={designId}
             viewId={viewId}
             viewIds={viewIds}
+            revisionId={revisionId}
+            answer={answer}
+            goBack={goBack}
+            answerBack={answerBack}
           />
-          {answer ? (
-            <DesignAnswerBar key={JSON.stringify([answer.key, projectId, designId, viewIds, viewId])}
-              reviewKey={answer.key} target={answer.target} goBack={goBack} backTapped={answerBack} />
-          ) : null}
         </KeyboardAvoidingView>
       ) : showSnow ? (
         <SnowReportEmbed />
@@ -74,40 +76,96 @@ export default function DashboardScreen() {
   );
 }
 
-function DesignEmbed(target: Omit<RouteParams, 'dashboardId'>) {
+type DesignSource = NonNullable<ReturnType<typeof createDesignEmbed>>;
+
+function DesignEmbed({ answer, goBack, answerBack, ...target }: Omit<RouteParams, 'dashboardId'> & {
+  answer?: { key: string; target: PinnedReviewTarget };
+  goBack: () => void;
+  answerBack: React.MutableRefObject<(() => void) | null>;
+}) {
   const resolve = () => createDesignEmbed(getHostedDashboardPolicy(), target);
   const [source, setSource] = useState(resolve);
-  // Every open of Design (its card, a chat preview, a review card) moves the Dashboards tab's "changed" mark.
+  const [manifest, setManifest] = useState<{ source: DesignSource; state: 'verified' | 'missing' | 'failed' } | null>(null);
+  const [page, setPage] = useState<{ source: DesignSource; url: string; loaded: boolean } | null>(null);
+  // Every open of Design moves the Dashboards tab's changed mark.
   useEffect(() => { void markDesignOpened(); }, []);
+  const review = answer?.target;
+  useEffect(() => {
+    if (!source || !review?.revisionId) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort();
+      setManifest({ source, state: 'failed' });
+    }, BOARD_DATE_TIMEOUT_MS);
+    void readPinnedReviewRevision(source.origin, review, controller.signal).then(state => {
+      clearTimeout(timer);
+      if (!controller.signal.aborted) setManifest({ source, state });
+    });
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [source, review?.projectId, review?.designId, review?.revisionId, review?.viewIds, review?.viewId]);
+
+  const manifestState = manifest?.source === source ? manifest?.state : undefined;
+  const currentPage = page?.source === source ? page : null;
+  const reason = !answer ? undefined : !source ? 'Design did not load. Review actions unavailable.'
+    : !review?.revisionId ? 'The review has no recorded revision.'
+    : currentPage && !isPinnedReviewAddress(source.origin, currentPage.url, review) ? 'The saved review revision and screens are no longer on screen.'
+    : manifestState === 'missing' ? 'The saved review revision or screens are unavailable.'
+    : manifestState === 'failed' ? 'Could not verify the saved review revision.'
+    : !manifestState ? 'Checking the saved review revision…'
+    : !currentPage?.loaded ? 'Waiting for the saved review to load…'
+    : undefined;
+
+  const answerBar = answer ? reason ? (
+    <Text style={styles.reviewUnavailable} accessibilityLiveRegion="polite" testID="design-review-unavailable">{reason}</Text>
+  ) : (
+    <DesignAnswerBar reviewKey={answer.key} target={answer.target} goBack={goBack} backTapped={answerBack} />
+  ) : null;
 
   if (!source) {
-    return (
+    return <>
       <View style={styles.status}>
         <Text accessibilityLiveRegion="polite" style={styles.message}>Design did not load</Text>
         <Pressable accessibilityRole="button" onPress={() => setSource(resolve())} style={styles.retry}>
           <Text style={styles.retryLabel}>Try again</Text>
         </Pressable>
       </View>
-    );
+      {answerBar}
+    </>;
   }
 
   const { origin, uri } = source;
   const fail = () => setSource(current => current === source ? null : current);
-  return (
+  const updatePage = (url: string, loaded?: boolean) => {
+    if (!isDesignEmbedNavigationAllowed(origin, { url })) { fail(); return; }
+    setPage(current => ({
+      source, url,
+      loaded: loaded ?? (current?.source === source && current.url === url && current.loaded),
+    }));
+  };
+  const pageEvents: Pick<WebViewProps, 'onLoadStart' | 'onLoad' | 'onNavigationStateChange'> = answer ? {
+    onLoadStart: ({ nativeEvent }) => updatePage(nativeEvent.url, false),
+    onLoad: ({ nativeEvent }) => updatePage(nativeEvent.url, nativeEvent.loading !== true),
+    // iOS reports both document and History API completion through onLoad,
+    // followed by navigationStateChange. The latter can invalidate a load but cannot certify one.
+    onNavigationStateChange: navigation => updatePage(navigation.url, navigation.loading ? false : undefined),
+  } : {};
+  return <>
     <WebView
       testID="design-webview"
+      {...pageEvents}
       source={{ uri }}
       style={styles.webview}
-      // Route every URL to our exact guard. Whitelist misses in the wrapper invoke the system opener.
+      // Route every URL to our exact guard. Whitelist misses invoke the system opener.
       originWhitelist={['*']}
       onShouldStartLoadWithRequest={(request: DesignWebViewRequest) => {
         const allowed = isDesignEmbedNavigationAllowed(origin, request);
-        if (!allowed && request.isTopFrame !== false && request.hasTargetFrame !== false) fail();
+        if (request.isTopFrame !== false && request.hasTargetFrame !== false) {
+          if (!allowed) fail();
+          else if (answer) updatePage(request.url, false);
+        }
         return allowed;
       }}
-      onOpenWindow={() => {
-        // Discard popup requests inside the app.
-      }}
+      onOpenWindow={() => { /* Discard popup requests inside the app. */ }}
       javaScriptCanOpenWindowsAutomatically={false}
       sharedCookiesEnabled={false}
       thirdPartyCookiesEnabled={false}
@@ -127,7 +185,8 @@ function DesignEmbed(target: Omit<RouteParams, 'dashboardId'>) {
       onError={fail}
       onContentProcessDidTerminate={fail}
     />
-  );
+    {answerBar}
+  </>;
 }
 
 type SnowState = { status: 'loading' } | { status: 'failed' } | { status: 'ready'; uri: string };
@@ -222,6 +281,7 @@ const styles = themedStyles(() => ({
   fill: { flex: 1 },
   webview: { flex: 1, backgroundColor: Tokens.palette.ink },
   status: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12, backgroundColor: Tokens.palette.ink },
+  reviewUnavailable: { color: Tokens.palette.muted, padding: 12, textAlign: 'center' },
   message: { color: Tokens.palette.text, fontSize: 16 },
   retry: { justifyContent: 'center', minHeight: 44, paddingHorizontal: 16 },
   retryLabel: { color: Tokens.palette.green, fontSize: 15, fontWeight: '600' },

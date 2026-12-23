@@ -8,6 +8,7 @@ import { voiceRecorder } from '../../services/voiceRecordingEngine';
 import { voiceDelivery } from '../../services/voiceDelivery';
 import { voiceTakeStore } from '../../services/voiceTakeStore';
 import { performChatOpenNavigation } from '../../services/chatOpenNavigation';
+import { openExistingThread } from '../../services/threadNavigation';
 import { useVoiceOverlayHost, useVoicePresentation, useVoicePresentationState } from '../../services/voicePresentation';
 import { VoiceControlButton } from './VoiceTakeControls';
 import GlobalVoiceBar from './GlobalVoiceBar';
@@ -30,7 +31,11 @@ function ActiveOverlay({ onReturn, hostName }: { onReturn?: () => void; hostName
   if (capture && !recording) hiddenIds.add(capture.recordingId);
   const heldCount = Math.max(delivery.heldCount, hiddenIds.size);
   const count = takes.length + (recording ? 1 : 0);
-  const open = (streamId: string) => { onReturn?.(); performChatOpenNavigation(streamId, router as unknown as Parameters<typeof performChatOpenNavigation>[1]); };
+  const open = (streamId: string, threadId?: string) => {
+    onReturn?.();
+    if (threadId) openExistingThread(threadId, router.push);
+    else performChatOpenNavigation(streamId, router as unknown as Parameters<typeof performChatOpenNavigation>[1]);
+  };
   const removeHeld = () => Alert.alert('Discard held recordings?', 'This deletes the local recordings held for another signed-in account or server.', [
     { text: 'Keep', style: 'cancel' }, { text: 'Discard', style: 'destructive', onPress: () => { void (async () => { if (capture && !recording) await voiceRecorder.discard(); await voiceDelivery.discardHeld(); })().catch(() => Alert.alert('Pentacle', 'Could not discard held recordings.')); } },
   ]);

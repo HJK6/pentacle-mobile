@@ -70,35 +70,40 @@ app credentials.
 
 ### A review opens as its screens
 
-Tapping the large picture on a current design review card opens Design with
-the card's screens as a set and the tapped screen current:
-`/next/embed/design/<project>/<board>/<screen>?set=<id>,<id>,…`, the ids in
-the card's order. `DesignTarget` carries the set as `view_ids` (1 to 12
-distinct ids in the Design id grammar); `buildDesignPath` checks it with its
-own rule and builds nothing for a set that breaks it, in which case the card
-opens the screen without a set. The reader of chat link targets still refuses
-any `view_ids`, so a link in a chat cannot carry a set. The route passes the
-set as `viewIds` (comma-joined) and remounts the web view when it changes; the
-navigation guard admits a query only when it is exactly `set=` and the address
-rebuilt from it equals the raw one. A stale card opens the board as before.
+Tapping the large picture on a design review card opens its recorded revision,
+with the card's screens as a set and the tapped screen current:
+`/next/embed/design/<project>/<board>/<screen>?rev=<revision>&set=<id>,<id>,…`,
+the ids in the card's order. The revision is a 64-character lowercase hex
+identifier. `DesignTarget` carries the revision as `revision_id` and the set as
+`view_ids` (1 to 12 distinct ids in the Design id grammar). If the set is
+invalid, the card opens the recorded screen without a set. Chat link targets
+carry the board and screen; the link's sibling `revision_id` pins the chat
+preview to the recorded revision. The native route passes `revisionId` and
+`viewIds` (comma-joined), remounts the web view when its target changes and
+admits only addresses rebuilt exactly by the shared builder. Older set-only
+links still open. A stale card opens its recorded screens. If that revision
+has disappeared, the viewer explains the missing revision and offers the
+current board by name.
 
-The set address needs the web release that serves it (a web build without it
-answers 404 for any Design address with a query), so this part ships to a phone
-only after that web release is live. The tile's tap and the answer bar below
-ship with it.
+The revision and set address requires the paired web release before the
+phone release.
 
 ### Answering a review in Design
 
 The Design route takes one more param, `reviewKey`: the deck key
 (`<notification id>:<item>`) of the design review its screens are.
 `designDashboardHref(target, reviewKey)` writes it only together with a set, so
-an In review tile and a current review card pass it and a stale card, a chat
-link or the Design card do not. The screen uses it only while the question
-deck holds an open design review with that key whose project, board and
-screens, in the card's order, are the route's project, board and set (distinct
-ids, with the current screen, if any, one of them); otherwise Design opens as
-it does without it. The bar is mounted once per key and target, so a change of
-either in place starts it afresh: a new listing read, no draft, no send.
+an In review tile and a review card pass it. The screen uses it only while the
+question deck holds an open design review with that key whose project, board,
+revision and screens, in the card's order, match the route's target.
+The app verifies the saved manifest through
+`GET /api/designs/<project>/<revision>`, including the board and every screen
+in the set. Review actions appear after the page loads successfully and while
+the viewer's current address has the exact revision and set. Stepping through
+that set keeps the actions available. A failed manifest or page load, a
+missing pin or a move to the current board replaces the actions with a short
+reason. A change of review key or target starts the bar afresh with a new
+listing read and empty draft.
 
 With a known review, an answer bar drawn by the app sits under the web view,
 which ends above it (pentacle design revision `0c4baa12…`, views

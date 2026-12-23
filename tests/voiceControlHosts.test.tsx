@@ -1,5 +1,5 @@
 import React from 'react';
-import { Animated, Modal, StyleSheet, View } from 'react-native';
+import { Modal, StyleSheet, View } from 'react-native';
 import { act, cleanup, fireEvent, render } from '@testing-library/react-native';
 import { initialPentacleStreamState, type PentacleStreamState } from 'pentacle-chat-core';
 import type { RecordingSnapshot } from '../src/services/voiceRecording';
@@ -12,7 +12,6 @@ import RenameChatModal from '../src/components/RenameChatModal';
 import { AgentThreadHistoryModal } from '../src/components/AgentThreadHistoryModal';
 import ChatActionSheet from '../src/components/ChatActionSheet';
 import ReportViewerModal from '../src/components/ReportViewerModal';
-import ChatsDrawer from '../src/components/assistant/ChatsDrawer';
 import AssistantStatusOverlay from '../src/components/assistant/AssistantStatusOverlay';
 import UnifiedScreen from '../app/(tabs)/unified';
 import QuestionsRoute from '../app/pentacle/questions';
@@ -136,7 +135,6 @@ const NATIVE_HOSTS: NativeHost[] = [
   { name: 'thread-history', component: (open, close) => <AgentThreadHistoryModal target={open ? mockChildTarget : null} connected={false} readThread={mockReadThread} onClose={close} /> },
   { name: 'chat-actions', component: (open, close) => <ChatActionSheet visible={open} onClose={close} onRename={noop} /> },
   { name: 'report-viewer', component: (open, close) => <ReportViewerModal visible={open} streamId={OTHER_CHAT} onClose={close} /> },
-  { name: 'chats-drawer', component: (open, close) => <ChatsDrawer open={open} groups={[]} canStart={false} onClose={close} onNewSession={noop} /> },
   { name: 'assistant-status', component: (open, close) => open ? <AssistantStatusOverlay onClose={close} /> : null },
   { name: 'unified-questions', component: () => <UnifiedScreen />, open: view => fireEvent.press(view.getByTestId('unified-question-badge')) },
 ];
@@ -446,32 +444,4 @@ test('questions route keeps its beforeRemove discard guard inside the inclusive 
   expect(mockNavigation.dispatch).toHaveBeenCalledTimes(1);
   expect(mockNavigation.dispatch).toHaveBeenCalledWith(action);
   expect(mockRouter.back).not.toHaveBeenCalled();
-});
-
-test('ChatsDrawer retains reachable controls until native closing animation completes', async () => {
-  // Only native animation completion is controlled. The drawer still owns its real
-  // mounted/open state, pointer suppression, modal host and dismissal lifecycle.
-  const completions: Array<((result: { finished: boolean }) => void) | undefined> = [];
-  const animation = jest.spyOn(Animated, 'parallel').mockImplementation(() => ({
-    start: callback => { completions.push(callback); }, stop: jest.fn(), reset: jest.fn(),
-  }));
-  try {
-    const { view } = await mountHost(NATIVE_HOSTS.find(host => host.name === 'chats-drawer')!);
-    fireEvent.press(view.getByRole('button', { name: 'Close sessions' }));
-    assertControlSet(view, 'chats-drawer');
-    expect(coveringModal(view).props.visible).toBe(true);
-    const panelAncestors = [];
-    for (let node = view.getByTestId('assistant-drawer-panel').parent; node; node = node.parent) panelAncestors.push(node);
-    expect(panelAncestors.some(node => node.props.pointerEvents === 'none')).toBe(true);
-    const send = view.getByRole('button', { name: 'Send recording' });
-    for (let node = send.parent; node; node = node.parent) expect(node.props.pointerEvents).not.toBe('none');
-    fireEvent.press(send);
-    expect(mockSend).toHaveBeenCalledTimes(1);
-    expect(mockSend).toHaveBeenCalledWith(RECORDING_ID);
-    act(() => completions.at(-1)?.({ finished: true }));
-    await settle();
-    assertControlSet(view, 'root');
-  } finally {
-    animation.mockRestore();
-  }
 });
