@@ -1540,6 +1540,34 @@ describe('thread media on the shared composer', () => {
     expect(mockStore.snapshot().threadIntents).toHaveLength(0);
   });
 
+  test('reopening waits for the local saved voice input before showing the conversation', async () => {
+    await editor(false, 'composer-mic-button');
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    fireEvent.press(await screen.findByLabelText('Stop and send'));
+    await waitFor(() => expect(screen.getAllByText('Voice note')).toHaveLength(1));
+    expect(voiceServices().voiceDelivery.snapshot().takes).toHaveLength(0);
+    const saved = mockStore.snapshot().threadIntents[0];
+    expect(saved.state).toBe('saved');
+    await back();
+    const original = stream.createThreadSendBinding;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const bind = jest.spyOn(stream, 'createThreadSendBinding').mockImplementationOnce(async (...args) => {
+      await held;
+      return original(...args);
+    });
+    try {
+      fireEvent.press(await screen.findByLabelText('Open Existing'));
+      await waitFor(() => expect(bind).toHaveBeenCalled());
+      expect(screen.getByLabelText('Opening thread')).toBeTruthy();
+      expect(screen.queryByTestId('composer-input')).toBeNull();
+      release();
+      await waitFor(() => expect(screen.getAllByText('Voice note')).toHaveLength(1));
+      expect(screen.queryByLabelText('Opening thread')).toBeNull();
+      expect(screen.getByTestId(`message-bubble-thread-input-${saved.intent.requestId}`)).toBeTruthy();
+    } finally { release(); bind.mockRestore(); }
+  });
+
   test('a thread voice send with a lost receipt reopens and looks up the exact original request', async () => {
     receipt = undefined;
     await editor(false, 'composer-mic-button');

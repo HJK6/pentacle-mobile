@@ -107,6 +107,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
   }, []);
   const draftResumeIds = useRef<Record<string, string>>({});
   const [intents, setIntents] = useState<readonly ThreadIntentEntry[]>([]);
+  const [localProjectionPending, setLocalProjectionPending] = useState(false);
   const [remote, setRemote] = useState<RemoteTurn[]>([]);
   const scanning = useRef<Binding | null>(null);
   const [busy, setBusy] = useState(false);
@@ -152,6 +153,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
       selectedRef.current = null;
       setSelected(null);
       setIntents([]);
+      setLocalProjectionPending(false);
       setRemote([]);
     }
     appliedScope.current = viewScope;
@@ -284,7 +286,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
     setNavigation(previous => previous.entry === 'link' && id && id === initialThreadId
       ? previous : { ...previous, entry: id ? { scope: transport.scopeGeneration, id } : 'list' });
     if (!id || id !== initialThreadId) onLeaveLink?.();
-    selectedRef.current = id; setSelected(id); showRef.current = null; bindingRef.current = null; busyRef.current = false;
+    selectedRef.current = id; setSelected(id); setLocalProjectionPending(!!id); showRef.current = null; bindingRef.current = null; busyRef.current = false;
     pendingInput.current = null; draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1;
     setBusy(false); setBinding(null); setDrafts({}); setSavedMedia(undefined); setIntents([]); setRemote([]); setError(''); setRetryProofs({});
   }, [initialThreadId, onLeaveLink, transport.scopeGeneration]);
@@ -400,11 +402,16 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
       setDrafts({ [id]: text });
       setBinding(next);
       setIntents(state.threadIntents.filter((entry) => entry.intent.threadId === id));
+      setLocalProjectionPending(false);
       await reconcile(next, id);
     }).catch(() => {
       if (selection.current === generation && selectedRef.current === id && (!bindingRef.current || bindingRef.current === attempt)) {
         bindingRef.current = null; setBinding(null); setError('Thread unavailable');
       }
+    }).finally(() => {
+      // A failed write binding leaves the authorized ledger readable. A stale
+      // binding must never release the loading state of a newer selection.
+      if (selection.current === generation && selectedRef.current === id && showRef.current === target) setLocalProjectionPending(false);
     });
   }, [select, reconcile, launch]);
   const edit = useCallback((id: string, text: string, images = savedMedia?.attachments) => {
@@ -677,7 +684,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
         ? undefined : entryId}
       newThread={opening?.stamp === stamp && opening.spawn ? { intent, onCreated: openCreated } : undefined}
       threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent}
-      onSelection={select} onShow={onShow} onRefresh={refresh} drafts={drafts}
+      onSelection={select} onShow={onShow} onRefresh={refresh} localProjectionPending={localProjectionPending} drafts={drafts}
       onDraftChange={binding?.isCurrent() ? edit : undefined} intents={turns} onSend={send}
       mediaDraft={{target: choice, staging, revision: uploadRevision(), currentRevision: uploadRevision,
         enabled: recordEnabled && supportsThreadMedia(showRef.current?.show), saved: savedMedia,
