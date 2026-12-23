@@ -1,0 +1,192 @@
+import React from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+
+import SessionScreen from '../app/pentacle/session/[streamId]';
+import usePentacleToken from '../src/hooks/usePentacleToken';
+import { useUserPreference } from '../src/services/userPreferences';
+import * as stream from '../src/services/pentacleStream';
+import type { PentacleEvent, PentacleSessionSummary } from 'pentacle-chat-core';
+
+type MockSocketEvent = { data?: string };
+
+let mockParams: Record<string, unknown> = {};
+const mockAlert = jest.fn();
+const mockKeyboardDismiss = jest.fn();
+const mockKeyboardAddListener = jest.fn(() => ({ remove: jest.fn() }));
+const mockRunAfterInteractions = jest.fn((callback: () => void) => {
+  callback();
+  return { cancel: jest.fn() };
+});
+
+class MockWebSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSED = 3;
+  static instances: MockWebSocket[] = [];
+
+  readyState = MockWebSocket.CONNECTING;
+  sent: string[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((event: MockSocketEvent) => void) | null = null;
+  onclose: ((event?: { code?: number; reason?: string; wasClean?: boolean }) => void) | null = null;
+  onerror: (() => void) | null = null;
+
+  constructor(public url: string) {
+    MockWebSocket.instances.push(this);
+  }
+
+  send(message: string) {
+    this.sent.push(message);
+  }
+
+  close() {
+    this.readyState = MockWebSocket.CLOSED;
+    this.onclose?.({ code: 1000, reason: 'client', wasClean: true });
+  }
+
+  open() {
+    this.readyState = MockWebSocket.OPEN;
+    this.onopen?.();
+  }
+
+  message(payload: unknown) {
+    this.onmessage?.({ data: JSON.stringify(payload) });
+  }
+
+  closeFromServer() {
+    this.readyState = MockWebSocket.CLOSED;
+    this.onclose?.({ code: 1006, reason: 'test_disconnect', wasClean: false });
+  }
+}
+
+jest.mock('../src/config/pentacle', () => ({
+  getDefaultPentacleWsUrl: () => 'ws://default.example/ws',
+}));
+jest.mock('react-native', () => {
+  const actual = jest.requireActual('react-native');
+  return new Proxy(actual, {
+    get(target, prop) {
+      if (prop === 'Alert') return { alert: mockAlert };
+      if (prop === 'Keyboard') return { dismiss: mockKeyboardDismiss, addListener: mockKeyboardAddListener };
+      if (prop === 'InteractionManager') return { runAfterInteractions: mockRunAfterInteractions };
+      return target[prop as keyof typeof target];
+    },
+  });
+});
+jest.mock('expo-router', () => {
+  const mock = require('./helpers/mocks/expoRouter').makeMock();
+  return {
+    ...mock,
+    useLocalSearchParams: () => mockParams,
+  };
+});
+jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }) }));
+jest.mock('../src/hooks/usePentacleToken', () => jest.fn());
+jest.mock('../src/services/userPreferences', () => ({
+  useUserPreference: jest.fn(),
+}));
+
+
+// The front desk chat through a dropped connection: the working line and the rows stay on screen until the
+// new connection's snapshot is applied, which replaces the line in one update. Made-up values only.
+const { ASSISTANT_STREAM_ID } = require('../src/services/assistantIdentity');
+const start = Date.parse('2026-05-13T11:59:00.000Z');
+const base = { stream_id: ASSISTANT_STREAM_ID, session_kind: 'assistant_composite', host: 'home', provider: 'composite',
+  session_name: 'assistant', session_generation: 'fixture-generation', title: 'Front desk', online: true,
+  last_event_at: '2026-05-13T12:00:00.000Z', last_text: '', last_kind: '', draft: '', pending: false } as unknown as PentacleSessionSummary;
+const working = { ...base, working: true, working_turn_started_ms: start } as PentacleSessionSummary;
+const idle = { ...base, working: false, working_turn_started_ms: null } as unknown as PentacleSessionSummary;
+const workingFrame = { stream_id: ASSISTANT_STREAM_ID, timestamp: '2026-05-13T12:00:00.000Z', elapsed_ms: 60_000,
+  working_turn_started_ms: start, tokens_input: 0, tokens_output: 0, tokens_cache_read: 0, tokens_cache_creation: 0,
+  tokens_phase: 'down', shell_count_started: 0, tasks: [], task_summary: { total: 0, done: 0, in_progress: 0, open: 0 } };
+const idleFrame = { ...workingFrame, tokens_phase: 'idle', elapsed_ms: 0, working_turn_started_ms: null };
+const row = (seq: number): PentacleEvent => ({ stream_id: ASSISTANT_STREAM_ID, session_id: ASSISTANT_STREAM_ID, host: 'home',
+  provider: 'composite', session_name: 'assistant', kind: seq % 2 ? 'USER' : 'ASSIST_TEXT', text: 'Made-up row ' + seq,
+  daemon_seq: seq, message_id: 'row-' + seq, timestamp: new Date(Date.parse('2026-05-13T11:00:00.000Z') + seq * 1000).toISOString(),
+  raw: { assistant_composite: true } } as unknown as PentacleEvent);
+const reads = (socket: MockWebSocket) => socket.sent.map(raw => JSON.parse(raw)).filter(frame => frame.type === 'request_stream_events');
+const dock = () => screen.queryByTestId('working-dock') !== null;
+const shownRows = () => screen.queryAllByText(/^Made-up row \d+$/).map(node => node.props.children);
+function latestSocket() {
+  const socket = MockWebSocket.instances.at(-1);
+  if (!socket) throw new Error('expected mock WebSocket instance');
+  return socket;
+}
+function snapshot(socket: MockWebSocket, session: PentacleSessionSummary, frame: Record<string, unknown>) {
+  if (socket.readyState !== MockWebSocket.OPEN) socket.open();
+  socket.message({ type: 'snapshot', sessions: [session], events: [], working_states: { [ASSISTANT_STREAM_ID]: frame } });
+}
+function answerReads(socket: MockWebSocket) {
+  for (const read of reads(socket)) {
+    socket.message({ type: 'request_stream_events.ok', stream_id: read.stream_id, request_id: read.request_id,
+      session_generation: 'fixture-generation', events: Array.from({ length: 20 }, (_, i) => row(i + 1)) });
+  }
+}
+async function workingWithRows() {
+  render(<SessionScreen />);
+  act(() => { jest.advanceTimersByTime(0); });
+  const first = latestSocket();
+  await act(async () => {
+    snapshot(first, working, workingFrame);
+    first.message({ type: 'session.inventory', sessions: [working] });
+  });
+  await act(async () => { answerReads(first); jest.advanceTimersByTime(1000); });
+  expect(dock()).toBe(true);
+  const rows = shownRows();
+  expect(rows.length).toBeGreaterThan(0);
+  return { first, rows };
+}
+async function dropBy(kind: 'server' | 'liveness', socket: MockWebSocket) {
+  if (kind === 'server') {
+    await act(async () => { socket.closeFromServer(); await Promise.resolve(); });
+    return;
+  }
+  // No inbound frame at all: the phone's own liveness watchdog closes the socket.
+  for (let i = 0; i < 12 && socket.readyState !== MockWebSocket.CLOSED; i++) {
+    await act(async () => { jest.advanceTimersByTime(5000); });
+  }
+  expect(socket.readyState).toBe(MockWebSocket.CLOSED);
+}
+
+beforeEach(() => {
+  jest.useFakeTimers({ now: new Date('2026-05-13T12:00:00.000Z') });
+  MockWebSocket.instances = [];
+  global.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+  (usePentacleToken as jest.Mock).mockReturnValue({ isReady: true, token: 'test' });
+  (useUserPreference as jest.Mock).mockReturnValue([false, jest.fn()]);
+  mockParams = { streamId: encodeURIComponent(ASSISTANT_STREAM_ID) };
+});
+afterEach(() => { jest.clearAllTimers(); });
+
+test.each(['server', 'liveness'] as const)('a %s drop keeps the working line and the rows until the new snapshot, which keeps them', async (kind) => {
+  const { first, rows } = await workingWithRows();
+  await dropBy(kind, first);
+  expect(stream.getPentacleStreamState().connected).toBe(false);
+  await act(async () => { jest.advanceTimersByTime(2000); });
+  expect(dock()).toBe(true);
+  expect(shownRows()).toEqual(rows);
+  const second = latestSocket();
+  expect(second).not.toBe(first);
+  // Open with nothing known yet for this connection: a missing working entry is not idle.
+  await act(async () => { second.open(); jest.advanceTimersByTime(400); });
+  expect(dock()).toBe(true);
+  expect(shownRows()).toEqual(rows);
+  await act(async () => { snapshot(second, working, workingFrame); });
+  expect(dock()).toBe(true);
+  expect(shownRows()).toEqual(rows);
+  await act(async () => { answerReads(second); jest.advanceTimersByTime(3000); });
+  expect(dock()).toBe(true);
+  expect(shownRows()).toEqual(rows);
+});
+
+test('a snapshot that says the front desk is idle now replaces the working line in one update', async () => {
+  const { first, rows } = await workingWithRows();
+  await dropBy('server', first);
+  await act(async () => { jest.advanceTimersByTime(2000); });
+  expect(dock()).toBe(true);
+  await act(async () => { snapshot(latestSocket(), idle, idleFrame); });
+  expect(dock()).toBe(false);
+  expect(shownRows()).toEqual(rows);
+});
