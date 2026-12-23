@@ -1,6 +1,6 @@
 // The durable outbox entry of a message that carries a document (wave 2 of
 // spec_pentacle_mobile__chat_file_attachments_2026_12). Synthetic disk, made-up files.
-import { OutboxStore, OUTBOX_MAX_ENTRY_BYTES, type OutboxPhoto } from '../src/services/outboxStore';
+import { OutboxStore, OUTBOX_MAX_BYTES, OUTBOX_MAX_ENTRY_BYTES, type OutboxPhoto } from '../src/services/outboxStore';
 import { documentEntryProblem } from '../src/services/documentAttachments';
 import type { ProcessedAsset } from '../src/services/imageCapture';
 import { disk } from './helpers/threadDisk';
@@ -74,6 +74,38 @@ test('the 20 MiB entry cap, the 64 MiB total and an empty file keep the storage 
   await expect(s.putPhoto({ ...input, id: 'photo-5' }, [pdf])).rejects.toMatchObject({ code: 'storage_full' });
   expect(s.snapshot().entries).toEqual([]);
   expect(f.files.get(pdf.uri)).toBe('%PDF-plan.');
+});
+
+function sized(f: ReturnType<typeof disk>, name: string, size: number, document = true): ProcessedAsset {
+  const uri = `file:///cache/${document ? 'composer-documents' : 'ImageManipulator'}/fill/${name}`;
+  f.files.set(uri, 'x'.repeat(size));
+  return document ? { ...pdf, uri, fileName: name, bytes: size } : { ...photo, uri, fileName: name, bytes: size };
+}
+
+test('a filled 64 MiB outbox takes a document message up to its last byte and refuses one byte more', async () => {
+  const f = disk(), s = new OutboxStore(f.io);
+  await s.setScope(scope);
+  for (const i of [0, 1, 2]) {
+    await s.putPhoto({ ...input, id: `photo-fill-${i}` }, [sized(f, `fill-${i}.pdf`, OUTBOX_MAX_ENTRY_BYTES)]);
+  }
+  const rest = OUTBOX_MAX_BYTES - 3 * OUTBOX_MAX_ENTRY_BYTES;
+  await expect(s.putPhoto({ ...input, id: 'photo-over' }, [sized(f, 'over.pdf', rest - 2), sized(f, 'over.jpg', 3, false)]))
+    .rejects.toMatchObject({ code: 'storage_full' });
+  await expect(s.putPhoto({ ...input, id: 'photo-last' }, [sized(f, 'last.pdf', rest - 3), sized(f, 'last.jpg', 3, false)]))
+    .resolves.toMatchObject({ documents: true });
+  expect(s.snapshot().entries.map((entry) => entry.id).sort()).toEqual(['photo-fill-0', 'photo-fill-1', 'photo-fill-2', 'photo-last']);
+});
+
+test('five mixed files make one entry; a sixth is refused and nothing is kept', async () => {
+  const f = disk(), s = new OutboxStore(f.io);
+  await s.setScope(scope);
+  const five = [sized(f, 'a.pdf', 7), sized(f, 'b.jpg', 5, false), sized(f, 'c.csv', 9), sized(f, 'd.jpg', 6, false), sized(f, 'e.stl', 8)];
+  await expect(s.putPhoto({ ...input, id: 'photo-six' }, [...five, sized(f, 'f.txt', 4)])).rejects.toMatchObject({ code: 'storage_full' });
+  expect(s.snapshot().entries).toEqual([]);
+  expect([...f.files.keys()].filter((key) => key.startsWith(f.io.root) && key.endsWith('.asset'))).toEqual([]);
+  const saved = await s.putPhoto({ ...input, id: 'photo-five' }, five);
+  expect(saved.attachments.map((a) => a.staged_path.split('/').pop()))
+    .toEqual(['file-0.asset', 'image-1.asset', 'file-2.asset', 'image-3.asset', 'file-4.asset']);
 });
 
 test('a damaged documents field keeps the words and files and restores as failed', async () => {
