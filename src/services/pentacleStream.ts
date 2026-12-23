@@ -7811,6 +7811,12 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
         return null;
       }
     };
+    // A discard can still be saving when the send is due. Wait for it, then send without another await.
+    const retired = async () => {
+      const entry = await outboxStore.settled(id);
+      guard();
+      return !entry;
+    };
     const optimisticId = String(e.frame.optimistic_id ?? e.frame.msg_id);
     const row = state.optimisticSends?.[optimisticId];
     if (row?.status === 'failed' && !e.error)
@@ -7889,7 +7895,7 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
       if (!saved) return attachments;
       e = saved;
     }
-    guard();
+    if (await retired()) return attachments;
     if (e.committed && !e.mandateFailed) {
       try {
         const status = await getOutboundOperation(e.operationId);
@@ -7908,7 +7914,7 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
         )
           throw error;
         guard();
-        if (!await save((v) => ({ ...v, mandateFailed: true }))) return attachments;
+        if (!await save((v) => ({ ...v, mandateFailed: true })) || await retired()) return attachments;
         // A rolled-back daemon has no committed path. Ordinary dispatch keeps the frozen identity.
         await sendCommandOnSocket({ ...e.frame, attachments }, 'send', {
           requestId: String(e.frame.request_id),

@@ -225,6 +225,10 @@ export class OutboxStore {
     const e = this.scope && this.records.get(this.key(this.scope, id));
     return e && !e.removed ? e : undefined;
   }
+  /** The entry once every write already queued for it has finished. */
+  settled(id: string) {
+    return this.scope ? this.serial(this.key(this.scope, id), async () => this.get(id)) : Promise.resolve(undefined);
+  }
   private serial<T>(key: string, work: () => Promise<T>): Promise<T> {
     const next = (this.writes.get(key) ?? Promise.resolve()).catch(() => undefined).then(work);
     this.writes.set(key, next);

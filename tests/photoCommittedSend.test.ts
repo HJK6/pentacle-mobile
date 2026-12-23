@@ -84,6 +84,29 @@ test('a photo whose account changes during upload still reports sign-in', async 
   await expect(j.stream.sendPhotoOutbox(id, [image])).rejects.toMatchObject({ code: 'auth_needed' });
   j.cleanup();
 });
+test.each(['before the last save', 'after the last save', 'still saving'])('a photo discarded %s is never sent', async timing => {
+  const j = await connect(undefined, false);
+  const id = j.stream.sendTurn(originId, 'Synthetic photo', [{ key: 'local', mime: 'image/jpeg' }])!;
+  const store = require('../src/services/outboxStore').outboxStore;
+  const update = store.update.bind(store);
+  let discard: Promise<boolean> | undefined;
+  jest.spyOn(store, 'update').mockImplementation(async (...args: unknown[]) => {
+    if (discard) return update(...args);
+    const saved = timing === 'before the last save' ? null : await update(...args);
+    discard = j.stream.discardPhotoOutbox(id);
+    if (timing !== 'still saving') await discard;
+    return saved ?? update(...args);
+  });
+  // A send that does go out would wait for its receipt, so observe the wire instead of the result.
+  const work = j.stream.sendPhotoOutbox(id, [image]).catch((error: Error) => error);
+  await flush();
+  await expect(discard).resolves.toBe(true);
+  await flush();
+  expect(j.socket.sends()).toEqual([]);
+  await expect(work).resolves.toHaveLength(1);
+  expect(store.snapshot().entries).toEqual([]);
+  j.cleanup();
+});
 test('U12 no capability sends the ordinary frame once from the owned photo entry', async () => {
   const j = await connect();
   const id = j.stream.sendTurn(originId, 'Synthetic legacy photo')!;
