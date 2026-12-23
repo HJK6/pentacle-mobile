@@ -8,6 +8,7 @@ export type ThreadReadStatus = { threadId: string; originalRequestId: string; re
 type Transport = (frame: Record<string, unknown>, options: { requestId: string }) => Promise<unknown>;
 type Dependencies = {
   outbox: OutboxStore;
+  draftKey?: string;
   transport: Transport;
   isScopeAuthorized: (scopeHash: string) => boolean;
   isTargetCurrent: (intent: ThreadOutboxIntent) => boolean;
@@ -51,7 +52,7 @@ export class ThreadSendCoordinator {
       ? await this.deps.outbox.prepareThreadIntent(intent, onPersisted)
       : await this.deps.outbox.prepareThreadIntent(intent);
     this.checkScope(scope);
-    if (entry.intent.draftRevision) await this.deps.outbox.clearThreadDraftIfRevision(entry.intent.threadId, entry.intent.draftRevision);
+    if (entry.intent.draftRevision) await this.deps.outbox.clearThreadDraftIfRevision(this.deps.draftKey ?? entry.intent.threadId, entry.intent.draftRevision);
     this.checkScope(scope);
     // V2 exposes Retry only after a local failure, never during the initial claim.
     if (intent.protocol !== 'composite_v2') onPrepared?.(entry);

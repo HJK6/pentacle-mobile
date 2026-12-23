@@ -1,4 +1,4 @@
-import { isRecordRefusal, sameThreadIntent, type RecordRefusal } from './threadSendProtocol';
+import { registeredDraftKey, isRecordRefusal, sameThreadIntent, type RecordRefusal } from './threadSendProtocol';
 import { threadMedia, type ThreadMedia, logTelemetry, validThreadOpening, validDecision, type ClosedDecision, type ThreadOpening, type OpeningChange } from 'pentacle-chat-core';
 import { MOBILE_TELEMETRY_EVENTS } from './mobileTelemetryEvents';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -340,7 +340,7 @@ export class OutboxStore {
     // Only the exact claimed revision was consumed, even after identical retyping.
     for (const entry of this.records.values()) {
       if ((entry.kind !== 'text' && entry.kind !== 'photo') || !entry.registration || !entry.draftRevision) continue;
-      const draft = this.records.get(this.key(entry.scopeHash, this.draftId(entry.streamId)));
+      const draft = this.records.get(this.key(entry.scopeHash, this.draftId(registeredDraftKey(entry.registration))));
       if (draft?.kind === 'draft' && draft.text && (draft.revision ?? 'legacy') === entry.draftRevision)
         await this.commit({...draft, text: '', revision: this.io.uuid()});
     }

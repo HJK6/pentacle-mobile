@@ -1,3 +1,4 @@
+import { registeredDraftKey } from './threadSendProtocol';
 import { normalizeWorkLanesInventory, parseWorkLaneUpdatesReply, parseWorkLaneUpdatesRequest, type WorkLaneUpdatesRequest, type WorkLaneUpdatesReply } from 'pentacle-chat-core';
 import { refreshChatTimeZone } from './chatTimeZone';
 import { classifyWelcomeRange } from './clientProtocolRange';
@@ -30,6 +31,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { AppState, type AppStateStatus } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSyncExternalStoreWithSelector } from 'use-sync-external-store/shim/with-selector';
+import { getAssistantStreamId } from '../config/local';
 import { getDefaultPentacleWsUrl } from '../config/pentacle';
 import { decodeThreadRead, logTelemetry, getHostTheme } from 'pentacle-chat-core';
 import { buildDaemonQuestionAnswer } from './daemonQuestionAnswer';
@@ -72,6 +74,7 @@ import {
 import {
   applyPentacleEvent,
   applyFetchedStreamEvents,
+  replaceThreadOrigins,
   selectCurrentTailEvents,
   applyPentacleLimits,
   applyPentacleHostsStats,
@@ -238,7 +241,7 @@ export type VoiceOperation = {
   version: 1; operation_id: string; origin_stream_id: string; origin_generation: string;
   operation_kind: 'voice_chat' | 'voice_answer'; client_build: string;
 };
-export type ChatRegistration = Readonly<{ threadId: string; streamId: string; generation: string }>;
+export type ChatRegistration = Readonly<{ threadId: string; streamId: string; generation: string; addressed?: true }>;
 export type VoiceDispatchIntent = {
   registration?: ChatRegistration;
   version: 1; recordingId: string; sequence: number; streamId: string; originGeneration: string;
@@ -331,8 +334,11 @@ export function voiceTransportSnapshot(): VoiceTransportSnapshot {
   return voiceSnapshotCache;
 }
 /** Lane projections from an earlier connection are not current authorization evidence. */
+export function threadLaneInventoryCurrent() {
+  return voiceTransportSnapshot().ready && threadLaneInventoryGeneration === currentSocketGeneration;
+}
 export function useThreadLaneInventoryCurrent(): boolean {
-  return useSyncExternalStore(subscribePentacleStream, () => voiceTransportSnapshot().ready && threadLaneInventoryGeneration === currentSocketGeneration, () => false);
+  return useSyncExternalStore(subscribePentacleStream, threadLaneInventoryCurrent, () => false);
 }
 export function subscribeVoiceTransport(listener: () => void): () => void {
   return subscribePentacleStream(listener);
@@ -837,6 +843,8 @@ type PendingRequest = {
   retryOnOptimisticIdConflict?: boolean;
   retryTelemetry?: RetryTelemetryContext;
   streamEvents?: PentacleEvent[];
+  assistantOrigins?: OriginRead;
+  awaitingAssistantInventory?: boolean;
   streamEventsStreamId?: string;
   streamEventsPurpose?: StreamEventsRequestPurpose;
   streamEventsLimit?: number;
@@ -1906,6 +1914,10 @@ function shallowEqualState(a: PentacleStreamState, b: PentacleStreamState) {
 
 function setState(next: PentacleStreamState, notify = true) {
   if (!next.connected || next.connecting) {
+    if (assistantInventory) {
+      next = retireAssistantOrigins(next);
+      assistantInventory = undefined;
+    }
     resetConsentConnection();
     resetHostedDashboardPolicy();
     if (next.notifications.some(record=>record.producer?.startsWith('consent.'))) {
@@ -2206,6 +2218,11 @@ function invalidateCurrentSocketGeneration() {
   resetConsentConnection();
   resetHostedDashboardPolicy();
   currentSocketGeneration += 1;
+  if (assistantInventory) {
+    const next = retireAssistantOrigins(state);
+    assistantInventory = undefined;
+    setState(next);
+  }
   threadAccessById.clear();
   notificationVersions.clear();
   helloNotificationVersion = notificationMutationVersion;
@@ -2253,7 +2270,7 @@ function armPendingRequestTimeout(requestId: string, pending: PendingRequest) {
     // The account read is advisory: a daemon that predates it never answers, and that must not
     // cost the operator their connection.
     if (sendStillPending || pending.requestPrefix === 'prompt-list' || pending.requestPrefix === 'prompt-list-notifications'
-      || pending.requestPrefix === 'account-status') return;
+      || pending.requestPrefix === 'account-status' || pending.requestPrefix === ORIGIN_REFRESH) return;
     if (pending.socket.readyState === WebSocket.OPEN) {
       closeSocketAfterCommandTimeout(pending.generation, pending.socket);
     }
@@ -3462,6 +3479,7 @@ function applyRequestStreamEvents(
   const finalizedState = finalizeState ? finalizeState(reconciledState) : reconciledState;
   const deferHarnessLiveEmit = source === 'chat.event' && notify && process.env.EXPO_PUBLIC_HARNESS === '1';
   const stateChanged = setState(finalizedState, deferHarnessLiveEmit ? false : notify);
+  if (source === 'chat.event' && events.some(isAssistantPublication)) refreshAssistantOrigins();
   const appliedBurstIds = source === 'chat.event'
     ? rememberHarnessLiveApplied(acceptedEvents, finalizedState, before)
     : NO_HARNESS_APPLIED_BURST_IDENTITIES;
@@ -4410,7 +4428,7 @@ function handleMessageInner(raw: string) {
       ? (message.sessions as PentacleSessionSummary[])
       : undefined;
     const events = Array.isArray(message.events)
-      ? (message.events as PentacleEvent[])
+      ? (message.events as PentacleEvent[]).map(withoutThreadOrigin)
       : undefined;
     const snapshotEvents = process.env.EXPO_PUBLIC_HARNESS === '1' &&
       harnessRuntime.isArmed() && harnessRuntime.hasAction('all_chats_regression') && events?.length
@@ -4494,7 +4512,7 @@ function handleMessageInner(raw: string) {
       rememberVoiceInventory(sessions);
       carryColdOutboxPreviews(state, nextState, sessions);
     }
-    setState(nextState);
+    setState(sessions ? withAssistantInventory(nextState) : nextState);
     if (firstSocketSnapshot) readOpenQuestions();
     dispatchOfflineQueuedSends(currentSocketGeneration);
     void restoreOutboxOnConnection().catch(() => undefined);
@@ -4516,8 +4534,13 @@ function handleMessageInner(raw: string) {
     return;
   }
 
+  if (message.type === 'assistant.thread_origins.changed') {
+    if (assistantInventory && message.stream_id === assistantInventory.stream_id) refreshAssistantOrigins();
+    return;
+  }
+
   if (message.type === 'chat.event' && message.event) {
-    const event = message.event as PentacleEvent;
+    const event = withoutThreadOrigin(message.event as PentacleEvent);
     rememberHarnessLiveReceived(event);
     if (!shouldApplyLiveEventImmediately(event)) {
       rememberLiveBatchSeq(event);
@@ -4546,6 +4569,7 @@ function handleMessageInner(raw: string) {
     const nextState = String(event.kind || '').toUpperCase() === 'USER' && event.client_origin !== true
       ? applyServerUserEventWithReconciliation(event)
       : applyEvent(event);
+    if (isAssistantPublication(event)) refreshAssistantOrigins();
     if (isNewLiveSession) {
       emitHarnessUiTrace('live_new_session_event_applied', {
         stream_id: streamId,
@@ -4595,7 +4619,7 @@ function handleMessageInner(raw: string) {
     rememberVoiceInventory(sessions);
     const next = applyPentacleSessionInventory(state, sessions);
     carryColdOutboxPreviews(state, next, sessions);
-    setState(next);
+    setState(withAssistantInventory(next));
     dispatchOfflineQueuedSends(currentSocketGeneration);
     void restoreOutboxOnConnection().catch(() => undefined);
     void reconcilePendingSessionCloses(sessions, currentSocketGeneration);
@@ -5187,6 +5211,32 @@ function handleMessageInner(raw: string) {
     return;
   }
 
+  if ((message.type === 'request_stream_events.chunk' || message.type === 'request_stream_events.ok' ||
+       message.type === 'request_stream_events.error') && typeof message.request_id === 'string') {
+    const pending = pendingRequests.get(message.request_id);
+    if (pending?.assistantOrigins && message.stream_id === assistantInventory?.stream_id &&
+        message.session_generation !== undefined && message.session_generation !== assistantInventory?.session_generation)
+      pending.assistantOrigins = undefined;
+    if (pending?.requestPrefix === ORIGIN_REFRESH) {
+      const events = Array.isArray(message.events) ? message.events as PentacleEvent[] : [];
+      if (!pending.assistantOrigins || message.stream_id !== assistantInventory?.stream_id ||
+          message.type === 'request_stream_events.error' || message.rehydrate_failed === true ||
+          (message.type === 'request_stream_events.ok' && message.complete === false) ||
+          (pending.streamEvents?.length ?? 0) + events.length > ORIGIN_PAGE_LIMIT ||
+          events.some(e => e.stream_id !== message.stream_id || !(e.daemon_seq < pending.streamEventsBefore!))) {
+        settlePendingRequest(message.request_id)?.reject(new Error('Thread origins unavailable'));
+        if (message.type === 'request_stream_events.error') invalidateAssistantThreadOrigins();
+      } else if (message.type === 'request_stream_events.chunk') {
+        pending.streamEvents = [...(pending.streamEvents ?? []), ...events];
+        refreshPendingRequestTimeout(message.request_id);
+      } else {
+        settlePendingRequest(message.request_id)?.resolve(undefined);
+        setState(applyAssistantOrigins(state, pending.assistantOrigins, [...(pending.streamEvents ?? []), ...events]));
+      }
+      return;
+    }
+  }
+
   if (message.type === 'request_stream_events.chunk' && typeof message.request_id === 'string') {
     const events = Array.isArray(message.events) ? (message.events as PentacleEvent[]) : [];
     const pending = pendingRequests.get(message.request_id);
@@ -5212,7 +5262,7 @@ function handleMessageInner(raw: string) {
     if (result.cursorEvidence) updateStreamEventsResumeCursor(token.streamId, events, false);
     if (result.commit === 'progressive') {
       applyRequestStreamEvents(
-        events,
+        historyRows(events, pending.assistantOrigins),
         'request_stream_events.chunk',
         true,
         undefined,
@@ -5231,7 +5281,7 @@ function handleMessageInner(raw: string) {
     if (!pending) return;
     if (pending.requestPrefix === LANE_HISTORY_REQUEST_PREFIX) {
       settlePendingRequest(message.request_id);
-      pending.resolve([...(pending.streamEvents || []), ...events]);
+      pending.resolve([...(pending.streamEvents || []), ...events].map(withoutThreadOrigin));
       return;
     }
     const token = pendingStreamEventsToken(message.request_id, pending);
@@ -5286,12 +5336,15 @@ function handleMessageInner(raw: string) {
     let stateChanged = false;
     if (result.commit !== 'none') {
       stateChanged = applyRequestStreamEvents(
-        terminalEvents,
+        historyRows(terminalEvents, pending.assistantOrigins),
         'request_stream_events',
         false,
         token.window === 'current-tail' ? currentTailOptions : undefined,
         undefined,
-        (next) => applyStreamEventsFinalState(next, token, result),
+        (next) => {
+          const page = applyStreamEventsFinalState(next, token, result);
+          return result.authoritativeAccepted ? applyAssistantOrigins(page, pending.assistantOrigins, acceptedEvents) : page;
+        },
         latestWindow,
       );
     } else {
@@ -5308,7 +5361,9 @@ function handleMessageInner(raw: string) {
       scheduleStreamEventsTailCatchUp(token.streamId, pending.streamEventsEntrySource);
     }
     settlePendingRequest(message.request_id);
-    pending.resolve(accumulated);
+    pending.resolve(accumulated.map(withoutThreadOrigin));
+    if (result.authoritativeAccepted && pending.awaitingAssistantInventory &&
+        token.streamId === assistantInventory?.stream_id) refreshAssistantOrigins();
     return;
   }
 
@@ -5334,6 +5389,7 @@ function handleMessageInner(raw: string) {
       if (!result.matched || !token) {
         if (streamEventsRequestOwnsWindow(message.request_id, token)) return;
       } else {
+        if (pending.assistantOrigins) invalidateAssistantThreadOrigins();
         setState(applyStreamEventsFinalState(state, token, result));
       }
       settlePendingRequest(message.request_id);
@@ -5762,7 +5818,7 @@ const registeredSends = new Map<string, { binding: ChatRegistration; scope: numb
 export function onRegisteredAdmission(id: string, stored: () => void) {
   const bound = registeredSends.get(id);
   if (!bound) throw registrationFailure();
-  bound.draftRevision = outboxStore.draftRevision(bound.binding.streamId);
+  bound.draftRevision = outboxStore.draftRevision(registeredDraftKey(bound.binding));
   bound.stored = () => { delete bound.stored; stored(); };
 }
 export function chatRegistrationError(code: string) {
@@ -5957,6 +6013,7 @@ function denyThreadAccess(access: ThreadAccess) {
   // A slower refusal still retires work begun after a faster refusal on this connection.
   if (!access.sameScope()) return;
   threadAccessById.delete(access.threadId);
+  invalidateAssistantThreadOrigins();
   for (const listener of chatDenials) listener(access.threadId);
 }
 
@@ -6091,11 +6148,11 @@ export async function bindThreadOpening(enabled: boolean, mediaEnabled = false,
 }
 
 /** Recreate after reconnect: a previous show or outbox binding is never fresh on a new socket. */
-export async function createThreadSendBinding(currentShow: () => { show: ThreadShow; socketGeneration: number; scopeGeneration: number } | null, originalThreadId: string) {
+export async function createThreadSendBinding(currentShow: () => { show: ThreadShow; socketGeneration: number; scopeGeneration: number } | null, originalThreadId: string, draftKey = originalThreadId) {
   const access = threadAccess(originalThreadId);
   const { origin, scope, isCurrent } = await threadScope();
   const coordinator = new ThreadSendCoordinator({
-    outbox: outboxStore,
+    outbox: outboxStore, draftKey,
     transport: (frame, options) => threadLedgerRpc(frame, options.requestId, access),
     isScopeAuthorized: isCurrent,
     isTargetCurrent: (intent: ThreadOutboxIntent) => {
@@ -6122,10 +6179,10 @@ export async function createThreadSendBinding(currentShow: () => { show: ThreadS
     },
   });
   return { coordinator, isCurrent: () => access.current() && isCurrent(scope), snapshot: () => isCurrent(scope) ? outboxStore.snapshot() : null,
-    setDraft: async (text: string, revision?: string, media?: ThreadMedia) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); await outboxStore.setThreadDraft(originalThreadId, text, revision, media); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); },
-    clearDraftIfRevision: async (revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(originalThreadId, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },
+    setDraft: async (text: string, revision?: string, media?: ThreadMedia) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); await outboxStore.setThreadDraft(draftKey, text, revision, media); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); },
+    clearDraftIfRevision: async (revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(draftKey, revision); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },
     restoreDraft: async (requestId: string, revision: string, automatic = false) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const restored = await outboxStore.restoreThreadIntentDraft(originalThreadId, requestId, revision, automatic); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return restored; },
-    consumeResumedDraft: async (requestId: string, revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(originalThreadId, revision, requestId); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },
+    consumeResumedDraft: async (requestId: string, revision: string) => { if (!isCurrent(scope)) throw new Error('Thread authorization unavailable'); const cleared = await outboxStore.clearThreadDraftIfRevision(draftKey, revision, requestId); if (!isCurrent(scope)) throw new Error('Thread authorization changed'); return cleared; },
     subscribe: outboxStore.subscribe };
 }
 
@@ -6164,6 +6221,101 @@ export function subscribePentacleAssetFrames(
   return () => assetFrameListeners.delete(listener);
 }
 
+// Only an authenticated inventory can nominate the primary assistant. A new
+// scope or invalidation retires every already-issued page, including chunks.
+type OriginRead = { epoch: number; order: number; covered?: Set<number> };
+const ORIGIN_REFRESH = 'assistant-origins';
+const ORIGIN_PAGE_LIMIT = 500;
+let assistantInventory: PentacleSessionSummary | undefined;
+let originEpoch = 0, originOrder = 0;
+const originRead = (): OriginRead => ({epoch:originEpoch, order:++originOrder});
+
+function withoutThreadOrigin(event: PentacleEvent) {
+  if (!event.raw || typeof event.raw !== 'object' || !('thread_origin' in event.raw)) return event;
+  const raw = {...event.raw};
+  delete raw.thread_origin;
+  return {...event, raw};
+}
+
+function historyRows(events: PentacleEvent[], read?: OriginRead) {
+  const covered = read?.covered;
+  const rows = covered ? events.filter(e => !covered.has(e.daemon_seq)) : events;
+  return rows.map(withoutThreadOrigin);
+}
+
+function retireAssistantOrigins(next: PentacleStreamState) {
+  originEpoch++;
+  for (const [id, pending] of pendingRequests)
+    if (pending.requestPrefix === ORIGIN_REFRESH) settlePendingRequest(id)?.resolve(undefined);
+  return assistantInventory ? replaceThreadOrigins(next, assistantInventory.stream_id, null) : next;
+}
+
+export function invalidateAssistantThreadOrigins() {
+  if (assistantInventory) setState(retireAssistantOrigins(state));
+}
+
+function withAssistantInventory(next: PentacleStreamState) {
+  const candidate = voiceTransportSnapshot().ready ? voiceCurrentOrigins.get(getAssistantStreamId()) : undefined;
+  const session = candidate && isPentacleAssistantCompositeSession(candidate) &&
+    !('status' in candidate && candidate.status === 'closed') && !('closed_at' in candidate && candidate.closed_at)
+    ? candidate : undefined;
+  const prior = assistantInventory;
+  if (prior?.stream_id === session?.stream_id && prior?.session_generation === session?.session_generation &&
+      prior?.capabilities?.protected_home_v1 === session?.capabilities?.protected_home_v1) return next;
+  next = retireAssistantOrigins(next);
+  assistantInventory = session;
+  if (session && peekEventsForStream(next, session.stream_id).length) {
+    const epoch = originEpoch;
+    void Promise.resolve().then(() => { if (epoch === originEpoch) refreshAssistantOrigins(); });
+  }
+  return next;
+}
+
+function applyAssistantOrigins(next: PentacleStreamState, read: OriginRead | undefined, events: PentacleEvent[]) {
+  if (!read || read.epoch !== originEpoch || !assistantInventory || !voiceTransportSnapshot().ready) return next;
+  const covered = read.covered;
+  const page = covered ? events.filter(e => !covered.has(e.daemon_seq)) : events;
+  // Different history windows can overlap. An older reply must not undo a
+  // newer accepted replacement (including omission) for those same rows.
+  for (const pending of pendingRequests.values()) {
+    const other = pending.assistantOrigins;
+    if (other && other.order < read.order) for (const e of page) (other.covered ??= new Set()).add(e.daemon_seq);
+  }
+  return replaceThreadOrigins(next, assistantInventory.stream_id, page);
+}
+
+function isAssistantPublication(event: PentacleEvent) {
+  return assistantInventory && event.stream_id === assistantInventory.stream_id && event.kind === 'ASSIST_TEXT' &&
+    (String(event.message_id ?? '').startsWith('publication:') || event.publish_kind);
+}
+
+function refreshAssistantOrigins() {
+  if (!assistantInventory || !voiceTransportSnapshot().ready) return;
+  const id = assistantInventory.stream_id;
+  invalidateAssistantThreadOrigins();
+  const epoch = originEpoch;
+  // Oldest first so a loaded parent is proved before any quote depending on
+  // it. These bounded reads never insert rows, change cursors or claim coverage.
+  const seqs = peekEventsForStream(state, id)
+    .filter(e => !e.client_origin && Number.isSafeInteger(e.daemon_seq) && e.daemon_seq >= 0 &&
+      e.daemon_seq < Number.MAX_SAFE_INTEGER && (e.kind === 'USER' || e.kind === 'ASSIST_TEXT'))
+    .map(e => e.daemon_seq).sort((a, b) => a - b);
+  void (async () => {
+    for (let i = 0; i < seqs.length && epoch === originEpoch;) {
+      const first = seqs[i++];
+      while (i < seqs.length && seqs[i] - first < ORIGIN_PAGE_LIMIT) i++;
+      const before = seqs[i - 1] + 1;
+      await sendCommand<void>({
+        ...buildStreamEventsRequestPayload(id, before - first, 'focused-refetch'), before_daemon_seq:before,
+      }, ORIGIN_REFRESH, {onDispatched: key => {
+        const pending = pendingRequests.get(key)!;
+        pending.assistantOrigins = originRead();
+        pending.streamEventsBefore = before;
+      }});
+    }
+  })().catch(() => undefined);
+}
+
 function buildStreamEventsRequestPayload(
   streamId: string,
   limit: number | undefined,
@@ -6175,6 +6327,8 @@ function buildStreamEventsRequestPayload(
     chunk_limit: STREAM_EVENTS_CHUNK_LIMIT,
     order: 'newest_first',
   };
+  if (assistantInventory?.stream_id === streamId && purpose !== 'manual' && voiceTransportSnapshot().ready)
+    payload.include_thread_origins = true;
   if (typeof limit === 'number' && limit >= 0) {
     payload.limit = limit;
   }
@@ -6431,6 +6585,9 @@ export async function requestStreamEvents(
       const before = Number.isFinite(Number(payload.before_daemon_seq))
         ? Number(payload.before_daemon_seq)
         : null;
+      if (payload.include_thread_origins) pending.assistantOrigins = originRead();
+      else if (purpose !== 'manual' && sendInventoryGeneration !== currentSocketGeneration)
+        pending.awaitingAssistantInventory = true;
       pending.streamEventsStreamId = trimmed;
       pending.streamEventsPurpose = purpose;
       pending.streamEventsWindow = window;
