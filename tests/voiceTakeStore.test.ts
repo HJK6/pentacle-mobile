@@ -95,6 +95,44 @@ function fixture() {
 beforeEach(() => {
   counter = 0;
 });
+test.each([false, true])('retained recording manifest uses the destination-specific format from capture through restore (thread %s)', async thread => {
+  const { store, io, files, finish } = fixture();
+  await store.setScope(scope);
+  const threadDestination = thread ? { threadId: 'thr-' + 'a'.repeat(32) } : undefined;
+  const expectedVersion = thread ? 2 : 1;
+  const take = await store.create({ scope, origin, threadDestination });
+  const manifest = `${io.root}${take.scopeHash}/${take.recordingId}/manifest.json`;
+  expect(JSON.parse(files.get(manifest)!)).toMatchObject({ version: expectedVersion, recordingId: take.recordingId });
+  expect(take.threadDestination).toEqual(threadDestination);
+  const finalized = await finish(take.recordingId);
+  await store.requestSend(take.recordingId);
+  await store.setDelivery(take.recordingId, { phase: 'uploading' });
+  const persisted = JSON.parse(files.get(manifest)!);
+  expect(persisted).toMatchObject({ version: expectedVersion, delivery: { phase: 'uploading' }, audio: finalized.audio });
+  expect(persisted.threadDestination).toEqual(threadDestination);
+  const reopened = new VoiceTakeStore(io);
+  await reopened.setScope(scope);
+  const recovered = reopened.get(take.recordingId)!;
+  expect(recovered).toMatchObject({ version: expectedVersion, audio: finalized.audio, delivery: { phase: 'queued' } });
+  expect(recovered.threadDestination).toEqual(threadDestination);
+  expect(files.get(reopened.audioUri(recovered))).toBe('audio-bytes');
+});
+
+test.each([{thread: true, version: 1}, {thread: false, version: 2}, {thread: true, version: 3}])('rejects incompatible destination/version pair without removing audio (%o)', async ({thread, version}) => {
+  const { store, io, files, finish } = fixture();
+  await store.setScope(scope);
+  const take = await store.create({ scope, origin, ...(thread ? { threadDestination: { threadId: 'thr-' + 'b'.repeat(32) } } : {}) });
+  const finalized = await finish(take.recordingId);
+  const manifest = `${io.root}${take.scopeHash}/${take.recordingId}/manifest.json`;
+  files.set(manifest, JSON.stringify({ ...finalized, version }));
+  const before = new Map(files);
+  const reopened = new VoiceTakeStore(io);
+  await reopened.setScope(scope);
+  expect(reopened.get(take.recordingId)).toBeUndefined();
+  expect(reopened.snapshot().recoveryFailures).toEqual([expect.objectContaining({ id: take.recordingId, error: 'recovery_failed' })]);
+  expect(files).toEqual(before);
+});
+
 test('U1 ownership copies images and publishes only after the iOS atomic text replacement', async () => {
   const { store, io, files, calls } = fixture();
   await store.setScope(scope);

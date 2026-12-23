@@ -82,7 +82,8 @@ function validThreadVoiceDestination(value: unknown): value is ThreadVoiceDestin
     && (target.closedDecision === undefined || validDecision(target.closedDecision, target.threadId));
 }
 export type VoiceTakeManifest = {
-  version: 1;
+  // Thread takes use V2 so older V1-only readers cannot replay them as chat sends.
+  version: 1 | 2;
   scopeHash: string;
   recordingId: string;
   createdAt: number;
@@ -188,7 +189,7 @@ function validManifest(
   const t = value as VoiceTakeManifest;
   try {
     if (
-      t.version !== 1 ||
+      t.version !== (t.threadDestination === undefined ? 1 : 2) ||
       t.scopeHash !== scopeHash ||
       t.recordingId !== recordingId ||
       !UUID.test(t.recordingId) ||
@@ -689,7 +690,7 @@ export class VoiceTakeStore {
           throw new VoiceStorageError('invalid_recording_id');
         const identity = getAppIdentity();
         const take: VoiceTakeManifest = {
-          version: 1,
+          version: input.threadDestination === undefined ? 1 : 2,
           scopeHash,
           recordingId: id,
           createdAt: this.io.now(),
