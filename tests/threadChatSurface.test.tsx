@@ -304,7 +304,7 @@ test('thread Design preview uses the normal chat row and opens the exact publish
     fireEvent.press(screen.getByTestId('design-link-preview'));
     const { router } = require('expo-router');
     expect(router.push).toHaveBeenLastCalledWith({ pathname: '/pentacle/dashboard/[dashboardId]', params: {
-      dashboardId: 'design', projectId: 'example', designId: 'orders', viewId: 'phone',
+      dashboardId: 'design', projectId: 'example', designId: 'orders', viewId: 'phone', revisionId: 'a'.repeat(64),
     }});
   } finally { makeDir.mockRestore(); getInfo.mockRestore(); write.mockRestore(); }
 });

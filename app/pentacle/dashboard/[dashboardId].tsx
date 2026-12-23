@@ -16,6 +16,7 @@ type RouteParams = {
   projectId?: string | string[];
   designId?: string | string[];
   viewId?: string | string[];
+  revisionId?: string | string[];
   viewIds?: string | string[];
   // The deck key of the design review these screens are; read only together with a set.
   reviewKey?: string | string[];
@@ -24,7 +25,7 @@ type RouteParams = {
 export default function DashboardScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { dashboardId, projectId, designId, viewId, viewIds, reviewKey } = useLocalSearchParams<RouteParams>();
+  const { dashboardId, projectId, designId, viewId, viewIds, revisionId, reviewKey } = useLocalSearchParams<RouteParams>();
   const goBack = () => router.canGoBack() ? router.back() : router.replace('/dashboards');
   // Back tapped is a departure for an answer under way in the bar: it then never navigates itself.
   const answerBack = useRef<(() => void) | null>(null);
@@ -34,7 +35,8 @@ export default function DashboardScreen() {
   // The bar shows only when the key's open review is the board and set on screen (DesignAnswerBar checks it).
   const answer = showDesign && typeof projectId === 'string' && typeof designId === 'string' && typeof viewIds === 'string' && viewIds
     && typeof reviewKey === 'string' && (viewId === undefined || typeof viewId === 'string')
-    ? { key: reviewKey, target: { projectId, designId, viewIds, viewId } } : undefined;
+    && (revisionId === undefined || typeof revisionId === 'string' && /^[0-9a-f]{64}$/.test(revisionId))
+    ? { key: reviewKey, target: { projectId, designId, viewIds, viewId, revisionId } } : undefined;
   return (
     <View style={[styles.screen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
       <View style={styles.header}>
@@ -54,14 +56,15 @@ export default function DashboardScreen() {
         // With a review's key the answer bar sits under the web view, which ends above it, and rises with the keyboard.
         <KeyboardAvoidingView style={styles.fill} behavior="padding" enabled={!!answer}>
           <DesignEmbed
-            key={JSON.stringify([projectId, designId, viewId, viewIds])}
+            key={JSON.stringify([projectId, designId, viewId, viewIds, revisionId])}
             projectId={projectId}
             designId={designId}
             viewId={viewId}
             viewIds={viewIds}
+            revisionId={revisionId}
           />
           {answer ? (
-            <DesignAnswerBar key={JSON.stringify([answer.key, projectId, designId, viewIds, viewId])}
+            <DesignAnswerBar key={JSON.stringify([answer.key, projectId, designId, viewIds, viewId, revisionId])}
               reviewKey={answer.key} target={answer.target} goBack={goBack} backTapped={answerBack} />
           ) : null}
         </KeyboardAvoidingView>

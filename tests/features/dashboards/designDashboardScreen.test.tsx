@@ -151,3 +151,12 @@ test('every open of Design, from its card, a chat preview or a review card, keep
   await act(async () => { await Promise.resolve(); });
   expect(await readDesignOpenedAt()).toBeNull();
 });
+
+test('opens the recorded revision and screen in the embedded viewer', () => {
+  const revisionId = 'a'.repeat(64);
+  mockParams = { dashboardId: 'design', projectId: 'p', designId: 'board', viewId: 'screen', revisionId };
+  render(<DashboardScreen />);
+  const uri = `${origin}${path}/p/board/screen?rev=${revisionId}`;
+  expect(webView().props.source).toEqual({ uri });
+  expect(webView().props.onShouldStartLoadWithRequest({ url: uri })).toBe(true);
+});

@@ -115,6 +115,11 @@ describe('U1 the route', () => {
     await settle();
     expect(screen.getByTestId('design-answer')).toBeTruthy();
   });
+  it('does not attach review actions to a different recorded revision', async () => {
+    openDesign('n-one:0', { revisionId: '0'.repeat(64) });
+    await settle();
+    expect(screen.queryByTestId('design-answer')).toBeNull();
+  });
   it('ignores the key when the deck has no such review, when it is another kind, and without a set', async () => {
     const view = openDesign('n-missing:0');
     await settle();
@@ -508,7 +513,7 @@ describe('U8 the ways in', () => {
   it('a tile pushes Design with the set, no screen and the key, also for a review whose current is false', () => {
     seed([review('n-one', stale)]);
     const [tile] = reviewTilesFromDeck(selectQuestionDeck(harness.state));
-    expect(reviewDesignHref(tile)).toEqual({ pathname: '/pentacle/dashboard/[dashboardId]', params: { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewIds: SET, reviewKey: 'n-one:0' } });
+    expect(reviewDesignHref(tile)).toEqual({ pathname: '/pentacle/dashboard/[dashboardId]', params: { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewIds: SET, reviewKey: 'n-one:0', revisionId: fixtureCard('review').card.design.revision_id } });
   });
 });
 

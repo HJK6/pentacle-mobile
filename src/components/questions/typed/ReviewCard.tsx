@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { PanResponder, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
-import type { PentacleQuestionCard } from 'pentacle-chat-core';
+import type { DesignTarget, PentacleQuestionCard } from 'pentacle-chat-core';
 import { Fonts, Tokens } from '../../../../constants/Colors';
 import { themedStyles } from '../../../../constants/themes';
 import type { MobileQuestionDraft, MobileQuestionItem } from '../../MobileQuestions';
@@ -11,7 +11,7 @@ import QuestionPicture from './QuestionPicture';
 import RecordingStrip from '../../voice/RecordingStrip';
 import { introBody, typedCardOf } from './typedAnswer';
 
-export type ReviewTarget = { project_id: string; design_id: string; view_id?: string; view_ids?: string[] };
+export type ReviewTarget = DesignTarget;
 
 export type ReviewCardProps = {
   question: MobileQuestionItem;
@@ -22,7 +22,7 @@ export type ReviewCardProps = {
   onChange: (draft: MobileQuestionDraft) => void;
   // The card's own question, so its picture index survives a trip into Design.
   questionId: string;
-  // Opens the card's screens as a set with one current, or the board when the card is stale, in Design.
+  // Opens the card's recorded revision and screens as a set in Design.
   openDesign: (target: ReviewTarget) => void;
   // Reads this question again and returns the fresh design.current (undefined when it cannot be read).
   refreshCurrent: () => Promise<boolean | null | undefined>;
@@ -76,16 +76,14 @@ export default function ReviewCard(props: ReviewCardProps) {
     const tapped = { id: questionId, view: screen.view_id };
     shown.set(questionId, index);
     try {
-      let latest = current;
       try {
         const read = await refreshCurrent();
-        if (read !== undefined) { latest = read; if (alive.current && idRef.current === tapped.id) setFresh(read); }
+        if (read !== undefined && alive.current && idRef.current === tapped.id) setFresh(read);
       } catch { /* the last known value stands */ }
       // The card may have changed or gone while the question was read: then there is nothing to open.
       if (!alive.current || idRef.current !== tapped.id) return;
-      openDesign(latest === false
-        ? { project_id: design.project_id, design_id: design.design_id }
-        : { project_id: design.project_id, design_id: design.design_id, view_id: tapped.view, view_ids: screens.map((item) => item.view_id) });
+      openDesign({ project_id: design.project_id, design_id: design.design_id, revision_id: design.revision_id,
+        view_id: tapped.view, view_ids: screens.map((item) => item.view_id) });
     } finally {
       if (opening.current === tapped.id) opening.current = null;
     }
@@ -109,12 +107,12 @@ export default function ReviewCard(props: ReviewCardProps) {
         <Text testID={`${testPrefix}-review-stale`} style={styles.stale}>{`A newer version has been published. These pictures are ${design.label}.`}</Text>
       ) : null}
       <View {...swipe.panHandlers}>
-        <Pressable testID={`${testPrefix}-review-picture`} accessibilityRole="button" accessibilityLabel={`${screen.title}. ${stale ? 'Open the newer version' : 'Open in Design'}`}
+        <Pressable testID={`${testPrefix}-review-picture`} accessibilityRole="button" accessibilityLabel={`${screen.title}. Open in Design`}
           disabled={disabled} onPress={() => { void tap(); }} style={styles.pictureWrap}>
           <QuestionPicture blob={screen.blob} alt={screen.title} title={screen.title} aspect={screen.w / screen.h} testID={`${testPrefix}-review-screen`} />
           <View style={styles.open} pointerEvents="none">
             <ExpandIcon color={Tokens.palette.text} />
-            <Text testID={`${testPrefix}-review-open`} style={styles.openText}>{stale ? 'OPEN THE NEWER VERSION' : 'OPEN IN DESIGN'}</Text>
+            <Text testID={`${testPrefix}-review-open`} style={styles.openText}>OPEN IN DESIGN</Text>
           </View>
         </Pressable>
       </View>

@@ -4506,7 +4506,9 @@ export const TranscriptRow = memo(function TranscriptRow({
         link={dashboardLink}
         caption={item.text}
         imageUri={attachments?.[previewIndex]?.uri}
-        onOpen={() => onOpenDesign(dashboardLink.target)}
+        onOpen={() => onOpenDesign(dashboardLink.target && dashboardLink.revision_id
+          ? { ...dashboardLink.target, revision_id: dashboardLink.revision_id }
+          : dashboardLink.target)}
         onImageError={onAttachmentError}
       /> : null}
       {hasOrdinaryAttachments ? (
