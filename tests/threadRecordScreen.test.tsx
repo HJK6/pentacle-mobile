@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, cleanupAsync } from '@testing-library/react-native';
-import { Alert, FlatList, Modal, StyleSheet } from 'react-native';
+import { Alert, FlatList, Modal, StyleSheet, View } from 'react-native';
 import { TOP_INSET } from '../constants/Colors';
 import { disk } from './helpers/threadDisk';
 import { resetStagedAttachments } from '../src/services/composerAttachments';
@@ -10,7 +10,11 @@ import * as stream from '../src/services/pentacleStream';
 let ThreadsScreen: typeof import('../app/(tabs)/threads').default;
 
 let mockFocused = true;
-jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused }));
+let mockStack: any;
+jest.mock('@react-navigation/native', () => ({
+  useIsFocused: () => mockStack ? require('@react-navigation/core').useIsFocused() : mockFocused,
+  useNavigation: () => mockStack ? require('@react-navigation/core').useNavigation() : { getState: () => undefined, goBack: require('expo-router').router.back },
+}));
 jest.mock('../src/components/ImageViewerModal', () => ({ ImageViewerModal: () => null }));
 let mockRealVoice = false;
 let holdVoiceUpload = false;
@@ -228,6 +232,8 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await cleanupAsync();
+  if (mockStack) require('expo-router').router.push.mockReset();
+  mockStack = undefined;
   if (mockRealVoice) {
     const { voiceRecorder, voiceDelivery, resetVoicePresentationForTests, setVoiceLifecycle } = voiceServices();
     await voiceRecorder.discard();
@@ -1388,6 +1394,15 @@ describe('thread media on the shared composer', () => {
     await screen.findByTestId('composer-mic-button');
     await waitFor(() => expect(screen.getByTestId(control).props.accessibilityState.disabled).toBe(false));
   }
+  async function leaveVoiceThread(entry: 'link' | 'list') {
+    if (entry === 'list') return back();
+    const goBack = require('expo-router').router.back;
+    goBack.mockClear();
+    fireEvent.press(screen.getByTestId('thread-detail-back'));
+    expect(goBack).toHaveBeenCalledTimes(1);
+    const Overlay = require('../src/components/voice/VoiceRecordingOverlay').default;
+    screen.rerender(<><ThreadsScreen /><Overlay /></>);
+  }
   async function stagePhoto() {
     fireEvent.press(screen.getByTestId('composer-plus-button'));
     fireEvent.press(await screen.findByTestId('composer-photo-button'));
@@ -1561,7 +1576,7 @@ describe('thread media on the shared composer', () => {
     expect(screen.getAllByTestId('voice-transcription-status')).toHaveLength(1);
     expect(screen.getByTestId('voice-bubble-duration')).toHaveTextContent('0:02');
     const rowId = voiceTakeRowId(take);
-    await back();
+    await leaveVoiceThread(entry);
     const viewVoice = await screen.findByLabelText('View voice message');
     fireEvent.press(viewVoice);
     expect(require('expo-router').useRouter().push).toHaveBeenLastCalledWith({ pathname: '/pentacle/thread/[threadId]', params: { threadId: thread_id } });
@@ -1646,7 +1661,7 @@ describe('thread media on the shared composer', () => {
       text: saved.intent.input, voice: saved.intent.voice };
     timeline = { ...wire.timeline, entries: [echo],
       next_key: [echo.happened_at, echo.subject_id, echo.subject_kind, echo.subject_stream] };
-    await back();
+    await leaveVoiceThread('link');
     const original = stream.createThreadSendBinding;
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
@@ -2820,7 +2835,7 @@ describe('ordinary desk thread reading and sending', () => {
     expect(observe).toHaveBeenCalledWith(thread, mode === 'denied');
   });
 
-  async function mountJourney(route: string) {
+  async function mountJourney(route: string, mountStack?: () => void) {
     mockJourney = true;
     const home = route === 'home';
     const saved = route.startsWith('ledger');
@@ -2836,7 +2851,8 @@ describe('ordinary desk thread reading and sending', () => {
     mockRouteParams = {streamId: encodeURIComponent(stream_id), threadId: thread_id};
     const Home = require('../app/(tabs)/assistant').default;
     const Agent = jest.requireActual('../app/pentacle/session/[streamId]').default;
-    if (home) render(<Home />);
+    if (home && mountStack) mountStack();
+    else if (home) render(<Home />);
     else if (route === 'agent') render(<Agent />);
     else if (route.endsWith('link')) render(<ThreadRoute />);
     else {
@@ -2847,12 +2863,12 @@ describe('ordinary desk thread reading and sending', () => {
     return {home, saved, session, stream_id, event, events};
   }
 
-  async function mountLinkedHome(mode: 'saved' | 'registered' = 'saved', ids: string[] = [thread_id], offPage = false) {
-    const { session, stream_id, event } = await mountJourney('home');
+  async function mountLinkedHome(mode: 'saved' | 'registered' = 'saved', ids: string[] = [thread_id], offPage = false, mountStack?: () => void) {
+    const { session, stream_id, event } = await mountJourney('home', mountStack);
     if (mode === 'registered') {
       show = { ...show, chat: lead };
-      socket.message({ type: 'snapshot', sessions: [session, { ...session, stream_id:lead.stream_id,
-        session_kind:'agent', session_name:'fixture-handler', session_generation:lead.generation }], events: [] });
+      await act(async () => socket.message({ type: 'snapshot', sessions: [session, { ...session, stream_id:lead.stream_id,
+        session_kind:'agent', session_name:'fixture-handler', session_generation:lead.generation }], events: [] }));
     }
     const request = { ...event(10, 'Will this fit?'), kind:'USER', message_id:'prompt-10',
       raw:{ assistant_composite:true, thread_origin:{direction:'for', thread_ids:ids} } };
@@ -2874,6 +2890,154 @@ describe('ordinary desk thread reading and sending', () => {
     await screen.findByText('It fits on a phone.');
     return {request, answer, accept, stream_id};
   }
+
+  // Exercise the real routers, including blur/refocus of the mounted chat.
+  // Only the native view transition and the Expo URL adapter are synthetic.
+  function threadStack(cold = false) {
+    const { BaseNavigationContainer, createNavigationContainerRef, createNavigatorFactory,
+      useNavigationBuilder, StackRouter, TabRouter, StackActions } = require('@react-navigation/core');
+    function navigator(router: any) {
+      return createNavigatorFactory(({children}: any) => {
+        const {state, descriptors, NavigationContent} = useNavigationBuilder(router, {children});
+        return <NavigationContent>{state.routes.map((route: any, i: number) =>
+          router === TabRouter && i !== state.index ? null : <View key={route.key} accessibilityElementsHidden={i !== state.index}>
+            {descriptors[route.key].render()}
+          </View>)}</NavigationContent>;
+      })();
+    }
+    const Stack = navigator(StackRouter);
+    const Tabs = navigator(TabRouter);
+    const ref = createNavigationContainerRef();
+    const path = 'pentacle/thread/[threadId]';
+    const Home = require('../app/(tabs)/assistant').default;
+    const Bar = () => <View testID="mounted-tab-bar"><Tabs.Navigator>
+      <Tabs.Screen name="assistant" component={Home} />
+      <Tabs.Screen name="threads" component={ThreadsScreen} />
+    </Tabs.Navigator></View>;
+    mockStack = ref;
+    const push = require('expo-router').router.push;
+    push.mockImplementationOnce(({pathname, params}: any) => ref.dispatch(StackActions.push(pathname.slice(1), params)));
+    const initialState = cold ? {routes:[{name:path, params:{threadId:thread_id}}]} : undefined;
+    const mount = () => render(<BaseNavigationContainer ref={ref} initialState={initialState}>
+      <Stack.Navigator>
+        <Stack.Screen name="(tabs)" component={Bar} />
+        <Stack.Screen name={path} component={ThreadRoute} />
+      </Stack.Navigator>
+    </BaseNavigationContainer>);
+    return {ref, mount, pop: () => ref.dispatch(StackActions.pop())};
+  }
+
+  test.each(['header', 'swipe', 'system', 'message link'])('linked chat returns to the same reading position via %s', async via => {
+    const stack = threadStack();
+    const scroll = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});
+    try {
+      await mountLinkedHome(via === 'system' ? 'registered' : 'saved', [thread_id], false, stack.mount);
+      const original = stack.ref.getCurrentRoute().key;
+      readEarlier();
+      if (via === 'message link') {
+        await act(async () => require('../src/services/messageLinks').openMessageLink('/next/?thread=' + thread_id));
+      } else fireEvent.press(await screen.findByTestId('thread-origin-' + thread_id));
+      await screen.findByTestId('thread-detail-back');
+      await screen.findByTestId('composer-input');
+      expect(stack.ref.getRootState().index).toBe(1);
+      expect(screen.queryByTestId('mounted-tab-bar')).toBeNull();
+      scroll.mockClear();
+      if (via === 'header' || via === 'message link') fireEvent.press(screen.getByTestId('thread-detail-back'));
+      else await act(async () => { via === 'system' ? stack.ref.goBack() : stack.pop(); });
+      expect(stack.ref.getCurrentRoute().key).toBe(original);
+      expect(stack.ref.getRootState().routes).toHaveLength(1);
+      await screen.findByTestId('thread-origin-' + thread_id);
+      fireEvent(screen.getByTestId('transcript-list'), 'contentSizeChange', 360, 0);
+      expect(scroll).not.toHaveBeenCalledWith({offset:420, animated:false});
+      fireEvent(screen.getByTestId('transcript-list'), 'contentSizeChange', 360, 1600);
+      await tick(250);
+      expect(scroll).toHaveBeenLastCalledWith({offset:420, animated:false});
+    } finally { scroll.mockRestore(); }
+  });
+
+  test.each(['arrivals', 'long row', 'unmeasured', 'timeout', 'drag', 'latest', 'unchanged', 'older window'])(
+    'linked return restores the prior reading anchor (%s)', async mode => {
+      const stack = threadStack();
+      const offset = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});
+      const jump = jest.spyOn(FlatList.prototype,'scrollToIndex').mockImplementation(() => {});
+      try {
+        const {request, answer, accept} = await mountLinkedHome('saved', [thread_id], false, stack.mount);
+        const list = () => screen.UNSAFE_queryAllByType(FlatList).find(row => row.props.testID === 'transcript-list');
+        const before = list()!;
+        const oldIndex = before.props.data.findIndex((row:any) => row.messageId === 'prompt-10');
+        expect(oldIndex).toBeGreaterThanOrEqual(0);
+        const anchor = before.props.data[oldIndex];
+        const visible = (at: number, probe = 1) => {
+          const row = list()!;
+          row.props.viewabilityConfigCallbackPairs[probe].onViewableItemsChanged({
+            viewableItems:[{item:row.props.data[at],index:at,isViewable:true}], changed:[],
+          });
+        };
+        if (mode !== 'long row') visible(oldIndex, 0);
+        visible(oldIndex);
+        readEarlier();
+        fireEvent.press(await screen.findByTestId('thread-origin-' + thread_id));
+        await screen.findByTestId('thread-detail-back');
+        expect(screen.UNSAFE_queryAllByType(FlatList).some(row =>
+          row.props.data?.some?.((item: any) => item.id === anchor.id))).toBe(false);
+        const count = mode === 'unchanged' ? 0 : mode === 'older window' ? 24 : 12;
+        const arrivals = Array.from({length:count}, (_, i) => ({...request, daemon_seq:12+i,
+          message_id:'away-message-'+i, timestamp:new Date(Date.parse(request.timestamp)+(i+30)*1000).toISOString(),
+          text:'New message '+i+' '+('while away '.repeat(100)), raw:{assistant_composite:true}}));
+        await accept([request, answer, ...arrivals]);
+        offset.mockClear(); jump.mockClear();
+        fireEvent.press(screen.getByTestId('thread-detail-back'));
+        const locate = () => list()?.props.data.findIndex((row:any) => row.id === anchor.id);
+        await waitFor(() => expect(locate()).toBeGreaterThanOrEqual(0));
+        const index = locate();
+        expect(list()!.props.inverted).toBe(true);
+        fireEvent(screen.getByTestId('transcript-list'), 'contentSizeChange', 360, 12000);
+        await tick(60);
+        if (mode === 'unchanged') {
+          expect(index).toBe(oldIndex);
+          expect(jump).not.toHaveBeenCalled();
+          expect(offset).toHaveBeenLastCalledWith({offset:420, animated:false});
+          return;
+        }
+        expect(index).toBeGreaterThan(oldIndex);
+        expect(jump).toHaveBeenCalledWith({index, animated:false, viewPosition:0.5});
+        if (mode === 'unmeasured') {
+          await act(async () => list()!.props.onScrollToIndexFailed({index,highestMeasuredFrameIndex:0,averageItemLength:50}));
+          visible(0);
+          await tick(200);
+          expect(jump).toHaveBeenCalledTimes(2);
+        }
+        if (mode === 'drag') fireEvent(screen.getByTestId('transcript-list'), 'scrollBeginDrag');
+        else if (mode === 'latest') fireEvent.press(screen.getByTestId('new-messages-pill'));
+        else if (mode !== 'timeout') visible(index);
+        const attempts = jump.mock.calls.length;
+        await tick(1800);
+        if (mode === 'timeout') {
+          expect(jump.mock.calls.length).toBeLessThanOrEqual(4);
+          expect(offset).toHaveBeenLastCalledWith({offset:420, animated:false});
+        } else {
+          expect(jump).toHaveBeenCalledTimes(attempts);
+          expect(offset).not.toHaveBeenCalledWith({offset:420, animated:false});
+        }
+      } finally { offset.mockRestore(); jump.mockRestore(); }
+    });
+
+  test.each(['header', 'swipe', 'system'])('cold thread returns to the real Threads tab via %s', async via => {
+    const stack = threadStack(true);
+    mockRouteParams = {threadId: thread_id};
+    stack.mount();
+    await screen.findByTestId('thread-transcript-shell');
+    expect(stack.ref.canGoBack()).toBe(true);
+    if (via === 'header') fireEvent.press(screen.getByTestId('thread-detail-back'));
+    else await act(async () => { via === 'system' ? stack.ref.goBack() : stack.pop(); });
+    expect(stack.ref.getCurrentRoute().name).toBe('threads');
+    expect(screen.getByTestId('mounted-tab-bar')).toBeTruthy();
+    fireEvent.press(await screen.findByLabelText('Open ' + planner));
+    await screen.findByTestId('thread-detail-back');
+    await back();
+    expect(await screen.findByLabelText('Open ' + planner)).toBeTruthy();
+    expect(stack.ref.getCurrentRoute().name).toBe('threads');
+  });
 
   test('Assistant labels one input, quotes only its exact parent and clears both on fresh omission', async () => {
     const { request, answer, accept } = await mountLinkedHome();
@@ -3010,6 +3174,21 @@ describe('ordinary desk thread reading and sending', () => {
     expect(screen.getByLabelText('Reply in Renamed offline project')).toBeTruthy();
     expect(frames('thread_ledger.thread.list').every(frame => frame.view === 'open_attention')).toBe(true);
   });
+
+  test.each(['Reading notes', 'Reading notes for the next planning meeting with the entire project team'])(
+    'Assistant gives a single outgoing title its measured width up to the row edge: %s', async title => {
+      show = {...show, title};
+      await mountLinkedHome();
+      const link = await screen.findByTestId('thread-origin-' + thread_id);
+      const style = StyleSheet.flatten(link.props.style);
+      expect(style).toMatchObject({minWidth:44, minHeight:44, maxWidth:'100%', justifyContent:'flex-end'});
+      expect(style.flex).toBeUndefined();
+      expect(link.props.accessibilityLabel).toBe('Open ' + title);
+      const text = require('@testing-library/react-native').within(link).getByText(title);
+      expect(text.props).toMatchObject({numberOfLines:1, ellipsizeMode:'tail'});
+      expect(StyleSheet.flatten(text.props.style).flexShrink).toBe(1);
+    },
+  );
 
   test('Assistant preserves eight individual targets and names two out-of-order replies without quoting', async () => {
     const ids = [thread_id, ...Array.from({length:7}, (_,i) => 'thr-' + i.toString(16).repeat(32))];

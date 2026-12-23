@@ -42,7 +42,7 @@ type ListAuthority = { generation: number; denied: Map<string, number>; timer?: 
 const threadViewScope = ({ scopeGeneration, serverIdentity, credentialId, authNeeded }: ReturnType<typeof voiceTransportSnapshot>) =>
   JSON.stringify([scopeGeneration, serverIdentity, credentialId, authNeeded]);
 
-function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: string; onLeaveLink?: () => void }) {
+function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThreadId?: string; onLeaveLink?: () => void; onBack?: () => void }) {
   const focused = useIsFocused();
   const { palette } = useActiveTheme();
   const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
@@ -689,7 +689,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
         ? undefined : entryId}
       newThread={opening?.stamp === stamp && opening.spawn ? { intent, onCreated: openCreated } : undefined}
       threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent}
-      onSelection={select} onShow={onShow} onRefresh={refresh} localProjectionPending={localProjectionPending} drafts={drafts}
+      onSelection={select} onBack={onBack} onShow={onShow} onRefresh={refresh} localProjectionPending={localProjectionPending} drafts={drafts}
       onDraftChange={binding?.isCurrent() ? edit : undefined} intents={intents} remote={remote} onSend={send}
       mediaDraft={{target: choice, stagingKey: accountScope && selected ? JSON.stringify(['thread-reply', accountScope, selected]) : undefined,
         revision: uploadRevision(), currentRevision: uploadRevision,

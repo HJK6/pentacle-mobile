@@ -67,7 +67,7 @@ no shared edit to register. A route sets its own presentation (e.g. the Question
 | `/pentacle/personal/calendar` | `app/pentacle/personal/calendar.tsx` (P5) | `date?: string` (`YYYY-MM-DD`, local day; default today) | Month grid with that day selected. |
 | `/pentacle/lanes` | `app/pentacle/lanes.tsx` (integration owner) | none | The daemon's open work lanes (§ Work lanes). Closing returns with `router.back()`. |
 | `/pentacle/session/[streamId]` | existing | unchanged | Opening a session from any new surface goes through `performChatOpenNavigation(streamId, router)` (`src/services/chatOpenNavigation.ts`); never push the href directly. |
-| `/pentacle/thread/[threadId]` | `app/pentacle/thread/[threadId].tsx` | `threadId: string` with optional `messageId: string` or `ledgerAnchor: string` | Resolves the original authorized source before opening the assistant or the ordinary Threads panel. |
+| `/pentacle/thread/[threadId]` | `app/pentacle/thread/[threadId].tsx` | `threadId: string` with optional `messageId: string` or `ledgerAnchor: string` | Resolves the original authorized source before opening the assistant or the ordinary Threads panel. Back from a linked thread pops to its caller and restores the chat reading position. A cold link has the Threads tab underneath. |
 
 ## Protected home
 
