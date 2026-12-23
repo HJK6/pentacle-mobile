@@ -3289,7 +3289,12 @@ function refetchFocusedStreamTail(afterInventory = false) {
     focusedTailAfterInventory = currentSocketGeneration;
     return;
   }
-  void requestStreamEvents(streamId, FOCUSED_STREAM_REFETCH_LIMIT, { purpose: 'focused-refetch' }).catch(() => {});
+  const generation = currentSocketGeneration;
+  void requestStreamEvents(streamId, FOCUSED_STREAM_REFETCH_LIMIT, { purpose: 'focused-refetch' }).catch(() => {
+    // Without the tail's labels the newest window is proven by a colour read after all.
+    if (generation === currentSocketGeneration && assistantInventory?.stream_id === streamId && originProvenFrom === undefined)
+      queueOriginReads(originWindows(streamId).slice(0, 1));
+  });
 }
 
 // At the connection's inventory, or at its first snapshot even without one: the tail is never held longer.
@@ -6478,7 +6483,8 @@ function sweepAssistantOriginsSoon(session: PentacleSessionSummary) {
     const tailOut = [...pendingRequests.values()].some(p => p.assistantOrigins && p.streamEventsStreamId === id &&
       !p.streamEventsHadResumeCursor && (p.streamEventsPurpose === 'mount-fetch' ||
         p.streamEventsPurpose === 'focused-refetch' || p.streamEventsPurpose === 'freshness-guard'));
-    if (tailOut && waiting === undefined) return;
+    // The open front desk's tail of this connection, sent or still to come after the inventory, proves the newest rows.
+    if ((tailOut || focusedStreamId === id) && waiting === undefined) return;
     const newest = originWindows(id)[0];
     const from = Math.min(newest?.first ?? Infinity, waiting ?? Infinity);
     if (from === Infinity) return;

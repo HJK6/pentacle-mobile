@@ -185,6 +185,21 @@ test('with the front desk focused, the reconnect tail waits for the inventory an
   expect(labels()).toEqual([forThread(a), forThread(b)]);
 });
 
+test('when the labelled reconnect tail fails, the newest window is proven by a colour read at once', async () => {
+  await fetchPage([user(9), user(10)]);
+  stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(reads()).toHaveLength(1);
+  reply(latest(), [], {type:'request_stream_events.error', error_code:'history_unavailable'});
+  await jest.advanceTimersByTimeAsync(0);
+  const colour = reads().filter(f => f.request_id.startsWith('assistant-origins'));
+  expect(colour).toHaveLength(1);
+  expect(colour[0]).toMatchObject({before_daemon_seq:11});
+});
+
 test('a first snapshot without an inventory still sends the held reconnect tail', async () => {
   await fetchPage([user(9), user(10)]);
   stream.registerFocusedPentacleStream(primary);
