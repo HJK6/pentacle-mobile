@@ -1,0 +1,196 @@
+{
+  "filing_sequences": [
+    "2",
+    "3"
+  ],
+  "opted_in": [
+    {
+      "entries": [
+        {
+          "subject_kind": "thread_event",
+          "subject_stream": "",
+          "subject_id": "3",
+          "entry_kind": "thread_event",
+          "happened_at": "2026-12-23T02:08:34.914809Z",
+          "author": "operator:fixture",
+          "opening_words": "",
+          "detail": "filed",
+          "source_missing": false,
+          "written_at": "2026-12-23T02:08:34.914828Z",
+          "pointer": {
+            "actor_generation": null,
+            "sequence": 3,
+            "thread_id": "thr-5aef08ecc2cf4dbba5422b8019fbcedb"
+          },
+          "milestone": {
+            "kind": "goal_linked",
+            "goal_id": "g_bd347eaada1994752a449711"
+          }
+        }
+      ],
+      "next_key": [
+        "2026-12-23T02:08:34.914809Z",
+        "3",
+        "thread_event",
+        ""
+      ],
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none\n2026-12-23T02:08:34.914809Z thread_event filed operator:fixture thread_event:3\nnext: --after-key '[\"2026-12-23T02:08:34.914809Z\", \"3\", \"thread_event\", \"\"]'"
+    },
+    {
+      "entries": [
+        {
+          "subject_kind": "thread_event",
+          "subject_stream": "",
+          "subject_id": "2",
+          "entry_kind": "thread_event",
+          "happened_at": "2026-12-23T02:08:34.914128Z",
+          "author": "operator:fixture",
+          "opening_words": "",
+          "detail": "filed",
+          "source_missing": false,
+          "written_at": "2026-12-23T02:08:34.914161Z",
+          "pointer": {
+            "actor_generation": null,
+            "sequence": 2,
+            "thread_id": "thr-5aef08ecc2cf4dbba5422b8019fbcedb"
+          },
+          "milestone": {
+            "kind": "goal_linked",
+            "goal_id": "g_9dbb74cd3ee1896a7d8348d2"
+          }
+        }
+      ],
+      "next_key": [
+        "2026-12-23T02:08:34.914128Z",
+        "2",
+        "thread_event",
+        ""
+      ],
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none\n2026-12-23T02:08:34.914128Z thread_event filed operator:fixture thread_event:2\nnext: --after-key '[\"2026-12-23T02:08:34.914128Z\", \"2\", \"thread_event\", \"\"]'"
+    },
+    {
+      "entries": [
+        {
+          "subject_kind": "thread_event",
+          "subject_stream": "",
+          "subject_id": "1",
+          "entry_kind": "thread_event",
+          "happened_at": "2026-12-23T02:08:34.913327Z",
+          "author": "operator:fixture",
+          "opening_words": "Goal links",
+          "detail": "opened",
+          "source_missing": false,
+          "written_at": "2026-12-23T02:08:34.913378Z",
+          "pointer": {
+            "actor_generation": null,
+            "sequence": 1,
+            "thread_id": "thr-5aef08ecc2cf4dbba5422b8019fbcedb"
+          }
+        }
+      ],
+      "next_key": [
+        "2026-12-23T02:08:34.913327Z",
+        "1",
+        "thread_event",
+        ""
+      ],
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none\n2026-12-23T02:08:34.913327Z thread_event opened operator:fixture thread_event:1 Goal links\nnext: --after-key '[\"2026-12-23T02:08:34.913327Z\", \"1\", \"thread_event\", \"\"]'"
+    },
+    {
+      "entries": [],
+      "next_key": null,
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none"
+    }
+  ],
+  "default": [
+    {
+      "entries": [
+        {
+          "subject_kind": "thread_event",
+          "subject_stream": "",
+          "subject_id": "3",
+          "entry_kind": "thread_event",
+          "happened_at": "2026-12-23T02:08:34.914809Z",
+          "author": "operator:fixture",
+          "opening_words": "",
+          "detail": "filed",
+          "source_missing": false,
+          "written_at": "2026-12-23T02:08:34.914828Z",
+          "pointer": {
+            "actor_generation": null,
+            "sequence": 3,
+            "thread_id": "thr-5aef08ecc2cf4dbba5422b8019fbcedb"
+          }
+        }
+      ],
+      "next_key": [
+        "2026-12-23T02:08:34.914809Z",
+        "3",
+        "thread_event",
+        ""
+      ],
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none\n2026-12-23T02:08:34.914809Z thread_event filed operator:fixture thread_event:3\nnext: --after-key '[\"2026-12-23T02:08:34.914809Z\", \"3\", \"thread_event\", \"\"]'"
+    },
+    {
+      "entries": [
+        {
+          "subject_kind": "thread_event",
+          "subject_stream": "",
+          "subject_id": "2",
+          "entry_kind": "thread_event",
+          "happened_at": "2026-12-23T02:08:34.914128Z",
+          "author": "operator:fixture",
+          "opening_words": "",
+          "detail": "filed",
+          "source_missing": false,
+          "written_at": "2026-12-23T02:08:34.914161Z",
+          "pointer": {
+            "actor_generation": null,
+            "sequence": 2,
+            "thread_id": "thr-5aef08ecc2cf4dbba5422b8019fbcedb"
+          }
+        }
+      ],
+      "next_key": [
+        "2026-12-23T02:08:34.914128Z",
+        "2",
+        "thread_event",
+        ""
+      ],
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none\n2026-12-23T02:08:34.914128Z thread_event filed operator:fixture thread_event:2\nnext: --after-key '[\"2026-12-23T02:08:34.914128Z\", \"2\", \"thread_event\", \"\"]'"
+    },
+    {
+      "entries": [
+        {
+          "subject_kind": "thread_event",
+          "subject_stream": "",
+          "subject_id": "1",
+          "entry_kind": "thread_event",
+          "happened_at": "2026-12-23T02:08:34.913327Z",
+          "author": "operator:fixture",
+          "opening_words": "Goal links",
+          "detail": "opened",
+          "source_missing": false,
+          "written_at": "2026-12-23T02:08:34.913378Z",
+          "pointer": {
+            "actor_generation": null,
+            "sequence": 1,
+            "thread_id": "thr-5aef08ecc2cf4dbba5422b8019fbcedb"
+          }
+        }
+      ],
+      "next_key": [
+        "2026-12-23T02:08:34.913327Z",
+        "1",
+        "thread_event",
+        ""
+      ],
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none\n2026-12-23T02:08:34.913327Z thread_event opened operator:fixture thread_event:1 Goal links\nnext: --after-key '[\"2026-12-23T02:08:34.913327Z\", \"1\", \"thread_event\", \"\"]'"
+    },
+    {
+      "entries": [],
+      "next_key": null,
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none"
+    }
+  ]
+}

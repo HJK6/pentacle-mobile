@@ -78,7 +78,7 @@ function initialPageKey(deck: readonly QuestionDeckEntry[], notificationId?: str
 
 // P4 Questions overlay (README §5 / AssistantQuestionsOverlay): one pending question per page over
 // every open durable question (the assistant and sessions), with partial submit.
-type CardProps = { notificationId?: string; item?: number; navigation?: RemovalGuardNavigation; embedded?: boolean; laneId?: string; laneStreams?: string[]; laneQuestionIds?: string[]; onLaneDismiss?(): void };
+type CardProps = { notificationId?: string; exactQuestionId?: string; onClose?: () => void; item?: number; navigation?: RemovalGuardNavigation; embedded?: boolean; laneId?: string; laneStreams?: string[]; laneQuestionIds?: string[]; onLaneDismiss?(): void };
 const useNoAnswerVoice = (): ReturnType<typeof useVoiceAnswers> => ({
   available: false, phase: 'idle', recording: false, confirming: false, finishing: false,
   progress: { k: 0, n: 0 }, pageState: () => null,
@@ -92,7 +92,7 @@ export default function QuestionDeckCard(props: CardProps) {
 }
 function EmbeddedDeck(props: CardProps) { return <DeckContent {...props} useAnswerVoice={useNoAnswerVoice} />; }
 function OverlayDeck(props: CardProps) { return <DeckContent {...props} useAnswerVoice={useVoiceAnswers} />; }
-function DeckContent({ notificationId, item, navigation, embedded = false, laneId, laneStreams, laneQuestionIds, onLaneDismiss, useAnswerVoice }: CardProps & { useAnswerVoice: typeof useVoiceAnswers }) {
+function DeckContent({ notificationId, exactQuestionId, onClose, item, navigation, embedded = false, laneId, laneStreams, laneQuestionIds, onLaneDismiss, useAnswerVoice }: CardProps & { useAnswerVoice: typeof useVoiceAnswers }) {
   const cardStore = laneId ? laneQuestionCardStore(laneId) : questionCardStore;
   const visibility = useQuestionCardVisibility(cardStore);
   const router = useRouter();
@@ -115,9 +115,14 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
         || (entry.questionId != null && (laneQuestionIds?.includes(entry.questionId) ?? false))
         || (laneQuestionIds?.includes(entry.action.id) ?? false);
     }).map((entry) => entry.key).join('\n') : '');
-  const liveDeck = useMemo(() => laneId
-    ? allQuestions.filter((entry) => laneQuestionKeys.split('\n').includes(entry.key)) : allQuestions,
-  [allQuestions, laneId, laneQuestionKeys]);
+  const liveDeck = useMemo(() => {
+    if (exactQuestionId) {
+      const matches = allQuestions.filter(entry => entry.questionId === exactQuestionId
+        && entry.action.kind === 'durable' && entry.action.id === notificationId);
+      return matches.length === 1 ? matches : [];
+    }
+    return laneId ? allQuestions.filter((entry) => laneQuestionKeys.split('\n').includes(entry.key)) : allQuestions;
+  }, [allQuestions, laneId, laneQuestionKeys, exactQuestionId, notificationId]);
   // While a send is in flight its submitted items stay pinned: each leaves the live deck the moment
   // its optimistic answer begins, and the flow would drop its draft. A failed item returns on discard
   // with its draft intact because it stayed pinned. Everything else stays live, so a question that
@@ -131,14 +136,15 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
     const base = held ? [...liveDeck.slice(0, held.at), held.entry, ...liveDeck.slice(held.at)] : liveDeck;
     if (!inFlight) return base;
     const live = new Set(base.map((entry) => entry.key));
-    const kept = inFlight.snapshot.filter((entry) => live.has(entry.key) || inFlight.pinned.has(entry.key));
+    const kept = inFlight.snapshot.filter((entry) => (live.has(entry.key) || inFlight.pinned.has(entry.key))
+      && (!exactQuestionId || entry.questionId === exactQuestionId && entry.action.kind === 'durable' && entry.action.id === notificationId));
     const keptKeys = new Set(kept.map((entry) => entry.key));
     const liveByKey = new Map(base.map((entry) => [entry.key, entry]));
     return [
       ...kept.map((entry) => liveByKey.get(entry.key) ?? entry),
       ...base.filter((entry) => !keptKeys.has(entry.key)),
     ];
-  }, [inFlight, liveDeck, heldSecret]);
+  }, [inFlight, liveDeck, heldSecret, exactQuestionId, notificationId]);
 
   const flowEntries = useMemo<MobileQuestionEntry<QuestionDeckEntry>[]>(() => deck.map((entry) => ({
     key: entry.key,
@@ -252,7 +258,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
   const allDone = deck.every((entry) => entry.locked || typedKeys.has(entry.key) || answeredKeys.has(entry.key));
   const isLast = index === total - 1;
 
-  const close = () => embedded ? cardStore.hide() : router.back();
+  const close = () => onClose ? onClose() : embedded ? cardStore.hide() : router.back();
   const dismiss = () => { close(); onLaneDismiss?.(); };
   const skip = () => { if (onLaneDismiss) dismiss(); else void submit(true); };
   const seeChat = (streamId: string) => performChatOpenNavigation(streamId, router);
@@ -476,9 +482,9 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
           {closeButton}
         </View>
         <View testID="questions-empty" style={styles.empty}>
-          <Text style={styles.emptyText}>No questions waiting</Text>
+          <Text style={styles.emptyText}>{exactQuestionId ? 'Question unavailable' : 'No questions waiting'}</Text>
         </View>
-        {!embedded ? <ScrollView keyboardShouldPersistTaps="handled"><LaterQuestionGroup /></ScrollView> : null}
+        {!embedded && !exactQuestionId ? <ScrollView keyboardShouldPersistTaps="handled"><LaterQuestionGroup /></ScrollView> : null}
         {legacyBanner}
         {voiceBar ? <View style={styles.voiceDock}>{voiceBar}</View> : null}
       </View>
@@ -592,7 +598,7 @@ function DeckContent({ notificationId, item, navigation, embedded = false, laneI
             )}
             {error ? <Text testID="questions-item-error" style={styles.warning}>{error}</Text> : null}
             {voicePageState ? <VoicePageLabel state={voicePageState} /> : null}
-            {!embedded ? <LaterQuestionGroup /> : null}
+            {!embedded && !exactQuestionId ? <LaterQuestionGroup /> : null}
           </ScrollView>
         </KeyboardAvoidingView>
       </Animated.View>

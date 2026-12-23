@@ -11,15 +11,21 @@ import { usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
 import Starfield from '../Starfield';
 import { useTabInsets } from '../TabScreen';
 import { ThreadTranscript } from './ThreadTranscript';
-import type { ThreadTimeline, ThreadLead } from '../../services/threadLedger';
+import type { ThreadTimeline, ThreadLead, ThreadTimelineKey, ThreadTimelineEntry } from '../../services/threadLedger';
 import { blendLaneColor } from '../../services/threadLaneColors';
+import { ThreadStatusDetail } from './ThreadStatusDetail';
+import type { ThreadStatusContext } from './useThreadStatusContext';
+import type { ThreadMilestones } from './useThreadMilestones';
+import type { ThreadSourceNavigation } from './threadSourceNavigation';
+import type { ThreadStatusController } from './useThreadStatus';
 import type { ThreadTurn } from '../../services/threadTurnPresentation';
 
 /** View data is supplied by the caller. It is not an authorization or wire contract. */
-export type ThreadMessageView = ThreadMedia & { id: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string; timestamp?: string; author?: string; source?: Readonly<Record<string, unknown>>; requestId?: string; localIntent?: boolean; dashboardLink?: DashboardLink };
+export type ThreadMessageView = ThreadMedia & { id: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string; timestamp?: string; author?: string; source?: Readonly<Record<string, unknown>>; sourceKey?: string; requestId?: string; localIntent?: boolean; dashboardLink?: DashboardLink };
 export type ThreadView = {
   id: string;
   title: string;
+  lifecycle?: string;
   lane: string | null;
   mark: string;
   color: string;
@@ -39,7 +45,7 @@ export type ThreadView = {
   coveredConfirmed?: ReadonlySet<string>;
 };
 
-type Props = { newThread?: NewThreadAction; threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (threadId: string, text: string, onConsumed?: () => void, media?: ThreadMedia) => void; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; recovery?: React.ReactNode };
+type Props = { status?: ThreadStatusController; statusContext?: ThreadStatusContext; milestones?: ThreadMilestones; readSource?: (key: ThreadTimelineKey) => Promise<ThreadTimelineEntry | null>; waiting?: boolean; newThread?: NewThreadAction; threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (threadId: string, text: string, onConsumed?: () => void, media?: ThreadMedia) => void; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; recovery?: React.ReactNode };
 
 function ThreadMark({ path, color }: { path: string; color: string }) {
   return <Svg width={20} height={20} viewBox="0 0 16 16" accessible={false}>
@@ -48,7 +54,7 @@ function ThreadMark({ path, color }: { path: string; color: string }) {
 }
 
 /** The base view deliberately performs no network requests or sends. */
-export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents = [], recovery }: Props) {
+export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents = [], recovery, status, waiting, milestones, readSource, statusContext }: Props) {
   const { palette: p, scheme } = useActiveTheme();
   const [order, setOrder] = useState<'lane' | 'recent'>('lane');
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
@@ -78,35 +84,43 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
   const color = (thread: ThreadView) => scheme === 'light' ? thread.lightColor : thread.color;
   const mark = (thread: ThreadView) => <View style={[styles.mark, { backgroundColor: color(thread) }]}><ThreadMark path={thread.mark} color={p.onAccent} /></View>;
 
-  const header = selected && <View style={[styles.header, { borderBottomColor: p.line }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel="Back to threads" onPress={() => select(null)} style={[styles.back, { borderColor: p.lineStrong }]}><Text style={[styles.backText, { color: p.dim }]}>‹</Text></Pressable>
+  const titleHeader = selected && <View style={[styles.header, { borderBottomColor: p.line }]}>
+      <Pressable testID="thread-detail-back" accessibilityRole="button" accessibilityLabel="Back to threads" onPress={() => select(null)} style={[styles.back, { borderColor: p.lineStrong }]}><Text style={[styles.backText, { color: p.dim }]}>‹</Text></Pressable>
       {mark(selected)}
-      <View style={styles.headerTitle}><Text style={[styles.title, { color: p.text }]}>{selected.title}</Text><Text style={[styles.meta, { color: p.muted }]}>{(selected.lane || 'No lane').toUpperCase()}</Text></View>
+      <View style={styles.headerTitle}><Text style={[styles.title, { color: p.text }]}>{selected.title}</Text><Text style={[styles.meta, { color: p.muted }]}>{(selected.lane || 'No lane').toUpperCase()}</Text>{selected.lifecycle && <Text style={[styles.meta, { color: p.muted }]}>{selected.lifecycle.toUpperCase()}</Text>}</View>
     </View>;
-  if (selected?.loading) return <View style={styles.screen}>{header}<ActivityIndicator accessibilityLabel="Opening thread" /></View>;
-  if (selected?.chat) return <ConnectedChat key={selected.id} binding={selected.chat} header={header} threadCanvasColor={canvas} />;
-  if (selected) return <View testID="thread-transcript-shell" style={[styles.screen, { backgroundColor: canvas ?? p.ink }]}>
-    {/* Chat paints from the screen origin. The tab has already reserved the top inset. */}
-    <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -headerTop, backgroundColor: canvas }]}><Starfield /></View>
-    {header}
-    {selected.unavailable ? <Text accessibilityRole="alert" style={{ color: p.muted, padding: 14 }}>Thread unavailable</Text> : null}
-    {!selected.hideContent && <ThreadTranscript
-      key={selected.id}
-      messages={selected.messages}
-      pages={selected.pages}
-      coveredConfirmed={selected.coveredConfirmed}
-      recovery={recovery}
-      intents={intents}
-      loadingEarlier={loadingEarlier}
-      onLoadEarlier={onLoadEarlier ? (cursor) => onLoadEarlier(selected.id, cursor) : undefined}
-      chrome={{ ...hostChrome(session?.host || '', session?.session_kind), title: selected.title }}
-      draft={drafts?.[selected.id] ?? ''}
-      onDraftChange={onDraftChange ? (text) => onDraftChange(selected.id, text) : undefined}
-      onSend={onSend ? (text, onConsumed, media) => onSend(selected.id, text, onConsumed, media) : undefined}
-      mediaDraft={mediaDraft}
-      canSend={!!sendEnabled && !sendPending}
-    />}
-  </View>;
+  if (selected?.loading) return <View style={styles.screen}>{titleHeader}<ActivityIndicator accessibilityLabel="Opening thread" /></View>;
+  if (selected) {
+    const chrome = { ...hostChrome(session?.host || '', session?.session_kind), title: selected.title };
+    const conversation = (header: React.ReactNode, navigation?: ThreadSourceNavigation) => selected.chat
+      ? <ConnectedChat key={selected.id} binding={selected.chat} header={header} threadCanvasColor={canvas} sourceNavigation={navigation} />
+      : <View testID="thread-transcript-shell" style={[styles.screen, { backgroundColor: canvas ?? p.ink }]}>
+        {/* Chat paints from the screen origin. The tab has already reserved the top inset. */}
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -headerTop, backgroundColor: canvas }]}><Starfield /></View>
+        {header}
+        {selected.unavailable ? <Text accessibilityRole="alert" style={{ color: p.muted, padding: 14 }}>Thread unavailable</Text> : null}
+        {!selected.hideContent && <ThreadTranscript
+          key={selected.id}
+          sourceNavigation={navigation}
+          messages={selected.messages}
+          pages={selected.pages}
+          coveredConfirmed={selected.coveredConfirmed}
+          recovery={recovery}
+          intents={intents}
+          loadingEarlier={loadingEarlier}
+          onLoadEarlier={onLoadEarlier ? (cursor) => onLoadEarlier(selected.id, cursor) : undefined}
+          chrome={chrome}
+          draft={drafts?.[selected.id] ?? ''}
+          onDraftChange={onDraftChange ? (text) => onDraftChange(selected.id, text) : undefined}
+          onSend={onSend ? (text, onConsumed, media) => onSend(selected.id, text, onConsumed, media) : undefined}
+          mediaDraft={mediaDraft}
+          canSend={!!sendEnabled && !sendPending}
+        />}
+      </View>;
+    return status && !selected.hideContent ? <ThreadStatusDetail key={selected.id} status={status} waiting={waiting} milestones={milestones}
+      context={statusContext} readSource={readSource} titleHeader={titleHeader} chrome={chrome}
+      canvas={canvas || p.ink} conversation={conversation} /> : conversation(titleHeader);
+  }
 
   return <View style={[styles.screen, { backgroundColor: p.ink }]}>
     <View style={[styles.header, { borderBottomColor: p.line }]}>
@@ -119,7 +133,7 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
     <ScrollView contentContainerStyle={styles.list}>
       {groups.map((group) => <View key={group.title}>
         <Text style={[styles.group, { color: p.muted }]}>{group.title}</Text>
-        {group.threads.map((thread) => <Pressable key={thread.id} accessibilityRole="button" accessibilityLabel={`Open ${thread.title}`} onPress={() => select(thread.id)} style={[styles.row, { borderBottomColor: p.rowLine }]}>
+        {group.threads.map((thread) => <Pressable key={thread.id} testID={`thread-list-row-${thread.id}`} accessibilityRole="button" accessibilityLabel={`Open ${thread.title}`} onPress={() => select(thread.id)} style={[styles.row, { borderBottomColor: p.rowLine }]}>
           {mark(thread)}
           <View style={styles.rowText}><Text numberOfLines={1} style={[styles.title, { color: p.text }]}>{thread.title}</Text><Text numberOfLines={2} style={[styles.preview, { color: p.dim }]}>{thread.preview}</Text></View>
           <View style={styles.rowEnd}><Text style={[styles.meta, { color: p.muted }]}>{thread.activity}</Text>{thread.unread ? <View accessibilityLabel="Unread" style={[styles.dot, { backgroundColor: color(thread) }]} /> : null}</View>

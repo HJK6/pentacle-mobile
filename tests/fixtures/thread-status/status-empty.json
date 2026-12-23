@@ -1,0 +1,19 @@
+{
+  "type": "thread_ledger.thread.status.ok",
+  "request_id": "fixture-status-empty",
+  "thread_id": "thr-0123456789abcdef0123456789abcdef",
+  "current": {
+    "objective": null,
+    "checks": [],
+    "decisions": [],
+    "progress": null
+  },
+  "freshness": {
+    "objective_present": false,
+    "last_visible_save_at": null,
+    "progress_at": null,
+    "operator_messages_since_save": null
+  },
+  "events": [],
+  "next_before": null
+}

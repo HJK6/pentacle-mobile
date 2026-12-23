@@ -1,0 +1,104 @@
+[
+  {
+    "request": {
+      "type": "thread_ledger.timeline",
+      "thread": "thr-6f537b5fa6524cc4a7f96db9e0b00a37",
+      "full": true,
+      "limit": 1,
+      "anchor_key": [
+        "2026-12-23T02:22:15.645280Z",
+        "voice-1",
+        "operator_message",
+        "thread:thr-6f537b5fa6524cc4a7f96db9e0b00a37"
+      ]
+    },
+    "response": {
+      "type": "thread_ledger.timeline.ok",
+      "reached": {
+        "publications": null,
+        "receipts": null,
+        "lane_events": null,
+        "routes": null,
+        "rulings": null,
+        "questions": null,
+        "reports": null,
+        "notices": null,
+        "inline_notices": null,
+        "peer_tells": null,
+        "spec_changes": null
+      },
+      "paused": false,
+      "entries": [
+        {
+          "subject_kind": "operator_message",
+          "subject_stream": "thread:thr-6f537b5fa6524cc4a7f96db9e0b00a37",
+          "subject_id": "voice-1",
+          "entry_kind": "operator_message",
+          "happened_at": "2026-12-23T02:22:15.645280Z",
+          "author": "operator",
+          "opening_words": "Build the composer",
+          "detail": "",
+          "source_missing": false,
+          "written_at": "2026-12-23T02:22:15.645707Z",
+          "pointer": {
+            "route_id": "thread-route-7666a5f9e42427033ffd9f9f2fb1d64d4fa71c281aaaebbbbddcb0110a5c462f"
+          },
+          "request_id": "voice-1",
+          "full_text": true,
+          "text": "Build the composer",
+          "voice": {
+            "duration_s": 4.0
+          }
+        }
+      ],
+      "next_key": [
+        "2026-12-23T02:22:15.645280Z",
+        "voice-1",
+        "operator_message",
+        "thread:thr-6f537b5fa6524cc4a7f96db9e0b00a37"
+      ],
+      "text": "publications reached none\nreceipts reached none\nlane_events reached none\nroutes reached none\nrulings reached none\nquestions reached none\nreports reached none\nnotices reached none\ninline_notices reached none\npeer_tells reached none\nspec_changes reached none\n2026-12-23T02:22:15.645280Z operator_message operator operator_message:voice-1 thread:thr-6f537b5fa6524cc4a7f96db9e0b00a37 Build the composer\nnext: --after-key '[\"2026-12-23T02:22:15.645280Z\", \"voice-1\", \"operator_message\", \"thread:thr-6f537b5fa6524cc4a7f96db9e0b00a37\"]'",
+      "request_id": "fixture-6"
+    }
+  },
+  {
+    "request": {
+      "type": "thread_ledger.timeline",
+      "thread": "thr-6f537b5fa6524cc4a7f96db9e0b00a37",
+      "full": true,
+      "limit": 1,
+      "anchor_key": [
+        "2026-12-23T02:22:15.645280Z",
+        "voice-1",
+        "operator_message",
+        "thread:thr-6f537b5fa6524cc4a7f96db9e0b00a37"
+      ]
+    },
+    "response": {
+      "type": "thread_ledger.timeline.error",
+      "error_code": "thread_public_append_unauthorized",
+      "error": "thread_public_append_unauthorized",
+      "request_id": "fixture-8"
+    }
+  },
+  {
+    "request": {
+      "type": "thread_ledger.timeline",
+      "thread": "thr-8454d0e5e53c46b78321da6868474dec",
+      "full": true,
+      "limit": 1,
+      "anchor_key": [
+        "2026-12-23T02:22:16.000000Z",
+        "decision",
+        "direct_message",
+        "localhost:v2-8addf08f"
+      ]
+    },
+    "response": {
+      "type": "thread_ledger.timeline.error",
+      "error_code": "thread_ledger_source_unavailable",
+      "error": "thread_ledger_source_unavailable",
+      "request_id": "fixture-8"
+    }
+  }
+]

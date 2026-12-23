@@ -1,4 +1,5 @@
-import type { ThreadTimelineEntry, ThreadTimelinePage } from 'pentacle-chat-core';
+import { decodeThreadTimeline } from 'pentacle-chat-core';
+import type { ThreadTimelineEntry, ThreadTimelinePage, ThreadTimelineKey } from 'pentacle-chat-core';
 export { decodeThreadList, decodeThreadShow, decodeThreadTimeline, decodeThreadAppend, decodeThreadAppendStatus, hasThreadAppendTarget, orderThreadsByRecent, threadEntryBody, threadEntryPresentation } from 'pentacle-chat-core';
 export type { ThreadLead, ThreadShow, ThreadOverview, ThreadTimelineEntry, ThreadTimelinePage, ThreadTimelineKey } from 'pentacle-chat-core';
 export type ThreadTimeline = ThreadTimelinePage;
@@ -35,4 +36,42 @@ export function resolveThreadLane(laneId: string | null, inventory: { lanes: rea
   const matches = current ? inventory?.lanes.filter((item) => item.lane_id === laneId) : undefined;
   const lane = matches?.length === 1 ? matches[0] : undefined;
   return lane && lane.title ? { kind: 'resolved', laneId, title: lane.title } : { kind: 'unavailable', laneId };
+}
+
+export function threadMilestoneRequest(threadId: string, cursor?: ThreadTimelineKey) {
+  return { ...threadTimelineRequest(threadId, cursor), include_milestones: true };
+}
+
+export function threadSourceRequest(threadId: string, anchor: ThreadTimelineKey) {
+  return { ...threadTimelineRequest(threadId), limit: 1, anchor_key: anchor };
+}
+
+export function timelineEntryKey(entry: ThreadTimelineEntry): ThreadTimelineKey {
+  return [entry.happened_at, entry.subject_id, entry.subject_kind, entry.subject_stream];
+}
+
+export function compareTimelineKeys(left: ThreadTimelineKey, right: ThreadTimelineKey) {
+  if (left[0] !== right[0]) return left[0] > right[0] ? -1 : 1;
+  for (const index of [1, 2, 3] as const) {
+    if (left[index] !== right[index]) return left[index] < right[index] ? -1 : 1;
+  }
+  return 0;
+}
+
+export function decodeSelectedTimeline(value: unknown, threadId: string, requestId: string, after?: ThreadTimelineKey) {
+  if (!value || typeof value !== 'object' || !('request_id' in value) || value.request_id !== requestId
+    || ('thread_id' in value && value.thread_id !== threadId)) return null;
+  const page = decodeThreadTimeline(value);
+  if (!page || !page.entries.every((row, index) => {
+    const previous = index ? timelineEntryKey(page.entries[index - 1]) : after;
+    return Number.isFinite(Date.parse(row.happened_at)) && (!previous || compareTimelineKeys(previous, timelineEntryKey(row)) < 0);
+  })) return null;
+  return page;
+}
+
+export function decodeExactThreadSource(value: unknown, threadId: string, requestId: string, anchor: ThreadTimelineKey) {
+  const page = decodeSelectedTimeline(value, threadId, requestId);
+  const row = page?.entries[0];
+  return page?.entries.length === 1 && row && compareTimelineKeys(timelineEntryKey(row), anchor) === 0
+    && row.full_text === true && !row.source_missing && typeof row.text === 'string' ? row : null;
 }

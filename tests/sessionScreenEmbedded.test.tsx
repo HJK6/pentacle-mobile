@@ -2,7 +2,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
 import RouteSessionScreen, { SessionScreen } from '../app/pentacle/session/[streamId]';
-import { StyleSheet, Text } from 'react-native';
+import { FlatList, StyleSheet, Text } from 'react-native';
 import ThreadsScreen from '../app/(tabs)/threads';
 import { getActiveTheme, setActiveTheme } from '../constants/themes';
 import laneHues from '../src/services/lane_hues.json';
@@ -573,4 +573,69 @@ test.each(['registered', 'ledger'] as const)('contradictory linked %s shows stay
     await poll();
     expect(journey.canvas()).toBe(blend(base, '#a4e444'));
   } finally { journey.view.unmount(); setActiveTheme(priorTheme); }
+});
+
+const statusFixture = require('./fixtures/thread-status/status-current.json');
+
+test.each(['direct_message', 'direct_reply'] as const)('registered thread jumps to exact %s native event, retains Chat and returns to Status', async kind => {
+  const journey = laneJourney('registered');
+  const raw = mockState.events[kind === 'direct_message' ? 6 : 7];
+  if (kind === 'direct_message') raw.request_id = 'fixture-native-request';
+  const source = { happened_at: raw.timestamp, subject_kind: kind, subject_stream: STREAM_ID,
+    subject_id: kind === 'direct_message' ? raw.request_id : String(raw.daemon_seq) };
+  const objective = { ...statusFixture.current.objective, source };
+  const priorRead = mockRead.getMockImplementation()!;
+  mockRead.mockImplementation((request, requestId) => {
+    if (request.type === 'thread_ledger.thread.status') return Promise.resolve({ ...statusFixture, thread_id: threadId, request_id: requestId,
+      current: { ...statusFixture.current, objective } });
+    if (request.include_milestones) return Promise.resolve({ ...mockWire.timeline, entries: [], next_key: null, request_id: requestId });
+    return priorRead(request, requestId);
+  });
+  await journey.open();
+  const composer = screen.getByTestId('composer-input');
+  const list = screen.UNSAFE_getByType(FlatList);
+  const row = list.props.data.find((item: PentacleTranscriptItem) => item.eventKey === `${STREAM_ID}:${raw.daemon_seq}`);
+  expect(row).toBeTruthy();
+  const sourceProbe = list.props.viewabilityConfigCallbackPairs[1].onViewableItemsChanged;
+  act(() => sourceProbe({ viewableItems: [{ item: row, index: list.props.data.indexOf(row), isViewable: true, key: row.id }], changed: [] }));
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.getByText(objective.text)).toBeTruthy();
+  fireEvent.press(screen.getByLabelText('Objective source'));
+  await act(async () => { jest.advanceTimersByTime(50); });
+  expect(screen.getByTestId('thread-status-source-highlight')).toBeTruthy();
+  expect(mockRead.mock.calls.filter(([request]) => request.anchor_key)).toHaveLength(0);
+  fireEvent.press(screen.getByLabelText('Back to Status'));
+  expect(screen.getByText(objective.text)).toBeTruthy();
+  fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
+  expect(screen.getByTestId('composer-input')).toBe(composer);
+});
+
+test('registered generic message ID cannot certify a source and never pages native history', async () => {
+  const journey = laneJourney('registered');
+  const raw = mockState.events[0];
+  raw.message_id = 'same-looking-id';
+  const source = { happened_at: raw.timestamp, subject_kind: 'direct_message', subject_stream: STREAM_ID, subject_id: raw.message_id };
+  const priorRead = mockRead.getMockImplementation()!;
+  mockRead.mockImplementation((request, requestId) => {
+    if (request.type === 'thread_ledger.thread.status') return Promise.resolve({ ...statusFixture, thread_id: threadId, request_id: requestId,
+      current: { ...statusFixture.current, objective: { ...statusFixture.current.objective, source } } });
+    if (request.include_milestones) return Promise.resolve({ ...mockWire.timeline, entries: [], next_key: null, request_id: requestId });
+    if (request.anchor_key) return Promise.resolve({ ...mockWire.timeline, request_id: requestId });
+    return priorRead(request, requestId);
+  });
+  await journey.open();
+  const requestHistory = require('../src/services/pentacleStream').requestStreamEvents as jest.Mock;
+  const before = requestHistory.mock.calls.length;
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.press(screen.getByLabelText('Objective source'));
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.getByText('Source unavailable')).toBeTruthy();
+  expect(mockRead.mock.calls.filter(([request]) => request.anchor_key).map(([request]) => request)).toEqual([
+    { type: 'thread_ledger.timeline', thread: threadId, full: true, limit: 1, anchor_key: [source.happened_at, source.subject_id, source.subject_kind, source.subject_stream] },
+  ]);
+  expect(requestHistory.mock.calls.length).toBe(before);
+  fireEvent.press(screen.getByLabelText('Back to Status'));
+  expect(screen.getByText(statusFixture.current.objective.text)).toBeTruthy();
 });

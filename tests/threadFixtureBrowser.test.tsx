@@ -142,3 +142,185 @@ test('an existing thread link opens the original ID and never selects a merged d
   expect(reader.show).toHaveBeenCalledWith('thread-a');
   expect(reader.timeline).not.toHaveBeenCalledWith('thread-b');
 });
+
+
+const statusFixture = require('./fixtures/thread-status/status-current.json');
+const statusPage = (text: string) => ({
+  ...statusFixture,
+  current: { ...statusFixture.current, objective: { ...statusFixture.current.objective, text } },
+});
+
+test('optional status denial preserves the actual ledger conversation and a retry succeeds', async () => {
+  const reader: FixtureThreadReader = {
+    show: jest.fn(async (id) => show(id)), timeline: jest.fn(async (id) => page(id)),
+    status: jest.fn().mockRejectedValueOnce(new Error('Status unavailable')).mockResolvedValue(statusPage('Current objective')),
+  };
+  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} drafts={{ 'thread-a': 'Retained draft' }} />);
+  fireEvent.press(screen.getByLabelText('Open thread-a'));
+  await screen.findByText('history thread-a');
+  // Opening with an unsupported daemon still leaves the selected conversation available.
+  expect(screen.getByLabelText('Message input').props.value).toBe('Retained draft');
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  expect(await screen.findByText('Current objective')).toBeTruthy();
+  fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
+  expect(screen.getByText('history thread-a')).toBeTruthy();
+  expect(screen.getByLabelText('Message input').props.value).toBe('Retained draft');
+});
+
+test('late status replies from selection or account change never reappear in another thread', async () => {
+  const old = deferred<any>();
+  const reader: FixtureThreadReader = {
+    show: jest.fn(async (id) => show(id)), timeline: jest.fn(async (id) => page(id)),
+    status: jest.fn((id) => id === 'thread-a' ? old.promise : Promise.resolve(statusPage('New thread objective'))),
+  };
+  const view = render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} refreshKey="account-1" />);
+  fireEvent.press(screen.getByLabelText('Open thread-a'));
+  await screen.findByText('history thread-a');
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  expect(reader.status).toHaveBeenCalledTimes(1);
+  fireEvent.press(screen.getByLabelText('Back to threads'));
+  fireEvent.press(screen.getByLabelText('Open thread-b'));
+  await screen.findByText('history thread-b');
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  expect(await screen.findByText('New thread objective')).toBeTruthy();
+  await act(async () => old.resolve(statusPage('Old private objective')));
+  expect(screen.queryByText('Old private objective')).toBeNull();
+  const replacement = { ...reader, status: jest.fn(async () => statusPage('Replacement objective')) };
+  view.rerender(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={replacement} refreshKey="account-2" />);
+  expect(screen.queryByText('New thread objective')).toBeNull();
+});
+
+test('waiting remains independently visible when a joined question disappears before the tap', async () => {
+  let available = true;
+  const link = { questionId: 'q-one', notificationId: 'notification-one', title: 'Approve fixture' };
+  const reader: FixtureThreadReader = {
+    show: jest.fn(async id => ({ ...show(id), waiting_for_operator: ['q-one'] })),
+    timeline: jest.fn(async id => page(id)),
+    status: jest.fn(async () => statusFixture),
+    questions: jest.fn(async () => available ? [link] : []),
+  };
+  render(<ThreadFixtureBrowser threads={threads} overviews={[{ ...overviews[0], waiting: true }, overviews[1]]} reader={reader} />);
+  fireEvent.press(screen.getByLabelText('Open thread-a'));
+  await screen.findByText('history thread-a');
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  expect(await screen.findByLabelText('Approve fixture')).toBeTruthy();
+  available = false;
+  fireEvent.press(screen.getByLabelText('Approve fixture'));
+  expect(await screen.findByText('Source unavailable')).toBeTruthy();
+  expect(screen.queryByTestId('questions-overlay')).toBeNull();
+  fireEvent.press(screen.getByLabelText('Back to Status'));
+  expect(screen.getByText('Needs you')).toBeTruthy();
+  expect(screen.queryByLabelText('Approve fixture')).toBeNull();
+});
+
+test.each([false, true])('refused source rechecks contextual access and withdraws the actual lost scope (%s)', async revoke => {
+  let allowed = true;
+  const reader: FixtureThreadReader = {
+    show: jest.fn(async id => allowed ? show(id) : ({ type: 'thread_ledger.thread.show.ok', thread_id: id, state: 'unregistered' })),
+    timeline: jest.fn(async id => page(id)),
+    status: jest.fn(async () => statusFixture),
+    anchor: jest.fn(async () => { allowed = !revoke; return null; }),
+  };
+  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} drafts={{ 'thread-a': 'Private draft' }} onDraftChange={jest.fn()} sendEnabled />);
+  fireEvent.press(screen.getByLabelText('Open thread-a'));
+  await screen.findByText('history thread-a');
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  fireEvent.press(await screen.findByLabelText('Objective source'));
+  expect(reader.anchor).toHaveBeenCalledTimes(1);
+  if (revoke) {
+    expect(await screen.findByText('Thread unavailable')).toBeTruthy();
+    expect(screen.queryByText('history thread-a')).toBeNull();
+    expect(screen.queryByDisplayValue('Private draft')).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'Status' })).toBeNull();
+  } else {
+    expect(await screen.findByText('Source unavailable')).toBeTruthy();
+    fireEvent.press(screen.getByLabelText('Back to Status'));
+    fireEvent.press(screen.getByRole('tab', { name: 'Thread' }));
+    expect(screen.getByLabelText('Message input').props.value).toBe('Private draft');
+  }
+  expect(reader.show).toHaveBeenCalledTimes(2);
+});
+
+test('event log keeps partial coverage and retries independent history even with a complete authored page', async () => {
+  const complete = { ...statusFixture, next_before: null };
+  const eventPage = { ...page('thread-a', false), entries: [], next_key: null } as any;
+  const milestones = jest.fn().mockRejectedValueOnce(new Error('timed out')).mockResolvedValue(eventPage);
+  const reader: FixtureThreadReader = { show: jest.fn(async id => show(id)), timeline: jest.fn(async id => page(id)),
+    status: jest.fn(async () => complete), milestones };
+  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} />);
+  fireEvent.press(screen.getByLabelText('Open thread-a'));
+  await screen.findByText('history thread-a');
+  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
+  expect(await screen.findByText('Thread activity unavailable')).toBeTruthy();
+  expect(screen.getByText('Partial history')).toBeTruthy();
+  await act(async () => { fireEvent.press(screen.getByLabelText('Retry thread activity')); await Promise.resolve(); });
+  expect(milestones).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(screen.queryByText('Thread activity unavailable')).toBeNull());
+  expect(screen.queryByText('Partial history')).toBeNull();
+  expect(milestones).toHaveBeenCalledTimes(2);
+});
+
+test('authored and exact lifecycle changes appear once, grouped by day and in approved section order', async () => {
+  const operations = ['parked', 'finished', 'merge_undo_open', 'merge_undo_finished', 'reopened'];
+  const entries = operations.map((detail, index) => ({
+    ...page('thread-a').entries[0], subject_kind: 'thread_event', entry_kind: 'thread_event', subject_stream: '',
+    subject_id: String(index + 1), happened_at: `2026-12-2${index < 2 ? '3' : '2'}T0${5 - index}:00:00Z`, detail,
+    pointer: { thread_id: 'thread-a', sequence: index + 1 }, opening_words: '', full_text: false,
+  }));
+  const retained = { type: 'thread_ledger.timeline.ok' as const, entries, next_key: null };
+  const reader: FixtureThreadReader = {
+    show: jest.fn(async id => show(id)), timeline: jest.fn(async id => page(id)),
+    status: jest.fn(async () => statusFixture), milestones: jest.fn(async () => retained),
+  };
+  render(<ThreadFixtureBrowser threads={threads} overviews={[{ ...overviews[0], waiting: true }, overviews[1]]} reader={reader} />);
+  fireEvent.press(screen.getByLabelText('Open thread-a'));
+  await screen.findByText('history thread-a');
+  fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
+  await screen.findByText(statusFixture.current.progress.result);
+  const body = screen.getByTestId('thread-status-scroll').findAllByType(require('react-native').Text).flatMap(node => typeof node.props.children === 'string' ? [node.props.children] : []).join('\n');
+  const ordered = [statusFixture.current.objective.text, statusFixture.current.progress.result, 'Needs you', 'Success criteria', 'Recent decisions'];
+  for (let index = 1; index < ordered.length; index += 1) expect(body.indexOf(ordered[index])).toBeGreaterThan(body.indexOf(ordered[index - 1]));
+  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
+  expect(await screen.findAllByText(/Thread parked/)).toHaveLength(1);
+  expect(screen.getAllByText(/Thread finished/)).toHaveLength(2);
+  expect(screen.getAllByText(/Thread reopened/)).toHaveLength(2);
+  const day = (date: string) => new Date(date).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric',
+    ...(new Date(date).getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) });
+  expect(screen.getAllByText(day(entries[0].happened_at))).toHaveLength(1);
+  expect(screen.getAllByText(day(entries[2].happened_at))).toHaveLength(1);
+});
+
+test('paired review across pages opens exact retained design from the log row and hides it on image loss', async () => {
+  const pages = require('./fixtures/thread-status/review-pages.json').opted_in;
+  const result = pages.flatMap((page: any) => page.entries).find((row: any) => row.milestone?.kind === 'design_result');
+  const review = pages.flatMap((page: any) => page.entries).find((row: any) => row.milestone?.kind === 'design_review');
+  const link = { questionId: 'q-review', projectId: 'fixture', revisionId: result.milestone.revision_id, happenedAt: result.happened_at, title: review.opening_words };
+  const retained = { title: 'Exact retained board', screens: [{ id: 'overview', title: 'Retained screen', uri: `https://fixture.example/design-media/fixture/${link.revisionId}/design-preview/review/overview`, aspect: 0.5 }] };
+  const first = { type: 'thread_ledger.timeline.ok' as const, entries: [result], next_key: [result.happened_at, result.subject_id, result.subject_kind, result.subject_stream] };
+  const second = { type: 'thread_ledger.timeline.ok' as const, entries: [review], next_key: null };
+  const reader: FixtureThreadReader = {
+    show: jest.fn(async id => show(id)), timeline: jest.fn(async id => page(id)),
+    status: jest.fn(async () => statusFixture), milestones: jest.fn(async (_id, cursor) => cursor ? second : first) as any,
+    catalog: jest.fn(async () => [{ projectId: link.projectId, revisionId: link.revisionId }]),
+    review: jest.fn(async () => retained),
+  };
+  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} />);
+  fireEvent.press(screen.getByLabelText('Open thread-a'));
+  await screen.findByText('history thread-a');
+  fireEvent.press(screen.getByRole('tab', { name: 'Event log' }));
+  expect(await screen.findByText(/Design approved/)).toBeTruthy();
+  expect(screen.queryByLabelText('View approved design')).toBeNull();
+  fireEvent.press(screen.getByLabelText('More thread activity'));
+  fireEvent.press(await screen.findByLabelText('View approved design'));
+  expect(reader.review).toHaveBeenCalledTimes(1);
+  expect(reader.review).toHaveBeenCalledWith('thread-a', link, expect.any(Function));
+  const image = await screen.findByLabelText('Retained screen', { includeHiddenElements: true });
+  fireEvent(image, 'load');
+  expect(await screen.findByText(retained.title)).toBeTruthy();
+  fireEvent(image, 'error', { nativeEvent: {} });
+  expect(await screen.findByText('Source unavailable')).toBeTruthy();
+  fireEvent.press(screen.getByLabelText('Back to Event log'));
+  expect(screen.getByText(/Design approved/)).toBeTruthy();
+  expect(screen.queryByLabelText('View approved design')).toBeNull();
+  expect(reader.catalog).toHaveBeenCalledTimes(1);
+});

@@ -15,6 +15,7 @@ import { ChatSurface, ChatMessageRow, WorkingIndicatorRow, useChatScroll, transc
 import { useTranscriptExtendedSelection } from '../../hooks/useTranscriptExtendedSelection';
 import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline, type ThreadTimelineEntry } from '../../services/threadLedger';
 import type { ThreadMessageView } from './ThreadBrowser';
+import { useThreadSourceNavigation, sourceIdentity, type ThreadSourceNavigation } from './threadSourceNavigation';
 import { orderTranscriptRows } from '../../services/transcriptOrdering';
 import { threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 
@@ -51,7 +52,7 @@ function conversationActivity(entry: ThreadTimelineEntry, seenLeadEvents: Set<st
 }
 
 /** Adapt thread records to the same chat UI without opening a session transport. */
-export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery, readOnly,
+export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery, readOnly, sourceDetail, sourceNavigation,
   draft, onDraftChange, onSend, mediaDraft, canSend }: {
   draft: string;
   onDraftChange?: (text: string) => void;
@@ -59,6 +60,8 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
   mediaDraft?: ThreadMediaDraft;
   canSend: boolean;
   readOnly?: boolean;
+  sourceDetail?: boolean;
+  sourceNavigation?: ThreadSourceNavigation;
   messages: readonly ThreadMessageView[];
   intents?: readonly ThreadTurn[];
   recovery?: React.ReactNode;
@@ -88,8 +91,9 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
         author: entry.author,
         timestamp: entry.happened_at,
         source: entry.pointer,
+        sourceKey: body.full && !body.sourceMissing ? sourceIdentity(entry) : undefined,
         requestId: entry.request_id,
-        ...(!readOnly && presentation === 'input' && body.full && !body.sourceMissing && visibleMedia(entry)),
+        ...((!readOnly || sourceDetail) && presentation === 'input' && body.full && !body.sourceMissing && visibleMedia(entry)),
         ...(dashboardLink && { dashboardLink, ...visibleMedia(entry) }),
       }];
     }) : messages;
@@ -117,7 +121,7 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
     // The durable echo replaces the local bubble without changing its list key.
     return [...timeline.map(row => row.kind === 'input' && row.requestId && inputCounts.get(row.requestId) === 1
       ? { ...row, id: inputKey(row.requestId) } : row), ...local];
-  }, [messages, pages, coveredConfirmed, intents, readOnly]);
+  }, [messages, pages, coveredConfirmed, intents, readOnly, sourceDetail]);
   const working = readOnly ? [] : intents.filter(threadTurnWorking);
   const oldest = working[0];
   const scroll = useChatScroll();
@@ -157,6 +161,9 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
     }
     return ordered;
   }, [visible, timeZone]);
+  const sourceRows = useMemo(() => new Map(visible.flatMap(row => row.sourceKey ? [[row.sourceKey, row.id] as const] : [])), [visible]);
+  const sourceAdapter = useThreadSourceNavigation(sourceNavigation, sourceRows, rows, scroll.transcriptRef, scroll.setAtBottom);
+  const viewability = useMemo(() => ({ viewAreaCoveragePercentThreshold: 20 }), []);
   const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(rows) : [], [rows]);
   const selection = useTranscriptExtendedSelection(selectionRows);
   const nextKey = pages?.at(-1)?.next_key ?? null;
@@ -171,12 +178,18 @@ export function ThreadTranscript({ messages, pages, coveredConfirmed, onLoadEarl
       transcriptData={rows}
       extendedSelection={selection}
       loadingEarlier={loadingEarlier}
+      onOffset={sourceAdapter.onOffset}
+      onViewableItemsChanged={sourceAdapter.onViewable}
+      viewabilityConfig={viewability}
+      onExactIndexFailure={sourceNavigation ? sourceAdapter.onIndexFailure : undefined}
       bottomContent={recovery ? <>{recovery}</> : null}
       renderTranscriptItem={({ item, index }) => (
         <ChatMessageRow
           item={item}
           chrome={chrome}
           notice={rows[index].notice}
+          statusMarkers={sourceAdapter.markers.get(item.id)}
+          sourceHighlighted={sourceAdapter.highlighted === item.id}
           onPressAttachment={(_uri, position) => setGallery(createImageGallery(rows, item.id, position))}
           onOpenDesign={(target) => router.push(designDashboardHref(target))}
           selectionRowPosition={rows.length - 1 - index}

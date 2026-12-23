@@ -1,3 +1,6 @@
+import { EMPTY_SOURCE_ROWS, nativeSourceRows, useThreadSourceNavigation, type ThreadSourceNavigation } from '../../../src/components/threads/threadSourceNavigation';
+import type { ThreadLead } from '../../../src/services/threadLedger';
+import type { StatusEvent } from '../../../src/services/threadStatus';
 import { LoadEarlierButton, historyStyles } from '../../../src/components/LoadEarlierButton';
 import { messageLinkNodes, openMessageLink } from '../../../src/services/messageLinks';
 import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
@@ -1082,6 +1085,8 @@ export type SessionScreenProps = {
   header?: React.ReactNode;
   // Only a verified thread instance supplies its conversation canvas.
   threadCanvasColor?: string;
+  threadBinding?: ThreadLead;
+  sourceNavigation?: ThreadSourceNavigation;
   // The supplied header already carries the questions button (the assistant home header
   // toggles the embedded card), so the in-chat question FAB is not drawn beside it.
   questionsInHeader?: boolean;
@@ -1096,7 +1101,7 @@ export default function PentacleSessionScreen() {
 }
 
 export function SessionScreen(props: SessionScreenProps) {
-  const { streamId, header, questionsInHeader = false, bottomItem, onHomeAnchorMissing, threadCanvasColor } = props;
+  const { streamId, header, questionsInHeader = false, bottomItem, onHomeAnchorMissing, threadCanvasColor, threadBinding, sourceNavigation } = props;
   const embedded = header !== undefined;
   const threadCanvas = embedded && streamId !== ASSISTANT_STREAM_ID ? threadCanvasColor : undefined;
   const router = useRouter();
@@ -2133,6 +2138,16 @@ export function SessionScreen(props: SessionScreenProps) {
     [authoritativeQuestionAnswerProjections, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
       questionAnswerProjections, questionEventTimestamps, voiceState, streamId, timeZone],
   );
+  const threadSources = usePentacleStreamSelectorWhen(!!sourceNavigation && !!threadBinding && isFocused, state => {
+    if (!sourceNavigation || !threadBinding || !state.sessions.some(item => item.stream_id === threadBinding.stream_id
+      && item.session_generation === threadBinding.generation)) return undefined;
+    return peekEventsForStream(state, threadBinding.stream_id);
+  }, Object.is);
+  const sourceRows = useMemo(() => threadBinding && sourceNavigation && threadSources
+    ? nativeSourceRows(threadSources, transcriptData, threadBinding.stream_id, threadBinding.generation,
+      sourceNavigation.records.flatMap(record => record.source ? [record.source] : []))
+    : EMPTY_SOURCE_ROWS, [threadBinding, sourceNavigation, threadSources, transcriptData]);
+  const sourceAdapter = useThreadSourceNavigation(sourceNavigation, sourceRows, transcriptData, transcriptRef, setAtBottom);
   // Only the iOS host reports an extended selection, so Android and web skip the block lists.
   const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(transcriptData) : NO_SELECTION_ROWS, [transcriptData, timeZone]);
   const extendedSelection = useTranscriptExtendedSelection(selectionRows);
@@ -2166,6 +2181,12 @@ export function SessionScreen(props: SessionScreenProps) {
       }
       : null;
   }).current;
+  // Thread source jumps need a positive visible row even when a long message
+  // cannot fit in the viewport. Keep the existing 100% anchor probe separate.
+  const sourceViewabilityPairs = useRef([
+    { viewabilityConfig: transcriptViewabilityConfig, onViewableItemsChanged: onTranscriptViewableItemsChanged },
+    { viewabilityConfig: { viewAreaCoveragePercentThreshold: 20 }, onViewableItemsChanged: sourceAdapter.onViewable },
+  ]).current;
   const logTranscriptAnchorSample = useCallback((phase: string) => {
     if (process.env.EXPO_PUBLIC_HARNESS !== '1' || !harnessRuntime?.isArmed() || !streamId) return;
     const anchor = transcriptVisibleAnchorRef.current;
@@ -2634,6 +2655,8 @@ export function SessionScreen(props: SessionScreenProps) {
   const renderTranscriptItem = useCallback(({ item, index }: { item: PentacleTranscriptItem; index: number }) => (
     <ChatMessageRow expanded={harnessExpandedRowId === item.id}
       item={item}
+      statusMarkers={sourceAdapter.markers.get(item.id)}
+      sourceHighlighted={sourceAdapter.highlighted === item.id}
       chrome={chrome}
       streamId={streamId}
       isLatestThinking={item.id === latestThinkingRowId}
@@ -2658,7 +2681,7 @@ export function SessionScreen(props: SessionScreenProps) {
         child,
       })}
     />
-	  ), [openImageViewer, openDesign, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, session?.session_generation, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length]);
+	  ), [openImageViewer, openDesign, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, session?.session_generation, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.highlighted]);
   const loadedEarlierRemaining = detail?.remainingCount || 0;
   const loadEarlierAvailable = loadedEarlierRemaining > 0 || hasOlderHistoryPage;
   useEffect(() => {
@@ -3651,6 +3674,7 @@ export function SessionScreen(props: SessionScreenProps) {
         }}
         onOffset={(y, atBottom) => {
           transcriptScrollOffsetRef.current = y;
+          if (threadBinding) sourceAdapter.onOffset(y, atBottom);
           const telemetryKey = `${atBottom}:${isDragging}`;
           if (lastScrollTelemetryRef.current !== telemetryKey) {
             lastScrollTelemetryRef.current = telemetryKey;
@@ -3672,8 +3696,10 @@ export function SessionScreen(props: SessionScreenProps) {
           setUnreadCount(0);
           lastSeenIdRef.current = transcriptData[0]?.id ?? null;
         }}
-        onViewableItemsChanged={onTranscriptViewableItemsChanged}
-        viewabilityConfig={transcriptViewabilityConfig}
+        onViewableItemsChanged={threadBinding ? undefined : onTranscriptViewableItemsChanged}
+        viewabilityConfigCallbackPairs={threadBinding ? sourceViewabilityPairs : undefined}
+        onExactIndexFailure={sourceNavigation ? sourceAdapter.onIndexFailure : undefined}
+        viewabilityConfig={threadBinding ? undefined : transcriptViewabilityConfig}
         overlay={<CopyConfirmationToast streamId={streamId} targetId={copiedTargetId} />}
         bottomContent={earlierLocalScope || (streamId === ASSISTANT_STREAM_ID && bottomItem) ? (
           <>
@@ -5071,13 +5097,15 @@ type ChatSurfaceProps = {
   onLatest?: () => void;
   onViewableItemsChanged?: ChatListProps['onViewableItemsChanged'];
   viewabilityConfig?: ChatListProps['viewabilityConfig'];
+  viewabilityConfigCallbackPairs?: ChatListProps['viewabilityConfigCallbackPairs'];
+  onExactIndexFailure?: () => boolean;
 };
 
 export function ChatSurface({
   scroll, chrome, transcriptData, extendedSelection, renderTranscriptItem,
   renderTranscriptFooter, bottomContent, renderPlaceholder, overlay, children,
   composer, loadingEarlier, unreadCount = 0, onTouch, onDrag, onOffset, onLatest,
-  onViewableItemsChanged, viewabilityConfig,
+  onViewableItemsChanged, viewabilityConfig, viewabilityConfigCallbackPairs, onExactIndexFailure,
 }: ChatSurfaceProps) {
   const { isAtBottom, isAtBottomRef, setAtBottom, transcriptRef } = scroll;
   const isFocused = useIsFocused();
@@ -5124,6 +5152,7 @@ export function ChatSurface({
             keyExtractor={(item) => item.id}
             renderItem={renderTranscriptItem}
             onScrollToIndexFailed={({ index, averageItemLength }) => {
+              if (onExactIndexFailure?.()) return;
               transcriptRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
             }}
             ListFooterComponent={renderTranscriptFooter}
@@ -5169,6 +5198,7 @@ export function ChatSurface({
             }}
             onViewableItemsChanged={onViewableItemsChanged}
             viewabilityConfig={viewabilityConfig}
+            viewabilityConfigCallbackPairs={viewabilityConfigCallbackPairs}
             scrollEventThrottle={32}
             onScrollEndDrag={() => onDrag?.(false)}
             onMomentumScrollEnd={() => onDrag?.(false)}
@@ -5225,14 +5255,29 @@ export function ChatSurface({
   );
 }
 
-export function ChatMessageRow({ expanded, notice, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string }) {
+export function ChatMessageRow({ expanded, notice, statusMarkers, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; statusMarkers?: readonly StatusEvent[]; sourceHighlighted?: boolean }) {
   return (
-    <View style={[styles.machineGroup, expanded && styles.harnessExpandedRow]}>
+    <View style={[styles.machineGroup, expanded && styles.harnessExpandedRow,
+      sourceHighlighted && { borderColor: props.chrome.accent, borderWidth: 1, borderRadius: 5 }]}
+      testID={sourceHighlighted ? 'thread-status-source-highlight' : undefined}>
+      {!!statusMarkers?.length && <ThreadStatusMarker entries={statusMarkers} color={props.chrome.accent} />}
       {props.item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{props.item.timestampLabel}</Text> : null}
       {notice ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{notice}</Text> : null}
       <TranscriptRowWithFetchedAttachments {...props} />
     </View>
   );
+}
+
+function ThreadStatusMarker({ entries, color }: { entries: readonly StatusEvent[]; color: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const reasons = entries.flatMap(entry => entry.kind === 'decision' && entry.reason ? [entry.reason] : []);
+  const label = [...new Set(entries.map(entry => entry.kind === 'check' ? 'Criterion' : entry.kind === 'objective' ? 'Objective' : 'Decision'))].join(' · ');
+  return <View style={{ paddingVertical: 3 }}>
+    {reasons.length ? <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)}
+      style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color }}>{label} {expanded ? '⌃' : '⌄'}</Text></Pressable>
+      : <Text style={{ color }}>{label}</Text>}
+    {expanded && reasons.map((reason, index) => <Text key={index} style={{ color: P.muted }}>{reason}</Text>)}
+  </View>;
 }
 
 function RestoredPhoto({ image, index }: { image: NonNullable<ThreadMedia['attachments']>[number]; index: number }) {

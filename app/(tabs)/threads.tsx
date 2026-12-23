@@ -1,3 +1,8 @@
+import { decodeSelectedTimeline, decodeExactThreadSource, threadMilestoneRequest, threadSourceRequest } from '../../src/services/threadLedger';
+import { catalogRevisions, decodeOpenThreadQuestions, decodeReviewCard, retainedReview } from '../../src/services/threadStatusContext';
+import { hostedDashboardOrigin } from '../../src/features/dashboards/catalogLoader';
+import { getHostedDashboardPolicy } from '../../src/services/pentacleStream';
+import { decodeThreadStatus, threadStatusRequest } from '../../src/services/threadStatus';
 import { withTabScreen } from '../../src/components/TabScreen';
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -163,12 +168,20 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
   // A socket replacement retires reads, but the same operator can keep reading
   // the last verified ledger window while the new socket proves access again.
   const reader = useMemo<FixtureThreadReader>(() => {
-    const scopedRead = async <T,>(request: () => Promise<T>) => {
+    const scopeGuard = (selectedRead = false) => {
       const socketGeneration = voiceTransportSnapshot().socketGeneration;
       const started = currentStamp.current;
-      const valid = () => { const now = voiceTransportSnapshot(); return currentStamp.current === started
-        && readerContext.current.viewScope === viewScope && threadViewScope(now) === authScope && now.ready
-        && now.socketGeneration === socketGeneration; };
+      const boundary = currentReadBoundary.current;
+      const destination = selection.current;
+      return () => {
+        const now = voiceTransportSnapshot();
+        return currentStamp.current === started && (!selectedRead || currentReadBoundary.current === boundary && selection.current === destination)
+          && readerContext.current.viewScope === viewScope
+          && threadViewScope(now) === authScope && now.ready && now.socketGeneration === socketGeneration;
+      };
+    };
+    const scopedRead = async <T,>(request: () => Promise<T>, selectedRead = false) => {
+      const valid = scopeGuard(selectedRead);
       if (!valid()) throw new Error('Thread authorization changed');
       try {
         return await request();
@@ -176,7 +189,20 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
         if (!valid()) throw new Error('Thread authorization changed');
       }
     };
-    const read = (payload: Record<string, unknown>) => scopedRead(() => readThreadLedger(payload, newId()));
+    const read = (payload: Record<string, unknown>, requestId = newId(), selectedRead = false) =>
+      scopedRead(() => readThreadLedger(payload, requestId), selectedRead);
+    // The same configured, authenticated tailnet origin used by the Design
+    // library. Never derive an origin or send credentials from a question card.
+    const designRead = async (path: string) => {
+      const valid = scopeGuard(true);
+      if (!valid()) throw new Error('Thread authorization changed');
+      const origin = hostedDashboardOrigin(getHostedDashboardPolicy()).origin;
+      const response = await fetch(origin + path, { redirect: 'error' });
+      if (!response.ok || (response.url && response.url !== origin + path)) throw new Error('Design unavailable');
+      const value: unknown = await response.json();
+      if (!valid() || hostedDashboardOrigin(getHostedDashboardPolicy()).origin !== origin) throw new Error('Thread authorization changed');
+      return { origin, value };
+    };
     return {
       get launch() { return readerContext.current.launch; },
       get filtered() { return readerContext.current.filtered; },
@@ -188,8 +214,39 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
         return read(threadShowRequest(id));
       },
       timeline: (id, cursor) => read(threadTimelineRequest(id, cursor)),
-      latest: id => scopedRead(() => readLatestThreadTimeline(id, newId())),
+      milestones: async (id, cursor) => {
+        const requestId = newId();
+        const page = decodeSelectedTimeline(await read(threadMilestoneRequest(id, cursor), requestId, true), id, requestId, cursor);
+        if (!page) throw new Error('Milestones unavailable');
+        return page;
+      },
+      anchor: async (id, key) => {
+        const requestId = newId();
+        return decodeExactThreadSource(await read(threadSourceRequest(id, key), requestId, true), id, requestId, key);
+      },
+      questions: async waiting => {
+        const requestId = newId();
+        const list = decodeOpenThreadQuestions(await read({ type: 'prompt.list', open: true }, requestId, true), requestId, waiting);
+        if (!list) throw new Error('Questions unavailable');
+        return list;
+      },
+      catalog: async () => catalogRevisions((await designRead('/api/designs')).value),
+      review: async (id, link, stillSelected) => {
+        const valid = scopeGuard(true);
+        const requestId = newId();
+        const card = decodeReviewCard(await read({ type: 'prompt.status', question_id: link.questionId }, requestId, true), requestId, id, link);
+        if (!card || !valid() || !stillSelected()) return null;
+        const { origin, value } = await designRead(`/api/designs/${link.projectId}/${link.revisionId}`);
+        return valid() && stillSelected() ? retainedReview(value, origin, link, card) : null;
+      },
+      status: async (id, decisions, before) => {
+        const requestId = newId();
+        const page = decodeThreadStatus(await read(threadStatusRequest(id, decisions, before), requestId, true), id, requestId, decisions, before);
+        if (!page) throw new Error('Status unavailable');
+        return page;
+      },
       refreshOverview: () => { void refreshOverviewRef.current().catch(() => {}); },
+      latest: id => scopedRead(() => readLatestThreadTimeline(id, newId())),
     };
   }, [authScope, viewScope]);
   // Posting a closed reply can target a parked thread outside the browse view.

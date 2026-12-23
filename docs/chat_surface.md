@@ -293,3 +293,56 @@ voice spec's `bug_ref`, origin stream and recording identity. Focused coverage:
 cancel and destination change), `voiceDelivery.test.ts` (retention/retry/empty),
 `voiceSendMetadata.test.ts` (actual wire, optimistic caption and retry), and
 `voiceRecording.test.ts` (cap, metering and stop lifecycle).
+
+## Ordinary thread status and sources
+
+Selected ordinary Threads details open on Thread. Status and Event log share the
+authorized thread header, theme and lane canvas. Both the registered Chat and
+ledger transcript remain mounted behind the read panels, with their composer,
+media, native reading position and send authority intact.
+
+The selected contextual show identifies the physical, unmerged thread and its
+current binding. The client reads `thread_ledger.thread.status` for that ID on
+open, tab entry, foreground and reconnect. The response must match the request
+ID, operation and thread. Current objective, criteria, active decisions, progress
+and freshness come from the independent server fold. Each authored log has its
+own exclusive sequence cursor; the decisions-only filter and all-events filter
+retain separate cursors. Older pages extend history without replacing current.
+An unavailable status read offers a retry, preserving separately authorized
+conversation content.
+
+`ThreadFixtureBrowser` owns the supplemental full timeline with
+`include_milestones: true` on open and contextual refresh, independently of
+conversation paging. Event log combines the loaded authored records and
+authorized registry, question and review occurrences in day groups. A partial or
+unavailable feed is labeled and has an independent More or retry action.
+Supplemental data and pending navigation retire with the selected credential,
+socket, physical thread or binding boundary. A refused optional tap rechecks
+ordinary contextual access before retaining the conversation.
+
+A source tap captures the origin tab, decisions filter, native panel offset and
+visible record. Ledger source keys use the complete timeline tuple, preserving
+the stable echoed-input key. Registered Chat joins a server USER request ID or
+ASSIST event sequence to its rendered event key under the verified stream and
+generation. An optimistic ID, generic message ID or text match alone provides
+no source proof. Positive native viewability certifies an exact row highlight;
+a failed index jump uses one ordinary full timeline anchor read with
+`limit: 1`. Its sole row must have the exact tuple and a visible full body.
+Back restores the captured row and offset, including a numeric fallback after
+reflow, and restores the conversation's position after a loaded-row jump.
+
+Needs you combines fresh contextual waiting IDs with visible open question
+records. A tap revalidates the question and notification pair. The exact
+question deck is scoped to that pair and disappears from the navigation path
+when access or identity is lost.
+
+Accepted design links require both the authorized approval and its matching
+review annotation. One authenticated Design catalog read on the selected
+surface proves a unique verified project and complete retained revision.
+On tap, the original question, selected thread, project, revision, board and
+screen IDs are checked against the question and the exact retained manifest.
+The server's retained manifest must supply its `designs` board membership
+metadata. All displayed PNG previews use the exact retained board and screen
+URLs. A missing, pruned, mismatched or failed image loses the link while leaving
+its authorized event text. The retained view provides Back and read-only
+screens; no approval action is added to it.

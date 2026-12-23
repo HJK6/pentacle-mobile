@@ -1,0 +1,350 @@
+{
+  "type": "thread_ledger.thread.status.ok",
+  "request_id": "fixture-status-unknown-freshness",
+  "thread_id": "thr-0123456789abcdef0123456789abcdef",
+  "current": {
+    "objective": {
+      "sequence": 1,
+      "kind": "objective",
+      "saved_at": "2026-12-22T15:05:00Z",
+      "source": {
+        "subject_kind": "operator_message",
+        "subject_stream": "thread:thr-0123456789abcdef0123456789abcdef",
+        "subject_id": "fixture-input-01",
+        "happened_at": "2026-12-22T15:00:00Z"
+      },
+      "text": "Publish the Music composer and verify both client views."
+    },
+    "checks": [
+      {
+        "sequence": 8,
+        "kind": "check",
+        "saved_at": "2026-12-22T15:40:00Z",
+        "source": {
+          "subject_kind": "publication",
+          "subject_stream": "thread:thr-0123456789abcdef0123456789abcdef",
+          "subject_id": "thread-post:thr-0123456789abcdef0123456789abcdef:fixture-preview",
+          "happened_at": "2026-12-22T15:35:00Z"
+        },
+        "check_id": "published-preview",
+        "text": "Publish and verify the design preview.",
+        "state": "met"
+      },
+      {
+        "sequence": 29,
+        "kind": "check",
+        "saved_at": "2026-12-22T17:25:00Z",
+        "source": {
+          "subject_kind": "direct_reply",
+          "subject_stream": "fixture:chat",
+          "subject_id": "12029",
+          "happened_at": "2026-12-22T17:20:00Z"
+        },
+        "check_id": "phone-navigation",
+        "text": "Open the exact screen on the phone.",
+        "state": "met"
+      }
+    ],
+    "decisions": [
+      {
+        "sequence": 28,
+        "kind": "decision",
+        "saved_at": "2026-12-22T17:20:00Z",
+        "source": {
+          "subject_kind": "operator_message",
+          "subject_stream": "thread:thr-0123456789abcdef0123456789abcdef",
+          "subject_id": "fixture-input-28",
+          "happened_at": "2026-12-22T17:15:00Z"
+        },
+        "choice": "Approve the two tailored layouts.",
+        "reason": "The web and phone interactions now match their intended screens.",
+        "supersedes": 7,
+        "active": true
+      },
+      {
+        "sequence": 20,
+        "kind": "decision",
+        "saved_at": "2026-12-22T16:40:00Z",
+        "source": {
+          "subject_kind": "direct_message",
+          "subject_stream": "fixture:chat",
+          "subject_id": "fixture-native-input-20",
+          "happened_at": "2026-12-22T16:35:00Z"
+        },
+        "choice": "Keep the draft local until review is complete.",
+        "reason": "The published version should reflect the agreed screen.",
+        "active": true
+      }
+    ],
+    "progress": {
+      "sequence": 30,
+      "kind": "progress",
+      "saved_at": "2026-12-22T17:30:00Z",
+      "source": null,
+      "result": "Both layouts passed the recorded fixture checks.",
+      "next": "Review the installed phone and web journeys.",
+      "owner": "Agent"
+    }
+  },
+  "freshness": {
+    "objective_present": true,
+    "last_visible_save_at": "2026-12-22T17:30:00Z",
+    "progress_at": "2026-12-22T17:30:00Z",
+    "operator_messages_since_save": null
+  },
+  "events": [
+    {
+      "sequence": 30,
+      "kind": "progress",
+      "saved_at": "2026-12-22T17:30:00Z",
+      "source": null,
+      "result": "Both layouts passed the recorded fixture checks.",
+      "next": "Review the installed phone and web journeys.",
+      "owner": "Agent"
+    },
+    {
+      "sequence": 29,
+      "kind": "check",
+      "saved_at": "2026-12-22T17:25:00Z",
+      "source": {
+        "subject_kind": "direct_reply",
+        "subject_stream": "fixture:chat",
+        "subject_id": "12029",
+        "happened_at": "2026-12-22T17:20:00Z"
+      },
+      "check_id": "phone-navigation",
+      "text": "Open the exact screen on the phone.",
+      "state": "met"
+    },
+    {
+      "sequence": 28,
+      "kind": "decision",
+      "saved_at": "2026-12-22T17:20:00Z",
+      "source": {
+        "subject_kind": "operator_message",
+        "subject_stream": "thread:thr-0123456789abcdef0123456789abcdef",
+        "subject_id": "fixture-input-28",
+        "happened_at": "2026-12-22T17:15:00Z"
+      },
+      "choice": "Approve the two tailored layouts.",
+      "reason": "The web and phone interactions now match their intended screens.",
+      "supersedes": 7,
+      "active": true
+    },
+    {
+      "sequence": 27,
+      "kind": "progress",
+      "saved_at": "2026-12-22T17:15:00Z",
+      "source": null,
+      "result": "The reviewed layouts are ready.",
+      "next": "Confirm the final choice.",
+      "owner": "Agent"
+    },
+    {
+      "sequence": 26,
+      "kind": "progress",
+      "saved_at": "2026-12-22T17:10:00Z",
+      "source": null,
+      "result": "The source link resolves its original message.",
+      "next": "Review the last layout decision.",
+      "owner": "Agent"
+    },
+    {
+      "sequence": 25,
+      "kind": "progress",
+      "saved_at": "2026-12-22T17:05:00Z",
+      "source": null,
+      "result": "The second screen is visible.",
+      "next": "Check the source link.",
+      "owner": "Design lead"
+    },
+    {
+      "sequence": 24,
+      "kind": "progress",
+      "saved_at": "2026-12-22T17:00:00Z",
+      "source": null,
+      "result": "The board identity is verified.",
+      "next": "Review the second screen.",
+      "owner": "Agent"
+    },
+    {
+      "sequence": 23,
+      "kind": "progress",
+      "saved_at": "2026-12-22T16:55:00Z",
+      "source": null,
+      "result": "The first interaction fixture passes.",
+      "next": "Verify the board identity.",
+      "owner": "Mobile lead"
+    },
+    {
+      "sequence": 22,
+      "kind": "progress",
+      "saved_at": "2026-12-22T16:50:00Z",
+      "source": null,
+      "result": "The accepted layout changes are applied.",
+      "next": "Run the phone interaction fixture.",
+      "owner": "Mobile lead"
+    },
+    {
+      "sequence": 21,
+      "kind": "progress",
+      "saved_at": "2026-12-22T16:45:00Z",
+      "source": null,
+      "result": "The draft stays local during review.",
+      "next": "Apply the accepted layout changes.",
+      "owner": "Design lead"
+    },
+    {
+      "sequence": 20,
+      "kind": "decision",
+      "saved_at": "2026-12-22T16:40:00Z",
+      "source": {
+        "subject_kind": "direct_message",
+        "subject_stream": "fixture:chat",
+        "subject_id": "fixture-native-input-20",
+        "happened_at": "2026-12-22T16:35:00Z"
+      },
+      "choice": "Keep the draft local until review is complete.",
+      "reason": "The published version should reflect the agreed screen.",
+      "active": true
+    },
+    {
+      "sequence": 19,
+      "kind": "progress",
+      "saved_at": "2026-12-22T16:35:00Z",
+      "source": null,
+      "result": "The fixture result is ready for review.",
+      "next": "Resolve the publication choice.",
+      "owner": "Agent"
+    },
+    {
+      "sequence": 18,
+      "kind": "progress",
+      "saved_at": "2026-12-22T16:30:00Z",
+      "source": null,
+      "result": "The image fallback keeps the screen link actionable.",
+      "next": "Review the result with Agent.",
+      "owner": "Design lead"
+    },
+    {
+      "sequence": 17,
+      "kind": "progress",
+      "saved_at": "2026-12-22T16:25:00Z",
+      "source": null,
+      "result": "The navigation target is preserved on reload.",
+      "next": "Check the missing-image fallback.",
+      "owner": "Mobile lead"
+    },
+    {
+      "sequence": 16,
+      "kind": "progress",
+      "saved_at": "2026-12-22T16:20:00Z",
+      "source": null,
+      "result": "The phone preview shows its source image.",
+      "next": "Check the exact navigation target.",
+      "owner": "Mobile lead"
+    },
+    {
+      "sequence": 15,
+      "kind": "progress",
+      "saved_at": "2026-12-22T16:15:00Z",
+      "source": null,
+      "result": "The web preview loads the expected board.",
+      "next": "Verify the phone screen link.",
+      "owner": "Web lead"
+    },
+    {
+      "sequence": 14,
+      "kind": "progress",
+      "saved_at": "2026-12-22T16:10:00Z",
+      "source": null,
+      "result": "Draft recovery retains the composed input.",
+      "next": "Review the published preview.",
+      "owner": "Agent"
+    },
+    {
+      "sequence": 13,
+      "kind": "progress",
+      "saved_at": "2026-12-22T16:05:00Z",
+      "source": null,
+      "result": "Keyboard interaction passes the fixture.",
+      "next": "Check draft recovery.",
+      "owner": "Mobile lead"
+    },
+    {
+      "sequence": 12,
+      "kind": "progress",
+      "saved_at": "2026-12-22T16:00:00Z",
+      "source": null,
+      "result": "The opening route reaches the composer.",
+      "next": "Check the keyboard interaction.",
+      "owner": "Mobile lead"
+    },
+    {
+      "sequence": 11,
+      "kind": "progress",
+      "saved_at": "2026-12-22T15:55:00Z",
+      "source": null,
+      "result": "The screen transition is wired.",
+      "next": "Verify the opening route.",
+      "owner": "Mobile lead"
+    },
+    {
+      "sequence": 10,
+      "kind": "progress",
+      "saved_at": "2026-12-22T15:50:00Z",
+      "source": null,
+      "result": "The composer spacing matches the approved view.",
+      "next": "Review the screen transition.",
+      "owner": "Design lead"
+    },
+    {
+      "sequence": 9,
+      "kind": "progress",
+      "saved_at": "2026-12-22T15:45:00Z",
+      "source": null,
+      "result": "The phone layout is prepared.",
+      "next": "Check the composer spacing.",
+      "owner": "Design lead"
+    },
+    {
+      "sequence": 8,
+      "kind": "check",
+      "saved_at": "2026-12-22T15:40:00Z",
+      "source": {
+        "subject_kind": "publication",
+        "subject_stream": "thread:thr-0123456789abcdef0123456789abcdef",
+        "subject_id": "thread-post:thr-0123456789abcdef0123456789abcdef:fixture-preview",
+        "happened_at": "2026-12-22T15:35:00Z"
+      },
+      "check_id": "published-preview",
+      "text": "Publish and verify the design preview.",
+      "state": "met"
+    },
+    {
+      "sequence": 7,
+      "kind": "decision",
+      "saved_at": "2026-12-22T15:35:00Z",
+      "source": {
+        "subject_kind": "operator_message",
+        "subject_stream": "thread:thr-0123456789abcdef0123456789abcdef",
+        "subject_id": "fixture-input-07",
+        "happened_at": "2026-12-22T15:30:00Z"
+      },
+      "choice": "Use separate phone and web layouts on the same board.",
+      "reason": "The narrow viewport needs its own controls.",
+      "supersedes": 4,
+      "active": false
+    },
+    {
+      "sequence": 6,
+      "kind": "progress",
+      "saved_at": "2026-12-22T15:30:00Z",
+      "source": null,
+      "result": "The shared layout is mounted in the fixture.",
+      "next": "Check the narrow viewport.",
+      "owner": "Design lead"
+    }
+  ],
+  "next_before": 6
+}

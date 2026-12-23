@@ -738,3 +738,36 @@ for palette parity, mounted tab and link journeys, read ordering, contrast,
 draft and reading anchor retention, standalone and Home controls, and the
 existing transport/recovery checks. Native color pixels and the configured
 Release journey require simulator or device evidence separately.
+
+## Ordinary thread status navigation
+
+The frozen status read fixtures in `tests/fixtures/thread-status/` cover current,
+older, decisions-only, empty and unknown-freshness replies. The synthetic socket
+captures also cover exact full voice sources, native receipt and event
+identities, milestone pairing, contextual question reads and retained review
+identity. The operator label in the synthetic frozen examples is localized to a
+generic agent label for the public test fixture; their wire structure and
+identities are preserved.
+
+Run the focused mounted and wire tests with:
+
+```sh
+npx jest --runInBand --runTestsByPath tests/threadStatus.test.ts tests/threadStatusState.test.tsx tests/threadFixtureBrowser.test.tsx tests/threadChatSurface.test.tsx tests/sessionScreenEmbedded.test.tsx tests/threadRecordScreen.test.tsx tests/questions/QuestionDeckCard.test.tsx
+```
+
+The portable scripted-daemon and oracle controls run through
+`PYTHONPATH=test:test/e2e python3 -m pytest -q test/e2e/tests/test_thread_status_navigation.py test/e2e/tests/test_mock_v2_daemon.py`.
+
+For native acceptance, use an installed harness and its owned simulator binding.
+Start the loopback scripted daemon without a credential registry and set
+`ws_url=ws://127.0.0.1:<mock-port>` in the owned scenario env. Run
+`python3 test/e2e/run_scenario.py thread_status_navigation --env-file <owned-env> --runs-dir <fresh-output>`.
+The runner supplies a fresh synthetic operator envelope in the existing
+memory-only launch parameter. Both real ordinary detail routes use the fixture
+daemon; the scenario verifies exact loaded input and reply landings, an
+unloaded ordinary anchor read, Back to the captured panel row and offset,
+retained drafts, accessibility snapshots and screenshots.
+
+Release acceptance also requires the deployed exact retained Design manifest
+with board membership, matched wire replies, and a configured installed-device
+walk through both ordinary thread detail paths.

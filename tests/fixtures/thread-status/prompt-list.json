@@ -1,0 +1,97 @@
+[
+  {
+    "type": "prompt.list.ok",
+    "request_id": "",
+    "ok": true,
+    "questions": [
+      {
+        "question_id": "q-second",
+        "schema_version": 1,
+        "created_at": "2026-12-23T02:09:36.613152+00:00",
+        "updated_at": "2026-12-23T02:09:36.613152+00:00",
+        "answered_at": null,
+        "producer_stream_id": "fixture:v2-lead",
+        "producer_provider": null,
+        "producer_session_generation": "fixture:v2-lead",
+        "spec_id": "spec_demo__span",
+        "dedup_key": "dk-q-second",
+        "notification_id": "00c71037-b998-4921-9a23-b012370e1594",
+        "state": "open",
+        "envelope": {
+          "allow_custom": true,
+          "answer": null,
+          "answered_at": null,
+          "body": "Proceed?",
+          "context": null,
+          "created_at": "2026-12-23T02:09:36.613152+00:00",
+          "dedup_key": "dk-q-second",
+          "options": [
+            {
+              "label": "Yes",
+              "value": "yes"
+            },
+            {
+              "label": "No",
+              "value": "no"
+            }
+          ],
+          "producer_session_generation": "fixture:v2-lead",
+          "producer_stream_id": "fixture:v2-lead",
+          "question_id": "q-second",
+          "response_mode": "single_choice",
+          "schema_version": 1,
+          "spec_id": "spec_demo__span",
+          "title": "Ask",
+          "ttl_seconds": null,
+          "updated_at": "2026-12-23T02:09:36.613152+00:00"
+        },
+        "answer": null,
+        "snoozed_until": "2040-01-01T00:00:00Z"
+      },
+      {
+        "question_id": "q-one",
+        "schema_version": 1,
+        "created_at": "2026-12-23T02:09:35.613152+00:00",
+        "updated_at": "2026-12-23T02:09:35.613152+00:00",
+        "answered_at": null,
+        "producer_stream_id": "fixture:v2-lead",
+        "producer_provider": null,
+        "producer_session_generation": "fixture:v2-lead",
+        "spec_id": "spec_demo__span",
+        "dedup_key": "dk-q-one",
+        "notification_id": "2dacdd4b-cf99-4151-b728-a0d2cd3c1417",
+        "state": "open",
+        "envelope": {
+          "allow_custom": true,
+          "answer": null,
+          "answered_at": null,
+          "body": "Proceed?",
+          "context": null,
+          "created_at": "2026-12-23T02:09:35.613152+00:00",
+          "dedup_key": "dk-q-one",
+          "options": [
+            {
+              "label": "Yes",
+              "value": "yes"
+            },
+            {
+              "label": "No",
+              "value": "no"
+            }
+          ],
+          "producer_session_generation": "fixture:v2-lead",
+          "producer_stream_id": "fixture:v2-lead",
+          "question_id": "q-one",
+          "response_mode": "single_choice",
+          "schema_version": 1,
+          "spec_id": "spec_demo__span",
+          "title": "Ask",
+          "ttl_seconds": null,
+          "updated_at": "2026-12-23T02:09:35.613152+00:00"
+        },
+        "answer": null,
+        "snoozed_until": "2040-01-01T00:00:00Z"
+      }
+    ]
+  }
+]

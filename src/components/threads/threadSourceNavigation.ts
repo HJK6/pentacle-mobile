@@ -1,0 +1,179 @@
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { MutableRefObject } from 'react';
+import type { FlatList, ViewToken } from 'react-native';
+import type { PentacleEvent, PentacleTranscriptItem } from 'pentacle-chat-core';
+import { traceThreadStatus } from './threadStatusTrace';
+import { statusSourceKey, type StatusEvent, type StatusSource } from '../../services/threadStatus';
+
+export type SourceNavigator = {
+  has: (source: StatusSource) => boolean;
+  jump: (source: StatusSource) => Promise<boolean>;
+  restore: () => void;
+};
+export type ThreadSourceNavigation = {
+  navigator: MutableRefObject<SourceNavigator | null>;
+  records: readonly StatusEvent[];
+  scope: object;
+};
+export type SourceRows = ReadonlyMap<string, string>;
+export const EMPTY_SOURCE_ROWS: SourceRows = new Map();
+const EMPTY_MARKERS: ReadonlyMap<string, StatusEvent[]> = new Map();
+
+export const sourceIdentity = (source: StatusSource) => JSON.stringify(statusSourceKey(source));
+
+/** The event must carry server proof independently of any optimistic or message ID. */
+export function nativeSourceRows(events: readonly PentacleEvent[], rows: readonly PentacleTranscriptItem[], stream: string, generation: string, sources: readonly StatusSource[]): SourceRows {
+  const matches = new Map<string, string>();
+  const ambiguous = new Set<string>();
+  const seenSequence = new Map<string, number>();
+  for (const event of events) {
+    const eventGeneration = (event as PentacleEvent & { session_generation?: unknown }).session_generation;
+    if (event.stream_id !== stream || event.pending || !event.timestamp
+      || (eventGeneration != null && eventGeneration !== generation)
+      || (event.raw?.session_generation != null && event.raw.session_generation !== generation)) continue;
+    const sequence = Number.isSafeInteger(event.daemon_seq) && event.daemon_seq >= 0 ? event.daemon_seq
+      : event.receiptDirectMatch && Number.isSafeInteger(event.correlatedDaemonSeq) ? event.correlatedDaemonSeq : null;
+    if (sequence == null || sequence <= 0) continue;
+    const user = event.kind === 'USER';
+    if (!user && !['ASSIST', 'ASSIST_TEXT'].includes(event.kind)) continue;
+    const rawRequest = typeof event.raw?.request_id === 'string' ? event.raw.request_id : undefined;
+    if (user && event.request_id && rawRequest && event.request_id !== rawRequest) continue;
+    const id = user ? event.request_id : String(sequence);
+    if (!id) continue;
+    const candidates = sources.filter(source => source.subject_stream === stream
+      && source.subject_kind === (user ? 'direct_message' : 'direct_reply') && source.subject_id === id);
+    if (!candidates.length) continue;
+    for (const source of candidates) {
+      const identity = sourceIdentity(source);
+      const previous = seenSequence.get(identity);
+      if (previous !== undefined && previous !== sequence) ambiguous.add(identity);
+      seenSequence.set(identity, sequence);
+    }
+    // eventKey uses the authoritative event sequence, including the reconciled
+    // receipt's sequence. An optimistic ID alone can never identify a source.
+    const key = `${stream}:${sequence}`;
+    const rendered = rows.filter(row => row.eventKey === key && row.isUser === user && row.timestamp === event.timestamp);
+    if (rendered.length !== 1) continue;
+    for (const source of candidates) {
+      const identity = sourceIdentity(source);
+      if (matches.has(identity) && matches.get(identity) !== rendered[0].id) ambiguous.add(identity);
+      matches.set(identity, rendered[0].id);
+    }
+  }
+  for (const key of ambiguous) matches.delete(key);
+  return matches;
+}
+
+export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | undefined,
+  identities: SourceRows = EMPTY_SOURCE_ROWS, rows: readonly PentacleTranscriptItem[],
+  ref: MutableRefObject<FlatList<PentacleTranscriptItem> | null>, setAtBottom: (value: boolean) => void) {
+  const latest = useRef({ navigation, identities, rows, setAtBottom });
+  latest.current = { navigation, identities, rows, setAtBottom };
+  const offset = useRef({ y: 0, atBottom: true });
+  const visible = useRef(new Set<string>());
+  const previousOffset = useRef<{ y: number; atBottom: boolean } | null>(null);
+  const restoreTarget = useRef<number | null>(null);
+  const pending = useRef<{ id: string; source: string; finish: (ok: boolean) => void } | null>(null);
+  const [highlight, setHighlight] = useState<{ scope: object; id: string } | null>(null);
+  const scope = navigation?.scope;
+  const navigatorRef = navigation?.navigator;
+  useLayoutEffect(() => {
+    if (!scope || !navigatorRef) return;
+    const adapter: SourceNavigator = {
+      has: source => latest.current.identities.has(sourceIdentity(source)),
+      jump: source => {
+        const identity = sourceIdentity(source);
+        const id = latest.current.identities.get(identity);
+        if (!id || latest.current.navigation?.scope !== scope) return Promise.resolve(false);
+        pending.current?.finish(false);
+        previousOffset.current = offset.current;
+        return new Promise<boolean>(resolve => {
+          let timer: ReturnType<typeof setTimeout>;
+          let frame: number;
+          const finish = (ok: boolean) => {
+            clearTimeout(timer);
+            cancelAnimationFrame(frame);
+            if (pending.current?.finish !== finish) return;
+            pending.current = null;
+            const proven = ok && latest.current.navigation?.scope === scope
+              && latest.current.identities.get(identity) === id;
+            if (proven) {
+              setHighlight({ scope, id });
+              traceThreadStatus('thread_status_source_landed', { row_id: id, source_id: source.subject_id, offset: offset.current.y });
+            }
+            resolve(proven);
+          };
+          pending.current = { id, source: identity, finish };
+          timer = setTimeout(() => finish(false), 1500);
+          frame = requestAnimationFrame(() => {
+            if (latest.current.identities.get(identity) !== id || latest.current.navigation?.scope !== scope) return finish(false);
+            const index = latest.current.rows.findIndex(row => row.id === id);
+            if (index < 0 || !ref.current) return finish(false);
+            if (visible.current.has(id)) return finish(true);
+            latest.current.setAtBottom(false);
+            try { ref.current.scrollToIndex({ index, animated: false, viewPosition: 0.5 }); }
+            catch { finish(false); }
+          });
+        });
+      },
+      restore: () => {
+        pending.current?.finish(false);
+        const previous = previousOffset.current;
+        previousOffset.current = null;
+        setHighlight(null);
+        if (previous !== null) {
+          latest.current.setAtBottom(previous.atBottom);
+          restoreTarget.current = previous.y;
+          if (Math.abs(offset.current.y - previous.y) <= 2) {
+            traceThreadStatus('thread_status_conversation_restored', { offset: offset.current.y });
+            restoreTarget.current = null;
+          }
+          ref.current?.scrollToOffset({ offset: previous.y, animated: false });
+        }
+      },
+    };
+    navigatorRef.current = adapter;
+    return () => {
+      pending.current?.finish(false);
+      previousOffset.current = null;
+      restoreTarget.current = null;
+      if (navigatorRef.current === adapter) navigatorRef.current = null;
+    };
+  }, [scope, navigatorRef, ref]);
+  const onViewable = useRef(({ viewableItems }: { viewableItems: ViewToken[] }) => {
+    visible.current = new Set(viewableItems.filter(token => token.isViewable).map(token => token.item.id));
+    if (pending.current && visible.current.has(pending.current.id)) pending.current.finish(true);
+  }).current;
+  const markerRows = useMemo(() => {
+    if (!navigation) return EMPTY_MARKERS;
+    const map = new Map<string, StatusEvent[]>();
+    for (const record of navigation.records) {
+      if (record.kind === 'progress') continue;
+      const id = identities.get(sourceIdentity(record.source));
+      if (!id) continue;
+      map.set(id, [...(map.get(id) ?? []), record]);
+    }
+    return map;
+  }, [navigation, identities]);
+  return {
+    onOffset: (y: number, atBottom: boolean) => {
+      offset.current = { y, atBottom };
+      if (restoreTarget.current !== null && Math.abs(y - restoreTarget.current) <= 2) {
+        traceThreadStatus('thread_status_conversation_restored', { offset: y });
+        restoreTarget.current = null;
+      }
+    },
+    onViewable,
+    onIndexFailure: () => {
+      if (!pending.current) return false;
+      pending.current.finish(false);
+      return true;
+    },
+    markers: markerRows,
+    highlighted: highlight && highlight.scope === scope && identitiesHasRow(identities, highlight.id) ? highlight.id : undefined,
+  };
+}
+
+function identitiesHasRow(identities: SourceRows, id: string) {
+  return [...identities.values()].includes(id);
+}

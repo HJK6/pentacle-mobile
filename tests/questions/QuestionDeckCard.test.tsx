@@ -398,3 +398,23 @@ test('Later opens an editable assistant draft for a verified home question witho
   expect(mockActions.snoozePrompt).not.toHaveBeenCalled();
   act(() => setDraft('home:assistant', ''));
 });
+
+
+test('an exact thread question card never opens another pending question when the selected IDs disappear', () => {
+  mockState = baseState({ sessions: [session(SESSION_B, 'Review')], notifications: [
+    durableQuestion(SESSION_B, 'target'), durableQuestion(SESSION_B, 'other'),
+  ] });
+  const close = jest.fn();
+  const view = render(<QuestionDeckCard notificationId="target" exactQuestionId="q-target" onClose={close} />);
+  expect(screen.getByText('Prompt for target?')).toBeTruthy();
+  expect(screen.queryByText('Prompt for other?')).toBeNull();
+  act(() => { mockState = { ...mockState, notifications: [durableQuestion(SESSION_B, 'other')] }; notify(); });
+  expect(screen.getByText('Question unavailable')).toBeTruthy();
+  expect(screen.queryByText('Prompt for other?')).toBeNull();
+  expect(screen.queryByTestId('questions-submit-label')).toBeNull();
+  fireEvent.press(screen.getByTestId('questions-close'));
+  expect(close).toHaveBeenCalledTimes(1);
+  view.rerender(<QuestionDeckCard notificationId="other" exactQuestionId="q-target" onClose={close} />);
+  expect(screen.getByText('Question unavailable')).toBeTruthy();
+  expect(screen.queryByText('Prompt for other?')).toBeNull();
+});
