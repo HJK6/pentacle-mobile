@@ -118,3 +118,17 @@ test('selectable browse omits merged identities without changing legacy inventor
   expect(threadOverviewViews(rows, null, false, decorate)).toHaveLength(2);
   expect(threadOverviewViews(rows, null, false, decorate, true)).toHaveLength(1);
 });
+
+test('malformed optional activity cannot remove an authorized list row or become a fabricated clock', () => {
+  const source = wire.list.threads[0];
+  const raw = [17, 'not-a-date', null, '2026-12-23T06:00:00Z'].map((last_visible_at, index) => ({
+    ...source, thread_id: `activity-${index}`, canonical_thread_id: `activity-${index}`, merged_into: null, last_visible_at,
+  }));
+  const decoded = decodeThreadList({ ...wire.list, threads: raw })!;
+  expect(decoded.threads).toHaveLength(4);
+  expect(decoded.threads.map(row => row.last_visible_at)).toEqual([undefined, undefined, null, '2026-12-23T06:00:00Z']);
+  const views = threadOverviewViews(decoded.threads, null, false, () => ({ color: 'gray', lightColor: 'gray' }));
+  expect(views.find(row => row.id === 'activity-0')?.activity).toBe('');
+  expect(views.find(row => row.id === 'activity-1')?.activity).toBe('');
+  expect(views.find(row => row.id === 'activity-3')?.activity).toBe('2026-12-23T06:00:00Z');
+});
