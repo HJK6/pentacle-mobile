@@ -120,8 +120,11 @@ import {
 } from '../../../src/services/pentacleAssets';
 import {
   pickImagesFromLibrary,
+  pickImageFromFiles,
+  filesPickerOffered,
   captureImageFromCamera,
   compressForUpload,
+  ImageFileRefusedError,
   MediaTooLargeError,
   type ProcessedAsset,
 } from '../../../src/services/imageCapture';
@@ -5727,24 +5730,38 @@ export function ComposerBar({
     inputRef.current?.focus();
   }, [guardedPrefillText, guardedPrefillToken]);
 
-  const pick = async (camera: boolean) => {
+  const pick = async (source: 'camera' | 'library' | 'files') => {
     if (!mediaEnabled || picking || sendInFlightRef.current) return;
     const remaining = MAX_CHAT_ATTACHMENTS - stagedAttachments.length - savedCount;
     if (remaining <= 0) return onError(`You can attach up to ${MAX_CHAT_ATTACHMENTS} photos.`);
     const epoch = mediaEpoch.current, scope = stagingGeneration();
     setPicking(true);
+    // A Files image is the picker's copy; it is released once compressed.
+    let release: (() => Promise<void>) | undefined;
     try {
-      const picked = camera ? [await captureImageFromCamera()] : await pickImagesFromLibrary(remaining);
+      let picked: (ProcessedAsset | null)[];
+      if (source === 'files') {
+        const file = await pickImageFromFiles();
+        release = file?.release;
+        picked = [file?.asset ?? null];
+      } else picked = source === 'camera' ? [await captureImageFromCamera()] : await pickImagesFromLibrary(remaining);
       const photos: ProcessedAsset[] = [];
       for (const asset of picked) {
         if (!asset) continue;
         try { photos.push(await compressForUpload(asset)); }
-        catch (error) { onError(error instanceof MediaTooLargeError ? 'That photo is too large to send.' : 'Could not process that photo.'); }
+        catch (error) {
+          // A Files source that measured but will not decode is not an image.
+          onError(error instanceof MediaTooLargeError ? 'That photo is too large to send.'
+            : source === 'files' ? 'Only images can be attached.' : 'Could not process that photo.');
+        }
       }
       if (photos.length && scope === stagingGeneration() && (!record || epoch === mediaEpoch.current))
         setStagedAttachments(prev => [...prev, ...photos].slice(0, MAX_CHAT_ATTACHMENTS));
-    } catch { onError(camera ? 'Could not open the camera.' : 'Could not open the photo library.'); }
-    finally { setPicking(false); }
+    } catch (error) {
+      onError(error instanceof ImageFileRefusedError ? error.message
+        : source === 'camera' ? 'Could not open the camera.'
+        : source === 'files' ? 'Could not open Files.' : 'Could not open the photo library.');
+    } finally { await release?.(); setPicking(false); }
   };
 
   const removeStagedAttachment = useCallback((index: number) => {
@@ -5753,6 +5770,7 @@ export function ComposerBar({
 
   const collapseMore = useCallback(() => setMoreExpanded(false), []);
   const toggleMore = useCallback(() => setMoreExpanded(open => !open), []);
+  const filesOffered = filesPickerOffered();
   const hasPhotos = !!(savedCount || stagedAttachments.length);
   const requiresMedia = hasPhotos || !!mediaDraft?.saved?.voice;
   const mediaBusy = picking || uploading || voiceBusy;
@@ -5862,7 +5880,7 @@ export function ComposerBar({
           testID="composer-capsule-hairline"
           style={[StyleSheet.absoluteFill, styles.composerCapsuleHairline, { borderColor: `${chrome.accent}0f` }]}
         />
-        <View style={[styles.composerBar, moreExpanded ? styles.composerBarExpanded : null]}>
+        <View style={[styles.composerBar, moreExpanded ? filesOffered ? styles.composerBarExpandedFiles : styles.composerBarExpanded : null]}>
         {moreExpanded ? (
           // Tap-away: catches presses on the bar background (the gaps not
           // covered by the input or the on-top action buttons) and collapses
@@ -5933,7 +5951,7 @@ export function ComposerBar({
             accessibilityRole="button"
             onPress={() => {
               collapseMore();
-              void pick(true);
+              void pick('camera');
             }}
             style={styles.cameraButton}
             hitSlop={8}
@@ -5958,7 +5976,7 @@ export function ComposerBar({
             accessibilityRole="button"
             onPress={() => {
               collapseMore();
-              void pick(false);
+              void pick('library');
             }}
             style={styles.photoButton}
             hitSlop={8}
@@ -5973,6 +5991,30 @@ export function ComposerBar({
                 strokeLinecap="round"
               />
               <Circle cx={9} cy={9} r={1.5} fill="none" stroke={Tokens.palette.green} strokeWidth={2} />
+            </Svg>
+          </Pressable>
+        ) : null}
+        {moreExpanded && filesOffered ? (
+          <Pressable
+            testID="composer-file-button"
+            accessibilityLabel="Choose file"
+            accessibilityRole="button"
+            onPress={() => {
+              collapseMore();
+              void pick('files');
+            }}
+            style={styles.fileButton}
+            hitSlop={8}
+          >
+            <Svg width={18} height={18} viewBox="0 0 24 24">
+              <Path
+                d="M6 3h8l4 4v14H6zM14 3v4h4"
+                fill="none"
+                stroke={Tokens.palette.green}
+                strokeWidth={2}
+                strokeLinejoin="round"
+                strokeLinecap="round"
+              />
             </Svg>
           </Pressable>
         ) : null}
@@ -8257,6 +8299,11 @@ const styles = themedStyles(() => ({
   composerBarExpanded: {
     minHeight: 108,
   },
+  // iPhone adds the Files row under photo; the extra height keeps its touch
+  // area clear of the mic and Send at the bottom right.
+  composerBarExpandedFiles: {
+    minHeight: 152,
+  },
   composerBarRecording: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -8306,6 +8353,16 @@ const styles = themedStyles(() => ({
   photoButton: {
     position: 'absolute',
     top: 40,
+    right: 6,
+    width: 28,
+    height: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'transparent',
+  },
+  fileButton: {
+    position: 'absolute',
+    top: 74,
     right: 6,
     width: 28,
     height: 28,

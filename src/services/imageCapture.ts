@@ -1,6 +1,8 @@
-import { Alert } from 'react-native';
+import { Alert, Image, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
+import * as FileSystem from 'expo-file-system/legacy';
+import { toByteArray } from 'base64-js';
 
 /**
  * Image capture + compress helpers for the A1 photo/camera send lane.
@@ -61,7 +63,7 @@ function base64ByteLength(base64?: string | null): number {
   return Math.floor((base64.length * 3) / 4) - padding;
 }
 
-function toProcessed(asset: ImagePicker.ImagePickerAsset): ProcessedAsset {
+function toProcessed(asset: Pick<ImagePicker.ImagePickerAsset, 'uri' | 'fileName' | 'width' | 'height'>): ProcessedAsset {
   const baseName = (asset.fileName || `chat-image`).replace(/\.[^.]+$/, '');
   return {
     uri: asset.uri,
@@ -176,4 +178,129 @@ export async function captureImageFromCamera(): Promise<ProcessedAsset | null> {
   });
   if (result.canceled || !result.assets?.[0]) return null;
   return toProcessed(result.assets[0]);
+}
+
+// Web's per-image ceiling. A larger source is refused before it is decoded.
+export const FILE_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
+const NOT_AN_IMAGE = 'Only images can be attached.';
+
+/** A Files pick the composer refuses; the message is shown as is. */
+export class ImageFileRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ImageFileRefusedError';
+  }
+}
+
+/** The installed binary has no document picker. */
+export class FilesUnavailableError extends Error {
+  constructor() {
+    super('files_unavailable');
+    this.name = 'FilesUnavailableError';
+  }
+}
+
+export interface PickedImageFile {
+  asset: ProcessedAsset;
+  /** Deletes the picker's own copy once the caller has compressed it. */
+  release: () => Promise<void>;
+}
+
+type PickFile = () => Promise<{ uri: string } | { uri: string }[]>;
+
+/** Files is offered on iPhone only; iPad and other platforms keep camera and photo. */
+export function filesPickerOffered(): boolean {
+  return Platform.OS === 'ios' && !Platform.isPad;
+}
+
+// Load the package root only for a Files pick, like the share sheet, so an older
+// binary without the document picker reports unavailable instead of failing.
+function filePicker(): PickFile | undefined {
+  try {
+    const { File } = require('expo-file-system') as typeof import('expo-file-system');
+    return typeof File?.pickFileAsync === 'function' ? () => File.pickFileAsync() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Accepted: JPEG, PNG, HEIC/HEIF, WebP and GIF (first frame). Providers may
+// report no type or a wrong one, so the bytes decide; every other format is
+// refused, even one the decoder could open. The decoder then has to measure
+// real dimensions.
+const HEIF_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1']);
+function hasImageSignature(bytes: Uint8Array): boolean {
+  const ascii = (start: number, text: string) =>
+    [...text].every((char, i) => bytes[start + i] === char.charCodeAt(0));
+  const brand = String.fromCharCode(...bytes.subarray(8, 12));
+  return (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
+    || ascii(0, '\x89PNG\r\n\x1a\n')
+    || ascii(0, 'GIF87a') || ascii(0, 'GIF89a')
+    || (ascii(0, 'RIFF') && ascii(8, 'WEBP'))
+    || (ascii(4, 'ftyp') && HEIF_BRANDS.has(brand));
+}
+
+// iOS hands paths under /private/var and /var for the same folder.
+function canonicalFileUri(uri: string): string | undefined {
+  let path: string;
+  try { path = decodeURIComponent(uri); } catch { return undefined; }
+  if (!path.startsWith('file:///') || path.split('/').some(part => part === '..' || part === '.')) return undefined;
+  return path.replace(/^file:\/\/\/private\/var\//, 'file:///var/');
+}
+
+// The picker copies into this app's tmp folder. Only a path inside the app's own
+// cache or tmp folder is deleted; anything else is the user's file.
+function isAppScratchFile(uri: string): boolean {
+  const cache = FileSystem.cacheDirectory ? canonicalFileUri(FileSystem.cacheDirectory) : undefined;
+  const path = canonicalFileUri(uri);
+  if (!cache || !path) return false;
+  const container = cache.match(/^(.*\/)Library\/Caches\/$/)?.[1];
+  return [cache, ...(container ? [`${container}tmp/`] : [])]
+    .some(root => path.startsWith(root) && path.length > root.length);
+}
+
+/**
+ * Pick one image from the Files app. Returns null on cancel. Refuses a source
+ * over {@link FILE_IMAGE_MAX_BYTES} or anything that does not decode as an image
+ * with {@link ImageFileRefusedError}. The asset is measured but NOT compressed;
+ * the caller runs `compressForUpload` once and then calls `release`. On refusal
+ * or error the picker's copy is already released.
+ */
+export async function pickImageFromFiles(): Promise<PickedImageFile | null> {
+  const pickFile = filePicker();
+  if (!pickFile) throw new FilesUnavailableError();
+  let picked: Awaited<ReturnType<PickFile>>;
+  try {
+    picked = await pickFile();
+  } catch (error) {
+    if ((error as { code?: string })?.code === 'ERR_FILE_PICKING_CANCELLED') return null;
+    throw error;
+  }
+  const uri = (Array.isArray(picked) ? picked[0] : picked)?.uri;
+  if (!uri) return null;
+  let released = false;
+  const release = async () => {
+    if (released) return;
+    released = true;
+    if (!isAppScratchFile(uri)) return;
+    // Never a folder, even one inside the app cache.
+    const info = await FileSystem.getInfoAsync(uri).catch(() => undefined);
+    if (info?.exists && !info.isDirectory) await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
+  };
+  try {
+    const info = await FileSystem.getInfoAsync(uri);
+    if (!info.exists || info.isDirectory) throw new Error('Picked file is not readable');
+    if (info.size > FILE_IMAGE_MAX_BYTES) throw new ImageFileRefusedError('Each image must be 25 MiB or smaller.');
+    const header = toByteArray(await FileSystem.readAsStringAsync(uri, {
+      encoding: FileSystem.EncodingType.Base64, position: 0, length: 16,
+    }));
+    if (!hasImageSignature(header)) throw new ImageFileRefusedError(NOT_AN_IMAGE);
+    const size = await Image.getSize(uri).catch(() => undefined);
+    if (!size || !(size.width > 0 && size.height > 0)) throw new ImageFileRefusedError(NOT_AN_IMAGE);
+    const fileName = decodeURIComponent(uri.split('/').pop() || '') || null;
+    return { asset: toProcessed({ uri, fileName, width: size.width, height: size.height }), release };
+  } catch (error) {
+    await release();
+    throw error;
+  }
 }
