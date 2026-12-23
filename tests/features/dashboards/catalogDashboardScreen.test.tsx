@@ -109,6 +109,28 @@ describe('one viewer from the catalog alone', () => {
     expect(navigate({ url: uri, isTopFrame: true })).toBe(true);
   });
 
+  test('a made-up second hosted view beside Snow Report, on its host and port, opens by exact id and address in the same private view', async () => {
+    const audioUrl = 'https://boards.example.ts.net:8444/sample-audio/';
+    currentCatalog = catalog([snow, { id: 'sample-audio', name: 'Sample Audio', kind: 'hosted-view', hosted: { url: audioUrl } }]);
+    const settings = (props: Record<string, unknown>) => Object.fromEntries(Object.entries(props)
+      .filter(([key, value]) => typeof value !== 'function' && key !== 'source'));
+    const first = render(<DashboardScreen />);
+    const snowProps = settings((await screen.findByTestId('dashboard-webview')).props);
+    first.unmount();
+    mockParams = { dashboardId: 'sample-audio' };
+    render(<DashboardScreen />);
+    const props = (await screen.findByTestId('dashboard-webview')).props;
+    expect(props.source).toEqual({ uri: audioUrl });
+    expect(screen.getByRole('header', { name: 'Sample Audio' })).toBeVisible();
+    expect(settings(props)).toEqual(snowProps);
+    // Nothing stops a page starting Web Audio from a tap inside it: no media or gesture setting is overridden.
+    for (const key of ['mediaPlaybackRequiresUserAction', 'allowsInlineMediaPlayback', 'allowsPictureInPictureMediaPlayback', 'injectedJavaScript']) {
+      expect(props[key]).toBeUndefined();
+    }
+    expect(navigate({ url: audioUrl, isTopFrame: true })).toBe(true);
+    expect(navigate({ url: snowUrl, isTopFrame: true, navigationType: 'click' })).toBe(false);
+  });
+
   test('unrelated route parameters cannot supply an address', async () => {
     mockParams = { dashboardId: 'sample-view', url: 'https://elsewhere.example.ts.net/', uri: 'https://elsewhere.example.ts.net/' };
     render(<DashboardScreen />);

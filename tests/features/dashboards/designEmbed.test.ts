@@ -3,8 +3,8 @@ import {
   designDashboardHref,
   isDesignEmbedNavigationAllowed,
 } from '../../../src/features/dashboards/designEmbed';
-import { buildDesignPath, parseDashboardLinkEvent } from 'pentacle-chat-core';
-import sharedFixtures from '../../../pentacle-chat-core/tests/fixtures/dashboard_links_v1.json';
+import { buildDesignPath, isDesignLink, parseDashboardLinkEvent } from 'pentacle-chat-core';
+import sharedFixtures from '../../../pentacle-chat-core/tests/fixtures/dashboard_links_v2.json';
 
 const policy = {
   pentacleOrigin: 'https://chat.example.ts.net',
@@ -16,7 +16,8 @@ const home = '/next/embed/design';
 test.each(sharedFixtures.event_cases)('uses the shared embedded route for $name', fixture => {
   const link = parseDashboardLinkEvent(fixture.event);
   expect(link).toEqual(fixture.link);
-  if (!link) return;
+  // Catalog board links never reach Design's route (tests/features/dashboards/dashboardLinksContract.test.ts).
+  if (!link || !isDesignLink(link)) return;
   const target = link.target && link.revision_id ? { ...link.target, revision_id: link.revision_id } : link.target;
   const route = designDashboardHref(target);
   const source = createDesignEmbed(policy, route.params);

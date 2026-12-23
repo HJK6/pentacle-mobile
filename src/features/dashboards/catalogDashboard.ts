@@ -1,3 +1,4 @@
+import { buildDashboardEmbedPath, isCatalogDashboardId } from 'pentacle-chat-core';
 import { createCatalogLoader, getCatalogSpecId, hostedDashboardOrigin, validateHostedDashboardUrl, type Catalog, type CatalogBoard, type CatalogResult } from './catalogLoader';
 
 // Every catalog dashboard besides Design opens through this one viewer: a dashboard needs nothing in
@@ -13,17 +14,10 @@ export type DashboardWebViewRequest = {
 
 export type DashboardSource = { board: InAppBoard; path: readonly string[]; address: string };
 
-const BOARD_ID = /^[a-z0-9][a-z0-9-]{1,63}$/;
 const SEGMENT = /^[a-z0-9][a-z0-9-]{0,79}$/;
 const MAX_SEGMENTS = 3;
 const DNS_HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const PATH_SEGMENT = /^[A-Za-z0-9._~-]+$/;
-
-// TODO(port): replaced by the shared core's buildDashboardEmbedPath when it is vendored.
-function buildDashboardEmbedPath(id: string, path: readonly string[]): string | null {
-  if (!BOARD_ID.test(id) || path.length > MAX_SEGMENTS || !path.every(segment => SEGMENT.test(segment))) return null;
-  return ['/next/embed/dashboard', id, ...path].join('/');
-}
 
 /**
  * An address equal to its own canonical form: https, a lowercase DNS host, a port only when it is
@@ -47,7 +41,7 @@ export function isCanonicalAddress(value: unknown): value is string {
 /** Opens in the app: a visible hosted view at a canonical address, or a visible adapter that declares no host actions. */
 export function opensInApp(board: CatalogBoard | null | undefined): board is InAppBoard {
   // Design is bundled, not a catalog entry: its id always opens Design's own screen.
-  if (!board || board.visible === false || !BOARD_ID.test(board.id) || board.id === 'design') return false;
+  if (!board || board.visible === false || !isCatalogDashboardId(board.id)) return false;
   if (board.kind === 'hosted-view') return isCanonicalAddress(board.hosted.url);
   return board.kind === 'web-adapter' && !board.actions?.length;
 }
@@ -70,7 +64,7 @@ export function dashboardAddress(board: CatalogBoard, path: readonly string[], p
       // A hosted view takes no target; the live policy decides the tailnet and refuses Pentacle's own host.
       return path.length ? null : validateHostedDashboardUrl(board.hosted.url, policy);
     }
-    const embed = buildDashboardEmbedPath(board.id, path);
+    const embed = buildDashboardEmbedPath(board.id, path.length ? { path: [...path] } : undefined);
     const address = embed && hostedDashboardOrigin(policy).origin + embed;
     return address && isCanonicalAddress(address) ? address : null;
   } catch {

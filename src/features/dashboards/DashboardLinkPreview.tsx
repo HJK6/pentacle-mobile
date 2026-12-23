@@ -1,30 +1,34 @@
 import React, { useState } from 'react';
 import { Image, Pressable, StyleSheet, Text } from 'react-native';
-import type { DashboardLink } from 'pentacle-chat-core';
+import type { CatalogDashboardLink, DesignLink } from 'pentacle-chat-core';
 import { Tokens } from '../../../constants/Colors';
 import { themedStyles } from '../../../constants/themes';
 
 type Props = {
-  link: DashboardLink;
   caption: string;
   imageUri?: string;
   onOpen: () => void;
   onImageError?: () => void;
-};
+} & ({ link: DesignLink; name?: undefined } | { link: CatalogDashboardLink; name: string });
 
-export function DesignLinkPreview({ link, caption, imageUri, onOpen, onImageError }: Props) {
+/** One preview for every dashboard link: Design's exactly as before, any other catalog dashboard by its catalog name. */
+export function DashboardLinkPreview({ link, name, caption, imageUri, onOpen, onImageError }: Props) {
   const [failedUri, setFailedUri] = useState<string>();
+  const design = link.dashboard === 'design' && name === undefined;
   const target = link.target;
-  const title = target ? link.title || caption.trim() || 'Design' : 'Design';
-  const showImage = target && imageUri && failedUri !== imageUri;
+  // Design draws its preview for a target; any other dashboard for a recorded picture or a title.
+  const preview = design ? !!target : !!(imageUri || link.title);
+  const label = name ?? 'Design';
+  const title = preview ? link.title || caption.trim() || label : label;
+  const showImage = preview && imageUri && failedUri !== imageUri;
 
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={target ? `Open Design: ${title}` : 'Open Design Home'}
+      accessibilityLabel={preview ? `Open ${label}: ${title}` : design ? 'Open Design Home' : `Open ${label}`}
       onPress={onOpen}
-      testID={target ? 'design-link-preview' : 'design-link-chip'}
-      style={[styles.card, target ? styles.preview : styles.chip]}
+      testID={`${design ? 'design' : 'dashboard'}-link-${preview ? 'preview' : 'chip'}`}
+      style={[styles.card, preview ? styles.preview : styles.chip]}
     >
       {showImage ? <Image
         accessible={false}
@@ -35,10 +39,11 @@ export function DesignLinkPreview({ link, caption, imageUri, onOpen, onImageErro
           onImageError?.();
         }}
         style={styles.image}
-        testID="design-link-image"
+        testID={`${design ? 'design' : 'dashboard'}-link-image`}
       /> : null}
       <Text style={styles.title} numberOfLines={2}>{title}</Text>
-      {target ? <Text style={styles.subtitle} numberOfLines={1}>Design · {link.subtitle || target.design_id}</Text> : null}
+      {preview ? design ? <Text style={styles.subtitle} numberOfLines={1}>Design · {link.subtitle || (target as DesignLink['target'])?.design_id}</Text>
+        : <Text style={styles.subtitle} numberOfLines={1}>{link.subtitle ? `${label} · ${link.subtitle}` : label}</Text> : null}
     </Pressable>
   );
 }

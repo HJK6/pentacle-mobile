@@ -1,7 +1,9 @@
 # Design and catalog dashboards on iOS
 
 Open **Design** from the Dashboards tab to browse the shared design library
-inside Pentacle. A Design preview in chat opens the linked board or screen.
+inside Pentacle. A Design preview in chat opens the linked board or screen; a
+link to any other catalog dashboard draws the same card (see
+[A dashboard linked in a chat](#a-dashboard-linked-in-a-chat)).
 A Design chip opens Home. Use native **Back** to return to the originating
 screen. The preview uses the recorded image attached to the message and keeps
 the caption visible. If the image is unavailable, the text preview still opens
@@ -213,6 +215,32 @@ page:
 The app cannot see how the host signs people in. An adapter page on a host
 without identity sign-in answers 404, which is the last state. A hosted view
 is governed by the address policy alone.
+
+### A dashboard linked in a chat
+
+The vendored chat core parses a typed `raw.dashboard_link` for Design and for
+any catalog board ID (`dashboard_links_v2.json`, ported from the Web core). The
+core does not know the catalog, so one native preview
+(`src/features/dashboards/DashboardLinkPreview.tsx`) decides per row on iPhone:
+
+- a Design link looks and behaves exactly as before, with the same strings and
+  test IDs;
+- a link to a board the catalog holds and the app opens: with a recorded
+  picture or a title, the preview form (picture, title, and the line
+  `Name · subtitle` or `Name`); otherwise a chip with the catalog name. A tap
+  pushes the native screen with the link's ID and target. A hosted view link
+  never carries a target;
+- any other link: an ID the catalog does not hold, a board the app cannot
+  open, or a hosted view given a target, stays the ordinary message with its
+  text and picture, and the picture keeps its viewer.
+
+Rows read the catalog through `dashboardCatalogStore.ts`: the same loader and
+AsyncStorage cache as the tab, read only while a row shows a catalog link and
+again whenever the chat gains focus. Rows redraw when it arrives, changes or
+loses a board, so a card can appear late and fall back to the ordinary
+message. Thread history rows use the same row and the same rules. Back from
+the dashboard pops the native route and returns to the same place in the
+transcript.
 
 ## Legacy Mockups browser entry
 

@@ -81,7 +81,7 @@ import { ASSISTANT_STREAM_ID, selectAssistantIdentity } from '../../../src/servi
 import VoiceMessageStatus, { removeVoiceMessage } from '../../../src/components/voice/VoiceMessageStatus';
 import { VoiceAnswersStatusNote, voiceAnswersItemCount } from '../../../src/components/questions/voice';
 import { MicGlyph, VoiceRecordFace } from '../../../src/components/voice/VoiceGlyphs';
-import { parseDashboardLinkEvent, threadMedia, type ThreadMedia } from 'pentacle-chat-core';
+import { isDesignLink, parseDashboardLinkEvent, threadMedia, type ThreadMedia } from 'pentacle-chat-core';
 import type { ThreadMediaDraft, RecordSend } from '../../../src/services/threadSendProtocol';
 import { orderTranscriptRows } from '../../../src/services/transcriptOrdering';
 import { uuid } from 'expo-modules-core';
@@ -107,7 +107,9 @@ import { AgentThreadHistoryModal, type AgentThreadHistoryTarget } from '../../..
 import { Spinner } from '../../../src/components/ArcaneAtoms';
 import { AttachmentBubble } from '../../../src/components/AttachmentBubble';
 import { ImageViewerModal } from '../../../src/components/ImageViewerModal';
-import { DesignLinkPreview } from '../../../src/features/dashboards/DesignLinkPreview';
+import { DashboardLinkPreview } from '../../../src/features/dashboards/DashboardLinkPreview';
+import { catalogDashboardHref } from '../../../src/features/dashboards/catalogDashboard';
+import { refreshDashboardCatalog, useInAppDashboard } from '../../../src/features/dashboards/dashboardCatalogStore';
 import { designDashboardHref } from '../../../src/features/dashboards/designEmbed';
 import { createImageGallery, type ImageGallery } from '../../../src/services/imageGallery';
 import ReportViewerModal from '../../../src/components/ReportViewerModal';
@@ -3929,6 +3931,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   queuedWhileWorking = false,
   onPressAttachment,
   onOpenDesign,
+  onOpenDashboard,
   onAttachmentError,
   onRetry,
   onDiscard,
@@ -3954,6 +3957,8 @@ export const TranscriptRow = memo(function TranscriptRow({
   queuedWhileWorking?: boolean;
   onPressAttachment?: (uri: string, attachmentIndex: number) => void;
   onOpenDesign?: (target?: DesignTarget) => void;
+  // A link to a catalog dashboard the app can open: its catalog id and target path.
+  onOpenDashboard?: (dashboard: string, path: string[]) => void;
   onAttachmentError?: () => void;
   // FEAT-SEND-RETRY: tap-to-retry a "failed sending" row (re-arm → re-transmit).
   onRetry?: (optimisticId: string) => void;
@@ -3969,6 +3974,9 @@ export const TranscriptRow = memo(function TranscriptRow({
 }) {
   const voiceState = useVoiceDelivery();
   const timeZone = useChatTimeZone();
+  // A catalog dashboard link draws its card only while the catalog holds a board the app opens.
+  const linkedBoard = useInAppDashboard(Platform.OS === 'ios' && onOpenDashboard && item.dashboardLink && !isDesignLink(item.dashboardLink)
+    ? item.dashboardLink.dashboard : undefined);
   const selectionOrder = useMemo(() => selectionRowPosition === undefined ? null : {
     rowPosition: selectionRowPosition,
     blockPositions: new Map(rowSelectionBlocks(item).map((block, index) => [block.blockId, index] as const)),
@@ -4305,9 +4313,13 @@ export const TranscriptRow = memo(function TranscriptRow({
 
   const blocks = parseAssistantBlocks(item.text);
   const messageTargetId = messageCopyTargetId(item.id);
-  const dashboardLink = Platform.OS === 'ios' && onOpenDesign ? item.dashboardLink : undefined;
-  // The sender pairs a targeted link with one recorded preview attachment.
-  const previewIndex = dashboardLink?.target
+  const link = Platform.OS === 'ios' ? item.dashboardLink : undefined;
+  const designLink = link && onOpenDesign && isDesignLink(link) ? link : undefined;
+  // Any other link opens only a board the catalog holds; a hosted view takes no target. Otherwise it is an ordinary message.
+  const catalogLink = link && !isDesignLink(link) && linkedBoard?.id === link.dashboard
+    && !(linkedBoard.kind === 'hosted-view' && link.target) ? link : undefined;
+  // The sender pairs a targeted Design link, or any catalog link, with at most one recorded picture.
+  const previewIndex = designLink?.target || catalogLink
     ? (attachments?.findIndex(attachment => attachment.kind !== 'file' && Boolean(attachment.uri)) ?? -1)
     : -1;
   const hasOrdinaryAttachments = (attachments?.length ?? 0) > (previewIndex < 0 ? 0 : 1);
@@ -4315,13 +4327,20 @@ export const TranscriptRow = memo(function TranscriptRow({
   return (
     <Animated.View style={[styles.assistantRow, animatedStyle]}
       accessibilityHint={response === 'acknowledged' ? 'Acknowledgment' : response === 'final' ? 'Final reply' : undefined}>
-      {dashboardLink && onOpenDesign ? <DesignLinkPreview
-        link={dashboardLink}
+      {designLink && onOpenDesign ? <DashboardLinkPreview
+        link={designLink}
         caption={item.text}
         imageUri={attachments?.[previewIndex]?.uri}
-        onOpen={() => onOpenDesign(dashboardLink.target && dashboardLink.revision_id
-          ? { ...dashboardLink.target, revision_id: dashboardLink.revision_id }
-          : dashboardLink.target)}
+        onOpen={() => onOpenDesign(designLink.target && designLink.revision_id
+          ? { ...designLink.target, revision_id: designLink.revision_id }
+          : designLink.target)}
+        onImageError={onAttachmentError}
+      /> : catalogLink && linkedBoard && onOpenDashboard ? <DashboardLinkPreview
+        link={catalogLink}
+        name={linkedBoard.name}
+        caption={item.text}
+        imageUri={attachments?.[previewIndex]?.uri}
+        onOpen={() => onOpenDashboard(catalogLink.dashboard, catalogLink.target?.path ?? [])}
         onImageError={onAttachmentError}
       /> : null}
       {hasOrdinaryAttachments ? (
@@ -5152,6 +5171,11 @@ function ChatViewport({
   const openDesign = useCallback((target?: DesignTarget) => {
     router.push(designDashboardHref(target));
   }, [router]);
+  const openDashboard = useCallback((dashboard: string, path: string[]) => {
+    router.push(catalogDashboardHref(dashboard, path));
+  }, [router]);
+  // Link rows read the dashboard catalog again whenever this chat gains focus.
+  useEffect(() => { if (isFocused) refreshDashboardCatalog(); }, [isFocused]);
   const readOnly = inspecting || composer === null;
   const renderTranscriptItem = useCallback(({ item, index }: { item: ThreadRow; index: number }) => (
     <ChatMessageRow readOnly={readOnly} expanded={harnessExpandedRowId === item.id}
@@ -5166,6 +5190,7 @@ function ChatViewport({
       queuedWhileWorking={item.queuedWhileWorking === true}
       onPressAttachment={(_uri, attachmentIndex) => openImageViewer(item.id, attachmentIndex)}
       onOpenDesign={openDesign}
+      onOpenDashboard={openDashboard}
       onRetry={retryFromChat}
       onDiscard={discardFromChat}
       canSendNow={item.queuedWhileWorking === true && Boolean(item.optimisticId) && (actions?.canSendQueuedNow?.(streamId!, item.optimisticId as string) ?? false)}
@@ -5178,7 +5203,7 @@ function ChatViewport({
       selectionRowPosition={transcriptData.length - 1 - index}
       onOpenDirectChildThread={openChild}
     />
-	  ), [openImageViewer, openDesign, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.highlighted, readOnly]);
+	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.highlighted, readOnly]);
   // A callback used as a component type remounts the active paging button
   // whenever its props change. Keep the element mounted through refreshes.
   const transcriptFooter = useMemo(() => (
