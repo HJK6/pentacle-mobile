@@ -1548,6 +1548,12 @@ describe('thread media on the shared composer', () => {
     expect(voiceServices().voiceDelivery.snapshot().takes).toHaveLength(0);
     const saved = mockStore.snapshot().threadIntents[0];
     expect(saved.state).toBe('saved');
+    // The append commits the exact timeline row before acknowledging the send.
+    const echo = { ...wire.timeline.entries[1], subject_id: saved.intent.requestId,
+      request_id: saved.intent.requestId, opening_words: saved.intent.input,
+      text: saved.intent.input, voice: saved.intent.voice };
+    timeline = { ...wire.timeline, entries: [echo],
+      next_key: [echo.happened_at, echo.subject_id, echo.subject_kind, echo.subject_stream] };
     await back();
     const original = stream.createThreadSendBinding;
     let release!: () => void;
