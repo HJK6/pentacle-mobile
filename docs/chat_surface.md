@@ -15,8 +15,9 @@ it only by exact identity. Timestamps order timed rows but never prove delivery.
 The jump button counts new replies above the saved cursor. Empty events and
 the generic Activity label stay out of the conversation. The Event log still
 uses the full source. Session unread counts include messages sent elsewhere
-and start above the newest read row still loaded. A confirmed copy of a read
-input stays read. With no read row left, only later rows count. An open photo gallery
+above the newest read row that is not a pending or confirmed input. Such an
+input can move or change its row ID and stays read. With no such row left,
+only later unread rows count. An open photo gallery
 keeps its snapshot until the reader closes it, leaves or loses access.
 
 The operator's open question list supplies candidates independently of tags.

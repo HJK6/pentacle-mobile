@@ -5249,10 +5249,13 @@ function ChatViewport({
     }
     const boundary = lastSeenKeyRef.current, read = readRowsRef.current;
     if (read) {
-      const index = transcriptData.findIndex(row => rowIdentities(row).some(id => read.ids.has(id)));
-      // Follow a read row through each replacement.
-      if (index >= 0) for (const row of transcriptData.slice(index)) for (const id of rowIdentities(row)) read.ids.add(id);
-      setUnreadCount(index >= 0 ? index : transcriptData.filter(row => Date.parse(row.timestamp ?? '') > read.at).length);
+      const seen = transcriptData.map(row => rowIdentities(row).some(id => read.ids.has(id)));
+      // Follow a read input through each replacement.
+      transcriptData.forEach((row, index) => { if (seen[index]) rowIdentities(row).forEach(id => read.ids.add(id)); });
+      // Confirmation can move a read input above an unread reply, so only another read row marks the place.
+      const place = transcriptData.findIndex((row, index) => seen[index] && !receiptKey(row));
+      setUnreadCount(transcriptData.filter((row, index) => !seen[index]
+        && (place >= 0 ? index < place : !(Date.parse(row.timestamp ?? '') <= read.at))).length);
     } else if (!native) {
       setUnreadCount(transcriptData.filter(row => row.eventCase === 'assistant-message' &&
         (!boundary || row.ledgerKey && compareTimelineKeys(row.ledgerKey, boundary) < 0)).length);

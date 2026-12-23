@@ -650,6 +650,41 @@ describe('count of new messages while the read rows change', () => {
     expect(pill()).toBe(arrival ? 'Scroll to 1 new message' : 'Scroll to latest messages');
   });
 
+  test.each(['new', 'same'])('a read input confirmed above an unread reply does not hide the reply (%s row ID)', async id => {
+    const socket = await mountAtBottom();
+    if (id === 'same') {
+      jest.setSystemTime(at(4));
+      fireEvent.changeText(screen.getByTestId('composer-input'), 'Typed words');
+      await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
+    } else await setTakes(take('recording', 4, 'spoken'));
+    await settle();
+    const pending = ids()[0], request = id === 'same' ? pending : 'spoken';
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await send(socket, event(5, 'Unread reply'));
+    await settle();
+    expect(ids().slice(0, 3)).toEqual(['5', pending, '3']);
+    expect(pill()).toBe('Scroll to 1 new message');
+    await send(socket, { ...echo(6, request), text: id === 'same' ? 'Typed words' : 'Spoken words' });
+    await setTakes();
+    await settle();
+    expect(ids().slice(0, 3)).toEqual([request, '5', '3']);
+    expect(pill()).toBe('Scroll to 1 new message');
+    await send(socket, event(7, 'Second unread reply'));
+    await settle();
+    expect(pill()).toBe('Scroll to 2 new messages');
+  });
+
+  test('a read input confirmed above an unread reply keeps it counted with no other read row', async () => {
+    await setTakes(take('recording', 4, 'spoken'));
+    const socket = await mountAtBottom([]);
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await send(socket, event(5, 'Unread reply'), echo(6, 'spoken'));
+    await setTakes();
+    await settle();
+    expect(ids()).toEqual(['spoken', '5']);
+    expect(pill()).toBe('Scroll to 1 new message');
+  });
+
   test('a removed newest read row leaves the rows below it read', async () => {
     const socket = await mountAtBottom();
     await setTakes(take('recording', 4));
