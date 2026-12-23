@@ -9,6 +9,7 @@ export const light: ThemeDefinition = {
   palette: {
     ink: '#f5f6f3',
     panel: '#ffffff',
+    statusSheet: '#ffffff',
     panelAlt: '#eceeea',
     codePanel: '#eef0ec',
     text: '#16201b',

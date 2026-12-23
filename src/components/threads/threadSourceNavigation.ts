@@ -3,11 +3,15 @@ import type { MutableRefObject } from 'react';
 import type { FlatList, ViewToken } from 'react-native';
 import type { PentacleEvent, PentacleTranscriptItem } from 'pentacle-chat-core';
 import { traceThreadStatus } from './threadStatusTrace';
+import type { ThreadTimelineEntry } from '../../services/threadLedger';
+import type { OpenThreadQuestion } from '../../services/threadStatusContext';
 import { statusSourceKey, type StatusEvent, type StatusSource } from '../../services/threadStatus';
 
 export type SourceNavigator = {
   has: (source: StatusSource) => boolean;
   jump: (source: StatusSource) => Promise<boolean>;
+  jumpSource?: (source: StatusSource, row: ThreadTimelineEntry | null) => Promise<boolean>;
+  jumpQuestion?: (question: OpenThreadQuestion) => Promise<boolean>;
   restore: () => void;
 };
 export type ThreadSourceNavigation = {

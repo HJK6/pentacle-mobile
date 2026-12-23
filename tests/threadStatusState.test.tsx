@@ -114,7 +114,7 @@ test('milestone history reads one page on open, one on More and revalidates only
 });
 
 test('panel return position captures tap-time visible row and offset, with numeric fallback after loss', () => {
-  const { result } = renderHook(() => useStatusPanelPosition('Event log'));
+  const { result } = renderHook(() => useStatusPanelPosition());
   const scrollTo = jest.fn();
   (result.current.scrollRef as any).current = { scrollTo };
   const layout = (key: string, y: number, height: number) => result.current.layout(key)({ nativeEvent: { layout: { x: 0, y, width: 300, height } } } as any);
@@ -168,4 +168,50 @@ test('milestone initial refusal exposes retry and a successful empty page comple
   await act(async () => result.current.read());
   expect(result.current.failed).toBeUndefined();
   expect(result.current.next).toBeNull();
+});
+
+test('milestone refresh retires a slow older page and removes the stale visible window', async () => {
+  const oldPage = deferred<typeof reviewPages[1]>();
+  const fresh = deferred<typeof reviewPages[0]>();
+  let refreshing = false;
+  const reader = jest.fn((_id, cursor) => cursor ? oldPage.promise : refreshing ? fresh.promise : Promise.resolve(reviewPages[0]));
+  const { result, rerender } = renderHook(({ refresh }: { refresh: number }) => useThreadMilestones(reader, 'fixture', 'scope', refresh), { initialProps: { refresh: 0 } });
+  await act(async () => {});
+  expect(result.current.entries).toHaveLength(1);
+  await act(async () => result.current.read(result.current.next!));
+  refreshing = true;
+  await act(async () => rerender({ refresh: 1 }));
+  expect(result.current.entries).toHaveLength(0);
+  expect(reader.mock.calls.filter(([, cursor]) => !cursor)).toHaveLength(2);
+  await act(async () => fresh.resolve({ ...reviewPages[0], entries: [], next_key: null }));
+  await act(async () => oldPage.resolve(reviewPages[1]));
+  expect(result.current.entries).toHaveLength(0);
+  expect(result.current.next).toBeNull();
+});
+
+test('context refresh withdraws earlier questions and reviews and cannot land a late tap', async () => {
+  const { useThreadStatusContext } = require('../src/components/threads/useThreadStatusContext');
+  const scope = {};
+  const question = { questionId: 'q-fixture', notificationId: 'notice-fixture', title: 'Exact question' };
+  const show = { thread_id: 'fixture', canonical_thread_id: 'fixture', merged_into: null, state: 'open', waiting_for_operator: [question.questionId] };
+  const entries = reviewPages.flatMap((page: any) => page.entries);
+  const approved = entries.find((row: any) => row.milestone?.kind === 'design_result');
+  const delayed = deferred<typeof question[]>();
+  let calls = 0;
+  const reader = {
+    questions: jest.fn(() => ++calls === 1 ? Promise.resolve([question]) : calls === 2 ? delayed.promise : Promise.resolve([])),
+    catalog: jest.fn().mockResolvedValueOnce([{ projectId: 'fixture', revisionId: approved.milestone.revision_id }]).mockResolvedValue([]),
+  };
+  const { result, rerender } = renderHook(({ refresh }: { refresh: number }) => useThreadStatusContext(reader, show, scope, entries, refresh, async () => show), { initialProps: { refresh: 0 } });
+  await act(async () => {});
+  expect(result.current.questions).toEqual([question]);
+  expect(result.current.reviews).toHaveLength(1);
+  let tap!: Promise<unknown>;
+  await act(async () => { tap = result.current.openQuestion(question); });
+  await act(async () => rerender({ refresh: 1 }));
+  expect(result.current.questions).toEqual([]);
+  expect(result.current.reviews).toEqual([]);
+  await act(async () => delayed.resolve([question]));
+  expect(await tap).toBeNull();
+  expect(result.current.questions).toEqual([]);
 });
