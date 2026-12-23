@@ -70,7 +70,7 @@ function validRefusal(intent: ThreadOutboxIntent, code: string) {
 }
 export type OutboxEntry =
   | (Base & { kind: 'thread_opening'; opening: ThreadOpening })
-  | (Base & { kind: 'thread_draft'; threadId: string; text: string; revision?: string; media?: ThreadMedia; resumeRequestId?: string })
+  | (Base & { kind: 'thread_draft'; threadId: string; text: string; revision?: string; media?: ThreadMedia; resumeRequestId?: string; submitted?: Submitted[] })
   | (Base & { kind: 'thread_intent'; intent: ThreadOutboxIntent; destinationThreadId?: string; transportStarted?: boolean; refusalCode?: ThreadRefusal; state?: ThreadDelivery; dispatchId?: string })
   | OutboxText
   | OutboxPhoto
@@ -94,7 +94,10 @@ export type OutboxEntry =
       send: Omit<OutboxText, 'scopeHash'>;
       legs: { dismissed: boolean };
     })
-  | (Base & { kind: 'draft'; streamId: string; text: string; revision?: string });
+  | (Base & { kind: 'draft'; streamId: string; text: string; revision?: string; submitted?: Submitted[] });
+/** Words sent from a composer whose outgoing record is not durable yet. */
+export type Submitted = { revision: string; text: string };
+type DraftEntry = Extract<OutboxEntry, { kind: 'draft' | 'thread_draft' }>;
 type Input<T> = T extends OutboxEntry ? Omit<T, 'scopeHash'> : never;
 type GenericOutboxEntry = Exclude<OutboxEntry, { kind: 'draft' | 'thread_draft' | 'thread_intent' | 'thread_opening' }>;
 export type ThreadIntentEntry = Extract<OutboxEntry, { kind: 'thread_intent' }>;
@@ -106,6 +109,8 @@ export type OutboxSnapshot = {
   threadDraftMedia?: Readonly<Record<string, ThreadMedia>>;
   threadDraftResumeIds: Readonly<Record<string, string>>;
   drafts: Readonly<Record<string, string>>;
+  /** Composer text replaced by returned words in this publish, by stream. */
+  draftReturns?: Readonly<Record<string, string>>;
   heldCount: number;
   ready: boolean;
 };
@@ -132,6 +137,10 @@ function validThreadIntent(value: unknown): value is ThreadOutboxIntent {
     (item.retryOf === undefined || typeof item.retryOf === 'string' && !!item.retryOf && item.retryOf !== item.requestId);
 }
 const hashPattern = /^[a-f0-9]{64}$/;
+const validSubmitted = (value: unknown) => value === undefined || (Array.isArray(value) && value.length > 0
+  && value.every((s) => s && typeof s.revision === 'string' && !!s.revision && typeof s.text === 'string' && !!s.text.trim()));
+/** Returned words go ahead of anything typed since, separated by a blank line. */
+const joinReturned = (texts: string[]) => texts.filter(Boolean).join('\n\n');
 const leaf = (v: string) => {
   if (!/^[a-zA-Z0-9_-]{1,256}$/.test(v)) throw new VoiceStorageError('invalid_owned_path');
   return v;
@@ -144,6 +153,15 @@ export class OutboxStore {
   private writes = new Map<string, Promise<unknown>>();
   private pendingDrafts = new Map<string, Extract<OutboxEntry, { kind: 'draft' }>>();
   private pendingThreadDrafts = new Map<string, Extract<OutboxEntry, { kind: 'thread_draft' }>>();
+  // Every draft write of a composer carries these, so a newer edit never replaces them.
+  private submissions = new Map<string, Submitted[]>();
+  private drops = new Map<string, Promise<void>>();
+  // Words returned in this run lead the composer until its next edit, so later returns follow them.
+  private returnedLead = new Map<string, { revision: string; text: string }>();
+  // Claims proven never to have reached the socket whose restore is not on disk yet. The snapshot
+  // shows the restored record. A kill forgets them, leaving an ordinary uncertain send.
+  private cancelled = new Map<string, { claimed: ThreadIntentEntry; restored: ThreadIntentEntry }>();
+  private restoring = false;
   private admission: Promise<unknown> = Promise.resolve();
   private loading?: Promise<void>;
   private loaded = false;
@@ -194,7 +212,7 @@ export class OutboxStore {
     if (!hashPattern.test(e.scopeHash)) throw new VoiceStorageError('invalid_owned_path');
     return this.io.root + this.key(e.scopeHash, e.id) + '/';
   }
-  private publish() {
+  private publish(draftReturns?: Record<string, string>) {
     const visible = [...this.records.values()].filter(
       (e) => !e.removed && e.scopeHash === this.scope,
     );
@@ -202,7 +220,8 @@ export class OutboxStore {
       entries: visible
         .filter((e): e is GenericOutboxEntry => e.kind !== 'draft' && e.kind !== 'thread_draft' && e.kind !== 'thread_intent' && e.kind !== 'thread_opening')
         .sort((a, b) => a.createdAt - b.createdAt),
-      threadIntents: visible.filter((e): e is ThreadIntentEntry => e.kind === 'thread_intent').sort((a, b) => a.createdAt - b.createdAt),
+      threadIntents: visible.filter((e): e is ThreadIntentEntry => e.kind === 'thread_intent')
+        .map((e) => this.cancelled.get(this.key(e.scopeHash, e.id))?.restored ?? e).sort((a, b) => a.createdAt - b.createdAt),
       threadDrafts: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, { kind: 'thread_draft' }> => e.kind === 'thread_draft').map((e) => [e.threadId, e.text])),
       threadDraftRevisions: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, { kind: 'thread_draft' }> => e.kind === 'thread_draft' && typeof e.revision === 'string').map((e) => [e.threadId, e.revision!])),
       threadDraftMedia: Object.fromEntries(visible.filter((e): e is Extract<OutboxEntry, {kind:'thread_draft'}> => e.kind === 'thread_draft' && !!e.media).map(e => [e.threadId, e.media!])),
@@ -210,6 +229,7 @@ export class OutboxStore {
       drafts: Object.fromEntries(
         visible.filter((e) => e.kind === 'draft').map((e) => [e.streamId, e.text]),
       ),
+      ...(draftReturns && { draftReturns }),
       heldCount: [...this.records.values()].filter((e) => !e.removed && e.scopeHash !== this.scope && e.kind !== 'thread_draft' && e.kind !== 'thread_intent' && e.kind !== 'thread_opening')
         .length,
       ready: this.loaded,
@@ -220,10 +240,15 @@ export class OutboxStore {
     this.scope = scope ? voiceScopeHash(scope) : null;
     this.publish();
     await this.restore();
+    await this.retryCancelledClaims();
   }
   get(id: string) {
     const e = this.scope && this.records.get(this.key(this.scope, id));
     return e && !e.removed ? e : undefined;
+  }
+  /** The entry once every write already queued for it has finished. */
+  settled(id: string) {
+    return this.scope ? this.serial(this.key(this.scope, id), async () => this.get(id)) : Promise.resolve(undefined);
   }
   private serial<T>(key: string, work: () => Promise<T>): Promise<T> {
     const next = (this.writes.get(key) ?? Promise.resolve()).catch(() => undefined).then(work);
@@ -249,6 +274,9 @@ export class OutboxStore {
     } else await this.io.move(dir + 'manifest.tmp.json', dir + 'manifest.json');
     this.records.set(this.key(e.scopeHash, e.id), immutable(value));
     this.publish();
+    // Storage works again for this account. Retry any restore that failed.
+    if (!this.restoring && [...this.cancelled.values()].some((c) => c.claimed.scopeHash === e.scopeHash))
+      void Promise.resolve().then(() => this.retryCancelledClaims(e.scopeHash)).catch(() => undefined);
     if (e.kind !== 'draft' && e.kind !== 'thread_draft' && e.kind !== 'thread_opening')
       logTelemetry(
         MOBILE_TELEMETRY_EVENTS.OUTBOX_DELIVERY_LIFECYCLE as Parameters<typeof logTelemetry>[0],
@@ -308,6 +336,7 @@ export class OutboxStore {
             || e.thread.questionId !== e.frame.question_id || e.frame.request_id !== e.id)) continue;
           if (e.kind === 'thread_draft' && (typeof e.threadId !== 'string' || !e.threadId || typeof e.text !== 'string' || (e.revision !== undefined && (typeof e.revision !== 'string' || !e.revision)) || (e.resumeRequestId !== undefined && (typeof e.resumeRequestId !== 'string' || !e.resumeRequestId || !e.revision)) || e.id !== 'thread-draft-' + voiceScopeHash({ serverIdentity: e.threadId, credentialId: 'thread-draft' }))) continue;
           if (e.kind === 'thread_opening' && (e.id !== 'thread-opening-v2' || !validThreadOpening(e.opening))) continue;
+          if ((e.kind === 'draft' || e.kind === 'thread_draft') && !validSubmitted(e.submitted)) continue;
           if (e.kind === 'thread_draft' && e.media) threadMedia(e.media);
           if (e.kind === 'thread_opening') {
             threadMedia(e.opening.resumedMedia);
@@ -336,25 +365,40 @@ export class OutboxStore {
         }
       }
     }
+    // Submitted words without a durable outgoing record return ahead of the newer draft.
+    for (const draft of [...this.records.values()]) {
+      if ((draft.kind !== 'draft' && draft.kind !== 'thread_draft') || draft.removed || !draft.submitted) continue;
+      const back = draft.submitted.filter((s) => !this.durable(draft.scopeHash, s.revision) && s.revision !== draft.revision);
+      const { submitted: _submitted, ...rest } = draft;
+      await this.commit(back.length ? this.returned(rest, back.map((s) => s.text)) : rest);
+    }
     // A crash between writing the send and clearing its input leaves both on disk.
     // Only the exact claimed revision was consumed, even after identical retyping.
     for (const entry of this.records.values()) {
-      if ((entry.kind !== 'text' && entry.kind !== 'photo') || !entry.registration || !entry.draftRevision) continue;
-      const draft = this.records.get(this.key(entry.scopeHash, this.draftId(registeredDraftKey(entry.registration))));
+      if ((entry.kind !== 'text' && entry.kind !== 'photo') || !entry.draftRevision) continue;
+      const draft = this.records.get(this.key(entry.scopeHash, this.draftId(entry.registration ? registeredDraftKey(entry.registration) : entry.streamId)));
       if (draft?.kind === 'draft' && draft.text && (draft.revision ?? 'legacy') === entry.draftRevision)
         await this.commit({...draft, text: '', revision: this.io.uuid()});
     }
     this.loaded = true;
     this.publish();
   }
-  async put<T extends OutboxEntry>(input: Input<T>): Promise<T> {
+  /** `expectedScope` is the account the caller captured; another current account refuses the write. */
+  async put<T extends OutboxEntry>(input: Input<T>, expectedScope?: string): Promise<T> {
     const scopeHash = this.scope;
-    if (!scopeHash) throw new VoiceStorageError('auth_needed');
+    if (!scopeHash || (expectedScope !== undefined && expectedScope !== scopeHash)) throw new VoiceStorageError('auth_needed');
     const value = clone({ ...input, scopeHash }) as unknown as T;
     await this.restore();
-    return this.serial(this.key(scopeHash, value.id), async () => {
+    const key = this.key(scopeHash, value.id);
+    return this.serial(key, async () => {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
-      return (await this.commit(value)) as T;
+      const saved = (await this.commit(value)) as T;
+      const drop = 'draftRevision' in saved && saved.draftRevision ? this.dropSubmitted(scopeHash, saved.draftRevision) : undefined;
+      if (drop) {
+        this.drops.set(key, drop);
+        void drop.then(() => { if (this.drops.get(key) === drop) this.drops.delete(key); }, () => undefined);
+      }
+      return saved;
     });
   }
   update(id: string, change: (e: OutboxEntry) => OutboxEntry): Promise<OutboxEntry> {
@@ -427,6 +471,121 @@ export class OutboxStore {
     this.admission = work;
     return work;
   }
+  private durable(scopeHash: string, revision: string) {
+    return [...this.records.values()].some((e) => e.scopeHash === scopeHash && !e.removed && (
+      ((e.kind === 'text' || e.kind === 'photo') && e.draftRevision === revision)
+      || (e.kind === 'thread_intent' && e.intent.draftRevision === revision)));
+  }
+  private pendingFor(key: string) {
+    return (key.includes('/thread-draft-') ? this.pendingThreadDrafts : this.pendingDrafts) as Map<string, DraftEntry>;
+  }
+  private latestDraft(key: string): DraftEntry | undefined {
+    const saved = this.records.get(key);
+    return this.pendingFor(key).get(key) ?? (saved && !saved.removed && (saved.kind === 'draft' || saved.kind === 'thread_draft') ? saved : undefined);
+  }
+  private returned<T extends DraftEntry>(draft: T, texts: string[], lead = ''): T {
+    const { resumeRequestId: _resumeRequestId, ...rest } = draft as T & { resumeRequestId?: string };
+    const after = lead ? draft.text.slice(lead.length).replace(/^\n\n/, '') : draft.text;
+    return { ...rest, text: joinReturned([lead, ...texts, after]), revision: this.io.uuid() } as T;
+  }
+  /** Saves the newest edit of one composer together with its submitted words. */
+  private writeDraft(key: string, scopeHash: string) {
+    return this.serial(key, async () => {
+      const pending = this.pendingFor(key);
+      const latest = pending.get(key);
+      if (!latest) return;
+      if (scopeHash !== this.scope) { pending.delete(key); throw new VoiceStorageError('auth_needed'); }
+      const { submitted: _submitted, ...rest } = latest;
+      const submitted = this.submissions.get(key);
+      await this.commit(submitted?.length ? { ...rest, submitted: [...submitted] } : rest);
+      if (latest.kind === 'thread_draft' && scopeHash !== this.scope) { pending.delete(key); throw new VoiceStorageError('auth_needed'); }
+      if (pending.get(key) === latest) pending.delete(key);
+    });
+  }
+  private queueDraftWrite(key: string, scopeHash: string) {
+    const latest = this.latestDraft(key);
+    if (!latest) return Promise.resolve();
+    this.pendingFor(key).set(key, latest);
+    return this.restore().then(() => this.writeDraft(key, scopeHash));
+  }
+  private submit(key: string, scopeHash: string, entry: Submitted) {
+    this.submissions.set(key, [...(this.submissions.get(key) ?? []), entry]);
+    void this.queueDraftWrite(key, scopeHash).catch(() => undefined);
+  }
+  private findSubmitted(scopeHash: string, revision: string) {
+    for (const [key, list] of this.submissions)
+      if (key.startsWith(scopeHash + '/') && list.some((s) => s.revision === revision)) return key;
+  }
+  /**
+   * The outgoing record is durable. Its words leave the composer record in the next write, and so
+   * does the draft itself while it still holds exactly that submission. A newer edit stays.
+   */
+  private dropSubmitted(scopeHash: string, revision: string) {
+    const key = this.findSubmitted(scopeHash, revision);
+    if (!key) return;
+    const list = this.submissions.get(key)!, entry = list.find((s) => s.revision === revision)!;
+    const rest = list.filter((s) => s !== entry);
+    if (rest.length) this.submissions.set(key, rest); else this.submissions.delete(key);
+    const latest = this.latestDraft(key);
+    if (latest?.revision === revision && latest.text.trim() === entry.text) {
+      if (latest.kind === 'draft') this.pendingDrafts.set(key, { ...latest, text: '', revision: this.io.uuid() });
+      else {
+        const { resumeRequestId: _resumeRequestId, media: _media, ...cleared } = latest;
+        this.pendingThreadDrafts.set(key, { ...cleared, text: '', revision: `cleared-${revision}` });
+      }
+    }
+    return this.queueDraftWrite(key, scopeHash);
+  }
+  /**
+   * Captures the words of a stream composer at the tap on Send, before any check or clear.
+   * Returns the revision the outgoing record must carry.
+   */
+  submitDraft(streamId: string, text: string) {
+    const scopeHash = this.scope;
+    if (!scopeHash || !text.trim()) return;
+    const id = this.draftId(streamId), key = this.key(scopeHash, id), revision = this.io.uuid();
+    const latest = this.latestDraft(key);
+    this.pendingDrafts.set(key, latest?.kind === 'draft' ? { ...latest, revision }
+      : { kind: 'draft', id, scopeHash, createdAt: this.io.now(), streamId, text, revision });
+    this.submit(key, scopeHash, { revision, text });
+    return revision;
+  }
+  /** Captures the words of a thread composer at the tap on Send under the revision it already shows. */
+  submitThreadDraft(threadId: string, text: string, revision: string) {
+    const scopeHash = this.scope;
+    if (!scopeHash || !threadId || !revision || !text.trim()) return;
+    const id = 'thread-draft-' + voiceScopeHash({ serverIdentity: threadId, credentialId: 'thread-draft' }), key = this.key(scopeHash, id);
+    if (!this.latestDraft(key)) this.pendingThreadDrafts.set(key, { kind: 'thread_draft', id, scopeHash, createdAt: this.io.now(), threadId, text, revision });
+    this.submit(key, scopeHash, { revision, text });
+  }
+  /** The author discarded the send. Its words leave the composer record without coming back. */
+  discardSubmitted(revision: string) {
+    if (this.scope) void this.dropSubmitted(this.scope, revision)?.catch(() => undefined);
+  }
+  /**
+   * A send ended. Without a durable outgoing record its words go back into the composer
+   * ahead of anything typed since, in the same write that drops them from the record.
+   * Returns the new composer text and revision when words came back.
+   */
+  settleSubmitted(revision: string): { text: string; revision: string } | undefined {
+    const scopeHash = this.scope;
+    const key = scopeHash && this.findSubmitted(scopeHash, revision);
+    if (!scopeHash || !key) return;
+    if (this.durable(scopeHash, revision)) { void this.dropSubmitted(scopeHash, revision)?.catch(() => undefined); return; }
+    const list = this.submissions.get(key)!, entry = list.find((s) => s.revision === revision)!;
+    const latest = this.latestDraft(key);
+    if (!latest) return;
+    const rest = list.filter((s) => s !== entry);
+    if (rest.length) this.submissions.set(key, rest); else this.submissions.delete(key);
+    const lead = this.returnedLead.get(key);
+    const ahead = lead && lead.revision === latest.revision && latest.text.startsWith(lead.text) ? lead.text : '';
+    const next = latest.revision === revision ? latest : this.returned(latest, [entry.text], ahead);
+    if (next !== latest) this.returnedLead.set(key, { revision: next.revision!, text: joinReturned([ahead, entry.text]) });
+    this.pendingFor(key).set(key, next);
+    void this.restore().then(() => this.writeDraft(key, scopeHash)).catch(() => undefined);
+    this.publish(next.kind === 'draft' && next !== latest ? { [next.streamId]: next.text } : undefined);
+    return { text: next.text, revision: next.revision! };
+  }
   private draftId(streamId: string) {
     return 'draft-' + voiceScopeHash({ serverIdentity: streamId, credentialId: 'draft' });
   }
@@ -448,16 +607,7 @@ export class OutboxStore {
       kind: 'draft', id, scopeHash, createdAt: this.io.now(), streamId, text, revision: this.io.uuid(),
     });
     await this.restore();
-    await this.serial(key, async () => {
-      const latest = this.pendingDrafts.get(key);
-      if (!latest) return;
-      if (scopeHash !== this.scope) {
-        this.pendingDrafts.delete(key);
-        throw new VoiceStorageError('auth_needed');
-      }
-      await this.commit(latest);
-      if (this.pendingDrafts.get(key) === latest) this.pendingDrafts.delete(key);
-    });
+    await this.writeDraft(key, scopeHash);
   }
   async changeOpening(scopeHash: string, change: OpeningChange, onPersisted?: () => void) {
     const id = 'thread-opening-v2';
@@ -485,14 +635,7 @@ export class OutboxStore {
     const key = this.key(scopeHash, id);
     this.pendingThreadDrafts.set(key, { kind: 'thread_draft', id, scopeHash, createdAt: this.io.now(), threadId, text, ...(media && {media: threadMedia(media)}), ...(revision ? { revision } : {}) });
     await this.restore();
-    await this.serial(key, async () => {
-      const latest = this.pendingThreadDrafts.get(key);
-      if (!latest) return;
-      if (scopeHash !== this.scope) { this.pendingThreadDrafts.delete(key); throw new VoiceStorageError('auth_needed'); }
-      await this.commit(latest);
-      if (scopeHash !== this.scope) { this.pendingThreadDrafts.delete(key); throw new VoiceStorageError('auth_needed'); }
-      if (this.pendingThreadDrafts.get(key) === latest) this.pendingThreadDrafts.delete(key);
-    });
+    await this.writeDraft(key, scopeHash);
   }
   /** Clear only the precise persisted edit submitted by this intent, never a newer edit. */
   async clearThreadDraftIfRevision(threadId: string, revision: string, resumeRequestId?: string): Promise<boolean> {
@@ -520,10 +663,13 @@ export class OutboxStore {
     if (!threadId || !requestId || !revision) return false;
     const draftId = 'thread-draft-' + voiceScopeHash({ serverIdentity: threadId, credentialId: 'thread-draft' });
     const key = this.key(scopeHash, draftId);
+    const intentKey = this.key(scopeHash, leaf(`thread-intent-${requestId}`));
     await this.restore();
+    // A cancelled claim is first restored on disk; until then the reply stays unsent.
+    if (this.cancelled.has(intentKey)) await this.serial(intentKey, () => this.restoreClaim(intentKey));
     return this.serial(key, async () => {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
-      const intent = this.records.get(this.key(scopeHash, leaf(`thread-intent-${requestId}`)));
+      const intent = this.records.get(intentKey);
       if (!intent || intent.removed || intent.kind !== 'thread_intent' || intent.intent.threadId !== threadId) return false;
       const refused = intent.intent.protocol === 'composite_v2' && !!intent.refusalCode;
       if (!refused && (intent.transportStarted || intent.refusalCode)) return false;
@@ -552,7 +698,7 @@ export class OutboxStore {
     const id = leaf(`thread-intent-${frozen.requestId}`);
     const key = this.key(scopeHash, id);
     await this.restore();
-    return this.serial(this.key(scopeHash, 'thread-intent-admission'), async () => {
+    const saved = await this.serial(this.key(scopeHash, 'thread-intent-admission'), async () => {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       const previous = this.records.get(key);
       if (previous) {
@@ -564,6 +710,10 @@ export class OutboxStore {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       return saved;
     });
+    // Dispatch follows the drop. If it fails the intent stays unsent with its control, and the
+    // next draft write of the composer carries the reduced list.
+    if (frozen.draftRevision) await this.dropSubmitted(scopeHash, frozen.draftRevision);
+    return saved;
   }
   /** Claim the one initial transport attempt before touching the socket. */
   async beginThreadDispatch(requestId: string, threadId: string, record?: {
@@ -577,6 +727,8 @@ export class OutboxStore {
     await this.restore();
     return this.serial(key, async () => {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
+      // A new claim waits until the cancelled one is restored on disk.
+      if (this.cancelled.has(key)) await this.restoreClaim(key);
       const previous = this.records.get(key);
       if (!previous || previous.removed || previous.kind !== 'thread_intent' || previous.intent.threadId !== threadId) throw new Error('Thread intent not found');
       const retry = record?.resumeRefused && previous.intent.protocol === 'composite_v2' && !!previous.refusalCode;
@@ -586,13 +738,55 @@ export class OutboxStore {
       const saved = await this.commit({ ...previous, intent, transportStarted: true, refusalCode: undefined }) as ThreadIntentEntry;
       // No transport can have observed this claim yet. Restore its original scoped
       // manifest under the same lock if authorization changed during the write.
-      if (record && previous.intent.protocol === 'composite_v2' && (scopeHash !== this.scope || !record.stillCurrent())) {
-        await this.commit(previous);
-        throw new Error('Thread destination changed before submission');
+      const moved = !!record && previous.intent.protocol === 'composite_v2' && (scopeHash !== this.scope || !record.stillCurrent());
+      if (moved || scopeHash !== this.scope) {
+        await this.cancelClaim(key, saved, previous as ThreadIntentEntry);
+        throw moved ? new Error('Thread destination changed before submission') : new VoiceStorageError('auth_needed');
       }
-      if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       return saved;
     });
+  }
+  /** The check after a claim failed before the socket. The claim is restored to an unsent reply. */
+  async cancelThreadClaim(claim: ThreadIntentEntry) {
+    const key = this.key(claim.scopeHash, claim.id);
+    await this.serial(key, async () => {
+      const stored = this.records.get(key);
+      if (stored !== claim || !claim.transportStarted || claim.state || claim.dispatchId || claim.refusalCode) throw new Error('Thread claim conflict');
+      await this.cancelClaim(key, claim, { ...claim, transportStarted: false });
+    });
+  }
+  /** While a restore is pending no lookup, replay or transport may run for that request. */
+  hasCancelledClaim(requestId: string) {
+    return !!this.scope && this.cancelled.has(this.key(this.scope, leaf(`thread-intent-${requestId}`)));
+  }
+  private async cancelClaim(key: string, claimed: ThreadIntentEntry, restored: ThreadIntentEntry) {
+    this.cancelled.set(key, { claimed, restored });
+    this.publish();
+    await this.restoreClaim(key).catch(() => undefined);
+  }
+  /** Runs under the intent's lock. Writes only over the exact claimed record. */
+  private async restoreClaim(key: string) {
+    const proof = this.cancelled.get(key);
+    if (!proof) return;
+    const stored = this.records.get(key);
+    if (stored !== proof.claimed || proof.claimed.state || proof.claimed.dispatchId || proof.claimed.refusalCode) {
+      this.cancelled.delete(key);
+      this.publish();
+      return;
+    }
+    this.restoring = true;
+    try { await this.commit(proof.restored); }
+    finally { this.restoring = false; }
+    this.cancelled.delete(key);
+    this.publish();
+  }
+  /** On a later successful write, a refresh or a reconnect of that account. */
+  async retryCancelledClaims(scopeHash = this.scope) {
+    if (!scopeHash) return;
+    for (const [key, proof] of [...this.cancelled]) {
+      if (proof.claimed.scopeHash !== scopeHash) continue;
+      await this.serial(key, () => this.restoreClaim(key)).catch(() => undefined);
+    }
   }
   /** A definitive refusal preserves the original. Only an unsent local attempt can release its claim. */
   async recordThreadRefusal(requestId: string, threadId: string, refusalCode: ThreadRefusal): Promise<ThreadIntentEntry> {
@@ -664,11 +858,19 @@ export class OutboxStore {
   async remove(id: string) {
     const e = this.get(id);
     if (!e) return;
+    // Keep the outgoing record until its words have left the composer record on disk.
+    const drop = this.drops.get(this.key(e.scopeHash, id));
+    if (drop) await drop.catch(() => this.retryDrop(e.scopeHash));
     await this.serial(this.key(e.scopeHash, id), async () => {
       const current = this.records.get(this.key(e.scopeHash, id));
       if (!current) return;
       await this.cleanup(await this.commit({ ...current, removed: true }));
     });
+  }
+  private async retryDrop(scopeHash: string) {
+    // Any later draft write of that account carries the reduced list. Write each one once more.
+    for (const key of [...this.records.keys()].filter((k) => k.startsWith(scopeHash + '/') && /\/(thread-)?draft-/.test(k)))
+      await this.queueDraftWrite(key, scopeHash);
   }
   private async cleanup(e: OutboxEntry) {
     await this.io.remove(this.directory(e));

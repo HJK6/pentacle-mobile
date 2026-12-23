@@ -16,12 +16,24 @@ export function setDraft(streamId: string, value: string | ((text: string) => st
 export function restoreDraft(streamId: string, revision: number, text: string) {
   if (draftRevision(streamId) === revision) setDraft(streamId, text);
 }
+/** Saves the words beside the draft at the tap on Send. The outgoing record carries the revision. */
+export const submitDraft = (streamId: string, text: string) => outboxStore.submitDraft(streamId, text);
+/** The send ended. Words without an outgoing record come back through the store snapshot. */
+export const settleDraft = (revision: string) => { outboxStore.settleSubmitted(revision); };
+let returned: unknown;
 let scope: string | null = null;
 const hydrateDrafts = () => {
   const currentScope = outboxStore.scopeHash(), snapshot = outboxStore.snapshot();
   let changed = scope !== currentScope;
   if (changed) { drafts.clear(); resetStagedAttachments(true); scope = currentScope; }
   if (!snapshot.ready) { if (changed) for (const listener of listeners) listener(); return; }
+  if (snapshot.draftReturns && snapshot.draftReturns !== returned) {
+    returned = snapshot.draftReturns;
+    for (const [streamId, text] of Object.entries(snapshot.draftReturns)) {
+      drafts.set(streamId, { text, revision: draftRevision(streamId) + 1 });
+      changed = true;
+    }
+  }
   for (const [streamId,text] of Object.entries(snapshot.drafts)) if (!drafts.has(streamId)) {
     drafts.set(streamId,{text,revision:0}); changed = true;
   }

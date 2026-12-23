@@ -98,18 +98,19 @@ export class ThreadSendCoordinator {
           stillCurrent: () => this.deps.isScopeAuthorized(scope) && this.deps.isTargetCurrent(entry.intent),
         })
       : await this.deps.outbox.beginThreadDispatch(entry.intent.requestId, entry.intent.threadId);
-    this.checkScope(scope);
-    if (!claim) return { kind: 'existing' as const, entry };
-    onClaimed?.(claim);
-    try { this.checkTarget(claim.intent); }
-    catch (error) {
-      await this.deps.outbox.recordThreadRefusal(claim.intent.requestId, claim.intent.threadId, 'local_destination_changed');
-      this.checkScope(scope);
+    if (!claim) { this.checkScope(scope); return { kind: 'existing' as const, entry }; }
+    // Nothing reached the socket. Either failed check restores the claim to an unsent reply.
+    const cancel = async (error: unknown): Promise<never> => {
+      await this.deps.outbox.cancelThreadClaim(claim);
       throw error;
-    }
+    };
+    try { this.checkScope(scope); } catch (error) { return cancel(error); }
+    onClaimed?.(claim);
+    try { this.checkTarget(claim.intent); } catch (error) { return cancel(error); }
     return this.transmit(claim, frame, scope);
   }
   private async transmit(claim: ThreadIntentEntry, frame: ReturnType<typeof threadAppendFrame>, scope: string, replay = false) {
+    if (this.deps.outbox.hasCancelledClaim(claim.intent.requestId)) throw new Error('Thread claim restore pending');
     let raw: unknown;
     try { raw = await this.deps.transport(frame, { requestId: claim.intent.requestId }); }
     catch (error) {
@@ -154,6 +155,7 @@ export class ThreadSendCoordinator {
   /** A fresh read correlation never resubmits the original input. */
   async status(intent: ThreadOutboxIntent): Promise<ThreadReadStatus> {
     const scope = this.scope();
+    if (this.deps.outbox.hasCancelledClaim(intent.requestId)) throw new Error('Thread claim restore pending');
     const entry = this.savedIntent(intent);
     const record = intent.protocol === 'composite_v2';
     if (record && (!entry.transportStarted || entry.refusalCode || !this.deps.canReadRecords?.(intent.threadId))) throw new Error('Record lookup unavailable');

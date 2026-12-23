@@ -46,6 +46,67 @@ test('U12 commit is acknowledged before image bytes; after the last upload ACK t
   });
   j.cleanup();
 });
+test('a photo that lands before its upload is recorded settles without a sign-in error', async () => {
+  const j = await connect(undefined, true);
+  const id = j.stream.sendTurn(originId, 'Synthetic photo', [{ key: 'local', mime: 'image/jpeg' }])!;
+  const store = require('../src/services/outboxStore').outboxStore;
+  const update = store.update.bind(store);
+  jest.spyOn(store, 'update').mockImplementation(async (...args: unknown[]) => {
+    const entry = store.snapshot().entries[0];
+    // The server owns a committed send and can finish it before the client records the upload.
+    if (entry?.committed && !entry.uploaded.length) {
+      j.socket.message({
+        type: 'send.result',
+        request_id: entry.frame.request_id,
+        to_stream_id: originId,
+        delivery: 'landed',
+      });
+      await flush();
+    }
+    return update(...args);
+  });
+  await expect(j.stream.sendPhotoOutbox(id, [image])).resolves.toHaveLength(1);
+  await flush();
+  expect(store.snapshot().entries).toEqual([]);
+  expect(j.socket.sends()).toEqual([]);
+  expect(j.stream.getPentacleStreamState().optimisticSends?.[id]?.status).not.toBe('failed');
+  j.cleanup();
+});
+test('a photo whose account changes during upload still reports sign-in', async () => {
+  const j = await connect(undefined, true);
+  const id = j.stream.sendTurn(originId, 'Synthetic photo', [{ key: 'local', mime: 'image/jpeg' }])!;
+  const store = require('../src/services/outboxStore').outboxStore;
+  const update = store.update.bind(store);
+  jest.spyOn(store, 'update').mockImplementation(async (...args: unknown[]) => {
+    if (store.snapshot().entries[0]?.committed) await store.setScope(null);
+    return update(...args);
+  });
+  await expect(j.stream.sendPhotoOutbox(id, [image])).rejects.toMatchObject({ code: 'auth_needed' });
+  j.cleanup();
+});
+test.each(['before the last save', 'after the last save', 'still saving'])('a photo discarded %s is never sent', async timing => {
+  const j = await connect(undefined, false);
+  const id = j.stream.sendTurn(originId, 'Synthetic photo', [{ key: 'local', mime: 'image/jpeg' }])!;
+  const store = require('../src/services/outboxStore').outboxStore;
+  const update = store.update.bind(store);
+  let discard: Promise<boolean> | undefined;
+  jest.spyOn(store, 'update').mockImplementation(async (...args: unknown[]) => {
+    if (discard) return update(...args);
+    const saved = timing === 'before the last save' ? null : await update(...args);
+    discard = j.stream.discardPhotoOutbox(id);
+    if (timing !== 'still saving') await discard;
+    return saved ?? update(...args);
+  });
+  // A send that does go out would wait for its receipt, so observe the wire instead of the result.
+  const work = j.stream.sendPhotoOutbox(id, [image]).catch((error: Error) => error);
+  await flush();
+  await expect(discard).resolves.toBe(true);
+  await flush();
+  expect(j.socket.sends()).toEqual([]);
+  await expect(work).resolves.toHaveLength(1);
+  expect(store.snapshot().entries).toEqual([]);
+  j.cleanup();
+});
 test('U12 no capability sends the ordinary frame once from the owned photo entry', async () => {
   const j = await connect();
   const id = j.stream.sendTurn(originId, 'Synthetic legacy photo')!;
