@@ -116,6 +116,18 @@ test('pause, resume and update send the recurring verbs and settle on the daemon
   unsubscribe();
 });
 
+test('a refused newest start shows as failed with its reason, unless a newer run was missed', () => {
+  const { store } = load();
+  const last = (overrides: Record<string, unknown>) => store.selectRecurringRows([store.normalizeRecurring(rule(overrides))!], NOW)[0].last;
+  const refused = { last_schedule_state: 'failed', last_schedule_reason: 'spawn_parent_closed' };
+  expect(last({ last_result: 'fired', last_result_reason: null, ...refused })).toBe('failed: spawn_parent_closed');
+  expect(last({ last_result: null, last_result_reason: null, ...refused })).toBe('failed: spawn_parent_closed');
+  expect(last({ ...refused })).toBe('missed: late');
+  // Older services send no failure reason: nothing changes.
+  expect(last({ last_result: 'fired', last_result_reason: null, last_schedule_state: 'failed' })).toBe('fired');
+  expect(last({ last_result: 'fired', last_result_reason: null, last_schedule_state: 'fired' })).toBe('fired');
+});
+
 test('row view models show the recurrence in the rule zone with relative time', () => {
   const { store } = load();
   const [active, paused] = store.selectRecurringRows([

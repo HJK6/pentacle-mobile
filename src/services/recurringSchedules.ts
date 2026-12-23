@@ -18,6 +18,9 @@ export type RecurringRule = {
   last_result: 'fired' | 'missed' | null;
   last_result_reason: string | null;
   missed_count: number;
+  /** State of the newest start; `failed` with its reason when it was refused. Older services send no reason. */
+  last_schedule_state?: string | null;
+  last_schedule_reason?: string | null;
 };
 
 export type OneShotSchedule = {
@@ -139,8 +142,10 @@ export function formatRelative(iso: string | null | undefined, now: number): str
   return delta >= 0 ? `in ${span}` : `${span} ago`;
 }
 
-export function lastRunText(rule: Pick<RecurringRule, 'last_result' | 'last_result_reason'>): string {
+export function lastRunText(rule: Pick<RecurringRule, 'last_result' | 'last_result_reason' | 'last_schedule_state' | 'last_schedule_reason'>): string {
   if (rule.last_result === 'missed') return `missed: ${rule.last_result_reason || 'unknown'}`;
+  // The newest start was refused, so it is newer than any run that fired. A newer missed run still wins above.
+  if (rule.last_schedule_state === 'failed' && rule.last_schedule_reason) return `failed: ${rule.last_schedule_reason}`;
   return rule.last_result === 'fired' ? 'fired' : 'never run';
 }
 
