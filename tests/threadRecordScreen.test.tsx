@@ -136,6 +136,7 @@ let inventory: typeof list;
 let timeline: typeof wire.timeline;
 let timelineReply: ((frame: Record<string, any>) => typeof wire.timeline) | undefined;
 let holdBrowse = false;
+let statusResponse: Record<string, unknown> | undefined;
 let receipt: Record<string, unknown> | undefined;
 let lookup: Record<string, unknown>;
 let page: (after?: number) => Record<string, unknown>;
@@ -161,7 +162,7 @@ function respond(frame: Record<string, any>) {
       if (frame.include_milestones === true) return { ...wire.timeline, entries: [], next_key: null };
       return timelineReply ? timelineReply(frame) : timeline;
     case 'thread_ledger.thread.status': return {
-      ...require('./fixtures/thread-status/status-empty.json'), thread_id: frame.thread_id, request_id: frame.request_id,
+      ...(statusResponse ?? require('./fixtures/thread-status/status-empty.json')), thread_id: frame.thread_id, request_id: frame.request_id,
     };
     case legacy: return { ...wire.append, request_id: frame.request_id };
     case status: return { type: status + '.ok', thread_id, original_request_id: frame.original_request_id, ...lookup };
@@ -219,6 +220,7 @@ beforeEach(() => {
   voiceUploads.clear();
   timelineReply = undefined;
   holdBrowse = false;
+  statusResponse = undefined;
   missingStart = false;
   show = capable;
   list = wire.list;
@@ -1404,6 +1406,105 @@ describe('thread media on the shared composer', () => {
     await stagePhoto();
     fireEvent.press(screen.getByTestId('composer-send-button'));
   }
+  test.each(['link','list'] as const)('integration covering Status preserves global voice controls during active capture (%s)', async entry => {
+    mockRealSurface = true;
+    const row = wire.timeline.entries[1];
+    const key = [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream];
+    const statusWire = require('./fixtures/thread-status/status-current.json');
+    statusResponse = { ...statusWire, current: { ...statusWire.current, objective: { ...statusWire.current.objective,
+      source: { happened_at: row.happened_at, subject_id: row.subject_id, subject_kind: row.subject_kind, subject_stream: row.subject_stream } } } };
+    timelineReply = frame => frame.anchor_key ? { ...wire.timeline, entries: [row], next_key: key } : timeline;
+    await editor(false, 'composer-mic-button', entry);
+    const transcript = screen.getByTestId('transcript-list');
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    await screen.findByTestId('voice-record-ring-0');
+    expect(screen.getByLabelText('Stop and send')).toBeTruthy();
+    expect(screen.getByLabelText('Discard recording')).toBeTruthy();
+    fireEvent.press(screen.getByRole('tab', {name:'Status'}));
+    await screen.findByLabelText('Objective source');
+    // Covering sheets retain the process-owned capture and its visible controls.
+    const controls = () => {
+      expect(voiceServices().voiceRecorder.snapshot().status).toBe('recording');
+      expect(screen.getByLabelText('Stop and send')).toBeTruthy();
+      expect(screen.getByLabelText('Discard recording')).toBeTruthy();
+    };
+    controls();
+    fireEvent.press(screen.getByRole('tab', {name:'Event log'}));
+    controls();
+    fireEvent.press(screen.getByRole('tab', {name:'Status'}));
+    fireEvent.press(await screen.findByLabelText('Objective source'));
+    expect(await screen.findByTestId('thread-status-source-reader')).toBeTruthy();
+    controls();
+    fireEvent.press(screen.getByLabelText('Back to Status'));
+    controls();
+    fireEvent.press(screen.getByRole('tab', {name:'Thread'}));
+    expect(screen.getByTestId('transcript-list')).toBe(transcript);
+    controls();
+  });
+  test.each(['link','list'] as const)('integration covering Status exposes active send progress and View (%s)', async entry => {
+    holdVoiceUpload = true;
+    await editor(false,'composer-mic-button',entry);
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    fireEvent.press(await screen.findByLabelText('Stop and send'));
+    await waitFor(() => expect(frames('upload_blob_init')).toHaveLength(1));
+    expect(screen.getByTestId('voice-send-sending')).toHaveTextContent('Uploading');
+    fireEvent.press(screen.getByRole('tab', {name:'Status'}));
+    await screen.findByText('No status yet');
+    expect(screen.queryByTestId('voice-send-sending')).toBeNull();
+    expect(voiceServices().voiceDelivery.snapshot().takes[0].status).toBe('uploading');
+    expect(screen.getByLabelText('View voice message')).toBeTruthy();
+    fireEvent.press(screen.getByRole('tab', {name:'Event log'}));
+    fireEvent.press(screen.getByLabelText('View voice message'));
+    expect(require('expo-router').useRouter().push).toHaveBeenLastCalledWith({ pathname: '/pentacle/thread/[threadId]', params: { threadId: thread_id } });
+    fireEvent.press(screen.getByRole('tab', {name:'Thread'}));
+    expect(screen.getByTestId('voice-send-sending')).toHaveTextContent('Uploading');
+  });
+
+  test('integration exact older voice source remains read-only while its delivery acknowledgement is missing', async () => {
+    receipt = undefined;
+    mockRealSurface = true;
+    await editor(false, 'composer-mic-button');
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    fireEvent.press(await screen.findByLabelText('Stop and send'));
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    const submitted = frames(append)[0];
+    const { voiceDelivery } = voiceServices();
+    expect(voiceDelivery.snapshot().takes).toHaveLength(1);
+    // Daemon persisted the exact message before its lost ack and later gave a
+    // status source to the older saved message. Latest page is newer than it.
+    const echo = { ...wire.timeline.entries[1], subject_id: submitted.request_id,
+      request_id: submitted.request_id, text:'Voice note', opening_words:'Voice note', voice:{duration_s:2.5} };
+    const newer = { ...wire.timeline.entries[0], happened_at: '2026-12-22T16:30:00Z', written_at:'2026-12-22T16:30:00Z' };
+    const key = [echo.happened_at, echo.subject_id, echo.subject_kind, echo.subject_stream];
+    timeline = {...wire.timeline, entries:[newer], next_key:[newer.happened_at, newer.subject_id, newer.subject_kind, newer.subject_stream]};
+    const statusWire = require('./fixtures/thread-status/status-current.json');
+    const objective = {...statusWire.current.objective, source:{subject_id:echo.subject_id, subject_kind:echo.subject_kind, subject_stream:echo.subject_stream, happened_at:echo.happened_at}};
+    statusResponse = {...statusWire, current:{...statusWire.current, objective}};
+    timelineReply = frame => frame.anchor_key ? {...wire.timeline, entries:[echo], next_key:key} : timeline;
+    fireEvent.press(screen.getByRole('tab',{name:'Status'}));
+    // Move the presentation clock without expiring the synthetic socket.
+    jest.setSystemTime(Date.now() + 131_000);
+    fireEvent.press(await screen.findByLabelText('Objective source'));
+    expect(await screen.findByText('Voice note')).toBeTruthy();
+    const reader = screen.getByTestId('thread-status-source-reader');
+    expect(reader).toBeTruthy();
+    expect(frames('thread_ledger.timeline').filter(frame => frame.anchor_key).map(frame => frame.anchor_key)).toEqual([key]);
+    expect(screen.queryByTestId('composer-input')).toBeNull();
+    // The exact read-only ledger source may show the saved voice caption, but
+    // cannot expose the live local take's mutable send controls.
+    expect(voiceDelivery.snapshot().takes).toHaveLength(1);
+    expect(screen.getByTestId('thread-status-source-reader')).toBeTruthy();
+    expect(screen.getByTestId('voice-message-caption')).toBeTruthy();
+    expect(screen.queryByTestId('voice-send-retry')).toBeNull();
+    expect(screen.queryByTestId('voice-send-discard')).toBeNull();
+    fireEvent.press(screen.getByLabelText('Back to Status'));
+    expect(screen.getByText(objective.text)).toBeTruthy();
+    fireEvent.press(screen.getByRole('tab', {name:'Thread'}));
+    expect(screen.getByTestId('voice-send-retry')).toBeTruthy();
+    expect(screen.getByTestId('voice-send-discard')).toBeTruthy();
+    expect(frames(append)).toHaveLength(1);
+  });
+
   test('the open chat has no linked opening action', async () => {
     await editor(false);
     expect(screen.queryByLabelText('New linked thread')).toBeNull();

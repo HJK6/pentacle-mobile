@@ -11,7 +11,8 @@ import usePentacleToken from '../src/hooks/usePentacleToken';
 import { usePentacleStreamActions, usePentacleStreamSelectorWhen } from '../src/services/pentacleStream';
 import { useUserPreference } from '../src/services/userPreferences';
 import { ASSISTANT_STREAM_ID } from '../src/services/assistantIdentity';
-import type { PentacleSessionSummary, PentacleStreamState, PentacleTranscriptItem, TurnState } from 'pentacle-chat-core';
+import { voicePresentationSnapshot } from '../src/services/voicePresentation';
+import type { PentacleSessionSummary, PentacleStreamState, PentacleTranscriptItem, ThreadTimelineEntry, TurnState } from 'pentacle-chat-core';
 
 const STREAM_ID = 'hostc:claude:one';
 
@@ -342,17 +343,25 @@ function laneJourney(route: 'registered' | 'ledger', linked = false) {
   const reply = {
     list: { ...mockWire.list, view: 'open_attention', threads: linked ? [] : [{ ...row, filing: filed(1) }] },
     show: { ...show, filing: filed(1) },
+    status: require('./fixtures/thread-status/status-empty.json') as Record<string, unknown>,
   };
   let nextList: Promise<unknown> | undefined;
   let nextShow: Promise<unknown> | undefined;
-  mockRead.mockImplementation((request: {type: string}) => {
+  mockRead.mockImplementation((request: {type: string; anchor_key?: readonly string[]}, requestId: string) => {
     if (request.type === 'thread_ledger.thread.list') {
       const pending = nextList; nextList = undefined; return pending ?? Promise.resolve(reply.list);
     }
     if (request.type === 'thread_ledger.thread.show') {
       const pending = nextShow; nextShow = undefined; return pending ?? Promise.resolve(reply.show);
     }
-    if (request.type === 'thread_ledger.timeline') return Promise.resolve(mockWire.timeline);
+    if (request.type === 'thread_ledger.thread.status') return Promise.resolve({ ...reply.status, thread_id: threadId, request_id: requestId });
+    if (request.type === 'thread_ledger.timeline') {
+      if (request.anchor_key) {
+        const row = mockWire.timeline.entries.find((entry: ThreadTimelineEntry) => entry.subject_id === request.anchor_key?.[1]);
+        return Promise.resolve({ ...mockWire.timeline, entries: row ? [row] : [], next_key: row ? request.anchor_key : null });
+      }
+      return Promise.resolve(mockWire.timeline);
+    }
     throw new Error('Unexpected synthetic request');
   });
   const view = render(<ThreadsScreen initialThreadId={linked ? threadId : undefined} />);
@@ -373,6 +382,36 @@ function laneJourney(route: 'registered' | 'ledger', linked = false) {
   return { reply, view, shell, canvas, open, row, show, holdList: () => { const d = deferredRead(); nextList = d.promise; return d; },
     holdShow: () => { const d = deferredRead(); nextShow = d.promise; return d; } };
 }
+
+test.each([false, true])('covered registered thread releases its chat voice surface and restores its mounted composer (linked %s)', async linked => {
+  const journey = laneJourney('registered', linked);
+  const wire = require('./fixtures/thread-status/status-current.json');
+  const row = mockWire.timeline.entries[1];
+  journey.reply.status = { ...wire, current: { ...wire.current, objective: { ...wire.current.objective,
+    source: { happened_at: row.happened_at, subject_id: row.subject_id, subject_kind: row.subject_kind, subject_stream: row.subject_stream } } } };
+  await journey.open();
+  const composer = screen.getByTestId('composer-input');
+  fireEvent.changeText(composer, 'Draft remains mounted');
+  const activeChat = () => voicePresentationSnapshot().surface?.chat === true;
+  expect(activeChat()).toBe(true);
+  fireEvent.press(screen.getByRole('tab', {name: 'Status'}));
+  await act(async () => { await Promise.resolve(); });
+  expect(activeChat()).toBe(false);
+  expect(screen.queryByTestId('composer-input')).toBeNull();
+  fireEvent.press(screen.getByRole('tab', {name: 'Event log'}));
+  expect(activeChat()).toBe(false);
+  fireEvent.press(screen.getByRole('tab', {name: 'Status'}));
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.press(await screen.findByLabelText('Objective source'));
+  expect(await screen.findByTestId('thread-status-source-reader')).toBeTruthy();
+  expect(activeChat()).toBe(false);
+  fireEvent.press(screen.getByLabelText('Back to Status'));
+  expect(activeChat()).toBe(false);
+  fireEvent.press(screen.getByRole('tab', {name: 'Thread'}));
+  expect(activeChat()).toBe(true);
+  expect(screen.getByTestId('composer-input')).toBe(composer);
+  expect(composer.props.value).toBe('Draft remains mounted');
+});
 
 test.each(['registered', 'ledger'] as const)('all pinned lane hues paint the real %s thread, including a link omitted from attention', async route => {
   const priorTheme = getActiveTheme().name;

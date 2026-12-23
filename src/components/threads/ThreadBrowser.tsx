@@ -92,8 +92,8 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
   if (selected?.loading) return <View style={styles.screen}>{titleHeader}<ActivityIndicator accessibilityLabel="Opening thread" /></View>;
   if (selected) {
     const chrome = { ...hostChrome(session?.host || '', session?.session_kind), title: selected.title };
-    const conversation = (header: React.ReactNode, navigation?: ThreadSourceNavigation) => selected.chat
-      ? <ConnectedChat key={selected.id} binding={selected.chat} header={header} threadCanvasColor={canvas} sourceNavigation={navigation} />
+    const conversation = (header: React.ReactNode, navigation?: ThreadSourceNavigation, visible = true) => selected.chat
+      ? <ConnectedChat key={selected.id} binding={selected.chat} header={header} threadCanvasColor={canvas} sourceNavigation={navigation} conversationVisible={visible} />
       : <View testID="thread-transcript-shell" style={[styles.screen, { backgroundColor: canvas ?? p.ink }]}>
         {/* Chat paints from the screen origin. The tab has already reserved the top inset. */}
         <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -headerTop, backgroundColor: canvas }]}><Starfield /></View>
@@ -102,6 +102,7 @@ export function ThreadBrowser({ newThread, threads, selectedThreadId, onSelectTh
         {!selected.hideContent && <ThreadTranscript
           key={selected.id}
           sourceNavigation={navigation}
+          conversationVisible={visible}
           threadId={selected.id}
           messages={selected.messages}
           pages={selected.pages}

@@ -24,7 +24,7 @@ type Props = {
   titleHeader: React.ReactNode;
   chrome: HostChrome;
   canvas: string;
-  conversation: (header: React.ReactNode, navigation?: ThreadSourceNavigation) => React.ReactNode;
+  conversation: (header: React.ReactNode, navigation: ThreadSourceNavigation | undefined, visible: boolean) => React.ReactNode;
 };
 type Origin = { scope: object; tab: DetailTab; decisions: boolean; place: PanelPlace };
 type SourceDetail = Origin & { row?: ThreadTimelineEntry | null; jumping?: boolean };
@@ -175,7 +175,7 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
   return <View style={styles.screen}>
     <View style={[styles.screen, hideConversation && styles.hidden]} pointerEvents={hideConversation ? 'none' : 'auto'}
       accessibilityElementsHidden={hideConversation} importantForAccessibility={hideConversation ? 'no-hide-descendants' : 'auto'}>
-      {conversation(header, navigation)}
+      {conversation(header, navigation, !hideConversation)}
     </View>
     {panel('Status', <ThreadStatusView status={status} waiting={waiting} context={context} position={statusPosition} onQuestion={openQuestion}
       onReview={openReview} onDecisions={() => changeTab('Event log', true)} onSource={readSource ? openSource : undefined} />)}

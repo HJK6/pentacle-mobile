@@ -1088,6 +1088,8 @@ export type SessionScreenProps = {
   threadCanvasColor?: string;
   threadBinding?: ThreadLead;
   sourceNavigation?: ThreadSourceNavigation;
+  /** A covering parent keeps this conversation mounted but owns visible controls. */
+  conversationVisible?: boolean;
   // The supplied header already carries the questions button (the assistant home header
   // toggles the embedded card), so the in-chat question FAB is not drawn beside it.
   questionsInHeader?: boolean;
@@ -1102,7 +1104,7 @@ export default function PentacleSessionScreen() {
 }
 
 export function SessionScreen(props: SessionScreenProps) {
-  const { streamId, header, questionsInHeader = false, bottomItem, onHomeAnchorMissing, threadCanvasColor, threadBinding, sourceNavigation } = props;
+  const { streamId, header, questionsInHeader = false, bottomItem, onHomeAnchorMissing, threadCanvasColor, threadBinding, sourceNavigation, conversationVisible = true } = props;
   const embedded = header !== undefined;
   const threadCanvas = embedded && streamId !== ASSISTANT_STREAM_ID ? threadCanvasColor : undefined;
   const router = useRouter();
@@ -1445,7 +1447,7 @@ export function SessionScreen(props: SessionScreenProps) {
     page_id: streamId === ASSISTANT_STREAM_ID ? 'assistant' : 'chat',
     title: streamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity({ sessions: getPentacleStreamState?.()?.sessions ?? [] }).name : title,
     ...(streamId === ASSISTANT_STREAM_ID ? {} : { entity_id: streamId }),
-  }, isFocused && !!session && !statusOverlayShown && !questionOverlayOpen && !menuVisible && !renameVisible && !reportsVisible && !viewerGallery && !agentThreadTarget, { chat: true });
+  }, conversationVisible && isFocused && !!session && !statusOverlayShown && !questionOverlayOpen && !menuVisible && !renameVisible && !reportsVisible && !viewerGallery && !agentThreadTarget, { chat: true });
   const connecting = streamConnecting || shellSlice.connecting;
   useEffect(() => {
     if (!isFocused || !connectionSlice.connected || !streamId) return;
@@ -1679,7 +1681,7 @@ export function SessionScreen(props: SessionScreenProps) {
     ? visibleVoiceQuestion.source.model.items[visibleVoiceQuestion.source.itemIndex]?.questionId
     : undefined;
   useVoiceSurface({ page_id: 'questions', title: 'Questions', ...(visibleVoiceQuestionId ? { question_id: visibleVoiceQuestionId } : {}) },
-    isFocused && questionOverlayOpen, { priority: 1, bottom: questionVoiceFooterBottom ?? 112 + insets.bottom, top: Math.max(insets.top, 12) + 80 });
+    conversationVisible && isFocused && questionOverlayOpen, { priority: 1, bottom: questionVoiceFooterBottom ?? 112 + insets.bottom, top: Math.max(insets.top, 12) + 80 });
   const questionPagerIdentity = canonicalQuestionEntries.map((entry) => entry.key).join('|');
 
   useEffect(() => {
@@ -3769,7 +3771,7 @@ export function SessionScreen(props: SessionScreenProps) {
               ) : null}
             </View>)}
         composer={{
-          streamId, voiceSurfaceId, voiceOriginLabel: title, host: hostTitle,
+          streamId, voiceSurfaceId, voiceOriginLabel: title, host: hostTitle, conversationVisible,
           disabled: false, submissionDisabled: !sessionSendEligible,
           refocusToken: refocusComposerToken, guardedPrefillText: returnedDraftPrefill?.text,
           guardedPrefillToken: returnedDraftPrefill?.token, onFocus: handleComposerFocus,
@@ -4128,8 +4130,10 @@ export const TranscriptRow = memo(function TranscriptRow({
   directChild,
   onOpenDirectChildThread,
   selectionRowPosition,
+  readOnly = false,
 }: {
   item: PentacleTranscriptItem;
+  readOnly?: boolean;
   chrome: HostChrome;
   streamId?: string;
   isLatestThinking?: boolean;
@@ -4161,7 +4165,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     rowPosition: selectionRowPosition,
     blockPositions: new Map(rowSelectionBlocks(item).map((block, index) => [block.blockId, index] as const)),
   }, [item, selectionRowPosition, timeZone]);
-  const voiceTake = voiceState.takes.find(t => voiceTakeRowId(t) === item.id);
+  const voiceTake = readOnly ? undefined : voiceState.takes.find(t => voiceTakeRowId(t) === item.id);
   const rowKind = transcriptRowKind(item, showTurnDuration);
   const hidesTurnDuration = rowKind === 'hidden';
   const shouldAnimate = !animatedRowIds.has(item.id);
@@ -4255,7 +4259,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     // sits below the thumbs (iMessage-style: photos above the caption).
     const hasTextBody = Boolean(answer) || item.text.trim().length > 0;
     // An in-flight image send offers a small close control on its status line.
-    const photoDiscardAllowed = !voiceTake && Boolean(item.optimisticId) && !isSentAffordance && !isFailedAffordance && !isApprovalWaitingAffordance && !canceled;
+    const photoDiscardAllowed = !readOnly && !voiceTake && Boolean(item.optimisticId) && !isSentAffordance && !isFailedAffordance && !isApprovalWaitingAffordance && !canceled;
     const photoDiscard = photoDiscardAllowed ? <PhotoDiscardControl optimisticId={item.optimisticId as string} /> : null;
     return (
       <Animated.View style={[styles.userRow, animatedStyle]}>
@@ -5297,6 +5301,7 @@ export function ComposerBar({
   draft, mediaDraft, threadVoiceDestination,
   streamId,
   voiceSurfaceId,
+  conversationVisible = true,
   voiceOriginLabel,
   host,
   chrome,
@@ -5319,6 +5324,7 @@ export function ComposerBar({
   draft?: { value: string; onChange: (value: string) => void };
   streamId?: string;
   voiceSurfaceId?: string;
+  conversationVisible?: boolean;
   voiceOriginLabel?: string;
   host: string;
   chrome: HostChrome;
@@ -5350,7 +5356,7 @@ export function ComposerBar({
   const visibleVoiceSession = voiceSessions.find(session => session.stream_id === streamId);
   const voiceDestinationId = threadVoiceDestination?.threadId ?? streamId;
   const visibleVoiceTitle = threadVoiceDestination ? chrome.title : streamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity({ sessions: voiceSessions }).name : visibleVoiceSession?.display_name || visibleVoiceSession?.title || 'Chat';
-  const ownVoiceSurfaceId = useVoiceSurface({ page_id: voiceDestinationId === ASSISTANT_STREAM_ID ? 'assistant' : 'chat', title: visibleVoiceTitle, ...(voiceDestinationId === ASSISTANT_STREAM_ID ? {} : { entity_id: voiceDestinationId }) }, !voiceSurfaceId && focused && !!voiceDestinationId, { chat: true });
+  const ownVoiceSurfaceId = useVoiceSurface({ page_id: voiceDestinationId === ASSISTANT_STREAM_ID ? 'assistant' : 'chat', title: visibleVoiceTitle, ...(voiceDestinationId === ASSISTANT_STREAM_ID ? {} : { entity_id: voiceDestinationId }) }, conversationVisible && !voiceSurfaceId && focused && !!voiceDestinationId, { chat: true });
   const surfaceId = voiceSurfaceId ?? ownVoiceSurfaceId;
   const voiceBarVisible = useVoiceBarVisible(surfaceId);
   const [composerSlotHeight, setComposerSlotHeight] = useState<number | null>(null);
@@ -5436,7 +5442,7 @@ export function ComposerBar({
   const inputEpochRef = useRef(0);
   const [inputEpoch, setInputEpoch] = useState(0);
   useEffect(() => { if (voiceHidesComposer) inputRef.current?.blur(); }, [voiceHidesComposer]);
-  useVoiceChatStart(surfaceId, handleVoicePress, voiceBusy || disabled || submissionDisabled || !voiceDestinationId || picking || sendInFlightRef.current
+  useVoiceChatStart(conversationVisible ? surfaceId : undefined, handleVoicePress, voiceBusy || disabled || submissionDisabled || !voiceDestinationId || picking || sendInFlightRef.current
     || !!threadVoiceDestination && (!mediaEnabled || uploading || !!stagedAttachments.length || !!savedCount || !!composer.trim()));
 
   useEffect(() => {

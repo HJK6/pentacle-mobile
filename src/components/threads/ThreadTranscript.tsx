@@ -56,9 +56,10 @@ function conversationActivity(entry: ThreadTimelineEntry, seenLeadEvents: Set<st
 }
 
 /** Adapt thread records to the same chat UI without opening a session transport. */
-export function ThreadTranscript({ threadId, messages, pages, coveredConfirmed, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery, readOnly, sourceDetail, sourceNavigation,
+export function ThreadTranscript({ threadId, messages, pages, coveredConfirmed, onLoadEarlier, loadingEarlier = false, chrome, intents = [], recovery, readOnly, sourceDetail, sourceNavigation, conversationVisible = true,
   draft, onDraftChange, onSend, mediaDraft, canSend }: {
   threadId?: string;
+  conversationVisible?: boolean;
   draft: string;
   onDraftChange?: (text: string) => void;
   onSend?: (text: string, onConsumed?: () => void, media?: ThreadMedia) => void;
@@ -210,6 +211,7 @@ export function ThreadTranscript({ threadId, messages, pages, coveredConfirmed, 
         <ChatMessageRow
           item={item}
           chrome={chrome}
+          readOnly={readOnly}
           notice={rows[index].notice}
           statusMarkers={sourceAdapter.markers.get(item.id)}
           sourceHighlighted={sourceAdapter.highlighted === item.id}
@@ -223,7 +225,7 @@ export function ThreadTranscript({ threadId, messages, pages, coveredConfirmed, 
         ? <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={() => onLoadEarlier(nextKey)} />
         : null}
       composer={readOnly ? null : {
-        host: chrome.title, mediaDraft,
+        host: chrome.title, mediaDraft, conversationVisible,
         ...(threadId ? { threadVoiceDestination: { threadId, ...(typeof mediaDraft?.target === 'object' ? { closedDecision: mediaDraft.target } : {}) } } : {}),
         draft: { value: draft, onChange: (text) => onDraftChange?.(text) },
         disabled: !onDraftChange,
