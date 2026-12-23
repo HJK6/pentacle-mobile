@@ -5766,8 +5766,9 @@ export function ComposerBar({
   const [moreExpanded, setMoreExpanded] = useState(false);
   const [picking, setPicking] = useState(false);
   const sendInFlightRef = useRef(false);
+  // Shared by the composer mic, the header mic and the action itself: a voice message cannot carry a document.
   const captureBlocked = !mediaEnabled || !voiceDestinationId || picking || uploading ||
-    !!record && !!(stagedAttachments.length || savedCount || composer.trim());
+    !!record && !!(stagedAttachments.length || savedCount || composer.trim()) || stagedAttachments.some(isDocumentAsset);
   const handleVoicePress = async () => {
     if (voiceBusyRef.current) return;
     voiceBusyRef.current = true;

@@ -538,6 +538,32 @@ describe('documents from Files', () => {
     expect(composer).toContain('offerDocuments={false}');
   });
 
+  // Finding 2: the header mic uses the same guard as the composer's.
+  test('the header mic is off while a document is staged, alone or with photos, and on with photos alone', async () => {
+    const vp = require('../src/services/voicePresentation');
+    imageCapture.pickImagesFromLibrary.mockResolvedValueOnce([{
+      uri: 'file:///tmp/lib-0.heic', fileName: 'lib-0.heic', mimeType: 'image/heic', width: 100, height: 200, bytes: 0,
+    }]);
+    imageCapture.pickImageFromFiles.mockResolvedValueOnce(documentAsset('Fixture plan.pdf', 'application/pdf', 25));
+    render(<SessionScreen />);
+    // An empty input shows the composer mic; earlier tests may have left words for this chat.
+    fireEvent.changeText(screen.getByTestId('composer-input'), '');
+    expect(vp.voiceHeaderStartReady()).toBe(true);
+    await openLibrary();
+    expect([vp.voiceHeaderStartReady(), micDisabled()]).toEqual([true, false]);
+    await openFiles();
+    expect([vp.voiceHeaderStartReady(), micDisabled()]).toEqual([false, true]);
+    act(() => {
+      fireEvent.press(screen.getByTestId('composer-attachment-remove-0'));
+    });
+    // The PDF alone.
+    expect([vp.voiceHeaderStartReady(), micDisabled()]).toEqual([false, true]);
+    act(() => {
+      fireEvent.press(screen.getByTestId('composer-attachment-remove-0'));
+    });
+    expect([vp.voiceHeaderStartReady(), micDisabled()]).toEqual([true, false]);
+  });
+
   test('in a thread chat the Files pick asks for images only', async () => {
     const { ComposerBar } = require('../src/components/chat/Chat');
     const chrome = { header: '#000000', accent: '#22aa66', surface: '#111111', border: '#222222', title: 'Synthetic thread' };
