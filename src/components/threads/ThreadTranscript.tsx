@@ -15,7 +15,8 @@ import { ChatSurface, ChatMessageRow, WorkingIndicatorRow, useChatScroll, transc
 import { useTranscriptExtendedSelection } from '../../hooks/useTranscriptExtendedSelection';
 import { mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline, type ThreadTimelineEntry } from '../../services/threadLedger';
 import type { ThreadMessageView } from './ThreadBrowser';
-import { threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
+import { orderTranscriptRows } from '../../services/transcriptOrdering';
+import { threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 
 const inputKey = (requestId: string) => `thread-input-${requestId}`;
 
@@ -95,10 +96,17 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
     for (const row of timeline) if (row.kind === 'input' && row.requestId)
       inputCounts.set(row.requestId, (inputCounts.get(row.requestId) ?? 0) + 1);
     const retired = new Set(intents.flatMap((entry) => entry.intent.retryOf ? [entry.intent.retryOf] : []));
+    // Receipts remain durable for recovery and deduplication. A confirmed input
+    // older than the newest server page belongs to history, where its exact
+    // source row will appear when paged in. Keep unresolved sends and the local
+    // bubble for a recent receipt while its authoritative echo is in flight.
+    const newestPage = pages?.[0];
+    const historyBoundary = Date.parse(newestPage?.next_key?.[0] ?? newestPage?.entries.at(-1)?.happened_at ?? '');
     const local = intents.filter((entry) => entry.kind === 'thread_intent')
       .filter((entry) => entry.transportStarted && !entry.refusalCode && !retired.has(entry.intent.requestId)
         && (entry.intent.protocol === 'composite_v2' || !entry.state || entry.state === 'admitted' || entry.state === 'delivered')
-        && !inputCounts.has(entry.intent.requestId))
+        && !inputCounts.has(entry.intent.requestId)
+        && !(threadTurnAccepted(entry) && entry.createdAt < historyBoundary))
       .map((entry) => ({
       ...threadMedia(entry.intent),
       id: inputKey(entry.intent.requestId), text: entry.intent.input, kind: 'input' as const,
@@ -120,15 +128,11 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
       if (row.kind !== 'input' || !row.requestId || row.localIntent) continue;
       inputs.set(row.requestId, inputs.has(row.requestId) ? null : row.id);
     }
-    let lastMinute: number | undefined;
-    return visible.map<ThreadRow>((message) => {
-      const minute = message.timestamp ? Math.floor(Date.parse(message.timestamp) / 60000) : NaN;
-      const timestampLabel = Number.isFinite(minute) && lastMinute !== minute ? answerClock(message.timestamp) : '';
-      if (Number.isFinite(minute)) lastMinute = minute;
+    const adapted = visible.map<ThreadRow>((message) => {
       const input = message.kind === 'input';
       const event = message.kind === 'event';
       return {
-        id: message.id, timestamp: message.timestamp, timestampLabel,
+        id: message.id, timestamp: message.timestamp, timestampLabel: '',
         label: message.author || (event ? 'Thread event' : 'Unknown'),
         tone: input ? 'user' : event ? 'system' : 'assistant', provider: '', source: 'thread-timeline',
         threadSourcePointer: message.source, threadRequestId: message.requestId,
@@ -139,7 +143,18 @@ export function ThreadTranscript({ messages, pages, onLoadEarlier, loadingEarlie
         isUser: input, eventCase: input ? 'user-message' : event ? 'unknown' : 'assistant-message',
         displayRule: input ? 'bubble:user' : event ? 'activity:system' : 'bubble:assistant',
       };
-    }).reverse();
+    });
+    const ordered = orderTranscriptRows(adapted, undefined, true);
+    let lastMinute: number | undefined;
+    for (let index = ordered.length - 1; index >= 0; index--) {
+      const row = ordered[index];
+      const minute = Math.floor(Date.parse(row.timestamp ?? '') / 60000);
+      if (Number.isFinite(minute)) {
+        if (lastMinute !== minute) row.timestampLabel = answerClock(row.timestamp);
+        lastMinute = minute;
+      }
+    }
+    return ordered;
   }, [visible, timeZone]);
   const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(rows) : [], [rows]);
   const selection = useTranscriptExtendedSelection(selectionRows);

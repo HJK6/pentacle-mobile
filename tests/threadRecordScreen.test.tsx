@@ -2106,6 +2106,8 @@ describe('ordinary desk thread reading and sending', () => {
 
   beforeEach(() => {
     mockRealSurface = true;
+    // The fixture's client clock follows its synthetic server history.
+    storage.io.now = () => Date.UTC(2026, 0, 1, 0, 3, 30);
     show = { ...capable, title: planner, lead, lead_qualifies: true };
     list = { ...wire.list, view: 'open_attention', threads: [{ ...wire.list.threads[0], title: planner }] };
     timeline = asPage([{
@@ -2161,6 +2163,38 @@ describe('ordinary desk thread reading and sending', () => {
       expect(screen.queryByTestId('chat-stream')).toBeNull();
     },
   );
+
+  test('a restarted ledger reader pages a retained acknowledged photo beneath newer replies', async () => {
+    const requestId = 'old-acknowledged-photo';
+    const photoAt = Date.UTC(2026, 0, 1, 0, 1);
+    const photo = { ...entry(1, 'Earlier photo', requestId), attachments: [mockImage] };
+    const change = threadEvent(2, 'lead_set', 'fixture:second @ next-generation replaces fixture:first @ initial-generation');
+    const recent = reply(3, 'Later reply');
+    timeline = asPage([recent, change]);
+    await openPlanner();
+    storage.io.now = () => photoAt;
+    await act(async () => {
+      await mockStore.prepareThreadIntent({ threadId: thread_id, requestId, protocol: 'composite_v2', input: photo.text!, attachments: [mockImage] });
+      await mockStore.beginThreadDispatch(requestId, thread_id);
+      await mockStore.recordThreadDelivery(requestId, thread_id, 'answered', 'old-dispatch');
+    });
+    storage.io.now = () => Date.UTC(2026, 0, 1, 0, 4);
+    timelineReply = frame => frame.after_key ? asPage([photo]) : timeline;
+    // Reconstruct the persisted outbox and transport, then reopen the same thread.
+    await cleanupAsync();
+    unsubscribe();
+    stream.setPentacleAuthToken(null);
+    mockStore = new Store(storage.io);
+    connect();
+    await openPlanner();
+    expect(rows().map(row => row.text)).toEqual(['Later reply', 'Thread lead changed']);
+    expect(mockStore.snapshot().threadIntents).toEqual([expect.objectContaining({ state: 'answered' })]);
+    readEarlier();
+    await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+    expect(rows().map(row => row.text)).toEqual(['Later reply', 'Thread lead changed', 'Earlier photo']);
+    expect(rows().at(-1)).toMatchObject({ id: 'thread-input-' + requestId, attachments: [mockImage], threadSourcePointer: photo.pointer });
+    expect(frames(append)).toHaveLength(0);
+  });
 
   test('older pages containing only hidden registry rows still advance the cursor', async () => {
     const [answer, question] = timeline.entries;

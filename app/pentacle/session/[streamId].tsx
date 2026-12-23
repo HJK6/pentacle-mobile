@@ -70,6 +70,7 @@ import { VoiceAnswersStatusNote, voiceAnswersItemCount } from '../../../src/comp
 import { DiscardGlyph, MicGlyph, VoiceRecordFace, recordButtonStyle } from '../../../src/components/voice/VoiceGlyphs';
 import { threadMedia, type ThreadMedia } from 'pentacle-chat-core';
 import type { ThreadMediaDraft } from '../../../src/services/threadSendProtocol';
+import { orderTranscriptRows } from '../../../src/services/transcriptOrdering';
 import { useThreadVoice } from '../../../src/components/threads/useThreadVoice';
 import { uploadStagedAttachments } from '../../../src/services/attachmentUpload';
 import { voiceRecorder } from '../../../src/services/voiceRecordingEngine';
@@ -980,18 +981,7 @@ export function orderSessionTranscriptRows(
   for (const projection of answerProjectionItems) append(projection);
   // Timestamped rows share one order, including late echoes and retained takes.
   // Keep legacy untimed anchor slots without inventing a timestamp for them.
-  const timedRows = ordered.filter((item) => Number.isFinite(Date.parse(rowTimestamp(item) || '')))
-    .sort((left, right) => {
-      const time = Date.parse(rowTimestamp(left)!) - Date.parse(rowTimestamp(right)!);
-      if (time) return time;
-      const leftSeq = left.correlatedDaemonSeq ?? Number(left.id);
-      const rightSeq = right.correlatedDaemonSeq ?? Number(right.id);
-      if (Number.isFinite(leftSeq) && Number.isFinite(rightSeq) && leftSeq !== rightSeq) return leftSeq - rightSeq;
-      return left.id.localeCompare(right.id);
-    });
-  let timedIndex = 0;
-  return ordered.map((item) => Number.isFinite(Date.parse(rowTimestamp(item) || ''))
-    ? timedRows[timedIndex++] : item).reverse();
+  return orderTranscriptRows(ordered, rowTimestamp);
 }
 
 // Pure session-transcript assembly, extracted verbatim from the PentacleSessionScreen
