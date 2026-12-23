@@ -200,6 +200,29 @@ test('when the labelled reconnect tail fails, the newest window is proven by a c
   expect(colour[0]).toMatchObject({before_daemon_seq:11});
 });
 
+test('the mount fetch shares the held reconnect tail; a close before the inventory rejects it and the next connection reads again', async () => {
+  await fetchPage([user(9), user(10)]);
+  stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome(null);
+  const mount = stream.requestStreamEvents(primary, 25, {purpose:'mount-fetch'});
+  const outcome = mount.then(rows => rows.length, (error: Error) => error.message);
+  expect(reads()).toHaveLength(0);
+  socket.close();
+  expect(await outcome).toBe('Pentacle stream disconnected');
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome(null);
+  const again = stream.requestStreamEvents(primary, 25, {purpose:'mount-fetch'})
+    .then(rows => rows.map(e => e.daemon_seq), (error: Error) => error.message);
+  socket.message({type:'snapshot', sessions:[session], events:[]});
+  await jest.advanceTimersByTimeAsync(0);
+  expect(reads()).toHaveLength(1);
+  expect(latest()).toMatchObject({include_thread_origins:true, limit:300});
+  reply(latest(), [user(9), user(10, b)]);
+  expect(await again).toEqual([9, 10]);
+});
+
 test('a first snapshot without an inventory still sends the held reconnect tail', async () => {
   await fetchPage([user(9), user(10)]);
   stream.registerFocusedPentacleStream(primary);

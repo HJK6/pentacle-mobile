@@ -2243,6 +2243,7 @@ function invalidateCurrentSocketGeneration(socketClosed = false) {
   resetConsentConnection();
   resetHostedDashboardPolicy();
   currentSocketGeneration += 1;
+  dropHeldFocusedTail();
   if (socketClosed && (assistantInventory || heldOriginIdentity)) holdAssistantOriginsForSocketClose();
   else if (assistantInventory || heldOriginIdentity) {
     const next = retireAssistantOrigins(state);
@@ -3280,28 +3281,62 @@ function runHeartbeat(generation: number, socket: WebSocket) {
 }
 
 // The front desk's tail on a new connection waits for that connection's inventory, so the one read carries
-// the labels of its own rows and no colour read is needed for them.
-let focusedTailAfterInventory: number | null = null;
-function refetchFocusedStreamTail(afterInventory = false) {
+// the labels of its own rows and no colour read is needed for them. Its answer also serves the chat's mount
+// fetch on that connection. A close rejects a tail still held.
+type HeldFocusedTail = { generation: number; streamId: string; promise: Promise<PentacleEvent[]>;
+  resolve: (events: PentacleEvent[]) => void; reject: (error: unknown) => void };
+let focusedTailAfterInventory: HeldFocusedTail | null = null;
+function refetchFocusedStreamTail(afterInventory = false): Promise<PentacleEvent[]> | undefined {
   const streamId = focusedStreamId;
-  if (!streamId || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (!streamId || !ws || ws.readyState !== WebSocket.OPEN) return undefined;
   if (!afterInventory && streamId === getAssistantStreamId() && sendInventoryGeneration !== currentSocketGeneration) {
-    focusedTailAfterInventory = currentSocketGeneration;
-    return;
+    if (focusedTailAfterInventory?.generation !== currentSocketGeneration || focusedTailAfterInventory.streamId !== streamId) {
+      dropHeldFocusedTail();
+      let resolve!: HeldFocusedTail['resolve'], reject!: HeldFocusedTail['reject'];
+      const promise = new Promise<PentacleEvent[]>((res, rej) => { resolve = res; reject = rej; });
+      promise.catch(() => undefined);
+      focusedTailAfterInventory = { generation: currentSocketGeneration, streamId, promise, resolve, reject };
+    }
+    return focusedTailAfterInventory.promise;
   }
   const generation = currentSocketGeneration;
-  void requestStreamEvents(streamId, FOCUSED_STREAM_REFETCH_LIMIT, { purpose: 'focused-refetch' }).catch(() => {
+  const work = requestStreamEvents(streamId, FOCUSED_STREAM_REFETCH_LIMIT, { purpose: 'focused-refetch' });
+  work.catch(() => {
     // Without the tail's labels the newest window is proven by a colour read after all.
     if (generation === currentSocketGeneration && assistantInventory?.stream_id === streamId && originProvenFrom === undefined)
       queueOriginReads(originWindows(streamId).slice(0, 1));
   });
+  return work;
 }
 
 // At the connection's inventory, or at its first snapshot even without one: the tail is never held longer.
 function refetchFocusedTailAfterInventory() {
-  if (focusedTailAfterInventory !== currentSocketGeneration) return;
+  const held = focusedTailAfterInventory;
+  if (!held || held.generation !== currentSocketGeneration) return;
   focusedTailAfterInventory = null;
-  refetchFocusedStreamTail(true);
+  const work = held.streamId === focusedStreamId ? refetchFocusedStreamTail(true) : undefined;
+  if (work) work.then(held.resolve, held.reject);
+  else held.reject(new Error('Pentacle focused stream changed'));
+}
+
+function dropHeldFocusedTail() {
+  focusedTailAfterInventory?.reject(new Error('Pentacle stream disconnected'));
+  focusedTailAfterInventory = null;
+}
+
+// The focused chat's newest read of this connection, held for the inventory or in flight, as large as a
+// mount fetch: that mount fetch shares it and takes its newest rows.
+function sharedFocusedTail(streamId: string, purpose: StreamEventsRequestPurpose, limit?: number) {
+  if (purpose !== 'mount-fetch' || streamId !== focusedStreamId || typeof limit !== 'number') return undefined;
+  const held = focusedTailAfterInventory;
+  if (held?.generation === currentSocketGeneration && held.streamId === streamId) return held.promise;
+  const tail = streamEventsInFlight.get(streamEventsInFlightKey(streamId, 'focused-refetch'));
+  return tail?.purpose === 'focused-refetch' && (tail.limit ?? 0) >= limit ? tail.promise : undefined;
+}
+
+function newestEvents(events: PentacleEvent[], limit: number) {
+  const keep = new Set(events.map(e => e.daemon_seq).sort((x, y) => y - x).slice(0, limit));
+  return events.filter(e => keep.has(e.daemon_seq));
 }
 
 function probeForegroundSocket(generation: number, socket: WebSocket) {
@@ -3323,7 +3358,7 @@ function runForegroundResync(needsProbe: boolean) {
   }
   const generation = currentSocketGeneration;
   const socket = ws;
-  refetchFocusedStreamTail();
+  void refetchFocusedStreamTail();
   if (needsProbe && awaitingPongSince === null) {
     probeForegroundSocket(generation, socket);
   }
@@ -5631,7 +5666,7 @@ function connect() {
     dispatchOfflineQueuedNotificationResolves(myGen);
     void restoreOutboxOnConnection().catch(() => undefined);
     reconcilePendingSendReceipts();
-    refetchFocusedStreamTail();
+    void refetchFocusedStreamTail();
     refreshHeartbeatTimer();
   };
 
@@ -6879,6 +6914,8 @@ export async function requestStreamEvents(
     });
     return inFlight.promise;
   }
+  const sharedTail = sharedFocusedTail(trimmed, purpose, limit);
+  if (sharedTail) return sharedTail.then(events => newestEvents(events, limit!));
   if (
     process.env.EXPO_PUBLIC_HARNESS === '1' &&
     harnessRuntime.hasAction('fail_next_history_fetch') &&
@@ -9688,7 +9725,7 @@ export function __resetPentacleStreamForTests() {
   pendingClosePersistence = Promise.resolve();
   streamEventsResumeBeforeByStream.clear();
   streamEventsOlderExhaustedByStream.clear();
-  focusedTailAfterInventory = null;
+  dropHeldFocusedTail();
   streamEventsInFlight.clear();
   streamSliceCache.clear();
   intentPrefetchQueue.clear();
