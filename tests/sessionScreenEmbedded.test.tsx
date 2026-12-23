@@ -80,6 +80,9 @@ jest.mock('../src/services/pentacleStream', () => ({
   subscribeVoiceTransport: (callback: () => void) => { mockTransportListeners.add(callback); return () => mockTransportListeners.delete(callback); },
   useThreadLaneInventoryCurrent: () => mockLaneCurrent,
   readThreadLedger: (...args: unknown[]) => mockRead(...args),
+  readLatestThreadTimeline: async (thread: string, requestId: string) => ({
+    page: await mockRead({type: 'thread_ledger.timeline', thread, full: true}, requestId), coveredConfirmed: new Set<string>(),
+  }),
   createThreadSendBinding: () => mockBind(),
   usePentacleStreamActions: jest.fn(),
   usePentacleStreamSelectorWhen: jest.fn(),

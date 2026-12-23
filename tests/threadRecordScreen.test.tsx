@@ -2616,8 +2616,8 @@ describe('ordinary desk thread reading and sending', () => {
     const preSend = asPage([reply(4, 'Earlier concurrent publication'), ...timeline.entries]);
     timeline = undefined;
     await tick(15_000);
-    expect(frames(history)).toHaveLength(2);
-    const preSendRead = frames(history)[1];
+    expect(historyFrames()).toHaveLength(2);
+    const preSendRead = historyFrames()[1];
     const saved = { ...receipt, ...(explicitTime && { saved_at: entry(5, '').happened_at }) };
     receipt = undefined;
     fireEvent.changeText(input(), 'Send after the captured page');
