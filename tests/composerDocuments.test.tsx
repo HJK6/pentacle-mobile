@@ -414,6 +414,32 @@ describe('documents from Files', () => {
     expect(alertSpy).not.toHaveBeenCalledWith('Pentacle', 'Files in one message must total 20 MiB or less.');
   });
 
+  test('five mixed files stage together; a sixth pick is refused before any picker opens', async () => {
+    imageCapture.pickImageFromFiles
+      .mockResolvedValueOnce(documentAsset('Fixture plan.pdf', 'application/pdf', 2048))
+      .mockResolvedValueOnce(documentAsset('parts list.csv', 'text/csv', 18))
+      .mockResolvedValueOnce(documentAsset('bracket.stl', 'model/stl', 512));
+    imageCapture.pickImagesFromLibrary.mockResolvedValueOnce([0, 1].map((i) => ({
+      uri: `file:///tmp/lib-${i}.heic`, fileName: `lib-${i}.heic`, mimeType: 'image/heic', width: 100, height: 200, bytes: 0,
+    })));
+    render(<SessionScreen />);
+    await openFiles();
+    await openFiles();
+    await openFiles();
+    await openLibrary();
+    // The library is offered exactly the two slots the documents left.
+    expect(imageCapture.pickImagesFromLibrary).toHaveBeenLastCalledWith(2);
+    for (const i of [0, 1, 2]) expect(screen.getByTestId(`composer-attachment-file-${i}`)).toBeTruthy();
+    for (const i of [3, 4]) expect(screen.getByTestId(`composer-attachment-thumb-${i}`)).toBeTruthy();
+    await openFiles();
+    await openLibrary();
+    expect(imageCapture.pickImageFromFiles).toHaveBeenCalledTimes(3);
+    expect(imageCapture.pickImagesFromLibrary).toHaveBeenCalledTimes(1);
+    expect(alertSpy).toHaveBeenCalledWith('Pentacle', 'You can attach up to 5 photos.');
+    expect(screen.queryByTestId('composer-attachment-file-5')).toBeNull();
+    expect(screen.queryByTestId('composer-attachment-thumb-5')).toBeNull();
+  });
+
   test('a document then photos: one byte over is refused before staging, and nothing is staged', async () => {
     imageCapture.pickImageFromFiles.mockResolvedValueOnce(documentAsset('plan.pdf', 'application/pdf', 20 * MiB - 1100 + 1));
     imageCapture.pickImagesFromLibrary.mockResolvedValueOnce([{
