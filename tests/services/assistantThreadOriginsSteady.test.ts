@@ -1,0 +1,194 @@
+// The front desk chat on a weak connection: a plain socket close keeps the proven thread colours,
+// a refresh never clears first and reads only the newest window, one read at a time.
+jest.mock('expo-notifications', () => ({}));
+jest.mock('../../src/config/pentacle', () => ({getDefaultPentacleWsUrl: () => 'ws://default.example/ws'}));
+jest.mock('expo-constants', () => require('../helpers/stubs/expoConstants.cjs'));
+
+type Frame = Record<string, any>;
+class Socket {
+  static CONNECTING = 0; static OPEN = 1; static CLOSED = 3;
+  readyState = Socket.CONNECTING;
+  sent: Frame[] = [];
+  onopen?: () => void;
+  onmessage?: (event: {data: string}) => void;
+  onclose?: (event: {code:number}) => void;
+  constructor(public url: string) { socket = this; }
+  send(raw: string) { this.sent.push(JSON.parse(raw)); }
+  message(data: Frame) { this.onmessage?.({data: JSON.stringify(data)}); }
+  close() { this.readyState = Socket.CLOSED; this.onclose?.({code:1006}); }
+}
+const credential = (n = 0) => 'pentacle-auth-v2:' + Buffer.from(JSON.stringify({
+  client_kind:'pentacle-mobile', credential_id:'123e4567-e89b-12d3-a456-42661417400' + n,
+  proof_key: Buffer.alloc(32, 7).toString('base64url'), version:2,
+})).toString('base64url');
+const primary = 'home:assistant', secondary = 'other:assistant';
+const session = {stream_id: primary, session_kind:'assistant_composite', host:'home', provider:'composite',
+  session_name:'assistant', session_generation:'fixture-generation', online:true, bootstrap_state:'ready'};
+const a = 'thr-' + 'a'.repeat(32), b = 'thr-' + 'b'.repeat(32);
+const user = (seq: number, thread = a) => ({
+  ...session, session_id:primary, kind:'USER', timestamp:'2026-12-23T05:41:00.000Z',
+  text:'Request ' + seq, daemon_seq:seq, message_id:'input-' + seq,
+  raw: {assistant_composite:true, ...(thread && {thread_origin:{direction:'for', thread_ids:[thread], thread_id:thread}})},
+});
+const answer = {...user(11), kind:'ASSIST_TEXT', message_id:'publication:answer', text:'Answer', publish_kind:'prose',
+  reply_to_message_id:'input-10', raw:{assistant_composite:true, publish_kind:'prose',
+    thread_origin:{direction:'from', thread_id:a, parent:{stream_id:primary, message_id:'input-10', daemon_seq:10, preview:'Private preview'}}}};
+const original = global.WebSocket;
+let socket: Socket;
+let stream: typeof import('../../src/services/pentacleStream');
+let core: typeof import('pentacle-chat-core');
+let unsubscribe: () => void;
+const reads = () => socket.sent.filter(f => f.type === 'request_stream_events');
+const latest = () => reads().at(-1)!;
+function welcome(sessions: Frame[] | null = [session]) {
+  socket.readyState = Socket.OPEN;
+  socket.onopen?.();
+  socket.message({type:'welcome', auth:{operator:{protocol_version:2, scheme:'hmac-sha256-v2',
+    nonce:'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8', expires_at:Date.now() / 1000 + 10}}});
+  if (sessions) socket.message({type:'snapshot', sessions, events:[]});
+}
+function reply(request: Frame, events: Frame[], extra: Frame = {}) {
+  socket.message({type:'request_stream_events.ok', stream_id:request.stream_id, request_id:request.request_id,
+    session_generation:session.session_generation, events, ...extra});
+}
+const loaded = () => core.selectSessionDetail(stream.getPentacleStreamState(), primary,
+  {visibleCount:'all', emitRenderTelemetry:false})?.transcriptItems ?? [];
+const labels = () => loaded().map(row => row.threadOrigin);
+const forThread = (id: string) => ({direction:'for', threadIds:[id]});
+const changed = () => socket.message({type:'assistant.thread_origins.changed', stream_id:primary});
+async function fetchPage(events: Frame[], purpose: 'mount-fetch' | 'older-page' | 'focused-refetch' = 'mount-fetch') {
+  const work = stream.requestStreamEvents(primary, 100, {purpose});
+  reply(latest(), events);
+  return work;
+}
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  jest.resetModules();
+  global.WebSocket = Socket as unknown as typeof WebSocket;
+  stream = require('../../src/services/pentacleStream');
+  core = require('pentacle-chat-core');
+  stream.setPentacleAuthToken(credential());
+  unsubscribe = stream.subscribePentacleStream(jest.fn());
+  jest.advanceTimersByTime(0);
+  welcome();
+});
+afterEach(() => {
+  unsubscribe();
+  stream.__resetPentacleStreamForTests();
+  global.WebSocket = original;
+  jest.useRealTimers();
+});
+
+
+test('a plain socket close keeps the colours; the same identity keeps them with no sweep, another retires them', async () => {
+  await fetchPage([user(9), user(10)]);
+  socket.close();
+  expect(labels()).toEqual([forThread(a), forThread(a)]);
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(reads()).toHaveLength(0);
+  expect(labels()).toEqual([forThread(a), forThread(a)]);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  expect(labels()).toEqual([forThread(a), forThread(a)]);
+  welcome([{...session, session_generation:'successor'}]);
+  expect(labels()).toEqual([undefined, undefined]);
+});
+
+test('a second close before the next inventory still keeps the colours for the same identity', async () => {
+  await fetchPage([user(10)]);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome(null);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  expect(labels()).toEqual([forThread(a)]);
+  welcome();
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(reads()).toHaveLength(0);
+  expect(labels()).toEqual([forThread(a)]);
+});
+
+test.each([
+  ['a closed assistant', [{...session, status:'closed'}]],
+  ['a changed permission', [{...session, capabilities:{protected_home_v1:true}}]],
+  ['no assistant', []],
+])('after a close, an inventory with %s retires the held colours', async (_name, sessions) => {
+  await fetchPage([user(10)]);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome(sessions);
+  expect(labels()).toEqual([undefined]);
+});
+
+test('a credential change while disconnected retires the held colours', async () => {
+  await fetchPage([user(10)]);
+  socket.close();
+  expect(labels()).toEqual([forThread(a)]);
+  stream.setPentacleAuthToken(credential(1));
+  expect(labels()).toEqual([undefined]);
+});
+
+test.each([
+  ['a publication', 11, () => socket.message({type:'chat.event', event:answer})],
+  ['a changed notice', 10, () => changed()],
+])('%s clears nothing and reads only the newest window', async (_name, newest, trigger) => {
+  await fetchPage([user(9), user(10)]);
+  await fetchPage([user(1)], 'older-page');
+  const before = reads().length;
+  trigger();
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(labels().slice(0, 3)).toEqual([forThread(a), forThread(a), forThread(a)]);
+  expect(reads()).toHaveLength(before + 1);
+  const read = latest();
+  expect(read).toMatchObject({include_thread_origins:true, before_daemon_seq:newest + 1, limit:newest});
+  reply(read, newest === 11 ? [user(1), user(9, b), user(10, b), answer] : [user(1), user(9, b), user(10, b)]);
+  await Promise.resolve();
+  expect(labels().slice(0, 3)).toEqual([forThread(a), forThread(b), forThread(b)]);
+});
+
+test('the newest window ends at the newest row and leaves older rows as they were', async () => {
+  await fetchPage([user(700), user(900)]);
+  await fetchPage([user(10)], 'older-page');
+  changed();
+  const read = latest();
+  expect(read).toMatchObject({before_daemon_seq:901, limit:201});
+  reply(read, [user(900, b)]);
+  await Promise.resolve();
+  expect(labels()).toEqual([forThread(a), undefined, forThread(b)]);
+});
+
+test('a burst of three triggers gives two reads at most, one at a time', async () => {
+  await fetchPage([user(10)]);
+  const before = reads().length;
+  changed(); changed(); changed();
+  expect(reads()).toHaveLength(before + 1);
+  reply(latest(), [user(10, b)]);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(reads()).toHaveLength(before + 2);
+  reply(latest(), [user(10)]);
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(reads()).toHaveLength(before + 2);
+  expect(labels()).toEqual([forThread(a)]);
+});
+
+test.each([{complete:false}, {rehydrate_failed:true}])('an incomplete answer (%j) ends the read, keeps the colours, no loop', async extra => {
+  await fetchPage([user(10)]);
+  const before = reads().length;
+  changed();
+  reply(latest(), [user(10, b)], extra);
+  await jest.advanceTimersByTimeAsync(5000);
+  expect(reads()).toHaveLength(before + 1);
+  expect(labels()).toEqual([forThread(a)]);
+});
+
+test('an error answer to a refresh retires every colour, older rows too', async () => {
+  await fetchPage([user(900)]);
+  await fetchPage([user(10)], 'older-page');
+  changed();
+  reply(latest(), [], {type:'request_stream_events.error', error_code:'thread_ledger_unauthorized'});
+  await Promise.resolve();
+  expect(labels()).toEqual([undefined, undefined]);
+});

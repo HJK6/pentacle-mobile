@@ -123,16 +123,15 @@ test('classification and correction replace old loaded rows only, preserving his
   socket.message({type:'assistant.thread_origins.changed', stream_id:secondary});
   expect(reads()).toHaveLength(2);
   changed();
-  expect(labels()).toEqual([undefined, undefined]);
-  for (const seq of [10, 900]) {
-    const read = latest();
-    expect(read).toMatchObject({stream_id:primary, include_thread_origins:true, before_daemon_seq:seq+1});
-    expect(read.limit).toBeLessThanOrEqual(500);
-    reply(read, [{...user(seq, b), text:'Do not replace history'}]);
-    await Promise.resolve();
-  }
+  expect(labels()).toEqual([forThread(a), forThread(a)]);
+  const read = latest();
+  expect(read).toMatchObject({stream_id:primary, include_thread_origins:true, before_daemon_seq:901});
+  expect(read.limit).toBeLessThanOrEqual(500);
+  reply(read, [{...user(900, b), text:'Do not replace history'}]);
+  await Promise.resolve();
+  expect(reads()).toHaveLength(3);
   expect(loaded().map(row => row.text)).toEqual(['Request 10', 'Request 900']);
-  expect(labels()).toEqual([forThread(b), forThread(b)]);
+  expect(labels()).toEqual([forThread(a), forThread(b)]);
   await fetchPage([], 'older-page');
   expect(latest().before_daemon_seq).toBe(10);
 });
@@ -142,7 +141,7 @@ test('a published chat event triggers a fresh authorized read, never a raw live 
   socket.message({type:'chat.event', event:answer});
   await jest.advanceTimersByTimeAsync(1000);
   expect(reads()).toHaveLength(2);
-  expect(labels()).toEqual([undefined, undefined]);
+  expect(labels()).toEqual([forThread(a), undefined]);
   const request = latest();
   reply(request, [answer], {type:'request_stream_events.chunk'});
   reply(request, [user(10)]);
@@ -159,7 +158,7 @@ test('a correction fences an in-flight history result and a later revocation fen
   reply(late, [user(10)]);
   await old;
   expect(fresh.request_id).not.toBe(late.request_id);
-  expect(labels()).toEqual([undefined]);
+  expect(labels()).toEqual([forThread(a)]);
   stream.invalidateAssistantThreadOrigins();
   reply(fresh, [user(10, b)]);
   await Promise.resolve();
@@ -182,7 +181,7 @@ test.each(['denial', 'permission', 'session', 'disconnect', 'credential'])(
     else socket.close();
     reply(pending, [user(10, b)]);
     await work;
-    expect(labels().filter(Boolean)).toEqual([]);
+    expect(labels().filter(Boolean)).toEqual(mode === 'disconnect' ? [forThread(a)] : []);
     expect(JSON.stringify(stream.getPentacleStreamState())).not.toContain('thread_origin');
   });
 
@@ -214,7 +213,7 @@ test('an advisory correction accepts only an exact complete page and cannot mirr
   reply(first, [user(9, b)], {type:'request_stream_events.chunk', complete:false});
   reply(first, [user(10, b)], {complete:false});
   await Promise.resolve();
-  expect(labels()).toEqual([undefined]);
+  expect(labels()).toEqual([forThread(a)]);
   changed();
   reply(latest(), [{...user(10, b), message_id:'different'}]);
   await Promise.resolve();
@@ -232,11 +231,14 @@ test('an advisory correction accepts only an exact complete page and cannot mirr
 test('reconnect requires fresh operator inventory before revalidating cached history', async () => {
   await fetchPage([user(10)]);
   socket.close();
-  expect(labels().filter(Boolean)).toEqual([]);
+  expect(labels()).toEqual([forThread(a)]);
   await jest.advanceTimersByTimeAsync(5000);
   expect(reads()).toHaveLength(0);
   welcome();
   await Promise.resolve();
+  expect(reads()).toHaveLength(0);
+  expect(labels()).toEqual([forThread(a)]);
+  changed();
   expect(latest()).toMatchObject({stream_id:primary, include_thread_origins:true});
   reply(latest(), [user(10, b)]);
   await Promise.resolve();
@@ -279,9 +281,10 @@ test('changing inventory permissions ends the old read even if the stream id sta
 test('an access refusal later in a correction sweep retires all earlier page proof', async () => {
   await fetchPage([user(900), user(10)]);
   changed();
-  reply(latest(), [user(10, b)]);
+  reply(latest(), [user(900, b)]);
   await Promise.resolve();
-  expect(labels()).toEqual([forThread(b), undefined]);
+  expect(labels()).toEqual([forThread(a), forThread(b)]);
+  changed();
   reply(latest(), [], {type:'request_stream_events.error', error_code:'thread_ledger_unauthorized'});
   await Promise.resolve();
   expect(labels()).toEqual([undefined, undefined]);
