@@ -3,6 +3,9 @@ import React from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
 import RouteSessionScreen, { SessionScreen } from '../app/pentacle/session/[streamId]';
 import { StyleSheet, Text } from 'react-native';
+import ThreadsScreen from '../app/(tabs)/threads';
+import { getActiveTheme, setActiveTheme } from '../constants/themes';
+import laneHues from '../src/services/lane_hues.json';
 const expoRouter = require('expo-router');
 import usePentacleToken from '../src/hooks/usePentacleToken';
 import { usePentacleStreamActions, usePentacleStreamSelectorWhen } from '../src/services/pentacleStream';
@@ -15,6 +18,22 @@ const STREAM_ID = 'hostc:claude:one';
 let mockParams: Record<string, unknown> = { streamId: encodeURIComponent(STREAM_ID) };
 let mockState: PentacleStreamState;
 let mockEarlierRow: PentacleTranscriptItem | undefined;
+const mockRead = jest.fn();
+let mockTransport = { ready: true, socketGeneration: 1, scopeGeneration: 1, credentialId: 'fixture', serverIdentity: 'ws://fixture', authNeeded: false };
+let mockLaneCurrent = true;
+let mockFocused = true;
+const mockTransportListeners = new Set<() => void>();
+let mockSavedDraft = '';
+let mockSavedRevision = 'fixture';
+const mockWire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
+const threadId = mockWire.show.thread_id;
+const mockBind = jest.fn(async () => ({
+  isCurrent: () => true, subscribe: () => () => {},
+  snapshot: () => ({ threadDrafts: {[threadId]: mockSavedDraft}, threadDraftRevisions: {[threadId]: mockSavedRevision}, threadIntents: [] }),
+  setDraft: async (text: string, revision: string) => { mockSavedDraft = text; mockSavedRevision = revision; },
+  coordinator: {},
+}));
+jest.mock('../src/components/threads/ThreadOpeningComposer', () => ({ ThreadOpeningComposer: () => null }));
 
 const mockActions = {
   sendMessage: jest.fn(),
@@ -53,10 +72,15 @@ jest.mock('expo-router', () => {
   };
 });
 jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
-jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }) }));
 jest.mock('../src/hooks/usePentacleToken', () => jest.fn());
 jest.mock('../src/services/pentacleStream', () => ({
+  voiceTransportSnapshot: () => mockTransport,
+  subscribeVoiceTransport: (callback: () => void) => { mockTransportListeners.add(callback); return () => mockTransportListeners.delete(callback); },
+  useThreadLaneInventoryCurrent: () => mockLaneCurrent,
+  readThreadLedger: (...args: unknown[]) => mockRead(...args),
+  createThreadSendBinding: () => mockBind(),
   usePentacleStreamActions: jest.fn(),
   usePentacleStreamSelectorWhen: jest.fn(),
   selectOptimisticQuestionAnswerIdentities: jest.fn(() => []),
@@ -122,6 +146,12 @@ beforeEach(() => {
   jest.useFakeTimers({ now: new Date('2026-05-16T12:00:00.000Z') });
   mockParams = { streamId: encodeURIComponent(STREAM_ID) };
   mockEarlierRow = undefined;
+  mockTransport = { ready: true, socketGeneration: 1, scopeGeneration: 1, credentialId: 'fixture', serverIdentity: 'ws://fixture', authNeeded: false };
+  mockLaneCurrent = true;
+  mockFocused = true;
+  mockSavedDraft = '';
+  mockSavedRevision = 'fixture';
+  mockRead.mockReset();
   mockState = {
     connected: true,
     connecting: false,
@@ -276,4 +306,243 @@ test('Assistant home keeps the direct composer when Threads is enabled', () => {
   fireEvent.press(screen.getByTestId('composer-send-button'));
   expect(mockActions.sendTurn).toHaveBeenCalledTimes(1);
   expect(mockActions.sendTurn).toHaveBeenCalledWith(STREAM_ID, 'Assistant, what is next?');
+});
+
+const laneA = 'lane-a';
+const laneB = 'lane-b';
+const inventory = { lanes: [{ lane_id: laneA, title: 'Projects' }, { lane_id: laneB, title: 'Projects' }] };
+const filed = (sequence: unknown, home_lane: string | null = laneA, color_key = 'cyan') => ({ sequence, home_lane, color_key });
+const blend = (base: string, hue: string) => '#' + [1, 3, 5].map(index =>
+  Math.round(Number.parseInt(base.slice(index, index + 2), 16) * 0.92 + Number.parseInt(hue.slice(index, index + 2), 16) * 0.08).toString(16).padStart(2, '0')).join('');
+const luminance = (hex: string) => [1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16) / 255)
+  .map(value => value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4))
+  .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+const contrast = (a: string, b: string) => (Math.max(luminance(a), luminance(b)) + 0.05) / (Math.min(luminance(a), luminance(b)) + 0.05);
+const deferredRead = () => {
+  let resolve!: (value: unknown) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+};
+const poll = async () => { await act(async () => { jest.advanceTimersByTime(15_000); }); };
+
+function laneJourney(route: 'registered' | 'ledger', linked = false) {
+  const lead = { stream_id: STREAM_ID, generation: 'g1' };
+  mockState.sessions = [{ ...session(), session_generation: lead.generation, bootstrap_state: 'ready' }];
+  mockState.workLanes = inventory as unknown as PentacleStreamState['workLanes'];
+  mockState.events = Array.from({ length: 8 }, (_, index) => ({
+    daemon_seq: 100 + index, stream_id: STREAM_ID, host: 'hostc', provider: 'claude', session_id: STREAM_ID, session_name: 'one',
+    timestamp: `2026-05-16T11:59:0${index}Z`, kind: index % 2 ? 'ASSIST' : 'USER', text: `Synthetic message ${index}`,
+  }));
+  const row = mockWire.list.threads[0];
+  const show = { ...mockWire.show, ...(route === 'registered' ? { chat: lead, lead, lead_qualifies: true } : {}) };
+  const reply = {
+    list: { ...mockWire.list, view: 'open_attention', threads: linked ? [] : [{ ...row, filing: filed(1) }] },
+    show: { ...show, filing: filed(1) },
+  };
+  let nextList: Promise<unknown> | undefined;
+  let nextShow: Promise<unknown> | undefined;
+  mockRead.mockImplementation((request: {type: string}) => {
+    if (request.type === 'thread_ledger.thread.list') {
+      const pending = nextList; nextList = undefined; return pending ?? Promise.resolve(reply.list);
+    }
+    if (request.type === 'thread_ledger.thread.show') {
+      const pending = nextShow; nextShow = undefined; return pending ?? Promise.resolve(reply.show);
+    }
+    if (request.type === 'thread_ledger.timeline') return Promise.resolve(mockWire.timeline);
+    throw new Error('Unexpected synthetic request');
+  });
+  const view = render(<ThreadsScreen initialThreadId={linked ? threadId : undefined} />);
+  const shell = () => screen.getByTestId(route === 'registered' ? 'session-shell' : 'thread-transcript-shell');
+  const canvas = () => StyleSheet.flatten(shell().props.style).backgroundColor;
+  const wait = async () => { await act(async () => { await Promise.resolve(); }); };
+  const open = async () => {
+    await wait();
+    if (!linked) {
+      const rowView = screen.getByLabelText('Open Existing');
+      expect(StyleSheet.flatten(rowView.props.style).backgroundColor).toBeUndefined();
+      fireEvent.press(rowView);
+    }
+    await wait();
+    await act(async () => { jest.advanceTimersByTime(300); });
+    expect(shell()).toBeTruthy();
+  };
+  return { reply, view, shell, canvas, open, row, show, holdList: () => { const d = deferredRead(); nextList = d.promise; return d; },
+    holdShow: () => { const d = deferredRead(); nextShow = d.promise; return d; } };
+}
+
+test.each(['registered', 'ledger'] as const)('all pinned lane hues paint the real %s thread, including a link omitted from attention', async route => {
+  const priorTheme = getActiveTheme().name;
+  setActiveTheme('dark');
+  const journey = laneJourney(route, true);
+  try {
+    await journey.open();
+    const firstShell = journey.shell();
+    for (const theme of ['dark', 'light', 'cosmic']) {
+      act(() => { setActiveTheme(theme); });
+      const p = getActiveTheme().palette;
+      for (const { key, hex } of laneHues.palette) {
+        journey.reply.show = { ...journey.show, filing: filed(1, laneA, key) };
+        await poll();
+        expect(journey.canvas()).toBe(blend(p.ink, hex));
+        expect(journey.shell()).toBe(firstShell);
+        expect(contrast(p.text, journey.canvas())).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(p.muted, journey.canvas())).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(p.dim, journey.canvas())).toBeGreaterThanOrEqual(4.5);
+        const glyph = screen.getByTestId('thread-mark-path');
+        let mark = glyph.parent;
+        while (mark && StyleSheet.flatten(mark.props.style)?.width !== 36) mark = mark.parent;
+        expect(mark).not.toBeNull();
+        const markColor = StyleSheet.flatten(mark!.props.style).backgroundColor;
+        expect(contrast(p.onAccent, markColor)).toBeGreaterThanOrEqual(3);
+        expect(contrast(journey.canvas(), markColor)).toBeGreaterThanOrEqual(3);
+      }
+    }
+  } finally { journey.view.unmount(); setActiveTheme(priorTheme); }
+});
+
+test.each(['registered', 'ledger'] as const)('a newer list move or clear neutralizes %s immediately until a current show; draft and anchor survive', async route => {
+  const priorTheme = getActiveTheme().name;
+  setActiveTheme('dark');
+  const journey = laneJourney(route);
+  const base = getActiveTheme().palette.ink;
+  const cyan = blend(base, '#55cfe7');
+  const chartreuse = blend(base, '#a4e444');
+  try {
+    await journey.open();
+    expect(journey.canvas()).toBe(cyan);
+    const shell = journey.shell();
+    const input = () => screen.getByTestId('composer-input');
+    await act(async () => { fireEvent.changeText(input(), 'Keep this draft'); });
+    expect(input().props.value).toBe('Keep this draft');
+    fireEvent.scroll(screen.getByTestId('transcript-list'), { nativeEvent: {
+      contentOffset: { x: 0, y: 360 }, layoutMeasurement: { height: 400, width: 360 }, contentSize: { height: 1600, width: 360 },
+    } });
+    const oldShow = journey.holdShow();
+    const moved = filed(2, laneB, 'chartreuse');
+    journey.reply.list.threads = [{ ...journey.row, filing: moved }];
+    await poll();
+    expect(journey.canvas()).toBe(base);
+    await act(async () => oldShow.resolve(journey.reply.show));
+    expect(journey.canvas()).toBe(base);
+    journey.reply.show = { ...journey.show, filing: moved };
+    await poll();
+    expect(journey.canvas()).toBe(chartreuse);
+    // The show at 3 arrives before an older overview, and therefore wins.
+    const olderList = journey.holdList();
+    journey.reply.show = { ...journey.show, filing: filed(3) };
+    await poll();
+    expect(journey.canvas()).toBe(cyan);
+    await act(async () => olderList.resolve(journey.reply.list));
+    expect(journey.canvas()).toBe(cyan);
+    const late = journey.holdShow();
+    const cleared = filed(4, null, 'gray');
+    journey.reply.list.threads = [{ ...journey.row, filing: cleared }];
+    await poll();
+    expect(journey.canvas()).toBe(base);
+    await act(async () => late.resolve(journey.reply.show));
+    expect(journey.canvas()).toBe(base);
+    journey.reply.show = { ...journey.show, filing: cleared };
+    await poll();
+    expect(journey.canvas()).toBe(base);
+    expect(journey.shell()).toBe(shell);
+    expect(input().props.value).toBe('Keep this draft');
+    expect(screen.getByTestId('transcript-list').props.maintainVisibleContentPosition).toBeTruthy();
+    expect(screen.getByText('NO LANE')).toBeTruthy();
+  } finally { journey.view.unmount(); setActiveTheme(priorTheme); }
+});
+
+test.each(['registered', 'ledger'] as const)('malformed, ambiguous, offline and revoked lane reads stay neutral on %s', async route => {
+  const priorTheme = getActiveTheme().name;
+  setActiveTheme('dark');
+  const journey = laneJourney(route);
+  const base = getActiveTheme().palette.ink;
+  const cyan = blend(base, '#55cfe7');
+  try {
+    await journey.open();
+    expect(journey.canvas()).toBe(cyan);
+    journey.reply.list.threads = [{ ...journey.row, filing: filed(2, laneB, 'cyan') }];
+    journey.reply.show = { ...journey.show, filing: filed(2) };
+    await poll();
+    expect(journey.canvas()).toBe(base);
+    journey.reply.show = { ...journey.show, filing: filed(2, laneB) };
+    await poll();
+    expect(journey.canvas()).toBe(cyan);
+    for (const sequence of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, undefined, true, '2', 0]) {
+      journey.reply.show = { ...journey.show, filing: filed(sequence, laneB) };
+      await poll();
+      expect(journey.canvas()).toBe(base);
+    }
+    for (const key of ['gray', '#ff00ff', 'Cyan', 'unknown']) {
+      journey.reply.show = { ...journey.show, filing: filed(2, laneB, key) };
+      await poll();
+      expect(journey.canvas()).toBe(base);
+    }
+    journey.reply.show = { ...journey.show, filing: filed(2, laneB) };
+    await poll();
+    expect(journey.canvas()).toBe(cyan);
+    mockState.workLanes = { lanes: [] } as unknown as PentacleStreamState['workLanes'];
+    journey.view.rerender(<ThreadsScreen />);
+    expect(journey.canvas()).toBe(base);
+    mockState.workLanes = inventory as unknown as PentacleStreamState['workLanes'];
+    journey.view.rerender(<ThreadsScreen />);
+    expect(journey.canvas()).toBe(cyan);
+    mockLaneCurrent = false;
+    journey.view.rerender(<ThreadsScreen />);
+    expect(journey.canvas()).toBe(base);
+    mockLaneCurrent = true;
+    journey.view.rerender(<ThreadsScreen />);
+    expect(journey.canvas()).toBe(cyan);
+    // Failed contextual authority must remove tint even when transient history is retained.
+    const failure = journey.holdShow();
+    await poll();
+    await act(async () => failure.reject(new Error('Pentacle command timed out')));
+    expect(journey.canvas()).toBe(base);
+    expect(screen.getByTestId('transcript-list')).toBeTruthy();
+    await poll();
+    expect(journey.canvas()).toBe(cyan);
+    // Focus replacement must reject a late read even on the same socket.
+    const beforeFocus = journey.holdShow();
+    await poll();
+    mockFocused = false;
+    journey.view.rerender(<ThreadsScreen />);
+    const stale = filed(1, laneA, 'chartreuse');
+    journey.reply.show = { ...journey.show, filing: stale };
+    journey.reply.list.threads = [{ ...journey.row, filing: stale }];
+    mockFocused = true;
+    await act(async () => journey.view.rerender(<ThreadsScreen />));
+    expect(journey.canvas()).toBe(base);
+    await act(async () => beforeFocus.resolve({ ...journey.show, filing: filed(2, laneB) }));
+    expect(journey.canvas()).toBe(base);
+    journey.reply.show = { ...journey.show, filing: filed(2, laneB) };
+    await poll();
+    expect(journey.canvas()).toBe(cyan);
+    const pending = journey.holdShow();
+    await poll();
+    await act(async () => { mockTransport = { ...mockTransport, ready: false }; mockTransportListeners.forEach(fn => fn()); });
+    const visibleCanvas = () => StyleSheet.flatten((screen.queryByTestId('session-shell') ?? screen.queryByTestId('thread-transcript-shell') ?? screen.getByTestId('tab-screen')).props.style).backgroundColor;
+    expect(visibleCanvas()).toBe(base);
+    await act(async () => pending.resolve(journey.reply.show));
+    expect(visibleCanvas()).toBe(base);
+    await act(async () => { mockTransport = { ...mockTransport, ready: true, socketGeneration: 2 }; mockTransportListeners.forEach(fn => fn()); });
+    expect(journey.canvas()).toBe(cyan);
+    const afterReconnect = journey.holdShow();
+    journey.reply.list.threads = [{ ...journey.row, filing: filed(3, null, 'gray') }];
+    await poll();
+    expect(journey.canvas()).toBe(base);
+    await act(async () => afterReconnect.resolve(journey.reply.show));
+    expect(journey.canvas()).toBe(base);
+    await act(async () => { mockTransport = { ...mockTransport, credentialId: 'next-fixture', scopeGeneration: 2 }; mockTransportListeners.forEach(fn => fn()); });
+    expect(screen.queryByTestId('session-shell')).toBeNull();
+    expect(screen.queryByTestId('thread-transcript-shell')).toBeNull();
+  } finally { journey.view.unmount(); setActiveTheme(priorTheme); }
+});
+
+test('standalone and protected Home session shells always use the existing theme ink', () => {
+  const ink = getActiveTheme().palette.ink;
+  const view = render(<SessionScreen streamId={STREAM_ID} threadCanvasColor="#233444" />);
+  expect(StyleSheet.flatten(screen.getByTestId('session-shell').props.style).backgroundColor).toBe(ink);
+  mockState.sessions = [{ ...session(), stream_id: ASSISTANT_STREAM_ID, session_kind: 'assistant_composite', capabilities: { protected_home_v1: true } }];
+  view.rerender(<SessionScreen streamId={ASSISTANT_STREAM_ID} header={<Text>Assistant</Text>} threadCanvasColor="#233444" />);
+  expect(StyleSheet.flatten(screen.getByTestId('session-shell').props.style).backgroundColor).toBe(ink);
 });

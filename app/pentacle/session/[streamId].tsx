@@ -1080,6 +1080,8 @@ export type SessionScreenProps = {
   // screen is embedded outside the session route, e.g. the assistant home tab
   // (docs/assistant_home_contracts.md). Embedded screens never redirect away on a missing session.
   header?: React.ReactNode;
+  // Only a verified thread instance supplies its conversation canvas.
+  threadCanvasColor?: string;
   // The supplied header already carries the questions button (the assistant home header
   // toggles the embedded card), so the in-chat question FAB is not drawn beside it.
   questionsInHeader?: boolean;
@@ -1094,8 +1096,9 @@ export default function PentacleSessionScreen() {
 }
 
 export function SessionScreen(props: SessionScreenProps) {
-  const { streamId, header, questionsInHeader = false, bottomItem, onHomeAnchorMissing } = props;
+  const { streamId, header, questionsInHeader = false, bottomItem, onHomeAnchorMissing, threadCanvasColor } = props;
   const embedded = header !== undefined;
+  const threadCanvas = embedded && streamId !== ASSISTANT_STREAM_ID ? threadCanvasColor : undefined;
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const windowDimensions = useWindowDimensions();
@@ -3479,12 +3482,13 @@ export function SessionScreen(props: SessionScreenProps) {
     }
   };
   return (
-    <View style={styles.container} testID="session-shell" onLayout={recordChatOpenShellLayout}>
+    <View style={threadCanvas ? [styles.container, { backgroundColor: threadCanvas }] : styles.container} testID="session-shell" onLayout={recordChatOpenShellLayout}>
       {embedded ? null : <Stack.Screen
         options={{
           headerShown: false,
         }}
       />}
+      {threadCanvas && <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -Math.max(insets.top, TOP_INSET), backgroundColor: threadCanvas }]} />}
       <Starfield />
       {embedded ? header : <View
         style={[

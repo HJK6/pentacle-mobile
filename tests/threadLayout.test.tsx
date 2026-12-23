@@ -83,7 +83,8 @@ test.each(['page', 'invalid'])('refresh replaces the paging cursor and ignores t
     const last = entries[1];
     const next_key = [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream];
     const updated = { ...original, entries, next_key };
-    mockRead.mockResolvedValueOnce(mockData.show)
+    mockRead.mockResolvedValueOnce(mockData.list)
+      .mockResolvedValueOnce(mockData.show)
       .mockReturnValueOnce(new Promise(resolve => { refresh = resolve; }))
       .mockReturnValueOnce(new Promise(resolve => { stale = resolve; }))
       .mockReturnValueOnce(new Promise(resolve => { latest = resolve; }));
@@ -91,13 +92,13 @@ test.each(['page', 'invalid'])('refresh replaces the paging cursor and ignores t
     fireEvent.press(await screen.findByLabelText('Open Existing'));
     await screen.findByText('Load earlier messages');
     await act(async () => { jest.advanceTimersByTime(15000); });
-    expect(mockRead).toHaveBeenCalledTimes(5);
+    expect(mockRead).toHaveBeenCalledTimes(6);
     fireEvent.press(screen.getByText('Load earlier messages'));
-    expect(mockRead.mock.calls[5][0].after_key).toEqual(original.next_key);
+    expect(mockRead.mock.calls[6][0].after_key).toEqual(original.next_key);
     await act(async () => refresh(updated));
     expect(screen.queryByText('Loading earlier messages')).toBeNull();
     fireEvent.press(screen.getByText('Load earlier messages'));
-    expect(mockRead.mock.calls[6][0].after_key).toEqual(next_key);
+    expect(mockRead.mock.calls[7][0].after_key).toEqual(next_key);
     await act(async () => stale(outcome === 'page' ? { ...original, next_key: null } : null));
     expect(screen.getByRole('button', { name: 'Loading earlier messages' })).toBeDisabled();
     await act(async () => latest({ ...original, entries: [], next_key: null }));

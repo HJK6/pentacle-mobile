@@ -7,6 +7,7 @@ const mockData = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.js
 const mockSocket = { ready: true, socketGeneration: 1, scopeGeneration: 1 };
 const mockRead = jest.fn();
 const mockFetchBlob = jest.fn();
+let mockLaneInventory: { lanes: { lane_id: string; title: string }[] } | null = null;
 let mockUuid = 0;
 const mockBind = jest.fn(async (): Promise<unknown> => ({ isCurrent: () => false }));
 const mockBindOpening = jest.fn(async (): Promise<unknown> => ({}));
@@ -17,9 +18,10 @@ jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => String(++mockUuid) } }));
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {},
-  usePentacleStreamSelectorWhen: () => null, useThreadLaneInventoryCurrent: () => false,
+  usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: any) => unknown) => select({ sessions: [], workLanes: mockLaneInventory }), useThreadLaneInventoryCurrent: () => mockLaneInventory !== null,
   readThreadLedger: (...args: unknown[]) => mockRead(...args),
-  readLatestThreadTimeline: async (id: string, requestId: string) => ({ page: await mockRead({ type: 'thread_ledger.timeline', thread: id, full: true }, requestId), coveredConfirmed: new Set<string>() }), createThreadSendBinding: () => mockBind(),
+  readLatestThreadTimeline: async (id: string, requestId: string) => ({ page: await mockRead({ type: 'thread_ledger.timeline', thread: id, full: true }, requestId), coveredConfirmed: new Set<string>() }),
+  createThreadSendBinding: () => mockBind(),
   fetchBlobBase64: (...args: unknown[]) => mockFetchBlob(...args),
   bindThreadOpening: () => mockBindOpening(),
 }));
@@ -31,6 +33,7 @@ jest.mock('expo-secure-store', () => ({
 }));
 import { ComposerBar, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import { SCREEN_PAD } from '../constants/Colors';
+import { getActiveTheme, setActiveTheme } from '../constants/themes';
 
 async function open(reply?: string, input?: object, replyFields?: object) {
   const entries = mockData.timeline.entries.slice(0, 2);
@@ -272,7 +275,6 @@ test('a failed transport claim retires a durably consumed detail draft', async (
   } finally { dismiss.mockRestore(); }
 });
 
-
 test('thread Design preview uses the normal chat row and opens the exact published screen', async () => {
   const target = { project_id: 'example', design_id: 'orders', view_id: 'phone' };
   const dashboard_link = { dashboard: 'design', target, title: 'Phone screen', subtitle: 'Orders', revision_id: 'a'.repeat(64) };
@@ -323,4 +325,31 @@ test('a finished thread opened from its original link retains the exact Design t
   expect(require('expo-router').router.push).toHaveBeenLastCalledWith({ pathname: '/pentacle/dashboard/[dashboardId]', params: {
     dashboardId: 'design', projectId: 'example', designId: 'orders', viewId: 'phone',
   }});
+});
+
+// This is a real mounted tab and shared transcript, with only the wire isolated.
+test('authorized cyan filing replaces the fixed machine mark and colors the transcript canvas', async () => {
+  const priorTheme = getActiveTheme().name;
+  setActiveTheme('dark');
+  mockLaneInventory = { lanes: [{ lane_id: 'lane-fixture', title: 'Projects' }] };
+  const filing = { home_lane: 'lane-fixture', color_key: 'cyan', sequence: 1 };
+  mockRead.mockReset().mockResolvedValueOnce({ ...mockData.list, threads: [{ ...mockData.list.threads[0], filing }] })
+    .mockResolvedValueOnce({ ...mockData.show, filing }).mockResolvedValueOnce(mockData.timeline);
+  try {
+    render(<ThreadsScreen />);
+    const row = await screen.findByLabelText('Open Existing');
+    const mark = row.findAll(node => StyleSheet.flatten(node.props.style)?.backgroundColor !== undefined)[0];
+    expect(StyleSheet.flatten(mark.props.style).backgroundColor).toBe('#55cfe7');
+    fireEvent.press(row);
+    const list = await screen.findByTestId('transcript-list');
+    const colors = [];
+    for (let node: typeof list | null = list; node; node = node.parent) {
+      const color = StyleSheet.flatten(node.props.style)?.backgroundColor;
+      if (color) colors.push(color);
+    }
+    expect(colors).toContain('#172327');
+  } finally {
+    mockLaneInventory = null;
+    setActiveTheme(priorTheme);
+  }
 });

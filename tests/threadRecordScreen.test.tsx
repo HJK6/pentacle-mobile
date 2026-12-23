@@ -2,6 +2,8 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor, cleanupAsync } from '@testing-library/react-native';
 import { FlatList, Modal, StyleSheet } from 'react-native';
 import { TOP_INSET } from '../constants/Colors';
+import { getActiveTheme } from '../constants/themes';
+import { blendLaneColor } from '../src/services/threadLaneColors';
 import { disk } from './helpers/threadDisk';
 import { resetStagedAttachments } from '../src/services/composerAttachments';
 import type { OutboxStore } from '../src/services/outboxStore';
@@ -2695,7 +2697,18 @@ describe('ordinary desk thread reading and sending', () => {
   });
 
   test.each([false, true])('delayed successful send keeps one stable bubble (claim overlaps refresh %s)', async overlap => {
+    const lanes = require('../pentacle-chat-core/tests/fixtures/work-lanes-inventory.json').inventory_frame;
+    const moved = (sequence: number, color_key: string, laneIndex: number) => {
+      const filing = { home_lane: lanes.lanes[laneIndex].lane_id, color_key, sequence };
+      show = { ...show, filing };
+      list = { ...list, threads: list.threads.map((row: any) => ({ ...row, filing })) };
+    };
+    const ink = getActiveTheme().palette.ink;
+    const canvas = () => StyleSheet.flatten(screen.getByTestId('thread-transcript-shell').props.style).backgroundColor;
+    moved(1, 'cyan', 0);
     await openPlanner();
+    await act(async () => socket.message(lanes));
+    expect(canvas()).toBe(blendLaneColor(ink, '#55cfe7'));
     const saved = receipt;
     receipt = undefined;
     const begin = mockStore.beginThreadDispatch.bind(mockStore);
@@ -2711,8 +2724,10 @@ describe('ordinary desk thread reading and sending', () => {
     fireEvent.changeText(input(), 'One planner submission');
     fireEvent.press(sendButton());
     await waitFor(() => expect(claim).toHaveBeenCalledTimes(1));
+    moved(2, 'chartreuse', 1);
     if (overlap) {
       await tick(15_000);
+      expect(canvas()).toBe(blendLaneColor(ink, '#a4e444'));
       observed.push(outcome());
       expect(frames(append)).toHaveLength(0);
       await act(async () => { release(); });
@@ -2730,6 +2745,7 @@ describe('ordinary desk thread reading and sending', () => {
     page = () => ({ pending: [{ request_id, thread_id, dispatch_id: 'route', state: 'saved' }], next_key: null });
     await tick(15_000);
     const canonical = rows().filter(row => row.text === echo.text);
+    expect(canvas()).toBe(blendLaneColor(ink, '#a4e444'));
     lookup = { state: 'answered', dispatch_id: 'route' };
     page = () => ({ pending: [], next_key: null });
     await tick(15_000);
