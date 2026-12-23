@@ -4,6 +4,7 @@ import {
   type QuestionSubmission,
   type QuestionSubmitActions,
 } from '../../services/questionSubmit';
+import { reviewView } from './designAnswerReturn';
 import type { QuestionDeckEntry } from './questionSelectors';
 
 export type DeckSubmitResult = {
@@ -55,6 +56,7 @@ export async function submitDeckAnswers({ actions, deck, answers }: {
         action,
         answers: [answers.get(entry.key) as MobileQuestionAnswer],
         items: [action.model.items[entry.question.index]],
+        thread: entry.thread?.design ? {...entry.thread, viewId: reviewView(entry.thread.questionId, entry.thread.design)} : entry.thread,
       };
     } else {
       if (handledLegacy.has(action.id)) continue;

@@ -1,4 +1,6 @@
 import { selectSmartChatList } from '../../../app/(tabs)/chats';
+import { designManifest, type ThreadQuestionBinding } from '../../services/threadStatusContext';
+import { isSecretQuestion, typedCardOf } from './typed/typedAnswer';
 import type { PentacleStreamState } from 'pentacle-chat-core';
 
 import { MACHINES, Tokens, type MachineName } from '../../../constants/Colors';
@@ -11,6 +13,7 @@ import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 export type QuestionDeckEntry = {
   // `${action.id}:${itemIndex}` — the Chats QuestionPanel key.
   key: string;
+  thread?: ThreadQuestionBinding;
   streamId: string;
   isAssistant: boolean;
   machineLabel: string;
@@ -25,6 +28,14 @@ export type QuestionDeckEntry = {
   // A scan-incomplete legacy item that cannot be answered yet; counts as answered like on Chats.
   locked: boolean;
 };
+
+export function threadQuestionEntry(entry: QuestionDeckEntry, thread: ThreadQuestionBinding) {
+  if (entry.locked || entry.action.kind !== 'durable' || entry.action.id !== thread.notificationId
+    || entry.questionId !== thread.questionId || isSecretQuestion(entry.question)) return null;
+  const design = typedCardOf(entry.question)?.design;
+  if ((design ? designManifest(design) : undefined) !== thread.design) return null;
+  return {...entry, thread};
+}
 
 type RawQuestionItem = { state?: unknown; answer?: unknown };
 

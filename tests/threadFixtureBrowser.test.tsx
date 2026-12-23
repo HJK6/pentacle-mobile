@@ -190,25 +190,21 @@ test('late status replies from selection or account change never reappear in ano
   expect(screen.queryByText('New thread objective')).toBeNull();
 });
 
-test('waiting remains independently visible when a joined question disappears before the tap', async () => {
-  let available = true;
-  const link = { questionId: 'q-one', notificationId: 'notification-one', title: 'Approve fixture' };
+test('waiting remains independently visible without the exact notification', async () => {
+  const link = { threadId: 'thread-a', questionId: 'q-one', notificationId: 'notification-one', title: 'Approve fixture' };
   const reader: FixtureThreadReader = {
     show: jest.fn(async id => ({ ...show(id), waiting_for_operator: ['q-one'] })),
     timeline: jest.fn(async id => page(id)),
     status: jest.fn(async () => statusFixture),
-    questions: jest.fn(async () => available ? [link] : []),
+    questions: jest.fn(async () => [link]),
   };
   render(<ThreadFixtureBrowser threads={threads} overviews={[{ ...overviews[0], waiting: true }, overviews[1]]} reader={reader} />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
   await screen.findByText('history thread-a');
   fireEvent.press(screen.getByRole('tab', { name: 'Status' }));
-  expect(await screen.findByLabelText('Approve fixture')).toBeTruthy();
-  available = false;
-  fireEvent.press(screen.getByLabelText('Approve fixture'));
-  expect(await screen.findByText('Source unavailable')).toBeTruthy();
+  await waitFor(() => expect(reader.questions).toHaveBeenCalledWith('thread-a'));
+  expect(screen.queryByTestId('question-fab')).toBeNull();
   expect(screen.queryByTestId('questions-overlay')).toBeNull();
-  fireEvent.press(screen.getByLabelText('Back to Status'));
   expect(screen.getByText('Needs you')).toBeTruthy();
   expect(screen.queryByLabelText('Approve fixture')).toBeNull();
 });

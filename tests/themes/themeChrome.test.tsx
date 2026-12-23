@@ -28,7 +28,7 @@ test('the report viewer gets the Cosmic host accent in every theme', () => {
 
 test('every ReportViewerModal caller passes the pinned Cosmic accent', () => {
   const root = path.join(__dirname, '../..');
-  const callers = ['app/(tabs)/chats.tsx', 'app/pentacle/session/[streamId].tsx'];
+  const callers = ['app/(tabs)/chats.tsx', 'src/components/chat/Chat.tsx'];
   const uses = callers.flatMap((file) => {
     const source = fs.readFileSync(path.join(root, file), 'utf8');
     return [...source.matchAll(/<ReportViewerModal[\s\S]*?\/>/g)].map((m) => m[0]);
@@ -39,7 +39,7 @@ test('every ReportViewerModal caller passes the pinned Cosmic accent', () => {
 
 test('every ReportViewerModal caller pins the Cosmic theme for the shared voice controls inside', () => {
   const root = path.join(__dirname, '../..');
-  const callers = ['app/(tabs)/chats.tsx', 'app/pentacle/session/[streamId].tsx'];
+  const callers = ['app/(tabs)/chats.tsx', 'src/components/chat/Chat.tsx'];
   const sources = callers.map((file) => fs.readFileSync(path.join(root, file), 'utf8'));
   const viewers = sources.flatMap((source) => [...source.matchAll(/<ReportViewerModal\b/g)]).length;
   const pinned = sources.flatMap((source) => [...source.matchAll(/<PinnedTheme theme=\{cosmic\}>\s*<ReportViewerModal\b/g)]).length;

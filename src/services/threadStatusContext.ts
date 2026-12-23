@@ -3,29 +3,61 @@ import { compareTimelineKeys, timelineEntryKey, type ThreadTimelineEntry } from 
 export type ReviewLink = { questionId: string; revisionId: string; projectId: string; happenedAt: string; title?: string };
 export type CatalogRevision = { projectId: string; revisionId: string; title?: string };
 export type RetainedReview = { title: string; screens: { id: string; title: string; uri: string; aspect: number }[] };
-export type OpenThreadQuestion = { questionId: string; notificationId: string; title: string };
+export type ThreadQuestionBinding = { threadId: string; questionId: string; notificationId: string; design?: string; viewId?: string };
+export type OpenThreadQuestion = ThreadQuestionBinding & { title: string };
+
+
+// Selection may change within a revision. The current handler is resolved by prompt.answer.
+export const sameThreadQuestion = (a: ThreadQuestionBinding, b: ThreadQuestionBinding) =>
+  a.threadId === b.threadId && a.questionId === b.questionId && a.notificationId === b.notificationId && a.design === b.design;
+const invalidations = new Set<(link: ThreadQuestionBinding, denied: boolean) => void>();
+export function subscribeThreadReviewInvalidation(fn: (link: ThreadQuestionBinding, denied: boolean) => void) {
+  invalidations.add(fn);
+  return () => { invalidations.delete(fn); };
+}
+export function invalidateThreadReview(link: ThreadQuestionBinding, denied: boolean) {
+  for (const fn of invalidations) fn(link, denied);
+}
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const identity = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 const designId = (value: unknown): value is string => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,79}$/.test(value);
 const revisionId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 
-export function waitingQuestionIds(value: unknown): string[] {
-  return Array.isArray(value) ? [...new Set(value.filter(identity))] : [];
+// The list is operator-wide. Only a fresh status establishes current membership.
+export function designManifest(value: unknown) {
+  if (!object(value) || !designId(value.project_id) || !designId(value.design_id) || !revisionId(value.revision_id)
+    || !Array.isArray(value.screens) || !value.screens.length || !value.screens.every(row => object(row) && designId(row.view_id))) return null;
+  const ids = value.screens.map(row => row.view_id);
+  return new Set(ids).size === ids.length ? JSON.stringify([value.project_id, value.design_id, value.revision_id, ids]) : null;
 }
 
-export function decodeOpenThreadQuestions(value: unknown, requestId: string, waiting: readonly string[]): OpenThreadQuestion[] | null {
+export function decodeOpenThreadQuestions(value: unknown, requestId: string, threadId: string): OpenThreadQuestion[] | null {
   if (!object(value) || value.type !== 'prompt.list.ok' || value.ok !== true || value.request_id !== requestId || !Array.isArray(value.questions)) return null;
-  const matches: OpenThreadQuestion[] = [];
-  for (const id of waiting) {
-    const rows = value.questions.filter(row => object(row) && row.question_id === id);
-    if (rows.length !== 1) continue;
-    const row = rows[0];
-    if (row.state !== 'open' || !identity(row.notification_id) || !object(row.envelope) || row.envelope.question_id !== id
-      || !identity(row.envelope.title)) continue;
-    matches.push({ questionId: id, notificationId: row.notification_id, title: row.envelope.title });
-  }
-  return matches;
+  const rows = value.questions.filter(object);
+  const counts = new Map<unknown, number>();
+  for (const row of rows) counts.set(row.question_id, (counts.get(row.question_id) ?? 0) + 1);
+  return rows.flatMap(row => {
+    const id = row.question_id, envelope = row.envelope;
+    if (!identity(id) || counts.get(id) !== 1 || row.state !== 'open'
+      || !identity(row.notification_id) || !object(envelope) || envelope.question_id !== id || !identity(envelope.title)) return [];
+    const card = object(envelope.card) ? envelope.card : undefined;
+    const design = card?.design === undefined ? undefined : designManifest(card.design);
+    if (design === null || card?.subkind === 'secret') return [];
+    return [{threadId, questionId: id, notificationId: row.notification_id, title: envelope.title, design}];
+  });
+}
+
+export function matchesThreadQuestion(value: unknown, requestId: string, link: ThreadQuestionBinding) {
+  if (!object(value) || value.type !== 'prompt.status.ok' || value.request_id !== requestId || value.ok !== true || !object(value.question)) return false;
+  const q = value.question;
+  if (q.state !== 'open' || q.current_thread_id !== link.threadId || q.question_id !== link.questionId
+    || q.notification_id !== link.notificationId || !object(q.envelope) || q.envelope.question_id !== link.questionId) return false;
+  const card = object(q.envelope.card) ? q.envelope.card : undefined;
+  if (card?.subkind === 'secret') return false;
+  if (card?.design === undefined) return link.design === undefined && link.viewId === undefined;
+  return designManifest(card.design) === link.design && (!link.viewId || object(card.design)
+    && Array.isArray(card.design.screens) && card.design.screens.some(screen => object(screen) && screen.view_id === link.viewId));
 }
 
 export function catalogRevisions(value: unknown): CatalogRevision[] {

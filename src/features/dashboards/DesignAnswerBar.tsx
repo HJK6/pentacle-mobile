@@ -16,6 +16,8 @@ import { getHostedDashboardPolicy, usePentacleStreamSelector } from '../../servi
 import type { Dictation } from '../../services/questionDictation';
 import { hostedDashboardOrigin } from './catalogLoader';
 import { readBoardChangedAt } from './designGlance';
+import { threadQuestionEntry } from '../../components/questions/questionSelectors';
+import type { ThreadQuestionBinding } from '../../services/threadStatusContext';
 import { reviewQuestionHref } from './reviewTiles';
 
 // Design's answer bar (docs/dashboard-gallery.md § Answering a review in Design): a design review's Approve and
@@ -61,7 +63,8 @@ type Sent = { phase: 'sending' } | { phase: 'stored'; kind: 'approve' | 'feedbac
 type Run = { departed: boolean };
 
 // The screen mounts one bar per review key and target, so nothing (date, draft, send) carries to another review.
-export default function DesignAnswerBar({ reviewKey, target, goBack, backTapped, dictation }: {
+export default function DesignAnswerBar({ thread, reviewKey, target, goBack, backTapped, dictation }: {
+  thread?: ThreadQuestionBinding;
   reviewKey: string;
   target: DesignAnswerTarget;
   // Leaves the screen after an answer's hold.
@@ -75,8 +78,9 @@ export default function DesignAnswerBar({ reviewKey, target, goBack, backTapped,
   const deck = usePentacleStreamSelector(selectQuestionDeck);
   const live = useMemo(() => {
     const review = openDesignReview(deck, reviewKey);
-    return review && reviewShowsTarget(review, target) ? review : null;
-  }, [deck, reviewKey, target.projectId, target.designId, target.viewIds, target.viewId, target.revisionId]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!review || !reviewShowsTarget(review, target)) return null;
+    return thread ? threadQuestionEntry(review, thread) : review;
+  }, [deck, reviewKey, thread, target.projectId, target.designId, target.viewIds, target.viewId, target.revisionId]); // eslint-disable-line react-hooks/exhaustive-deps
   const liveRef = useRef(live);
   liveRef.current = live;
   // The bar's own send keeps the entry it had at the tap, though the entry leaves the deck as the send begins.
@@ -225,7 +229,7 @@ export default function DesignAnswerBar({ reviewKey, target, goBack, backTapped,
         </Pressable>
         {changed ? (
           <Pressable testID="design-answer-open-question" accessibilityRole="button" style={[styles.button, styles.primary]}
-            onPress={() => router.push(reviewQuestionHref({ notificationId: entry.action.id, itemIndex: entry.itemIndex }))}>
+            onPress={() => thread ? goBack() : router.push(reviewQuestionHref({ notificationId: entry.action.id, itemIndex: entry.itemIndex }))}>
             <Text style={[styles.buttonText, styles.primaryText]}>Open question</Text>
           </Pressable>
         ) : (

@@ -17,6 +17,7 @@ export type SmartQuestionAction =
   | { kind: 'legacy'; id: string; question: PentacleQuestion; host: string; sessionName: string };
 
 export type QuestionSubmission = {
+  thread?: import('./threadStatusContext').ThreadQuestionBinding;
   action: SmartQuestionAction;
   answers: MobileQuestionAnswer[];
   items?: DurableQuestionItemModel[];
@@ -80,6 +81,7 @@ export async function submitQuestionSubmission(
       try {
         if (!item.questionId) throw new Error('Question is missing its durable prompt identity.');
         await actions.answerPrompt({
+          ...(submission.thread && {thread: submission.thread}),
           questionId: item.questionId,
           ...(resolution.selections ? { selections: resolution.selections } : {}),
           ...(resolution.text || resolution.custom_text || resolution.note

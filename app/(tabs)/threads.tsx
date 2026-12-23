@@ -1,5 +1,5 @@
 import { decodeSelectedTimeline, decodeExactThreadSource, threadMilestoneRequest, threadSourceRequest } from '../../src/services/threadLedger';
-import { catalogRevisions, decodeOpenThreadQuestions, decodeReviewCard, retainedReview } from '../../src/services/threadStatusContext';
+import { catalogRevisions, matchesThreadQuestion, decodeOpenThreadQuestions, decodeReviewCard, retainedReview } from '../../src/services/threadStatusContext';
 import { hostedDashboardOrigin } from '../../src/features/dashboards/catalogLoader';
 import { getHostedDashboardPolicy } from '../../src/services/pentacleStream';
 import { decodeThreadStatus, threadStatusRequest } from '../../src/services/threadStatus';
@@ -15,6 +15,7 @@ import { isThreadVoiceRequestId, supportsThreadMedia, threadPhotoInput, threadTa
 import { consumeStagedAttachments, useStagedAttachments } from '../../src/services/composerAttachments';
 import { voiceScopeHash } from '../../src/services/voiceTakeStore';
 import { uuid } from 'expo-modules-core';
+import { ReviewReturn } from '../../src/components/questions/designAnswerReturn';
 import { ThreadFixtureBrowser, type FixtureThreadReader } from '../../src/components/threads/ThreadFixtureBrowser';
 import Bevel from '../../src/components/Bevel';
 import { createSpawnIntentKeeper } from '../../src/services/spawnIntent';
@@ -54,6 +55,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
   if (transport.ready || protection.current.authScope !== authScope)
     protection.current = { authScope, enabled: protectedHome === true };
   const viewScope = JSON.stringify([authScope, protection.current.enabled]);
+  const returnToReview = useMemo(() => ({}), [viewScope]);
   const currentStamp = useRef(stamp);
   currentStamp.current = stamp;
   const inventory = usePentacleStreamSelectorWhen(focused, (state) => state.workLanes ?? null);
@@ -226,11 +228,16 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
         const requestId = newId();
         return decodeExactThreadSource(await read(threadSourceRequest(id, key), requestId, true), id, requestId, key);
       },
-      questions: async waiting => {
+      questions: async threadId => {
         const requestId = newId();
-        const list = decodeOpenThreadQuestions(await read({ type: 'prompt.list', open: true }, requestId, true), requestId, waiting);
+        const list = decodeOpenThreadQuestions(await read({ type: 'prompt.list', open: true }, requestId, true), requestId, threadId);
         if (!list) throw new Error('Questions unavailable');
-        return list;
+        const matches = await Promise.all(list.map(async link => {
+          const id = newId();
+          const status = await read({type: 'prompt.status', question_id: link.questionId}, id, true).catch(() => null);
+          return matchesThreadQuestion(status, id, link) ? [link] : [];
+        }));
+        return matches.flat();
       },
       catalog: async () => catalogRevisions((await designRead('/api/designs')).value),
       review: async (id, link, stillSelected) => {
@@ -606,7 +613,6 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
   const canSend = !!binding?.isCurrent() && !!selected && !!showRef.current
     && (recordEnabled || hasThreadAppendTarget(showRef.current.show, selected, true))
     && !submittedRevision && resumedTargetReady && error !== 'Draft could not be saved';
-  const turns = useMemo(() => [...intents, ...remote], [intents, remote]);
   const active = useMemo(() => new Set(activeIntents(intents)), [intents]);
   const threadTitle = showRef.current?.show.title ?? overviews.find((item) => item.thread_id === selected)?.title ?? 'Thread';
   if (!focused || transport.authNeeded || (!transport.ready && !(appliedScope.current === viewScope && selected)))
@@ -679,17 +685,19 @@ function ThreadsScreen({ initialThreadId, onLeaveLink }: { initialThreadId?: str
     {error ? <Text accessibilityRole="alert">{error}</Text> : null}
     {focused && transport.ready && !selected && opening?.stamp === stamp
       ? <ThreadOpeningComposer key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} accountScope={accountScope} threads={overviews} onSaved={reload} /> : null}
+    <ReviewReturn.Provider value={returnToReview}>
     <ThreadFixtureBrowser key={viewScope} refreshKey={focused && transport.ready ? readBoundary : null} filingReads={filingReads} listPending={!listCurrent} initialThreadId={
       entry === 'link' && linkScope.current !== transport.scopeGeneration && !threads.some(row => row.id === entryId)
         ? undefined : entryId}
       newThread={opening?.stamp === stamp && opening.spawn ? { intent, onCreated: openCreated } : undefined}
       threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent}
       onSelection={select} onShow={onShow} onRefresh={refresh} localProjectionPending={localProjectionPending} drafts={drafts}
-      onDraftChange={binding?.isCurrent() ? edit : undefined} intents={turns} onSend={send}
+      onDraftChange={binding?.isCurrent() ? edit : undefined} intents={intents} remote={remote} onSend={send}
       mediaDraft={{target: choice, staging, revision: uploadRevision(), currentRevision: uploadRevision,
         enabled: recordEnabled && supportsThreadMedia(showRef.current?.show), saved: savedMedia,
         remove: index => { if (selected) edit(selected, drafts[selected] ?? '', savedMedia?.attachments?.filter((_, i) => i !== index)); }}}
       sendEnabled={canSend} sendPending={busy} recovery={recovery} renderLinks={renderLinks} />
+    </ReviewReturn.Provider>
   </View>;
 }
 

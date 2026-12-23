@@ -43,20 +43,6 @@ const transcriptItem: PentacleTranscriptItem = {
   optimisticId: 'optimistic_render_1',
 };
 
-const workingState = {
-  stream_id: STREAM_ID,
-  timestamp: '2026-05-16T12:00:00Z',
-  tokens_input: 0,
-  tokens_output: 0,
-  tokens_cache_read: 0,
-  tokens_cache_creation: 0,
-  tokens_phase: 'idle' as const,
-  shell_count_started: 0,
-  tasks: [],
-  task_summary: { total: 0, done: 0, in_progress: 0, open: 0 },
-  elapsed_ms: 0,
-};
-
 function armHarness() {
   process.env.EXPO_PUBLIC_HARNESS = '1';
   const harnessRuntime = require('../src/utils/harnessRuntime') as typeof import('../src/utils/harnessRuntime');
@@ -152,25 +138,15 @@ test('TranscriptRow suppresses turn duration rows only when the preference is of
   expect(render(<TranscriptRow item={summary} chrome={chrome} streamId={STREAM_ID} showTurnDuration />).getByTestId('turn-summary-divider-row')).toBeTruthy();
 });
 
-test('WorkingDock emits mount/unmount row telemetry plus label render changes', async () => {
+test('WorkingIndicatorRow emits mount/unmount row telemetry plus label render changes', async () => {
   const seen: TelemetryPayload[] = [];
   setTelemetrySink((payload) => seen.push(payload));
-  const { WorkingDock } = require('../app/pentacle/session/[streamId]') as typeof import('../app/pentacle/session/[streamId]');
+  const { WorkingIndicatorRow } = require('../app/pentacle/session/[streamId]') as typeof import('../app/pentacle/session/[streamId]');
 
-  const rendered = render(
-    <WorkingDock
-      chrome={chrome}
-      streamId={STREAM_ID}
-      workingLabel=""
-      workingState={workingState}
-      workingStartedAt={1_000_000}
-    />,
-  );
-  await act(async () => {});
-
-  await act(async () => {
-    jest.advanceTimersByTime(1000);
-  });
+  const dock = (elapsedSeconds: number) => <WorkingIndicatorRow chrome={chrome} streamId={STREAM_ID} elapsedSeconds={elapsedSeconds} />;
+  const rendered = render(dock(0));
+  await act(async () => { jest.advanceTimersByTime(1000); });
+  rendered.rerender(dock(1));
   rendered.unmount();
   await act(async () => {});
 
@@ -200,7 +176,7 @@ test('WorkingDock emits mount/unmount row telemetry plus label render changes', 
 });
 
 test('new harness render event names stay out of app source as full production bundle strings', () => {
-  const screenSource = readFileSync(resolve('app/pentacle/session/[streamId].tsx'), 'utf8');
+  const screenSource = readFileSync(resolve('src/components/chat/Chat.tsx'), 'utf8');
   const registrySource = readFileSync(resolve('pentacle-chat-core/src/utils/telemetryEvents.ts'), 'utf8');
 
   for (const source of [screenSource, registrySource]) {

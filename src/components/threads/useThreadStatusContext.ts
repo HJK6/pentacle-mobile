@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FixtureThreadReader } from './ThreadFixtureBrowser';
 import type { ThreadShow, ThreadTimelineEntry } from '../../services/threadLedger';
-import { approvedReviews, waitingQuestionIds, type CatalogRevision, type OpenThreadQuestion, type ReviewLink } from '../../services/threadStatusContext';
+import { approvedReviews, sameThreadQuestion, subscribeThreadReviewInvalidation, type CatalogRevision, type OpenThreadQuestion, type ReviewLink } from '../../services/threadStatusContext';
 
-export function useThreadStatusContext(reader: FixtureThreadReader, show: ThreadShow | null, scope: object, milestones: readonly ThreadTimelineEntry[], refresh: number, recheckAccess: (id: string) => Promise<ThreadShow | null>) {
+export function useThreadStatusContext(reader: FixtureThreadReader, show: ThreadShow | null, scope: object, milestones: readonly ThreadTimelineEntry[], refresh: number, recheckAccess: (id: string) => Promise<ThreadShow | null>, rejectRead: (id: string, denied: boolean) => void) {
   const active = useRef<object | null>(scope);
   active.current = scope;
   useLayoutEffect(() => {
@@ -11,38 +11,36 @@ export function useThreadStatusContext(reader: FixtureThreadReader, show: Thread
     return () => { if (active.current === scope) active.current = null; };
   }, [scope]);
   const id = show?.thread_id;
-  const waitingKey = JSON.stringify(waitingQuestionIds(show?.waiting_for_operator));
-  const waiting = useMemo(() => JSON.parse(waitingKey) as string[], [waitingKey]);
-  const [questionState, setQuestionState] = useState<{ scope: object; waitingKey: string; questions: OpenThreadQuestion[] }>();
+  const version = useRef(0);
+  const [questionState, setQuestionState] = useState<{scope: object; questions: OpenThreadQuestion[]}>();
   const [catalogState, setCatalogState] = useState<{ scope: object; catalog: CatalogRevision[] }>();
   const [refused, setRefused] = useState<{ scope: object; questions: string[] }>();
-  const questions = questionState?.scope === scope && questionState.waitingKey === waitingKey ? questionState.questions : [];
+  const questions = questionState?.scope === scope ? questionState.questions : [];
   const catalog = catalogState?.scope === scope ? catalogState.catalog : [];
   const reviews = useMemo(() => approvedReviews(milestones, catalog).filter(link => refused?.scope !== scope || !refused.questions.includes(link.questionId)),
     [milestones, catalog, refused, scope]);
-  const pendingQuestions = useMemo(() => new Map<string, Promise<OpenThreadQuestion[]>>(), [scope, reader]);
-  const readQuestions = useMemo(() => (ids: readonly string[]) => {
-    if (!reader.questions) return Promise.resolve([]);
-    const key = JSON.stringify(ids);
-    const pending = pendingQuestions.get(key);
-    if (pending) return pending;
-    const request = Promise.resolve().then(() => reader.questions!(ids)).finally(() => pendingQuestions.delete(key));
-    pendingQuestions.set(key, request);
-    return request;
-  }, [reader, pendingQuestions]);
+  async function readQuestions() {
+    if (!id || !reader.questions) return [];
+    const token = ++version.current;
+    const questions = await reader.questions(id).catch(() => []);
+    if (active.current !== scope || token !== version.current) return [];
+    setQuestionState({scope, questions});
+    return questions;
+  }
+  useLayoutEffect(() => subscribeThreadReviewInvalidation((link, denied) => {
+    if (active.current !== scope || id !== link.threadId) return;
+    version.current++;
+    if (denied) rejectRead(id, true);
+    else setQuestionState(old => old?.scope === scope
+      ? {scope, questions: old.questions.filter(q => !sameThreadQuestion(q, link))} : old);
+  }), [scope, id, rejectRead]);
   const liveReviews = useRef(reviews);
   liveReviews.current = reviews;
 
   useEffect(() => {
-    if (!id || !waiting.length || !reader.questions) return;
-    let current = true;
-    void readQuestions(waiting).then(questions => {
-      if (current && active.current === scope) setQuestionState({ scope, waitingKey, questions });
-    }).catch(() => {
-      if (current && active.current === scope) setQuestionState({ scope, waitingKey, questions: [] });
-    });
-    return () => { current = false; };
-  }, [reader, id, waiting, waitingKey, scope, refresh, readQuestions]);
+    void readQuestions();
+    return () => { version.current++; };
+  }, [reader, id, scope, refresh]);
 
   useEffect(() => {
     if (!id || !reader.catalog) return;
@@ -56,26 +54,8 @@ export function useThreadStatusContext(reader: FixtureThreadReader, show: Thread
   }, [reader, id, scope]);
 
   async function openQuestion(link: OpenThreadQuestion) {
-    if (!id || !reader.questions || !questions.some(question => question.questionId === link.questionId && question.notificationId === link.notificationId)) return null;
-    try {
-      const fresh = await recheckAccess(id);
-      if (active.current !== scope || !fresh || fresh.canonical_thread_id !== id || fresh.merged_into !== null
-        || fresh.state === 'unregistered') {
-        if (active.current === scope) setQuestionState({ scope, waitingKey, questions: [] });
-        return null;
-      }
-      const ids = waitingQuestionIds(fresh.waiting_for_operator);
-      const next = await readQuestions(ids);
-      if (active.current !== scope) return null;
-      setQuestionState({ scope, waitingKey, questions: next });
-      return next.find(question => question.questionId === link.questionId && question.notificationId === link.notificationId) ?? null;
-    } catch {
-      if (active.current === scope) {
-        setQuestionState({ scope, waitingKey, questions: [] });
-        await recheckAccess(id);
-      }
-      return null;
-    }
+    if (!id || !(await recheckAccess(id)) || active.current !== scope) return null;
+    return (await readQuestions()).find(q => sameThreadQuestion(q, link)) ?? null;
   }
 
   async function refuseReview(link: ReviewLink) {
@@ -97,6 +77,6 @@ export function useThreadStatusContext(reader: FixtureThreadReader, show: Thread
     return null;
   }
 
-  return { questions, reviews, openQuestion, openReview, refuseReview };
+  return { questions, questionsReady: questionState?.scope === scope, reviews, openQuestion, openReview, refuseReview };
 }
 export type ThreadStatusContext = ReturnType<typeof useThreadStatusContext>;

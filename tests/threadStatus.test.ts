@@ -1,6 +1,6 @@
 import { decodeThreadStatus, statusSourceKey, threadStatusRequest } from '../src/services/threadStatus';
 import { decodeExactThreadSource, decodeSelectedTimeline, threadSourceRequest, threadMilestoneRequest } from '../src/services/threadLedger';
-import { approvedReviews, catalogRevisions, decodeOpenThreadQuestions, decodeReviewCard, milestoneEvents, retainedReview } from '../src/services/threadStatusContext';
+import { approvedReviews, catalogRevisions, matchesThreadQuestion, decodeOpenThreadQuestions, decodeReviewCard, milestoneEvents, retainedReview } from '../src/services/threadStatusContext';
 import { nativeSourceRows, sourceIdentity } from '../src/components/threads/threadSourceNavigation';
 import { selectSessionDetail, type PentacleEvent, type PentacleStreamState } from 'pentacle-chat-core';
 
@@ -17,7 +17,6 @@ const reviewPages = require('./fixtures/thread-status/review-pages.json');
 const filingPages = require('./fixtures/thread-status/filing-pages.json');
 const promptList = require('./fixtures/thread-status/prompt-list.json');
 const promptStatus = require('./fixtures/thread-status/prompt-status.json');
-const show = require('./fixtures/thread-status/show.json');
 const designCard = require('./fixtures/thread-status/design-card.json');
 const threadId = current.thread_id;
 const decode = (value: any, filter = false, before?: number) =>
@@ -132,15 +131,17 @@ test('only positive paired approval and a unique retained complete revision make
   expect(milestoneEvents(filed, id).filter(event => event.label === 'Filing changed')).toHaveLength(2);
 });
 
-test('question links use the fresh waiting intersection and exact live notification identity', () => {
-  expect(show[0].waiting_for_operator).toEqual(['q-example']);
-  expect(show[1].waiting_for_operator).toEqual([]);
-  const response = promptList[0];
-  expect(decodeOpenThreadQuestions(response, response.request_id, ['q-one', 'hidden'])?.map(question => question.questionId)).toEqual(['q-one']);
-  const link = decodeOpenThreadQuestions(response, response.request_id, ['q-one'])![0];
-  expect(link.notificationId).toBe(response.questions.find((question: any) => question.question_id === 'q-one').notification_id);
-  expect(decodeOpenThreadQuestions(response, 'wrong', ['q-one'])).toBeNull();
-  expect(decodeOpenThreadQuestions({ ...response, questions: response.questions.filter((question: any) => question.question_id !== 'q-one') }, response.request_id, ['q-one'])).toEqual([]);
+test('untagged questions need exact live status, even after a handoff', () => {
+  const response = promptList[0], threadId = 'thread-a';
+  const link = decodeOpenThreadQuestions(response, response.request_id, threadId)!.find(q => q.questionId === 'q-one')!;
+  const row = response.questions.find((q: any) => q.question_id === link.questionId);
+  const matches = (patch = {}) => matchesThreadQuestion({type: 'prompt.status.ok', request_id: 'status', ok: true,
+    question: {...row, current_thread_id: threadId, ...patch}}, 'status', link);
+  expect(matches({handler: {stream_id:'new-lead'}})).toBe(true);
+  for (const patch of [{state:'answered'}, {current_thread_id:null}, {current_thread_id:'other'}, {notification_id:'other'},
+    {question_id:'other'}, {envelope:{...row.envelope, question_id:'other'}}]) expect(matches(patch)).toBe(false);
+  expect(decodeOpenThreadQuestions(response, 'wrong', threadId)).toBeNull();
+  expect(decodeOpenThreadQuestions({...response, questions:[row,row]}, response.request_id, threadId)).toEqual([]);
 });
 
 test('exact retained review requires original question, thread, project, board and all screens', () => {

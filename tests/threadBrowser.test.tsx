@@ -256,7 +256,7 @@ test('textless remote pending matches only a loaded authoritative input', () => 
 test('ordinary threads use the shared Chat backdrop and the current host accent', async () => {
   const Starfield = require('../src/components/Starfield').default;
   const { hostChrome } = require('../app/pentacle/session/[streamId]');
-  const { ThreadTranscript } = require('../src/components/threads/ThreadTranscript');
+  const { Chat } = require('../src/components/chat/Chat');
   const stream = require('../src/services/pentacleStream');
   const selector = jest.spyOn(stream, 'usePentacleStreamSelectorWhen').mockImplementation((_, select: any) =>
     select({ sessions: [{ stream_id: 'hostb:work', session_generation: 'current', host: 'hostb' }] }));
@@ -277,7 +277,7 @@ test('ordinary threads use the shared Chat backdrop and the current host accent'
     };
     const mounted = await open('current');
     expect(screen.UNSAFE_getAllByType(Starfield.type)).toHaveLength(1);
-    const chrome = () => screen.UNSAFE_getByType(ThreadTranscript).props.chrome;
+    const chrome = () => screen.UNSAFE_getByType(Chat).props.extras.chrome;
     expect(chrome()).toEqual({ ...hostChrome('hostb'), title: 'Garden notes' });
     mounted.unmount();
     await open('previous');

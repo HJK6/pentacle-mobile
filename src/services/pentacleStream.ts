@@ -10,7 +10,8 @@ import { createThreadOpening, openingRefusal, type OpeningChange, type ThreadMed
 import { isRecordRefusal, threadPhotoInput, threadTargetMatches } from './threadSendProtocol';
 import { ThreadSendCoordinator } from './threadSendCoordinator';
 import { confirmedThreadRequests } from './threadTurnPresentation';
-import { decodeThreadAppend, decodeThreadAppendStatus, threadTimelineRequest, type ThreadLead, type ThreadShow } from './threadLedger';
+import { invalidateThreadReview, matchesThreadQuestion, sameThreadQuestion, subscribeThreadReviewInvalidation, type ThreadQuestionBinding } from './threadStatusContext';
+import { decodeThreadShow, threadReadAccessDenied, threadShowRequest, decodeThreadAppend, decodeThreadAppendStatus, threadTimelineRequest, type ThreadLead, type ThreadShow } from './threadLedger';
 import {
   carryColdOutboxPreviews,
   earlierLocalMessageIds,
@@ -7202,6 +7203,40 @@ let outboxRestore: Promise<void> | null = null;
 let outboxRestoreKey = '';
 const outboxPhotoWork = new Map<string, Promise<ChatAttachment[]>>();
 const outboxAnswerWork = new Map<string, Promise<void>>();
+export async function verifyThreadQuestion(thread: ThreadQuestionBinding) {
+  const scope = voiceTransportSnapshot();
+  const current = () => {
+    const now = voiceTransportSnapshot();
+    return now.ready && now.scopeGeneration === scope.scopeGeneration && now.socketGeneration === scope.socketGeneration;
+  };
+  if (!scope.ready) return false;
+  let retired = false;
+  const off = subscribeThreadReviewInvalidation((link, denied) => {
+    if (denied ? link.threadId === thread.threadId : sameThreadQuestion(link, thread)) retired = true;
+  });
+  try {
+    const show = decodeThreadShow(await readThreadLedger(threadShowRequest(thread.threadId), requestId('thread')), thread.threadId);
+    const check = requestId('thread');
+    const status = !retired && current() && show?.state === 'open' && !show.merged_into && show.canonical_thread_id === thread.threadId
+      && await readThreadLedger({type: 'prompt.status', question_id: thread.questionId}, check);
+    if (!current() || retired) return false;
+    if (matchesThreadQuestion(status, check, thread)) return true;
+    invalidateThreadReview(thread, false);
+  } catch (error) {
+    if (current() && threadReadAccessDenied(error)) invalidateThreadReview(thread, true);
+  } finally { off(); }
+  return false;
+}
+
+async function dispatchPrompt(frame: Record<string, unknown>, id: string, thread?: ThreadQuestionBinding) {
+  const socket = currentSocketGeneration;
+  const generation = voiceScopeGeneration;
+  if (thread && (thread.questionId !== frame.question_id || !await verifyThreadQuestion(thread).catch(() => false)
+    || socket !== currentSocketGeneration || generation !== voiceScopeGeneration))
+    throw Object.assign(new Error('This question is no longer available in this thread.'), {errorCode: 'thread_question_changed'});
+  return sendCommand<true>(frame, 'prompt-answer', {requestId: id});
+}
+
 async function dispatchOutboxAnswer(id: string): Promise<void> {
   const inFlight = outboxAnswerWork.get(id);
   if (inFlight) return inFlight;
@@ -7210,8 +7245,8 @@ async function dispatchOutboxAnswer(id: string): Promise<void> {
     if (!e || e.error) return;
     const scope = outboxStore.scopeHash();
     try {
-      if (e.kind === 'prompt_answer')
-        await sendCommand<true>(e.frame, 'prompt-answer', { requestId: id });
+      if (e.kind === 'prompt_answer' || e.kind === 'thread_prompt_answer')
+        await dispatchPrompt(e.frame, id, e.kind === 'thread_prompt_answer' ? e.thread : undefined);
       else if (e.kind === 'prompt_snooze')
         await sendCommand<true>(e.frame, 'prompt-snooze', { requestId: id });
       else if (e.kind === 'legacy_answer') {
@@ -7237,7 +7272,7 @@ async function dispatchOutboxAnswer(id: string): Promise<void> {
       const code = (err as { errorCode?: string }).errorCode;
       if (code) {
         await outboxStore.update(id, (v) => ({ ...v, error: code }));
-        if (e.kind === 'prompt_answer') {
+        if (e.kind === 'prompt_answer' || e.kind === 'thread_prompt_answer') {
           const nid =
             e.notificationId ??
             selectOptimisticQuestionAnswerIdentities(state).find(
@@ -7395,7 +7430,7 @@ async function restoreOutboxOnConnection() {
           };
       }
       if (!voiceTransportSnapshot().ready) continue;
-      if (e.kind === 'prompt_answer' || e.kind === 'prompt_snooze' || e.kind === 'legacy_answer')
+      if (e.kind === 'prompt_answer' || e.kind === 'thread_prompt_answer' || e.kind === 'prompt_snooze' || e.kind === 'legacy_answer')
         void dispatchOutboxAnswer(e.id).catch(() => undefined);
       if (e.kind === 'photo' && voiceTransportSnapshot().ready)
         void drivePhotoEntry(e.id).catch(() => undefined);
@@ -8658,7 +8693,7 @@ export async function snoozeDaemonPrompt(questionId: string, until: string | nul
 }
 
 export async function answerDaemonPrompt(
-  args: { questionId: string; selections?: string[]; text?: string },
+  args: { questionId: string; selections?: string[]; text?: string; thread?: ThreadQuestionBinding },
 ): Promise<true> {
   const request_id = requestId('prompt-answer');
   const payload = buildDaemonQuestionAnswer({ request_id, question_id: args.questionId, selections: args.selections, text: args.text });
@@ -8671,9 +8706,14 @@ export async function answerDaemonPrompt(
     });
   }
   const scope = currentOutboxScope();
-  if (!scope) return sendCommand<true>(payload, 'prompt-answer', { requestId: payload.request_id });
+  if (!scope) return dispatchPrompt(payload, request_id, args.thread);
+  const generation = voiceScopeGeneration;
   await outboxStore.setScope(scope);
-  await outboxStore.put({ kind: 'prompt_answer', id: request_id, frame: payload, createdAt: Date.now(), notificationId: selectOptimisticQuestionAnswerIdentities(state).find(v => v.questionId === args.questionId)?.notificationId });
+  const entry = {id: request_id, frame: payload, createdAt: Date.now()};
+  if (generation !== voiceScopeGeneration || outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope)) throw voiceError('auth_needed');
+  await outboxStore.put(args.thread
+    ? {...entry, kind: 'thread_prompt_answer', thread: args.thread, notificationId: args.thread.notificationId}
+    : {...entry, kind: 'prompt_answer', notificationId: selectOptimisticQuestionAnswerIdentities(state).find(v => v.questionId === args.questionId)?.notificationId});
   if (!state.connected) return true;
   await dispatchOutboxAnswer(request_id); return true;
 }

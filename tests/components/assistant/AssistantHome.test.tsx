@@ -1,7 +1,6 @@
 // The assistant home mount contract (docs/assistant_home_contracts.md): the session screen embeds with a caller header.
 import React from 'react';
 import { assistantAccent } from '../../../src/components/assistant/assistantIdentity';
-import { Modal } from 'react-native';
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
 import AssistantScreen from '../../../app/(tabs)/assistant';
 import { ASSISTANT_STREAM_ID } from '../../../src/services/assistantIdentity';
@@ -175,6 +174,16 @@ test.each(['credential revocation', 'view rollback'])('earlier assistant history
   await act(async () => { jest.advanceTimersToNextTimer(); });
   expect(screen.getByText(row.text)).toBeTruthy();
   expect(mockHistoryRead).toHaveBeenCalledWith(expect.objectContaining({ thread_id: source, anchor_key: anchor }), expect.any(String));
+  const older = {...row, subject_id: 'earliest', text: 'Older page', happened_at:'2026-05-16T11:00:00Z'};
+  mockHistoryRead.mockResolvedValueOnce({type:'thread_ledger.assistant.home.history.ok', stream_id:STREAM_ID,
+    source_thread_id:source, entries:[row, older], next_key:[older.happened_at, older.subject_id, older.subject_kind, STREAM_ID]});
+  const lists = () => screen.UNSAFE_getAllByType(FlatList);
+  const mounted = lists().length;
+  await act(async () => { fireEvent.press(screen.getByText('Load earlier messages')); });
+  expect(lists()).toHaveLength(mounted);
+  expect(mockHistoryRead).toHaveBeenLastCalledWith(expect.objectContaining({after_key:anchor}), expect.any(String));
+  expect(screen.getAllByText(row.text)).toHaveLength(1);
+  expect(screen.getAllByText(older.text)).toHaveLength(1);
   mockState = { ...mockState, events: [{ daemon_seq: 1, stream_id: STREAM_ID, host: 'hostc', provider: 'claude',
     session_id: 'assistant', session_name: 'assistant', kind: 'USER', timestamp: row.happened_at,
     message_id: message, text: 'Live assistant-stream occurrence' }] };
@@ -195,7 +204,7 @@ test.each(['credential revocation', 'view rollback'])('earlier assistant history
   }
   expect(screen.queryByText(row.text)).toBeNull();
   expect(screen.queryByText('Back to conversation')).toBeNull();
-  expect(mockHistoryRead).toHaveBeenCalledTimes(1);
+  expect(mockHistoryRead).toHaveBeenCalledTimes(2);
 });
 
 test('an older daemon without a ledger anchor leaves a missing requested occurrence unavailable', async () => {
@@ -342,9 +351,9 @@ test('an ordinary session never accepts an embedded bottom item', async () => {
   mockState = { ...mockState, sessions: [assistantSession(other)], events: [{ daemon_seq: 1, stream_id: other,
     host: 'hostc', provider: 'claude', session_id: 'ordinary', session_name: 'ordinary', kind: 'ASSIST',
     timestamp: '2026-05-16T12:00:00Z', text: 'Ordinary greeting', publish_kind: 'prose' }] };
-  render(<SessionScreen streamId={other} bottomItem={<Modal testID="unwanted-card" />} />);
+  render(<SessionScreen streamId={other} />);
   await act(async () => {});
-  expect(screen.queryByTestId('unwanted-card')).toBeNull();
+  expect(screen.queryByTestId('question-deck-card')).toBeNull();
 });
 
 

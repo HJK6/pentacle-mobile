@@ -2,8 +2,7 @@
 // it failed (operator, 2026-11-16). Drives the real voice delivery and stream over the synthetic
 // socket and reads the rows the chat screen assembles after every step.
 import { connect, retain, flush, originId } from './helpers/outboxTransport';
-import { assembleSessionTranscriptRows } from '../app/pentacle/session/[streamId]';
-import { voiceTakeRow } from '../src/services/voiceDelivery';
+import { assembleChatRows } from '../app/pentacle/session/[streamId]';
 import { voiceSendNeedsAttention } from '../src/services/voiceSendStatus';
 import { selectSessionDetail } from 'pentacle-chat-core';
 
@@ -23,7 +22,7 @@ type Journey = Awaited<ReturnType<typeof connect>>;
 function screen(j: Journey) {
   const takes = j.voiceDelivery.snapshot().takes;
   const detail = selectSessionDetail(j.stream.getPentacleStreamState(), originId);
-  const rows = assembleSessionTranscriptRows([], {}, detail?.transcriptItems ?? [], new Map(), takes.map(voiceTakeRow))
+  const rows = assembleChatRows({events:detail?.transcriptItems ?? [], takes})
     .filter((row) => row.isUser);
   return {
     rows: rows.length,

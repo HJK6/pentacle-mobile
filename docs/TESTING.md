@@ -1,5 +1,16 @@
 # Testing
 
+For shared chat history and reviews, run
+`npm test -- --runInBand threadChatSurface threadRecordScreen sessionScreenEmbedded AssistantHome chatOwnership designAnswerBar`.
+The same synthetic socket and disk-backed outbox drive Home, agents and both
+thread sources. The journey compares keys, counts and anchor retention, then holds the
+receipt and checks one pending row, one dispatch, progress and the saved
+echo across list and link entry. The ownership checks reject alternate lists, row
+mounts and adapter joins. The delayed receipt tests catch a dropped local row.
+Review tests cover changed membership, revisions, custom feedback and replay.
+Native scrolling, keyboard placement and installed voice still require device
+proof.
+
 The mobile global-voice extension has focused real-owner capture/delivery and
 bounded-context coverage in `tests/voiceEverywhere.test.tsx`,
 `tests/voiceContext.test.ts`, `tests/voiceControlHosts.test.tsx`,

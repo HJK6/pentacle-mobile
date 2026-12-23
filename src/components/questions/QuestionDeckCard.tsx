@@ -52,6 +52,8 @@ import { KindIcon } from './typed/TypedIcons';
 import { isSecretQuestion, typedCardOf } from './typed/typedAnswer';
 import { secretCardOf, secretValues, useAppState, useSecretEntry } from './typed/secretEntry';
 import type { LaterState } from './typed/LaterChips';
+import { threadQuestionEntry } from './questionSelectors';
+import { sameThreadQuestion, type ThreadQuestionBinding } from '../../services/threadStatusContext';
 import { designDashboardHref } from '../../features/dashboards/designEmbed';
 
 const TOAST_MS = 2200;
@@ -78,7 +80,8 @@ function initialPageKey(deck: readonly QuestionDeckEntry[], notificationId?: str
 
 // P4 Questions overlay (README §5 / AssistantQuestionsOverlay): one pending question per page over
 // every open durable question (the assistant and sessions), with partial submit.
-type CardProps = { notificationId?: string; exactQuestionId?: string; onClose?: () => void; item?: number; navigation?: RemovalGuardNavigation; embedded?: boolean; laneId?: string; laneStreams?: string[]; laneQuestionIds?: string[]; onLaneDismiss?(): void };
+export type ThreadDeck = { entries: QuestionDeckEntry[]; links: ThreadQuestionBinding[]; store: typeof questionCardStore };
+type CardProps = { threadDeck?: ThreadDeck; onDesignOpen?: (link?: ThreadQuestionBinding) => void; threadQuestion?: ThreadQuestionBinding; notificationId?: string; exactQuestionId?: string; onClose?: () => void; item?: number; navigation?: RemovalGuardNavigation; embedded?: boolean; laneId?: string; laneStreams?: string[]; laneQuestionIds?: string[]; onLaneDismiss?(): void };
 const useNoAnswerVoice = (): ReturnType<typeof useVoiceAnswers> => ({
   available: false, phase: 'idle', recording: false, confirming: false, finishing: false,
   progress: { k: 0, n: 0 }, pageState: () => null,
@@ -92,8 +95,8 @@ export default function QuestionDeckCard(props: CardProps) {
 }
 function EmbeddedDeck(props: CardProps) { return <DeckContent {...props} useAnswerVoice={useNoAnswerVoice} />; }
 function OverlayDeck(props: CardProps) { return <DeckContent {...props} useAnswerVoice={useVoiceAnswers} />; }
-function DeckContent({ notificationId, exactQuestionId, onClose, item, navigation, embedded = false, laneId, laneStreams, laneQuestionIds, onLaneDismiss, useAnswerVoice }: CardProps & { useAnswerVoice: typeof useVoiceAnswers }) {
-  const cardStore = laneId ? laneQuestionCardStore(laneId) : questionCardStore;
+function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId, exactQuestionId, onClose, item, navigation, embedded = false, laneId, laneStreams, laneQuestionIds, onLaneDismiss, useAnswerVoice }: CardProps & { useAnswerVoice: typeof useVoiceAnswers }) {
+  const cardStore = threadDeck?.store ?? (laneId ? laneQuestionCardStore(laneId) : questionCardStore);
   const visibility = useQuestionCardVisibility(cardStore);
   const router = useRouter();
   const isFocused = useIsFocused();
@@ -116,13 +119,17 @@ function DeckContent({ notificationId, exactQuestionId, onClose, item, navigatio
         || (laneQuestionIds?.includes(entry.action.id) ?? false);
     }).map((entry) => entry.key).join('\n') : '');
   const liveDeck = useMemo(() => {
+    if (threadDeck) return threadDeck.entries;
     if (exactQuestionId) {
       const matches = allQuestions.filter(entry => entry.questionId === exactQuestionId
         && entry.action.kind === 'durable' && entry.action.id === notificationId);
-      return matches.length === 1 ? matches : [];
+      if (matches.length !== 1) return [];
+      if (!threadQuestion) return matches;
+      const bound = threadQuestionEntry(matches[0], threadQuestion);
+      return bound ? [bound] : [];
     }
     return laneId ? allQuestions.filter((entry) => laneQuestionKeys.split('\n').includes(entry.key)) : allQuestions;
-  }, [allQuestions, laneId, laneQuestionKeys, exactQuestionId, notificationId]);
+  }, [threadDeck, allQuestions, laneId, laneQuestionKeys, exactQuestionId, notificationId, threadQuestion]);
   // While a send is in flight its submitted items stay pinned: each leaves the live deck the moment
   // its optimistic answer begins, and the flow would drop its draft. A failed item returns on discard
   // with its draft intact because it stayed pinned. Everything else stays live, so a question that
@@ -137,6 +144,7 @@ function DeckContent({ notificationId, exactQuestionId, onClose, item, navigatio
     if (!inFlight) return base;
     const live = new Set(base.map((entry) => entry.key));
     const kept = inFlight.snapshot.filter((entry) => (live.has(entry.key) || inFlight.pinned.has(entry.key))
+      && (!threadDeck || entry.thread && threadDeck.links.some(link => sameThreadQuestion(link, entry.thread!)))
       && (!exactQuestionId || entry.questionId === exactQuestionId && entry.action.kind === 'durable' && entry.action.id === notificationId));
     const keptKeys = new Set(kept.map((entry) => entry.key));
     const liveByKey = new Map(base.map((entry) => [entry.key, entry]));
@@ -144,7 +152,7 @@ function DeckContent({ notificationId, exactQuestionId, onClose, item, navigatio
       ...kept.map((entry) => liveByKey.get(entry.key) ?? entry),
       ...base.filter((entry) => !keptKeys.has(entry.key)),
     ];
-  }, [inFlight, liveDeck, heldSecret, exactQuestionId, notificationId]);
+  }, [inFlight, threadDeck, liveDeck, heldSecret, exactQuestionId, notificationId]);
 
   const flowEntries = useMemo<MobileQuestionEntry<QuestionDeckEntry>[]>(() => deck.map((entry) => ({
     key: entry.key,
@@ -471,7 +479,7 @@ function DeckContent({ notificationId, exactQuestionId, onClose, item, navigatio
     </Pressable>
   );
 
-  if (embedded && !visibility.shown) return null;
+  if (embedded && (!visibility.shown || (threadDeck && !current))) return null;
 
   if (!current) {
     return (
@@ -582,7 +590,7 @@ function DeckContent({ notificationId, exactQuestionId, onClose, item, navigatio
                   draft: flow.draftFor(current.key),
                   onChange: (draft) => flow.setDraft(current.key, draft),
                   questionId: current.questionId ?? current.key,
-                  openDesign: (target) => { designOpened.current = current.key; router.push(designDashboardHref(target, current.key)); },
+                  openDesign: (target) => { designOpened.current = current.key; onDesignOpen?.(current.thread); router.push(designDashboardHref(target, current.key, current.thread)); },
                   refreshCurrent,
                   source: sourceText,
                   queued: reviewAnswered?.key === current.key && !!reviewAnswered.queued,

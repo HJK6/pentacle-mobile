@@ -9,6 +9,8 @@ import { CardBlocks, CardIntro } from './TypedBlocks';
 import { ChevronLeftIcon, ChevronRightIcon, ExpandIcon, MicIcon, CheckIcon } from './TypedIcons';
 import QuestionPicture from './QuestionPicture';
 import RecordingStrip from '../../voice/RecordingStrip';
+import { rememberReviewView, reviewView } from '../designAnswerReturn';
+import { designManifest } from '../../../services/threadStatusContext';
 import { introBody, typedCardOf } from './typedAnswer';
 
 export type ReviewTarget = DesignTarget;
@@ -35,9 +37,7 @@ export type ReviewCardProps = {
   dictation?: Dictation;
 };
 
-// Which screen each review card showed last, so Back from Design returns to the tapped screen.
-const shown = new Map<string, number>();
-export const resetReviewIndexForTests = () => shown.clear();
+export { resetReviewIndexForTests } from '../designAnswerReturn';
 
 // A sideways drag steps one screen: left goes forward, right goes back. Mostly-vertical drags scroll the card.
 export function swipeStep(dx: number, dy: number): 1 | -1 | 0 {
@@ -47,20 +47,23 @@ export function swipeStep(dx: number, dy: number): 1 | -1 | 0 {
 
 
 export default function ReviewCard(props: ReviewCardProps) {
-  const { question, accent, disabled, testPrefix, draft, onChange, questionId, openDesign, refreshCurrent, source, result } = props;
+  const { question, accent, disabled, testPrefix, draft, questionId: id, openDesign, refreshCurrent, source, result } = props;
   const card = typedCardOf(question) as PentacleQuestionCard;
   const title = question.header || question.prompt;
   const design = card.design!;
   const screens = design.screens;
-  const [index, setIndexState] = useState(() => Math.min(shown.get(questionId) ?? 0, screens.length - 1));
+  const manifest = designManifest(design) ?? JSON.stringify([design.project_id, design.design_id, design.revision_id]);
+  const questionId = JSON.stringify([id, manifest]);
+  const [index, setIndexState] = useState(() => Math.max(0, screens.findIndex(screen => screen.view_id === reviewView(id, manifest))));
   // Set while a tap is looking up the current revision: the card stays on the tapped screen until it opens.
   const opening = useRef<string | null>(null);
   const alive = useRef(true);
   const idRef = useRef(questionId);
   idRef.current = questionId;
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  const setIndex = (next: number) => { if (opening.current === questionId) return; const wrapped = (next + screens.length) % screens.length; shown.set(questionId, wrapped); setIndexState(wrapped); };
+  const setIndex = (next: number) => { if (opening.current === questionId) return; const wrapped = (next + screens.length) % screens.length; setIndexState(wrapped); };
   const screen = screens[index];
+  useEffect(() => { rememberReviewView(id, manifest, screen.view_id); }, [id, manifest, screen.view_id]);
 
   // design.current as last delivered, and as last read when the picture was tapped.
   const [fresh, setFresh] = useState<boolean | null | undefined>(undefined);
@@ -74,7 +77,6 @@ export default function ReviewCard(props: ReviewCardProps) {
     if (opening.current === questionId) return;
     opening.current = questionId;
     const tapped = { id: questionId, view: screen.view_id };
-    shown.set(questionId, index);
     try {
       try {
         const read = await refreshCurrent();

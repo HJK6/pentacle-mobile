@@ -57,7 +57,7 @@ test('Cosmic keeps its documented mage accent ratio', () => {
 });
 
 // The native message text module only parses six- or eight-digit hex run colours.
-const SESSION = path.join(__dirname, '../../app/pentacle/session/[streamId].tsx');
+const SESSION = path.join(__dirname, '../../src/components/chat/Chat.tsx');
 const MESSAGE_STYLES = ['assistantText', 'userText', 'commandOutput', 'commandTitle', 'answerValue', 'answerHeader',
   'answerNote', 'answerBulletRow', 'preformattedLineText', 'mdStrong', 'mdEm', 'mdCode', 'mdLink'];
 

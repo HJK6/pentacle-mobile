@@ -1,9 +1,37 @@
 # Chat Surface Contract
 
-The chat surface is the focused session view in
-`app/pentacle/session/[streamId].tsx`. It reads user preferences, selects
-transcript rows through the shared model, renders working state, and sends text
-through the optimistic-message path.
+Home, agent sessions, registered threads and saved threads mount
+`Chat` from `src/components/chat/Chat.tsx`. The session route supplies the
+stream ID. Registered threads require a matching ready generation. A lead
+alone never selects a stream. Saved history, exact sources and earlier Home
+history use authorized ledger pages. Exact sources and earlier Home history
+have no composer.
+
+Each pane has one inverted list. Chat combines saved rows, local sends and
+retained recordings before it orders and displays them. A saved input replaces
+the local row with the same request key. A successful newest page requested
+after confirmation also retires the placeholder. An earlier page can retire
+it only by exact identity. Timestamps order timed rows but never prove delivery.
+The jump button counts new replies above the saved cursor. Empty events and
+the generic Activity label stay out of the conversation. The Event log still
+uses the full source. Session unread counts include messages sent elsewhere,
+even when a burst of replies displaces the anchor. An open photo gallery
+keeps its snapshot until the reader closes it, leaves or loses access.
+
+The operator's open question list supplies candidates independently of tags.
+A thread shows a card only when fresh status and the live notification agree
+on the open question, current thread and design manifest. A waiting thread
+without a matching card still shows attention. Registered and saved threads
+embed the same cards as Home, with a separate deck containing only verified
+matches. Thread headers have no question button. The shared question deck opens
+Design at the selected screen and revision. Design checks the pinned board and
+screen set before enabling its answer bar. Dispatch and replay recheck thread
+access and question identity. An access denial clears the pane. A moved
+question retires its card. When a thread changes hands, an answer to the
+same open question and revision follows the current handler through the
+operator prompt channel.
+The local outbox records a thread answer separately so a client without
+these checks leaves it untouched during a downgrade.
 
 The shared event core is a platform-neutral package or in-repository module
 provided by the application. Its public seams are event interpretation,
