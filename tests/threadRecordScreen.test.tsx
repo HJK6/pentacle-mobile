@@ -3246,6 +3246,48 @@ describe('ordinary desk thread reading and sending', () => {
     expect(frames('send')).toHaveLength(0);
   });
 
+  test.each(['plain', 'saved', 'registered'] as const)('Assistant sends after sparse live events (%s)', async mode => {
+    const {stream_id, request, answer, accept} = await mountLinkedHome(
+      mode === 'registered' ? mode : 'saved', [thread_id], false, undefined, true);
+    // Composite broadcasts identify the stream without repeating inventory host/name.
+    const live = [
+      {stream_id, provider:'composite', daemon_seq:12, timestamp:entry(12,'Live input').happened_at,
+        kind:'USER', text:'Live input', message_id:'live-input', raw:{assistant_composite:true}},
+      {stream_id, provider:'composite', daemon_seq:13, timestamp:entry(13,'Live reply').happened_at,
+        kind:'ASSIST_TEXT', text:'Live reply', message_id:'publication:13', reply_to_message_id:'live-input',
+        publish_kind:'prose', raw:{assistant_composite:true, publish_kind:'prose', response_state:'final'}},
+    ];
+    await act(async () => {
+      for (const event of live) socket.message({type:'chat.event', event});
+    });
+    await tick(150);
+    await screen.findByText('Live reply');
+    if (mode !== 'plain') {
+      await accept([request, answer, ...live]);
+      fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+      await screen.findByText('Reply in ' + planner);
+      fireEvent.changeText(input(), 'Addressed reply');
+      await tick(150);
+      fireEvent.press(sendButton());
+      await tick(150);
+      if (mode === 'saved') expect(frames(append)[0]).toMatchObject({thread_id, input:'Addressed reply'});
+      else expect(frames('send')[0]).toMatchObject({session_name:'fixture-handler', text:'Addressed reply'});
+      fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+    }
+    // Finish the active turn. A busy composer queues by stream id already.
+    await act(async () => socket.message({type:'chat.event', event:{stream_id, provider:'composite',
+      timestamp:entry(14,'').happened_at, daemon_seq:14, kind:'WORKING', text:'', raw:{working:false}}}));
+    expect(stream.getPentacleStreamState().workingByStream?.[stream_id]?.phase).toBe('idle');
+    fireEvent.changeText(input(), 'Another message');
+    await tick(150);
+    fireEvent.press(sendButton());
+    await tick(150);
+    expect(frames(append)).toHaveLength(mode === 'saved' ? 1 : 0);
+    expect(frames('send')).toHaveLength(mode === 'registered' ? 2 : 1);
+    expect(frames('send').at(-1)).toMatchObject({stream_id, message:'Another message',
+      protected_home_v1:true, msg_id:expect.any(String)});
+  });
+
   test.each(['saved','registered'] as const)('Assistant sends exactly once to the addressed %s thread and keeps the ordinary draft', async mode => {
     await mountLinkedHome(mode);
     fireEvent.changeText(input(), 'Unrelated');

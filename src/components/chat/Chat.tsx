@@ -3114,7 +3114,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       });
     }
     try {
-      await actions.sendMessage({host: target.host, sessionName: target.session_name, text,
+      await actions.sendMessage({streamId, text,
         ...((registration || upload) && { optimisticId }), ...(wireAttachments?.length && { attachments: wireAttachments })});
       logHarnessUiTrace('send_rpc_resolved', {
         stream_id: streamId,

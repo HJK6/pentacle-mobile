@@ -317,8 +317,7 @@ function makeTraceSetup(): TraceSetup {
         expect(mockActions.sendTurn).toHaveBeenCalledWith(STREAM_ID, 'line one\nline two');
         await waitFor(() => expect(mockActions.sendMessage).toHaveBeenCalledTimes(1));
         expect(mockActions.sendMessage).toHaveBeenCalledWith({
-          host: 'hostc',
-          sessionName: 'one',
+          streamId: STREAM_ID,
           text: 'line one\nline two',
         });
         emit('reducer', 'append_optimistic_user');

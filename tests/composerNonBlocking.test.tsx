@@ -225,8 +225,7 @@ test('pressing Send clears immediately, inserts an optimistic bubble, and keeps 
   expect(mockKeyboardDismiss).toHaveBeenCalled();
   expect(mockActions.sendTurn).toHaveBeenCalledWith('hostc:codex:one', 'hello optimistic');
   expect(mockActions.sendMessage).toHaveBeenCalledWith({
-    host: 'hostc',
-    sessionName: 'one',
+    streamId: 'hostc:codex:one',
     text: 'hello optimistic',
   });
 
@@ -258,7 +257,7 @@ test('pressing Send clears the native input imperatively around the keyboard dis
   const [dismiss] = mockKeyboardDismiss.mock.invocationCallOrder;
   expect(clearBefore).toBeLessThan(dismiss);
   expect(clearAfter).toBeGreaterThan(dismiss);
-  expect(mockActions.sendMessage).toHaveBeenCalledWith({ host: 'hostc', sessionName: 'one', text: 'teh autocorrected' });
+  expect(mockActions.sendMessage).toHaveBeenCalledWith({ streamId: 'hostc:codex:one', text: 'teh autocorrected' });
 });
 
 test.each([false, true])('a late native commit cannot repopulate the composer after an accepted send (working=%s)', async (working) => {
@@ -358,8 +357,7 @@ test('a second non-empty tap surfaces feedback, retains its draft, and can send 
   });
   expect(mockActions.sendMessage).toHaveBeenCalledTimes(2);
   expect(mockActions.sendMessage).toHaveBeenLastCalledWith({
-    host: 'hostc',
-    sessionName: 'one',
+    streamId: 'hostc:codex:one',
     text: 'second message',
   });
 });
