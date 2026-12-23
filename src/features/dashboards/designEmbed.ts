@@ -94,3 +94,40 @@ export function isDesignEmbedNavigationAllowed(origin: string, request: DesignWe
   // Match the raw URL so dot segments, percent escapes and origin aliases cannot normalize into an allowed address.
   return url.startsWith(`${origin}/`) && isDesignTargetPath(url.slice(origin.length));
 }
+
+export type PinnedReviewTarget = { projectId: string; designId: string; viewIds: string; viewId?: string; revisionId?: string };
+
+/** A review may step among its screens, but cannot switch revision, board or set. */
+export function isPinnedReviewAddress(origin: string, url: string, target: PinnedReviewTarget): boolean {
+  if (!target.revisionId || !isDesignEmbedNavigationAllowed(origin, { url })) return false;
+  const views = target.viewIds.split(',');
+  return [undefined, ...views].some(viewId => {
+    const path = designPath({ ...target, viewId });
+    return !!path && origin + path === url;
+  });
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+/** The same archived manifest endpoint the hosted viewer uses. No review actions on an absent or partial revision. */
+export async function readPinnedReviewRevision(origin: string, target: PinnedReviewTarget, signal: AbortSignal): Promise<'verified' | 'missing' | 'failed'> {
+  if (!target.revisionId || !designPath(target)) return 'missing';
+  try {
+    const response = await fetch(`${origin}/api/designs/${target.projectId}/${target.revisionId}`, { signal });
+    if (!response.ok) return response.status === 404 ? 'missing' : 'failed';
+    const manifest = asRecord(await response.json());
+    if (!manifest || manifest.project_id !== target.projectId || manifest.revision_id !== target.revisionId
+      || manifest.complete !== true || !Array.isArray(manifest.designs) || !Array.isArray(manifest.views)) return 'missing';
+    const board = manifest.designs.map(asRecord).find(design => design?.id === target.designId);
+    if (!Array.isArray(board?.nodes)) return 'missing';
+    const boardScreens = new Set(board.nodes.map(asRecord).filter(node => node?.type === 'screen').map(node => node?.view));
+    const manifestViews = new Set(manifest.views.map(asRecord).map(view => view?.id));
+    const views = target.viewIds.split(',');
+    return views.every(id => boardScreens.has(id) && manifestViews.has(id)) && (target.viewId === undefined || views.includes(target.viewId))
+      ? 'verified' : 'missing';
+  } catch {
+    return 'failed';
+  }
+}

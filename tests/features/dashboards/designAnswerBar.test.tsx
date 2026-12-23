@@ -49,7 +49,13 @@ const LISTING = `${ORIGIN}/api/designs`;
 const ASKED = '2026-10-06T12:00:00.000Z';
 const LATER = '2026-10-07T09:00:00.000Z';
 const EARLIER = '2026-10-01T09:00:00.000Z';
-const SET = fixtureCard('review').card.design.screens.map((item: any) => item.view_id).join(',');
+const SET: string = fixtureCard('review').card.design.screens.map((item: any) => item.view_id).join(',');
+const REVISION = fixtureCard('review').card.design.revision_id;
+const REVISION_URL = `${LISTING}/altum/${REVISION}`;
+const revisionManifest = { project_id: 'altum', revision_id: REVISION, complete: true,
+  views: SET.split(',').map(id => ({ id })),
+  designs: [{ id: 'govcon', nodes: SET.split(',').map(view => ({ type: 'screen', view })) }] };
+const revisionFetch = jest.fn();
 const router = harness.router as any;
 
 type Reply = { status: number; changedAt?: string; etag?: string } | 'never';
@@ -78,9 +84,15 @@ function seed(notifications: any[], extra: Record<string, unknown> = {}) {
 const stale = (source: any) => { source.card.design.current = false; };
 const answers = () => harness.actions.answerPrompt.mock.calls.map(([args]: any[]) => args);
 const text = (id: string) => { const out: string[] = []; const walk = (n: any) => { if (typeof n === 'string') out.push(n); else n?.children?.forEach(walk); }; walk(screen.getByTestId(id)); return out.join(''); };
-function openDesign(key = 'n-one:0', extra: Record<string, string> = {}) {
-  mockParams = { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewIds: SET, reviewKey: key, ...extra };
-  return render(<DashboardScreen />);
+function finishDesignLoad() {
+  const viewer = screen.getByTestId('design-webview', { includeHiddenElements: true });
+  fireEvent(viewer, 'load', { nativeEvent: { url: viewer.props.source.uri } });
+}
+function openDesign(key = 'n-one:0', extra: Record<string, string> = {}, load = true) {
+  mockParams = { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewIds: SET, revisionId: REVISION, reviewKey: key, ...extra };
+  const view = render(<DashboardScreen />);
+  if (load) finishDesignLoad();
+  return view;
 }
 const settle = () => act(async () => { await flush(); });
 const disabled = (id: string) => screen.getByTestId(id).props.accessibilityState?.disabled === true;
@@ -93,7 +105,8 @@ beforeEach(() => {
   mockPolicy = { pentacleOrigin: ORIGIN, tailnetSuffix: 'example.ts.net' };
   replies = [{ status: 200, changedAt: EARLIER, etag: '"e1"' }];
   fetchMock.mockClear();
-  (globalThis as any).fetch = fetchMock;
+  revisionFetch.mockReset().mockResolvedValue({ ok: true, status: 200, json: async () => revisionManifest });
+  (globalThis as any).fetch = (url: string, init?: any) => url === LISTING ? fetchMock(url, init) : revisionFetch(url, init);
   router.back = jest.fn();
   router.replace = jest.fn();
   router.canGoBack = jest.fn(() => true);
@@ -114,6 +127,67 @@ describe('U1 the route', () => {
     openDesign();
     await settle();
     expect(screen.getByTestId('design-answer')).toBeTruthy();
+  });
+  it('waits for both the archived manifest and successful page load before an approval', async () => {
+    openDesign('n-one:0', {}, false);
+    await settle();
+    expect(revisionFetch).toHaveBeenCalledWith(REVISION_URL, expect.objectContaining({ signal: expect.anything() }));
+    expect(screen.queryByTestId('design-answer-approve')).toBeNull();
+    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('Waiting for the saved review to load…');
+    finishDesignLoad();
+    await settle();
+    expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
+  });
+  it('keeps review actions unavailable when the target has no recorded revision', async () => {
+    mockParams = { dashboardId: 'design', projectId: 'altum', designId: 'govcon', viewIds: SET, reviewKey: 'n-one:0' };
+    render(<DashboardScreen />);
+    finishDesignLoad();
+    await settle();
+    expect(revisionFetch).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('design-answer-approve')).toBeNull();
+    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('The review has no recorded revision.');
+  });
+  it('keeps review actions unavailable when the archived revision is missing despite a loaded viewer', async () => {
+    revisionFetch.mockResolvedValueOnce({ ok: false, status: 404 });
+    openDesign();
+    await settle();
+    expect(screen.queryByTestId('design-answer-approve')).toBeNull();
+    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('The saved review revision or screens are unavailable.');
+    expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
+  });
+  it('keeps actions unavailable for a partial archived set', async () => {
+    revisionFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ...revisionManifest, views: revisionManifest.views.slice(1) }) });
+    openDesign();
+    await settle();
+    expect(screen.queryByTestId('design-answer-approve')).toBeNull();
+    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('The saved review revision or screens are unavailable.');
+  });
+  it('withdraws review actions when the viewer opens the named current board', async () => {
+    openDesign();
+    await settle();
+    expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
+    fireEvent(screen.getByTestId('design-webview'), 'navigationStateChange', { url: `${ORIGIN}/next/embed/design/altum/govcon`, loading: false });
+    expect(screen.queryByTestId('design-answer-approve')).toBeNull();
+    expect(screen.getByTestId('design-review-unavailable')).toHaveTextContent('The saved review revision and screens are no longer on screen.');
+    expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
+  });
+  it('keeps review actions available when the reader steps inside the exact pinned review set', async () => {
+    openDesign();
+    await settle();
+    const uri = screen.getByTestId('design-webview').props.source.uri;
+    const [board, query] = uri.split('?');
+    fireEvent(screen.getByTestId('design-webview'), 'navigationStateChange', { url: `${board}/${SET.split(',')[1]}?${query}`, loading: false });
+    expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
+    await press('design-answer-approve');
+    expect(answers()).toEqual([{ questionId: 'q-n-one', selections: ['approve'] }]);
+  });
+  it('withdraws review actions when the exact revision page returns 404', async () => {
+    openDesign('n-one:0', { revisionId: fixtureCard('review').card.design.revision_id });
+    await settle();
+    const viewer = screen.getByTestId('design-webview', { includeHiddenElements: true });
+    fireEvent(viewer, 'httpError', { nativeEvent: { url: viewer.props.source.uri, statusCode: 404 } });
+    expect(screen.queryByTestId('design-answer-approve')).toBeNull();
+    expect(harness.actions.answerPrompt).not.toHaveBeenCalled();
   });
   it('does not attach review actions to a different recorded revision', async () => {
     openDesign('n-one:0', { revisionId: '0'.repeat(64) });
@@ -528,6 +602,7 @@ describe('U9 from the deck', () => {
     mockParams = href.params;
     mockFocused = false;
     view.rerender(<View><QuestionDeckCard /><DashboardScreen /></View>);
+    finishDesignLoad();
     await settle();
     return view;
   }
