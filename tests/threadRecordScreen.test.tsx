@@ -2984,7 +2984,7 @@ describe('ordinary desk thread reading and sending', () => {
     } finally { scroll.mockRestore(); }
   });
 
-  test.each(['labels', 'touch', 'early touch', 'arrival', 'arrival touch', 'touch follow', 'touch midway'])('linked return during layout (%s)', async mode => {
+  test.each(['labels', 'touch', 'early touch', 'arrival', 'arrival touch', 'touch follow', 'touch midway', 'native sizing', 'arrival sizing'])('linked return during layout (%s)', async mode => {
     const stack = threadStack();
     const scroll = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});
     const jump = jest.spyOn(FlatList.prototype,'scrollToIndex').mockImplementation(() => {});
@@ -3025,7 +3025,7 @@ describe('ordinary desk thread reading and sending', () => {
       await act(async () => socket.message({...list, request_id:frames(browse).at(-1)!.request_id}));
       await screen.findByTestId('thread-origin-' + thread_id);
       scroll.mockClear();
-      measure(860);
+      measure(mode === 'native sizing' ? 1558 : 860);
       await tick(60);
       if (mode.startsWith('arrival')) {
         expect(locate()).toBeGreaterThan(original);
@@ -3034,7 +3034,42 @@ describe('ordinary desk thread reading and sending', () => {
         measure(890);
         expect(scroll).not.toHaveBeenCalledWith({offset:0, animated:false});
         if (mode === 'arrival touch') fireEvent(transcript(), 'touchStart');
-        else { offset(451, 890); visible(locate()); }
+        else {
+          offset(451, 890);
+          visible(locate());
+          await tick(16);
+          if (mode === 'arrival sizing') {
+            // A second resize can dislodge the old row after it was first visible.
+            expect(props().maintainVisibleContentPosition).toBeUndefined();
+            visible(0);
+            measure(1791);
+            offset(-8198, 1791);
+            measure(6503);
+            await tick(50);
+            expect(jump).toHaveBeenCalledTimes(2);
+            expect(scroll).not.toHaveBeenCalledWith({offset:0, animated:false});
+            offset(5938, 6503);
+            visible(locate());
+            await tick(250);
+            expect(props().maintainVisibleContentPosition).toBeDefined();
+          }
+        }
+      } else if (mode === 'native sizing') {
+        // Native Back reaches the requested 323 on a temporary layout first.
+        expect(props().maintainVisibleContentPosition).toBeUndefined();
+        offset(323, 1558);
+        scroll.mockClear();
+        measure(782);
+        offset(-543, 782);
+        measure(836);
+        measure(744);
+        measure(888);
+        await tick(200);
+        expect(scroll).not.toHaveBeenCalledWith({offset:0, animated:false});
+        expect(scroll).toHaveBeenLastCalledWith({offset:323, animated:false});
+        offset(323, 888);
+        await tick(250);
+        expect(props().maintainVisibleContentPosition).toBeDefined();
       } else if (mode === 'labels') {
         expect(scroll).toHaveBeenLastCalledWith({offset:323, animated:false});
         offset(323, 860);
@@ -3050,7 +3085,7 @@ describe('ordinary desk thread reading and sending', () => {
           text:'New after touch', raw:{assistant_composite:true}}]);
         expect(props().maintainVisibleContentPosition).toBeUndefined();
         expect(screen.queryByTestId('new-messages-pill')).toBeNull();
-      } else if (mode !== 'labels') {
+      } else if (mode !== 'labels' && !mode.endsWith('sizing')) {
         // A tap can cancel restoration without another native scroll event.
         visible(0);
         scroll.mockClear();
@@ -3422,19 +3457,29 @@ describe('ordinary desk thread reading and sending', () => {
     } finally { read.mockRestore(); }
   });
 
-  test('Assistant quote jumps to the exact original and Back restores the offset', async () => {
+  test.each([420, -8198])('Assistant quote returns to a valid reading position after native offset %i', async y => {
     const jump = jest.spyOn(FlatList.prototype,'scrollToIndex').mockImplementation(() => {});
     const back = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});
     try {
       await mountLinkedHome();
       const quote = await screen.findByTestId('thread-quote-'+thread_id);
-      readEarlier();
+      const transcript = screen.getByTestId('transcript-list');
+      fireEvent.scroll(transcript, {nativeEvent:{contentOffset:{x:0,y},
+        layoutMeasurement:{width:360,height:565}, contentSize:{width:360,height:1791}}});
       fireEvent.press(quote);
       await tick(60);
       const rows = screen.UNSAFE_getAllByType(FlatList).find(row => row.props.testID === 'transcript-list')!.props.data;
       expect(jump).toHaveBeenCalledWith(expect.objectContaining({index:rows.findIndex((row:any) => row.messageId === 'prompt-10')}));
       fireEvent.press(screen.getByLabelText('Back to reply'));
-      expect(back).toHaveBeenCalledWith({offset:420,animated:false});
+      expect(back).toHaveBeenLastCalledWith({offset:y < 0 ? 0 : 420,animated:false});
+      back.mockClear();
+      fireEvent(transcript,'scrollBeginDrag');
+      fireEvent.scroll(transcript,{nativeEvent:{contentOffset:{x:0,y:743},
+        layoutMeasurement:{width:360,height:565}, contentSize:{width:360,height:6503}}});
+      fireEvent(transcript,'scrollEndDrag',{nativeEvent:{velocity:{x:0,y:0}}});
+      fireEvent(transcript,'contentSizeChange',360,2131);
+      await tick(250);
+      expect(back).not.toHaveBeenCalled();
     } finally { jump.mockRestore(); back.mockRestore(); }
   });
 

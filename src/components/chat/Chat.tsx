@@ -264,6 +264,9 @@ const TRANSCRIPT_RENDER_BATCH_ROWS = 2;
 const COMPOSER_CLOSED_BOTTOM_INSET = 24;
 const COMPOSER_KEYBOARD_BOTTOM_INSET = 8;
 const NEAR_BOTTOM_OFFSET = 2;
+// Native row measurements continued for up to 155 ms between callbacks in
+// the captured resize burst. Only start this quiet period after landing.
+const RETURN_LAYOUT_QUIET_MS = 200;
 // Hoisted so the transcript's anchoring prop keeps a stable identity across renders — this
 // screen has an explicit render-stability contract (tests/sessionScreenRenderStability).
 const TRANSCRIPT_BOTTOM_ANCHOR = { minIndexForVisible: 0 } as const;
@@ -5264,20 +5267,31 @@ function ChatViewport({
   const onViewableItemsChanged = native ? undefined : sourceAdapter.onViewable;
   const viewabilityConfig = native ? undefined : ledgerVisibility;
   const viewabilityConfigCallbackPairs = native ? sourceViewabilityPairs : undefined;
+  // During a linked return the list can resize after the first successful scroll.
+  // Give the explicit return sole control until the measured layout settles.
+  const [, refreshAnchor] = React.useReducer((n: number) => n + 1, 0);
+  const settleReturn = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const measuredOffset = useRef(0);
   const cancelReturn = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => () => {
     measuredOffset.current = 0;
+    clearTimeout(settleReturn.current);
     cancelReturn.current?.();
     cancelReturn.current = undefined;
   }, [isFocused, history.linkReturn]);
   const stopReturn = () => {
     if (!history.linkReturn.away) return;
+    clearTimeout(settleReturn.current);
     history.linkReturn.away = false;
     history.linkReturn.offset = measuredOffset.current;
     setAtBottom(measuredOffset.current <= NEAR_BOTTOM_OFFSET);
     cancelReturn.current?.();
     cancelReturn.current = undefined;
+    refreshAnchor();
+  };
+  const confirmReturn = () => {
+    clearTimeout(settleReturn.current);
+    settleReturn.current = setTimeout(stopReturn, RETURN_LAYOUT_QUIET_MS);
   };
   const onExactIndexFailure = sourceNavigation || native?.quoteTarget ? sourceAdapter.onIndexFailure : undefined;
   const [keyboardHeight, setKeyboardHeight] = useState(0);
@@ -5356,16 +5370,17 @@ function ChatViewport({
             // append would yank the viewport the user just scrolled — contract point 4.
             // The state is still what re-renders us (it drives the pill below), so the ref
             // read here always lands on a render the state change also schedules.
-            maintainVisibleContentPosition={isAtBottomRef.current ? undefined : TRANSCRIPT_BOTTOM_ANCHOR}
+            maintainVisibleContentPosition={isAtBottomRef.current || history.linkReturn.away ? undefined : TRANSCRIPT_BOTTOM_ANCHOR}
             onContentSizeChange={(_width, height) => {
               const position = history.linkReturn;
+              if (position.away) clearTimeout(settleReturn.current);
               if (position.away && (height <= 0 || cancelReturn.current)) return;
               if (isFocused && position.away && transcriptData.length) {
                 const {offset, anchor} = position;
                 const index = anchor?.id ? transcriptData.findIndex(row => row.id === anchor.id) : -1;
                 if (anchor?.id && index < 0 && loadedEarlierRemaining) return;
                 const restoreOffset = () => {
-                  setAtBottom(offset <= NEAR_BOTTOM_OFFSET);
+                  if (Math.abs(measuredOffset.current - offset) <= NEAR_BOTTOM_OFFSET) return confirmReturn();
                   transcriptRef.current?.scrollToOffset({offset, animated: false});
                 };
                 // The inverted list remounts after a push. Newer rows move the
@@ -5374,7 +5389,7 @@ function ChatViewport({
                   cancelReturn.current = sourceAdapter.restoreReading(anchor.id, visibleOffset => {
                     cancelReturn.current = undefined;
                     if (visibleOffset === null) { position.anchor = null; restoreOffset(); }
-                    else { position.offset = visibleOffset; position.away = false; }
+                    else { position.offset = visibleOffset; confirmReturn(); }
                   });
                 } else restoreOffset();
               } else if (isAtBottomRef.current && !loadingEarlier) {
@@ -5388,13 +5403,17 @@ function ChatViewport({
               dismissComposer();
             }}
             onScroll={(event) => {
-              const y = event.nativeEvent.contentOffset.y;
+              // iOS can report negative offsets during a resize or bounce.
+              // Never reuse that overscroll as a destination for Back to reply.
+              const y = Math.max(0, event.nativeEvent.contentOffset.y);
               measuredOffset.current = y;
               // A remounted list can clamp to zero until the labels have height.
               // Only a measured return or the exact row can release bottom-follow.
               const position = history.linkReturn;
-              if (position.away && !cancelReturn.current && Math.abs(y - position.offset) <= NEAR_BOTTOM_OFFSET)
-                position.away = false;
+              if (position.away && !cancelReturn.current) {
+                clearTimeout(settleReturn.current);
+                if (Math.abs(y - position.offset) <= NEAR_BOTTOM_OFFSET) confirmReturn();
+              }
               const atBottom = !position.away && y <= NEAR_BOTTOM_OFFSET;
               setAtBottom(atBottom);
               sourceAdapter.onOffset(y, atBottom); onOffset?.(y, atBottom);
