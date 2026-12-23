@@ -46,13 +46,13 @@ afterEach(() => {
 });
 
 test('Composer is listed once, after Snow Report, and each opens its own address', () => {
-  const hosted = inAppBoards(current).filter(board => board.kind === 'hosted-view');
+  const hosted = inAppBoards(current, policy).filter(board => board.kind === 'hosted-view');
   expect(hosted.map(board => board.id)).toEqual(['snow-report', 'composer-loop']);
   expect(hosted.map(board => dashboardAddress(board, [], policy))).toEqual([snowUrl, composerUrl]);
 });
 
 test('the older composer board never stands in for it', () => {
-  expect(findInAppBoard(catalog(older, snow), 'composer-loop')).toBeNull();
+  expect(findInAppBoard(catalog(older, snow), 'composer-loop', policy)).toBeNull();
   expect(dashboardAddress(older, [], policy)).not.toBe(composerUrl);
 });
 

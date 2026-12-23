@@ -43,4 +43,5 @@ export type DashboardGateResult = {
 } | { ok: false; error: string };
 
 // Supplied only by the authenticated daemon connection, never the catalog/cache.
-export type HostedDashboardPolicy = { tailnetSuffix: string; pentacleOrigin: string };
+// `dashboardEmbed: true` says the Pentacle origin serves the app's embed page for catalog adapters.
+export type HostedDashboardPolicy = { tailnetSuffix: string; pentacleOrigin: string; dashboardEmbed?: boolean };

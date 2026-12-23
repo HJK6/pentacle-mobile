@@ -17,6 +17,7 @@ import * as assets from '../../../src/services/pentacleAssets';
 import type { RenderAttachment } from '../../../src/types/renderAttachment';
 
 let mockSpec: string | undefined;
+let mockPolicy: unknown;
 jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
 jest.mock('@expo/vector-icons', () => ({ FontAwesome: 'FontAwesome' }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
@@ -58,6 +59,8 @@ beforeEach(async () => {
   await AsyncStorage.clear();
   jest.replaceProperty(Platform, 'OS', 'ios');
   mockSpec = 'example__dashboard_catalog';
+  mockPolicy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net', dashboardEmbed: true };
+  jest.spyOn(require('../../../src/services/pentacleStream'), 'getHostedDashboardPolicy').mockImplementation(() => mockPolicy);
   currentCatalog = catalog([adapter, hosted]);
   list.mockImplementation(async () => [{ asset_id: 'dashboard-catalog', title: 'Catalog', content_type: 'dashboard-catalog', stream_id: 'local:example-catalog' }] as never);
   get.mockImplementation(async () => ({ asset_id: 'dashboard-catalog', title: 'Catalog', content_type: 'dashboard-catalog', body: JSON.stringify(currentCatalog) }) as never);
@@ -129,6 +132,7 @@ test.each([
   ['a built-in board', { dashboard: 'sample-built-in', title: 'Sample' }, () => { currentCatalog = catalog([{ id: 'sample-built-in', name: 'Sample Built-in', kind: 'built-in' }]); }],
   ['a hosted view given a target', { dashboard: 'sample-view', target: { path: ['a'] }, title: 'Sample' }, () => {}],
   ['no catalog configured', { dashboard: 'sample-models', title: 'Sample' }, () => { mockSpec = undefined; }],
+  ['an adapter while the policy has no dashboardEmbed', { dashboard: 'sample-models', title: 'Sample' }, () => { mockPolicy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' }; }],
 ])('%s: the ordinary message, its text and its picture with its viewer', async (_case, link, arrange) => {
   arrange();
   const openDashboard = jest.fn();

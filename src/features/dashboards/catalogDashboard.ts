@@ -38,6 +38,11 @@ export function isCanonicalAddress(value: unknown): value is string {
     : PATH_SEGMENT.test(segment) && segment !== '.' && segment !== '..');
 }
 
+/** The live policy says the Pentacle origin serves the embed page for adapters. Anything but `true` is absent. */
+export function servesDashboardEmbed(policy: unknown): boolean {
+  return !!policy && typeof policy === 'object' && (policy as { dashboardEmbed?: unknown }).dashboardEmbed === true;
+}
+
 /** Opens in the app: a visible hosted view at a canonical address, or a visible adapter that declares no host actions. */
 export function opensInApp(board: CatalogBoard | null | undefined): board is InAppBoard {
   // Design is bundled, not a catalog entry: its id always opens Design's own screen.
@@ -46,19 +51,24 @@ export function opensInApp(board: CatalogBoard | null | undefined): board is InA
   return board.kind === 'web-adapter' && !board.actions?.length;
 }
 
-export function inAppBoards(catalog: Catalog | null | undefined): InAppBoard[] {
-  return catalog?.boards.filter(opensInApp) ?? [];
+/** Offered here now: a hosted view always, an adapter only while the live policy says its embed page is served. */
+export function offeredInApp(board: InAppBoard, policy: unknown): boolean {
+  return board.kind === 'hosted-view' || servesDashboardEmbed(policy);
+}
+
+export function inAppBoards(catalog: Catalog | null | undefined, policy: unknown): InAppBoard[] {
+  return catalog?.boards.filter((board): board is InAppBoard => opensInApp(board) && offeredInApp(board, policy)) ?? [];
 }
 
 // Matched by exact id, never by label.
-export function findInAppBoard(catalog: Catalog | null | undefined, id: string): InAppBoard | null {
+export function findInAppBoard(catalog: Catalog | null | undefined, id: string, policy: unknown): InAppBoard | null {
   const board = catalog?.boards.find(item => item.id === id);
-  return opensInApp(board) ? board : null;
+  return opensInApp(board) && offeredInApp(board, policy) ? board : null;
 }
 
 /** The one address the viewer may load, built from the catalog entry, the route target and the live policy. */
 export function dashboardAddress(board: CatalogBoard, path: readonly string[], policy: unknown): string | null {
-  if (!opensInApp(board)) return null;
+  if (!opensInApp(board) || !offeredInApp(board, policy)) return null;
   try {
     if (board.kind === 'hosted-view') {
       // A hosted view takes no target; the live policy decides the tailnet and refuses Pentacle's own host.

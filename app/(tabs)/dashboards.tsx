@@ -78,8 +78,9 @@ function DashboardsScreen() {
     const catalog = catalogResult.catalog;
     if (!catalog) return { registry: {}, order: [] };
     // iPhone lists only boards that open inside the app, in catalog order after the fixed Design row.
-    return mergeCatalogBoards(designSelection ? { ...catalog, boards: inAppBoards(catalog) } : catalog);
-  }, [catalogResult.catalog, designSelection]);
+    // Adapters follow the live policy, so the list is redrawn as the connection comes and goes.
+    return mergeCatalogBoards(designSelection ? { ...catalog, boards: inAppBoards(catalog, hostedPolicy()) } : catalog);
+  }, [catalogResult.catalog, connected, designSelection]);
   const hasBoards = order.length > 0;
   // The catalog is the membership authority; only resolved native built-ins use the hub.
   const hasHubBoards = order.some(id => !registry[id].catalogBoard);
@@ -200,8 +201,9 @@ function DashboardsScreen() {
   useEffect(() => {
     if (!designSelection || !isFocused || !connected) return;
     const generation = ++snowRead.current;
-    const board = findInAppBoard(catalogResult.catalog, SNOW_GLANCE_BOARD_ID);
-    const address = board?.kind === 'hosted-view' ? dashboardAddress(board, [], hostedPolicy()) : null;
+    const policy = hostedPolicy();
+    const board = findInAppBoard(catalogResult.catalog, SNOW_GLANCE_BOARD_ID, policy);
+    const address = board?.kind === 'hosted-view' ? dashboardAddress(board, [], policy) : null;
     const page = address?.endsWith('/') ? address : null;
     if (!page) { if (catalogResult.catalog) setSnowGlance({ status: 'failed' }); return; }
     void snowReader.read(page).then((glance) => {
@@ -288,7 +290,7 @@ function DashboardsScreen() {
 
   const cards = useMemo(() => order.map((id) => {
     const item = registry[id];
-    const snow = id === SNOW_GLANCE_BOARD_ID && findInAppBoard(catalogResult.catalog, id)?.kind === 'hosted-view';
+    const snow = id === SNOW_GLANCE_BOARD_ID && registry[id]?.catalogBoard?.kind === 'hosted-view';
     const glance = snow && snowGlance.status === 'ready' ? snowGlance.glance : null;
     return (
       <DashboardCard

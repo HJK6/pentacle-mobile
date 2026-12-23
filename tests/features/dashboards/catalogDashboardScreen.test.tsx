@@ -27,7 +27,7 @@ jest.mock('react-native-webview', () => ({ WebView: require('react-native').View
 const list = jest.mocked(assets.listReportsBySpec);
 const get = jest.mocked(assets.getReportByOwner);
 const spec = 'example__dashboard_catalog';
-const policy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' };
+const policy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net', dashboardEmbed: true };
 const snowUrl = 'https://boards.example.ts.net:8444/snow-report/';
 const snow = { id: 'snow-report', name: 'Snow Report', kind: 'hosted-view', hosted: { url: snowUrl } };
 const viewUrl = 'https://views.example.ts.net:9000/sample-view/';
@@ -175,6 +175,24 @@ describe('Dashboard unavailable: the catalog was read and the board cannot open 
     expect(screen.queryByTestId('dashboard-webview')).toBeNull();
     expect(screen.getByRole('header', { name: 'Dashboard' })).toBeVisible();
   });
+});
+
+test.each([
+  ['absent', undefined],
+  ['false', false],
+  ['not a boolean', 'true'],
+])('while the live policy\'s dashboardEmbed is %s an adapter route is unavailable and a hosted view still opens', async (_case, value) => {
+  const { dashboardEmbed: _drop, ...live } = policy;
+  mockPolicy = value === undefined ? live : { ...live, dashboardEmbed: value };
+  mockParams = { dashboardId: 'sample-adapter', target: 'project' };
+  const adapterView = render(<DashboardScreen />);
+  expect(await screen.findByText('Dashboard unavailable')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  expect(screen.queryByTestId('dashboard-webview')).toBeNull();
+  adapterView.unmount();
+  mockParams = { dashboardId: 'sample-view' };
+  render(<DashboardScreen />);
+  expect((await screen.findByTestId('dashboard-webview')).props.source).toEqual({ uri: viewUrl });
 });
 
 describe('Dashboard did not load: the catalog or the policy cannot be read', () => {

@@ -20,6 +20,7 @@ jest.mock('../../../src/services/pentacleStream', () => ({
   createThreadSendBinding: async () => ({ isCurrent: () => false }),
   fetchBlobBase64: jest.fn(),
   bindThreadOpening: async () => ({}),
+  getHostedDashboardPolicy: () => ({ tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net', dashboardEmbed: true }),
 }));
 jest.mock('expo-constants', () => require('../../helpers/stubs/expoConstants.cjs'));
 jest.mock('expo-router', () => require('../../helpers/mocks/expoRouter').makeMock());

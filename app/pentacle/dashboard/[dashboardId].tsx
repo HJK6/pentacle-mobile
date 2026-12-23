@@ -6,7 +6,7 @@ import { WebView, type WebViewProps } from 'react-native-webview';
 import { Tokens } from '@/constants/Colors';
 import { themedStyles } from '@/constants/themes';
 import { createDesignEmbed, isDesignEmbedNavigationAllowed, isPinnedReviewAddress, readPinnedReviewRevision, type DesignWebViewRequest, type PinnedReviewTarget } from '../../../src/features/dashboards/designEmbed';
-import { createCatalogDashboardResolver, dashboardAddress, findInAppBoard, isDashboardNavigationAllowed, routeTarget, type DashboardSource, type DashboardWebViewRequest } from '../../../src/features/dashboards/catalogDashboard';
+import { createCatalogDashboardResolver, dashboardAddress, isDashboardNavigationAllowed, offeredInApp, opensInApp, routeTarget, type DashboardSource, type DashboardWebViewRequest } from '../../../src/features/dashboards/catalogDashboard';
 import { hostedDashboardOrigin } from '../../../src/features/dashboards/catalogLoader';
 import { sameThreadQuestion, subscribeThreadReviewInvalidation, type ThreadQuestionBinding } from '../../../src/services/threadStatusContext';
 import { getHostedDashboardPolicy, subscribeChatDenial, subscribeVoiceTransport, verifyThreadQuestion, voiceTransportSnapshot } from '../../../src/services/pentacleStream';
@@ -252,10 +252,12 @@ function CatalogDashboardEmbed({ id, target, onTitle }: { id: string; target: Ro
     const path = routeTarget(target);
     if (result?.status === 'unset') { setState({ status: 'unavailable' }); return; }
     if (!result?.catalog) { setState({ status: 'unreadable' }); return; }
-    const board = findInAppBoard(result.catalog, id);
-    if (!board || !path || (board.kind === 'hosted-view' && path.length)) { setState({ status: 'unavailable' }); return; }
+    const board = result.catalog.boards.find(item => item.id === id);
+    if (!opensInApp(board) || !path || (board.kind === 'hosted-view' && path.length)) { setState({ status: 'unavailable' }); return; }
     const policy = getHostedDashboardPolicy();
     try { hostedDashboardOrigin(policy); } catch { setState({ status: 'unreadable' }); return; }
+    // An adapter waits for the Pentacle origin to serve its embed page.
+    if (!offeredInApp(board, policy)) { setState({ status: 'unavailable' }); return; }
     const address = dashboardAddress(board, path, policy);
     setState(address ? { status: 'ready', name: board.name, source: { board, path, address } } : { status: 'failed', name: board.name });
   }, [id, resolver, target]);

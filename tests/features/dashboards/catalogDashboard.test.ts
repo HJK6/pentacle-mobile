@@ -6,11 +6,12 @@ import {
   isCanonicalAddress,
   isDashboardNavigationAllowed,
   routeTarget,
+  servesDashboardEmbed,
 } from '../../../src/features/dashboards/catalogDashboard';
 import type { Catalog, CatalogBoard } from '../../../src/features/dashboards/catalogLoader';
 
 // Made-up boards only: nothing here names a real dashboard or host.
-const policy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' };
+const policy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net', dashboardEmbed: true };
 const origin = policy.pentacleOrigin;
 const viewUrl = 'https://boards.example.ts.net:8444/sample-view/';
 const hosted = { id: 'sample-view', name: 'Sample View', kind: 'hosted-view', hosted: { url: viewUrl } } as const;
@@ -57,12 +58,12 @@ describe('membership', () => {
       { ...hosted, id: 'sample-uppercase', hosted: { url: 'https://Boards.example.ts.net:8444/sample-view/' } },
       { ...hosted, id: 'design', name: 'Design impostor' },
     ];
-    expect(inAppBoards(catalog(boards)).map(board => board.id)).toEqual(['sample-adapter', 'sample-no-actions', 'sample-view']);
-    expect(findInAppBoard(catalog(boards), 'sample-view')).toBe(boards[5]);
+    expect(inAppBoards(catalog(boards), policy).map(board => board.id)).toEqual(['sample-adapter', 'sample-no-actions', 'sample-view']);
+    expect(findInAppBoard(catalog(boards), 'sample-view', policy)).toBe(boards[5]);
     for (const id of ['sample-report', 'sample-built-in', 'sample-actions', 'sample-hidden', 'sample-hidden-adapter', 'sample-uppercase', 'absent', 'design']) {
-      expect(findInAppBoard(catalog(boards), id)).toBeNull();
+      expect(findInAppBoard(catalog(boards), id, policy)).toBeNull();
     }
-    expect(findInAppBoard(null, 'sample-view')).toBeNull();
+    expect(findInAppBoard(null, 'sample-view', policy)).toBeNull();
   });
 });
 
@@ -112,7 +113,36 @@ describe('hosted view address', () => {
     expect(isCanonicalAddress(url)).toBe(false);
     const board = { ...hosted, hosted: { url } };
     expect(dashboardAddress(board, [], policy)).toBeNull();
-    expect(findInAppBoard(catalog([board]), 'sample-view')).toBeNull();
+    expect(findInAppBoard(catalog([board]), 'sample-view', policy)).toBeNull();
+  });
+});
+
+describe('adapters wait for the embed page', () => {
+  const live = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' };
+  test.each([
+    ['absent', live],
+    ['false', { ...live, dashboardEmbed: false }],
+    ['a string', { ...live, dashboardEmbed: 'true' }],
+    ['a number', { ...live, dashboardEmbed: 1 }],
+    ['no policy', null],
+  ])('dashboardEmbed %s: adapters are not offered, hosted views still are', (_case, current) => {
+    expect(servesDashboardEmbed(current)).toBe(false);
+    expect(inAppBoards(catalog([adapter, hosted]), current).map(board => board.id)).toEqual(['sample-view']);
+    expect(findInAppBoard(catalog([adapter, hosted]), 'sample-adapter', current)).toBeNull();
+    expect(findInAppBoard(catalog([adapter, hosted]), 'sample-view', current)).toBe(hosted);
+    expect(dashboardAddress(adapter, [], current)).toBeNull();
+    if (current) expect(dashboardAddress(hosted, [], current)).toBe(viewUrl);
+  });
+
+  test('dashboardEmbed true offers adapters', () => {
+    expect(servesDashboardEmbed(policy)).toBe(true);
+    expect(inAppBoards(catalog([adapter, hosted]), policy).map(board => board.id)).toEqual(['sample-adapter', 'sample-view']);
+  });
+
+  test('a policy that drops the field refuses navigation on an open adapter page', () => {
+    const source = { board: adapter, path: [], address: origin + '/next/embed/dashboard/sample-adapter' };
+    expect(isDashboardNavigationAllowed(source, { url: source.address }, policy)).toBe(true);
+    expect(isDashboardNavigationAllowed(source, { url: source.address }, live)).toBe(false);
   });
 });
 
@@ -124,8 +154,8 @@ describe('nested hosted view addresses', () => {
 
   test('each entry resolves to its own exact address, in either catalog order', () => {
     for (const boards of [[parent, child], [child, parent]]) {
-      expect(dashboardAddress(findInAppBoard(catalog(boards), 'sample-parent')!, [], policy)).toBe(parentUrl);
-      expect(dashboardAddress(findInAppBoard(catalog(boards), 'sample-child')!, [], policy)).toBe(childUrl);
+      expect(dashboardAddress(findInAppBoard(catalog(boards), 'sample-parent', policy)!, [], policy)).toBe(parentUrl);
+      expect(dashboardAddress(findInAppBoard(catalog(boards), 'sample-child', policy)!, [], policy)).toBe(childUrl);
     }
   });
 

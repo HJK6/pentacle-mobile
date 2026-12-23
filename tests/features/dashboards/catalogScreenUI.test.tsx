@@ -266,7 +266,7 @@ test('catalog get denial records exact receipt and stops before report retrieval
   } finally { detach(); if (prior === undefined) delete process.env.EXPO_PUBLIC_HARNESS; else process.env.EXPO_PUBLIC_HARNESS = prior; }
 });
 
-const hostedPolicy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' };
+const hostedPolicy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net', dashboardEmbed: true };
 const hostedBoards: Catalog['boards'] = [
   { id: 'project-map', name: 'Project map demo', kind: 'hosted-view', hosted: { url: 'https://boards.example.ts.net:8444/project-map/' } },
   { id: 'modeler-3d', name: 'Modeler 3D', kind: 'hosted-view', hosted: { url: 'https://boards.example.ts.net:8443/' } },
@@ -443,6 +443,25 @@ test('iOS refresh keeps Design, keeps catalog rows from valid cache on a read fa
     expect(iosRowIds()).toEqual(['dashboard-selector-design']);
     expect(screen.queryByTestId('dashboards-empty-state')).toBeNull();
     expect(push).not.toHaveBeenCalled();
+  } finally { platform.restore(); }
+});
+
+test.each([
+  ['no policy', null],
+  ['a policy without dashboardEmbed', { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' }],
+])('iOS hides adapters with %s and lists them once the policy says the embed page is served', async (_case, live) => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'ios');
+  mockPolicy = live;
+  currentCatalog = { ...catalog(), boards: [snowBoard, ...catalog().boards] };
+  try {
+    const rendered = render(<DashboardsScreen />);
+    await screen.findByTestId('dashboard-selector-snow-report');
+    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-snow-report', 'dashboard-selector-example-hosted']);
+    mockPolicy = hostedPolicy;
+    act(() => refresh());
+    await screen.findByTestId('dashboard-selector-example-board');
+    expect(iosRowIds()).toEqual(['dashboard-selector-design', 'dashboard-selector-snow-report', 'dashboard-selector-example-board', 'dashboard-selector-example-hosted']);
+    rendered.unmount();
   } finally { platform.restore(); }
 });
 

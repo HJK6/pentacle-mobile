@@ -11,7 +11,7 @@ import { catalogDashboardHref, dashboardAddress, routeTarget } from '../../../sr
 import type { CatalogBoard } from '../../../src/features/dashboards/catalogLoader';
 
 // The shared v2 contract, run against the phone's own vendored core and the phone's address builder.
-const policy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' };
+const policy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net', dashboardEmbed: true };
 const adapter = (id: string): CatalogBoard => ({ id, name: 'Sample', kind: 'web-adapter', web: { script: 'web/sample.js', sha256: 'b'.repeat(64) } });
 
 test.each(fixture.event_cases)('event case $name', item => {

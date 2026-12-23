@@ -46,10 +46,13 @@ export function refreshDashboardCatalog() {
 
 const noSubscription = () => () => {};
 
-/** The board a link row names, when the catalog holds it as one the app can open. No id, no catalog read. */
+// Required on use, like the catalog loader's asset reads, so importing the store starts no transport.
+const livePolicy = () => (require('../../services/pentacleStream') as typeof import('../../services/pentacleStream')).getHostedDashboardPolicy();
+
+/** The board a link row names, when the catalog holds it as one the app can open now. No id, no catalog read. */
 export function useInAppDashboard(id: string | undefined): InAppBoard | null {
   const current = useSyncExternalStore(id ? subscribeDashboardCatalog : noSubscription, dashboardCatalogSnapshot);
-  return id ? findInAppBoard(current, id) : null;
+  return id && current ? findInAppBoard(current, id, livePolicy()) : null;
 }
 
 export function resetDashboardCatalogForTests() {

@@ -171,9 +171,16 @@ bundled, not a catalog entry), and it is either:
   lowercase DNS host, a port only when it is not 443, and a path of plain
   segments with no dot segments, percent escapes, user info, query or fragment.
   It opens at that address;
-- a `web-adapter` that declares no host actions. It opens at the Pentacle
-  origin followed by `/next/embed/dashboard/<id>[/<segment>]{0,3}`, the
-  operator-only page Web serves to mount that adapter alone.
+- a `web-adapter` that declares no host actions, while the live
+  hosted-dashboard policy has `dashboardEmbed: true` (any other value,
+  including none, counts as absent). It opens at the Pentacle origin followed
+  by `/next/embed/dashboard/<id>[/<segment>]{0,3}`, the operator-only page Web
+  serves to mount that adapter alone. Until a host sends the field, adapters
+  are hidden from the list, their chat links stay ordinary messages and a
+  direct route shows **Dashboard unavailable**. Hosted views never depend on it.
+
+A hosted view's web view may play sound and inline media without a gesture:
+it is admitted by the catalog and opened only at its exact address.
 
 Reports, built-ins, adapters with host actions, hidden boards and
 non-canonical addresses stay off the iPhone list.

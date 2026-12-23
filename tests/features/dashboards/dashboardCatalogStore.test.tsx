@@ -6,6 +6,8 @@ import { refreshDashboardCatalog, resetDashboardCatalogForTests, useInAppDashboa
 import * as assets from '../../../src/services/pentacleAssets';
 
 let mockSpec: string | undefined;
+let mockPolicy: unknown;
+jest.mock('../../../src/services/pentacleStream', () => ({ getHostedDashboardPolicy: () => mockPolicy }));
 jest.mock('expo-constants', () => ({ __esModule: true, default: { expoConfig: { extra: { get dashboardCatalogSpecId() { return mockSpec; } } } } }));
 jest.mock('../../../src/services/pentacleAssets', () => ({ listReportsBySpec: jest.fn(), getReportByOwner: jest.fn() }));
 jest.mock('../../../src/utils/harnessRuntime', () => ({ getParam: jest.fn() }));
@@ -28,6 +30,7 @@ beforeEach(async () => {
   resetDashboardCatalogForTests();
   await AsyncStorage.clear();
   mockSpec = spec;
+  mockPolicy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net', dashboardEmbed: true };
   currentCatalog = catalog([hosted, adapter]);
   list.mockImplementation(async () => [{ asset_id: 'dashboard-catalog', title: 'Catalog', content_type: 'dashboard-catalog', stream_id: 'local:example-catalog' }] as never);
   get.mockImplementation(async () => ({ asset_id: 'dashboard-catalog', title: 'Catalog', content_type: 'dashboard-catalog', body: JSON.stringify(currentCatalog) }) as never);
@@ -91,6 +94,13 @@ test('a failed read keeps the valid cached catalog, and no catalog leaves every 
   render(<Row id="sample-adapter" />);
   await act(async () => {});
   expect(list).toHaveBeenCalled();
+  expect(screen.getByTestId('row-sample-adapter')).toHaveTextContent('ordinary');
+});
+
+test('an adapter link stays ordinary until the live policy says its embed page is served', async () => {
+  mockPolicy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' };
+  render(<><Row id="sample-view" /><Row id="sample-adapter" /></>);
+  await waitFor(() => expect(screen.getByTestId('row-sample-view')).toHaveTextContent('Sample View'));
   expect(screen.getByTestId('row-sample-adapter')).toHaveTextContent('ordinary');
 });
 
