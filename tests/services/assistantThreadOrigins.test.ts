@@ -286,3 +286,28 @@ test('an access refusal later in a correction sweep retires all earlier page pro
   await Promise.resolve();
   expect(labels()).toEqual([undefined, undefined]);
 });
+
+const resolveHome = 'thread_ledger.assistant.home.resolve';
+const showThread = 'thread_ledger.thread.show';
+
+test.each([
+  [showThread, 'thread_not_found'],
+  ['thread_ledger.timeline', 'thread_public_read_unauthorized'],
+  ['thread_ledger.assistant.home.history', 'thread_not_found'],
+  [resolveHome, 'thread_ledger_unauthorized'],
+])('%s refusal %s still revokes access even with a delayed classifier miss', async (type, code) => {
+  await fetchPage([user(10), answer]);
+  const token = stream.threadAccess(a);
+  const resolve = stream.readThreadLedger({type:resolveHome, thread_id:a}, 'delayed');
+  const payload = type === 'thread_ledger.timeline' ? {type, thread:a} : {type, thread_id:a};
+  const read = stream.readThreadLedger(payload, 'denied');
+  socket.message({type:type + '.error', request_id:'denied', error_code:code});
+  await expect(read).rejects.toMatchObject({code});
+  expect(token.current()).toBe(false);
+  expect(labels()).toEqual([undefined, undefined]);
+  const successor = stream.threadAccess(a);
+  socket.message({type:resolveHome + '.error', request_id:'delayed', error_code:'thread_not_found'});
+  await expect(resolve).rejects.toMatchObject({code:'thread_not_found'});
+  expect(labels()).toEqual([undefined, undefined]);
+  expect(successor.current()).toBe(true);
+});
