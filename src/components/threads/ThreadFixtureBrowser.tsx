@@ -5,7 +5,7 @@ import type { NewThreadAction } from './ThreadChat';
 import { ThreadBrowser, type ThreadMessageView, type ThreadView } from './ThreadBrowser';
 import { decodeThreadShow, decodeThreadTimeline, threadReadAccessDenied, compareTimelineKeys as compareKeys, timelineEntryKey as entryKey, type ThreadShow, type ThreadLead, type ThreadTimeline, type ThreadTimelineEntry, type ThreadTimelineKey, type ThreadOverview } from '../../services/threadLedger';
 import { useActiveTheme } from '../../../constants/themes';
-import { laneHue, ThreadFilingReads, type LaneInventory } from '../../services/threadLaneColors';
+import { ThreadFilingReads, type LaneInventory } from '../../services/threadLaneColors';
 import { threadLaneDecoration, threadLaneLabel, threadMarks } from '../../services/threadViewModels';
 import { type CatalogRevision, type ReviewLink, type RetainedReview, type OpenThreadQuestion } from '../../services/threadStatusContext';
 import { useThreadStatusContext } from './useThreadStatusContext';
@@ -374,7 +374,6 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
     const verified = isSelected && !!show && !denied && refreshKey !== null && selected.verifiedOn === refreshKey;
     const filing = verified ? reads.filing(thread.id, 'show') : undefined;
     const inventory = laneInventory ?? null;
-    const hue = laneHue(filing, inventory, laneInventoryCurrent);
     // Legacy filing labels remain readable even if an older server omits sequence.
     const lane = threadLaneLabel(show && show.filing?.sequence !== undefined ? { filing }
       : show ?? overview ?? {}, inventory, laneInventoryCurrent);
@@ -382,7 +381,6 @@ export function ThreadFixtureBrowser({ threads, newThread, reader, onReadFailure
     return {
     ...thread,
     ...decoration,
-    laneHue: hue,
     chat: show?.chat,
     accentTarget: typeof lead?.stream_id === 'string' && typeof lead.generation === 'string'
       ? { stream_id: lead.stream_id, generation: lead.generation } : undefined,

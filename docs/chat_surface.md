@@ -297,7 +297,7 @@ cancel and destination change), `voiceDelivery.test.ts` (retention/retry/empty),
 ## Ordinary thread status and sources
 
 Selected ordinary Threads details open on Thread. Status and Event log share the
-authorized thread header, theme and lane canvas. Both the registered Chat and
+authorized thread header with its lane-colored mark and standard theme background. Both the registered Chat and
 ledger transcript remain mounted behind the read panels, with their composer,
 media, native reading position and send authority intact.
 

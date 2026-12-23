@@ -680,9 +680,9 @@ The runner is restricted to GitHub Actions and creates disposable daemon state.
 ### Thread lane colors
 
 The Threads tab resolves the contextual filing of the selected thread against
-current authorized lane inventory. Both ledger detail and an embedded ordinary
-chat use an opaque 8% sRGB blend over the theme ink. Overview marks use the
-same palette (darkened for the light theme); list rows retain the theme ink.
+current authorized lane inventory. Header and overview marks use the pinned
+palette, darkened for the light theme. All conversation and list backgrounds
+use the standard theme ink.
 The bundled `src/services/lane_hues.json` is a byte-identical copy of the
 public Pentacle `pentacle-chat-core/lane_hues.json` at
 `fd82c3be56203367d65c20a54d065224a8847d39`, version 1. Its SHA-256 is
@@ -695,13 +695,13 @@ ordered. A newer overview neutralizes a stale detail until a current show
 catches up. Equal sequences with different lane identities remain neutral
 until verified. Contradictory identities from one read source stay neutral
 until a greater sequence arrives. Lost inventory, invalid filing, revoked reads and scope
-changes remove the tint. The regular selected-thread refresh also rereads the
+changes neutralize the mark color. The regular selected-thread refresh also rereads the
 browse overview; it leaves the existing transcript and send binding mounted.
 
 Run `npx jest --runInBand --runTestsByPath tests/threadLaneColors.test.ts
  tests/sessionScreenEmbedded.test.tsx tests/threadChatSurface.test.tsx
  tests/threadRecordScreen.test.tsx tests/threadLayout.test.tsx` (one line)
-for palette parity, mounted tab and link journeys, read ordering, contrast,
+for palette parity, mounted tab and link journeys, standard conversation backgrounds, colored marks, read ordering, contrast,
 draft and reading anchor retention, standalone and Home controls, and the
 existing transport/recovery checks. Native color pixels and the configured
 Release journey require simulator or device evidence separately.

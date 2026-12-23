@@ -336,7 +336,7 @@ test('a finished thread opened from its original link retains the exact Design t
 });
 
 // This is a real mounted tab and shared transcript, with only the wire isolated.
-test('authorized cyan filing replaces the fixed machine mark and colors the transcript canvas', async () => {
+test('authorized cyan filing colors list and header marks while the transcript uses the standard background', async () => {
   const priorTheme = getActiveTheme().name;
   setActiveTheme('dark');
   mockLaneInventory = { lanes: [{ lane_id: 'lane-fixture', title: 'Projects' }] };
@@ -355,7 +355,9 @@ test('authorized cyan filing replaces the fixed machine mark and colors the tran
       const color = StyleSheet.flatten(node.props.style)?.backgroundColor;
       if (color) colors.push(color);
     }
-    expect(colors).toContain('#172327');
+    expect(colors).toContain(getActiveTheme().palette.ink);
+    expect(StyleSheet.flatten(screen.getByTestId('thread-transcript-shell').props.style).backgroundColor).toBe(getActiveTheme().palette.ink);
+    expect(StyleSheet.flatten(screen.getByTestId('thread-mark').props.style).backgroundColor).toBe('#55cfe7');
   } finally {
     mockLaneInventory = null;
     setActiveTheme(priorTheme);

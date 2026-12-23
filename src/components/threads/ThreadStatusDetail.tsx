@@ -23,7 +23,6 @@ type Props = {
   readSource?: (key: ThreadTimelineKey) => Promise<ThreadTimelineEntry | null>;
   titleHeader: React.ReactNode;
   chrome: HostChrome;
-  canvas: string;
   conversation: (header: React.ReactNode, navigation: ThreadSourceNavigation | undefined, visible: boolean) => React.ReactNode;
 };
 type Origin = { scope: object; tab: DetailTab; decisions: boolean; place: PanelPlace };
@@ -37,7 +36,7 @@ function Back({ tab, onPress }: { tab: DetailTab; onPress: () => void }) {
 }
 
 /** The conversation and both read panels keep their native layout while covered. */
-export function ThreadStatusDetail({ status, waiting, milestones, context, readSource, titleHeader, chrome, canvas, conversation }: Props) {
+export function ThreadStatusDetail({ status, waiting, milestones, context, readSource, titleHeader, chrome, conversation }: Props) {
   const { palette: p } = useActiveTheme();
   const navigator = useRef<SourceNavigator | null>(null);
   const attempt = useRef(0);
@@ -160,7 +159,7 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
     ? <Back tab={source.tab} onPress={backFromSource} /> : <ThreadStatusTabs tab={tab} onTab={changeTab} />}</>;
   const panel = (value: DetailTab, children: React.ReactNode) => {
     const hidden = tab !== value || overlay;
-    return <View style={[StyleSheet.absoluteFill, { backgroundColor: canvas }, hidden && styles.hidden]}
+    return <View style={[StyleSheet.absoluteFill, { backgroundColor: p.ink }, hidden && styles.hidden]}
       pointerEvents={hidden ? 'none' : 'auto'} accessibilityElementsHidden={hidden}
       importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}>
       {header}
@@ -181,7 +180,7 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
       onReview={openReview} onDecisions={() => changeTab('Event log', true)} onSource={readSource ? openSource : undefined} />)}
     {panel('Event log', <ThreadEventLog status={status} milestones={milestones} context={context} position={logPosition} onReview={openReview}
       decisions={decisions} onFilter={value => changeTab('Event log', value)} onSource={readSource ? openSource : undefined} />)}
-    {sourceOverlay && <View testID="thread-status-source-reader" style={[StyleSheet.absoluteFill, { backgroundColor: canvas }]} accessibilityViewIsModal>
+    {sourceOverlay && <View testID="thread-status-source-reader" style={[StyleSheet.absoluteFill, { backgroundColor: p.ink }]} accessibilityViewIsModal>
       {titleHeader}
       <Back tab={source.tab} onPress={backFromSource} />
       {source.row === undefined ? <ActivityIndicator accessibilityLabel="Loading source" />
@@ -189,7 +188,7 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
         : <ThreadTranscript readOnly sourceDetail messages={[]} pages={[{ type: 'thread_ledger.timeline.ok', entries: [source.row], next_key: null }]}
           draft="" canSend={false} chrome={chrome} />}
     </View>}
-    {contextual && <View style={[StyleSheet.absoluteFill, { backgroundColor: canvas }]} accessibilityViewIsModal>
+    {contextual && <View style={[StyleSheet.absoluteFill, { backgroundColor: p.ink }]} accessibilityViewIsModal>
       {question && questionCurrent ? <QuestionDeckCard key={`${question.notificationId}:${question.questionId}`} notificationId={question.notificationId} exactQuestionId={question.questionId} onClose={closeContext} /> : <>
         {titleHeader}
         <Back tab={contextual.tab} onPress={closeContext} />
