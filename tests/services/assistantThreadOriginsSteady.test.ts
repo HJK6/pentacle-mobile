@@ -599,3 +599,25 @@ test('one newest-window read per reconnect for the focused front desk: the catch
   expect(tailReads().map(r => r.limit)).toEqual([300]);
   release();
 });
+
+test('a focused reconnect proves each loaded row in one colour read, not again for the tail answer', async () => {
+  admitted = []; served.clear();
+  const rows = Array.from({length:600}, (_, i) => user(i + 1));
+  const release = stream.registerFocusedPentacleStream(primary);
+  const mount = stream.requestStreamEvents(primary, 25, {purpose:'mount-fetch'});
+  await serveFocused(rows, 10);
+  await mount;
+  const older = stream.requestStreamEvents(primary, 300, {purpose:'older-page'});
+  await serveFocused(rows, 5);
+  await older;
+  expect(loaded()).toHaveLength(600);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await serveFocused(rows, 240);
+  const proven = originReadsSent().flatMap(r => Array.from({length:r.limit}, (_, i) => r.before_daemon_seq - 1 - i));
+  expect(proven.length).toBeGreaterThan(0);
+  expect(new Set(proven).size).toBe(proven.length);
+  expect(labels().every(label => JSON.stringify(label) === JSON.stringify(forThread(a)))).toBe(true);
+  release();
+});

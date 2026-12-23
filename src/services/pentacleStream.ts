@@ -5408,7 +5408,7 @@ function handleMessageInner(raw: string) {
     settlePendingRequest(message.request_id);
     pending.resolve(accumulated.map(withoutThreadOrigin));
     if (result.authoritativeAccepted && pending.awaitingAssistantInventory &&
-        token.streamId === assistantInventory?.stream_id && acceptedEvents.length) {
+        token.streamId === assistantInventory?.stream_id && acceptedEvents.length && originSweepPending !== assistantInventory) {
       const seqs = acceptedEvents.map(e => e.daemon_seq);
       refreshAssistantOrigins({ first:Math.min(...seqs), before:Math.max(...seqs) + 1 });
     }
@@ -6333,6 +6333,8 @@ type OriginWindow = { first: number; before: number; tries?: number };
 // read ended without a complete answer while connected: they lose their colours once, when the queue is empty.
 let originQueue: OriginWindow[] = [];
 let originInFlight: OriginWindow | undefined;
+// The inventory whose sweep has not started yet; rows answered meanwhile are read by that sweep.
+let originSweepPending: PentacleSessionSummary | undefined;
 let originUnconfirmed: OriginWindow[] = [];
 let originWait: ReturnType<typeof setTimeout> | undefined;
 let originHoldUntil = 0;
@@ -6428,7 +6430,9 @@ function withAssistantInventory(next: PentacleStreamState) {
 // a close or a retirement does.
 function sweepAssistantOriginsSoon(session: PentacleSessionSummary) {
   const identity = assistantHomeIdentityEpoch;
+  originSweepPending = session;
   void Promise.resolve().then(() => {
+    if (originSweepPending === session) originSweepPending = undefined;
     if (assistantInventory !== session || identity !== assistantHomeIdentityEpoch || !voiceTransportSnapshot().ready) return;
     const running = originInFlight;
     queueOriginWindows(originWindows(session.stream_id)
