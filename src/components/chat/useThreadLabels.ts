@@ -96,12 +96,14 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
   }, [members, scope, ready]);
   return useMemo(() => {
     const labels = new Map<string, Destination>();
-    if (!members) return labels;
+    // Leaving the chat (inactive, or no row with an origin) ends any hold, so a
+    // return waits for its list as before.
+    if (!members) { last.current = undefined; return labels; }
     const linked = new Set(members.split(','));
     if (!ready || data?.scope !== scope) {
-      // Through a plain drop and until the new connection's first list answer,
-      // the last labels proven for this account stay. A denial or failed read
-      // (no data) and another account clear them at once.
+      // Through a plain drop while the chat stays active, and until the new
+      // connection's first list answer, the last labels proven for this account
+      // stay. A denial or failed read (no data) and another account clear them at once.
       const held = last.current;
       if (!data || !held || held.account !== account) return labels;
       for (const [id, label] of held.labels) if (linked.has(id)) labels.set(id, label);
