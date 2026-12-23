@@ -176,10 +176,11 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   }, [reader, readLatest, setRead, onReadFailure, onSelection, onShow, isShowCurrent, refreshKey, rejectRead, reads]);
   const openedInitial = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (refreshKey === null || !initialThreadId || openedInitial.current === initialThreadId || (!reader.filtered && !threads.some((thread) => thread.id === initialThreadId))) return;
+    // A saved list row is not a live one: a link opens once the live list has answered, as before saved lists.
+    if (refreshKey === null || !initialThreadId || openedInitial.current === initialThreadId || (!reader.filtered && (listPending || !threads.some((thread) => thread.id === initialThreadId)))) return;
     openedInitial.current = initialThreadId;
     if (active.current?.threadId !== initialThreadId) select(initialThreadId);
-  }, [initialThreadId, reader, threads, select, refreshKey]);
+  }, [initialThreadId, reader, threads, select, refreshKey, listPending]);
   const loadEarlier = useCallback((threadId: string, cursor: unknown) => {
     const snapshot = active.current;
     if (refreshKey === null || !snapshot || snapshot.reader !== reader || snapshot.threadId !== threadId || snapshot.earlierRequest || !snapshot.pages.length || JSON.stringify(snapshot.pages.at(-1)?.next_key) !== JSON.stringify(cursor) || cursor === null) return;
