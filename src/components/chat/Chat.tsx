@@ -5264,13 +5264,18 @@ function ChatViewport({
   const onViewableItemsChanged = native ? undefined : sourceAdapter.onViewable;
   const viewabilityConfig = native ? undefined : ledgerVisibility;
   const viewabilityConfigCallbackPairs = native ? sourceViewabilityPairs : undefined;
+  const measuredOffset = useRef(0);
   const cancelReturn = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => () => {
+    measuredOffset.current = 0;
     cancelReturn.current?.();
     cancelReturn.current = undefined;
   }, [isFocused, history.linkReturn]);
   const stopReturn = () => {
+    if (!history.linkReturn.away) return;
     history.linkReturn.away = false;
+    history.linkReturn.offset = measuredOffset.current;
+    setAtBottom(measuredOffset.current <= NEAR_BOTTOM_OFFSET);
     cancelReturn.current?.();
     cancelReturn.current = undefined;
   };
@@ -5384,6 +5389,7 @@ function ChatViewport({
             }}
             onScroll={(event) => {
               const y = event.nativeEvent.contentOffset.y;
+              measuredOffset.current = y;
               // A remounted list can clamp to zero until the labels have height.
               // Only a measured return or the exact row can release bottom-follow.
               const position = history.linkReturn;

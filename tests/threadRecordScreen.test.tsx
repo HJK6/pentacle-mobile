@@ -2984,7 +2984,7 @@ describe('ordinary desk thread reading and sending', () => {
     } finally { scroll.mockRestore(); }
   });
 
-  test.each(['labels', 'touch', 'early touch', 'arrival', 'arrival touch'])('linked return during layout (%s)', async mode => {
+  test.each(['labels', 'touch', 'early touch', 'arrival', 'arrival touch', 'touch follow', 'touch midway'])('linked return during layout (%s)', async mode => {
     const stack = threadStack();
     const scroll = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});
     const jump = jest.spyOn(FlatList.prototype,'scrollToIndex').mockImplementation(() => {});
@@ -3016,8 +3016,9 @@ describe('ordinary desk thread reading and sending', () => {
       if (mode === 'early touch') fireEvent(transcript(), 'touchStart');
       measure(380);
       if (mode === 'early touch') expect(scroll).not.toHaveBeenCalledWith({offset:323, animated:false});
-      offset(0, 380);
-      if (mode === 'touch') fireEvent(transcript(), 'touchStart');
+      if (mode === 'touch midway') offset(150, 550);
+      else if (mode !== 'early touch') offset(0, 380);
+      if (mode.startsWith('touch')) fireEvent(transcript(), 'touchStart');
       if (mode.startsWith('arrival')) await accept([request, answer, {...request, daemon_seq:12,
         message_id:'new-input', text:'While away', raw:{assistant_composite:true}}]);
       holdBrowse = false;
@@ -3043,13 +3044,23 @@ describe('ordinary desk thread reading and sending', () => {
       await tick(1800);
       expect(scroll).not.toHaveBeenCalledWith({offset:323, animated:false});
       expect(jump).not.toHaveBeenCalled();
-      if (mode === 'arrival') {
-        // The next push starts from the newly measured position.
+      if (mode === 'touch follow') {
+        visible(0);
+        await accept([request, answer, {...request, daemon_seq:12, message_id:'new-after-touch',
+          text:'New after touch', raw:{assistant_composite:true}}]);
+        expect(props().maintainVisibleContentPosition).toBeUndefined();
+        expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+      } else if (mode !== 'labels') {
+        // A tap can cancel restoration without another native scroll event.
+        visible(0);
+        scroll.mockClear();
         await act(async () => stack.ref.navigate('pentacle/thread/[threadId]', {threadId:thread_id}));
         fireEvent.press(await screen.findByTestId('thread-detail-back'));
         await screen.findByTestId('thread-origin-' + thread_id);
         measure(920);
-        expect(scroll).toHaveBeenLastCalledWith({offset:451, animated:false});
+        expect(scroll).not.toHaveBeenCalledWith({offset:323, animated:false});
+        const expected = mode === 'arrival' ? 451 : mode === 'touch midway' ? 150 : 0;
+        expect(scroll).toHaveBeenLastCalledWith({offset:expected, animated:false});
       }
     } finally { scroll.mockRestore(); jump.mockRestore(); }
   });
