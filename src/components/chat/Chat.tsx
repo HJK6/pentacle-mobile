@@ -129,6 +129,10 @@ import {
   type ProcessedAsset,
 } from '../../../src/services/imageCapture';
 import {
+  FILE_TYPE_REFUSED, formatFileSize, isDocumentAsset, messageLimitRefusal, operatorDocumentsOffered, pendingDocumentAttachment,
+} from '../../../src/services/documentAttachments';
+import { releaseStagedDocument } from '../../../src/services/stagedDocuments';
+import {
   beginStagedUpload,
   settleUploadLeg,
   withRenderUris,
@@ -608,7 +612,7 @@ type CopyRequestInput = {
 type CopyHandler = (request: CopyRequestInput) => Promise<void>;
 
 function optimisticAttachmentsForStaged(staged: ProcessedAsset[]): ChatAttachment[] {
-  return staged.map((asset, index) => ({
+  return staged.map((asset, index) => isDocumentAsset(asset) ? pendingDocumentAttachment(asset, index) : ({
     key: `local:${index}:${asset.uri}`,
     mime: asset.mimeType,
     width: asset.width ?? undefined,
@@ -4121,6 +4125,7 @@ export const TranscriptRow = memo(function TranscriptRow({
                 key={i}
                 kind={att.kind}
                 attachment={att.attachment}
+                pending={Boolean(item.sendState)}
                 uri={att.uri}
                 width={att.width}
                 height={att.height}
@@ -5647,7 +5652,8 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
     const current = () => epoch === stagingGeneration() && (!streamId || draftRevision(streamId) === revision)
       && media?.currentRevision() === media?.revision && selection() === assets;
     if (!current()) return;
-    const thumbs = assets.map(({uri, width, height}) => ({uri, width: width ?? undefined, height: height ?? undefined}));
+    // A document's row carries no local path; only photos keep their thumb.
+    const thumbs = assets.map((asset) => isDocumentAsset(asset) ? {uri: ''} : {uri: asset.uri, width: asset.width ?? undefined, height: asset.height ?? undefined});
     const optimistic = assets.length ? optimisticAttachmentsForStaged(assets) : undefined;
     if (!record) {
       const key = JSON.stringify([epoch, streamId, revision]);
@@ -5837,25 +5843,34 @@ export function ComposerBar({
     setPicking(true);
     // A Files image is the picker's copy; it is released once compressed.
     let release: (() => Promise<void>) | undefined;
+    // Documents only in a direct chat whose connection shows the ability now.
+    const documents = record ? 'thread' as const : operatorDocumentsOffered() ? 'offered' as const : undefined;
     try {
       let picked: (ProcessedAsset | null)[];
       if (source === 'files') {
-        const file = await pickImageFromFiles();
+        const file = await pickImageFromFiles(documents);
         release = file?.release;
         picked = [file?.asset ?? null];
       } else picked = source === 'camera' ? [await captureImageFromCamera()] : await pickImagesFromLibrary(remaining);
       const photos: ProcessedAsset[] = [];
       for (const asset of picked) {
         if (!asset) continue;
+        if (isDocumentAsset(asset)) { photos.push(asset); continue; }
         try { photos.push(await compressForUpload(asset)); }
         catch (error) {
           // A Files source that measured but will not decode is not an image.
           onError(error instanceof MediaTooLargeError ? 'That photo is too large to send.'
-            : source === 'files' ? 'Only images can be attached.' : 'Could not process that photo.');
+            : source === 'files' ? documents === 'offered' ? FILE_TYPE_REFUSED : 'Only images can be attached.'
+            : 'Could not process that photo.');
         }
       }
-      if (photos.length && scope === stagingGeneration() && (!record || epoch === mediaEpoch.current))
+      // Photos after compression plus documents: one message is at most 20 MiB, refused before staging.
+      const tooLarge = photos.length ? messageLimitRefusal(stagedAttachments, photos) : undefined;
+      if (tooLarge) onError(tooLarge);
+      if (!tooLarge && photos.length && scope === stagingGeneration() && (!record || epoch === mediaEpoch.current))
         setStagedAttachments(prev => [...prev, ...photos].slice(0, MAX_CHAT_ATTACHMENTS));
+      // A document copy that is not staged is not kept.
+      else await Promise.all(photos.map(releaseStagedDocument));
     } catch (error) {
       onError(error instanceof ImageFileRefusedError ? error.message
         : source === 'camera' ? 'Could not open the camera.'
@@ -5864,7 +5879,11 @@ export function ComposerBar({
   };
 
   const removeStagedAttachment = useCallback((index: number) => {
-    setStagedAttachments((prev) => prev.filter((_, i) => i !== index));
+    setStagedAttachments((prev) => {
+      const removed = prev[index];
+      if (removed) void releaseStagedDocument(removed);
+      return prev.filter((_, i) => i !== index);
+    });
   }, [setStagedAttachments]);
 
   const collapseMore = useCallback(() => setMoreExpanded(false), []);
@@ -5874,7 +5893,9 @@ export function ComposerBar({
   const requiresMedia = hasPhotos || !!mediaDraft?.saved?.voice;
   const mediaBusy = picking || uploading || voiceBusy;
   const plusDisabled = !mediaEnabled || mediaBusy || !!mediaDraft?.saved?.voice;
-  const micDisabled = mediaBusy || voiceHidesComposer || !voiceDestinationId || !mediaEnabled || (!!record && hasPhotos);
+  // A voice message cannot carry a document.
+  const micDisabled = mediaBusy || voiceHidesComposer || !voiceDestinationId || !mediaEnabled || (!!record && hasPhotos)
+    || stagedAttachments.some(isDocumentAsset);
   const sendInactive = (!composer.trim() && !hasPhotos) || disabled || submissionDisabled || voiceHidesComposer || mediaBusy
     || (!mediaEnabled && requiresMedia);
   const handleSend = async () => {
@@ -5937,14 +5958,23 @@ export function ComposerBar({
         <View style={styles.attachmentStrip} testID="composer-attachment-strip">
           {stagedAttachments.map((asset, index) => (
             <View key={`${asset.uri}-${index}`} style={styles.attachmentThumbWrap}>
-              <Image
+              {isDocumentAsset(asset) ? (
+                <View style={styles.attachmentFileChip} testID={`composer-attachment-file-${index}`}
+                  accessibilityLabel={`${asset.fileName}, ${formatFileSize(asset.bytes)}`}>
+                  <FontAwesome name="file-o" size={14} color={Tokens.palette.attachmentText} />
+                  <View style={styles.attachmentFileText}>
+                    <Text numberOfLines={1} style={styles.attachmentFileName}>{asset.fileName}</Text>
+                    <Text style={styles.attachmentFileSize}>{formatFileSize(asset.bytes)}</Text>
+                  </View>
+                </View>
+              ) : <Image
                 source={{ uri: asset.uri }}
                 style={styles.attachmentThumb}
                 testID={`composer-attachment-thumb-${index}`}
-              />
+              />}
               <Pressable
                 testID={`composer-attachment-remove-${index}`}
-                accessibilityLabel="Remove photo"
+                accessibilityLabel={isDocumentAsset(asset) ? 'Remove file' : 'Remove photo'}
                 accessibilityRole="button"
                 disabled={mediaBusy || submissionDisabled}
                 onPress={() => removeStagedAttachment(index)}
@@ -8378,6 +8408,19 @@ const styles = themedStyles(() => ({
     borderRadius: 10,
     backgroundColor: Tokens.palette.attachmentFill,
   },
+  attachmentFileChip: {
+    height: 56,
+    maxWidth: 180,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: Tokens.palette.attachmentFill,
+  },
+  attachmentFileText: { flexShrink: 1 },
+  attachmentFileName: { color: Tokens.palette.attachmentText, fontSize: 13, fontWeight: '600' },
+  attachmentFileSize: { color: Tokens.palette.attachmentDim, fontSize: 11 },
   attachmentRemove: {
     position: 'absolute',
     top: -6,
