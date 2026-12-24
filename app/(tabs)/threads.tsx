@@ -16,6 +16,7 @@ import { isThreadVoiceRequestId, supportsThreadMedia, threadPhotoInput, threadTa
 import type { PhotoClaim } from '../../src/services/threadSendProtocol';
 import { voiceScopeHash } from '../../src/services/voiceTakeStore';
 import { threadListCache } from '../../src/services/threadListCache';
+import { threadChatCache } from '../../src/services/threadChatCache';
 import { uuid } from 'expo-modules-core';
 import { ReviewReturn } from '../../src/components/questions/designAnswerReturn';
 import { ThreadFixtureBrowser, type FixtureThreadReader } from '../../src/components/threads/ThreadFixtureBrowser';
@@ -188,6 +189,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
         stopTimer();
         filingReads.failList(filingReads.beginList());
         threadListCache.clear();
+        threadChatCache.clear();
         setOpening(null);
         setThreadList(null);
         setListFailure(readBoundary);
@@ -677,7 +679,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const threadTitle = showRef.current?.show.title ?? overviews.find((item) => item.thread_id === selected)?.title ?? 'Thread';
   if (!focused || transport.authNeeded || (!transport.ready && !(appliedScope.current === viewScope && selected) && !savedRows?.length))
     return <View style={{ flex: 1 }} />;
-  if (!error && !listFailed && launch && launch.id === entryId && !listCurrent)
+  if (!error && !listFailed && launch && launch.id === entryId && selected !== launch.id && !listCurrent)
     return <ActivityIndicator accessibilityLabel="Opening thread" style={{flex: 1}} />;
   const recoverable = binding?.isCurrent() ? intents.filter(entry => !isThreadVoiceRequestId(entry.intent.requestId) && active.has(entry) && !threadTurnAccepted(entry)
     && !submitting.some(send => send.requestId === entry.intent.requestId)) : [];
@@ -705,7 +707,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     {focused && transport.ready && !selected && opening?.stamp === stamp
       ? <ChatOpening key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} accountScope={accountScope} threads={overviews} onSaved={reload} /> : null}
     <ReviewReturn.Provider value={returnToReview}>
-    <ThreadFixtureBrowser key={viewScope} refreshKey={focused && transport.ready ? readBoundary : null} filingReads={filingReads} listPending={!listCurrent} listFailed={listFailed} listPosition={listPosition} onReadDenied={retireListThread} initialThreadId={
+    <ThreadFixtureBrowser key={viewScope} chatScope={viewScope} refreshKey={focused && transport.ready ? readBoundary : null} filingReads={filingReads} listPending={!listCurrent} listFailed={listFailed} listPosition={listPosition} onReadDenied={retireListThread} initialThreadId={
       entry === 'link' && linkScope.current !== transport.scopeGeneration && !threads.some(row => row.id === entryId)
         ? undefined : entryId}
       newThread={opening?.stamp === stamp && opening.spawn ? { intent, onCreated: openCreated } : undefined}
