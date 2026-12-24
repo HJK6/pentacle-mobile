@@ -6172,7 +6172,8 @@ function handleMessageInner(raw: string) {
     ) {
       scheduleStreamEventsTailCatchUp(token.streamId, pending.streamEventsEntrySource);
     }
-    if (result.authoritativeAccepted && token.window !== 'older-page') failUnknownTexts(historyRead, token.streamId);
+    // An answer the chat did not store proves nothing about a sent text: its row can stand in that very answer.
+    if (stores && token.window !== 'older-page') failUnknownTexts(historyRead, token.streamId);
     settlePendingRequest(message.request_id);
     pending.resolve(detachedOlderPage ? [] : accumulated.map(withoutThreadOrigin));
     if (newestRead && !result.authoritativeAccepted) noteNewestReadFailed(token.streamId);

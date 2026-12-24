@@ -963,6 +963,33 @@ describe('a reader on older rows', () => {
     }
   });
 
+  test.each([
+    ['is in it: never called unconfirmed', true],
+    ['is not in it: called unconfirmed once an answer decides', false],
+  ])('an answer that waits for the reader proves nothing about a sent text without a receipt; the text %s', async (_, known) => {
+    front();
+    await fill(1, 40);
+    const [id] = await sendIn(one, 'A sent message');
+    const release = hold();
+    await reconnect();
+    const status = () => stream.getPentacleStreamState().optimisticSends?.[id]?.status;
+    // The service has no receipt for the text, but its row is there.
+    for (const query of socket.sent.filter(f => f.type === 'send.receipt.get'))
+      socket.message({type: 'send.receipt.get.ok', request_id: query.request_id, found: false, receipts: []});
+    const page = rows(101, 400).map(item => known && item.daemon_seq === 390 ? {...item, kind: 'USER', text: 'A sent message', optimistic_id: id, ...now()} : item);
+    answer(newest()[0], page);
+    await settle();
+    expect(held()).toEqual(numbers(1, 40));
+    expect(status()).toBe('dispatched');
+    release();
+    await settle(0);
+    answer(newest()[1], page);
+    await settle();
+    expect(texts()).toContain('A sent message');
+    if (known) expect(status()).not.toBe('failed');
+    else expect(status()).toBe('failed');
+  });
+
   test('a reader who leaves while the connection is down or a read is on its way sends no read', async () => {
     front();
     await fill(1, 40);
