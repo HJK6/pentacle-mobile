@@ -1,0 +1,135 @@
+// Thread labels through a plain drop: the last labels proven for the account stay
+// until the new connection's first list answer, which replaces them in one update.
+// Made-up threads only.
+const mockTransport = {snap:{ready:true, scopeGeneration:1, socketGeneration:1}};
+const setTransport = (patch: Partial<typeof mockTransport.snap>) => { mockTransport.snap = {...mockTransport.snap, ...patch}; };
+const mockListeners = new Set<() => void>();
+const mockDenials = new Set<(id: string) => void>();
+const mockLists: string[][] = [];
+const mockGone = new Set<string>();
+jest.mock('../../../src/services/pentacleStream', () => ({
+  subscribeVoiceTransport: (fn: () => void) => { mockListeners.add(fn); return () => mockListeners.delete(fn); },
+  voiceTransportSnapshot: () => mockTransport.snap,
+  usePentacleStreamSelectorWhen: (_on: boolean, select: (s: object) => unknown) => select({sessions:[], workLanes:null}),
+  threadLaneInventoryCurrent: () => mockTransport.snap.ready,
+  getPentacleStreamState: () => ({sessions:[]}),
+  invalidateAssistantThreadOrigins: jest.fn(),
+  subscribeChatDenial: (fn: (id: string) => void) => { mockDenials.add(fn); return () => mockDenials.delete(fn); },
+  readThreadLedger: jest.fn(async (request: {type: string; thread_id?: string}) => {
+    if (request.type === 'browse') return {threads:mockLists.shift() ?? []};
+    if (mockGone.has(request.thread_id!)) throw new Error('thread_not_found');
+    return {thread_id:request.thread_id};
+  }),
+}));
+jest.mock('../../../src/services/threadLedger', () => ({
+  threadBrowseRequest: () => ({type:'browse'}),
+  threadShowRequest: (id: string) => ({type:'show', thread_id:id}),
+  decodeThreadList: (list: {threads: string[]}) => ({threads:list.threads.map(id => ({id}))}),
+  decodeThreadShow: (show: {thread_id: string}) => ({thread_id:show.thread_id, title:'Made-up ' + show.thread_id,
+    merged_into:null, canonical_thread_id:show.thread_id, state:'open', chat:null, lead:null}),
+  threadReadAccessDenied: () => false,
+  hasThreadAppendTarget: () => false,
+}));
+jest.mock('../../../src/services/threadViewModels', () => ({
+  threadLaneDecoration: () => ({}),
+  threadOverviewViews: (rows: {id?: string; thread_id?: string}[], _i: unknown, current: boolean) =>
+    rows.map(row => ({id:row.id ?? row.thread_id, mark:'#', color:current ? 'gold' : 'grey', lightColor:'gold'})),
+}));
+jest.mock('../../../constants/themes', () => ({useActiveTheme: () => ({palette:{muted:'grey'}, scheme:'dark'})}));
+jest.mock('expo-modules-core', () => ({uuid:{v4: () => 'made-up-id'}}));
+jest.mock('pentacle-chat-core', () => ({canWriteThreadRecord: () => false}));
+
+import { act, renderHook } from '@testing-library/react-native';
+import { useThreadLabels } from '../../../src/components/chat/useThreadLabels';
+
+const a = 'thr-' + 'a'.repeat(32), b = 'thr-' + 'b'.repeat(32);
+const rows = [{threadOrigin:{direction:'for' as const, threadIds:[a]}}, {threadOrigin:{direction:'for' as const, threadIds:[b]}}];
+const shown = (labels: Map<string, {title: string; color: string}>) => [...labels.values()].map(l => `${l.title}:${l.color}`);
+const notify = () => act(() => { for (const fn of mockListeners) fn(); });
+const flush = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+
+async function start() {
+  mockLists.push([a, b]);
+  const view = renderHook(() => useThreadLabels('home:assistant', true, rows));
+  await flush();
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+  return view;
+}
+async function drop() {
+  setTransport({ready:false, socketGeneration:mockTransport.snap.socketGeneration + 1});
+  await notify();
+}
+async function reconnect(list?: string[]) {
+  if (list) mockLists.push(list);
+  setTransport({ready:true, socketGeneration:mockTransport.snap.socketGeneration + 1});
+  await notify();
+}
+
+beforeEach(() => {
+  setTransport({ready:true, scopeGeneration:1, socketGeneration:1});
+  mockLists.length = 0;
+  mockGone.clear();
+});
+
+test('labels stay unchanged across a close and a reconnect until the new list answers, which replaces them', async () => {
+  const view = await start();
+  await drop();
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+  let resolveList!: () => void;
+  const read = require('../../../src/services/pentacleStream').readThreadLedger as jest.Mock;
+  read.mockImplementationOnce(() => new Promise(resolve => { resolveList = () => resolve({threads:[a, b]}); }));
+  await reconnect();
+  await flush();
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+  mockGone.add(b);
+  await act(async () => resolveList());
+  await flush();
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`]);
+});
+
+test('a thread the new list no longer names loses its label when that list answers', async () => {
+  const view = await start();
+  await drop();
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+  mockGone.add(b);
+  await reconnect([a]);
+  await flush();
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`]);
+});
+
+test('a denial clears the labels at once', async () => {
+  const view = await start();
+  await act(() => { for (const fn of mockDenials) fn(a); });
+  expect(shown(view.result.current)).toEqual([]);
+  await drop();
+  expect(shown(view.result.current)).toEqual([]);
+});
+
+test('inactive and then active again shows no label until the list answers', async () => {
+  let active = true;
+  const read = require('../../../src/services/pentacleStream').readThreadLedger as jest.Mock;
+  mockLists.push([a, b]);
+  const view = renderHook(() => useThreadLabels('home:assistant', active, rows));
+  await flush();
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+  active = false;
+  view.rerender({});
+  expect(shown(view.result.current)).toEqual([]);
+  let resolveList!: () => void;
+  read.mockImplementationOnce(() => new Promise(resolve => { resolveList = () => resolve({threads:[a, b]}); }));
+  active = true;
+  view.rerender({});
+  await flush();
+  expect(shown(view.result.current)).toEqual([]);
+  await act(async () => resolveList());
+  await flush();
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+});
+
+test('a changed credential or account clears the labels at once', async () => {
+  const view = await start();
+  await drop();
+  setTransport({scopeGeneration:2});
+  await notify();
+  expect(shown(view.result.current)).toEqual([]);
+});
