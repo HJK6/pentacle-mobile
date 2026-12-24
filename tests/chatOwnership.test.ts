@@ -125,9 +125,7 @@ function inspect(path: string, source?: string, files: Record<string, string> = 
         if (ts.isJsxAttribute(prop) && prop.initializer && (name === 'Chat' && prop.name.getText() === 'source'
           || feeds.has(prop.name.getText()))) feed(prop.initializer);
       }
-      // ThreadBrowser has one scroll view for its index, outside the conversation.
-      if (name === 'ScrollView' && !(path.endsWith('/ThreadBrowser.tsx') &&
-        node.attributes.properties.some(prop => ts.isJsxAttribute(prop) && prop.initializer?.getText(file) === '{styles.list}')))
+      if (name === 'ScrollView')
         problems.push('detail scroll view');
     }
     if (ts.isCallExpression(node)) {
