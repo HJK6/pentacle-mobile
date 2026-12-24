@@ -184,7 +184,7 @@ failed send, Retry and discard are the photo path. Only the picker's copy in the
 app's cache or tmp folder is deleted afterwards. A binary without the picker
 shows "Could not open Files."
 
-Documents. In a direct chat with Bart or an agent, while the current
+Documents. In a direct chat with the front desk or an agent, while the current
 connection's snapshot lists `operator_documents_v1`, Files also attaches a
 document. The extension decides, never the reported type or the bytes: `.pdf`,
 `.zip`, `.3mf`, `.stl`, `.step`, `.stp`, `.scad`, `.txt`, `.csv` and `.md`.
