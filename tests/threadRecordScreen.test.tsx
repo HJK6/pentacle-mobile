@@ -667,6 +667,33 @@ test('canceling the Chat picker creates no thread or session', async () => {
   expect([...frames(spawn), ...frames('spawn'), ...frames(start), ...frames(append)]).toEqual([]);
 });
 
+// Cursor in threads is a non-goal (spec_pentacle__cursor_cli_provider_2026_11): the thread
+// picker offers only Claude and Codex, from the offered map and from the full-model fallback.
+test.each(['offered', 'full models only'])('a Cursor-bearing catalog (%s) never offers or submits Cursor for a thread', async (shape) => {
+  list = { ...wire.list, start_protocol: 'composite_v2', chat_spawn:true };
+  render(<ThreadsScreen />);
+  await act(async () => socket.message({ type: 'snapshot', sessions: [], events: [], hosts: {
+    hostc: {host:'hostc', online:true, checked_at:'', session_count:0},
+  }}));
+  fireEvent.press(await screen.findByLabelText('New thread'));
+  fireEvent.press(await screen.findByTestId('summon-machine-hostc'));
+  const models = {claude:{'claude-opus-4-8':{efforts:['high']}},codex:{'gpt-5.6-sol':{efforts:['high']}},cursor:{auto:{efforts:['default']}}};
+  await act(async () => {
+    socket.message({type:'spawn_catalog_get.ok', request_id:frames('spawn_catalog_get')[0].request_id,
+      schema_version:'CatalogV1', catalog_version:'catalog-1',
+      profiles:{desktop_manual:{claude:['claude-opus-4-8','high'],codex:['gpt-5.6-sol','high'],cursor:['auto','default']}},
+      models, ...(shape === 'offered' ? { available_models: models } : {})});
+    socket.message({type:'account.ok', request_id:frames('account')[0].request_id, accounts:[], defaults:[]});
+  });
+  await screen.findByTestId('summon-provider-codex');
+  expect(screen.getAllByTestId(/^summon-provider-/).map((node) => node.props.testID))
+    .toEqual(['summon-provider-claude', 'summon-provider-codex']);
+  await act(async () => { fireEvent.press(screen.getByTestId('summon-submit')); });
+  expect(frames(spawn)).toHaveLength(1);
+  expect(JSON.stringify(frames(spawn)[0])).not.toMatch(/cursor/);
+  expect(frames(spawn)[0]).toMatchObject({ provider: 'codex' });
+});
+
 test('retrying the same picker after a socket loss reuses one launch identity', async () => {
   list = { ...wire.list, start_protocol: 'composite_v2', chat_spawn:true };
   render(<ThreadsScreen />);

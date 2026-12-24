@@ -3,6 +3,7 @@ import { Text, View } from 'react-native';
 import { Fonts, Tokens, type ProviderName } from '@/constants/Colors';
 import { themedStyles } from '@/constants/themes';
 import { Brackets, Spark } from './ArcaneAtoms';
+import { providerDisplayName } from '../services/modelDisplay';
 
 type Props = {
   provider: ProviderName | string;
@@ -17,7 +18,7 @@ export default function ProviderTag({ provider, color = Tokens.palette.green }: 
   return (
     <View style={styles.root}>
       {isClaude || isComposite ? <Spark size={12} color={color} /> : <Brackets size={12} color={color} />}
-      <Text style={[styles.label, { color }]}>{isClaude ? 'Claude' : isComposite ? 'Assistant' : 'Codex'}</Text>
+      <Text style={[styles.label, { color }]}>{providerDisplayName(normalized, 'Codex')}</Text>
     </View>
   );
 }

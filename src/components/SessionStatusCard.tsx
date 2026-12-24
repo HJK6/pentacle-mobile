@@ -9,7 +9,7 @@ import { themedStyles } from '../../constants/themes';
 import type { PentacleSpecStatusCapability, SessionSpecIssue, SessionStatusCard, SessionStatusCardStep } from 'pentacle-chat-core';
 import Bevel from './Bevel';
 import { Spinner } from './ArcaneAtoms';
-import { modelDisplayName } from '../services/modelDisplay';
+import { providerModelDisplayName } from '../services/modelDisplay';
 
 const SELECTABLE_TEXT = { selectable: false, get selectionColor() { return Tokens.palette.green; } };
 
@@ -304,7 +304,7 @@ export const StatusOverlay = memo(function StatusOverlay({
   const age = formatStatusCardAge(card.updated_at);
   const title = session.session_name || 'Session status';
   useVoiceSurface({ page_id: view === 'updates' ? 'updates' : 'status', title: view === 'updates' ? 'Update log' : title }, active, { priority: 1, bottom: 24 });
-  const modelEffort = [normalizedText(session.model) ? modelDisplayName(normalizedText(session.model)) : '', normalizedText(session.effort)].filter(Boolean).join(' · ');
+  const modelEffort = [normalizedText(session.model) ? providerModelDisplayName(session.provider, normalizedText(session.model)) : '', normalizedText(session.effort)].filter(Boolean).join(' · ');
   const statusesByName = new Map(specStatuses.map((status) => [normalizedText(status.name), status]));
   const close = () => view === 'updates' ? setView('card') : onClose();
   return (
