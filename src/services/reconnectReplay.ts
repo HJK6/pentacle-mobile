@@ -26,6 +26,15 @@ export function isPhotoOwnedSend(send: Pick<OptimisticSendState, 'request_id'> |
 // silently re-driven long after the fact.
 export const RECONNECT_REPLAY_MAX_AGE_MS = 30 * 60 * 1000;
 
+// Two failures the phone decides by itself.
+export const DELIVERY_UNCONFIRMED = 'Delivery unconfirmed. Try again.';
+export const NOT_SAVED = 'Could not save the message. Free storage and retry.';
+/** What the failed row of a send says. A row restored after a restart no longer knows of an earlier write. */
+export function failedSendLabel(send: OptimisticSendState | undefined) {
+  if (send?.failure_reason === NOT_SAVED) return NOT_SAVED;
+  return send?.failure_reason === DELIVERY_UNCONFIRMED && send.dispatched_at ? 'Delivery unconfirmed' : 'Failed sending';
+}
+
 // A submit can race the transport close after the old generation has already
 // been invalidated. Such a row never reached the wire, so it has no delivery
 // window and is safe to arm for the first healthy socket that follows.

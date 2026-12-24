@@ -21,6 +21,9 @@ const outbox = () => (require('../../src/services/outboxStore') as typeof import
 const saved = () => outbox().snapshot().entries;
 // The clock moves on without a timer, as on a suspended phone.
 const minutes = (n: number) => jest.setSystemTime(Date.now() + n * 60_000);
+const credential = (id: string) => 'pentacle-auth-v2:' + Buffer.from(JSON.stringify({
+  client_kind:'pentacle-mobile', credential_id:id, proof_key:Buffer.alloc(32, 7).toString('base64url'), version:2,
+})).toString('base64url');
 const landed = (request_id: string) => latest().message({type:'send.result', request_id, delivery:'landed'});
 
 async function lose(socket = latest()) { socket.close(); await flush(); }
@@ -40,17 +43,16 @@ async function goodConnection(listed: unknown[] | undefined = sessions, opened?:
   await flush();
   return socket;
 }
-async function restart(before: {cleanup: () => void}, listed: unknown[] = sessions) {
+async function restart(before: {cleanup: () => void}, listed: unknown[] = sessions, online = true) {
   await lose();
   before.cleanup();
   jest.resetModules();
   MockWebSocket.instances = [];
   const stream = require('../../src/services/pentacleStream') as Stream;
-  stream.setPentacleAuthToken('pentacle-auth-v2:' + Buffer.from(JSON.stringify({
-    client_kind:'pentacle-mobile', credential_id:account, proof_key:Buffer.alloc(32, 7).toString('base64url'), version:2,
-  })).toString('base64url'));
+  stream.setPentacleAuthToken(credential(account));
   const cleanup = stream.subscribePentacleStream(jest.fn());
-  await goodConnection(listed);
+  if (online) await goodConnection(listed);
+  else { await jest.advanceTimersByTimeAsync(0); await flush(); }
   return {stream, cleanup};
 }
 function write(j: {stream: Stream}, options: {replyToMessageId?: string; originGeneration?: string} = {}, streamId = chat) {
@@ -225,6 +227,21 @@ describe('seen in time', () => {
     expect(rows(j.stream)).toMatchObject([{status:'acked'}]);
     j.cleanup();
   });
+  test('written and never answered, with another chat open: it asks 30 minutes after its last write', async () => {
+    const j = await connect(sessions);
+    write(j); await flush();
+    await lose(); await goodConnection();
+    await idle(29, true);
+    expect(rows(j.stream)).toMatchObject([{status:'dispatched'}]);
+    await idle(2, true);
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed}]);
+    expect(texts()).toHaveLength(1);
+    const {optimistic_id, request_id} = rows(j.stream)[0];
+    await lose(); await goodConnection();
+    void j.stream.retryOptimisticSend(optimistic_id); await flush();
+    expect(texts().map(frame => frame.request_id)).toEqual([request_id, request_id]);
+    j.cleanup();
+  });
   test('a text the agent has queued, or that an approval prompt holds, keeps what it says', async () => {
     const j = await connect(sessions);
     write(j); await flush();
@@ -316,6 +333,56 @@ describe('the row fails while its save still runs', () => {
   });
 });
 
+describe('the row changed while its text was being saved', () => {
+  async function savingRetry() {
+    const j = await connect(sessions);
+    write(j); await flush();
+    minutes(31);
+    const again = await restart(j);
+    const {optimistic_id, request_id} = rows(again.stream)[0];
+    return {again, optimistic_id, request_id};
+  }
+  test('delivered: a Retry is not written, reports no error and leaves nothing saved', async () => {
+    const {again, optimistic_id, request_id} = await savingRetry();
+    const release = slowDisk();
+    const retried = again.stream.retryOptimisticSend(optimistic_id); await flush();
+    landed(request_id); await flush();
+    release();
+    await expect(retried).resolves.toBe(true);
+    await flush();
+    expect([texts(), saved()]).toEqual([[], []]);
+    expect(rows(again.stream)).toMatchObject([{status:'acked'}]);
+    again.cleanup();
+  });
+  test('delivered, then the disk is full: not called failed', async () => {
+    const {again, optimistic_id, request_id} = await savingRetry();
+    fullDisk();
+    const release = slowDisk();
+    const retried = again.stream.retryOptimisticSend(optimistic_id); await flush();
+    landed(request_id); await flush();
+    release();
+    await expect(retried).resolves.toBe(true);
+    expect(rows(again.stream)).toMatchObject([{status:'acked'}]);
+    expect(texts()).toHaveLength(0);
+    again.cleanup();
+  });
+  test('refused and sent again under a new request ID: only the new one is written', async () => {
+    const {again, optimistic_id, request_id} = await savingRetry();
+    const release = slowDisk();
+    const first = again.stream.retryOptimisticSend(optimistic_id); await flush();
+    latest().message({type:'send.receipt.get.ok', request_id, found:true, receipts:[{request_id, to_stream_id:chat, state:'not_landed'}]});
+    void again.stream.retryOptimisticSend(optimistic_id); await flush();
+    const next = rows(again.stream)[0].request_id;
+    expect(next).not.toBe(request_id);
+    release(); await flush();
+    await expect(first).resolves.toBe(true);
+    expect(texts().map(frame => frame.request_id)).toEqual([next]);
+    expect(rows(again.stream)).toMatchObject([{status:'dispatched', request_id:next}]);
+    expect(saved()).toMatchObject([{frame:{request_id:next}}]);
+    again.cleanup();
+  });
+});
+
 test.each([29, 31])('a restart %s minutes after a write without an answer: again only under the same request ID', async waited => {
   const j = await connect(sessions);
   write(j); await flush();
@@ -399,6 +466,67 @@ describe('the older card kind, answered offline', () => {
     await asksThenRetrySendsOnce(again.stream);
     expect(dismissals()).toEqual([]);
     again.cleanup();
+  });
+  test('a restart at 31 minutes without a connection shows it at once', async () => {
+    const j = await answered();
+    minutes(31);
+    const again = await restart(j, sessions, false);
+    expect(rows(again.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed, text:words}]);
+    await goodConnection(sessions, latest());
+    await asksThenRetrySendsOnce(again.stream);
+    expect(dismissals()).toEqual([]);
+    again.cleanup();
+  });
+  test('the app ended between saving the failed text and removing the answer: the failed text counts', async () => {
+    const j = await answered();
+    const [parent] = saved() as any[];
+    await outbox().put({...parent.send, error:unconfirmed});
+    expect(saved()).toHaveLength(2);
+    minutes(2);
+    const again = await restart(j, sessions, false);
+    const release = slowDisk();
+    await goodConnection(sessions, latest());
+    expect([dismissals(), texts()]).toEqual([[], []]);
+    release(); await flush();
+    expect(saved()).toMatchObject([{kind:'text', error:unconfirmed}]);
+    await asksThenRetrySendsOnce(again.stream);
+    again.cleanup();
+  });
+  /** Every change of a saved entry asked for from now on, with the account it was asked under. */
+  function changes() {
+    const store = outbox() as any, seen: unknown[] = [];
+    for (const name of ['put', 'update', 'remove']) {
+      const real = store[name].bind(store);
+      store[name] = (...args: unknown[]) => { seen.push([name, store.scopeHash()]); return real(...args); };
+    }
+    return seen;
+  }
+  const other = '223e4567-e89b-12d3-a456-426614174000';
+  test('the account changes while the failed text is being saved: nothing is removed under the other one', async () => {
+    const j = await answered();
+    const own = outbox().scopeHash();
+    const release = slowDisk(), seen = changes();
+    await idle(31);
+    j.stream.setPentacleAuthToken(credential(other)); await flush();
+    expect(outbox().scopeHash()).not.toBe(own);
+    release(); await flush();
+    expect(seen).toContainEqual(['put', own]);
+    expect(seen.filter(([, scope]: any) => scope !== own)).toEqual([]);
+    j.cleanup();
+  });
+  test('the account changes during the dismissal: nothing is written or removed under the other one', async () => {
+    const j = await connect(sessions);
+    const id = j.stream.beginOptimisticQuestionAnswer({streamId:chat, text:words});
+    const kept = await j.stream.persistLegacyAnswer({streamId:chat, optimisticId:id, host:'hosta', sessionName:'chat', questionKey:'key-1', text:words});
+    const own = outbox().scopeHash(), seen = changes();
+    const work = kept!.dispatch();
+    void outbox().setScope({serverIdentity:'ws://default.example/ws', credentialId:other});
+    await flush();
+    await work;
+    expect(dismissals()).toHaveLength(1);
+    expect(seen.filter(([, scope]: any) => scope !== own)).toEqual([]);
+    expect(texts()).toEqual([]);
+    j.cleanup();
   });
   test('with the app open it asks at 30 minutes, and neither goes out later', async () => {
     const j = await answered();
@@ -541,6 +669,40 @@ describe('a written text the service has no receipt for', () => {
     expect(texts()).toHaveLength(1);
     j.cleanup();
   });
+  test('the clock was set back since the write: it asks all the same', async () => {
+    const j = await connect(sessions);
+    write(j); await flush();
+    minutes(-10);
+    await lose(); await goodConnection();
+    await history(j, []);
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed}]);
+    j.cleanup();
+  });
+  test('the clock is set back between the greeting and the write: the text of this connection is left alone', async () => {
+    const j = await connect(sessions);
+    await lose(); write(j); await flush();
+    const socket = await nextAttempt();
+    authenticate(socket); await flush();
+    minutes(-10);
+    socket.message({type:'snapshot', sessions, events:[], capabilities:{}}); await flush();
+    expect(texts()).toHaveLength(1);
+    await history(j, []);
+    expect(rows(j.stream)).toMatchObject([{status:'dispatched'}]);
+    j.cleanup();
+  });
+  test('a Retry that is being saved is not ended by the older answer', async () => {
+    const j = await connect(sessions);
+    const id = write(j); await flush();
+    await lose(); await goodConnection();
+    await history(j, []);
+    const release = slowDisk();
+    void j.stream.retryOptimisticSend(id); await flush();
+    await history(j, []);
+    expect(rows(j.stream)).toMatchObject([{status:'dispatched'}]);
+    release(); await flush();
+    expect(texts()).toHaveLength(2);
+    j.cleanup();
+  });
   test('a text written on this connection is not called unconfirmed by an older answer', async () => {
     const j = await connect(sessions);
     await lose(); write(j); await flush();
@@ -606,6 +768,32 @@ describe('the chat disappears from the list', () => {
     await asksThenRetrySendsOnce(j.stream);
     j.cleanup();
   });
+  test('and the chat is back before the first save ends: the words stay, the row asks', async () => {
+    const j = await connect(sessions);
+    const release = slowDisk();
+    write(j); await flush();
+    minutes(2);
+    list(without); await flush();
+    expect([rows(j.stream), saved()]).toEqual([[], []]);
+    list(); await flush();
+    release(); await flush();
+    expect(saved()).toMatchObject([{kind:'text', error:unconfirmed}]);
+    await asksThenRetrySendsOnce(j.stream);
+    j.cleanup();
+  });
+  test('a kept text that is discarded while a Retry is being saved does not come back', async () => {
+    const j = await gone();
+    list(); await flush();
+    const {optimistic_id} = rows(j.stream)[0];
+    const release = slowDisk();
+    void j.stream.retryOptimisticSend(optimistic_id); await flush();
+    await idle(31, true);
+    await expect(j.stream.discardFailedOptimisticSend(optimistic_id)).resolves.toBe(true);
+    release(); await flush();
+    list(); await flush();
+    expect([texts(), saved(), rows(j.stream)]).toEqual([[], [], []]);
+    j.cleanup();
+  });
   test('words that were never saved as a message go back into the draft', async () => {
     const j = await connect(sessions);
     fullDisk();
@@ -619,7 +807,15 @@ describe('the chat disappears from the list', () => {
     expect(outbox().snapshot().drafts[chat]).toBe(words);
     j.cleanup();
   });
-  test('a discard and a delivery still remove the saved words', async () => {
+  test('a delivery still removes the saved words', async () => {
+    const j = await gone();
+    list(); await flush();
+    await asksThenRetrySendsOnce(j.stream);
+    const again = await restart(j);
+    expect([saved(), rows(again.stream)]).toEqual([[], []]);
+    again.cleanup();
+  });
+  test('a discard still removes the saved words', async () => {
     const j = await gone();
     list(); await flush();
     await j.stream.discardFailedOptimisticSend(rows(j.stream)[0].optimistic_id);

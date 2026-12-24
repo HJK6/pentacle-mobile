@@ -254,7 +254,7 @@ test.each([0, 1])('a written text older than 30 minutes is not written again, it
   const good = await goodConnection();
   expect(texts()).toHaveLength(1);
   expect(good.frames('send.receipt.get').map(frame => frame.request_id)).toContain(request_id);
-  expect(row(j)?.status).toBe('dispatched');
+  expect(row(j)).toMatchObject({status:'failed', failure_reason:unconfirmed});
   j.cleanup();
 });
 // The service knows the request ID: it answers for the message it already has and does not paste it again.

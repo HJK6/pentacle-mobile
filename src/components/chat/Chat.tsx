@@ -87,6 +87,7 @@ import { MicGlyph, VoiceRecordFace } from '../../../src/components/voice/VoiceGl
 import { isDesignLink, parseDashboardLinkEvent, threadMedia, type ThreadMedia } from 'pentacle-chat-core';
 import type { ThreadMediaDraft, RecordSend } from '../../../src/services/threadSendProtocol';
 import { orderTranscriptRows } from '../../../src/services/transcriptOrdering';
+import { failedSendLabel } from '../../../src/services/reconnectReplay';
 import { uuid } from 'expo-modules-core';
 import { uploadStagedAttachments } from '../../../src/services/attachmentUpload';
 import { voiceRecorder } from '../../../src/services/voiceRecordingEngine';
@@ -4091,6 +4092,8 @@ export const TranscriptRow = memo(function TranscriptRow({
   const inputResult = localAffordance !== 'failed' && localAffordance !== 'cancelled' && (namedResult === 'failed' || namedResult === 'uncertain') ? namedResult : undefined;
   // The service took a message it names, whatever the local receipt still says.
   const sendAffordance = inputResult && (localAffordance === 'queued' || localAffordance === 'sending') ? 'sent' : localAffordance;
+  // The item carries no reason. The send itself does, and a new failure renders the item again.
+  const failedLabel = usePentacleStreamSelectorWhen(false, state => failedSendLabel(state.optimisticSends?.[item.optimisticId ?? '']));
   const rowTelemetry = {
     streamId,
     rowId: item.id,
@@ -4278,6 +4281,7 @@ export const TranscriptRow = memo(function TranscriptRow({
             testID="user-send-failed"
             retryTestID="user-send-retry"
             discardTestID="user-send-discard"
+            label={failedLabel}
             accent={chrome.accent}
             onRetry={item.optimisticId && onRetry ? () => onRetry(item.optimisticId as string) : undefined}
             onDiscard={item.optimisticId && onDiscard ? () => onDiscard(item.optimisticId as string) : undefined}
