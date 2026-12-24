@@ -388,10 +388,13 @@ test('a slow link that breaks every minute: one newest page per reconnect, three
 
 // These run after the slow-link case: the stream module keeps its state across this file's cases, and that case
 // is timed as it ran at the port (3.4 to 3.9 s alone; about 5 s under load after these two).
+// Both start from an empty store. A walk first reveals every loaded row, a page at a time with the whole screen
+// drawn each time, so the thousand rows held from the cases above would be most of their run time.
 // Finding 2: the walk's own further pages wait for room under the service's six older reads a minute. Its first
 // page is the tap's own and is always sent.
 // Its own time budget, like the slow-link case: three seconds alone, more on a slow runner, every loop counted.
 test('a link walk after four older reads of the user sends two pages and waits for room before the third', async () => {
+  stream.__resetPentacleStreamForTests();
   mockParams = { streamId: encodeURIComponent(ASSISTANT_STREAM_ID) };
   const view = render(<SessionScreen />);
   act(() => { jest.advanceTimersByTime(0); });
@@ -432,7 +435,9 @@ test('a link walk after four older reads of the user sends two pages and waits f
 }, 20_000);
 
 // Finding 15: the walk belongs to the connection it started on, also while it is still revealing loaded rows.
+// Its own time budget, like the case above.
 test('a connection change while the walk reveals loaded rows stops it before any page on the new connection', async () => {
+  stream.__resetPentacleStreamForTests();
   mockParams = { streamId: encodeURIComponent(ASSISTANT_STREAM_ID), homeMessageId: 'row-not-in-history' };
   render(<SessionScreen />);
   act(() => { jest.advanceTimersByTime(0); });
@@ -451,7 +456,7 @@ test('a connection change while the walk reveals loaded rows stops it before any
   for (let i = 0; i < 30; i++) await act(async () => { answerDeep(second, again); jest.advanceTimersByTime(400); });
   expect(olderReads(first)).toHaveLength(0);
   expect(olderReads(second)).toHaveLength(0);
-});
+}, 20_000);
 
 // Finding 18: not only the state after each act batch but every commit of the screen, so a clear and restore
 // inside one batch would be seen. Rows are recorded by their made-up seq.

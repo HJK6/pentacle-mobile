@@ -6,6 +6,7 @@ import { useChatTimeZone } from '../../services/chatTimeZone';
 import { readThreadLedger, subscribeAssistantOriginsChanged, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../services/pentacleStream';
 import { laneSwatch, sameFiling } from '../../services/threadLaneColors';
 import { threadBrowseRequest, threadQualifiedLead, type ThreadOverview } from '../../services/threadLedger';
+import { threadChatCache } from '../../services/threadChatCache';
 import { threadListCache, withoutAttention } from '../../services/threadListCache';
 import { savedLaneDecoration, threadOverviewViews } from '../../services/threadViewModels';
 import { voiceScopeHash } from '../../services/voiceTakeStore';
@@ -16,6 +17,14 @@ const NO_OVERVIEWS: readonly ThreadOverview[] = [];
 const request = () => readThreadLedger(threadBrowseRequest(), newId());
 export const threadViewScope = ({ scopeGeneration, serverIdentity, credentialId, authNeeded }: ReturnType<typeof voiceTransportSnapshot>) =>
   JSON.stringify([scopeGeneration, serverIdentity, credentialId, authNeeded]);
+
+/** The title this phone holds for a thread on this account, before anything was asked about it. */
+export function heldThreadTitle(transport: ReturnType<typeof voiceTransportSnapshot>, protectedHome: boolean, id: string): string | undefined {
+  if (transport.authNeeded || !transport.credentialId || !transport.serverIdentity) return undefined;
+  const saved = threadListCache.peek(voiceScopeHash({serverIdentity: transport.serverIdentity, credentialId: transport.credentialId}));
+  const row = saved && (!transport.ready || saved.protectedHome === protectedHome) ? saved.rows.find(item => item.thread_id === id) : undefined;
+  return (row ?? threadChatCache.peek(JSON.stringify([threadViewScope(transport), protectedHome]), id))?.title ?? undefined;
+}
 
 /**
  * The open threads for every surface that lists them. `threadListCache` owns the list, its reads and what was

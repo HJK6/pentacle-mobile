@@ -461,16 +461,15 @@ Load earlier. At most 1200 rows wait in a chat; above that they are thrown away,
 an answer older than the newest of them decides nothing.
 
 No row leaves under a reader's eyes. A chat is held (`holdPentacleChatRows`) while its
-own view does not rest at the newest message, while the Status page over the front
-desk is open and while the Updates tab is in front. The view holds while it stands
-above the newest message, while a finger is down, through a drag and its run-out,
-through a jump to the newest message until it arrives, and while the walk to a linked
-message loads. Leaving the screen ends its hold (`src/services/chatReaderHold.ts`).
-Under a hold a joining answer is stored as usual. An answer that calls for a cut is
-not kept: the chat becomes undecided, remembers the row above which rows are missing,
-and later answers are compared with that row. When the last reader leaves, one newest
-read decides, 300 for the chat in front and 25 for another. The 15 seconds stand still
-under a hold and start anew after it.
+own view does not rest at the newest message and while the Updates tab is in front. The
+view holds while it stands above the newest message, while a finger is down, through a
+drag and its run-out, through a jump to the newest message until it arrives, and while
+the walk to a linked message loads. Leaving the screen ends its hold
+(`src/services/chatReaderHold.ts`). Under a hold a joining answer is stored as usual. An
+answer that calls for a cut is not kept: the chat becomes undecided, remembers the row
+above which rows are missing, and later answers are compared with that row. When the
+last reader leaves, one newest read decides, 300 for the chat in front and 25 for
+another. The 15 seconds stand still under a hold and start anew after it.
 
 The chat in front says when newer rows may be missing (`chatBehind` in the state). It
 is behind from the end of a connection until it is decided. After 3 seconds, or at
@@ -543,11 +542,10 @@ proof are proven again when the chat is opened again. A correction does not
 reach rows in an open earlier-history sheet. A thread rename shows at the next list read. The lead is
 not in the list row, so a reply arrow can name a lead that has moved until it is
 tapped: the tap re-reads the record and refuses, and the label takes that record,
-so the next tap goes to the new lead. The Status log reads its history as it
-did before this change: a demand goes on until it finds a status, its pages are
-not checked against the phone's count of older reads, and a reconnect with the
-log open behaves as before. A limited answer there is still a pause, because
-that is in the stream. A changed notice that arrives while a new row's record
+so the next tap goes to the new lead. The Status log on the hidden Updates route
+is not bounded: a demand goes on until it finds a status, and its pages are not
+checked against the phone's count of older reads. A limited answer there is
+still a pause, because that is in the stream. A changed notice that arrives while a new row's record
 read is out, followed by another membership change before that record answers,
 can be lost until the next tick: titles and marks can then be up to 120 seconds
 late.

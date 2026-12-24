@@ -9,7 +9,7 @@ import { ActivityIndicator, Text, View } from 'react-native';
 import type { Delivery } from '../../src/components/chat/Delivery';
 import { useActiveTheme } from '../../constants/themes';
 import { Fonts } from '../../constants/Colors';
-import { useIsFocused } from '@react-navigation/native';
+import { useIsFocused, useNavigation, type NavigationProp, type NavigationState, type ParamListBase } from '@react-navigation/native';
 import { threadMedia, type ThreadMedia, canWriteThreadRecord, closedRevision } from 'pentacle-chat-core';
 import { isThreadVoiceRequestId, supportsThreadMedia, threadPhotoInput, threadTargetMatches } from '../../src/services/threadSendProtocol';
 import type { PhotoClaim } from '../../src/services/threadSendProtocol';
@@ -57,6 +57,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const linkScope = useRef(transport.scopeGeneration);
   const entryId = entry === 'link' ? initialThreadId
     : entry !== 'list' && entry.scope === transport.scopeGeneration ? entry.id : undefined;
+  const navigation = useNavigation<NavigationProp<ParamListBase, string, undefined, NavigationState, object, { tabPress: { data: undefined } }>>();
   const selectedRef = useRef<string | null>(null);
   const showRef = useRef<StampedShow | null>(null);
   const [, setShowVersion] = useState(0);
@@ -213,6 +214,20 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     pendingInput.current = null; draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1;
     setBusy(false); setBinding(null); setDrafts({}); setSavedMedia(undefined); setIntents([]); setRemote([]); setError(''); setRetryProofs({});
   }, [initialThreadId, onLeaveLink, transport.scopeGeneration]);
+  // Another tab, or a press on this one, ends the thread that is open here, as Back does.
+  // A screen pushed over the tabs does not: Back returns to it.
+  const [visit, setVisit] = useState(0);
+  const toList = useRef(() => {});
+  toList.current = () => { if (entry !== 'list') { select(null); setVisit(v => v + 1); } };
+  useEffect(() => {
+    const ends = [
+      navigation.addListener?.('state', ({ data: { state } }) => {
+        if (state.type === 'tab' && state.routes[state.index].name !== 'threads') toList.current();
+      }),
+      navigation.addListener?.('tabPress', () => toList.current()),
+    ];
+    return () => ends.forEach(end => end?.());
+  }, [navigation]);
   const updateIntents = useCallback((current: Binding, id: string) => {
     if (bindingRef.current !== current || !current.isCurrent() || selectedRef.current !== id) return;
     const state = current.snapshot();
@@ -584,7 +599,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     {focused && transport.ready && !selected && opening
       ? <ChatOpening key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} accountScope={accountScope} threads={overviews} onSaved={reload} /> : null}
     <ReviewReturn.Provider value={returnToReview}>
-    <ThreadFixtureBrowser key={viewScope} chatScope={viewScope} refreshKey={focused && transport.ready ? readBoundary : null} filingReads={filingReads} listPending={!listCurrent} listFailed={listFailed} listPosition={listPosition} onReadDenied={retireThread} initialThreadId={
+    <ThreadFixtureBrowser key={JSON.stringify([viewScope, visit])} chatScope={viewScope} refreshKey={focused && transport.ready ? readBoundary : null} filingReads={filingReads} listPending={!listCurrent} listFailed={listFailed} listPosition={listPosition} onReadDenied={retireThread} initialThreadId={
       entry === 'link' && linkScope.current !== transport.scopeGeneration && !threads.some(row => row.id === entryId)
         ? undefined : entryId}
       newThread={opening?.spawn ? { intent, onCreated: openCreated } : undefined}

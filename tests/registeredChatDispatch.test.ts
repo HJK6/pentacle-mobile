@@ -130,6 +130,37 @@ test('voice rechecks after failed registration, with the exact same saved reques
   } finally { j.cleanup(); }
 });
 
+test('a recording older than 30 minutes is still checked and sent: the limit is one for texts', async () => {
+  const j = await connect([session], true);
+  try {
+    const id = 'ef906dcc-eff4-4e70-8437-562eb7731f6b';
+    const intent = j.stream.prepareVoiceDispatchIntent({recordingId: id, operationId: id, sequence: 1,
+      streamId: binding.streamId, originGeneration: binding.generation, registration: binding, text: 'spoken'});
+    j.stream.hydrateVoiceDispatchIntent(intent);
+    jest.setSystemTime(Date.now() + 31 * 60_000);
+    const sent = j.stream.dispatchVoiceDispatchIntent(intent);
+    await flush();
+    answer(j);
+    await flush();
+    land(j);
+    await expect(sent).resolves.toMatchObject({state: 'landed'});
+  } finally { j.cleanup(); }
+});
+
+test.each([[{}], [{ lead_qualifies: false }]])('a text delivered while its registration is checked is not sent again and reports no error %j', async response => {
+  const j = await connect([session]);
+  try {
+    const { optimisticId, work } = send(j);
+    await flush();
+    const row = () => j.stream.getPentacleStreamState().optimisticSends?.[optimisticId];
+    j.socket.message({ type: 'send.result', request_id: row()!.request_id, to_stream_id: binding.streamId, delivery: 'landed' });
+    answer(j, response);
+    await expect(work).resolves.toBe(true);
+    expect(j.socket.sends()).toEqual([]);
+    expect(row()).toMatchObject({ status: 'acked' });
+  } finally { j.cleanup(); }
+});
+
 test('explicit read denial covers an in-flight registration check, stale verification cannot send', async () => {
   const j = await connect([session]);
   const denied = jest.fn();

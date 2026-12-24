@@ -70,7 +70,10 @@ import {
 } from './operatorAuthV2';
 export type { SpawnCatalog, SpawnProvider } from './spawnCatalog';
 import {
+  DELIVERY_UNCONFIRMED,
+  NOT_SAVED,
   RECONNECT_REPLAY_MAX_AGE_MS,
+  isPhotoOwnedSend,
   isVoiceOwnedSend,
   markDaemonRestartSurvivorsIndeterminate,
   markDaemonRestartNotificationResolvesIndeterminate,
@@ -148,7 +151,6 @@ import type {
   PentacleNotification,
   PentacleSpecStatusCapability,
   PentacleSessionDetail,
-  OptimisticSendState,
   PentacleSessionSummary,
   PentacleStreamState,
   PentacleTranscriptItem,
@@ -164,6 +166,7 @@ import type {
   PentacleEventBucket,
   PentacleSafeSummaryPreview,
   PentacleSendAcceptance,
+  OptimisticSendState,
 } from 'pentacle-chat-core';
 
 export type DismissQuestionResult = {
@@ -964,6 +967,8 @@ let harnessForcedHistoryFetchFailureIssued = false;
 let pendingReconnectSurvivorGeneration: number | null = null;
 type SendReceiptLookup = { toStreamId: string; requestId: string; originalRequest?: VoiceOriginalRequest };
 let receiptQueryInFlight: SendReceiptLookup | null = null;
+// Of this connection: the requests tapped for Retry or written, those without a receipt, the chats whose newest history was read.
+const attempted = new Set<string>(), withoutReceipt = new Set<string>(), historyRead = new Set<string>();
 const queuedReceiptQueries: SendReceiptLookup[] = [];
 let lastFrameReceivedAt = monotonicNowMs();
 let awaitingPongSince: number | null = null;
@@ -1016,8 +1021,7 @@ const pendingRequests = new Map<string, PendingRequest>();
 // caller has actually attempted its wire dispatch. This prevents reconnect
 // from forwarding local attachment placeholders while an upload is pending.
 const queuedOptimisticDispatchRequests = new Set<string>();
-// Failures the phone decides by itself. The service has refused nothing.
-const DELIVERY_UNCONFIRMED = 'Delivery unconfirmed. Try again.';
+// A failure the phone decides by itself, like the two of the send row. The service has refused nothing.
 const NOT_CONNECTED = 'Pentacle stream is not connected';
 // Request IDs the service refused. Only these need a new one for the next Retry.
 const refusedSendRequests = new Set<string>();
@@ -1095,6 +1099,7 @@ const deferredIntentPrefetches = new Map<string, {
 const streamOpenEntrySources = new Map<string, StreamOpenEntrySource>();
 let activeIntentPrefetches = 0;
 let keptWorkingTimer: ReturnType<typeof setTimeout> | null = null;
+let waitingTextTimer: ReturnType<typeof setTimeout> | null = null;
 let deferredStreamEventsTimer: ReturnType<typeof setTimeout> | null = null;
 const deferredStreamEventBatches: Array<{
   events: PentacleEvent[];
@@ -2021,6 +2026,57 @@ function armKeptWorkingTimer() {
   }, Math.min(Math.max(remaining, 0), UNCHECKED_WORKING_LIMIT_MS));
 }
 
+type SavedAnswer = Extract<OutboxEntry, { kind: 'legacy_answer' }>;
+function savedAnswerOf(row: OptimisticSendState) {
+  return outboxStore.snapshot().entries.find(e => e.kind === 'legacy_answer' && e.send.frame.request_id === row.request_id) as SavedAnswer | undefined;
+}
+/** From here on the answer is an ordinary failed text: its dismissal never goes out, Retry sends the words. */
+async function giveUpSavedAnswer(e: SavedAnswer) {
+  if (!outboxStore.get(e.send.id)?.error) await outboxStore.put<OutboxText>({ ...e.send, error: DELIVERY_UNCONFIRMED }, e.scopeHash);
+  if (outboxStore.scopeHash() === e.scopeHash) await outboxStore.remove(e.id);
+}
+/** True: neither the dismissal nor the text goes out by itself. Online or not, the failed row asks. */
+function holdsSavedAnswer(e: SavedAnswer): boolean {
+  if (outboxStore.get(e.send.id)?.error) {
+    void giveUpSavedAnswer(e).catch(() => undefined);
+    return true;
+  }
+  if (!keptTexts.has(e.send.id) && Date.now() - e.createdAt <= RECONNECT_REPLAY_MAX_AGE_MS) return false;
+  if (!state.optimisticSends?.[e.send.id]) hydrateOutboxText({ ...e.send, scopeHash: e.scopeHash, error: DELIVERY_UNCONFIRMED }, e.scopeHash);
+  else failOldWaitingTexts();
+  return true;
+}
+// The phone never deletes a saved text by itself. Kept here, it comes back as a failed row with its chat, also without the mark on disk.
+const keptTexts = new Set<string>();
+function keepText(id: string) {
+  keptTexts.add(id);
+  if (!outboxStore.get(id)?.error) void outboxStore.update(id, e => ({ ...e, error: DELIVERY_UNCONFIRMED })).catch(() => undefined);
+}
+// Recordings, uploads and answers with a frame of their own are no texts. Two states already say more than Sending.
+function isPlainText(row: OptimisticSendState): boolean {
+  const answer = optimisticQuestionAnswers.get(row.optimistic_id);
+  return !isVoiceOwnedSend(row) && !isPhotoOwnedSend(row) && !row.attachments?.length && !answer?.questionId && !answer?.notificationId
+    && row.provider_queued !== true && !row.approval_prompt_waiting;
+}
+/** The row says Sending: never written, never answered, or accepted without a proof that it landed. */
+function waitsUnsettled(row: OptimisticSendState): boolean {
+  return ['queued', 'dispatched', 'indeterminate'].includes(row.status) && isPlainText(row);
+}
+// Offline, connected or held by a gate: the oldest waiting text asks at its 30 minutes.
+function armWaitingTextTimer() {
+  if (waitingTextTimer) clearTimeout(waitingTextTimer);
+  waitingTextTimer = null;
+  const since = Object.values(state.optimisticSends ?? {}).filter(waitsUnsettled).map(row => row.dispatched_at ?? row.created_at);
+  if (!since.length || subscribers === 0) return;
+  waitingTextTimer = setTimeout(failOldWaitingTexts, Math.max(Math.min(...since) + RECONNECT_REPLAY_MAX_AGE_MS + 1 - Date.now(), 0));
+}
+function failOldWaitingTexts() {
+  for (const row of Object.values(state.optimisticSends ?? {})) {
+    if (waitsUnsettled(row) && waitedTooLong(row)) markOptimisticFailed(row.optimistic_id, DELIVERY_UNCONFIRMED);
+  }
+  armWaitingTextTimer();
+}
+
 function setState(next: PentacleStreamState, notify = true) {
   if (!next.connected || next.connecting) {
     if (assistantInventory) {
@@ -2036,10 +2092,20 @@ function setState(next: PentacleStreamState, notify = true) {
   if (next.optimisticSends !== state.optimisticSends) {
     for (const row of Object.values(state.optimisticSends ?? {})) {
       const current = next.optimisticSends?.[row.optimistic_id];
+      // Dropped because a list came without its chat, not by a tap and not by a delivery.
+      const chatGone = !current && row.status !== 'acked' && row.status !== 'echoed' && next.sessions !== state.sessions
+        && !next.sessions.some(session => session.stream_id === row.stream_id);
       if (!current) {
+        // Also for a text whose first save still runs: its write then finds no row and must not take that for a discard.
+        // A change of account clears the list as well. Then the text only waits for its own one.
+        if (!chatGone) keptTexts.delete(row.optimistic_id);
+        else if (next.hasHydrated) keptTexts.add(row.optimistic_id);
         // A discarded row takes its saved words with it. A durable send already dropped them.
+        // Without its chat, unsaved words go back into the draft, unless their save still runs.
         const submitted = registeredSends.get(row.optimistic_id)?.draftRevision ?? textSubmissions.get(row.optimistic_id);
-        if (submitted) outboxStore.discardSubmitted(submitted);
+        if (submitted && !chatGone) outboxStore.discardSubmitted(submitted);
+        else if (submitted && !outboxTextWork.has(`${voiceScopeGeneration}:${row.request_id}`))
+          void Promise.resolve().then(() => outboxStore.settleSubmitted(submitted));
         registeredSends.delete(row.optimistic_id);
         textSubmissions.delete(row.optimistic_id);
         const files = documentAdmissions.get(row.optimistic_id);
@@ -2048,7 +2114,10 @@ function setState(next: PentacleStreamState, notify = true) {
       }
       if ((!current || current.status === 'acked' || current.status === 'echoed') && row.status !== 'returned_to_prompt') {
         const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || e.kind === 'photo') && e.frame.request_id === row.request_id);
-        if (saved && (saved.kind === 'text' || saved.kind === 'photo')) void outboxStore.remove(saved.id).catch(() => undefined);
+        if (saved?.kind === 'text' && chatGone) keepText(saved.id);
+        else if (saved && (saved.kind === 'text' || saved.kind === 'photo')) void outboxStore.remove(saved.id).catch(() => undefined);
+        const answer = savedAnswerOf(row);
+        if (answer) void (chatGone ? giveUpSavedAnswer(answer) : outboxStore.remove(answer.id)).catch(() => undefined);
       }
     }
   }
@@ -2056,7 +2125,9 @@ function setState(next: PentacleStreamState, notify = true) {
     if (row.status === 'failed' && state.optimisticSends?.[row.optimistic_id]?.status !== 'failed') {
       // A refused reply stays failed after a restart. Any other failed photo goes out by itself.
       const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || (e.kind === 'photo' && (e.registration || row.failure_reason === HOME_REPLY_REFUSED))) && e.frame.request_id === row.request_id);
-      if (saved) void outboxStore.update(saved.id,e => ({...e,error:row.failure_reason ?? 'send_failed'})).catch(() => undefined);
+      const answer = row.failure_reason === DELIVERY_UNCONFIRMED ? savedAnswerOf(row) : undefined;
+      if (answer) void giveUpSavedAnswer(answer).catch(() => undefined);
+      else if (saved) void outboxStore.update(saved.id,e => ({...e,error:row.failure_reason ?? 'send_failed'})).catch(() => undefined);
     }
   }
   next = withPendingClosePresentation(next);
@@ -2094,6 +2165,7 @@ function setState(next: PentacleStreamState, notify = true) {
     hideSentMessagesBelowPosition(previous);
   }
   if (previous.workingKeptSince !== state.workingKeptSince) armKeptWorkingTimer();
+  if (previous.optimisticSends !== state.optimisticSends) armWaitingTextTimer();
   publishHostedDashboardPolicy();
   if (previous.notifications !== state.notifications) observeSnoozedQuestionCards(state.notifications);
   pruneComposerInterrupts();
@@ -3944,6 +4016,7 @@ function handlePentacleAppStateChange(nextState: AppStateStatus) {
   if (nextState !== 'active') return;
   refreshChatTimeZone();
   if (previous === 'active') return;
+  failOldWaitingTexts();
   if (state.lastError === 'app_too_old' || state.lastError === 'daemon_too_old') {
     reconnectPentacleStream();
     return;
@@ -4006,13 +4079,8 @@ function failAmbiguousOptimisticSends(generation: number, reason: string) {
   void reason;
   receiptQueryInFlight = null;
   queuedReceiptQueries.length = 0;
+  attempted.clear(); withoutReceipt.clear(); historyRead.clear();
   for (const { intent } of voiceIntents.values()) voiceReceiptWaiters.get(intent.requestId)?.finish(voiceUnknown(intent));
-}
-
-// A waiting text older than 30 minutes is not sent by itself: it asks. A card answer's row is not a text.
-function asksBeforeSending(send: OptimisticSendState, now: number) {
-  return now - send.created_at > RECONNECT_REPLAY_MAX_AGE_MS && !isVoiceOwnedSend(send)
-    && !send.attachments?.length && !optimisticQuestionAnswers.has(send.optimistic_id);
 }
 
 // A queued row that was explicitly submitted while offline never reached the
@@ -4026,15 +4094,6 @@ function dispatchOfflineQueuedSends(generation: number) {
       !optimistic || isVoiceOwnedSend(optimistic) || optimistic.request_id.startsWith('photo-') ||
       optimistic.status !== 'queued'
     ) continue;
-    const now = Date.now();
-    // The 30 minutes can pass between the greeting and the snapshot. A text being saved right now was sent by a tap.
-    if (asksBeforeSending(optimistic, now) && !outboxTextWork.has(`${voiceScopeGeneration}:${optimistic.request_id}`)) {
-      queuedOptimisticDispatchRequests.delete(optimisticId);
-      markOptimisticFailed(optimisticId, DELIVERY_UNCONFIRMED);
-      continue;
-    }
-    // Held on a connection that never accepted the phone, a row can keep an older generation.
-    if (optimistic.socket_generation !== generation && now - optimistic.created_at > RECONNECT_REPLAY_MAX_AGE_MS) continue;
     if (optimistic.origin_generation !== undefined && sendInventoryGeneration !== generation) continue;
     if (isHomeReply(optimistic) && homeReplyGate() === 'wait') continue;
     const session = state.sessions.find((item) => item.stream_id === optimistic.stream_id);
@@ -5682,6 +5741,7 @@ function handleMessageInner(raw: string) {
     if (lookup) {
       receiptQueryInFlight = null;
       if (message.found === true && receipt) applyDurableSendReceipt(receipt, lookup);
+      if (message.found === false && !receipt) failUnknownTexts(withoutReceipt, lookup.requestId);
       const intent = activeVoiceIntent(lookup.requestId);
       if (intent) voiceReceiptWaiters.get(lookup.requestId)?.finish(message.found === false && !receipt
         ? { ...voiceUnknown(intent), absent: true } : voiceUnknown(intent));
@@ -5950,11 +6010,6 @@ function handleMessageInner(raw: string) {
     const events = Array.isArray(message.events) ? (message.events as PentacleEvent[]) : [];
     const pending = pendingRequests.get(message.request_id);
     if (!pending) return;
-    if (pending.requestPrefix === LANE_HISTORY_REQUEST_PREFIX) {
-      pending.streamEvents = [...(pending.streamEvents || []), ...events];
-      refreshPendingRequestTimeout(message.request_id);
-      return;
-    }
     const token = pendingStreamEventsToken(message.request_id, pending);
     const result = finalizeStreamEventsResponse({
       kind: 'chunk',
@@ -5994,11 +6049,6 @@ function handleMessageInner(raw: string) {
     const events = Array.isArray(message.events) ? (message.events as PentacleEvent[]) : [];
     const pending = pendingRequests.get(message.request_id);
     if (!pending) return;
-    if (pending.requestPrefix === LANE_HISTORY_REQUEST_PREFIX) {
-      settlePendingRequest(message.request_id);
-      pending.resolve([...(pending.streamEvents || []), ...events].map(withoutThreadOrigin));
-      return;
-    }
     const token = pendingStreamEventsToken(message.request_id, pending);
     const newestRead = !!token && !pending.streamEventsHadResumeCursor;
     if (newestRead && !chatRun(token.streamId).undecided) storeQueuedLiveRows(token.streamId);
@@ -6122,6 +6172,7 @@ function handleMessageInner(raw: string) {
     ) {
       scheduleStreamEventsTailCatchUp(token.streamId, pending.streamEventsEntrySource);
     }
+    if (result.authoritativeAccepted && token.window !== 'older-page') failUnknownTexts(historyRead, token.streamId);
     settlePendingRequest(message.request_id);
     pending.resolve(detachedOlderPage ? [] : accumulated.map(withoutThreadOrigin));
     if (newestRead && !result.authoritativeAccepted) noteNewestReadFailed(token.streamId);
@@ -6145,11 +6196,6 @@ function handleMessageInner(raw: string) {
 
   if (message.type === 'request_stream_events.error' && typeof message.request_id === 'string') {
     const pending = pendingRequests.get(message.request_id);
-    if (pending?.requestPrefix === LANE_HISTORY_REQUEST_PREFIX) {
-      settlePendingRequest(message.request_id);
-      pending.reject(new Error(String(message.error || 'request_stream_events failed')));
-      return;
-    }
     if (pending) {
       const token = pendingStreamEventsToken(message.request_id, pending);
       const result = finalizeStreamEventsResponse({
@@ -6236,6 +6282,8 @@ function connect() {
   }
   const socket = ws;
   const myGen = ++currentSocketGeneration;
+  // What was saved is shown while there is no connection, too.
+  void restoreOutboxOnConnection().catch(() => undefined);
   socketOpenedAt = null;
   let connectionReady = false;
   const teardownPreOpenSocket = (reason: string) => {
@@ -6274,12 +6322,6 @@ function connect() {
     awaitingPongSince = null;
     clearDisconnectBannerTimer();
     const connectedAt = Date.now();
-    if (pendingReconnectSurvivorGeneration !== null) for (const send of Object.values(state.optimisticSends ?? {})) {
-      if (send.socket_generation !== pendingReconnectSurvivorGeneration || send.status !== 'queued'
-        || !asksBeforeSending(send, connectedAt)) continue;
-      queuedOptimisticDispatchRequests.delete(send.optimistic_id);
-      markOptimisticFailed(send.optimistic_id, DELIVERY_UNCONFIRMED);
-    }
     let reconnectState = state;
     if (pendingReconnectSurvivorGeneration !== null) {
       reconnectState = onReconnect(reconnectState, pendingReconnectSurvivorGeneration, connectedAt, myGen);
@@ -6580,6 +6622,7 @@ function connect() {
 function ensureSubscribed() {
   subscribers += 1;
   armKeptWorkingTimer();
+  armWaitingTextTimer();
   if (!deferredConnectTimer) {
     const timerGen = currentSocketGeneration;
     deferredConnectTimer = setTimeout(() => {
@@ -6599,6 +6642,8 @@ function releaseSubscription() {
   subscribers = Math.max(0, subscribers - 1);
   if (subscribers > 0) return;
   armKeptWorkingTimer();
+  armWaitingTextTimer();
+  pendingReconnectSurvivorGeneration ??= currentSocketGeneration;
   failAmbiguousOptimisticSends(currentSocketGeneration, 'delivery_unconfirmed_after_disconnect');
   invalidateCurrentSocketGeneration();
   clearTimers();
@@ -6722,7 +6767,17 @@ function sendCommand<T>(
         row?.stream_id ?? String(payload.stream_id ?? `${payload.host}:${payload.session_name}`),
       originGeneration, registration, draftRevision,
       frame: { ...payload, request_id },
-    }, outboxScope);
+    }, outboxScope).catch((error) => {
+      // Delivered or sent anew in the meantime: the write below ends without an error.
+      if (row && supersededSend(row.optimistic_id, request_id)) return;
+      // Not every caller reports this. A reply that was never saved goes back into its box instead.
+      if (row && !unsavedReplies.has(row.optimistic_id)) {
+        queuedOptimisticDispatchRequests.delete(row.optimistic_id);
+        markOptimisticFailed(row.optimistic_id, NOT_SAVED);
+      }
+      if (row && draftRevision && !state.optimisticSends?.[row.optimistic_id]) outboxStore.settleSubmitted(draftRevision);
+      throw error;
+    });
     if (
       scopeGeneration !== voiceScopeGeneration ||
       outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope)
@@ -6751,6 +6806,8 @@ function sendCommandOnSocket<T>(
     // Re-read after staging and persistence, then write without another await.
     const { optimisticId } = options;
     if (!optimisticId) throw registrationFailure();
+    const unwritten = withheldText(requestPrefix, options);
+    if (unwritten !== undefined) return unwritten as T;
     const scope = voiceScopeGeneration, socket = ws;
     try {
       const access = options.threadAccess ?? threadAccess(registration.threadId);
@@ -6765,6 +6822,7 @@ function sendCommandOnSocket<T>(
         throw registrationFailure('chat_agent_changed');
     } catch (error) {
       const current = state.optimisticSends?.[optimisticId];
+      if (current && !isVoiceOwnedSend(current) && isDelivered(current)) return true as T;
       if (scope === voiceScopeGeneration && current && current.request_id === options.requestId
         && !isVoiceOwnedSend(current) && ['queued', 'dispatched'].includes(current.status)) {
         queuedOptimisticDispatchRequests.delete(optimisticId);
@@ -6776,7 +6834,48 @@ function sendCommandOnSocket<T>(
   }
 }
 
+// A text goes out by itself for 30 minutes after the last tap on it, Send or Retry.
+function waitedTooLong(row: OptimisticSendState): boolean {
+  return Date.now() - (row.dispatched_at ?? row.created_at) > RECONNECT_REPLAY_MAX_AGE_MS;
+}
+function isDelivered(row: OptimisticSendState): boolean {
+  return ['acked', 'echoed', 'reconciled'].includes(row.status);
+}
+function supersededSend(id: string, request?: string): boolean {
+  const row = state.optimisticSends?.[id];
+  return !!row && (isDelivered(row) || (request !== undefined && row.request_id !== request));
+}
+/**
+ * The gate of every ordinary text at its write. Undefined: write it. True: nothing is left to send, the text was
+ * delivered or went on under another request ID, so no caller reports an error. False: too old or its row ended.
+ */
+function withheldText(requestPrefix: string, { optimisticId: id, requestId: request }: CommandOptions): boolean | undefined {
+  // Recordings and photos have their own workers.
+  if (requestPrefix !== 'send' || !id || /^(voice-send|photo)-/.test(request ?? '')) return undefined;
+  const row = state.optimisticSends?.[id];
+  if (row && supersededSend(id, request)) {
+    if (isDelivered(row)) void outboxStore.remove(id).catch(() => undefined);
+    return true;
+  }
+  const ended = !row || ['failed', 'cancelled', 'returned_to_prompt'].includes(row.status);
+  if (!ended && (row.attachments?.length || !waitedTooLong(row))) return undefined;
+  queuedOptimisticDispatchRequests.delete(id);
+  const saved = outboxStore.get(id) as OutboxText | undefined;
+  // A row that ended while its text was being saved found no saved entry to mark or remove.
+  if (row && ended) void outboxStore.update(id, e => ({ ...e, error: row.failure_reason ?? 'send_failed' })).catch(() => undefined);
+  else if (row) markOptimisticFailed(id, DELIVERY_UNCONFIRMED);
+  else if (!keptTexts.has(id) && state.sessions.some(session => session.stream_id === saved?.streamId)) void outboxStore.remove(id).catch(() => undefined);
+  else {
+    keepText(id);
+    // Its chat can be back already.
+    if (saved) hydrateOutboxText({ ...saved, error: DELIVERY_UNCONFIRMED }, saved.scopeHash);
+  }
+  return false;
+}
+
 function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: string, options: CommandOptions): Promise<T> {
+  const unwritten = withheldText(requestPrefix, options);
+  if (unwritten !== undefined) return Promise.resolve(unwritten as T);
   if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error(NOT_CONNECTED));
   // Every ordinary/queued/reconnect/conflict-rekey send reaches this boundary.
   // A pre-retry check is insufficient: inventory can change during its awaits.
@@ -6828,6 +6927,7 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
     };
     pendingRequests.set(request_id, pending);
     armPendingRequestTimeout(request_id, pending);
+    if (requestPrefix === 'send') attempted.add(request_id);
     options.onDispatched?.(request_id, myGen);
     pending.olderReadAtLimit = noteOlderRead(payload, requestPrefix);
     socket.send(JSON.stringify({ ...payload, request_id }));
@@ -7534,6 +7634,15 @@ function reconcilePendingSendReceipts() {
   }
 }
 
+// Written on an earlier connection, no receipt and not in the chat's history: the service does not know the text, so it asks.
+function failUnknownTexts(evidence: Set<string>, id: string) {
+  evidence.add(id);
+  for (const row of Object.values(state.optimisticSends ?? {})) {
+    if (['dispatched', 'indeterminate'].includes(row.status) && withoutReceipt.has(row.request_id) && historyRead.has(row.stream_id)
+      && !attempted.has(row.request_id) && isPlainText(row) && !savedAnswerOf(row)) markOptimisticFailed(row.optimistic_id, DELIVERY_UNCONFIRMED);
+  }
+}
+
 function applyDurableSendReceipt(
   receipt: Record<string, unknown>,
   lookup: { toStreamId: string; requestId: string },
@@ -7782,34 +7891,6 @@ export async function requestStreamEvents(
     background: options.background,
   });
   return promise;
-}
-
-const LANE_HISTORY_REQUEST_PREFIX = 'lane_history';
-export const LANE_HISTORY_PAGE_LIMIT = 60;
-
-// Read-only transcript of a closed visible chat that a first-class lane points
-// at. The daemon serves it only for the lane's exact (stream_id, generation) to
-// a non-scoped client. The result bypasses the live store on purpose: the
-// stream is not in the session inventory, so it must never join the Chats list
-// or trigger the session-screen redirect.
-export function requestLaneHistory(
-  streamId: string,
-  generation: string,
-  options: { limit?: number; beforeDaemonSeq?: number | null } = {},
-): Promise<PentacleEvent[]> {
-  const trimmed = String(streamId || '').trim();
-  const gen = String(generation || '').trim();
-  if (!trimmed || !gen) return Promise.reject(new Error('Lane history needs a stream and generation'));
-  const payload: Record<string, unknown> = {
-    type: 'request_stream_events',
-    stream_id: trimmed,
-    generation: gen,
-    chunk_limit: STREAM_EVENTS_CHUNK_LIMIT,
-    order: 'newest_first',
-    limit: options.limit ?? LANE_HISTORY_PAGE_LIMIT,
-  };
-  if (typeof options.beforeDaemonSeq === 'number') payload.before_daemon_seq = options.beforeDaemonSeq;
-  return sendCommand<PentacleEvent[]>(payload, LANE_HISTORY_REQUEST_PREFIX);
 }
 
 // The Scheduled screen may pause, resume and edit a recurring rule; create, run and delete stay on the CLI.
@@ -8516,21 +8597,26 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
     currentOptimisticId: optimisticId,
     currentRequestId: newRequestId,
   };
+  // An earlier write may have arrived. A Retry that finds no connection does not change that.
+  const notConnected = optimistic.failure_reason === DELIVERY_UNCONFIRMED ? DELIVERY_UNCONFIRMED : NOT_CONNECTED;
   setState(rotateOptimisticSendRequestId(
     reduceRetryOptimisticSend(state, optimisticId, Date.now()),
     optimisticId,
     newRequestId,
   ));
+  attempted.add(newRequestId);
   emitRetryTelemetry(retryTelemetry, 'retry_requested', 'pending');
   if (!state.connected || ws?.readyState !== WebSocket.OPEN || !serviceAccepted()) {
     const ready = await waitForRetryConnection(optimisticId, newRequestId);
     const current = state.optimisticSends?.[optimisticId];
-    if (!current || current.request_id !== newRequestId || current.status !== 'dispatched') return false;
+    if (!current || current.request_id !== newRequestId || current.status !== 'dispatched') return !!current && isDelivered(current);
     if (!ready) {
-      markOptimisticFailed(optimisticId, NOT_CONNECTED);
+      markOptimisticFailed(optimisticId, notConnected);
       emitRetryTelemetry(retryTelemetry, 'transport_undispatched', 'failed');
       return false;
     }
+    // Every connection that failed in between has cleared it.
+    attempted.add(newRequestId);
   }
   const dispatch = (attachments?: ChatAttachment[]) => dispatchHeldSend(
     optimisticId,
@@ -8541,7 +8627,7 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
     if (error instanceof Error && error.message === NOT_CONNECTED) {
       // Rejected before any frame left (socket not open): nothing was
       // dispatched, so there is no echo to wait for — terminal, not ambiguous.
-      markOptimisticFailed(optimisticId, error.message);
+      markOptimisticFailed(optimisticId, notConnected);
       emitRetryTelemetry(retryTelemetry, 'transport_undispatched', 'failed');
       return false;
     }
@@ -8676,6 +8762,7 @@ async function dispatchOutboxAnswer(id: string, access?: ThreadAccess): Promise<
     const e = outboxStore.get(id);
     if (!e || e.error) return;
     const scope = outboxStore.scopeHash();
+    if (e.kind === 'legacy_answer' && holdsSavedAnswer(e)) return;
     try {
       if (e.kind === 'prompt_answer' || e.kind === 'thread_prompt_answer')
         await dispatchPrompt(e.frame, id, e.kind === 'thread_prompt_answer' ? e.thread : undefined, access);
@@ -8688,15 +8775,24 @@ async function dispatchOutboxAnswer(id: string, access?: ThreadAccess): Promise<
           } catch (err) {
             if ((err as { errorCode?: string }).errorCode !== 'stale_question') throw err;
           }
+          if (scope !== outboxStore.scopeHash()) return;
           await outboxStore.update(id, (v) =>
             v.kind === 'legacy_answer' ? { ...v, legs: { dismissed: true } } : v,
           );
+          // The account, the chat and the row can change while the dismissal is under way.
+          if (scope !== outboxStore.scopeHash() || !outboxStore.get(id) || holdsSavedAnswer(e)) return;
         }
-        await outboxStore.put(e.send, scope ?? undefined);
+        const send = await outboxStore.put<OutboxText>(e.send, scope ?? undefined);
         if (scope !== outboxStore.scopeHash()) return;
+        // After a restart the text has no row yet, and the gate writes no text without one.
+        hydrateOutboxText(send, send.scopeHash);
         await sendCommand(e.send.frame, 'send', {
           requestId: String(e.send.frame.request_id),
           optimisticId: String(e.send.frame.optimistic_id ?? e.send.frame.msg_id ?? ''),
+          onDispatched: (sentRequestId, generation) => {
+            queuedOptimisticDispatchRequests.delete(send.id);
+            setState(markOptimisticDispatchedByRequestId(state, sentRequestId, Date.now(), generation));
+          },
         });
       } else return;
       if (scope === outboxStore.scopeHash()) await outboxStore.remove(id);
@@ -8759,6 +8855,7 @@ export async function persistLegacyAnswer(args: {
     send,
     legs: { dismissed: false },
   });
+  armWaitingTextTimer();
   return { id, dispatch: () => dispatchOutboxAnswer(id) };
 }
 /**
@@ -8795,9 +8892,12 @@ function daemonHoldsDocumentMessage(e: OutboxPhoto, claimed: Set<number>): boole
 function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): boolean {
   const id = String(e.frame.optimistic_id ?? e.frame.msg_id ?? '');
   if (!id || state.optimisticSends?.[id]) return false;
+  const kept = e.kind === 'text' && (keptTexts.has(e.id) || Boolean(e.error));
+  // A list without its chat would only drop the row again.
+  if (kept && state.hasHydrated && !state.sessions.some(session => session.stream_id === e.streamId)) return false;
   const now = Date.now();
   const hasDocument = e.kind === 'photo' && isDocumentEntry(e);
-  const restoresFailed = Boolean((e.registration || isHomeReply(e.frame)) && e.error) || (hasDocument && Boolean(e.error)) || e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
+  const restoresFailed = Boolean((e.registration || isHomeReply(e.frame)) && e.error) || (hasDocument && Boolean(e.error)) || e.kind === 'text' && (kept || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
   // A scoped, already observed same-generation echo wins before the reducer
   // can replace its event with a client-origin row for the same logical ID.
   if (e.kind === 'text' && restoresFailed && hasObservedAuthoritativeUser(e, scopeHash, state)) return false;
@@ -8902,6 +9002,7 @@ async function restoreOutboxOnConnection() {
             socket_generation: currentSocketGeneration,
           };
       }
+      if (e.kind === 'legacy_answer' && holdsSavedAnswer(e)) continue;
       if (!voiceTransportSnapshot().ready) continue;
       if (e.kind === 'prompt_answer' || e.kind === 'thread_prompt_answer' || e.kind === 'prompt_snooze' || e.kind === 'legacy_answer')
         void dispatchOutboxAnswer(e.id).catch(() => undefined);
@@ -8916,7 +9017,8 @@ async function restoreOutboxOnConnection() {
       });
     }
     dispatchOfflineQueuedSends(currentSocketGeneration);
-    dispatchOfflineQueuedNotificationResolves(currentSocketGeneration);
+    // Before the greeting nothing is written. The greeting itself comes back here.
+    if (state.connected) dispatchOfflineQueuedNotificationResolves(currentSocketGeneration);
   })().finally(() => {
     if (outboxRestore === work) outboxRestore = null;
   });
@@ -9381,7 +9483,7 @@ export async function sendPentacleMessage(args: {
       ...(args.replyToMessageId ? { reply_to_message_id: args.replyToMessageId } : {}),
       ...(args.replyToQuestionId ? { reply_to_question_id: args.replyToQuestionId } : {}),
     };
-  return sendCommand<boolean>(
+  const sent = sendCommand<boolean>(
     payload,
     'send',
     {
@@ -9393,6 +9495,13 @@ export async function sendPentacleMessage(args: {
       },
     },
   );
+  const answerId = optimistic?.optimistic_id;
+  if (!answerId || !optimisticQuestionAnswers.has(answerId)) return sent;
+  // The row of a card answer says sent from the tap on, so no later connection takes it up. Not written, it asks.
+  return sent.catch((error) => {
+    if (queuedOptimisticDispatchRequests.delete(answerId)) markOptimisticFailed(answerId, DELIVERY_UNCONFIRMED);
+    throw error;
+  });
 }
 
 function settleVoiceUploadAck(pending: PendingRequest, frame: Record<string, unknown>) {
@@ -10725,6 +10834,7 @@ export function __resetPentacleStreamForTests() {
   hostedDashboardPolicy = null;
   state = initialPentacleStreamState;
   armKeptWorkingTimer();
+  armWaitingTextTimer();
   publishHostedDashboardPolicy();
 }
 

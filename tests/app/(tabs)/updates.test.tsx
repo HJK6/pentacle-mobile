@@ -1,6 +1,4 @@
 import React from 'react';
-import { readFileSync } from 'fs';
-import path from 'path';
 import { FlatList } from 'react-native';
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
 import {
@@ -312,12 +310,6 @@ test('elapsed time refreshes ETA locally without another transport request', asy
   await act(async () => jest.advanceTimersByTime(60_000));
   expect(screen.getByTestId(`lane-eta-${streamId}`)).toHaveTextContent('~1m');
   expect(requestStreamEvents).toHaveBeenCalledTimes(count);
-});
-
-test('the tab removes notification-card dependencies', () => {
-  const root = path.resolve(__dirname, '../../..');
-  const updates = readFileSync(path.join(root, 'app/(tabs)/updates.tsx'), 'utf8');
-  expect(updates).not.toMatch(/\b(?:NotificationCard|useNotifications)\b/);
 });
 
 test('a request that settles during blur must not strand loading on a fresh refocus', async () => {

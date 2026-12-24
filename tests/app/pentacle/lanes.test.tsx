@@ -55,8 +55,6 @@ jest.mock("../../../src/services/pentacleStream", () => {
     usePentacleStreamSelectorWhen: jest.fn((enabled, selector) =>
       selector(enabled ? (mockShown = mockState) : mockShown),
     ),
-    LANE_HISTORY_PAGE_LIMIT: 60,
-    requestLaneHistory: jest.fn(),
     requestWorkLaneShow: jest.fn(),
     useLaneUpdatesConnection: () => mockUseFeedStore(() => mockFeedStore.connection),
     useAccountScope: () => mockUseFeedStore(() => mockFeedStore.account),

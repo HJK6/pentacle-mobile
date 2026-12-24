@@ -157,8 +157,7 @@ button uses the same hook. Do not copy the spawn logic.
 with `updates = selectStatusUpdates(state)` and `lanes = selectOpenLanes(state)` from
 `statusSelectors.ts`. Since v1.8 the assistant header no longer opens it (its lanes tap goes to
 `/(tabs)/atlas`, § Work lanes); it stays reachable from the Updates route
-(`app/(tabs)/updates.tsx`, `UpdatesScreen`) unchanged. `src/components/assistant/AssistantStatusOverlay.tsx`
-is kept, unmounted from the header. Any API change is an integration request, not a packet edit.
+(`app/(tabs)/updates.tsx`, `UpdatesScreen`) unchanged. Any API change is an integration request, not a packet edit.
 
 ## Work lanes
 

@@ -7,7 +7,6 @@ import { Pill } from '../src/components/ArcaneAtoms';
 import Bevel from '../src/components/Bevel';
 import { MediaBubble } from '../src/components/MediaBubble';
 import ProviderTag from '../src/components/ProviderTag';
-import SevTag from '../src/components/SevTag';
 import Starfield from '../src/components/Starfield';
 
 test('bevel draws only after a real layout and ignores duplicate dimensions', () => {
@@ -49,10 +48,8 @@ test('arcane presentation primitives honor explicit children and safe visual fal
   ring.rerender(<ArcaneRingFrame kind="sun" sigilSize={20} />);
   expect(screen.queryByText('custom sigil')).toBeNull();
 
-  const tags = render(<><ProviderTag provider="other" /><SevTag severity="" /><SevTag severity="custom" /></>);
+  const tags = render(<><ProviderTag provider="other" /><View /></>);
   expect(screen.getByText('Codex')).toBeTruthy();
-  expect(screen.getByText('INFO')).toBeTruthy();
-  expect(screen.getByText('CUSTOM')).toBeTruthy();
   tags.rerender(<Pill><View testID="pill-child" /></Pill>);
   expect(screen.getByTestId('pill-child')).toBeTruthy();
   tags.rerender(<Starfield n={2} seed={9} />);

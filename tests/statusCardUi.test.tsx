@@ -3,11 +3,9 @@ import { Pressable, ScrollView, Text } from 'react-native';
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
 import {
   CardStatusMini,
-  SessionStatusCardView,
   StatusOverlay,
   formatStatusCardAge,
   hasSessionStatusCardContent,
-  statusCardStepLabel,
   lifecycleTone,
 } from '../src/components/SessionStatusCard';
 import type { SessionStatusCard } from 'pentacle-chat-core';
@@ -225,72 +223,10 @@ test('status helpers describe time, plan progress, and actual card presence at b
   expect(formatStatusCardAge('2026-07-14T09:00:00.000Z', now)).toBe('3h ago');
   expect(formatStatusCardAge('2026-07-11T12:00:00.000Z', now)).toBe('3d ago');
 
-  expect(statusCardStepLabel()).toBe('');
-  expect(statusCardStepLabel([])).toBe('');
-  expect(statusCardStepLabel([{ text: ' queued ', status: 'pending' }])).toBe('0/1');
-  expect(statusCardStepLabel([{ text: 'done', status: 'done' }])).toBe('1/1 done');
-  expect(statusCardStepLabel([
-    { text: 'done', status: 'done' },
-    { text: '  active\n step ', status: 'active' },
-  ])).toBe('2/2 · active step');
-
   expect(hasSessionStatusCardContent()).toBe(false);
   expect(hasSessionStatusCardContent(null)).toBe(false);
   expect(hasSessionStatusCardContent({ status_card: null })).toBe(false);
   expect(hasSessionStatusCardContent({ status_card: { goal: 'real', updated_at: '' } })).toBe(true);
-});
-
-test('row status card renders normalized content, context severity, handoff, and issue detail fallbacks', () => {
-  jest.useFakeTimers({ now: new Date('2026-07-14T12:00:00.000Z') });
-  const { rerender } = render(<SessionStatusCardView source={{
-    status_card: {
-      goal: '  Ship\n safely ',
-      plan: [{ text: ' execute ', status: 'active' }],
-      update: '  Gate\tgreen ',
-      handoff_planned: true,
-      updated_at: '2026-07-14T11:58:00.000Z',
-    },
-    context_tokens: 12_600,
-    model_context_window: 25_000,
-    context_level: 'critical',
-    spec_issues: [
-      { obligation_id: 'coverage', detail: '  Branch\n gate ' },
-      { obligation_id: 'qa' },
-      {} as never,
-      null as never,
-    ],
-  }} showIssueDetails variant="header" />);
-  expect(screen.getByText('Ship safely')).toBeTruthy();
-  expect(screen.getByText('1/1 · execute')).toBeTruthy();
-  expect(screen.getByText('Gate green')).toBeTruthy();
-  expect(screen.getByText('2m ago')).toBeTruthy();
-  expect(screen.getByText('13k · 50%')).toBeTruthy();
-  expect(screen.getByText('3 spec issues')).toBeTruthy();
-  expect(screen.getByText('Branch gate')).toBeTruthy();
-  expect(screen.getByText('qa')).toBeTruthy();
-  expect(screen.getByText('spec issue')).toBeTruthy();
-  expect(screen.getByTestId('session-status-card-handoff')).toBeTruthy();
-
-  rerender(<SessionStatusCardView source={{
-    status_card: { goal: 'Warning context', updated_at: '' },
-    context_tokens: 1_000,
-    model_context_window: null,
-    context_level: 'warn',
-    spec_issues: [{ obligation_id: 'only' }],
-  }} />);
-  expect(screen.getByText('1k')).toBeTruthy();
-  expect(screen.getByText('1 spec issue')).toBeTruthy();
-
-  rerender(<SessionStatusCardView source={{
-    status_card: { updated_at: '' },
-    context_tokens: Number.NaN,
-    context_level: 'custom',
-  }} />);
-  expect(screen.getByTestId('session-status-card')).toBeTruthy();
-  expect(screen.queryByTestId('session-status-card-context')).toBeNull();
-  rerender(<SessionStatusCardView source={null} />);
-  expect(screen.queryByTestId('session-status-card')).toBeNull();
-  jest.useRealTimers();
 });
 
 test('mini supports streamId fallback and hides truly empty session status', () => {

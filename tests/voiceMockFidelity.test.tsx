@@ -8,9 +8,7 @@ import { StyleSheet } from 'react-native';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { ComposerBar, TranscriptRow, hostChrome } from '../app/pentacle/session/[streamId]';
 import RecordingStrip from '../src/components/voice/RecordingStrip';
-import RecordingPill from '../src/components/voice/RecordingPill';
 import VoiceBubble from '../src/components/voice/VoiceBubble';
-import Bevel from '../src/components/Bevel';
 import { voiceRecorder, setVoiceLifecycle } from '../src/services/voiceRecordingEngine';
 import { uuid } from 'expo-modules-core';
 import { voiceDelivery, voiceTakeRow } from '../src/services/voiceDelivery';
@@ -136,13 +134,5 @@ describe('transcribed caption (mock "Transcribed from voice")', () => {
     const duration = flat(row.getByText('0:07'));
     expect(duration.color).toBe(G);
     expect(duration.fontSize).toBe(9);
-  });
-});
-
-describe('cross-chat pill (mock visual language)', () => {
-  test('beveled chip, not a rounded capsule', () => {
-    const view = render(<RecordingPill durationS={5} onReturn={() => {}} />);
-    expect(flat(view.getByTestId('voice-recording-pill')).borderRadius ?? 0).toBe(0);
-    expect(view.UNSAFE_getAllByType(Bevel)).toHaveLength(1);
   });
 });
