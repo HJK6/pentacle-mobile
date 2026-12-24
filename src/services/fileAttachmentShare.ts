@@ -13,6 +13,10 @@ const TYPES: Record<string, { extension: string; uti: string }> = {
   'model/stl': { extension: 'stl', uti: 'public.data' },
   'model/step': { extension: 'step', uti: 'public.data' },
   'application/x-openscad': { extension: 'scad', uti: 'public.data' },
+  // Text is saved or shared as a file, never rendered.
+  'text/plain': { extension: 'txt', uti: 'public.plain-text' },
+  'text/csv': { extension: 'csv', uti: 'public.comma-separated-values-text' },
+  'text/markdown': { extension: 'md', uti: 'net.daringfireball.markdown' },
 };
 let operation = 0;
 export function isImageAttachment(mime: string): boolean {

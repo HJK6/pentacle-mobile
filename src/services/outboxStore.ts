@@ -13,6 +13,7 @@ import {
   type VoiceTakeIO,
 } from './voiceTakeStore';
 import type { ProcessedAsset } from './imageCapture';
+import { claimsDocuments, isDocumentAsset, PHOTO_MAX_BYTES, restoredDocumentEntry } from './documentAttachments';
 
 export const OUTBOX_MAX_ENTRY_BYTES = 20 * 1024 * 1024;
 export const OUTBOX_MAX_BYTES = 64 * 1024 * 1024;
@@ -37,6 +38,12 @@ export type OutboxPhoto = Omit<OutboxText, 'kind'> & {
   committed: boolean;
   uploaded: string[];
   mandateFailed?: boolean;
+  // A message carrying at least one document (wave 2). It never uses the mandate.
+  documents?: true;
+  // A document entry found damaged on restore: shown failed, discardable, never sent.
+  damaged?: true;
+  // Documents only: the newest daemon_seq this phone had seen in the chat when the entry was written.
+  historySeq?: number;
   attachments: Array<{
     sha256: string;
     mime: string;
@@ -44,6 +51,10 @@ export type OutboxPhoto = Omit<OutboxText, 'kind'> & {
     height?: number;
     bytes: number;
     staged_path: string;
+    // Documents only: the picked name, the managed upload's stable request id and its id.
+    filename?: string;
+    upload_request?: string;
+    upload_id?: string;
   }>;
 };
 export type ThreadOutboxIntent = ThreadMedia & {
@@ -344,6 +355,13 @@ export class OutboxStore {
             threadMedia(e.opening.pending);
             e.opening.refused?.forEach(threadMedia);
           }
+          // A document entry is judged before any of its fields is read; a damaged one stays as a failed row.
+          if (e.kind === 'photo' && claimsDocuments(raw)) {
+            const kept = restoredDocumentEntry(raw, dir);
+            this.records.set(this.key(scopeHash, id), immutable(kept));
+            if (kept.removed) await this.cleanup(kept);
+            continue;
+          }
           if (e.kind === 'thread_intent' && (!validThreadIntent(e.intent) || e.id !== `thread-intent-${e.intent.requestId}`
               || (e.transportStarted !== undefined && typeof e.transportStarted !== 'boolean')
               || (e.state !== undefined && (!validDelivery(e.intent, e.state) || e.transportStarted !== true || typeof e.dispatchId !== 'string' || !e.dispatchId.trim()))
@@ -427,6 +445,7 @@ export class OutboxStore {
     const scopeHash = this.scope,
       frozen = clone(input),
       sources = clone(assets);
+    const documents = sources.some(isDocumentAsset);
     const work = this.admission
       .catch(() => undefined)
       .then(async () => {
@@ -438,18 +457,19 @@ export class OutboxStore {
         const bytes = infos.reduce((n, s) => n + s.size, 0);
         if (
           sources.length > 5 ||
-          infos.some((s) => !s.exists || s.directory || s.size < 1 || s.size > 4 * 1024 * 1024) ||
+          // A photo is at most 4 MiB; a document keeps its original size inside the 20 MiB entry.
+          infos.some((s, i) => !s.exists || s.directory || s.size < 1 || (!isDocumentAsset(sources[i]) && s.size > PHOTO_MAX_BYTES)) ||
           bytes > OUTBOX_MAX_ENTRY_BYTES ||
           (await this.retainedBytes()) + bytes > OUTBOX_MAX_BYTES ||
           (await this.io.free()) < bytes
         )
           throw Object.assign(new VoiceStorageError('storage_full'), {message:'Could not save the message. Free storage and retry.'});
-        const entry: OutboxPhoto = { ...frozen, scopeHash, attachments: [] };
+        const entry: OutboxPhoto = { ...frozen, scopeHash, attachments: [], ...(sources.some(isDocumentAsset) ? { documents: true as const } : {}) };
         const dir = this.directory(entry);
         await this.io.mkdir(dir);
         try {
           for (const [index, asset] of sources.entries()) {
-            const staged_path = dir + `image-${index}.asset`;
+            const staged_path = dir + `${isDocumentAsset(asset) ? 'file' : 'image'}-${index}.asset`;
             await this.io.copy(asset.uri, staged_path);
             // Image digests use the generic inspector; audio container validation is not applicable.
             const { bytes: copiedBytes, sha256 } = await this.io.inspect(staged_path);
@@ -462,6 +482,7 @@ export class OutboxStore {
               mime: asset.mimeType,
               ...(asset.width ? { width: asset.width } : {}),
               ...(asset.height ? { height: asset.height } : {}),
+              ...(isDocumentAsset(asset) ? { filename: asset.fileName } : {}),
             });
           }
           return await this.put<OutboxPhoto>(entry);
@@ -469,6 +490,12 @@ export class OutboxStore {
           await this.io.remove(dir).catch(() => undefined);
           throw error;
         }
+      })
+      // A message with a document never carries a file system error (or its path) out: one fixed sentence.
+      .catch((error: unknown) => {
+        if (!documents || (error instanceof VoiceStorageError && (error.code === 'auth_needed' || error.message !== error.code))) throw error;
+        throw Object.assign(new VoiceStorageError(error instanceof VoiceStorageError ? error.code : 'storage_write_failed'),
+          { message: 'Could not save the message. Free storage and retry.' });
       });
     this.admission = work;
     return work;
