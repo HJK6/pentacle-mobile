@@ -17,7 +17,8 @@ jest.mock('react-native', () => {
   const actual = jest.requireActual('react-native');
   return new Proxy(actual, {
     get(target, prop) {
-      if (prop === 'Platform') return mockPlatform;
+      // Not assigned yet while the imports load.
+      if (prop === 'Platform') return mockPlatform ?? target.Platform;
       return target[prop as keyof typeof target];
     },
   });
@@ -213,6 +214,19 @@ test('foreground notification handler suppresses repeated notification_ids', asy
   expect(second.shouldShowAlert).toBe(false);
   expect(second.shouldShowBanner).toBe(false);
   expect(withoutId.shouldShowAlert).toBe(true);
+});
+
+test.each([
+  ['the sign-out marker is there', () => [{ name: 'sign-out-v1' }]],
+  ['nobody can tell whether it is', () => { throw new Error('synthetic failure of the listing'); }],
+])('presents no push while %s', async (_name, list) => {
+  const listing = jest.spyOn(require('expo-file-system').Directory.prototype, 'list').mockImplementation(list);
+  const push = { request: { content: { data: { notification_id: 'signing-out', stream_id: 'alpha' } } } };
+  try {
+    expect(await mockNotificationHandler.handleNotification(push)).toEqual({
+      shouldShowAlert: false, shouldPlaySound: false, shouldSetBadge: false, shouldShowBanner: false, shouldShowList: false,
+    });
+  } finally { listing.mockRestore(); }
 });
 
 test('routes the last stream notification response after the startup delay and removes listeners', async () => {

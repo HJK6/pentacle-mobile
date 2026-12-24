@@ -14,6 +14,14 @@ const mockPhone = {
   /** Key-store entries whose deletion answers without deleting, as iOS can. */
   stuckKeys: new Set<string>(),
   unreadable: false,
+  documents: 'file:///documents/' as string | null,
+  /** The documents folder cannot be listed. */
+  unlisted: false,
+  /** Notifications on the lock screen, and the one tapped last. */
+  delivered: [] as string[],
+  tapped: null as string | null,
+  /** What the picker of Files answers. */
+  pick: null as (() => { uri: string }) | null,
 };
 /** One native call. The app can end before or after it, or the call can fail. */
 const mockStep = async <T,>(name: string, effect: () => T): Promise<T> => {
@@ -35,20 +43,32 @@ const mockUnder = (path: string) => {
 jest.mock('expo', () => ({ ...jest.requireActual('expo'), reloadAppAsync: () => mockReload() }));
 jest.mock('expo-file-system', () => ({
   // The synchronous interface serves only the marker.
-  File: class {
+  Directory: class {
     uri: string;
     constructor(uri: string) { this.uri = uri; }
-    get exists() { return mockPhone.files.has(this.uri); }
-    create() { mockPhone.files.set(this.uri, ''); }
+    list() {
+      if (mockPhone.unlisted) throw new Error('synthetic failure of the listing');
+      return [...new Set([...mockPhone.files.keys()].filter((key) => key.startsWith(this.uri))
+        .map((key) => key.slice(this.uri.length).split('/')[0]))].map((name) => ({ name }));
+    }
+  },
+  File: class {
+    static async pickFileAsync() { return mockPhone.pick!(); }
+    uri: string;
+    constructor(uri: string) { this.uri = uri; }
+    // Answers false without an error when it cannot look, as iOS does.
+    get exists() { return !mockPhone.unlisted && mockPhone.files.has(this.uri); }
+    // A failed creation does not throw.
+    create() { if (!mockPhone.unlisted) mockPhone.files.set(this.uri, ''); }
     delete() { throw new Error('must not be used'); }
   },
 }));
 jest.mock('expo-file-system/legacy', () => ({
-  documentDirectory: 'file:///documents/', cacheDirectory: 'file:///cache/', EncodingType: { Base64: 'base64', UTF8: 'utf8' },
-  getInfoAsync: async (path: string) => {
+  get documentDirectory() { return mockPhone.documents; }, cacheDirectory: 'file:///app/Library/Caches/', EncodingType: { Base64: 'base64', UTF8: 'utf8' },
+  getInfoAsync: (path: string) => mockStep('look ' + path, () => {
     const directory = [...mockPhone.dirs, ...mockPhone.files.keys()].some((key) => key !== path && mockUnder(path)(key));
     return { exists: directory || mockPhone.files.has(path), isDirectory: directory, size: mockPhone.files.get(path)?.length ?? 0 };
-  },
+  }),
   readDirectoryAsync: (path: string) => mockStep('list ' + path, () => [...new Set([...mockPhone.files.keys(), ...mockPhone.dirs]
     .filter((key) => key.startsWith(path) && key !== path).map((key) => key.slice(path.length).split('/')[0]))]),
   makeDirectoryAsync: (path: string) => mockStep('mkdir ' + path, () => { mockPhone.dirs.add(path); }),
@@ -84,7 +104,11 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 }));
 jest.mock('expo-constants', () => ({ __esModule: true, default: { expoConfig: { extra: { wsUrl: 'ws://default.example/ws' } } } }));
 jest.mock('expo-router', () => ({ ...require('./helpers/mocks/expoRouter').makeMock(), SplashScreen: { hideAsync: () => mockHideSplash() } }));
-jest.mock('expo-notifications', () => ({ setBadgeCountAsync: jest.fn(), dismissAllNotificationsAsync: jest.fn() }));
+jest.mock('expo-notifications', () => ({
+  setBadgeCountAsync: jest.fn(),
+  dismissAllNotificationsAsync: () => mockStep('notifications dismiss', () => { mockPhone.delivered = []; }),
+  clearLastNotificationResponseAsync: () => mockStep('notification tap forget', () => { mockPhone.tapped = null; }),
+}));
 jest.mock('expo-updates', () => ({ checkForUpdateAsync: jest.fn(), fetchUpdateAsync: jest.fn(), reloadAsync: jest.fn() }));
 jest.mock('react-native-gesture-handler', () => ({ GestureHandlerRootView: ({ children }: { children: React.ReactNode }) => children }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
@@ -103,10 +127,11 @@ const account = {
     [`file:///documents/outbox-v1/${scope}/text-1/manifest.json`]: '{"kind":"text"}',
     [`file:///documents/voice-takes-v1/${scope}/${recording}/manifest.json`]: '{"version":1}',
     [`file:///documents/voice-takes-v1/${scope}/${recording}/audio.m4a`]: 'sound',
-    'file:///cache/pentacle-chat-attachments/a.jpg': 'x', 'file:///cache/pentacle-image-share/1/a.jpg': 'x',
-    'file:///cache/pentacle-file-delivery/1/a.pdf': 'x', 'file:///cache/composer-documents/a.pdf': 'x',
-    'file:///cache/ImagePicker/a.jpg': 'x', 'file:///cache/ImageManipulator/a.jpg': 'x',
-    'file:///cache/pentacle-voice-5B1C.m4a': 'sound',
+    'file:///app/Library/Caches/pentacle-chat-attachments/a.jpg': 'x', 'file:///app/Library/Caches/pentacle-image-share/1/a.jpg': 'x',
+    'file:///app/Library/Caches/pentacle-file-delivery/1/a.pdf': 'x', 'file:///app/Library/Caches/composer-documents/a.pdf': 'x',
+    'file:///app/Library/Caches/ImagePicker/a.jpg': 'x', 'file:///app/Library/Caches/ImageManipulator/a.jpg': 'x',
+    'file:///app/Library/Caches/pentacle-voice-5B1C.m4a': 'sound',
+    'file:///app/tmp/org.example-Inbox/scan.png': 'x',
   },
   settings: {
     'pentacle-mobile:question-card:v1:assistant': '{"shown":true,"seen":["q"]}', 'pentacle-mobile:question-card:v1:lane:a': '{}',
@@ -116,7 +141,8 @@ const account = {
 };
 // Not of the account, or not in the plan: stays.
 const other = {
-  files: { 'file:///documents/other.txt': 'x', 'file:///cache/other/a': 'x', 'file:///cache/pentacle-voice.txt': 'x' },
+  files: { 'file:///documents/other.txt': 'x', 'file:///app/Library/Caches/other/a': 'x', 'file:///app/Library/Caches/pentacle-voice.txt': 'x',
+    'file:///provider/scan.png': 'x', 'file:///app/tmp/other.png': 'x', 'file:///app/tmp/other/a': 'x' },
   settings: { [SETTINGS_KEY]: '{"showToolActions":true,"showTurnDuration":false,"theme":"cosmic"}' },
   keys: { 'another-key': 'x' },
 };
@@ -124,6 +150,7 @@ const seed = ({ files, settings, keys }: typeof account | typeof other) => {
   Object.entries(files).forEach(([key, value]) => mockPhone.files.set(key, value));
   Object.entries(settings).forEach(([key, value]) => mockPhone.settings.set(key, value));
   Object.entries(keys).forEach(([key, value]) => mockPhone.keys.set(key, value));
+  mockPhone.delivered = ['old chat']; mockPhone.tapped = 'old chat';
 };
 const kept = () => [
   ...Object.keys(account.files).filter((key) => mockPhone.files.has(key)),
@@ -135,6 +162,7 @@ const expectOnlyTheRest = () => {
   expect(Object.fromEntries(mockPhone.files)).toEqual(other.files);
   expect(Object.fromEntries(mockPhone.settings)).toEqual(other.settings);
   expect(Object.fromEntries(mockPhone.keys)).toEqual(other.keys);
+  expect([mockPhone.delivered, mockPhone.tapped]).toEqual([[], null]);
 };
 
 class Socket {
@@ -173,7 +201,7 @@ const appIsDrawn = () => require('expo-router').__mock.stackRoot.mock.calls.leng
 beforeEach(() => {
   jest.useFakeTimers();
   for (const store of [mockPhone.files, mockPhone.dirs, mockPhone.keys, mockPhone.settings, mockPhone.stuckKeys]) store.clear();
-  mockPhone.end = null; mockPhone.unreadable = false;
+  mockPhone.end = null; mockPhone.unreadable = false; mockPhone.unlisted = false; mockPhone.documents = 'file:///documents/';
   mockHideSplash.mockClear();
   seed(account); seed(other);
 });
@@ -192,11 +220,13 @@ test('a start with the marker only deletes, then restarts, and the next start is
     'setting read ' + SETTINGS_KEY, 'setting read pentacle-mobile:question-card:v1:assistant',
     // Reading back proves the deletion.
     ...[ADDRESS, DURABLE, OLDER].map((key) => 'key read ' + key),
-    'list file:///cache/', 'settings list',
+    ...['file:///app/Library/Caches/', 'file:///app/tmp/'].flatMap((folder) => ['look ' + folder, 'list ' + folder]), 'settings list',
+    'notifications dismiss', 'notification tap forget',
   ].sort());
   const deletions = mockPhone.log.filter((entry) => entry.includes('delete'));
   expect(deletions.slice(0, 3)).toEqual([ADDRESS, DURABLE, OLDER].map((key) => 'key delete ' + key));
   expect(deletions.at(-1)).toBe('delete ' + MARKER);
+  expect(mockPhone.log.at(-1)).toBe('delete ' + MARKER);
 
   await start();
   expect(appIsDrawn()).toBe(true);
@@ -289,6 +319,127 @@ async function withTokenHook(use: (hook: ReturnType<typeof import('../src/hooks/
   await ui.act(settle);
   await use(hook);
 }
+
+describe('nobody can tell whether the marker is there', () => {
+  const notFinished = () => {
+    expect(ui.screen.getByText('Signing out is not finished.')).toBeTruthy();
+    expect(appIsDrawn()).toBe(false);
+    expect(Socket.all).toEqual([]);
+    expect(kept()).toEqual(all);
+    expect(mockReload).not.toHaveBeenCalled();
+    expect(mockPhone.log.filter((entry) => !entry.startsWith('setting read '))).toEqual([]);
+  };
+
+  test.each([['there', true], ['absent', false]])('a start waits and Try again asks anew: %s', async (_name, marked) => {
+    if (marked) mockPhone.files.set(MARKER, '');
+    mockPhone.unlisted = true;
+    await start();
+    notFinished();
+    expect(mockHideSplash).toHaveBeenCalled();
+    ui.fireEvent.press(ui.screen.getByText('Try again'));
+    await ui.act(settle);
+    notFinished();
+
+    mockPhone.unlisted = false;
+    ui.fireEvent.press(ui.screen.getByText('Try again'));
+    await ui.act(settle);
+    expect(mockReload).toHaveBeenCalledTimes(1);
+    if (marked) return expectOnlyTheRest();
+    expect(kept()).toEqual(all);
+    expect(mockPhone.log.filter((entry) => entry.includes('delete'))).toEqual([]);
+    await start();
+    expect(appIsDrawn()).toBe(true);
+  });
+
+  test('right after the tap: the app restarts, and with the marker proved absent it starts signed in', async () => {
+    await start();
+    const { signOut } = require('../src/services/signOut') as typeof import('../src/services/signOut');
+    const drop = jest.fn();
+    mockPhone.unlisted = true;
+    ui.act(() => { expect(signOut(drop)).toBe(true); });
+    await ui.act(settle);
+    expect(drop).toHaveBeenCalledTimes(1);
+    expect(mockReload).toHaveBeenCalledTimes(1);
+    expect(mockPhone.files.has(MARKER)).toBe(false);
+
+    mockPhone.unlisted = false;
+    await start();
+    expect(appIsDrawn()).toBe(true);
+    await openSettings();
+    expect(ui.screen.getByTestId('settings-sign-out')).toBeTruthy();
+    await withTokenHook(async (hook) => { expect(hook.token).toBe('credential'); });
+    expect(kept()).toEqual(all);
+    expect(mockPhone.log.filter((entry) => entry.includes('delete'))).toEqual([]);
+    expect(mockReload).not.toHaveBeenCalled();
+  });
+
+  test('no credential or address is loaded or stored', async () => {
+    mockPhone.unlisted = true;
+    await start();
+    await withTokenHook(async (hook) => {
+      expect(hook.token).toBeNull();
+      await expect(hook.setToken('new credential')).rejects.toThrow();
+      await expect(hook.setWsUrl('ws://new.example/ws')).rejects.toThrow();
+    });
+    expect(mockPhone.log.filter((entry) => entry.startsWith('key '))).toEqual([]);
+    expect(kept()).toEqual(all);
+  });
+
+  test('the deletion ends only when the marker is proved absent', async () => {
+    jest.resetModules();
+    mockPhone.files.set(MARKER, ''); mockPhone.unlisted = true; mockReload.mockClear();
+    const { finishSignOut, retrySignOut, signOutPhase } = require('../src/services/signOut') as typeof import('../src/services/signOut');
+    await finishSignOut();
+    expect(signOutPhase()).toBe('failed');
+    expect(mockReload).not.toHaveBeenCalled();
+    mockPhone.unlisted = false;
+    retrySignOut();
+    await settle();
+    expect(mockReload).toHaveBeenCalledTimes(1);
+    expectOnlyTheRest();
+  });
+
+  test('a platform without a documents folder has no marker', () => {
+    jest.resetModules();
+    mockPhone.documents = null; mockPhone.unlisted = true;
+    expect((require('../src/services/signOut') as typeof import('../src/services/signOut')).signOutMarker()).toBe('absent');
+  });
+});
+
+test('a file from Files whose import was interrupted goes, the original stays', async () => {
+  const copy = 'file:///app/tmp/org.example-Inbox/scan.png';
+  mockPhone.files.delete(copy);
+  mockPhone.pick = () => { mockPhone.files.set(copy, 'x'); return { uri: copy }; };
+  jest.resetModules();
+  // The app ends in the first look at the copy, before anything releases it.
+  mockPhone.steps = 0; mockPhone.end = { step: 0, how: 'before' };
+  void (require('../src/services/imageCapture') as typeof import('../src/services/imageCapture')).pickImageFromFiles('offered');
+  await settle();
+  expect([mockPhone.steps, mockPhone.files.has(copy)]).toEqual([1, true]);
+  mockPhone.end = null;
+  mockPhone.files.set(MARKER, '');
+  await start();
+  expectOnlyTheRest();
+});
+
+test('a deletion that never answers asks to be closed after twenty seconds and is not started twice', async () => {
+  mockPhone.files.set(MARKER, '');
+  mockPhone.end = { step: 4, how: 'before' };
+  await start();
+  const log = [...mockPhone.log];
+  await ui.act(async () => { jest.advanceTimersByTime(19_999); await settle(); });
+  expect(ui.screen.getByText('Signing out')).toBeTruthy();
+  await ui.act(async () => { jest.advanceTimersByTime(1); await settle(); });
+  expect(ui.screen.getByText('Close Pentacle and open it again.')).toBeTruthy();
+  expect(ui.screen.queryByText('Try again')).toBeNull();
+  await ui.act(async () => { jest.advanceTimersByTime(60_000); await settle(); });
+  expect([mockPhone.log, mockPhone.steps]).toEqual([log, 5]);
+  expect(mockPhone.files.has(MARKER)).toBe(true);
+  expect(mockReload).not.toHaveBeenCalled();
+  mockPhone.end = null;
+  await start();
+  expectOnlyTheRest();
+});
 
 test('an app that is still alive five seconds later asks to be closed', async () => {
   mockPhone.files.set(MARKER, '');

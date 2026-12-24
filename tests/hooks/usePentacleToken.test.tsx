@@ -26,8 +26,17 @@ const mockClearSavedThreads = jest.fn();
 jest.mock('../../src/services/threadListCache', () => ({ threadListCache: { clear: () => mockClearSavedThreads() } }));
 
 // Signing out leaves a marker and restarts; the next start deletes.
-let mockMarker = false;
-jest.mock('expo-file-system', () => ({ File: class { get exists() { return mockMarker; } create() { mockMarker = true; } } }));
+let mockMarker: boolean | 'unknown' = false;
+jest.mock('expo-file-system', () => ({
+  File: class { create() { mockMarker = true; } },
+  Directory: class {
+    list() {
+      if (mockMarker === 'unknown') throw new Error('synthetic failure of the listing');
+      return mockMarker ? [{ name: 'sign-out-v1' }] : [];
+    }
+  },
+}));
+jest.mock('expo-notifications', () => ({ dismissAllNotificationsAsync: async () => undefined, clearLastNotificationResponseAsync: async () => undefined }));
 jest.mock('expo', () => ({ ...jest.requireActual('expo'), reloadAppAsync: async () => undefined }));
 const finishSignOut = async () => {
   const files = require('expo-file-system/legacy');
@@ -293,6 +302,20 @@ test('sign-out forgets the enrolled endpoint and a later load hydrates the defau
 
   expect(mockSetPentacleWsUrl).toHaveBeenLastCalledWith('ws://default.example/ws');
   expect(result.current.wsUrl).toBe('ws://default.example/ws');
+});
+
+test('reads no credential while nobody can tell whether a sign-out is unfinished, and reads it on the next return', async () => {
+  const usePentacleToken = loadHook();
+  keychain[DURABLE_KEY] = 'token-123';
+  mockMarker = 'unknown';
+  const { result } = renderHook(() => usePentacleToken());
+  await waitFor(() => expect(result.current.error).toBe('token_read_failed'));
+  expect(secureStore().getItemAsync).not.toHaveBeenCalled();
+  expect(result.current.token).toBeNull();
+
+  mockMarker = false;
+  await act(async () => { emitAppState('background'); emitAppState('active'); });
+  await waitFor(() => expect(result.current.token).toBe('token-123'));
 });
 
 test('setToken writes SecureStore and updates stream auth state', async () => {

@@ -8,9 +8,19 @@ const MARKER = 'file:///documents/sign-out-v1';
 const mockKeychain = new Map<string, string>();
 const mockReload = jest.fn(async () => undefined);
 let mockCreate: 'works' | 'silently fails' = 'works';
+let mockListing: 'works' | 'fails' = 'works';
 const mockLog: string[] = [];
 jest.mock('expo', () => ({ ...jest.requireActual('expo'), reloadAppAsync: mockReload }));
 jest.mock('expo-file-system', () => ({
+  Directory: class {
+    uri: string;
+    constructor(uri: string) { this.uri = uri; }
+    list() {
+      if (mockListing === 'fails') throw new Error('synthetic failure of the listing');
+      return [...new Set([...mockDisk.keys()].filter((key) => key.startsWith(this.uri))
+        .map((key) => key.slice(this.uri.length).split('/')[0]))].map((name) => ({ name }));
+    }
+  },
   File: class {
     uri: string;
     constructor(uri: string) { this.uri = uri; }
@@ -42,7 +52,7 @@ const envelope = 'pentacle-auth-v2:' + Buffer.from(JSON.stringify({
 const threadId = 'thr-' + 'a'.repeat(32);
 const END = 'This cannot be undone.';
 const including = (kinds: string) => `Everything on this phone that was not sent will be deleted, including ${kinds}. ${END}`;
-const NOTHING_FOUND = `Anything typed and not sent on this phone will be deleted. ${END}`;
+const NOTHING_FOUND = `Anything on this phone that was not sent will be deleted. ${END}`;
 type Button = { text: string; style?: string; onPress?: () => void };
 let journey: Awaited<ReturnType<typeof connect>>;
 let alert: jest.SpyInstance;
@@ -82,7 +92,7 @@ const everything = () => JSON.stringify([
 ]);
 
 beforeEach(() => {
-  mockKeychain.clear(); mockLog.length = 0; mockCreate = 'works'; mockReload.mockClear();
+  mockKeychain.clear(); mockLog.length = 0; mockCreate = 'works'; mockListing = 'works'; mockReload.mockClear();
 });
 afterEach(() => { cleanup(); journey?.cleanup(); jest.restoreAllMocks(); });
 
@@ -161,6 +171,23 @@ test('a recording that could not be recovered is named', async () => {
   expect(ask().text).toBe(including('recordings'));
 });
 
+const outboxEntry = async (id: string, name: string, content: string) => {
+  const hash = service<typeof import('../src/services/voiceTakeStore')>('voiceTakeStore').voiceScopeHash(scope);
+  const folder = `file:///documents/outbox-v1/${hash}/${id}/`;
+  await require('expo-file-system/legacy').makeDirectoryAsync(folder);
+  return () => { mockDisk.set(folder + name, Buffer.from(content.replace('HASH', hash))); };
+};
+test.each([['broken', 'manifest.json', '{broken'], ['staged only in part', '0.jpg', 'x']])('a saved entry that is %s has messages and drafts named', async (_name, file, content) => {
+  await signedIn(await outboxEntry('photo-9', file, content));
+  expect(outbox().snapshot().entries).toEqual([]);
+  expect(ask().text).toBe(including('messages and drafts'));
+});
+
+test('a saved entry that was only left to be removed is not named', async () => {
+  await signedIn(await outboxEntry('text-9', 'manifest.json', JSON.stringify({ kind: 'text', id: 'text-9', scopeHash: 'HASH', createdAt: 1, removed: true })));
+  expect(ask().text).toBe(NOTHING_FOUND);
+});
+
 test('a store that is not loaded has its kinds named', async () => {
   await signedIn();
   const snapshot = takes().snapshot();
@@ -224,6 +251,8 @@ test('nothing leaves and no credential comes back after the tap', async () => {
   const paired = stream.enrollPentacleDevice('CODE').then((result) => hook.setToken(result.token)).catch(() => 'refused');
   const pairing = MockWebSocket.instances.at(-1)!;
   pairing.open();
+  const late = stream.enrollPentacleDevice('LATE').catch(() => 'refused');
+  const connecting = MockWebSocket.instances.at(-1)!;
   const keys = require('expo-secure-store');
   let written!: () => void;
   keys.setItemAsync.mockImplementationOnce(() => new Promise<void>((resolve) => { written = resolve; }));
@@ -234,8 +263,9 @@ test('nothing leaves and no credential comes back after the tap', async () => {
   // A test run otherwise connects without a credential.
   (process.env as Record<string, string>).NODE_ENV = 'production';
   try {
-    const frames = socket.sent.length, sockets = MockWebSocket.instances.length;
+    const frames = socket.sent.length, sockets = MockWebSocket.instances.length, asked = pairing.sent.length;
     act(() => { confirm(); });
+    connecting.open();
     read('aW1hZ2U='); written();
     pairing.message({ type: 'enroll.ok', token: envelope + 'x', protocol_version: 2, scheme: 'hmac-sha256-v2' });
     await act(flush);
@@ -243,6 +273,11 @@ test('nothing leaves and no credential comes back after the tap', async () => {
     await Promise.all([upload, paired, message, answer, writing]);
     expect(await writing).toBe('refused');
     expect(socket.sent.slice(frames)).toEqual([]);
+    // The pairing that was still connecting opened after the tap.
+    expect(connecting.sent).toEqual([]);
+    expect(await late).toBe('refused');
+    expect(pairing.sent).toHaveLength(asked);
+    await expect(stream.enrollPentacleDevice('AFTER')).rejects.toThrow();
     expect(MockWebSocket.instances).toHaveLength(sockets);
     expect(stream.voiceTransportSnapshot().credentialId).toBeNull();
     expect(mockKeychain.get(TOKEN)).toBe(envelope);
@@ -288,6 +323,21 @@ test('a marker that could not be created leaves everything signed in and says so
   act(() => { ask().confirm(); });
   await act(flush);
   expect(mockReload).toHaveBeenCalledTimes(1);
+});
+
+test('a marker nobody can look at is taken as there: the connection closes, the next start asks again', async () => {
+  await signedIn();
+  await text('text-1'); await flush();
+  const { confirm } = ask();
+  const files = [...mockDisk.keys()], keys = [...mockKeychain];
+  mockListing = 'fails';
+  act(() => { confirm(); });
+  await act(flush);
+  expect(alert).toHaveBeenCalledTimes(1);
+  expect(journey.stream.voiceTransportSnapshot()).toMatchObject({ ready: false, credentialId: null });
+  expect(mockReload).toHaveBeenCalledTimes(1);
+  expect([...mockDisk.keys()]).toEqual(expect.arrayContaining(files));
+  expect([...mockKeychain]).toEqual(keys);
 });
 
 test.each([['stops in time', 0], ['hangs', 2000]])('a running recording that %s is discarded before the restart', async (_name, wait) => {
