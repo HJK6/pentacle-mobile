@@ -13,7 +13,7 @@ LogBox.ignoreLogs([
 import { setHostConfigProvider } from 'pentacle-chat-core';
 import { getHostOrder, getHostTheme } from '../src/config/local';
 import { SplashScreen, Stack } from 'expo-router';
-import { finishSignOut, signOutMarked, signOutPhase, subscribeSignOut, type SignOutPhase } from '../src/services/signOut';
+import { resumeSignOut, retrySignOut, signOutPhase, subscribeSignOut, type SignOutPhase } from '../src/services/signOut';
 
 // Feed the platform-neutral chat-core package its hostconfig data source.
 // pentacle-chat-core's chat-model selectors (getHostOrder/getHostTheme) delegate
@@ -37,8 +37,8 @@ import { useUserPreferencesHydrated } from '../src/services/userPreferences';
 export { ErrorBoundary } from 'expo-router';
 
 // A confirmed sign-out is finished first: this start only deletes, and nothing below is started or drawn.
-const finishingSignOut = signOutMarked();
-if (finishingSignOut) void finishSignOut();
+// The same holds while the phone cannot tell whether there is one.
+const finishingSignOut = resumeSignOut();
 
 // Screenshot-harness-only: install the offline stream + window.__pentacleHarness
 // seam at module scope, before RootLayout mounts, so the first paint is seeded.
@@ -972,7 +972,7 @@ function SignOutCover({ phase }: { phase: NonNullable<SignOutPhase> }) {
         {phase === 'failed' ? 'Signing out is not finished.' : phase === 'stuck' ? 'Close Pentacle and open it again.' : 'Signing out'}
       </Text>
       {phase === 'failed' ? (
-        <TouchableOpacity style={lockStyles.button} onPress={() => { void finishSignOut(); }}>
+        <TouchableOpacity style={lockStyles.button} onPress={retrySignOut}>
           <Text style={lockStyles.buttonText}>Try again</Text>
         </TouchableOpacity>
       ) : null}

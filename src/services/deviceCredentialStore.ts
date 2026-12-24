@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
-import { refuseWhileSigningOut, signOutMarked } from './signOut';
+import { refuseWhileSigningOut } from './signOut';
 
 export const PENTACLE_DEVICE_TOKEN_KEY = 'pentacle-stream-token';
 // Durable copy: no biometry binding, so a Face ID set change cannot invalidate it, and readable after
@@ -52,7 +52,7 @@ async function readDeviceToken(): Promise<string | null> {
 }
 
 export function getPentacleDeviceToken(force = false): Promise<string | null> {
-  if (signOutMarked()) return Promise.reject(new Error('Signing out is not finished.'));
+  try { refuseWhileSigningOut(); } catch (error) { return Promise.reject(error); }
   if (!force && cachedDeviceToken !== undefined) return Promise.resolve(cachedDeviceToken);
   if (!force && pendingRead) return pendingRead;
   const read = readDeviceToken()

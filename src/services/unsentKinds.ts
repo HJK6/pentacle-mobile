@@ -20,7 +20,7 @@ function unsentKinds(): string[] {
 
 export function signOutWarning(): string {
   const kinds = unsentKinds(), last = kinds.pop();
-  const lost = !last ? 'Anything typed and not sent on this phone will be deleted.'
+  const lost = !last ? 'Anything on this phone that was not sent will be deleted.'
     : `Everything on this phone that was not sent will be deleted, including ${kinds.length ? `${kinds.join(', ')} and ` : ''}${last}.`;
   return `${lost} This cannot be undone.`;
 }

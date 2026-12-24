@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 import { deletePentacleCredentials } from './deviceCredentialStore';
+import { getNativeNotifications } from './nativeNotifications';
 import { USER_PREFERENCES_STORAGE_KEY } from './userPreferences';
 
 // Signing out deletes nothing while the app is alive. The confirmed tap leaves a marker in the app's
@@ -14,8 +15,9 @@ const CACHES = ['pentacle-chat-attachments/', 'pentacle-image-share/', 'pentacle
 const CAPTURED_VOICE = /^pentacle-voice-.*\.m4a$/;
 const RECORDING_WAIT_MS = 2000;
 const RESTART_WAIT_MS = 5000;
+const DELETION_WAIT_MS = 20_000;
 
-/** `stuck`: the restart did not come. `failed`: a deletion did, and the marker is still there. */
+/** `stuck`: the restart or the end of the deletion did not come. `failed`: a step failed, or nobody can tell whether the marker is there. */
 export type SignOutPhase = 'working' | 'stuck' | 'failed' | null;
 let phase: SignOutPhase = null;
 const listeners = new Set<() => void>();
@@ -30,17 +32,23 @@ function show(next: SignOutPhase) {
 }
 
 const markerUri = () => `${FileSystem.documentDirectory}${MARKER}`;
-function marker() {
-  const { File } = require('expo-file-system') as typeof import('expo-file-system');
-  return new File(markerUri());
+/**
+ * Asks the disk every time, so it also holds before the root layout has run. Only a listed folder proves
+ * that the marker is absent: `exists` also answers false for a file that cannot be looked up.
+ * Limit: on Android a folder that cannot be read is listed as empty, without an error.
+ */
+export function signOutMarker(): 'there' | 'absent' | 'unknown' {
+  // No documents folder on this platform, so no sign-out was ever left in it.
+  if (!FileSystem.documentDirectory) return 'absent';
+  try {
+    const { Directory } = require('expo-file-system') as typeof import('expo-file-system');
+    return new Directory(FileSystem.documentDirectory).list().some(({ name }) => name === MARKER) ? 'there' : 'absent';
+  } catch { return 'unknown'; }
 }
-/** Asks the disk every time, so it also holds before the root layout has run. */
-export function signOutMarked(): boolean {
-  try { return marker().exists; } catch { return false; }
-}
-/** From the marker on, no credential or address is loaded or stored. */
+export const signOutMarked = () => signOutMarker() === 'there';
+/** No credential or address is loaded or stored unless the marker is proved absent. */
 export function refuseWhileSigningOut() {
-  if (signOutMarked()) throw new Error('Signing out is not finished.');
+  if (signOutMarker() !== 'absent') throw new Error('Signing out is not finished.');
 }
 
 async function restart() {
@@ -61,8 +69,12 @@ async function discardRunningRecording() {
 export function signOut(dropCredential: () => void): boolean {
   if (phase) return true;
   // A failed creation does not throw, and one that is already there does. Only the look decides.
-  try { marker().create(); } catch { /* see above */ }
-  if (!signOutMarked()) return false;
+  try {
+    const { File } = require('expo-file-system') as typeof import('expo-file-system');
+    new File(markerUri()).create();
+  } catch { /* see above */ }
+  // Unknown goes on to the restart: a marker may be there, and the next start asks again.
+  if (signOutMarker() === 'absent') return false;
   try { dropCredential(); } finally {
     show('working');
     void Promise.race([
@@ -73,9 +85,24 @@ export function signOut(dropCredential: () => void): boolean {
   return true;
 }
 
+/** The first thing of a start. True: this start only deletes, or cannot tell yet whether it has to. */
+export function resumeSignOut(): boolean {
+  const marker = signOutMarker();
+  if (marker === 'there') void finishSignOut();
+  if (marker === 'unknown') show('failed');
+  return marker !== 'absent';
+}
+/** Try again: asks the disk anew. With the marker proved absent the app starts normally. */
+export function retrySignOut() {
+  if (phase !== 'failed' || resumeSignOut()) return;
+  show('working');
+  void restart();
+}
+
 /** A start with the marker. Every step can be repeated; the marker goes last. */
 export async function finishSignOut(): Promise<void> {
   show('working');
+  const slow = setTimeout(() => show('stuck'), DELETION_WAIT_MS);
   try {
     const { documentDirectory: documents, cacheDirectory: cache } = FileSystem;
     if (!documents || !cache) throw new Error('storage_unavailable');
@@ -84,16 +111,22 @@ export async function finishSignOut(): Promise<void> {
     await deletePentacleCredentials();
     for (const folder of DOCUMENTS) await remove(documents + folder);
     for (const folder of CACHES) await remove(cache + folder);
-    const cached = (await FileSystem.getInfoAsync(cache)).exists ? await FileSystem.readDirectoryAsync(cache) : [];
-    for (const name of cached) if (CAPTURED_VOICE.test(name)) await remove(cache + name);
+    const list = async (folder: string) => (await FileSystem.getInfoAsync(folder)).exists ? FileSystem.readDirectoryAsync(folder) : [];
+    for (const name of await list(cache)) if (CAPTURED_VOICE.test(name)) await remove(cache + name);
+    // iOS puts the copy of a file picked in Files into an inbox in the app's own temporary folder.
+    const temporary = cache.replace(/Library\/Caches\/$/, 'tmp/');
+    if (temporary !== cache) for (const name of await list(temporary)) if (name.endsWith('-Inbox')) await remove(`${temporary}${name}/`);
     const keys = await AsyncStorage.getAllKeys();
     await AsyncStorage.multiRemove(keys.filter((key) => key !== USER_PREFERENCES_STORAGE_KEY));
+    // Late, so that a push or a tap that came in during the deletion goes, too.
+    await getNativeNotifications()?.dismissAllNotificationsAsync();
+    await getNativeNotifications()?.clearLastNotificationResponseAsync();
     await remove(markerUri());
     refuseWhileSigningOut();
   } catch {
     show('failed');
     return;
-  }
+  } finally { clearTimeout(slow); }
   // Nothing that was read at import stays in memory.
   await restart();
 }

@@ -177,6 +177,8 @@ export class OutboxStore {
   private admission: Promise<unknown> = Promise.resolve();
   private loading?: Promise<void>;
   private loaded = false;
+  /** The recovery left something on disk that it could not read. */
+  private unread = false;
   private state: OutboxSnapshot = {
     entries: [],
     threadIntents: [],
@@ -210,9 +212,9 @@ export class OutboxStore {
     );
   }
   snapshot = () => this.state;
-  /** What signing out would delete, under every account kept here. Before the load nothing can be ruled out. */
+  /** What signing out would delete, under every account kept here. Before the load, or with an entry nobody could read, nothing can be ruled out. */
   unsent() {
-    if (!this.loaded) return { messages: true, drafts: true };
+    if (!this.loaded || this.unread) return { messages: true, drafts: true };
     const entries = [...new Map<string, OutboxEntry>([...this.records, ...this.pendingDrafts, ...this.pendingThreadDrafts]).values()]
       .filter((e) => !e.removed);
     const kept = (media?: ThreadMedia) => !!(media?.attachments?.length || media?.voice);
@@ -329,6 +331,7 @@ export class OutboxStore {
     await this.io.mkdir(this.io.root);
     for (const scopeHash of (await this.io.list(this.io.root)).filter((s) => hashPattern.test(s))) {
       for (const id of await this.io.list(this.io.root + scopeHash + '/')) {
+        let read = false;
         try {
           const dir = this.directory({ scopeHash, id });
           const raw = JSON.parse(await this.io.read(dir + 'manifest.json'));
@@ -375,6 +378,7 @@ export class OutboxStore {
           if (e.kind === 'photo' && claimsDocuments(raw)) {
             const kept = restoredDocumentEntry(raw, dir);
             this.records.set(this.key(scopeHash, id), immutable(kept));
+            read = true;
             if (kept.removed) await this.cleanup(kept);
             continue;
           }
@@ -395,10 +399,11 @@ export class OutboxStore {
           )
             continue;
           this.records.set(this.key(scopeHash, id), immutable(e));
+          read = true;
           if (e.removed) await this.cleanup(e);
         } catch {
           /* Partial staging is retained and counted; it has never transferred ownership. */
-        }
+        } finally { this.unread ||= !read; }
       }
     }
     // Submitted words without a durable outgoing record return ahead of the newer draft.
