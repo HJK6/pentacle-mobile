@@ -5650,6 +5650,7 @@ function connect() {
       ...authentication,
       capabilities: {
         assistant_composite_v1: true,
+        assistant_input_results_v1: true,
         work_lanes_v1: true,
         work_lane_updates_v1: true,
         consent_enrollment_offer_v1: true,
