@@ -9,7 +9,7 @@ import { applyPentacleEvent, applyPentacleSessionSummary, initialPentacleStreamS
 
 import { __handlePentacleAppStateChangeForTests as appStateChange } from '../src/services/pentacleStream';
 import { durableQuestionCardModel } from '../src/services/agentQuestionNotifications';
-import { rowSelectionBlocks, sessionQuestionProjectionItem, TranscriptRow } from '../app/pentacle/session/[streamId]';
+import { rowSelectionBlocks, rowShownText, sessionQuestionProjectionItem, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import { formatClock as unifiedClock } from '../app/(tabs)/unified';
 import { formatRelativeTime } from '../src/components/NotificationCard';
 import { conversationSelectionText } from '../src/utils/conversationSelectionText';
@@ -205,6 +205,23 @@ describe('message rows show UTC times in the device zone', () => {
     const cells = mounted(item).map(([, text]) => text);
     expect(cells).toEqual(expect.arrayContaining(['02:00 UTC', '18:30 UTC']));
     expect(listed(item)).toEqual(mounted(item));
+  }));
+
+  test.each([
+    [CHICAGO, '12:30 PM CST'],
+    [KOLKATA, '12:00 AM GMT+5:30'],
+  ])('Select text gives a message the words its chat row shows in %s', (zone, local) => inZone(zone, () => {
+    const table = '| Build | Time |\n| --- | --- |\n| phone | 18:30 UTC |';
+    const rows = [assistant(TEXT), assistant(table), assistant('**Deploy** at 18:30 UTC.', { timestamp: undefined }), user('Ping me at 18:30 UTC')];
+    for (const item of rows) expect(rowShownText(item).split(/[\n\t]/)).toEqual(mounted(item).flatMap(([, text]) => text.split(/[\n\t]/)));
+    expect(conversationSelectionText(rows, rowShownText)).toBe([
+      `Claude: Deploy at ${local}.\n◦\twindow 18:30 UTC ends 18:30 UTC\nrun 18:30 UTC\n> quoted ${local}`,
+      'Claude: Build\tTime\nphone\t18:30 UTC', 'Claude: Deploy at 18:30 UTC.', `You: Ping me at ${local}`,
+    ].join('\n\n'));
+    // An answered question draws a card, not text blocks, and keeps its text.
+    const answer = user('Answering your question:\n\nQ1 (When): at 18:30 UTC');
+    expect(rowSelectionBlocks(answer)).toEqual([]);
+    expect(conversationSelectionText([answer], rowShownText)).toBe(`You: ${answer.text}`);
   }));
 
   test('a row without a timestamp is shown as written', () => inZone(CHICAGO, () => {
