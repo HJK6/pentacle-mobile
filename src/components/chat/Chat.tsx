@@ -3117,7 +3117,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         : replyMetadata ? actions.enqueueTurn(streamId, text, optimisticRowAttachments, replyMetadata)
           : actions.enqueueTurn(streamId, text, optimisticRowAttachments)
       : registration ? actions.sendTurn(streamId, text, optimisticRowAttachments, undefined, registration)
-        : hasAttachments || replyMetadata ? actions.sendTurn(streamId, text, optimisticRowAttachments, replyMetadata) : actions.sendTurn(streamId, text);
+        : replyMetadata ? actions.sendTurn(streamId, text, optimisticRowAttachments, replyMetadata)
+          : hasAttachments ? actions.sendTurn(streamId, text, optimisticRowAttachments) : actions.sendTurn(streamId, text);
     if (!optimisticId) return;
     if (!address.target) isWorkingRef.current = true;
     const trace = {stream_id: streamId, optimistic_id: optimisticId, attachment_count: optimisticRowAttachments?.length ?? 0};
