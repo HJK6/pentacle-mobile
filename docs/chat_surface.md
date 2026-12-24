@@ -411,7 +411,8 @@ The full-screen thread list opens on all lanes, newest first. One line under the
 heading holds the lane filter and the order. Lanes are chosen by stable ID, so
 equal titles stay apart; No lane means filed in no lane, and a thread whose lane
 is unknown shows under All lanes only. A row counts as Needs you only when the
-current authorized overview reports `waiting: true`. Those rows stay first in
+current authorized overview, or briefly the last confirmed one, reports
+`waiting: true`. Those rows stay first in
 both orders, and a row without an activity time is last in each group. Unknown
 attention is not marked; it never creates a zero claim. A row holds title and
 time, then preview and lane; the lane is left out while one is chosen. Bounded
@@ -427,7 +428,14 @@ lane keeps the last verified one. The lane and order buttons are drawn 30 points
 high and take a 44 point touch.
 A denied or removed thread and an unauthorized list clear the affected rows;
 late reads cannot restore them. After sixty seconds without a successful refresh,
-attention becomes unknown until the next authorized page. Back and same-account
+attention becomes unknown until the next authorized page.
+The last confirmed list stays in memory and paints on the first frame with its
+Needs you rows and lane colours, for display only: nothing that opens a link, sends
+or asks reads that attention. One minute after the list first shows it without a live
+answer it is retired; leaving, returning and reconnecting do not restart the minute.
+A saved colour is a palette key verified for that thread's own filing, so the theme
+paints it again, and a newer filing, a conflict or a lane that no longer resolves
+turns the row neutral. Back and same-account
 reconnect retain the chosen lane, the order and the scroll offset. A replacement account
 starts with a new position and read authority.
 

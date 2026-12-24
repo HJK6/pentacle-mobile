@@ -118,3 +118,18 @@ test.each(['list', 'show'] as const)('same-source %s lane identity conflict stay
   accept(row(2, 'lane-b', 'chartreuse'));
   expect(reads.filing('thread-a', source)?.color_key).toBe('chartreuse');
 });
+
+test('a kept filing holds until a read on this connection contradicts it', () => {
+  const reads = new ThreadFilingReads();
+  const kept = row(4).filing;
+  expect(reads.supersedes('thread-a', kept)).toBe(false);
+  expect(reads.supersedes('thread-a', row(undefined).filing)).toBe(true);
+  expect(reads.supersedes('thread-a', undefined)).toBe(true);
+  reads.acceptShow('thread-a', reads.beginShow(), row(3));
+  expect(reads.supersedes('thread-a', kept)).toBe(false);
+  reads.acceptShow('thread-a', reads.beginShow(), row(4));
+  expect(reads.supersedes('thread-a', kept)).toBe(false);
+  expect(reads.supersedes('thread-a', row(4, 'lane-b').filing)).toBe(true);
+  reads.acceptShow('thread-a', reads.beginShow(), row(5));
+  expect(reads.supersedes('thread-a', kept)).toBe(true);
+});

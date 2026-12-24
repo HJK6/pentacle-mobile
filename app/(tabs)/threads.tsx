@@ -22,8 +22,8 @@ import { ThreadFixtureBrowser, type FixtureThreadReader } from '../../src/compon
 import { createSpawnIntentKeeper } from '../../src/services/spawnIntent';
 import { ChatOpening } from '../../src/components/chat/Opening';
 import { decodeThreadList, threadReadAccessDenied, hasThreadAppendTarget, threadBrowseRequest, threadListRequest, threadShowRequest, threadTimelineRequest, type ThreadLead, type ThreadOverview, type ThreadShow } from '../../src/services/threadLedger';
-import { ThreadFilingReads } from '../../src/services/threadLaneColors';
-import { createThreadListPosition, threadLaneDecoration, threadOverviewViews } from '../../src/services/threadViewModels';
+import { laneSwatch, sameFiling, ThreadFilingReads } from '../../src/services/threadLaneColors';
+import { createThreadListPosition, savedLaneDecoration, threadOverviewViews } from '../../src/services/threadViewModels';
 import { useChatTimeZone } from '../../src/services/chatTimeZone';
 import { mergeRemoteTurns, threadTurnAccepted, type RemoteTurn } from '../../src/services/threadTurnPresentation';
 import { createThreadSendBinding, readThreadLedger, readLatestThreadTimeline, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../src/services/pentacleStream';
@@ -32,6 +32,7 @@ import type { ThreadReadStatus } from '../../src/services/threadSendCoordinator'
 
 type Binding = Awaited<ReturnType<typeof createThreadSendBinding>>;
 type StampedShow = { show: ThreadShow; socketGeneration: number; scopeGeneration: number };
+const withoutAttention = ({ waiting: _waiting, ...row }: ThreadOverview): ThreadOverview => row;
 const activeIntents = (entries: readonly ThreadIntentEntry[]) => {
   const retired = new Set(entries.flatMap((entry) => entry.intent.retryOf ? [JSON.stringify([entry.intent.threadId, entry.intent.retryOf])] : []));
   return entries.filter((entry) => !retired.has(JSON.stringify([entry.intent.threadId, entry.intent.requestId])));
@@ -85,8 +86,24 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const listAuthority = useMemo<ListAuthority>(() => ({ generation: 0, denied: new Map() }), [readBoundary]);
   const [threadList, setThreadList] = useState<{ boundary: symbol; version: number; filtered: boolean; attentionFresh: boolean; rows: readonly ThreadOverview[] } | null>(null);
   const currentList = threadList?.boundary === readBoundary ? threadList : null;
-  const overviews = useMemo(() => !currentList ? savedRows ?? NO_OVERVIEWS
-    : currentList.attentionFresh ? currentList.rows : currentList.rows.map(({ waiting: _waiting, ...row }) => row), [currentList, savedRows]);
+  // Kept attention is for the list's own rows. Everything that can act reads `overviews`, where only a live answer has it.
+  const overviews = useMemo(() => !currentList ? savedRows?.map(withoutAttention) ?? NO_OVERVIEWS
+    : currentList.attentionFresh ? currentList.rows : currentList.rows.map(withoutAttention), [currentList, savedRows]);
+  const listRows = currentList ? overviews : savedRows ?? NO_OVERVIEWS;
+  // An inventory that has not answered yet on this connection says nothing about a lane; one that did and is gone does.
+  const inventorySeen = useRef('');
+  if (inventoryCurrent) inventorySeen.current = stamp;
+  const inventoryPending = !inventoryCurrent && inventorySeen.current !== stamp;
+  /** The verified colour of a row, or the kept one until a live read decides it. */
+  const rowSwatch = useCallback((row: ThreadOverview, kept: string | undefined) => {
+    if (!currentList) return filingReads.supersedes(row.thread_id, row.filing) ? undefined : kept;
+    const filing = filingReads.filing(row.thread_id, 'list');
+    return !inventoryPending ? laneSwatch(filing, inventory, inventoryCurrent) : sameFiling(filing, row.filing) ? kept : undefined;
+  }, [currentList, filingReads, filingVersion, inventory, inventoryCurrent, inventoryPending]);
+  useEffect(() => {
+    if (saved) threadListCache.paint(saved.scope, (row, kept) => currentList && !sameFiling(filingReads.filing(row.thread_id, 'list'), row.filing)
+      ? undefined : rowSwatch(row, kept));
+  }, [saved, currentList, filingReads, rowSwatch]);
   const [opening, setOpening] = useState<{stamp: string; enabled: boolean; media: boolean; spawn: boolean} | null>(null);
   // The picker unmounts during reconnect. Keep an uncertain launch only for the same operator scope.
   const intent = useMemo(createSpawnIntentKeeper, [transport.scopeGeneration]);
@@ -164,7 +181,9 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     const stopTimer = () => { clearTimeout(listAuthority.timer); listAuthority.timer = undefined; };
     if (listAuthority.timer === undefined) listAuthority.timer = setTimeout(() => {
       listAuthority.timer = undefined;
-      if (boundaryCurrent()) setThreadList(previous => previous?.boundary === readBoundary && previous.attentionFresh
+      if (!boundaryCurrent()) return;
+      threadListCache.retireAttention();
+      setThreadList(previous => previous?.boundary === readBoundary && previous.attentionFresh
         ? { ...previous, attentionFresh: false } : previous);
     }, ATTENTION_REFRESH_LIMIT);
     try {
@@ -344,9 +363,12 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const listFailed = listFailure === readBoundary && !listCurrent;
   // A saved row leaves an unknown lane name blank until the live list answers or fails.
   const readingLanes = !currentList && !listFailed;
-  const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, thread =>
-    threadLaneDecoration(filingReads.filing(thread.thread_id, 'list'), inventory, inventoryCurrent, palette.muted), filtered, readingLanes),
-  [overviews, inventory, inventoryCurrent, palette.muted, filingReads, filingVersion, filtered, readingLanes, timeZone]);
+  const swatches = saved?.swatches;
+  const threads = useMemo(() => threadOverviewViews(listRows, inventory, inventoryCurrent, thread =>
+    savedLaneDecoration(rowSwatch(thread, swatches?.get(thread.thread_id)), palette.muted), filtered, readingLanes),
+  [listRows, swatches, rowSwatch, inventory, inventoryCurrent, palette.muted, filtered, readingLanes, timeZone]);
+  // The minute starts when the list itself is on screen, not behind an open thread.
+  useEffect(() => { if (focused && !selected && !currentList && savedRows) threadListCache.showAttention(); }, [focused, selected, currentList, savedRows]);
   const openCreated = (id: string, chat: ThreadLead) => {
     onLeaveLink?.();
     const created = { scope: transport.scopeGeneration, id, chat };

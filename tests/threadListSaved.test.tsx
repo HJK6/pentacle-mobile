@@ -83,7 +83,7 @@ test('a second open of the tab shows the last list at once while a 5 s refresh r
   await leaveAndReturn(view);
   expect(rows()).toBe('Existing,Prior');
   expect(mockChildProps.listPending).toBe(true);
-  // Needs you is live-only: the kept row carries no attention.
+  // Kept attention is only shown: what can act carries none.
   expect(mockChildProps.overviews.every((row: any) => row.waiting === undefined)).toBe(true);
   await act(async () => { jest.advanceTimersByTime(5000); });
   await flush();
@@ -212,9 +212,40 @@ test('a list confirmed under the other protection is never shown once the connec
   expect(kept()).toBeNull();
 });
 
-test('the kept list holds no attention', async () => {
-  await confirmedOnce();
-  expect(kept().rows.some((row: any) => 'waiting' in row)).toBe(false);
+test('the kept attention is for the rows alone: nothing that can act sees it', async () => {
+  const view = await confirmedOnce();
+  expect(kept().rows.map((row: any) => row.waiting)).toEqual([true, false]);
+  mockRead.mockImplementation(never);
+  await leaveAndReturn(view);
+  expect(mockChildProps.threads.map((row: any) => row.waiting)).toEqual([true, false]);
+  expect(mockChildProps.overviews.some((row: any) => 'waiting' in row)).toBe(false);
+  expect(mockChildProps.sendEnabled).toBe(false);
+});
+
+test('the minute of kept attention starts when the list is on screen, not behind an open thread', async () => {
+  const view = await confirmedOnce();
+  mockRead.mockImplementation(never);
+  await act(async () => { mockChildProps.onSelection(mockExisting.thread_id); });
+  await act(async () => { setTransport({ ...account('first', false), socketGeneration: 2 }); });
+  await act(async () => { jest.advanceTimersByTime(90_000); });
+  expect(kept().rows[0].waiting).toBe(true);
+  await act(async () => { mockChildProps.onSelection(null); });
+  await act(async () => { jest.advanceTimersByTime(59_999); });
+  expect(mockChildProps.threads[0].waiting).toBe(true);
+  await act(async () => { jest.advanceTimersByTime(1); });
+  expect(mockChildProps.threads[0].waiting).toBeNull();
+  view.unmount();
+});
+
+test('attention the live list has given up is not shown again from the kept list', async () => {
+  const view = await confirmedOnce();
+  mockRead.mockImplementation(never);
+  await act(async () => { mockChildProps.reader.refreshOverview(); });
+  await act(async () => { jest.advanceTimersByTime(60_000); });
+  expect(mockChildProps.threads[0].waiting).toBeNull();
+  await leaveAndReturn(view);
+  await flush();
+  expect(mockChildProps.threads[0].waiting).toBeNull();
 });
 
 // Each race holds a live answer back and releases it after the event it must lose to.
