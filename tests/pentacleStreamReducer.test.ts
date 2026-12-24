@@ -1731,6 +1731,38 @@ describe('spawn catalog and V2 mobile spawn wire contract', () => {
     unsubscribe();
   });
 
+  // spec_pentacle__cursor_cli_provider_2026_11 P1/W7: the service narrows the phone's offered
+  // providers to Claude, Codex and the providers the request names.
+  test('catalog request names the providers this build can show', () => {
+    const { stream, socket, unsubscribe } = connectedStream();
+    stream.getSpawnCatalog().catch(() => undefined);
+    const payload = JSON.parse(socket.sent.at(-1) || '{}');
+    expect(payload.accept_providers).toEqual(['claude', 'codex', 'cursor']);
+    unsubscribe();
+  });
+
+  // P3/W2: the daemon puts the code in `error_code` and the sentence in `error`.
+  test('a flat Cursor spawn refusal keeps its code and its sentence as received', async () => {
+    const { stream, socket, unsubscribe } = connectedStream();
+    const pending = stream.spawnPentacleSessionV2({
+      host: 'hostc', provider: 'cursor', model: 'auto', effort: 'default',
+      spawnProfile: 'desktop_manual', catalogVersion: 'spawn-catalog-v1', resolutionSource: 'profile_default',
+      idempotencyKey: 'mob-spawn-cursor',
+    });
+    const payload = JSON.parse(socket.sent.at(-1) || '{}');
+    expect(payload).toMatchObject({ provider: 'cursor', model: 'auto', effort: 'default' });
+    socket.message({
+      type: 'spawn.error', request_id: payload.request_id,
+      error_code: 'cursor_not_authenticated',
+      error: 'Cursor is signed out on this machine. Sign in with the Cursor command line, then start again.',
+    });
+    await expect(pending).rejects.toMatchObject({
+      errorCode: 'cursor_not_authenticated',
+      message: 'Cursor is signed out on this machine. Sign in with the Cursor command line, then start again.',
+    });
+    unsubscribe();
+  });
+
   test('catalog request rejects a profile default absent from the provider model efforts', async () => {
     const { stream, socket, unsubscribe } = connectedStream();
     const pending = stream.getSpawnCatalog();
