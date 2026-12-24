@@ -5567,8 +5567,10 @@ function handleMessageInner(raw: string) {
       if (originProofPending === assistantInventory) originWaitingFrom = Math.min(originWaitingFrom ?? Infinity, ...seqs);
       else refreshAssistantOrigins({ first:Math.min(...seqs), before:Math.max(...seqs) + 1 });
     }
-    // A labelled newest window proves its own rows: a tail failing after it needs no colour read.
-    if (result.authoritativeAccepted && latestWindow && pending.assistantOrigins?.epoch === originEpoch &&
+    // A labelled newest window proves its own rows: a tail failing after it needs no colour read. This holds
+    // with nothing cached too, as on a cold start.
+    const newestAnswer = result.authoritativeAccepted && latestPurpose && !pending.streamEventsHadResumeCursor;
+    if (newestAnswer && pending.assistantOrigins?.epoch === originEpoch &&
         token.streamId === assistantInventory?.stream_id && acceptedEvents.length)
       originProvenFrom = Math.min(originProvenFrom ?? Infinity, ...acceptedEvents.map(e => e.daemon_seq));
     return;

@@ -866,3 +866,19 @@ test('a colour read that ends incomplete after a newer labelled answer keeps the
   await wait(5);
   expect(label(900)).toEqual(forThread(b));
 });
+
+// A cold start: with nothing cached, the focused front desk's complete labelled tail proves the newest window.
+test('a complete labelled tail with nothing cached proves the newest window without a colour read', async () => {
+  stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await jest.advanceTimersByTimeAsync(0);
+  const tail = latest();
+  expect(tail).toMatchObject({include_thread_origins:true, limit:300});
+  expect(tail.before_daemon_seq).toBeUndefined();
+  reply(tail, Array.from({length:300}, (_, i) => user(i + 1)));
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(colourReads()).toHaveLength(0);
+  expect(labels().every(label => JSON.stringify(label) === JSON.stringify(forThread(a)))).toBe(true);
+});
