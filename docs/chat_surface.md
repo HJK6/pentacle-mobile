@@ -437,12 +437,13 @@ settled through a visit to a thread; only another list read or a success ends it
 The menu offers a lane by its verified title, never by those words, and a chosen
 lane keeps the last verified one. The lane and order buttons are drawn 30 points
 high and take a 44 point touch.
-A denied or removed thread and an unauthorized list clear the affected rows;
-late reads cannot restore them. After sixty seconds without a successful refresh,
+A denied or removed thread and an unauthorized list clear the affected rows on
+every surface; only a read asked for later can restore them. After sixty seconds without a successful refresh,
 attention becomes unknown until the next authorized page.
 `useThreadListRead` is the one reader of the list. A surface that shows it reads while
 focused: on focus, on a new connection and when the service says that thread origins
-changed. It has no timer for reading; notices during a read share one more read.
+changed. It has no timer for reading; notices during a read, the first one on focus or
+a new connection included, share one more read after it.
 The last confirmed list stays in memory and paints on the first frame with its
 Needs you rows and lane colours, for display only: nothing that opens a link, sends
 or asks reads that attention. One minute after the list first shows it without a live

@@ -391,6 +391,43 @@ describe('the list is read when something happened, never by the clock', () => {
     expect(answers).toHaveLength(2);
     expect(rows()).toBe('Prior');
   });
+  test.each(['focus', 'a new connection'])('a notice before the answer to the read of %s waits for it, and is read once after it', async start => {
+    const view = await confirmedOnce();
+    const answers: ((reply: unknown) => void)[] = [];
+    mockRead.mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));
+    if (start === 'focus') await leaveAndReturn(view); else await act(async () => { setTransport({ ...account('first'), socketGeneration: 2 }); });
+    await flush();
+    expect(answers).toHaveLength(1);
+    for (let i = 0; i < 3; i += 1) await notice();
+    expect(answers).toHaveLength(1);
+    // The first answer counts, whatever becomes of the read after it.
+    await act(async () => { answers[0]({ ...mockWire.list, threads: [mockPrior] }); });
+    await flush();
+    expect(rows()).toBe('Prior');
+    expect(mockChildProps.listPending).toBe(false);
+    expect(answers).toHaveLength(2);
+    await act(async () => { answers[1](mockWire.list); });
+    await flush();
+    expect(rows()).toBe('Existing,Prior');
+    expect(answers).toHaveLength(2);
+  });
+  test('leaving during a read starts nothing after it, and coming back reads at once', async () => {
+    const view = await confirmedOnce();
+    const answers: ((reply: unknown) => void)[] = [];
+    mockRead.mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));
+    await notice();
+    await notice();
+    await leaveAndReturn(view);
+    await flush();
+    expect(answers).toHaveLength(2);
+    await act(async () => { answers[0](mockWire.list); });
+    await flush();
+    expect(answers).toHaveLength(2);
+    await act(async () => { answers[1]({ ...mockWire.list, threads: [mockPrior] }); });
+    await flush();
+    expect(rows()).toBe('Prior');
+    expect(answers).toHaveLength(2);
+  });
   test('a hidden or disconnected list does not read, and time alone reads nothing', async () => {
     const view = await confirmedOnce();
     await act(async () => { jest.advanceTimersByTime(10 * 60_000); });

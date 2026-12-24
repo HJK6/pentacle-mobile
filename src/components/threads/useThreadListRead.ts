@@ -16,7 +16,8 @@ const withoutAttention = ({ waiting: _waiting, ...row }: ThreadOverview): Thread
 const leadKey = (stream: string, generation: string) => JSON.stringify([stream, generation]);
 const NO_OVERVIEWS: readonly ThreadOverview[] = [];
 const ATTENTION_REFRESH_LIMIT = 60_000;
-type ListAuthority = { generation: number; answered?: boolean; timer?: ReturnType<typeof setTimeout> };
+/** What all reads of one boundary share. `reading` is the newest one under way; `again` asks for one more after it. */
+type ListAuthority = { generation: number; reading?: number; again?: boolean; mounted?: boolean; answered?: boolean; timer?: ReturnType<typeof setTimeout> };
 export const threadViewScope = ({ scopeGeneration, serverIdentity, credentialId, authNeeded }: ReturnType<typeof voiceTransportSnapshot>) =>
   JSON.stringify([scopeGeneration, serverIdentity, credentialId, authNeeded]);
 
@@ -101,10 +102,16 @@ export function useThreadListRead({ focused, showing }: {
   }, [readBoundary]);
   useEffect(() => threadListCache.onDrop(id => setThreadList(previous => previous?.rows.some(row => row.thread_id === id)
     ? { ...previous, rows: previous.rows.filter(row => row.thread_id !== id) } : previous)), []);
-  useEffect(() => () => { clearTimeout(listAuthority.timer); }, [listAuthority]);
+  useEffect(() => {
+    listAuthority.mounted = true;
+    return () => { listAuthority.mounted = false; clearTimeout(listAuthority.timer); };
+  }, [listAuthority]);
+  const latestRefresh = useRef<() => Promise<void>>(async () => {});
+  /** Reads now, and overtakes a read under way on this boundary. */
   const refresh = useCallback(async () => {
     if (!focused || !transport.ready) return;
-    const generation = ++listAuthority.generation;
+    const generation = listAuthority.reading = ++listAuthority.generation;
+    listAuthority.again = false;
     const token = filingReads.beginList();
     const ticket = threadListCache.ticket();
     const boundaryCurrent = () => {
@@ -129,7 +136,7 @@ export function useThreadListRead({ focused, showing }: {
       if (!result) throw new Error('Invalid thread list');
       // The kept list decides what this answer may still show: nothing from before a clearing or a newer list.
       const rows = threadListCache.keep(ticket, accountScope, result.threads, protection.current.enabled);
-      if (!rows || !filingReads.acceptList(token, rows)) return;
+      if (!rows || !filingReads.acceptList(token, rows)) { listAuthority.again = true; return; }
       stopTimer();
       listAuthority.answered = true;
       setOpening({ stamp, spawn: (raw as {chat_spawn?: boolean}).chat_spawn === true, media: supportsThreadMedia(raw), enabled: (raw as {start_protocol?: string}).start_protocol === 'composite_v2' });
@@ -147,38 +154,35 @@ export function useThreadListRead({ focused, showing }: {
         setOpening(null);
         setThreadList(null);
         setListFailure(readBoundary);
-        throw error;
+        return;
       }
       if (!current()) return;
       // Transport or service interruption retains the confirmed facts. The timer
       // retires attention only if a new authorized page has not arrived in time.
       filingReads.failList(token);
       setListFailure(readBoundary);
-      throw error;
+    } finally {
+      if (listAuthority.reading === generation) {
+        listAuthority.reading = undefined;
+        if (listAuthority.again && listAuthority.mounted && boundaryCurrent()) void latestRefresh.current();
+      }
     }
   }, [focused, transport.ready, transport.socketGeneration, authScope, accountScope, filingReads, readBoundary, stamp, listVersion, listAuthority]);
+  latestRefresh.current = refresh;
   useEffect(() => {
     setOpening(null);
     setThreadList(previous => previous?.boundary === readBoundary ? previous : null);
     setListFailure(null);
-    void refresh().catch(() => {});
+    void refresh();
   }, [refresh, readBoundary]);
   useEffect(() => {
     if (!focused || !transport.ready) return;
-    // Notices can arrive faster than the list answers. One read follows the last of them.
-    let active = true, reading = false, again = false;
-    const read = async () => {
-      if (reading) { again = true; return; }
-      reading = true;
-      do {
-        again = false;
-        await refresh().catch(() => {});
-      } while (active && again);
-      reading = false;
-    };
-    const stop = subscribeThreadOriginsChanged(() => { void read(); });
-    return () => { active = false; stop(); };
-  }, [focused, transport.ready, refresh]);
+    // Notices can arrive faster than the list answers. All that come during a read, also the first one, share one more after it.
+    return subscribeThreadOriginsChanged(() => {
+      if (listAuthority.reading) listAuthority.again = true;
+      else void refresh();
+    });
+  }, [focused, transport.ready, refresh, listAuthority]);
 
   // A missed refresh behind a confirmed list is not a failure of that list.
   const listFailed = listFailure === readBoundary && !listCurrent;

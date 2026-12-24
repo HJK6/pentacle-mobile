@@ -193,7 +193,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
         if (!page) throw new Error('Status unavailable');
         return page;
       },
-      refreshOverview: () => { void refreshOverviewRef.current().catch(() => {}); },
+      refreshOverview: () => { void refreshOverviewRef.current(); },
       latest: id => scopedRead(() => readLatestThreadTimeline(id, newId())),
     };
   }, [authScope, viewScope]);
