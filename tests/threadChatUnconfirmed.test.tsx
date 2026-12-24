@@ -183,6 +183,9 @@ test.each(['second visit', 'loss of connection'])('on a %s nothing pressed leave
     if (at === 'second visit') { await j.back(); await j.open(); } else await j.lose();
     expect(screen.getByText('An earlier reply')).toBeTruthy();
     expect(screen.queryByTestId('question-deck-card')).toBeNull();
+    // The failed message says so, and offers nothing.
+    expect(screen.getByTestId('user-send-failed')).toBeTruthy();
+    expect(screen.queryByTestId('user-send-retry')).toBeNull();
     expect(await pressAll(j.frames)).toEqual([]);
     fireEvent.changeText(input(), '');
     expect(await pressAll(j.frames)).toEqual([]);
