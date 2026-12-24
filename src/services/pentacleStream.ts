@@ -76,6 +76,7 @@ import {
   applyPentacleEvent,
   applyFetchedStreamEvents,
   replaceThreadOrigins,
+  applyPentacleMessageDuty,
   selectCurrentTailEvents,
   applyPentacleLimits,
   applyPentacleHostsStats,
@@ -1926,6 +1927,7 @@ function shallowEqualState(a: PentacleStreamState, b: PentacleStreamState) {
     a.optimisticSends === b.optimisticSends &&
     a.optimisticByRequestId === b.optimisticByRequestId &&
     a.workLanes === b.workLanes &&
+    a.messageDuties === b.messageDuties &&
     selectSendNowVersion(a) === selectSendNowVersion(b)
   );
 }
@@ -4567,6 +4569,11 @@ function handleMessageInner(raw: string) {
     return;
   }
 
+  if (message.type === 'message.duty') {
+    if (assistantInventory && message.stream_id === assistantInventory.stream_id) setState(applyPentacleMessageDuty(state, message));
+    return;
+  }
+
   if (message.type === 'assistant.thread_origins.changed') {
     if (assistantInventory && message.stream_id === assistantInventory.stream_id) refreshAssistantOrigins();
     return;
@@ -6283,6 +6290,9 @@ let assistantInventory: PentacleSessionSummary | undefined;
 let heldOriginIdentity: OriginIdentity | undefined;
 let originEpoch = 0, originOrder = 0;
 let originRefreshAgain = false;
+// Pushed duty states from before a socket close; the next accepted page retires
+// those no newer push replaced, since a change may have been missed meanwhile.
+let staleDuties: PentacleStreamState['messageDuties'];
 const originRead = (): OriginRead => ({epoch:originEpoch, order:++originOrder});
 
 function withoutThreadOrigin(event: PentacleEvent) {
@@ -6310,6 +6320,8 @@ function retireAssistantOrigins(next: PentacleStreamState) {
   const held = heldOriginIdentity;
   heldOriginIdentity = undefined;
   if (held && held.streamId !== assistantInventory?.stream_id) next = replaceThreadOrigins(next, held.streamId, null);
+  staleDuties = undefined;
+  if (next.messageDuties) next = { ...next, messageDuties: undefined };
   return assistantInventory ? replaceThreadOrigins(next, assistantInventory.stream_id, null) : next;
 }
 
@@ -6322,6 +6334,7 @@ const originIdentity = (session: PentacleSessionSummary): OriginIdentity => ({st
 function holdAssistantOriginsForSocketClose() {
   if (!assistantInventory && !heldOriginIdentity) return;
   fenceAssistantOrigins();
+  staleDuties = state.messageDuties;
   if (assistantInventory) heldOriginIdentity = originIdentity(assistantInventory);
   assistantInventory = undefined;
 }
@@ -6371,7 +6384,15 @@ function applyAssistantOrigins(next: PentacleStreamState, read: OriginRead | und
     const other = pending.assistantOrigins;
     if (other && other.order < read.order) for (const e of page) (other.covered ??= new Set()).add(e.daemon_seq);
   }
-  return replaceThreadOrigins(next, assistantInventory.stream_id, page);
+  return replaceThreadOrigins(withoutStaleDuties(next), assistantInventory.stream_id, page);
+}
+
+function withoutStaleDuties(next: PentacleStreamState): PentacleStreamState {
+  const stale = staleDuties;
+  staleDuties = undefined;
+  if (!stale || !next.messageDuties) return next;
+  return { ...next, messageDuties: Object.fromEntries(Object.entries(next.messageDuties).map(([stream, held]) =>
+    [stream, Object.fromEntries(Object.entries(held).filter(([id, duty]) => duty !== stale[stream]?.[id]))])) };
 }
 
 function isAssistantPublication(event: PentacleEvent) {
