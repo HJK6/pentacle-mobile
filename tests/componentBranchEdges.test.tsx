@@ -48,7 +48,7 @@ test('arcane presentation primitives honor explicit children and safe visual fal
   ring.rerender(<ArcaneRingFrame kind="sun" sigilSize={20} />);
   expect(screen.queryByText('custom sigil')).toBeNull();
 
-  const tags = render(<><ProviderTag provider="other" /></>);
+  const tags = render(<><ProviderTag provider="other" /><View /></>);
   expect(screen.getByText('Codex')).toBeTruthy();
   tags.rerender(<Pill><View testID="pill-child" /></Pill>);
   expect(screen.getByTestId('pill-child')).toBeTruthy();
