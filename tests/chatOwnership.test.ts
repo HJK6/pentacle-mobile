@@ -8,6 +8,7 @@ const adapters = [
   ...['ThreadBrowser', 'ThreadFixtureBrowser', 'ThreadStatusDetail', 'ThreadChat']
     .map(name => `src/components/threads/${name}.tsx`),
 ];
+const threadList = 'src/components/threads/ThreadList.tsx';
 const owned = new Set(['FlatList', 'SectionList', 'VirtualizedList', 'FlashList', 'TranscriptRow',
   'ChatMessageRow', 'TranscriptRowWithFetchedAttachments', 'ChatViewport', 'WorkingIndicatorRow',
   'QuestionDeckCard', 'orderTranscriptRows', 'orderSessionTranscriptRows', 'assembleSessionTranscriptRows',
@@ -54,7 +55,7 @@ function originalName(checker: ts.TypeChecker, node: ts.Node, seen = new Set<ts.
 }
 
 const chatPath = 'src/components/chat/Chat.tsx';
-const product = bind([...adapters, chatPath]);
+const product = bind([...adapters, threadList, chatPath]);
 function inspect(path: string, source?: string, files: Record<string, string> = {}) {
   const graph = source === undefined ? product : bind([path], { ...files, [path]: source });
   const file = graph.file(path);
@@ -151,6 +152,10 @@ function inspect(path: string, source?: string, files: Record<string, string> = 
 
 test.each(adapters)('%s delegates conversation rendering and assembly to Chat', path => {
   expect(inspect(path)).toEqual([]);
+});
+
+test('the thread list scrolls its rows and its lane menu, and nothing of a conversation', () => {
+  expect(inspect(threadList)).toEqual(['detail scroll view', 'detail scroll view']);
 });
 
 test.each([
