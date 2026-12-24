@@ -3,7 +3,7 @@ import type { Delivery } from '../chat/Delivery';
 import type { DashboardLink, ThreadMedia } from 'pentacle-chat-core';
 import type { PentacleMessageSummary } from 'pentacle-chat-core';
 import type { RecordSend, ThreadMediaDraft } from '../../services/threadSendProtocol';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { Fonts } from '../../../constants/Colors';
@@ -79,12 +79,22 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
   const color = (thread: ThreadView) => scheme === 'light' ? thread.lightColor : thread.color;
   const mark = (thread: ThreadView, size?: 'row') => <View testID="thread-mark" style={[styles.mark, size && styles.rowMark, { backgroundColor: color(thread) }]}><ThreadMark path={thread.mark} color={p.onAccent} size={size && 17} /></View>;
 
-  const [statusScope, setStatusScope] = useState<object | null>(null);
-  const open = !!status && statusScope === status.scope;
+  // Status belongs to a thread, the session it is bound to and one reader, which changes with the account, the server and
+  // the protection mode. A renewed connection only gives its reads a new scope.
+  const [opened, setOpened] = useState<{ reader: unknown; threadId: string; binding?: string } | null>(null);
+  const bound = status?.scope?.threadId ? status.scope.binding : undefined;
+  const open = !!status && !!opened && !!selected && !selected.unavailable && opened.reader === status.scope?.reader && opened.threadId === selected.id
+    && (bound === undefined || opened.binding === undefined || opened.binding === bound);
+  const showStatus = (shown: boolean) => setOpened(shown && status && selected ? { reader: status.scope?.reader, threadId: selected.id, binding: bound } : null);
+  useEffect(() => {
+    // Closed for good: the same thread coming back does not open it again.
+    if (opened && !open) setOpened(null);
+    else if (opened && opened.binding === undefined && bound !== undefined) setOpened({ ...opened, binding: bound });
+  }, [opened, open, bound]);
   const { questions, threadDeck } = useChatQuestions(statusContext?.chatQuestions, selectedId);
   const back = <Pressable testID="thread-detail-back" accessibilityRole="button"
     accessibilityLabel={open ? 'Back to conversation' : onBack ? 'Back' : 'Back to threads'}
-    onPress={open ? () => setStatusScope(null) : onBack ?? (() => select(null))}
+    onPress={open ? () => showStatus(false) : onBack ?? (() => select(null))}
     style={[styles.back, { borderColor: p.lineStrong }]}><Icon d="M15 5l-7 7 7 7" size={20} color={p.dim} width={1.8} /></Pressable>;
   const state = selected?.lifecycle && selected.lifecycle !== 'open' ? selected.lifecycle : '';
   const lead = selected?.verified ? session : undefined;
@@ -98,7 +108,7 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
         <Text testID="thread-header-meta" numberOfLines={1} style={[styles.meta, { color: p.muted }]}><Text style={{ color: p.dim }}>{lane}</Text>{facts.map((fact, index) => `${lane || index ? ' · ' : ''}${fact}`).join('')}</Text>
       </View>
       {chip && status && <StatusChip status={status} attention={!!waiting || !!statusContext?.questions.length} open={open}
-        toggle={() => setStatusScope(open ? null : status.scope)} />}
+        toggle={() => showStatus(!open)} />}
     </View>;
   const titleHeader = header(!!status && !selected?.hideContent && !selected?.loading);
   if (selected?.loading) return <View style={styles.screen}>{titleHeader}<ActivityIndicator accessibilityLabel="Opening thread" /></View>;
@@ -126,7 +136,7 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
       <ThreadStatusDetail status={status} waiting={waiting} milestones={milestones}
       context={statusContext && { ...statusContext, questions: questions.filter(q => statusContext.questions.includes(q)) }} readSource={readSource} titleHeader={titleHeader}
       sourceHeader={header(false)} laneColor={color(selected)}
-      statusVisible={open} onStatusVisibleChange={shown => setStatusScope(shown ? status.scope : null)}
+      statusVisible={open} onStatusVisibleChange={showStatus}
       conversation={conversation} />
     </ThreadQuestions.Provider> : conversation(titleHeader);
   }

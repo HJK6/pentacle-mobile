@@ -6,7 +6,7 @@ import { sameThreadQuestion, type OpenThreadQuestion, type RetainedReview, type 
 import { compareTimelineKeys, timelineEntryKey, type ThreadTimelineEntry, type ThreadTimelineKey } from '../../services/threadLedger';
 import { statusSourceKey, type StatusSource } from '../../services/threadStatus';
 import type { ThreadSourceNavigation, SourceNavigator } from './threadSourceNavigation';
-import { ThreadStatusView, RetainedDesignReview } from './ThreadStatusViews';
+import { Link, ThreadStatusView, RetainedDesignReview } from './ThreadStatusViews';
 import { traceThreadStatus } from './threadStatusTrace';
 import { useStatusPanelPosition, type PanelPlace } from './useStatusPanelPosition';
 import type { ThreadStatusController } from './useThreadStatus';
@@ -29,6 +29,16 @@ type Props = {
 type Origin = { scope: object; decisions: boolean; place: PanelPlace };
 type SourceDetail = Origin & { mode: 'loading' | 'jumping' | 'unavailable'; question?: OpenThreadQuestion; row?: ThreadTimelineEntry };
 type ReviewDetail = Origin & { link: ReviewLink; review?: RetainedReview; failed?: boolean };
+
+/** What an open panel goes on showing of one part after the connection was renewed: the part as it was, until its own read has
+ * answered or was refused. On the same connection nothing is held. */
+function useHeld<T>(visible: boolean, scope: object, now: T | undefined, refused: boolean, kind?: unknown, short?: (now: T, held: T) => boolean): T | undefined {
+  const last = useRef<{ scope: object; kind: unknown; value: T } | undefined>(undefined);
+  const before = visible && !refused && last.current?.scope !== scope && last.current?.kind === kind ? last.current : undefined;
+  if (before && (now === undefined || short?.(now, before.value))) return before.value;
+  last.current = visible && now !== undefined ? { scope, kind, value: now } : undefined;
+  return undefined;
+}
 
 function Back({ onPress }: { onPress: () => void }) {
   const { palette: p } = useActiveTheme();
@@ -54,6 +64,25 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
   const position = useStatusPanelPosition();
   const [sourceDetail, setSourceDetail] = useState<SourceDetail>();
   const [reviewDetail, setReviewDetail] = useState<ReviewDetail>();
+  const feed = decisions ? status.decisions : status.all;
+  // Each part of the open panel waits only for its own read. Only the panel draws from what is held: every action below
+  // uses the new scope.
+  const threadId = useHeld(statusVisible, status.scope, status.scope.threadId, false);
+  const facts = useHeld(statusVisible, status.scope, status.current, !!status.refused);
+  const log = useHeld(statusVisible, status.scope, feed && !feed.error ? feed : undefined, !!status.refused, decisions,
+    // Pages that were opened with More are read again first, or the place in the log would be gone.
+    (now, held) => now.next !== null && !!now.events.length && !!held.events.length && now.events.at(-1)!.sequence > held.events.at(-1)!.sequence);
+  const activity = useHeld(statusVisible, status.scope, milestones?.next !== undefined ? milestones : undefined, !!milestones?.refused, undefined,
+    (now, held) => !!now.next && !!held.entries.length && compareTimelineKeys(now.next, timelineEntryKey(held.entries.at(-1)!)) < 0);
+  const questions = useHeld(statusVisible, status.scope, context?.questionsReady === false ? undefined : context?.questions, !!status.refused);
+  const reviews = useHeld(statusVisible, status.scope, context?.catalogReady === false || activity ? undefined : context?.reviews, !!milestones?.refused);
+  const moreEvents = log && feed && !feed.error ? feed.next ?? undefined : undefined;
+  const moreRows = activity ? milestones?.next ?? undefined : undefined;
+  useEffect(() => { if (moreEvents !== undefined) void status.read(decisions, moreEvents); }, [moreEvents, decisions, status.read]);
+  useEffect(() => { if (moreRows) milestones?.read(moreRows); }, [moreRows, milestones?.read]);
+  const failed = facts && status.unavailable ? 'status' : log && feed?.error ? 'events' : activity && milestones?.failed ? 'activity' : undefined;
+  const panel = facts || log ? { ...status, scope: { ...status.scope, threadId: threadId ?? status.scope.threadId },
+    ...(facts && { current: facts, unavailable: false }), ...(log && { [decisions ? 'decisions' : 'all']: log }) } : status;
   const source = statusVisible && sourceDetail?.scope === status.scope ? sourceDetail : undefined;
   const review = statusVisible && reviewDetail?.scope === status.scope ? reviewDetail : undefined;
 
@@ -68,6 +97,8 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
     if (!statusVisible || sourceDetail && sourceDetail.scope !== status.scope || reviewDetail && reviewDetail.scope !== status.scope) {
       attempt.current += 1;
       if (sourceDetail?.mode === 'jumping') navigator.current?.restore();
+      const from = sourceDetail ?? reviewDetail;
+      if (statusVisible && from) returnTo(from);
       setSourceDetail(undefined);
       setReviewDetail(undefined);
     }
@@ -208,9 +239,15 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
       </View>
       <View style={[StyleSheet.absoluteFill, sheetHidden && styles.hidden]} pointerEvents={sheetHidden ? 'none' : 'auto'}
         accessibilityElementsHidden={sheetHidden} importantForAccessibility={sheetHidden ? 'no-hide-descendants' : 'auto'}>
-        <ThreadStatusView status={status} waiting={waiting} context={context} milestones={milestones} position={position}
+        <ThreadStatusView status={panel} waiting={waiting} context={context && { ...context, questions: questions ?? context.questions, reviews: reviews ?? context.reviews }}
+          milestones={activity && milestones ? { ...activity, read: milestones.read } : milestones} position={position}
           laneColor={laneColor} decisions={decisions} onFilter={setDecisions}
           onQuestion={openQuestion} onReview={openReview} onSource={openSource} />
+        {/* Below the panel, so that nothing in it moves. */}
+        {failed && <View style={[styles.notice, { backgroundColor: p.ink, borderTopColor: p.line }]}>
+          <Text accessibilityRole="alert" style={{ color: p.muted }}>{NOTICES[failed][0]}</Text>
+          <Link label={NOTICES[failed][1]} onPress={() => { if (failed === 'activity') milestones?.read(); else void status.read(decisions); }} />
+        </View>}
       </View>
       {sourceOverlay && <View testID="thread-status-source-reader" style={[StyleSheet.absoluteFill, { backgroundColor: p.panel }]} accessibilityViewIsModal>
         <Back onPress={backFromSource} />
@@ -230,9 +267,16 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
   </View>;
 }
 
+const NOTICES = {
+  status: ['Status unavailable', 'Retry status'],
+  events: ['Status history unavailable', 'Retry status events'],
+  activity: ['Thread activity unavailable', 'Retry thread activity'],
+} as const;
+
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   hidden: { opacity: 0 },
   back: { minHeight: 44, paddingHorizontal: 16, justifyContent: 'center' },
   unavailable: { padding: 16 },
+  notice: { paddingHorizontal: 16, borderTopWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
 });

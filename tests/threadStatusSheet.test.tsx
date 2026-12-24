@@ -31,8 +31,8 @@ const question = { threadId: scope.threadId, questionId: 'q-one', notificationId
 const milestoneRows = pages.flatMap((page: any) => page.entries);
 const revision = milestoneRows.find((row: any) => row.milestone?.kind === 'design_result').milestone.revision_id;
 const reviews = approvedReviews(milestoneRows, [{ projectId: 'fixture', revisionId: revision, title: 'Retained phone design' }]);
-const milestones = (): ThreadMilestones => ({ entries: milestoneRows, next: pages[0].next_key, failed: false, supported: true, read: jest.fn() });
-const context = (): ThreadStatusContext => ({ chatQuestions: [question], questions: [question], reviews, openQuestion: jest.fn(async () => question),
+const milestones = (): ThreadMilestones => ({ entries: milestoneRows, next: pages[0].next_key, failed: false, refused: undefined, supported: true, read: jest.fn() });
+const context = (): ThreadStatusContext => ({ questionsReady: true, catalogReady: true, chatQuestions: [question], questions: [question], reviews, openQuestion: jest.fn(async () => question),
   openReview: jest.fn(async () => null), refuseReview: jest.fn(async () => {}) });
 function Conversation({ navigation, visible, adapter }: { navigation?: ThreadSourceNavigation; visible: boolean; adapter?: SourceNavigator }) {
   React.useLayoutEffect(() => { if (navigation && adapter) navigation.navigator.current = adapter; }, [navigation, adapter]);
@@ -333,4 +333,98 @@ test('a contradictory exact read cannot supply a different row to the shared nav
   await screen.findByText('Source unavailable');
   expect(adapter.jumpSource).not.toHaveBeenCalled();
   expect(screen.queryByText('Wrong row')).toBeNull();
+});
+
+describe('the parts of an open panel after the connection was renewed', () => {
+  const next = { ...scope, boundary: 'renewed' };
+  const objective = (text: string) => ({ ...status().current!, current: { ...current.current, objective: { ...current.current.objective, text } } });
+  const pending = (): ThreadStatusController => ({ ...status(), scope: next, current: undefined, all: undefined, decisions: undefined });
+  const fresh = (): ThreadStatusController => ({ ...status(), scope: next, current: objective('Fresh objective') });
+  const noRows = (): ThreadMilestones => ({ ...milestones(), entries: [], next: undefined });
+  const asked = (): ThreadStatusContext => ({ ...context(), questionsReady: false, catalogReady: false, questions: [], reviews: [] });
+  const seen = () => ({ objective: !!screen.queryByText(current.current.objective.text), fresh: !!screen.queryByText('Fresh objective'),
+    rows: !!screen.queryByText(/^Design accepted/), design: !!screen.queryByLabelText(/^View approved design:/), question: !!screen.queryByLabelText('Choose the phone') });
+  const ALL = { objective: true, fresh: false, rows: true, design: true, question: true };
+  const start = () => {
+    const view = render(pane());
+    expect(seen()).toEqual(ALL);
+    view.rerender(pane(pending(), { milestones: noRows(), context: asked() }));
+    expect(seen()).toEqual(ALL);
+    return view;
+  };
+
+  test('one answer that never comes holds back only its own part', () => {
+    const view = start();
+    // Only the status has answered.
+    view.rerender(pane(fresh(), { milestones: noRows(), context: asked() }));
+    expect(seen()).toEqual({ ...ALL, objective: false, fresh: true });
+    // Only the activity has: a page without the design.
+    view.unmount();
+    const activity = start();
+    const other = milestoneRows.filter((row: any) => row.milestone?.kind !== 'design_result');
+    activity.rerender(pane(pending(), { milestones: { ...milestones(), entries: other, next: null }, context: asked() }));
+    expect(seen()).toEqual({ ...ALL, rows: false, design: false });
+    // Only the questions have: there is none any more.
+    activity.unmount();
+    const questions = start();
+    questions.rerender(pane(pending(), { milestones: noRows(), context: { ...asked(), questionsReady: true } }));
+    expect(seen()).toEqual({ ...ALL, question: false });
+    // All but the catalog have.
+    questions.unmount();
+    const catalog = start();
+    catalog.rerender(pane(fresh(), { context: { ...context(), catalogReady: false, reviews: [] } }));
+    expect(seen()).toEqual({ ...ALL, objective: false, fresh: true });
+  });
+
+  test('refused rows go at once, also while the other reads are out', () => {
+    const view = start();
+    view.rerender(pane(pending(), { milestones: { ...noRows(), failed: true, refused: true }, context: asked() }));
+    expect(seen()).toEqual({ ...ALL, rows: false, design: false });
+    view.rerender(pane({ ...pending(), unavailable: true, refused: true, all: { events: [], next: null, error: true } },
+      { milestones: { ...noRows(), failed: true, refused: true }, context: asked() }));
+    expect(seen()).toEqual({ objective: false, fresh: false, rows: false, design: false, question: false });
+  });
+
+  test('activity that fails stays with its words and its own Retry, beside a fresh status', () => {
+    const view = start();
+    const failed = { ...noRows(), failed: true };
+    view.rerender(pane(fresh(), { milestones: failed, context: asked() }));
+    expect(seen()).toEqual({ ...ALL, objective: false, fresh: true });
+    expect(screen.getByText('Thread activity unavailable')).toBeTruthy();
+    fireEvent.press(screen.getByLabelText('Retry thread activity'));
+    expect(failed.read).toHaveBeenCalledWith();
+  });
+
+  test('pages opened with More are read again before the log changes', () => {
+    const page = require('./fixtures/thread-status/status-log-page.json');
+    const oldest = page.events.find((row: any) => row.kind === 'check').text;
+    const whole = { events: [...current.events, ...page.events], next: null };
+    const view = render(pane({ ...status(), all: whole }));
+    const count = screen.getAllByText(oldest).length;
+    const first = fresh();
+    view.rerender(pane(first));
+    expect(first.read).toHaveBeenCalledWith(false, current.next_before);
+    expect(screen.getAllByText(oldest)).toHaveLength(count);
+    expect(screen.getByText('Fresh objective')).toBeTruthy();
+    const done = { ...first, all: whole, read: jest.fn(async () => {}) };
+    view.rerender(pane(done));
+    expect(done.read).not.toHaveBeenCalledWith(false, expect.anything());
+    expect(screen.getAllByText(oldest)).toHaveLength(count);
+  });
+
+  test('a tap on what is still held asks the new connection, and nothing opens without it', async () => {
+    const view = start();
+    const live = { ...asked(), openQuestion: jest.fn(async () => null), openReview: jest.fn(async () => null) };
+    view.rerender(pane(pending(), { milestones: noRows(), context: live }));
+    fireEvent.press(screen.getByLabelText('Choose the phone'));
+    expect(live.openQuestion).toHaveBeenCalledWith(question);
+    expect(await screen.findByText('Question unavailable')).toBeTruthy();
+    fireEvent.press(screen.getByLabelText('Back to Status'));
+    fireEvent.press(screen.getByLabelText(/^View approved design:/));
+    expect(live.openReview).toHaveBeenCalled();
+    expect(await screen.findByText('Source unavailable')).toBeTruthy();
+    fireEvent.press(screen.getByLabelText('Back to Status'));
+    fireEvent.press(screen.getByLabelText('Objective source'));
+    expect(await screen.findByText('Source unavailable')).toBeTruthy();
+  });
 });
