@@ -3317,7 +3317,9 @@ describe('ordinary desk thread reading and sending', () => {
 
   describe('a link opens the thread itself and the Threads tab opens the list', () => {
     const browse = 'thread_ledger.thread.list';
-    const listed = () => ({ row: !!screen.queryByTestId('thread-list-row-' + thread_id), thread: !!screen.queryByTestId('thread-detail-back') });
+    // The list behind a link has the same way back, so the list is told by its own lane control.
+    const listed = () => ({ row: !!screen.queryByTestId('thread-list-row-' + thread_id),
+      thread: !!screen.queryByTestId('thread-detail-back') && !screen.queryByTestId('thread-list-lane') });
     const LIST = { row: true, thread: false }, THREAD = { row: false, thread: true };
     /** The assistant's chat with its row of open threads, and the tab bar's own action. */
     async function home(mode: 'saved' | 'registered' = 'saved') {
