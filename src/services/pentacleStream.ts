@@ -2378,7 +2378,8 @@ function armPendingRequestTimeout(requestId: string, pending: PendingRequest) {
     // The account read is advisory: a daemon that predates it never answers, and that must not
     // cost the operator their connection.
     if (sendStillPending || pending.requestPrefix === 'prompt-list' || pending.requestPrefix === 'prompt-list-notifications'
-      || pending.requestPrefix === 'account-status' || pending.requestPrefix === ORIGIN_REFRESH) return;
+      || pending.requestPrefix === 'account-status' || pending.requestPrefix === STATUS_LOG_READ
+      || pending.requestPrefix === ORIGIN_REFRESH) return;
     if (pending.socket.readyState === WebSocket.OPEN) {
       closeSocketAfterCommandTimeout(pending.generation, pending.socket);
     }
@@ -4560,6 +4561,15 @@ function handleMessageInner(raw: string) {
     return;
   }
 
+  if ((message.type === 'inspect_stream.ok' || message.type === 'inspect_stream.error') && typeof message.request_id === 'string') {
+    if (pendingRequests.get(message.request_id)?.requestPrefix === STATUS_LOG_READ) {
+      const pending = settlePendingRequest(message.request_id);
+      if (message.type === 'inspect_stream.ok') pending?.resolve(message);
+      else pending?.reject(new Error(String(message.error_code || 'inspect_stream_failed')));
+    }
+    return;
+  }
+
   // Only the typed show replies above may settle this RPC. Other reply handlers
   // retain their existing behavior, but cannot consume a colliding show id.
   if (typeof message.request_id === 'string'
@@ -5853,6 +5863,7 @@ function connect() {
         work_lane_updates_v1: true,
         consent_enrollment_offer_v1: true,
         consent_open_v1: true,
+        status_log_v1: true,
       },
       // Narrowed fleet scope: the app renders only default-visible sessions and
       // filters hidden/nested/subagent seats client-side, so include_subagents:false
@@ -7449,6 +7460,16 @@ export function requestWorkLaneShow(laneId: string, options: import('pentacle-ch
       });
       throw Object.assign(error, { errorCode });
     });
+}
+
+const STATUS_LOG_READ = 'inspect_stream';
+/** The whole update log of one chat, oldest first: its session row carries only the newest updates. */
+export async function requestStatusLog(streamId: string): Promise<{ ts: string; text: string }[]> {
+  const reply = await sendCommand<{ stream_id?: unknown; session?: { status_card?: { updates?: unknown } | null } | null }>(
+    { type: 'inspect_stream', stream_id: streamId, event_tail: 0 }, STATUS_LOG_READ);
+  const updates = reply.session?.status_card?.updates;
+  if (reply.stream_id !== streamId || !Array.isArray(updates)) throw new Error('Invalid update log response');
+  return updates;
 }
 
 type OptimisticReplyMetadata = {
