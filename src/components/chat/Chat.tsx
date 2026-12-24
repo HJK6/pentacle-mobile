@@ -2784,6 +2784,14 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     requestFocusedPentacleLivenessProbe(reason);
   }
 
+  // The end of a pause, or a tap on Retry before it.
+  const retryHistoryNow = useCallback(() => {
+    if (historyRetryTimerRef.current) clearTimeout(historyRetryTimerRef.current);
+    historyRetryTimerRef.current = null;
+    historyAttemptsRef.current.due = true;
+    setHistoryRetryToken((current) => current + 1);
+  }, []);
+
   // The bucket owns both coverage and in-flight identity. A completed fresh
   // prefetch is already authoritative for this mount; stale coverage gets one
   // revalidation, and a matching in-flight prefetch is left to settle rather
@@ -2799,11 +2807,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     const attempts = historyAttemptsRef.current;
     if (historyFetchInFlight || historyRetryTimerRef.current) return;
     if (!attempts.due) {
-      historyRetryTimerRef.current = setTimeout(() => {
-        historyRetryTimerRef.current = null;
-        attempts.due = true;
-        setHistoryRetryToken((current) => current + 1);
-      }, newestReadPause(attempts.count - 1));
+      historyRetryTimerRef.current = setTimeout(retryHistoryNow, newestReadPause(attempts.count - 1));
       return;
     }
     attempts.due = false;
@@ -3688,7 +3692,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
                     : 'No messages yet.'}
               </Text>
               {chatOpenLoadState.status === 'error' ? (
-                <Pressable onPress={() => setHistoryRetryToken((current) => current + 1)} accessibilityRole="button" accessibilityLabel="Retry loading chat">
+                <Pressable onPress={retryHistoryNow} accessibilityRole="button" accessibilityLabel="Retry loading chat">
                   <Text {...NON_SELECTABLE_TEXT} style={styles.loadingLabel}>Retry</Text>
                 </Pressable>
               ) : null}

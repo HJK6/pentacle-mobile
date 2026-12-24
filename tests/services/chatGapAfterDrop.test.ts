@@ -619,6 +619,15 @@ describe('messages of the phone', () => {
     expect(texts()).toEqual([...written(1, 40), 'First sent message', 'Second sent message', ...written(42, 400)]);
   });
 
+  test('two messages held as two bubbles stay two after an ordinary newest answer with their row', async () => {
+    const {both} = await pair();
+    const read = stream.requestStreamEvents(one, 300, {purpose: 'freshness-guard'});
+    answer(newest().at(-1)!, [...rows(1, 40), both]);
+    await read;
+    await settle();
+    expect(texts()).toEqual([...written(1, 40), 'First sent message', 'Second sent message']);
+  });
+
   test('an answer confirms two messages before their row comes live: that row changes neither', async () => {
     sessions = [session(one, {working: true}), session(two)];
     socket.message({type: 'session.inventory', sessions});

@@ -220,8 +220,10 @@ class Model {
       const gone = this.held[chat].filter(seq => !all.includes(seq));
       if (gone.length && this.forgotten !== chat) {
         const reached = answers.filter(item => (item.page?.length ?? 0) >= item.frame.limit && !item.fault);
-        const cut = reached.some(({page, number}) => page![0].daemon_seq > gone.at(-1)!
-          && (page![0].daemon_seq > this.held[chat].at(-1)! || number === undefined || page![0].daemon_seq > number));
+        // Compared with the newest row held now or, on a decided chat, when the read was sent. A read sent while the
+        // chat was empty has no such row.
+        const cut = reached.some(({page, number, undecided}) => page![0].daemon_seq > gone.at(-1)!
+          && (page![0].daemon_seq > this.held[chat].at(-1)! || (number === undefined ? !undecided : page![0].daemon_seq > number)));
         const waited = this.waitingSince[chat] !== undefined && Date.now() - this.waitingSince[chat]! >= 15_000;
         if (!cut && !waited) say(chat, 'rows left without a reason', gone);
         if (this.holds.some(item => item.chat === chat)) say(chat, 'rows left under a reader', gone);
