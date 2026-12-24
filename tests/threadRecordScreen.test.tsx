@@ -3560,7 +3560,8 @@ describe('ordinary desk thread reading and sending', () => {
       const expectWaitingPage = (title = planner) => {
         expect(listed()).toEqual(THREAD);
         expect(screen.getByText(title)).toBeTruthy();
-        expect(screen.getByLabelText('Opening thread')).toBeTruthy();
+        // One wrapped screen, which reserves the system area once.
+        expect(within(screen.getByTestId('tab-screen')).getByLabelText('Opening thread')).toBeTruthy();
         expect(screen.queryByTestId('thread-transcript-shell')).toBeNull();
         expect(screen.queryByTestId('composer-input')).toBeNull();
       };
@@ -3575,6 +3576,7 @@ describe('ordinary desk thread reading and sending', () => {
           expectWaitingPage();
           await answer('ordinary');
           await screen.findByTestId('thread-transcript-shell');
+          expect(within(screen.getByTestId('tab-screen')).getByTestId('thread-transcript-shell')).toBeTruthy();
           expect(drawn).not.toHaveBeenCalled();
         } finally { drawn.mockRestore(); }
       });
@@ -3601,6 +3603,7 @@ describe('ordinary desk thread reading and sending', () => {
         expect(router.replace.mock.calls).toEqual([[{ pathname: '/(tabs)/assistant', params: { homeMessageId: 'prompt-10' } }]]);
         expect(stack.ref.getCurrentRoute().name).toBe('assistant');
         expect(screen.queryByLabelText('Opening thread')).toBeNull();
+        expect(screen.getAllByTestId('tab-screen')).toHaveLength(1);
       });
 
       test.each(['ordinary', 'home'] as const)('Back goes to where the tap was, and a late answer (%s) moves nothing', async late => {
