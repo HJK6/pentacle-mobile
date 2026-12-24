@@ -425,9 +425,10 @@ held.
 
 Known limits: a correction to a row older than the newest window shows after the
 chat is opened again. A colour window the service limited at every try keeps its
-colours and is read again at the next trigger; after a plain drop it is proven
-again only when the chat is opened again. A correction does not reach rows in an open earlier-history
-sheet. A thread rename shows at the next list read. The lead is
+colours and is read again at the next trigger. After a plain drop the
+reconnect's newest window proves its rows again; only its older rows outside that
+proof are proven again when the chat is opened again. A correction does not
+reach rows in an open earlier-history sheet. A thread rename shows at the next list read. The lead is
 not in the list row, so a reply arrow can name a lead that has moved until it is
 tapped: the tap re-reads the record and refuses, and the label takes that record,
 so the next tap goes to the new lead. The Status log reads its history as it
