@@ -9,7 +9,6 @@ export const cosmic: ThemeDefinition = {
   palette: {
     ink: '#080b0a',
     panel: '#0d1411',
-    statusSheet: '#0c1611',
     panelAlt: '#101712',
     codePanel: '#04100a',
     text: '#e6fff2',

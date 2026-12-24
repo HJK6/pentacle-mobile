@@ -260,6 +260,8 @@ test('a connection change during the walk stops it', async () => {
 // Target State 5: no whole-history download by itself. The front desk is opened on a link 5,000 events back in a
 // 20,000-event history, over a slow link (each answer three seconds late) that the server breaks every 60 seconds,
 // five times. Outside the user's own Load earlier, nothing reads more than the bounded pages.
+// Its own time budget: five connections of sixty one-second rounds with the whole screen drawn each round take
+// about four seconds alone and more on a slow runner. Every loop here has a fixed count, so it cannot wait forever.
 test('a slow link that breaks every minute: one newest page per reconnect, three older pages once, never the whole history', async () => {
   const newest = 20_000;
   mockParams = { streamId: encodeURIComponent(ASSISTANT_STREAM_ID), homeMessageId: 'row-' + (newest - 5000) };
@@ -322,7 +324,7 @@ test('a slow link that breaks every minute: one newest page per reconnect, three
     expect(c.colour).toBe(0);
     expect(c.tailBytes).toEqual([page]);
   }
-});
+}, 20_000);
 
 // These run after the slow-link case: the stream module keeps its state across this file's cases, and that case
 // is timed as it ran at the port (3.4 to 3.9 s alone; about 5 s under load after these two).

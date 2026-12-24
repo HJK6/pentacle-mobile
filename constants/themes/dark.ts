@@ -9,7 +9,6 @@ export const dark: ThemeDefinition = {
   palette: {
     ink: '#121416',
     panel: '#1a1d20',
-    statusSheet: '#1a1d20',
     panelAlt: '#212529',
     codePanel: '#0d0f11',
     text: '#eceff1',
