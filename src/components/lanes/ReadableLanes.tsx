@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, Text, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import {
-  derivedDefaultGoal, readableAge, readableDay, readableHomeCounts, readableItemKind, readableItemOrder, readableItemStage, readableLaneClass,
+  derivedDefaultGoal, laneSliceCount, laneSliceGroups, laneSliceStateLine, readableAge, readableDay, readableHomeCounts, readableItemKind, readableItemOrder, readableItemStage, readableLaneClass,
   projectDotAt, readableLastActivity, readableMapLanes, readableLaneEntries, readableLaneSections, readableLaneWord, readableQueuedLine,
   readableRoad, readableSeatCount, readableSentence, readableTrouble, readableWaiting, readableWaitDetails, readableHours,
-  type GoalClass, type ItemKind, type LaneClass, type RoadStop, type WorkLane, type WorkLaneFeedRow, type WorkLaneMember, type WorkLaneRecent, type WorkLanesInventory,
+  type GoalClass, type ItemKind, type LaneClass, type LaneSlice, type LaneSlices, type RoadStop, type WorkLane, type WorkLaneFeedRow, type WorkLaneMember, type WorkLaneRecent, type WorkLanesInventory,
 } from 'pentacle-chat-core';
 import { Fonts } from '@/constants/Colors';
 import HeaderVoiceMic from '../voice/HeaderVoiceMic';
@@ -276,7 +276,7 @@ function Home({ lanes, classes, inventory, assistantName, connected, active, fee
 }
 
 /* ---------- lane: its goals by state ---------- */
-type LaneData = { lane: WorkLane; road: LiveRoadStop[]; members: WorkLaneMember[]; complete: boolean; finished: WorkLaneMember[] };
+type LaneData = { lane: WorkLane; road: LiveRoadStop[]; members: WorkLaneMember[]; complete: boolean; finished: WorkLaneMember[]; slices: LaneSlices | null };
 function GoalRow({ stop, onOpen, laneId }: { stop: LiveRoadStop; onOpen: Open; laneId: string }) {
   const { goal, goalClass } = stop, key = goalKey(goal.goal_id), ring = useRef<View>(null), age = readableAge(goal.progress_at);
   const line = fullGoal(stop).latest_update?.text ?? fullGoal(stop).summary_line;
@@ -302,6 +302,40 @@ function FoldedGoals({ id, label: name, stops, word, onOpen, laneId }: { id: str
       <ItemMark kind={stop.goalClass === 'done' ? 'done' : 'later'} /><Text numberOfLines={1} style={{ ...body, fontSize: 15, color: p.dim, flex: 1 }}>{stop.goal.title}</Text>
       <Text style={{ ...mono, letterSpacing: 0.6, textTransform: 'uppercase' }}>{word(stop)}</Text></Pressable>)}</View> : null}</>;
 }
+const parkedGoal = (stop: LiveRoadStop) => stop.goalClass !== 'done' && !!stop.goal.parked_at;
+const finishedWord = (stop: LiveRoadStop) => { const day = readableDay(stop.goal.progress_at); return day ? `done ${day}` : 'done'; };
+/** The heading's top padding; the open slice's accent line starts level with the name. */
+const SLICE_PAD = 8;
+/**
+ * One slice: a heading with its name, count and state line, closed until tapped. Opened, its open goals as today's rows in
+ * state order and its own Parked and Finished folds, beside a thin accent line that ends with its last drawn row.
+ */
+function SliceGoals({ slice, stops, expanded, onToggle, onOpen, laneId }: { slice: LaneSlice; stops: LiveRoadStop[]; expanded: boolean; onToggle(): void; onOpen: Open; laneId: string }) {
+  const id = slice.slice_id, count = laneSliceCount(stops.length);
+  const line = laneSliceStateLine(stops.map(stop => parkedGoal(stop) ? 'parked' : stop.goalClass));
+  const open = GOAL_GROUPS.flatMap(([cls]) => stops.filter(stop => stop.goalClass === cls && !stop.goal.parked_at));
+  const parked = stops.filter(parkedGoal), finished = stops.filter(stop => stop.goalClass === 'done');
+  return <View testID={`slice-${id}`} style={expanded ? { marginBottom: 14 } : undefined}>
+    {expanded ? <View testID={`slice-accent-${id}`} style={{ position: 'absolute', left: -9, top: SLICE_PAD, bottom: 0, width: 1.5, backgroundColor: `${p.green}66` }} /> : null}
+    <Pressable testID={`slice-head-${id}`} accessibilityRole="button" accessibilityState={{ expanded }} accessibilityLabel={[slice.name, count, line].filter(Boolean).join(', ')}
+      onPress={onToggle} style={{ minHeight: 44, paddingTop: SLICE_PAD, paddingBottom: SLICE_PAD, justifyContent: 'center' }}>
+      <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
+        <Text testID={`slice-name-${id}`} numberOfLines={2} style={{ ...titleStyle, fontSize: 16.5, lineHeight: 20, flex: 1 }}>{slice.name}</Text>
+        <Text testID={`slice-count-${id}`} style={{ ...mono, fontSize: 10.5, lineHeight: 20, letterSpacing: 0.8, textTransform: 'uppercase' }}>{count}</Text>
+        <View style={{ height: 20, justifyContent: 'center', ...(expanded ? { transform: [{ rotate: '90deg' }] } : {}) }}><Icon kind="chevron" size={13} color={p.muted} /></View>
+      </View>
+      {line ? <Text testID={`slice-state-${id}`} style={{ ...mono, fontSize: 10.5, letterSpacing: 0.8, textTransform: 'uppercase', marginTop: 3 }}>{line}</Text> : null}
+    </Pressable>
+    {expanded ? <View testID={`slice-rows-${id}`}>
+      {open.map(stop => <GoalRow key={goalKey(stop.goal.goal_id)} stop={stop} laneId={laneId} onOpen={onOpen} />)}
+      {/* Only a slice with parked or finished goals has the folds' space: otherwise it ends with its last row. */}
+      {parked.length || finished.length ? <View style={{ marginTop: 10 }}>
+        <FoldedGoals id={`fold-parked-goals-${id}`} label="Parked" stops={parked} word={stop => `parked ${stop.goal.parked_at}`} onOpen={onOpen} laneId={laneId} />
+        <FoldedGoals id={`fold-finished-goals-${id}`} label="Finished" stops={finished} word={finishedWord} onOpen={onOpen} laneId={laneId} />
+      </View> : null}
+    </View> : null}
+  </View>;
+}
 function LaneScreen({ model, data, show, connected, feed, shown, dismissed, onDismiss, onReopen, onOpen, onBack, onClose, onHero, heroHidden, projectTitle }: {
   projectTitle?: string; model: LaneCardViewModel; data: LaneData | null; show: ReturnType<typeof useWorkLaneShow>; connected: boolean; feed: LaneFeed | null; shown: Shown;
   dismissed: boolean; onDismiss(): void; onReopen(): void; onOpen: Open; onBack(): void; onClose?(): void; onHero(b: Box): void; heroHidden: boolean;
@@ -313,7 +347,13 @@ function LaneScreen({ model, data, show, connected, feed, shown, dismissed, onDi
     ? [laneWord.toLowerCase(), readableAge(lane.state_at)].filter(Boolean).join(' · ') : ago(lane.progress_at);
   const sub = [laneWord, readableLaneWord(lane), age].filter(Boolean).join(' · ');
   const segments = laneSegments(lane) ?? laneSegments(listed);
-  const road = data?.road ?? [], open = road.filter(stop => stop.goalClass !== 'done' && !stop.goal.parked_at);
+  const road = data?.road ?? [];
+  // Goals under the slices the reply names, in its order; the rest keep today's sections and the lane's own folds.
+  const { groups, loose } = laneSliceGroups(road, data?.slices ?? null, stop => stop.goal.goal_id);
+  const open = loose.filter(stop => stop.goalClass !== 'done' && !stop.goal.parked_at);
+  // Open slices by id: kept over a goal visit and a refresh, forgotten with this screen.
+  const [openSlices, setOpenSlices] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleSlice = (id: string) => setOpenSlices(ids => { const next = new Set(ids); if (!next.delete(id)) next.add(id); return next; });
   const store = laneQuestionCardStore(listed.lane_id);
   // A dismissal lasts until the Lanes area closes; on every other visit the lane's open question shows again.
   useEffect(() => { if (!dismissed && questions > 0) store.show(); }, [dismissed, questions > 0]);
@@ -340,12 +380,14 @@ function LaneScreen({ model, data, show, connected, feed, shown, dismissed, onDi
                   laneQuestionIds={members.flatMap(m => m.open_questions?.first_question_id ? [m.open_questions.first_question_id] : [])} />}
             </View>
             {feed ? <UpdatesTile id={`updates-tile-${listed.lane_id}`} count={listed.updates_new ?? 0} row={listed.latest_update} onPress={e => onOpen({ kind: 'updates', laneId: listed.lane_id }, e)} /> : null}
+            {groups.length ? <View testID="lane-slices" style={{ marginTop: 14 }}>{groups.map(({ slice, goals }) => <SliceGoals key={slice.slice_id} slice={slice} stops={goals}
+              expanded={openSlices.has(slice.slice_id)} onToggle={() => toggleSlice(slice.slice_id)} laneId={listed.lane_id} onOpen={onOpen} />)}</View> : null}
             {GOAL_GROUPS.map(([cls, name]) => { const group = open.filter(stop => stop.goalClass === cls);
               return group.length ? <View key={cls} testID={`lane-group-${cls}`}><Section name={name} count={group.length} tone={cls === 'working' ? p.green : cls === 'blocked' ? p.yellow : p.muted} />
                 {group.map(stop => <GoalRow key={goalKey(stop.goal.goal_id)} stop={stop} laneId={listed.lane_id} onOpen={onOpen} />)}</View> : null; })}
             <View style={{ marginTop: 18 }}>
-              <FoldedGoals id="fold-parked-goals" label="Parked" stops={road.filter(stop => stop.goalClass !== 'done' && !!stop.goal.parked_at)} word={stop => `parked ${stop.goal.parked_at}`} onOpen={onOpen} laneId={listed.lane_id} />
-              <FoldedGoals id="fold-finished-goals" label="Finished" stops={road.filter(stop => stop.goalClass === 'done')} word={stop => { const day = readableDay(stop.goal.progress_at); return day ? `done ${day}` : 'done'; }} onOpen={onOpen} laneId={listed.lane_id} />
+              <FoldedGoals id="fold-parked-goals" label="Parked" stops={loose.filter(parkedGoal)} word={stop => `parked ${stop.goal.parked_at}`} onOpen={onOpen} laneId={listed.lane_id} />
+              <FoldedGoals id="fold-finished-goals" label="Finished" stops={loose.filter(stop => stop.goalClass === 'done')} word={finishedWord} onOpen={onOpen} laneId={listed.lane_id} />
               {data.finished.length ? <FinishedEarlier members={data.finished} onOpen={(m, e) => onOpen({ kind: 'item', laneId: listed.lane_id, goalId: null, memberId: m.spec_id }, e)} /> : null}
             </View>
           </View>}
@@ -475,7 +517,7 @@ export default function ReadableLanes({ lanes, inventory, assistantName, connect
     const lane = laneData.projection ?? selected.lane, members = lane.no_spec_reason || selected.lane.no_spec_reason ? [] : observed;
     const defaultGoal = derivedDefaultGoal(lane, members, show.complete), road = liveRoad(readableRoad(lane, { defaultGoal }));
     const finished = defaultGoal && defaultGoal.total > 0 && !road.some(s => s.isDefault) ? members.filter(m => !m.goal_id && m.status === 'completed') : [];
-    return { lane, road, members: members.filter(m => m.status !== 'deprecated' && m.terminal !== 'deprecated'), complete: show.complete, finished };
+    return { lane, road, members: members.filter(m => m.status !== 'deprecated' && m.terminal !== 'deprecated'), complete: show.complete, finished, slices: laneData.slices ?? null };
   }, [selected, laneData, observed, show.complete, liveRoad]);
   const classes = useMemo(() => new Map(lanes.map(m => [m.lane.lane_id, readableLaneClass(m.lane, laneWorking(m.lane))])), [lanes]);
   // Lanes whose question card was skipped or closed during this visit to the Lanes area.

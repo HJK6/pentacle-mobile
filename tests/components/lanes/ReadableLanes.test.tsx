@@ -14,14 +14,17 @@ import { act, fireEvent, render, within } from '@testing-library/react-native';
 import { applyWorkLanesInventory, initialPentacleStreamState, parseWorkLaneShow } from 'pentacle-chat-core';
 import LanesOverlay from '../../../src/components/lanes/LanesOverlay';
 import { selectLaneCardViewModels } from '../../../src/services/workLanes';
-import { readableLanesFixture } from '../../../src/harness/readableLanesFixture';
+import { readableLanesFixture, SLICED_LANE_ID } from '../../../src/harness/readableLanesFixture';
+import { readScreenshotWorkLaneShow, seedScreenshotWorkLaneShows } from '../../../src/harness/workLaneShows';
 import { p } from '../../../src/components/lanes/LaneAtoms';
 
 beforeEach(() => jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true));
 afterEach(() => jest.restoreAllMocks());
-function setup(variant: 'full' | 'sparse' | 'old' | 'dot' = 'full', fixture = readableLanesFixture(variant)) {
+/** `wire` reads the shows as the service sends them, through the real parser (the sliced fixtures always do). */
+function setup(variant: 'full' | 'sparse' | 'old' | 'dot' | 'slices' | 'slices_large' = 'full', fixture = readableLanesFixture(variant), wire = variant.startsWith('slices')) {
   const state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
-  const readShow = jest.fn(async (id: string) => fixture.shows[id]);
+  if (wire) seedScreenshotWorkLaneShows(fixture.shows);
+  const readShow = jest.fn(async (id: string, options?: import('pentacle-chat-core').WorkLaneShowOptions) => wire ? readScreenshotWorkLaneShow(id, options) : fixture.shows[id]);
   const view = render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={readShow} />);
   return { ...view, readShow };
 }
@@ -645,4 +648,285 @@ test.each(['09:00:00Z', '19:00:00Z'])('legacy review preserves its clock and lon
   fireEvent.press(view.getByTestId('spec-row-spec_sample__flow_2'));
   expect(view.getByTestId('spec-fact-review')).toHaveTextContent(new RegExp(clock));
   expect(view.getByText(action)).toBeTruthy();
+});
+
+/* ---------- slices: one closed heading per slice with goals ---------- */
+const WATER = 'sl-sample-water', SEED = 'sl-sample-seed', SHED = 'sl-sample-shed';
+const g = (n: number) => `g_slice_${String(n).padStart(3, '0')}`;
+async function openSliced(view: ReturnType<typeof render>) {
+  openLaneRow(view, SLICED_LANE_ID);
+  await act(async () => {});
+}
+const press = (view: ReturnType<typeof render>, id: string) => fireEvent.press(view.getByTestId(id));
+const testIds = (node: ReturnType<ReturnType<typeof render>['getByTestId']>, pattern: RegExp) => within(node).queryAllByTestId(pattern).map(n => n.props.testID as string);
+/** Every goal the screen draws: goal rows and fold rows, in the order drawn. */
+const drawnGoals = (view: ReturnType<typeof render>) => view.queryAllByTestId(/^(goal-head-|fold-(parked|finished)-goals(-sl-[a-z-]+)?-row-)/)
+  .map(n => String(n.props.testID).replace(/^.*(goal-head-|-row-)/, ''));
+
+test('a lane with slices shows one closed heading per slice with goals, in the order sent, above the goals in no slice', async () => {
+  const view = setup('slices');
+  await openSliced(view);
+  expect(view.queryAllByTestId(/^slice-head-/).map(n => n.props.testID)).toEqual([`slice-head-${WATER}`, `slice-head-${SEED}`, `slice-head-${SHED}`]);
+  expect(view.queryByTestId('slice-head-sl-sample-empty')).toBeNull();
+  for (const id of [WATER, SEED, SHED]) {
+    expect(view.getByTestId(`slice-head-${id}`).props.accessibilityState).toEqual({ expanded: false });
+    expect(view.queryByTestId(`slice-rows-${id}`)).toBeNull();
+    expect(view.queryByTestId(`slice-accent-${id}`)).toBeNull();
+  }
+  for (const n of [1, 2, 3, 4, 5, 6, 10, 11, 13]) expect(view.queryByTestId(`goal-head-${g(n)}`)).toBeNull();
+  // Goals in no slice keep today's sections and the lane's own folds, below the headings.
+  const lane = view.getByTestId('readable-lane');
+  const order = testIds(lane, /^(slice-head-|lane-group-)/);
+  expect(order).toEqual([`slice-head-${WATER}`, `slice-head-${SEED}`, `slice-head-${SHED}`, 'lane-group-moving', 'lane-group-queued']);
+  expect(testIds(view.getByTestId('lane-group-queued'), /^goal-head-/)).toEqual([`goal-head-${g(15)}`]);
+  press(view, 'fold-parked-goals'); press(view, 'fold-finished-goals');
+  expect(testIds(view.getByTestId('fold-parked-goals-rows'), /-row-/)).toEqual([`fold-parked-goals-row-${g(18)}`]);
+  expect(testIds(view.getByTestId('fold-finished-goals-rows'), /-row-/)).toEqual([`fold-finished-goals-row-${g(17)}`]);
+});
+
+test('a heading shows its name, count of every goal and the four-state line, and is spoken so', async () => {
+  const view = setup('slices');
+  await openSliced(view);
+  expect(view.getByTestId(`slice-name-${WATER}`)).toHaveTextContent('Watering rounds');
+  expect(view.getByTestId(`slice-count-${WATER}`)).toHaveTextContent('9 goals');
+  expect(view.getByTestId(`slice-state-${WATER}`)).toHaveTextContent('1 working · 2 in progress · 1 blocked · 1 waiting');
+  expect(view.getByTestId(`slice-count-${SEED}`)).toHaveTextContent('3 goals');
+  expect(view.getByTestId(`slice-state-${SEED}`)).toHaveTextContent('1 in progress');
+  expect(view.getByTestId(`slice-count-${SHED}`)).toHaveTextContent('2 goals');
+  expect(view.queryByTestId(`slice-state-${SHED}`)).toBeNull();
+  const head = view.getByTestId(`slice-head-${WATER}`);
+  expect(head.props.accessibilityRole).toBe('button');
+  expect(head.props.accessibilityLabel).toBe('Watering rounds, 9 goals, 1 working · 2 in progress · 1 blocked · 1 waiting');
+  expect(view.getByTestId(`slice-head-${SHED}`).props.accessibilityLabel).toBe('Tool shed, 2 goals');
+  // The name and the count are the bold title face and the muted mono capitals; the name takes at most two lines.
+  const name = StyleSheet.flatten(view.getByTestId(`slice-name-${WATER}`).props.style), count = StyleSheet.flatten(view.getByTestId(`slice-count-${WATER}`).props.style);
+  expect(view.getByTestId(`slice-name-${WATER}`).props.numberOfLines).toBe(2);
+  expect(name.fontFamily).toMatch(/bold/i);
+  expect(count).toMatchObject({ color: p.muted, textTransform: 'uppercase' });
+  expect(StyleSheet.flatten(view.getByTestId(`slice-state-${WATER}`).props.style)).toMatchObject({ color: p.muted, textTransform: 'uppercase' });
+  press(view, `slice-head-${WATER}`);
+  expect(view.getByTestId(`slice-head-${WATER}`).props.accessibilityState).toEqual({ expanded: true });
+});
+
+test('a tap opens and closes a slice; an open slice shows its rows in state and road order, then its folds, beside one accent line', async () => {
+  const view = setup('slices');
+  await openSliced(view);
+  press(view, `slice-head-${WATER}`);
+  const rows = view.getByTestId(`slice-rows-${WATER}`);
+  // Working, in progress, blocked, up next, waiting; the road's order inside a state; no state headings.
+  expect(testIds(rows, /^goal-head-/)).toEqual([3, 2, 5, 4, 1, 6].map(n => `goal-head-${g(n)}`));
+  expect(within(rows).queryAllByTestId(/^readable-section-/)).toHaveLength(0);
+  expect(testIds(rows, /^fold-/).filter(id => !/-rows$|-row-/.test(id))).toEqual([`fold-parked-goals-${WATER}`, `fold-finished-goals-${WATER}`]);
+  expect(view.getByTestId(`fold-parked-goals-${WATER}`)).toHaveTextContent('Parked1');
+  expect(view.getByTestId(`fold-finished-goals-${WATER}`)).toHaveTextContent('Finished2');
+  press(view, `fold-finished-goals-${WATER}`);
+  expect(testIds(view.getByTestId(`fold-finished-goals-${WATER}-rows`), /-row-/)).toEqual([8, 9].map(n => `fold-finished-goals-${WATER}-row-${g(n)}`));
+  // The accent line runs beside the heading and every drawn row of the slice and ends before the next heading.
+  const slice = view.getByTestId(`slice-${WATER}`), accent = view.getByTestId(`slice-accent-${WATER}`);
+  expect(within(slice).getByTestId(`slice-accent-${WATER}`)).toBe(accent);
+  expect(within(slice).getByTestId(`slice-head-${WATER}`)).toBeTruthy();
+  expect(within(slice).getByTestId(`fold-finished-goals-${WATER}-row-${g(9)}`)).toBeTruthy();
+  expect(within(slice).queryByTestId(`slice-head-${SEED}`)).toBeNull();
+  // It starts level with the heading's name and runs to the bottom of the slice's last drawn row.
+  expect(StyleSheet.flatten(accent.props.style)).toMatchObject({ position: 'absolute', top: StyleSheet.flatten(view.getByTestId(`slice-head-${WATER}`).props.style).paddingTop, bottom: 0 });
+  // A slice has no Parked or Finished fold when it has no such goals.
+  press(view, `slice-head-${SEED}`);
+  expect(view.queryByTestId(`fold-parked-goals-${SEED}`)).toBeNull();
+  expect(view.getByTestId(`fold-finished-goals-${SEED}`)).toBeTruthy();
+  press(view, `slice-head-${WATER}`);
+  expect(view.queryByTestId(`slice-rows-${WATER}`)).toBeNull();
+  expect(view.queryByTestId(`slice-accent-${WATER}`)).toBeNull();
+  expect(view.queryByTestId(`goal-head-${g(3)}`)).toBeNull();
+  expect(view.getByTestId(`slice-rows-${SEED}`)).toBeTruthy();
+});
+
+test('two slices open at once keep independent inner folds; a closed and reopened slice has its folds closed', async () => {
+  const view = setup('slices');
+  await openSliced(view);
+  press(view, `slice-head-${WATER}`); press(view, `slice-head-${SEED}`);
+  press(view, `fold-finished-goals-${WATER}`);
+  expect(view.getByTestId(`fold-finished-goals-${WATER}`).props.accessibilityState).toEqual({ expanded: true });
+  expect(view.getByTestId(`fold-finished-goals-${SEED}`).props.accessibilityState).toEqual({ expanded: false });
+  expect(view.queryByTestId(`fold-finished-goals-${SEED}-rows`)).toBeNull();
+  press(view, `fold-parked-goals-${WATER}`);
+  press(view, `slice-head-${WATER}`);
+  press(view, `slice-head-${WATER}`);
+  expect(view.getByTestId(`fold-finished-goals-${WATER}`).props.accessibilityState).toEqual({ expanded: false });
+  expect(view.getByTestId(`fold-parked-goals-${WATER}`).props.accessibilityState).toEqual({ expanded: false });
+  expect(view.queryByTestId(`fold-finished-goals-${WATER}-rows`)).toBeNull();
+});
+
+test('every goal is drawn exactly once; a link to a slice the reply does not have leaves its goal in no slice', async () => {
+  const view = setup('slices');
+  await openSliced(view);
+  expect(testIds(view.getByTestId('lane-group-moving'), /^goal-head-/)).toEqual([`goal-head-${g(16)}`]);
+  for (const id of [WATER, SEED, SHED]) press(view, `slice-head-${id}`);
+  for (const fold of view.queryAllByTestId(/^fold-(parked|finished)-goals(-sl-[a-z-]+)?$/)) fireEvent.press(fold);
+  const drawn = drawnGoals(view);
+  expect([...drawn].sort()).toEqual(Array.from({ length: 18 }, (_, i) => g(i + 1)));
+});
+
+test('rows inside a slice open the goal page, and back finds the slice still open; leaving the lane forgets it', async () => {
+  const view = setup('slices');
+  await openSliced(view);
+  press(view, `slice-head-${WATER}`);
+  press(view, `goal-head-${g(3)}`);
+  await act(async () => {});
+  expect(view.getByTestId('readable-goal')).toBeTruthy();
+  fireEvent.press(view.getAllByLabelText('Back').at(-1)!);
+  await act(async () => {});
+  expect(view.getByTestId(`slice-head-${WATER}`).props.accessibilityState).toEqual({ expanded: true });
+  press(view, `fold-finished-goals-${WATER}`);
+  press(view, `fold-finished-goals-${WATER}-row-${g(8)}`);
+  await act(async () => {});
+  expect(view.getByTestId('readable-goal')).toBeTruthy();
+  fireEvent.press(view.getAllByLabelText('Back').at(-1)!);
+  await act(async () => {});
+  fireEvent.press(view.getAllByLabelText('Back').at(-1)!);
+  await act(async () => {});
+  await openSliced(view);
+  for (const id of [WATER, SEED, SHED]) expect(view.getByTestId(`slice-head-${id}`).props.accessibilityState).toEqual({ expanded: false });
+});
+
+test('open slices stay open over a refresh of the lane\'s data, which replaces the slices', async () => {
+  const fixture = readableLanesFixture('slices');
+  const state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
+  seedScreenshotWorkLaneShows(fixture.shows);
+  const readShow = jest.fn(async (id: string, options?: import('pentacle-chat-core').WorkLaneShowOptions) => readScreenshotWorkLaneShow(id, options));
+  const props = { inventory: state.workLanes, assistantName: 'Assistant', connected: true, updates: [], top: 0, bottom: 0, onChat: jest.fn(), onClose: jest.fn(), readShow };
+  const view = render(<LanesOverlay {...props} lanes={selectLaneCardViewModels(state)} />);
+  await openSliced(view);
+  // The first slice is opened; after the order is reversed it is last and still open, and the new first is closed.
+  press(view, `slice-head-${WATER}`);
+  const lane = fixture.inventory.lanes.find(l => l.lane_id === SLICED_LANE_ID)!;
+  const show = fixture.shows[SLICED_LANE_ID];
+  seedScreenshotWorkLaneShows({ ...fixture.shows, [SLICED_LANE_ID]: { ...show, slices: { slices: [...show.slices!.slices].reverse(), links: show.slices!.links } } });
+  const refreshed = applyWorkLanesInventory(initialPentacleStreamState, { ...fixture.inventory, lanes: fixture.inventory.lanes.map(l => l === lane ? { ...l, detail_revision: 'd'.repeat(64) } : l) });
+  view.rerender(<LanesOverlay {...props} lanes={selectLaneCardViewModels(refreshed)} inventory={refreshed.workLanes} />);
+  await act(async () => {});
+  expect(readShow.mock.calls.filter(c => c[0] === SLICED_LANE_ID && c[1]?.with_slices)).toHaveLength(2);
+  expect(view.queryAllByTestId(/^slice-head-/).map(n => n.props.testID)).toEqual([`slice-head-${SHED}`, `slice-head-${SEED}`, `slice-head-${WATER}`]);
+  expect(view.getByTestId(`slice-head-${WATER}`).props.accessibilityState).toEqual({ expanded: true });
+  expect(view.getByTestId(`slice-rows-${WATER}`)).toBeTruthy();
+  expect(view.getByTestId(`slice-head-${SHED}`).props.accessibilityState).toEqual({ expanded: false });
+  expect(view.getByTestId(`slice-head-${SEED}`).props.accessibilityState).toEqual({ expanded: false });
+});
+
+test('"Finished earlier" stays at lane level, last, with Show more and its items opening, beside a sliced finished goal', async () => {
+  const view = setup('slices');
+  await openSliced(view);
+  const lane = view.getByTestId('readable-lane');
+  expect(testIds(lane, /^(slice-head-|fold-finished-goals$|finished-earlier-open$)/)).toEqual([`slice-head-${WATER}`, `slice-head-${SEED}`, `slice-head-${SHED}`, 'fold-finished-goals', 'finished-earlier-open']);
+  expect(view.getByTestId('finished-earlier-open')).toHaveTextContent('Finished earlier7');
+  press(view, `slice-head-${WATER}`);
+  press(view, `fold-finished-goals-${WATER}`);
+  expect(view.getByTestId(`fold-finished-goals-${WATER}-row-${g(8)}`)).toBeTruthy();
+  expect(testIds(lane, /^(fold-finished-goals-sl-sample-water-row-|finished-earlier-open$)/).at(-1)).toBe('finished-earlier-open');
+  press(view, 'finished-earlier-open');
+  expect(view.queryAllByTestId(/^spec-row-spec_slice_loose_/)).toHaveLength(6);
+  press(view, 'finished-earlier-more');
+  expect(view.queryAllByTestId(/^spec-row-spec_slice_loose_/)).toHaveLength(7);
+  press(view, 'spec-row-spec_slice_loose_7');
+  await act(async () => {});
+  expect(view.getByTestId('readable-spec')).toBeTruthy();
+  expect(view.getByText('Earlier chore 7')).toBeTruthy();
+});
+
+/** A drawn tree as text, without the per-mount ids of the hatch patterns. */
+const sameDraw = (node: unknown) => JSON.stringify(node).replace(/hatch[:a-z0-9]+/g, 'hatch');
+test('a lane without slices, a reply without slices and a refused slices read look exactly as today', async () => {
+  jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-10T12:00:00Z'));
+  const laneJson = async (variant: 'full' | 'slices', laneId: string, edit?: (fixture: ReturnType<typeof readableLanesFixture>) => void) => {
+    const fixture = readableLanesFixture(variant);
+    edit?.(fixture);
+    const view = setup(variant, fixture, true);
+    openLaneRow(view, laneId);
+    await act(async () => {});
+    const json = sameDraw(snapshotPart(view, 'readable-lane'));
+    view.unmount();
+    return json;
+  };
+  expect(await laneJson('slices', 'sample-lane-4')).toBe(await laneJson('full', 'sample-lane-4'));
+  // The sliced lane drawn from a reply without the fields is today's screen: state sections, no heading.
+  const plain = await laneJson('slices', SLICED_LANE_ID, f => { delete f.shows[SLICED_LANE_ID].slices; });
+  expect(plain).not.toContain('slice-head-');
+  expect(plain).toContain('lane-group-working');
+  const fixture = readableLanesFixture('slices');
+  seedScreenshotWorkLaneShows(fixture.shows);
+  const state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
+  const readShow = jest.fn(async (id: string, options?: import('pentacle-chat-core').WorkLaneShowOptions) => {
+    if (id === SLICED_LANE_ID && options?.with_slices) throw Object.assign(new Error('slices require a full lane detail read'), { errorCode: 'work_lane_slice_read_invalid' });
+    return readScreenshotWorkLaneShow(id, options);
+  });
+  const view = render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={readShow} />);
+  await openSliced(view);
+  expect(readShow.mock.calls.filter(c => c[0] === SLICED_LANE_ID).map(c => c[1])).toEqual([{ members_limit: 32, with_slices: true }, { members_limit: 32 }]);
+  expect(view.queryByTestId('lanes-detail-retry')).toBeNull();
+  expect(sameDraw(snapshotPart(view, 'readable-lane'))).toBe(plain);
+});
+
+test('an opened slice with Finished expanded keeps its look', async () => {
+  // Noon on the phone's own calendar, so the finished rows' days hold in any zone.
+  jest.spyOn(Date, 'now').mockReturnValue(new Date(2026, 10, 10, 12).getTime());
+  const view = setup('slices');
+  await openSliced(view);
+  press(view, `slice-head-${WATER}`);
+  press(view, `fold-finished-goals-${WATER}`);
+  // The hatch patterns' ids come from useId and follow the run's order: the snapshot holds them without it.
+  expect(JSON.parse(sameDraw(snapshotPart(view, `slice-${WATER}`)))).toMatchSnapshot('opened slice with Finished expanded');
+});
+
+test('an opened slice without parked or finished goals ends with its last row', async () => {
+  const view = setup('slices');
+  await openSliced(view);
+  press(view, `slice-head-${SHED}`);
+  const rows = snapshotPart(view, `slice-rows-${SHED}`) as ReactTestRendererJSON;
+  // Strict: an empty trailing wrapper (no test id) must not pass as a missing item.
+  expect((rows.children as ReactTestRendererJSON[]).map(child => child.props.testID ?? null)).toStrictEqual([`goal-head-${g(13)}`, `goal-head-${g(14)}`]);
+  press(view, `slice-head-${WATER}`);
+  const water = snapshotPart(view, `slice-rows-${WATER}`) as ReactTestRendererJSON;
+  expect(within(view.getByTestId(`slice-rows-${WATER}`)).getByTestId(`fold-finished-goals-${WATER}`)).toBeTruthy();
+  expect((water.children as ReactTestRendererJSON[]).at(-1)!.props.testID).toBeUndefined();
+});
+
+test('the large lane: 13, 22 and 59 goals in three slices and one in none over 27 pages keep their counts through every page and a restart', async () => {
+  const fixture = readableLanesFixture('slices_large');
+  // As the service sends it: the inventory previews eight goals, the detail carries all 95, with totals that match its items.
+  const listed = fixture.inventory.lanes.find(l => l.lane_id === SLICED_LANE_ID)!, detail = fixture.shows[SLICED_LANE_ID];
+  expect(listed.goals).toHaveLength(8);
+  expect(listed.goals_total).toBe(95);
+  expect(detail.projection!.goals).toHaveLength(95);
+  expect(detail.members).toHaveLength(840);
+  for (const goal of detail.projection!.goals!) {
+    const items = detail.members.filter(m => m.goal_id === goal.goal_id);
+    expect([goal.done, goal.total]).toEqual([items.filter(m => m.status === 'completed').length, items.length]);
+  }
+  seedScreenshotWorkLaneShows(fixture.shows);
+  const state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
+  const gates: Array<() => void> = [];
+  const readShow = jest.fn((id: string, options?: import('pentacle-chat-core').WorkLaneShowOptions) => new Promise<import('pentacle-chat-core').WorkLaneShow>((resolve, reject) => {
+    gates.push(() => readScreenshotWorkLaneShow(id, options).then(resolve, reject));
+  }));
+  const view = render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={readShow} />);
+  openLaneRow(view, SLICED_LANE_ID);
+  const heads = () => view.queryAllByTestId(/^slice-count-/).map(n => [n.props.testID, String(n.props.children)]);
+  const expected = [['slice-count-sl-sample-north', '13 goals'], ['slice-count-sl-sample-barn', '22 goals'], ['slice-count-sl-sample-orchard', '59 goals']];
+  const step = async () => { await act(async () => { gates.shift()!(); }); await act(async () => {}); };
+  const pages = async (count: number) => { for (let i = 0; i < count; i += 1) { await step(); expect(heads()).toEqual(expected); } };
+  await pages(9);
+  // The lane's detail changes under the read: the hook restarts once from a first page, which asks for the slices again.
+  const show = fixture.shows[SLICED_LANE_ID], changed = 'e'.repeat(64);
+  seedScreenshotWorkLaneShows({ ...fixture.shows, [SLICED_LANE_ID]: { ...show, detail_revision: changed, projection: { ...show.projection!, detail_revision: changed } } });
+  await step();
+  await pages(27);
+  expect(gates).toHaveLength(0);
+  expect(view.queryByTestId('lanes-members-paging')).toBeNull();
+  const firstPages = readShow.mock.calls.filter(c => c[1]?.with_slices);
+  expect(firstPages.map(c => c[1])).toEqual([{ members_limit: 32, with_slices: true }, { members_limit: 32, with_slices: true }]);
+  expect(readShow).toHaveBeenCalledTimes(9 + 1 + 27);
+  for (const id of ['sl-sample-north', 'sl-sample-barn', 'sl-sample-orchard']) press(view, `slice-head-${id}`);
+  for (const fold of view.queryAllByTestId(/^fold-(parked|finished)-goals(-sl-[a-z-]+)?$/)) fireEvent.press(fold);
+  const drawn = drawnGoals(view);
+  expect(drawn).toHaveLength(95);
+  expect(new Set(drawn).size).toBe(95);
 });

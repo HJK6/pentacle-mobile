@@ -404,3 +404,39 @@ test('requestWorkLaneShow carries exact member cursor/filter and preserves paged
   await expect(promise).resolves.toMatchObject({ members_total: 65, members_next: 'spec_sample_064', detail_revision: revision });
   unsubscribe();
 });
+
+test('requestWorkLaneShow sends with_slices only on a first unfiltered page, with no null cursor key', async () => {
+  const { stream } = loadStream();
+  const { unsubscribe, socket } = connect(stream);
+  socket.message({ type: 'snapshot', sessions: [], events: [] });
+  const laneId = showReply().lane.lane_id;
+  const sent = (options: Record<string, unknown>) => {
+    void stream.requestWorkLaneShow(laneId, options as import('pentacle-chat-core').WorkLaneShowOptions).catch(() => undefined);
+    const { request_id: _id, ...frame } = frames(socket, 'work_lanes.show').at(-1)!;
+    return frame;
+  };
+  expect(sent({ members_limit: 32, with_slices: true })).toEqual({ type: 'work_lanes.show', lane_id: laneId, members_limit: 32, with_slices: true });
+  expect(sent({ members_limit: 32, with_slices: true, members_after: null, goal_id: null })).toEqual({ type: 'work_lanes.show', lane_id: laneId, members_limit: 32, with_slices: true });
+  expect(sent({ members_limit: 32, with_slices: true, members_after: 'spec_sample_032' })).toEqual({ type: 'work_lanes.show', lane_id: laneId, members_limit: 32, members_after: 'spec_sample_032' });
+  expect(sent({ members_limit: 32, with_slices: true, goal_id: 'g_sample' })).toEqual({ type: 'work_lanes.show', lane_id: laneId, members_limit: 32, goal_id: 'g_sample' });
+  expect(sent({ members_limit: 32 })).toEqual({ type: 'work_lanes.show', lane_id: laneId, members_limit: 32 });
+  unsubscribe();
+});
+
+test('requestWorkLaneShow attaches the parsed slices of a raw reply, and nothing when the reply has none', async () => {
+  const { stream } = loadStream();
+  const { unsubscribe, socket } = connect(stream);
+  socket.message({ type: 'snapshot', sessions: [], events: [] });
+  const reply = showReply(), laneId = reply.lane.lane_id;
+  const sliced = stream.requestWorkLaneShow(laneId, { members_limit: 32, with_slices: true });
+  socket.message({ ...reply, request_id: frames(socket, 'work_lanes.show').at(-1)!.request_id,
+    slices: [{ lane_id: laneId, slice_id: 'sl-sample-b', name: 'Barn repairs' }, { lane_id: 'another-lane', slice_id: 'sl-sample-x', name: 'Elsewhere' }, { lane_id: laneId, slice_id: 'sl-sample-a', name: ' Apple rows ' }],
+    slice_links: { g_sample_one: 'sl-sample-a', g_sample_two: 'sl-sample-b' } });
+  const result = await sliced;
+  expect(result.slices?.slices).toEqual([{ slice_id: 'sl-sample-b', name: 'Barn repairs' }, { slice_id: 'sl-sample-a', name: 'Apple rows' }]);
+  expect([...result.slices!.links]).toEqual([['g_sample_one', 'sl-sample-a'], ['g_sample_two', 'sl-sample-b']]);
+  const plain = stream.requestWorkLaneShow(laneId, { members_limit: 32, with_slices: true });
+  socket.message({ ...reply, request_id: frames(socket, 'work_lanes.show').at(-1)!.request_id });
+  expect(await plain).not.toHaveProperty('slices');
+  unsubscribe();
+});
