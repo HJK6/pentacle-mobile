@@ -118,10 +118,10 @@ function operatorV2Welcome(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function sessionSummary(streamId = 'merlin:codex:one', overrides: Record<string, unknown> = {}) {
+function sessionSummary(streamId = 'hostc:codex:one', overrides: Record<string, unknown> = {}) {
   return {
     stream_id: streamId,
-    host: 'merlin',
+    host: 'hostc',
     provider: 'codex',
     session_name: streamId.split(':').pop() || 'one',
     last_event_at: '2026-05-08T00:00:00Z',
@@ -138,10 +138,10 @@ function sessionSummary(streamId = 'merlin:codex:one', overrides: Record<string,
 function pentacleEvent(overrides: Record<string, unknown> = {}) {
   return {
     daemon_seq: 1,
-    stream_id: 'merlin:codex:one',
-    host: 'merlin',
+    stream_id: 'hostc:codex:one',
+    host: 'hostc',
     provider: 'codex',
-    session_id: 'merlin:codex:one',
+    session_id: 'hostc:codex:one',
     session_name: 'one',
     timestamp: '2026-05-08T00:00:01Z',
     kind: 'ASSIST',
@@ -157,10 +157,10 @@ test('batch_submitted optimistic row settles after the reconcile window without 
   socket.open();
   socket.message(operatorV2Welcome());
   expect(stream.getPentacleStreamState().connected).toBe(true);
-  socket.message({ type: 'snapshot', events: [], sessions: [sessionSummary('merlin:codex:one', { working: false })] });
+  socket.message({ type: 'snapshot', events: [], sessions: [sessionSummary('hostc:codex:one', { working: false })] });
 
-  const optimisticId = stream.appendOptimisticUserMessage('merlin:codex:one', 'batch me');
-  const sendPromise = stream.sendPentacleMessage({ host: 'merlin', sessionName: 'one', text: 'batch me' });
+  const optimisticId = stream.appendOptimisticUserMessage('hostc:codex:one', 'batch me');
+  const sendPromise = stream.sendPentacleMessage({ host: 'hostc', sessionName: 'one', text: 'batch me' });
   await flushMicrotasks();
   const sendPayload = sentFrames(socket, 'send').at(-1);
   socket.message({
@@ -188,10 +188,10 @@ test('landed result stays confirmed when its USER echo is absent', async () => {
   const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
   socket.open();
   socket.message(operatorV2Welcome());
-  socket.message({ type: 'snapshot', events: [], sessions: [sessionSummary('merlin:codex:one', { working: false })] });
+  socket.message({ type: 'snapshot', events: [], sessions: [sessionSummary('hostc:codex:one', { working: false })] });
 
-  const optimisticId = stream.appendOptimisticUserMessage('merlin:codex:one', 'batch me');
-  const sendPromise = stream.sendPentacleMessage({ host: 'merlin', sessionName: 'one', text: 'batch me' });
+  const optimisticId = stream.appendOptimisticUserMessage('hostc:codex:one', 'batch me');
+  const sendPromise = stream.sendPentacleMessage({ host: 'hostc', sessionName: 'one', text: 'batch me' });
   await flushMicrotasks();
   const sendPayload = sentFrames(socket, 'send').at(-1);
   socket.message({
@@ -214,10 +214,10 @@ test('batch_submitted whose USER echo lands is reconciled, never false-failed by
   const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
   socket.open();
   socket.message(operatorV2Welcome());
-  socket.message({ type: 'snapshot', events: [], sessions: [sessionSummary('merlin:codex:one', { working: false })] });
+  socket.message({ type: 'snapshot', events: [], sessions: [sessionSummary('hostc:codex:one', { working: false })] });
 
-  const optimisticId = stream.appendOptimisticUserMessage('merlin:codex:one', 'batch me');
-  const sendPromise = stream.sendPentacleMessage({ host: 'merlin', sessionName: 'one', text: 'batch me' });
+  const optimisticId = stream.appendOptimisticUserMessage('hostc:codex:one', 'batch me');
+  const sendPromise = stream.sendPentacleMessage({ host: 'hostc', sessionName: 'one', text: 'batch me' });
   await flushMicrotasks();
   const sendPayload = sentFrames(socket, 'send').at(-1);
   socket.message({
@@ -249,11 +249,11 @@ test('retryOptimisticSend re-uploads a retained staged asset before re-sending',
   socket.open();
   socket.message({
     type: 'snapshot',
-    sessions: [sessionSummary('merlin:codex:one', { working: false })],
+    sessions: [sessionSummary('hostc:codex:one', { working: false })],
     events: [],
   });
 
-  const optimisticId = stream.appendOptimisticUserMessage('merlin:codex:one', 'photo after a drop', [{
+  const optimisticId = stream.appendOptimisticUserMessage('hostc:codex:one', 'photo after a drop', [{
     key: 'local:0:file:///tmp/photo.jpg',
     mime: 'image/jpeg',
     bytes: 4,
@@ -287,7 +287,7 @@ test('retryOptimisticSend re-uploads a retained staged asset before re-sending',
     text: 'photo after a drop',
     attachments: [expect.objectContaining({ key: blobSha })],
   });
-  expect(send?.request_id).not.toBe(prior?.request_id);
+  expect(send?.request_id).toBe(prior?.request_id);
   expect(stream.getPentacleStreamState().optimisticSends?.[optimisticId]?.attachments).toEqual([
     expect.objectContaining({ key: blobSha }),
   ]);
@@ -303,11 +303,11 @@ test('retryOptimisticSend fails the row visibly when the re-upload rejects, and 
   socket.open();
   socket.message({
     type: 'snapshot',
-    sessions: [sessionSummary('merlin:codex:one', { working: false })],
+    sessions: [sessionSummary('hostc:codex:one', { working: false })],
     events: [],
   });
 
-  const optimisticId = stream.appendOptimisticUserMessage('merlin:codex:one', 'photo gone', [{
+  const optimisticId = stream.appendOptimisticUserMessage('hostc:codex:one', 'photo gone', [{
     key: 'local:0:file:///tmp/gone.jpg',
     mime: 'image/jpeg',
   }]);
@@ -330,24 +330,24 @@ test('retainUploadForRetry ignores unknown rows and drops its entry once the row
   const stream = loadStream();
   const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
   socket.open();
-  const unregisterFocus = stream.registerFocusedPentacleStream('merlin:codex:one');
-  socket.message({ type: 'session.inventory', sessions: [sessionSummary('merlin:codex:one', { working: true })] });
+  const unregisterFocus = stream.registerFocusedPentacleStream('hostc:codex:one');
+  socket.message({ type: 'session.inventory', sessions: [sessionSummary('hostc:codex:one', { working: true })] });
   const reupload = jest.fn(async () => [{ key: 'f'.repeat(64), mime: 'image/jpeg' }]);
   stream.retainUploadForRetry('optimistic_never_inserted', reupload);
 
-  const optimisticId = stream.appendOptimisticUserMessage('merlin:codex:one', 'lands then retries', [{
+  const optimisticId = stream.appendOptimisticUserMessage('hostc:codex:one', 'lands then retries', [{
     key: 'local:0:file:///tmp/p.jpg',
     mime: 'image/jpeg',
   }]);
   stream.retainUploadForRetry(optimisticId, reupload);
   // The unit lands through a fetch reconcile: the row leaves optimisticSends,
   // and with it the retained re-upload (nothing survives the row).
-  const fetchPromise = stream.requestStreamEvents('merlin:codex:one', 5);
+  const fetchPromise = stream.requestStreamEvents('hostc:codex:one', 5);
   const fetchPayload = JSON.parse(socket.sent.at(-1) || '{}');
   socket.message({
     type: 'request_stream_events.ok',
     request_id: fetchPayload.request_id,
-    stream_id: 'merlin:codex:one',
+    stream_id: 'hostc:codex:one',
     events: [pentacleEvent({ daemon_seq: 10, kind: 'USER', text: 'lands then retries', optimistic_id: optimisticId })],
   });
   await expect(fetchPromise).resolves.toHaveLength(1);
@@ -365,10 +365,10 @@ test('retryOptimisticSend with the socket closed after a good re-upload fails th
   socket.open();
   socket.message({
     type: 'snapshot',
-    sessions: [sessionSummary('merlin:codex:one', { working: false })],
+    sessions: [sessionSummary('hostc:codex:one', { working: false })],
     events: [],
   });
-  const optimisticId = stream.appendOptimisticUserMessage('merlin:codex:one', 'retry into a closed socket', [{
+  const optimisticId = stream.appendOptimisticUserMessage('hostc:codex:one', 'retry into a closed socket', [{
     key: 'local:0:file:///tmp/c.jpg',
     mime: 'image/jpeg',
   }]);
@@ -395,8 +395,8 @@ test('one photo Retry during backoff waits for the existing connection and sends
   const stream = loadStream();
   const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
   socket.open();
-  socket.message({ type: 'snapshot', sessions: [sessionSummary('merlin:codex:one', { working: false })], events: [] });
-  const optimisticId = stream.appendOptimisticUserMessage('merlin:codex:one', 'retained photo', [{ key: 'local:photo', mime: 'image/png' }]);
+  socket.message({ type: 'snapshot', sessions: [sessionSummary('hostc:codex:one', { working: false })], events: [] });
+  const optimisticId = stream.appendOptimisticUserMessage('hostc:codex:one', 'retained photo', [{ key: 'local:photo', mime: 'image/png' }]);
   stream.retainUploadForRetry(optimisticId, async () => {
     const result = await stream.uploadBlobBase64('YWJj', 3);
     return [{ key: result.blob_sha, mime: 'image/png', bytes: 3 }];
@@ -423,7 +423,7 @@ test('one photo Retry during backoff waits for the existing connection and sends
   await flushMicrotasks();
   expect(MockWebSocket.instances).toHaveLength(beforeRetry + 1);
   expect(sentFrames(recovered, 'upload_blob_init')).toHaveLength(0);
-  recovered.message({ type: 'snapshot', sessions: [sessionSummary('merlin:codex:one', { working: false })], events: [] });
+  recovered.message({ type: 'snapshot', sessions: [sessionSummary('hostc:codex:one', { working: false })], events: [] });
   await flushMicrotasks();
   const init = sentFrames(recovered, 'upload_blob_init')[0];
   recovered.message({ type: 'upload_blob.init.ok', request_id: init.request_id });
@@ -444,8 +444,8 @@ test('photo Retry joins an in-flight v2 connection and waits for its existing re
   const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
   socket.open();
   socket.message(operatorV2Welcome());
-  socket.message({ type: 'snapshot', sessions: [sessionSummary('merlin:codex:one', { working: false })], events: [] });
-  const optimisticId = stream.appendOptimisticUserMessage('merlin:codex:one', 'retained photo');
+  socket.message({ type: 'snapshot', sessions: [sessionSummary('hostc:codex:one', { working: false })], events: [] });
+  const optimisticId = stream.appendOptimisticUserMessage('hostc:codex:one', 'retained photo');
   const reupload = jest.fn(async () => [{ key: 'a'.repeat(64), mime: 'image/png' }]);
   stream.retainUploadForRetry(optimisticId, reupload);
   stream.markOptimisticFailed(optimisticId, 'upload interrupted');
@@ -460,7 +460,7 @@ test('photo Retry joins an in-flight v2 connection and waits for its existing re
   recovering.message(operatorV2Welcome());
   await flushMicrotasks();
   expect(reupload).not.toHaveBeenCalled();
-  recovering.message({ type: 'snapshot', sessions: [sessionSummary('merlin:codex:one', { working: false })], events: [] });
+  recovering.message({ type: 'snapshot', sessions: [sessionSummary('hostc:codex:one', { working: false })], events: [] });
   await flushMicrotasks();
   expect(reupload).toHaveBeenCalledTimes(1);
   expect(MockWebSocket.instances).toHaveLength(2);
@@ -475,8 +475,8 @@ test('offline photo Retry expires truthfully and a late connection cannot dispat
   const stream = loadStream();
   const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
   socket.open();
-  socket.message({ type: 'snapshot', sessions: [sessionSummary('merlin:codex:one', { working: false })], events: [] });
-  const optimisticId = stream.appendOptimisticUserMessage('merlin:codex:one', 'offline photo', [{ key: 'local:photo', mime: 'image/png' }]);
+  socket.message({ type: 'snapshot', sessions: [sessionSummary('hostc:codex:one', { working: false })], events: [] });
+  const optimisticId = stream.appendOptimisticUserMessage('hostc:codex:one', 'offline photo', [{ key: 'local:photo', mime: 'image/png' }]);
   const reupload = jest.fn(async () => [{ key: 'a'.repeat(64), mime: 'image/png' }]);
   stream.retainUploadForRetry(optimisticId, reupload);
   stream.markOptimisticFailed(optimisticId, 'upload interrupted');
@@ -494,7 +494,7 @@ test('offline photo Retry expires truthfully and a late connection cannot dispat
   expect(stream.getPentacleStreamState().optimisticSends?.[optimisticId]).toMatchObject({ status: 'failed', failure_reason: 'Pentacle stream is not connected' });
   expect(stream.hasRetainedUploadForRetry(optimisticId)).toBe(true);
   MockWebSocket.instances.at(-1)!.open();
-  MockWebSocket.instances.at(-1)!.message({ type: 'snapshot', sessions: [sessionSummary('merlin:codex:one', { working: false })], events: [] });
+  MockWebSocket.instances.at(-1)!.message({ type: 'snapshot', sessions: [sessionSummary('hostc:codex:one', { working: false })], events: [] });
   await flushMicrotasks();
   expect(reupload).not.toHaveBeenCalled();
   expect(MockWebSocket.instances.flatMap(s => sentFrames(s, 'send'))).toHaveLength(0);
@@ -505,8 +505,8 @@ test('a late authoritative echo during Retry connection recovery cancels the upl
   const stream = loadStream();
   const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
   socket.open();
-  socket.message({ type: 'snapshot', sessions: [sessionSummary('merlin:codex:one', { working: false })], events: [] });
-  const optimisticId = stream.appendOptimisticUserMessage('merlin:codex:one', 'already delivered', [{ key: 'local:photo', mime: 'image/png' }]);
+  socket.message({ type: 'snapshot', sessions: [sessionSummary('hostc:codex:one', { working: false })], events: [] });
+  const optimisticId = stream.appendOptimisticUserMessage('hostc:codex:one', 'already delivered', [{ key: 'local:photo', mime: 'image/png' }]);
   const reupload = jest.fn(async () => [{ key: 'a'.repeat(64), mime: 'image/png' }]);
   stream.retainUploadForRetry(optimisticId, reupload);
   stream.markOptimisticFailed(optimisticId, 'unconfirmed');
@@ -515,7 +515,7 @@ test('a late authoritative echo during Retry connection recovery cancels the upl
   stream.__handlePentacleStreamMessageForTests({ type: 'chat.event', event: pentacleEvent({ daemon_seq: 99, kind: 'USER', text: 'already delivered', optimistic_id: optimisticId }) });
   await expect(retry).resolves.toBe(false);
   MockWebSocket.instances.at(-1)!.open();
-  MockWebSocket.instances.at(-1)!.message({ type: 'snapshot', sessions: [sessionSummary('merlin:codex:one', { working: false })], events: [] });
+  MockWebSocket.instances.at(-1)!.message({ type: 'snapshot', sessions: [sessionSummary('hostc:codex:one', { working: false })], events: [] });
   await flushMicrotasks();
   expect(reupload).not.toHaveBeenCalled();
   expect(MockWebSocket.instances.flatMap(s => sentFrames(s, 'send'))).toHaveLength(0);

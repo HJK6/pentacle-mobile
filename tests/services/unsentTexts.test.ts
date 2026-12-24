@@ -443,6 +443,21 @@ test('a service restart keeps the unwritten text waiting and does not write the 
 });
 
 describe('the disk is full', () => {
+  test('at a Retry of a text the service may have: the next Retry keeps its request ID', async () => {
+    const j = await connect(sessions);
+    write(j); await flush();
+    const {request_id} = texts()[0];
+    minutes(31);
+    const again = await restart(j);
+    const {optimistic_id} = rows(again.stream)[0];
+    const free = fullDisk();
+    await again.stream.retryOptimisticSend(optimistic_id).catch(() => undefined);
+    expect(rows(again.stream)).toMatchObject([{status:'failed', failure_reason:full}]);
+    free();
+    void again.stream.retryOptimisticSend(optimistic_id); await flush();
+    expect(texts().map(frame => frame.request_id)).toEqual([request_id]);
+    again.cleanup();
+  });
   const full = 'Could not save the message. Free storage and retry.';
   test('during a running turn: it says so, Retry sends it once', async () => {
     const j = await connect(sessions);
