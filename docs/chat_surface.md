@@ -672,8 +672,11 @@ verified and that exact lead and generation is in the session list. A state is
 named only when the thread is not open. A single Status chip in
 its header covers the conversation with the Status sheet, on the chat's own
 background and starfield. Words in the sheet are Rajdhani at 22 for the
-objective, 17 for content and 13 for labels. The event rows keep their own
-styles. The log's two filters are drawn 18 points high and take a 44 point touch;
+objective, 17 for content and 13 for labels; only clock times are mono. An event
+row has its kind and time on one line and its title below at full width, and the
+objective's event carries the target mark in the lane colour. A saved fact's line
+in the conversation is the same row, with a decision's point number in place of
+the time and its own tap. The log's two filters are drawn 18 points high and take a 44 point touch;
 a criterion row takes the 36 points it is drawn in. The registered Chat and ledger
 transcript stay mounted with draft, media and native reading position intact;
 covered conversation controls pass voice ownership to the global voice bar.
