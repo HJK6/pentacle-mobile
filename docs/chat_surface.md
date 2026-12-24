@@ -373,8 +373,9 @@ list, or the thread is outside the list. A thread whose row left the list keeps
 its label only if its record is read again. A new linked row on the same
 connection reads only its own record, against the list already held. It reads
 no list and does not move the 120 second clock, which counts from the last list
-read. A new linked row normally comes with a changed notice, which reads the
-list anyway.
+the labels kept. A new linked row normally comes with a changed notice, which
+reads the list anyway; if that list was still out when the row came, its answer
+is dropped and the list is read again at once.
 
 Looking for a linked message reads at most three older pages on the connection
 it started on. If the message is still not loaded the chat stays where it is and

@@ -80,9 +80,10 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
   // keeps them, and whatever retires the colours (another identity or account, an auth error, a denial, an
   // explicit reconnect) moves that identity and so retires them too.
   // taps: per thread, how many records a reply tap has placed; a read begun before the latest one never commits.
-  // listAt: when the held list was last asked for; the 120 second clock counts from it, not from a new linked row.
+  // listAt: when the held list was asked for; the 120 second clock counts from it, not from a new linked row.
+  // listOwed: a list read is out or its answer was dropped (the effect ended first); the next effect reads one.
   const held = useRef<{ key: string; records: Map<string, HeldRecord>; taps: Map<string, number>;
-    list?: readonly ThreadOverview[]; listAt?: number; scope?: object }>(undefined);
+    list?: readonly ThreadOverview[]; listAt?: number; listOwed?: boolean; scope?: object }>(undefined);
   useEffect(() => {
     if (!ready || !members) return;
     let live = true, busy = false, again = false;
@@ -113,11 +114,14 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
         const proof = heldFor();
         let list = proof.list;
         if (withList || !list) {
-          proof.listAt = Date.now();
+          const askedAt = Date.now();
+          proof.listOwed = true;
           const result = decodeThreadList(await stream.readThreadLedger(threadBrowseRequest(), 'thread-' + uuid.v4()));
           if (!live) return;
           if (!result) throw new Error('Invalid thread inventory');
           list = proof.list = result.threads;
+          proof.listAt = askedAt;
+          proof.listOwed = false;
         }
         const rowsById = new Map(list.map(row => [row.thread_id, rowSignature(row)]));
         const due = linked.filter(id => {
@@ -183,8 +187,8 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
     };
     freshRecords.add(onFresh);
     // A new linked row on the same connection reads only its own records against the list already read, and
-    // leaves the list clock where it was.
-    const withList = held.current?.scope !== scope;
+    // leaves the list clock where it was; a list still owed (its answer dropped) is read again.
+    const withList = held.current?.scope !== scope || !!held.current?.listOwed;
     void load(withList);
     const since = withList ? undefined : held.current?.listAt;
     let timer: ReturnType<typeof setTimeout>;

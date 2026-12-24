@@ -436,3 +436,30 @@ test('a list read rejected by a closing connection keeps the labels until the re
   await flush();
   expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Renamed ${b}:gold`]);
 });
+
+// A list read whose answer a membership change dropped stays owed: the next effect reads the list again.
+test('a list read out across a membership change is read again, and the labels show that list', async () => {
+  let linked = [a, b];
+  mockLists.push([a, b]);
+  const view = renderHook(() => useThreadLabels('home:assistant', true, linkedTo(linked)));
+  await flush();
+  const read = require('../../../src/services/pentacleStream').readThreadLedger as jest.Mock;
+  const renamed = [a, {id:b, title:'Renamed ' + b}, c];
+  let answer!: () => void;
+  read.mockImplementationOnce(() => {
+    mockReads.push('list');
+    return new Promise(resolve => { answer = () => resolve({threads:renamed}); });
+  });
+  mockTitles.set(b, 'Renamed ' + b);
+  await notice();
+  await flush();
+  mockReads.length = 0;
+  mockLists.push(renamed);
+  linked = [a, b, c];
+  view.rerender({});
+  await flush();
+  await act(async () => answer());
+  await flush();
+  expect(listReads()).toBe(1);
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Renamed ${b}:gold`, `Made-up ${c}:gold`]);
+});
