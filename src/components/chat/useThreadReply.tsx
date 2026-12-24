@@ -260,16 +260,23 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
   // A recording leaves the box when it starts. The label waits for its Send, and a discarded one keeps it.
   const recording = (id: string) => {
     const from = address;
-    const check = () => {
-      if (voiceDelivery.snapshot().takes.find(take => take.recordingId === id)?.sendRequestedAt == null) return;
+    let sent = false;
+    const finish = () => {
       stop();
       recordings.current.delete(id);
-      dismiss();
-      if (!from) return;
-      if (!from.home) follow({kind:'voice', id, account:from.account});
-      close(from.tap);
+      if (from) close(from.tap);
     };
-    const stop = voiceDelivery.subscribe(check);
+    const check = () => {
+      if (sent || voiceDelivery.snapshot().takes.find(take => take.recordingId === id)?.sendRequestedAt == null) return;
+      sent = true;
+      dismiss();
+      if (from && !from.home) follow({kind:'voice', id, account:from.account});
+      // Under a locked label a home reply fails first. The label goes once Retry brings it through.
+      const current = selected.current;
+      if (!from?.home || current?.tap !== from.tap || !current.locked) finish();
+    };
+    const stops = [voiceDelivery.subscribe(check), voiceDelivery.subscribeLanded(({recordingId}) => { if (recordingId === id) finish(); })];
+    const stop = () => stops.forEach(end => end());
     recordings.current.set(id, stop);
     check();
   };

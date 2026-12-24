@@ -179,7 +179,7 @@ export const voiceRecorder = new VoiceRecorder(new NativeCaptureEngine(state => 
     const captured: RecordingDraft = { ...draft, originGeneration: origin.session_generation, originLabel: draft?.originLabel || origin.title || 'Chat',
       textPrefix: draft?.textPrefix ?? '', images: draft?.images.slice() ?? [], operationKind: draft?.operationKind ?? 'voice_chat' };
     const take = await voiceTakeStore.create({ scope: { serverIdentity: context.serverIdentity, credentialId: context.credentialId },
-      origin: { streamId, generation: origin.session_generation, label: captured.originLabel, opening: draft?.opening, registration: draft?.registration }, draft: captured, operationKind: captured.operationKind, questionBinding: captured.questionBinding, threadDestination: captured.threadDestination });
+      origin: { streamId, generation: origin.session_generation, label: captured.originLabel, opening: draft?.opening, registration: draft?.registration }, draft: captured, operationKind: captured.operationKind, questionBinding: captured.questionBinding, threadDestination: captured.threadDestination, replyToMessageId: captured.replyToMessageId });
     return { recordingId: take.recordingId, draft: { ...captured, images: voiceTakeStore.images(take) } };
   },
   checkpoint: async (snapshot, nativeUri, questionBinding) => {

@@ -37,6 +37,8 @@ export interface RecordingDraft extends VoiceContextDestination {
   originGeneration: string | null;
   originLabel: string;
   threadDestination?: ThreadVoiceDestination;
+  /** The assistant line this recording replies to. */
+  replyToMessageId?: string;
   textPrefix: string;
   images: ProcessedAsset[];
   operationKind?: 'voice_chat' | 'voice_answer';

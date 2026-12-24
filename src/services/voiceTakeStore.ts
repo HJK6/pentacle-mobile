@@ -94,6 +94,8 @@ export type VoiceTakeManifest = {
   storage: VoiceStorageState;
   origin: { streamId: string; generation: string; label: string } & VoiceContextDestination;
   threadDestination?: ThreadVoiceDestination;
+  /** An ordinary assistant message that replies to this line. Absent in older recordings. */
+  replyToMessageId?: string;
   draft: {
     textPrefix: string;
     images: Array<Omit<ProcessedAsset, 'uri'> & { path: string }>;
@@ -296,6 +298,9 @@ function validManifest(
     if (t.threadDestination !== undefined && (opening || registration || !validThreadVoiceDestination(t.threadDestination))) return false;
     if (registration !== undefined && (!registration || registration.streamId !== t.origin.streamId
       || registration.generation !== t.origin.generation || typeof registration.threadId !== 'string' || !/^thr-[0-9a-f]{32}$/.test(registration.threadId))) return false;
+    if (t.replyToMessageId !== undefined && (typeof t.replyToMessageId !== 'string' || !t.replyToMessageId
+      || t.version !== VOICE_TAKE_VERSION || t.operation.operation_kind !== 'voice_chat')) return false;
+    if (t.dispatchIntent && t.dispatchIntent.payload.reply_to_message_id !== t.replyToMessageId) return false;
     if (t.dispatchIntent && JSON.stringify(t.dispatchIntent.registration) !== JSON.stringify(registration)) return false;
     if (opening !== undefined && (!opening || typeof opening !== 'object' || Array.isArray(opening)
       || Object.keys(opening).some(key => key !== 'linkedFrom') || registration
@@ -653,6 +658,7 @@ export class VoiceTakeStore {
     scope: VoiceScope;
     origin: VoiceTakeManifest['origin'];
     threadDestination?: ThreadVoiceDestination;
+    replyToMessageId?: string;
     draft?: { textPrefix: string; images: ProcessedAsset[] };
     operationKind?: VoiceOperation['operation_kind'];
     questionBinding?: VoiceQuestionSessionSnapshot;
@@ -712,6 +718,7 @@ export class VoiceTakeStore {
           storage: 'recording',
           origin,
           ...(input.threadDestination !== undefined ? { threadDestination: clone(input.threadDestination) } : {}),
+          ...(input.replyToMessageId !== undefined ? { replyToMessageId: input.replyToMessageId } : {}),
           draft: { textPrefix: input.draft?.textPrefix ?? '', images: [] },
           operation: {
             version: 1,

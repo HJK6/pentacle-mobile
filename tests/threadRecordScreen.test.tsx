@@ -3629,6 +3629,17 @@ describe('ordinary desk thread reading and sending', () => {
     fireEvent.press(sendButton());
     await tick(150);
   }
+  async function startRecording() {
+    const { setVoiceLifecycle, voiceDelivery, resetVoicePresentationForTests } = voiceServices();
+    await act(async () => {
+      resetVoicePresentationForTests();
+      setVoiceLifecycle({ foreground: true, unlocked: true });
+      await voiceDelivery.initialize();
+    });
+    await waitFor(() => expect(screen.getByTestId('composer-mic-button').props.accessibilityState.disabled).toBe(false));
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    await screen.findByLabelText('Stop and send');
+  }
   const replies = (mode: Mode) => mode === 'saved' ? frames(append).map(frame => frame.input)
     : frames('send').filter(frame => frame.session_name === 'fixture-handler').map(frame => frame.text);
   const homeSends = () => frames('send').filter(frame => frame.session_name !== 'fixture-handler');
@@ -3870,15 +3881,7 @@ describe('ordinary desk thread reading and sending', () => {
       async function record(mode: Mode, ordinary = 'Unrelated') {
         mockRealVoice = true;
         await mountReply(mode, ordinary);
-        const { setVoiceLifecycle, voiceDelivery, resetVoicePresentationForTests } = voiceServices();
-        await act(async () => {
-          resetVoicePresentationForTests();
-          setVoiceLifecycle({ foreground: true, unlocked: true });
-          await voiceDelivery.initialize();
-        });
-        await waitFor(() => expect(screen.getByTestId('composer-mic-button').props.accessibilityState.disabled).toBe(false));
-        fireEvent.press(screen.getByTestId('composer-mic-button'));
-        await screen.findByLabelText('Stop and send');
+        await startRecording();
         expect(replyLabel()).toBeTruthy();
       }
       const spoken = (mode: Mode) => replies(mode).filter(text => text === 'Voice note');
@@ -4220,6 +4223,105 @@ describe('ordinary desk thread reading and sending', () => {
       expect(replyLabel()).toBeNull();
       act(() => { free = releaseDraft(ASSISTANT_STREAM_ID); });
       expect(free).toBe(true);
+    });
+
+    describe('recordings', () => {
+      const cancelLabel = () => screen.queryByLabelText('Cancel thread reply');
+      const landHere = (frame: Record<string, unknown>) => act(async () => {
+        socket.message({type:'send.result', request_id:frame.request_id, delivery:'landed', to_stream_id:ASSISTANT_STREAM_ID});
+      });
+      async function record(reply = true) {
+        mockRealVoice = true;
+        await mountOffered();
+        if (reply) await openReply();
+        await startRecording();
+      }
+
+      test('one message with the link in this chat and nothing to the lead', async () => {
+        await record();
+        expect(replyLabel()).toBeTruthy();
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(replyLabel()).toBeNull());
+        await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+        expect(frames('send')[0]).not.toHaveProperty('reply_to_question_id');
+        expect(frames('upload_blob_init')[0].voice_operation).not.toHaveProperty('reply_to_message_id');
+        expect(ownRow()).toEqual([expect.objectContaining({text:'Voice note', reply_to_message_id:line})]);
+        nothingToTheLead();
+        await landHere(frames('send')[0]);
+        await waitFor(() => expect(voiceServices().voiceDelivery.snapshot().takes).toEqual([]));
+        expect(checkLine()).toBeNull();
+      });
+
+      test('an ordinary recording has no link', async () => {
+        await record(false);
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(frames('send')).toHaveLength(1));
+        expect(frames('send')[0]).toMatchObject({stream_id:ASSISTANT_STREAM_ID, message:'Voice note'});
+        expect(frames('send')[0]).not.toHaveProperty('reply_to_message_id');
+      });
+
+      test('a discarded recording keeps the label and sends nothing', async () => {
+        await record();
+        fireEvent.press(screen.getByLabelText('Discard recording'));
+        await waitFor(() => expect(voiceServices().voiceRecorder.isActive()).toBe(false));
+        await tick(150);
+        expect(replyLabel()).toBeTruthy();
+        expect(frames('send')).toEqual([]);
+        nothingToTheLead();
+      });
+
+      test('text from elsewhere never closes the label of a running recording', async () => {
+        const { releaseDraft } = require('../src/services/composerDrafts');
+        await record();
+        let free: boolean | undefined;
+        act(() => { free = releaseDraft(ASSISTANT_STREAM_ID); });
+        expect(free).toBe(false);
+        expect(replyLabel()).toBeTruthy();
+      });
+
+      test('the end of the offer keeps the recording here, and the locked label closes when Retry gets it through', async () => {
+        await record();
+        await offer(false);
+        expect(replyLabel()).toBeNull();
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await screen.findByTestId('voice-send-retry');
+        expect(screen.getByTestId('voice-send-discard')).toBeTruthy();
+        expect(frames('upload_blob_init')).toEqual([]);
+        fireEvent.press(screen.getByTestId('voice-send-retry'));
+        await tick(300);
+        expect(frames('upload_blob_init')).toEqual([]);
+        expect(frames('send')).toEqual([]);
+        expect(cancelLabel()).toBeTruthy();
+        await offer(true);
+        await tick(300);
+        // Nothing leaves by itself.
+        expect(frames('upload_blob_init')).toEqual([]);
+        fireEvent.press(await screen.findByTestId('voice-send-retry'));
+        await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+        expect(cancelLabel()).toBeTruthy();
+        await landHere(frames('send')[0]);
+        await waitFor(() => expect(cancelLabel()).toBeNull());
+        nothingToTheLead();
+      });
+
+      test.each([true, false])('a recording under way waits for the new session list, offer there: %s', async offered => {
+        holdVoiceUpload = true;
+        await record();
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(frames('upload_blob_init')).toHaveLength(1));
+        holdVoiceUpload = false;
+        const list = await reconnect();
+        expect(frames('upload_blob_init')).toEqual([]);
+        await list(offered);
+        await tick(5000);
+        if (offered) await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+        else {
+          await screen.findByTestId('voice-send-retry');
+          expect(frames('upload_blob_init')).toEqual([]);
+          expect(frames('send')).toEqual([]);
+        }
+        nothingToTheLead();
+      });
     });
   });
 

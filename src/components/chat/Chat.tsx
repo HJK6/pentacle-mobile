@@ -3636,7 +3636,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           refocusToken: 0, guardedPrefillText: address.target ? undefined : returnedDraftPrefill?.text,
           guardedPrefillToken: address.target ? undefined : returnedDraftPrefill?.token, onFocus: handleComposerFocus,
           onSend: handleComposerSend, onError: presentSendError,
-          onRecording: address.recording, secondTap: address.secondTap,
+          onRecording: address.recording, secondTap: address.secondTap, replyTo: address.replyTo,
         }}
         questions={{count: questionOverlayOpen || questionsInHeader ? 0 : visibleQuestionFlow.unansweredCount,
           onPress: () => {
@@ -5708,6 +5708,7 @@ export function ComposerBar({
   onError,
   onRecording,
   secondTap,
+  replyTo,
 }: {
   record?: RecordDraft;
   registration?: pentacleStreamRuntime.ChatRegistration;
@@ -5730,6 +5731,8 @@ export function ComposerBar({
   onRecording?: (recordingId: string) => void;
   /** This press is the second half of a double tap that closed a reply label. */
   secondTap?: () => boolean;
+  /** The assistant line a recording started here replies to. */
+  replyTo?: string;
 }) {
   const inputKey = registration?.addressed ? registeredDraftKey(registration) : streamId;
   const {composer, setComposer, staging, submit} = useChatDraft(inputKey, record, onSend);
@@ -5793,7 +5796,7 @@ export function ComposerBar({
           originLabel: record ? voiceOriginLabel ?? chrome.title : captureStreamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity(getPentacleStreamState()).name : voiceOriginLabel || (origin?.title || origin?.display_name ? displayTitleForShell(origin) : 'Chat'),
           textPrefix: composer.trim(),
           images: capturedImages.slice(),
-          threadDestination: threadVoiceDestination, registration,
+          threadDestination: threadVoiceDestination, registration, replyToMessageId: replyTo,
           ...(opening && {opening: {linkedFrom: typeof mediaDraft?.target === 'string' ? mediaDraft.target : undefined}}),
         }, record ? undefined : () => {
           // A later storage-recovery Send clears only the unchanged captured revision.

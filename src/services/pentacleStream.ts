@@ -345,7 +345,7 @@ export function homeReplyGate(): 'open' | 'wait' | 'gone' {
   if (!voiceTransportSnapshot().ready) return 'wait';
   return homeReplyOffered() ? 'open' : 'gone';
 }
-const homeReplyRefusal = () => Object.assign(new Error('The thread no longer takes replies from this chat.'), { code: HOME_REPLY_REFUSED });
+export const homeReplyRefusal = () => Object.assign(new Error('The thread no longer takes replies from this chat.'), { code: HOME_REPLY_REFUSED });
 /** Lane projections from an earlier connection are not current authorization evidence. */
 export function threadLaneInventoryCurrent() {
   return voiceTransportSnapshot().ready && threadLaneInventoryGeneration === currentSocketGeneration;
@@ -444,12 +444,13 @@ export function validateVoiceDispatchIntent(value: unknown): value is VoiceDispa
       || !voiceString(payload.session_name, 160) || typeof payload.text !== 'string' || 'msg_id' in payload || 'stream_id' in payload) return false;
     if (payload.attachments !== undefined && !Array.isArray(payload.attachments)) return false;
     if (payload.meta !== undefined && (!payload.meta || typeof payload.meta !== 'object' || Array.isArray(payload.meta))) return false;
+    if (payload.reply_to_message_id !== undefined && (typeof payload.reply_to_message_id !== 'string' || !payload.reply_to_message_id)) return false;
     return true;
   } catch { return false; }
 }
 export function prepareVoiceDispatchIntent(args: {
   recordingId: string; sequence: number; streamId: string; originGeneration: string;
-  text?: string; attachments?: ChatAttachment[]; meta?: PentacleEvent['meta']; operationId: string;
+  text?: string; attachments?: ChatAttachment[]; meta?: PentacleEvent['meta']; operationId: string; replyToMessageId?: string;
   previousIntent?: VoiceDispatchIntent; registration?: ChatRegistration;
 }): VoiceDispatchIntent {
   const proof = voiceOriginalRequest(args.recordingId, args.streamId, args.originGeneration, args.sequence);
@@ -463,7 +464,8 @@ export function prepareVoiceDispatchIntent(args: {
   const optimisticId = prior?.optimisticId || nextOptimisticId(args.streamId);
   const requestId = voiceRequestId(proof);
   const payload = prior ? { ...prior.payload, request_id: requestId } : {
-    ...sendPayloadForSession(origin, { text: args.text ?? '', attachments: args.attachments, meta: args.meta, optimisticId }),
+    ...sendPayloadForSession(origin, { text: args.text ?? '', attachments: args.attachments, meta: args.meta, optimisticId,
+      replyToMessageId: args.replyToMessageId }),
     operation_id: args.operationId, request_id: requestId,
   };
   const registration = prior ? prior.registration : args.registration;
@@ -515,12 +517,14 @@ export function hydrateVoiceDispatchIntent(intent: VoiceDispatchIntent, serverDi
     return;
   }
   const attachments = saved.payload.attachments as ChatAttachment[] | undefined;
+  const replyToMessageId = saved.payload.reply_to_message_id as string | undefined;
   let next = prior ? pruneOptimisticSend(state, intent.optimisticId) : state;
   if (prior) next = mutatePentacleEventBuckets(next, { type: 'optimistic-remove', streamId: prior.stream_id, optimisticId: intent.optimisticId });
   next = reduceSendOptimisticMessage(next, {
     streamId: intent.streamId, optimisticId: intent.optimisticId, requestId: intent.requestId,
     text, createdAt: intent.createdAt,
     windowStartedAt: null, socketGeneration: currentSocketGeneration, ...(attachments?.length ? { attachments } : {}),
+    ...(replyToMessageId ? { replyToMessageId } : {}),
   });
   const row = next.optimisticSends?.[intent.optimisticId];
   if (!row) throw voiceError('voice_hydration_failed');

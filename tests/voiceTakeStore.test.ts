@@ -132,6 +132,36 @@ test.each([{registration}, {opening: {}}])('rejects mixed thread and contextual 
   expect(store.snapshot().takes).toEqual([]);
 });
 
+test('a reply to an assistant line keeps its link through restore, and a recording saved before has none', async () => {
+  const { store, io, files, finish } = fixture();
+  await store.setScope(scope);
+  const reply = await store.create({ scope, origin, replyToMessageId: 'publication:11' });
+  await finish(reply.recordingId);
+  const older = await store.create({ scope, origin });
+  await finish(older.recordingId);
+  expect(files.get(`${io.root}${older.scopeHash}/${older.recordingId}/manifest.json`)).not.toContain('replyToMessageId');
+  const reopened = new VoiceTakeStore(io);
+  await reopened.setScope(scope);
+  expect(reopened.get(reply.recordingId)).toMatchObject({ version: 1, replyToMessageId: 'publication:11' });
+  expect(reopened.get(older.recordingId)).toMatchObject({ version: 1, storage: 'finalized' });
+  expect(reopened.get(older.recordingId)).not.toHaveProperty('replyToMessageId');
+  expect(reopened.snapshot().recoveryFailures).toEqual([]);
+});
+
+test.each([
+  ['an empty link', { replyToMessageId: '' }],
+  ['a link that is not text', { replyToMessageId: 11 as unknown as string }],
+  ['a link beside a saved thread', { replyToMessageId: 'publication:11', threadDestination: { threadId } }],
+  ['a link beside a registered chat', { replyToMessageId: 'publication:11', origin: { ...origin, registration } }],
+  ['a link beside a new thread', { replyToMessageId: 'publication:11', origin: { ...origin, opening: {} } }],
+  ['a link on answers', { replyToMessageId: 'publication:11', operationKind: 'voice_answer' as const }],
+])('refuses %s', async (_case, fields) => {
+  const { store } = fixture();
+  await store.setScope(scope);
+  await expect(store.create({ scope, origin, ...fields })).rejects.toThrow('invalid_manifest');
+  expect(store.snapshot().takes).toEqual([]);
+});
+
 test.each([{thread: true, version: 1}, {thread: false, version: 2}, {thread: true, version: 3}])('rejects incompatible destination/version pair without removing audio (%o)', async ({thread, version}) => {
   const { store, io, files, finish } = fixture();
   await store.setScope(scope);

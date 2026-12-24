@@ -150,6 +150,14 @@ list and becomes a failed row with its words when the capability is gone. It
 never goes to the lead's chat instead. Another account or a change of the
 capability locks an open label; a new lead does not.
 
+A recording started under that label carries the same link: in the saved
+recording, in `send_mandate.reply_to_message_id` when the daemon sends the
+transcript, and in the ordinary send otherwise. `voice_operation` stays
+unchanged. The capability is checked before the upload, before the transcript
+leaves and on every Retry. Without it the recording stays a failed row with
+Retry and Discard. The label it locked closes once Retry brings the recording
+through.
+
 Registered chat checks the original thread, stream and session generation
 again before dispatch, including retry and reconnect. When that check fails,
 keep the original draft or pending send for recovery. Never route it to a
