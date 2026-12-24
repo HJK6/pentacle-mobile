@@ -36,7 +36,7 @@ test('switching selected threads discards a late show and displays only the new 
   await act(async () => { first.resolve(show('thread-a')); await Promise.resolve(); });
   expect(screen.queryByText('history thread-a')).toBeNull();
   expect(reader.timeline).toHaveBeenCalledTimes(1);
-  expect(screen.getByText('LANE UNAVAILABLE')).toBeTruthy();
+  expect(screen.getByText('Lane unavailable')).toBeTruthy();
 });
 
 test('pagination uses the selected thread and last cursor, with one in-flight request', async () => {
@@ -94,10 +94,10 @@ test('filing uses current authorized lane titles and does not expose stale ident
   const inventory = { lanes: [{ lane_id: 'lane-fixture', title: 'Projects' }] };
   const view = render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
-  await waitFor(() => expect(screen.getByText('PROJECTS')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('Projects')).toBeTruthy());
   view.rerender(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={false} />);
-  expect(screen.getByText('LANE UNAVAILABLE')).toBeTruthy();
-  expect(screen.queryByText('LANE-FIXTURE')).toBeNull();
+  expect(screen.getByText('Lane unavailable')).toBeTruthy();
+  expect(screen.queryByText(/lane-fixture/i)).toBeNull();
 });
 
 test('list rows distinguish absent filing from explicit no lane without leaking lane IDs', () => {
@@ -112,7 +112,7 @@ test('list rows distinguish absent filing from explicit no lane without leaking 
   expect(screen.getByText('Projects')).toBeTruthy();
   expect(screen.getByText('Lane unavailable')).toBeTruthy();
   expect(screen.queryByText('No lane')).toBeNull();
-  expect(screen.queryByText('LANE-FIXTURE')).toBeNull();
+  expect(screen.queryByText(/lane-fixture/i)).toBeNull();
   view.rerender(<ThreadFixtureBrowser threads={project(false)} overviews={views} reader={reader} laneInventory={inventory} laneInventoryCurrent={false} />);
   expect(screen.queryByText('Projects')).toBeNull();
   expect(screen.getAllByText('Lane unavailable')).toHaveLength(2);

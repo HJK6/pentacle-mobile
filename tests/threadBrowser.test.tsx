@@ -317,6 +317,94 @@ test('ordinary threads use the shared Chat backdrop and the current host accent'
   } finally { selector.mockRestore(); }
 });
 
+describe('the thread header', () => {
+  const lead = { stream_id: 'hosta:lead', generation: 'current' };
+  const session = { stream_id: lead.stream_id, session_generation: lead.generation, host: 'hosta', model: 'claude-fable-5-2', effort: 'high', working: false };
+  const stream = require('../src/services/pentacleStream');
+  const { ThreadFixtureBrowser } = require('../src/components/threads/ThreadFixtureBrowser');
+  const inventory = { lanes: [{ lane_id: 'lane-projects', title: 'Projects' }] };
+  let selector: jest.SpyInstance;
+  let sessions: Record<string, unknown>[];
+  beforeEach(() => {
+    sessions = [session];
+    selector = jest.spyOn(stream, 'usePentacleStreamSelectorWhen').mockImplementation(((enabled: boolean, select: any) =>
+      enabled ? select({ sessions }) : null) as any);
+  });
+  afterEach(() => selector.mockRestore());
+  const meta = () => {
+    const read = (node: any): string => typeof node === 'string' ? node : (node.children ?? []).map(read).join('');
+    return read(screen.getByTestId('thread-header-meta'));
+  };
+  const pane = (show: Record<string, unknown>, refreshKey: string | null = 'first') => {
+    const reader = {
+      show: async (id: string) => ({ type: 'thread_ledger.thread.show.ok', thread_id: id, canonical_thread_id: id, state: 'open',
+        title: 'Garden notes', merged_into: null, append_target: null, lead_qualifies: true, lead,
+        filing: { home_lane: 'lane-projects', color_key: 'gray', sequence: 1 }, ...show }),
+      timeline: async () => page([]),
+    };
+    const tree = (key: string | null) => <ThreadFixtureBrowser threads={threads} overviews={[]} reader={reader} refreshKey={key}
+      initialThreadId="thread-a" laneInventory={inventory} laneInventoryCurrent />;
+    return { tree, view: render(tree(refreshKey)) };
+  };
+
+  test('names the lane, the model and the effort of the verified lead, and not the open state', async () => {
+    const { tree, view } = pane({});
+    await screen.findByLabelText('Message input');
+    expect(meta()).toBe('Projects · Fable 5.2 · high');
+    expect(screen.queryByText(/open/i)).toBeNull();
+    // A dropped connection leaves the conversation, but the lead is no longer verified.
+    view.rerender(tree(null));
+    expect(screen.getByLabelText('Message input')).toBeTruthy();
+    expect(meta()).not.toMatch(/Fable|high/);
+  });
+
+  test('names a state other than open', async () => {
+    pane({ state: 'parked' });
+    await screen.findByLabelText('Message input');
+    expect(meta()).toBe('Projects · Parked · Fable 5.2 · high');
+  });
+
+  test.each([
+    ['has no lead', { lead: null, lead_qualifies: false }, [session]],
+    ['has a lead that does not qualify', { lead_qualifies: false }, [session]],
+    ['has a lead of another generation', { lead: { ...lead, generation: 'previous' } }, [session]],
+    ['has a lead outside the session list', {}, []],
+    ['has a lead without a model or effort', {}, [{ ...session, model: null, effort: ' ' }]],
+  ])('leaves model and effort out when the thread %s', async (_case, show, listed) => {
+    sessions = listed;
+    pane(show);
+    await screen.findByLabelText('Message input');
+    expect(meta()).toBe('Projects');
+  });
+
+  test('a change of the lead\'s model, effort or work reaches the header', async () => {
+    pane({});
+    await screen.findByLabelText('Message input');
+    const same = selector.mock.calls.filter(([, , equal]) => equal?.length === 2).at(-1)![2];
+    expect(same(session, { ...session, title: 'Renamed' })).toBe(true);
+    for (const change of [{ model: 'claude-opus-5-5' }, { effort: 'low' }, { working: true }])
+      expect(same(session, { ...session, ...change })).toBe(false);
+  });
+
+  test('the Status button has no ring, an amber dot when the thread needs you and the close mark when open', () => {
+    const { Circle } = require('react-native-svg');
+    const fixture = require('./fixtures/thread-status/status-current.json');
+    const status = { scope: { reader: undefined, threadId: 'thread-a', boundary: 'fixture', binding: 'ledger' }, read: jest.fn(async () => {}),
+      current: { current: fixture.current, freshness: fixture.freshness } };
+    const tree = (waiting: boolean) => <ThreadBrowser threads={threads} selectedThreadId="thread-a" status={status} waiting={waiting} />;
+    const view = render(tree(true));
+    const chip = screen.getByTestId('thread-status-chip');
+    expect(within(chip).UNSAFE_queryAllByType(Circle)).toHaveLength(0);
+    expect(chip.props.accessibilityValue.text).toBe('2 of 2 criteria met, needs you');
+    expect(StyleSheet.flatten(within(chip).getByTestId('thread-status-attention').props.style).backgroundColor).toBe(getActiveTheme().palette.amber);
+    view.rerender(tree(false));
+    expect(within(chip).queryByTestId('thread-status-attention')).toBeNull();
+    fireEvent.press(chip);
+    expect(screen.getByTestId('thread-status-chip').props.accessibilityState.expanded).toBe(true);
+    expect(within(chip).UNSAFE_getAllByType(require('react-native-svg').Path)).toHaveLength(1);
+  });
+});
+
 test('late local photo is ordered by its send time through a lead change and older-page load', () => {
   const oldAt = '2026-12-22T18:30:00Z';
   const photo = { key: 'a'.repeat(64), mime: 'image/jpeg', bytes: 123, width: 10, height: 10 };
@@ -527,5 +615,7 @@ test.each(['cosmic', 'dark', 'light'] as const)('the %s list uses theme attentio
     expect(screen.getByText(long).props.numberOfLines).toBe(1);
     expect(StyleSheet.flatten(screen.getAllByTestId('thread-mark')[0].props.style).backgroundColor)
       .toBe(theme === 'light' ? threads[0].lightColor : threads[0].color);
+    const Starfield = require('../src/components/Starfield').default;
+    expect(screen.UNSAFE_getByType(Starfield.type).children).toHaveLength(theme === 'cosmic' ? 1 : 0);
   } finally { view.unmount(); setActiveTheme(prior); }
 });

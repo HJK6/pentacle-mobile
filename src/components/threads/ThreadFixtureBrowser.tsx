@@ -397,6 +397,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     loading: selected?.threadId === thread.id && ((!selected.show && !selected.unavailable) || (!!show?.chat && selected.verifiedOn !== refreshKey)
       || (!!show && !show.chat && !selected.unavailable && localProjectionPending)),
     lane,
+    verified,
     lifecycle: verified ? show.state : undefined,
     title: selected?.threadId === thread.id && selected.show ? selected.show.title ?? thread.title : thread.title,
     unavailable: selected?.threadId === thread.id && selected.unavailable,

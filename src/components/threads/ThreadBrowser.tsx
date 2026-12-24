@@ -4,11 +4,12 @@ import type { DashboardLink, ThreadMedia } from 'pentacle-chat-core';
 import type { RecordSend, ThreadMediaDraft } from '../../services/threadSendProtocol';
 import React, { useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import Svg, { Circle, Path } from 'react-native-svg';
+import Svg, { Path } from 'react-native-svg';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
 import { createThreadListPosition, orderThreadRows, threadLaneChoices, type ThreadLaneChoice, type ThreadListPosition } from '../../services/threadViewModels';
 import { formatRelativeTime } from '../NotificationCard';
+import { modelDisplayName } from '../../services/modelDisplay';
 import { ConnectedChat, NewThreadButton, type NewThreadAction } from './ThreadChat';
 import { hostChrome } from '../../../app/pentacle/session/[streamId]';
 import { usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
@@ -41,6 +42,8 @@ export type ThreadView = {
   unread?: boolean;
   chat?: ThreadLead;
   accentTarget?: ThreadLead;
+  /** The detail was read again on this connection; only then may the header name the lead's model. */
+  verified?: boolean;
   loading?: boolean;
   unavailable?: boolean;
   hideContent?: boolean;
@@ -63,7 +66,8 @@ export function ThreadBrowser({ onBack, newThread, threads, listPosition, select
   const target = selected?.accentTarget;
   const session = usePentacleStreamSelectorWhen(!!target, state => target && state.sessions.find(
     item => item.stream_id === target.stream_id && item.session_generation === target.generation,
-  ), (left, right) => left?.host === right?.host && left?.session_kind === right?.session_kind);
+  ), (left, right) => left?.host === right?.host && left?.session_kind === right?.session_kind
+    && left?.model === right?.model && left?.effort === right?.effort && left?.working === right?.working);
   const color = (thread: ThreadView) => scheme === 'light' ? thread.lightColor : thread.color;
   const mark = (thread: ThreadView, size?: 'row') => <View testID="thread-mark" style={[styles.mark, size && styles.rowMark, { backgroundColor: color(thread) }]}><ThreadMark path={thread.mark} color={p.onAccent} size={size && 17} /></View>;
 
@@ -73,11 +77,17 @@ export function ThreadBrowser({ onBack, newThread, threads, listPosition, select
   const back = <Pressable testID="thread-detail-back" accessibilityRole="button"
     accessibilityLabel={open ? 'Back to conversation' : onBack ? 'Back' : 'Back to threads'}
     onPress={open ? () => setStatusScope(null) : onBack ?? (() => select(null))}
-    style={[styles.back, { borderColor: p.lineStrong }]}><Text style={[styles.backText, { color: p.dim }]}>‹</Text></Pressable>;
+    style={[styles.back, { borderColor: p.lineStrong }]}><Icon d="M15 5l-7 7 7 7" size={20} color={p.dim} width={1.8} /></Pressable>;
+  const state = selected?.lifecycle && selected.lifecycle !== 'open' ? selected.lifecycle : '';
+  const lead = selected?.verified ? session : undefined;
+  const facts = [state && state[0].toUpperCase() + state.slice(1), lead?.model?.trim() && modelDisplayName(lead.model), lead?.effort?.trim()].filter(Boolean);
   const header = (chip: boolean) => selected && <View style={[styles.header, { borderBottomColor: p.line }]}>
       {back}
       {mark(selected)}
-      <View style={styles.headerTitle}><Text numberOfLines={1} style={[styles.title, { color: p.text }]}>{selected.title}</Text><Text style={[styles.meta, { color: p.muted }]}>{(selected.lane || 'No lane').toUpperCase()}</Text>{selected.lifecycle && <Text style={[styles.meta, { color: p.muted }]}>{selected.lifecycle.toUpperCase()}</Text>}</View>
+      <View style={styles.headerTitle}>
+        <Text numberOfLines={1} style={[styles.title, { color: p.text }]}>{selected.title}</Text>
+        <Text testID="thread-header-meta" numberOfLines={1} style={[styles.meta, { color: p.muted }]}><Text style={{ color: p.dim }}>{selected.lane || 'No lane'}</Text>{facts.map(fact => ` · ${fact}`).join('')}</Text>
+      </View>
       {chip && status && <StatusChip status={status} attention={!!waiting || !!statusContext?.questions.length} open={open}
         toggle={() => setStatusScope(open ? null : status.scope)} />}
     </View>;
@@ -211,7 +221,6 @@ function StatusChip({ status, attention, open, toggle }: {
   const { palette: p, name } = useActiveTheme();
   const checks = status.current?.current.checks ?? [];
   const met = checks.filter(item => item.state === 'met').length;
-  const progress = checks.length ? met / checks.length : 0;
   const value = checks.length ? met + ' of ' + checks.length + ' criteria met' : 'Progress unknown';
   const accent = open ? p.green : p.dim;
   return <Pressable accessibilityRole="button" accessibilityLabel="Status" testID="thread-status-chip"
@@ -219,16 +228,9 @@ function StatusChip({ status, attention, open, toggle }: {
     onPress={toggle} style={styles.chipTarget}>
     {({ pressed }) => <View style={[styles.chip, name === 'cosmic' ? styles.cut : styles.round,
       { backgroundColor: p.greenWash, borderColor: open || pressed ? p.green : 'transparent' }]}>
-      <View>
-        <Svg width={20} height={20} viewBox="0 0 20 20" fill="none">
-          <Circle cx={10} cy={10} r={7} stroke={p.lineStrong} strokeWidth={2} />
-          {!!progress && <Circle cx={10} cy={10} r={7} stroke={p.green} strokeWidth={2}
-            strokeDasharray={[44 * progress, 44]} transform="rotate(-90 10 10)" />}
-        </Svg>
-        {attention && <View testID="thread-status-attention" style={[styles.attention, { backgroundColor: p.amber, borderColor: p.ink }]} />}
-      </View>
       <Text style={[styles.chipText, { color: accent }]}>Status</Text>
       {open && <Svg width={12} height={12} viewBox="0 0 12 12"><Path d="M2 2L10 10M2 10L10 2" stroke={accent} strokeWidth={1.6} strokeLinecap="round" /></Svg>}
+      {attention && <View testID="thread-status-attention" style={[styles.attention, { backgroundColor: p.amber, borderColor: p.ink }]} />}
     </View>}
   </Pressable>;
 }
@@ -237,7 +239,7 @@ function StatusChip({ status, attention, open, toggle }: {
 const CONTROL_SLOP = { top: 7, bottom: 7, left: 8, right: 8 };
 
 const styles = StyleSheet.create({
-  screen: { flex: 1 }, header: { minHeight: 64, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: StyleSheet.hairlineWidth }, headerTitle: { flex: 1 }, title: { fontFamily: Fonts.rajdhani.bold, fontSize: 17, lineHeight: 20 }, meta: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 9, letterSpacing: 0.3 }, mark: { width: 36, height: 36, justifyContent: 'center', alignItems: 'center', borderTopLeftRadius: 6, borderBottomRightRadius: 6 }, back: { width: 40, height: 40, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' }, backText: { fontSize: 28, lineHeight: 30 },
+  screen: { flex: 1 }, header: { minHeight: 56, paddingHorizontal: 14, paddingBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 1 }, headerTitle: { flex: 1, minWidth: 0 }, title: { fontFamily: Fonts.rajdhani.bold, fontSize: 17, lineHeight: 20 }, meta: { fontFamily: Fonts.rajdhani.medium, fontSize: 13, lineHeight: 16 }, mark: { width: 36, height: 36, justifyContent: 'center', alignItems: 'center', borderTopLeftRadius: 6, borderBottomRightRadius: 6 }, back: { width: 40, height: 40, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
   listHeading: { minHeight: 44, paddingLeft: 14, paddingRight: 4, flexDirection: 'row', alignItems: 'center', gap: 10 }, heading: { flex: 1, fontFamily: Fonts.rajdhani.bold, fontSize: 21 },
   controls: { minHeight: 30, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 14 },
   control: { minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 6 }, laneControl: { flexShrink: 1 },
@@ -252,8 +254,8 @@ const styles = StyleSheet.create({
   time: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 9.5, letterSpacing: 0.3 }, rowLane: { fontFamily: Fonts.rajdhani.medium, fontSize: 13, lineHeight: 17 },
   dot: { width: 7, height: 7, borderRadius: 4 },
   chipTarget: { minHeight: 44, justifyContent: 'center' },
-  chip: { minHeight: 36, borderWidth: 1, flexDirection: 'row', gap: 7, paddingHorizontal: 10, alignItems: 'center' },
+  chip: { minHeight: 36, borderWidth: 1, flexDirection: 'row', gap: 7, paddingHorizontal: 11, alignItems: 'center' },
   chipText: { fontFamily: Fonts.rajdhani.bold, fontSize: 15 },
   cut: { borderTopLeftRadius: 6, borderBottomRightRadius: 6 }, round: { borderRadius: 12 },
-  attention: { position: 'absolute', top: -2, right: -2, width: 10, height: 10, borderRadius: 5, borderWidth: 1.5 },
+  attention: { position: 'absolute', top: -3, right: -3, width: 10, height: 10, borderRadius: 5, borderWidth: 1.5 },
 });

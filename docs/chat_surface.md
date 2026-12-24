@@ -403,7 +403,10 @@ starts with a new position and read authority.
 
 ## Ordinary thread status and sources
 
-Selected ordinary Threads details open directly on Chat. A single Status chip in
+Selected ordinary Threads details open directly on Chat. The header names the
+lane, then the model and effort of the qualified lead while the detail is
+verified and that exact lead and generation is in the session list. A state is
+named only when the thread is not open. A single Status chip in
 its header covers the conversation with a lifted Status sheet. Cosmic uses its
 own theme sheet, starfield and ring decoration. The registered Chat and ledger
 transcript stay mounted with draft, media and native reading position intact;
