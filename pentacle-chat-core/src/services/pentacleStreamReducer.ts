@@ -46,6 +46,8 @@ import type {
 } from '../types/pentacle';
 
 export const PENTACLE_RECENT_EVENT_LIMIT = PENTACLE_PER_STREAM_MAX_EVENTS;
+// How long working outlives a resync that could not check the agent.
+export const UNCHECKED_WORKING_LIMIT_MS = 30_000;
 export const OPTIMISTIC_SNAPSHOT_RECONCILE_WINDOW_MS = 60_000;
 // Grace window for keeping a freshly-added optimistic alive even when the
 // next daemon-broadcast session.inventory or snapshot doesn't yet include
@@ -410,12 +412,16 @@ function reconcileWorkingByStreamForResync(
   sessions: PentacleSessionSummary[],
   survivingStreamIds: Set<string>,
   now: number,
+  previousSessions: Map<string, PentacleSessionSummary>,
 ): Record<string, TurnState> {
-  const daemonWorking = new Map(sessions.map((session) => [session.stream_id, Boolean(session.working)]));
+  const daemonSessions = new Map(sessions.map((session) => [session.stream_id, session]));
   const next: Record<string, TurnState> = {};
   for (const [streamId, turn] of Object.entries(previous ?? {})) {
     if (!survivingStreamIds.has(streamId)) continue;
-    if (turn.phase === 'working' && daemonWorking.get(streamId) === false) {
+    const previousGeneration = previousSessions.get(streamId)?.session_generation;
+    const nextGeneration = daemonSessions.get(streamId)?.session_generation;
+    if (previousGeneration && nextGeneration && previousGeneration !== nextGeneration) continue;
+    if (turn.phase === 'working' && !daemonSessions.get(streamId)?.working) {
       next[streamId] = { ...turn, phase: 'idle', endReason: 'working_false', endedAt: now };
       emitTurnPhaseDerived(streamId, 'idle', 'resync', null);
       continue;
@@ -423,6 +429,58 @@ function reconcileWorkingByStreamForResync(
     next[streamId] = turn;
   }
   return next;
+}
+
+// A restart adopts durable rows before a generation has a checked pane
+// observation. Its explicit unknown false cannot settle work the client already
+// showed: an established turn, or a row that said working and saw no turn end.
+// Assistant composites carry their own working source.
+function keepsUncheckedWorking(
+  summary: PentacleSessionSummary,
+  previous: PentacleSessionSummary | undefined,
+  turn: TurnState | undefined,
+) {
+  return summary.working === false && summary.capture_liveness === 'transport_unknown'
+    && summary.pane_status !== 'pane_dead'
+    && summary.session_kind !== 'assistant_composite'
+    && Boolean(summary.session_generation) && summary.session_generation === previous?.session_generation
+    && (turn?.phase === 'working' || (previous?.working === true && turn?.phase !== 'idle'));
+}
+
+function resyncSessionSummaries(
+  state: PentacleStreamState,
+  incoming: PentacleSessionSummary[],
+  existingSessions: Map<string, PentacleSessionSummary>,
+  now: number,
+) {
+  const workingKeptSince: Record<string, number> = {};
+  const sessions = sortSessions(incoming.map((item) => {
+    const previous = existingSessions.get(item.stream_id);
+    const summary = stripTransientSummary(normalizeSession(item), previous);
+    if (!keepsUncheckedWorking(summary, previous, state.workingByStream?.[item.stream_id])) return summary;
+    const since = state.workingKeptSince?.[item.stream_id] ?? now;
+    if (now - since >= UNCHECKED_WORKING_LIMIT_MS) return summary;
+    workingKeptSince[item.stream_id] = since;
+    return { ...summary, working: true, working_label: previous?.working_label };
+  }));
+  return { sessions, workingKeptSince };
+}
+
+function withoutKeptWorking(state: PentacleStreamState, streamIds: string[]): PentacleStreamState {
+  const kept = Object.entries(state.workingKeptSince ?? {});
+  if (!kept.some(([streamId]) => streamIds.includes(streamId))) return state;
+  return { ...state, workingKeptSince: Object.fromEntries(kept.filter(([streamId]) => !streamIds.includes(streamId))) };
+}
+
+/** Ends every kept working state that got no checked report within the limit. */
+export function endUncheckedWorking(state: PentacleStreamState, now: number = Date.now()): PentacleStreamState {
+  const expired = Object.entries(state.workingKeptSince ?? {})
+    .filter(([, since]) => now - since >= UNCHECKED_WORKING_LIMIT_MS)
+    .map(([streamId]) => streamId);
+  return expired.reduce((next, streamId) => {
+    const session = sessionForStream(next, streamId);
+    return session ? applyPentacleSessionSummary(next, { ...session, working: false, working_label: '' }) : next;
+  }, withoutKeptWorking(state, expired));
 }
 
 export function beginPentacleTurn(
@@ -456,6 +514,15 @@ function assistantCompositeStreamIds(sessions: readonly PentacleSessionSummary[]
       .filter((session) => session.session_kind === 'assistant_composite')
       .map((session) => session.stream_id),
   );
+}
+
+// Streams whose per-stream event cap is lifted: assistant composites, plus
+// streams whose operator explicitly paged older history (the older pages would
+// otherwise be the first rows the cap evicts).
+function uncappedStreamIds(state: PentacleStreamState, sessions: readonly PentacleSessionSummary[] = state.sessions) {
+  const ids = assistantCompositeStreamIds(sessions);
+  for (const streamId of state.historyExpandedStreamIds ?? []) ids.add(streamId);
+  return ids;
 }
 
 function optimisticEventFromSend(
@@ -1725,9 +1792,13 @@ function normalizeHostStats(key: string, raw: unknown): PentacleMachineStats | n
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(sampledAt) ||
     !Number.isFinite(Date.parse(sampledAt))
   ) return null;
+  const cpuRaw = record.cpu_usage_pct;
+  const cpuUsage = typeof cpuRaw === 'number' && Number.isFinite(cpuRaw)
+    && cpuRaw >= 0 && cpuRaw <= 100 ? cpuRaw : null;
   return {
     host,
     cpu_load_1m: numbers.cpu_load_1m,
+    ...('cpu_usage_pct' in record ? { cpu_usage_pct: cpuUsage } : {}),
     memory_used_bytes: numbers.memory_used_bytes,
     memory_total_bytes: numbers.memory_total_bytes,
     disk_used_bytes: numbers.disk_used_bytes,
@@ -1870,8 +1941,9 @@ export function applyPentacleSessionSummary(
     ...current,
     ...cleanSummary,
   });
+  const checked = cleanSummary.capture_liveness !== undefined && cleanSummary.capture_liveness !== 'transport_unknown';
   const nextState: PentacleStreamState = {
-    ...state,
+    ...(checked ? withoutKeptWorking(state, [normalizedSummary.stream_id]) : state),
     sessions: sortSessions(Array.from(sessions.values())),
   };
   // Falling edge: session_summary working flips true → false closes the turn.
@@ -2083,7 +2155,7 @@ export function applyPentacleEvent(
 
   if (event.kind === 'WORKING') {
     return withTurnTransition(
-      applyPentacleSessionSummary(state, {
+      applyPentacleSessionSummary(withoutKeptWorking(state, [event.stream_id]), {
         stream_id: event.stream_id,
         host: event.host,
         provider: event.provider,
@@ -2205,7 +2277,7 @@ export function applyPentacleEvent(
       dedupeRecentEventsByStream(
         [...state.events, frozenEvent],
         limit,
-        assistantCompositeStreamIds(state.sessions),
+        uncappedStreamIds(state),
       ),
     );
 
@@ -2435,7 +2507,7 @@ function applyLiveFetchedStreamEvents(
       return applyFetchedStreamEvents(state, incoming, { limit });
     }
     if (
-      !assistantCompositeStreamIds(state.sessions).has(streamId) &&
+      !uncappedStreamIds(state).has(streamId) &&
       (countsByStream.get(streamId) || 0) >= limit
     ) {
       return applyFetchedStreamEvents(state, incoming, { limit });
@@ -2691,7 +2763,7 @@ export function applyFetchedStreamEvents(
   const events = dedupeRecentEventsByStream(
     [...retained, ...acceptedIncoming.map(freezeEventInDev)],
     limit,
-    assistantCompositeStreamIds(state.sessions),
+    uncappedStreamIds(state),
   );
 
   let eventContentVersionByStream = state.eventContentVersionByStream ?? {};
@@ -2829,9 +2901,9 @@ export function applyPentacleSnapshotMessage(
   now: number = Date.now(),
 ): PentacleStreamState {
   const existingSessions = new Map(state.sessions.map((item) => [item.stream_id, item]));
-  const sessions = Array.isArray(message.sessions)
-    ? sortSessions(message.sessions.map((item) => stripTransientSummary(normalizeSession(item), existingSessions.get(item.stream_id))))
-    : [];
+  const { sessions, workingKeptSince } = resyncSessionSummaries(
+    state, Array.isArray(message.sessions) ? message.sessions : [], existingSessions, now,
+  );
   const hosts = mergeHostsWithSessions(message.hosts || {}, sessions);
   const survivingStreamIds = new Set(sessions.map((item) => item.stream_id));
   // An empty events array is NOT authoritative for transcript replacement. Mobile
@@ -2854,7 +2926,7 @@ export function applyPentacleSnapshotMessage(
         normalizeFetchedIncomingEvents(incomingEvents),
       ),
       limit,
-      assistantCompositeStreamIds(sessions),
+      uncappedStreamIds(state, sessions),
     ).map(freezeEventInDev)
     : state.events.filter((event) => survivingStreamIds.has(event.stream_id));
   const drafts: Record<string, PentacleEvent> = {};
@@ -2867,6 +2939,7 @@ export function applyPentacleSnapshotMessage(
     sessions,
     survivingStreamIds,
     now,
+    existingSessions,
   );
   // A full-events snapshot (a working session's hello carrying its in-band USER
   // working root, or a full-events desktop client) can SEED a working turn that
@@ -2924,6 +2997,7 @@ export function applyPentacleSnapshotMessage(
     updates: Array.isArray(message.updates) ? message.updates : state.updates,
     workingStates: preserveSnapshotWorkingStates(state.workingStates, message.working_states || {}),
     workingByStream,
+    workingKeptSince,
     optimisticSends,
     optimisticByRequestId: rebuildOptimisticByRequestId(optimisticSends),
   }, events, hasIncomingEvents ? undefined : [...survivingStreamIds]);
@@ -2950,7 +3024,7 @@ function streamContentFingerprint(events: PentacleEvent[], streamId: string): st
     count += 1;
     lastSeq = Number(item.correlatedDaemonSeq ?? item.daemon_seq);
     lastTextLen = typeof item.text === 'string' ? item.text.length : 0;
-    receiptFingerprint += `${item.receiptDirectMatch ? 1 : 0}:${String(item.raw?.receipt_state ?? '')}:${String(item.raw?.receipt_delivery ?? '')}|`;
+    receiptFingerprint += `${item.receiptDirectMatch ? 1 : 0}:${String(item.raw?.receipt_state ?? '')}:${String(item.raw?.receipt_delivery ?? '')}:${item.summary?.revision ?? ''}|`;
   }
   return `${count}|${lastSeq ?? ''}|${lastTextLen}|${receiptFingerprint}`;
 }
@@ -3197,16 +3271,14 @@ export function applyPentacleSessionInventory(
   now: number = Date.now(),
 ): PentacleStreamState {
   const existingSessions = new Map(state.sessions.map((item) => [item.stream_id, item]));
-  const sorted = sortSessions(sessions.map((item) => stripTransientSummary(
-    normalizeSession(item),
-    existingSessions.get(item.stream_id),
-  )));
+  const { sessions: sorted, workingKeptSince } = resyncSessionSummaries(state, sessions, existingSessions, now);
   const survivingStreamIds = new Set(sorted.map((item) => item.stream_id));
   const workingByStream = reconcileWorkingByStreamForResync(
     state.workingByStream,
     sorted,
     survivingStreamIds,
     now,
+    existingSessions,
   );
   const eventContentVersionByStream: Record<string, number> = {};
   for (const [streamId, version] of Object.entries(state.eventContentVersionByStream ?? {})) {
@@ -3236,6 +3308,7 @@ export function applyPentacleSessionInventory(
     sessions: sorted,
     hosts: mergeHostsWithSessions(state.hosts, sorted),
     workingByStream,
+    workingKeptSince,
     optimisticSends,
     optimisticByRequestId: rebuildOptimisticByRequestId(optimisticSends),
     eventContentVersionByStream,

@@ -9,7 +9,7 @@ import { applyPentacleEvent, applyPentacleSessionSummary, initialPentacleStreamS
 
 import { __handlePentacleAppStateChangeForTests as appStateChange } from '../src/services/pentacleStream';
 import { durableQuestionCardModel } from '../src/services/agentQuestionNotifications';
-import { rowSelectionBlocks, sessionQuestionProjectionItem, TranscriptRow } from '../app/pentacle/session/[streamId]';
+import { rowSelectionBlocks, rowShownText, sessionQuestionProjectionItem, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import { formatClock as unifiedClock } from '../app/(tabs)/unified';
 import { formatRelativeTime } from '../src/components/NotificationCard';
 import { conversationSelectionText } from '../src/utils/conversationSelectionText';
@@ -111,6 +111,22 @@ describe('message rows show UTC times in the device zone', () => {
     expect(listed(item)).toEqual(mounted(item));
   }));
 
+  test('a full time near a day word converts in agent prose and stays as written in the user bubble', () => {
+    const near = 'Tomorrow the build starts at 2026-12-24T04:00Z.', written = '2026-12-23T23:45:00Z';
+    for (const [zone, local] of [[CHICAGO, 'Wed, Dec 23, 10:00 PM CST'], [KOLKATA, 'Thu, Dec 24, 9:30 AM GMT+5:30']]) inZone(zone, () => {
+      for (const text of [near, near.replace('Tomorrow', '**Tomorrow**')]) {
+        const item = assistant(text, { timestamp: written });
+        expect(mounted(item)[0][1]).toBe(`Tomorrow the build starts at ${local}.`);
+        expect(listed(item)).toEqual(mounted(item));
+      }
+      for (const text of [near, 'tomorrow at 2026-12-24T22:00Z', 'We ship Thursday, window opens Dec 24 at 22:00 UTC']) {
+        const item = user(text, { timestamp: written });
+        expect(mounted(item)).toEqual([['user-body', text]]);
+        expect(listed(item)).toEqual(mounted(item));
+      }
+    });
+  });
+
   test('chat renders prose colons following UTC times, including bold and ranges', () => inZone(CHICAGO, () => {
     for (const [text, expected] of [
       ['about 2026-12-23T07:05Z: the list', 'about Dec 23, 1:05 AM CST: the list'],
@@ -189,6 +205,23 @@ describe('message rows show UTC times in the device zone', () => {
     const cells = mounted(item).map(([, text]) => text);
     expect(cells).toEqual(expect.arrayContaining(['02:00 UTC', '18:30 UTC']));
     expect(listed(item)).toEqual(mounted(item));
+  }));
+
+  test.each([
+    [CHICAGO, '12:30 PM CST'],
+    [KOLKATA, '12:00 AM GMT+5:30'],
+  ])('Select text gives a message the words its chat row shows in %s', (zone, local) => inZone(zone, () => {
+    const table = '| Build | Time |\n| --- | --- |\n| phone | 18:30 UTC |';
+    const rows = [assistant(TEXT), assistant(table), assistant('**Deploy** at 18:30 UTC.', { timestamp: undefined }), user('Ping me at 18:30 UTC')];
+    for (const item of rows) expect(rowShownText(item).split(/[\n\t]/)).toEqual(mounted(item).flatMap(([, text]) => text.split(/[\n\t]/)));
+    expect(conversationSelectionText(rows, rowShownText)).toBe([
+      `Claude: Deploy at ${local}.\n◦\twindow 18:30 UTC ends 18:30 UTC\nrun 18:30 UTC\n> quoted ${local}`,
+      'Claude: Build\tTime\nphone\t18:30 UTC', 'Claude: Deploy at 18:30 UTC.', `You: Ping me at ${local}`,
+    ].join('\n\n'));
+    // An answered question draws a card, not text blocks, and keeps its text.
+    const answer = user('Answering your question:\n\nQ1 (When): at 18:30 UTC');
+    expect(rowSelectionBlocks(answer)).toEqual([]);
+    expect(conversationSelectionText([answer], rowShownText)).toBe(`You: ${answer.text}`);
   }));
 
   test('a row without a timestamp is shown as written', () => inZone(CHICAGO, () => {

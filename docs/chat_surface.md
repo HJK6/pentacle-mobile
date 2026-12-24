@@ -109,6 +109,17 @@ seconds prefer fresh `working.state.elapsed_ms`, anchored to the local clock,
 and fall back to `turn.firstServerEventAt`. A transient remote elapsed dip must
 not move the display backward within one working episode.
 
+After a service restart the first inventory can say `working: false` with
+`capture_liveness: transport_unknown`, before anything has looked at the agent.
+For the same session generation this does not end Working: a running turn stays,
+and so does a list row that said Working when the phone has seen no turn end.
+Working then ends at once on a checked idle state, a dead pane or a new session
+generation, and after 30 seconds without a checked report. `workingKeptSince`
+holds the start of that time and the stream service ends it with its own timer.
+A later working report shows Working again. An offline machine still reads
+offline in the lists. The front desk chat has its own working source and is not
+part of this rule.
+
 The stop action uses the same interrupt request as the keyboard escape path.
 Repeated presses in one turn are latched to one effective request. The daemon
 answers a delivered Escape with `interrupt_unconfirmed` because it cannot see the
@@ -131,13 +142,24 @@ tap while the first send is pending keeps the new text and asks the user
 to wait. In a saved thread the next send can start after local admission.
 A retained recording owns its status and controls until acknowledgement.
 
+Reply on a thread's line in the assistant chat opens a label above the
+composer. The label closes once the reply is taken over: the outbox entry or
+the thread record is saved, or a recording has its Send. A refusal before that
+keeps the label and the words, and so do newer words or photos. The assistant's
+own composer drops Send and the microphone for half a second after the label
+closed, because the second half of a double tap belongs to the reply. "Check
+delivery in the thread." follows the sent reply itself: it shows while the
+reply failed or stayed unclear and goes away when Retry or a late receipt
+brings it through, or with the next reply or send.
+
 Registered chat checks the original thread, stream and session generation
 again before dispatch, including retry and reconnect. When that check fails,
 keep the original draft or pending send for recovery. Never route it to a
 replacement agent automatically. After reopening the thread, a new tap
 checks the current agent again. Saved thread messages keep their original protocol and
-destination. Closed history requires an advertised choice at the current
-revision. Checking delivery status is read-only.
+destination. When the service offers it, Send reopens a finished thread at the
+revision it shows; a choice saved earlier is kept exactly. Checking delivery
+status is read-only.
 
 ### Photo attachments
 
@@ -233,9 +255,11 @@ spanning several messages, the chat action sheet (`⋯`) offers **Select text**,
 which opens `ConversationSelectionOverlay` — the whole loaded conversation
 flattened by `conversationSelectionText(transcriptData)` into one selectable
 `<Text>` block (chronological, each row prefixed `You:`/`<sender>:`, empty rows
-dropped). There a native drag-selection spans messages, and **Copy all** copies
-the entire conversation through the normal `handleChatCopy` path with the usual
-confirmation. Per-bubble long-press copy is unchanged.
+dropped). Each message has the words the chat shows for it (`rowShownText`), with
+times in the device zone. There a native drag-selection spans messages, and
+**Copy all** copies the entire conversation as written, original UTC text
+included, through the normal `handleChatCopy` path with the usual confirmation.
+Per-bubble long-press copy is unchanged.
 
 Trusted peer messages render as a collapsed `bubble:agent` card with a sender
 label and one-line preview. Tapping expands it and long-pressing copies it.
@@ -270,6 +294,18 @@ recent history, tracks fetched and in-flight ids, retries failures after 1000 ms
 and clears those sets on disconnect. A successful response is folded as one
 historical batch so it cannot overwrite live working state. Emit a
 `chat:history_backfill_rendered` signal only after a real content row exists.
+
+A chat holds at most 1200 events. Above that the oldest by daemon sequence are
+dropped, never the newest, and messages still being sent stay. An older page
+applied by Load earlier lifts the limit for that chat
+(`historyExpandedStreamIds`) while it stays open, also through a reconnect or a
+snapshot. Leaving the chat clears the mark and the next event applies the limit
+again. The front desk chat has no limit.
+
+When the limit cuts a chat, the position for Load earlier moves to the oldest row
+still held, and a start that was already reached is forgotten. An older page that
+was requested before such a cut no longer joins the held rows: it is dropped and
+the next Load earlier asks from the new position.
 
 ## Reconnect and bounded reads
 
@@ -319,7 +355,10 @@ and 3 of a linked-message walk or of a Status demand) wait for room under the
 phone's own count of older reads on that connection; leaving, a blur or a
 connection change ends the wait. The first page of something the user started
 (a link tap, opening or pulling the log, a pull in the chat) and every pull of
-the user's are always sent: they are the one exception to the cap.
+the user's are always sent: they are the one exception to the cap. An older page
+the 1200 event limit cut off on its way is dropped also when it is limited: it
+moves no cursor and no start mark, and the next Load earlier asks from the rows
+held.
 
 Known limits: a correction to a row older than the newest window shows after the
 chat is opened again. A correction does not reach rows in an open earlier-history

@@ -134,6 +134,8 @@ let holdNextShow = false;
 let heldShowFrame: Record<string, any> | undefined;
 let statusResponse: Record<string, unknown> | undefined;
 let receipt: Record<string, unknown> | undefined;
+// Replies to each V2 append in turn; it can change the next show read before answering.
+let appendReply: ((frame: Record<string, any>) => Record<string, unknown> | undefined) | undefined;
 let lookup: Record<string, unknown>;
 let page: (after?: number) => Record<string, unknown>;
 let socket: ThreadSocket;
@@ -169,7 +171,7 @@ function respond(frame: Record<string, any>) {
     case legacy: return { ...wire.append, request_id: frame.request_id };
     case status: return { type: status + '.ok', thread_id, original_request_id: frame.original_request_id, ...lookup };
     case pending: return { type: pending + '.ok', thread_id, ...page(frame.after_key) };
-    case append: return receipt;
+    case append: return appendReply ? appendReply(frame) : receipt;
   }
 }
 const frames = (type: string) => socket.sent.filter((frame) => frame.type === type);
@@ -236,6 +238,7 @@ beforeEach(() => {
   inventory = undefined;
   timeline = { ...wire.timeline, entries: [], next_key: null };
   receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved' };
+  appendReply = undefined;
   lookup = { state: 'unknown' };
   page = () => ({ pending: [], next_key: null });
   connect();
@@ -300,109 +303,331 @@ test.each([59, 0])('header inset %i applies once on direct entry and after one B
 
 const finished = (revision: string) => ({ ...capable, state: 'finished', append_protocol: 'composite_v1',
   revision, closed_protocol: 'composite_v2' } as typeof capable);
-test('Back restores separate drafts and destinations without sending', async () => {
-  const second = 'thr-' + '1'.repeat(32);
-  list = { ...wire.list, threads: [wire.list.threads[0], { ...wire.list.threads[0], title: 'Other',
-    thread_id: second, canonical_thread_id: second }] };
-  show = finished('rev');
-  await open();
-  fireEvent.changeText(composer(), 'One');
-  fireEvent.press(screen.getByLabelText('Post in Other'));
-  await back();
-  show = { ...finished('rev'), title: 'Other', thread_id: second, canonical_thread_id: second };
-  timeline = { ...timeline, thread_id: second };
-  fireEvent.press(screen.getByLabelText('Open Other'));
-  const other = () => screen.getByTestId('composer-input');
-  await waitFor(() => expect(other().props.editable).toBe(true));
-  expect(other().props.value).toBe('');
-  fireEvent.changeText(other(), 'Two');
-  fireEvent.press(screen.getByLabelText('Start a new thread'));
-  await back();
-  show = finished('rev');
-  timeline = { ...timeline, thread_id };
-  fireEvent.press(screen.getByLabelText('Open Existing'));
-  await waitFor(() => expect(composer().props.value).toBe('One'));
-  expect(screen.getByLabelText('Post in Other').props.accessibilityState.checked).toBe(true);
-  expect(screen.getByLabelText('Start a new thread').props.accessibilityState.checked).toBe(false);
-  expect(mockStore.snapshot().threadDrafts[second]).toBe('Two');
-  for (const verb of [append, legacy, start]) expect(frames(verb)).toHaveLength(0);
-});
+const conflict = { type: append + '.error', error_code: 'thread_revision_conflict' };
+// The service echoes where a decision put the message: this thread for a reopen.
+const savedFor = (frame: Record<string, any>) => ({ type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved',
+  ...(frame.closed_decision && { destination_thread_id: frame.closed_decision.destination_id
+    ?? (frame.closed_decision.route === 'reopen' ? thread_id : 'thr-' + '2'.repeat(32)) }) });
+const removedLabels = ['Choose a destination', 'Reopen this thread', 'Start a new thread', /^Post in /];
+function noDestinationControls() {
+  for (const label of removedLabels) expect(screen.queryAllByLabelText(label)).toHaveLength(0);
+  expect(screen.queryAllByText('Choose a destination')).toHaveLength(0);
+  expect(screen.queryAllByRole('radio')).toHaveLength(0);
+}
+async function seedLegacy(input: string, decision: Record<string, string>, refused: boolean) {
+  await act(async () => {
+    await mockStore.prepareThreadIntent({ threadId: thread_id, requestId: 'legacy-request', protocol: 'composite_v2', input,
+      closedDecision: decision as never });
+    await mockStore.beginThreadDispatch('legacy-request', thread_id);
+    if (refused) await mockStore.recordThreadRefusal('legacy-request', thread_id, 'thread_transition_invalid');
+  });
+}
 
-test('navigation choices never follow a different account to the same thread', async () => {
-  show = finished('rev');
-  await open();
-  fireEvent.press(screen.getByLabelText('Reopen this thread'));
-  await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
-  await act(async () => { welcome(); });
-  await waitFor(() => expect(composer().props.editable).toBe(true));
-  expect(screen.getByLabelText('Reopen this thread').props.accessibilityState.checked).toBe(false);
-  expect(frames(append)).toHaveLength(0);
-});
+describe('a finished thread offers the ordinary composer', () => {
+  test('Send saves the message there once with the reopen decision for the shown revision', async () => {
+    show = finished('rev');
+    appendReply = savedFor;
+    await open();
+    noDestinationControls();
+    send('Continue here');
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
+    expect(frames(append)).toEqual([{ type: append, thread_id, request_id: expect.any(String), input: 'Continue here',
+      closed_decision: { route: 'reopen', expected_revision: 'rev' } }]);
+    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ destinationThreadId: thread_id });
+    expect(composer().props.value).toBe('');
+    expect(screen.getAllByText('Continue here')).toHaveLength(1);
+    for (const verb of [legacy, start]) expect(frames(verb)).toHaveLength(0);
+  });
 
-test('changed closed revision requires a fresh choice after Back', async () => {
-  show = finished('rev');
-  await open();
-  fireEvent.changeText(composer(), 'Keep');
-  fireEvent.press(screen.getByLabelText('Reopen this thread'));
-  await back();
-  show = finished('changed');
-  fireEvent.press(screen.getByLabelText('Open Existing'));
-  await waitFor(() => expect(composer().props.value).toBe('Keep'));
-  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(true);
-  expect(frames(append)).toHaveLength(0);
-});
+  test('Back keeps a separate draft per finished thread and sends nothing', async () => {
+    const second = 'thr-' + '1'.repeat(32);
+    list = { ...wire.list, threads: [wire.list.threads[0], { ...wire.list.threads[0], title: 'Other',
+      thread_id: second, canonical_thread_id: second }] };
+    show = finished('rev');
+    await open();
+    fireEvent.changeText(composer(), 'One');
+    await back();
+    show = { ...finished('rev'), title: 'Other', thread_id: second, canonical_thread_id: second };
+    timeline = { ...timeline, thread_id: second };
+    fireEvent.press(screen.getByLabelText('Open Other'));
+    await waitFor(() => expect(composer().props.editable).toBe(true));
+    expect(composer().props.value).toBe('');
+    fireEvent.changeText(composer(), 'Two');
+    noDestinationControls();
+    await back();
+    show = finished('rev');
+    timeline = { ...timeline, thread_id };
+    fireEvent.press(screen.getByLabelText('Open Existing'));
+    await waitFor(() => expect(composer().props.value).toBe('One'));
+    expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(false);
+    expect(mockStore.snapshot().threadDrafts[second]).toBe('Two');
+    expect(frames('thread_ledger.thread.list').filter(frame => !frame.view)).toHaveLength(0);
+    for (const verb of [append, legacy, start]) expect(frames(verb)).toHaveLength(0);
+  });
 
-test('closed send requires an explicit authorized choice on the original revision', async () => {
-  show = { ...capable, state: 'finished', append_protocol: 'composite_v1', revision: 'rev',
-    closed_protocol: 'composite_v2' } as typeof capable;
-  receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved', destination_thread_id: thread_id };
-  await open();
-  fireEvent.changeText(composer(), 'Resume');
-  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(true);
-  fireEvent.press(screen.getByLabelText('Reopen this thread'));
-  fireEvent.press(screen.getByLabelText('Send message'));
-  await waitFor(() => expect(frames(append)).toHaveLength(1));
-  expect(frames(append)[0]).toMatchObject({ thread_id, input: 'Resume',
-    closed_decision: { route: 'reopen', expected_revision: 'rev' } });
-});
+  test('a changed revision after Back sends with the newly shown revision', async () => {
+    show = finished('rev');
+    appendReply = savedFor;
+    await open();
+    fireEvent.changeText(composer(), 'Keep');
+    await back();
+    show = finished('changed');
+    fireEvent.press(screen.getByLabelText('Open Existing'));
+    await waitFor(() => expect(composer().props.value).toBe('Keep'));
+    fireEvent.press(screen.getByLabelText('Send message'));
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    expect(frames(append)[0].closed_decision).toEqual({ route: 'reopen', expected_revision: 'changed' });
+  });
 
-test('closed send after a refusal keeps the original ID and stores the chosen destination', async () => {
-  receipt = { type: append + '.error', error_code: 'thread_transition_invalid' };
-  await open();
-  send('Resume');
-  await waitFor(() => expect(screen.getByText('Draft')).toBeTruthy());
-  const { request_id } = frames(append)[0];
-  show = { ...capable, state: 'finished', append_protocol: 'composite_v1', revision: 'rev',
-    closed_protocol: 'composite_v2' } as typeof capable;
-  receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved', destination_thread_id: 'dest' };
-  await restart();
-  fireEvent.press(screen.getByLabelText('Start a new thread'));
-  fireEvent.press(screen.getByLabelText('Send message'));
-  await waitFor(() => expect(frames(append)).toHaveLength(1));
-  expect(frames(append)[0]).toMatchObject({ thread_id, request_id, input: 'Resume',
-    closed_decision: { route: 'new', expected_revision: 'rev' } });
-  await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ destinationThreadId: 'dest' }));
-});
+  test('a thread reopened elsewhere before Send gets a plain message', async () => {
+    show = finished('rev');
+    await open();
+    fireEvent.changeText(composer(), 'Plain now');
+    await back();
+    show = capable;
+    fireEvent.press(screen.getByLabelText('Open Existing'));
+    await waitFor(() => expect(composer().props.value).toBe('Plain now'));
+    fireEvent.press(screen.getByLabelText('Send message'));
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
+    expect(frames(append)).toEqual([{ type: append, thread_id, request_id: expect.any(String), input: 'Plain now' }]);
+  });
 
-test('closed send to an existing thread recovers by source after restart with writes off', async () => {
-  const destination = 'thr-' + '1'.repeat(32);
-  list = { ...wire.list, threads: [...wire.list.threads, { ...wire.list.threads[0], title: 'Follow-up',
-    thread_id: destination, canonical_thread_id: destination, state: 'open', merged_into: null }] };
-  show = { ...capable, state: 'finished', append_protocol: 'composite_v1', revision: 'rev',
-    closed_protocol: 'composite_v2' } as typeof capable;
-  receipt = undefined;
-  await open();
-  fireEvent.press(await screen.findByLabelText('Post in Follow-up'));
-  send('Continue');
-  await waitFor(() => expect(frames(append)).toHaveLength(1));
-  const first = frames(append)[0];
-  expect(first.closed_decision).toEqual({route:'existing', expected_revision:'rev', destination_id:destination});
-  show = {...wire.show, state:'finished', pending_protocol:'composite_v2'};
-  lookup = {state:'saved',dispatch_id:'r',destination_thread_id:destination};
-  await restart();
-  await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({destinationThreadId: destination}));
-  expect(frames(status)[0]).toMatchObject({thread_id, original_request_id:first.request_id});
-  expect(frames(append)).toHaveLength(0);
+  test.each([
+    ['finished at a newer revision', () => finished('rev2'), { route: 'reopen', expected_revision: 'rev2' }],
+    ['open again', () => capable, undefined],
+  ] as const)('one revision race resubmits the same request when the thread is %s', async (_, next, decision) => {
+    show = finished('rev');
+    appendReply = frame => {
+      if (frames(append).length > 1) return savedFor(frame);
+      show = next();
+      return conflict;
+    };
+    await open();
+    const reads = frames('thread_ledger.thread.show').length;
+    send('Race once');
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
+    const [first, second] = frames(append);
+    expect(frames(append)).toHaveLength(2);
+    expect(first).toMatchObject({ input: 'Race once', closed_decision: { route: 'reopen', expected_revision: 'rev' } });
+    expect(second).toEqual({ type: append, thread_id, request_id: first.request_id, input: 'Race once',
+      ...(decision && { closed_decision: decision }) });
+    // The resubmit decided from a fresh read of the thread.
+    expect(frames('thread_ledger.thread.show').length).toBeGreaterThan(reads);
+    expect(mockStore.snapshot().threadIntents).toHaveLength(1);
+    expect(mockStore.snapshot().threadIntents[0].intent.closedDecision).toEqual(decision);
+    expect(composer().props.value).toBe('');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test('a second revision race keeps the words with the refused message, and a restart never resubmits it again', async () => {
+    show = finished('rev');
+    let revision = 1;
+    appendReply = () => { show = finished('rev' + ++revision); return conflict; };
+    await open();
+    send('Race twice');
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.getByText('Message was not sent')).toBeTruthy();
+    const sent = frames(append);
+    expect(sent.map(frame => frame.closed_decision)).toEqual([
+      { route: 'reopen', expected_revision: 'rev' }, { route: 'reopen', expected_revision: 'rev2' }]);
+    expect(new Set(sent.map(frame => frame.request_id)).size).toBe(1);
+    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_revision_conflict' });
+    await waitFor(() => expect(composer().props.value).toBe('Race twice'));
+    await refresh();
+    expect(frames(append)).toHaveLength(2);
+    await restart();
+    await refresh();
+    expect(frames(append)).toHaveLength(0);
+    expect(composer().props.value).toBe('Race twice');
+    // An explicit Send is the author's own retry; the one automatic resubmit is spent.
+    fireEvent.press(screen.getByLabelText('Send message'));
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_revision_conflict' }));
+    expect(frames(append)[0]).toMatchObject({ request_id: sent[0].request_id, input: 'Race twice',
+      closed_decision: { route: 'reopen', expected_revision: 'rev3' } });
+    await refresh();
+    expect(frames(append)).toHaveLength(1);
+    await waitFor(() => expect(composer().props.value).toBe('Race twice'));
+  });
+
+  // The reread after a race fails: a malformed show, or the thread now has a registered Chat.
+  const registeredChat = { stream_id: 'fixture:lead', generation: 'g1' };
+  const failedReads = [
+    ['a malformed show', () => ({ type: 'thread_ledger.thread.show.ok', thread_id })],
+    ['a registered Chat', () => ({ ...capable, lead: registeredChat, chat: registeredChat, lead_qualifies: true })],
+  ] as const;
+
+  test.each(failedReads)('a race whose reread gives %s never uses the cached open show, and Resume sends once', async (_, failed) => {
+    show = finished('r1');
+    receipt = undefined;
+    await open();
+    send('Reread fails');
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    const first = frames(append)[0];
+    // A refresh while waiting caches the thread open again.
+    show = capable;
+    const reads = frames('thread_ledger.thread.show').length;
+    await refresh();
+    expect(frames('thread_ledger.thread.show').length).toBeGreaterThan(reads);
+    const before = frames('thread_ledger.thread.show').length;
+    await act(async () => {
+      show = failed() as typeof capable;
+      socket.message({ ...conflict, request_id: first.request_id });
+    });
+    await waitFor(() => expect(frames('thread_ledger.thread.show').length).toBeGreaterThan(before));
+    await waitFor(() => expect(screen.getByText('Message was not sent')).toBeTruthy());
+    expect(frames(append)).toEqual([first]);
+    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_revision_conflict' });
+    expect(mockStore.snapshot().threadIntents[0].autoResubmitted).toBeUndefined();
+    await waitFor(() => expect(composer().props.value).toBe('Reread fails'));
+    show = capable;
+    appendReply = savedFor;
+    fireEvent.press(screen.getByLabelText('Send message'));
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
+    expect(frames(append)).toEqual([first, { type: append, thread_id, request_id: first.request_id, input: 'Reread fails' }]);
+  });
+
+  test.each([1, 2])('a revision race after %i conflict(s) never touches a newer draft', async races => {
+    show = finished('rev');
+    appendReply = frame => frames(append).length === 1 ? undefined : frames(append).length <= races ? conflict : savedFor(frame);
+    await open();
+    send('Original words');
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    fireEvent.changeText(composer(), 'Newer draft');
+    await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Newer draft'));
+    const { request_id } = frames(append)[0];
+    await act(async () => {
+      show = finished('rev2');
+      socket.message({ ...conflict, request_id });
+    });
+    await waitFor(() => expect(frames(append)).toHaveLength(2));
+    if (races === 1) await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
+    else await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.refusalCode).toBe('thread_revision_conflict'));
+    expect(frames(append)[1]).toMatchObject({ request_id, input: 'Original words',
+      closed_decision: { route: 'reopen', expected_revision: 'rev2' } });
+    expect(composer().props.value).toBe('Newer draft');
+    expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Newer draft');
+    if (races === 2) expect(screen.getByLabelText('Resume message “Original words”')).toBeTruthy();
+    await refresh();
+    expect(frames(append)).toHaveLength(2);
+  });
+
+  test('a race into a merged thread stays refused with the words', async () => {
+    show = finished('rev');
+    appendReply = () => { show = { ...finished('rev2'), merged_into: 'thr-' + '3'.repeat(32) }; return conflict; };
+    await open();
+    send('Too late');
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.refusalCode).toBe('thread_revision_conflict'));
+    await waitFor(() => expect(composer().props.value).toBe('Too late'));
+    expect(frames(append)).toHaveLength(1);
+  });
+
+  test.each([
+    ['merged', { ...finished('rev'), merged_into: 'thr-' + '3'.repeat(32) }],
+    ['offered without closed_protocol', { ...finished('rev'), closed_protocol: undefined }],
+  ] as const)('a finished thread %s keeps the unavailable state of today', async (_, row) => {
+    show = row as typeof capable;
+    render(<ThreadsScreen initialThreadId={thread_id} />);
+    await waitFor(() => expect(frames('thread_ledger.thread.show').length).toBeGreaterThan(0));
+    await act(async () => { jest.advanceTimersByTime(0); });
+    noDestinationControls();
+    const input = screen.queryByTestId('composer-input');
+    if (input) {
+      fireEvent.changeText(input, 'Not offered');
+      expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(true);
+    }
+    expect(frames(append)).toHaveLength(0);
+  });
+
+  test('thread_evolution_disabled keeps the words and sends once', async () => {
+    show = finished('rev');
+    receipt = { type: append + '.error', error_code: 'thread_evolution_disabled' };
+    await open();
+    send('Service says no');
+    await waitFor(() => expect(screen.getByText('Message was not sent')).toBeTruthy());
+    await waitFor(() => expect(composer().props.value).toBe('Service says no'));
+    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_evolution_disabled' });
+    await refresh();
+    expect(frames(append)).toHaveLength(1);
+  });
+
+  test('a kill during Send looks up the exact request and never replays it against a changed revision', async () => {
+    show = finished('rev');
+    receipt = undefined;
+    await open();
+    send('Kill now');
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    const original = frames(append)[0];
+    show = finished('changed');
+    await restart();
+    await waitFor(() => expect(frames(status)).toHaveLength(1));
+    expect(frames(status)[0]).toMatchObject({ thread_id, original_request_id: original.request_id });
+    await refresh();
+    expect(frames(append)).toHaveLength(0);
+    lookup = { state: 'saved', dispatch_id: 'route', destination_thread_id: thread_id };
+    await refresh();
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ state: 'saved', destinationThreadId: thread_id }));
+    expect(frames(append)).toHaveLength(0);
+  });
+
+  test.each([
+    ['new', 'rev', { route: 'new', expected_revision: 'rev' }],
+    ['existing', 'rev', { route: 'existing', expected_revision: 'rev', destination_id: 'thr-' + '1'.repeat(32) }],
+    ['new', 'changed', { route: 'new', expected_revision: 'rev' }],
+  ] as const)('a refused saved %s choice resumes exactly as chosen on revision %s', async (_, revision, decision) => {
+    show = finished('rev');
+    appendReply = savedFor;
+    await open();
+    await seedLegacy('Old choice', decision, true);
+    show = finished(revision);
+    await restart();
+    fireEvent.press(await screen.findByLabelText('Resume message “Old choice”'));
+    await waitFor(() => expect(composer().props.value).toBe('Old choice'));
+    fireEvent.press(screen.getByLabelText('Send message'));
+    if (revision === 'rev') {
+      await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
+      expect(frames(append)).toEqual([{ type: append, thread_id, request_id: 'legacy-request', input: 'Old choice', closed_decision: decision }]);
+      expect(mockStore.snapshot().threadIntents[0].destinationThreadId).toBe(savedFor({ closed_decision: decision }).destination_thread_id);
+    } else {
+      await waitFor(() => expect(screen.getByText('Original message is unavailable')).toBeTruthy());
+      expect(frames(append)).toHaveLength(0);
+      expect(composer().props.value).toBe('Old choice');
+      expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_transition_invalid',
+        intent: { closedDecision: decision } });
+    }
+  });
+
+  test('an old saved request to another thread recovers by lookup after restart', async () => {
+    const destination = 'thr-' + '1'.repeat(32);
+    show = finished('rev');
+    await open();
+    await seedLegacy('Continue', { route: 'existing', expected_revision: 'rev', destination_id: destination }, false);
+    show = { ...wire.show, state: 'finished', pending_protocol: 'composite_v2' };
+    lookup = { state: 'saved', dispatch_id: 'r', destination_thread_id: destination };
+    await restart();
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ destinationThreadId: destination }));
+    expect(frames(status)[0]).toMatchObject({ thread_id, original_request_id: 'legacy-request' });
+    expect(frames(append)).toHaveLength(0);
+  });
+
+  test('neither the phone app nor its shared core contains a destination control', () => {
+    const fs = jest.requireActual('fs') as typeof import('fs');
+    const path = jest.requireActual('path') as typeof import('path');
+    const root = path.join(__dirname, '..');
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, item.name);
+        if (item.isDirectory()) { if (item.name !== 'node_modules' && item.name !== 'tests') walk(full); }
+        else if (/\.(tsx?|jsx?)$/.test(item.name)) files.push(full);
+      }
+    };
+    for (const dir of ['app', 'src', 'pentacle-chat-core/src']) walk(path.join(root, dir));
+    expect(files.length).toBeGreaterThan(20);
+    const found = files.filter(file => /Choose a destination|Reopen this thread|Start a new thread|['"`]Post in /
+      .test(fs.readFileSync(file, 'utf8'))).map(file => path.relative(root, file));
+    expect(found).toEqual([]);
+  });
 });
 
 const spawn = 'thread_ledger.thread.spawn';
@@ -745,12 +970,12 @@ test.each(['rev', 'different'])('missing Closed reply checks the exact decision 
   show = finished('rev');
   receipt = undefined;
   await open();
-  fireEvent.press(screen.getByLabelText('Start a new thread'));
-  send('One opening only');
+  send('One reopen only');
   await waitFor(() => expect(frames(append)).toHaveLength(1));
   const original = frames(append)[0];
+  expect(original.closed_decision).toEqual({ route: 'reopen', expected_revision: 'rev' });
   show = finished(revision);
-  receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved', destination_thread_id: 'dest' };
+  receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved', destination_thread_id: thread_id };
   await restart();
   await waitFor(() => expect(frames(status)).toHaveLength(1));
   await refresh();
@@ -1726,6 +1951,81 @@ describe('thread media on the shared composer', () => {
     expect(frames('transcribe_blob')).toHaveLength(1);
   });
 
+  test('a voice message in a finished thread saves there with the reopen decision', async () => {
+    show = {...finished('rev'), media_protocol:'thread_media_v1'};
+    appendReply = savedFor;
+    await editor(false, 'composer-mic-button');
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    fireEvent.press(await screen.findByLabelText('Stop and send'));
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    expect(frames(append)[0]).toMatchObject({ thread_id, input: 'Voice note', voice: { duration_s: 2.5 },
+      closed_decision: { route: 'reopen', expected_revision: 'rev' } });
+    await waitFor(() => expect(screen.getAllByText('Voice note')).toHaveLength(1));
+    await waitFor(() => expect(voiceServices().voiceDelivery.snapshot().takes).toHaveLength(0));
+    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ state: 'saved', destinationThreadId: thread_id });
+  });
+
+  test('a voice kill after the race rewrote the decision looks up the saved record with that decision', async () => {
+    show = {...finished('rev'), media_protocol:'thread_media_v1'};
+    appendReply = () => {
+      if (frames(append).length > 1) return undefined;
+      show = {...finished('rev2'), media_protocol:'thread_media_v1'};
+      return conflict;
+    };
+    await editor(false, 'composer-mic-button');
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    fireEvent.press(await screen.findByLabelText('Stop and send'));
+    await waitFor(() => expect(frames(append)).toHaveLength(2));
+    const [first, second] = frames(append);
+    expect(second).toMatchObject({ request_id: first.request_id, input: 'Voice note',
+      closed_decision: { route: 'reopen', expected_revision: 'rev2' } });
+    lookup = { state: 'saved', dispatch_id: 'route', destination_thread_id: thread_id };
+    appendReply = savedFor;
+    await reopen(false);
+    await act(async () => { jest.advanceTimersByTime(2000); });
+    await waitFor(() => expect(frames(status).some(frame => frame.original_request_id === first.request_id)).toBe(true));
+    await waitFor(() => expect(screen.getAllByText('Voice note')).toHaveLength(1));
+    expect(frames(append)).toHaveLength(0);
+    expect(voiceServices().voiceDelivery.snapshot().takes).toHaveLength(0);
+    expect(mockStore.snapshot().threadIntents).toEqual([expect.objectContaining({ state: 'saved', destinationThreadId: thread_id,
+      intent: expect.objectContaining({ closedDecision: { route: 'reopen', expected_revision: 'rev2' } }) })]);
+  });
+
+  test.each([
+    ['a malformed show', () => ({ type: 'thread_ledger.thread.show.ok', thread_id })],
+    ['a registered Chat', () => ({ ...capable, media_protocol: 'thread_media_v1', lead: { stream_id: 'fixture:lead', generation: 'g1' },
+      chat: { stream_id: 'fixture:lead', generation: 'g1' }, lead_qualifies: true })],
+  ] as const)('a voice race whose reread gives %s keeps the take refused, and Retry sends once', async (_, failed) => {
+    show = {...finished('r1'), media_protocol:'thread_media_v1'};
+    receipt = undefined;
+    await editor(false, 'composer-mic-button');
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    fireEvent.press(await screen.findByLabelText('Stop and send'));
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    const first = frames(append)[0];
+    // A refresh while waiting shows the thread open again.
+    show = {...capable, media_protocol:'thread_media_v1'};
+    await refresh();
+    const before = frames('thread_ledger.thread.show').length;
+    await act(async () => {
+      show = failed() as typeof capable;
+      socket.message({ ...conflict, request_id: first.request_id });
+    });
+    await waitFor(() => expect(frames('thread_ledger.thread.show').length).toBeGreaterThan(before));
+    await screen.findByTestId('voice-send-failed');
+    expect(frames(append)).toEqual([first]);
+    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_revision_conflict' });
+    expect(mockStore.snapshot().threadIntents[0].autoResubmitted).toBeUndefined();
+    expect(voiceServices().voiceDelivery.snapshot().takes).toHaveLength(1);
+    show = {...capable, media_protocol:'thread_media_v1'};
+    appendReply = savedFor;
+    fireEvent.press(screen.getByTestId('voice-send-retry'));
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
+    const { closed_decision: _decision, ...plain } = first;
+    expect(frames(append)).toEqual([first, plain]);
+    await waitFor(() => expect(voiceServices().voiceDelivery.snapshot().takes).toHaveLength(0));
+  });
+
   async function reopen(first: boolean) {
     await cleanupAsync();
     unsubscribe();
@@ -1863,20 +2163,19 @@ describe('thread media on the shared composer', () => {
     expect(frames(start)).toHaveLength(1);
   });
 
-  test('a changed destination during upload cannot silently reroute an image', async () => {
+  test('a photo in a finished thread saves there with the reopen decision', async () => {
     show = {...finished('rev'), media_protocol:'thread_media_v1'};
-    let finish!: (value: unknown) => void;
-    mockUpload.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    appendReply = savedFor;
     render(<ThreadsScreen initialThreadId={thread_id} />);
-    fireEvent.press(await screen.findByLabelText('Reopen this thread'));
     await waitFor(() => expect(screen.getByTestId('composer-plus-button').props.accessibilityState.disabled).toBe(false));
+    noDestinationControls();
+    fireEvent.changeText(screen.getByTestId('composer-input'), 'Photo caption');
     await photo();
-    await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
-    fireEvent.press(screen.getByLabelText('Start a new thread'));
-    await act(async () => { finish([mockImage]); });
-    expect(frames(append)).toHaveLength(0);
-    expect(frames(start)).toHaveLength(0);
-    expect(frames(legacy)).toHaveLength(0);
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
+    expect(frames(append)).toEqual([{ type: append, thread_id, request_id: expect.any(String), input: 'Photo caption',
+      attachments: [mockImage], closed_decision: { route: 'reopen', expected_revision: 'rev' } }]);
+    expect(mockUpload).toHaveBeenCalledTimes(1);
+    expect([...frames(start), ...frames(legacy)]).toEqual([]);
   });
 
   test('changing accounts during first-message voice transcription drops the result', async () => {
@@ -2152,31 +2451,6 @@ describe('thread media on the shared composer', () => {
       sends: [...frames(start), ...frames(append), ...frames(legacy)],
     }).toEqual({ text: expected, photo: true, stored: expected, pending: undefined, intents: [], sends: [] });
   });
-
-  test('pivot witness: a new Closed destination chosen before upload resolution prevents old admission', async () => {
-    show = {...finished('rev'), media_protocol:'thread_media_v1'};
-    let finish!: (value: unknown) => void;
-    mockUpload.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-    render(<ThreadsScreen initialThreadId={thread_id} />);
-    fireEvent.press(await screen.findByLabelText('Reopen this thread'));
-    await waitFor(() => expect(screen.getByTestId('composer-plus-button').props.accessibilityState.disabled).toBe(false));
-    fireEvent.changeText(screen.getByTestId('composer-input'), 'Keep this caption');
-    await photo();
-    await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
-    const other = screen.getByLabelText('Start a new thread');
-    expect(other.props.accessibilityState.disabled).toBe(false);
-    await act(async () => {
-      fireEvent.press(other);
-      finish([mockImage]);
-    });
-    expect({
-      text: screen.getByTestId('composer-input').props.value,
-      photo: !!screen.queryByTestId('composer-attachment-thumb-0'),
-      stored: mockStore.snapshot().threadDrafts[thread_id],
-      intents: mockStore.snapshot().threadIntents,
-      sends: [...frames(start), ...frames(append), ...frames(legacy)],
-    }).toEqual({text:'Keep this caption', photo:true, stored:'Keep this caption', intents:[], sends:[]});
-  });
 });
 
 describe('open_attention browsing', () => {
@@ -2418,7 +2692,7 @@ describe('history and destination authorization', () => {
   });
 });
 
-test.each(['full', 'filtered'])('a parked authorized destination remains selectable from a %s reply', async mode => {
+test.each(['full', 'filtered'])('a finished reply from a %s list reads no destination inventory', async mode => {
   const source = wire.list.threads[0];
   const destination = { ...wire.list.threads[1], title: 'Scheduled follow-up', state: 'parked',
     canonical_thread_id: wire.list.threads[1].thread_id, merged_into: null };
@@ -2427,16 +2701,12 @@ test.each(['full', 'filtered'])('a parked authorized destination remains selecta
     : { ...wire.list, threads: [], view: 'open_attention' };
   show = finished('rev');
   await open();
-  fireEvent.changeText(composer(), 'Keep this destination draft');
-  fireEvent.press(await screen.findByLabelText('Post in Scheduled follow-up'));
-  const full = frames('thread_ledger.thread.list').filter(row => !row.view);
-  expect(full).toHaveLength(mode === 'full' ? 0 : 1);
-  if (full.length) {
-    expect(full[0]).toMatchObject({ include_context: true, overview: true });
-    expect(full[0]).not.toHaveProperty('state');
-  }
-  expect(screen.getByLabelText('Post in Scheduled follow-up').props.accessibilityState.checked).toBe(true);
-  expect(composer().props.value).toBe('Keep this destination draft');
+  fireEvent.changeText(composer(), 'Keep this draft');
+  await act(async () => { jest.advanceTimersByTime(0); });
+  noDestinationControls();
+  expect(frames('thread_ledger.thread.list').filter(row => !row.view)).toHaveLength(0);
+  expect(screen.getByLabelText('Send message').props.accessibilityState.disabled).toBe(false);
+  expect(composer().props.value).toBe('Keep this draft');
   await back();
   if (mode === 'filtered') expect(screen.queryByLabelText('Open Scheduled follow-up')).toBeNull();
   expect([...frames(append), ...frames(legacy), ...frames(start), ...frames('send')]).toEqual([]);
@@ -3347,7 +3617,8 @@ describe('ordinary desk thread reading and sending', () => {
       await tick(150);
       if (mode === 'saved') expect(frames(append)[0]).toMatchObject({thread_id, input:'Addressed reply'});
       else expect(frames('send')[0]).toMatchObject({session_name:'fixture-handler', text:'Addressed reply'});
-      fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+      expect(replyLabel()).toBeNull();
+      await tick(500);
     }
     // Finish the active turn. A busy composer queues by stream id already.
     await act(async () => socket.message({type:'chat.event', event:{stream_id, provider:'composite',
@@ -3363,28 +3634,354 @@ describe('ordinary desk thread reading and sending', () => {
       protected_home_v1:true, msg_id:expect.any(String)});
   });
 
-  test.each(['saved','registered'] as const)('Assistant sends exactly once to the addressed %s thread and keeps the ordinary draft', async mode => {
-    await mountLinkedHome(mode);
-    fireEvent.changeText(input(), 'Unrelated');
+  const replyLabel = () => screen.queryByText('Reply in ' + planner);
+  const checkLine = () => screen.queryByText('Check delivery in the thread.');
+  const modes = ['saved','registered'] as const;
+  type Mode = typeof modes[number];
+  async function openReply() {
     fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
     await screen.findByText('Reply in ' + planner);
-    fireEvent.changeText(input(), 'Addressed reply');
+  }
+  async function mountReply(mode: Mode, ordinary = 'Unrelated') {
+    storage.io.now = () => Date.now();
+    await mountLinkedHome(mode);
+    if (ordinary) fireEvent.changeText(input(), ordinary);
+    await openReply();
+  }
+  async function sendReply(text: string) {
+    fireEvent.changeText(input(), text);
     await tick(150);
-    const send = sendButton();
-    fireEvent.press(send);
-    fireEvent.press(send);
+    fireEvent.press(sendButton());
     await tick(150);
-    if (mode === 'saved') {
-      expect(frames(append)).toEqual([expect.objectContaining({thread_id, input:'Addressed reply'})]);
-      expect(frames('send')).toHaveLength(0);
-    } else {
-      expect(frames('send')).toEqual([expect.objectContaining({host:'hostc', session_name:'fixture-handler'})]);
-      expect(frames('send')[0].text ?? frames('send')[0].message).toBe('Addressed reply');
-      expect(frames(append)).toHaveLength(0);
-    }
-    expect(input().props.value).toBe('');
-    fireEvent.press(screen.getByLabelText('Cancel thread reply'));
-    expect(input().props.value).toBe('Unrelated');
+  }
+  const replies = (mode: Mode) => mode === 'saved' ? frames(append).map(frame => frame.input)
+    : frames('send').filter(frame => frame.session_name === 'fixture-handler').map(frame => frame.text);
+  const homeSends = () => frames('send').filter(frame => frame.session_name !== 'fixture-handler');
+  const refuse = (frame: Record<string, unknown>) => act(async () => {
+    socket.message({type:'send.result', request_id:frame.request_id, delivery:'not_landed', reason:'pane_unavailable'});
+  });
+  const land = (frame: Record<string, unknown>) => act(async () => {
+    socket.message({type:'send.result', request_id:frame.request_id, delivery:'landed', to_stream_id:lead.stream_id});
+  });
+
+  describe('a sent reply closes its label', () => {
+    let alert: jest.SpyInstance;
+    beforeEach(() => { alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {}); });
+    afterEach(() => alert.mockRestore());
+
+    test.each(modes)('%s: one send goes to the thread, the label is gone and the ordinary draft is back', async mode => {
+      await mountReply(mode);
+      fireEvent.changeText(input(), 'Addressed reply');
+      await tick(150);
+      const send = sendButton();
+      fireEvent.press(send);
+      fireEvent.press(send);
+      await tick(150);
+      expect(replies(mode)).toEqual(['Addressed reply']);
+      expect(frames(append)).toHaveLength(mode === 'saved' ? 1 : 0);
+      expect(homeSends()).toHaveLength(0);
+      expect(replyLabel()).toBeNull();
+      expect(screen.queryByLabelText('Cancel thread reply')).toBeNull();
+      expect(input().props.value).toBe('Unrelated');
+      expect(checkLine()).toBeNull();
+      // A new tap on Reply starts empty.
+      await openReply();
+      expect(input().props.value).toBe('');
+    });
+
+    test.each(modes)('%s: the second half of a double tap never sends the ordinary draft', async mode => {
+      await mountReply(mode);
+      await sendReply('Addressed reply');
+      expect(replyLabel()).toBeNull();
+      fireEvent.press(sendButton());
+      await tick(100);
+      expect(homeSends()).toHaveLength(0);
+      expect(input().props.value).toBe('Unrelated');
+      await tick(500);
+      fireEvent.press(sendButton());
+      await tick(150);
+      expect(homeSends()).toHaveLength(1);
+      expect(replies(mode)).toEqual(['Addressed reply']);
+    });
+
+    test.each(modes)('%s: a new tap on Reply ends the wait of the double tap at once', async mode => {
+      await mountReply(mode);
+      await sendReply('First');
+      if (mode === 'registered') await land(frames('send')[0]);
+      const sentAt = Date.now();
+      await openReply();
+      fireEvent.changeText(input(), 'Second');
+      fireEvent.press(sendButton());
+      expect(Date.now() - sentAt).toBeLessThan(350);
+      await tick(200);
+      expect(replies(mode)).toEqual(['First', 'Second']);
+      expect(replyLabel()).toBeNull();
+    });
+
+    test.each(modes)('%s: a reply that could not be saved keeps the label and the words', async mode => {
+      await mountReply(mode);
+      const write = storage.io.write;
+      storage.io.write = async (path, contents) => {
+        if (['thread_intent', 'registered_text'].includes(JSON.parse(contents).kind)) throw new Error('Storage full');
+        await write(path, contents);
+      };
+      try {
+        await sendReply('Addressed reply');
+        expect(replies(mode)).toEqual([]);
+        expect(replyLabel()).toBeTruthy();
+        expect(input().props.value).toBe('Addressed reply');
+      } finally { storage.io.write = write; }
+    });
+
+    test.each(modes)('%s: words typed after the tap keep the label', async mode => {
+      await mountReply(mode);
+      const write = storage.io.write;
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      storage.io.write = async (path, contents) => {
+        if (['thread_intent', 'registered_text'].includes(JSON.parse(contents).kind)) await gate;
+        await write(path, contents);
+      };
+      try {
+        await sendReply('First');
+        fireEvent.changeText(input(), 'Newer words');
+        await act(async () => release());
+        await tick(300);
+        expect(replies(mode)).toEqual(['First']);
+        expect(replyLabel()).toBeTruthy();
+        expect(input().props.value).toBe('Newer words');
+      } finally { storage.io.write = write; release(); }
+    });
+
+    test.each(modes)('%s: a late takeover never closes a newer label', async mode => {
+      await mountReply(mode);
+      const write = storage.io.write;
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      storage.io.write = async (path, contents) => {
+        if (['thread_intent', 'registered_text'].includes(JSON.parse(contents).kind)) await gate;
+        await write(path, contents);
+      };
+      try {
+        await sendReply('First');
+        fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+        await openReply();
+        await act(async () => release());
+        await tick(300);
+        expect(replies(mode)).toEqual(['First']);
+        expect(replyLabel()).toBeTruthy();
+        expect(input().props.value).toBe('');
+      } finally { storage.io.write = write; release(); }
+    });
+
+    test('a refused thread record shows the check line alone until the next reply', async () => {
+      await mountReply('saved');
+      receipt = {type:append + '.error', error_code:'thread_transition_invalid'};
+      await sendReply('Refused later');
+      expect(replyLabel()).toBeNull();
+      expect(input().props.value).toBe('Unrelated');
+      expect(checkLine()).toBeTruthy();
+      await openReply();
+      expect(checkLine()).toBeNull();
+      expect(frames(append)).toHaveLength(1);
+    });
+
+    test('a lost thread receipt shows the check line until the record is saved', async () => {
+      await mountReply('saved');
+      receipt = undefined;
+      await sendReply('Receipt lost');
+      expect(replyLabel()).toBeNull();
+      expect(checkLine()).toBeNull();
+      await tick(31_000);
+      expect(checkLine()).toBeTruthy();
+      const [{request_id}] = frames(append);
+      await act(async () => { await mockStore.recordThreadDelivery(String(request_id), thread_id, 'saved', 'route'); });
+      expect(checkLine()).toBeNull();
+    });
+
+    test('a registered reply that fails later shows the check line until Retry gets through', async () => {
+      await mountReply('registered');
+      await sendReply('Fails later');
+      expect(replyLabel()).toBeNull();
+      expect(checkLine()).toBeNull();
+      await refuse(frames('send')[0]);
+      expect(checkLine()).toBeTruthy();
+      expect(input().props.value).toBe('Unrelated');
+      const [row] = Object.values(stream.getPentacleStreamState().optimisticSends ?? {});
+      expect(row).toMatchObject({stream_id:lead.stream_id, status:'failed', text:'Fails later'});
+      await act(async () => { void stream.retryOptimisticSend(row.optimistic_id); });
+      await tick(150);
+      expect(checkLine()).toBeNull();
+      expect(replies('registered')).toEqual(['Fails later', 'Fails later']);
+      await land(frames('send')[1]);
+      expect(checkLine()).toBeNull();
+      expect(homeSends()).toHaveLength(0);
+    });
+
+    test('a registered reply without an answer shows the check line until its receipt comes', async () => {
+      await mountReply('registered');
+      await sendReply('No answer');
+      await tick(31_000);
+      expect(checkLine()).toBeTruthy();
+      await land(frames('send')[0]);
+      expect(checkLine()).toBeNull();
+    });
+
+    test('with two open replies the check line stays until neither needs it', async () => {
+      await mountReply('registered');
+      await sendReply('One');
+      await openReply();
+      await sendReply('Two');
+      expect(replies('registered')).toEqual(['One', 'Two']);
+      const [one, two] = frames('send');
+      await refuse(one);
+      await refuse(two);
+      const rows = () => Object.values(stream.getPentacleStreamState().optimisticSends ?? {});
+      expect(rows().map(row => row.status)).toEqual(['failed', 'failed']);
+      for (const text of ['One', 'Two']) {
+        expect(checkLine()).toBeTruthy();
+        const row = rows().find(item => item.text === text)!;
+        await act(async () => { void stream.retryOptimisticSend(row.optimistic_id); });
+        await tick(150);
+        await land(frames('send').at(-1)!);
+      }
+      expect(checkLine()).toBeNull();
+    });
+
+    test('the next ordinary send takes the check line away', async () => {
+      await mountReply('registered');
+      await sendReply('Fails later');
+      await refuse(frames('send')[0]);
+      expect(checkLine()).toBeTruthy();
+      await tick(500);
+      fireEvent.press(sendButton());
+      await tick(150);
+      expect(homeSends()).toHaveLength(1);
+      expect(checkLine()).toBeNull();
+    });
+
+    test.each(modes)('%s: the check line never shows to another account', async mode => {
+      await mountReply(mode);
+      receipt = {type:append + '.error', error_code:'thread_transition_invalid'};
+      await sendReply('Private');
+      if (mode === 'registered') await refuse(frames('send')[0]);
+      expect(checkLine()).toBeTruthy();
+      await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+      await act(async () => welcome());
+      expect(checkLine()).toBeNull();
+      expect(screen.queryByDisplayValue('Unrelated')).toBeNull();
+    });
+
+    test.each(modes)('%s: a photo closes the label too', async mode => {
+      show = {...show, media_protocol:'thread_media_v1'};
+      mockUpload.mockReset().mockResolvedValue([mockImage]);
+      storage.files.set('file:///example.jpg', 'x'.repeat(123));
+      await mountReply(mode);
+      fireEvent.press(screen.getByTestId('composer-plus-button'));
+      fireEvent.press(await screen.findByTestId('composer-photo-button'));
+      await screen.findByTestId('composer-attachment-thumb-0');
+      await sendReply('With a photo');
+      await tick(300);
+      expect(replyLabel()).toBeNull();
+      expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+      expect(input().props.value).toBe('Unrelated');
+      expect(homeSends()).toHaveLength(0);
+      if (mode === 'saved') expect(frames(append)).toEqual([expect.objectContaining({input:'With a photo',
+        attachments:[expect.objectContaining({key:mockImage.key})]})]);
+      else expect(mockStore.snapshot().entries).toEqual([expect.objectContaining({kind:'photo', streamId:lead.stream_id})]);
+    });
+
+    describe('recordings', () => {
+      async function record(mode: Mode, ordinary = 'Unrelated') {
+        mockRealVoice = true;
+        show = {...show, media_protocol:'thread_media_v1'};
+        await mountReply(mode, ordinary);
+        const { setVoiceLifecycle, voiceDelivery, resetVoicePresentationForTests } = voiceServices();
+        await act(async () => {
+          resetVoicePresentationForTests();
+          setVoiceLifecycle({ foreground: true, unlocked: true });
+          await voiceDelivery.initialize();
+        });
+        await waitFor(() => expect(screen.getByTestId('composer-mic-button').props.accessibilityState.disabled).toBe(false));
+        fireEvent.press(screen.getByTestId('composer-mic-button'));
+        await screen.findByLabelText('Stop and send');
+        expect(replyLabel()).toBeTruthy();
+      }
+      // The Discard button is in the voice bar, which this screen does not mount.
+      const discard = () => act(async () => {
+        const { discardVoiceTake, voiceDelivery, voiceRecorder } = voiceServices();
+        await discardVoiceTake(voiceRecorder.snapshot()?.recordingId ?? voiceDelivery.snapshot().takes[0].recordingId);
+      });
+      const spoken = (mode: Mode) => replies(mode).filter(text => text === 'Voice note');
+
+      test.each(modes)('%s: the label stays while recording and closes when the recording is sent', async mode => {
+        await record(mode);
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(replyLabel()).toBeNull());
+        await waitFor(() => expect(spoken(mode)).toHaveLength(1));
+        expect(homeSends()).toHaveLength(0);
+        expect(input().props.value).toBe('Unrelated');
+        expect(checkLine()).toBeNull();
+      });
+
+      test.each(modes)('%s: a discarded recording keeps the label', async mode => {
+        await record(mode);
+        await discard();
+        await waitFor(() => expect(voiceServices().voiceRecorder.isActive()).toBe(false));
+        await tick(150);
+        expect(replyLabel()).toBeTruthy();
+        expect(spoken(mode)).toHaveLength(0);
+      });
+
+      test('a discarded recording ends its listeners at once', async () => {
+        const { voiceDelivery } = voiceServices();
+        const subscribe = voiceDelivery.subscribe, checks = new Set<() => void>();
+        const spy = jest.spyOn(voiceDelivery, 'subscribe').mockImplementation((...args: unknown[]) => {
+          const listener = args[0] as () => void, end = subscribe(listener);
+          if (listener.name === 'check') checks.add(listener);
+          return () => { checks.delete(listener); end(); };
+        });
+        try {
+          await record('registered');
+          expect(checks.size).toBe(1);
+          await discard();
+          expect(checks.size).toBe(0);
+        } finally { spy.mockRestore(); }
+      });
+
+      test.each(modes)('%s: a recording that fails later shows the check line until Retry gets through', async mode => {
+        failVoiceUpload = true;
+        await record(mode);
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(replyLabel()).toBeNull());
+        await waitFor(() => expect(checkLine()).toBeTruthy());
+        const { voiceDelivery } = voiceServices();
+        failVoiceUpload = false;
+        await act(async () => { void voiceDelivery.retry(voiceDelivery.snapshot().takes[0].recordingId); });
+        await waitFor(() => expect(spoken(mode)).toHaveLength(1));
+        await waitFor(() => expect(checkLine()).toBeNull());
+      });
+
+      test('the second half of a double tap never starts a recording for the Assistant', async () => {
+        mockRealVoice = true;
+        await mountReply('registered', '');
+        const { setVoiceLifecycle, voiceDelivery, voiceRecorder, resetVoicePresentationForTests } = voiceServices();
+        await act(async () => {
+          resetVoicePresentationForTests();
+          setVoiceLifecycle({ foreground: true, unlocked: true });
+          await voiceDelivery.initialize();
+        });
+        await sendReply('Addressed reply');
+        expect(replyLabel()).toBeNull();
+        fireEvent.press(screen.getByTestId('composer-mic-button'));
+        await tick(100);
+        expect(voiceRecorder.isActive()).toBe(false);
+        await tick(500);
+        fireEvent.press(screen.getByTestId('composer-mic-button'));
+        await tick(150);
+        expect(voiceRecorder.isActive()).toBe(true);
+      });
+    });
   });
 
   // Labels are held between list reads, so a label can name a lead that has since moved; the tap re-reads it.
@@ -3724,7 +4321,7 @@ describe('ordinary desk thread reading and sending', () => {
     const sent = [...frames('send'),...frames(append)];
     expect(sent).toHaveLength(1);
     const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
-    fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+    expect(replyLabel()).toBeNull();
     await act(async () => socket.close());
     const restart = new Store(storage.io);
     await restart.setScope({serverIdentity,credentialId:credentialId!});
@@ -3952,6 +4549,7 @@ describe('ordinary desk thread reading and sending', () => {
         expect(writes.cuts.length).toBeGreaterThan(2);
         for (const cut of writes.cuts) expectRecoverable(route, await coldRead(cut), cut.op);
         const settled = await coldRead(storage);
+        if (route.startsWith('addressed')) expect(replyLabel()).toBeTruthy();
         expect(settled.composer).toEqual([edit]);
         expect(sent()).toEqual([line]);
         expect(input().props.value).toBe(edit);
@@ -4501,7 +5099,7 @@ describe('ordinary desk thread reading and sending', () => {
       timeline = asPage(mode === 'new lead-only' ? [assigned, opened] : [...content, assigned, opened]);
       await openPlanner(false, linked);
       expect(rows().map(row => row.text)).toEqual(mode === 'new lead-only' ? [] : content.map(row => row.text));
-      if (linked) expect(screen.getByLabelText('Reopen this thread')).toBeTruthy();
+      if (linked) noDestinationControls();
 
       timeline = asPage([missingOpen, missing, cleared, changed, notice, question, ...content, assigned, opened]);
       await tick(15_000);
