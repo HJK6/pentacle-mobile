@@ -4193,6 +4193,123 @@ describe('ordinary desk thread reading and sending', () => {
       expect(first.sent.filter(frame => frame.type === 'send')).toEqual([]);
     }
 
+    async function stagePhoto() {
+      mockUpload.mockReset().mockResolvedValue([mockImage]);
+      storage.files.set('file:///example.jpg', 'x'.repeat(123));
+      fireEvent.press(screen.getByTestId('composer-plus-button'));
+      fireEvent.press(await screen.findByTestId('composer-photo-button'));
+      await screen.findByTestId('composer-attachment-thumb-0');
+    }
+    /** The write of the outgoing message waits for the returned function, or fails with it. */
+    function holdSave() {
+      const write = storage.io.write;
+      let settle!: (error?: Error) => void;
+      const gate = new Promise<void>((resolve, reject) => { settle = error => error ? reject(error) : resolve(); });
+      gate.catch(() => undefined);
+      storage.io.write = async (path, contents) => {
+        if (['text','photo'].includes(JSON.parse(contents).kind)) await gate;
+        await write(path, contents);
+      };
+      return (error?: Error) => act(async () => { settle(error); storage.io.write = write; });
+    }
+
+    test.each(['text', 'photo'])('%s: label and words stay until the reply is saved, and a second tap sends nothing', async kind => {
+      await mountOffered();
+      await openReply();
+      if (kind === 'photo') await stagePhoto();
+      const save = holdSave();
+      await sendReply('Being saved');
+      expect(replyLabel()).toBeTruthy();
+      expect(input().props.value).toBe('Being saved');
+      if (kind === 'photo') expect(screen.getByTestId('composer-attachment-thumb-0')).toBeTruthy();
+      fireEvent.press(sendButton());
+      await tick(150);
+      expect(ownRow()).toHaveLength(1);
+      expect(frames('send')).toEqual([]);
+      await save();
+      await tick(300);
+      expect(ownRow()).toHaveLength(1);
+      if (kind === 'text') expect(frames('send')).toEqual([linked('Being saved')]);
+      expect(replyLabel()).toBeNull();
+      expect(input().props.value).toBe('');
+      expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+      nothingToTheLead();
+    });
+
+    test.each(['text', 'photo'])('%s: a reply that cannot be saved stays in its box and leaves no row', async kind => {
+      await mountOffered();
+      await openReply();
+      if (kind === 'photo') await stagePhoto();
+      const save = holdSave();
+      await sendReply('Not stored');
+      await save(new Error('Storage full'));
+      await tick(300);
+      expect(replyLabel()).toBeTruthy();
+      expect(input().props.value).toBe('Not stored');
+      if (kind === 'photo') expect(screen.getByTestId('composer-attachment-thumb-0')).toBeTruthy();
+      expect(ownRow()).toEqual([]);
+      expect(screen.queryByLabelText('Retry sending')).toBeNull();
+      expect(frames('send')).toEqual([]);
+      expect(mockStore.snapshot().entries).toEqual([]);
+      fireEvent.press(sendButton());
+      await tick(300);
+      expect(ownRow()).toHaveLength(1);
+      if (kind === 'text') expect(frames('send')).toEqual([linked('Not stored')]);
+      expect(replyLabel()).toBeNull();
+      expect(input().props.value).toBe('');
+      nothingToTheLead();
+    });
+
+    test('a reply that cannot be saved while the assistant works leaves no row either', async () => {
+      await mountOffered();
+      await act(async () => socket.message({type:'chat.event', event:{stream_id:ASSISTANT_STREAM_ID, provider:'composite',
+        timestamp:entry(14, '').happened_at, daemon_seq:14, kind:'WORKING', text:'', raw:{working:true}}}));
+      await tick(150);
+      await openReply();
+      const save = holdSave();
+      await sendReply('Behind the turn');
+      await save(new Error('Storage full'));
+      await tick(300);
+      expect(replyLabel()).toBeTruthy();
+      expect(input().props.value).toBe('Behind the turn');
+      expect(ownRow()).toEqual([]);
+      expect(frames('send')).toEqual([]);
+    });
+
+    test.each([true, false])('newer words typed while the reply is saved stay in the box (saved: %s)', async saved => {
+      await mountOffered();
+      await openReply();
+      const save = holdSave();
+      await sendReply('First');
+      fireEvent.changeText(input(), 'Newer');
+      await save(saved ? undefined : new Error('Storage full'));
+      await tick(300);
+      expect(input().props.value).toBe(saved ? 'Newer' : 'First\n\nNewer');
+      expect(replyLabel()).toBeTruthy();
+      expect(frames('send')).toEqual(saved ? [linked('First')] : []);
+      expect(ownRow()).toHaveLength(saved ? 1 : 0);
+    });
+
+    test('the next message leaves while a saved reply still waits for its receipt', async () => {
+      await mountOffered();
+      await openReply();
+      await sendReply('First');
+      await tick(700);
+      await sendReply('Second');
+      expect(frames('send').map(frame => [frame.message, frame.reply_to_message_id])).toEqual([['First', line], ['Second', undefined]]);
+    });
+
+    test('an ordinary message leaves its box at once, before it is saved', async () => {
+      await mountOffered();
+      const save = holdSave();
+      await sendReply('Ordinary');
+      expect(input().props.value).toBe('');
+      expect(frames('send')).toEqual([]);
+      await save();
+      await tick(150);
+      expect(frames('send').map(frame => frame.message)).toEqual(['Ordinary']);
+    });
+
     test('a reply under way waits for the new session list and then leaves once with its link', async () => {
       await mountOffered();
       await openReply();

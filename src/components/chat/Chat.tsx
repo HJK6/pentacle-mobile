@@ -3088,7 +3088,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     // sends skip it entirely so the send RPC still leaves in the press tick.
     const settleUpload = async (optimisticId: string) => {
       try {
-        return await settleUploadLeg({ optimisticId, optimisticAttachments, thumbs, upload, actions });
+        return await settleUploadLeg({ optimisticId, optimisticAttachments, thumbs, upload, actions: replyMetadata ? { ...actions,
+          markOptimisticFailed: (id, reason) => { if (!giveBack(id)) actions.markOptimisticFailed(id, reason); } } : actions });
       } catch (error) {
         logHarnessUiTrace('send_mark_failed', {
           stream_id: streamId,
@@ -3102,6 +3103,12 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     setComposerNotice(null);
     address.dismiss();
     const replyMetadata = address.replyTo ? { replyToMessageId: address.replyTo } : undefined;
+    // A reply that the outbox never had stays in its box, without a row.
+    const giveBack = (id: string) => {
+      if (!replyMetadata || !pentacleStreamRuntime.dropUnsavedReply(id)) return false;
+      owner.settle = true;
+      return true;
+    };
     const queued = address.target
       ? ['pending', 'working'].includes(selectStreamSlice(live, streamId, { visibleCount: 1, includeDraft:false }).turn.phase)
       : isWorkingRef.current;
@@ -3118,11 +3125,12 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     if (registration) pentacleStreamRuntime.onRegisteredAdmission(optimisticId, afterSend, submitted);
     else {
       if (submitted) pentacleStreamRuntime.onTextAdmission(optimisticId, submitted);
-      afterSend();
+      if (replyMetadata) pentacleStreamRuntime.onReplySaved(optimisticId, afterSend);
+      else afterSend();
     }
     owner.settle = false;
     const wireAttachments = upload ? await settleUpload(optimisticId) : optimisticAttachments;
-    if (queued && !registration) {
+    if (queued && !registration && !replyMetadata) {
       actions.dispatchQueuedSendsByOptimisticId(streamId, optimisticId);
       logHarnessUiTrace('send_queued_dispatched', {...trace, attachment_count: upload ? wireAttachments?.length : 0});
       return;
@@ -3142,6 +3150,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         optimistic_id: optimisticId,
       });
     } catch (error) {
+      if (giveBack(optimisticId)) throw error;
       // Send leg only (the upload leg settled above): a transport rejection is
       // either pre-dispatch — the row is still `queued`, registered by
       // sendPentacleMessage, and `dispatchOfflineQueuedSends` resubmits it once
@@ -5913,7 +5922,7 @@ export function ComposerBar({
       await submit(() => {
         if (inputEpochRef.current !== inputEpoch) return;
         // Retire the native input so a delayed IME commit cannot resurrect this draft.
-        if (record || registration) release();
+        if (record || registration || replyTo) release();
         setInputEpoch(++inputEpochRef.current);
         inputRef.current?.clear();
         Keyboard.dismiss();

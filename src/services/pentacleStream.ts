@@ -5878,6 +5878,26 @@ export function onRegisteredAdmission(id: string, stored: () => void, submitted?
   bound.draftRevision = submitted ?? outboxStore.draftRevision(registeredDraftKey(bound.binding));
   bound.stored = () => { delete bound.stored; stored(); };
 }
+// A reply to an assistant line leaves its box only when the outbox has it.
+const unsavedReplies = new Map<string, () => void>();
+export function onReplySaved(id: string, saved: () => void) { unsavedReplies.set(id, saved); }
+function replySaved(id: string) {
+  const saved = unsavedReplies.get(id);
+  unsavedReplies.delete(id);
+  saved?.();
+}
+/** Takes the row of a reply that was never saved off the screen. False when the outbox has it. */
+export function dropUnsavedReply(id: string): boolean {
+  if (!unsavedReplies.delete(id)) return false;
+  // The box still has the words. Without this the store would drop them with the row.
+  textSubmissions.delete(id);
+  uploadRetryByOptimisticId.delete(id);
+  queuedOptimisticDispatchRequests.delete(id);
+  const row = state.optimisticSends?.[id];
+  discardOptimisticQuestionAnswer(id);
+  if (row) restoreSummaryAfterDiscard(row.stream_id, row.text);
+  return true;
+}
 const textSubmissions = new Map<string, string>();
 /** An ordinary text row carries the composer revision captured at the tap. */
 export function onTextAdmission(id: string, submitted: string) {
@@ -5933,6 +5953,7 @@ function sendCommand<T>(
   const registration = bound ? bound.binding : undefined;
   const access = registration && threadAccess(registration.threadId);
   const scope = currentOutboxScope();
+  if (!scope && row && unsavedReplies.has(row.optimistic_id)) return Promise.reject(voiceError('auth_needed'));
   if (!scope) return sendCommandOnSocket<T>(payload, requestPrefix, { ...options, registration, threadAccess: access });
   const scopeGeneration = voiceScopeGeneration;
   const request_id = options.requestId ?? requestId(requestPrefix);
@@ -5962,6 +5983,7 @@ function sendCommand<T>(
     )
       throw voiceError('auth_needed');
     if (bound) bound.stored?.();
+    else if (options.optimisticId) replySaved(options.optimisticId);
     return sendCommandOnSocket<T>(payload, requestPrefix, { ...options, requestId: request_id, registration, threadAccess: access });
   })().finally(() => {
     outboxTextWork.delete(key);
@@ -7862,6 +7884,7 @@ export async function sendPhotoOutbox(
   const row = state.optimisticSends?.[optimisticId], scope = currentOutboxScope();
   const bound = registeredSends.get(optimisticId);
   if (bound && (!row || !scope || bound.scope !== voiceScopeGeneration)) throw registrationFailure();
+  if (!scope && unsavedReplies.has(optimisticId)) throw voiceError('auth_needed');
   const registration = bound?.binding;
   const access = registration && threadAccess(registration.threadId);
   if (!row || !scope)
@@ -7910,6 +7933,7 @@ export async function sendPhotoOutbox(
     },
   });
   bound?.stored?.();
+  replySaved(optimisticId);
   return drivePhotoEntry(entry.id, access);
 }
 export async function discardPhotoOutbox(

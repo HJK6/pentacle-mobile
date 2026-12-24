@@ -145,7 +145,9 @@ assistant message with `reply_to_message_id`, never together with
 `reply_to_question_id`. The way is chosen at the tap on Reply and stays with
 the message through Retry, reconnect and restart. Such a reply leaves only
 when the session list of the current connection still has the capability.
-Send without a connection queues nothing. A reply under way waits for the new
+Send without a connection queues nothing. The label and its words stay until the
+outbox has saved the message. If that fails, no row is left and nothing leaves.
+A reply under way waits for the new
 list and becomes a failed row with its words when the capability is gone. It
 never goes to the lead's chat instead. Another account or a change of the
 capability locks an open label; a new lead does not.
