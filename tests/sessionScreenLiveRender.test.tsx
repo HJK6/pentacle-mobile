@@ -368,6 +368,46 @@ test('session detail header renders status card fields and indicators', async ()
   expect(screen.getByLabelText('1 of 2 plan steps complete')).toBeTruthy();
 });
 
+test('Show more reads the whole update log of the open chat, and a later row frame joins it', async () => {
+  const unsubscribe = stream.subscribePentacleStream(jest.fn());
+  cleanupFns.push(unsubscribe);
+
+  act(() => {
+    jest.advanceTimersByTime(0);
+  });
+  const socket = latestSocket();
+  const log = Array.from({ length: 9 }, (_, index) => ({ ts: `2026-05-13T11:0${index}:00.000Z`, text: `Logged step ${index + 1}` }));
+  const chat = (count: number) => session({
+    session_generation: 'made-up-generation',
+    status_card: { goal: 'Read the log', update: log[count - 1].text, updates: log.slice(count - 5, count), updates_total: count,
+      updated_at: log[count - 1].ts } as PentacleSessionSummary['status_card'],
+  });
+  const shown = () => screen.queryAllByText(/^Logged step \d+$/).map((node) => node.props.children);
+  const steps = (first: number, last: number) => log.slice(first - 1, last).map((entry) => entry.text);
+  await act(async () => {
+    socket.open();
+    socket.message({ type: 'snapshot', sessions: [chat(8)], events: [userEvent(120, 'open the log'), assistEvent(121, 'log transcript')] });
+  });
+
+  render(<SessionScreen />);
+  expect(await screen.findByText('log transcript')).toBeTruthy();
+  fireEvent.press(screen.getByTestId('session-status-overlay-trigger'));
+  fireEvent.press(screen.getByLabelText('Open 8 status updates'));
+  expect(shown()).toEqual(steps(4, 8));
+
+  fireEvent.press(screen.getByTestId('status-update-log-more'));
+  const reads = socket.sent.map((raw) => JSON.parse(raw)).filter((frame) => frame.type === 'inspect_stream');
+  expect(reads).toEqual([{ type: 'inspect_stream', stream_id: STREAM_ID, event_tail: 0, request_id: expect.any(String) }]);
+  await act(async () => {
+    socket.message({ type: 'inspect_stream.ok', request_id: reads[0].request_id, stream_id: STREAM_ID,
+      session: { stream_id: STREAM_ID, status_card: { updates: log.slice(0, 8) } }, events: [] });
+  });
+  expect(shown()).toEqual(steps(1, 8));
+
+  await act(async () => { socket.message({ type: 'session.inventory', sessions: [chat(9)] }); });
+  expect(shown()).toEqual(steps(1, 9));
+});
+
 test('session detail header updates when inventory adds status card fields', async () => {
   const unsubscribe = stream.subscribePentacleStream(jest.fn());
   cleanupFns.push(unsubscribe);

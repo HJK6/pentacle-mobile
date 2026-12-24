@@ -21,7 +21,7 @@ import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, u
 import { useChatTimeZone } from '../../../src/services/chatTimeZone';
 import { useComposerDraft, draftRevision, releaseDraft, restoreDraft, submitDraft, settleDraft } from '../../../src/services/composerDrafts';
 import { consumeStagedAttachments, stagingGeneration, useStagedAttachments } from '../../../src/services/composerAttachments';
-import { getPentacleStreamState, olderReadRoomIn, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
+import { getPentacleStreamState, olderReadRoomIn, requestStatusLog, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
 import { presentEarlierLocalMessages } from '../../../src/services/coldOutboxPresentation';
 import { selectSendNowVersion } from '../../../src/services/sendNowVersion';
 import { HOME_ROUTE } from '../../../src/services/homeRoute';
@@ -3536,6 +3536,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         session={session}
         card={statusOverlayCard}
         specStatuses={specStatuses}
+        loadLog={requestStatusLog}
         onBackToChats={returnToChats}
         onClose={() => setStatusOverlayOpen(false)}
         renderHeader={({ close, backToChats, viewingUpdates }) => (
