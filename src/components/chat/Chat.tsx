@@ -261,7 +261,6 @@ const P = themedValue(() => ({
 
 const MONO = Fonts.jetBrainsMono.regular;
 const RAJ = Fonts.rajdhani.medium;
-const RAJ_SEMI = Fonts.rajdhani.semiBold;
 const RAJ_BOLD = Fonts.rajdhani.bold;
 const animatedRowIds = new Set<string>();
 const transcriptItemMountGenerations = new Map<string, number>();
@@ -7377,24 +7376,6 @@ const styles = themedStyles(() => ({
     letterSpacing: 1,
     fontFamily: MONO,
   },
-  secondaryButton: {
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: P.border,
-    backgroundColor: P.panelAlt,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-  },
-  secondaryButtonText: {
-    color: P.text,
-    fontWeight: '700',
-  },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-    gap: 2,
-  },
   combinedHeader: {
     flexShrink: 0,
     flexDirection: 'row',
@@ -7405,12 +7386,6 @@ const styles = themedStyles(() => ({
     gap: 11,
     position: 'relative',
     zIndex: 2,
-  },
-  headerSide: {
-    width: 76,
-    minWidth: 76,
-    flexDirection: 'row',
-    alignItems: 'center',
   },
   headerStatusTrigger: {
     ...compactHeaderLayout.identity,
@@ -7430,43 +7405,12 @@ const styles = themedStyles(() => ({
     gap: 9,
     maxWidth: '100%',
   },
-  headerEyebrow: {
-    maxWidth: '100%',
-    fontSize: 10,
-    lineHeight: 13,
-    fontFamily: MONO,
-    fontWeight: '800',
-    textTransform: 'uppercase',
-  },
   headerTitle: {
     maxWidth: '100%',
     color: P.text,
     fontSize: 18,
     lineHeight: 20,
     fontFamily: RAJ_BOLD,
-  },
-  sessionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingBottom: 12,
-    gap: 10,
-    zIndex: 20,
-  },
-  sessionHeaderTitle: {
-    flex: 1,
-    color: P.text,
-    fontSize: 16,
-    lineHeight: 20,
-    fontWeight: '800',
-    textAlign: 'center',
-  },
-  headerIconButton: {
-    width: 34,
-    height: 34,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'transparent',
   },
   headerBackButton: {
     width: 24,
@@ -7527,19 +7471,6 @@ const styles = themedStyles(() => ({
     fontSize: 15,
     lineHeight: 18,
   },
-  backTouchOverlay: {
-    position: 'absolute',
-    left: 8,
-    width: 72,
-    height: 72,
-    zIndex: 1000,
-    backgroundColor: Tokens.palette.liftHair,
-  },
-  backTouchOverlayPixel: {
-    width: 1,
-    height: 1,
-    opacity: 0.01,
-  },
   transcript: {
     flex: 1,
     minHeight: 0,
@@ -7565,87 +7496,12 @@ const styles = themedStyles(() => ({
     paddingBottom: 4,
     gap: 16,
   },
-  sessionHero: {
-    flexShrink: 0,
-    borderWidth: 1,
-    borderRadius: 10,
-    overflow: 'hidden',
-    marginBottom: 2,
-    paddingHorizontal: 34,
-    paddingTop: 14,
-    paddingBottom: 12,
-    gap: 6,
-  },
-  sessionHeroBand: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 4,
-  },
   sessionBody: {
     flex: 1,
     minHeight: 0,
     flexShrink: 1,
     overflow: 'hidden',
     position: 'relative',
-  },
-  sessionEyebrow: {
-    color: P.muted,
-    fontSize: 11,
-    lineHeight: 14,
-    letterSpacing: 0.8,
-    textTransform: 'uppercase',
-    fontFamily: MONO,
-    textAlign: 'center',
-  },
-  sessionTitle: {
-    color: P.text,
-    fontSize: 24,
-    lineHeight: 28,
-    fontWeight: '800',
-    textAlign: 'center',
-  },
-  sessionMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    flexWrap: 'wrap',
-  },
-  sessionChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: Tokens.palette.sessionChipBorder,
-    backgroundColor: Tokens.palette.sessionChipFill,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  sessionChipWorking: {
-    backgroundColor: P.accentGlow,
-  },
-  sessionChipDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 999,
-    backgroundColor: P.accent,
-  },
-  sessionChipText: {
-    color: P.text,
-    fontSize: 11,
-    lineHeight: 14,
-    textTransform: 'uppercase',
-    letterSpacing: 0.7,
-    fontWeight: '700',
-  },
-  sessionSummary: {
-    color: P.soft,
-    fontSize: 11,
-    lineHeight: 15,
-    fontFamily: MONO,
   },
   emptyWrap: {
     paddingTop: 16,
@@ -7733,12 +7589,6 @@ const styles = themedStyles(() => ({
   plumbingPreviewText: {
     flex: 1,
     minWidth: 0,
-  },
-  agentHiddenLines: {
-    color: P.muted,
-    fontSize: 11,
-    lineHeight: 15,
-    fontFamily: MONO,
   },
   activityRow: {
     alignSelf: 'stretch',
@@ -8190,13 +8040,6 @@ const styles = themedStyles(() => ({
     letterSpacing: 1,
     fontFamily: MONO,
   },
-  voiceCaptionError: {
-    color: P.warning,
-    letterSpacing: 0.5,
-  },
-  voiceCaptionAction: {
-    color: Tokens.palette.green,
-  },
   voiceDurationTag: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -8346,170 +8189,9 @@ const styles = themedStyles(() => ({
     lineHeight: 15,
     fontWeight: '600',
   },
-  questionStack: {
-    marginBottom: 4,
-  },
   questionOverlayHost: {
     ...StyleSheet.absoluteFillObject,
     zIndex: 190,
-  },
-  questionStackContent: {
-    gap: 14,
-    paddingTop: 0,
-    paddingBottom: 4,
-  },
-  questionSingleContent: {
-    gap: 0,
-  },
-  questionCard: {
-    borderWidth: 1,
-    borderRadius: 4,
-    paddingHorizontal: 14,
-    paddingVertical: 14,
-    gap: 11,
-  },
-  questionCardLocked: {
-    opacity: 0.55,
-  },
-  questionHeader: {
-    fontSize: 10,
-    lineHeight: 13,
-    fontFamily: MONO,
-    textTransform: 'uppercase',
-    letterSpacing: 1,
-  },
-  questionPrompt: {
-    color: P.text,
-    fontSize: 16,
-    lineHeight: 21,
-    fontFamily: RAJ_SEMI,
-  },
-  questionOptions: {
-    gap: 7,
-  },
-  questionOption: {
-    borderWidth: 1,
-    borderRadius: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    gap: 3,
-  },
-  questionOptionSelected: {
-    backgroundColor: `${Tokens.palette.green}1e`,
-  },
-  questionOptionDisabled: {
-    opacity: 0.6,
-  },
-  questionOptionPressed: {
-    opacity: 0.6,
-  },
-  questionOptionLabel: {
-    fontSize: 15,
-    lineHeight: 19,
-    fontFamily: RAJ_SEMI,
-  },
-  questionOptionDescription: {
-    color: P.muted,
-    fontSize: 13,
-    lineHeight: 18,
-    fontFamily: RAJ,
-  },
-  questionPreviewScroll: {
-    borderWidth: 1,
-    borderColor: P.commandBorder,
-    borderRadius: 4,
-    backgroundColor: P.commandBg,
-  },
-  questionPreviewContent: {
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-  },
-  questionPreviewText: {
-    color: P.text,
-    fontSize: 11,
-    lineHeight: 15,
-    fontFamily: MONO,
-  },
-  questionFreeText: {
-    minHeight: 40,
-    borderWidth: 1,
-    borderRadius: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    color: P.text,
-    fontSize: 13,
-    lineHeight: 17,
-    fontFamily: MONO,
-  },
-  questionNote: {
-    minHeight: 44,
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    color: P.text,
-    fontSize: 12,
-    lineHeight: 16,
-    fontFamily: MONO,
-  },
-  questionFreeTextDisabled: {
-    opacity: 0.6,
-  },
-  questionActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 10,
-  },
-  questionPager: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    width: '100%',
-  },
-  questionPagerButton: {
-    borderWidth: 1,
-    borderRadius: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    backgroundColor: 'transparent',
-  },
-  questionPagerLabel: {
-    color: P.muted,
-    fontSize: 12,
-    lineHeight: 16,
-    fontFamily: MONO,
-  },
-  questionSubmit: {
-    borderWidth: 1,
-    borderRadius: 4,
-    paddingHorizontal: 20,
-    paddingVertical: 10,
-  },
-  questionCancel: {
-    borderWidth: 1,
-    borderRadius: 4,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    backgroundColor: 'transparent',
-  },
-  questionSubmitText: {
-    color: P.bg,
-    fontSize: 15,
-    lineHeight: 18,
-    fontFamily: RAJ_BOLD,
-  },
-  questionWarning: {
-    flex: 1,
-    color: P.warning,
-    fontSize: 11,
-    lineHeight: 15,
-    fontFamily: MONO,
-  },
-  questionStateProbe: {
-    width: 1,
-    height: 1,
-    opacity: 0,
   },
   composerShell: {
     alignSelf: 'stretch',
@@ -8530,16 +8212,6 @@ const styles = themedStyles(() => ({
   composerCapsuleHairline: {
     borderWidth: 1,
     borderRadius: 12,
-  },
-  // Voice mode recording tint (design original: field border green 0x66, fill 0x0e).
-  composerCapsuleRecording: {
-    borderColor: `${Tokens.palette.green}66`,
-    shadowColor: Tokens.palette.green,
-    shadowOpacity: 0.32,
-  },
-  composerCapsuleRecordingTint: {
-    borderRadius: 12,
-    backgroundColor: `${Tokens.palette.green}0e`,
   },
   attachmentStrip: {
     flexDirection: 'row',
@@ -8599,14 +8271,6 @@ const styles = themedStyles(() => ({
   // area clear of the mic and Send at the bottom right.
   composerBarExpandedFiles: {
     minHeight: 152,
-  },
-  composerBarRecording: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingRight: 10,
-    paddingTop: 9,
-    paddingBottom: 9,
   },
   composerInput: {
     minHeight: 28,
