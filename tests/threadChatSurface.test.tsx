@@ -710,6 +710,18 @@ test('the status read\'s filing cards draw their lines and open each home', asyn
   ]);
 });
 
+test('the thread chat holds the three homes of one status call under one mark, created and updated', async () => {
+  const three = (created: boolean) => (['spec', 'goal', 'lane'] as const).map(kind => filed(kind, { created,
+    ...(kind !== 'lane' && { lane_id: 'lane-9', goal_id: 'g_9' }) }));
+  await openStatus({ ...onScreenFacts(), filings: [filing(1, '2026-12-20T03:00:05+00:00', three(true)),
+    filing(2, '2026-12-20T03:00:09+00:00', three(false))] });
+  for (const [order, verb] of [[1, 'created'], [2, 'updated']] as const) {
+    const card = within(await screen.findByTestId(`thread-filing-card-${order}`));
+    expect(card.getAllByTestId('thread-filing-mark')).toHaveLength(1);
+    for (const home of ['Spec', 'Goal', 'Lane']) expect(card.getByText(`${home} ${verb}`)).toBeTruthy();
+  }
+});
+
 test('a card follows the message of its saved time, and an older one waits for the earlier history', async () => {
   const [reply, mine] = rowWords();
   await openStatus({ ...onScreenFacts(), filings: [filing(3, '2026-12-20T03:00:09Z'), filing(2, '2026-12-20T03:00:05Z'), filing(1, '2026-12-20T02:00:00Z')] });

@@ -753,24 +753,33 @@ test('registered generic message ID cannot certify a source and never pages nati
   expect(screen.getByText(statusFixture.current.objective.text)).toBeTruthy();
 });
 
-test('the chat bound to the lead draws a filing card after the message of its saved time', async () => {
+test('the chat bound to the lead draws the three-home cards after the message of their saved time', async () => {
+  const push = require('expo-router').__mock.push as jest.Mock;
   const journey = laneJourney('registered');
   const [before, newest] = mockState.events.slice(-2);
   const saved = before.timestamp;
+  const three = (created: boolean) => (['spec', 'goal', 'lane'] as const).map(kind => ({ kind, id: `${kind}-4`,
+    name: `Bound ${kind} ${created ? 'new' : 'old'}`, created, points: [1], ...(kind !== 'lane' && { lane_id: 'lane-4', goal_id: 'g_4' }) }));
   const priorRead = mockRead.getMockImplementation()!;
   mockRead.mockImplementation((request, requestId) => {
     if (request.type === 'thread_ledger.thread.status') return Promise.resolve({ ...statusFixture, thread_id: threadId, request_id: requestId,
-      filings: [{ saved_at: saved, order: 4, items: [{ kind: 'lane', id: 'lane-4', name: 'Bound card', created: true, points: [1] }] }] });
+      filings: [{ saved_at: saved, order: 4, items: three(true) }, { saved_at: saved, order: 5, items: three(false) }] });
     if (request.include_milestones) return Promise.resolve({ ...mockWire.timeline, entries: [], next_key: null, request_id: requestId });
     return priorRead(request, requestId);
   });
   await journey.open();
-  const card = await screen.findByTestId('thread-filing-card-4');
-  expect(within(card).getByText('Lane created')).toBeTruthy();
-  expect(within(card).getByText('Bound card')).toBeTruthy();
+  for (const [order, verb] of [[4, 'created'], [5, 'updated']] as const) {
+    const card = within(await screen.findByTestId(`thread-filing-card-${order}`));
+    expect(card.getAllByTestId('thread-filing-mark')).toHaveLength(1);
+    for (const home of ['Spec', 'Goal', 'Lane']) expect(card.getByText(`${home} ${verb}`)).toBeTruthy();
+  }
+  push.mockClear();
+  fireEvent.press(screen.getByLabelText('Goal created: Bound goal new'));
+  expect(push.mock.calls.map(([to]) => to)).toEqual([{ pathname: '/pentacle/lanes', params: { lane: 'lane-4', goal: 'g_4' } }]);
   const order = treeText();
   expect(order.indexOf(newest.text)).toBeLessThan(order.indexOf(before.text));
-  expect(order.indexOf(before.text)).toBeLessThan(order.indexOf('Bound card'));
+  expect(order.indexOf(before.text)).toBeLessThan(order.indexOf('Bound spec new'));
+  expect(order.indexOf('Bound spec new')).toBeLessThan(order.indexOf('Bound spec old'));
 });
 
 // The drawn words in tree order. The list is inverted, so the newest row comes first.

@@ -61,3 +61,45 @@ test('a link to a lane opens its screen, and one to a lane that is not listed st
   await flush();
   expect(screen.queryAllByTestId('lanes-back')).toHaveLength(0);
 });
+
+const header = () => screen.getAllByTestId('readable-header-title').at(-1)!.props.children;
+function failing() {
+  const set = setup();
+  const state = { fail: true };
+  const readShow = jest.fn(async (id: string) => {
+    if (state.fail) throw Object.assign(new Error('timeout'), { errorCode: 'timeout' });
+    return set.props.readShow(id);
+  });
+  const target = { laneId: set.lane.lane_id, goalId: set.member.goal_id, specId: set.member.spec_id };
+  return { ...set, state, target, props: { ...set.props, readShow } };
+}
+
+test('a spec link whose lane read fails leaves the lane screen with Retry and Back, then opens the spec', async () => {
+  const { lane, member, props, target, state } = failing();
+  render(<LanesOverlay {...props} target={target} />);
+  await flush();
+  expect(header()).toBe(lane.title);
+  expect(screen.getAllByTestId('lanes-back')).toHaveLength(1);
+  state.fail = false;
+  fireEvent.press(screen.getByTestId('lanes-detail-retry'));
+  await flush();
+  expect(header()).toBe(member.title || member.spec_id);
+  await back();
+  await back();
+  expect(header()).toBe(lane.title);
+  await back();
+  expect(screen.queryAllByTestId('lanes-back')).toHaveLength(0);
+});
+
+test('Back from a lane that has not read yet drops the rest of the link', async () => {
+  const { lane, props, target, state } = failing();
+  render(<LanesOverlay {...props} target={target} />);
+  await flush();
+  await back();
+  expect(screen.queryAllByTestId('lanes-back')).toHaveLength(0);
+  state.fail = false;
+  fireEvent.press(screen.queryByTestId(`lane-row-${lane.lane_id}`) ?? screen.getByTestId(`lane-fold-row-${lane.lane_id}`));
+  await flush();
+  expect(header()).toBe(lane.title);
+  expect(screen.getAllByTestId('lanes-back')).toHaveLength(1);
+});

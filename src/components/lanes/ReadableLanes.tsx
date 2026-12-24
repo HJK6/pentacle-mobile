@@ -540,16 +540,28 @@ export default function ReadableLanes({ lanes, inventory, assistantName, connect
   useEffect(() => { if (!active) { leaveRef.current(undefined, true); setDismissed(new Set()); } }, [active]);
   useEffect(() => () => leaveRef.current(), []);
   useEffect(() => { if (laneId && !selected) stack.reset({ kind: 'home' }); }, [laneId, selected]);
-  // A link into a lane, goal or spec opens those screens once, when its lane is listed; Back walks out of them.
+  // A link into a lane, goal or spec opens those screens once, when its lane is listed; Back walks out of them. The goal
+  // and spec wait for the lane's members, so a failed read leaves the lane screen with its retry; leaving it drops them.
   const arrived = useRef(false);
+  const rest = useRef<(LaneTarget & { onLane?: boolean }) | null>(null);
   const listed = !!target && lanes.some(m => m.lane.lane_id === target.laneId);
   useEffect(() => {
     if (!target || !listed || arrived.current) return;
     arrived.current = true;
     stack.open({ kind: 'lane', laneId: target.laneId });
-    if (target.goalId) stack.open({ kind: 'goal', laneId: target.laneId, goalId: target.goalId });
-    if (target.specId) stack.open({ kind: 'item', laneId: target.laneId, goalId: target.goalId ?? null, memberId: target.specId });
+    if (target.goalId || target.specId) rest.current = { ...target };
   }, [target, listed]);
+  useEffect(() => {
+    const want = rest.current;
+    if (!want) return;
+    if (current.kind !== 'lane' || current.laneId !== want.laneId) { if (want.onLane) rest.current = null; return; }
+    want.onLane = true;
+    const found = !!data?.members.some(m => m.spec_id === want.specId);
+    if (!data || (want.specId && !found && !show.complete)) return;
+    rest.current = null;
+    if (want.goalId) stack.open({ kind: 'goal', laneId: want.laneId, goalId: want.goalId });
+    if (want.specId && found) stack.open({ kind: 'item', laneId: want.laneId, goalId: want.goalId ?? null, memberId: want.specId });
+  }, [current, data, show.complete]);
   useEffect(() => {
     if (current.kind === 'item' && show.complete && !(data?.members ?? []).some(m => m.spec_id === current.memberId)) stack.back();
   }, [current, show.complete, data]);

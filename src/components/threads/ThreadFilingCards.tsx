@@ -25,7 +25,7 @@ export function filingRows(cards: readonly ThreadFilingCard[] | undefined,
 export function ThreadFilingCards({ cards, onOpen }: { cards: readonly ThreadFilingCard[]; onOpen: (target: FilingTarget) => void }) {
   const { palette: p } = useActiveTheme();
   return <>{cards.map(card => <View key={`${card.saved_at} ${card.order}`} style={styles.card} testID={`thread-filing-card-${card.order}`}>
-    <View style={styles.mark} accessible={false}><View style={[styles.dot, { backgroundColor: p.muted }]} /></View>
+    <View style={styles.mark} accessible={false} testID="thread-filing-mark"><View style={[styles.dot, { backgroundColor: p.muted }]} /></View>
     <View style={styles.rows}>
       {card.items.map(item => {
         const label = threadFilingLabel(item), target = threadFilingTarget(item);
