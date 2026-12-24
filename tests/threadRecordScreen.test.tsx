@@ -4284,7 +4284,9 @@ describe('ordinary desk thread reading and sending', () => {
 
       test('a discarded recording keeps the label and sends nothing', async () => {
         await record();
-        fireEvent.press(screen.getByLabelText('Discard recording'));
+        // The Discard button is in the voice bar, which this screen does not mount.
+        const { discardVoiceTake, voiceRecorder } = voiceServices();
+        await act(async () => { await discardVoiceTake(voiceRecorder.snapshot().recordingId); });
         await waitFor(() => expect(voiceServices().voiceRecorder.isActive()).toBe(false));
         await tick(150);
         expect(replyLabel()).toBeTruthy();

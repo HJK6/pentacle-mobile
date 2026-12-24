@@ -311,9 +311,9 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
   }) : undefined, [address?.tap, address?.home]);
   const line = valid && (offline ? 'Not connected. Try again when the connection is back.' : notice) || (unclear ? checkDelivery : '');
   const banner = address ? <View style={{flexDirection:'row', minHeight:44, alignItems:'center', gap:6}}>
-    {valid && <ThreadMark path={label.mark} color={label.color} />}
+    {valid && label && <ThreadMark path={label.mark} color={label.color} />}
     <View style={{flex:1}}>
-      <Text numberOfLines={1} style={{color:palette.text}}>{valid ? 'Reply in ' + label.title : stale}</Text>
+      <Text numberOfLines={1} style={{color:palette.text}}>{valid && label ? 'Reply in ' + label.title : stale}</Text>
       {!!line && <Text accessibilityRole="alert" style={{color:palette.amber}}>{line}</Text>}
     </View>
     <Pressable accessibilityRole="button" accessibilityLabel="Cancel thread reply" onPress={() => { if (address.home) choose(); cancel(); }}
