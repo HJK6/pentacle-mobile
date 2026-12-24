@@ -749,4 +749,53 @@ describe('settle', () => {
     expect(r.read(id!)).toMatchObject({ x: r.closed.get(id!)!.x, y: r.closed.get(id!)!.y, scale: 1 });
     expect(new Set([rest, moving, again]).size).toBe(3);
   });
+  test('settle: a finger down on the map when a move ends keeps its press, and a finger that never lifts still lets the move end', async () => {
+    // On the device a view unmounted under a finger gets no release, so its press is lost. Here the press arrives only if the view the
+    // finger went down on is still the mounted one when it lifts. React Native gives the responder's release before the touch end, in one
+    // native event, so the touch end reaches the map before the press's own move has replaced the view: here it goes to the map itself.
+    const r = settleSetup(440); await act(async () => {});
+    const view = (testID: string) => r.view.UNSAFE_root.find(n => n.props.testID === testID && !!n.instance).instance;
+    const touch = { nativeEvent: { identifier: 1, touches: [{ identifier: 1 }], changedTouches: [{ identifier: 1 }] } };
+    const hold = (testID: string) => {
+      const el = r.view.getByTestId(testID), down = view(testID); fireEvent(el, 'touchStart', touch);
+      return () => { const kept = view(testID) === down; if (kept) { fireEvent.press(el); fireEvent(r.view.getByTestId('lanes-map-open'), 'touchEnd', touch); } return kept; };
+    };
+    r.press('rings-pa'); await later(400);
+    const lift = hold('lanes-map-project-rings-pb'); await later(700);
+    expect(['press kept', lift()]).toEqual(['press kept', true]);
+    await later(AFTER_MOVE); endState(r, 'rings-pb', 'held press');
+    // A finger that never lifts: the end waits for it, and comes anyway 1500 ms after the move's own end; the next move ends as usual.
+    const back = new Set(r.states().back['rings-pa'] ?? []);
+    const id = [...r.closed].find(([k, at]) => at.ring === 'out' && !back.has(k) && !!r.view.queryByTestId(`lanes-map-lane-${k}`))?.[0];
+    r.press('rings-pa'); await later(400); hold(`lanes-map-lane-${id}`); await later(AFTER_MOVE);
+    expect(['waiting', fedByMoves(r, new Set([r.moves.at(-1)!.value])).length > 0]).toEqual(['waiting', true]);
+    await later(1500); endState(r, 'rings-pa', 'finger never lifts');
+    r.press(''); await later(AFTER_MOVE); endState(r, '', 'the move after the cap');
+  });
+  // The events that let a held end go: a touch end before the press in one native event, a touch cancel, and the device's own shape
+  // of a lift (the lifted finger only in changedTouches).
+  const touchOf = (touches: number[], changed: number[]) =>
+    ({ nativeEvent: { identifier: changed[0], touches: touches.map(identifier => ({ identifier })), changedTouches: changed.map(identifier => ({ identifier })) } });
+  const heldEnd = async () => {
+    const r = settleSetup(440); await act(async () => {});
+    r.press('rings-pa'); await later(400);
+    const el = r.view.getByTestId('lanes-map-project-rings-pb'); fireEvent(el, 'touchStart', touchOf([1], [1])); await later(AFTER_MOVE);
+    expect(['waiting', fedByMoves(r, new Set([r.moves.at(-1)!.value])).length > 0]).toEqual(['waiting', true]);
+    return { r, el };
+  };
+  test('settle: a touch end that reaches the map before the press, in one act, still lets the press land', async () => {
+    const { r, el } = await heldEnd();
+    act(() => { fireEvent(r.view.getByTestId('lanes-map-open'), 'touchEnd', touchOf([1], [1])); fireEvent.press(el); });
+    await later(AFTER_MOVE); endState(r, 'rings-pb', 'touch end, then press');
+  });
+  test('settle: a touch cancel lets a held end go at once, with no press', async () => {
+    const { r } = await heldEnd();
+    fireEvent(r.view.getByTestId('lanes-map-open'), 'touchCancel', touchOf([1], [1])); await later(0);
+    endState(r, 'rings-pa', 'touch cancel');
+  });
+  test('settle: a lift with no touches left and the finger in changedTouches lets a held end go at once', async () => {
+    const { r } = await heldEnd();
+    fireEvent(r.view.getByTestId('lanes-map-open'), 'touchEnd', touchOf([], [1])); await later(0);
+    endState(r, 'rings-pa', 'touches empty');
+  });
 });
