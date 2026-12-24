@@ -3,6 +3,7 @@ import { openExistingThread } from '../../services/threadNavigation';
 import { OriginContext, ThreadOriginRow, type Quote } from './ThreadOriginRow';
 import { SummarizedMessage, SummaryPoints, SummaryScrollContext, useHeldTop, useSummaryScroll } from './MessageSummary';
 import { RecordRow } from '../threads/ThreadStatusViews';
+import { ThreadFilingCards, filingRows, type FilingTarget, type RowFilings } from '../threads/ThreadFilingCards';
 import { useThreadLabels } from './useThreadLabels';
 import { useThreadReply } from './useThreadReply';
 import { DeliveryControls, type Delivery } from './Delivery';
@@ -5331,12 +5332,20 @@ function ChatViewport({
   }, [router]);
   // Link rows read the dashboard catalog again whenever this chat gains focus.
   useEffect(() => { if (isFocused) refreshDashboardCatalog(); }, [isFocused]);
+  const openFiling = useCallback(({ laneId, goalId, specId }: FilingTarget) => {
+    router.push({ pathname: '/pentacle/lanes', params: { lane: laneId, ...(goalId && { goal: goalId }), ...(specId && { spec: specId }) } });
+  }, [router]);
+  // A card is placed among the loaded rows; one older than all of them waits until no earlier history is left.
+  const rowFilings = useMemo(() => filingRows(inspecting || !ready ? undefined : sourceNavigation?.filings, transcriptData, !loadEarlier),
+    [inspecting, ready, sourceNavigation?.filings, transcriptData, loadEarlier]);
   const readOnly = inspecting || composer === null;
   const renderTranscriptItem = useCallback(({ item, index }: { item: ThreadRow; index: number }) => (
     <ChatMessageRow readOnly={readOnly} expanded={harnessExpandedRowId === item.id}
       item={item} notice={item.notice}
       statusMarkers={sourceAdapter.markers.get(item.id)}
       laneColor={sourceAdapter.color}
+      filings={rowFilings.get(item.id)}
+      onOpenFiling={openFiling}
       sourceHighlighted={sourceAdapter.highlighted === item.id}
       chrome={chrome}
       streamId={native ? streamId : undefined}
@@ -5359,7 +5368,7 @@ function ChatViewport({
       selectionRowPosition={transcriptData.length - 1 - index}
       onOpenDirectChildThread={openChild}
     />
-	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.color, sourceAdapter.highlighted, readOnly, confirmed]);
+	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.color, sourceAdapter.highlighted, rowFilings, openFiling, readOnly, confirmed]);
   // A callback used as a component type remounts the active paging button
   // whenever its props change. Keep the element mounted through refreshes.
   const transcriptFooter = useMemo(() => (
@@ -5683,8 +5692,8 @@ function ChatViewport({
   );
 }
 
-export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; statusMarkers?: readonly StatusEvent[]; laneColor?: string; sourceHighlighted?: boolean }) {
-  // Checks keep their marker on the message; objectives and decisions read as lines after it.
+export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, filings, onOpenFiling, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; statusMarkers?: readonly StatusEvent[]; laneColor?: string; filings?: RowFilings; onOpenFiling?: (target: FilingTarget) => void; sourceHighlighted?: boolean }) {
+  // Checks keep their marker on the message; objectives, scopes and decisions read as lines after it.
   const checks = statusMarkers?.filter(entry => entry.kind === 'check');
   const lines = statusMarkers?.filter(entry => threadFactLabel(entry)).sort((a, b) => a.sequence - b.sequence);
   const content = <TranscriptRowWithFetchedAttachments {...props} />;
@@ -5692,11 +5701,13 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, sou
     <View style={[styles.machineGroup, expanded && styles.harnessExpandedRow,
       sourceHighlighted && { borderColor: props.chrome.accent, borderWidth: 1, borderRadius: 5 }]}
       testID={sourceHighlighted ? 'thread-status-source-highlight' : undefined}>
+      {!!filings?.above && !!onOpenFiling && <ThreadFilingCards cards={filings.above} onOpen={onOpenFiling} />}
       {!!checks?.length && <ThreadStatusMarker color={props.chrome.accent} />}
       {props.item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{props.item.timestampLabel}</Text> : null}
       {notice ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{notice}</Text> : null}
       {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId} duty={props.item.duty}>{content}</ThreadOriginRow> : content}
       {lines?.map(entry => <ThreadEventLine key={entry.sequence} entry={entry} color={laneColor ?? props.chrome.accent} words={props.item.text} />)}
+      {!!filings?.below && !!onOpenFiling && <ThreadFilingCards cards={filings.below} onOpen={onOpenFiling} />}
     </View>
   );
 }

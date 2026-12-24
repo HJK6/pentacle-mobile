@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 import type { FlatList, ViewToken } from 'react-native';
-import type { PentacleEvent, PentacleTranscriptItem } from 'pentacle-chat-core';
+import type { PentacleEvent, PentacleTranscriptItem, ThreadFilingCard } from 'pentacle-chat-core';
 import { traceThreadStatus } from './threadStatusTrace';
 import type { ThreadTimelineEntry } from '../../services/threadLedger';
 import type { OpenThreadQuestion } from '../../services/threadStatusContext';
@@ -20,6 +20,7 @@ export type ThreadSourceNavigation = {
   records: readonly StatusEvent[];
   /** The thread's lane colour. */
   color?: string;
+  filings?: readonly ThreadFilingCard[];
   scope: object;
   exact?: ThreadTimelineEntry;
 };

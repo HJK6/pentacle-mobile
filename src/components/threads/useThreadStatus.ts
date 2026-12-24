@@ -7,7 +7,7 @@ export type StatusReader = (threadId: string, decisions?: boolean, before?: numb
 type Feed = { events: StatusEvent[]; next: number | null; error?: boolean };
 type PendingRead = { before?: number; promise: Promise<void> };
 type State = {
-  current?: Pick<ThreadStatusPage, 'current' | 'freshness'>;
+  current?: Pick<ThreadStatusPage, 'current' | 'freshness' | 'filings'>;
   unavailable?: boolean;
   all?: Feed;
   decisions?: Feed;
@@ -73,7 +73,7 @@ export function useThreadStatus(reader: StatusReader | undefined, threadId: stri
         });
         return { ...old, [feed]: { events: unique, next: page.next_before },
           ...(firstPage
-            ? { [other]: undefined, current: { current: page.current, freshness: page.freshness }, unavailable: false } : {}) };
+            ? { [other]: undefined, current: { current: page.current, freshness: page.freshness, filings: page.filings }, unavailable: false } : {}) };
       });
     }).catch(async error => {
       if (active.current !== scope) return;
