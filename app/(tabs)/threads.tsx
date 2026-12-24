@@ -137,6 +137,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const appliedScope = useRef('');
   const [submitting, setSubmitting] = useState<readonly { requestId: string; token: number }[]>([]);
   const [error, setError] = useState('');
+  // A failed list read stays settled for its boundary. Selection and send errors never touch it.
+  const [listFailure, setListFailure] = useState<symbol | null>(null);
   const [retryProofs, setRetryProofs] = useState<Readonly<Record<string, ThreadReadStatus>>>({});
   const reload = useCallback(() => setListVersion(v => v + 1), []);
   const retireListThread = useCallback((id: string) => {
@@ -178,6 +180,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       setOpening({ stamp, spawn: (raw as {chat_spawn?: boolean}).chat_spawn === true, media: supportsThreadMedia(raw), enabled: (raw as {start_protocol?: string}).start_protocol === 'composite_v2' });
       setThreadList({ boundary: readBoundary, version: listVersion, rows, attentionFresh: true,
         filtered: 'view' in result && result.view === 'open_attention' });
+      setListFailure(null);
       if (accountScope) threadListCache.keep(ticket, accountScope, rows, protection.current.enabled);
       setError(previous => previous === 'Threads unavailable' ? '' : previous);
     } catch (error) {
@@ -190,6 +193,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
         threadListCache.clear();
         setOpening(null);
         setThreadList(null);
+        setListFailure(readBoundary);
         setError('Threads unavailable');
         throw error;
       }
@@ -197,6 +201,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       // Transport or service interruption retains the confirmed facts. The timer
       // retires attention only if a new authorized page has not arrived in time.
       filingReads.failList(token);
+      setListFailure(readBoundary);
       throw error;
     }
   }, [focused, transport.ready, transport.socketGeneration, authScope, accountScope, filingReads, readBoundary, stamp, listVersion, listAuthority]);
@@ -215,7 +220,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     appliedScope.current = viewScope;
     showRef.current = null; bindingRef.current = null; busyRef.current = false;
     pendingInput.current = null; draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1;
-    setChoices(new Map()); setBinding(null); setSavedMedia(undefined); setDrafts({}); setThreadList(previous => previous?.boundary === readBoundary ? previous : null); setBusy(false); setError(''); setRetryProofs({});
+    setChoices(new Map()); setBinding(null); setSavedMedia(undefined); setDrafts({}); setThreadList(previous => previous?.boundary === readBoundary ? previous : null); setBusy(false); setError(''); setListFailure(null); setRetryProofs({});
     if (focused && transport.ready) void refreshOverview().catch(() => { if (active && (!selectedRef.current || launch?.id === entryId)) setError('Threads unavailable'); });
     return () => { active = false; showRef.current = null; bindingRef.current = null; };
   }, [focused, stamp, transport.ready, listVersion, viewScope, refreshOverview]);
@@ -335,7 +340,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const choice = savedChoice?.route === 'existing' && !destinations.some(row => row.thread_id === savedChoice.destination_id)
     ? undefined : savedChoice;
   const timeZone = useChatTimeZone();
-  const listFailed = error === 'Threads unavailable';
+  // A missed refresh behind a confirmed list is not a failure of that list.
+  const listFailed = listFailure === readBoundary && !listCurrent;
   // A saved row leaves an unknown lane name blank until the live list answers or fails.
   const readingLanes = !currentList && !listFailed;
   const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, thread =>
@@ -686,7 +692,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const threadTitle = showRef.current?.show.title ?? overviews.find((item) => item.thread_id === selected)?.title ?? 'Thread';
   if (!focused || transport.authNeeded || (!transport.ready && !(appliedScope.current === viewScope && selected) && !savedRows?.length))
     return <View style={{ flex: 1 }} />;
-  if (!error && launch && launch.id === entryId && !listCurrent)
+  if (!error && !listFailed && launch && launch.id === entryId && !listCurrent)
     return <ActivityIndicator accessibilityLabel="Opening thread" style={{flex: 1}} />;
   const recoverable = binding?.isCurrent() ? intents.filter(entry => !isThreadVoiceRequestId(entry.intent.requestId) && active.has(entry) && !threadTurnAccepted(entry)
     && !submitting.some(send => send.requestId === entry.intent.requestId)) : [];
@@ -711,8 +717,9 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       setChoices(previous => new Map(previous).set(selected, decision));
     }},
   } : undefined;
+  const alert = error || (listFailed && !selected ? 'Threads unavailable' : '');
   return <View style={{ flex: 1 }}>
-    {error ? <Text accessibilityRole="alert" style={{ paddingHorizontal: 14, paddingVertical: 6, color: palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 14 }}>{error}</Text> : null}
+    {alert ? <Text accessibilityRole="alert" style={{ paddingHorizontal: 14, paddingVertical: 6, color: palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 14 }}>{alert}</Text> : null}
     {focused && transport.ready && !selected && opening?.stamp === stamp
       ? <ChatOpening key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} accountScope={accountScope} threads={overviews} onSaved={reload} /> : null}
     <ReviewReturn.Provider value={returnToReview}>

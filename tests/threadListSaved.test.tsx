@@ -111,6 +111,60 @@ test.each(['answers', 'fails'])('a saved row leaves its lane name blank until th
   expect(mockChildProps.listFailed).toBe(outcome === 'fails');
 });
 
+test('a saved list whose live read failed stays settled through a visit to a thread, until the next read', async () => {
+  const filed = { ...mockWire.list, threads: [{ ...mockExisting, filing: { home_lane: 'lane-one', color_key: 'gray', sequence: 1 } }] };
+  mockRead.mockResolvedValue(filed);
+  const view = render(<Screen />);
+  await flush();
+  const lanes = () => mockChildProps.threads.map((row: any) => row.lane);
+  mockRead.mockRejectedValue(new Error('Pentacle stream disconnected'));
+  await leaveAndReturn(view);
+  await flush();
+  expect(mockChildProps.listFailed).toBe(true);
+  expect(lanes()).toEqual(['Lane unavailable']);
+  await act(async () => { mockChildProps.onSelection(mockExisting.thread_id); });
+  expect(screen.queryByText('Threads unavailable')).toBeNull();
+  await act(async () => { mockChildProps.onSelection(null); });
+  expect(mockChildProps.listFailed).toBe(true);
+  expect(lanes()).toEqual(['Lane unavailable']);
+  expect(screen.getByText('Threads unavailable')).toBeTruthy();
+  const late = held();
+  mockRead.mockImplementation(late.read);
+  await leaveAndReturn(view);
+  await flush();
+  expect(mockChildProps).toMatchObject({ listPending: true, listFailed: false });
+  expect(lanes()).toEqual(['']);
+  await act(async () => { late.answer(filed); });
+  await flush();
+  expect(mockChildProps).toMatchObject({ listPending: false, listFailed: false });
+  expect(screen.queryByText('Threads unavailable')).toBeNull();
+});
+
+test('a first list read that fails behind an open thread is a failure on Back, not a read without end', async () => {
+  let fail!: (error: Error) => void;
+  mockRead.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+  render(<Screen />);
+  await flush();
+  await act(async () => { mockChildProps.onSelection('thr_linked'); });
+  await act(async () => { fail(new Error('Pentacle stream disconnected')); });
+  await flush();
+  await act(async () => { mockChildProps.onSelection(null); });
+  expect(mockChildProps.listFailed).toBe(true);
+  expect(screen.getByText('Threads unavailable')).toBeTruthy();
+});
+
+test('a created thread opened again after its list read failed does not wait for a read that is not running', async () => {
+  mockRead.mockResolvedValue({ ...mockWire.list, chat_spawn: true });
+  await confirmedOnce();
+  mockRead.mockRejectedValue(new Error('Pentacle stream disconnected'));
+  await act(async () => { mockChildProps.newThread.onCreated(mockExisting.thread_id, {}); });
+  await flush();
+  await act(async () => { mockChildProps.onSelection(null); });
+  await act(async () => { mockChildProps.onSelection(mockExisting.thread_id); });
+  expect(screen.queryByLabelText('Opening thread')).toBeNull();
+  expect(rows()).toBe('Existing,Prior');
+});
+
 test('a reconnect keeps the list on screen while nothing can be sent or read live', async () => {
   await confirmedOnce();
   mockRead.mockImplementation(never);

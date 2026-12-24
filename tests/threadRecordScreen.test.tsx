@@ -5340,11 +5340,21 @@ describe('Independent phone list QA', () => {
   });
   test('QA a failed periodic browse denies the old list on Back', async () => {
     await setup();
+    const confirmed = list;
     list = { type: 'thread_ledger.thread.list.error', error_code: 'thread_ledger_unauthorized' };
     await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
     expect(frames(browse)).toHaveLength(2);
     await back();
     expect({ row: !!screen.queryByLabelText('Open Existing'), preview: !!screen.queryByText(secret), count: !!screen.queryByText('Needs you · 1') }).toEqual({ row: false, preview: false, count: false });
+    // The settled refusal outlives the selection; only another list read can end it.
+    expect(screen.getByText('Threads unavailable')).toBeTruthy();
+    expect(screen.queryByLabelText('Loading threads')).toBeNull();
+    expect(screen.queryByText('No threads yet')).toBeNull();
+    list = confirmed;
+    mockFocused = false; screen.rerender(<ThreadsScreen />);
+    mockFocused = true; screen.rerender(<ThreadsScreen />);
+    expect(await screen.findByText(secret)).toBeTruthy();
+    expect(screen.queryByText('Threads unavailable')).toBeNull();
   });
 });
 
