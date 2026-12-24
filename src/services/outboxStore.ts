@@ -823,7 +823,10 @@ export class OutboxStore {
     }
   }
   /** A definitive refusal preserves the original. Only an unsent local attempt can release its claim. */
-  async recordThreadRefusal(requestId: string, threadId: string, refusalCode: ThreadRefusal): Promise<ThreadIntentEntry> {
+  recordThreadRefusal(requestId: string, threadId: string, refusalCode: ThreadRefusal): Promise<ThreadIntentEntry>;
+  /** Writes nothing and returns null unless the record is still under way and is the copy `sameCopy` names. */
+  recordThreadRefusal(requestId: string, threadId: string, refusalCode: ThreadRefusal, sameCopy: (entry: ThreadIntentEntry) => boolean): Promise<ThreadIntentEntry | null>;
+  async recordThreadRefusal(requestId: string, threadId: string, refusalCode: ThreadRefusal, sameCopy?: (entry: ThreadIntentEntry) => boolean): Promise<ThreadIntentEntry | null> {
     const scopeHash = this.scope;
     if (!scopeHash) throw new VoiceStorageError('auth_needed');
     const key = this.key(scopeHash, leaf(`thread-intent-${requestId}`));
@@ -831,6 +834,8 @@ export class OutboxStore {
     return this.serial(key, async () => {
       if (scopeHash !== this.scope) throw new VoiceStorageError('auth_needed');
       const previous = this.records.get(key);
+      if (sameCopy && previous?.kind === 'thread_intent' && !previous.removed && previous.intent.threadId === threadId
+          && (!previous.transportStarted || previous.refusalCode || previous.state || previous.dispatchId || !sameCopy(previous as ThreadIntentEntry))) return null;
       if (!previous || previous.removed || previous.kind !== 'thread_intent' || previous.intent.threadId !== threadId || (!validRefusal(previous.intent, refusalCode) && refusalCode !== 'local_destination_changed') || !previous.transportStarted || previous.state || previous.dispatchId || (previous.refusalCode && previous.refusalCode !== refusalCode)) throw new Error('Thread refusal conflict');
       if (previous.refusalCode === refusalCode) return previous;
       const saved = await this.commit(previous.intent.protocol === 'composite_v2' && refusalCode === 'local_destination_changed'

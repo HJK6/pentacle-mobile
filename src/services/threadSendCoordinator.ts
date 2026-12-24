@@ -23,6 +23,8 @@ type Dependencies = {
 
 type Transmitted = { kind: 'admitted' | 'pending' | 'not_delivered'; entry: ThreadIntentEntry };
 const pagesPerRefresh = 4;
+const sameDecision = (a?: ThreadOutboxIntent['closedDecision'], b?: ThreadOutboxIntent['closedDecision']) =>
+  a?.route === b?.route && a?.expected_revision === b?.expected_revision && a?.destination_id === b?.destination_id;
 export type PendingRecord = NonNullable<ReturnType<typeof decodeThreadPending>>['pending'][number];
 
 /** A recovered write must match the original authenticated binding and durable intent. */
@@ -123,9 +125,12 @@ export class ThreadSendCoordinator {
       const code = failure?.code;
       // A refusal of a replay says nothing about the original attempt. Keep looking up its ID.
       if (!replay && failure?.definitive === true && (code === 'thread_public_append_stale_lead' || isRecordRefusal(code))) {
-        const refused = await this.deps.outbox.recordThreadRefusal(claim.intent.requestId, claim.intent.threadId, code);
+        // It counts only for the copy under way now. A late one of an earlier copy writes and sends nothing.
+        const sent = 'closed_decision' in frame ? frame.closed_decision : undefined;
+        const refused = await this.deps.outbox.recordThreadRefusal(claim.intent.requestId, claim.intent.threadId, code,
+          (entry) => sameDecision(entry.intent.closedDecision, sent));
         this.checkScope(scope);
-        const again = code === 'thread_revision_conflict' ? await this.resubmit(refused, scope) : undefined;
+        const again = refused && code === 'thread_revision_conflict' ? await this.resubmit(refused, scope) : undefined;
         if (again) return again;
       }
       throw error;
@@ -177,11 +182,31 @@ export class ThreadSendCoordinator {
     this.checkScope(scope);
     if (intent.protocol === 'composite_v2' && replayDue(intent.requestId, status.state === 'unknown')) {
       const current = this.savedIntent(intent);
-      if (!current.state && !current.refusalCode && current.transportStarted && this.deps.isTargetCurrent(current.intent)) {
-        await this.transmit(current, threadAppendFrame(current.intent), scope, true);
+      if (!current.state && !current.refusalCode && current.transportStarted) {
+        if (this.deps.isTargetCurrent(current.intent)) await this.transmit(current, threadAppendFrame(current.intent), scope, true);
+        else return await this.giveBack(current, scope) ?? status;
       }
     }
     return status;
+  }
+  /**
+   * The service saves a reopen only at its revision, and a finished thread's revision never goes back. Only a
+   * lookup after a fresh read that shows another revision proves the copy unsaved: its own arrival moves the
+   * revision. It then comes back with Resume under its ID. Nothing is sent and its one repeat stays as it was.
+   */
+  private async giveBack(current: ThreadIntentEntry, scope: string): Promise<ThreadReadStatus | undefined> {
+    const { threadId, requestId, closedDecision } = current.intent;
+    if (!this.deps.rereadShow || closedDecision?.route !== 'reopen') return undefined;
+    const show = await this.deps.rereadShow(threadId);
+    this.checkScope(scope);
+    if (!show || show.chat || closedRevision(show, threadId) === closedDecision.expected_revision) return undefined;
+    const again = await this.status(current.intent);
+    this.checkScope(scope);
+    if (again.state !== 'unknown') return again;
+    // Only over the unchanged record that both lookups saw, checked under its lock.
+    await this.deps.outbox.recordThreadRefusal(requestId, threadId, 'thread_revision_conflict', (entry) => entry === current);
+    this.checkScope(scope);
+    return again;
   }
   /** A fresh read correlation never resubmits the original input. */
   async status(intent: ThreadOutboxIntent): Promise<ThreadReadStatus> {
