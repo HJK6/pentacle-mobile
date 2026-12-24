@@ -62,7 +62,7 @@ test.each([false, true])('composite send keeps identity and reply metadata throu
   const socket = DismissQuestionMockWebSocket.instances[0];
   socket.open();
   socket.message({
-    type: 'session.inventory',
+    type: 'snapshot', events: [],
     sessions: [{
       stream_id: 'alpha:assistant',
       host: 'alpha',

@@ -23,13 +23,14 @@ export function createThreadListCache(transport = { subscribe: subscribeVoiceTra
   // clearing, or before the answer already kept, is not kept.
   let counter = 0, cleared = 0, keptAt = 0;
   const listeners = new Set<() => void>();
-  const account = () => { const now = transport.snapshot(); return `${now.serverIdentity}|${now.credentialId}|${now.scopeGeneration}`; };
+  const account = () => { const now = transport.snapshot(); return `${now.serverIdentity}|${now.credentialId}|${now.scopeGeneration}${now.hold === 'refused' ? '|refused' : ''}`; };
   let seen: string | undefined;
-  // A sign-out or an account change clears the list in the step that makes it, before anything is awaited.
+  // A sign-out, an account change or refused access clears the list in the step that makes it, before anything is awaited.
+  // The end of a refusal clears nothing more.
   const watch = () => {
     if (seen !== undefined) return;
     seen = account();
-    transport.subscribe(() => { const next = account(); if (next !== seen) { seen = next; clear(); } });
+    transport.subscribe(() => { const next = account(); if (next !== seen) { const ended = seen === `${next}|refused`; seen = next; if (!ended) clear(); } });
   };
   const publish = () => listeners.forEach(listener => listener());
   function clear() { cleared = counter += 1; saved = null; publish(); }

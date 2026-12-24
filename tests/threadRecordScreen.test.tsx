@@ -4646,7 +4646,7 @@ describe('ordinary desk thread reading and sending', () => {
       nothingToTheLead();
     });
 
-    test('an ordinary message with the same words leaves beside a reply that still waits', async () => {
+    test('an ordinary message with the same words waits and leaves beside a reply that still waits', async () => {
       await mountOffered();
       const working = (seq: number, value: boolean) => act(async () => socket.message({type:'chat.event', event:{stream_id:ASSISTANT_STREAM_ID,
         provider:'composite', timestamp:entry(seq, '').happened_at, daemon_seq:seq, kind:'WORKING', text:'', raw:{working:value}}}));
@@ -4665,7 +4665,7 @@ describe('ordinary desk thread reading and sending', () => {
       await sendReply('OK');
       expect(ownRow()).toHaveLength(2);
       await tick(300);
-      expect(frames('send').map(frame => [frame.message, frame.reply_to_message_id ?? null])).toEqual([['OK', null]]);
+      expect(frames('send')).toEqual([]);
       expect(ownRow().find(row => row.reply_to_message_id)).toMatchObject({status:'queued', reply_to_message_id:line});
       await list(true);
       await tick(300);

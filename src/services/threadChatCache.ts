@@ -13,7 +13,7 @@ export function createThreadChatCache(transport = { subscribe: subscribeVoiceTra
   // already kept, is not kept. A removed thread leaves its ticket behind.
   let counter = 0, cleared = 0;
   const chats = new Map<string, { ticket: number; show?: ChatShow }>();
-  const account = () => { const now = transport.snapshot(); return `${now.serverIdentity}|${now.credentialId}|${now.scopeGeneration}`; };
+  const account = () => { const now = transport.snapshot(); return `${now.serverIdentity}|${now.credentialId}|${now.scopeGeneration}${now.hold === 'refused' ? '|refused' : ''}`; };
   let seen: string | undefined;
   function clear() { cleared = counter += 1; chats.clear(); }
   function drop(threadId: string) { chats.set(threadId, { ticket: counter += 1 }); }
@@ -24,9 +24,9 @@ export function createThreadChatCache(transport = { subscribe: subscribeVoiceTra
       scope = next;
       clear();
       if (seen !== undefined) return;
-      // A sign-out, an account change or a refusal removes the copy in the step that makes it.
+      // A sign-out, an account change or a refusal removes the copy in the step that makes it. The end of refused access removes nothing more.
       seen = account();
-      transport.subscribe(() => { const now = account(); if (now !== seen) { seen = now; clear(); } });
+      transport.subscribe(() => { const now = account(); if (now !== seen) { const ended = seen === `${now}|refused`; seen = now; if (!ended) clear(); } });
       transport.denied?.(drop);
     },
     peek: (from: string | undefined, threadId: string) => (from !== undefined && from === scope ? chats.get(threadId)?.show : undefined),

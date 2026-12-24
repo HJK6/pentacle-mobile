@@ -51,7 +51,7 @@ function boot() {
   jest.advanceTimersByTime(0);
   const socket = MockWebSocket.instances[0];
   socket.open();
-  socket.message({ type: 'session.inventory', sessions: [compositeSession(false)] });
+  socket.message({ type: 'snapshot', events: [], sessions: [compositeSession(false)] });
   return { stream, socket, unsubscribe };
 }
 

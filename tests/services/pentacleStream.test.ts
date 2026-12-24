@@ -374,6 +374,20 @@ describe('refused access and a slow greeting', () => {
     unsubscribe();
   });
 
+  test('a protocol mismatch after a refusal ends the retries and drops the notice about a new enrolment', () => {
+    const { stream, unsubscribe } = signedIn(false);
+    refuse();
+    expectPause(1_000);
+    latest().open();
+    latest().message({ ...operatorV2Welcome(), min_protocol_version: 3, max_protocol_version: 3 });
+    expect(stream.getPentacleStreamState().lastError).toBe('app_too_old');
+    expect(stream.voiceTransportSnapshot()).toMatchObject({ authNeeded: false, hold: undefined });
+    const before = MockWebSocket.instances.length;
+    jest.advanceTimersByTime(60_000);
+    expect(MockWebSocket.instances).toHaveLength(before);
+    unsubscribe();
+  });
+
   test('a first connection without a greeting is a wait at once', () => {
     const stream = loadStream();
     stream.setPentacleAuthToken(OPERATOR_V2_ENVELOPE);
@@ -445,7 +459,7 @@ describe('refused access and a slow greeting', () => {
       for (const pause of [1_000, 1_000]) {
         expectPause(pause); greet();
         await settle();
-        expect(sends()).toEqual([expect.objectContaining({ text: 'queued text', request_id })]);
+        expect(sends()).toEqual([]);
         const [answer] = sentFrames(latest(), 'notification.resolve');
         answerId ??= answer.request_id;
         expect(answer.request_id).toBe(answerId);
@@ -480,7 +494,7 @@ describe('refused access and a slow greeting', () => {
       expectPause(1_000); greet();
       await settle();
       const second = write(stream, 'second');
-      expect(sends().map((frame) => frame.text)).toEqual(['first']);
+      expect(sends()).toEqual([]);
       refuse();
       await settle();
       expect([first()?.status, second()?.status]).toEqual(['queued', 'queued']);
@@ -501,7 +515,7 @@ describe('refused access and a slow greeting', () => {
       for (const pause of [1_000, 2_000]) {
         expectPause(pause); greet();
         await settle();
-        expect(sends().map((frame) => frame.text)).toEqual(['later']);
+        expect(sends()).toEqual([]);
         refuse();
         await settle();
         expect([old()?.status, later()?.status]).toEqual(['dispatched', 'queued']);
@@ -510,6 +524,192 @@ describe('refused access and a slow greeting', () => {
       await settle();
       expect(sends().map((frame) => frame.text)).toEqual(['later']);
       expect(old()?.status).toBe('dispatched');
+      unsubscribe();
+    });
+  });
+
+  describe('texts wait until the service has accepted the phone', () => {
+    const CHAT = 'hostc:codex:one';
+    const inventory = () => [sessionSummary(CHAT, { working: false })];
+    const chatSnapshot = () => latest().message({ type: 'snapshot', events: [], sessions: inventory() });
+    const settle = () => flushMicrotasks(500);
+    const sends = () => sentFrames(latest(), 'send');
+    const allSends = () => MockWebSocket.instances.flatMap((socket) => sentFrames(socket, 'send'));
+    const accepted = () => { const phone = signedIn(false); chatSnapshot(); return phone; };
+    const append = (stream: ReturnType<typeof loadStream>, text: string) => {
+      const optimisticId = stream.appendOptimisticUserMessage(CHAT, text);
+      return { optimisticId, row: () => stream.getPentacleStreamState().optimisticSends?.[optimisticId] };
+    };
+    const write = (stream: ReturnType<typeof loadStream>, text: string) => {
+      const added = append(stream, text);
+      stream.sendPentacleMessage({ streamId: CHAT, text, optimisticId: added.optimisticId }).catch(() => {});
+      return added.row;
+    };
+    /** Keeps the next save of the outbox open until it is released. */
+    const holdSave = () => {
+      const { outboxStore } = require('../../src/services/outboxStore') as typeof import('../../src/services/outboxStore');
+      const put = outboxStore.put.bind(outboxStore) as (...args: unknown[]) => Promise<unknown>;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      jest.spyOn(outboxStore, 'put').mockImplementationOnce((async (...args: unknown[]) => { await held; return put(...args); }) as never);
+      return release;
+    };
+    const silentAttempt = () => { latest().open(); jest.advanceTimersByTime(5_000); };
+
+    const outcomes: Record<string, (phone: ReturnType<typeof signedIn>) => void> = {
+      'accepted': () => {},
+      'refused': ({ greet }) => { refuse(); expectPause(1_000); greet(); },
+      'dropped': ({ greet }) => { latest().close(1006); expectPause(1_000); greet(); },
+      'closed by a service restart': ({ greet }) => { latest().close(1012, 'service_restart'); expectPause(1_000); greet(); },
+      'refreshed': ({ stream, greet }) => { stream.reconnectPentacleStream('refresh'); greet(); },
+      'dropped, then not greeted in time': ({ greet }) => {
+        latest().close(1006); expectPause(1_000); silentAttempt(); expectPause(2_000); greet();
+      },
+      'refused, then not greeted in time': ({ greet }) => {
+        refuse(); expectPause(1_000); silentAttempt(); expectPause(2_000); greet();
+      },
+    };
+    const cases = ['before the drop', 'during the drop', 'after the hello']
+      .flatMap((tapped) => Object.keys(outcomes).map((outcome) => [tapped, outcome] as const));
+
+    test.each(cases)('a text tapped %s and saved after the hello is sent once: %s', async (tapped, outcome) => {
+      const phone = accepted();
+      const { stream, unsubscribe, greet } = phone;
+      await settle();
+      const release = holdSave();
+      let row!: ReturnType<typeof write>;
+      if (tapped === 'before the drop') row = write(stream, 'one text');
+      latest().close(1006);
+      if (tapped === 'during the drop') row = write(stream, 'one text');
+      await settle();
+      expectPause(1_000);
+      jest.advanceTimersByTime(4_000);
+      greet();
+      if (tapped === 'after the hello') row = write(stream, 'one text');
+      await settle();
+      const request_id = row()!.request_id;
+      release();
+      await settle();
+      expect(allSends()).toEqual([]);
+      outcomes[outcome](phone);
+      await settle();
+      expect(allSends()).toEqual([]);
+      expect(row()).toMatchObject({ status: 'queued', request_id });
+      chatSnapshot();
+      await settle();
+      expect(sends()).toEqual([expect.objectContaining({ text: 'one text', request_id })]);
+      expect(row()?.status).toBe('dispatched');
+      latest().message({ type: 'send.result', request_id, to_stream_id: CHAT, delivery: 'landed' });
+      latest().close(1006);
+      jest.advanceTimersByTime(1_000); greet(); chatSnapshot();
+      await settle();
+      expect(allSends()).toHaveLength(1);
+      unsubscribe();
+    });
+
+    test('a save that ends only after the acceptance sends the text once', async () => {
+      const { stream, unsubscribe, greet } = accepted();
+      await settle();
+      const release = holdSave();
+      write(stream, 'one text');
+      latest().close(1006);
+      await settle();
+      expectPause(1_000); greet(); chatSnapshot();
+      await settle();
+      expect(allSends()).toEqual([]);
+      release();
+      await settle();
+      expect(sends()).toHaveLength(1);
+      expect(allSends()).toHaveLength(1);
+      unsubscribe();
+    });
+
+    test('a text tapped right after the hello is sent once when the refusal was never read', async () => {
+      const { stream, unsubscribe, greet } = accepted();
+      latest().close(1006);
+      expectPause(1_000); greet();
+      const row = write(stream, 'one text');
+      await settle();
+      // The service refused, but the connection was lost before the phone could read it.
+      latest().close(1006);
+      await settle();
+      expect(allSends()).toEqual([]);
+      expectPause(1_000); greet(); chatSnapshot();
+      await settle();
+      expect(sends()).toEqual([expect.objectContaining({ text: 'one text', request_id: row()!.request_id })]);
+      expect(allSends()).toHaveLength(1);
+      unsubscribe();
+    });
+
+    test('a session list before the snapshot does not release a text', async () => {
+      const { stream, unsubscribe, greet } = accepted();
+      latest().close(1006);
+      const row = write(stream, 'one text');
+      await settle();
+      expectPause(1_000); greet();
+      latest().message({ type: 'session.inventory', sessions: inventory() });
+      await settle();
+      expect(allSends()).toEqual([]);
+      expect(row()?.status).toBe('queued');
+      chatSnapshot();
+      await settle();
+      expect(allSends()).toHaveLength(1);
+      unsubscribe();
+    });
+
+    test('a phone without a v2 credential waits for the snapshot too', async () => {
+      const stream = loadStream();
+      const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
+      socket.open(); chatSnapshot();
+      socket.close(1006);
+      const row = write(stream, 'one text');
+      expectPause(1_000);
+      latest().open();
+      await settle();
+      expect(sentFrames(latest(), 'hello')).toHaveLength(1);
+      expect(allSends()).toEqual([]);
+      chatSnapshot();
+      await settle();
+      expect(sends()).toEqual([expect.objectContaining({ request_id: row()!.request_id })]);
+      unsubscribe();
+    });
+
+    test('Retry waits for the acceptance and sends once', async () => {
+      const { stream, unsubscribe, greet } = accepted();
+      const { optimisticId, row } = append(stream, 'one text');
+      stream.markOptimisticFailed(optimisticId, 'send_error');
+      latest().close(1006);
+      expectPause(1_000); greet();
+      const retried = stream.retryOptimisticSend(optimisticId);
+      await settle();
+      expect(allSends()).toEqual([]);
+      expect(row()?.status).toBe('dispatched');
+      jest.advanceTimersByTime(3_000);
+      chatSnapshot();
+      await settle();
+      expect(sends()).toEqual([expect.objectContaining({ text: 'one text', request_id: row()!.request_id })]);
+      latest().message({ type: 'send.result', request_id: row()!.request_id, to_stream_id: CHAT, delivery: 'landed' });
+      expect(await retried).toBe(true);
+      expect(allSends()).toHaveLength(1);
+      unsubscribe();
+    });
+
+    test('Retry without an acceptance in 15 seconds fails visibly and nothing leaves later by itself', async () => {
+      const { stream, unsubscribe, greet } = accepted();
+      const { optimisticId, row } = append(stream, 'one text');
+      stream.markOptimisticFailed(optimisticId, 'send_error');
+      latest().close(1006);
+      expectPause(1_000); greet();
+      const retried = stream.retryOptimisticSend(optimisticId);
+      await settle();
+      refuse();
+      expectPause(1_000); greet();
+      jest.advanceTimersByTime(14_000);
+      expect(await retried).toBe(false);
+      expect(row()?.status).toBe('failed');
+      chatSnapshot();
+      await settle();
+      expect(allSends()).toEqual([]);
       unsubscribe();
     });
   });
@@ -1041,6 +1241,7 @@ test('background history RPC timeout does not close a socket with a send in flig
   const stream = loadStream();
   const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
   socket.open();
+  socket.message({ type: 'snapshot', sessions: [], events: [] });
   socket.message({ type: 'session.inventory', sessions: [sessionSummary('hostc:codex:one', { working: false })] });
 
   const fetchPromise = stream.requestStreamEvents('hostc:codex:background', 50);
@@ -2739,6 +2940,7 @@ test('focused send probe keeps a pending send connected when pong proves the tra
   const stream = loadStream();
   const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
   socket.open();
+  socket.message({ type: 'snapshot', sessions: [], events: [] });
   stream.__handlePentacleAppStateChangeForTests('active');
   const unregister = stream.registerFocusedPentacleStream('hostc:codex:one');
   socket.message({ type: 'session.inventory', sessions: [sessionSummary('hostc:codex:one', { working: false })] });
@@ -3062,6 +3264,7 @@ test('stale RPC timeout cannot reject across generations, while current RPC time
   let stream = loadStream();
   let { unsubscribe, socket } = subscribeAndCreateSocket(stream);
   socket.open();
+  socket.message({ type: 'snapshot', sessions: [], events: [] });
 
   const stalePromise = stream.sendPentacleMessage({ host: 'hostc', sessionName: 'one', text: 'stale timeout' });
   let staleRejection: Error | undefined;
@@ -3086,6 +3289,7 @@ test('stale RPC timeout cannot reject across generations, while current RPC time
   stream = loadStream();
   ({ unsubscribe, socket } = subscribeAndCreateSocket(stream));
   socket.open();
+  socket.message({ type: 'snapshot', sessions: [], events: [] });
 
   const timeoutPromise = stream.sendPentacleMessage({ host: 'hostc', sessionName: 'one', text: 'current timeout' });
   jest.advanceTimersByTime(30000);
@@ -3539,6 +3743,7 @@ test('sends commands and resolves or rejects pending request responses', async (
   jest.advanceTimersByTime(0);
   const socket = MockWebSocket.instances[0];
   socket.open();
+  socket.message({ type: 'snapshot', sessions: [], events: [] });
 
   const sendPromise = stream.sendPentacleMessage({ host: 'hostc', sessionName: 'one', text: 'hello' });
   const sendPayload = JSON.parse(socket.sent.at(-1) || '{}');
@@ -5883,6 +6088,7 @@ test('batch_submitted optimistic row settles after the reconcile window without 
   const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
   socket.open();
   socket.message(operatorV2Welcome());
+  socket.message({ type: 'snapshot', sessions: [], events: [] });
   expect(stream.getPentacleStreamState().connected).toBe(true);
   socket.message({ type: 'session.inventory', sessions: [sessionSummary('hostc:codex:one', { working: false })] });
 
@@ -5915,6 +6121,7 @@ test('landed result stays confirmed when its USER echo is absent', async () => {
   const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
   socket.open();
   socket.message(operatorV2Welcome());
+  socket.message({ type: 'snapshot', sessions: [], events: [] });
   socket.message({ type: 'session.inventory', sessions: [sessionSummary('hostc:codex:one', { working: false })] });
 
   const optimisticId = stream.appendOptimisticUserMessage('hostc:codex:one', 'batch me');
@@ -5944,6 +6151,7 @@ test('batch_submitted whose USER echo lands is reconciled, never false-failed by
   const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
   socket.open();
   socket.message(operatorV2Welcome());
+  socket.message({ type: 'snapshot', sessions: [], events: [] });
   socket.message({ type: 'session.inventory', sessions: [sessionSummary('hostc:codex:one', { working: false })] });
 
   const optimisticId = stream.appendOptimisticUserMessage('hostc:codex:one', 'batch me');
@@ -6768,6 +6976,9 @@ test('one photo Retry during backoff waits for the existing connection and sends
   expect(sentFrames(recovered, 'send')).toHaveLength(0);
   await flushMicrotasks();
   expect(MockWebSocket.instances).toHaveLength(beforeRetry + 1);
+  expect(sentFrames(recovered, 'upload_blob_init')).toHaveLength(0);
+  recovered.message({ type: 'snapshot', sessions: [sessionSummary('hostc:codex:one', { working: false })], events: [] });
+  await flushMicrotasks();
   const init = sentFrames(recovered, 'upload_blob_init')[0];
   recovered.message({ type: 'upload_blob.init.ok', request_id: init.request_id });
   await flushMicrotasks();
@@ -6802,6 +7013,9 @@ test('photo Retry joins an in-flight v2 connection and waits for its existing re
   expect(reupload).not.toHaveBeenCalled();
   recovering.message(operatorV2Welcome());
   await flushMicrotasks(100);
+  expect(reupload).not.toHaveBeenCalled();
+  recovering.message({ type: 'snapshot', sessions: [sessionSummary('hostc:codex:one', { working: false })], events: [] });
+  await flushMicrotasks(100);
   expect(reupload).toHaveBeenCalledTimes(1);
   expect(MockWebSocket.instances).toHaveLength(2);
   const sends = sentFrames(recovering, 'send');
@@ -6834,6 +7048,7 @@ test('offline photo Retry expires truthfully and a late connection cannot dispat
   expect(stream.getPentacleStreamState().optimisticSends?.[optimisticId]).toMatchObject({ status: 'failed', failure_reason: 'Pentacle stream is not connected' });
   expect(stream.hasRetainedUploadForRetry(optimisticId)).toBe(true);
   MockWebSocket.instances.at(-1)!.open();
+  MockWebSocket.instances.at(-1)!.message({ type: 'snapshot', sessions: [sessionSummary('hostc:codex:one', { working: false })], events: [] });
   await flushMicrotasks();
   expect(reupload).not.toHaveBeenCalled();
   expect(MockWebSocket.instances.flatMap(s => sentFrames(s, 'send'))).toHaveLength(0);
@@ -6854,6 +7069,7 @@ test('a late authoritative echo during Retry connection recovery cancels the upl
   stream.__handlePentacleStreamMessageForTests({ type: 'chat.event', event: pentacleEvent({ daemon_seq: 99, kind: 'USER', text: 'already delivered', optimistic_id: optimisticId }) });
   await expect(retry).resolves.toBe(false);
   MockWebSocket.instances.at(-1)!.open();
+  MockWebSocket.instances.at(-1)!.message({ type: 'snapshot', sessions: [sessionSummary('hostc:codex:one', { working: false })], events: [] });
   await flushMicrotasks();
   expect(reupload).not.toHaveBeenCalled();
   expect(MockWebSocket.instances.flatMap(s => sentFrames(s, 'send'))).toHaveLength(0);
@@ -7859,7 +8075,7 @@ test('v2 protocol range holds a queued action through mismatch and malformed ret
   compatible.open();
   expect(sentFrames(compatible, 'send')).toHaveLength(0);
   compatible.message({ ...operatorV2Welcome(), min_protocol_version: 2, max_protocol_version: 2 });
-  compatible.message({ type: 'session.inventory', sessions: [sessionSummary('hostc:codex:one', { working: false })] });
+  compatible.message({ type: 'snapshot', sessions: [sessionSummary('hostc:codex:one', { working: false })], events: [] });
   await flushMicrotasks(40);
   expect(sentFrames(compatible, 'send')).toHaveLength(1);
   expect(stream.getPentacleStreamState().lastError).toBeUndefined();
