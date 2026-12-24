@@ -3,7 +3,6 @@ import { render, fireEvent, screen } from '@testing-library/react-native';
 
 import VoiceBubble from '../src/components/voice/VoiceBubble';
 import RecordingStrip from '../src/components/voice/RecordingStrip';
-import RecordingPill from '../src/components/voice/RecordingPill';
 
 describe('VoiceBubble', () => {
   test('renders the formatted duration', () => {
@@ -25,20 +24,5 @@ describe('RecordingStrip', () => {
     expect(screen.getByTestId('voice-recording-strip-timer').props.children).toBe('0:42');
     fireEvent.press(screen.getByTestId('voice-recording-strip-discard'));
     expect(onDiscard).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('RecordingPill', () => {
-  test('renders label + timer and Return fires onReturn', () => {
-    const onReturn = jest.fn();
-    render(<RecordingPill durationS={62} onReturn={onReturn} />);
-    expect(screen.getByTestId('voice-recording-pill-timer').props.children).toBe('1:02');
-    fireEvent.press(screen.getByTestId('voice-recording-pill'));
-    expect(onReturn).toHaveBeenCalledTimes(1);
-  });
-
-  test('accepts a custom label (e.g. Sent)', () => {
-    render(<RecordingPill durationS={5} onReturn={() => {}} label="Sent" />);
-    expect(screen.getByText('Sent')).toBeTruthy();
   });
 });

@@ -4,7 +4,7 @@ import Svg, { Path } from 'react-native-svg';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
 import { orderThreadRows, threadLaneChoices, type ThreadLaneChoice, type ThreadListPosition } from '../../services/threadViewModels';
-import { formatRelativeTime } from '../NotificationCard';
+import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import Starfield from '../Starfield';
 import StatusTag from '../StatusTag';
 import { useTabInsets } from '../TabScreen';
