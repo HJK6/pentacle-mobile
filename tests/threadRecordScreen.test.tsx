@@ -3312,6 +3312,59 @@ describe('ordinary desk thread reading and sending', () => {
     expect(screen.getByTestId('assistant-header')).toBeTruthy();
   });
 
+  describe('one refused list empties the chips and the Threads tab, whichever reader asked', () => {
+    const browse = 'thread_ledger.thread.list';
+    const refusal = { type: browse + '.error', error_code: 'thread_ledger_unauthorized' };
+    const chip = () => screen.queryByTestId('latest-thread-' + thread_id);
+    /** The labels and the row of open threads have both read, and one notice made both ask again. */
+    async function noticed() {
+      list = { ...wire.list, threads: [{ ...wire.list.threads[0], waiting: true }] };
+      const stack = threadStack();
+      const { stream_id } = await mountLinkedHome('saved', [thread_id], false, stack.mount);
+      await waitFor(() => expect(chip()?.props.accessibilityLabel).toBe('Open Existing, needs you'));
+      // The labels are there too.
+      await screen.findByTestId('thread-origin-' + thread_id);
+      await tick(0);
+      holdBrowse = true;
+      const before = frames(browse).length;
+      await act(async () => socket.message({ type: 'assistant.thread_origins.changed', stream_id }));
+      const asked = frames(browse).slice(before);
+      // One from the labels and one from the list.
+      expect(asked).toHaveLength(2);
+      return { asked, stack };
+    }
+    test.each([0, 1])('after the other one was answered (refused request %i)', async refused => {
+      const { asked, stack } = await noticed();
+      await act(async () => socket.message({ ...list, request_id: asked[1 - refused].request_id }));
+      expect(chip()).toBeTruthy();
+      await act(async () => socket.message({ ...refusal, request_id: asked[refused].request_id }));
+      const row = { chip: !!chip(), needsYou: !!screen.queryByTestId('latest-thread-attention') };
+      const { TabActions } = require('@react-navigation/core');
+      await act(async () => stack.ref.dispatch(TabActions.jumpTo('threads')));
+      expect(screen.getByText('Threads')).toBeTruthy();
+      const tab = { thread: !!screen.queryByLabelText('Open Existing'), needsYou: !!screen.queryByText(/^Needs you/) };
+      expect({ row, tab }).toEqual({ row: { chip: false, needsYou: false }, tab: { thread: false, needsYou: false } });
+    });
+    test.each(['the connection before', 'another account'])('but a refusal from %s clears nothing', async from => {
+      const { asked } = await noticed();
+      const old = socket, sessions = stream.getPentacleStreamState().sessions;
+      await act(async () => {
+        if (from === 'another account') stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002'));
+        else old.close();
+        await jest.advanceTimersByTimeAsync(5000);
+      });
+      expect(ThreadSocket.instances.at(-1)).not.toBe(old);
+      holdBrowse = from !== 'another account';
+      await act(async () => { welcome(); socket.message({ type: 'snapshot', sessions, events: [] }); });
+      await waitFor(() => expect(chip()).toBeTruthy());
+      for (const { request_id } of asked) await act(async () => {
+        old.message({ ...refusal, request_id });
+        socket.message({ ...refusal, request_id });
+      });
+      expect(chip()?.props.accessibilityLabel).toBe('Open Existing, needs you');
+    });
+  });
+
   test.each(['header', 'swipe', 'system', 'message link'])('linked chat returns to the same reading position via %s', async via => {
     const stack = threadStack();
     const scroll = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});

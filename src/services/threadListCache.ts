@@ -1,6 +1,6 @@
 import { decodeThreadList, threadReadAccessDenied, type ThreadOverview } from './threadLedger';
 import { sameFiling, ThreadFilingReads } from './threadLaneColors';
-import { subscribeChatDenial, subscribeVoiceTransport, voiceTransportSnapshot } from './pentacleStream';
+import { subscribeChatDenial, subscribeThreadListDenial, subscribeVoiceTransport, voiceTransportSnapshot } from './pentacleStream';
 import { supportsThreadMedia } from './threadSendProtocol';
 
 // The one owner of the open threads list. Every surface that lists them renders what is here and keeps no
@@ -56,9 +56,11 @@ function savedRow(row: ThreadOverview): ThreadOverview {
 }
 export const withoutAttention = ({ waiting: _waiting, ...row }: ThreadOverview): ThreadOverview => row;
 
-type Transport = { subscribe: typeof subscribeVoiceTransport; snapshot: typeof voiceTransportSnapshot; denials?: typeof subscribeChatDenial };
+type Transport = { subscribe: typeof subscribeVoiceTransport; snapshot: typeof voiceTransportSnapshot; denials?: typeof subscribeChatDenial;
+  listDenials?: typeof subscribeThreadListDenial };
 
-export function createThreadListCache(transport: Transport = { subscribe: subscribeVoiceTransport, snapshot: voiceTransportSnapshot, denials: subscribeChatDenial }) {
+export function createThreadListCache(transport: Transport = { subscribe: subscribeVoiceTransport, snapshot: voiceTransportSnapshot, denials: subscribeChatDenial,
+  listDenials: subscribeThreadListDenial }) {
   let list: ThreadList = { saved: null, live: null, failed: 0 };
   let connection: ThreadConnection | null = null;
   // Two surfaces can disagree for a moment while the transport is down, so each scope keeps its own.
@@ -73,7 +75,8 @@ export function createThreadListCache(transport: Transport = { subscribe: subscr
   // The list itself is moving the filing evidence and settles its rows when it is done.
   let accepting = false;
   const listeners = new Set<() => void>();
-  const account = () => { const now = transport.snapshot(); return `${now.serverIdentity}|${now.credentialId}|${now.scopeGeneration}`; };
+  const account = (of: Pick<ReturnType<Transport['snapshot']>, 'serverIdentity' | 'credentialId' | 'scopeGeneration'> = transport.snapshot()) =>
+    `${of.serverIdentity}|${of.credentialId}|${of.scopeGeneration}`;
   let seen: string | undefined;
   // A sign-out or an account change clears the list in the step that makes it, before anything is awaited.
   const watch = () => {
@@ -82,6 +85,11 @@ export function createThreadListCache(transport: Transport = { subscribe: subscr
     transport.subscribe(() => { const next = account(); if (next !== seen) { seen = next; clear(); } });
     // A refusal counts for every surface, whichever of them is mounted.
     transport.denials?.(drop);
+    // So does a refused list, whoever asked for it: the thread labels read the same one.
+    transport.listDenials?.(asked => {
+      const now = transport.snapshot();
+      if (now.ready && now.socketGeneration === asked.socketGeneration && account(now) === account(asked)) refuseList();
+    });
   };
   const publish = (next: Partial<ThreadList>) => { list = { ...list, ...next }; listeners.forEach(listener => listener()); };
   const stopDeadline = () => { clearTimeout(deadline); deadline = undefined; };

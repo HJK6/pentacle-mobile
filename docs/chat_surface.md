@@ -593,10 +593,13 @@ read under way, what was refused and one filing per thread. A surface keeps no l
 its own; through `useThreadListRead` it asks for a read while focused: on focus, on a new
 connection and when the service says that thread origins changed. There is no timer for
 reading; notices during a read, the first one on focus or a new connection included,
-share one more read after it.
+share one more read after it. Only notices wait like this: the scheduled refresh of an
+open thread and an explicit refresh, as after a new thread, read at once and may overtake
+a read that a notice started. Then only the newest answer counts.
 A denied or removed thread and an unauthorized list clear the affected rows on every
-surface, also when the surface that asked is gone; only a read asked for later can
-restore them. After sixty seconds without a successful refresh, attention becomes
+surface, also when the surface that asked is gone or the thread labels asked: the
+transport announces a refused list with the account and connection it was asked on, and
+only a refusal on the present ones counts. Only a read asked for later can restore them. After sixty seconds without a successful refresh, attention becomes
 unknown until the next authorized page.
 Lane name, lane filter and colour of a row come from one filing: the verified one with
 the highest sequence, whichever read proved it. Two lanes for one sequence leave the row

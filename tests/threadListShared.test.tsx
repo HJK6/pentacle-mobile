@@ -8,6 +8,7 @@ import { LatestThreads } from '../src/components/assistant/LatestThreads';
 const mockWire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 const mockListeners = new Set<() => void>();
 const mockDenials = new Set<(id: string) => void>();
+const mockListDenials = new Set<(asked: unknown) => void>();
 const mockRead = jest.fn();
 const mockFront = React.createContext(true);
 let mockSnapshot: any;
@@ -24,6 +25,7 @@ jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSnapshot,
   subscribeVoiceTransport: (fn: () => void) => { mockListeners.add(fn); return () => mockListeners.delete(fn); },
   subscribeChatDenial: (fn: (id: string) => void) => { mockDenials.add(fn); return () => mockDenials.delete(fn); },
+  subscribeThreadListDenial: (fn: (asked: unknown) => void) => { mockListDenials.add(fn); return () => mockListDenials.delete(fn); },
   usePentacleStreamSelectorWhen: (_enabled: boolean, select: (value: unknown) => unknown) =>
     select({ workLanes: mockLanes, notifications: [], questions: [], machines: [], sessions: [] }),
   useThreadLaneInventoryCurrent: () => mockSnapshot.ready,
@@ -195,6 +197,29 @@ test('an answer asked for before the refusal shows nothing, and the surface in f
   await reads.answer(2, answer(alpha, beta));
   expect(chips()).toEqual(expect.arrayContaining(['thr-alpha', 'thr-beta']));
   expect(reads.count()).toBe(3);
+});
+
+test('a list refused to another reader counts on this account and connection alone', async () => {
+  render(surfaces('chips'));
+  await flush();
+  const refused = (asked: object) => act(async () => { mockListDenials.forEach(listener => listener({ ...mockSnapshot, ...asked })); });
+  for (const other of [{ socketGeneration: 0 }, { scopeGeneration: 0 }, { credentialId: 'second' }, { serverIdentity: 'ws://other' }]) await refused(other);
+  expect(chips()).toEqual(expect.arrayContaining(['thr-alpha', 'thr-beta']));
+  const asked = mockSnapshot;
+  await change({ ready: false });
+  await refused(asked);
+  expect(chips()).toEqual(expect.arrayContaining(['thr-alpha', 'thr-beta']));
+  const reads = held();
+  await change({ ready: true });
+  expect(reads.count()).toBe(1);
+  await refused({});
+  expect(chips()).toEqual([]);
+  // The read asked for before the refusal shows nothing; the one after it does.
+  await reads.answer(0, answer(alpha, beta));
+  expect(chips()).toEqual([]);
+  expect(reads.count()).toBe(2);
+  await reads.answer(1, answer(alpha, beta));
+  expect(chips()).toEqual(expect.arrayContaining(['thr-alpha', 'thr-beta']));
 });
 
 test('a saved list in front has one minute, and a read has one only behind a list that already answered', async () => {
