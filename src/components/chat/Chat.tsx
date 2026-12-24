@@ -6687,7 +6687,7 @@ export function transcriptSelectionRows(newestFirst: PentacleTranscriptItem[]): 
 function userTextBlocks(item: PentacleTranscriptItem) {
   return splitFencedText(item.text).map(({ source, code }, index) => ({
     blockId: index ? `user-body-${index}` : 'user-body',
-    text: code === null ? localizeUtcInText(source, item.timestamp) : code || ' ',
+    text: code === null ? localizeUtcInText(source, item.timestamp, undefined, undefined, { dayWordBlocks: true }) : code || ' ',
     code: code !== null,
     joinBefore: index ? '\n' : '\n\n',
   }));

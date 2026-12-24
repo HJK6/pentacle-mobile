@@ -111,6 +111,22 @@ describe('message rows show UTC times in the device zone', () => {
     expect(listed(item)).toEqual(mounted(item));
   }));
 
+  test('a full time near a day word converts in agent prose and stays as written in the user bubble', () => {
+    const near = 'Tomorrow the build starts at 2026-12-24T04:00Z.', written = '2026-12-23T23:45:00Z';
+    for (const [zone, local] of [[CHICAGO, 'Wed, Dec 23, 10:00 PM CST'], [KOLKATA, 'Thu, Dec 24, 9:30 AM GMT+5:30']]) inZone(zone, () => {
+      for (const text of [near, near.replace('Tomorrow', '**Tomorrow**')]) {
+        const item = assistant(text, { timestamp: written });
+        expect(mounted(item)[0][1]).toBe(`Tomorrow the build starts at ${local}.`);
+        expect(listed(item)).toEqual(mounted(item));
+      }
+      for (const text of [near, 'tomorrow at 2026-12-24T22:00Z', 'We ship Thursday, window opens Dec 24 at 22:00 UTC']) {
+        const item = user(text, { timestamp: written });
+        expect(mounted(item)).toEqual([['user-body', text]]);
+        expect(listed(item)).toEqual(mounted(item));
+      }
+    });
+  });
+
   test('chat renders prose colons following UTC times, including bold and ranges', () => inZone(CHICAGO, () => {
     for (const [text, expected] of [
       ['about 2026-12-23T07:05Z: the list', 'about Dec 23, 1:05 AM CST: the list'],
