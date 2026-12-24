@@ -66,15 +66,15 @@ function Marker({ strong, inactive, attention }: { strong?: boolean; inactive?: 
   </View>;
 }
 
-/** The words of one event, in the log and in the chat: its kind and time on one line, its title below at full width. */
-function EventCopy({ label, aside, title, strong, struck, open }: { label: string; aside: string; title: string; strong: boolean; struck?: boolean; open?: boolean }) {
+/** The words of one event, in the log and in the chat: its kind and time on one line, its own title, if it has one, below at full width. */
+function EventCopy({ label, aside, title, strong, struck, open }: { label: string; aside: string; title?: string; strong: boolean; struck?: boolean; open?: boolean }) {
   const { palette: p } = useActiveTheme();
   return <View testID="thread-event-copy" style={styles.eventCopy}>
     <View testID="thread-event-head" style={styles.eventHead}>
       <Text style={[styles.label, { color: p.muted }]}>{label}</Text>
       {!!aside && <Text style={[styles.clock, { color: p.muted }]}>{aside}</Text>}
     </View>
-    {title !== label && <Text numberOfLines={open ? undefined : 1} style={[styles.body, { color: struck ? p.muted : strong ? p.text : p.dim },
+    {!!title && <Text numberOfLines={open ? undefined : 1} style={[styles.body, { color: struck ? p.muted : strong ? p.text : p.dim },
       strong && styles.emphasis, struck && styles.struck]}>{title}</Text>}
   </View>;
 }
@@ -122,8 +122,9 @@ function MilestoneRow({ entry, context, onQuestion, onReview }: { entry: Milesto
   const accepted = !!entry.reviewQuestionId && !!entry.reviewRevisionId;
   const review = accepted ? context?.reviews.find(link => link.questionId === entry.reviewQuestionId
     && link.revisionId === entry.reviewRevisionId && link.happenedAt === entry.happenedAt) : undefined;
-  const title = question ? question.title : review?.title || entry.text || entry.label;
-  const copy = <EventCopy label={question ? 'Open question' : entry.label} aside={time(entry.happenedAt)} title={title} strong={!!question || accepted} />;
+  const own = question ? question.title : review?.title || entry.text;
+  const title = own || entry.label;
+  const copy = <EventCopy label={question ? 'Open question' : entry.label} aside={time(entry.happenedAt)} title={own} strong={!!question || accepted} />;
   return <View style={styles.logRow}>
     <Marker strong={!!question || accepted} attention={!!question} />
     <View style={styles.logCopy}>
