@@ -219,9 +219,9 @@ test('foreground notification handler suppresses repeated notification_ids', asy
 test.each([
   ['the sign-out marker is there', () => [{ name: 'sign-out-v1' }]],
   ['nobody can tell whether it is', () => { throw new Error('synthetic failure of the listing'); }],
-])('presents no push while %s', async (_name, list) => {
+])('presents no push while %s', async (name, list) => {
   const listing = jest.spyOn(require('expo-file-system').Directory.prototype, 'list').mockImplementation(list);
-  const push = { request: { content: { data: { notification_id: 'signing-out', stream_id: 'alpha' } } } };
+  const push = { request: { content: { data: { notification_id: name, stream_id: 'alpha' } } } };
   try {
     expect(await mockNotificationHandler.handleNotification(push)).toEqual({
       shouldShowAlert: false, shouldPlaySound: false, shouldSetBadge: false, shouldShowBanner: false, shouldShowList: false,
