@@ -190,16 +190,18 @@ export class ThreadSendCoordinator {
     return status;
   }
   /**
-   * The service saves a reopen only at its revision, and a finished thread's revision never goes back. Only a
-   * lookup after a fresh read that shows another revision proves the copy unsaved: its own arrival moves the
-   * revision. It then comes back with Resume under its ID. Nothing is sent and its one repeat stays as it was.
+   * The service saves a reopen only at its revision, and a thread's revision never goes back. Only a lookup after
+   * a fresh read that shows another revision proves the copy unsaved: its own arrival moves the revision. It then
+   * comes back with Resume under its ID. Nothing is sent and its one repeat stays as it was. The thread's own
+   * revision decides, not the offer: a withheld offer at the same revision proves nothing.
    */
   private async giveBack(current: ThreadIntentEntry, scope: string): Promise<ThreadReadStatus | undefined> {
     const { threadId, requestId, closedDecision } = current.intent;
     if (!this.deps.rereadShow || closedDecision?.route !== 'reopen') return undefined;
     const show = await this.deps.rereadShow(threadId);
     this.checkScope(scope);
-    if (!show || show.chat || closedRevision(show, threadId) === closedDecision.expected_revision) return undefined;
+    const revision = show?.revision;
+    if (!show || show.chat || typeof revision !== 'string' || !revision || revision === closedDecision.expected_revision) return undefined;
     const again = await this.status(current.intent);
     this.checkScope(scope);
     if (again.state !== 'unknown') return again;

@@ -146,6 +146,22 @@ test('a thread reopened meanwhile also gives the message back, since its finishe
   expect(w.appends).toHaveLength(1);
 });
 
+test('a thread still finished at the same revision whose offer is withheld leaves the row as it is', async () => {
+  const w = await lostThenMoved(text);
+  w.showNow({ ...finished('rev-1'), closed_protocol: undefined });
+  await w.engine.recover(text, due);
+  expect(w.log).toEqual(['append:send-a:rev-1', 'lookup:send-a', 'show']);
+  expectUntouched(w, text);
+});
+
+test.each([['no', undefined], ['an empty', ''], ['a numeric', 2]])('a fresh read with %s revision leaves the row as it is', async (_kind, revision) => {
+  const w = await lostThenMoved(text);
+  w.showNow({ ...finished('rev-2'), revision });
+  await w.engine.recover(text, due);
+  expect(w.log).toEqual(['append:send-a:rev-1', 'lookup:send-a', 'show']);
+  expectUntouched(w, text);
+});
+
 test('a thread that has become a Chat leaves the row as it is', async () => {
   const w = await lostThenMoved(text);
   w.showNow({ ...finished('rev-2'), chat: { stream_id: 'chat-a' } });
