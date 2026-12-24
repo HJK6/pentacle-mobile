@@ -5258,6 +5258,7 @@ function handleMessageInner(raw: string) {
     const receiptState = String(message.state || '');
     const acceptance = sendAcceptanceFromFrame(message);
     if (message.delivery === 'landed' || receiptState === 'landed') {
+      retireLandedPhoto(message.request_id);
       const queueAcceptance = providerQueueAcceptance(message);
       setState(recordOptimisticSendAcceptanceByRequestId(state, message.request_id, queueAcceptance));
       // Receipts remain useful after a timeout/accepted response settled the RPC.
@@ -7209,6 +7210,12 @@ function failUnknownTexts(evidence: Set<string>, id: string) {
   }
 }
 
+/** Delivered while its chat was missing from the list: no row is there to take the saved entry with it. */
+function retireLandedPhoto(requestId: string) {
+  if (!requestId.startsWith('photo-') || state.optimisticByRequestId?.[requestId]) return;
+  const saved = outboxStore.snapshot().entries.find(e => e.kind === 'photo' && e.frame.request_id === requestId);
+  if (saved) void outboxStore.remove(saved.id).catch(() => undefined);
+}
 function applyDurableSendReceipt(
   receipt: Record<string, unknown>,
   lookup: { toStreamId: string; requestId: string },
@@ -7221,6 +7228,7 @@ function applyDurableSendReceipt(
   const requestId = String(receipt.request_id || '').trim();
   const toStreamId = String(receipt.to_stream_id || '').trim();
   if (requestId !== lookup.requestId || toStreamId !== lookup.toStreamId) return false;
+  if (String(receipt.state || receipt.receipt_state || '') === 'landed') retireLandedPhoto(requestId);
   const optimisticId = state.optimisticByRequestId?.[requestId];
   const send = optimisticId ? state.optimisticSends?.[optimisticId] : undefined;
   if (!optimisticId || !send || send.stream_id !== toStreamId) return false;
@@ -8574,8 +8582,11 @@ async function restoreOutboxOnConnection() {
       if (!voiceTransportSnapshot().ready) continue;
       if (e.kind === 'prompt_answer' || e.kind === 'thread_prompt_answer' || e.kind === 'prompt_snooze' || e.kind === 'legacy_answer')
         void dispatchOutboxAnswer(e.id).catch(() => undefined);
-      if (e.kind === 'photo' && !chatMissing(e.streamId))
-        void drivePhotoEntry(e.id).catch(() => undefined);
+      if (e.kind === 'photo' && !chatMissing(e.streamId)) {
+        // A worker of the last connection can still be ending. When it gives up, this connection goes on.
+        const running = outboxPhotoWork.get(e.id);
+        void (running ? running.then(() => undefined, () => drivePhotoEntry(e.id)) : drivePhotoEntry(e.id)).catch(() => undefined);
+      }
     }
     if (folded) {
       logTelemetry(MOBILE_TELEMETRY_EVENTS.OUTBOX_EARLIER_LOCAL_MESSAGES as Parameters<typeof logTelemetry>[0], {
@@ -8603,6 +8614,10 @@ export async function sendPhotoOutbox(
   if (!scope && unsavedReplies.has(optimisticId)) throw voiceError('auth_needed');
   const registration = bound?.binding;
   const access = registration && threadAccess(registration.threadId);
+  const scopeGeneration = voiceScopeGeneration;
+  const checkAccount = () => {
+    if (scopeGeneration !== voiceScopeGeneration || !scope || outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope)) throw voiceError('auth_needed');
+  };
   const documents = assets.some(isDocumentAsset);
   // A thread takes images only: nothing with a document is admitted for a registration or a reply.
   if ((registration || row && isHomeReply(row)) && documents) throw Object.assign(new Error(documentRefusalText(DOCUMENTS_IN_THREAD)!), { code: DOCUMENTS_IN_THREAD });
@@ -8621,6 +8636,7 @@ export async function sendPhotoOutbox(
     if (!session) throw voiceError('origin_unavailable');
     await outboxStore.setScope(scope);
     if (bound && bound.scope !== voiceScopeGeneration) throw registrationFailure();
+    checkAccount();
     const id = row.request_id.startsWith('photo-') ? row.request_id : requestId('photo');
     const frame = {
       ...sendPayloadForSession(session, {
@@ -8657,6 +8673,14 @@ export async function sendPhotoOutbox(
   documentAdmissions.delete(optimisticId);
   const id = entry.id;
   if (bound && (bound.scope !== voiceScopeGeneration || !state.optimisticSends?.[optimisticId])) throw registrationFailure();
+  // Saved under its own account, where it comes back.
+  checkAccount();
+  if (!state.optimisticSends?.[optimisticId]) {
+    // A list without its chat came during the save. The entry waits for the chat, which can be back already.
+    for (const asset of assets) void releaseStagedDocument(asset);
+    void restoreOutboxOnConnection().catch(() => undefined);
+    throw voiceError('origin_unavailable');
+  }
   const byRequest = { ...state.optimisticByRequestId };
   delete byRequest[row.request_id];
   byRequest[id] = optimisticId;
@@ -8722,11 +8746,12 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
     const access = initialAccess ?? (e.registration && threadAccess(e.registration.threadId));
     if (e.error) throw voiceError(e.error);
     const scope = outboxStore.scopeHash(),
-      generation = voiceScopeGeneration;
+      generation = voiceScopeGeneration, { streamId } = e;
     const guard = () => {
       if (scope !== outboxStore.scopeHash() || generation !== voiceScopeGeneration)
         throw voiceError('auth_needed');
-      if (!ws || ws.readyState !== WebSocket.OPEN) throw voiceError('disconnected');
+      // While its chat is missing the entry waits, as it does without a connection.
+      if (!ws || ws.readyState !== WebSocket.OPEN || chatMissing(streamId)) throw voiceError('disconnected');
     };
     // A landed or discarded photo retires its entry while this worker is still running.
     const save = async (change: (entry: OutboxPhoto) => OutboxPhoto) => {
@@ -8738,11 +8763,10 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
       }
     };
     // A discard can still be saving when the send is due. Wait for it, then send without another await.
-    // Without a row its chat has left the list: the entry waits for the chat.
     const retired = async () => {
       const entry = await outboxStore.settled(id);
       guard();
-      return !entry || !state.optimisticSends?.[optimisticId];
+      return !entry;
     };
     const optimisticId = String(e.frame.optimistic_id ?? e.frame.msg_id);
     const row = state.optimisticSends?.[optimisticId];
