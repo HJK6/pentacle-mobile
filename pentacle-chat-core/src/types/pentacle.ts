@@ -713,7 +713,12 @@ export interface PentacleEventBucket {
   requestsByWindow?: Partial<Record<EventBucketRequestWindow, EventBucketRequestState>>;
 }
 
+export type PentacleMessageDutyState = 'waiting' | 'working' | 'acknowledged' | 'answered';
+
 export interface PentacleStreamState {
+  /** Pushed duty states by stream and message. */
+  messageDuties?: Readonly<Record<string, Readonly<Record<string,
+    { threadId: string; state: PentacleMessageDutyState | null; revision: number }>>>>;
   /** The daemon advertised `work_lane_updates_v1` on this connection; feed requests are sent only while true. */
   workLaneUpdatesSupported?: boolean;
   connected: boolean;

@@ -30,3 +30,20 @@ test.each(['named', 'quoted'])('%s reply paints the tint on the full text contai
     }]);
   }
 });
+
+test('a held message shows the lead state after the thread name in the same row', async () => {
+  const label = { id:'music', title:'Music composer', mark:'M1 5L9 2', color:'#55cfe7', writable:false };
+  const row = (duty?: { threadId:string; state:'waiting'|'working'|'acknowledged'|'answered' }) =>
+    <OriginContext.Provider value={{labels:new Map([[label.id, label]]), open:jest.fn(), quote:jest.fn(), reply:jest.fn()}}>
+      <ThreadOriginRow origin={{direction:'for', threadIds:[label.id]}} duty={duty}><Text>Fix it</Text></ThreadOriginRow>
+    </OriginContext.Provider>;
+  const view = await render(row());
+  expect(screen.queryByTestId('thread-duty-music')).toBeNull();
+  for (const [state, word] of [['waiting', 'Waiting'], ['working', 'Working'], ['acknowledged', 'Acknowledged'], ['answered', 'Answered']] as const) {
+    await view.rerender(row({ threadId:label.id, state }));
+    expect(screen.getByText('Music composer')).toBeTruthy();
+    expect(screen.getByTestId('thread-duty-music')).toHaveTextContent('· ' + word);
+  }
+  await view.rerender(row({ threadId:'another', state:'working' }));
+  expect(screen.queryByTestId('thread-duty-music')).toBeNull();
+});
