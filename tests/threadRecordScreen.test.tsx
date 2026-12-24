@@ -3908,6 +3908,22 @@ describe('ordinary desk thread reading and sending', () => {
         expect(spoken(mode)).toHaveLength(0);
       });
 
+      test('a discarded recording ends its listeners at once', async () => {
+        const { voiceDelivery } = voiceServices();
+        const subscribe = voiceDelivery.subscribe, checks = new Set<() => void>();
+        const spy = jest.spyOn(voiceDelivery, 'subscribe').mockImplementation((...args: unknown[]) => {
+          const listener = args[0] as () => void, end = subscribe(listener);
+          if (listener.name === 'check') checks.add(listener);
+          return () => { checks.delete(listener); end(); };
+        });
+        try {
+          await record('registered');
+          expect(checks.size).toBe(1);
+          await discard();
+          expect(checks.size).toBe(0);
+        } finally { spy.mockRestore(); }
+      });
+
       test.each(modes)('%s: a recording that fails later shows the check line until Retry gets through', async mode => {
         failVoiceUpload = true;
         await record(mode);

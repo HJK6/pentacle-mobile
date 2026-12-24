@@ -11,6 +11,7 @@ import { draftText } from '../../services/composerDrafts';
 import { outboxStore } from '../../services/outboxStore';
 import { registeredDraftKey, supportsThreadMedia, threadPhotoInput, type RecordSend } from '../../services/threadSendProtocol';
 import { useVoiceDelivery, voiceDelivery } from '../../services/voiceDelivery';
+import { voiceTakeStore } from '../../services/voiceTakeStore';
 import { useVoiceSendTime, voiceSendNeedsAttention } from '../../services/voiceSendStatus';
 import { destinationKey, readDestination, writable, type Destination } from './useThreadLabels';
 
@@ -228,6 +229,11 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
   const recording = (id: string) => {
     const from = address;
     const check = () => {
+      if (voiceTakeStore.discarded(id)) {
+        stop();
+        recordings.current.delete(stop);
+        return;
+      }
       if (voiceDelivery.snapshot().takes.find(take => take.recordingId === id)?.sendRequestedAt == null) return;
       stop();
       recordings.current.delete(stop);
