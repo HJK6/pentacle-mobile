@@ -133,6 +133,16 @@ export class ThreadFilingReads {
       || [record.list, record.show].some(read => read?.lastValid?.sequence === sequence && read.lastValid.home !== kept.home_lane);
   }
 
+  /** The verified filing of a thread, whichever read proved it. */
+  verified(id: string): Filing | undefined {
+    return this.filing(id, 'list') ?? this.filing(id, 'show');
+  }
+
+  /** The one filing a listed row may show: the verified one, else its own until a read contradicts that. */
+  settled(id: string, own: Filing | undefined): Filing | undefined {
+    return this.verified(id) ?? ((this.records.get(id)?.highest ?? -1) >= 0 && this.supersedes(id, own) ? undefined : own);
+  }
+
   filing(id: string, source: 'list' | 'show'): Filing | undefined {
     const record = this.records.get(id);
     const read = record?.[source];
@@ -151,22 +161,6 @@ export class ThreadFilingReads {
     }
     return read.filing;
   }
-}
-
-let connection: { scope: string; reads: ThreadFilingReads; holders: number } | null = null;
-
-/** The filing evidence of the connection in use: one for all the surfaces mounted on it, so none falls behind another. */
-export function connectionFilingReads(scope: string): ThreadFilingReads {
-  if (connection?.scope !== scope) connection = { scope, reads: new ThreadFilingReads(), holders: 0 };
-  return connection.reads;
-}
-
-/** Held by each mounted surface. The last one to leave takes the evidence with it. */
-export function holdFilingReads(scope: string, reads: ThreadFilingReads): () => void {
-  const held = connection ??= { scope, reads, holders: 0 };
-  if (held.reads !== reads) return () => {};
-  held.holders += 1;
-  return () => { if (!--held.holders && connection === held) connection = null; };
 }
 
 function eligibleFiling(row: ThreadOverview): Filing | undefined {

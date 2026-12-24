@@ -437,13 +437,19 @@ settled through a visit to a thread; only another list read or a success ends it
 The menu offers a lane by its verified title, never by those words, and a chosen
 lane keeps the last verified one. The lane and order buttons are drawn 30 points
 high and take a 44 point touch.
-A denied or removed thread and an unauthorized list clear the affected rows on
-every surface; only a read asked for later can restore them. After sixty seconds without a successful refresh,
-attention becomes unknown until the next authorized page.
-`useThreadListRead` is the one reader of the list. A surface that shows it reads while
-focused: on focus, on a new connection and when the service says that thread origins
-changed. It has no timer for reading; notices during a read, the first one on focus or
-a new connection included, share one more read after it.
+`threadListCache` owns the list for every surface: the kept rows, the live answer, the
+read under way, what was refused and one filing per thread. A surface keeps no list of
+its own; through `useThreadListRead` it asks for a read while focused: on focus, on a new
+connection and when the service says that thread origins changed. There is no timer for
+reading; notices during a read, the first one on focus or a new connection included,
+share one more read after it.
+A denied or removed thread and an unauthorized list clear the affected rows on every
+surface, also when the surface that asked is gone; only a read asked for later can
+restore them. After sixty seconds without a successful refresh, attention becomes
+unknown until the next authorized page.
+Lane name, lane filter and colour of a row come from one filing: the verified one with
+the highest sequence, whichever read proved it. Two lanes for one sequence leave the row
+in no lane, with a neutral mark, until a newer filing.
 The last confirmed list stays in memory and paints on the first frame with its
 Needs you rows and lane colours, for display only: nothing that opens a link, sends
 or asks reads that attention. One minute after the list first shows it without a live
