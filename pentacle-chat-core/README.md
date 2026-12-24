@@ -270,7 +270,9 @@ dangerous href.
 (`#`–`######`), `**bold**`/`__bold__`, `*italic*`/`_italic_` (underscore is
 boundary-only, so `snake_case` is untouched), `` `inline code` ``, ```` ``` ````
 fenced code, unordered (`-`,`*`,`+`) + ordered (`1.`/`1)`) lists, thematic
-breaks, conservative GFM-style pipe tables, and `[text](href)` links.
+breaks, conservative GFM-style pipe tables, and `[text](href)` links. A link
+target may hold balanced parentheses, escaped characters (`\ `, `\(`, `\)`), or
+stand in angle brackets with spaces; spaces reach the renderer as `%20`.
 Blockquotes, nested lists, images, and HTML passthrough are intentionally
 unsupported (rendered literally). A future swap to a full CommonMark library
 would replace this file behind the same `parseMarkdown` boundary. Tests live
