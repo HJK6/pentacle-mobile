@@ -290,6 +290,24 @@ describe.each(Object.keys(events))('%s', name => {
   });
 });
 
+test.each<[string, () => Promise<unknown>]>([
+  ['is refused', async () => { throw refusal(); }],
+  ['calls the thread closed', rows(row({ state: 'closed' }))],
+  ['calls the thread merged', rows(row({ merged_into: 'another' }))],
+])('an open chat that waits for its answer leaves the screen when the list %s', async (_name, answer) => {
+  await select(id);
+  await tick();
+  await transport({ ready: false });
+  expect(seen()).toBe('chat one unconfirmed');
+  show = never;
+  list = answer;
+  await transport({ socketGeneration: 2 });
+  await tick();
+  expect(seen()).not.toMatch(/^chat/);
+  await transport({ ready: false, socketGeneration: 2 });
+  expect(seen()).not.toMatch(/^chat/);
+});
+
 test('the kept copy of one account is never given to another one that signs in offline', async () => {
   await openedOnce();
   show = never;

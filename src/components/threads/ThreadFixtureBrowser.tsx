@@ -186,9 +186,12 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   const pageRead = useRef<{ live: () => boolean } | null>(null);
   const wake = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => { threadChatCache.enter(chatScope); }, [chatScope]);
-  useEffect(() => {
-    for (const row of overviews) if (row.state !== 'open' || row.merged_into) threadChatCache.drop(row.thread_id);
-  }, [overviews]);
+  useLayoutEffect(() => {
+    for (const row of overviews) if (row.state !== 'open' || row.merged_into) {
+      threadChatCache.drop(row.thread_id);
+      if (active.current?.threadId === row.thread_id) setRead({ ...active.current });
+    }
+  }, [overviews, setRead]);
   const rejectRead = useCallback((threadId: string, denied: boolean, retireList = denied) => {
     epoch.current += 1;
     threadChatCache.drop(threadId);
@@ -608,7 +611,10 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       return null;
     }
   }, [reader, refreshKey, reads, isShowCurrent, rejectRead, setRead, onShow, onReadFailure, signal, chatScope]);
-  const selected = current?.reader === reader ? current : null;
+  const reading = current?.reader === reader ? current : null;
+  // An unconfirmed chat is only the kept copy: it leaves the screen when that copy is removed.
+  const removed = !!reading?.show?.chat && reading.verifiedOn !== refreshKey && !threadChatCache.peek(chatScope, reading.threadId);
+  const selected = reading && removed ? { ...reading, show: null } : reading;
   const authorized = selected?.show && selected.verifiedOn === refreshKey && refreshKey !== null
     && selected.show.thread_id === selected.threadId && selected.show.canonical_thread_id === selected.threadId
     && selected.show.merged_into === null && !selected.unavailable;
