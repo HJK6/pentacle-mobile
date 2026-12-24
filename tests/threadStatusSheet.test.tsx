@@ -1,8 +1,9 @@
 import React from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react-native';
 import { StyleSheet, Text, View } from 'react-native';
-import Svg from 'react-native-svg';
+import Svg, { Circle } from 'react-native-svg';
 import type { ReactTestInstance } from 'react-test-renderer';
+import { RecordRow } from '../src/components/threads/ThreadStatusViews';
 import { ThreadStatusDetail } from '../src/components/threads/ThreadStatusDetail';
 import type { ThreadStatusController } from '../src/components/threads/useThreadStatus';
 import type { ThreadMilestones } from '../src/components/threads/useThreadMilestones';
@@ -224,28 +225,104 @@ test('the cut-corner shape reaches all four edges of the Needs you card and of a
   } finally { setActiveTheme(previous); }
 });
 
-// The event row itself is shared with the chat line and is not part of this check.
-test('words around the event log are Rajdhani in three sizes and sentence case', () => {
+// The rows show the phone's own clock format, so a time is known by its fixture and not by its look.
+const clock = (at: string) => new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+const said = (node: ReactTestInstance) => [node.props.children].flat().join('');
+
+test('words in the sheet are Rajdhani in three sizes and sentence case, and only clock times are mono', () => {
   const loaded = status();
   loaded.current = { ...loaded.current!, current: { ...loaded.current!.current,
     checks: loaded.current!.current.checks.map((check, index) => index ? { ...check, state: 'open' as const } : check) } };
-  loaded.all = { events: [], next: null };
-  render(pane(loaded, { milestones: undefined }));
+  loaded.all = { events: [{ ...current.current.objective, text: 'An earlier objective' }, current.current.progress, decisions.events[0]], next: null };
+  const view = render(pane(loaded));
   const sheet = within(screen.getByTestId('thread-status-sheet'));
   const { StyleSheet } = require('react-native');
   const sizes = new Map<string, number>();
+  const times = new Set([...loaded.all.events.map(event => event.saved_at), ...milestoneRows.map((row: any) => row.happened_at)].map(clock));
+  let clocks = 0;
   for (const node of sheet.UNSAFE_getAllByType(Text)) {
     const style = StyleSheet.flatten(node.props.style);
-    expect(style.fontFamily).toMatch(/^Rajdhani_/);
+    const words = said(node);
     expect(style.textTransform).toBeUndefined();
-    if (style.fontSize) sizes.set([node.props.children].flat().join(''), style.fontSize);
+    if (times.has(words)) { clocks += 1; expect(style.fontFamily).toMatch(/^JetBrainsMono_/); continue; }
+    expect(style.fontFamily).toMatch(/^Rajdhani_/);
+    if (style.fontSize) sizes.set(words, style.fontSize);
   }
   expect([...new Set(sizes.values())].sort()).toEqual([13, 17, 22]);
   expect(sizes.get(current.current.objective.text)).toBe(22);
-  for (const words of [question.title, current.current.progress.result, 'No events yet']) expect(sizes.get(words)).toBe(17);
-  for (const label of ['Objective', 'Needs you', 'Success criteria', '1 of 2', 'Event log', 'All', 'Decisions']) expect(sizes.get(label)).toBe(13);
+  for (const words of [question.title, current.current.progress.result, decisions.events[0].choice, 'An earlier objective', 'Retained phone design']) expect(sizes.get(words)).toBe(17);
+  for (const label of ['Objective', 'Needs you', 'Success criteria', '1 of 2', 'Event log', 'All', 'Decisions', 'Objective set', 'Decision', 'Design accepted']) expect(sizes.get(label)).toBe(13);
+  expect(clocks).toBe(screen.getAllByTestId('thread-event-head').length);
   // Nothing beside the objective: its label and text are the whole block.
   expect(screen.getByTestId('thread-status-objective-source').parent!.parent!.findAllByType(require('react-native-svg').default)).toHaveLength(0);
+  view.rerender(pane({ ...loaded, all: { events: [], next: null } }, { milestones: undefined }));
+  expect(StyleSheet.flatten(screen.getByText('No events yet').props.style).fontSize).toBe(17);
+});
+
+test('an event row has its kind and time on one line and its title below at full width', () => {
+  render(pane());
+  const choice = decisions.events[0];
+  const accepted = milestoneRows.find((row: any) => row.milestone?.kind === 'design_result');
+  for (const [kind, title, at, row] of [['Decision', choice.choice, choice.saved_at, screen.getByTestId(`thread-status-reason-${choice.sequence}`)],
+    ['Design accepted', 'Retained phone design', accepted.happened_at, screen.getByLabelText('View approved design: Retained phone design')]] as const) {
+    const head = within(row).getByTestId('thread-event-head');
+    expect(StyleSheet.flatten(head.props.style).flexDirection).toBe('row');
+    expect(within(head).UNSAFE_getAllByType(Text).map(said)).toEqual([kind, clock(at)]);
+    // The title is below the head in a column, and nothing makes it narrower.
+    const copy = within(row).getByTestId('thread-event-copy');
+    expect(StyleSheet.flatten(copy.props.style).flexDirection ?? 'column').toBe('column');
+    expect(within(copy).UNSAFE_getAllByType(Text).map(said)).toEqual([kind, clock(at), title]);
+    const { width, maxWidth, alignSelf, marginRight, paddingRight } = StyleSheet.flatten(within(copy).getByText(title).props.style);
+    expect([width, maxWidth, alignSelf, marginRight, paddingRight]).toEqual(Array(5).fill(undefined));
+  }
+});
+
+describe('a title of its own is drawn also when it reads like the kind', () => {
+  const [decided] = decisions.events;
+  const both = [{ ...decided, choice: 'Decision', active: true }, { ...decided, sequence: decided.sequence + 1, choice: 'Superseded', active: false }];
+  const check = (row: ReactTestInstance, { choice, active }: typeof both[number]) => {
+    const title = within(row).getAllByText(choice)[1];
+    expect(title).toBeTruthy();
+    expect(StyleSheet.flatten(title.props.style)).toMatchObject({ fontSize: 17,
+      ...(active ? { fontFamily: 'Rajdhani_700Bold' } : { textDecorationLine: 'line-through' }) });
+  };
+  test('in Status, closed and open', () => {
+    render(pane({ ...status(), all: { events: both, next: null } }));
+    for (const entry of both) {
+      const row = () => screen.getByTestId(`thread-status-reason-${entry.sequence}`);
+      check(row(), entry);
+      fireEvent.press(row());
+      expect(row().props.accessibilityState.expanded).toBe(true);
+      check(row(), entry);
+    }
+  });
+  test('in the chat, closed and open', () => {
+    render(<>{both.map(entry => <RecordRow key={entry.sequence} entry={entry} color={getActiveTheme().palette.green} line={{ words: 'The whole message', hold: change => change() }} />)}</>);
+    for (const entry of both) {
+      const row = () => screen.getByTestId(`thread-event-toggle-${entry.sequence}`);
+      check(row(), entry);
+      fireEvent.press(row());
+      expect(row().props.accessibilityState.expanded).toBe(true);
+      check(row(), entry);
+    }
+  });
+});
+
+test('a design row without a title of its own is one line, and is still named for a screen reader', () => {
+  const untitled = { ...milestones(), entries: milestoneRows.map((row: any) => row.milestone?.kind === 'design_result' ? { ...row, opening_words: '' } : row) };
+  render(pane(status(), { milestones: untitled, context: { ...context(), reviews: reviews.map(review => ({ ...review, title: '' })) } }));
+  const row = screen.getByLabelText('View approved design: Design accepted');
+  const { happened_at } = milestoneRows.find((entry: any) => entry.milestone?.kind === 'design_result');
+  expect(within(row).UNSAFE_getAllByType(Text).map(said)).toEqual(['Design accepted', clock(happened_at)]);
+});
+
+test('the objective event carries the target mark in the lane colour', () => {
+  const loaded = status();
+  loaded.all = { events: [current.current.objective, ...decisions.events], next: null };
+  const { amber } = getActiveTheme().palette;
+  render(pane(loaded, { laneColor: amber }));
+  const circles = within(screen.getByTestId('thread-objective-mark')).UNSAFE_getAllByType(Circle).map(({ props }) => [props.r, props.stroke ?? props.fill]);
+  expect(circles).toEqual([[9, amber], [5, amber], [1.6, amber]]);
 });
 
 test('a contradictory exact read cannot supply a different row to the shared navigator', async () => {

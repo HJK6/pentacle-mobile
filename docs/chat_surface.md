@@ -405,19 +405,27 @@ labels of its own rows.
 
 A live row may arrive before the answer of a newest read (the reconnect's or
 foreground's refetch, the follow-up read, or a mount fetch that shares one). The
-answer is then merged, not refused: the chat gets the rows it lacks and the rest
-of a held row that has grown, every other held row stays, and the read counts as
-answered, with its labels, its Load earlier position and its start mark. An
-answer of an earlier connection, of another session generation or of another
-chat, and an incomplete one, are refused whole. The generation is the one the
-answer names, or else the one known when the read was sent. If only one side is
-known, the overtaken answer is refused.
+answer is then merged, not refused: the chat gets the rows it lacks. A held row
+stays, and one whose text has grown gets the rest of its text and keeps
+everything else. A sent message that a row already confirmed holds that row. The
+read counts as answered, with its labels, its Load earlier position and its
+start mark: no further catch-up read is sent, a label read may follow.
 
-An answer of 300 that starts above the newest row held at the last drop leaves
-rows missing between. The rows held from before that drop are then removed and
-Load earlier goes on from the answer's oldest row. The row held at the drop
-decides this, not the newest row held when the read is sent: a live row may be
-stored first. Each drop counts until a newest read of 300 is answered.
+An overtaken answer of an earlier connection, of another session generation or
+of another chat, and an incomplete one, are refused whole. The generation is
+checked on every piece of the answer that names one; when none does, the one
+known when the read was sent counts. If only one side is known, or a piece was
+ignored because it named another chat, the answer is refused, and no second read
+is sent for it. A refused answer still hands its rows to a mount fetch that
+shares the read, but the chat does not store them.
+
+An answer of 300 that starts above the newest row held when the read was sent
+replaces the older rows, and Load earlier goes on from the answer's oldest row.
+A live row stored before the read is sent hides such a gap: with more than 300
+rows missed, the older rows then stay with a hole above them. The hole also stays
+when the chat already holds every row of an overtaken answer. Sequence numbers
+are counted per service, so they do not tell whether rows of this chat are
+missing.
 
 The newest colour window is proven at once on a reconnect, the first inventory
 and every changed notice, by that tail or by one colour read; a publication
@@ -664,8 +672,11 @@ verified and that exact lead and generation is in the session list. A state is
 named only when the thread is not open. A single Status chip in
 its header covers the conversation with the Status sheet, on the chat's own
 background and starfield. Words in the sheet are Rajdhani at 22 for the
-objective, 17 for content and 13 for labels. The event rows keep their own
-styles. The log's two filters are drawn 18 points high and take a 44 point touch;
+objective, 17 for content and 13 for labels; only clock times are mono. An event
+row has its kind and time on one line and its title below at full width, and the
+objective's event carries the target mark in the lane colour. A saved fact's line
+in the conversation is the same row, with a decision's point number in place of
+the time and its own tap. The log's two filters are drawn 18 points high and take a 44 point touch;
 a criterion row takes the 36 points it is drawn in. The registered Chat and ledger
 transcript stay mounted with draft, media and native reading position intact;
 covered conversation controls pass voice ownership to the global voice bar.
