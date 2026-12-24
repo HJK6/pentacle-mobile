@@ -78,12 +78,14 @@ export function createThreadListCache(transport: Transport = { subscribe: subscr
   const refusals = new Set<() => void>();
   const account = (of: Pick<ReturnType<Transport['snapshot']>, 'serverIdentity' | 'credentialId' | 'scopeGeneration'> = transport.snapshot()) =>
     `${of.serverIdentity}|${of.credentialId}|${of.scopeGeneration}`;
+  const standing = () => `${account()}${transport.snapshot().hold === 'refused' ? '|refused' : ''}`;
   let seen: string | undefined;
-  // A sign-out or an account change clears the list in the step that makes it, before anything is awaited.
+  // A sign-out, an account change or refused access clears the list in the step that makes it, before anything is awaited.
+  // The end of a refusal clears nothing more.
   const watch = () => {
     if (seen !== undefined) return;
-    seen = account();
-    transport.subscribe(() => { const next = account(); if (next !== seen) { seen = next; clear(); } });
+    seen = standing();
+    transport.subscribe(() => { const next = standing(); if (next !== seen) { const ended = seen === `${next}|refused`; seen = next; if (!ended) clear(); } });
     // A refusal counts for every surface, whichever of them is mounted.
     transport.denials?.(drop);
     // So does a refused list, whoever asked for it: the thread labels read the same one.

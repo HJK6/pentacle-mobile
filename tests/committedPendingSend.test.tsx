@@ -111,7 +111,7 @@ function bootStream() {
   jest.advanceTimersByTime(0);
   const socket = MockWebSocket.instances[0];
   socket.open();
-  socket.message({ type: 'session.inventory', sessions: [session(STREAM_ID)] });
+  socket.message({ type: 'snapshot', events: [], sessions: [session(STREAM_ID)] });
   return { stream, socket, unsubscribe };
 }
 
@@ -233,7 +233,7 @@ test('committed pending never replays on a new socket and late USER proof retire
     const socket = MockWebSocket.instances.at(-1)!;
     expect(socket).not.toBe(env.socket);
     socket.open();
-    socket.message({ type: 'session.inventory', sessions: [session(STREAM_ID)] });
+    socket.message({ type: 'snapshot', events: [], sessions: [session(STREAM_ID)] });
     expect(sentFrames(socket, 'send')).toHaveLength(0);
     expect(row(env)?.request_id).toBe(env.frame.request_id);
     expect(await env.stream.retryOptimisticSend(env.id)).toBe(false);

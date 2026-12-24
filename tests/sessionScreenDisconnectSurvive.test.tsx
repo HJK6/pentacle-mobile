@@ -141,7 +141,7 @@ async function mountConnectedSession(streamId: string) {
   const socket = latestSocket();
   await act(async () => {
     socket.open();
-    socket.message({ type: 'session.inventory', sessions: [session(streamId)] });
+    socket.message({ type: 'snapshot', events: [], sessions: [session(streamId)] });
   });
   await screen.findByText(session(streamId).title || '');
   return { rendered, socket };
@@ -262,7 +262,7 @@ test('offline send stays queued and dispatches exactly once after reconnect', as
   const reconnect = latestSocket();
   await act(async () => {
     reconnect.open();
-    reconnect.message({ type: 'session.inventory', sessions: [session(streamId)] });
+    reconnect.message({ type: 'snapshot', events: [], sessions: [session(streamId)] });
   });
 
   const replayedSends = reconnect.sent
@@ -305,7 +305,7 @@ test('send-reconnect case: an unconfirmed SessionScreen send stays sending (auto
   const reconnect = latestSocket();
   await act(async () => {
     reconnect.open();
-    reconnect.message({ type: 'session.inventory', sessions: [session(streamId)] });
+    reconnect.message({ type: 'snapshot', events: [], sessions: [session(streamId)] });
   });
 
   // §A: transport-cut (same daemon) → the survivor auto-replays and stays 'dispatched'/pending,

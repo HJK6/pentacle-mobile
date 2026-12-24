@@ -9,7 +9,7 @@ import { ActivityIndicator, Text, View } from 'react-native';
 import type { Delivery } from '../../src/components/chat/Delivery';
 import { useActiveTheme } from '../../constants/themes';
 import { Fonts } from '../../constants/Colors';
-import { useIsFocused } from '@react-navigation/native';
+import { useIsFocused, useNavigation, type NavigationProp, type ParamListBase } from '@react-navigation/native';
 import { threadMedia, type ThreadMedia, canWriteThreadRecord, closedRevision } from 'pentacle-chat-core';
 import { isThreadVoiceRequestId, supportsThreadMedia, threadPhotoInput, threadTargetMatches } from '../../src/services/threadSendProtocol';
 import type { PhotoClaim } from '../../src/services/threadSendProtocol';
@@ -57,6 +57,12 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const linkScope = useRef(transport.scopeGeneration);
   const entryId = entry === 'link' ? initialThreadId
     : entry !== 'list' && entry.scope === transport.scopeGeneration ? entry.id : undefined;
+  const navigation = useNavigation<NavigationProp<ParamListBase>>();
+  // Another tab ends the thread that is open here. A screen pushed over the tabs does not: Back returns to it.
+  useEffect(() => navigation.addListener?.('state', ({ data: { state } }) => {
+    if (state.type === 'tab' && state.routes[state.index].name !== 'threads')
+      setNavigation(previous => previous.entry === 'list' ? previous : { ...previous, entry: 'list' });
+  }), [navigation]);
   const selectedRef = useRef<string | null>(null);
   const showRef = useRef<StampedShow | null>(null);
   const [, setShowVersion] = useState(0);
@@ -550,8 +556,13 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     && !submittedRevision && resumedTargetReady && error !== 'Draft could not be saved';
   const active = useMemo(() => new Set(activeIntents(intents)), [intents]);
   const threadTitle = showRef.current?.show.title ?? overviews.find((item) => item.thread_id === selected)?.title ?? 'Thread';
+  const notice = transport.hold === 'refused' ? 'This phone no longer has access. Open a new enrollment link to sign in again.'
+    : transport.hold === 'waiting' && !transport.ready && !transport.authNeeded && !selected ? 'Waiting for the service…' : '';
+  // The list's failure is said on the list, never above an open conversation.
+  const alert = notice || error || (listFailed && !selected ? 'Threads unavailable' : '');
+  const alertLine = alert ? <Text accessibilityRole="alert" style={{ paddingHorizontal: 14, paddingVertical: 6, color: palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 14 }}>{alert}</Text> : null;
   if (!focused || transport.authNeeded || (!transport.ready && !(appliedScope.current === viewScope && selected) && !savedRows?.length))
-    return <View style={{ flex: 1 }} />;
+    return <View style={{ flex: 1 }}>{focused && notice ? alertLine : null}</View>;
   if (!error && !listFailed && launch && launch.id === entryId && selected !== launch.id && !listCurrent)
     return <ActivityIndicator accessibilityLabel="Opening thread" style={{flex: 1}} />;
   const recoverable = binding?.isCurrent() ? intents.filter(entry => !isThreadVoiceRequestId(entry.intent.requestId) && active.has(entry) && !threadTurnAccepted(entry)
@@ -574,10 +585,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     },
     actions: { resume, retry, checkStatus },
   } : undefined;
-  // The list's failure is said on the list, never above an open conversation.
-  const alert = error || (listFailed && !selected ? 'Threads unavailable' : '');
   return <View style={{ flex: 1 }}>
-    {alert ? <Text accessibilityRole="alert" style={{ paddingHorizontal: 14, paddingVertical: 6, color: palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 14 }}>{alert}</Text> : null}
+    {alertLine}
     {focused && transport.ready && !selected && opening
       ? <ChatOpening key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} accountScope={accountScope} threads={overviews} onSaved={reload} /> : null}
     <ReviewReturn.Provider value={returnToReview}>

@@ -86,7 +86,7 @@ function connectedTransport() {
   jest.advanceTimersByTime(0);
   const socket = MockWebSocket.instances[0];
   socket.open();
-  socket.message({ type: 'session.inventory', sessions: [session()] });
+  socket.message({ type: 'snapshot', events: [], sessions: [session()] });
   return { stream, unsubscribe, socket };
 }
 
@@ -104,6 +104,7 @@ function reconnectSocket() {
   jest.advanceTimersByTime(1_000);
   const socket = MockWebSocket.instances.at(-1) as MockWebSocket;
   socket.open();
+  socket.message({ type: 'snapshot', sessions: [session()], events: [] });
   return socket;
 }
 
@@ -257,7 +258,7 @@ test('reconnect boundary dispatches a never-on-wire send once', async () => {
   jest.advanceTimersByTime(0);
   const first = MockWebSocket.instances[0];
   first.open();
-  first.message({ type: 'session.inventory', sessions: [session()] });
+  first.message({ type: 'snapshot', events: [], sessions: [session()] });
 
   const optimisticId = stream.sendTurn(STREAM_ID, 'hello');
   expect(stream.getPentacleStreamState().optimisticSends?.[optimisticId]?.status).toBe('queued');
@@ -272,6 +273,7 @@ test('reconnect boundary dispatches a never-on-wire send once', async () => {
   jest.advanceTimersByTime(1000);
   const second = MockWebSocket.instances[1];
   second.open();
+  second.message({ type: 'snapshot', sessions: [session()], events: [] });
 
   const neverOnWire = sendFrames(second);
   expect(neverOnWire).toEqual([expect.objectContaining({
@@ -292,7 +294,7 @@ test('reconnect boundary receipt-reconciles an on-wire unconfirmed send without 
   jest.advanceTimersByTime(0);
   const first = MockWebSocket.instances[0];
   first.open();
-  first.message({ type: 'session.inventory', sessions: [session()] });
+  first.message({ type: 'snapshot', events: [], sessions: [session()] });
 
   const optimisticId = stream.sendTurn(STREAM_ID, 'hello');
   stream.dispatchQueuedSendsByOptimisticId(STREAM_ID, optimisticId);
@@ -305,6 +307,7 @@ test('reconnect boundary receipt-reconciles an on-wire unconfirmed send without 
   jest.advanceTimersByTime(1000);
   const second = MockWebSocket.instances[1];
   second.open();
+  second.message({ type: 'snapshot', sessions: [session()], events: [] });
 
   expect(sendFrames(second)).toHaveLength(0);
   expect(receiptFrames(second)).toEqual([expect.objectContaining({

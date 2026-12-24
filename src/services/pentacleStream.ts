@@ -130,6 +130,7 @@ import {
   IDLE_TURN,
   mutatePentacleEventBuckets,
   peekEventsForStream,
+  mergeProgressiveUpdate,
   PENTACLE_PER_STREAM_MAX_EVENTS,
   endUncheckedWorking,
   UNCHECKED_WORKING_LIMIT_MS,
@@ -143,6 +144,7 @@ import type {
   PentacleNotification,
   PentacleSpecStatusCapability,
   PentacleSessionDetail,
+  OptimisticSendState,
   PentacleSessionSummary,
   PentacleStreamState,
   PentacleTranscriptItem,
@@ -270,6 +272,8 @@ export type VoiceSendEvidence = {
 export type VoiceTransportSnapshot = {
   serverIdentity: string; credentialId: string | null; ready: boolean; inventoryFresh: boolean; authNeeded: boolean;
   scopeGeneration: number; socketGeneration: number; origins: readonly PentacleSessionSummary[];
+  /** Why the service has not let this phone in. Absent once it has, and during a short reconnect. */
+  hold?: 'refused' | 'waiting';
 };
 export type VoiceUploadAck = {
   protocol: 2; upload_id: string; next_offset: number; complete: boolean; blob_sha?: string; server_send?: boolean;
@@ -335,16 +339,16 @@ export function voiceTransportSnapshot(): VoiceTransportSnapshot {
   const serverIdentity = voiceServerIdentity(wsUrl || getDefaultPentacleWsUrl());
   const credentialId = voiceConfiguredCredentialId();
   const inventoryFresh = sendInventoryGeneration === currentSocketGeneration;
-  const authNeeded = !credentialId || /auth|credential|enroll|revoked|expired/i.test(state.lastError || '');
+  const authNeeded = !credentialId || serviceHold === 'refused' || /auth|credential|enroll|revoked|expired/i.test(state.lastError || '');
   const ready = !authNeeded && !!credentialId && !!serverIdentity && state.connected && !state.connecting
     && ws?.readyState === WebSocket.OPEN && inventoryFresh && voiceServerIdentity(ws.url) === serverIdentity;
   const prior = voiceSnapshotCache;
   if (prior && prior.serverIdentity === serverIdentity && prior.credentialId === credentialId
     && prior.ready === ready && prior.inventoryFresh === inventoryFresh && prior.authNeeded === authNeeded
     && prior.scopeGeneration === voiceScopeGeneration && prior.socketGeneration === currentSocketGeneration
-    && prior.origins === voiceOrigins) return prior;
+    && prior.origins === voiceOrigins && prior.hold === serviceHold) return prior;
   voiceSnapshotCache = Object.freeze({ serverIdentity, credentialId, ready, inventoryFresh, authNeeded,
-    scopeGeneration: voiceScopeGeneration, socketGeneration: currentSocketGeneration, origins: voiceOrigins });
+    scopeGeneration: voiceScopeGeneration, socketGeneration: currentSocketGeneration, origins: voiceOrigins, hold: serviceHold });
   return voiceSnapshotCache;
 }
 const HOME_REPLY_REFUSED = 'assistant_explicit_reply_unresolved';
@@ -884,6 +888,10 @@ type PendingRequest = {
   streamEventsPurpose?: StreamEventsRequestPurpose;
   streamEventsLimit?: number;
   streamEventsCachedNewestSeq?: number;
+  // The chat's session generation at asking, what each piece of the answer named, and whether a piece was ignored.
+  streamEventsSessionGeneration?: string;
+  streamEventsNamedGenerations?: string[];
+  streamEventsPieceIgnored?: boolean;
   streamEventsEntrySource?: StreamOpenEntrySource;
   streamEventsHadResumeCursor?: boolean;
   streamEventsWindow?: EventBucketRequestWindow;
@@ -926,6 +934,9 @@ let threadLaneInventoryGeneration: number | null = null;
 // last known answer, which keeps an open list on screen; requests need this connection's own.
 let laneUpdatesConfirmedGeneration: number | null = null;
 let reconnectAttempt = 0;
+// A refusal of this phone, or a drop or missing greeting that has lasted. The first snapshot or
+// another account ends either; a wait never replaces a refusal.
+let serviceHold: VoiceTransportSnapshot['hold'];
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let preOpenConnectTimer: ReturnType<typeof setTimeout> | null = null;
 let pingTimer: ReturnType<typeof setInterval> | null = null;
@@ -996,6 +1007,11 @@ const pendingRequests = new Map<string, PendingRequest>();
 // caller has actually attempted its wire dispatch. This prevents reconnect
 // from forwarding local attachment placeholders while an upload is pending.
 const queuedOptimisticDispatchRequests = new Set<string>();
+// Failures the phone decides by itself. The service has refused nothing.
+const DELIVERY_UNCONFIRMED = 'Delivery unconfirmed. Try again.';
+const NOT_CONNECTED = 'Pentacle stream is not connected';
+// Request IDs the service refused. Only these need a new one for the next Retry.
+const refusedSendRequests = new Set<string>();
 // notification_answer_replay_asymmetry §A — pending notification-answer resolves,
 // keyed by notification_id, that must survive a transport cut and auto-replay once
 // per reconnect generation exactly like a message send. The reducer's optimisticSends
@@ -2362,7 +2378,8 @@ function armPendingRequestTimeout(requestId: string, pending: PendingRequest) {
     // The account read is advisory: a daemon that predates it never answers, and that must not
     // cost the operator their connection.
     if (sendStillPending || pending.requestPrefix === 'prompt-list' || pending.requestPrefix === 'prompt-list-notifications'
-      || pending.requestPrefix === 'account-status' || pending.requestPrefix === ORIGIN_REFRESH) return;
+      || pending.requestPrefix === 'account-status' || pending.requestPrefix === STATUS_LOG_READ
+      || pending.requestPrefix === ORIGIN_REFRESH) return;
     if (pending.socket.readyState === WebSocket.OPEN) {
       closeSocketAfterCommandTimeout(pending.generation, pending.socket);
     }
@@ -2776,6 +2793,36 @@ function oldestLoadedSeqForStream(streamId: string) {
   return oldest;
 }
 
+// An answer belongs to the chat's present session: every piece that names one names it, or, when none does, it is
+// the one the answer was asked for. One known and the other unknown cannot be compared, so that is not a match.
+function answersPresentSession(pending: PendingRequest, streamId: string) {
+  const present = state.sessions.find((session) => session.stream_id === streamId);
+  const answered = pending.streamEventsNamedGenerations ?? [pending.streamEventsSessionGeneration];
+  return !!present && answered.every((generation) => generation === present.session_generation);
+}
+
+function noteNamedGeneration(pending: PendingRequest, message: Record<string, unknown>) {
+  if (typeof message.session_generation !== 'string') return;
+  pending.streamEventsNamedGenerations = [...(pending.streamEventsNamedGenerations ?? []), message.session_generation];
+}
+
+// What an overtaken newest answer adds: the rows the chat lacks, and a held row with the rest of its text.
+// The phone's own sent message holds the row that confirmed it.
+function rowsBeyondHeld(streamId: string, answered: PentacleEvent[]) {
+  const held = new Map<number, PentacleEvent>();
+  const confirmed = new Set<number>();
+  for (const event of peekEventsForStream(state, streamId)) {
+    if (event.client_origin !== true) held.set(event.daemon_seq, event);
+    else if (typeof event.correlatedDaemonSeq === 'number') confirmed.add(event.correlatedDaemonSeq);
+  }
+  return answered.flatMap((event) => {
+    const prior = held.get(event.daemon_seq);
+    if (!prior) return confirmed.has(event.daemon_seq) ? [] : [event];
+    const grown = mergeProgressiveUpdate(prior, event);
+    return grown && grown.text !== prior.text ? [grown] : [];
+  });
+}
+
 function canRequestOlderStreamEventsPage(streamId: string) {
   const key = String(streamId || '').trim();
   return Boolean(key && streamEventsResumeBeforeByStream.has(key) && !streamEventsOlderExhaustedByStream.has(key));
@@ -3134,8 +3181,22 @@ function scheduleDisconnectBanner(generation: number, message = 'Pentacle stream
     disconnectBannerTimer = null;
     pendingDisconnectBannerGeneration = null;
     if (state.connected) return;
+    serviceHold ??= 'waiting';
     updateState({ lastError: message, connecting: false });
   }, DISCONNECT_BANNER_GRACE_MS);
+}
+
+/** The first snapshot on this very socket: the service has accepted the phone. */
+function serviceAccepted() {
+  return snapshotReceivedGeneration === currentSocketGeneration;
+}
+
+function endServiceHold() {
+  const refused = serviceHold === 'refused';
+  serviceHold = undefined;
+  if (!refused) return;
+  reconnectAttempt = 0;
+  updateState({ lastError: undefined });
 }
 
 function scheduleReconnect(generation = currentSocketGeneration) {
@@ -3159,15 +3220,18 @@ function forceCloseSocketForLiveness(
   generation: number,
   socket: WebSocket,
   reason: string,
+  lastError?: string,
+  closed?: { code?: number; wasClean?: boolean },
 ) {
   if (!socketGenerationMatches(generation) || socket !== ws) return;
+  if (lastError) serviceHold ??= 'waiting';
   livenessCloseGeneration = generation;
   livenessCloseErrorMessage = reason === 'rpc_timeout'
     ? 'Pentacle command timed out'
     : 'Pentacle stream disconnected';
   holdAssistantOriginsForSocketClose();
   updateState({ connected: false });
-  pendingReconnectSurvivorGeneration = generation;
+  pendingReconnectSurvivorGeneration ??= generation;
   failAmbiguousOptimisticSends(
     generation,
     reason === 'rpc_timeout'
@@ -3180,21 +3244,28 @@ function forceCloseSocketForLiveness(
   resumePendingAfterClose = true;
   logTelemetry(TELEMETRY_EVENTS.CHAT_WS_CLOSE, {
     reason,
-    code: 4000,
-    was_clean: false,
-    source: 'liveness_force_close',
+    code: closed?.code ?? 4000,
+    was_clean: Boolean(closed?.wasClean),
+    ...(!closed && { source: 'liveness_force_close' }),
     subscriber_count: subscribers,
   });
   const pendingErrorMessage = livenessCloseErrorMessage;
   livenessCloseGeneration = null;
   livenessCloseErrorMessage = 'Pentacle stream disconnected';
   failPendingRequests(new Error(pendingErrorMessage));
-  updateState({ connected: false, connecting: true });
-  scheduleDisconnectBanner(generation, pendingErrorMessage);
+  updateState({ connected: false, connecting: true, ...(lastError && { lastError }) });
+  scheduleDisconnectBanner(generation, lastError ?? pendingErrorMessage);
   try {
     socket.close(4000, reason);
   } catch {}
   scheduleReconnect();
+}
+
+/** The service does not accept this phone. It answers an expired challenge the same way, so the phone keeps trying. */
+function refuseAccess(generation: number, socket: WebSocket, reason: string, closed?: { code?: number; wasClean?: boolean }) {
+  serviceHold = 'refused';
+  invalidateAssistantThreadOrigins();
+  forceCloseSocketForLiveness(generation, socket, reason, reason, closed);
 }
 
 function sendLivenessPing(
@@ -3547,17 +3618,32 @@ function failAmbiguousOptimisticSends(generation: number, reason: string) {
   for (const { intent } of voiceIntents.values()) voiceReceiptWaiters.get(intent.requestId)?.finish(voiceUnknown(intent));
 }
 
+// A waiting text older than 30 minutes is not sent by itself: it asks. A card answer's row is not a text.
+function asksBeforeSending(send: OptimisticSendState, now: number) {
+  return now - send.created_at > RECONNECT_REPLAY_MAX_AGE_MS && !isVoiceOwnedSend(send)
+    && !send.attachments?.length && !optimisticQuestionAnswers.has(send.optimistic_id);
+}
+
 // A queued row that was explicitly submitted while offline never reached the
 // wire, so it is safe to dispatch once the next socket becomes healthy. Rows
 // that reached the wire instead reconcile through their durable receipt.
 function dispatchOfflineQueuedSends(generation: number) {
+  if (!serviceAccepted()) return;
   for (const optimisticId of queuedOptimisticDispatchRequests) {
     const optimistic = state.optimisticSends?.[optimisticId];
     if (
       !optimistic || isVoiceOwnedSend(optimistic) || optimistic.request_id.startsWith('photo-') ||
-      optimistic.status !== 'queued' ||
-      optimistic.socket_generation !== generation
+      optimistic.status !== 'queued'
     ) continue;
+    const now = Date.now();
+    // The 30 minutes can pass between the greeting and the snapshot. A text being saved right now was sent by a tap.
+    if (asksBeforeSending(optimistic, now) && !outboxTextWork.has(`${voiceScopeGeneration}:${optimistic.request_id}`)) {
+      queuedOptimisticDispatchRequests.delete(optimisticId);
+      markOptimisticFailed(optimisticId, DELIVERY_UNCONFIRMED);
+      continue;
+    }
+    // Held on a connection that never accepted the phone, a row can keep an older generation.
+    if (optimistic.socket_generation !== generation && now - optimistic.created_at > RECONNECT_REPLAY_MAX_AGE_MS) continue;
     if (optimistic.origin_generation !== undefined && sendInventoryGeneration !== generation) continue;
     if (isHomeReply(optimistic) && homeReplyGate() === 'wait') continue;
     const session = state.sessions.find((item) => item.stream_id === optimistic.stream_id);
@@ -4262,6 +4348,7 @@ function handleExplicitSendRejection(
     }
   }
 
+  refusedSendRequests.add(requestIdValue);
   setState(markOptimisticFailedByRequestId(state, requestIdValue, errorCode));
   const settled = settlePendingRequest(requestIdValue);
   if (pending.retryTelemetry) {
@@ -4474,6 +4561,15 @@ function handleMessageInner(raw: string) {
     return;
   }
 
+  if ((message.type === 'inspect_stream.ok' || message.type === 'inspect_stream.error') && typeof message.request_id === 'string') {
+    if (pendingRequests.get(message.request_id)?.requestPrefix === STATUS_LOG_READ) {
+      const pending = settlePendingRequest(message.request_id);
+      if (message.type === 'inspect_stream.ok') pending?.resolve(message);
+      else pending?.reject(new Error(String(message.error_code || 'inspect_stream_failed')));
+    }
+    return;
+  }
+
   // Only the typed show replies above may settle this RPC. Other reply handlers
   // retain their existing behavior, but cannot consume a colliding show id.
   if (typeof message.request_id === 'string'
@@ -4590,6 +4686,7 @@ function handleMessageInner(raw: string) {
   }
 
   if (message.type === 'snapshot') {
+    endServiceHold();
     const firstSocketSnapshot = ws?.readyState === WebSocket.OPEN && socketOpenedAt !== null
       && snapshotReceivedGeneration !== currentSocketGeneration;
     if (firstSocketSnapshot) {
@@ -4704,6 +4801,12 @@ function handleMessageInner(raw: string) {
 
   if (message.type === 'limits.update') {
     setState(applyPentacleLimits(state, message.limits));
+    return;
+  }
+
+  if (message.type === 'hello.error' && ws
+    && (message.error_code === 'operator_auth_invalid' || message.error_code === 'authentication_required')) {
+    refuseAccess(currentSocketGeneration, ws, message.error_code);
     return;
   }
 
@@ -5128,7 +5231,9 @@ function handleMessageInner(raw: string) {
         const settled = settlePendingRequest(message.request_id);
         settled?.resolve(true);
       }
-    } else if (isCommittedPendingSendFrame(message) || message.delivery === 'proof_unavailable' || receiptState === 'accepted') {
+    } else if (isCommittedPendingSendFrame(message) || message.delivery === 'proof_unavailable' || receiptState === 'accepted'
+      // A repeated request_id is answered for the copy the service already has, not refused.
+      || (message.coalesced === true && message.delivery !== 'not_landed')) {
       // Committed is acceptance, not landing proof. Late pending evidence must
       // never demote a row whose matching landed/USER proof already arrived.
       if (!canApplyPendingSendFrame(message.request_id, message)) return;
@@ -5461,7 +5566,11 @@ function handleMessageInner(raw: string) {
       now: Date.now(),
       freshnessMs: PREFETCH_COVERAGE_FRESH_MS,
     });
-    if (!result.matched || !token) return;
+    if (!result.matched || !token) {
+      pending.streamEventsPieceIgnored = true;
+      return;
+    }
+    noteNamedGeneration(pending, message);
     if (result.cursorEvidence) updateStreamEventsResumeCursor(token.streamId, events, false);
     if (result.commit === 'progressive') {
       applyRequestStreamEvents(
@@ -5495,6 +5604,10 @@ function handleMessageInner(raw: string) {
     const tailSelection = currentTailOptions && token
       ? selectCurrentTailEvents(state, accumulated, token.streamId, currentTailOptions.ingressSource)
       : undefined;
+    noteNamedGeneration(pending, message);
+    // A live row overtook this answer. The rows it lacks still belong in the chat, so it is merged, not refused.
+    const tailOvertaken = !!token && !!tailSelection?.rejectedStreamIds.length &&
+      !pending.streamEventsPieceIgnored && answersPresentSession(pending, token.streamId);
     const rehydrateFailed = message.rehydrate_failed === true;
     const result = finalizeStreamEventsResponse({
       kind: 'terminal',
@@ -5505,7 +5618,7 @@ function handleMessageInner(raw: string) {
       eventStreamIds: accumulated.map((event) => String(event.stream_id || '')),
       complete: message.complete !== false,
       rehydrateFailed,
-      currentTailAccepted: tailSelection ? tailSelection.rejectedStreamIds.length === 0 : undefined,
+      currentTailAccepted: tailSelection ? tailOvertaken || tailSelection.rejectedStreamIds.length === 0 : undefined,
       eventCount: accumulated.length,
       existingCoverage: streamEventsCoverage(token),
       now: Date.now(),
@@ -5521,7 +5634,7 @@ function handleMessageInner(raw: string) {
       }
       return;
     }
-    const acceptedEvents = tailSelection?.events ?? accumulated;
+    const acceptedEvents = tailOvertaken ? accumulated : tailSelection?.events ?? accumulated;
     // The limit cut the chat while this older page was on its way. It no longer
     // joins the rows held, so it is dropped and Load earlier asks again.
     const detachedOlderPage = token.window === 'older-page' && typeof token.before === 'number' &&
@@ -5546,11 +5659,12 @@ function handleMessageInner(raw: string) {
     let stateChanged = false;
     if (result.commit !== 'none' && token.window === 'older-page') expandOpenHistory(token.streamId);
     if (result.commit !== 'none' && !detachedOlderPage) {
+      const rows = historyRows(terminalEvents, pending.assistantOrigins);
       stateChanged = applyRequestStreamEvents(
-        historyRows(terminalEvents, pending.assistantOrigins),
+        tailOvertaken ? rowsBeyondHeld(token.streamId, rows) : rows,
         'request_stream_events',
         false,
-        token.window === 'current-tail' ? currentTailOptions : undefined,
+        token.window === 'current-tail' && !tailOvertaken ? currentTailOptions : undefined,
         undefined,
         (next) => {
           const page = applyStreamEventsFinalState(next, token, result);
@@ -5717,11 +5831,19 @@ function connect() {
         attempt: reconnectAttempt,
       });
     }
-    reconnectAttempt = 0;
+    // Until the service accepts the phone, a refusal keeps its growing pause and its reason.
+    const refused = serviceHold === 'refused';
+    if (!refused) reconnectAttempt = 0;
     lastFrameReceivedAt = monotonicNowMs();
     awaitingPongSince = null;
     clearDisconnectBannerTimer();
     const connectedAt = Date.now();
+    if (pendingReconnectSurvivorGeneration !== null) for (const send of Object.values(state.optimisticSends ?? {})) {
+      if (send.socket_generation !== pendingReconnectSurvivorGeneration || send.status !== 'queued'
+        || !asksBeforeSending(send, connectedAt)) continue;
+      queuedOptimisticDispatchRequests.delete(send.optimistic_id);
+      markOptimisticFailed(send.optimistic_id, DELIVERY_UNCONFIRMED);
+    }
     let reconnectState = state;
     if (pendingReconnectSurvivorGeneration !== null) {
       reconnectState = onReconnect(reconnectState, pendingReconnectSurvivorGeneration, connectedAt, myGen);
@@ -5741,6 +5863,7 @@ function connect() {
         work_lane_updates_v1: true,
         consent_enrollment_offer_v1: true,
         consent_open_v1: true,
+        status_log_v1: true,
       },
       // Narrowed fleet scope: the app renders only default-visible sessions and
       // filters hidden/nested/subagent seats client-side, so include_subagents:false
@@ -5769,9 +5892,8 @@ function connect() {
       type: 'specs.capabilities',
       request_id: requestId('specs-capabilities'),
     }));
-    updateState({ connected: true, connecting: false, lastError: undefined });
+    updateState({ connected: true, connecting: false, lastError: refused ? state.lastError : undefined });
     void ensurePendingSessionClosesHydrated();
-    dispatchOfflineQueuedSends(myGen);
     // §A: expire stale (>30 min) resolve survivors as visibly recoverable first, then
     // re-arm and replay the rest on this generation.
     const expiredResolves = expireNotificationResolveSurvivors(pendingNotificationResolves, connectedAt);
@@ -5842,7 +5964,8 @@ function connect() {
     if (v2Credential) {
       if (!connectionReady) {
         operatorWelcomeTimer = setTimeout(() => {
-          failOperatorAuthV2('operator_auth_v2_required');
+          // No greeting is a slow service, not a sign-in problem. Nothing was sent.
+          forceCloseSocketForLiveness(myGen, socket, 'welcome_timeout', 'Pentacle service did not answer');
         }, OPERATOR_AUTH_V2_WELCOME_TIMEOUT_MS);
       }
       return;
@@ -5964,13 +6087,18 @@ function connect() {
 
   ws.onclose = (event) => {
     if (!socketGenerationMatches(myGen) || socket !== ws) return;
+    if (event?.code === 1008 && event.reason === 'operator_credential_revoked') {
+      flushLiveStreamEventBatch();
+      refuseAccess(myGen, socket, event.reason, event);
+      return;
+    }
     setOperatorDocumentsOffered(false);
     if (operatorWelcomeTimer) {
       clearTimeout(operatorWelcomeTimer);
       operatorWelcomeTimer = null;
     }
     if (event?.code === 1012 || event?.reason === 'service_restart') {
-      const next = markDaemonRestartSurvivorsIndeterminate(state, myGen);
+      const next = markDaemonRestartSurvivorsIndeterminate(state, myGen, queuedOptimisticDispatchRequests);
       if (next !== state) setState(next);
       // §A: a daemon restart is not replay-safe — drop this generation's resolve
       // survivors out of replay eligibility and surface each as visibly recoverable.
@@ -5982,7 +6110,7 @@ function connect() {
         }
       }
     }
-    pendingReconnectSurvivorGeneration = myGen;
+    pendingReconnectSurvivorGeneration ??= myGen;
     failAmbiguousOptimisticSends(myGen, 'delivery_unconfirmed_after_disconnect');
     flushLiveStreamEventBatch();
     invalidateCurrentSocketGeneration(true);
@@ -5997,6 +6125,7 @@ function connect() {
 	    });
 	    if (operatorAuthFailure === 'app_too_old' || operatorAuthFailure === 'daemon_too_old') {
 	      failPendingRequests(new Error(operatorAuthFailure));
+	      serviceHold = undefined;
 	      updateState({ connected: false, connecting: false, lastError: operatorAuthFailure });
 	      return;
 	    }
@@ -6212,14 +6341,17 @@ function sendCommandOnSocket<T>(
 }
 
 function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: string, options: CommandOptions): Promise<T> {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Pentacle stream is not connected'));
+  if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error(NOT_CONNECTED));
   // Every ordinary/queued/reconnect/conflict-rekey send reaches this boundary.
   // A pre-retry check is insufficient: inventory can change during its awaits.
   const boundSend = options.optimisticId ? state.optimisticSends?.[options.optimisticId] : undefined;
+  // A text stays queued until the snapshot releases it. Voice and photos have their own workers.
+  if (requestPrefix === 'send' && !serviceAccepted() && !/^(voice-send|photo)-/.test(options.requestId ?? ''))
+    return Promise.reject(new Error(NOT_CONNECTED));
   if (requestPrefix === 'send' && isHomeReply(payload)) {
     const gate = homeReplyGate();
     // Held like any send without a connection. The next session list releases it.
-    if (gate === 'wait') return Promise.reject(new Error('Pentacle stream is not connected'));
+    if (gate === 'wait') return Promise.reject(new Error(NOT_CONNECTED));
     if (gate === 'gone') {
       if (boundSend && !isVoiceOwnedSend(boundSend)) {
         queuedOptimisticDispatchRequests.delete(boundSend.optimistic_id);
@@ -6998,6 +7130,7 @@ function applyDurableSendReceipt(
   }
   if (receiptState === 'not_landed') {
     const acceptedState = recordOptimisticSendAcceptanceByRequestId(state, requestId, acceptance);
+    refusedSendRequests.add(requestId);
     setState(markOptimisticFailedByRequestId(
       acceptedState,
       requestId,
@@ -7155,6 +7288,7 @@ export async function requestStreamEvents(
       else if (purpose !== 'manual' && sendInventoryGeneration !== currentSocketGeneration)
         pending.awaitingAssistantInventory = true;
       pending.streamEventsStreamId = trimmed;
+      pending.streamEventsSessionGeneration = state.sessions.find((session) => session.stream_id === trimmed)?.session_generation;
       pending.streamEventsPurpose = purpose;
       pending.streamEventsWindow = window;
       pending.streamEventsLimit = limit;
@@ -7326,6 +7460,16 @@ export function requestWorkLaneShow(laneId: string, options: import('pentacle-ch
       });
       throw Object.assign(error, { errorCode });
     });
+}
+
+const STATUS_LOG_READ = 'inspect_stream';
+/** The whole update log of one chat, oldest first: its session row carries only the newest updates. */
+export async function requestStatusLog(streamId: string): Promise<{ ts: string; text: string }[]> {
+  const reply = await sendCommand<{ stream_id?: unknown; session?: { status_card?: { updates?: unknown } | null } | null }>(
+    { type: 'inspect_stream', stream_id: streamId, event_tail: 0 }, STATUS_LOG_READ);
+  const updates = reply.session?.status_card?.updates;
+  if (reply.stream_id !== streamId || !Array.isArray(updates)) throw new Error('Invalid update log response');
+  return updates;
 }
 
 type OptimisticReplyMetadata = {
@@ -7847,7 +7991,7 @@ function requestInterrupt(streamId: string, sendNow: boolean): Promise<Interrupt
     // Only this sendCommand precondition proves no frame left the client.
     // Disconnects, timeouts and unknown transport errors may follow a delivered
     // Escape; retain its budget until provider rows process or generation ends.
-    if (error instanceof Error && error.message === 'Pentacle stream is not connected') rearm();
+    if (error instanceof Error && error.message === NOT_CONNECTED) rearm();
     throw error;
   });
   return request.promise;
@@ -7879,7 +8023,7 @@ function waitForRetryConnection(optimisticId: string, sendRequestId: string): Pr
       const row = state.optimisticSends?.[optimisticId];
       if (!subscribers || !row || row.request_id !== sendRequestId || row.status !== 'dispatched') {
         finish(false);
-      } else if (state.connected && ws?.readyState === WebSocket.OPEN
+      } else if (state.connected && ws?.readyState === WebSocket.OPEN && serviceAccepted()
         && (row.origin_generation === undefined && !isHomeReply(row) || sendInventoryGeneration === currentSocketGeneration)) {
         finish(true);
       }
@@ -7923,12 +8067,11 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
   }
   const session = state.sessions.find((item) => item.stream_id === optimistic.stream_id);
   if (!session) return false;
-  // idempotent_mobile_send §A: explicit retry mints a NEW request_id (keeping
-  // optimistic_id) so the attempt has a fresh receipt correlation while the
-  // logical send remains stable. Re-arm via the reducer, then rotate the request_id
-  // client-side; dispatchHeldSend re-reads the rotated request_id from state.
+  // The service knows a message by its request_id for good, by its optimistic_id only briefly. A send
+  // keeps the request_id unless the service refused it, so one the service already has is not sent twice:
+  // a failure found by the phone says nothing about an earlier attempt. dispatchHeldSend re-reads it from state.
   const priorRequestId = optimistic.request_id;
-  const newRequestId = requestId('send');
+  const newRequestId = refusedSendRequests.has(priorRequestId) ? requestId('send') : priorRequestId;
   const retryTelemetry: RetryTelemetryContext = {
     streamId: optimistic.stream_id,
     priorOptimisticId: optimisticId,
@@ -7942,12 +8085,12 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
     newRequestId,
   ));
   emitRetryTelemetry(retryTelemetry, 'retry_requested', 'pending');
-  if (!state.connected || ws?.readyState !== WebSocket.OPEN) {
+  if (!state.connected || ws?.readyState !== WebSocket.OPEN || !serviceAccepted()) {
     const ready = await waitForRetryConnection(optimisticId, newRequestId);
     const current = state.optimisticSends?.[optimisticId];
     if (!current || current.request_id !== newRequestId || current.status !== 'dispatched') return false;
     if (!ready) {
-      markOptimisticFailed(optimisticId, 'Pentacle stream is not connected');
+      markOptimisticFailed(optimisticId, NOT_CONNECTED);
       emitRetryTelemetry(retryTelemetry, 'transport_undispatched', 'failed');
       return false;
     }
@@ -7958,7 +8101,7 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
     attachments,
     { retryOnOptimisticIdConflict: true, retryTelemetry },
   ).catch((error) => {
-    if (error instanceof Error && error.message === 'Pentacle stream is not connected') {
+    if (error instanceof Error && error.message === NOT_CONNECTED) {
       // Rejected before any frame left (socket not open): nothing was
       // dispatched, so there is no echo to wait for — terminal, not ambiguous.
       markOptimisticFailed(optimisticId, error.message);
@@ -8112,7 +8255,8 @@ async function dispatchOutboxAnswer(id: string, access?: ThreadAccess): Promise<
             v.kind === 'legacy_answer' ? { ...v, legs: { dismissed: true } } : v,
           );
         }
-        await outboxStore.put(e.send);
+        await outboxStore.put(e.send, scope ?? undefined);
+        if (scope !== outboxStore.scopeHash()) return;
         await sendCommand(e.send.frame, 'send', {
           requestId: String(e.send.frame.request_id),
           optimisticId: String(e.send.frame.optimistic_id ?? e.send.frame.msg_id ?? ''),
@@ -8259,7 +8403,7 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
             : {}),
           ...(e.originGeneration !== undefined ? { origin_generation: e.originGeneration } : {}),
           ...(restoresFailed
-            ? { status: 'failed' as const, failure_reason: hasDocument && e.error ? documentRefusalText(e.error) ?? e.error : e.registration && e.error || 'Delivery unconfirmed. Try again.' }
+            ? { status: 'failed' as const, failure_reason: hasDocument && e.error ? documentRefusalText(e.error) ?? e.error : e.registration && e.error || DELIVERY_UNCONFIRMED }
             : {}),
         },
       },
@@ -9698,12 +9842,14 @@ export async function resolveNotification(args: ResolveNotificationArgs): Promis
       reconnect_count: existing?.reconnect_count ?? 0,
     },
   };
-  const scope = currentOutboxScope();
+  const scope = currentOutboxScope(), scopeGeneration = voiceScopeGeneration;
   if (scope) {
     await outboxStore.setScope(scope);
-    await outboxStore.put({ kind: 'notification_resolve', id: request_id, frame: { ...payload, request_id }, survivor: pendingNotificationResolves[notificationId] as unknown as Record<string, unknown>, createdAt: existing?.created_at ?? now });
+    if (scopeGeneration !== voiceScopeGeneration) throw voiceError('auth_needed');
+    await outboxStore.put({ kind: 'notification_resolve', id: request_id, frame: { ...payload, request_id }, survivor: pendingNotificationResolves[notificationId] as unknown as Record<string, unknown>, createdAt: existing?.created_at ?? now }, voiceScopeHashForOutbox(scope));
   }
-  if (!connected) {
+  // After an account change the saved answer waits for its own account.
+  if (!connected || scopeGeneration !== voiceScopeGeneration) {
     // Offline at answer time: the resolve is durably queued for the next reconnect,
     // not discarded. Report optimistic success so the card stays "sending" and the
     // caller keeps the answer; the reconnect boundary drives it.
@@ -9781,6 +9927,7 @@ async function dispatchNotificationResolve(notificationId: string): Promise<Pent
   const entry = pendingNotificationResolves[notificationId];
   if (!entry) return true;
   const dispatchGeneration = currentSocketGeneration;
+  const scope = currentOutboxScope(), scopeGeneration = voiceScopeGeneration;
   try {
     const result = await sendCommand<PentacleNotification | true>(
       entry.payload,
@@ -9790,6 +9937,8 @@ async function dispatchNotificationResolve(notificationId: string): Promise<Pent
     clearPendingNotificationResolve(notificationId);
     return result;
   } catch (error) {
+    // The account changed: the saved answer comes back with it.
+    if (scope && scopeGeneration !== voiceScopeGeneration) return true;
     const stillQueued = pendingNotificationResolves[notificationId];
     if (!stillQueued) {
       // Already terminalized elsewhere (e.g. the 1012 handler surfaced its own
@@ -9936,7 +10085,7 @@ export function reconnectPentacleStream(
   // state (sessions/events/etc.) before the first paint.
   if (process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' && harnessOffline) return;
   clearDisconnectBannerTimer();
-  pendingReconnectSurvivorGeneration = currentSocketGeneration;
+  pendingReconnectSurvivorGeneration ??= currentSocketGeneration;
   failAmbiguousOptimisticSends(currentSocketGeneration, 'delivery_unconfirmed_after_disconnect');
   invalidateCurrentSocketGeneration();
   clearTimers();
@@ -9969,6 +10118,10 @@ export function reconnectPentacleStream(
   if (ws) {
     ws.close();
     ws = null;
+  }
+  if (crossesAccountBoundary) {
+    endServiceHold();
+    pendingNotificationResolves = {};
   }
   connect();
 }
@@ -10101,6 +10254,7 @@ export function __resetPentacleStreamForTests() {
   resumePendingAfterClose = false;
   harnessForcedReconnectIssued = false;
   harnessForcedHistoryFetchFailureIssued = false;
+  serviceHold = undefined;
   pendingReconnectSurvivorGeneration = null;
   receiptQueryInFlight = null;
   queuedReceiptQueries.length = 0;

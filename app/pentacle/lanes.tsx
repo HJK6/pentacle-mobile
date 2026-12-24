@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { TOP_INSET, Tokens } from '@/constants/Colors';
 import { themedStyles } from '@/constants/themes';
@@ -16,10 +16,12 @@ import { selectLaneCardViewModels, selectLaneUpdates } from '../../src/services/
 export default function LanesRoute() {
   const router = useRouter();
   const close = useCallback(() => router.back(), [router]);
-  return <LanesOverview onClose={close} />;
+  const { lane, goal, spec } = useLocalSearchParams<{ lane?: string; goal?: string; spec?: string }>();
+  const target = useMemo(() => lane ? { laneId: lane, goalId: goal, specId: spec } : undefined, [lane, goal, spec]);
+  return <LanesOverview onClose={close} target={target} />;
 }
 
-export function LanesOverview({ onClose }: { onClose?(): void }) {
+export function LanesOverview({ onClose, target }: { onClose?(): void; target?: React.ComponentProps<typeof LanesOverlay>['target'] }) {
   const isFocused = useIsFocused();
   const insets = useSafeAreaInsets();
   const state = usePentacleStreamSelectorWhen(isFocused, snapshot => snapshot);
@@ -41,7 +43,7 @@ export function LanesOverview({ onClose }: { onClose?(): void }) {
   const feed = useMemo(() => laneUpdatesFor(account), [account]);
   return <View style={styles.root}>
     <Starfield />
-    <LanesOverlay key={account} active={isFocused} lanes={lanes} inventory={state.workLanes} assistantName={identity.name} connected={state.connected} updates={updates} feedSupported={state.workLaneUpdatesSupported === true}
+    <LanesOverlay key={account} target={target} active={isFocused} lanes={lanes} inventory={state.workLanes} assistantName={identity.name} connected={state.connected} updates={updates} feedSupported={state.workLaneUpdatesSupported === true}
       feedConnection={process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' ? undefined : connection}
       readUpdates={process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' ? require('../../src/harness/workLaneUpdates').readScreenshotLaneUpdates : feed.read}
       markUpdates={process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' ? require('../../src/harness/workLaneUpdates').markScreenshotLaneUpdates : feed.mark}

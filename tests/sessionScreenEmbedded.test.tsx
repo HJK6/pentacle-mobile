@@ -74,7 +74,7 @@ jest.mock('expo-router', () => {
   };
 });
 jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
-jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused }));
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused, useNavigation: () => ({}) }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }) }));
 jest.mock('../src/hooks/usePentacleToken', () => jest.fn());
 jest.mock('../src/services/pentacleStream', () => ({
@@ -695,14 +695,20 @@ test.each(['direct_message', 'direct_reply'] as const)('registered thread jumps 
   const source = { happened_at: raw.timestamp, subject_kind: kind, subject_stream: STREAM_ID,
     subject_id: kind === 'direct_message' ? raw.request_id : String(raw.daemon_seq) };
   const objective = { ...statusFixture.current.objective, source };
+  const scope = { ...objective, sequence: 31, kind: 'scope', text: 'Phone only for now' };
   const priorRead = mockRead.getMockImplementation()!;
   mockRead.mockImplementation((request, requestId) => {
     if (request.type === 'thread_ledger.thread.status') return Promise.resolve({ ...statusFixture, thread_id: threadId, request_id: requestId,
-      current: { ...statusFixture.current, objective } });
+      current: { ...statusFixture.current, objective, scope } });
     if (request.include_milestones) return Promise.resolve({ ...mockWire.timeline, entries: [], next_key: null, request_id: requestId });
     return priorRead(request, requestId);
   });
   await journey.open();
+  const line = within(await screen.findByTestId('thread-event-line-31'));
+  expect(line.getByText('Scope set')).toBeTruthy();
+  expect(line.getByText('Phone only for now')).toBeTruthy();
+  const { Circle } = require('react-native-svg');
+  expect(line.UNSAFE_getByType(Circle).props.stroke).toBe(within(screen.getByTestId(`thread-event-line-${objective.sequence}`)).UNSAFE_getAllByType(Circle)[0].props.stroke);
   const composer = screen.getByTestId('composer-input');
   const list = screen.UNSAFE_getByType(FlatList);
   const row = list.props.data.find((item: PentacleTranscriptItem) => item.eventKey === `${STREAM_ID}:${raw.daemon_seq}`);
@@ -752,3 +758,39 @@ test('registered generic message ID cannot certify a source and never pages nati
   fireEvent.press(screen.getByLabelText('Back to Status'));
   expect(screen.getByText(statusFixture.current.objective.text)).toBeTruthy();
 });
+
+test('the chat bound to the lead draws the three-home cards after the message of their saved time', async () => {
+  const push = require('expo-router').__mock.push as jest.Mock;
+  const journey = laneJourney('registered');
+  const [before, newest] = mockState.events.slice(-2);
+  const saved = before.timestamp;
+  const three = (created: boolean) => (['spec', 'goal', 'lane'] as const).map(kind => ({ kind, id: `${kind}-4`,
+    name: `Bound ${kind} ${created ? 'new' : 'old'}`, created, points: [1], ...(kind !== 'lane' && { lane_id: 'lane-4', goal_id: 'g_4' }) }));
+  const priorRead = mockRead.getMockImplementation()!;
+  mockRead.mockImplementation((request, requestId) => {
+    if (request.type === 'thread_ledger.thread.status') return Promise.resolve({ ...statusFixture, thread_id: threadId, request_id: requestId,
+      filings: [{ saved_at: saved, order: 4, items: three(true) }, { saved_at: saved, order: 5, items: three(false) }] });
+    if (request.include_milestones) return Promise.resolve({ ...mockWire.timeline, entries: [], next_key: null, request_id: requestId });
+    return priorRead(request, requestId);
+  });
+  await journey.open();
+  for (const [order, verb] of [[4, 'created'], [5, 'updated']] as const) {
+    const card = within(await screen.findByTestId(`thread-filing-card-${order}`));
+    expect(card.getAllByTestId('thread-filing-mark')).toHaveLength(1);
+    for (const home of ['Spec', 'Goal', 'Lane']) expect(card.getByText(`${home} ${verb}`)).toBeTruthy();
+  }
+  push.mockClear();
+  fireEvent.press(screen.getByLabelText('Goal created: Bound goal new'));
+  expect(push.mock.calls.map(([to]) => to)).toEqual([{ pathname: '/pentacle/lanes', params: { lane: 'lane-4', goal: 'g_4' } }]);
+  const order = treeText();
+  expect(order.indexOf(newest.text)).toBeLessThan(order.indexOf(before.text));
+  expect(order.indexOf(before.text)).toBeLessThan(order.indexOf('Bound spec new'));
+  expect(order.indexOf('Bound spec new')).toBeLessThan(order.indexOf('Bound spec old'));
+});
+
+// The drawn words in tree order. The list is inverted, so the newest row comes first.
+function treeText(node: any = screen.toJSON()): string {
+  if (typeof node === 'string') return `${node}\n`;
+  if (Array.isArray(node)) return node.map(treeText).join('');
+  return node?.children?.map(treeText).join('') ?? '';
+}
