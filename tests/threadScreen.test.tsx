@@ -36,6 +36,7 @@ jest.mock('../src/hooks/usePentacleToken', () => () => ({ isReady: true, token: 
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSnapshot,
   subscribeVoiceTransport: (fn: () => void) => { mockListeners.add(fn); return () => mockListeners.delete(fn); },
+  subscribeThreadOriginsChanged: () => () => {},
   usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: unknown) => unknown) => select({
     sessions: [{ stream_id: require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID,
       capabilities: { protected_home_v1: mockProtectedHome } }],

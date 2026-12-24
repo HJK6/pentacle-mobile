@@ -4621,7 +4621,10 @@ function handleMessageInner(raw: string) {
   }
 
   if (message.type === 'assistant.thread_origins.changed') {
-    if (assistantInventory && message.stream_id === assistantInventory.stream_id) refreshAssistantOrigins();
+    if (assistantInventory && message.stream_id === assistantInventory.stream_id) {
+      refreshAssistantOrigins();
+      threadOriginChanges.forEach(listener => listener());
+    }
     return;
   }
 
@@ -6102,6 +6105,12 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
 type ThreadAccess = {threadId: string; sameScope: () => boolean; current: () => boolean};
 const threadAccessById = new Map<string, ThreadAccess>();
 const chatDenials = new Set<(threadId: string) => void>();
+const threadOriginChanges = new Set<() => void>();
+/** The service says that a thread's link to the assistant changed. It names no thread. */
+export function subscribeThreadOriginsChanged(listener: () => void) {
+  threadOriginChanges.add(listener);
+  return () => { threadOriginChanges.delete(listener); };
+}
 export function subscribeChatDenial(listener: (threadId: string) => void) {
   chatDenials.add(listener);
   return () => { chatDenials.delete(listener); };

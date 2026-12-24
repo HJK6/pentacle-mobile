@@ -1,0 +1,193 @@
+import { uuid } from 'expo-modules-core';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useActiveTheme } from '../../../constants/themes';
+import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
+import { useChatTimeZone } from '../../services/chatTimeZone';
+import { readThreadLedger, subscribeThreadOriginsChanged, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../services/pentacleStream';
+import { laneSwatch, sameFiling, ThreadFilingReads } from '../../services/threadLaneColors';
+import { decodeThreadList, threadBrowseRequest, threadReadAccessDenied, type ThreadOverview } from '../../services/threadLedger';
+import { threadListCache } from '../../services/threadListCache';
+import { supportsThreadMedia } from '../../services/threadSendProtocol';
+import { savedLaneDecoration, threadOverviewViews } from '../../services/threadViewModels';
+import { voiceScopeHash } from '../../services/voiceTakeStore';
+
+const newId = () => `thread-${uuid.v4()}`;
+const withoutAttention = ({ waiting: _waiting, ...row }: ThreadOverview): ThreadOverview => row;
+const NO_OVERVIEWS: readonly ThreadOverview[] = [];
+const ATTENTION_REFRESH_LIMIT = 60_000;
+type ListAuthority = { generation: number; denied: Map<string, number>; timer?: ReturnType<typeof setTimeout> };
+export const threadViewScope = ({ scopeGeneration, serverIdentity, credentialId, authNeeded }: ReturnType<typeof voiceTransportSnapshot>) =>
+  JSON.stringify([scopeGeneration, serverIdentity, credentialId, authNeeded]);
+
+/**
+ * The one reader of the open threads, for every surface that lists them. Each surface reads while it is
+ * focused: on focus, on a new connection and when the service says that thread origins changed. It never
+ * polls. What was confirmed last is shared through `threadListCache`, so either surface paints at once.
+ */
+export function useThreadListRead({ focused, showing }: {
+  focused: boolean;
+  /** The rows themselves are on screen. Saved attention lasts a minute from here. */
+  showing: boolean;
+}) {
+  const { palette } = useActiveTheme();
+  const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
+  const accountScope = transport.ready && transport.credentialId && transport.serverIdentity
+    ? voiceScopeHash({serverIdentity: transport.serverIdentity, credentialId: transport.credentialId}) : undefined;
+  // The last confirmed list for this account on this server paints at once, also before the connection is ready.
+  const savedScope = !transport.authNeeded && transport.credentialId && transport.serverIdentity
+    ? voiceScopeHash({serverIdentity: transport.serverIdentity, credentialId: transport.credentialId}) : undefined;
+  const readSaved = useCallback(() => threadListCache.peek(savedScope), [savedScope]);
+  const saved = useSyncExternalStore(threadListCache.subscribe, readSaved, readSaved);
+  const protectedHome = usePentacleStreamSelectorWhen(focused, state => state.sessions.some(
+    session => session.stream_id === ASSISTANT_STREAM_ID && session.capabilities?.protected_home_v1 === true));
+  const stamp = `${transport.scopeGeneration}:${transport.socketGeneration}:${protectedHome === true}`;
+  const authScope = threadViewScope(transport);
+  const protection = useRef({ authScope, enabled: protectedHome === true });
+  if (transport.ready || protection.current.authScope !== authScope)
+    protection.current = { authScope, enabled: protectedHome === true };
+  const viewScope = JSON.stringify([authScope, protection.current.enabled]);
+  // Before the connection is ready the protection is not known yet; once it is, a copy confirmed under the other mode is retired.
+  const savedRows = saved && (!transport.ready || saved.protectedHome === protection.current.enabled) ? saved.rows : undefined;
+  useEffect(() => {
+    if (saved && transport.ready && saved.protectedHome !== protection.current.enabled) threadListCache.clear();
+  }, [saved, transport.ready, viewScope]);
+  const currentStamp = useRef(stamp);
+  currentStamp.current = stamp;
+  const inventory = usePentacleStreamSelectorWhen(focused, (state) => state.workLanes ?? null);
+  const inventoryCurrent = useThreadLaneInventoryCurrent() && focused && transport.ready;
+  const filingReads = useMemo(() => new ThreadFilingReads(), [viewScope, stamp]);
+  // Focus or readiness changes retire outstanding reads without lowering the
+  // sequence bound for a thread on the same authorized connection.
+  const readBoundary = useMemo(() => Symbol('thread reads'), [viewScope, stamp, focused, transport.ready]);
+  const filingVersion = useSyncExternalStore(filingReads.subscribe, filingReads.snapshot, filingReads.snapshot);
+  const currentReadBoundary = useRef(readBoundary);
+  currentReadBoundary.current = readBoundary;
+  const listAuthority = useMemo<ListAuthority>(() => ({ generation: 0, denied: new Map() }), [readBoundary]);
+  const [listVersion, setListVersion] = useState(0);
+  const [threadList, setThreadList] = useState<{ boundary: symbol; version: number; filtered: boolean; attentionFresh: boolean; rows: readonly ThreadOverview[] } | null>(null);
+  // A failed list read stays settled for its boundary, until another read or a success.
+  const [listFailure, setListFailure] = useState<symbol | null>(null);
+  const [opening, setOpening] = useState<{stamp: string; enabled: boolean; media: boolean; spawn: boolean} | null>(null);
+  const currentList = threadList?.boundary === readBoundary ? threadList : null;
+  const listCurrent = !!currentList && currentList.version === listVersion;
+  // Kept attention is for the list's own rows. Everything that can act reads `overviews`, where only a live answer has it.
+  const overviews = useMemo(() => !currentList ? savedRows?.map(withoutAttention) ?? NO_OVERVIEWS
+    : currentList.attentionFresh ? currentList.rows : currentList.rows.map(withoutAttention), [currentList, savedRows]);
+  const listRows = currentList ? overviews : savedRows ?? NO_OVERVIEWS;
+  // An inventory that has not answered yet on this connection says nothing about a lane; one that did and is gone does.
+  const inventorySeen = useRef('');
+  if (inventoryCurrent) inventorySeen.current = stamp;
+  const inventoryPending = !inventoryCurrent && inventorySeen.current !== stamp;
+  /** The verified colour of a row, or the kept one until a live read decides it. */
+  const rowSwatch = useCallback((row: ThreadOverview, kept: string | undefined) => {
+    if (!currentList) return filingReads.supersedes(row.thread_id, row.filing) ? undefined : kept;
+    const filing = filingReads.filing(row.thread_id, 'list');
+    return !inventoryPending ? laneSwatch(filing, inventory, inventoryCurrent) : sameFiling(filing, row.filing) ? kept : undefined;
+  }, [currentList, filingReads, filingVersion, inventory, inventoryCurrent, inventoryPending]);
+  useEffect(() => {
+    if (saved) threadListCache.paint(saved.scope, (row, kept) => currentList && !sameFiling(filingReads.filing(row.thread_id, 'list'), row.filing)
+      ? undefined : rowSwatch(row, kept));
+  }, [saved, currentList, filingReads, rowSwatch]);
+  useEffect(() => { if (focused && showing && !currentList && savedRows) threadListCache.showAttention(); }, [focused, showing, currentList, savedRows]);
+
+  const reload = useCallback(() => setListVersion(v => v + 1), []);
+  const retireThread = useCallback((id: string) => {
+    if (currentReadBoundary.current !== readBoundary) return;
+    // A list already requested when this refusal arrived cannot restore it.
+    listAuthority.denied.set(id, listAuthority.generation);
+    threadListCache.drop(id);
+    setThreadList(previous => previous?.boundary === readBoundary
+      ? { ...previous, rows: previous.rows.filter(row => row.thread_id !== id) } : previous);
+  }, [readBoundary, listAuthority]);
+  useEffect(() => () => { clearTimeout(listAuthority.timer); }, [listAuthority]);
+  const refresh = useCallback(async () => {
+    if (!focused || !transport.ready) return;
+    const generation = ++listAuthority.generation;
+    const token = filingReads.beginList();
+    const ticket = threadListCache.ticket();
+    const boundaryCurrent = () => {
+      const now = voiceTransportSnapshot();
+      return currentReadBoundary.current === readBoundary && currentStamp.current === stamp
+        && now.ready && now.socketGeneration === transport.socketGeneration && threadViewScope(now) === authScope;
+    };
+    const current = () => boundaryCurrent() && listAuthority.generation === generation;
+    const stopTimer = () => { clearTimeout(listAuthority.timer); listAuthority.timer = undefined; };
+    if (listAuthority.timer === undefined) listAuthority.timer = setTimeout(() => {
+      listAuthority.timer = undefined;
+      if (!boundaryCurrent()) return;
+      threadListCache.retireAttention();
+      setThreadList(previous => previous?.boundary === readBoundary && previous.attentionFresh
+        ? { ...previous, attentionFresh: false } : previous);
+    }, ATTENTION_REFRESH_LIMIT);
+    try {
+      const raw = await readThreadLedger(threadBrowseRequest(), newId());
+      if (!current()) return;
+      const result = decodeThreadList(raw);
+      if (!result) throw new Error('Invalid thread list');
+      const rows = result.threads.filter(row => (listAuthority.denied.get(row.thread_id) ?? -1) < generation);
+      if (!filingReads.acceptList(token, rows)) return;
+      // Only a read issued after a denial can establish authority for that row.
+      for (const [id, deniedAt] of listAuthority.denied) if (deniedAt < generation) listAuthority.denied.delete(id);
+      stopTimer();
+      setOpening({ stamp, spawn: (raw as {chat_spawn?: boolean}).chat_spawn === true, media: supportsThreadMedia(raw), enabled: (raw as {start_protocol?: string}).start_protocol === 'composite_v2' });
+      setThreadList({ boundary: readBoundary, version: listVersion, rows, attentionFresh: true,
+        filtered: 'view' in result && result.view === 'open_attention' });
+      setListFailure(null);
+      if (accountScope) threadListCache.keep(ticket, accountScope, rows, protection.current.enabled);
+    } catch (error) {
+      if (!boundaryCurrent()) return;
+      // A refusal on this account/socket invalidates even another outstanding browse.
+      if (threadReadAccessDenied(error) || error instanceof Error && error.message === 'Invalid thread list') {
+        listAuthority.generation += 1;
+        stopTimer();
+        filingReads.failList(filingReads.beginList());
+        threadListCache.clear();
+        setOpening(null);
+        setThreadList(null);
+        setListFailure(readBoundary);
+        throw error;
+      }
+      if (!current()) return;
+      // Transport or service interruption retains the confirmed facts. The timer
+      // retires attention only if a new authorized page has not arrived in time.
+      filingReads.failList(token);
+      setListFailure(readBoundary);
+      throw error;
+    }
+  }, [focused, transport.ready, transport.socketGeneration, authScope, accountScope, filingReads, readBoundary, stamp, listVersion, listAuthority]);
+  useEffect(() => {
+    setOpening(null);
+    setThreadList(previous => previous?.boundary === readBoundary ? previous : null);
+    setListFailure(null);
+    void refresh().catch(() => {});
+  }, [refresh, readBoundary]);
+  useEffect(() => {
+    if (!focused || !transport.ready) return;
+    // Notices can arrive faster than the list answers. One read follows the last of them.
+    let active = true, reading = false, again = false;
+    const read = async () => {
+      if (reading) { again = true; return; }
+      reading = true;
+      do {
+        again = false;
+        await refresh().catch(() => {});
+      } while (active && again);
+      reading = false;
+    };
+    const stop = subscribeThreadOriginsChanged(() => { void read(); });
+    return () => { active = false; stop(); };
+  }, [focused, transport.ready, refresh]);
+
+  // A missed refresh behind a confirmed list is not a failure of that list.
+  const listFailed = listFailure === readBoundary && !listCurrent;
+  const filtered = currentList?.filtered === true;
+  // A saved row leaves an unknown lane name blank until the live list answers or fails.
+  const readingLanes = !currentList && !listFailed;
+  const swatches = saved?.swatches;
+  const timeZone = useChatTimeZone();
+  const threads = useMemo(() => threadOverviewViews(listRows, inventory, inventoryCurrent, thread =>
+    savedLaneDecoration(rowSwatch(thread, swatches?.get(thread.thread_id)), palette.muted), filtered, readingLanes),
+  [listRows, swatches, rowSwatch, inventory, inventoryCurrent, palette.muted, filtered, readingLanes, timeZone]);
+  return { transport, accountScope, authScope, viewScope, stamp, currentStamp, readBoundary, currentReadBoundary, inventory, inventoryCurrent, filingReads,
+    savedRows, overviews, threads, filtered, listCurrent, listFailed, opening, refresh, reload, retireThread };
+}

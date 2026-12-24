@@ -8,6 +8,7 @@ import { withDeviceZone } from './helpers/deviceZone';
 const mockWire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 const [mockExisting, mockPrior] = mockWire.list.threads;
 const mockListeners = new Set<() => void>();
+const mockNotices = new Set<() => void>();
 let mockChildProps: any;
 let mockFocused = true;
 const mockRead = jest.fn();
@@ -21,6 +22,7 @@ jest.mock('../src/hooks/usePentacleToken', () => () => ({ isReady: true, token: 
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSnapshot,
   subscribeVoiceTransport: (fn: () => void) => { mockListeners.add(fn); return () => mockListeners.delete(fn); },
+  subscribeThreadOriginsChanged: (fn: () => void) => { mockNotices.add(fn); return () => mockNotices.delete(fn); },
   usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: unknown) => unknown) => select({
     sessions: [{ stream_id: require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID, capabilities: { protected_home_v1: mockProtectedHome } }],
   }),
@@ -344,6 +346,56 @@ test('an older answer of a closed screen arriving after the newer list of the ne
   await act(async () => { late.answer(mockWire.list); });
   await flush();
   expect(keptTitles()).toEqual(['Prior']);
+});
+
+describe('the list is read when something happened, never by the clock', () => {
+  const notice = () => act(async () => { mockNotices.forEach(listener => listener()); });
+  test('a change of thread origins reads it once more and keeps the connection\'s own identity', async () => {
+    await confirmedOnce();
+    const before = mockChildProps;
+    expect(listReads()).toBe(1);
+    await notice();
+    await flush();
+    expect(listReads()).toBe(2);
+    // An open thread reads itself again on a new boundary, and takes a new array for an answered list.
+    expect(mockChildProps.refreshKey).toBe(before.refreshKey);
+    expect(mockChildProps.filingReads).toBe(before.filingReads);
+    expect(mockChildProps.listPending).toBe(false);
+    expect(mockChildProps.overviews).toEqual(before.overviews);
+    expect(mockChildProps.overviews).not.toBe(before.overviews);
+  });
+  test('notices that arrive during a read share one more read', async () => {
+    await confirmedOnce();
+    const answers: ((reply: unknown) => void)[] = [];
+    mockRead.mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));
+    for (let i = 0; i < 5; i += 1) await notice();
+    expect(answers).toHaveLength(1);
+    await act(async () => { answers[0](mockWire.list); });
+    await flush();
+    expect(answers).toHaveLength(2);
+    await act(async () => { answers[1]({ ...mockWire.list, threads: [mockPrior] }); });
+    await flush();
+    expect(answers).toHaveLength(2);
+    expect(rows()).toBe('Prior');
+  });
+  test('a hidden or disconnected list does not read, and time alone reads nothing', async () => {
+    const view = await confirmedOnce();
+    await act(async () => { jest.advanceTimersByTime(10 * 60_000); });
+    expect(listReads()).toBe(1);
+    mockFocused = false; view.rerender(<Screen />); await flush();
+    await notice();
+    expect(listReads()).toBe(1);
+    mockFocused = true; view.rerender(<Screen />); await flush();
+    expect(listReads()).toBe(2);
+    await act(async () => { setTransport({ ...account('first', false), socketGeneration: 2 }); });
+    await notice();
+    expect(listReads()).toBe(2);
+    await act(async () => { setTransport({ ...account('first'), socketGeneration: 2 }); });
+    await flush();
+    expect(listReads()).toBe(3);
+    view.unmount();
+    expect(mockNotices.size).toBe(0);
+  });
 });
 
 // The same four at the cache itself: an answer asked for before the clearing is never kept.

@@ -429,6 +429,9 @@ high and take a 44 point touch.
 A denied or removed thread and an unauthorized list clear the affected rows;
 late reads cannot restore them. After sixty seconds without a successful refresh,
 attention becomes unknown until the next authorized page.
+`useThreadListRead` is the one reader of the list. A surface that shows it reads while
+focused: on focus, on a new connection and when the service says that thread origins
+changed. It has no timer for reading; notices during a read share one more read.
 The last confirmed list stays in memory and paints on the first frame with its
 Needs you rows and lane colours, for display only: nothing that opens a link, sends
 or asks reads that attention. One minute after the list first shows it without a live

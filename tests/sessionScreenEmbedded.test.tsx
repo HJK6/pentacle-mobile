@@ -80,6 +80,7 @@ jest.mock('../src/hooks/usePentacleToken', () => jest.fn());
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockTransport,
   subscribeVoiceTransport: (callback: () => void) => { mockTransportListeners.add(callback); return () => mockTransportListeners.delete(callback); },
+  subscribeThreadOriginsChanged: () => () => {},
   useThreadLaneInventoryCurrent: () => mockLaneCurrent,
   readThreadLedger: (...args: unknown[]) => mockRead(...args),
   readLatestThreadTimeline: async (thread: string, requestId: string) => ({
