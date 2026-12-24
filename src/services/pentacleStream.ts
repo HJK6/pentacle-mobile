@@ -8149,7 +8149,9 @@ export async function sendPentacleMessage(args: {
       !isVoiceOwnedSend(send) &&
       !optimisticQuestionAnswers.has(send.optimistic_id) && !registeredSends.has(send.optimistic_id) &&
       send.stream_id === streamId &&
-      send.text === trimmed
+      send.text === trimmed &&
+      // The same words never join a reply to a message with one that is none.
+      (send.reply_to_message_id || undefined) === (args.replyToMessageId || undefined)
     ));
 
   // Composite input always has a stable local identity. Normal UI sends have

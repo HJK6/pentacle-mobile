@@ -4221,6 +4221,33 @@ describe('ordinary desk thread reading and sending', () => {
       nothingToTheLead();
     });
 
+    test('an ordinary message with the same words leaves beside a reply that still waits', async () => {
+      await mountOffered();
+      await openReply();
+      await dropUnderway('OK');
+      const list = await reconnect();
+      expect(replyLabel()).toBeNull();
+      expect(ownRow()).toEqual([expect.objectContaining({text:'OK', status:'queued', reply_to_message_id:line})]);
+      await tick(700);
+      await sendReply('OK');
+      expect(ownRow()).toHaveLength(2);
+      await list(true);
+      await tick(300);
+      expect(frames('send').map(frame => [frame.message, frame.reply_to_message_id ?? null]).sort()).toEqual([['OK', null], ['OK', line]]);
+      expect(new Set(frames('send').map(frame => frame.msg_id)).size).toBe(2);
+      nothingToTheLead();
+    });
+
+    test('a reply with the same words never takes the row of a waiting ordinary message', async () => {
+      await mountOffered();
+      await dropUnderway('OK');
+      await reconnect();
+      const [ordinary] = ownRow();
+      await act(async () => { void stream.sendPentacleMessage({streamId:ASSISTANT_STREAM_ID, text:'OK', replyToMessageId:line}).catch(() => undefined); });
+      expect(ownRow()).toHaveLength(2);
+      expect(ownRow().find(row => row.optimistic_id === ordinary.optimistic_id)).not.toHaveProperty('reply_to_message_id');
+    });
+
     test('an ordinary message in the same order still leaves without the offer', async () => {
       await mountOffered();
       await dropUnderway('Ordinary');
