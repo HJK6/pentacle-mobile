@@ -9,6 +9,8 @@ type PendingRead = { before?: number; promise: Promise<void> };
 type State = {
   current?: Pick<ThreadStatusPage, 'current' | 'freshness' | 'filings'>;
   unavailable?: boolean;
+  /** The service refused the read; nothing of an earlier one may stay on screen. */
+  refused?: boolean;
   all?: Feed;
   decisions?: Feed;
 };
@@ -73,7 +75,7 @@ export function useThreadStatus(reader: StatusReader | undefined, threadId: stri
         });
         return { ...old, [feed]: { events: unique, next: page.next_before },
           ...(firstPage
-            ? { [other]: undefined, current: { current: page.current, freshness: page.freshness, filings: page.filings }, unavailable: false } : {}) };
+            ? { [other]: undefined, current: { current: page.current, freshness: page.freshness, filings: page.filings }, unavailable: false, refused: undefined } : {}) };
       });
     }).catch(async error => {
       if (active.current !== scope) return;
@@ -94,7 +96,7 @@ export function useThreadStatus(reader: StatusReader | undefined, threadId: stri
         return {
           ...old, [feed]: { events: [], next: null, error: true },
           ...(lostCurrent
-            ? { current: undefined, unavailable: true, all: undefined, decisions: undefined, [feed]: { events: [], next: null, error: true } } : {}),
+            ? { current: undefined, unavailable: true, refused: denied || undefined, all: undefined, decisions: undefined, [feed]: { events: [], next: null, error: true } } : {}),
         };
       });
       if (denied) await recheck.current?.(threadId);
@@ -106,9 +108,10 @@ export function useThreadStatus(reader: StatusReader | undefined, threadId: stri
   }, [reader, threadId, boundary, scope, requests, latest]);
   useEffect(() => {
     active.current = scope;
-    void read();
+    // An open panel has asked already, for the filter it shows.
+    if (!requests.all && !requests.decisions) void read();
     return () => { if (active.current === scope) active.current = null; };
-  }, [read, scope]);
+  }, [read, scope, requests]);
   useEffect(() => {
     if (!threadId || !reader || boundary === null) return;
     let previous = AppState.currentState;

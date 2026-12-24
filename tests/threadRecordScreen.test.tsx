@@ -133,6 +133,7 @@ let holdBrowse = false;
 let holdNextShow = false;
 let heldShowFrame: Record<string, any> | undefined;
 let statusResponse: Record<string, unknown> | undefined;
+let statusReply: ((frame: Record<string, any>) => Record<string, unknown> | undefined) | undefined;
 let receipt: Record<string, unknown> | undefined;
 // Replies to each V2 append in turn; it can change the next show read before answering.
 let appendReply: ((frame: Record<string, any>) => Record<string, unknown> | undefined) | undefined;
@@ -165,7 +166,7 @@ function respond(frame: Record<string, any>) {
     case 'thread_ledger.timeline':
       if (frame.include_milestones === true) return { ...wire.timeline, entries: [], next_key: null };
       return timelineReply ? timelineReply(frame) : timeline;
-    case 'thread_ledger.thread.status': return frame.request_id === 'held-status' ? undefined : {
+    case 'thread_ledger.thread.status': return statusReply ? statusReply(frame) : frame.request_id === 'held-status' ? undefined : {
       ...(statusResponse ?? require('./fixtures/thread-status/status-empty.json')), thread_id: frame.thread_id, request_id: frame.request_id,
     };
     case legacy: return { ...wire.append, request_id: frame.request_id };
@@ -231,7 +232,7 @@ beforeEach(() => {
   holdBrowse = false;
   holdNextShow = false;
   heldShowFrame = undefined;
-  statusResponse = undefined;
+  statusResponse = statusReply = undefined;
   missingStart = false;
   show = capable;
   list = wire.list;
@@ -3630,6 +3631,18 @@ describe('ordinary desk thread reading and sending', () => {
         fireEvent.press(screen.getByTestId('thread-detail-back'));
         expect(require('expo-router').router.replace).toHaveBeenCalledWith('/(tabs)/threads');
       });
+    });
+
+    test('Status does not come back with the thread after another tab', async () => {
+      const { tab, openInTab } = await home();
+      await openInTab();
+      fireEvent.press(await screen.findByTestId('thread-status-chip'));
+      expect(screen.getByTestId('thread-status-chip').props.accessibilityState.expanded).toBe(true);
+      await tab('assistant');
+      await tab('threads');
+      expect(listed()).toEqual(LIST);
+      await openInTab();
+      expect(screen.getByTestId('thread-status-chip').props.accessibilityState.expanded).toBe(false);
     });
 
     test('the app in the background and a screen pushed over the tab leave the thread open', async () => {
@@ -7451,6 +7464,150 @@ describe('Independent phone list QA', () => {
     mockFocused = true; screen.rerender(<ThreadsScreen />);
     expect(await screen.findByText(secret)).toBeTruthy();
     expect(screen.queryByText('Threads unavailable')).toBeNull();
+  });
+});
+
+describe('Status when the connection is renewed', () => {
+  const read = 'thread_ledger.thread.status';
+  const saved = require('./fixtures/thread-status/status-current.json');
+  const say = (text: string) => ({ ...saved, current: { ...saved.current, objective: { ...saved.current.objective, text } } });
+  let answer: Record<string, any> | undefined;
+  const reply = (frame: Record<string, any>) => answer && { ...answer, thread_id, request_id: frame.request_id,
+    ...(answer.events && frame.decisions && { events: answer.events.filter((row: any) => row.kind === 'decision'), next_before: null }) };
+  beforeEach(() => { answer = say('Objective before'); statusReply = reply; });
+  const chip = () => screen.getByTestId('thread-status-chip');
+  const sheet = () => screen.getByTestId('thread-status-scroll');
+  const words = () => within(sheet()).queryAllByText(/\S/).flatMap(node => [node.props.children].flat().filter(part => typeof part === 'string'));
+  const settle = () => act(async () => { await jest.advanceTimersByTimeAsync(0); });
+  const drop = () => act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+  const renew = async () => { await act(async () => welcome()); await settle(); };
+  const isOpen = () => chip().props.accessibilityState.expanded;
+  async function openStatus() {
+    fireEvent.press(chip());
+    await screen.findByText('Objective before');
+    await settle();
+  }
+  const answerNow = async (value: Record<string, any>) => {
+    answer = value;
+    await act(async () => { for (const frame of frames(read)) socket.message(reply(frame)); });
+    await settle();
+  };
+
+  test('it stays open with its content, its filter and its place, and reads that filter again', async () => {
+    await open();
+    await openStatus();
+    fireEvent.press(screen.getByLabelText('Decisions'));
+    await settle();
+    fireEvent.scroll(sheet(), { nativeEvent: { contentOffset: { x: 0, y: 240 } } });
+    const [mounted, before] = [sheet(), words()];
+    const same = () => {
+      expect(isOpen()).toBe(true);
+      expect(screen.getByLabelText('Decisions').props.accessibilityState.selected).toBe(true);
+      expect(sheet()).toBe(mounted);
+      expect(words()).toEqual(before);
+      expect(screen.queryByLabelText(/^Loading (status|events|thread activity)$/)).toBeNull();
+    };
+    same();
+    await drop();
+    same();
+    answer = undefined;
+    await renew();
+    expect(frames(read).map(frame => frame.decisions)).toEqual([true]);
+    same();
+    await answerNow(say('Objective after'));
+    expect(isOpen()).toBe(true);
+    expect(sheet()).toBe(mounted);
+    expect(words()).toEqual(before.map(text => text === 'Objective before' ? 'Objective after' : text));
+  });
+
+  test('a new read that fails keeps the content and says so, and Retry replaces it', async () => {
+    await open();
+    await openStatus();
+    const before = words();
+    await drop();
+    answer = { type: read + '.error', error_code: 'internal_error' };
+    await renew();
+    expect(isOpen()).toBe(true);
+    expect(words()).toEqual(before);
+    expect(screen.getByText('Status unavailable')).toBeTruthy();
+    answer = say('Objective after');
+    fireEvent.press(screen.getByLabelText('Retry status'));
+    await settle();
+    expect(screen.getByText('Objective after')).toBeTruthy();
+    expect(screen.queryByText('Status unavailable')).toBeNull();
+  });
+
+  test('a new read that is refused takes the content away with the thread', async () => {
+    await open();
+    await openStatus();
+    await drop();
+    answer = { type: read + '.error', error_code: 'thread_ledger_unauthorized' };
+    await renew();
+    expect(screen.getByText('Thread unavailable')).toBeTruthy();
+    expect(screen.queryByText('Objective before', { includeHiddenElements: true })).toBeNull();
+  });
+
+  test('a source that was being opened is given up, and Status is there at its place', async () => {
+    timelineReply = frame => frame.anchor_key ? undefined : timeline;
+    await open();
+    await openStatus();
+    const before = words();
+    fireEvent.press(screen.getByLabelText('Objective source'));
+    expect(screen.getByTestId('thread-status-source-reader')).toBeTruthy();
+    const [asked, old] = [frames('thread_ledger.timeline').find(frame => frame.anchor_key)!, socket];
+    await drop();
+    expect(screen.queryByTestId('thread-status-source-reader')).toBeNull();
+    expect(words()).toEqual(before);
+    await renew();
+    await act(async () => { for (const peer of [old, socket]) peer.message({ ...wire.timeline, thread_id, request_id: asked.request_id }); });
+    expect(isOpen()).toBe(true);
+    expect(screen.queryByTestId('thread-status-source-reader')).toBeNull();
+    expect(words()).toEqual(before);
+  });
+
+  test('another account closes it, also with the same thread open there', async () => {
+    await open();
+    await openStatus();
+    answer = say('Objective of the other account');
+    await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+    expect(screen.queryByText('Objective before', { includeHiddenElements: true })).toBeNull();
+    await renew();
+    expect(screen.getByText('Objective of the other account', { includeHiddenElements: true })).toBeTruthy();
+    expect(isOpen()).toBe(false);
+    expect(screen.queryByText('Objective before', { includeHiddenElements: true })).toBeNull();
+  });
+
+  test('a thread that is refused closes it and takes its content away', async () => {
+    await open();
+    await openStatus();
+    await drop();
+    show = { type: 'thread_ledger.thread.show.error', error_code: 'thread_not_found' };
+    await renew();
+    expect(screen.getByText('Thread unavailable')).toBeTruthy();
+    expect(screen.queryByText('Objective before', { includeHiddenElements: true })).toBeNull();
+  });
+
+  test('once closed it stays closed, for another thread, for the first one again and after a renewed connection', async () => {
+    const [first, second] = wire.list.threads.map((row: any) => ({ ...row, canonical_thread_id: row.thread_id, merged_into: null }));
+    list = { ...wire.list, threads: [first, second] };
+    render(<ThreadsScreen />);
+    fireEvent.press(await screen.findByLabelText('Open Existing'));
+    await screen.findByTestId('thread-status-chip');
+    await settle();
+    await openStatus();
+    fireEvent.press(screen.getByLabelText('Back to conversation'));
+    await back();
+    show = { ...capable, ...second };
+    fireEvent.press(screen.getByLabelText('Open Prior'));
+    await settle();
+    expect(isOpen()).toBe(false);
+    await back();
+    show = capable;
+    fireEvent.press(screen.getByLabelText('Open Existing'));
+    await settle();
+    await drop();
+    await renew();
+    expect(isOpen()).toBe(false);
   });
 });
 
