@@ -5,6 +5,7 @@ import { getBackendWsUrl } from '../config/local';
 import { getPentacleWsUrl, setPentacleAuthToken, setPentacleWsUrl } from '../services/pentacleStream';
 import { deletePentacleDeviceToken, getPentacleDeviceToken, setPentacleDeviceToken } from '../services/deviceCredentialStore';
 import { threadListCache } from '../services/threadListCache';
+import { threadChatCache } from '../services/threadChatCache';
 
 const WS_URL_KEY = 'pentacle-stream-ws-url';
 
@@ -212,8 +213,9 @@ export default function usePentacleToken() {
   }, []);
 
   const clearToken = useCallback(async () => {
-    // The kept Threads list belongs to the sign-in; it goes before anything is awaited.
+    // The kept Threads list and chats belong to the sign-in; they go before anything is awaited.
     threadListCache.clear();
+    threadChatCache.clear();
     if (process.env.EXPO_PUBLIC_HARNESS === '1') {
       if (tokenHarness?.shouldDisablePentacleAuth()) {
         setPentacleAuthToken(null);

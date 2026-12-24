@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { ActivityIndicator, Pressable, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { selectMachineStatusList } from 'pentacle-chat-core';
+import { ChatConfirmed } from '../chat/ChatConfirmed';
 import { SessionScreen } from '../../../app/pentacle/session/[streamId]';
 import { useActiveTheme } from '../../../constants/themes';
 import { isIdentityHost } from '../../config/local';
@@ -35,10 +36,12 @@ export function NewThreadButton({ intent, onCreated }: NewThreadAction) {
   </>;
 }
 
-export function ConnectedChat({ binding, header, sourceNavigation, conversationVisible = true }: { binding: ThreadLead & {threadId: string}; header: React.ReactNode; sourceNavigation?: ThreadSourceNavigation; conversationVisible?: boolean }) {
+export function ConnectedChat({ binding, header, sourceNavigation, conversationVisible = true, unconfirmed = false }: { unconfirmed?: boolean; binding: ThreadLead & {threadId: string}; header: React.ReactNode; sourceNavigation?: ThreadSourceNavigation; conversationVisible?: boolean }) {
   const { stream_id, generation } = binding;
   const ready = usePentacleStreamSelectorWhen(true, state => state.sessions.some(session =>
     session.stream_id === stream_id && session.session_generation === generation && !('status' in session && session.status === 'closed') && session.bootstrap_state === 'ready'));
   if (!ready) return <View style={{flex: 1}}>{header}<ActivityIndicator accessibilityLabel="Connecting to agent" /></View>;
-  return <SessionScreen streamId={stream_id} header={header} threadBinding={binding} sourceNavigation={sourceNavigation} conversationVisible={conversationVisible} />;
+  return <ChatConfirmed.Provider value={!unconfirmed}>
+    <SessionScreen streamId={stream_id} header={header} threadBinding={binding} sourceNavigation={sourceNavigation} conversationVisible={conversationVisible} />
+  </ChatConfirmed.Provider>;
 }

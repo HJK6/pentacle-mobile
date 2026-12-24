@@ -40,6 +40,15 @@ provided by the application. Its public seams are event interpretation,
 reducer state, selectors, host configuration, telemetry names, and shared
 types. This document does not prescribe a repository layout or dependency pin.
 
+A registered thread opened before in this run starts from its last confirmed
+answer, also while the connection is away. `threadChatCache` holds that answer
+in memory for one account and one protection mode. Until the service confirms
+the thread again, the chat shows its loaded messages and sends, answers and
+stops nothing. A refusal, a sign-out, another account or protection mode, a
+changed lead and a closed or merged thread remove the answer and take an
+unconfirmed chat off the screen. When the account cannot be established, the
+chat waits for the service.
+
 ## Thread links in assistant chat
 
 Only authorized primary assistant history requests set `include_thread_origins`.
