@@ -512,7 +512,9 @@ export default function ReadableLanes({ lanes, inventory, assistantName, connect
     const shown: Shown = (rows, list) => { if (active) shownBy.current.set(layer.key, { rows, list }); };
     if (entry.kind === 'home') return <Home reduceMotion={reduceMotion} lanes={lanes} classes={classes} inventory={inventory} assistantName={assistantName} connected={connected} active={live}
       feed={feed} shown={shown} onOpen={open} onClose={close} />;
-    if (entry.kind === 'updates') return <UpdatesScreen laneId={entry.laneId} lane={lanes.find(m => m.lane.lane_id === entry.laneId)?.lane} feed={feed}
+    // A list hidden with the Lanes area has no confirmed connection, so it reads and marks nothing until it is shown. The
+    // shared feed stays the same object: a goal reads its holds again whenever that object changes.
+    if (entry.kind === 'updates') return <UpdatesScreen laneId={entry.laneId} lane={lanes.find(m => m.lane.lane_id === entry.laneId)?.lane} feed={feed && !active ? { ...feed, connection: null } : feed}
       laneOpen={id => lanes.some(m => m.lane.lane_id === id)} onOpen={open} {...chrome} />;
     if (!selected) return null;
     const project = inventory?.projects?.find(p => p.project_id === selected.lane.project_id && p.lanes.includes(selected.lane.lane_id))?.title;

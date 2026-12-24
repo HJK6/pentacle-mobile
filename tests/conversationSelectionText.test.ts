@@ -97,4 +97,15 @@ describe('conversationSelectionText', () => {
     expect(conversationRowLabel(row({ isUser: false, label: 'Helper' }))).toBe('Helper');
     expect(conversationRowLabel(row({ isUser: false, label: '' }))).toBe('Assistant');
   });
+
+  it('uses the supplied shown text, and the row text where there is none', () => {
+    const rows = [
+      row({ id: 'a', displayRule: 'bubble:assistant', label: 'Claude', text: '**At** 20:30 UTC' }),
+      row({ id: 'b', displayRule: 'bubble:user', isUser: true, text: 'Answering your question(s):' }),
+      row({ id: 'c', displayRule: 'activity:tool-output', text: 'noise' }),
+    ];
+    const shown = (item: PentacleTranscriptItem) => item.id === 'b' ? '' : 'At 2:30 PM CST';
+    expect(conversationSelectionText(rows, shown)).toBe('Claude: At 2:30 PM CST\n\nYou: Answering your question(s):');
+    expect(conversationSelectionText(rows)).toBe('Claude: **At** 20:30 UTC\n\nYou: Answering your question(s):');
+  });
 });

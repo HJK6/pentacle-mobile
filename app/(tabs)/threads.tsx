@@ -23,6 +23,7 @@ import { ChatOpening } from '../../src/components/chat/Opening';
 import { decodeThreadList, threadReadAccessDenied, hasThreadAppendTarget, threadBrowseRequest, threadListRequest, threadShowRequest, threadTimelineRequest, type ThreadLead, type ThreadOverview, type ThreadShow } from '../../src/services/threadLedger';
 import { ThreadFilingReads } from '../../src/services/threadLaneColors';
 import { createThreadListPosition, threadLaneDecoration, threadOverviewViews } from '../../src/services/threadViewModels';
+import { useChatTimeZone } from '../../src/services/chatTimeZone';
 import { mergeRemoteTurns, threadTurnAccepted, type RemoteTurn } from '../../src/services/threadTurnPresentation';
 import { createThreadSendBinding, readThreadLedger, readLatestThreadTimeline, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../src/services/pentacleStream';
 import type { ThreadIntentEntry, ThreadOutboxIntent } from '../../src/services/outboxStore';
@@ -332,9 +333,10 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const savedChoice = selected ? choices.get(selected) : undefined;
   const choice = savedChoice?.route === 'existing' && !destinations.some(row => row.thread_id === savedChoice.destination_id)
     ? undefined : savedChoice;
+  const timeZone = useChatTimeZone();
   const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, thread =>
     threadLaneDecoration(filingReads.filing(thread.thread_id, 'list'), inventory, inventoryCurrent, palette.muted), filtered),
-  [overviews, inventory, inventoryCurrent, palette.muted, filingReads, filingVersion, filtered]);
+  [overviews, inventory, inventoryCurrent, palette.muted, filingReads, filingVersion, filtered, timeZone]);
   const openCreated = (id: string, chat: ThreadLead) => {
     onLeaveLink?.();
     const created = { scope: transport.scopeGeneration, id, chat };
