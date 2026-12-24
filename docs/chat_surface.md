@@ -595,7 +595,8 @@ connection and when the service says that thread origins changed. There is no ti
 reading; notices during a read, the first one on focus or a new connection included,
 share one more read after it. Only notices wait like this: the scheduled refresh of an
 open thread and an explicit refresh, as after a new thread, read at once and may overtake
-a read that a notice started. Then only the newest answer counts.
+a read that a notice started. Then only the newest successful answer counts. A refusal is
+the exception: also one to an older read on the present connection empties the list.
 A denied or removed thread and an unauthorized list clear the affected rows on every
 surface, also when the surface that asked is gone or the thread labels asked: the
 transport announces a refused list with the account and connection it was asked on, and
