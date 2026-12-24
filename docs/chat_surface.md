@@ -446,7 +446,8 @@ changed. It has no timer for reading; notices during a read share one more read.
 The last confirmed list stays in memory and paints on the first frame with its
 Needs you rows and lane colours, for display only: nothing that opens a link, sends
 or asks reads that attention. One minute after the list first shows it without a live
-answer it is retired; leaving, returning and reconnecting do not restart the minute.
+answer it is retired; leaving, returning and reconnecting do not restart the minute,
+and a read behind an open thread does not start it.
 A saved colour is a palette key verified for that thread's own filing, so the theme
 paints it again, and a newer filing, a conflict or a lane that no longer resolves
 turns the row neutral. Back and same-account

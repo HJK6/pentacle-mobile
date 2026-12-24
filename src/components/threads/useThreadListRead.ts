@@ -16,7 +16,7 @@ const withoutAttention = ({ waiting: _waiting, ...row }: ThreadOverview): Thread
 const leadKey = (stream: string, generation: string) => JSON.stringify([stream, generation]);
 const NO_OVERVIEWS: readonly ThreadOverview[] = [];
 const ATTENTION_REFRESH_LIMIT = 60_000;
-type ListAuthority = { generation: number; timer?: ReturnType<typeof setTimeout> };
+type ListAuthority = { generation: number; answered?: boolean; timer?: ReturnType<typeof setTimeout> };
 export const threadViewScope = ({ scopeGeneration, serverIdentity, credentialId, authNeeded }: ReturnType<typeof voiceTransportSnapshot>) =>
   JSON.stringify([scopeGeneration, serverIdentity, credentialId, authNeeded]);
 
@@ -115,7 +115,8 @@ export function useThreadListRead({ focused, showing }: {
     const stopTimer = () => { clearTimeout(listAuthority.timer); listAuthority.timer = undefined; };
     if (listAuthority.timer === undefined) listAuthority.timer = setTimeout(() => {
       listAuthority.timer = undefined;
-      if (!boundaryCurrent()) return;
+      // Before the first answer only kept attention is on screen, and that has its own minute.
+      if (!boundaryCurrent() || !listAuthority.answered) return;
       threadListCache.retireAttention();
       setThreadList(previous => previous?.boundary === readBoundary && previous.attentionFresh
         ? { ...previous, attentionFresh: false } : previous);
@@ -129,6 +130,7 @@ export function useThreadListRead({ focused, showing }: {
       const rows = threadListCache.keep(ticket, accountScope, result.threads, protection.current.enabled);
       if (!rows || !filingReads.acceptList(token, rows)) return;
       stopTimer();
+      listAuthority.answered = true;
       setOpening({ stamp, spawn: (raw as {chat_spawn?: boolean}).chat_spawn === true, media: supportsThreadMedia(raw), enabled: (raw as {start_protocol?: string}).start_protocol === 'composite_v2' });
       setThreadList({ boundary: readBoundary, version: listVersion, rows, attentionFresh: true,
         filtered: 'view' in result && result.view === 'open_attention' });

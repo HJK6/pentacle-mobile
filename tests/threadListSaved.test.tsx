@@ -259,6 +259,19 @@ test('the minute of kept attention starts when the list is on screen, not behind
   view.unmount();
 });
 
+test('a read under way behind an open thread takes nothing from the minute kept attention is shown', async () => {
+  await confirmedOnce();
+  mockRead.mockImplementation(never);
+  await act(async () => { mockChildProps.onSelection(mockExisting.thread_id); });
+  await act(async () => { setTransport({ ...account('first'), socketGeneration: 2 }); });
+  await act(async () => { jest.advanceTimersByTime(40_000); });
+  await act(async () => { mockChildProps.onSelection(null); });
+  await act(async () => { jest.advanceTimersByTime(59_999); });
+  expect(mockChildProps.threads[0].waiting).toBe(true);
+  await act(async () => { jest.advanceTimersByTime(1); });
+  expect(mockChildProps.threads[0].waiting).toBeNull();
+});
+
 test('attention the live list has given up is not shown again from the kept list', async () => {
   const view = await confirmedOnce();
   mockRead.mockImplementation(never);
