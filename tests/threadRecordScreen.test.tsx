@@ -3869,6 +3869,7 @@ describe('ordinary desk thread reading and sending', () => {
     describe('recordings', () => {
       async function record(mode: Mode, ordinary = 'Unrelated') {
         mockRealVoice = true;
+        show = {...show, media_protocol:'thread_media_v1'};
         await mountReply(mode, ordinary);
         const { setVoiceLifecycle, voiceDelivery, resetVoicePresentationForTests } = voiceServices();
         await act(async () => {
@@ -3881,6 +3882,11 @@ describe('ordinary desk thread reading and sending', () => {
         await screen.findByLabelText('Stop and send');
         expect(replyLabel()).toBeTruthy();
       }
+      // The Discard button is in the voice bar, which this screen does not mount.
+      const discard = () => act(async () => {
+        const { discardVoiceTake, voiceDelivery, voiceRecorder } = voiceServices();
+        await discardVoiceTake(voiceRecorder.snapshot()?.recordingId ?? voiceDelivery.snapshot().takes[0].recordingId);
+      });
       const spoken = (mode: Mode) => replies(mode).filter(text => text === 'Voice note');
 
       test.each(modes)('%s: the label stays while recording and closes when the recording is sent', async mode => {
@@ -3895,7 +3901,7 @@ describe('ordinary desk thread reading and sending', () => {
 
       test.each(modes)('%s: a discarded recording keeps the label', async mode => {
         await record(mode);
-        fireEvent.press(screen.getByLabelText('Discard recording'));
+        await discard();
         await waitFor(() => expect(voiceServices().voiceRecorder.isActive()).toBe(false));
         await tick(150);
         expect(replyLabel()).toBeTruthy();
@@ -3910,7 +3916,7 @@ describe('ordinary desk thread reading and sending', () => {
         await waitFor(() => expect(checkLine()).toBeTruthy());
         const { voiceDelivery } = voiceServices();
         failVoiceUpload = false;
-        await act(async () => { await voiceDelivery.retry(voiceDelivery.snapshot().takes[0].recordingId); });
+        await act(async () => { void voiceDelivery.retry(voiceDelivery.snapshot().takes[0].recordingId); });
         await waitFor(() => expect(spoken(mode)).toHaveLength(1));
         await waitFor(() => expect(checkLine()).toBeNull());
       });
