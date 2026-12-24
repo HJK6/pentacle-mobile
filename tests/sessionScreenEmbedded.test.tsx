@@ -330,6 +330,8 @@ const deferredRead = () => {
   return { promise, resolve, reject };
 };
 const poll = async () => { await act(async () => { jest.advanceTimersByTime(15_000); }); };
+// The list is read with every fourth check. Let the ones before it pass.
+const checks = async (count: number) => { while (count--) await poll(); };
 
 function laneJourney(route: 'registered' | 'ledger', linked = false, waiting = false) {
   const lead = { stream_id: STREAM_ID, generation: 'g1' };
@@ -518,6 +520,7 @@ test.each(['registered', 'ledger'] as const)('a newer list move or clear neutral
     fireEvent.scroll(screen.getByTestId('transcript-list'), { nativeEvent: {
       contentOffset: { x: 0, y: 360 }, layoutMeasurement: { height: 400, width: 360 }, contentSize: { height: 1600, width: 360 },
     } });
+    await checks(3);
     const oldShow = journey.holdShow();
     const moved = filed(2, laneB, 'chartreuse');
     journey.reply.list.threads = [{ ...journey.row, filing: moved }];
@@ -529,12 +532,14 @@ test.each(['registered', 'ledger'] as const)('a newer list move or clear neutral
     await poll();
     expect(journey.markColor()).toBe(chartreuse);
     // The show at 3 arrives before an older overview, and therefore wins.
+    await checks(2);
     const olderList = journey.holdList();
     journey.reply.show = { ...journey.show, filing: filed(3) };
     await poll();
     expect(journey.markColor()).toBe(cyan);
     await act(async () => olderList.resolve(journey.reply.list));
     expect(journey.markColor()).toBe(cyan);
+    await checks(3);
     const late = journey.holdShow();
     const cleared = filed(4, null, 'gray');
     journey.reply.list.threads = [{ ...journey.row, filing: cleared }];
@@ -561,6 +566,7 @@ test.each(['registered', 'ledger'] as const)('malformed, ambiguous, offline and 
   try {
     await journey.open();
     expect(journey.markColor()).toBe(cyan);
+    await checks(3);
     journey.reply.list.threads = [{ ...journey.row, filing: filed(2, laneB, 'cyan') }];
     journey.reply.show = { ...journey.show, filing: filed(2) };
     await poll();
@@ -633,6 +639,7 @@ test.each(['registered', 'ledger'] as const)('malformed, ambiguous, offline and 
     expect(visibleMark()).toBe(neutral);
     await act(async () => { mockTransport = { ...mockTransport, ready: true, socketGeneration: 2 }; mockTransportListeners.forEach(fn => fn()); });
     expect(journey.markColor()).toBe(cyan);
+    await checks(3);
     const afterReconnect = journey.holdShow();
     journey.reply.list.threads = [{ ...journey.row, filing: filed(4, null, 'gray') }];
     await poll();
