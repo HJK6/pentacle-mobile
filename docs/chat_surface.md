@@ -407,24 +407,18 @@ is dropped and the list is read again at once.
 Looking for a linked message reads at most three older pages on the connection
 it started on. If the message is still not loaded the chat stays where it is and
 takes the not-found path. A reconnect does not restart the walk; opening the
-link again does. One Status demand reads at most three pages and a reconnect
-starts none. One gesture in the log (a drag with its end and its momentum)
-starts at most one demand; a new drag arms the next, and the list's own end for
-a log that grew is one demand of its own. A new pull supersedes a demand that
-waits for room and sends its first page at once; a demand with its page on the
-wire takes the pull as answered by that page.
+link again does.
 
 The service answers at most six older reads per stream and connection a minute.
 An answer marked `history_limited`, or an empty one once the phone's own count
 reached that limit, is a pause: the cursor and the older-history mark stay, the
-walk stops and a later pull may continue. A walk's own further pages (pages 2
-and 3 of a linked-message walk or of a Status demand) wait for room under the
-phone's own count of older reads on that connection. A blur ends that wait: a
-Status demand stops there, and a linked-message walk pauses and goes on within
+walk stops and a later pull may continue. A linked-message walk's own further
+pages (pages 2 and 3) wait for room under the phone's own count of older reads
+on that connection. A blur ends that wait: the walk pauses and goes on within
 its three pages when the same chat comes back on the same connection. Leaving the
-chat or a connection change ends either. The first page of something the user started
-(a link tap, opening or pulling the log, a pull in the chat) and every pull of
-the user's are always sent: they are the one exception to the cap. An older page
+chat or a connection change ends it. The first page of something the user started
+(a link tap, a pull in the chat) and every pull of the user's are always sent:
+they are the one exception to the cap. An older page
 the 1200 event limit cut off on its way is dropped also when it is limited: it
 moves no cursor and no start mark, and the next Load earlier asks from the rows
 held.
@@ -436,7 +430,11 @@ again only when the chat is opened again. A correction does not reach rows in an
 sheet. A thread rename shows at the next list read. The lead is
 not in the list row, so a reply arrow can name a lead that has moved until it is
 tapped: the tap re-reads the record and refuses, and the label takes that record,
-so the next tap goes to the new lead.
+so the next tap goes to the new lead. The Status log reads its history as it
+did before this change: a demand goes on until it finds a status, its pages are
+not checked against the phone's count of older reads, and a reconnect with the
+log open behaves as before. A limited answer there is still a pause, because
+that is in the stream.
 
 ## Questions
 
