@@ -531,6 +531,66 @@ test('an origin answer marked history_limited is retried later, never taken as p
   expect(labels()).toEqual([forThread(b)]);
 });
 
+// Finding 11: a limited answer is a pause for colour reads too. At the retry bound the window keeps its colours and
+// waits for the next trigger; a wider window that covers a limited one does not take over its tries.
+const openOrigin = () => originReadsSent().filter(r => !served.has(r.request_id)).at(-1);
+function limitedOrigin() {
+  const read = openOrigin()!;
+  served.set(read.request_id, Date.now());
+  // As the service answers a limited origin read (serviceReply): no rows, incomplete, history_limited.
+  reply(read, [], {complete:false, history_limited:true});
+}
+test('three limited answers for a colour window keep its colours and leave it to the next trigger', async () => {
+  admitted = []; served.clear();
+  await fetchPage([user(10)]);
+  changed();
+  for (let n = 0; n < 3; n++) {
+    for (let t = 0; t < 70 && !openOrigin(); t += 5) await wait(5);
+    limitedOrigin();
+    await settle();
+  }
+  await wait(130);
+  expect(originReadsSent()).toHaveLength(3);
+  expect(labels()).toEqual([forThread(a)]);
+  changed();
+  await settle();
+  expect(originReadsSent()).toHaveLength(4);
+  const read = openOrigin()!;
+  served.set(read.request_id, Date.now());
+  reply(read, [user(10, b)]);
+  await settle();
+  expect(labels()).toEqual([forThread(b)]);
+});
+
+test('a wider window that covers a twice limited one starts its own tries', async () => {
+  admitted = []; served.clear();
+  await fetchPage([user(10)]);
+  changed();
+  await settle();
+  limitedOrigin();
+  await settle();
+  for (let t = 0; t < 70 && !openOrigin(); t += 5) await wait(5);
+  limitedOrigin();
+  await settle();
+  // A publication queues the newest window again, wider than the limited one and covering it.
+  const pub = {...answer, daemon_seq:11, message_id:'publication:11'};
+  socket.message({type:'chat.event', event:pub});
+  await settle();
+  for (let t = 0; t < 70 && !openOrigin(); t += 5) await wait(5);
+  expect(openOrigin()).toMatchObject({before_daemon_seq:12});
+  limitedOrigin();
+  await settle();
+  // One limited answer for the wider window: it waits for a later minute, the colours stay.
+  for (let t = 0; t < 70 && !openOrigin(); t += 5) await wait(5);
+  expect(labels()[0]).toEqual(forThread(a));
+  const read = openOrigin()!;
+  expect(read).toMatchObject({before_daemon_seq:12});
+  served.set(read.request_id, Date.now());
+  reply(read, [user(10, b), pub]);
+  await settle();
+  expect(labels()[0]).toEqual(forThread(b));
+});
+
 test.each([true, false])('an empty limited page (field %s) is a pause: it is sent, ends nothing, and a pull after the minute gets rows', async field => {
   admitted = []; served.clear();
   await fetchPage([user(5000)]);

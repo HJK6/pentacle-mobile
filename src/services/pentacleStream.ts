@@ -6435,6 +6435,8 @@ let originProvenFrom: number | undefined;
 // The rows of windows whose read ended without a complete answer while connected, less those a later accepted
 // answer proved: only these lose their colours at the drain.
 let originUnconfirmed = new Set<number>();
+// Windows the limit emptied at every try: they keep their colours and are read again at the next trigger.
+let originLimited: OriginWindow[] = [];
 let originWait: ReturnType<typeof setTimeout> | undefined;
 let originHoldUntil = 0;
 const originRead = (): OriginRead => ({epoch:originEpoch, order:++originOrder});
@@ -6458,6 +6460,7 @@ function fenceAssistantOrigins() {
   originQueue = [];
   originInFlight = undefined;
   originUnconfirmed = new Set();
+  originLimited = [];
   originHoldUntil = 0;
   if (originWait) clearTimeout(originWait);
   originWait = undefined;
@@ -6603,12 +6606,10 @@ const coversWindow = (w: OriginWindow, q: OriginWindow) => w.first <= q.first &&
 
 function queueOriginWindows(windows: OriginWindow[]) {
   for (const w of windows) {
-    const queued = originQueue.find(q => coversWindow(q, w));
-    if (queued) { queued.tries = Math.max(queued.tries ?? 0, w.tries ?? 0); continue; }
-    const covered = originQueue.filter(q => coversWindow(w, q));
-    originQueue = originQueue.filter(q => !covered.includes(q));
-    const tries = Math.max(w.tries ?? 0, ...covered.map(q => q.tries ?? 0));
-    originQueue.push(tries ? { ...w, tries } : w);
+    if (originQueue.some(q => coversWindow(q, w))) continue;
+    // A window that covers limited ones is a read of its own: it does not take over their tries.
+    originQueue = originQueue.filter(q => !coversWindow(w, q));
+    originQueue.push(w);
   }
 }
 
@@ -6619,6 +6620,7 @@ function queueOriginWindows(windows: OriginWindow[]) {
 function refreshAssistantOrigins(scope: 'newest' | OriginWindow = 'newest') {
   if (!assistantInventory || !voiceTransportSnapshot().ready) return;
   const id = assistantInventory.stream_id;
+  if (originLimited.length) { queueOriginWindows(originLimited); originLimited = []; }
   if (typeof scope === 'object') queueOriginWindows(originWindows(id, scope.first, scope.before));
   else {
     originEpoch++;
@@ -6661,10 +6663,13 @@ function readNextOriginWindow() {
     pending.streamEventsFirst = window.first;
   }}).catch(error => {
     if (epoch !== originEpoch || !assistantInventory || !voiceTransportSnapshot().ready) return;
-    // The limit emptied the answer: not a failed proof. The window waits for a later minute, a fixed number of times.
-    if (error instanceof Error && error.message === ORIGIN_LIMITED && (window.tries ?? 0) + 1 < ORIGIN_LIMITED_TRIES) {
-      originHoldUntil = Date.now() + OLDER_READ_WINDOW_MS;
-      queueOriginWindows([{ ...window, tries: (window.tries ?? 0) + 1 }]);
+    // The limit emptied the answer: a pause, not a failed proof. The window waits for a later minute a fixed
+    // number of times; then it keeps its colours and is read again at the next trigger.
+    if (error instanceof Error && error.message === ORIGIN_LIMITED) {
+      if ((window.tries ?? 0) + 1 < ORIGIN_LIMITED_TRIES) {
+        originHoldUntil = Date.now() + OLDER_READ_WINDOW_MS;
+        queueOriginWindows([{ ...window, tries: (window.tries ?? 0) + 1 }]);
+      } else originLimited.push({ first: window.first, before: window.before });
     } else for (const e of originRows(assistantInventory.stream_id))
       if (e.daemon_seq >= window.first && e.daemon_seq < window.before) originUnconfirmed.add(e.daemon_seq);
   }).finally(() => {
