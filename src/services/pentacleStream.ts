@@ -122,6 +122,7 @@ import {
   IDLE_TURN,
   mutatePentacleEventBuckets,
   peekEventsForStream,
+  PENTACLE_PER_STREAM_MAX_EVENTS,
   retainedPentacleEventCost,
   selectPentacleDerivedEventIndex,
 } from 'pentacle-chat-core';
@@ -1912,6 +1913,7 @@ function shallowEqualState(a: PentacleStreamState, b: PentacleStreamState) {
     a.events === b.events &&
     a.eventBucketsByStream === b.eventBucketsByStream &&
     a.eventBucketMutationRevision === b.eventBucketMutationRevision &&
+    a.historyExpandedStreamIds === b.historyExpandedStreamIds &&
     a.drafts === b.drafts &&
     a.hosts === b.hosts &&
     a.machineStats === b.machineStats &&
@@ -1985,6 +1987,7 @@ function setState(next: PentacleStreamState, notify = true) {
     }
   }
   state = next;
+  if (previous.eventBucketsByStream !== state.eventBucketsByStream) rewindCappedHistoryCursors(previous);
   publishHostedDashboardPolicy();
   if (previous.notifications !== state.notifications) observeSnoozedQuestionCards(state.notifications);
   pruneComposerInterrupts();
@@ -2764,6 +2767,30 @@ function updateStreamEventsResumeCursor(streamId: string, events: PentacleEvent[
     return true;
   }
   return false;
+}
+
+// The per-stream limit drops the oldest rows. Older pages must then resume at the
+// oldest row still held, or Load earlier would skip everything that was dropped.
+function rewindCappedHistoryCursors(previous: PentacleStreamState) {
+  for (const [streamId, before] of streamEventsResumeBeforeByStream) {
+    const bucket = state.eventBucketsByStream?.[streamId];
+    if (!bucket || bucket === previous.eventBucketsByStream?.[streamId]) continue;
+    if (bucket.events.length < PENTACLE_PER_STREAM_MAX_EVENTS || state.historyExpandedStreamIds?.includes(streamId)) continue;
+    if (state.sessions.some((session) => session.stream_id === streamId && isPentacleAssistantCompositeSession(session))) continue;
+    const oldest = oldestLoadedSeqForStream(streamId);
+    if (oldest === undefined || oldest <= before) continue;
+    streamEventsResumeBeforeByStream.set(streamId, oldest);
+    streamEventsOlderExhaustedByStream.delete(streamId);
+    emitStreamEventsCursorChanged(streamId, false);
+  }
+}
+
+// An older page lifts the per-stream limit while its chat stays open. Otherwise
+// the limit would drop the page again.
+function expandOpenHistory(streamId: string) {
+  const expanded = state.historyExpandedStreamIds ?? [];
+  if (focusedStreamId !== streamId || expanded.includes(streamId)) return;
+  setState({ ...state, historyExpandedStreamIds: [...expanded, streamId] }, false);
 }
 
 function markOlderStreamEventsPageExhausted(streamId: string, notify = true) {
@@ -5353,8 +5380,12 @@ function handleMessageInner(raw: string) {
       return;
     }
     const acceptedEvents = tailSelection?.events ?? accumulated;
+    // The limit cut the chat while this older page was on its way. It no longer
+    // joins the rows held, so it is dropped and Load earlier asks again.
+    const detachedOlderPage = token.window === 'older-page' && typeof token.before === 'number' &&
+      (streamEventsResumeBeforeByStream.get(token.streamId) ?? token.before) > token.before;
     let cursorChanged = false;
-    if (result.cursorEvidence) {
+    if (result.cursorEvidence && !detachedOlderPage) {
       cursorChanged = result.authoritativeAccepted
         ? noteCompletedStreamEventsRequest(token.streamId, acceptedEvents, pending, false, false)
         : updateStreamEventsResumeCursor(token.streamId, acceptedEvents, false);
@@ -5368,7 +5399,8 @@ function handleMessageInner(raw: string) {
       : undefined;
     const terminalEvents = latestWindow ? acceptedEvents : token.window === 'history' ? events : acceptedEvents;
     let stateChanged = false;
-    if (result.commit !== 'none') {
+    if (result.commit !== 'none' && token.window === 'older-page') expandOpenHistory(token.streamId);
+    if (result.commit !== 'none' && !detachedOlderPage) {
       stateChanged = applyRequestStreamEvents(
         historyRows(terminalEvents, pending.assistantOrigins),
         'request_stream_events',
@@ -5395,7 +5427,7 @@ function handleMessageInner(raw: string) {
       scheduleStreamEventsTailCatchUp(token.streamId, pending.streamEventsEntrySource);
     }
     settlePendingRequest(message.request_id);
-    pending.resolve(accumulated.map(withoutThreadOrigin));
+    pending.resolve(detachedOlderPage ? [] : accumulated.map(withoutThreadOrigin));
     if (result.authoritativeAccepted && pending.awaitingAssistantInventory &&
         token.streamId === assistantInventory?.stream_id) refreshAssistantOrigins();
     return;
@@ -9425,7 +9457,10 @@ export function registerFocusedPentacleStream(streamId: string) {
     }
     if (focusedStreamId === registeredStreamId) {
       focusedStreamId = null;
-      setState(mutatePentacleEventBuckets(state, {
+      setState(mutatePentacleEventBuckets({
+        ...state,
+        historyExpandedStreamIds: state.historyExpandedStreamIds?.filter((id) => id !== registeredStreamId),
+      }, {
         type: 'set-pin',
         streamId: registeredStreamId,
         pin: 'focused',

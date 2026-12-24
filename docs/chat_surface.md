@@ -271,6 +271,18 @@ and clears those sets on disconnect. A successful response is folded as one
 historical batch so it cannot overwrite live working state. Emit a
 `chat:history_backfill_rendered` signal only after a real content row exists.
 
+A chat holds at most 1200 events. Above that the oldest by daemon sequence are
+dropped, never the newest, and messages still being sent stay. An older page
+applied by Load earlier lifts the limit for that chat
+(`historyExpandedStreamIds`) while it stays open, also through a reconnect or a
+snapshot. Leaving the chat clears the mark and the next event applies the limit
+again. The front desk chat has no limit.
+
+When the limit cuts a chat, the position for Load earlier moves to the oldest row
+still held, and a start that was already reached is forgotten. An older page that
+was requested before such a cut no longer joins the held rows: it is dropped and
+the next Load earlier asks from the new position.
+
 ## Questions
 
 The session view combines visible pane questions and open durable questions

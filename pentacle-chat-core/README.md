@@ -54,7 +54,9 @@ raw daemon frame ──► apply*(state, …) ──► PentacleStreamState ─�
      `reconcileOptimisticSendWithServerEvent`, `onReconnect`).
 
 2. **State.** `PentacleStreamState` (in `types/pentacle.ts`) is the canonical
-   immutable state: the event ring (capped at `PENTACLE_RECENT_EVENT_LIMIT`),
+   immutable state: the event ring (capped at `PENTACLE_RECENT_EVENT_LIMIT` per
+   stream, oldest `daemon_seq` first; not capped for assistant composites and
+   streams in `historyExpandedStreamIds`),
    drafts, sessions, hosts, machine stats, working states, the optimistic-send
    map (`optimisticSends` keyed by `optimistic_id`, with an
    `optimisticByRequestId` index), per-stream turn phase (`workingByStream`),
