@@ -306,3 +306,97 @@ test.each([29, 31])('a restart %s minutes after a write without an answer: again
   expect(rows(again.stream)).toMatchObject([waited === 29 ? {status:'dispatched', request_id} : {status:'failed', failure_reason:unconfirmed, request_id}]);
   again.cleanup();
 });
+
+describe('the answer to a question card in a chat', () => {
+  const dismiss = (j: Journey) => j.stream.dismissQuestion({host:'hosta', sessionName:'chat', questionKey:'key-1'} as any);
+  const answer = (j: Journey, optimisticId: string) => j.stream.sendPentacleMessage({host:'hosta', sessionName:'chat', text:words, optimisticId});
+  test('the link is lost between the dismissal and the text: it asks, Retry sends it once', async () => {
+    const j = await connect(sessions);
+    const id = j.stream.beginOptimisticQuestionAnswer({streamId:chat, text:words});
+    await dismiss(j);
+    await lose();
+    await expect(answer(j, id)).rejects.toThrow();
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed}]);
+    await goodConnection();
+    await asksThenRetrySendsOnce(j.stream);
+    j.cleanup();
+  });
+  test('the link is lost while the text is being saved', async () => {
+    const j = await connect(sessions);
+    const id = j.stream.beginOptimisticQuestionAnswer({streamId:chat, text:words});
+    await dismiss(j);
+    const release = slowDisk();
+    const sent = Promise.resolve(answer(j, id)).catch(() => 'refused'); await flush();
+    await lose();
+    release();
+    await expect(sent).resolves.toBe('refused');
+    await flush();
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed}]);
+    await goodConnection();
+    await asksThenRetrySendsOnce(j.stream);
+    j.cleanup();
+  });
+  test('the link is lost after the text was written: not written again, not called unsent', async () => {
+    const j = await connect(sessions);
+    const id = j.stream.beginOptimisticQuestionAnswer({streamId:chat, text:words});
+    await dismiss(j);
+    const sent = Promise.resolve(answer(j, id)).catch(() => 'cut'); await flush();
+    expect(texts()).toHaveLength(1);
+    await lose();
+    await expect(sent).resolves.toBe('cut');
+    expect(rows(j.stream)).toMatchObject([{status:'dispatched'}]);
+    await goodConnection();
+    expect(texts()).toHaveLength(1);
+    j.cleanup();
+  });
+});
+
+describe('the older card kind, answered offline', () => {
+  async function answered() {
+    const j = await connect(sessions);
+    await lose();
+    const id = j.stream.beginOptimisticQuestionAnswer({streamId:chat, text:words});
+    const kept = await j.stream.persistLegacyAnswer({streamId:chat, optimisticId:id, host:'hosta', sessionName:'chat', questionKey:'key-1', text:words});
+    await kept!.dispatch().catch(() => undefined);
+    await flush();
+    return j;
+  }
+  test('a restart at 29 minutes sends the dismissal and the text once', async () => {
+    const j = await answered();
+    minutes(29);
+    const again = await restart(j);
+    expect([dismissals(), texts()]).toMatchObject([[{question_key:'key-1'}], [{text:words}]]);
+    expect(rows(again.stream)).toMatchObject([{status:'dispatched'}]);
+    landed(texts()[0].request_id); await flush();
+    await lose(); await goodConnection();
+    expect([dismissals().length, texts().length, saved().length]).toEqual([1, 1, 0]);
+    again.cleanup();
+  });
+  test('a restart at 31 minutes sends neither: it asks, Retry sends the text', async () => {
+    const j = await answered();
+    minutes(31);
+    const again = await restart(j);
+    await asksThenRetrySendsOnce(again.stream);
+    expect(dismissals()).toEqual([]);
+    again.cleanup();
+  });
+  test('with the app open it asks at 30 minutes, and neither goes out later', async () => {
+    const j = await answered();
+    await idle(31);
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed}]);
+    await goodConnection();
+    await asksThenRetrySendsOnce(j.stream);
+    expect(dismissals()).toEqual([]);
+    j.cleanup();
+  });
+  test('discarded after 30 minutes it does not come back', async () => {
+    const j = await answered();
+    await idle(31);
+    await j.stream.discardFailedOptimisticSend(rows(j.stream)[0].optimistic_id);
+    await flush();
+    await goodConnection();
+    const again = await restart(j);
+    expect([dismissals(), texts(), rows(again.stream), saved()]).toEqual([[], [], [], []]);
+    again.cleanup();
+  });
+});

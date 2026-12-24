@@ -2002,6 +2002,15 @@ function armKeptWorkingTimer() {
   }, Math.min(Math.max(remaining, 0), UNCHECKED_WORKING_LIMIT_MS));
 }
 
+type SavedAnswer = Extract<OutboxEntry, { kind: 'legacy_answer' }>;
+function savedAnswerOf(row: OptimisticSendState) {
+  return outboxStore.snapshot().entries.find(e => e.kind === 'legacy_answer' && e.send.frame.request_id === row.request_id) as SavedAnswer | undefined;
+}
+/** From here on the answer is an ordinary failed text: its dismissal never goes out, Retry sends the words. */
+async function giveUpSavedAnswer(e: SavedAnswer) {
+  await outboxStore.put<OutboxText>({ ...e.send, error: DELIVERY_UNCONFIRMED });
+  await outboxStore.remove(e.id);
+}
 // Recordings, uploads and answers with a frame of their own are no texts. Two states already say more than Sending.
 function isPlainText(row: OptimisticSendState): boolean {
   const answer = optimisticQuestionAnswers.get(row.optimistic_id);
@@ -2010,6 +2019,8 @@ function isPlainText(row: OptimisticSendState): boolean {
 }
 /** The row says Sending: never written, or accepted without a proof that it landed. */
 function waitsUnsettled(row: OptimisticSendState): boolean {
+  // The row of an older card answer says sent from the tap on. While its saved answer is there, nothing confirmed it.
+  if (row.status === 'dispatched') return !!savedAnswerOf(row);
   return (row.status === 'queued' || row.status === 'indeterminate') && isPlainText(row);
 }
 // Offline, connected or held by a gate: the oldest waiting text asks at its 30 minutes.
@@ -2055,6 +2066,8 @@ function setState(next: PentacleStreamState, notify = true) {
       if ((!current || current.status === 'acked' || current.status === 'echoed') && row.status !== 'returned_to_prompt') {
         const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || e.kind === 'photo') && e.frame.request_id === row.request_id);
         if (saved && (saved.kind === 'text' || saved.kind === 'photo')) void outboxStore.remove(saved.id).catch(() => undefined);
+        const answer = savedAnswerOf(row);
+        if (answer) void outboxStore.remove(answer.id).catch(() => undefined);
       }
     }
   }
@@ -2062,7 +2075,9 @@ function setState(next: PentacleStreamState, notify = true) {
     if (row.status === 'failed' && state.optimisticSends?.[row.optimistic_id]?.status !== 'failed') {
       // A refused reply stays failed after a restart. Any other failed photo goes out by itself.
       const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || (e.kind === 'photo' && (e.registration || row.failure_reason === HOME_REPLY_REFUSED))) && e.frame.request_id === row.request_id);
-      if (saved) void outboxStore.update(saved.id,e => ({...e,error:row.failure_reason ?? 'send_failed'})).catch(() => undefined);
+      const answer = row.failure_reason === DELIVERY_UNCONFIRMED ? savedAnswerOf(row) : undefined;
+      if (answer) void giveUpSavedAnswer(answer).catch(() => undefined);
+      else if (saved) void outboxStore.update(saved.id,e => ({...e,error:row.failure_reason ?? 'send_failed'})).catch(() => undefined);
     }
   }
   next = withPendingClosePresentation(next);
@@ -8245,6 +8260,13 @@ async function dispatchOutboxAnswer(id: string, access?: ThreadAccess): Promise<
     const e = outboxStore.get(id);
     if (!e || e.error) return;
     const scope = outboxStore.scopeHash();
+    // Older than 30 minutes neither the dismissal nor the text goes out by itself: the row asks.
+    if (e.kind === 'legacy_answer' && Date.now() - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS) {
+      const row = state.optimisticSends?.[e.send.id];
+      if (!row) hydrateOutboxText({ ...e.send, scopeHash: e.scopeHash, error: DELIVERY_UNCONFIRMED }, e.scopeHash);
+      else if (waitsUnsettled(row)) markOptimisticFailed(row.optimistic_id, DELIVERY_UNCONFIRMED);
+      return;
+    }
     try {
       if (e.kind === 'prompt_answer' || e.kind === 'thread_prompt_answer')
         await dispatchPrompt(e.frame, id, e.kind === 'thread_prompt_answer' ? e.thread : undefined, access);
@@ -8261,11 +8283,17 @@ async function dispatchOutboxAnswer(id: string, access?: ThreadAccess): Promise<
             v.kind === 'legacy_answer' ? { ...v, legs: { dismissed: true } } : v,
           );
         }
-        await outboxStore.put(e.send, scope ?? undefined);
+        const send = await outboxStore.put<OutboxText>(e.send, scope ?? undefined);
         if (scope !== outboxStore.scopeHash()) return;
+        // After a restart the text has no row yet, and the gate writes no text without one.
+        hydrateOutboxText(send, send.scopeHash);
         await sendCommand(e.send.frame, 'send', {
           requestId: String(e.send.frame.request_id),
           optimisticId: String(e.send.frame.optimistic_id ?? e.send.frame.msg_id ?? ''),
+          onDispatched: (sentRequestId, generation) => {
+            queuedOptimisticDispatchRequests.delete(send.id);
+            setState(markOptimisticDispatchedByRequestId(state, sentRequestId, Date.now(), generation));
+          },
         });
       } else return;
       if (scope === outboxStore.scopeHash()) await outboxStore.remove(id);
@@ -8328,6 +8356,7 @@ export async function persistLegacyAnswer(args: {
     send,
     legs: { dismissed: false },
   });
+  armWaitingTextTimer();
   return { id, dispatch: () => dispatchOutboxAnswer(id) };
 }
 /**
@@ -8950,7 +8979,7 @@ export async function sendPentacleMessage(args: {
       ...(args.replyToMessageId ? { reply_to_message_id: args.replyToMessageId } : {}),
       ...(args.replyToQuestionId ? { reply_to_question_id: args.replyToQuestionId } : {}),
     };
-  return sendCommand<boolean>(
+  const sent = sendCommand<boolean>(
     payload,
     'send',
     {
@@ -8962,6 +8991,13 @@ export async function sendPentacleMessage(args: {
       },
     },
   );
+  const answerId = optimistic?.optimistic_id;
+  if (!answerId || !optimisticQuestionAnswers.has(answerId)) return sent;
+  // The row of a card answer says sent from the tap on, so no later connection takes it up. Not written, it asks.
+  return sent.catch((error) => {
+    if (queuedOptimisticDispatchRequests.delete(answerId)) markOptimisticFailed(answerId, DELIVERY_UNCONFIRMED);
+    throw error;
+  });
 }
 
 function settleVoiceUploadAck(pending: PendingRequest, frame: Record<string, unknown>) {
