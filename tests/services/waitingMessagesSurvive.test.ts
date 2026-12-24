@@ -307,11 +307,11 @@ async function sessionList(list: Frame[]) {
   await flush();
 }
 const unsentRetries: Record<string, {registration?: typeof binding; reason: string; before: () => Promise<void>; fail: () => Promise<void>; after: () => Promise<void>}> = {
-  'the session list has not arrived': {
-    reason:'Originating chat is unavailable or has been replaced.',
+  'the session list does not arrive': {
+    reason:'Pentacle stream is not connected',
     before: async () => undefined,
-    fail: async () => undefined,
-    after: () => sessionList(sessions),
+    fail: async () => { await jest.advanceTimersByTimeAsync(16_000); },
+    after: async () => { if (latest().readyState === MockWebSocket.OPEN) await lose(); await goodConnection(); },
   },
   'the thread cannot be read': {
     registration:binding,
@@ -438,6 +438,28 @@ test('after a failed attempt the younger of two waiting texts is sent, the one o
   const [older, younger] = Object.values(j.stream.getPentacleStreamState().optimisticSends ?? {}).sort((x, y) => x.created_at - y.created_at);
   expect([older.status, younger.status]).toEqual(['failed', 'dispatched']);
   expect(good.sent.filter(isText).map(frame => frame.request_id)).toEqual([younger.request_id]);
+  j.cleanup();
+});
+test('30 minutes pass between the greeting and the session list: the waiting text asks', async () => {
+  const j = await connect(sessions);
+  await lose();
+  write(j);
+  await flush();
+  minutes(29);
+  const socket = await nextAttempt();
+  authenticate(socket);
+  await flush();
+  expect(row(j)?.status).toBe('queued');
+  minutes(2);
+  await sessionList(sessions);
+  expect(texts()).toHaveLength(0);
+  expect(row(j)).toMatchObject({status:'failed', failure_reason:unconfirmed});
+  const {optimistic_id, request_id} = row(j);
+  const retried = j.stream.retryOptimisticSend(optimistic_id);
+  await flush();
+  expect(texts().map(frame => frame.request_id)).toEqual([request_id]);
+  landed(request_id);
+  await expect(retried).resolves.toBe(true);
   j.cleanup();
 });
 test('a text that waited 31 minutes behind a running turn on a live connection is sent once, as before', async () => {

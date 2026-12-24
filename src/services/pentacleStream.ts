@@ -144,6 +144,7 @@ import type {
   PentacleNotification,
   PentacleSpecStatusCapability,
   PentacleSessionDetail,
+  OptimisticSendState,
   PentacleSessionSummary,
   PentacleStreamState,
   PentacleTranscriptItem,
@@ -3616,6 +3617,12 @@ function failAmbiguousOptimisticSends(generation: number, reason: string) {
   for (const { intent } of voiceIntents.values()) voiceReceiptWaiters.get(intent.requestId)?.finish(voiceUnknown(intent));
 }
 
+// A waiting text older than 30 minutes is not sent by itself: it asks. A card answer's row is not a text.
+function asksBeforeSending(send: OptimisticSendState, now: number) {
+  return now - send.created_at > RECONNECT_REPLAY_MAX_AGE_MS && !isVoiceOwnedSend(send)
+    && !send.attachments?.length && !optimisticQuestionAnswers.has(send.optimistic_id);
+}
+
 // A queued row that was explicitly submitted while offline never reached the
 // wire, so it is safe to dispatch once the next socket becomes healthy. Rows
 // that reached the wire instead reconcile through their durable receipt.
@@ -3625,10 +3632,17 @@ function dispatchOfflineQueuedSends(generation: number) {
     const optimistic = state.optimisticSends?.[optimisticId];
     if (
       !optimistic || isVoiceOwnedSend(optimistic) || optimistic.request_id.startsWith('photo-') ||
-      optimistic.status !== 'queued' ||
-      // Held on a connection that never accepted the phone, a row can keep an older generation.
-      (optimistic.socket_generation !== generation && Date.now() - optimistic.created_at > RECONNECT_REPLAY_MAX_AGE_MS)
+      optimistic.status !== 'queued'
     ) continue;
+    const now = Date.now();
+    // The 30 minutes can pass between the greeting and the snapshot. A text being saved right now was sent by a tap.
+    if (asksBeforeSending(optimistic, now) && !outboxTextWork.has(`${voiceScopeGeneration}:${optimistic.request_id}`)) {
+      queuedOptimisticDispatchRequests.delete(optimisticId);
+      markOptimisticFailed(optimisticId, DELIVERY_UNCONFIRMED);
+      continue;
+    }
+    // Held on a connection that never accepted the phone, a row can keep an older generation.
+    if (optimistic.socket_generation !== generation && now - optimistic.created_at > RECONNECT_REPLAY_MAX_AGE_MS) continue;
     if (optimistic.origin_generation !== undefined && sendInventoryGeneration !== generation) continue;
     if (isHomeReply(optimistic) && homeReplyGate() === 'wait') continue;
     const session = state.sessions.find((item) => item.stream_id === optimistic.stream_id);
@@ -5814,11 +5828,9 @@ function connect() {
     awaitingPongSince = null;
     clearDisconnectBannerTimer();
     const connectedAt = Date.now();
-    // A waiting text older than 30 minutes is not sent by itself: it asks. A card answer's row is not a text.
     if (pendingReconnectSurvivorGeneration !== null) for (const send of Object.values(state.optimisticSends ?? {})) {
       if (send.socket_generation !== pendingReconnectSurvivorGeneration || send.status !== 'queued'
-        || connectedAt - send.created_at <= RECONNECT_REPLAY_MAX_AGE_MS
-        || isVoiceOwnedSend(send) || send.attachments?.length || optimisticQuestionAnswers.has(send.optimistic_id)) continue;
+        || !asksBeforeSending(send, connectedAt)) continue;
       queuedOptimisticDispatchRequests.delete(send.optimistic_id);
       markOptimisticFailed(send.optimistic_id, DELIVERY_UNCONFIRMED);
     }
@@ -6324,7 +6336,7 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
   const boundSend = options.optimisticId ? state.optimisticSends?.[options.optimisticId] : undefined;
   // A text stays queued until the snapshot releases it. Voice and photos have their own workers.
   if (requestPrefix === 'send' && !serviceAccepted() && !/^(voice-send|photo)-/.test(options.requestId ?? ''))
-    return Promise.reject(new Error('Pentacle stream is not connected'));
+    return Promise.reject(new Error(NOT_CONNECTED));
   if (requestPrefix === 'send' && isHomeReply(payload)) {
     const gate = homeReplyGate();
     // Held like any send without a connection. The next session list releases it.
@@ -7958,7 +7970,7 @@ function requestInterrupt(streamId: string, sendNow: boolean): Promise<Interrupt
     // Only this sendCommand precondition proves no frame left the client.
     // Disconnects, timeouts and unknown transport errors may follow a delivered
     // Escape; retain its budget until provider rows process or generation ends.
-    if (error instanceof Error && error.message === 'Pentacle stream is not connected') rearm();
+    if (error instanceof Error && error.message === NOT_CONNECTED) rearm();
     throw error;
   });
   return request.promise;
