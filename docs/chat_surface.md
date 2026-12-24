@@ -442,10 +442,16 @@ turns the row neutral. Back and same-account
 reconnect retain the chosen lane, the order and the scroll offset. A replacement account
 starts with a new position and read authority.
 
+A live row may name its `qualified_lead` (`stream_id`, `generation`). The row shows the
+working spinner before its time while exactly that session is working in the session
+list the phone already holds. No lead, no match or the assistant's own stream shows
+nothing, the order does not change, and the saved list keeps no lead. This adds no read
+and no timer.
+
 ### Open threads on Bart
 
 One line of chips under Bart's header holds every open thread: those that need the
-operator, then the rest, newest first. It uses the same read, saved list and one minute
+operator, then those working, then the rest, newest first. It uses the same read, saved list and one minute
 limit on saved attention as the Threads tab. A tap opens the thread's own route, once
 per visit, and Back returns to Bart. Chips do not open while disconnected. The line is
 absent when no thread is open.

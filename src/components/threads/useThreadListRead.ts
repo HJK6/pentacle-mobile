@@ -5,7 +5,7 @@ import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import { useChatTimeZone } from '../../services/chatTimeZone';
 import { readThreadLedger, subscribeThreadOriginsChanged, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../services/pentacleStream';
 import { laneSwatch, sameFiling, ThreadFilingReads } from '../../services/threadLaneColors';
-import { decodeThreadList, threadBrowseRequest, threadReadAccessDenied, type ThreadOverview } from '../../services/threadLedger';
+import { decodeThreadList, threadBrowseRequest, threadQualifiedLead, threadReadAccessDenied, type ThreadOverview } from '../../services/threadLedger';
 import { threadListCache } from '../../services/threadListCache';
 import { supportsThreadMedia } from '../../services/threadSendProtocol';
 import { savedLaneDecoration, threadOverviewViews } from '../../services/threadViewModels';
@@ -13,6 +13,7 @@ import { voiceScopeHash } from '../../services/voiceTakeStore';
 
 const newId = () => `thread-${uuid.v4()}`;
 const withoutAttention = ({ waiting: _waiting, ...row }: ThreadOverview): ThreadOverview => row;
+const leadKey = (stream: string, generation: string) => JSON.stringify([stream, generation]);
 const NO_OVERVIEWS: readonly ThreadOverview[] = [];
 const ATTENTION_REFRESH_LIMIT = 60_000;
 type ListAuthority = { generation: number; denied: Map<string, number>; timer?: ReturnType<typeof setTimeout> };
@@ -185,9 +186,25 @@ export function useThreadListRead({ focused, showing }: {
   const readingLanes = !currentList && !listFailed;
   const swatches = saved?.swatches;
   const timeZone = useChatTimeZone();
-  const threads = useMemo(() => threadOverviewViews(listRows, inventory, inventoryCurrent, thread =>
+  const rows = useMemo(() => threadOverviewViews(listRows, inventory, inventoryCurrent, thread =>
     savedLaneDecoration(rowSwatch(thread, swatches?.get(thread.thread_id)), palette.muted), filtered, readingLanes),
   [listRows, swatches, rowSwatch, inventory, inventoryCurrent, palette.muted, filtered, readingLanes, timeZone]);
+  // Only a live row names a lead, and the session list the phone already holds says whether that lead is working.
+  const leads = useMemo(() => currentList?.rows.flatMap(row => {
+    const lead = threadQualifiedLead(row, ASSISTANT_STREAM_ID);
+    return lead ? [{ id: row.thread_id, key: leadKey(lead.stream_id, lead.generation) }] : [];
+  }) ?? [], [currentList]);
+  const working = usePentacleStreamSelectorWhen(focused, state => {
+    if (!leads.length) return '';
+    const busy = new Set(state.sessions.flatMap(session => session.working === true && session.session_generation
+      ? [leadKey(session.stream_id, session.session_generation)] : []));
+    return leads.filter(lead => busy.has(lead.key)).map(lead => lead.id).join('\n');
+  });
+  const threads = useMemo(() => {
+    if (!working) return rows;
+    const ids = new Set(working.split('\n'));
+    return rows.map(row => ids.has(row.id) ? { ...row, working: true } : row);
+  }, [rows, working]);
   return { transport, accountScope, authScope, viewScope, stamp, currentStamp, readBoundary, currentReadBoundary, inventory, inventoryCurrent, filingReads,
     savedRows, overviews, threads, filtered, listCurrent, listFailed, opening, refresh, reload, retireThread };
 }

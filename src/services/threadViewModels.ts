@@ -72,12 +72,12 @@ export function orderThreadRows(threads: readonly ThreadView[], order: ThreadLis
     || direction * (b.activityOrder - a.activityOrder) || a.id.localeCompare(b.id));
 }
 
-/** The open threads for one line: those that need the operator, then the rest, newest first. */
+/** The open threads for one line: those that need the operator, then those working, then the rest, newest first. */
 export function latestThreads(threads: readonly ThreadView[], overviews: readonly ThreadOverview[]): ThreadView[] {
   const open = new Set(overviews.filter(row => row.state === 'open' && row.merged_into === null
     && row.canonical_thread_id === row.thread_id).map(row => row.thread_id));
-  const rows = orderThreadRows(threads.filter(thread => open.has(thread.id)), 'newest');
-  return [...rows.filter(thread => thread.waiting === true), ...rows.filter(thread => thread.waiting !== true)];
+  const rank = (thread: ThreadView) => thread.waiting === true ? 0 : thread.working ? 1 : 2;
+  return orderThreadRows(threads.filter(thread => open.has(thread.id)), 'newest').sort((a, b) => rank(a) - rank(b));
 }
 
 /** The lanes to choose from. Lane identity is independent of title, and a thread whose lane is unknown is in none of them. */
