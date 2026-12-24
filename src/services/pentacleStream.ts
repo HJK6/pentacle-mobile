@@ -8192,7 +8192,7 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
   if (!state.connected || ws?.readyState !== WebSocket.OPEN || !serviceAccepted()) {
     const ready = await waitForRetryConnection(optimisticId, newRequestId);
     const current = state.optimisticSends?.[optimisticId];
-    if (!current || current.request_id !== newRequestId || current.status !== 'dispatched') return false;
+    if (!current || current.request_id !== newRequestId || current.status !== 'dispatched') return !!current && isDelivered(current);
     if (!ready) {
       markOptimisticFailed(optimisticId, NOT_CONNECTED);
       emitRetryTelemetry(retryTelemetry, 'transport_undispatched', 'failed');

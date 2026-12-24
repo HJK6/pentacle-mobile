@@ -29,10 +29,10 @@ export const RECONNECT_REPLAY_MAX_AGE_MS = 30 * 60 * 1000;
 // Two failures the phone decides by itself.
 export const DELIVERY_UNCONFIRMED = 'Delivery unconfirmed. Try again.';
 export const NOT_SAVED = 'Could not save the message. Free storage and retry.';
-/** What the failed row of a send says. A row restored after a restart no longer knows of an earlier write. */
+/** What the failed row of a send says. After a restart nobody knows of an earlier write, so a text that waited too long is never called failed. */
 export function failedSendLabel(send: OptimisticSendState | undefined) {
   if (send?.failure_reason === NOT_SAVED) return NOT_SAVED;
-  return send?.failure_reason === DELIVERY_UNCONFIRMED && send.dispatched_at ? 'Delivery unconfirmed' : 'Failed sending';
+  return send?.failure_reason === DELIVERY_UNCONFIRMED ? 'Delivery unconfirmed' : 'Failed sending';
 }
 
 // A submit can race the transport close after the old generation has already

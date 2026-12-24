@@ -220,7 +220,9 @@ const unconfirmed = 'Delivery unconfirmed. Try again.';
 const notSaved = 'Could not save the message. Free storage and retry.';
 test.each([
   ['written, never answered', true, unconfirmed, 'Delivery unconfirmed'],
-  ['never written', false, unconfirmed, 'Failed sending'],
+  // After a restart nobody knows any more whether it was written.
+  ['waited too long', false, unconfirmed, 'Delivery unconfirmed'],
+  ['not connected', false, 'Pentacle stream is not connected', 'Failed sending'],
   ['not saved', false, notSaved, notSaved],
   ['refused by the service', true, 'not_landed', 'Failed sending'],
 ])('a failed text says why: %s', (_name, written, reason, label) => {

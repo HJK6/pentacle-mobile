@@ -354,6 +354,21 @@ describe('the row changed while its text was being saved', () => {
     expect(rows(again.stream)).toMatchObject([{status:'acked'}]);
     again.cleanup();
   });
+  test('delivered while a Retry waits for the connection: no error, not written again', async () => {
+    const j = await connect(sessions);
+    write(j); await flush();
+    await lose();
+    await idle(31);
+    const {optimistic_id, request_id} = rows(j.stream)[0];
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed}]);
+    const retried = j.stream.retryOptimisticSend(optimistic_id); await flush();
+    expect(rows(j.stream)).toMatchObject([{status:'dispatched'}]);
+    authenticate(latest()); await flush();
+    landed(request_id); await flush();
+    await expect(retried).resolves.toBe(true);
+    expect(texts()).toHaveLength(1);
+    j.cleanup();
+  });
   test('delivered, then the disk is full: not called failed', async () => {
     const {again, optimistic_id, request_id} = await savingRetry();
     fullDisk();
