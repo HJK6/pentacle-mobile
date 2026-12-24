@@ -998,6 +998,9 @@ const pendingRequests = new Map<string, PendingRequest>();
 // caller has actually attempted its wire dispatch. This prevents reconnect
 // from forwarding local attachment placeholders while an upload is pending.
 const queuedOptimisticDispatchRequests = new Set<string>();
+// Failures the phone decides by itself. The service has refused nothing.
+const DELIVERY_UNCONFIRMED = 'Delivery unconfirmed. Try again.';
+const NOT_CONNECTED = 'Pentacle stream is not connected';
 // notification_answer_replay_asymmetry §A — pending notification-answer resolves,
 // keyed by notification_id, that must survive a transport cut and auto-replay once
 // per reconnect generation exactly like a message send. The reducer's optimisticSends
@@ -5182,7 +5185,9 @@ function handleMessageInner(raw: string) {
         const settled = settlePendingRequest(message.request_id);
         settled?.resolve(true);
       }
-    } else if (isCommittedPendingSendFrame(message) || message.delivery === 'proof_unavailable' || receiptState === 'accepted') {
+    } else if (isCommittedPendingSendFrame(message) || message.delivery === 'proof_unavailable' || receiptState === 'accepted'
+      // A repeated request_id is answered for the copy the service already has, not refused.
+      || (message.coalesced === true && message.delivery !== 'not_landed')) {
       // Committed is acceptance, not landing proof. Late pending evidence must
       // never demote a row whose matching landed/USER proof already arrived.
       if (!canApplyPendingSendFrame(message.request_id, message)) return;
@@ -5783,14 +5788,17 @@ function connect() {
     awaitingPongSince = null;
     clearDisconnectBannerTimer();
     const connectedAt = Date.now();
+    // A waiting text older than 30 minutes is not sent by itself: it asks. A card answer's row is not a text.
+    if (pendingReconnectSurvivorGeneration !== null) for (const send of Object.values(state.optimisticSends ?? {})) {
+      if (send.socket_generation !== pendingReconnectSurvivorGeneration || send.status !== 'queued'
+        || connectedAt - send.created_at <= RECONNECT_REPLAY_MAX_AGE_MS
+        || isVoiceOwnedSend(send) || send.attachments?.length || optimisticQuestionAnswers.has(send.optimistic_id)) continue;
+      queuedOptimisticDispatchRequests.delete(send.optimistic_id);
+      markOptimisticFailed(send.optimistic_id, DELIVERY_UNCONFIRMED);
+    }
     let reconnectState = state;
     if (pendingReconnectSurvivorGeneration !== null) {
       reconnectState = onReconnect(reconnectState, pendingReconnectSurvivorGeneration, connectedAt, myGen);
-      // A drop and the next attempt add two. More means a failed attempt or a refresh in between:
-      // a message older than 30 minutes then keeps its old generation and is not sent by itself.
-      if (myGen > pendingReconnectSurvivorGeneration + 2) for (const send of Object.values(state.optimisticSends ?? {})) {
-        if (connectedAt - send.created_at > RECONNECT_REPLAY_MAX_AGE_MS) reconnectState.optimisticSends![send.optimistic_id] = send;
-      }
       pendingReconnectSurvivorGeneration = null;
     }
     reconnectState = rearmOfflineQueuedSends(reconnectState, myGen, connectedAt);
@@ -6278,14 +6286,14 @@ function sendCommandOnSocket<T>(
 }
 
 function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: string, options: CommandOptions): Promise<T> {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Pentacle stream is not connected'));
+  if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error(NOT_CONNECTED));
   // Every ordinary/queued/reconnect/conflict-rekey send reaches this boundary.
   // A pre-retry check is insufficient: inventory can change during its awaits.
   const boundSend = options.optimisticId ? state.optimisticSends?.[options.optimisticId] : undefined;
   if (requestPrefix === 'send' && isHomeReply(payload)) {
     const gate = homeReplyGate();
     // Held like any send without a connection. The next session list releases it.
-    if (gate === 'wait') return Promise.reject(new Error('Pentacle stream is not connected'));
+    if (gate === 'wait') return Promise.reject(new Error(NOT_CONNECTED));
     if (gate === 'gone') {
       if (boundSend && !isVoiceOwnedSend(boundSend)) {
         queuedOptimisticDispatchRequests.delete(boundSend.optimistic_id);
@@ -7987,12 +7995,12 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
   }
   const session = state.sessions.find((item) => item.stream_id === optimistic.stream_id);
   if (!session) return false;
-  // idempotent_mobile_send §A: explicit retry mints a NEW request_id (keeping
-  // optimistic_id) so the attempt has a fresh receipt correlation while the
-  // logical send remains stable. Re-arm via the reducer, then rotate the request_id
-  // client-side; dispatchHeldSend re-reads the rotated request_id from state.
+  // The service knows a message by its request_id for good, by its optimistic_id only briefly. A text
+  // keeps the request_id unless the service refused it, so one the service already has is not sent twice.
+  // Otherwise rotate it; dispatchHeldSend re-reads it from state.
   const priorRequestId = optimistic.request_id;
-  const newRequestId = requestId('send');
+  const newRequestId = !optimistic.attachments?.length && [DELIVERY_UNCONFIRMED, NOT_CONNECTED].includes(optimistic.failure_reason!)
+    ? priorRequestId : requestId('send');
   const retryTelemetry: RetryTelemetryContext = {
     streamId: optimistic.stream_id,
     priorOptimisticId: optimisticId,
@@ -8011,7 +8019,7 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
     const current = state.optimisticSends?.[optimisticId];
     if (!current || current.request_id !== newRequestId || current.status !== 'dispatched') return false;
     if (!ready) {
-      markOptimisticFailed(optimisticId, 'Pentacle stream is not connected');
+      markOptimisticFailed(optimisticId, NOT_CONNECTED);
       emitRetryTelemetry(retryTelemetry, 'transport_undispatched', 'failed');
       return false;
     }
@@ -8022,7 +8030,7 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
     attachments,
     { retryOnOptimisticIdConflict: true, retryTelemetry },
   ).catch((error) => {
-    if (error instanceof Error && error.message === 'Pentacle stream is not connected') {
+    if (error instanceof Error && error.message === NOT_CONNECTED) {
       // Rejected before any frame left (socket not open): nothing was
       // dispatched, so there is no echo to wait for — terminal, not ambiguous.
       markOptimisticFailed(optimisticId, error.message);
@@ -8323,7 +8331,7 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
             : {}),
           ...(e.originGeneration !== undefined ? { origin_generation: e.originGeneration } : {}),
           ...(restoresFailed
-            ? { status: 'failed' as const, failure_reason: hasDocument && e.error ? documentRefusalText(e.error) ?? e.error : e.registration && e.error || 'Delivery unconfirmed. Try again.' }
+            ? { status: 'failed' as const, failure_reason: hasDocument && e.error ? documentRefusalText(e.error) ?? e.error : e.registration && e.error || DELIVERY_UNCONFIRMED }
             : {}),
         },
       },

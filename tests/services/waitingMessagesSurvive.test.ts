@@ -38,24 +38,24 @@ function write(j: Journey, reply?: {replyToMessageId: string}, streamId = chat) 
 }
 
 // Each leaves one message waiting on the phone with the link down. Nothing of it was written.
-const waiting: Record<string, {leave: (j: Journey) => Promise<void>; sent: (frame: Frame) => boolean}> = {
-  'a text written offline': {sent:isText, leave: async j => {
+const waiting: Record<string, {leave: (j: Journey) => Promise<void>; sent: (frame: Frame) => boolean; status?: string}> = {
+  'a text written offline': {status:'dispatched', sent:isText, leave: async j => {
     await lose(); write(j); await flush();
   }},
-  'a text tapped on a connection that ended before it was saved': {sent:isText, leave: async j => {
+  'a text tapped on a connection that ended before it was saved': {status:'dispatched', sent:isText, leave: async j => {
     write(j); await lose();
   }},
-  'a text queued behind a running turn on a connection that ended before it was saved': {sent:isText, leave: async j => {
+  'a text queued behind a running turn on a connection that ended before it was saved': {status:'dispatched', sent:isText, leave: async j => {
     const id = j.stream.enqueueTurn(chat, words)!;
     j.stream.dispatchQueuedSendsByOptimisticId(chat, id);
     await lose();
   }},
-  'an offline text taken up by a connection that ended before it was written': {sent:isText, leave: async j => {
+  'an offline text taken up by a connection that ended before it was written': {status:'dispatched', sent:isText, leave: async j => {
     await lose(); write(j); await flush();
     authenticate(await nextAttempt());
     await lose();
   }},
-  'a text tapped while an attempt is open but not greeted': {sent:isText, leave: async j => {
+  'a text tapped while an attempt is open but not greeted': {status:'dispatched', sent:isText, leave: async j => {
     await lose();
     const socket = await nextAttempt();
     socket.open();
@@ -63,42 +63,42 @@ const waiting: Record<string, {leave: (j: Journey) => Promise<void>; sent: (fram
     write(j);
     await lose(socket);
   }},
-  'an offline reply to an assistant line held for the session list': {sent:isText, leave: async j => {
+  'an offline reply to an assistant line held for the session list': {status:'dispatched', sent:isText, leave: async j => {
     await lose(); write(j, {replyToMessageId:'assistant-line-1'}, home.stream_id); await flush();
     authenticate(await nextAttempt());
     await flush();
     await lose();
   }},
-  'a card answer given offline': {sent:isType('prompt.answer'), leave: async j => {
+  'a card answer given offline': {status:undefined, sent:isType('prompt.answer'), leave: async j => {
     await lose(); await j.stream.answerDaemonPrompt({questionId:'question-1', text:words}); await flush();
   }},
-  'a card answer tapped on a connection that ended before it was saved': {sent:isType('prompt.answer'), leave: async j => {
+  'a card answer tapped on a connection that ended before it was saved': {status:undefined, sent:isType('prompt.answer'), leave: async j => {
     void j.stream.answerDaemonPrompt({questionId:'question-1', text:words}).catch(() => undefined); await lose();
   }},
-  'a card decision given offline': {sent:isType('notification.resolve'), leave: async j => {
+  'a card decision given offline': {status:undefined, sent:isType('notification.resolve'), leave: async j => {
     await lose();
     void j.stream.resolveNotification({notification_id:'card-1', action_kind:'yes_no', action_id:'a0', choice:true} as any).catch(() => undefined);
     await flush();
   }},
-  'an older card answer given offline': {sent:isText, leave: async j => {
+  'an older card answer given offline': {status:'dispatched', sent:isText, leave: async j => {
     await lose();
     const id = j.stream.beginOptimisticQuestionAnswer({streamId:chat, text:words});
     const saved = await j.stream.persistLegacyAnswer({streamId:chat, optimisticId:id, host:'hosta', sessionName:'chat', questionKey:'key-1', text:words});
     await saved!.dispatch().catch(() => undefined);
     await flush();
   }},
-  'a photo sent offline': {sent:isText, leave: async j => {
+  'a photo sent offline': {status:'dispatched', sent:isText, leave: async j => {
     await lose();
     const id = j.stream.sendTurn(chat, words, [{key:'local', mime:'image/jpeg'}])!;
     await j.stream.sendPhotoOutbox(id, [image]).catch(() => undefined);
     await flush();
   }},
-  'a photo tapped on a connection that ended before it was saved': {sent:isText, leave: async j => {
+  'a photo tapped on a connection that ended before it was saved': {status:'dispatched', sent:isText, leave: async j => {
     const id = j.stream.sendTurn(chat, words, [{key:'local', mime:'image/jpeg'}])!;
     void j.stream.sendPhotoOutbox(id, [image]).catch(() => undefined);
     await lose();
   }},
-  'a voice message sent offline': {sent:isType('send'), leave: async j => {
+  'a voice message sent offline': {status:'dispatched', sent:isType('send'), leave: async j => {
     const take = await retain(j, {streamId:chat, originGeneration:ordinary.session_generation});
     await lose();
     void j.voiceDelivery.send(take.recordingId).catch(() => undefined);
@@ -122,14 +122,14 @@ const failing: Record<string, () => Promise<void>> = {
 };
 
 describe.each(Object.keys(waiting))('%s', kind => {
-  const {leave, sent} = waiting[kind];
+  const {leave, sent, status} = waiting[kind];
   const count = () => MockWebSocket.instances.map(socket => socket.sent.filter(sent).length);
   async function check(between: (j: Journey) => Promise<MockWebSocket | void>) {
     const j = await connect(sessions);
     await leave(j);
     expect(count().every(n => n === 0)).toBe(true);
     const good = await goodConnection(await between(j) ?? undefined);
-    expect({sent:good.sent.filter(sent).length, status:row(j)?.status}).toMatchObject({sent:1});
+    expect({sent:good.sent.filter(sent).length, status:row(j)?.status}).toEqual({sent:1, status});
     // A later drop does not send it again.
     good.message({type:'send.result', request_id:good.sent.find(sent)!.request_id, delivery:'landed'});
     await lose();
@@ -161,31 +161,183 @@ const forgotten = ['a text tapped on a connection that ended before it was saved
   'an offline text taken up by a connection that ended before it was written',
   'an offline reply to an assistant line held for the session list'];
 const between: Record<string, (j: Journey) => Promise<MockWebSocket | void>> = {
+  'no failed attempt': async () => undefined,
   ...failing,
   'a refresh': async j => { j.stream.reconnectPentacleStream(); return latest(); },
+  'a socket that could not be made': async () => {
+    let thrown = false;
+    global.WebSocket = class extends MockWebSocket {
+      constructor(url: string) {
+        if (!thrown) { thrown = true; throw new Error('no socket'); }
+        super(url);
+      }
+    } as unknown as typeof WebSocket;
+  },
+  'the last subscriber gone and back': async j => {
+    j.cleanup();
+    expect(j.stream.__getPentacleStreamSubscriberCountForTests()).toBe(0);
+    j.stream.subscribePentacleStream(jest.fn());
+    await jest.advanceTimersByTimeAsync(0);
+    return latest();
+  },
 };
+const unconfirmed = 'Delivery unconfirmed. Try again.';
+const landed = (request_id: string) => latest().message({type:'send.result', request_id, delivery:'landed'});
+const texts = () => MockWebSocket.instances.flatMap(socket => socket.sent.filter(isText));
+const saved = () => (require('../../src/services/outboxStore') as typeof import('../../src/services/outboxStore'))
+  .outboxStore.snapshot().entries.filter(entry => entry.kind === 'text');
+async function waitedFor(kind: string, waited: number, then: string) {
+  const j = await connect(sessions);
+  await waiting[kind].leave(j);
+  minutes(waited);
+  await goodConnection(await between[then](j) ?? undefined);
+  return j;
+}
 describe.each(forgotten)('age: %s', kind => {
-  async function age(waited: number, then?: string) {
-    const j = await connect(sessions);
-    await waiting[kind].leave(j);
-    minutes(waited);
-    await goodConnection(then ? await between[then](j) ?? undefined : undefined);
-    const status = row(j)?.status;
+  test.each(Object.keys(between))('29 minutes and %s: sent once', async then => {
+    const j = await waitedFor(kind, 29, then);
+    expect(row(j)?.status).toBe('dispatched');
     await lose();
     await goodConnection();
-    const sent = MockWebSocket.instances.flatMap(socket => socket.sent.filter(isText)).length;
+    expect(texts()).toHaveLength(1);
     j.cleanup();
-    return {sent, status};
-  }
-  test.each(Object.keys(between))('29 minutes and %s: sent once', async then => {
-    expect(await age(29, then)).toEqual({sent:1, status:'dispatched'});
   });
-  test.each(Object.keys(between))('31 minutes and %s: not sent by itself', async then => {
-    expect(await age(31, then)).toEqual({sent:0, status:'queued'});
+  test.each(Object.keys(between))('31 minutes and %s: failed, and sent only by Retry', async then => {
+    const j = await waitedFor(kind, 31, then);
+    const {optimistic_id, request_id} = row(j);
+    expect(texts()).toHaveLength(0);
+    expect(row(j)).toMatchObject({status:'failed', failure_reason:unconfirmed});
+    expect(saved()).toMatchObject([{error:unconfirmed, frame:{request_id}}]);
+    const retried = j.stream.retryOptimisticSend(optimistic_id);
+    await flush();
+    expect(texts().map(frame => frame.request_id)).toEqual([request_id]);
+    landed(request_id);
+    await expect(retried).resolves.toBe(true);
+    expect(row(j)?.status).toBe('acked');
+    await lose();
+    await goodConnection();
+    expect(texts()).toHaveLength(1);
+    j.cleanup();
   });
-  test('31 minutes and no failed attempt: sent once, as before', async () => {
-    expect(await age(31)).toEqual({sent:1, status:'dispatched'});
+  test('31 minutes: a restart shows one failed row with the same words', async () => {
+    const before = await waitedFor(kind, 31, 'closed before the greeting');
+    await lose();
+    before.cleanup();
+    jest.resetModules();
+    MockWebSocket.instances = [];
+    const stream = require('../../src/services/pentacleStream') as Journey['stream'];
+    stream.setPentacleAuthToken(credential(account));
+    const unsubscribe = stream.subscribePentacleStream(jest.fn());
+    await goodConnection();
+    await lose();
+    await goodConnection();
+    expect(texts()).toHaveLength(0);
+    const rows = () => Object.values(stream.getPentacleStreamState().optimisticSends ?? {});
+    expect(rows()).toMatchObject([{status:'failed', failure_reason:unconfirmed, text:words}]);
+    const {optimistic_id, request_id} = rows()[0];
+    const retried = stream.retryOptimisticSend(optimistic_id);
+    await flush();
+    expect(texts().map(frame => frame.request_id)).toEqual([request_id]);
+    landed(request_id);
+    await expect(retried).resolves.toBe(true);
+    unsubscribe();
   });
+});
+test.each([0, 1])('a written text older than 30 minutes is not written again, its receipt is asked for (%s failed attempts)', async times => {
+  const j = await connect(sessions);
+  write(j);
+  await flush();
+  const request_id = j.socket.sent.find(isText)!.request_id;
+  await lose();
+  minutes(31);
+  for (let i = 0; i < times; i++) await failing['closed before the greeting']();
+  const good = await goodConnection();
+  expect(texts()).toHaveLength(1);
+  expect(good.frames('send.receipt.get').map(frame => frame.request_id)).toContain(request_id);
+  expect(row(j)?.status).toBe('dispatched');
+  j.cleanup();
+});
+// The service knows the request ID: it answers for the message it already has and does not paste it again.
+const repeats: Record<string, {frame: Frame; status: string}> = {
+  'landed': {status:'acked', frame:{delivery:'landed', submission_confirmed:true}},
+  'held without proof yet': {status:'indeterminate', frame:{state:'accepted', delivery:'committed_pending_proof', submission_confirmed:false}},
+  'still being sent': {status:'indeterminate', frame:{delivery:'accepted', submission_confirmed:false}},
+};
+test.each(Object.keys(repeats))('a written text retried after a restart, the service answers "%s": one request ID, no second text', async answer => {
+  const before = await connect(sessions);
+  write(before);
+  await flush();
+  const {request_id} = row(before);
+  await lose();
+  before.cleanup();
+  minutes(31);
+  const written = texts().map(frame => frame.request_id);
+  jest.resetModules();
+  MockWebSocket.instances = [];
+  const stream = require('../../src/services/pentacleStream') as Journey['stream'];
+  stream.setPentacleAuthToken(credential(account));
+  const unsubscribe = stream.subscribePentacleStream(jest.fn());
+  await goodConnection();
+  const rows = () => Object.values(stream.getPentacleStreamState().optimisticSends ?? {});
+  expect(rows()).toMatchObject([{status:'failed', failure_reason:unconfirmed}]);
+  const {optimistic_id} = rows()[0];
+  const retried = stream.retryOptimisticSend(optimistic_id);
+  await flush();
+  latest().message({type:'send.result', request_id, to_stream_id:chat, coalesced:true, do_not_resubmit:true, ...repeats[answer].frame});
+  await expect(retried).resolves.toBe(true);
+  expect(rows()).toMatchObject([{status:repeats[answer].status, request_id}]);
+  await expect(stream.retryOptimisticSend(optimistic_id)).resolves.toBe(false);
+  await lose();
+  await goodConnection();
+  expect([...written, ...texts().map(frame => frame.request_id)]).toEqual([request_id, request_id]);
+  unsubscribe();
+});
+test('a Retry that finds no connection, then another Retry: the same request ID', async () => {
+  const j = await waitedFor(forgotten[0], 31, 'no failed attempt');
+  const {optimistic_id, request_id} = row(j);
+  await lose();
+  const offline = j.stream.retryOptimisticSend(optimistic_id);
+  await jest.advanceTimersByTimeAsync(16_000);
+  await expect(offline).resolves.toBe(false);
+  expect(row(j)).toMatchObject({status:'failed', failure_reason:'Pentacle stream is not connected', request_id});
+  expect(texts()).toHaveLength(0);
+  const again = j.stream.retryOptimisticSend(optimistic_id);
+  await jest.advanceTimersByTimeAsync(0);
+  for (let waited = 0; waited < 60_000 && latest().readyState !== MockWebSocket.CONNECTING; waited += 500) await jest.advanceTimersByTimeAsync(500);
+  await goodConnection(latest());
+  expect(texts().map(frame => frame.request_id)).toEqual([request_id]);
+  landed(request_id);
+  await expect(again).resolves.toBe(true);
+  j.cleanup();
+});
+test('after a refusal by the service, Retry uses a new request ID and it goes out', async () => {
+  const j = await waitedFor(forgotten[0], 31, 'no failed attempt');
+  const {optimistic_id, request_id} = row(j);
+  const refused = j.stream.retryOptimisticSend(optimistic_id).catch(() => false);
+  await flush();
+  latest().message({type:'send.error', request_id, error_code:'pane_unavailable'});
+  await refused;
+  expect(row(j)).toMatchObject({status:'failed', failure_reason:'pane_unavailable'});
+  void j.stream.retryOptimisticSend(optimistic_id);
+  await flush();
+  const written = texts().map(frame => frame.request_id);
+  expect(written).toHaveLength(2);
+  expect(written[1]).not.toBe(request_id);
+  j.cleanup();
+});
+// The answer travels as its own frame. Its row must never become a text that Retry can send.
+test.each([29, 31])('a card answer saved offline and shown as waiting for %s minutes is delivered as an answer only', async waited => {
+  const j = await connect(sessions);
+  const id = j.stream.beginOptimisticQuestionAnswer({streamId:chat, text:words, questionId:'question-1'});
+  await lose();
+  await j.stream.answerDaemonPrompt({questionId:'question-1', text:words});
+  j.stream.queueOptimisticQuestionAnswer(id);
+  minutes(waited);
+  await goodConnection();
+  expect(row(j)?.status).toBe('queued');
+  expect(texts()).toHaveLength(0);
+  expect(MockWebSocket.instances.flatMap(socket => socket.sent.filter(isType('prompt.answer')))).toHaveLength(1);
+  j.cleanup();
 });
 test('after a failed attempt the younger of two waiting texts is sent, the one older than 30 minutes is not', async () => {
   const j = await connect(sessions);
@@ -201,7 +353,7 @@ test('after a failed attempt the younger of two waiting texts is sent, the one o
   await failing['closed before the greeting']();
   const good = await goodConnection();
   const [older, younger] = Object.values(j.stream.getPentacleStreamState().optimisticSends ?? {}).sort((x, y) => x.created_at - y.created_at);
-  expect([older.status, younger.status]).toEqual(['queued', 'dispatched']);
+  expect([older.status, younger.status]).toEqual(['failed', 'dispatched']);
   expect(good.sent.filter(isText).map(frame => frame.request_id)).toEqual([younger.request_id]);
   j.cleanup();
 });
@@ -219,6 +371,7 @@ test('a text that waited 31 minutes behind a running turn on a live connection i
   j.socket.message({type:'session.inventory', sessions});
   await flush();
   expect(j.socket.sent.filter(isText)).toHaveLength(1);
+  expect(row(j)?.status).toBe('dispatched');
   j.cleanup();
 });
 
