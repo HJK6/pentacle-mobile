@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native';
 import { getActiveTheme, setActiveTheme } from '../constants/themes';
 import { LatestThreads } from '../src/components/assistant/LatestThreads';
 
-// Bart's row of open threads, with the real shared list read. Only the transport and the service are stood in for.
+// The row of open threads on the assistant's chat, with the real shared list read. Only the transport and the service are stood in for.
 const mockWire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 const mockListeners = new Set<() => void>();
 const mockRead = jest.fn();

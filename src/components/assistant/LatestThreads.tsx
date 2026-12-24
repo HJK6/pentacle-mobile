@@ -10,7 +10,7 @@ import StatusTag from '../StatusTag';
 import { ThreadMark } from '../threads/ThreadMark';
 import { useThreadListRead } from '../threads/useThreadListRead';
 
-/** Every open thread, one tap from Bart. It shares the Threads tab's read and its saved list. */
+/** Every open thread, one tap from the assistant's chat. It shares the Threads tab's read and its saved list. */
 export const LatestThreads = React.memo(function LatestThreads() {
   const focused = useIsFocused();
   const router = useRouter();

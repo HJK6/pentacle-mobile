@@ -2957,7 +2957,7 @@ describe('ordinary desk thread reading and sending', () => {
     expect(screen.getByTestId('thread-reply-' + thread_id)).toBeTruthy();
   });
 
-  test('one tap on Bart opens a thread, Status goes back to it, and Back returns to Bart', async () => {
+  test('one tap on the row of open threads opens a thread, Status goes back to it, and Back returns to the assistant', async () => {
     const waiting = { ...wire.list.threads[0], waiting: true, status_preview: 'Persisted preview' };
     list = { ...wire.list, threads: [waiting] };
     const stack = threadStack();

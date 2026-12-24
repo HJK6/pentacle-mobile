@@ -2,7 +2,7 @@ import React from 'react';
 import { act, render, screen, within } from '@testing-library/react-native';
 import { LatestThreads } from '../src/components/assistant/LatestThreads';
 
-// The working state on the Threads list and on Bart's row together, through the real shared read.
+// The working state on the Threads list and on the assistant's row together, through the real shared read.
 // `qualified_lead` is written here in the frozen wire form; the shared fixture does not carry it yet.
 const mockWire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 const mockRead = jest.fn();
@@ -82,7 +82,7 @@ test.each([['no lead', {}], ['the assistant itself', { qualified_lead: { stream_
   expect(order('latest-thread-')).toEqual(['thr-c', 'thr-b', 'thr-a']);
 });
 
-test('on Bart working threads stand after those that need the operator; the Threads list keeps its order', async () => {
+test('on the assistant row working threads stand after those that need the operator; the Threads list keeps its order', async () => {
   await show(row('thr-a', 1, { qualified_lead: lead('a') }), row('thr-b', 2, { qualified_lead: lead('b'), waiting: true }), row('thr-c', 3));
   expect(order('latest-thread-')).toEqual(['thr-b', 'thr-a', 'thr-c']);
   expect(order('thread-list-row-')).toEqual(['thr-b', 'thr-c', 'thr-a']);
