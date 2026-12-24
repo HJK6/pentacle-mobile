@@ -5655,7 +5655,7 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send, repl
   const media = record?.media;
   const staging = useStagedAttachments(media?.stagingKey ?? streamId, !!media?.stagingKey);
   const [assets, , selection] = staging;
-  const submit = async (admitted: () => void, cancelled: () => boolean) => {
+  const submit = async (admitted: () => void, cancelled: () => boolean, saved?: () => void) => {
     const revision = streamId ? draftRevision(streamId) : undefined;
     const epoch = stagingGeneration();
     const current = () => epoch === stagingGeneration() && (!streamId || draftRevision(streamId) === revision)
@@ -5671,6 +5671,8 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send, repl
       const submitted = streamId && send && (!assets.length || replyTo) ? submitDraft(streamId, value.trim()) : undefined;
       try {
         await send?.(value.trim(), optimistic, assets.length ? thumbs : undefined, assets.length ? beginStagedUpload(assets) : undefined, () => {
+          // Only clearing the box depends on its words. An edit does not hold the next send.
+          saved?.();
           if (current()) { edit(''); admitted(); }
           if (epoch === stagingGeneration()) consumeStagedAttachments(staging);
         }, current, submitted);
@@ -5923,12 +5925,12 @@ export function ComposerBar({
       await submit(() => {
         if (inputEpochRef.current !== inputEpoch) return;
         // Retire the native input so a delayed IME commit cannot resurrect this draft.
-        if (record || registration || replyTo) release();
+        if (record || registration) release();
         setInputEpoch(++inputEpochRef.current);
         inputRef.current?.clear();
         Keyboard.dismiss();
         inputRef.current?.clear();
-      }, () => mediaEpoch.current !== epoch);
+      }, () => mediaEpoch.current !== epoch, replyTo ? release : undefined);
     } catch (error) { onError(error instanceof Error ? error.message : `Failed to send message to ${host}`); }
     finally { release(); }
   };

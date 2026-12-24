@@ -4343,6 +4343,33 @@ describe('ordinary desk thread reading and sending', () => {
       expect(mockStore.snapshot().entries).toEqual([]);
     });
 
+    test('newer words can leave once the reply is saved, and two taps send them once', async () => {
+      await mountOffered();
+      await openReply();
+      const save = holdSave();
+      await sendReply('First');
+      fireEvent.changeText(input(), 'Newer');
+      fireEvent.press(sendButton());
+      await tick(150);
+      expect(alert).toHaveBeenCalledWith('Pentacle', 'A message is already sending. Please wait.');
+      expect(ownRow()).toHaveLength(1);
+      expect(frames('send')).toEqual([]);
+      await save();
+      await tick(300);
+      expect(frames('send')).toEqual([linked('First')]);
+      expect(input().props.value).toBe('Newer');
+      expect(replyLabel()).toBeTruthy();
+      const send = sendButton();
+      fireEvent.press(send);
+      fireEvent.press(send);
+      await tick(300);
+      expect(frames('send')).toEqual([linked('First'), linked('Newer')]);
+      expect(ownRow()).toHaveLength(2);
+      expect(input().props.value).toBe('');
+      expect(replyLabel()).toBeNull();
+      nothingToTheLead();
+    });
+
     test('the next message leaves while a saved reply still waits for its receipt', async () => {
       await mountOffered();
       await openReply();
