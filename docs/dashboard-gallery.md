@@ -114,7 +114,9 @@ which ends above it (pentacle design revision `0c4baa12…`, views
 `design-inreview-phone-set` and `design-inreview-phone-feedback`): an amber dot
 and `<source> asks · <label>` (`Review · <label>` without a source), then
 **Give feedback** and the approval option's own label sharing the width. The
-web view stays as private as before; nothing crosses into the page.
+web view stays as private as before; nothing crosses into the page. A review
+with a comment store also offers Comment mode
+([Comments on a design review](#comments-on-a-design-review)).
 
 - **Approve** sends the option alone, and **Send feedback** the text with no
   selection, through the deck's one-answer send
@@ -156,6 +158,115 @@ web view stays as private as before; nothing crosses into the page.
   `/pentacle/questions?notificationId=<id>&item=<n>`.
 - When the question is answered, snoozed or dismissed elsewhere the bar leaves
   and Design stays on its address.
+
+### Comments on a design review
+
+A review whose daemon keeps a comment store adds Comment mode to the same
+screen (pentacle spec `spec_pentacle__design_review_anchored_comments_2026_12`,
+approved mock views `design-review-comments-phone` and
+`design-review-comments-web`; one settled difference: a comment pins to the
+point tapped and its group is named **Pin n**). The code is in
+`src/features/dashboards/` (`designComments.ts` for the wire, grouping and
+geometry, `useDesignComments.ts` for the state, `DesignCommentMode.tsx` for the
+screen); the dashboard route only hands it the page and the answer bar.
+
+- **The store.** The review's comments live in the daemon's binding
+  `design-review-<question_id>` and are read and written with the ordinary
+  asset commands on the phone's operator connection: `asset.comments.list`,
+  `asset.comment.add`, `asset.comment.edit` and `asset.comment.delete`, each
+  naming only `asset_id` (the daemon finds a reserved id by id alone). They are
+  ordinary requests: never written to the outbox, refused while disconnected,
+  never replayed. `tests/fixtures/design_comments_v1.json` is the service's
+  contract fixture, copied unchanged from pentacle; it drives
+  `tests/features/dashboards/designComments.test.tsx`.
+- **When it is offered.** Only while the answer bar shows, and only after a
+  list reply whose `design_review` object has `schema_version` 1, this question
+  and this revision, and `open` true. No object, a mismatch, a closed review or
+  any error leaves today's bar: Approve, and Give feedback with its text box.
+  That is what an older daemon gives. The bar's **Give feedback** text box and
+  Comment exclude each other: a box opened before the proof arrives keeps
+  Comment away until it is sent or cancelled. Every later read must prove it again: a
+  read without that proof, or one the daemon refuses, takes Comment away with
+  its comments. A read cut by a lost connection is not a refusal (see
+  Connection). A read that an older one finishes after is ignored. The thread-scoped screen behaves the same
+  while its thread connection is ready; when it is not, or the thread is
+  refused, the screen is unchanged from before.
+- **Preview | Comment.** The native header row shows the switch while Comment
+  is offered. Preview is the web view. Comment covers it, without unloading the
+  page, with the recorded picture (the card's blob) of the screen the verified
+  page shows at that moment (also after Preview stepped through the set), at its
+  own aspect, a pager above (`<title>  ‹ i / n ›`) and pins for that screen.
+  Pins are drawn and placed only once the picture has decoded; a picture that
+  fails offers **Try again**, and that screen's pins list as **Unanchored ·
+  <saved screen title>** until it draws. Each screen starts unzoomed. Pinch
+  zooms and drags pan; a pan or pinch takes the touch from the picture, so it
+  places nothing. A tap places a pin at the point, as `x` and `y` from 0 to 1
+  from the picture's top left: React Native gives the tap in the picture's own
+  coordinates, which zoom and pan do not change. Pins keep their size under
+  zoom.
+- **Pins and groups.** The daemon numbers pins (`pin-<n>`), never reuses a
+  number and keeps one place per pin. A new pin is sent as `block_id` `new`
+  with `anchor` `{v: 1, view_id, x, y}` and nothing else; another comment on a
+  pin is `block_id` `pin-<n>` alone; the whole design is `section_id` `design`,
+  `block_id` `whole`. Each add carries a `client_ref` for that one draft, kept
+  with the text it carried: a retry after a failed or lost save sends both again,
+  so the daemon replays the first result (even of a comment deleted since) and
+  makes nothing new. If the text was changed meanwhile, the earlier text is
+  settled first and the changed text stays in the field for its own save
+  (**Your earlier text was saved. Save again to add this text.**). A refusal
+  with a code stored nothing, so the next save is new; Cancel, another
+  selection or an edit start a new one too. Groups
+  are the pins in number order, then Whole design. A pin whose screen this
+  review cannot draw is shown as **Unanchored · <saved screen title>**, takes
+  edits but no new comments, and has no pin. A comment an agent resolved stays
+  listed and counted, as the daemon counts it.
+- **The lower panel** sits between the picture and the bar: **Comments** with
+  the total, **View all** / **Back** and **Whole design**. Collapsed it shows
+  the selected group at 28% of the window height (200 to 270 points), 38%
+  (270 to 345) once that group has two or more comments; expanded, every group
+  at 65% of the area. With comments and nothing selected it opens expanded.
+  **View all** shows once a group is selected, so **Back** has a collapsed panel
+  to return to. The selected group shows **Edit** and **Delete** per comment and the
+  composer: **Add a comment**, **Add another comment** or **Edit comment**;
+  Return or the arrow saves, **Cancel** lets go. A typed draft or an edit holds
+  every other action (another pin, a tap on the picture, the pager, Preview,
+  View all, Whole design, the header's Back and the edge swipe) and returns
+  focus to the field. A save in flight freezes the field and Cancel as well,
+  until its result is in a fresh list. Deleting a pin's last comment removes
+  the pin and its group. When another client deletes the pin under an open
+  reply, or the comment under an open edit, the group stays with the text,
+  **This pin was deleted on another client. Copy your text or cancel.** (or
+  **This comment …**), no save and Cancel. When Comment's store goes away under
+  a draft or an edit (a refused or unproven read), the panel stays with the
+  text, still selectable, **Comments are not available for this review now.
+  Copy your text or cancel.**, no save, Cancel and the leave guard; Cancel then
+  returns to Preview and today's bar.
+- **The bar.** While a draft or an edit is open the bar hides. With comments,
+  the approval becomes **Send feedback** with the count, and in Comment mode the
+  line reads like `3 pins · Whole design · Unanchored`. Send feedback is the
+  ordinary feedback answer with no selection and the text `<n> comments`
+  (`1 comment`), through the same durable send as above; the daemon replaces
+  the number with its own count, and the store, not the answer, is what the
+  agent reads. Every answer (Approve, Send feedback and the text box's Send)
+  waits while a comment is typed, edited or saved, and after each write until
+  a read settles it: a proven list with the result in it, or a refusal. A
+  read cut by the connection does not settle it, so after a lost reply the
+  answer waits for the reconnect's read. With a
+  store, **Give feedback** opens Comment on the Whole design group instead of
+  the text box. Once the answer is sent the review leaves the deck, and the
+  switch and Comment go with it.
+- **Connection.** If the connection drops while Comment is open the loaded
+  comments stay, a line reads **Comments need a connection.**, the composer and
+  the Edit and Delete buttons are off and a typed draft stays in the field. On
+  reconnect the screen reads the list again, checks the proof again and turns
+  the composer back on; without the proof Comment leaves and Preview returns.
+  A failed save keeps the draft with a plain sentence for the refusal
+  (`design_review_closed` reads **This review is closed.**).
+- **Live changes.** The daemon sends `design_review.update` with the asset id
+  and question id and no content when any client changes the comments; the
+  stream hands it to the asset listeners and Design re-reads the list.
+  `pentacleAssets` keeps report rows only and ignores it. Everything is held
+  under the review's key, so nothing from one review shows in another.
 
 ## Catalog dashboards in the app
 

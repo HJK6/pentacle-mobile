@@ -19,6 +19,7 @@ import { readBoardChangedAt } from './designGlance';
 import { threadQuestionEntry } from '../../components/questions/questionSelectors';
 import type { ThreadQuestionBinding } from '../../services/threadStatusContext';
 import { reviewQuestionHref } from './reviewTiles';
+import { commentCountText } from './designComments';
 
 // Design's answer bar (docs/dashboard-gallery.md § Answering a review in Design): a design review's Approve and
 // Give feedback under its screens, sent through the deck's one-answer send.
@@ -54,6 +55,29 @@ export function boardChangedSinceAsked(entry: QuestionDeckEntry, board: number |
   return typedCardOf(entry.question)?.design?.current === false;
 }
 
+// The open review the route names, as the deck holds it now: null once it is answered, closed or another review.
+export function useLiveDesignReview(reviewKey: string, target: DesignAnswerTarget, thread?: ThreadQuestionBinding) {
+  const deck = usePentacleStreamSelector(selectQuestionDeck);
+  return useMemo(() => {
+    const review = openDesignReview(deck, reviewKey);
+    if (!review || !reviewShowsTarget(review, target)) return null;
+    return thread ? threadQuestionEntry(review, thread) : review;
+  }, [deck, reviewKey, thread, target.projectId, target.designId, target.viewIds, target.viewId, target.revisionId]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+// What Comment mode tells the bar (docs/dashboard-gallery.md § Comments on a design review). With comments the
+// primary button is Send feedback with their count, sent as the ordinary feedback answer `<n> comments`.
+export type DesignBarComments = {
+  total: number;
+  // The status line while commenting with comments, such as "4 pins · Whole design"; null otherwise.
+  status: string | null;
+  // In Comment mode, Give feedback opens the whole design's comments instead of the text box; absent in Preview.
+  giveFeedback?: () => void;
+};
+
+// What Design's Comment mode hands the bar, as one set of props.
+export type DesignBarProps = { comments?: DesignBarComments; held?: boolean; hidden?: boolean; onWriting?: (writing: boolean) => void };
+
 const EMPTY_NOTE: MobileQuestionDraft = { selectedIndices: [], note: '', customText: '', text: '', customOpen: true };
 
 type Sent = { phase: 'sending' } | { phase: 'stored'; kind: 'approve' | 'feedback'; queued: boolean };
@@ -63,8 +87,16 @@ type Sent = { phase: 'sending' } | { phase: 'stored'; kind: 'approve' | 'feedbac
 type Run = { departed: boolean };
 
 // The screen mounts one bar per review key and target, so nothing (date, draft, send) carries to another review.
-export default function DesignAnswerBar({ thread, reviewKey, target, goBack, backTapped, dictation }: {
+export default function DesignAnswerBar({ thread, reviewKey, target, goBack, backTapped, dictation, comments, held = false, hidden = false, onWriting }: {
   thread?: ThreadQuestionBinding;
+  // Set while the review has a comment store; absent, the bar is today's.
+  comments?: DesignBarComments;
+  // A comment being typed, edited, saved or settled holds every answer, whether or not Comment is showing.
+  held?: boolean;
+  // A comment being typed or edited hides the bar until it is saved or cancelled.
+  hidden?: boolean;
+  // Told while the text box is open: Comment is not offered meanwhile.
+  onWriting?: (writing: boolean) => void;
   reviewKey: string;
   target: DesignAnswerTarget;
   // Leaves the screen after an answer's hold.
@@ -75,12 +107,7 @@ export default function DesignAnswerBar({ thread, reviewKey, target, goBack, bac
 }) {
   const router = useRouter();
   const assistant = useAssistantIdentity();
-  const deck = usePentacleStreamSelector(selectQuestionDeck);
-  const live = useMemo(() => {
-    const review = openDesignReview(deck, reviewKey);
-    if (!review || !reviewShowsTarget(review, target)) return null;
-    return thread ? threadQuestionEntry(review, thread) : review;
-  }, [deck, reviewKey, thread, target.projectId, target.designId, target.viewIds, target.viewId, target.revisionId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const live = useLiveDesignReview(reviewKey, target, thread);
   const liveRef = useRef(live);
   liveRef.current = live;
   // The bar's own send keeps the entry it had at the tap, though the entry leaves the deck as the send begins.
@@ -89,6 +116,9 @@ export default function DesignAnswerBar({ thread, reviewKey, target, goBack, bac
   const [sent, setSent] = useState<Sent | null>(null);
   const [error, setError] = useState('');
   const [writing, setWriting] = useState(false);
+  // The text box and Comment exclude each other: Comment is not offered while the box is open.
+  useEffect(() => { onWriting?.(writing); }, [writing]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => onWriting?.(false), []); // eslint-disable-line react-hooks/exhaustive-deps
   const [draft, setDraftState] = useState(EMPTY_NOTE);
   const draftRef = useRef(draft);
   const setDraft = (next: MobileQuestionDraft) => { draftRef.current = next; setDraftState(next); };
@@ -157,12 +187,12 @@ export default function DesignAnswerBar({ thread, reviewKey, target, goBack, bac
     goBack();
   };
   const approveTapped = () => {
-    if (busy.current) return;
+    if (busy.current || held) return;
     run.current = { departed: false };
     void send({ selectedOptionIndex: approve.index }, 'approve', run.current);
   };
   const sendFeedback = async () => {
-    if (busy.current) return;
+    if (busy.current || held) return;
     const tap = ++feedbackTap.current;
     const current: Run = run.current = { departed: false };
     const at = entry;
@@ -172,6 +202,11 @@ export default function DesignAnswerBar({ thread, reviewKey, target, goBack, bac
     if (!captured || current.departed || !alive.current || tap !== feedbackTap.current || liveRef.current?.key !== at.key) return;
     const text = draftRef.current.note.trim();
     if (text) await send({ customText: text }, 'feedback', current);
+  };
+  const sendComments = () => {
+    if (busy.current || held || !comments || comments.total === 0) return;
+    run.current = { departed: false };
+    void send({ customText: commentCountText(comments.total) }, 'feedback', run.current);
   };
 
   if (sent) {
@@ -200,8 +235,8 @@ export default function DesignAnswerBar({ thread, reviewKey, target, goBack, bac
           <Pressable testID="design-answer-cancel" accessibilityRole="button" onPress={() => { feedbackTap.current += 1; setWriting(false); setRecording(false); }} style={styles.button}>
             <Text style={styles.buttonText}>Cancel</Text>
           </Pressable>
-          <Pressable testID="design-answer-send" accessibilityRole="button" accessibilityState={{ disabled: empty }} disabled={empty}
-            onPress={() => { void sendFeedback(); }} style={[styles.button, styles.primary, empty && styles.off]}>
+          <Pressable testID="design-answer-send" accessibilityRole="button" accessibilityState={{ disabled: empty || held }} disabled={empty || held}
+            onPress={() => { void sendFeedback(); }} style={[styles.button, styles.primary, (empty || held) && styles.off]}>
             <Text style={[styles.buttonText, styles.primaryText]}>Send feedback</Text>
           </Pressable>
         </View>
@@ -209,13 +244,16 @@ export default function DesignAnswerBar({ thread, reviewKey, target, goBack, bac
     );
   }
 
+  if (hidden) return null;
   const label = card.design?.label ?? '';
   return (
     <View testID="design-answer" style={styles.bar}>
       {errorLine}
       <View style={styles.who}>
         <View style={styles.dot} />
-        {changed ? (
+        {comments?.status ? (
+          <Text testID="design-answer-line" numberOfLines={1} style={styles.whoText}>{comments.status}</Text>
+        ) : changed ? (
           <Text testID="design-answer-line" numberOfLines={1} style={styles.whoText}>This board changed after the review was asked.</Text>
         ) : (
           <Text testID="design-answer-line" numberOfLines={1} style={styles.whoText}>
@@ -224,18 +262,27 @@ export default function DesignAnswerBar({ thread, reviewKey, target, goBack, bac
         )}
       </View>
       <View testID="design-answer-buttons" style={styles.row}>
-        <Pressable testID="design-answer-feedback" accessibilityRole="button" onPress={() => setWriting(true)} style={styles.button}>
-          <Text style={styles.buttonText}>Give feedback</Text>
-        </Pressable>
-        {changed ? (
+        {comments?.status ? null : (
+          <Pressable testID="design-answer-feedback" accessibilityRole="button" accessibilityState={{ disabled: held }} disabled={held}
+            onPress={() => comments?.giveFeedback ? comments.giveFeedback() : setWriting(true)} style={[styles.button, held && styles.off]}>
+            <Text style={styles.buttonText}>Give feedback</Text>
+          </Pressable>
+        )}
+        {comments && comments.total > 0 ? (
+          <Pressable testID="design-answer-send-comments" accessibilityRole="button" accessibilityState={{ disabled: held }}
+            disabled={held} onPress={sendComments} style={[styles.button, styles.primary, styles.withCount, held && styles.off]}>
+            <Text style={[styles.buttonText, styles.primaryText]}>Send feedback</Text>
+            <Text testID="design-answer-comment-count" style={styles.sendCount}>{comments.total}</Text>
+          </Pressable>
+        ) : changed ? (
           <Pressable testID="design-answer-open-question" accessibilityRole="button" style={[styles.button, styles.primary]}
             onPress={() => thread ? goBack() : router.push(reviewQuestionHref({ notificationId: entry.action.id, itemIndex: entry.itemIndex }))}>
             <Text style={[styles.buttonText, styles.primaryText]}>Open question</Text>
           </Pressable>
         ) : (
-          <Pressable testID="design-answer-approve" accessibilityRole="button" accessibilityState={{ disabled: changed === undefined }}
-            disabled={changed === undefined} onPress={approveTapped}
-            style={[styles.button, styles.primary, changed === undefined && styles.off]}>
+          <Pressable testID="design-answer-approve" accessibilityRole="button" accessibilityState={{ disabled: changed === undefined || held }}
+            disabled={changed === undefined || held} onPress={approveTapped}
+            style={[styles.button, styles.primary, (changed === undefined || held) && styles.off]}>
             <Text style={[styles.buttonText, styles.primaryText]}>{approve.label}</Text>
           </Pressable>
         )}
@@ -257,6 +304,9 @@ const styles = themedStyles(() => ({
   primary: { backgroundColor: Tokens.palette.green, borderColor: Tokens.palette.green },
   buttonText: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 15 },
   primaryText: { color: Tokens.palette.onAccent },
+  withCount: { flexDirection: 'row', gap: 8 },
+  sendCount: { color: Tokens.palette.onAccent, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 12, borderRadius: 9, overflow: 'hidden',
+    paddingHorizontal: 6, paddingVertical: 2, backgroundColor: `${Tokens.palette.onAccent}22` },
   off: { opacity: 0.4 },
   done: { minHeight: 46, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: 9 },
   doneTitle: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.bold, fontSize: 14 },

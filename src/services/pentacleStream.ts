@@ -4506,6 +4506,13 @@ function handleMessageInner(raw: string) {
     return;
   }
 
+  // A design review's comments changed on some client (docs/dashboard-gallery.md § Comments on a design review).
+  // It carries no content; Design re-reads. pentacleAssets keeps report rows only and ignores it.
+  if (message.type === 'design_review.update') {
+    assetFrameListeners.forEach((listener) => listener(message));
+    return;
+  }
+
   if ((message.type === 'secret.put.ok' || message.type === 'secret.put.error') && typeof message.request_id === 'string') {
     if (pendingRequests.get(message.request_id)?.requestPrefix === 'secret.put') settlePendingRequest(message.request_id)?.resolve(message);
     return;

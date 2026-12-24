@@ -39,6 +39,7 @@ REPORT_MODULES = {
     "dashboards_home": "e2e.scenarios.dashboards_home",
     "dashboards_home_quiet": "e2e.scenarios.dashboards_home_quiet",
     "thread_status_navigation": "e2e.scenarios.thread_status_navigation",
+    "design_review_comments": "e2e.scenarios.design_review_comments",
 }
 
 

@@ -219,3 +219,13 @@ test('openReports refreshes inventory then routes through the locked adapter', a
   await openReports(STREAM);
   expect(mockPush).toHaveBeenCalledWith({ pathname: '/pentacle/session/[streamId]', params: { streamId: STREAM, reports: '1' } });
 });
+
+test('a design review update frame changes no report row and reads nothing', async () => {
+  mockSendCommand.mockResolvedValueOnce({ assets: [report] });
+  await listReports(STREAM);
+  const rows = getSessionReports(STREAM);
+  mockSendCommand.mockClear();
+  __handlePentacleAssetFrameForTests({ type: 'design_review.update', asset_id: 'design-review-q-1', question_id: 'q-1' });
+  expect(getSessionReports(STREAM)).toBe(rows);
+  expect(mockSendCommand).not.toHaveBeenCalled();
+});
