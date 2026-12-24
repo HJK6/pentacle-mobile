@@ -134,6 +134,10 @@ daemon's output, it does not gate on an over-narrow schema. Pinned by
 rejection of non-finite/negative numerics, used > total, non-positive totals,
 host-key mismatch, and unparseable/bare-fraction timestamps).
 
+`cpu_usage_pct` is optional: a value outside 0–100 becomes `null` without
+dropping the host, and an absent field stays absent. Mobile Settings shows "CPU"
+with the percentage when the daemon sends one and "Load 1m" otherwise.
+
 ## Injection seams
 
 The core is platform-neutral, so anything platform-sourced is injected by the
