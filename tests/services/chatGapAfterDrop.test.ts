@@ -1289,6 +1289,19 @@ describe('at the edges of the rule', () => {
     expect(count()).toBe(2);
   });
 
+  test('a burst of waiting rows tells its listeners at most once per batch and chat list window', async () => {
+    await fill(1, 40);
+    await reconnect();
+    const listener = jest.fn();
+    const leave = stream.subscribePentacleStream(listener);
+    live(...rows(51, 250));
+    await settle(1000);
+    leave();
+    expect(listener.mock.calls.length).toBeLessThanOrEqual(4);
+    const last = stream.getPentacleStreamState().sessions.find(item => item.stream_id === one);
+    expect(last?.last_text).toBe('Made-up row 250');
+  });
+
   test('a message written while the agent works leaves at once while rows wait and a reader is on older ones, and idle passes', async () => {
     front();
     sessions = [session(one, {working: true}), session(two)];

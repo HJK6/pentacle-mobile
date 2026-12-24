@@ -1090,6 +1090,9 @@ const chatReaders = new Map<string, number>();
 const readerExpanded = new Set<string>();
 // Rows on their way into the store: one that the limit takes out at once was never held.
 let arrivingRows: readonly PentacleEvent[] = [];
+// Chats whose waiting rows still have to move them in the list of chats, a batch window at a time.
+const summariesDue = new Set<string>();
+let summaryTimer: ReturnType<typeof setTimeout> | null = null;
 // The chat whose rows a cut is taking out: that alone does not end its run.
 let cutChat: string | undefined;
 // Chats whose waiting rows need a read, and those reads on their way. Nothing pushes one out.
@@ -2959,11 +2962,13 @@ function stopChatRunTimers(run: ChatRun) {
 
 // What the screen of the chat in front says while newer rows may be missing. The time until it says so runs on through
 // a new connection, and stands still while there is a reader.
-function noteChatBehind() {
-  for (const [streamId, run] of chatRuns) {
+function noteChatBehind(notify = true) {
+  for (const streamId of new Set([focusedStreamId, selectChatBehind(state)?.streamId])) {
+    const run = chatRuns.get(streamId ?? '');
+    if (!run) continue;
     const behind = streamId === focusedStreamId && run.undecided;
     if (!behind) run.slow = false;
-    if (behind && !run.slow && !chatReaders.has(streamId)) run.slowTimer ??= setTimeout(() => {
+    if (behind && !run.slow && !chatReaders.has(streamId!)) run.slowTimer ??= setTimeout(() => {
       run.slowTimer = undefined;
       run.slow = true;
       noteChatBehind();
@@ -2976,8 +2981,8 @@ function noteChatBehind() {
   const run = focusedStreamId ? chatRuns.get(focusedStreamId) : undefined;
   const held = selectChatBehind(state);
   const next = run?.undecided ? { streamId: focusedStreamId!, waiting: run.waiting.length, slow: !!run.slow } : undefined;
-  if (held?.streamId === next?.streamId && held?.waiting === next?.waiting && held?.slow === next?.slow) return;
-  setState({ ...state, chatBehind: next } as ChatBehindState);
+  if (held?.streamId === next?.streamId && held?.waiting === next?.waiting && held?.slow === next?.slow) return false;
+  return setState({ ...state, chatBehind: next } as ChatBehindState, notify);
 }
 
 /** How many of the rows that wait would show as new ones, counted as the chat counts rows: not its own messages. */
@@ -3012,6 +3017,7 @@ function forgetChatRuns() {
 function leaveChatsUndecided() {
   decidingReads.clear();
   activeDecidingReads = 0;
+  stopSummaries();
   for (const streamId of new Set([...chatRuns.keys(), ...Object.keys(state.eventBucketsByStream ?? {})])) {
     const run = chatRun(streamId);
     stopChatRunTimers(run);
@@ -3124,11 +3130,10 @@ function waitForNewestAnswer(event: PentacleEvent) {
   }
   run.waiting.push(event);
   settleWaitingEcho(event);
-  handOverSummary(event);
+  handOverSummary(streamId);
   if (run.overdue) showWaitingRows(streamId);
   else armWaitingRows(streamId);
   if (run.waiting.length === 1) askDecidingRead(streamId);
-  noteChatBehind();
   return true;
 }
 
@@ -3202,14 +3207,37 @@ function keptByStore(events: PentacleEvent[]) {
   return applyFetchedStreamEvents(initialPentacleStreamState, events).events.length > 0;
 }
 
-function handOverSummary(event: PentacleEvent) {
-  const session = state.sessions.find((item) => item.stream_id === event.stream_id);
-  if (!session || Date.parse(String(event.timestamp)) < Date.parse(String(session.last_event_at)) || !keptByStore([event])) return;
-  setState(applyPentacleSessionSummary(state, {
-    stream_id: session.stream_id, host: session.host, provider: session.provider, session_name: session.session_name,
-    last_event_at: event.timestamp, last_text: event.text, last_kind: event.kind, draft: session.draft || '',
-    pending: session.pending || false, working: session.working || false, working_label: String(session.working_label || ''), online: true,
-  }));
+// The newest waiting row moves its chat in the list, the first at once and then one a chat in every batch window. The
+// count of waiting rows goes with it, so that a burst is one step on the screen.
+function handOverSummary(streamId: string) {
+  summariesDue.add(streamId);
+  if (!summaryTimer) handOverSummaries();
+}
+
+function handOverSummaries() {
+  summaryTimer = null;
+  if (!summariesDue.size) return;
+  let next = state;
+  for (const streamId of summariesDue) {
+    const event = [...(chatRuns.get(streamId)?.waiting ?? [])].reverse().find((row) => keptByStore([row]));
+    const session = next.sessions.find((item) => item.stream_id === streamId);
+    if (!event || !session || Date.parse(String(event.timestamp)) < Date.parse(String(session.last_event_at))) continue;
+    next = applyPentacleSessionSummary(next, {
+      stream_id: session.stream_id, host: session.host, provider: session.provider, session_name: session.session_name,
+      last_event_at: event.timestamp, last_text: event.text, last_kind: event.kind, draft: session.draft || '',
+      pending: session.pending || false, working: session.working || false, working_label: String(session.working_label || ''), online: true,
+    });
+  }
+  summariesDue.clear();
+  summaryTimer = setTimeout(handOverSummaries, focusedStreamId ? FOCUSED_LIVE_EVENT_BATCH_DELAY_MS : BACKGROUND_LIVE_EVENT_BATCH_DELAY_MS);
+  const changed = setState(next, false);
+  if (noteChatBehind(false) || changed) emit();
+}
+
+function stopSummaries() {
+  if (summaryTimer) clearTimeout(summaryTimer);
+  summaryTimer = null;
+  summariesDue.clear();
 }
 
 /** The rows of a piece that no earlier piece of its answer brought, each once. */
@@ -3242,6 +3270,7 @@ function decideChat(streamId: string, oldest = -Infinity, held = Infinity) {
   stopChatRunTimers(run);
   Object.assign(run, { undecided: false, cutAbove: undefined, waiting: [], thrownOut: undefined, overdue: false, failures: 0 });
   decidingReads.delete(streamId);
+  summariesDue.delete(streamId);
   if (waiting.length) {
     const rows = storableLiveRows(onceEach(waiting));
     applyRequestStreamEvents(rowsBeyondHeld(streamId, rows), 'chat.event', false);
@@ -10884,6 +10913,7 @@ export function __resetPentacleStreamForTests() {
   forgetChatRuns();
   chatReaders.clear();
   readerExpanded.clear();
+  stopSummaries();
   dropHeldFocusedTail();
   focusedTailReadyGeneration = null;
   streamEventsInFlight.clear();

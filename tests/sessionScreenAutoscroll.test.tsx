@@ -263,6 +263,23 @@ async function mountAtBottom(events = [event(1, 'seed one'), event(2, 'seed two'
   return Object.assign(socket, { rerenderScreen: rendered.rerender });
 }
 
+/** A chat whose rows the store does not keep: it was read and shows none. */
+async function mountEmpty(rows: PentacleEvent[]) {
+  render(<SessionScreen />);
+  act(() => { jest.advanceTimersByTime(0); });
+  const socket = latestSocket();
+  await act(async () => {
+    socket.open();
+    socket.message({ type: 'snapshot', sessions: [session()], events: [] });
+  });
+  await settle();
+  for (const raw of socket.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.type === 'request_stream_events')) await act(async () => {
+    socket.message({ type: 'request_stream_events.ok', request_id: raw.request_id, stream_id: STREAM_ID, complete: true, events: rows });
+  });
+  await settle();
+  return socket;
+}
+
 let SessionScreen: React.ComponentType;
 
 beforeEach(() => {
@@ -1130,6 +1147,22 @@ describe('a chat that is behind', () => {
     await back(next);
     await join(next, newestReads(next)[0], 4);
     await wait(10_000);
+    expect(lines()).toEqual([]);
+  });
+
+  test('a chat with no row to show says so in its loading place', async () => {
+    const next = await lost(await mountEmpty([event(40, '')]));
+    await back(next);
+    await live(next, event(51, ''));
+    expect(lines()).toEqual([]);
+    await wait(3000);
+    expect(lines()).toEqual([LOADING]);
+    expect(screen.queryByText('No messages yet.')).toBeNull();
+    await act(async () => {
+      next.message({ type: 'request_stream_events.ok', request_id: newestReads(next)[0].request_id, stream_id: STREAM_ID, complete: true,
+        events: [event(40, ''), event(51, '')] });
+    });
+    await settle();
     expect(lines()).toEqual([]);
   });
 

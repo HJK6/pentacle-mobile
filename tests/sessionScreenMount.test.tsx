@@ -451,6 +451,29 @@ test('history fetch is idempotent while connected and refetches after reconnect'
   expect(requestStreamEvents).toHaveBeenCalledTimes(2);
 });
 
+test('an empty chat that is behind says so at once, never that it has no messages', () => {
+  const SessionScreen = require('../app/pentacle/session/[streamId]').default;
+  mockState = {
+    ...mockState,
+    events: [],
+    chatBehind: { streamId: mockState.sessions[0].stream_id, waiting: 0, slow: false },
+    sessions: [{ ...mockState.sessions[0], last_event_at: undefined, last_text: '', last_kind: undefined }],
+  };
+  mockHistoryLoadState = { currentGenerationComplete: true, fresh: true, requestStatus: 'ready' };
+
+  const rendered = render(<SessionScreen />);
+  act(() => {
+    jest.advanceTimersByTime(250);
+  });
+  expect(screen.getAllByText('Loading newer messages')).toHaveLength(1);
+  expect(screen.queryByText('No messages yet.')).toBeNull();
+
+  mockState = { ...mockState, chatBehind: undefined };
+  rendered.rerender(<SessionScreen />);
+  expect(screen.queryByText('Loading newer messages')).toBeNull();
+  expect(screen.getByText('No messages yet.')).toBeTruthy();
+});
+
 test('a completed fresh prefetch is mount-visible and does not issue a duplicate RPC', () => {
   const SessionScreen = require('../app/pentacle/session/[streamId]').default;
   mockState = {

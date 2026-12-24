@@ -1633,6 +1633,9 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     };
   const detailIsHydrating = chatOpenLoadState.spinner;
   const isLoadedEmpty = chatOpenLoadState.status === 'empty';
+  // An empty chat says so at once: until its answer nobody knows that it has no messages.
+  const newerLabel = !chatBehind || !(chatBehind.slow || isLoadedEmpty) ? undefined
+    : connectionSlice.connected ? 'Loading newer messages' : 'Reconnecting…';
   const emptyStateVisible = isFocused && transcriptReady && isLoadedEmpty;
   const shouldRenderTranscript = isFocused &&
     (transcriptReady || !shellSelectorAvailable || hasPendingVoice) &&
@@ -1660,7 +1663,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   // FEAT-LOAD-RECONNECTING-HINT: while genuinely loading, surface "Reconnecting…"
   // when the socket is down/connecting or the load has been running long (the
   // history fetch keeps retrying with backoff underneath — we never blank out).
-  const reconnectingHintVisible = detailIsHydrating &&
+  const reconnectingHintVisible = detailIsHydrating && !newerLabel &&
     (loadingRunningLong || connectionSlice.connecting || !connectionSlice.connected);
   const chrome = useMemo(() => hostChrome(session?.host || '', session?.session_kind ?? null), [session?.host, session?.session_kind]);
   const activeQuestionRenderKey = session?.question ? buildQuestionKey(session.question) : '';
@@ -2689,7 +2692,6 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   // A chat whose newest page holds nothing to show was read, and still has its older rows.
   const earlierButton = loadEarlierAvailable && chatOpenLoadState.list === 'deferred' && !['offline', 'error'].includes(chatOpenLoadState.status)
     ? <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={handleLoadEarlier} /> : null;
-  const newerLabel = !chatBehind?.slow ? undefined : connectionSlice.connected ? 'Loading newer messages' : 'Reconnecting…';
   const waitingCount = useMemo(() => (chatBehind?.waiting && !scroll.isAtBottom
     ? countWaitingRows?.(getPentacleStreamState(), streamId, showToolActions) ?? 0 : 0), [chatBehind, scroll.isAtBottom, showToolActions, streamId]);
   useEffect(() => {
@@ -3726,13 +3728,13 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
               style={styles.transcriptLoading}
               testID={`session-shell-${chatOpenLoadState.status}`}
             >
-              <Text {...NON_SELECTABLE_TEXT} style={styles.loadingLabel}>
+              {isLoadedEmpty && newerLabel ? null : <Text {...NON_SELECTABLE_TEXT} style={styles.loadingLabel}>
                 {chatOpenLoadState.status === 'offline'
                   ? 'Offline. Reconnect to load this chat.'
                   : chatOpenLoadState.status === 'error'
                     ? 'Could not load this chat.'
                     : 'No messages yet.'}
-              </Text>
+              </Text>}
               {chatOpenLoadState.status === 'error' ? (
                 <Pressable onPress={retryHistoryNow} accessibilityRole="button" accessibilityLabel="Retry loading chat">
                   <Text {...NON_SELECTABLE_TEXT} style={styles.loadingLabel}>Retry</Text>
@@ -5457,7 +5459,7 @@ function ChatViewport({
   // whenever its props change. Keep the element mounted through refreshes.
   const transcriptFooter = useMemo(() => (
     <>
-      {emptyStateVisible && !loadEarlier ? (
+      {emptyStateVisible && !loadEarlier && !newerLabel ? (
         <View style={styles.emptyWrap}>
           <Text {...NON_SELECTABLE_TEXT} style={styles.emptyText}>No messages yet.</Text>
         </View>
@@ -5467,7 +5469,7 @@ function ChatViewport({
           count={loadedEarlierRemaining === undefined ? undefined : Math.min(TRANSCRIPT_PAGE_ROWS, loadedEarlierRemaining)} />
       ) : null}
     </>
-  ), [emptyStateVisible, loadEarlier, loadedEarlierRemaining, loadingEarlier, chrome]);
+  ), [emptyStateVisible, loadEarlier, loadedEarlierRemaining, loadingEarlier, newerLabel, chrome]);
 
   // Below the newest message, where the rows it speaks of will come. It takes no tap.
   const newerLine = newerLabel
@@ -5617,6 +5619,7 @@ function ChatViewport({
         {placeholderShown ? (
           <View style={[styles.transcript, {marginBottom: composerHeight + keyboardHeight}]}>
             {renderPlaceholder!()}
+            {newerLine}
             {threadDeck && cards}
           </View>
         ) : (
