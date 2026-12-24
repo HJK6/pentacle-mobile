@@ -391,6 +391,32 @@ describe('several answers', () => {
     expect([earlier(), position()]).toEqual([true, 30]);
   });
 
+  test.each(['decided', 'undecided'])('an empty answer of a read from before a cut does not hide Load earlier, chat %s', async how => {
+    await fill(1, 40);
+    await drop();
+    front();
+    await accept();
+    const press = stream.requestStreamEvents(one, 25, {purpose: 'prefetch'});
+    const [large, small] = [300, 25].map(limit => newest().find(f => f.limit === limit)!);
+    answer(small, rows(305, 329));
+    await press;
+    await settle();
+    if (how === 'undecided') {
+      // A second cut waits for a reader, who leaves while the first read is still on its way.
+      const release = stream.holdPentacleChatRows(one);
+      const again = stream.requestStreamEvents(one, 25, {purpose: 'prefetch'});
+      answer(newest().at(-1)!, rows(401, 425));
+      await again;
+      release();
+      await settle();
+    }
+    const count = newest().length;
+    end(large);
+    await settle();
+    expect([held(), position(), earlier()]).toEqual([numbers(305, 329), 305, true]);
+    expect(newest().length - count).toBe(how === 'undecided' ? 1 : 0);
+  });
+
   test('a prefetch page before the live rows below it cuts; those rows are dropped when they come', async () => {
     await fill(1, 40);
     stream.prefetchStreamEvents(one);

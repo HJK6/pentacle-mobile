@@ -447,7 +447,8 @@ answer does:
   and is dropped.
 - It is empty: the same, but only while no row above the newest one held waits. A row
   that waits and that the service does not have is one of an earlier session, and rows
-  before it may be missing, so the answer then counts as failed.
+  before it may be missing, so the answer then counts as failed. When its read was sent
+  before a cut, it stores nothing and marks no start of history.
 - It lies wholly below the position: it stores nothing and counts as failed.
 
 The rows that waited are stored next, in the order they came. A live row below the

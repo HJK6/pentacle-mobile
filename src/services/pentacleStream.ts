@@ -6156,6 +6156,9 @@ function handleMessageInner(raw: string) {
       refusedAnswer(pending, accumulated, token.streamId, tailOvertaken)));
     const numbers = accumulated.map((event) => event.daemon_seq);
     const verdict = refused || !newestRead || message.complete === false || rehydrateFailed ? undefined
+      // An empty answer from before a cut knows nothing of the rows below it.
+      : !numbers.length && pending.streamEventsCuts !== chatRun(token.streamId).cuts
+        ? chatRun(token.streamId).undecided ? 'failed' : 'below'
       : judgeNewestAnswer(chatRun(token.streamId), streamEventsResumeBeforeByStream.get(token.streamId), {
         oldest: numbers.length ? Math.min(...numbers) : undefined, newest: numbers.length ? Math.max(...numbers) : undefined,
         count: new Set(numbers).size, limit: pending.streamEventsLimit,
