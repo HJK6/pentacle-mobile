@@ -1,6 +1,7 @@
 import { ThreadMark } from './ThreadMark';
 import type { Delivery } from '../chat/Delivery';
 import type { DashboardLink, ThreadMedia } from 'pentacle-chat-core';
+import type { PentacleMessageSummary } from 'pentacle-chat-core';
 import type { RecordSend, ThreadMediaDraft } from '../../services/threadSendProtocol';
 import React, { useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -25,7 +26,7 @@ import type { ThreadStatusController } from './useThreadStatus';
 import type { ThreadTurn } from '../../services/threadTurnPresentation';
 
 /** View data is supplied by the caller. It is not an authorization or wire contract. */
-export type ThreadMessageView = ThreadMedia & { id: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string; timestamp?: string; author?: string; source?: Readonly<Record<string, unknown>>; sourceKey?: string; ledgerKey?: ThreadTimelineKey; requestId?: string; localIntent?: boolean; dashboardLink?: DashboardLink };
+export type ThreadMessageView = ThreadMedia & { id: string; text: string; kind: 'input' | 'reply' | 'event'; label?: string; timestamp?: string; author?: string; source?: Readonly<Record<string, unknown>>; sourceKey?: string; ledgerKey?: ThreadTimelineKey; requestId?: string; localIntent?: boolean; dashboardLink?: DashboardLink; summary?: PentacleMessageSummary };
 export type ThreadView = {
   id: string;
   title: string;
