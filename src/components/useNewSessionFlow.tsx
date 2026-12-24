@@ -2,7 +2,7 @@ import React, { useCallback, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import SummonModal, { type SummonMachine } from './SummonModal';
 import { spawnChatThread, usePentacleStreamActions, type SpawnCatalog, type SpawnProvider } from '../services/pentacleStream';
-import { validateSpawnCatalog } from '../services/spawnCatalog';
+import { THREAD_SPAWN_PROVIDERS, validateSpawnCatalog } from '../services/spawnCatalog';
 import { createSpawnIntentKeeper, executeSpawnIntent, type SpawnIntentKeeper } from '../services/spawnIntent';
 import type { ThreadLead } from '../services/threadLedger';
 import type { AccountStatus } from '../services/accountStatus';
@@ -86,6 +86,7 @@ export function useNewSessionFlow({ machines, onOpened, threadIntent }: {
 
   const handleSpawn = async (host: string, selection: SpawnSelection) => {
     if (!spawnCatalog || spawnInFlightRef.current) return;
+    if (threadIntent && !THREAD_SPAWN_PROVIDERS.includes(selection.provider)) return;
     spawnInFlightRef.current = true;
     const intentSelection = {
       host,
@@ -161,6 +162,7 @@ export function useNewSessionFlow({ machines, onOpened, threadIntent }: {
       catalog={spawnCatalog}
       catalogLoading={spawnCatalogLoading}
       catalogError={spawnCatalogError}
+      allowedProviders={threadIntent ? THREAD_SPAWN_PROVIDERS : undefined}
       accounts={accounts}
       accountsLoading={accountsLoading}
       accountsError={accountsError}

@@ -87,7 +87,7 @@ test.each([false, true])('composite send keeps identity and reply metadata throu
   const hello = socket.sent
     .map((frame) => JSON.parse(frame))
     .find((frame) => frame.type === 'hello');
-  expect(hello?.capabilities).toEqual({ assistant_composite_v1: true, work_lanes_v1: true, work_lane_updates_v1: true, consent_enrollment_offer_v1: true, consent_open_v1: true });
+  expect(hello?.capabilities).toEqual({ assistant_composite_v1: true, assistant_input_results_v1: true, work_lanes_v1: true, work_lane_updates_v1: true, consent_enrollment_offer_v1: true, consent_open_v1: true });
 
   const optimisticId = stream.sendTurn('alpha:assistant', 'follow up');
   const firstSend = stream.sendPentacleMessage({

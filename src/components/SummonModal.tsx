@@ -2,11 +2,11 @@ import { useVoiceSurface } from '../services/voicePresentation';
 import VoiceRecordingOverlay from './voice/VoiceRecordingOverlay';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, Text, View } from 'react-native';
-import { Fonts, MACHINE_ORDER, MACHINES, Tokens, type ProviderName } from '@/constants/Colors';
+import { Fonts, MACHINE_ORDER, MACHINES, Tokens } from '@/constants/Colors';
 import { themedStyles } from '@/constants/themes';
 import ArcaneRingFrame from './ArcaneRingFrame';
 import ProviderTag from './ProviderTag';
-import { modelDisplayName } from '../services/modelDisplay';
+import { providerDisplayName, providerModelDisplayName } from '../services/modelDisplay';
 import type { SpawnCatalog, SpawnProvider } from '../services/pentacleStream';
 import { getHostMachineName, getSpawnAccountSettings } from '../config/local';
 import {
@@ -33,6 +33,8 @@ type Props = {
   catalog: SpawnCatalog | null;
   catalogLoading: boolean;
   catalogError: string | null;
+  // The providers this sheet may offer; a thread's sheet passes THREAD_SPAWN_PROVIDERS.
+  allowedProviders?: readonly SpawnProvider[];
   // Provider account inventory. `accountsError` is 'refused' when the daemon answered with an
   // error or an unusable reply, and 'unavailable' when no answer arrived (timeout, transport).
   accounts?: AccountStatus | null;
@@ -64,6 +66,7 @@ export default function SummonModal({
   catalog,
   catalogLoading,
   catalogError,
+  allowedProviders,
   accounts = null,
   accountsLoading = false,
   accountsError = null,
@@ -77,7 +80,7 @@ export default function SummonModal({
   useVoiceSurface({ page_id: 'agents', title: 'Summon' }, visible, { priority: 2, bottom: 24 });
   const [selected, setSelected] = useState<SummonMachine | null>(null);
   const [preferredProvider, setProvider] = useState<SpawnProvider>('codex');
-  const providers = catalog ? spawnPickerProviders(catalog) : [];
+  const providers = catalog ? spawnPickerProviders(catalog, allowedProviders) : [];
   const provider = providers.includes(preferredProvider) ? preferredProvider
     : providers.includes('codex') ? 'codex' : providers[0] ?? 'codex';
   const [byProvider, setByProvider] = useState<Partial<Record<SpawnProvider, { model: string; effort: string }>>>({});
@@ -119,9 +122,9 @@ export default function SummonModal({
     if (!visible || !catalog) return;
     logTelemetry(MOBILE_TELEMETRY_EVENTS.SPAWN_PICKER_VISIBILITY as Parameters<typeof logTelemetry>[0], {
       subsystem: 'new_chat', bug_ref: 'provider_visibility_followup_2026_10',
-      offered_providers: spawnPickerProviders(catalog),
+      offered_providers: spawnPickerProviders(catalog, allowedProviders),
     });
-  }, [catalog, visible]);
+  }, [allowedProviders, catalog, visible]);
 
   const grid = useMemo(
     () =>
@@ -247,11 +250,11 @@ export default function SummonModal({
                   accessibilityRole="radio"
                   accessibilityState={{ selected: provider === candidate, disabled: pending }}
                   disabled={pending}
-                  style={[styles.providerRow, provider === candidate && styles.choiceSelected]}
+                  style={[styles.providerRow, providers.length > 2 && styles.providerRowStacked, provider === candidate && styles.choiceSelected]}
                   onPress={() => setProvider(candidate)}
                 >
-                  <ProviderTag provider={candidate as Extract<ProviderName, 'claude' | 'codex'>} color={Tokens.palette.green} />
-                  <Text style={styles.providerName}>{candidate === 'claude' ? 'Claude' : 'Codex'}</Text>
+                  <ProviderTag provider={candidate} color={Tokens.palette.green} />
+                  <Text style={styles.providerName}>{providerDisplayName(candidate, candidate)}</Text>
                 </Pressable>
               ))}
               </View>
@@ -281,7 +284,7 @@ export default function SummonModal({
                         disabled={pending}
                         onPress={() => chooseModel(model)}
                         style={[styles.choiceChip, selection.model === model && styles.choiceSelected]}
-                      ><Text style={styles.choiceText}>{modelDisplayName(model)}</Text></Pressable>
+                      ><Text style={styles.choiceText}>{providerModelDisplayName(provider, model)}</Text></Pressable>
                     ))}
                   </View>
                   {supportsAccounts(provider) && (offeredForProvider.length > 0 || accountsBlocked) ? (
@@ -437,6 +440,8 @@ const styles = themedStyles(() => ({
     padding: 16,
     flex: 1,
   },
+  // Three cells cannot hold the tag and the name on one line at 375 pt.
+  providerRowStacked: { flexDirection: 'column', justifyContent: 'center', gap: 6, paddingHorizontal: 8 },
   providerName: {
     fontFamily: Fonts.rajdhani.bold,
     fontSize: 17,

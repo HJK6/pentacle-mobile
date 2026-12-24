@@ -3,14 +3,20 @@ import { View, Text, Pressable, ActivityIndicator, StyleSheet } from 'react-nati
 import type { ChatAttachment } from 'pentacle-chat-core';
 import { MediaBubble, type MediaBubbleProps } from './MediaBubble';
 import { downloadAndShareAttachment, fileDisplayName, fileType, FILE_ATTACHMENT_MAX_BYTES } from '../services/fileAttachmentShare';
+import { formatFileSize } from '../services/documentAttachments';
 import { Tokens } from '../../constants/Colors';
 import { themedStyles } from '../../constants/themes';
 
 export interface AttachmentBubbleProps extends MediaBubbleProps {
   kind?: 'file';
   attachment?: ChatAttachment;
+  /** The operator's own row before the daemon's copy arrives: name and size, no Save. */
+  pending?: boolean;
 }
 export function AttachmentBubble(props: AttachmentBubbleProps) {
+  if (props.kind === 'file' && props.attachment && (props.pending || props.attachment.key.startsWith('local:'))) {
+    return <PendingFileBubble attachment={props.attachment} testID={props.testID} borderColor={props.borderColor} />;
+  }
   if (props.kind === 'file' && props.attachment) {
     return <FileBubble key={JSON.stringify([props.attachment.key, props.attachment.mime, props.attachment.filename, props.attachment.size])}
       attachment={props.attachment} testID={props.testID} borderColor={props.borderColor} />;
@@ -54,6 +60,16 @@ function FileBubble({ attachment, testID, borderColor }: { attachment: ChatAttac
       onPress={() => { void share(); }} testID={`${testID}-file-share`} style={styles.action}>
       <Text style={styles.actionText}>{state === 'failed' ? 'Retry' : 'Save or share'}</Text>
     </Pressable>
+  </View>;
+}
+// A document on a row that is still sending or has failed. It shows what the
+// outbox keeps (name, size) and never a local path or a Save control.
+function PendingFileBubble({ attachment, testID, borderColor }: { attachment: ChatAttachment; testID: string; borderColor: string }) {
+  const name = String(attachment.filename || '').split(/[\\/]/).pop() || fileDisplayName(attachment);
+  const size = formatFileSize(attachment.size ?? attachment.bytes);
+  return <View style={[styles.file, { borderColor }]} testID={`${testID}-file-pending`} accessibilityLabel={size ? `${name}, ${size}` : name}>
+    <Text style={styles.name}>{name}</Text>
+    {size ? <Text style={styles.details}>{size}</Text> : null}
   </View>;
 }
 const styles = themedStyles(() => ({

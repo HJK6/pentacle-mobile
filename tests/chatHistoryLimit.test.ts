@@ -224,3 +224,28 @@ test('the front desk chat stays without a limit, also after leaving', async () =
   chat.stream.registerFocusedPentacleStream(CHAT_ID);
   expect(chat.seqs()).toEqual([...held, NEWEST + 1]);
 });
+
+// An empty answer on a page the cut detached, limited (as the service sends it past its limit: no rows, complete,
+// history_limited) or not: like any detached page it moves no cursor and no start mark, and Load earlier asks
+// again from the rows held. A limited answer on a page that still joins stays a pause.
+test.each([['limited', { history_limited: true }], ['unlimited', {}]] as const)('the limit cuts an open chat while an empty %s older page is on its way: no start is marked, and Load earlier asks from the rows held', async (_kind, flag) => {
+  const { chat } = await openChat();
+  const newest = fillToLimit(chat) + 10;
+  const done = chat.stream.requestStreamEvents(CHAT_ID, PAGE, { purpose: 'older-page' });
+  const request = chat.socket.frames('request_stream_events').at(-1)!;
+  const before = (request.before_daemon_seq as number | undefined) ?? newest + 1;
+  for (const event of page(newest - 9, newest)) chat.socket.message({ type: 'chat.event', event });
+  jest.advanceTimersByTime(500);
+  const oldest = chat.seqs()[0];
+  expect(oldest).toBeGreaterThan(before);
+  chat.socket.message({ type: 'request_stream_events.ok', request_id: request.request_id, stream_id: CHAT_ID,
+    events: [], complete: true, ...flag });
+  expect(await done).toEqual([]);
+  await settle();
+  expectNoHole(chat, oldest, newest);
+  expect(chat.slice().hasOlderHistoryPage).toBe(true);
+  const next = ask(chat, 'older-page', PAGE, newest);
+  expect(next.before).toBe(oldest);
+  await next.answer();
+  expectNoHole(chat, oldest - PAGE, newest);
+});

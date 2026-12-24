@@ -54,18 +54,16 @@ test.each([0, 59])('the list and opened thread share one safe header inset at %i
   check();
 });
 
-test('real overview mapping gives each thread its own mark across sorting and detail', async () => {
+test('real overview mapping gives each thread its own mark across sorting, filtering and detail', async () => {
   render(<ThreadsScreen />);
   await screen.findByLabelText('Open Existing');
   const rowMark = (title: string) => within(screen.getByLabelText(`Open ${title}`)).getByTestId('thread-mark-path').props.d;
   const before = { existing: rowMark('Existing'), prior: rowMark('Prior') };
   expect(before.existing).not.toBe(before.prior);
-  expect(screen.getByRole('button', { name: 'Recent' })).toHaveProp('accessibilityState', { selected: true });
-  fireEvent.press(screen.getByRole('button', { name: 'Lanes' }));
-  expect(screen.getByRole('button', { name: 'Lanes' })).toHaveProp('accessibilityState', { selected: true });
-  fireEvent.press(screen.getByTestId('thread-lane-group-none'));
+  fireEvent.press(screen.getByLabelText('Order: Newest first'));
   expect({ existing: rowMark('Existing'), prior: rowMark('Prior') }).toEqual(before);
-  fireEvent.press(screen.getByRole('button', { name: 'Recent' }));
+  fireEvent.press(screen.getByLabelText('Lane: All lanes'));
+  fireEvent.press(screen.getByTestId('thread-lane-choice-none'));
   expect({ existing: rowMark('Existing'), prior: rowMark('Prior') }).toEqual(before);
   fireEvent.press(screen.getByLabelText('Open Existing'));
   await waitFor(() => expect(screen.queryAllByTestId('thread-mark-path').map(mark => mark.props.d)).toEqual([before.existing]));
@@ -102,7 +100,9 @@ test.each(['page', 'invalid'])('refresh replaces the paging cursor and ignores t
     const last = entries[1];
     const next_key = [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream];
     const updated = { ...original, entries, next_key };
-    mockRead.mockResolvedValueOnce(mockData.list)
+    // Three access checks, then the whole read of the first minute.
+    mockRead.mockResolvedValueOnce(mockData.show).mockResolvedValueOnce(mockData.show).mockResolvedValueOnce(mockData.show)
+      .mockResolvedValueOnce(mockData.list)
       .mockResolvedValueOnce(mockData.show)
       .mockReturnValueOnce(new Promise(resolve => { refresh = resolve; }))
       .mockReturnValueOnce(new Promise(resolve => { stale = resolve; }))
@@ -110,14 +110,14 @@ test.each(['page', 'invalid'])('refresh replaces the paging cursor and ignores t
     render(<ThreadsScreen />);
     fireEvent.press(await screen.findByLabelText('Open Existing'));
     await screen.findByText('Load earlier messages');
-    await act(async () => { jest.advanceTimersByTime(15000); });
-    expect(mockRead).toHaveBeenCalledTimes(6);
+    for (let check = 0; check < 4; check++) await act(async () => { jest.advanceTimersByTime(15000); });
+    expect(mockRead).toHaveBeenCalledTimes(9);
     fireEvent.press(screen.getByText('Load earlier messages'));
-    expect(mockRead.mock.calls[6][0].after_key).toEqual(original.next_key);
+    expect(mockRead.mock.calls[9][0].after_key).toEqual(original.next_key);
     await act(async () => refresh(updated));
     expect(screen.queryByText('Loading earlier messages')).toBeNull();
     fireEvent.press(screen.getByText('Load earlier messages'));
-    expect(mockRead.mock.calls[7][0].after_key).toEqual(next_key);
+    expect(mockRead.mock.calls[10][0].after_key).toEqual(next_key);
     await act(async () => stale(outcome === 'page' ? { ...original, next_key: null } : null));
     expect(screen.getByRole('button', { name: 'Loading earlier messages' })).toBeDisabled();
     await act(async () => latest({ ...original, entries: [], next_key: null }));

@@ -34,7 +34,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSyncExternalStoreWithSelector } from 'use-sync-external-store/shim/with-selector';
 import { getAssistantStreamId } from '../config/local';
 import { getDefaultPentacleWsUrl } from '../config/pentacle';
-import { decodeThreadRead, logTelemetry, getHostTheme } from 'pentacle-chat-core';
+import { decodeThreadRead, logTelemetry, getHostTheme, parseServerEventTimeStrict, serverUserEchoMatchesAttachmentWrapper } from 'pentacle-chat-core';
 import { buildDaemonQuestionAnswer } from './daemonQuestionAnswer';
 import { TELEMETRY_EVENTS } from 'pentacle-chat-core';
 import { applyScheduleLifecycle, replaceScheduledFromSnapshot, type RecurringEdit, type RecurringRule } from './recurringSchedules';
@@ -48,9 +48,15 @@ import {
   type StreamEventsFinalizerResult,
   type StreamEventsPendingToken,
 } from './streamEventsCoverage';
-import { validateSpawnCatalog, type SpawnCatalog, type SpawnProvider } from './spawnCatalog';
+import { SPAWN_PROVIDERS, validateSpawnCatalog, type SpawnCatalog, type SpawnProvider } from './spawnCatalog';
 import { AccountStatusError, validateAccountStatus, type AccountStatus } from './accountStatus';
 import { selectSendNowVersion, type SendNowStreamState } from './sendNowVersion';
+import {
+  ATTACHMENT_UNREADABLE, DOCUMENT_UPLOAD_PURPOSE, documentRefusalText, DOCUMENTS_IN_THREAD, DOCUMENTS_UNAVAILABLE, isDocumentAsset, isDocumentEntry, OPERATOR_DOCUMENTS_CAPABILITY, operatorDocumentsEpoch,
+  operatorDocumentsOffered, setOperatorDocumentsOffered,
+} from './documentAttachments';
+import { DOCUMENT_UPLOAD_PIECE_BYTES, driveDocumentEntry, rowAttachments } from './documentSend';
+import { releaseStagedDocument } from './stagedDocuments';
 import {
   createOperatorAuthV2Hello,
   OPERATOR_AUTH_V2_PREFIX,
@@ -280,6 +286,8 @@ const VOICE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const VOICE_SHA256 = /^[0-9a-f]{64}$/;
 let outboundCommitSupported = false;
 export const supportsOutboundCommit = () => outboundCommitSupported;
+// Operator documents (wave 2): offered only while the current connection's snapshot shows it.
+export const supportsOperatorDocuments = operatorDocumentsOffered;
 export type OutboundStatus = { state: string; milestones: Record<string, unknown>; display_text?: string };
 export function getOutboundOperation(operationId: string): Promise<OutboundStatus> { return sendCommand({ type: 'outbound.get', operation_id: operationId }, 'outbound.get'); }
 export function cancelOutboundOperation(operationId: string): Promise<{state: string}> { return sendCommand({ type: 'outbound.cancel', operation_id: operationId }, 'outbound.cancel'); }
@@ -339,6 +347,20 @@ export function voiceTransportSnapshot(): VoiceTransportSnapshot {
     scopeGeneration: voiceScopeGeneration, socketGeneration: currentSocketGeneration, origins: voiceOrigins });
   return voiceSnapshotCache;
 }
+const HOME_REPLY_REFUSED = 'assistant_explicit_reply_unresolved';
+/** The daemon takes a reply to one assistant line as an ordinary assistant message. Undefined without a session. */
+export function homeReplyOffered(): boolean | undefined {
+  const session = state.sessions.find(row => row.stream_id === getAssistantStreamId());
+  return session && session.capabilities?.home_direct_reply_v1 === true;
+}
+/** With a question it is an answer, which needs no capability. */
+const isHomeReply = (row: { reply_to_message_id?: unknown; reply_to_question_id?: unknown }) => !!row.reply_to_message_id && !row.reply_to_question_id;
+/** Only the session list of this connection can say whether such a reply may leave. */
+export function homeReplyGate(): 'open' | 'wait' | 'gone' {
+  if (!voiceTransportSnapshot().ready) return 'wait';
+  return homeReplyOffered() ? 'open' : 'gone';
+}
+export const homeReplyRefusal = () => Object.assign(new Error('The thread no longer takes replies from this chat.'), { code: HOME_REPLY_REFUSED });
 /** Lane projections from an earlier connection are not current authorization evidence. */
 export function threadLaneInventoryCurrent() {
   return voiceTransportSnapshot().ready && threadLaneInventoryGeneration === currentSocketGeneration;
@@ -383,6 +405,7 @@ function rememberVoiceClose(message: Record<string, unknown>) {
 function resetVoiceScope() {
   resetColdOutboxPresentation();
   outboundCommitSupported = false;
+  setOperatorDocumentsOffered(false);
   void synchronizeOutbox().catch(() => undefined);
   voiceScopeGeneration += 1;
   threadAccessById.clear();
@@ -437,12 +460,13 @@ export function validateVoiceDispatchIntent(value: unknown): value is VoiceDispa
       || !voiceString(payload.session_name, 160) || typeof payload.text !== 'string' || 'msg_id' in payload || 'stream_id' in payload) return false;
     if (payload.attachments !== undefined && !Array.isArray(payload.attachments)) return false;
     if (payload.meta !== undefined && (!payload.meta || typeof payload.meta !== 'object' || Array.isArray(payload.meta))) return false;
+    if (payload.reply_to_message_id !== undefined && (typeof payload.reply_to_message_id !== 'string' || !payload.reply_to_message_id)) return false;
     return true;
   } catch { return false; }
 }
 export function prepareVoiceDispatchIntent(args: {
   recordingId: string; sequence: number; streamId: string; originGeneration: string;
-  text?: string; attachments?: ChatAttachment[]; meta?: PentacleEvent['meta']; operationId: string;
+  text?: string; attachments?: ChatAttachment[]; meta?: PentacleEvent['meta']; operationId: string; replyToMessageId?: string;
   previousIntent?: VoiceDispatchIntent; registration?: ChatRegistration;
 }): VoiceDispatchIntent {
   const proof = voiceOriginalRequest(args.recordingId, args.streamId, args.originGeneration, args.sequence);
@@ -456,7 +480,8 @@ export function prepareVoiceDispatchIntent(args: {
   const optimisticId = prior?.optimisticId || nextOptimisticId(args.streamId);
   const requestId = voiceRequestId(proof);
   const payload = prior ? { ...prior.payload, request_id: requestId } : {
-    ...sendPayloadForSession(origin, { text: args.text ?? '', attachments: args.attachments, meta: args.meta, optimisticId }),
+    ...sendPayloadForSession(origin, { text: args.text ?? '', attachments: args.attachments, meta: args.meta, optimisticId,
+      replyToMessageId: args.replyToMessageId }),
     operation_id: args.operationId, request_id: requestId,
   };
   const registration = prior ? prior.registration : args.registration;
@@ -508,12 +533,14 @@ export function hydrateVoiceDispatchIntent(intent: VoiceDispatchIntent, serverDi
     return;
   }
   const attachments = saved.payload.attachments as ChatAttachment[] | undefined;
+  const replyToMessageId = saved.payload.reply_to_message_id as string | undefined;
   let next = prior ? pruneOptimisticSend(state, intent.optimisticId) : state;
   if (prior) next = mutatePentacleEventBuckets(next, { type: 'optimistic-remove', streamId: prior.stream_id, optimisticId: intent.optimisticId });
   next = reduceSendOptimisticMessage(next, {
     streamId: intent.streamId, optimisticId: intent.optimisticId, requestId: intent.requestId,
     text, createdAt: intent.createdAt,
     windowStartedAt: null, socketGeneration: currentSocketGeneration, ...(attachments?.length ? { attachments } : {}),
+    ...(replyToMessageId ? { replyToMessageId } : {}),
   });
   const row = next.optimisticSends?.[intent.optimisticId];
   if (!row) throw voiceError('voice_hydration_failed');
@@ -850,6 +877,8 @@ type PendingRequest = {
   retryTelemetry?: RetryTelemetryContext;
   streamEvents?: PentacleEvent[];
   assistantOrigins?: OriginRead;
+  // The phone's own count of older reads was at the service's limit when this one was sent.
+  olderReadAtLimit?: boolean;
   awaitingAssistantInventory?: boolean;
   streamEventsStreamId?: string;
   streamEventsPurpose?: StreamEventsRequestPurpose;
@@ -946,6 +975,9 @@ const listeners = new Set<() => void>();
 // once the optimistic_id leaves optimisticSends (landed, cancelled, rekeyed) —
 // and never persist across app restarts.
 const uploadRetryByOptimisticId = new Map<string, () => Promise<ChatAttachment[]>>();
+// A message with a document that the outbox does not hold yet keeps its files with
+// its row: Retry admits the same files, and a discarded row releases them.
+const documentAdmissions = new Map<string, ProcessedAsset[]>();
 
 function pruneUploadRetries(next: PentacleStreamState) {
   if (!uploadRetryByOptimisticId.size) return;
@@ -1975,6 +2007,9 @@ function setState(next: PentacleStreamState, notify = true) {
         if (submitted) outboxStore.discardSubmitted(submitted);
         registeredSends.delete(row.optimistic_id);
         textSubmissions.delete(row.optimistic_id);
+        const files = documentAdmissions.get(row.optimistic_id);
+        documentAdmissions.delete(row.optimistic_id);
+        for (const asset of files ?? []) void releaseStagedDocument(asset);
       }
       if ((!current || current.status === 'acked' || current.status === 'echoed') && row.status !== 'returned_to_prompt') {
         const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || e.kind === 'photo') && e.frame.request_id === row.request_id);
@@ -1984,7 +2019,8 @@ function setState(next: PentacleStreamState, notify = true) {
   }
   if (next.optimisticSends !== state.optimisticSends) for (const row of Object.values(next.optimisticSends ?? {})) {
     if (row.status === 'failed' && state.optimisticSends?.[row.optimistic_id]?.status !== 'failed') {
-      const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || (e.kind === 'photo' && e.registration)) && e.frame.request_id === row.request_id);
+      // A refused reply stays failed after a restart. Any other failed photo goes out by itself.
+      const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || (e.kind === 'photo' && (e.registration || row.failure_reason === HOME_REPLY_REFUSED))) && e.frame.request_id === row.request_id);
       if (saved) void outboxStore.update(saved.id,e => ({...e,error:row.failure_reason ?? 'send_failed'})).catch(() => undefined);
     }
   }
@@ -2268,7 +2304,9 @@ function socketGenerationMatches(generation: number) {
 function invalidateCurrentSocketGeneration(socketClosed = false) {
   resetConsentConnection();
   resetHostedDashboardPolicy();
+  setOperatorDocumentsOffered(false);
   currentSocketGeneration += 1;
+  dropHeldFocusedTail();
   if (socketClosed && (assistantInventory || heldOriginIdentity)) holdAssistantOriginsForSocketClose();
   else if (assistantInventory || heldOriginIdentity) {
     const next = retireAssistantOrigins(state);
@@ -2438,16 +2476,14 @@ function findMatchingOptimisticId(event: PentacleEvent, baseState = state) {
       }
     }
   }
-  for (const [optimisticId, optimistic] of Object.entries(baseState.optimisticSends ?? {})) {
-    if (
-      !isVoiceOwnedSend(optimistic) &&
-      isReconcilableOptimisticStatus(optimistic.status) &&
-      optimisticMatchesServerUser(optimistic, event, OPTIMISTIC_RECONCILE_WINDOW_MS)
-    ) {
-      return optimisticId;
-    }
-  }
-  return null;
+  const matches = Object.values(baseState.optimisticSends ?? {}).filter(optimistic => (
+    !isVoiceOwnedSend(optimistic) &&
+    isReconcilableOptimisticStatus(optimistic.status) &&
+    optimisticMatchesServerUser(optimistic, event, OPTIMISTIC_RECONCILE_WINDOW_MS)
+  ));
+  // The comparison ignores blank space. The same words sent twice settle in order, but two waiting
+  // messages that differ only there cannot be told apart here, so both keep waiting.
+  return matches.every(optimistic => optimistic.text === matches[0].text) ? matches[0]?.optimistic_id ?? null : null;
 }
 
 function matchingOptimisticIdsForServerUser(
@@ -2830,7 +2866,8 @@ function noteCompletedStreamEventsRequest(
   events: PentacleEvent[],
   pending: PendingRequest | undefined,
   notify = true,
-  rehydrateFailed = false,
+  // A rehydrate failure, or an answer the service's older-read limit emptied: no evidence of the beginning.
+  noEvidence = false,
 ) {
   if (!streamId) return false;
   let changed = updateStreamEventsResumeCursor(streamId, events, notify);
@@ -2849,7 +2886,7 @@ function noteCompletedStreamEventsRequest(
   // A missing/zero requested limit is likewise no evidence: without knowing what we asked for,
   // an empty response cannot distinguish "nothing older" from "we asked for nothing".
   const requested = pending?.streamEventsLimit;
-  const canInferExhaustion = !rehydrateFailed && typeof requested === 'number' && requested > 0;
+  const canInferExhaustion = !noEvidence && typeof requested === 'number' && requested > 0;
   if (canInferExhaustion && events.length < requested) {
     changed = markOlderStreamEventsPageExhausted(streamId, notify) || changed;
   }
@@ -3330,10 +3367,68 @@ function runHeartbeat(generation: number, socket: WebSocket) {
   }
 }
 
-function refetchFocusedStreamTail() {
+// The front desk's tail on a new connection waits for that connection's inventory, so the one read carries
+// the labels of its own rows and no colour read is needed for them. Its answer also serves the chat's mount
+// fetch on that connection. A close rejects a tail still held.
+type HeldFocusedTail = { generation: number; streamId: string; promise: Promise<PentacleEvent[]>;
+  resolve: (events: PentacleEvent[]) => void; reject: (error: unknown) => void };
+let focusedTailAfterInventory: HeldFocusedTail | null = null;
+// The connection whose open path has reached its tail read: until then, a focused front desk's tail is still to come.
+let focusedTailReadyGeneration: number | null = null;
+function refetchFocusedStreamTail(afterInventory = false): Promise<PentacleEvent[]> | undefined {
   const streamId = focusedStreamId;
-  if (!streamId || !ws || ws.readyState !== WebSocket.OPEN) return;
-  void requestStreamEvents(streamId, FOCUSED_STREAM_REFETCH_LIMIT, { purpose: 'focused-refetch' }).catch(() => {});
+  if (!streamId || !ws || ws.readyState !== WebSocket.OPEN) return undefined;
+  if (!afterInventory && streamId === getAssistantStreamId() && sendInventoryGeneration !== currentSocketGeneration) {
+    if (focusedTailAfterInventory?.generation !== currentSocketGeneration || focusedTailAfterInventory.streamId !== streamId) {
+      dropHeldFocusedTail();
+      let resolve!: HeldFocusedTail['resolve'], reject!: HeldFocusedTail['reject'];
+      const promise = new Promise<PentacleEvent[]>((res, rej) => { resolve = res; reject = rej; });
+      promise.catch(() => undefined);
+      focusedTailAfterInventory = { generation: currentSocketGeneration, streamId, promise, resolve, reject };
+    }
+    return focusedTailAfterInventory.promise;
+  }
+  const generation = currentSocketGeneration;
+  const work = requestStreamEvents(streamId, FOCUSED_STREAM_REFETCH_LIMIT, { purpose: 'focused-refetch' });
+  // Settled without an accepted labelled answer for the present identity (failed, incomplete, unlabelled, or
+  // answered for one since retired): the newest window is proven by a colour read after all.
+  const unproven = () => {
+    if (generation === currentSocketGeneration && assistantInventory?.stream_id === streamId && originProvenFrom === undefined)
+      queueOriginReads(originWindows(streamId).slice(0, 1));
+  };
+  work.then(unproven, unproven);
+  return work;
+}
+
+// At the connection's inventory, or at its first snapshot even without one: the tail is never held longer.
+function refetchFocusedTailAfterInventory() {
+  const held = focusedTailAfterInventory;
+  if (!held || held.generation !== currentSocketGeneration) return;
+  focusedTailAfterInventory = null;
+  const work = held.streamId === focusedStreamId ? refetchFocusedStreamTail(true) : undefined;
+  if (work) work.then(held.resolve, held.reject);
+  else held.reject(new Error('Pentacle focused stream changed'));
+}
+
+function dropHeldFocusedTail() {
+  focusedTailAfterInventory?.reject(new Error('Pentacle stream disconnected'));
+  focusedTailAfterInventory = null;
+}
+
+// The focused chat's newest read of this connection, held for the inventory or in flight, as large as a
+// mount fetch: that mount fetch shares it and takes its newest rows.
+function sharedFocusedTail(streamId: string, purpose: StreamEventsRequestPurpose, limit?: number) {
+  if (purpose !== 'mount-fetch' || streamId !== focusedStreamId || typeof limit !== 'number' ||
+      limit > FOCUSED_STREAM_REFETCH_LIMIT) return undefined;
+  const held = focusedTailAfterInventory;
+  if (held?.generation === currentSocketGeneration && held.streamId === streamId) return held.promise;
+  const tail = streamEventsInFlight.get(streamEventsInFlightKey(streamId, 'focused-refetch'));
+  return tail?.purpose === 'focused-refetch' && (tail.limit ?? 0) >= limit ? tail.promise : undefined;
+}
+
+function newestEvents(events: PentacleEvent[], limit: number) {
+  const keep = new Set(events.map(e => e.daemon_seq).sort((x, y) => y - x).slice(0, limit));
+  return events.filter(e => keep.has(e.daemon_seq));
 }
 
 function probeForegroundSocket(generation: number, socket: WebSocket) {
@@ -3355,7 +3450,7 @@ function runForegroundResync(needsProbe: boolean) {
   }
   const generation = currentSocketGeneration;
   const socket = ws;
-  refetchFocusedStreamTail();
+  void refetchFocusedStreamTail();
   if (needsProbe && awaitingPongSince === null) {
     probeForegroundSocket(generation, socket);
   }
@@ -3464,6 +3559,7 @@ function dispatchOfflineQueuedSends(generation: number) {
       optimistic.socket_generation !== generation
     ) continue;
     if (optimistic.origin_generation !== undefined && sendInventoryGeneration !== generation) continue;
+    if (isHomeReply(optimistic) && homeReplyGate() === 'wait') continue;
     const session = state.sessions.find((item) => item.stream_id === optimistic.stream_id);
     if (!session) continue;
     void dispatchHeldSend(optimisticId, session, optimistic.attachments).catch(() => {
@@ -4505,6 +4601,7 @@ function handleMessageInner(raw: string) {
     replaceScheduledFromSnapshot(message);
     const capabilities = message.capabilities as Record<string, unknown> | undefined;
     outboundCommitSupported = capabilities?.outbound_commit_v1 === true;
+    setOperatorDocumentsOffered(capabilities?.[OPERATOR_DOCUMENTS_CAPABILITY] === true);
     consentProtocolSupported = capabilities?.consent_enrollment_offer_v1 === true && capabilities?.consent_open_v1 === true;
     consentHostId = typeof message.consent_host_id === 'string' ? message.consent_host_id : '';
     const sessions = Array.isArray(message.sessions)
@@ -4597,6 +4694,7 @@ function handleMessageInner(raw: string) {
       carryColdOutboxPreviews(state, nextState, sessions);
     }
     setState(sessions ? withAssistantInventory(nextState) : nextState);
+    refetchFocusedTailAfterInventory();
     if (firstSocketSnapshot) readOpenQuestions();
     dispatchOfflineQueuedSends(currentSocketGeneration);
     void restoreOutboxOnConnection().catch(() => undefined);
@@ -4630,7 +4728,10 @@ function handleMessageInner(raw: string) {
   }
 
   if (message.type === 'assistant.thread_origins.changed') {
-    if (assistantInventory && message.stream_id === assistantInventory.stream_id) refreshAssistantOrigins();
+    if (assistantInventory && message.stream_id === assistantInventory.stream_id) {
+      refreshAssistantOrigins();
+      for (const listener of [...assistantOriginNotices]) listener();
+    }
     return;
   }
 
@@ -4715,6 +4816,7 @@ function handleMessageInner(raw: string) {
     const next = applyPentacleSessionInventory(state, sessions);
     carryColdOutboxPreviews(state, next, sessions);
     setState(withAssistantInventory(next));
+    refetchFocusedTailAfterInventory();
     dispatchOfflineQueuedSends(currentSocketGeneration);
     void restoreOutboxOnConnection().catch(() => undefined);
     void reconcilePendingSessionCloses(sessions, currentSocketGeneration);
@@ -4769,6 +4871,8 @@ function handleMessageInner(raw: string) {
       pending.resolve({
         blob_sha: String(message.blob_sha || ''),
         size_bytes: typeof message.size_bytes === 'number' ? message.size_bytes : undefined,
+        // A managed upload (documents) answers with the daemon's own upload id.
+        ...(typeof message.upload_id === 'string' ? { upload_id: message.upload_id } : {}),
       });
     }
     return;
@@ -4779,7 +4883,8 @@ function handleMessageInner(raw: string) {
     if (pending) {
       settlePendingRequest(message.request_id);
       pending.reject(pending.voiceUploadId ? voiceError(String(message.error_code || 'invalid_request'))
-        : new Error(String(message.error || message.error_code || 'blob upload failed')));
+        : Object.assign(new Error(String(message.error || message.error_code || 'blob upload failed')),
+          typeof message.error_code === 'string' ? { code: message.error_code } : {}));
     }
     return;
   }
@@ -5319,7 +5424,9 @@ function handleMessageInner(raw: string) {
           (message.type === 'request_stream_events.ok' && message.complete === false) ||
           (pending.streamEvents?.length ?? 0) + events.length > ORIGIN_PAGE_LIMIT ||
           events.some(e => e.stream_id !== message.stream_id || !(e.daemon_seq < pending.streamEventsBefore!))) {
-        settlePendingRequest(message.request_id)?.reject(new Error('Thread origins unavailable'));
+        const limited = message.type === 'request_stream_events.ok' && olderAnswerLimited(message,
+          (pending.streamEvents?.length ?? 0) + events.length, true);
+        settlePendingRequest(message.request_id)?.reject(new Error(limited ? ORIGIN_LIMITED : 'Thread origins unavailable'));
         if (message.type === 'request_stream_events.error') invalidateAssistantThreadOrigins();
       } else if (message.type === 'request_stream_events.chunk') {
         pending.streamEvents = [...(pending.streamEvents ?? []), ...events];
@@ -5420,9 +5527,12 @@ function handleMessageInner(raw: string) {
     const detachedOlderPage = token.window === 'older-page' && typeof token.before === 'number' &&
       (streamEventsResumeBeforeByStream.get(token.streamId) ?? token.before) > token.before;
     let cursorChanged = false;
+    // A detached page moves no cursor and no start mark, limited or not; a limited answer stays a pause.
     if (result.cursorEvidence && !detachedOlderPage) {
+      const limited = typeof pending.streamEventsBefore === 'number'
+        && olderAnswerLimited(message, acceptedEvents.length, false, pending.olderReadAtLimit);
       cursorChanged = result.authoritativeAccepted
-        ? noteCompletedStreamEventsRequest(token.streamId, acceptedEvents, pending, false, false)
+        ? noteCompletedStreamEventsRequest(token.streamId, acceptedEvents, pending, false, limited)
         : updateStreamEventsResumeCursor(token.streamId, acceptedEvents, false);
     }
     const latestPurpose = pending.streamEventsPurpose === 'mount-fetch' ||
@@ -5448,15 +5558,21 @@ function handleMessageInner(raw: string) {
         },
         latestWindow,
       );
+      const overtaken = result.authoritativeAccepted && pending.assistantOrigins && pending.assistantOrigins.epoch !== originEpoch
+        ? acceptedEvents.filter(e => e.stream_id === assistantInventory?.stream_id).map(e => e.daemon_seq) : [];
+      if (overtaken.length) refreshAssistantOrigins({ first:Math.min(...overtaken), before:Math.max(...overtaken) + 1 });
     } else {
       stateChanged = setState(applyStreamEventsFinalState(state, token, result), false);
     }
     if (cursorChanged || stateChanged) emit();
   flushPendingHarnessLiveApplyTiming();
+    // An answered newest window as large as the catch-up is that catch-up: it is not read again.
+    const coversCatchUp = latestPurpose && !pending.streamEventsHadResumeCursor &&
+      (pending.streamEventsLimit ?? 0) >= FOCUSED_STREAM_REFETCH_LIMIT;
     if (
       result.authoritativeAccepted &&
       pending.streamEventsPurpose !== 'freshness-guard' &&
-      pending.streamEventsPurpose !== 'older-page' &&
+      pending.streamEventsPurpose !== 'older-page' && !coversCatchUp &&
       ((pending.streamEvents?.length || 0) > 0 || pending.streamEventsHadResumeCursor)
     ) {
       scheduleStreamEventsTailCatchUp(token.streamId, pending.streamEventsEntrySource);
@@ -5464,7 +5580,17 @@ function handleMessageInner(raw: string) {
     settlePendingRequest(message.request_id);
     pending.resolve(detachedOlderPage ? [] : accumulated.map(withoutThreadOrigin));
     if (result.authoritativeAccepted && pending.awaitingAssistantInventory &&
-        token.streamId === assistantInventory?.stream_id) refreshAssistantOrigins();
+        token.streamId === assistantInventory?.stream_id && acceptedEvents.length) {
+      const seqs = acceptedEvents.map(e => e.daemon_seq);
+      if (originProofPending === assistantInventory) originWaitingFrom = Math.min(originWaitingFrom ?? Infinity, ...seqs);
+      else refreshAssistantOrigins({ first:Math.min(...seqs), before:Math.max(...seqs) + 1 });
+    }
+    // A labelled newest window proves its own rows: a tail failing after it needs no colour read. This holds
+    // with nothing cached too, as on a cold start.
+    const newestAnswer = result.authoritativeAccepted && latestPurpose && !pending.streamEventsHadResumeCursor;
+    if (newestAnswer && pending.assistantOrigins?.epoch === originEpoch &&
+        token.streamId === assistantInventory?.stream_id && acceptedEvents.length)
+      originProvenFrom = Math.min(originProvenFrom ?? Infinity, ...acceptedEvents.map(e => e.daemon_seq));
     return;
   }
 
@@ -5610,6 +5736,7 @@ function connect() {
       ...authentication,
       capabilities: {
         assistant_composite_v1: true,
+        assistant_input_results_v1: true,
         work_lanes_v1: true,
         work_lane_updates_v1: true,
         consent_enrollment_offer_v1: true,
@@ -5658,7 +5785,8 @@ function connect() {
     dispatchOfflineQueuedNotificationResolves(myGen);
     void restoreOutboxOnConnection().catch(() => undefined);
     reconcilePendingSendReceipts();
-    refetchFocusedStreamTail();
+    focusedTailReadyGeneration = currentSocketGeneration;
+    void refetchFocusedStreamTail();
     refreshHeartbeatTimer();
   };
 
@@ -5836,6 +5964,7 @@ function connect() {
 
   ws.onclose = (event) => {
     if (!socketGenerationMatches(myGen) || socket !== ws) return;
+    setOperatorDocumentsOffered(false);
     if (operatorWelcomeTimer) {
       clearTimeout(operatorWelcomeTimer);
       operatorWelcomeTimer = null;
@@ -5927,8 +6056,28 @@ export function onRegisteredAdmission(id: string, stored: () => void, submitted?
   bound.draftRevision = submitted ?? outboxStore.draftRevision(registeredDraftKey(bound.binding));
   bound.stored = () => { delete bound.stored; stored(); };
 }
+// A reply to an assistant line leaves its box only when the outbox has it.
+const unsavedReplies = new Map<string, () => void>();
+export function onReplySaved(id: string, saved: () => void) { unsavedReplies.set(id, saved); }
+function replySaved(id: string) {
+  const saved = unsavedReplies.get(id);
+  unsavedReplies.delete(id);
+  saved?.();
+}
+/** Takes the row of a reply that was never saved off the screen. False when the outbox has it. */
+export function dropUnsavedReply(id: string): boolean {
+  if (!unsavedReplies.delete(id)) return false;
+  // The box still has the words. Without this the store would drop them with the row.
+  textSubmissions.delete(id);
+  uploadRetryByOptimisticId.delete(id);
+  queuedOptimisticDispatchRequests.delete(id);
+  const row = state.optimisticSends?.[id];
+  discardOptimisticQuestionAnswer(id);
+  if (row) restoreSummaryAfterDiscard(row.stream_id, row.text);
+  return true;
+}
 const textSubmissions = new Map<string, string>();
-/** An ordinary text row carries the composer revision captured at the tap. */
+/** An ordinary text row, a photo reply or a message with a document carries the composer revision captured at the tap. */
 export function onTextAdmission(id: string, submitted: string) {
   if (state.optimisticSends?.[id]) textSubmissions.set(id, submitted);
 }
@@ -5940,10 +6089,13 @@ function registrationFailure(code: 'chat_agent_unknown' | 'chat_agent_changed' =
   return Object.assign(new Error(chatRegistrationError(code)), { code });
 }
 
-export async function verifyChatRegistration({ threadId, streamId, generation }: ChatRegistration, access = threadAccess(threadId)) {
+// onShow receives the record read for the check, before it is judged; a failed read passes nothing.
+export async function verifyChatRegistration({ threadId, streamId, generation }: ChatRegistration, access = threadAccess(threadId),
+  onShow?: (show: ThreadShow) => void) {
   if (!access.current()) throw registrationFailure();
   const show = decodeThreadShow(await readThreadLedger(threadShowRequest(threadId), requestId('thread')).catch(() => null), threadId);
   if (!access.current() || !show) throw registrationFailure();
+  onShow?.(show);
   const session = state.sessions.find(s => s.stream_id === streamId);
   if (show.state !== 'open' || show.merged_into !== null || show.canonical_thread_id !== threadId
     || !show.lead_qualifies || ![show.chat, show.lead].every(value => {
@@ -5982,6 +6134,7 @@ function sendCommand<T>(
   const registration = bound ? bound.binding : undefined;
   const access = registration && threadAccess(registration.threadId);
   const scope = currentOutboxScope();
+  if (!scope && row && unsavedReplies.has(row.optimistic_id)) return Promise.reject(voiceError('auth_needed'));
   if (!scope) return sendCommandOnSocket<T>(payload, requestPrefix, { ...options, registration, threadAccess: access });
   const scopeGeneration = voiceScopeGeneration;
   const request_id = options.requestId ?? requestId(requestPrefix);
@@ -6011,6 +6164,7 @@ function sendCommand<T>(
     )
       throw voiceError('auth_needed');
     if (bound) bound.stored?.();
+    else if (options.optimisticId) replySaved(options.optimisticId);
     return sendCommandOnSocket<T>(payload, requestPrefix, { ...options, requestId: request_id, registration, threadAccess: access });
   })().finally(() => {
     outboxTextWork.delete(key);
@@ -6062,6 +6216,18 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
   // Every ordinary/queued/reconnect/conflict-rekey send reaches this boundary.
   // A pre-retry check is insufficient: inventory can change during its awaits.
   const boundSend = options.optimisticId ? state.optimisticSends?.[options.optimisticId] : undefined;
+  if (requestPrefix === 'send' && isHomeReply(payload)) {
+    const gate = homeReplyGate();
+    // Held like any send without a connection. The next session list releases it.
+    if (gate === 'wait') return Promise.reject(new Error('Pentacle stream is not connected'));
+    if (gate === 'gone') {
+      if (boundSend && !isVoiceOwnedSend(boundSend)) {
+        queuedOptimisticDispatchRequests.delete(boundSend.optimistic_id);
+        markOptimisticFailed(boundSend.optimistic_id, HOME_REPLY_REFUSED);
+      }
+      return Promise.reject(homeReplyRefusal());
+    }
+  }
   if (requestPrefix === 'send' && boundSend?.origin_generation !== undefined) {
     const origin = state.sessions.find(session => session.stream_id === boundSend.stream_id);
     if (sendInventoryGeneration !== currentSocketGeneration || !origin || (origin.session_generation ?? null) !== boundSend.origin_generation) {
@@ -6095,6 +6261,7 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
     pendingRequests.set(request_id, pending);
     armPendingRequestTimeout(request_id, pending);
     options.onDispatched?.(request_id, myGen);
+    pending.olderReadAtLimit = noteOlderRead(payload, requestPrefix);
     socket.send(JSON.stringify({ ...payload, request_id }));
     if (
       requestPrefix === 'spawn.v2' &&
@@ -6111,6 +6278,12 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
 type ThreadAccess = {threadId: string; sameScope: () => boolean; current: () => boolean};
 const threadAccessById = new Map<string, ThreadAccess>();
 const chatDenials = new Set<(threadId: string) => void>();
+const assistantOriginNotices = new Set<() => void>();
+/** The front desk's thread origins changed notice: the thread labels read their list again. */
+export function subscribeAssistantOriginsChanged(listener: () => void) {
+  assistantOriginNotices.add(listener);
+  return () => { assistantOriginNotices.delete(listener); };
+}
 export function subscribeChatDenial(listener: (threadId: string) => void) {
   chatDenials.add(listener);
   return () => { chatDenials.delete(listener); };
@@ -6262,8 +6435,10 @@ export async function bindThreadOpening(enabled: boolean, mediaEnabled = false,
   };
 }
 
-/** Recreate after reconnect: a previous show or outbox binding is never fresh on a new socket. */
-export async function createThreadSendBinding(currentShow: () => { show: ThreadShow; socketGeneration: number; scopeGeneration: number } | null, originalThreadId: string, draftKey = originalThreadId) {
+/** Recreate after reconnect: a previous show or outbox binding is never fresh on a new socket.
+ * rereadShow reads the thread again and makes it what currentShow returns, for one resubmit after a revision race. */
+export async function createThreadSendBinding(currentShow: () => { show: ThreadShow; socketGeneration: number; scopeGeneration: number } | null, originalThreadId: string, draftKey = originalThreadId,
+  rereadShow?: (threadId: string) => Promise<ThreadShow | null>) {
   const access = threadAccess(originalThreadId);
   const { origin, scope, isCurrent } = await threadScope();
   const coordinator = new ThreadSendCoordinator({
@@ -6281,6 +6456,7 @@ export async function createThreadSendBinding(currentShow: () => { show: ThreadS
       return access.current() && id === originalThreadId && target?.show.thread_id === id && target.show.pending_protocol === 'composite_v2'
         && target.socketGeneration === origin.socketGeneration && target.scopeGeneration === origin.scopeGeneration && isCurrent(scope);
     },
+    ...(rereadShow && { rereadShow: async (id: string) => access.current() && id === originalThreadId && isCurrent(scope) ? rereadShow(id) : null }),
     newReadRequestId: () => `thread-status-${uuid.v4()}`,
     decodeAdmission: (raw, intent, expected) => {
       const response = decodeThreadAppend(raw, intent.threadId, intent.requestId, expected);
@@ -6346,12 +6522,73 @@ type OriginRead = { epoch: number; order: number; covered?: Set<number> };
 type OriginIdentity = { streamId: string; generation?: string; protectedHome?: boolean };
 const ORIGIN_REFRESH = 'assistant-origins';
 const ORIGIN_PAGE_LIMIT = 500;
+// The service answers a phone's older reads (before_daemon_seq) for one stream and connection with no rows past
+// six in a minute, three of them for origin reads. The phone keeps its own count, with a margin for the
+// service's clock: origin work waits for room, and the count reads an empty answer to the user's own paging,
+// which is always sent, as a pause rather than the start of history.
+const OLDER_READS_PER_MINUTE = 6;
+const ORIGIN_OLDER_READS_PER_MINUTE = 3;
+const OLDER_READ_WINDOW_MS = 65_000;
+const ORIGIN_LIMITED_TRIES = 3;
+const ORIGIN_LIMITED = 'Thread origins limited';
+let olderReads = { generation: -1, byStream: new Map<string, { at: number; origin: boolean }[]>() };
+function recentOlderReads(streamId: string) {
+  if (olderReads.generation !== currentSocketGeneration) olderReads = { generation: currentSocketGeneration, byStream: new Map() };
+  const now = Date.now();
+  const recent = (olderReads.byStream.get(streamId) ?? []).filter(read => read.at > now - OLDER_READ_WINDOW_MS);
+  olderReads.byStream.set(streamId, recent);
+  return recent;
+}
+/** Milliseconds until the phone's own count of older reads for this stream on this connection has room for one
+ * more under the service's limit; 0 when it has room now. A walk's own further pages wait for it; the first page
+ * of something the user started, and every pull of the user's, never does. */
+export function olderReadRoomIn(streamId: string): number {
+  const recent = recentOlderReads(streamId);
+  if (recent.length < OLDER_READS_PER_MINUTE) return 0;
+  return Math.max(0, recent[recent.length - OLDER_READS_PER_MINUTE].at + OLDER_READ_WINDOW_MS - Date.now());
+}
+// Counts an older read as it is sent, and says whether the count, this read included, is then at the limit.
+function noteOlderRead(payload: Record<string, unknown>, requestPrefix: string) {
+  if (payload.type !== 'request_stream_events' || typeof payload.before_daemon_seq !== 'number') return undefined;
+  const recent = recentOlderReads(String(payload.stream_id));
+  recent.push({ at: Date.now(), origin: requestPrefix === ORIGIN_REFRESH });
+  return recent.length >= OLDER_READS_PER_MINUTE;
+}
+// The one test for an answer the limit emptied: the service's own field first, and for a service without it,
+// no rows from a read sent while the phone's count was at the limit, however late it answers (an origin read: no
+// rows and incomplete for a window that holds rows).
+function olderAnswerLimited(message: Record<string, unknown>, rows: number, origin: boolean, atLimit = false) {
+  if (message.history_limited === true) return true;
+  if (rows > 0) return false;
+  return origin ? message.complete === false : atLimit;
+}
 let assistantInventory: PentacleSessionSummary | undefined;
 // After a plain socket close the accepted colours stay on screen for the
 // identity they were proven for, until the next connection's first inventory.
 let heldOriginIdentity: OriginIdentity | undefined;
+// Moves whenever the front desk identity is retired, never on a plain close that holds it.
+let assistantHomeIdentityEpoch = 0;
 let originEpoch = 0, originOrder = 0;
 let originRefreshAgain = false;
+type OriginWindow = { first: number; before: number; tries?: number };
+// Windows still to prove (the newest runs first, one read at a time), the one being read, and those whose
+// read ended without a complete answer while connected: they lose their colours once, when the queue is empty.
+let originQueue: OriginWindow[] = [];
+let originInFlight: OriginWindow | undefined;
+// The inventory whose first proof has not started yet, and the lowest row answered meanwhile without labels:
+// that proof reads those rows too.
+let originProofPending: PentacleSessionSummary | undefined;
+let originWaitingFrom: number | undefined;
+// Set once the newest window is proven or queued for the current inventory: a front desk tail that fails
+// after that needs no colour read of its own. Older loaded rows keep the colours of their own history read.
+let originProvenFrom: number | undefined;
+// The rows of windows whose read ended without a complete answer while connected, less those a later accepted
+// answer proved: only these lose their colours at the drain.
+let originUnconfirmed = new Set<number>();
+// Windows the limit emptied at every try: they keep their colours and are read again at the next trigger.
+let originLimited: OriginWindow[] = [];
+let originWait: ReturnType<typeof setTimeout> | undefined;
+let originHoldUntil = 0;
 // Pushed duty states from before a socket close. An accepted page retires those of
 // its own messages that no newer push replaced, since a change may have been missed.
 let staleDuties: PentacleStreamState['messageDuties'];
@@ -6373,12 +6610,22 @@ function historyRows(events: PentacleEvent[], read?: OriginRead) {
 function fenceAssistantOrigins() {
   originEpoch++;
   originRefreshAgain = false;
+  originQueue = [];
+  originInFlight = undefined;
+  originUnconfirmed = new Set();
+  originLimited = [];
+  originHoldUntil = 0;
+  if (originWait) clearTimeout(originWait);
+  originWait = undefined;
+  originProvenFrom = undefined;
+  originWaitingFrom = undefined;
   for (const [id, pending] of pendingRequests)
     if (pending.requestPrefix === ORIGIN_REFRESH) settlePendingRequest(id)?.resolve(undefined);
 }
 
 function retireAssistantOrigins(next: PentacleStreamState) {
   fenceAssistantOrigins();
+  assistantHomeIdentityEpoch++;
   const held = heldOriginIdentity;
   heldOriginIdentity = undefined;
   if (held && held.streamId !== assistantInventory?.stream_id) next = replaceThreadOrigins(next, held.streamId, null);
@@ -6401,6 +6648,11 @@ function holdAssistantOriginsForSocketClose() {
   assistantInventory = undefined;
 }
 
+/** The same value across a plain drop of one front desk identity; another identity, account or an explicit reconnect moves it. */
+export function assistantHomeIdentity(): number {
+  return assistantHomeIdentityEpoch;
+}
+
 export function invalidateAssistantThreadOrigins() {
   if (assistantInventory || heldOriginIdentity) setState(retireAssistantOrigins(state));
 }
@@ -6420,20 +6672,53 @@ function withAssistantInventory(next: PentacleStreamState) {
   if (held && session && !prior && held.streamId === session.stream_id && held.generation === session.session_generation &&
       held.protectedHome === session.capabilities?.protected_home_v1) {
     // The same identity on the new connection keeps what was proven for it and
-    // re-proves only the newest window, once.
+    // re-proves only the newest window, at once.
     heldOriginIdentity = undefined;
     assistantInventory = session;
-    const epoch = originEpoch;
-    void Promise.resolve().then(() => { if (epoch === originEpoch) refreshAssistantOrigins(); });
+    proveNewestOriginsSoon(session);
     return next;
   }
   next = retireAssistantOrigins(next);
   assistantInventory = session;
-  if (session && peekEventsForStream(next, session.stream_id).length) {
-    const epoch = originEpoch;
-    void Promise.resolve().then(() => { if (epoch === originEpoch) refreshAssistantOrigins(); });
-  }
+  if (session && peekEventsForStream(next, session.stream_id).length) proveNewestOriginsSoon(session);
   return next;
+}
+
+// After the state that carries this inventory is published: the newest window at once, unless a labelled
+// newest-window read for it is already out. The close or retirement before the inventory already fenced older proof, so a colour
+// read sent since is for this inventory: it is neither fenced nor sent twice. Another trigger in the same
+// turn does not cancel this; another identity, a close or a retirement does.
+function proveNewestOriginsSoon(session: PentacleSessionSummary) {
+  const identity = assistantHomeIdentityEpoch;
+  originProofPending = session;
+  void Promise.resolve().then(() => {
+    if (originProofPending === session) originProofPending = undefined;
+    const waiting = originWaitingFrom;
+    originWaitingFrom = undefined;
+    if (assistantInventory !== session || identity !== assistantHomeIdentityEpoch || !voiceTransportSnapshot().ready) return;
+    const id = session.stream_id;
+    // A labelled newest read out for this identity, the open front desk's tail held for this connection or still
+    // to come from its open path, or a labelled answer already accepted, proves the newest rows. Each such promise
+    // ends when its tail settles, and a tail settled without one queues the newest window itself.
+    const tailOut = [...pendingRequests.values()].some(p => p.assistantOrigins?.epoch === originEpoch && p.streamEventsStreamId === id &&
+      !p.streamEventsHadResumeCursor && (p.streamEventsPurpose === 'mount-fetch' ||
+        p.streamEventsPurpose === 'focused-refetch' || p.streamEventsPurpose === 'freshness-guard'));
+    const tailComing = focusedStreamId === id && (focusedTailAfterInventory?.generation === currentSocketGeneration ||
+      focusedTailReadyGeneration !== currentSocketGeneration);
+    if ((tailOut || tailComing || originProvenFrom !== undefined) && waiting === undefined) return;
+    const newest = originWindows(id)[0];
+    const from = Math.min(newest?.first ?? Infinity, waiting ?? Infinity);
+    if (from === Infinity) return;
+    originProvenFrom = Math.min(originProvenFrom ?? Infinity, from);
+    queueOriginReads(originWindows(id, from));
+  });
+}
+
+// Queues windows for this inventory without a fence; the window being read is not queued again.
+function queueOriginReads(windows: OriginWindow[]) {
+  const running = originInFlight;
+  queueOriginWindows(windows.filter(w => !(running && w.first === running.first && w.before === running.before)));
+  if (![...pendingRequests.values()].some(p => p.requestPrefix === ORIGIN_REFRESH)) readNextOriginWindow();
 }
 
 function applyAssistantOrigins(next: PentacleStreamState, read: OriginRead | undefined, events: PentacleEvent[]) {
@@ -6446,6 +6731,7 @@ function applyAssistantOrigins(next: PentacleStreamState, read: OriginRead | und
     const other = pending.assistantOrigins;
     if (other && other.order < read.order) for (const e of page) (other.covered ??= new Set()).add(e.daemon_seq);
   }
+  for (const e of page) originUnconfirmed.delete(e.daemon_seq);
   return replaceThreadOrigins(withoutStaleDuties(next, assistantInventory.stream_id, page), assistantInventory.stream_id, page);
 }
 
@@ -6467,32 +6753,107 @@ const originRows = (id: string) => peekEventsForStream(state, id)
   .filter(e => !e.client_origin && Number.isSafeInteger(e.daemon_seq) && e.daemon_seq >= 0 &&
     e.daemon_seq < Number.MAX_SAFE_INTEGER && (e.kind === 'USER' || e.kind === 'ASSIST_TEXT'));
 
-// Reads the newest window only, one read at a time: a trigger during a read
-// runs exactly one more after it. Colours stay until an accepted answer replaces
-// them. These bounded reads never insert rows, change cursors or claim coverage.
-function refreshAssistantOrigins() {
+// The loaded rows in windows of at most ORIGIN_PAGE_LIMIT sequence numbers, newest first, within [lo, hi).
+function originWindows(id: string, lo = -Infinity, hi = Infinity): OriginWindow[] {
+  const seqs = [...new Set(originRows(id).map(e => e.daemon_seq).filter(seq => seq >= lo && seq < hi))].sort((x, y) => y - x);
+  const windows: OriginWindow[] = [];
+  for (let i = 0; i < seqs.length;) {
+    const before = seqs[i] + 1;
+    while (i < seqs.length && before - 1 - seqs[i] < ORIGIN_PAGE_LIMIT) i++;
+    windows.push({ first: seqs[i - 1], before });
+  }
+  return windows;
+}
+
+// One window reads every row of another. Each publication queues the newest window again with a later bound,
+// so without this the queue fills with near copies that are each read on their own.
+const coversWindow = (w: OriginWindow, q: OriginWindow) => w.first <= q.first && w.before >= q.before;
+
+function queueOriginWindows(windows: OriginWindow[]) {
+  for (const w of windows) {
+    if (originQueue.some(q => coversWindow(q, w))) continue;
+    // A window that covers limited ones is a read of its own: it does not take over their tries.
+    originQueue = originQueue.filter(q => !coversWindow(w, q));
+    originQueue.push(w);
+  }
+}
+
+// Re-proves loaded windows, newest first, one read at a time. 'newest' (a changed notice or a publication)
+// re-reads the newest window, and a range adds the windows of rows whose proof was overtaken. 'newest' fences
+// older proof and queues the running read's window again; queued windows stay. Colours stay until an accepted
+// answer replaces them. These bounded reads never insert rows, change cursors or claim coverage.
+function refreshAssistantOrigins(scope: 'newest' | OriginWindow = 'newest') {
   if (!assistantInventory || !voiceTransportSnapshot().ready) return;
-  // Older proof, the running read's included, cannot apply after this trigger;
-  // what is shown stays until the next accepted answer.
-  originEpoch++;
-  if ([...pendingRequests.values()].some(p => p.requestPrefix === ORIGIN_REFRESH)) { originRefreshAgain = true; return; }
   const id = assistantInventory.stream_id;
-  const seqs = originRows(id).map(e => e.daemon_seq);
-  if (!seqs.length) return;
-  const before = Math.max(...seqs) + 1;
-  const first = Math.min(...seqs.filter(seq => before - 1 - seq < ORIGIN_PAGE_LIMIT));
+  if (originLimited.length) { queueOriginWindows(originLimited); originLimited = []; }
+  if (typeof scope === 'object') queueOriginWindows(originWindows(id, scope.first, scope.before));
+  else {
+    originEpoch++;
+    const newest = originWindows(id).slice(0, 1);
+    if (originInFlight) queueOriginWindows([originInFlight]);
+    if (newest.length) originProvenFrom = Math.min(originProvenFrom ?? Infinity, newest[0].first);
+    queueOriginWindows(newest);
+  }
+  if ([...pendingRequests.values()].some(p => p.requestPrefix === ORIGIN_REFRESH)) { originRefreshAgain = true; return; }
+  readNextOriginWindow();
+}
+
+function readNextOriginWindow() {
+  originInFlight = undefined;
+  if (!assistantInventory || !voiceTransportSnapshot().ready) return;
+  if (!originQueue.length) { clearUnconfirmedOrigins(); return; }
+  if (originWait) return;
+  // No room in this minute: the queue waits, colours unchanged.
+  const id = assistantInventory.stream_id, now = Date.now();
+  const recent = recentOlderReads(id), mine = recent.filter(read => read.origin);
+  const free = Math.max(originHoldUntil,
+    mine.length >= ORIGIN_OLDER_READS_PER_MINUTE ? mine[mine.length - ORIGIN_OLDER_READS_PER_MINUTE].at + OLDER_READ_WINDOW_MS : 0,
+    recent.length >= OLDER_READS_PER_MINUTE ? recent[recent.length - OLDER_READS_PER_MINUTE].at + OLDER_READ_WINDOW_MS : 0);
+  if (free > now) {
+    // A trigger meanwhile queues its window and finds this wait, so the wait reads whatever is queued then;
+    // a fence clears it with the queue.
+    originWait = setTimeout(() => { originWait = undefined; readNextOriginWindow(); }, free - now);
+    return;
+  }
+  originQueue.sort((x, y) => y.before - x.before);
+  const window = originInFlight = originQueue.shift()!;
+  const epoch = originEpoch;
+  // Installed at dispatch; newer accepted answers mark the rows they proved in its covered set.
+  let read: OriginRead | undefined;
   void sendCommand<void>({
-    ...buildStreamEventsRequestPayload(id, before - first, 'focused-refetch'), before_daemon_seq:before,
+    ...buildStreamEventsRequestPayload(assistantInventory.stream_id, window.before - window.first, 'focused-refetch'),
+    before_daemon_seq:window.before,
   }, ORIGIN_REFRESH, {onDispatched: key => {
     const pending = pendingRequests.get(key)!;
-    pending.assistantOrigins = originRead();
-    pending.streamEventsBefore = before;
-    pending.streamEventsFirst = first;
-  }}).catch(() => undefined).finally(() => {
-    if (!originRefreshAgain) return;
+    pending.assistantOrigins = read = originRead();
+    pending.streamEventsBefore = window.before;
+    pending.streamEventsFirst = window.first;
+  }}).catch(error => {
+    if (epoch !== originEpoch || !assistantInventory || !voiceTransportSnapshot().ready) return;
+    // The limit emptied the answer: a pause, not a failed proof. The window waits for a later minute a fixed
+    // number of times; then it keeps its colours and is read again at the next trigger.
+    if (error instanceof Error && error.message === ORIGIN_LIMITED) {
+      if ((window.tries ?? 0) + 1 < ORIGIN_LIMITED_TRIES) {
+        originHoldUntil = Date.now() + OLDER_READ_WINDOW_MS;
+        queueOriginWindows([{ ...window, tries: (window.tries ?? 0) + 1 }]);
+      } else originLimited.push({ first: window.first, before: window.before });
+    } else for (const e of originRows(assistantInventory.stream_id))
+      if (e.daemon_seq >= window.first && e.daemon_seq < window.before && !read?.covered?.has(e.daemon_seq))
+        originUnconfirmed.add(e.daemon_seq);
+  }).finally(() => {
+    // A close or a retirement fenced this read and emptied the queue; a trigger asked for the next one.
+    if (!originRefreshAgain && epoch !== originEpoch) return;
     originRefreshAgain = false;
-    refreshAssistantOrigins();
+    readNextOriginWindow();
   });
+}
+
+function clearUnconfirmedOrigins() {
+  const rows = originUnconfirmed;
+  originUnconfirmed = new Set();
+  if (!rows.size || !assistantInventory) return;
+  const id = assistantInventory.stream_id;
+  setState(replaceThreadOrigins(state, id, originRows(id).filter(e => rows.has(e.daemon_seq)).map(withoutThreadOrigin)));
 }
 
 // The window's loaded rows the answer does not name lose their colour, as a
@@ -6663,7 +7024,8 @@ type SpawnRpcDispatchHooks = {
 
 export function getSpawnCatalog(options: SpawnRpcDispatchHooks = {}) {
   return sendCommand<SpawnCatalog>(
-    { type: 'spawn_catalog_get' },
+    // The service offers this build Claude, Codex and each provider named here.
+    { type: 'spawn_catalog_get', accept_providers: [...SPAWN_PROVIDERS] },
     'spawn_catalog_get',
     options,
   );
@@ -6756,6 +7118,8 @@ export async function requestStreamEvents(
     });
     return inFlight.promise;
   }
+  const sharedTail = sharedFocusedTail(trimmed, purpose, limit);
+  if (sharedTail) return sharedTail.then(events => newestEvents(events, limit!));
   if (
     process.env.EXPO_PUBLIC_HARNESS === '1' &&
     harnessRuntime.hasAction('fail_next_history_fetch') &&
@@ -7504,7 +7868,7 @@ function waitForRetryConnection(optimisticId: string, sendRequestId: string): Pr
       if (!subscribers || !row || row.request_id !== sendRequestId || row.status !== 'dispatched') {
         finish(false);
       } else if (state.connected && ws?.readyState === WebSocket.OPEN
-        && (row.origin_generation === undefined || sendInventoryGeneration === currentSocketGeneration)) {
+        && (row.origin_generation === undefined && !isHomeReply(row) || sendInventoryGeneration === currentSocketGeneration)) {
         finish(true);
       }
     };
@@ -7528,10 +7892,22 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
       if (status.state !== 'failed') { queueSendReceiptQuery(String(saved.frame.request_id)); return false; }
       failure = String(status.milestones.server_finish_failed_code ?? failure ?? 'send_unconfirmed');
     }
-    const nextId = failure === 'not_landed' ? requestId('photo') : optimistic.request_id;
-    await outboxStore.update(saved.id,e => e.kind === 'photo' ? {...e,mandateFailed:true,error:undefined,frame:{...e.frame,request_id:nextId}}:e);
+    // A document message refused as attachment_missing delivered nothing: every file goes up again under new ids, then one new send.
+    const reupload = failure === 'attachment_missing' && isDocumentEntry(saved);
+    const nextId = failure === 'not_landed' || reupload ? requestId('photo') : optimistic.request_id;
+    await outboxStore.update(saved.id,e => e.kind === 'photo' ? {...e,mandateFailed:true,error:undefined,frame:{...e.frame,request_id:nextId},
+      ...(reupload ? { uploaded: [], attachments: e.attachments.map(({ upload_request: _r, upload_id: _u, ...a }) => a) } : {})}:e);
     if (nextId !== optimistic.request_id) setState(rotateOptimisticSendRequestId(state,optimisticId,nextId));
     await drivePhotoEntry(saved.id); return true;
+  }
+  // A message with a document that the outbox did not hold: admit the same files again.
+  const unadmitted = documentAdmissions.get(optimisticId);
+  if (unadmitted) {
+    setState(reduceRetryOptimisticSend(state, optimisticId, Date.now()));
+    return sendPhotoOutbox(optimisticId, unadmitted).then(() => true, (error) => {
+      markOptimisticFailed(optimisticId, error instanceof Error ? error.message : 'upload_error');
+      return false;
+    });
   }
   const session = state.sessions.find((item) => item.stream_id === optimistic.stream_id);
   if (!session) return false;
@@ -7615,7 +7991,14 @@ export function replaceOptimisticAttachments(
   attachments: ChatAttachment[],
 ) {
   const optimistic = state.optimisticSends?.[optimistic_id];
-  if (!optimistic || isVoiceOwnedSend(optimistic) || optimistic.request_id.startsWith('photo-') || !attachments.length) return;
+  if (!optimistic || optimistic.request_id.startsWith('photo-')) return;
+  installOptimisticAttachments(optimistic_id, attachments);
+}
+
+/** Puts `attachments` on the live row and its optimistic event. */
+function installOptimisticAttachments(optimistic_id: string, attachments: ChatAttachment[]) {
+  const optimistic = state.optimisticSends?.[optimistic_id];
+  if (!optimistic || isVoiceOwnedSend(optimistic) || !attachments.length) return;
   const optimisticSends = {
     ...(state.optimisticSends ?? {}),
     [optimistic_id]: {
@@ -7785,17 +8168,50 @@ export async function persistLegacyAnswer(args: {
   });
   return { id, dispatch: () => dispatchOutboxAnswer(id) };
 }
+/**
+ * Whether this chat's history already holds the daemon's copy of a document message:
+ * its row stamped with this optimistic id, or the bare wrapper carrying its keys and
+ * caption, written after the entry. Then the message was delivered.
+ */
+function newestDaemonSeq(streamId: string): number {
+  let newest = 0;
+  for (const event of peekEventsForStream(state, streamId)) {
+    const seq = Number(event.daemon_seq);
+    if (event.client_origin !== true && Number.isSafeInteger(seq) && seq > newest) newest = seq;
+  }
+  return newest;
+}
+
+// A copy without an optimistic id counts only if the phone had not seen it when the
+// entry was written (the daemon's order, not the phone's clock), and settles one entry.
+function daemonHoldsDocumentMessage(e: OutboxPhoto, claimed: Set<number>): boolean {
+  if (e.damaged) return false;
+  const optimisticId = String(e.frame.optimistic_id ?? e.frame.msg_id ?? '');
+  const caption = String(e.frame.text ?? e.frame.message ?? '');
+  const attachments = rowAttachments(e);
+  const seen = Number.isSafeInteger(e.historySeq) && (e.historySeq as number) >= 0 ? e.historySeq as number : undefined;
+  const copy = peekEventsForStream(state, e.streamId).find((event) => event.kind === 'USER' && event.client_origin !== true && (
+    event.optimistic_id ? event.optimistic_id === optimisticId
+      : seen !== undefined && Number.isSafeInteger(Number(event.daemon_seq)) && Number(event.daemon_seq) > seen
+        && !claimed.has(Number(event.daemon_seq))
+        && (parseServerEventTimeStrict(event) ?? 0) > e.createdAt && serverUserEchoMatchesAttachmentWrapper(attachments, caption, event.text)));
+  if (copy && !copy.optimistic_id) claimed.add(Number(copy.daemon_seq));
+  return Boolean(copy);
+}
+
 function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): boolean {
   const id = String(e.frame.optimistic_id ?? e.frame.msg_id ?? '');
   if (!id || state.optimisticSends?.[id]) return false;
   const now = Date.now();
-  const restoresFailed = Boolean(e.registration && e.error) || e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
+  const hasDocument = e.kind === 'photo' && isDocumentEntry(e);
+  const restoresFailed = Boolean((e.registration || isHomeReply(e.frame)) && e.error) || (hasDocument && Boolean(e.error)) || e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
   // A scoped, already observed same-generation echo wins before the reducer
   // can replace its event with a client-origin row for the same logical ID.
   if (e.kind === 'text' && restoresFailed && hasObservedAuthoritativeUser(e, scopeHash, state)) return false;
   if (e.registration) registeredSends.set(id, { binding: e.registration, scope: voiceScopeGeneration });
   const attachments =
-    e.kind === 'photo'
+    hasDocument ? rowAttachments(e as OutboxPhoto)
+    : e.kind === 'photo'
       ? e.attachments.map((a) => ({
           key: a.sha256,
           mime: a.mime,
@@ -7831,7 +8247,7 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
             : {}),
           ...(e.originGeneration !== undefined ? { origin_generation: e.originGeneration } : {}),
           ...(restoresFailed
-            ? { status: 'failed' as const, failure_reason: e.registration && e.error || 'Delivery unconfirmed. Try again.' }
+            ? { status: 'failed' as const, failure_reason: hasDocument && e.error ? documentRefusalText(e.error) ?? e.error : e.registration && e.error || 'Delivery unconfirmed. Try again.' }
             : {}),
         },
       },
@@ -7875,7 +8291,13 @@ async function restoreOutboxOnConnection() {
     )
       return;
     let folded = 0;
+    const claimed = new Set<number>();
     for (const e of outboxStore.snapshot().entries) {
+      // A delivered document message: the daemon's copy is its row; it is not shown twice or sent again.
+      if (e.kind === 'photo' && isDocumentEntry(e) && daemonHoldsDocumentMessage(e, claimed)) {
+        void outboxStore.remove(e.id).catch(() => undefined);
+        continue;
+      }
       if (e.kind === 'text' || e.kind === 'photo') {
         if (hydrateOutboxText(e, scopeHash)) folded++;
       } else if (e.kind === 'notification_resolve') {
@@ -7915,41 +8337,62 @@ export async function sendPhotoOutbox(
   const row = state.optimisticSends?.[optimisticId], scope = currentOutboxScope();
   const bound = registeredSends.get(optimisticId);
   if (bound && (!row || !scope || bound.scope !== voiceScopeGeneration)) throw registrationFailure();
+  if (!scope && unsavedReplies.has(optimisticId)) throw voiceError('auth_needed');
   const registration = bound?.binding;
   const access = registration && threadAccess(registration.threadId);
+  const documents = assets.some(isDocumentAsset);
+  // A thread takes images only: nothing with a document is admitted for a registration or a reply.
+  if ((registration || row && isHomeReply(row)) && documents) throw Object.assign(new Error(documentRefusalText(DOCUMENTS_IN_THREAD)!), { code: DOCUMENTS_IN_THREAD });
+  if (row && !scope && documents) {
+    // A document never goes up another way: the row keeps its files for Retry.
+    documentAdmissions.set(optimisticId, assets);
+    throw Object.assign(new Error(documentRefusalText(DOCUMENTS_UNAVAILABLE) ?? DOCUMENTS_UNAVAILABLE), { code: DOCUMENTS_UNAVAILABLE });
+  }
   if (!row || !scope)
     return (
       require('./attachmentUpload') as typeof import('./attachmentUpload')
     ).uploadStagedAttachments(assets);
-  const session = state.sessions.find((s) => s.stream_id === row.stream_id);
-  if (!session) throw voiceError('origin_unavailable');
-  await outboxStore.setScope(scope);
-  if (bound && bound.scope !== voiceScopeGeneration) throw registrationFailure();
-  const id = row.request_id.startsWith('photo-') ? row.request_id : requestId('photo');
-  const frame = {
-    ...sendPayloadForSession(session, {
-      text: row.text,
-      optimisticId,
-      replyToMessageId: row.reply_to_message_id,
-      replyToQuestionId: row.reply_to_question_id,
-    }),
-    request_id: id,
-  };
-  const entry = await outboxStore.putPhoto(
-    {
-      kind: 'photo',
-      id,
-      createdAt: row.created_at,
-      streamId: row.stream_id,
-      originGeneration: registration?.generation ?? session.session_generation, registration, draftRevision: bound?.draftRevision,
-      frame,
-      operationId: uuid.v4(),
-      committed: false,
-      uploaded: [],
-      attachments: [],
-    },
-    assets,
-  );
+  let entry: OutboxPhoto;
+  try {
+    const session = state.sessions.find((s) => s.stream_id === row.stream_id);
+    if (!session) throw voiceError('origin_unavailable');
+    await outboxStore.setScope(scope);
+    if (bound && bound.scope !== voiceScopeGeneration) throw registrationFailure();
+    const id = row.request_id.startsWith('photo-') ? row.request_id : requestId('photo');
+    const frame = {
+      ...sendPayloadForSession(session, {
+        text: row.text,
+        optimisticId,
+        replyToMessageId: row.reply_to_message_id,
+        replyToQuestionId: row.reply_to_question_id,
+      }),
+      request_id: id,
+    };
+    // The words of a reply or of a message with a document stay beside the draft until this entry is durable.
+    const draftRevision = bound ? bound.draftRevision : textSubmissions.get(optimisticId);
+    entry = await outboxStore.putPhoto(
+      {
+        kind: 'photo',
+        id,
+        createdAt: row.created_at,
+        streamId: row.stream_id,
+        originGeneration: registration?.generation ?? session.session_generation, registration, draftRevision,
+        ...(documents ? { historySeq: newestDaemonSeq(row.stream_id) } : {}),
+        frame,
+        operationId: uuid.v4(),
+        committed: false,
+        uploaded: [],
+        attachments: [],
+      },
+      assets,
+    );
+  } catch (error) {
+    // Not admitted: the row keeps a message with a document's files for Retry.
+    if (documents && state.optimisticSends?.[optimisticId]) documentAdmissions.set(optimisticId, assets);
+    throw error;
+  }
+  documentAdmissions.delete(optimisticId);
+  const id = entry.id;
   if (bound && (bound.scope !== voiceScopeGeneration || !state.optimisticSends?.[optimisticId])) throw registrationFailure();
   const byRequest = { ...state.optimisticByRequestId };
   delete byRequest[row.request_id];
@@ -7962,7 +8405,16 @@ export async function sendPhotoOutbox(
       [optimisticId]: { ...row, request_id: id, origin_generation: entry.originGeneration },
     },
   });
+  // A message with a document: the live row and its event take the content hashes now, before
+  // dispatch, so the daemon's wrapper and echo match this one row. A photo keeps its thumbnail.
+  if (isDocumentEntry(entry)) installOptimisticAttachments(optimisticId, rowAttachments(entry).map((a, i) => {
+    const uri = (row.attachments?.[i] as { uri?: unknown } | undefined)?.uri;
+    return !a.filename && typeof uri === 'string' && uri ? { ...a, uri } : a;
+  }));
   bound?.stored?.();
+  replySaved(optimisticId);
+  // The outbox holds its own copy of each document now; the composer's copy is not needed.
+  for (const asset of assets) void releaseStagedDocument(asset);
   return drivePhotoEntry(entry.id, access);
 }
 export async function discardPhotoOutbox(
@@ -8053,6 +8505,55 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
       markOptimisticFailed(optimisticId, error.message);
       throw error;
     }
+    // A message with a document goes up first and is sent plainly; it never uses the mandate.
+    if (isDocumentEntry(e)) {
+      // A registered entry or a reply with a document (written by an earlier build) is failed, never uploaded or sent.
+      if (e.registration || isHomeReply(e.frame)) {
+        if (await save((v) => ({ ...v, error: DOCUMENTS_IN_THREAD }))) markOptimisticFailed(optimisticId, documentRefusalText(DOCUMENTS_IN_THREAD)!);
+        return rowAttachments(e);
+      }
+      const { readAttachmentBase64 } = require('./attachmentUpload') as typeof import('./attachmentUpload');
+      const registration = e.registration;
+      // The uploads and the send belong to this connection and this showing of the ability.
+      const socketGeneration = currentSocketGeneration, documentsEpoch = operatorDocumentsEpoch();
+      const documentGuard = () => {
+        guard();
+        if (socketGeneration !== currentSocketGeneration) throw voiceError('disconnected');
+        if (!supportsOperatorDocuments() || documentsEpoch !== operatorDocumentsEpoch())
+          throw Object.assign(new Error(DOCUMENTS_UNAVAILABLE), { code: DOCUMENTS_UNAVAILABLE });
+      };
+      return driveDocumentEntry(e, {
+        guard: documentGuard, save, retired,
+        supported: supportsOperatorDocuments,
+        fail: async (code) => {
+          if (await save((v) => ({ ...v, error: code }))) markOptimisticFailed(optimisticId, documentRefusalText(code) ?? code);
+        },
+        uploadImage: async (a) => {
+          let encoded: string;
+          try { encoded = await readAttachmentBase64(a.staged_path); }
+          catch { throw Object.assign(new Error(ATTACHMENT_UNREADABLE), { code: ATTACHMENT_UNREADABLE }); }
+          documentGuard();
+          return uploadBlobBase64(encoded, a.bytes);
+        },
+        uploadDocument: (args) => uploadDocumentBlob({ ...args, guard: documentGuard }),
+        send: (frame) => sendCommandOnSocket(frame, 'send', {
+          requestId: String(frame.request_id),
+          optimisticId, registration, threadAccess: access,
+          onDispatched: (req, gen) => setState(markOptimisticDispatchedByRequestId(state, req, Date.now(), gen)),
+        }),
+      });
+    }
+    // A refused reply stays failed. Without the saved error the next connection would send it by itself.
+    const checkReply = async () => {
+      if (!e || e.kind !== 'photo' || !isHomeReply(e.frame)) return;
+      const gate = homeReplyGate();
+      if (gate === 'wait') throw voiceError('disconnected');
+      if (gate === 'open') return;
+      await save((v) => ({ ...v, error: HOME_REPLY_REFUSED }));
+      markOptimisticFailed(optimisticId, HOME_REPLY_REFUSED);
+      throw homeReplyRefusal();
+    };
+    if (!e.committed) await checkReply();
     if (!e.registration && !e.committed && !e.mandateFailed && supportsOutboundCommit()) {
       const build = getAppIdentity();
       const client_build = `${build.version} (${build.buildNumber})`;
@@ -8126,6 +8627,7 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
           throw error;
         guard();
         if (!await save((v) => ({ ...v, mandateFailed: true })) || await retired()) return attachments;
+        await checkReply();
         // A rolled-back daemon has no committed path. Ordinary dispatch keeps the frozen identity.
         await sendCommandOnSocket({ ...e.frame, attachments }, 'send', {
           requestId: String(e.frame.request_id),
@@ -8133,6 +8635,7 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
         });
       }
     } else {
+      await checkReply();
       await sendCommandOnSocket({ ...e.frame, attachments }, 'send', {
         requestId: String(e.frame.request_id),
         optimisticId, registration: e.registration, threadAccess: access,
@@ -8189,7 +8692,9 @@ export async function sendPentacleMessage(args: {
       !isVoiceOwnedSend(send) &&
       !optimisticQuestionAnswers.has(send.optimistic_id) && !registeredSends.has(send.optimistic_id) &&
       send.stream_id === streamId &&
-      send.text === trimmed
+      send.text === trimmed &&
+      // The same words never join a reply to a message with one that is none.
+      (send.reply_to_message_id || undefined) === (args.replyToMessageId || undefined)
     ));
 
   // Composite input always has a stable local identity. Normal UI sends have
@@ -8336,6 +8841,7 @@ export function uploadVoiceBlobRpc(fields: VoiceUploadRpc): Promise<VoiceUploadA
 export interface UploadBlobResult {
   blob_sha: string;
   size_bytes?: number;
+  upload_id?: string;
 }
 
 export interface FetchBlobResult {
@@ -8395,6 +8901,37 @@ export async function uploadBlobBase64(
     sendBlobChunk(request_id, chunks[index], false);
   }
   return sendBlobChunk(request_id, chunks[chunks.length - 1], true);
+}
+
+/**
+ * A document goes up as a managed upload with its name, in bounded pieces read
+ * from the saved copy one at a time; the whole file is never one string. The
+ * caller's request id is stable for that file, so a repeat returns the same
+ * upload. Each piece is read only after the previous one was handed to the socket.
+ */
+export async function uploadDocumentBlob(args: {
+  requestId: string;
+  filename: string;
+  bytes: number;
+  readPiece: (offset: number, length: number) => Promise<string>;
+  /** Throws when the connection or the ability this upload started on is gone; checked before every write. */
+  guard?: () => void;
+}): Promise<UploadBlobResult> {
+  args.guard?.();
+  await sendCommand<boolean>(
+    { type: 'upload_blob_init', size_hint_bytes: args.bytes, purpose: DOCUMENT_UPLOAD_PURPOSE, filename: args.filename },
+    'upload_blob',
+    { requestId: args.requestId },
+  );
+  if (!Number.isSafeInteger(args.bytes) || args.bytes < 1) throw Object.assign(new Error('attachment_empty'), { code: 'attachment_empty' });
+  for (let offset = 0; ;) {
+    const length = Math.min(DOCUMENT_UPLOAD_PIECE_BYTES, args.bytes - offset);
+    const piece = await args.readPiece(offset, length);
+    args.guard?.();
+    offset += length;
+    if (offset >= args.bytes) return sendBlobChunk(args.requestId, piece, true);
+    sendBlobChunk(args.requestId, piece, false);
+  }
 }
 
 /** A voice take's images use v1 bytes, but remain bound to its original scope.
@@ -9573,6 +10110,8 @@ export function __resetPentacleStreamForTests() {
   pendingClosePersistence = Promise.resolve();
   streamEventsResumeBeforeByStream.clear();
   streamEventsOlderExhaustedByStream.clear();
+  dropHeldFocusedTail();
+  focusedTailReadyGeneration = null;
   streamEventsInFlight.clear();
   streamSliceCache.clear();
   intentPrefetchQueue.clear();

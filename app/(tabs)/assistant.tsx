@@ -10,7 +10,7 @@ import { selectAssistantIdentity, ASSISTANT_STREAM_ID } from '../../src/services
 import AssistantHeader from '../../src/components/assistant/AssistantHeader';
 import { selectPendingQuestionCount } from '../../src/components/questions/questionSelectors';
 import { selectOpenLaneCount, selectWorkLaneCounts } from '../../src/services/workLanes';
-import { readThreadLedger, subscribeVoiceTransport, usePentacleStreamSelectorWhen, voiceTransportSnapshot } from '../../src/services/pentacleStream';
+import { assistantHomeIdentity, readThreadLedger, subscribeVoiceTransport, usePentacleStreamSelectorWhen, voiceTransportSnapshot } from '../../src/services/pentacleStream';
 import { Chat } from '../../src/components/chat/Chat';
 import { resetChatOpenNavigationIntents } from '../../src/services/chatOpenNavigationIntent';
 import { snoozedAgentQuestionUntil } from '../../src/services/agentQuestionNotifications';
@@ -74,9 +74,11 @@ function AssistantEarlierHistory({ source, visible, anchor, host, onClose }: {
   source: string; visible: ReadonlySet<string>; anchor?: ThreadTimelineKey | null; host: string; onClose: () => void;
 }) {
   const transport = useSyncExternalStore(subscribeVoiceTransport, voiceTransportSnapshot, voiceTransportSnapshot);
-  const initial = useRef(transport).current;
-  const current = transport.ready && transport.scopeGeneration === initial.scopeGeneration
-    && transport.socketGeneration === initial.socketGeneration;
+  const identity = useSyncExternalStore(subscribeVoiceTransport, assistantHomeIdentity, assistantHomeIdentity);
+  const initial = useRef({ scope: transport.scopeGeneration, identity }).current;
+  // A plain drop keeps the sheet for the same account and front desk identity; it reads only while ready.
+  const kept = !transport.authNeeded && transport.scopeGeneration === initial.scope && identity === initial.identity;
+  const current = kept && transport.ready;
   const [pages, setPages] = useState<ThreadTimelinePage[]>([]);
   const [loading, setLoading] = useState(false);
   const [unavailable, setUnavailable] = useState(anchor === null);
@@ -86,6 +88,7 @@ function AssistantEarlierHistory({ source, visible, anchor, host, onClose }: {
     if (!mounted.current || !current || inFlight.current || anchor === null) return;
     inFlight.current = true;
     setLoading(true);
+    const connection = transport.socketGeneration;
     try {
       const payload = { type: 'thread_ledger.assistant.home.history', thread_id: source,
         ...(cursor ? { after_key: cursor } : anchor ? { anchor_key: anchor } : {}) };
@@ -95,19 +98,25 @@ function AssistantEarlierHistory({ source, visible, anchor, host, onClose }: {
       if (cursor && JSON.stringify(page.next_key) === JSON.stringify(cursor)) throw new Error('History cursor did not advance');
       if (mounted.current) setPages(previous => [...previous, page]);
     } catch {
-      if (mounted.current) { setPages([]); setUnavailable(true); }
+      // A read cut by a drop is not an answer: what it would have loaded is read on the next ready connection.
+      const dropped = voiceTransportSnapshot().socketGeneration !== connection || !voiceTransportSnapshot().ready;
+      if (mounted.current && !dropped) { setPages([]); setUnavailable(true); }
     } finally {
       inFlight.current = false;
       if (mounted.current) setLoading(false);
     }
-  }, [anchor, current, source]);
+  }, [anchor, current, source, transport.socketGeneration]);
   useEffect(() => {
-    if (!current) { onClose(); return; }
+    if (!kept) onClose();
+  }, [kept, onClose]);
+  useEffect(() => {
     mounted.current = true;
-    void load();
     return () => { mounted.current = false; };
-  }, [current, load, onClose]);
-  if (!current) return null;
+  }, []);
+  useEffect(() => {
+    if (current && !pages.length && !unavailable) void load();
+  }, [current, load, pages.length, unavailable]);
+  if (!kept) return null;
   return <Modal visible presentationStyle="pageSheet" onRequestClose={onClose}>
     <View style={styles.earlier}>
       <Pressable accessibilityRole="button" onPress={onClose}><Text style={styles.historyBack}>Back to conversation</Text></Pressable>

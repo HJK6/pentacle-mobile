@@ -6,7 +6,7 @@ import { themedStyles } from '../../../constants/themes';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import { useRouter } from 'expo-router';
 import { usePentacleStreamActions, usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
-import { setDraft as setComposerDraft } from '../../services/composerDrafts';
+import { releaseDraft, setDraft as setComposerDraft } from '../../services/composerDrafts';
 import { secretSaves, useSecretSaving } from './typed/secretEntry';
 
 export default function QuestionLaterAction({ questionId, title, accent, disabled, offerOwnTime = true }: {
@@ -63,6 +63,7 @@ export default function QuestionLaterAction({ questionId, title, accent, disable
   const openThreads = () => { close(); router.push('/(tabs)/threads'); };
   const openHomeDiscussion = () => {
     if (optimisticId.current) return;
+    if (!releaseDraft(ASSISTANT_STREAM_ID)) { setError('Finish or cancel the thread reply first.'); return; }
     const message = questionLaterDraft(questionId, draft);
     setComposerDraft(ASSISTANT_STREAM_ID, previous => [previous, message].filter(Boolean).join('\n\n'));
     setDraft('');

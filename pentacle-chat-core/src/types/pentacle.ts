@@ -565,7 +565,11 @@ export interface WorkingStateData {
   task_summary: WorkingTaskSummary;
   elapsed_ms: number;
   working_turn_started_ms?: number | null;
+  /** Front desk chat only: accepted messages, by message ID, without an answer. The only source of that result. */
+  assistant_input_results?: Record<string, AssistantInputResult>;
 }
+
+export type AssistantInputResult = 'failed' | 'uncertain';
 
 export type TurnPhase = 'idle' | 'pending' | 'working';
 

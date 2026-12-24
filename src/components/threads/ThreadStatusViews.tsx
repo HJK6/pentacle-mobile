@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import Svg, { Circle, Defs, Line, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
+import Svg, { Path } from 'react-native-svg';
 import { useActiveTheme } from '../../../constants/themes';
 import { Fonts } from '../../../constants/Colors';
 import Starfield from '../Starfield';
@@ -25,51 +25,43 @@ function time(value: string) {
 function Link({ label, onPress, accessibilityLabel, testID }: { label: string; onPress: () => void; accessibilityLabel?: string; testID?: string }) {
   const { palette: p } = useActiveTheme();
   return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} testID={testID} onPress={onPress} style={styles.link}>
-    <Text style={[styles.linkText, { color: p.green }]}>{label} ›</Text>
+    <Text style={[styles.label, styles.emphasis, { color: p.green }]}>{label} ›</Text>
   </Pressable>;
 }
 
-function Section({ title, action, topSpacing = 14, literal }: { literal?: boolean; title: string; action?: React.ReactNode; topSpacing?: number }) {
-  const { palette: p, name } = useActiveTheme();
-  return <View style={[styles.section, { marginTop: topSpacing }]}><Text accessibilityRole="header" style={[styles.heading, { color: p.muted }, name === 'cosmic' && styles.cosmicLabel, !literal && name === 'cosmic' && styles.capitals]}>{title}</Text>{action}</View>;
+function Section({ title, action, topSpacing = 20 }: { title: string; action?: React.ReactNode; topSpacing?: number }) {
+  const { palette: p } = useActiveTheme();
+  return <View style={[styles.section, { marginTop: topSpacing }]}><Text accessibilityRole="header" style={[styles.label, { color: p.muted }]}>{title}</Text>{action}</View>;
 }
 
-function Ring({ met, total, mark }: { met: number; total: number; mark: React.ReactNode }) {
+const STAR = 'M9 1 L10.6 7.4 L17 9 L10.6 10.6 L9 17 L7.4 10.6 L1 9 L7.4 7.4 Z';
+
+function CriterionMark({ met }: { met: boolean }) {
   const { palette: p, name } = useActiveTheme();
   const cosmic = name === 'cosmic';
-  const perimeter = 2 * Math.PI * 28;
-  return <View style={styles.ring} testID="thread-status-ring" accessibilityRole="image"
-    accessibilityLabel={total ? `${met} of ${total} success criteria met` : 'Success criteria unavailable'}>
-    <Svg width={66} height={66} viewBox="0 0 66 66" accessible={false} style={StyleSheet.absoluteFill}>
-      <Circle cx={33} cy={33} r={28} stroke={p.lineStrong} strokeWidth={1} fill="none" />
-      {cosmic && <>
-        <Circle cx={33} cy={33} r={21} stroke={p.line} strokeDasharray="2 3" fill="none" />
-        {Array.from({ length: 12 }, (_, index) => {
-          const angle = index * Math.PI / 6;
-          return <Line key={index} x1={33 + 25 * Math.sin(angle)} y1={33 - 25 * Math.cos(angle)}
-            x2={33 + 29 * Math.sin(angle)} y2={33 - 29 * Math.cos(angle)} stroke={p.lineStrong} strokeWidth={1} />;
-        })}
-      </>}
-      {total > 0 && met > 0 && <Circle cx={33} cy={33} r={28} stroke={p.green} strokeWidth={2.5} fill="none"
-        strokeLinecap="round" strokeDasharray={`${perimeter * met / total} ${perimeter}`} rotation={-90} origin="33, 33" />}
-    </Svg>
-    {mark}
-  </View>;
+  const color = met ? p.green : p.muted;
+  return <View accessible accessibilityLabel={met ? 'Met' : 'Open'}><Svg width={19} height={19} viewBox="0 0 18 18" fill="none">
+    {cosmic ? <Path d={STAR} fill={met ? color : 'none'} stroke={met ? 'none' : color} strokeWidth={1.2} strokeLinejoin="round" />
+      : <Path d={met ? 'M3 9.5l4 4 8-9' : 'M2.5 9a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0'} stroke={color} strokeWidth={met ? 2 : 1.4} strokeLinecap="round" strokeLinejoin="round" />}
+  </Svg></View>;
 }
 
 function CutFill({ color }: { color: string }) {
   const { name } = useActiveTheme();
   if (name !== 'cosmic') return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: color, borderRadius: 6 }]} />;
-  return <Svg pointerEvents="none" viewBox="0 0 100 100" preserveAspectRatio="none" style={StyleSheet.absoluteFill}>
-    <Path d="M3 0 H100 V84 L97 100 H0 V16 Z" fill={color} />
-  </Svg>;
+  // An Svg without a size is 100% of its parent less the parent's padding, so a view without padding holds it.
+  return <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+    <Svg viewBox="0 0 100 100" preserveAspectRatio="none" style={StyleSheet.absoluteFill}>
+      <Path d="M3 0 H100 V84 L97 100 H0 V16 Z" fill={color} />
+    </Svg>
+  </View>;
 }
 
 function Marker({ strong, inactive, attention }: { strong?: boolean; inactive?: boolean; attention?: boolean }) {
   const { palette: p, name } = useActiveTheme();
   const color = attention ? p.amber : strong && !inactive ? p.green : p.muted;
   return <View style={styles.marker} accessible={false}>
-    {strong && !inactive && name === 'cosmic' ? <Svg width={18} height={18} viewBox="0 0 18 18"><Path d="M9 1 L10.6 7.4 L17 9 L10.6 10.6 L9 17 L7.4 10.6 L1 9 L7.4 7.4 Z" fill={color} /></Svg>
+    {strong && !inactive && name === 'cosmic' ? <Svg width={18} height={18} viewBox="0 0 18 18"><Path d={STAR} fill={color} /></Svg>
       : <View style={[styles.dot, strong && styles.largeDot, inactive ? { borderColor: color, borderWidth: 1 } : { backgroundColor: color }]} />}
   </View>;
 }
@@ -141,15 +133,15 @@ function MilestoneRow({ entry, context, onQuestion, onReview }: { entry: Milesto
   </View>;
 }
 
-export function ThreadStatusView({ status, context, position, milestones, mark, laneColor, decisions, onFilter, onSource, onQuestion, onReview }: {
+export function ThreadStatusView({ status, context, position, milestones, laneColor, decisions, onFilter, onSource, onQuestion, onReview }: {
   status: ThreadStatusController; waiting?: boolean; context?: ThreadStatusContext; position: StatusPanelPosition; milestones?: ThreadMilestones;
-  mark: React.ReactNode; laneColor: string; decisions: boolean; onFilter: (value: boolean) => void;
+  laneColor: string; decisions: boolean; onFilter: (value: boolean) => void;
   onSource?: (source: StatusSource) => void; onQuestion?: (link: OpenThreadQuestion) => void; onReview?: (link: ReviewLink) => void;
 }) {
-  const { palette: p, name } = useActiveTheme();
-  const cosmic = name === 'cosmic';
+  const { palette: p } = useActiveTheme();
   const current = status.current?.current;
   const freshness = status.current?.freshness;
+  const messages = freshness?.operator_messages_since_save ?? null;
   const progress = current?.progress;
   const met = current?.checks.filter(check => check.state === 'met').length ?? 0;
   const total = current?.checks.length ?? 0;
@@ -169,75 +161,71 @@ export function ThreadStatusView({ status, context, position, milestones, mark, 
     ...(current?.checks.map(check => `check-${check.check_id}`) ?? []), 'event-log', ...rows.map(row => row.id), 'freshness',
   ]);
   let previousDay = '';
-  return <View testID="thread-status-sheet" style={[styles.sheet, { backgroundColor: p.statusSheet }]}>
-    {cosmic && <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-      <Svg width="100%" height={240} style={styles.glow}><Defs><LinearGradient id="status-glow" x1="0" y1="0" x2="0" y2="1">
-        <Stop offset="0" stopColor={p.green} stopOpacity={0.06} /><Stop offset="1" stopColor={p.green} stopOpacity={0} />
-      </LinearGradient></Defs><Rect x="0" y="0" width="100%" height="100%" fill="url(#status-glow)" /></Svg>
-      <Starfield n={30} seed={17} />
-    </View>}
+  return <View testID="thread-status-sheet" style={[styles.sheet, { backgroundColor: p.ink }]}>
+    <Starfield />
     <ScrollView testID="thread-status-scroll" ref={position.scrollRef} onLayout={position.onLayout} onScroll={position.onScroll} scrollEventThrottle={16}
       contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-      {status.unavailable || !status.scope.threadId ? <><Text accessibilityRole="alert" style={[styles.heading, { color: p.muted }]}>Status unavailable</Text>{status.scope.threadId && <Link label="Retry status" onPress={() => void status.read(decisions)} />}</>
+      {status.unavailable || !status.scope.threadId ? <><Text accessibilityRole="alert" style={[styles.body, { color: p.muted }]}>Status unavailable</Text>{status.scope.threadId && <Link label="Retry status" onPress={() => void status.read(decisions)} />}</>
         : !current ? <ActivityIndicator accessibilityLabel="Loading status" /> : <>
-          <View onLayout={position.layout('objective')} style={styles.objectiveRow}>
-            <Ring met={met} total={total} mark={mark} />
-            <View style={styles.objectiveCopy}>
-              <Section title="Objective" topSpacing={0} />
-              {current.objective ? onSource ? <Pressable accessibilityRole="button" testID="thread-status-objective-source" accessibilityLabel="Objective source"
-                onPress={() => onSource(current.objective!.source)}><Text style={[styles.objective, { color: p.text }]}>{current.objective.text}</Text></Pressable>
-                : <Text style={[styles.objective, { color: p.text }]}>{current.objective.text}</Text>
-                : <Text style={[styles.body, { color: p.muted }]}>{freshness?.objective_present === false && !freshness.last_visible_save_at ? 'No status yet' : 'Objective unavailable'}</Text>}
-            </View>
+          <View onLayout={position.layout('objective')}>
+            <Section title="Objective" topSpacing={0} />
+            {current.objective ? onSource ? <Pressable accessibilityRole="button" testID="thread-status-objective-source" accessibilityLabel="Objective source"
+              onPress={() => onSource(current.objective!.source)}><Text style={[styles.objective, { color: p.text }]}>{current.objective.text}</Text></Pressable>
+              : <Text style={[styles.objective, { color: p.text }]}>{current.objective.text}</Text>
+              : <Text style={[styles.body, styles.missing, { color: p.muted }]}>{freshness?.objective_present === false && !freshness.last_visible_save_at ? 'No status yet' : 'Objective unavailable'}</Text>}
           </View>
           {progress && <View onLayout={position.layout('result')} style={styles.progress}>
-            <Text style={[styles.progressTitle, { color: p.text }]}>{progress.outcome ?? progress.result}</Text>
+            <Text style={[styles.body, styles.emphasis, { color: p.text }]}>{progress.outcome ?? progress.result}</Text>
             {progress.next && <Text style={[styles.body, { color: p.dim }]}><Text style={[styles.emphasis, { color: p.green }]}>Next </Text>{progress.next}</Text>}
           </View>}
         </>}
       {!!questions.length && <View onLayout={position.layout('attention')} style={styles.attention}>
         <CutFill color={p.amberWash} />
-        <Text style={[styles.heading, styles.attentionLabel, cosmic && [styles.cosmicLabel, styles.capitals, styles.attentionCosmicLabel], { color: p.amber }]}>Needs you</Text>
-        {questions.map(question => onQuestion && <Pressable key={question.questionId} accessibilityRole="button" accessibilityLabel={question.title} onPress={() => onQuestion(question)} style={styles.attentionTarget}>
-          <Text style={[styles.progressTitle, { color: p.text, flex: 1 }]}>{question.title}</Text><Text style={[styles.body, { color: p.amber }]}>›</Text>
+        <Text style={[styles.label, styles.emphasis, { color: p.amber }]}>Needs you</Text>
+        {questions.map(question => onQuestion && <Pressable key={question.questionId} accessibilityRole="button" accessibilityLabel={question.title} onPress={() => onQuestion(question)}
+          hitSlop={questions.length > 1 ? undefined : ATTENTION_SLOP} style={[styles.attentionTarget, questions.length > 1 && styles.attentionMany]}>
+          <Text style={[styles.body, styles.emphasis, { color: p.text, flex: 1 }]}>{question.title}</Text>
+          <Svg width={14} height={14} viewBox="0 0 24 24" fill="none"><Path d="M9 6l6 6-6 6" stroke={p.amber} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" /></Svg>
         </Pressable>)}
       </View>}
-      {total > 0 && <Section title="Success criteria" action={<Text style={[styles.small, { color: p.muted }]}>{met} of {total}</Text>} />}
-      {current?.checks.map(check => <View key={check.check_id} onLayout={position.layout(`check-${check.check_id}`)} style={styles.criteriaItem}>
+      {total > 0 && <Section title="Success criteria" action={<Text accessibilityLabel={`${met} of ${total} success criteria met`} style={[styles.label, { color: p.muted }]}>{met} of {total}</Text>} />}
+      {current?.checks.map(check => <View key={check.check_id} onLayout={position.layout(`check-${check.check_id}`)}>
         <Pressable accessibilityRole="button" disabled={!onSource} accessibilityLabel={`Criterion source: ${check.text}`} onPress={() => onSource?.(check.source)} style={styles.criterion}>
-          <Text accessibilityLabel={check.state === 'met' ? 'Met' : 'Open'} style={[styles.criterionMark, { color: check.state === 'met' ? p.green : p.muted }]}>{check.state === 'met' ? cosmic ? '✦' : '✓' : cosmic ? '✧' : '○'}</Text>
+          <CriterionMark met={check.state === 'met'} />
           <Text style={[styles.body, { color: check.state === 'met' ? p.text : p.dim, flex: 1 }]}>{check.text}</Text>
         </Pressable>
       </View>)}
-      <View onLayout={position.layout('event-log')} style={styles.logHeader}>
-        <Section title="Event log" topSpacing={0} action={<View style={styles.filters}>
-          <Pressable accessibilityRole="button" accessibilityState={{ selected: !decisions }} accessibilityLabel="All events" onPress={() => onFilter(false)} style={styles.filter}><Text style={[styles.filterText, { color: !decisions ? p.text : p.muted }]}>All</Text></Pressable>
-          <Pressable accessibilityRole="button" accessibilityState={{ selected: decisions }} accessibilityLabel="Decisions" onPress={() => onFilter(true)} style={styles.filter}><Text style={[styles.filterText, { color: decisions ? p.text : p.muted }]}>Decisions</Text></Pressable>
+      <View onLayout={position.layout('event-log')} style={styles.logHeading}>
+        <Section title="Event log" action={<View style={styles.filters}>
+          <Pressable accessibilityRole="button" accessibilityState={{ selected: !decisions }} accessibilityLabel="All events" onPress={() => onFilter(false)} hitSlop={FILTER_SLOP}><Text style={[styles.label, styles.emphasis, { color: !decisions ? p.text : p.muted }]}>All</Text></Pressable>
+          <Pressable accessibilityRole="button" accessibilityState={{ selected: decisions }} accessibilityLabel="Decisions" onPress={() => onFilter(true)} hitSlop={FILTER_SLOP}><Text style={[styles.label, styles.emphasis, { color: decisions ? p.text : p.muted }]}>Decisions</Text></Pressable>
         </View>} />
       </View>
-      {(feed?.error || status.unavailable) ? <><Text accessibilityRole="alert" style={[styles.body, { color: p.muted }]}>Status history unavailable</Text><Link label="Retry status events" onPress={() => void status.read(decisions)} /></>
-        : status.scope.threadId && !feed ? <ActivityIndicator accessibilityLabel="Loading events" /> : null}
+      {feed?.error && !status.unavailable ? <><Text accessibilityRole="alert" style={[styles.body, { color: p.muted }]}>Status history unavailable</Text><Link label="Retry status events" onPress={() => void status.read(decisions)} /></>
+        : current && !status.unavailable && !feed ? <ActivityIndicator accessibilityLabel="Loading events" /> : null}
       {feed && !feed.error && !status.unavailable && !rows.length && (!milestones || milestones.next === null && !milestones.failed)
         && <Text style={[styles.body, { color: p.muted }]}>No events yet</Text>}
       {rows.map(row => {
         const group = day(row.at);
         const newDay = group !== previousDay;
         previousDay = group;
-        return <View key={row.id} onLayout={position.layout(row.id)} style={[styles.logItem, { borderLeftColor: laneColor }]}>
-          {newDay && <Text style={[styles.small, styles.day, { color: p.muted }]}>{group}</Text>}
-          {'event' in row ? <RecordRow entry={row.event} color={laneColor} onSource={onSource} />
-            : <MilestoneRow entry={row.milestone} context={context} onReview={onReview} onQuestion={onQuestion} />}
+        return <View key={row.id} onLayout={position.layout(row.id)}>
+          {newDay && <Text style={[styles.label, styles.day, { color: p.muted }]}>{group}</Text>}
+          <View style={[styles.logItem, { borderLeftColor: laneColor }]}>
+            {'event' in row ? <RecordRow entry={row.event} color={laneColor} onSource={onSource} />
+              : <MilestoneRow entry={row.milestone} context={context} onReview={onReview} onQuestion={onQuestion} />}
+          </View>
         </View>;
       })}
-      {milestones?.supported && milestones.next === undefined && !milestones.failed && <ActivityIndicator accessibilityLabel="Loading thread activity" />}
-      {(milestones?.failed || milestones && !milestones.supported) && <Text accessibilityRole="alert" style={[styles.small, { color: p.muted }]}>Thread activity unavailable</Text>}
-      {incomplete && <Text style={[styles.small, { color: p.muted }]}>Partial history</Text>}
+      {current && milestones?.supported && milestones.next === undefined && !milestones.failed && <ActivityIndicator accessibilityLabel="Loading thread activity" />}
+      {(milestones?.failed || milestones && !milestones.supported) && <Text accessibilityRole="alert" style={[styles.label, { color: p.muted }]}>Thread activity unavailable</Text>}
+      {incomplete && <Text style={[styles.label, { color: p.muted }]}>Partial history</Text>}
       {feed?.next != null && <Link label="More" accessibilityLabel="More status events" onPress={() => void status.read(decisions, feed.next!)} />}
       {milestones?.next != null && <Link label="More" accessibilityLabel="More thread activity" onPress={() => milestones.read(milestones.next!)} />}
       {milestones?.failed && <Link label="Retry thread activity" onPress={() => milestones.read()} />}
-      {freshness && <Text onLayout={position.layout('freshness')} style={[styles.small, styles.freshness, { color: p.muted }]}>
+      {freshness && <Text onLayout={position.layout('freshness')} style={[styles.label, styles.freshness, { color: p.muted }]}>
         {freshness.last_visible_save_at ? `Updated ${day(freshness.last_visible_save_at)} · ${time(freshness.last_visible_save_at)}` : 'Update time unavailable'}
-        {' · '}{freshness.operator_messages_since_save === null ? 'Message count unknown' : `${freshness.operator_messages_since_save} ${freshness.operator_messages_since_save === 1 ? 'message' : 'messages'} from you since this update${freshness.operator_messages_since_save >= 3 ? ' · May be behind' : ''}`}
+        {messages !== null && ` · ${messages} ${messages === 1 ? 'message' : 'messages'} from you since this update${messages >= 3 ? ' · May be behind' : ''}`}
       </Text>}
     </ScrollView>
   </View>;
@@ -251,9 +239,9 @@ export function RetainedDesignReview({ review, onFailure }: { review: RetainedRe
     {!ready && <ActivityIndicator accessibilityLabel="Loading approved design" />}
     <ScrollView contentContainerStyle={styles.content} style={{ opacity: ready ? 1 : 0 }}
       accessibilityElementsHidden={!ready} importantForAccessibility={ready ? 'auto' : 'no-hide-descendants'}>
-      <Section literal title={review.title} />
-      {review.screens.map(screen => <View key={screen.id} style={{ gap: 6, marginVertical: 8 }}>
-        <Text style={[styles.heading, { color: p.text }]}>{screen.title}</Text>
+      <Section topSpacing={0} title={review.title} />
+      {review.screens.map(screen => <View key={screen.id} style={{ gap: 6, marginTop: 16 }}>
+        <Text style={[styles.body, styles.emphasis, { color: p.text }]}>{screen.title}</Text>
         <Image source={{ uri: screen.uri, cache: 'reload' }} accessibilityLabel={screen.title} resizeMode="contain"
           style={{ width: '100%', aspectRatio: screen.aspect }} onError={onFailure}
           onLoad={() => setLoaded(previous => previous.includes(screen.id) ? previous : [...previous, screen.id])} />
@@ -262,34 +250,35 @@ export function RetainedDesignReview({ review, onFailure }: { review: RetainedRe
   </View>;
 }
 
+// The two filters are 18 points high. A touch ends at the parent's edge, so their line reaches 13 points into the
+// empty space above and below it, over the rows that follow. The words stay where they are.
+const FILTER_ROOM = 13;
+const FILTER_SLOP = { top: FILTER_ROOM, bottom: FILTER_ROOM, left: 7, right: 7 };
+// One question takes the whole card, its label included.
+const ATTENTION_SLOP = { top: 27, bottom: 11, left: 14, right: 14 };
+
 const styles = StyleSheet.create({
-  sheet: { flex: 1 }, glow: { position: 'absolute', top: 0, left: 0 },
-  content: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 24, gap: 7 },
-  section: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 },
-  ring: { width: 66, height: 66, alignItems: 'center', justifyContent: 'center' },
-  objectiveRow: { flexDirection: 'row', alignItems: 'center', gap: 12 }, objectiveCopy: { flex: 1, minWidth: 0 },
-  objective: { fontSize: 24, fontFamily: Fonts.rajdhani.bold, lineHeight: 27 },
-  capitals: { textTransform: 'uppercase' },
-  heading: { fontSize: 14, fontFamily: Fonts.rajdhani.bold }, cosmicLabel: { fontFamily: Fonts.cinzel.medium, fontSize: 12, letterSpacing: 1.2 },
-  progress: { marginTop: 14, gap: 4 }, progressTitle: { fontSize: 19, fontFamily: Fonts.rajdhani.bold, lineHeight: 23 },
-  body: { fontSize: 17, fontFamily: Fonts.rajdhani.medium, lineHeight: 21 }, emphasis: { fontFamily: Fonts.rajdhani.bold },
-  small: { fontSize: 11, fontFamily: Fonts.jetBrainsMono.medium },
+  sheet: { flex: 1 },
+  content: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 24 },
+  // Three sizes for words: 22 for the objective, 17 for content, 13 for labels.
+  objective: { marginTop: 4, fontFamily: Fonts.rajdhani.bold, fontSize: 22, lineHeight: 26 },
+  body: { fontFamily: Fonts.rajdhani.medium, fontSize: 17, lineHeight: 21 },
+  label: { fontFamily: Fonts.rajdhani.semiBold, fontSize: 13, lineHeight: 18 },
+  emphasis: { fontFamily: Fonts.rajdhani.bold }, missing: { marginTop: 4 },
+  section: { minHeight: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 },
+  progress: { marginTop: 14, gap: 3 },
   link: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingRight: 8 },
-  linkText: { fontSize: 15, fontFamily: Fonts.rajdhani.bold },
-  attention: { position: 'relative', paddingHorizontal: 14, paddingTop: 6, marginTop: 12, marginBottom: 5 },
-  attentionLabel: { lineHeight: 16 }, attentionCosmicLabel: { lineHeight: 14 },
-  attentionTarget: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 7 },
-  // These rows are still direct scroller children for tap-time layout capture.
-  // Cancel only the scroller's inter-child gap, retaining a full 44dp touch target.
-  criteriaItem: { marginTop: -7 },
-  criterion: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 9 }, criterionMark: { fontSize: 23, width: 21 },
-  logHeader: { marginTop: -7 },
-  filters: { flexDirection: 'row', alignItems: 'center', gap: 12 }, filter: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 }, filterText: { fontFamily: Fonts.rajdhani.bold, fontSize: 16 },
-  logItem: { borderLeftWidth: StyleSheet.hairlineWidth, marginLeft: 10, marginTop: -4 }, logRow: { flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 2, gap: 8 },
+  attention: { position: 'relative', marginTop: 16, paddingHorizontal: 14, paddingTop: 9, paddingBottom: 11 },
+  attentionTarget: { flexDirection: 'row', alignItems: 'center', gap: 8 }, attentionMany: { minHeight: 44 },
+  criterion: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 9 },
+  logHeading: { zIndex: 1 }, filters: { marginVertical: -FILTER_ROOM, paddingVertical: FILTER_ROOM, marginHorizontal: -7, paddingHorizontal: 7, flexDirection: 'row', alignItems: 'center', gap: 14 },
+  day: { marginTop: 12, marginBottom: 2 }, freshness: { marginTop: 18, fontFamily: Fonts.rajdhani.medium },
+  small: { fontSize: 11, fontFamily: Fonts.jetBrainsMono.medium },
+  logItem: { borderLeftWidth: StyleSheet.hairlineWidth, marginLeft: 10 }, logRow: { flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 2, gap: 8 },
   marker: { marginLeft: -10, width: 20, minHeight: 30, alignItems: 'center', justifyContent: 'center' },
   dot: { width: 5, height: 5, borderRadius: 3 }, largeDot: { width: 10, height: 10, borderRadius: 5 },
   logCopy: { flex: 1, minWidth: 0, paddingRight: 3, gap: 4 }, logLabel: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.6 },
   logTitleLine: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 }, logTitle: { flex: 1, minWidth: 0, fontFamily: Fonts.rajdhani.medium, fontSize: 17 },
   words: { paddingHorizontal: 10, paddingVertical: 8 },
-  rowTarget: { minHeight: 44, justifyContent: 'center', gap: 2 }, day: { marginLeft: 21, marginTop: 6, marginBottom: 4 }, freshness: { marginTop: 15 },
+  rowTarget: { minHeight: 44, justifyContent: 'center', gap: 2 },
 });

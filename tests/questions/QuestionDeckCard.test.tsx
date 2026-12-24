@@ -399,6 +399,30 @@ test('Later opens an editable assistant draft for a verified home question witho
   act(() => setDraft('home:assistant', ''));
 });
 
+test('Open Assistant leaves an unfinished thread reply alone and says so', async () => {
+  const { holdDraft, setDraft, useComposerDraft } = require('../../src/services/composerDrafts');
+  const { Text } = require('react-native');
+  const record = snoozable('home', null);
+  setDraft('home:assistant', 'Unfinished reply');
+  const Draft = () => <Text testID="assistant-draft">{useComposerDraft('home:assistant')[0]}</Text>;
+  mockState = baseState({ sessions: [session(SESSION_B, 'Review'), session('home:assistant', 'Home', {
+    session_kind: 'assistant_composite', capabilities: { thread_home_v2: true, protected_home_v1: true },
+  })], notifications: [{ ...record, question: { ...record.question, assistant_home: true } }] });
+  const push = require('expo-router').useRouter().push;
+  push.mockClear();
+  const stop = holdDraft('home:assistant', () => false);
+  render(<><QuestionDeckCard /><Draft /></>);
+  await press('question-later');
+  fireEvent.press(screen.getByText('Open Assistant'));
+  expect(screen.getByText('Finish or cancel the thread reply first.')).toBeTruthy();
+  expect(screen.getByTestId('assistant-draft')).toHaveTextContent('Unfinished reply');
+  expect(push).not.toHaveBeenCalled();
+  stop();
+  fireEvent.press(screen.getByText('Open Assistant'));
+  expect(push).toHaveBeenCalledWith('/(tabs)/assistant');
+  act(() => setDraft('home:assistant', ''));
+});
+
 
 test('an exact thread question card never opens another pending question when the selected IDs disappear', () => {
   mockState = baseState({ sessions: [session(SESSION_B, 'Review')], notifications: [
