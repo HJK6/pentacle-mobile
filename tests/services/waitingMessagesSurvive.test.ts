@@ -308,7 +308,7 @@ async function sessionList(list: Frame[]) {
 }
 const unsentRetries: Record<string, {registration?: typeof binding; reason: string; before: () => Promise<void>; fail: () => Promise<void>; after: () => Promise<void>}> = {
   'the session list does not arrive': {
-    reason:'Pentacle stream is not connected',
+    reason:unconfirmed,
     before: async () => undefined,
     fail: async () => { await jest.advanceTimersByTimeAsync(16_000); },
     after: async () => { if (latest().readyState === MockWebSocket.OPEN) await lose(); await goodConnection(); },
@@ -428,7 +428,7 @@ test('a Retry that finds no connection, then another Retry: the same request ID'
   const offline = j.stream.retryOptimisticSend(optimistic_id);
   await jest.advanceTimersByTimeAsync(16_000);
   await expect(offline).resolves.toBe(false);
-  expect(row(j)).toMatchObject({status:'failed', failure_reason:'Pentacle stream is not connected', request_id});
+  expect(row(j)).toMatchObject({status:'failed', failure_reason:unconfirmed, request_id});
   expect(texts()).toHaveLength(0);
   const again = j.stream.retryOptimisticSend(optimistic_id);
   await jest.advanceTimersByTimeAsync(0);
