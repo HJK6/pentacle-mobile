@@ -4600,6 +4600,37 @@ describe('ordinary desk thread reading and sending', () => {
         nothingToTheLead();
       });
 
+      test.each(['goes through', 'is discarded', 'loses its chat'])('the tap on Send is forgotten when the recording %s', async end => {
+        await record();
+        const {voiceRecorder, discardVoiceTake} = voiceServices();
+        const {voiceTakeStore} = require('../src/services/voiceTakeStore');
+        const id = voiceRecorder.snapshot().recordingId;
+        // The label of a tap is a number under the recording's id.
+        const taps = new Set<Map<unknown, unknown>>(), set = Map.prototype.set;
+        Map.prototype.set = function (this: Map<unknown, unknown>, key, value) {
+          if (key === id && typeof value === 'number') taps.add(this);
+          return set.call(this, key, value);
+        };
+        const kept = () => [...taps].some(map => map.has(id));
+        const save = end === 'goes through' ? undefined
+          : jest.spyOn(voiceTakeStore, 'adoptFinalized').mockRejectedValue(new Error('Storage full'));
+        try {
+          fireEvent.press(screen.getByLabelText('Stop and send'));
+          expect(kept()).toBe(true);
+          if (save) {
+            await waitFor(() => expect(save).toHaveBeenCalled());
+            await tick(150);
+            expect(kept()).toBe(true);
+          }
+        } finally { Map.prototype.set = set; save?.mockRestore(); }
+        if (end === 'goes through') await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+        else if (end === 'is discarded') await act(async () => { await discardVoiceTake(id); });
+        else screen.unmount();
+        await tick(150);
+        expect(taps.size).toBe(1);
+        expect(kept()).toBe(false);
+      });
+
       test.each([true, false])('Send before the new session list waits for it, offer there: %s', async offered => {
         await record();
         const list = await reconnect();

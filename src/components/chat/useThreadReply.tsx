@@ -110,6 +110,7 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
     generation.current++;
     selected.current = undefined;
     for (const stop of recordings.current.values()) stop();
+    taps.current.clear();
   }, []);
   const select = useCallback(async (id: string, messageId?: string) => {
     const target = live.current.get(id);
@@ -276,15 +277,18 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
     const from = address?.home ? undefined : address;
     let tap = from?.tap;
     let sent = false;
-    const finish = () => {
+    const end = () => {
       stop();
       recordings.current.delete(id);
+      taps.current.delete(id);
+    };
+    const finish = () => {
+      end();
       if (tap !== undefined) close(tap);
     };
     const check = () => {
       if (voiceTakeStore.discarded(id)) {
-        stop();
-        recordings.current.delete(id);
+        end();
         return;
       }
       const take = voiceDelivery.snapshot().takes.find(take => take.recordingId === id);
