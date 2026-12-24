@@ -86,7 +86,8 @@ test('lane icon table: 104 complete rows, today\'s 24 first, every drawing insid
   assert.equal(table.version, 2);
   assert.equal(keys.length, 104);
   assert.equal(new Set(keys).size, 104);
-  assert.ok(keys.every((key) => /^[a-z]+$/.test(key)));
+  // The wire frame budgets are measured with nine-letter keys.
+  assert.ok(keys.every((key) => /^[a-z]{1,9}$/.test(key)));
   assert.deepEqual(keys.slice(0, 24), FIRST_KEYS);
   assert.equal(new Set(table.groups).size, table.groups.length);
   for (const row of table.icons) {
