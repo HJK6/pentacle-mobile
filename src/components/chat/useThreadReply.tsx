@@ -282,6 +282,11 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
       if (tap !== undefined) close(tap);
     };
     const check = () => {
+      if (voiceTakeStore.discarded(id)) {
+        stop();
+        recordings.current.delete(id);
+        return;
+      }
       const take = voiceDelivery.snapshot().takes.find(take => take.recordingId === id);
       if (sent || take?.sendRequestedAt == null) return;
       sent = true;
