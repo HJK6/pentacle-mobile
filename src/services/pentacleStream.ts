@@ -4631,7 +4631,7 @@ function handleMessageInner(raw: string) {
 
   if (message.type === 'assistant.thread_origins.changed') {
     if (assistantInventory && message.stream_id === assistantInventory.stream_id) {
-      refreshAssistantOrigins('notice');
+      refreshAssistantOrigins();
       for (const listener of [...assistantOriginNotices]) listener();
     }
     return;
@@ -6432,7 +6432,9 @@ let originWaitingFrom: number | undefined;
 // Set once the newest window is proven or queued for the current inventory: a front desk tail that fails
 // after that needs no colour read of its own. Older loaded rows keep the colours of their own history read.
 let originProvenFrom: number | undefined;
-let originUnconfirmed: OriginWindow[] = [];
+// The rows of windows whose read ended without a complete answer while connected, less those a later accepted
+// answer proved: only these lose their colours at the drain.
+let originUnconfirmed = new Set<number>();
 let originWait: ReturnType<typeof setTimeout> | undefined;
 let originHoldUntil = 0;
 const originRead = (): OriginRead => ({epoch:originEpoch, order:++originOrder});
@@ -6455,7 +6457,7 @@ function fenceAssistantOrigins() {
   originRefreshAgain = false;
   originQueue = [];
   originInFlight = undefined;
-  originUnconfirmed = [];
+  originUnconfirmed = new Set();
   originHoldUntil = 0;
   if (originWait) clearTimeout(originWait);
   originWait = undefined;
@@ -6570,6 +6572,7 @@ function applyAssistantOrigins(next: PentacleStreamState, read: OriginRead | und
     const other = pending.assistantOrigins;
     if (other && other.order < read.order) for (const e of page) (other.covered ??= new Set()).add(e.daemon_seq);
   }
+  for (const e of page) originUnconfirmed.delete(e.daemon_seq);
   return replaceThreadOrigins(next, assistantInventory.stream_id, page);
 }
 
@@ -6609,19 +6612,17 @@ function queueOriginWindows(windows: OriginWindow[]) {
   }
 }
 
-// Re-proves loaded windows, newest first, one read at a time. 'newest' (a publication) and 'notice' (a changed
-// notice, which also forgives windows that ended incomplete) re-read the newest window, and a range adds the
-// windows of rows whose proof was overtaken. A trigger fences older proof and queues the running read's window
-// again; queued windows stay. Colours stay until an accepted answer replaces them. These bounded reads never
-// insert rows, change cursors or claim coverage.
-function refreshAssistantOrigins(scope: 'notice' | 'newest' | OriginWindow = 'newest') {
+// Re-proves loaded windows, newest first, one read at a time. 'newest' (a changed notice or a publication)
+// re-reads the newest window, and a range adds the windows of rows whose proof was overtaken. 'newest' fences
+// older proof and queues the running read's window again; queued windows stay. Colours stay until an accepted
+// answer replaces them. These bounded reads never insert rows, change cursors or claim coverage.
+function refreshAssistantOrigins(scope: 'newest' | OriginWindow = 'newest') {
   if (!assistantInventory || !voiceTransportSnapshot().ready) return;
   const id = assistantInventory.stream_id;
   if (typeof scope === 'object') queueOriginWindows(originWindows(id, scope.first, scope.before));
   else {
     originEpoch++;
     const newest = originWindows(id).slice(0, 1);
-    if (scope === 'notice') originUnconfirmed = [];
     if (originInFlight) queueOriginWindows([originInFlight]);
     if (newest.length) originProvenFrom = Math.min(originProvenFrom ?? Infinity, newest[0].first);
     queueOriginWindows(newest);
@@ -6664,7 +6665,8 @@ function readNextOriginWindow() {
     if (error instanceof Error && error.message === ORIGIN_LIMITED && (window.tries ?? 0) + 1 < ORIGIN_LIMITED_TRIES) {
       originHoldUntil = Date.now() + OLDER_READ_WINDOW_MS;
       queueOriginWindows([{ ...window, tries: (window.tries ?? 0) + 1 }]);
-    } else originUnconfirmed.push(window);
+    } else for (const e of originRows(assistantInventory.stream_id))
+      if (e.daemon_seq >= window.first && e.daemon_seq < window.before) originUnconfirmed.add(e.daemon_seq);
   }).finally(() => {
     // A close or a retirement fenced this read and emptied the queue; a trigger asked for the next one.
     if (!originRefreshAgain && epoch !== originEpoch) return;
@@ -6674,11 +6676,11 @@ function readNextOriginWindow() {
 }
 
 function clearUnconfirmedOrigins() {
-  const windows = originUnconfirmed;
-  originUnconfirmed = [];
-  if (!windows.length || !assistantInventory) return;
+  const rows = originUnconfirmed;
+  originUnconfirmed = new Set();
+  if (!rows.size || !assistantInventory) return;
   const id = assistantInventory.stream_id;
-  setState(windows.reduce((next, w) => replaceThreadOrigins(next, id, originWindowPage(id, w.first, w.before, [])), state));
+  setState(replaceThreadOrigins(state, id, originRows(id).filter(e => rows.has(e.daemon_seq)).map(withoutThreadOrigin)));
 }
 
 // The window's loaded rows the answer does not name lose their colour, as a

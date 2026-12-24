@@ -483,6 +483,43 @@ test('three changed notices in ten seconds keep every colour and read only the n
   release();
 });
 
+// Finding 10: a window whose read ended incomplete loses, at the drain, only the colours no later accepted answer proved.
+test('a later complete answer for the rows of an incomplete window keeps their colours at the drain', async () => {
+  await fetchPage([user(900)]);
+  const label = (seq: number) => loaded().find(row => row.text === 'Request ' + seq)?.threadOrigin;
+  // An older page overtaken by a notice: its window is queued behind the newest one.
+  const page = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  const olderRead = latest();
+  changed();
+  const newest = latest();
+  reply(olderRead, [user(10, b)]);
+  await page;
+  // The newest window answers incomplete; the older window is read next.
+  reply(newest, [user(900, b)], {complete:false});
+  await settle();
+  const range = latest();
+  expect(range).toMatchObject({before_daemon_seq:11});
+  // A publication queues a wider newest window; its complete answer proves row 900.
+  const pub = {...answer, daemon_seq:901, message_id:'publication:901', reply_to_message_id:'input-900',
+    raw:{assistant_composite:true, publish_kind:'prose', thread_origin:{direction:'for', thread_ids:[b], thread_id:b}}};
+  socket.message({type:'chat.event', event:pub});
+  await settle();
+  reply(range, [user(10, b)]);
+  await settle();
+  const wider = latest();
+  expect(wider).toMatchObject({before_daemon_seq:902});
+  reply(wider, [user(900, b), pub]);
+  await settle();
+  expect(label(900)).toEqual(forThread(b));
+  // The older window again (its earlier answer was overtaken by the publication), after the minute's room.
+  for (let t = 0; t < 70 && latest() === wider; t += 5) await wait(5);
+  reply(latest(), [user(10, b)]);
+  await settle();
+  await wait(5);
+  expect(label(900)).toEqual(forThread(b));
+  expect(label(10)).toEqual(forThread(b));
+});
+
 test('an origin answer marked history_limited is retried later, never taken as proof', async () => {
   admitted = [Date.now(), Date.now(), Date.now(), Date.now(), Date.now(), Date.now()]; served.clear();
   await fetchPage([user(10)]);
