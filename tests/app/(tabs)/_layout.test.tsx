@@ -21,9 +21,6 @@ jest.mock('expo-router', () => {
   }, { Screen: mock.Tabs.Screen }) };
 });
 jest.mock('../../../src/services/mobileTabsTelemetry', () => ({ logTabPressed: jest.fn() }));
-jest.mock('../../../src/hooks/useUnreadNotifications', () => ({
-  markRead: jest.fn(), useHasUnreadNotification: jest.fn(() => true),
-}));
 
 const config = () => require('expo-router').__mock.tabScreens.mock.calls.map((call: any[]) => call[0]);
 const visible = () => config().filter((screen: any) => screen.options.href !== null);
@@ -71,7 +68,6 @@ test('existing tab listeners log their routes while Threads has no listener and 
   visible().filter((screen: any) => screen.name !== 'threads').forEach((screen: any) => screen.listeners.tabPress());
   expect(require('../../../src/services/mobileTabsTelemetry').logTabPressed.mock.calls)
     .toEqual([['assistant'], ['atlas'], ['dashboards'], ['settings']]);
-  expect(require('../../../src/hooks/useUnreadNotifications').markRead).not.toHaveBeenCalled();
 });
 
 test('a renamed assistant updates the home title and uppercase label without changing tab tint', () => {

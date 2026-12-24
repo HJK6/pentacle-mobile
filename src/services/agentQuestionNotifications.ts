@@ -228,10 +228,6 @@ export function fullyCoveredOptimisticQuestionNotificationIds(
   return covered;
 }
 
-export function filterUpdatesNotifications(notifications: readonly PentacleNotification[] | null | undefined) {
-  return (notifications || []).filter((notification) => !snoozedAgentQuestionUntil(notification));
-}
-
 export function agentQuestionStreamId(notification: PentacleNotification) {
   return notification.question?.producer_stream_id || notification.answer_to_stream_id || '';
 }
