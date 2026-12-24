@@ -67,6 +67,7 @@ import {
 export type { SpawnCatalog, SpawnProvider } from './spawnCatalog';
 import {
   RECONNECT_REPLAY_MAX_AGE_MS,
+  isPhotoOwnedSend,
   isVoiceOwnedSend,
   markDaemonRestartSurvivorsIndeterminate,
   markDaemonRestartNotificationResolvesIndeterminate,
@@ -1076,6 +1077,7 @@ const deferredIntentPrefetches = new Map<string, {
 const streamOpenEntrySources = new Map<string, StreamOpenEntrySource>();
 let activeIntentPrefetches = 0;
 let keptWorkingTimer: ReturnType<typeof setTimeout> | null = null;
+let waitingTextTimer: ReturnType<typeof setTimeout> | null = null;
 let deferredStreamEventsTimer: ReturnType<typeof setTimeout> | null = null;
 const deferredStreamEventBatches: Array<{
   events: PentacleEvent[];
@@ -2000,6 +2002,31 @@ function armKeptWorkingTimer() {
   }, Math.min(Math.max(remaining, 0), UNCHECKED_WORKING_LIMIT_MS));
 }
 
+// Recordings, uploads and answers with a frame of their own are no texts. Two states already say more than Sending.
+function isPlainText(row: OptimisticSendState): boolean {
+  const answer = optimisticQuestionAnswers.get(row.optimistic_id);
+  return !isVoiceOwnedSend(row) && !isPhotoOwnedSend(row) && !row.attachments?.length && !answer?.questionId && !answer?.notificationId
+    && row.provider_queued !== true && !row.approval_prompt_waiting;
+}
+/** The row says Sending: never written, or accepted without a proof that it landed. */
+function waitsUnsettled(row: OptimisticSendState): boolean {
+  return (row.status === 'queued' || row.status === 'indeterminate') && isPlainText(row);
+}
+// Offline, connected or held by a gate: the oldest waiting text asks at its 30 minutes.
+function armWaitingTextTimer() {
+  if (waitingTextTimer) clearTimeout(waitingTextTimer);
+  waitingTextTimer = null;
+  const since = Object.values(state.optimisticSends ?? {}).filter(waitsUnsettled).map(row => row.dispatched_at ?? row.created_at);
+  if (!since.length || subscribers === 0) return;
+  waitingTextTimer = setTimeout(failOldWaitingTexts, Math.max(Math.min(...since) + RECONNECT_REPLAY_MAX_AGE_MS + 1 - Date.now(), 0));
+}
+function failOldWaitingTexts() {
+  for (const row of Object.values(state.optimisticSends ?? {})) {
+    if (waitsUnsettled(row) && waitedTooLong(row)) markOptimisticFailed(row.optimistic_id, DELIVERY_UNCONFIRMED);
+  }
+  armWaitingTextTimer();
+}
+
 function setState(next: PentacleStreamState, notify = true) {
   if (!next.connected || next.connecting) {
     if (assistantInventory) {
@@ -2061,6 +2088,7 @@ function setState(next: PentacleStreamState, notify = true) {
   state = next;
   if (previous.eventBucketsByStream !== state.eventBucketsByStream) rewindCappedHistoryCursors(previous);
   if (previous.workingKeptSince !== state.workingKeptSince) armKeptWorkingTimer();
+  if (previous.optimisticSends !== state.optimisticSends) armWaitingTextTimer();
   publishHostedDashboardPolicy();
   if (previous.notifications !== state.notifications) observeSnoozedQuestionCards(state.notifications);
   pruneComposerInterrupts();
@@ -3550,6 +3578,7 @@ function handlePentacleAppStateChange(nextState: AppStateStatus) {
   if (nextState !== 'active') return;
   refreshChatTimeZone();
   if (previous === 'active') return;
+  failOldWaitingTexts();
   if (state.lastError === 'app_too_old' || state.lastError === 'daemon_too_old') {
     reconnectPentacleStream();
     return;
@@ -6109,6 +6138,7 @@ function connect() {
 function ensureSubscribed() {
   subscribers += 1;
   armKeptWorkingTimer();
+  armWaitingTextTimer();
   if (!deferredConnectTimer) {
     const timerGen = currentSocketGeneration;
     deferredConnectTimer = setTimeout(() => {
@@ -6128,6 +6158,7 @@ function releaseSubscription() {
   subscribers = Math.max(0, subscribers - 1);
   if (subscribers > 0) return;
   armKeptWorkingTimer();
+  armWaitingTextTimer();
   failAmbiguousOptimisticSends(currentSocketGeneration, 'delivery_unconfirmed_after_disconnect');
   invalidateCurrentSocketGeneration();
   clearTimers();
@@ -10262,6 +10293,7 @@ export function __resetPentacleStreamForTests() {
   hostedDashboardPolicy = null;
   state = initialPentacleStreamState;
   armKeptWorkingTimer();
+  armWaitingTextTimer();
   publishHostedDashboardPolicy();
 }
 

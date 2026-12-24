@@ -167,6 +167,135 @@ describe('older than 30 minutes at the write itself', () => {
   });
 });
 
+describe('seen in time', () => {
+  test('offline with the app open: it asks without a new connection', async () => {
+    const j = await connect(sessions);
+    await lose(); write(j); await flush();
+    await idle(29);
+    expect(rows(j.stream)).toMatchObject([{status:'queued'}]);
+    await idle(2);
+    expect(MockWebSocket.instances.slice(1).every(socket => socket.sent.length === 0)).toBe(true);
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed}]);
+    expect(saved()).toMatchObject([{error:unconfirmed}]);
+    j.cleanup();
+  });
+  test('two texts ask each at its own time', async () => {
+    const j = await connect(sessions);
+    await lose(); write(j); await flush();
+    await idle(20);
+    write(j, undefined, home.stream_id); await flush();
+    await idle(11);
+    expect(rows(j.stream).map(row => row.status).sort()).toEqual(['failed', 'queued']);
+    await idle(20);
+    expect(rows(j.stream).map(row => row.status)).toEqual(['failed', 'failed']);
+    j.cleanup();
+  });
+  test('connected and held behind a running turn', async () => {
+    const j = await connect(sessions);
+    j.stream.enqueueTurn(chat, words);
+    await idle(31, true);
+    expect(MockWebSocket.instances).toEqual([j.socket]);
+    await asksThenRetrySendsOnce(j.stream);
+    j.cleanup();
+  });
+  test('the app comes to the front after 31 minutes', async () => {
+    const j = await connect(sessions);
+    await lose(); write(j); await flush();
+    j.stream.__handlePentacleAppStateChangeForTests('background');
+    minutes(31);
+    j.stream.__handlePentacleAppStateChangeForTests('active');
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed}]);
+    j.cleanup();
+  });
+  test('accepted without a proof it says so after 30 minutes, and a Retry sends the same request ID', async () => {
+    const j = await connect(sessions);
+    const id = write(j); await flush();
+    const {request_id} = texts()[0];
+    latest().message({type:'send.result', request_id, to_stream_id:chat, delivery:'accepted', coalesced:true, submission_confirmed:false});
+    await flush();
+    await idle(29, true);
+    expect(rows(j.stream)).toMatchObject([{status:'indeterminate'}]);
+    await idle(2, true);
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed}]);
+    const retried = j.stream.retryOptimisticSend(id);
+    await flush();
+    expect(texts().map(frame => frame.request_id)).toEqual([request_id, request_id]);
+    landed(request_id);
+    await expect(retried).resolves.toBe(true);
+    expect(rows(j.stream)).toMatchObject([{status:'acked'}]);
+    j.cleanup();
+  });
+  test('a text the agent has queued, or that an approval prompt holds, keeps what it says', async () => {
+    const j = await connect(sessions);
+    write(j); await flush();
+    latest().message({type:'send.result', request_id:texts()[0].request_id, to_stream_id:chat, delivery:'landed', provider_queued:true});
+    write(j, {}, home.stream_id); await flush();
+    latest().message({type:'send.result', request_id:texts()[1].request_id, to_stream_id:home.stream_id, delivery:'committed_pending_proof',
+      submission_confirmed:false, reason:'provider_prompt_waiting'});
+    await flush();
+    const before = rows(j.stream).map(row => row.status);
+    await idle(31, true);
+    expect(rows(j.stream).map(row => row.status)).toEqual(before);
+    expect(before).toEqual(['acked', 'indeterminate']);
+    j.cleanup();
+  });
+  test('a photo and an answer that travels as its own frame are left alone', async () => {
+    const j = await connect(sessions);
+    await lose();
+    const photo = j.stream.sendTurn(chat, words, [{key:'local', mime:'image/jpeg'}])!;
+    await j.stream.sendPhotoOutbox(photo, [image]).catch(() => undefined);
+    const answer = j.stream.beginOptimisticQuestionAnswer({streamId:chat, text:'Made-up answer', questionId:'question-1'});
+    await j.stream.answerDaemonPrompt({questionId:'question-1', text:'Made-up answer'});
+    j.stream.queueOptimisticQuestionAnswer(answer);
+    await idle(31);
+    expect(rows(j.stream).map(row => row.status)).not.toContain('failed');
+    j.cleanup();
+  });
+});
+
+describe('the row fails while its save still runs', () => {
+  test('Retry meets the save that is still running: written once', async () => {
+    const j = await connect(sessions);
+    const release = slowDisk();
+    const id = write(j); await flush();
+    await idle(31, true);
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed}]);
+    const retried = j.stream.retryOptimisticSend(id);
+    await flush();
+    release(); await flush();
+    expect(texts().map(frame => frame.request_id)).toEqual([rows(j.stream)[0].request_id]);
+    landed(texts()[0].request_id);
+    await expect(retried).resolves.toBe(true);
+    j.cleanup();
+  });
+  test('nothing is written afterwards, the saved entry carries the failure, a restart shows one row', async () => {
+    const j = await connect(sessions);
+    const release = slowDisk();
+    write(j); await flush();
+    await idle(31, true);
+    expect(rows(j.stream)).toMatchObject([{status:'failed'}]);
+    release(); await flush();
+    expect(texts()).toHaveLength(0);
+    expect(saved()).toMatchObject([{kind:'text', error:unconfirmed}]);
+    const again = await restart(j);
+    await asksThenRetrySendsOnce(again.stream);
+    again.cleanup();
+  });
+  test('discarded: nothing is written and nothing comes back', async () => {
+    const j = await connect(sessions);
+    const release = slowDisk();
+    const id = write(j); await flush();
+    await idle(31, true);
+    await expect(j.stream.discardFailedOptimisticSend(id)).resolves.toBe(true);
+    release(); await flush();
+    await jest.advanceTimersByTimeAsync(1000);
+    expect([texts(), saved(), rows(j.stream)]).toEqual([[], [], []]);
+    const again = await restart(j);
+    expect([texts(), rows(again.stream)]).toEqual([[], []]);
+    again.cleanup();
+  });
+});
+
 test.each([29, 31])('a restart %s minutes after a write without an answer: again only under the same request ID', async waited => {
   const j = await connect(sessions);
   write(j); await flush();
