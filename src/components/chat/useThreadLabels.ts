@@ -80,8 +80,9 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
   // keeps them, and whatever retires the colours (another identity or account, an auth error, a denial, an
   // explicit reconnect) moves that identity and so retires them too.
   // taps: per thread, how many records a reply tap has placed; a read begun before the latest one never commits.
+  // listAt: when the held list was last asked for; the 120 second clock counts from it, not from a new linked row.
   const held = useRef<{ key: string; records: Map<string, HeldRecord>; taps: Map<string, number>;
-    list?: readonly ThreadOverview[]; scope?: object }>(undefined);
+    list?: readonly ThreadOverview[]; listAt?: number; scope?: object }>(undefined);
   useEffect(() => {
     if (!ready || !members) return;
     let live = true, busy = false, again = false;
@@ -111,6 +112,7 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
         const proof = heldFor();
         let list = proof.list;
         if (withList || !list) {
+          proof.listAt = Date.now();
           const result = decodeThreadList(await stream.readThreadLedger(threadBrowseRequest(), 'thread-' + uuid.v4()));
           if (!live) return;
           if (!result) throw new Error('Invalid thread inventory');
@@ -171,10 +173,15 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
       if (proof.scope === scope) publish(proof, list);
     };
     freshRecords.add(onFresh);
-    // A new linked row on the same connection reads only its own records against the list already read.
-    void load(held.current?.scope !== scope);
-    const timer = setInterval(() => { void load(true); }, LIST_INTERVAL_MS);
-    return () => { live = false; offDenial(); offNotice(); freshRecords.delete(onFresh); clearInterval(timer); };
+    // A new linked row on the same connection reads only its own records against the list already read, and
+    // leaves the list clock where it was.
+    const withList = held.current?.scope !== scope;
+    void load(withList);
+    const since = withList ? undefined : held.current?.listAt;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => { void load(true); timer = setTimeout(tick, LIST_INTERVAL_MS); };
+    timer = setTimeout(tick, since === undefined ? LIST_INTERVAL_MS : Math.max(0, since + LIST_INTERVAL_MS - Date.now()));
+    return () => { live = false; offDenial(); offNotice(); freshRecords.delete(onFresh); clearTimeout(timer); };
   }, [members, scope, ready]);
   // Leaving the chat (inactive, or no row with an origin) ends any hold, so a
   // return waits for its list as before. Only a committed departure does: a

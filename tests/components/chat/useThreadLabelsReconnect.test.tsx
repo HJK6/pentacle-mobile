@@ -359,3 +359,25 @@ test('a record a tap reads during a reconnect, before the new list answers, is t
   expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Tapped record of ${b}:gold`]);
 });
 
+// Finding 12: the 120 second list clock is not restarted by a new linked row; the row itself reads no list.
+test('a new linked thread every 90 seconds does not postpone the list read', async () => {
+  jest.useFakeTimers();
+  const added = Array.from({length:4}, (_, i) => 'thr-' + String(i + 50).padStart(32, '0'));
+  let linked = [a];
+  // The new threads are in the list, so a list read does not read their records again.
+  for (let n = 0; n < 6; n++) mockLists.push([a, ...added]);
+  const view = renderHook(() => useThreadLabels('home:assistant', true, linkedTo(linked)));
+  await flush();
+  mockReads.length = 0;
+  for (let t = 5000; t <= 270_000; t += 5000) {
+    await act(async () => { jest.advanceTimersByTime(5000); });
+    await flush();
+    if (t % 90_000 === 0) { linked = [...linked, added[t / 90_000]]; view.rerender({}); await flush(); }
+  }
+  // Lists at 120 and 240 seconds; each new row read only its own record.
+  expect(listReads()).toBe(2);
+  expect(recordReads().filter(id => added.includes(id))).toEqual(added.slice(1, 4));
+  view.unmount();
+  jest.useRealTimers();
+});
+
