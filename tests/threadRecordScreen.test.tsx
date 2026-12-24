@@ -3228,10 +3228,12 @@ describe('ordinary desk thread reading and sending', () => {
   // Only the native view transition and the Expo URL adapter are synthetic.
   function threadStack(cold = false, keepTabs = false) {
     const { BaseNavigationContainer, createNavigationContainerRef, createNavigatorFactory,
-      useNavigationBuilder, StackRouter, TabRouter, StackActions } = require('@react-navigation/core');
+      useNavigationBuilder, StackRouter, TabRouter, StackActions, CommonActions } = require('@react-navigation/core');
+    let bar: any;
     function navigator(router: any) {
       return createNavigatorFactory(({children}: any) => {
-        const {state, descriptors, NavigationContent} = useNavigationBuilder(router, {children});
+        const {state, navigation, descriptors, NavigationContent} = useNavigationBuilder(router, {children});
+        if (router === TabRouter) bar = {state, navigation};
         // The app's tab bar keeps every tab that was opened mounted.
         const opened = React.useRef(new Set<string>()).current;
         opened.add(state.routes[state.index].key);
@@ -3260,7 +3262,15 @@ describe('ordinary desk thread reading and sending', () => {
         <Stack.Screen name={path} component={ThreadRoute} />
       </Stack.Navigator>
     </BaseNavigationContainer>);
-    return {ref, mount, pop: () => ref.dispatch(StackActions.pop())};
+    // As the tab bar does it: the press is told first, and only another tab comes to the front.
+    const press = (name: string) => act(async () => {
+      const {state, navigation} = bar;
+      const route = state.routes.find((row: any) => row.name === name);
+      const event = navigation.emit({type:'tabPress', target:route.key, canPreventDefault:true});
+      if (route.key !== state.routes[state.index].key && !event.defaultPrevented)
+        navigation.dispatch({...CommonActions.navigate(route.name, route.params), target:state.key});
+    });
+    return {ref, mount, press, pop: () => ref.dispatch(StackActions.pop())};
   }
 
   test.each(['before', 'after'])('ordinary home classification miss %s Back preserves the name and quote', async timing => {
@@ -3472,12 +3482,61 @@ describe('ordinary desk thread reading and sending', () => {
       expect(listed()).toEqual(LIST);
     });
 
-    test('unsent text is there when the thread is opened again from the list', async () => {
-      const { tab, openInTab } = await home();
+    test.each(['opened', 'created'])('a press on the Threads tab in front ends a thread that was %s there, and the list stays', async how => {
+      list = { ...wire.list, chat_spawn: true };
+      const { stack, tab, openInTab } = await home();
+      if (how === 'opened') await openInTab();
+      else {
+        await tab('threads');
+        const { ThreadFixtureBrowser } = require('../src/components/threads/ThreadFixtureBrowser');
+        await waitFor(() => expect(screen.UNSAFE_getByType(ThreadFixtureBrowser).props.newThread).toBeTruthy());
+        show = { ...show, lead, chat: lead, lead_qualifies: true };
+        await act(async () => screen.UNSAFE_getByType(ThreadFixtureBrowser).props.newThread.onCreated(thread_id, lead));
+      }
+      await waitFor(() => expect(listed()).toEqual(THREAD));
+      // A live list is still on its way when the tab is pressed.
+      holdBrowse = true;
+      const before = frames(browse).length;
+      const { ASSISTANT_STREAM_ID } = require('../src/services/assistantIdentity');
+      await act(async () => socket.message({ type: 'assistant.thread_origins.changed', stream_id: ASSISTANT_STREAM_ID }));
+      expect(frames(browse).length).toBeGreaterThan(before);
+      await stack.press('threads');
+      expect(listed()).toEqual(LIST);
+      await answerLists();
+      expect(listed()).toEqual(LIST);
+      await tick(5000);
+      expect(listed()).toEqual(LIST);
+    });
+
+    test('a press on the Threads tab changes nothing while its list is showing', async () => {
+      const { stack, tab } = await home();
+      await tab('threads');
+      await screen.findByTestId('thread-list-row-' + thread_id);
+      await tick(0);
+      fireEvent.scroll(screen.getByTestId('thread-list-scroll'), { nativeEvent: { contentOffset: { x: 0, y: 64 } } });
+      const before = frames(browse).length;
+      const { ThreadList } = require('../src/components/threads/ThreadList');
+      const position = screen.UNSAFE_getByType(ThreadList).props.position;
+      const drawn = jest.spyOn(require('../src/components/threads/ThreadList'), 'ThreadList');
+      try {
+        await stack.press('threads');
+        await tick(1000);
+        expect(drawn).not.toHaveBeenCalled();
+      } finally { drawn.mockRestore(); }
+      expect(listed()).toEqual(LIST);
+      expect(frames(browse)).toHaveLength(before);
+      expect(screen.UNSAFE_getByType(ThreadList).props.position).toBe(position);
+      expect(position.offset).toBe(64);
+    });
+
+    test.each(['another tab', 'a press on the Threads tab'])('unsent text is there when the thread is opened again from the list after %s', async via => {
+      const { stack, tab, openInTab } = await home();
       await openInTab();
       fireEvent.changeText(composer(), 'Not sent yet');
       await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Not sent yet'));
-      await tab('assistant');
+      if (via === 'another tab') await tab('assistant');
+      else await stack.press('threads');
+      expect(screen.queryByTestId('thread-transcript-shell')).toBeNull();
       await openInTab();
       await waitFor(() => expect(composer().props.value).toBe('Not sent yet'));
     });
