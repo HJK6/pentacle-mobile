@@ -460,3 +460,59 @@ describe('the disk is full', () => {
     j.cleanup();
   });
 });
+
+describe('a written text the service has no receipt for', () => {
+  async function history(j: {stream: Stream}, events: unknown[]) {
+    const read = j.stream.requestStreamEvents(chat, 50, {purpose:'mount-fetch'}).catch(() => undefined);
+    await flush();
+    const {request_id} = latest().frames('request_stream_events').filter(frame => frame.stream_id === chat).at(-1)!;
+    latest().message({type:'request_stream_events.ok', request_id, stream_id:chat, events, complete:true});
+    await flush();
+    await read;
+  }
+  const echo = (id: string) => ({event_id:'event-1', stream_id:chat, host:'hosta', session_name:'chat', provider:'codex', kind:'USER', text:words,
+    timestamp:new Date(Date.now()).toISOString(), daemon_seq:5, optimistic_id:id});
+  test('and that is not in the history asks; a later line replaces its row', async () => {
+    const j = await connect(sessions);
+    const id = write(j); await flush();
+    await lose(); await goodConnection();
+    expect(rows(j.stream)).toMatchObject([{status:'dispatched'}]);
+    await history(j, []);
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed}]);
+    expect(texts()).toHaveLength(1);
+    latest().message({type:'chat.event', event:echo(id)});
+    await flush();
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(rows(j.stream).filter(row => row.status === 'failed')).toEqual([]);
+    j.cleanup();
+  });
+  test('and that a service restart cut asks as well', async () => {
+    const j = await connect(sessions);
+    write(j); await flush();
+    (latest().onclose as any)({code:1012, reason:'service_restart'}); await flush();
+    await goodConnection();
+    expect(rows(j.stream)).toMatchObject([{status:'indeterminate'}]);
+    await history(j, []);
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed}]);
+    expect(texts()).toHaveLength(1);
+    j.cleanup();
+  });
+  test('and that is in the history is delivered', async () => {
+    const j = await connect(sessions);
+    const id = write(j); await flush();
+    await lose(); await goodConnection();
+    await history(j, [echo(id)]);
+    expect(rows(j.stream).filter(row => row.status === 'failed')).toEqual([]);
+    expect(texts()).toHaveLength(1);
+    j.cleanup();
+  });
+  test('a text written on this connection is not called unconfirmed by an older answer', async () => {
+    const j = await connect(sessions);
+    await lose(); write(j); await flush();
+    await goodConnection();
+    expect(texts()).toHaveLength(1);
+    await history(j, []);
+    expect(rows(j.stream)).toMatchObject([{status:'dispatched'}]);
+    j.cleanup();
+  });
+});

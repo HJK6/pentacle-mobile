@@ -956,6 +956,9 @@ let harnessForcedHistoryFetchFailureIssued = false;
 let pendingReconnectSurvivorGeneration: number | null = null;
 type SendReceiptLookup = { toStreamId: string; requestId: string; originalRequest?: VoiceOriginalRequest };
 let receiptQueryInFlight: SendReceiptLookup | null = null;
+// Of this connection: its greeting, the requests without a receipt, the chats whose newest history was read.
+let greetedAt = 0;
+const withoutReceipt = new Set<string>(), historyRead = new Set<string>();
 const queuedReceiptQueries: SendReceiptLookup[] = [];
 let lastFrameReceivedAt = monotonicNowMs();
 let awaitingPongSince: number | null = null;
@@ -3657,6 +3660,7 @@ function failAmbiguousOptimisticSends(generation: number, reason: string) {
   void reason;
   receiptQueryInFlight = null;
   queuedReceiptQueries.length = 0;
+  withoutReceipt.clear(); historyRead.clear();
   for (const { intent } of voiceIntents.values()) voiceReceiptWaiters.get(intent.requestId)?.finish(voiceUnknown(intent));
 }
 
@@ -5298,6 +5302,7 @@ function handleMessageInner(raw: string) {
     if (lookup) {
       receiptQueryInFlight = null;
       if (message.found === true && receipt) applyDurableSendReceipt(receipt, lookup);
+      if (message.found === false && !receipt) failUnknownTexts(withoutReceipt, lookup.requestId);
       const intent = activeVoiceIntent(lookup.requestId);
       if (intent) voiceReceiptWaiters.get(lookup.requestId)?.finish(message.found === false && !receipt
         ? { ...voiceUnknown(intent), absent: true } : voiceUnknown(intent));
@@ -5708,6 +5713,7 @@ function handleMessageInner(raw: string) {
     ) {
       scheduleStreamEventsTailCatchUp(token.streamId, pending.streamEventsEntrySource);
     }
+    if (result.authoritativeAccepted && token.window !== 'older-page') failUnknownTexts(historyRead, token.streamId);
     settlePendingRequest(message.request_id);
     pending.resolve(detachedOlderPage ? [] : accumulated.map(withoutThreadOrigin));
     if (result.authoritativeAccepted && pending.awaitingAssistantInventory &&
@@ -5854,7 +5860,7 @@ function connect() {
     lastFrameReceivedAt = monotonicNowMs();
     awaitingPongSince = null;
     clearDisconnectBannerTimer();
-    const connectedAt = Date.now();
+    const connectedAt = greetedAt = Date.now();
     let reconnectState = state;
     if (pendingReconnectSurvivorGeneration !== null) {
       reconnectState = onReconnect(reconnectState, pendingReconnectSurvivorGeneration, connectedAt, myGen);
@@ -7135,6 +7141,15 @@ function drainReceiptQueryQueue() {
 function reconcilePendingSendReceipts() {
   for (const send of Object.values(state.optimisticSends ?? {})) {
     queueSendReceiptQuery(send.request_id);
+  }
+}
+
+// Written on an earlier connection, no receipt and not in the chat's history: the service does not know the text, so it asks.
+function failUnknownTexts(evidence: Set<string>, id: string) {
+  evidence.add(id);
+  for (const row of Object.values(state.optimisticSends ?? {})) {
+    if (['dispatched', 'indeterminate'].includes(row.status) && withoutReceipt.has(row.request_id) && historyRead.has(row.stream_id)
+      && (row.dispatched_at ?? greetedAt) < greetedAt && isPlainText(row) && !savedAnswerOf(row)) markOptimisticFailed(row.optimistic_id, DELIVERY_UNCONFIRMED);
   }
 }
 
