@@ -115,40 +115,6 @@ test('lane_update chat.event is deduplicated by message_id across live and histo
   unsubscribe();
 });
 
-test('requestLaneHistory sends the lane generation and resolves without touching the store', async () => {
-  const { stream } = loadStream();
-  const { unsubscribe, socket } = connect(stream);
-  socket.message({ type: 'snapshot', sessions: [], events: [] });
-  const closed = { stream_id: 'fixture-host:v2-lead0003', daemon_seq: 7, kind: 'ASSIST', text: 'closed history',
-    host: 'fixture-host', provider: 'claude', session_id: 's', session_name: 'v2-lead0003', timestamp: '2026-10-07T12:00:00Z' };
-  const promise = stream.requestLaneHistory('fixture-host:v2-lead0003', 'gen-lead-0003', { beforeDaemonSeq: 50 });
-  const request = frames(socket, 'request_stream_events').at(-1)!;
-  expect(request).toMatchObject({
-    stream_id: 'fixture-host:v2-lead0003', generation: 'gen-lead-0003', before_daemon_seq: 50, order: 'newest_first',
-  });
-  socket.message({ type: 'request_stream_events.chunk', request_id: request.request_id,
-    stream_id: 'fixture-host:v2-lead0003', events: [closed] });
-  socket.message({ type: 'request_stream_events.ok', request_id: request.request_id,
-    stream_id: 'fixture-host:v2-lead0003', events: [] });
-  await expect(promise).resolves.toEqual([closed]);
-  const state = stream.getPentacleStreamState();
-  expect(state.events.some((event) => event.stream_id === 'fixture-host:v2-lead0003')).toBe(false);
-  expect(state.eventBucketsByStream?.['fixture-host:v2-lead0003']).toBeUndefined();
-  unsubscribe();
-});
-
-test('requestLaneHistory rejects on daemon error and without a generation', async () => {
-  const { stream } = loadStream();
-  const { unsubscribe, socket } = connect(stream);
-  socket.message({ type: 'snapshot', sessions: [], events: [] });
-  await expect(stream.requestLaneHistory('fixture-host:v2-lead0003', '')).rejects.toThrow('generation');
-  const promise = stream.requestLaneHistory('fixture-host:v2-lead0003', 'gen-lead-0003');
-  const request = frames(socket, 'request_stream_events').at(-1)!;
-  socket.message({ type: 'request_stream_events.error', request_id: request.request_id, error: 'unknown_session' });
-  await expect(promise).rejects.toThrow('unknown_session');
-  unsubscribe();
-});
-
 function showReply(lane = fixture.progress_v2[0].frame.lanes[0]) {
   return {
     type: 'work_lanes.show.ok', lane: { lane_id: lane.lane_id }, projection: lane,
@@ -272,7 +238,7 @@ test('show replies cannot settle a different RPC, even with a matching request i
   const { stream } = loadStream();
   const { unsubscribe, socket } = connect(stream);
   socket.message({ type: 'snapshot', sessions: [], events: [] });
-  const history = stream.requestLaneHistory('fixture-host:lead', 'generation-1');
+  const history = stream.requestStreamEvents('fixture-host:lead');
   const request = frames(socket, 'request_stream_events').at(-1)!;
   let settled = false;
   void history.then(() => { settled = true; });

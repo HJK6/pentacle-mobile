@@ -1,12 +1,13 @@
 import React from 'react';
 import {act, fireEvent, render} from '@testing-library/react-native';
-import NotificationCard from '../src/components/NotificationCard';
+import ConsentCard from '../src/components/ConsentCard';
+import EnrollmentOfferCard from '../src/components/EnrollmentOfferCard';
+import type {ConsentIntent, EnrollmentOffer} from '../src/services/privilegedConsent';
 
 const mockRpc = jest.fn();
 const mockSign = jest.fn();
 let mockMetadata: Record<string, string> = {};
 jest.mock('../src/services/pentacleStream', () => ({
-  resolveNotification: jest.fn(),
   consentConnection: () => ({scope: 'host|phone', host_id: 'host', credential_id: 'phone', generation: 1}),
   sendConsentCommand: (...args: unknown[]) => mockRpc(...args),
 }));
@@ -22,13 +23,10 @@ const offer = {offer_id: 'offer', host_id: 'host', credential_id: 'phone', label
 const intent = {request_id: 'request', host_id: 'host', action: 'lifecycle.designate', target_stream_id: 'host:lead',
   target_generation: 'generation', expected_revision: 0, requester: {kind: 'seat', identity: 'host:requester', generation: 'g'},
   audience_key_ids: ['key'], display_text: 'Approval requested', state: 'pending', expires_at: Date.now()/1000 + 86400};
-function record(producer: string, fields: object) {
-  return {notification_id: 'notification', producer, state: 'open', title: '', body: '', severity: 'info', actions: [], ...fields} as any;
-}
 beforeEach(() => {jest.clearAllMocks(); mockMetadata = {}; mockSign.mockResolvedValue('signature');});
 
 test('setup notification offers an explicit open and does not sign on receipt', () => {
-  const ui = render(<NotificationCard notification={record('consent.enrollment.v1', {consent_offer: offer})} />);
+  const ui = render(<EnrollmentOfferCard offer={offer as EnrollmentOffer} />);
   expect(ui.getByText('Set up Approval key?')).toBeTruthy();
   expect(ui.getByText('Open request')).toBeTruthy();
   expect(ui.queryByText(/fingerprint/i)).toBeNull();
@@ -45,7 +43,7 @@ test('opening starts setup challenge; Set up signs and stores tuple before send'
               receipt: {offer_id: 'offer', host_id: 'host', credential_id: 'phone', key_id: 'key', spki_hash: '039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81', state: 'active'}};
     }
   });
-  const ui = render(<NotificationCard notification={record('consent.enrollment.v1', {consent_offer: offer})} />);
+  const ui = render(<EnrollmentOfferCard offer={offer as EnrollmentOffer} />);
   await act(async () => fireEvent.press(ui.getByText('Open request')));
   expect(mockSign).not.toHaveBeenCalled();
   await act(async () => fireEvent.press(ui.getByText('Set up with Face ID')));
@@ -54,7 +52,7 @@ test('opening starts setup challenge; Set up signs and stores tuple before send'
 });
 
 test('approval intent cannot approve before explicit open and never opens from render', () => {
-  const ui = render(<NotificationCard notification={record('consent.v1', {consent: intent})} />);
+  const ui = render(<ConsentCard intent={intent as ConsentIntent} />);
   expect(ui.getByText('Open request')).toBeTruthy();
   expect(ui.queryByText('Approve with Face ID')).toBeNull();
   expect(mockRpc).not.toHaveBeenCalled(); expect(mockSign).not.toHaveBeenCalled();

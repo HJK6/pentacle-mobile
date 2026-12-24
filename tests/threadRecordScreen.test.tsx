@@ -3228,10 +3228,12 @@ describe('ordinary desk thread reading and sending', () => {
   // Only the native view transition and the Expo URL adapter are synthetic.
   function threadStack(cold = false, keepTabs = false) {
     const { BaseNavigationContainer, createNavigationContainerRef, createNavigatorFactory,
-      useNavigationBuilder, StackRouter, TabRouter, StackActions } = require('@react-navigation/core');
+      useNavigationBuilder, StackRouter, TabRouter, StackActions, CommonActions } = require('@react-navigation/core');
+    let bar: any;
     function navigator(router: any) {
       return createNavigatorFactory(({children}: any) => {
-        const {state, descriptors, NavigationContent} = useNavigationBuilder(router, {children});
+        const {state, navigation, descriptors, NavigationContent} = useNavigationBuilder(router, {children});
+        if (router === TabRouter) bar = {state, navigation};
         // The app's tab bar keeps every tab that was opened mounted.
         const opened = React.useRef(new Set<string>()).current;
         opened.add(state.routes[state.index].key);
@@ -3260,7 +3262,15 @@ describe('ordinary desk thread reading and sending', () => {
         <Stack.Screen name={path} component={ThreadRoute} />
       </Stack.Navigator>
     </BaseNavigationContainer>);
-    return {ref, mount, pop: () => ref.dispatch(StackActions.pop())};
+    // As the tab bar does it: the press is told first, and only another tab comes to the front.
+    const press = (name: string) => act(async () => {
+      const {state, navigation} = bar;
+      const route = state.routes.find((row: any) => row.name === name);
+      const event = navigation.emit({type:'tabPress', target:route.key, canPreventDefault:true});
+      if (route.key !== state.routes[state.index].key && !event.defaultPrevented)
+        navigation.dispatch({...CommonActions.navigate(route.name, route.params), target:state.key});
+    });
+    return {ref, mount, press, pop: () => ref.dispatch(StackActions.pop())};
   }
 
   test.each(['before', 'after'])('ordinary home classification miss %s Back preserves the name and quote', async timing => {
@@ -3322,7 +3332,7 @@ describe('ordinary desk thread reading and sending', () => {
       thread: !!screen.queryByTestId('thread-detail-back') && !screen.queryByTestId('thread-list-lane') });
     const LIST = { row: true, thread: false }, THREAD = { row: false, thread: true };
     /** The assistant's chat with its row of open threads, and the tab bar's own action. */
-    async function home(mode: 'saved' | 'registered' = 'saved') {
+    async function home(mode: 'saved' | 'registered' = 'saved', protectedHome = false) {
       const stack = threadStack(false, true);
       const push = require('expo-router').router.push;
       const { StackActions } = require('@react-navigation/core');
@@ -3330,7 +3340,7 @@ describe('ordinary desk thread reading and sending', () => {
         mockRouteParams = params;
         stack.ref.dispatch(StackActions.push(pathname.slice(1), params));
       });
-      await mountLinkedHome(mode, [thread_id], false, stack.mount);
+      await mountLinkedHome(mode, [thread_id], false, stack.mount, protectedHome);
       await screen.findByTestId('latest-thread-' + thread_id);
       const { TabActions } = require('@react-navigation/core');
       const tab = (name: string) => act(async () => stack.ref.dispatch(TabActions.jumpTo(name)));
@@ -3341,7 +3351,7 @@ describe('ordinary desk thread reading and sending', () => {
       };
       return { stack, tab, openInTab };
     }
-    afterEach(() => { require('expo-router').router.push.mockReset(); });
+    afterEach(() => { const { router } = require('expo-router'); router.push.mockReset(); router.replace.mockReset(); });
     const answerLists = async () => {
       holdBrowse = false;
       await act(async () => { for (const { request_id } of frames(browse)) socket.message({ ...list, request_id }); });
@@ -3472,14 +3482,154 @@ describe('ordinary desk thread reading and sending', () => {
       expect(listed()).toEqual(LIST);
     });
 
-    test('unsent text is there when the thread is opened again from the list', async () => {
-      const { tab, openInTab } = await home();
+    test.each(['opened', 'created'])('a press on the Threads tab in front ends a thread that was %s there, and the list stays', async how => {
+      list = { ...wire.list, chat_spawn: true };
+      const { stack, tab, openInTab } = await home();
+      if (how === 'opened') await openInTab();
+      else {
+        await tab('threads');
+        const { ThreadFixtureBrowser } = require('../src/components/threads/ThreadFixtureBrowser');
+        await waitFor(() => expect(screen.UNSAFE_getByType(ThreadFixtureBrowser).props.newThread).toBeTruthy());
+        show = { ...show, lead, chat: lead, lead_qualifies: true };
+        await act(async () => screen.UNSAFE_getByType(ThreadFixtureBrowser).props.newThread.onCreated(thread_id, lead));
+      }
+      await waitFor(() => expect(listed()).toEqual(THREAD));
+      // A live list is still on its way when the tab is pressed.
+      holdBrowse = true;
+      const before = frames(browse).length;
+      const { ASSISTANT_STREAM_ID } = require('../src/services/assistantIdentity');
+      await act(async () => socket.message({ type: 'assistant.thread_origins.changed', stream_id: ASSISTANT_STREAM_ID }));
+      expect(frames(browse).length).toBeGreaterThan(before);
+      await stack.press('threads');
+      expect(listed()).toEqual(LIST);
+      await answerLists();
+      expect(listed()).toEqual(LIST);
+      await tick(5000);
+      expect(listed()).toEqual(LIST);
+    });
+
+    test('a press on the Threads tab changes nothing while its list is showing', async () => {
+      const { stack, tab } = await home();
+      await tab('threads');
+      await screen.findByTestId('thread-list-row-' + thread_id);
+      await tick(0);
+      fireEvent.scroll(screen.getByTestId('thread-list-scroll'), { nativeEvent: { contentOffset: { x: 0, y: 64 } } });
+      const before = frames(browse).length;
+      const { ThreadList } = require('../src/components/threads/ThreadList');
+      const position = screen.UNSAFE_getByType(ThreadList).props.position;
+      const drawn = jest.spyOn(require('../src/components/threads/ThreadList'), 'ThreadList');
+      try {
+        await stack.press('threads');
+        await tick(1000);
+        expect(drawn).not.toHaveBeenCalled();
+      } finally { drawn.mockRestore(); }
+      expect(listed()).toEqual(LIST);
+      expect(frames(browse)).toHaveLength(before);
+      expect(screen.UNSAFE_getByType(ThreadList).props.position).toBe(position);
+      expect(position.offset).toBe(64);
+    });
+
+    test.each(['another tab', 'a press on the Threads tab'])('unsent text is there when the thread is opened again from the list after %s', async via => {
+      const { stack, tab, openInTab } = await home();
       await openInTab();
       fireEvent.changeText(composer(), 'Not sent yet');
       await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Not sent yet'));
-      await tab('assistant');
+      if (via === 'another tab') await tab('assistant');
+      else await stack.press('threads');
+      expect(screen.queryByTestId('thread-transcript-shell')).toBeNull();
       await openInTab();
       await waitFor(() => expect(composer().props.value).toBe('Not sent yet'));
+    });
+
+    describe('while the service is asked where a link belongs', () => {
+      const resolve = 'thread_ledger.assistant.home.resolve';
+      const answers = {
+        ordinary: { type: resolve + '.error', error_code: 'thread_not_found' },
+        home: { type: resolve + '.ok', stream_id: require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID, source_thread_id: thread_id, message_id: 'prompt-10' },
+      };
+      const answer = async (which: keyof typeof answers) => {
+        const { request_id } = frames(resolve).at(-1)!;
+        await act(async () => socket.message({ ...answers[which], request_id }));
+      };
+      /** A tap on the chip; the question is out and has no answer. */
+      const tapChip = () => {
+        const before = frames(resolve).length;
+        fireEvent.press(screen.getByTestId('latest-thread-' + thread_id));
+        expect(frames(resolve)).toHaveLength(before + 1);
+      };
+      const expectWaitingPage = (title = planner) => {
+        expect(listed()).toEqual(THREAD);
+        expect(screen.getByText(title)).toBeTruthy();
+        // One wrapped screen, which reserves the system area once.
+        expect(within(screen.getByTestId('tab-screen')).getByLabelText('Opening thread')).toBeTruthy();
+        expect(screen.queryByTestId('thread-transcript-shell')).toBeNull();
+        expect(screen.queryByTestId('composer-input')).toBeNull();
+      };
+
+      test('the page of the thread shows, then the thread, and the list never', async () => {
+        await home('saved', true);
+        const drawn = jest.spyOn(require('../src/components/threads/ThreadList'), 'ThreadList');
+        try {
+          tapChip();
+          expectWaitingPage();
+          await tick(3000);
+          expectWaitingPage();
+          await answer('ordinary');
+          await screen.findByTestId('thread-transcript-shell');
+          expect(within(screen.getByTestId('tab-screen')).getByTestId('thread-transcript-shell')).toBeTruthy();
+          expect(drawn).not.toHaveBeenCalled();
+        } finally { drawn.mockRestore(); }
+      });
+
+      test('messages kept from an earlier visit wait for the answer', async () => {
+        await home('registered', true);
+        tapChip();
+        await answer('ordinary');
+        await screen.findByTestId('composer-input');
+        fireEvent.press(screen.getByTestId('thread-detail-back'));
+        await screen.findByTestId('latest-thread-' + thread_id);
+        tapChip();
+        expectWaitingPage();
+      });
+
+      test('a link that belongs in the chat of the assistant ends there', async () => {
+        const { stack } = await home('saved', true);
+        const { router } = require('expo-router');
+        const { StackActions } = require('@react-navigation/core');
+        router.replace.mockImplementation(() => stack.ref.dispatch(StackActions.replace('(tabs)', { screen: 'assistant' })));
+        tapChip();
+        expectWaitingPage();
+        await answer('home');
+        expect(router.replace.mock.calls).toEqual([[{ pathname: '/(tabs)/assistant', params: { homeMessageId: 'prompt-10' } }]]);
+        expect(stack.ref.getCurrentRoute().name).toBe('assistant');
+        expect(screen.queryByLabelText('Opening thread')).toBeNull();
+        expect(screen.getAllByTestId('tab-screen')).toHaveLength(1);
+      });
+
+      test.each(['ordinary', 'home'] as const)('Back goes to where the tap was, and a late answer (%s) moves nothing', async late => {
+        const { stack } = await home('saved', true);
+        const original = stack.ref.getCurrentRoute().key;
+        tapChip();
+        fireEvent.press(screen.getByTestId('thread-detail-back'));
+        expect(stack.ref.getCurrentRoute().key).toBe(original);
+        await answer(late);
+        await tick(3000);
+        expect(stack.ref.getCurrentRoute().key).toBe(original);
+        expect(stack.ref.getRootState().routes).toHaveLength(1);
+        expect(require('expo-router').router.replace).not.toHaveBeenCalled();
+      });
+
+      test('Back on a link that opened the app goes to the list of threads', async () => {
+        const stack = threadStack(true);
+        mockRouteParams = { threadId: thread_id };
+        await act(async () => socket.message({ type: 'snapshot', events: [], sessions: [{
+          ...assistantVoiceOrigin(), session_kind: 'assistant_composite', capabilities: { protected_home_v1: true } }] }));
+        stack.mount();
+        await tick(0);
+        expectWaitingPage('Thread');
+        fireEvent.press(screen.getByTestId('thread-detail-back'));
+        expect(require('expo-router').router.replace).toHaveBeenCalledWith('/(tabs)/threads');
+      });
     });
 
     test('the app in the background and a screen pushed over the tab leave the thread open', async () => {

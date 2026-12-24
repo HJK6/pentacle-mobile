@@ -80,23 +80,6 @@ export default function VoiceAnswerBar({ k, n, confirming, finishing, onDone, on
   );
 }
 
-// The header mic: one recording for the whole overlay. While recording it stops like Done.
-export function VoiceMicButton({ recording, onPress }: { recording: boolean; onPress: () => void }) {
-  const sharedControls = useSharedVoiceControlsActive();
-  if (recording && sharedControls) return null;
-  return (
-    <Pressable
-      testID="questions-voice-mic"
-      accessibilityRole="button"
-      accessibilityLabel={recording ? 'Stop voice mode' : 'Voice mode'}
-      onPress={onPress}
-      style={[styles.mic, recording && styles.micActive]}
-    >
-      <MicGlyph color={recording ? Tokens.palette.green : Tokens.palette.dim} size={16} />
-    </Pressable>
-  );
-}
-
 // "RECORDING YOUR ANSWER…" / "ANSWER RECORDED" / "ANSWER BY TAP" under the current page.
 export function VoicePageLabel({ state }: { state: 'recording' | 'recorded' | 'tap' }) {
   const recorded = state === 'recorded';
@@ -123,8 +106,6 @@ const styles = themedStyles(() => ({
   secondaryText: { color: Tokens.palette.dim, fontFamily: Fonts.rajdhani.bold, fontSize: 13 },
   danger: { minWidth: 44, minHeight: 44, justifyContent: 'center', borderWidth: 1, borderColor: Tokens.palette.red, borderRadius: 4, paddingVertical: 5, paddingHorizontal: 9 },
   dangerText: { color: Tokens.palette.red, fontFamily: Fonts.rajdhani.bold, fontSize: 13 },
-  mic: { width: 44, height: 44, borderRadius: 17, borderWidth: 1, borderColor: Tokens.palette.line, alignItems: 'center', justifyContent: 'center' },
-  micActive: { borderColor: Tokens.palette.green, backgroundColor: `${Tokens.palette.green}22` },
   pageLabel: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   pageLabelText: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 9.5, letterSpacing: 1 },
 }));

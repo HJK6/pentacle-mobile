@@ -254,7 +254,7 @@ test.each([0, 1])('a written text older than 30 minutes is not written again, it
   const good = await goodConnection();
   expect(texts()).toHaveLength(1);
   expect(good.frames('send.receipt.get').map(frame => frame.request_id)).toContain(request_id);
-  expect(row(j)?.status).toBe('dispatched');
+  expect(row(j)).toMatchObject({status:'failed', failure_reason:unconfirmed});
   j.cleanup();
 });
 // The service knows the request ID: it answers for the message it already has and does not paste it again.
@@ -308,7 +308,7 @@ async function sessionList(list: Frame[]) {
 }
 const unsentRetries: Record<string, {registration?: typeof binding; reason: string; before: () => Promise<void>; fail: () => Promise<void>; after: () => Promise<void>}> = {
   'the session list does not arrive': {
-    reason:'Pentacle stream is not connected',
+    reason:unconfirmed,
     before: async () => undefined,
     fail: async () => { await jest.advanceTimersByTimeAsync(16_000); },
     after: async () => { if (latest().readyState === MockWebSocket.OPEN) await lose(); await goodConnection(); },
@@ -375,6 +375,52 @@ test('a text the service refused gets a new request ID at the next Retry', async
   expect(sent[1]).not.toBe(request_id);
   j.cleanup();
 });
+test('a text whose receipt says it was not delivered gets a new request ID at the next Retry', async () => {
+  const j = await connect(sessions);
+  write(j);
+  await flush();
+  const {optimistic_id, request_id} = row(j);
+  await lose();
+  const next = await nextAttempt();
+  next.receiptState = 'not_landed';
+  await goodConnection(next);
+  await flush();
+  expect(row(j)).toMatchObject({status:'failed', request_id});
+  void j.stream.retryOptimisticSend(optimistic_id).catch(() => undefined);
+  await flush();
+  expect(texts()).toHaveLength(2);
+  expect(texts()[1].request_id).not.toBe(request_id);
+  j.cleanup();
+});
+test('a text refused before a restart: the first Retry repeats the ID, refused again the next Retry takes a new one', async () => {
+  const before = await connect(sessions);
+  write(before);
+  await flush();
+  const {optimistic_id, request_id} = row(before);
+  const refuse = () => latest().message({type:'send.result', request_id, to_stream_id:chat, delivery:'not_landed', reason:'account_unavailable'});
+  refuse();
+  await flush();
+  await lose();
+  before.cleanup();
+  jest.resetModules();
+  MockWebSocket.instances = [];
+  const stream = require('../../src/services/pentacleStream') as Journey['stream'];
+  stream.setPentacleAuthToken(credential(account));
+  const unsubscribe = stream.subscribePentacleStream(jest.fn());
+  await goodConnection();
+  expect(texts()).toHaveLength(0);
+  void stream.retryOptimisticSend(optimistic_id).catch(() => undefined);
+  await flush();
+  expect(texts().map(frame => frame.request_id)).toEqual([request_id]);
+  refuse();
+  await flush();
+  expect(Object.values(stream.getPentacleStreamState().optimisticSends ?? {})).toMatchObject([{status:'failed'}]);
+  void stream.retryOptimisticSend(optimistic_id).catch(() => undefined);
+  await flush();
+  expect(texts()).toHaveLength(2);
+  expect(texts()[1].request_id).not.toBe(request_id);
+  unsubscribe();
+});
 test('a Retry that finds no connection, then another Retry: the same request ID', async () => {
   const j = await waitedFor(forgotten[0], 31, 'no failed attempt');
   const {optimistic_id, request_id} = row(j);
@@ -382,7 +428,7 @@ test('a Retry that finds no connection, then another Retry: the same request ID'
   const offline = j.stream.retryOptimisticSend(optimistic_id);
   await jest.advanceTimersByTimeAsync(16_000);
   await expect(offline).resolves.toBe(false);
-  expect(row(j)).toMatchObject({status:'failed', failure_reason:'Pentacle stream is not connected', request_id});
+  expect(row(j)).toMatchObject({status:'failed', failure_reason:unconfirmed, request_id});
   expect(texts()).toHaveLength(0);
   const again = j.stream.retryOptimisticSend(optimistic_id);
   await jest.advanceTimersByTimeAsync(0);
@@ -462,7 +508,7 @@ test('30 minutes pass between the greeting and the session list: the waiting tex
   await expect(retried).resolves.toBe(true);
   j.cleanup();
 });
-test('a text that waited 31 minutes behind a running turn on a live connection is sent once, as before', async () => {
+test('a text that waited 31 minutes behind a running turn on a live connection asks, and Retry sends it once', async () => {
   const j = await connect(sessions);
   const id = j.stream.enqueueTurn(chat, words)!;
   for (let i = 0; i < 31 * 12; i++) {
@@ -475,8 +521,11 @@ test('a text that waited 31 minutes behind a running turn on a live connection i
   await flush();
   j.socket.message({type:'session.inventory', sessions});
   await flush();
+  expect(j.socket.sent.filter(isText)).toHaveLength(0);
+  expect(row(j)).toMatchObject({status:'failed', failure_reason:unconfirmed});
+  void j.stream.retryOptimisticSend(id);
+  await flush();
   expect(j.socket.sent.filter(isText)).toHaveLength(1);
-  expect(row(j)?.status).toBe('dispatched');
   j.cleanup();
 });
 

@@ -105,13 +105,6 @@ jest.mock('../../../src/components/ReportViewerModal', () => {
   const { View } = require('react-native');
   return ({ streamId }: { streamId: string }) => ReactActual.createElement(View, { testID: `reports-overlay-${streamId}` });
 });
-// Native-push unread must never reach the report badge; pin it to a noisy value.
-jest.mock('../../../src/hooks/useUnreadNotifications', () => ({
-  __esModule: true,
-  default: () => 99,
-  useHasUnreadNotification: () => true,
-  markRead: jest.fn(),
-}));
 
 beforeEach(() => {
   jest.clearAllMocks();

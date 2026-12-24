@@ -266,14 +266,6 @@ test('reconnect requires fresh operator inventory before revalidating cached his
   expect(labels()).toEqual([forThread(b)]);
 });
 
-test('a lane history read for the primary id is never an authenticated assistant page', async () => {
-  const work = stream.requestLaneHistory(primary, session.session_generation);
-  expect(latest()).not.toHaveProperty('include_thread_origins');
-  reply(latest(), [answer]);
-  expect(JSON.stringify(await work)).not.toContain('Private preview');
-  expect(loaded()).toHaveLength(0);
-});
-
 test('a cold read issued before operator inventory gets proof separately without a second transcript', async () => {
   socket.close();
   await jest.advanceTimersByTimeAsync(5000);
