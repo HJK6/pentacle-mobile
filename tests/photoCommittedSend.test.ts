@@ -185,3 +185,31 @@ test.each([true, false])('U12 photo reply targets survive persistence and restor
     }
   } finally { fresh.cleanup(); }
 });
+
+test('a photo reply that the daemon refused stays failed after a restart, and Retry sends it', async () => {
+  const { origin } = require('./helpers/outboxTransport');
+  const home = require('../src/config/local').getAssistantStreamId();
+  const sessions = [{ ...origin, stream_id: home, capabilities: { home_direct_reply_v1: true } }];
+  const j = await connect(sessions, false);
+  const id = j.stream.sendTurn(home, 'Caption', [{ key: 'local', mime: 'image/jpeg' }], { replyToMessageId: 'publication:11' })!;
+  try {
+    const work = j.stream.sendPhotoOutbox(id, [image]).catch(() => undefined);
+    await flush();
+    const [sent] = j.socket.sends();
+    expect(sent).toMatchObject({ stream_id: home, reply_to_message_id: 'publication:11' });
+    const error = 'assistant_explicit_reply_unresolved';
+    j.socket.message({ type: 'send.error', request_id: sent.request_id, error_code: error, error });
+    await work;
+    await flush();
+    expect(j.stream.getPentacleStreamState().optimisticSends?.[id]?.status).toBe('failed');
+  } finally { j.cleanup(); }
+  const fresh = await connect(sessions, false);
+  try {
+    await flush();
+    expect(fresh.socket.sends()).toEqual([]);
+    expect(fresh.stream.getPentacleStreamState().optimisticSends?.[id]?.status).toBe('failed');
+    void fresh.stream.retryOptimisticSend(id).catch(() => undefined);
+    await flush();
+    expect(fresh.socket.sends()).toEqual([expect.objectContaining({ stream_id: home, reply_to_message_id: 'publication:11' })]);
+  } finally { fresh.cleanup(); }
+});
