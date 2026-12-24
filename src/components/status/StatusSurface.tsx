@@ -82,13 +82,19 @@ type Props = {
 export default function StatusSurface({ updates, lanes, working, now, top, bottom, loading, error, showLog, onShowLog, onOpen, onLoadEarlier, onEndGesture }: Props) {
   // The list reports its end once per content length. A pull or scroll that ends at the end of an unchanged log
   // (a scan that found no status) asks again; the caller decides whether older history is left.
-  // One token per drag, shared by its end reached, end of drag and end of momentum; a new drag arms a new one. An
-  // end reached without a drag (a list that grew) gets a token of its own.
-  const gesture = useRef<object | null>(null);
-  useEffect(() => { gesture.current = null; }, [updates.length]);
-  const token = () => gesture.current ?? {};
+  // The drag's token, from its start to the next drag, shared by its end of drag and end of momentum. The list's
+  // end reached for a log length the token was not used at is a new end: it gets a new token, which the rest of
+  // the drag then carries. An end reached with no drag gets a token of its own.
+  const drag = useRef<{ token: object; rows?: number } | null>(null);
+  const endReached = () => {
+    const now = drag.current;
+    if (!now) { onLoadEarlier({}); return; }
+    if (now.rows !== undefined && now.rows !== updates.length) now.token = {};
+    now.rows = updates.length;
+    onLoadEarlier(now.token);
+  };
   const askAtEnd = onEndGesture && (({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }: NativeSyntheticEvent<NativeScrollEvent>) => {
-    if (contentSize.height - (contentOffset.y + layoutMeasurement.height) < layoutMeasurement.height * 0.3) onEndGesture(token());
+    if (contentSize.height - (contentOffset.y + layoutMeasurement.height) < layoutMeasurement.height * 0.3) onEndGesture(drag.current?.token ?? {});
   });
   const assistant = useAssistantIdentity();
   const latest = updates[0];
@@ -110,8 +116,8 @@ export default function StatusSurface({ updates, lanes, working, now, top, botto
         <Text style={styles.caretText}>‹</Text><Text style={styles.label}>UPDATE LOG</Text>
       </Pressable><HeaderVoiceMic /></View>
       <FlatList data={updates} keyExtractor={(item) => `${item.stream_id}:${item.daemon_seq}`}
-        contentContainerStyle={[styles.log, { paddingBottom: bottom }]} onEndReached={() => onLoadEarlier(token())} onEndReachedThreshold={0.3}
-        onScrollBeginDrag={() => { gesture.current = {}; }} onScrollEndDrag={askAtEnd} onMomentumScrollEnd={askAtEnd}
+        contentContainerStyle={[styles.log, { paddingBottom: bottom }]} onEndReached={endReached} onEndReachedThreshold={0.3}
+        onScrollBeginDrag={() => { drag.current = { token: {} }; }} onScrollEndDrag={askAtEnd} onMomentumScrollEnd={askAtEnd}
         ListEmptyComponent={empty} renderItem={({ item, index }) => <View testID={`status-update-${item.daemon_seq}`} style={styles.logRow}>
           <UpdateCard event={item} latest={index === 0} log />
         </View>} />

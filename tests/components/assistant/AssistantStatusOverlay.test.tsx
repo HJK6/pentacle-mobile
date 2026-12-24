@@ -402,3 +402,40 @@ test('a new pull while a demand has its page on the wire sends nothing more', as
   await endGesture(rendered);
   expect(olderCalls()).toHaveLength(1);
 });
+
+// A demand that finds a status grows the log, and the drag stays the same gesture: its end of drag and end of
+// momentum start nothing. The list's own end reached for the new length starts one demand, which takes the drag over.
+test('a drag whose demand found a status starts nothing more, and an end reached for the grown log starts exactly one demand', async () => {
+  mockState = mutatePentacleEventBuckets(mockState, { type: 'append', events: [event(1000, 'Retained status')] });
+  mockHasOlderHistory = true;
+  const rendered = render(<AssistantStatusOverlay onClose={mockClose} />);
+  await act(async () => {});
+  let seq = 900;
+  (requestStreamEvents as jest.Mock).mockReset().mockImplementation(async (_id: string, _limit: number, options: { purpose: string }) => {
+    if (options.purpose !== 'older-page') return [];
+    const page = [event(seq, `Earlier status ${seq}`)];
+    seq -= 100;
+    mockState = mutatePentacleEventBuckets(mockState, { type: 'append', events: page });
+    return page;
+  });
+  fireEvent.press(screen.getByText('All updates · 1 ›'));
+  await dragBegin(rendered);
+  await reachEnd(rendered);
+  expect(olderCalls()).toHaveLength(1);
+  rendered.rerender(<AssistantStatusOverlay onClose={mockClose} />);
+  expect(screen.getByText('Earlier status 900')).toBeTruthy();
+  await endGesture(rendered);
+  await momentumEnd(rendered);
+  expect(olderCalls()).toHaveLength(1);
+  // The list reports its end for the grown log, now two rows long.
+  const VirtualizedList = require('react-native/Libraries/Lists/VirtualizedList').default;
+  const list = rendered.UNSAFE_getByType(VirtualizedList).instance as any;
+  list._listMetrics.getContentLength = () => 200;
+  list.state.cellsAroundViewport = { first: 0, last: 1 };
+  await act(async () => list._maybeCallOnEdgeReached());
+  expect(olderCalls()).toHaveLength(2);
+  rendered.rerender(<AssistantStatusOverlay onClose={mockClose} />);
+  await endGesture(rendered);
+  await momentumEnd(rendered);
+  expect(olderCalls()).toHaveLength(2);
+});
