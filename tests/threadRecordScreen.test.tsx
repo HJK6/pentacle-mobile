@@ -138,6 +138,8 @@ let receipt: Record<string, unknown> | undefined;
 // Replies to each V2 append in turn; it can change the next show read before answering.
 let appendReply: ((frame: Record<string, any>) => Record<string, unknown> | undefined) | undefined;
 let lookup: Record<string, unknown>;
+// Answers each record lookup in turn when set; undefined falls back to lookup.
+let lookupReply: ((frame: Record<string, any>) => Record<string, unknown> | undefined) | undefined;
 let page: (after?: number) => Record<string, unknown>;
 let socket: ThreadSocket;
 let ThreadRoute: typeof import('../app/pentacle/thread/[threadId]').default;
@@ -170,7 +172,7 @@ function respond(frame: Record<string, any>) {
       ...(statusResponse ?? require('./fixtures/thread-status/status-empty.json')), thread_id: frame.thread_id, request_id: frame.request_id,
     };
     case legacy: return { ...wire.append, request_id: frame.request_id };
-    case status: return { type: status + '.ok', thread_id, original_request_id: frame.original_request_id, ...lookup };
+    case status: return { type: status + '.ok', thread_id, original_request_id: frame.original_request_id, ...(lookupReply?.(frame) ?? lookup) };
     case pending: return { type: pending + '.ok', thread_id, ...page(frame.after_key) };
     case append: return appendReply ? appendReply(frame) : receipt;
   }
@@ -241,6 +243,7 @@ beforeEach(() => {
   receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved' };
   appendReply = undefined;
   lookup = { state: 'unknown' };
+  lookupReply = undefined;
   page = () => ({ pending: [], next_key: null });
   connect();
 });
@@ -552,23 +555,67 @@ describe('a finished thread offers the ordinary composer', () => {
     expect(frames(append)).toHaveLength(1);
   });
 
-  test('a kill during Send looks up the exact request and never replays it against a changed revision', async () => {
+  // The app is killed while Send waits for its answer, at revision rev; the restart shows the thread at revision.
+  async function killDuringSend(revision: string) {
     show = finished('rev');
     receipt = undefined;
     await open();
     send('Kill now');
     await waitFor(() => expect(frames(append)).toHaveLength(1));
     const original = frames(append)[0];
-    show = finished('changed');
+    show = finished(revision);
     await restart();
     await waitFor(() => expect(frames(status)).toHaveLength(1));
     expect(frames(status)[0]).toMatchObject({ thread_id, original_request_id: original.request_id });
+    return original;
+  }
+
+  test('a kill during Send looks up the exact request and never replays it against a changed revision', async () => {
+    // Our own copy moved the revision: the lookups at the restart and at the next refresh find nothing yet, the
+    // one after the fresh read finds it saved.
+    lookupReply = () => frames(status).length > 2 ? { state: 'saved', dispatch_id: 'route', destination_thread_id: thread_id } : undefined;
+    const original = await killDuringSend('changed');
     await refresh();
-    expect(frames(append)).toHaveLength(0);
-    lookup = { state: 'saved', dispatch_id: 'route', destination_thread_id: thread_id };
     await refresh();
     await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ state: 'saved', destinationThreadId: thread_id }));
+    expect(frames(status).length).toBeGreaterThanOrEqual(3);
+    for (const frame of frames(status)) expect(frame).toMatchObject({ thread_id, original_request_id: original.request_id });
     expect(frames(append)).toHaveLength(0);
+    expect(mockStore.snapshot().threadIntents).toHaveLength(1);
+    expect(mockStore.snapshot().threadIntents[0].refusalCode).toBeUndefined();
+    expect(composer().props.value).toBe('');
+    expect(screen.queryByLabelText('Resume message “Kill now”')).toBeNull();
+    expect(screen.queryByText('Message was not sent')).toBeNull();
+  });
+
+  test('a kill during Send that both lookups miss after the revision changed comes back with Resume and sends once', async () => {
+    const original = await killDuringSend('changed');
+    await refresh();
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_revision_conflict' }));
+    expect(frames(append)).toHaveLength(0);
+    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ intent: { requestId: original.request_id, input: 'Kill now' } });
+    expect(mockStore.snapshot().threadIntents[0].state).toBeUndefined();
+    appendReply = savedFor;
+    fireEvent.press(await screen.findByLabelText('Resume message “Kill now”'));
+    await waitFor(() => expect(composer().props.value).toBe('Kill now'));
+    fireEvent.press(screen.getByLabelText('Send message'));
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
+    expect(frames(append)).toEqual([{ type: append, thread_id, request_id: original.request_id, input: 'Kill now',
+      closed_decision: { route: 'reopen', expected_revision: 'changed' } }]);
+    await refresh();
+    expect(frames(append)).toHaveLength(1);
+  });
+
+  test('a kill during Send that the lookup misses at the same revision is not given back', async () => {
+    const original = await killDuringSend('rev');
+    await refresh();
+    // Today's replay of the exact frame, never a draft.
+    await waitFor(() => expect(frames(append)).toEqual([original]));
+    expect(mockStore.snapshot().threadIntents).toHaveLength(1);
+    expect(mockStore.snapshot().threadIntents[0].refusalCode).toBeUndefined();
+    expect(mockStore.snapshot().threadIntents[0].state).toBeUndefined();
+    expect(screen.queryByLabelText('Resume message “Kill now”')).toBeNull();
+    expect(composer().props.value).toBe('');
   });
 
   test.each([
