@@ -56,7 +56,8 @@ export function SendFailedRow({
   onDiscard?: () => void;
   retryDisabled?: boolean;
   accent?: string;
-  label?: 'Failed sending' | 'Not delivered: approval prompt waiting' | 'Could not get a reply' | 'Delivery unconfirmed';
+  label?: 'Failed sending' | 'Not delivered: approval prompt waiting' | 'Could not get a reply' | 'Delivery unconfirmed'
+    | 'Could not save the message. Free storage and retry.';
 }) {
   return (
     <View style={styles.row} testID={testID}>
@@ -86,7 +87,7 @@ export function SendFailedRow({
 const styles = themedStyles(() => ({
   row: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3, paddingHorizontal: 2 },
   sending: { color: Tokens.palette.muted, fontSize: 10, lineHeight: 14, fontFamily: Fonts.jetBrainsMono.regular },
-  failed: { color: Tokens.palette.amber, fontSize: 10, lineHeight: 14, fontFamily: Fonts.jetBrainsMono.regular },
+  failed: { flexShrink: 1, color: Tokens.palette.amber, fontSize: 10, lineHeight: 14, fontFamily: Fonts.jetBrainsMono.regular },
   retry: { width: 14, height: 14, marginLeft: 6, alignItems: 'center', justifyContent: 'center' },
   discard: { width: 14, height: 14, marginLeft: 10, alignItems: 'center', justifyContent: 'center' },
 }));
