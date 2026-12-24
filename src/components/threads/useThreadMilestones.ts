@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { compareTimelineKeys, timelineEntryKey, threadReadAccessDenied, type ThreadTimeline, type ThreadTimelineKey } from '../../services/threadLedger';
 
 type Reader = (id: string, cursor?: ThreadTimelineKey) => Promise<ThreadTimeline>;
-type State = { pages: ThreadTimeline[]; failed?: boolean };
+type State = { pages: ThreadTimeline[]; failed?: boolean; refused?: boolean };
 const EMPTY: State = { pages: [] };
 
 // This supplementary window never changes the ordinary conversation pages.
@@ -51,7 +51,7 @@ export function useThreadMilestones(reader: Reader | undefined, id: string | und
           return { scope, refresh, state: { pages: cursor ? [...existing, ...pages] : pages } };
         });
       } catch (error) {
-        if (current()) setSnapshot({ scope, refresh, state: { pages: [], failed: true } });
+        if (current()) setSnapshot({ scope, refresh, state: { pages: [], failed: true, refused: threadReadAccessDenied(error) } });
         if (active.current === scope && threadReadAccessDenied(error)) await recheck.current?.(id);
       } finally {
         if (inflight.generation === generation) inflight.pending = false;
@@ -72,7 +72,7 @@ export function useThreadMilestones(reader: Reader | undefined, id: string | und
       return true;
     }));
   }, [state.pages]);
-  return { entries, next: state.pages.at(-1)?.next_key, failed: state.failed, supported: !!reader, read };
+  return { entries, next: state.pages.at(-1)?.next_key, failed: state.failed, refused: state.refused, supported: !!reader, read };
 }
 
 export type ThreadMilestones = ReturnType<typeof useThreadMilestones>;
