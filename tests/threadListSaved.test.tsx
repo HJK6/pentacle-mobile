@@ -8,6 +8,7 @@ import { withDeviceZone } from './helpers/deviceZone';
 const mockWire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 const [mockExisting, mockPrior] = mockWire.list.threads;
 const mockListeners = new Set<() => void>();
+const mockNotices = new Set<() => void>();
 let mockChildProps: any;
 let mockFocused = true;
 const mockRead = jest.fn();
@@ -21,6 +22,7 @@ jest.mock('../src/hooks/usePentacleToken', () => () => ({ isReady: true, token: 
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSnapshot,
   subscribeVoiceTransport: (fn: () => void) => { mockListeners.add(fn); return () => mockListeners.delete(fn); },
+  subscribeAssistantOriginsChanged: (fn: () => void) => { mockNotices.add(fn); return () => mockNotices.delete(fn); },
   usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: unknown) => unknown) => select({
     sessions: [{ stream_id: require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID, capabilities: { protected_home_v1: mockProtectedHome } }],
   }),
@@ -83,7 +85,7 @@ test('a second open of the tab shows the last list at once while a 5 s refresh r
   await leaveAndReturn(view);
   expect(rows()).toBe('Existing,Prior');
   expect(mockChildProps.listPending).toBe(true);
-  // Needs you is live-only: the kept row carries no attention.
+  // Kept attention is only shown: what can act carries none.
   expect(mockChildProps.overviews.every((row: any) => row.waiting === undefined)).toBe(true);
   await act(async () => { jest.advanceTimersByTime(5000); });
   await flush();
@@ -153,6 +155,26 @@ test('a first list read that fails behind an open thread is a failure on Back, n
   expect(screen.getByText('Threads unavailable')).toBeTruthy();
 });
 
+test.each(['chosen', 'just created', 'refused'])('a list failure is said on the list, never above an open conversation (%s)', async kind => {
+  mockRead.mockResolvedValue({ ...mockWire.list, chat_spawn: true });
+  const view = await confirmedOnce();
+  let fail!: (error: Error) => void;
+  mockRead.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+  if (kind === 'just created') {
+    await act(async () => { mockChildProps.newThread.onCreated(mockExisting.thread_id, {}); });
+  } else {
+    await leaveAndReturn(view);
+    await flush();
+  }
+  await act(async () => { mockChildProps.onSelection(mockExisting.thread_id); });
+  await act(async () => { fail(kind === 'refused' ? Object.assign(new Error('refused'), { code: 'thread_ledger_unauthorized' }) : new Error('Pentacle stream disconnected')); });
+  await flush();
+  expect(mockChildProps.listFailed).toBe(true);
+  expect(screen.queryByText('Threads unavailable')).toBeNull();
+  await act(async () => { mockChildProps.onSelection(null); });
+  expect(screen.getByText('Threads unavailable')).toBeTruthy();
+});
+
 test('a created thread opened again after its list read failed does not wait for a read that is not running', async () => {
   mockRead.mockResolvedValue({ ...mockWire.list, chat_spawn: true });
   await confirmedOnce();
@@ -212,9 +234,53 @@ test('a list confirmed under the other protection is never shown once the connec
   expect(kept()).toBeNull();
 });
 
-test('the kept list holds no attention', async () => {
+test('the kept attention is for the rows alone: nothing that can act sees it', async () => {
+  const view = await confirmedOnce();
+  expect(kept().rows.map((row: any) => row.waiting)).toEqual([true, false]);
+  mockRead.mockImplementation(never);
+  await leaveAndReturn(view);
+  expect(mockChildProps.threads.map((row: any) => row.waiting)).toEqual([true, false]);
+  expect(mockChildProps.overviews.some((row: any) => 'waiting' in row)).toBe(false);
+  expect(mockChildProps.sendEnabled).toBe(false);
+});
+
+test('the minute of kept attention starts when the list is on screen, not behind an open thread', async () => {
+  const view = await confirmedOnce();
+  mockRead.mockImplementation(never);
+  await act(async () => { mockChildProps.onSelection(mockExisting.thread_id); });
+  await act(async () => { setTransport({ ...account('first', false), socketGeneration: 2 }); });
+  await act(async () => { jest.advanceTimersByTime(90_000); });
+  expect(kept().rows[0].waiting).toBe(true);
+  await act(async () => { mockChildProps.onSelection(null); });
+  await act(async () => { jest.advanceTimersByTime(59_999); });
+  expect(mockChildProps.threads[0].waiting).toBe(true);
+  await act(async () => { jest.advanceTimersByTime(1); });
+  expect(mockChildProps.threads[0].waiting).toBeNull();
+  view.unmount();
+});
+
+test('a read under way behind an open thread takes nothing from the minute kept attention is shown', async () => {
   await confirmedOnce();
-  expect(kept().rows.some((row: any) => 'waiting' in row)).toBe(false);
+  mockRead.mockImplementation(never);
+  await act(async () => { mockChildProps.onSelection(mockExisting.thread_id); });
+  await act(async () => { setTransport({ ...account('first'), socketGeneration: 2 }); });
+  await act(async () => { jest.advanceTimersByTime(40_000); });
+  await act(async () => { mockChildProps.onSelection(null); });
+  await act(async () => { jest.advanceTimersByTime(59_999); });
+  expect(mockChildProps.threads[0].waiting).toBe(true);
+  await act(async () => { jest.advanceTimersByTime(1); });
+  expect(mockChildProps.threads[0].waiting).toBeNull();
+});
+
+test('attention the live list has given up is not shown again from the kept list', async () => {
+  const view = await confirmedOnce();
+  mockRead.mockImplementation(never);
+  await act(async () => { mockChildProps.reader.refreshOverview(); });
+  await act(async () => { jest.advanceTimersByTime(60_000); });
+  expect(mockChildProps.threads[0].waiting).toBeNull();
+  await leaveAndReturn(view);
+  await flush();
+  expect(mockChildProps.threads[0].waiting).toBeNull();
 });
 
 // Each race holds a live answer back and releases it after the event it must lose to.
@@ -293,6 +359,93 @@ test('an older answer of a closed screen arriving after the newer list of the ne
   await act(async () => { late.answer(mockWire.list); });
   await flush();
   expect(keptTitles()).toEqual(['Prior']);
+});
+
+describe('the list is read when something happened, never by the clock', () => {
+  const notice = () => act(async () => { mockNotices.forEach(listener => listener()); });
+  test('a change of thread origins reads it once more and keeps the connection\'s own identity', async () => {
+    await confirmedOnce();
+    const before = mockChildProps;
+    expect(listReads()).toBe(1);
+    await notice();
+    await flush();
+    expect(listReads()).toBe(2);
+    // An open thread reads itself again on a new boundary, and takes a new array for an answered list.
+    expect(mockChildProps.refreshKey).toBe(before.refreshKey);
+    expect(mockChildProps.filingReads).toBe(before.filingReads);
+    expect(mockChildProps.listPending).toBe(false);
+    expect(mockChildProps.overviews).toEqual(before.overviews);
+    expect(mockChildProps.overviews).not.toBe(before.overviews);
+  });
+  test('notices that arrive during a read share one more read', async () => {
+    await confirmedOnce();
+    const answers: ((reply: unknown) => void)[] = [];
+    mockRead.mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));
+    for (let i = 0; i < 5; i += 1) await notice();
+    expect(answers).toHaveLength(1);
+    await act(async () => { answers[0](mockWire.list); });
+    await flush();
+    expect(answers).toHaveLength(2);
+    await act(async () => { answers[1]({ ...mockWire.list, threads: [mockPrior] }); });
+    await flush();
+    expect(answers).toHaveLength(2);
+    expect(rows()).toBe('Prior');
+  });
+  test.each(['focus', 'a new connection'])('a notice before the answer to the read of %s waits for it, and is read once after it', async start => {
+    const view = await confirmedOnce();
+    const answers: ((reply: unknown) => void)[] = [];
+    mockRead.mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));
+    if (start === 'focus') await leaveAndReturn(view); else await act(async () => { setTransport({ ...account('first'), socketGeneration: 2 }); });
+    await flush();
+    expect(answers).toHaveLength(1);
+    for (let i = 0; i < 3; i += 1) await notice();
+    expect(answers).toHaveLength(1);
+    // The first answer counts, whatever becomes of the read after it.
+    await act(async () => { answers[0]({ ...mockWire.list, threads: [mockPrior] }); });
+    await flush();
+    expect(rows()).toBe('Prior');
+    expect(mockChildProps.listPending).toBe(false);
+    expect(answers).toHaveLength(2);
+    await act(async () => { answers[1](mockWire.list); });
+    await flush();
+    expect(rows()).toBe('Existing,Prior');
+    expect(answers).toHaveLength(2);
+  });
+  test('leaving during a read starts nothing after it, and coming back reads at once', async () => {
+    const view = await confirmedOnce();
+    const answers: ((reply: unknown) => void)[] = [];
+    mockRead.mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));
+    await notice();
+    await notice();
+    await leaveAndReturn(view);
+    await flush();
+    expect(answers).toHaveLength(2);
+    await act(async () => { answers[0](mockWire.list); });
+    await flush();
+    expect(answers).toHaveLength(2);
+    await act(async () => { answers[1]({ ...mockWire.list, threads: [mockPrior] }); });
+    await flush();
+    expect(rows()).toBe('Prior');
+    expect(answers).toHaveLength(2);
+  });
+  test('a hidden or disconnected list does not read, and time alone reads nothing', async () => {
+    const view = await confirmedOnce();
+    await act(async () => { jest.advanceTimersByTime(10 * 60_000); });
+    expect(listReads()).toBe(1);
+    mockFocused = false; view.rerender(<Screen />); await flush();
+    await notice();
+    expect(listReads()).toBe(1);
+    mockFocused = true; view.rerender(<Screen />); await flush();
+    expect(listReads()).toBe(2);
+    await act(async () => { setTransport({ ...account('first', false), socketGeneration: 2 }); });
+    await notice();
+    expect(listReads()).toBe(2);
+    await act(async () => { setTransport({ ...account('first'), socketGeneration: 2 }); });
+    await flush();
+    expect(listReads()).toBe(3);
+    view.unmount();
+    expect(mockNotices.size).toBe(0);
+  });
 });
 
 // The same four at the cache itself: an answer asked for before the clearing is never kept.

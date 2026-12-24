@@ -15,10 +15,17 @@ type ThreadReads = { highest: number; conflictSequence?: number; list?: FilingRe
 const hues = new Map(laneHues.palette.map(({ key, hex }) => [key, hex]));
 
 export function laneHue(filing: Filing | undefined, inventory: LaneInventory, current: boolean): string | undefined {
+  return swatchHue(laneSwatch(filing, inventory, current));
+}
+
+/** The palette key of a verified lane colour. A theme turns it into paint. */
+export function laneSwatch(filing: Filing | undefined, inventory: LaneInventory, current: boolean): string | undefined {
   if (!filing || filingSequence(filing) === undefined || filing.home_lane === null) return undefined;
   if (resolveThreadLane(filing.home_lane, inventory, current).kind !== 'resolved') return undefined;
-  return hues.get(filing.color_key);
+  return hues.has(filing.color_key) ? filing.color_key : undefined;
 }
+
+export const swatchHue = (key: string | undefined): string | undefined => key === undefined ? undefined : hues.get(key);
 
 export function filingSequence(filing: Filing | undefined): number | undefined {
   const sequence = filing?.sequence;
@@ -27,6 +34,10 @@ export function filingSequence(filing: Filing | undefined): number | undefined {
   if (home === null) return sequence;
   return typeof home === 'string' && home.length > 0 && home.trim() === home && sequence > 0 ? sequence : undefined;
 }
+
+/** One recorded filing: the same sequence, lane and colour. */
+export const sameFiling = (a: Filing | undefined, b: Filing | undefined) => filingSequence(a) !== undefined
+  && filingSequence(a) === filingSequence(b) && a?.home_lane === b?.home_lane && a?.color_key === b?.color_key;
 
 /** Opaque sRGB mix for the accessible light-theme lane mark. */
 export function blendLaneColor(base: string, hue: string, weight: number): string {
@@ -44,7 +55,7 @@ export class ThreadFilingReads {
   private listeners = new Set<() => void>();
   private version = 0;
   private request = 0;
-  private listRequest = 0;
+  private listSettled = 0;
   private listFailure = 0;
 
   subscribe = (listener: () => void) => {
@@ -53,7 +64,7 @@ export class ThreadFilingReads {
   };
   snapshot = () => this.version;
   beginShow = () => ++this.request;
-  beginList = () => (this.listRequest = ++this.request);
+  beginList = () => ++this.request;
 
   private publish() {
     this.version += 1;
@@ -77,7 +88,8 @@ export class ThreadFilingReads {
   }
 
   acceptList(token: number, rows: readonly ThreadOverview[]): boolean {
-    if (token !== this.listRequest) return false;
+    if (token < this.listSettled) return false;
+    this.listSettled = token;
     const ids = new Set<string>();
     const duplicates = new Set<string>();
     for (const row of rows) {
@@ -94,7 +106,8 @@ export class ThreadFilingReads {
   }
 
   failList(token: number) {
-    if (token !== this.listRequest) return;
+    if (token < this.listSettled) return;
+    this.listSettled = token;
     this.listFailure = token;
     for (const id of this.records.keys()) this.accept(id, 'list', token);
     this.publish();
@@ -108,6 +121,26 @@ export class ThreadFilingReads {
   /** A new selection must prove a contextual show again, even for the same ID. */
   invalidateShow(id: string) {
     this.acceptShow(id, this.beginShow());
+  }
+
+  /** Whether a read on this connection already contradicts a filing kept from an earlier one. */
+  supersedes(id: string, kept: Filing | undefined): boolean {
+    const record = this.records.get(id);
+    const sequence = filingSequence(kept);
+    if (!kept || sequence === undefined) return true;
+    if (!record || record.highest < sequence) return false;
+    return record.highest > sequence || record.conflictSequence === sequence
+      || [record.list, record.show].some(read => read?.lastValid?.sequence === sequence && read.lastValid.home !== kept.home_lane);
+  }
+
+  /** The verified filing of a thread, whichever read proved it. */
+  verified(id: string): Filing | undefined {
+    return this.filing(id, 'list') ?? this.filing(id, 'show');
+  }
+
+  /** The one filing a listed row may show: the verified one, else its own until a read contradicts that. */
+  settled(id: string, own: Filing | undefined): Filing | undefined {
+    return this.verified(id) ?? ((this.records.get(id)?.highest ?? -1) >= 0 && this.supersedes(id, own) ? undefined : own);
   }
 
   filing(id: string, source: 'list' | 'show'): Filing | undefined {
