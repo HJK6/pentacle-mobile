@@ -129,6 +129,9 @@ let inventory: typeof list;
 let timeline: typeof wire.timeline;
 let timelineReply: ((frame: Record<string, any>) => typeof wire.timeline) | undefined;
 let holdBrowse = false;
+// The next record read is left unanswered and kept here, for a test to answer late.
+let holdNextShow = false;
+let heldShowFrame: Record<string, any> | undefined;
 let statusResponse: Record<string, unknown> | undefined;
 let receipt: Record<string, unknown> | undefined;
 // Replies to each V2 append in turn; it can change the next show read before answering.
@@ -156,7 +159,9 @@ function respond(frame: Record<string, any>) {
     case 'thread_ledger.thread.list': return holdBrowse ? undefined : !frame.view && inventory ? inventory : list;
     case startStatus: if (missingStart) return {type: startStatus + '.ok', original_request_id: frame.original_request_id, state:'unknown'};
       return { type: startStatus + '.ok', original_request_id: frame.original_request_id, thread_id, state: 'saved', dispatch_id: 'route' };
-    case 'thread_ledger.thread.show': return show;
+    case 'thread_ledger.thread.show':
+      if (holdNextShow) { holdNextShow = false; heldShowFrame = frame; return undefined; }
+      return show;
     case 'thread_ledger.timeline':
       if (frame.include_milestones === true) return { ...wire.timeline, entries: [], next_key: null };
       return timelineReply ? timelineReply(frame) : timeline;
@@ -224,6 +229,8 @@ beforeEach(() => {
   answerAck = true;
   timelineReply = undefined;
   holdBrowse = false;
+  holdNextShow = false;
+  heldShowFrame = undefined;
   statusResponse = undefined;
   missingStart = false;
   show = capable;
@@ -658,6 +665,33 @@ test('canceling the Chat picker creates no thread or session', async () => {
   fireEvent(screen.UNSAFE_getByType(Modal), 'requestClose');
   expect(screen.queryByTestId('summon-machine-hostc')).toBeNull();
   expect([...frames(spawn), ...frames('spawn'), ...frames(start), ...frames(append)]).toEqual([]);
+});
+
+// Cursor in threads is a non-goal (spec_pentacle__cursor_cli_provider_2026_11): the thread
+// picker offers only Claude and Codex, from the offered map and from the full-model fallback.
+test.each(['offered', 'full models only'])('a Cursor-bearing catalog (%s) never offers or submits Cursor for a thread', async (shape) => {
+  list = { ...wire.list, start_protocol: 'composite_v2', chat_spawn:true };
+  render(<ThreadsScreen />);
+  await act(async () => socket.message({ type: 'snapshot', sessions: [], events: [], hosts: {
+    hostc: {host:'hostc', online:true, checked_at:'', session_count:0},
+  }}));
+  fireEvent.press(await screen.findByLabelText('New thread'));
+  fireEvent.press(await screen.findByTestId('summon-machine-hostc'));
+  const models = {claude:{'claude-opus-4-8':{efforts:['high']}},codex:{'gpt-5.6-sol':{efforts:['high']}},cursor:{auto:{efforts:['default']}}};
+  await act(async () => {
+    socket.message({type:'spawn_catalog_get.ok', request_id:frames('spawn_catalog_get')[0].request_id,
+      schema_version:'CatalogV1', catalog_version:'catalog-1',
+      profiles:{desktop_manual:{claude:['claude-opus-4-8','high'],codex:['gpt-5.6-sol','high'],cursor:['auto','default']}},
+      models, ...(shape === 'offered' ? { available_models: models } : {})});
+    socket.message({type:'account.ok', request_id:frames('account')[0].request_id, accounts:[], defaults:[]});
+  });
+  await screen.findByTestId('summon-provider-codex');
+  expect(screen.getAllByTestId(/^summon-provider-/).map((node) => node.props.testID))
+    .toEqual(['summon-provider-claude', 'summon-provider-codex']);
+  await act(async () => { fireEvent.press(screen.getByTestId('summon-submit')); });
+  expect(frames(spawn)).toHaveLength(1);
+  expect(JSON.stringify(frames(spawn)[0])).not.toMatch(/cursor/);
+  expect(frames(spawn)[0]).toMatchObject({ provider: 'codex' });
 });
 
 test('retrying the same picker after a socket loss reuses one launch identity', async () => {
@@ -3172,6 +3206,24 @@ describe('ordinary desk thread reading and sending', () => {
     return {request, answer, accept, stream_id};
   }
 
+  // A live link for ms: pings are answered, and the reads this mock leaves open (the chat's history reads and
+  // its report list) are answered as the service would, so no command timeout closes the socket.
+  async function liveFor(ms: number, events: unknown[]) {
+    const answered = new Set<Record<string, unknown>>();
+    const heartbeat = setInterval(() => {
+      socket.message({ type: 'pong' });
+      for (const req of [...frames('request_stream_events'), ...frames('asset.list')]) {
+        if (answered.has(req)) continue;
+        answered.add(req);
+        if (req.type === 'asset.list') { socket.message({type:'asset.list.ok', request_id:req.request_id, assets:[]}); continue; }
+        const generation = stream.getPentacleStreamState().sessions.find(s => s.stream_id === req.stream_id)?.session_generation;
+        socket.message({type:'request_stream_events.ok', stream_id:req.stream_id, session_generation:generation,
+          request_id:req.request_id, events});
+      }
+    }, 1000);
+    try { await tick(ms); } finally { clearInterval(heartbeat); }
+  }
+
   // Exercise the real routers, including blur/refocus of the mounted chat.
   // Only the native view transition and the Expo URL adapter are synthetic.
   function threadStack(cold = false) {
@@ -3813,7 +3865,9 @@ describe('ordinary desk thread reading and sending', () => {
     test('a registered reply without an answer shows the check line until its receipt comes', async () => {
       await mountReply('registered');
       await sendReply('No answer');
-      await tick(31_000);
+      // A live service answers pings: with the labels on their 120 second list clock no other frame comes in.
+      const heartbeat = setInterval(() => socket.message({type:'pong'}), 1000);
+      try { await tick(31_000); } finally { clearInterval(heartbeat); }
       expect(checkLine()).toBeTruthy();
       await land(frames('send')[0]);
       expect(checkLine()).toBeNull();
@@ -3966,6 +4020,111 @@ describe('ordinary desk thread reading and sending', () => {
         expect(voiceRecorder.isActive()).toBe(true);
       });
     });
+  });
+
+  // Labels are held between list reads, so a label can name a lead that has since moved; the tap re-reads it.
+  test.each(['saved','registered'] as const)('Assistant refuses a %s reply at reply time when the lead moved after the label was read', async mode => {
+    await mountLinkedHome(mode);
+    await screen.findByTestId('thread-reply-' + thread_id);
+    const reads = frames('thread_ledger.thread.show').length;
+    const moved = {stream_id:'hostc:fixture-other', generation:'other-generation'};
+    show = {...show, lead:moved, ...(mode === 'registered' && {chat:moved})};
+    await tick(150);
+    expect(frames('thread_ledger.thread.show')).toHaveLength(reads);
+    expect(screen.getByTestId('thread-reply-' + thread_id)).toBeTruthy();
+    fireEvent.changeText(input(), 'Home draft');
+    fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
+    await tick(150);
+    expect(frames('thread_ledger.thread.show')).toHaveLength(reads + 1);
+    expect(screen.getByText('Thread changed. Choose the thread again.')).toBeTruthy();
+    expect(screen.queryByText('Reply in ' + planner)).toBeNull();
+    expect(frames('send')).toHaveLength(0);
+    expect(frames(append)).toHaveLength(0);
+    expect(input().props.value).toBe('Home draft');
+  });
+
+  // The refused tap's own re-read replaces the held record, so the next tap goes to the new lead without a list read.
+  test.each(['saved','registered'] as const)('Assistant heals a %s reply arrow from the refused tap when the lead moved', async mode => {
+    await mountLinkedHome(mode);
+    await screen.findByTestId('thread-reply-' + thread_id);
+    const moved = {stream_id:'hostc:fixture-other', generation:'other-generation'};
+    const sessions = stream.getPentacleStreamState().sessions;
+    await act(async () => socket.message({type:'snapshot', sessions:[...sessions, {...sessions[0], stream_id:moved.stream_id,
+      host:'hostc', session_kind:'agent', session_name:'fixture-other', session_generation:moved.generation}], events:[]}));
+    show = {...show, lead:moved, ...(mode === 'registered' && {chat:moved})};
+    const reads = frames('thread_ledger.thread.show').length, lists = frames('thread_ledger.thread.list').length;
+    fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
+    await tick(150);
+    expect(screen.getByText('Thread changed. Choose the thread again.')).toBeTruthy();
+    expect(frames('thread_ledger.thread.show')).toHaveLength(reads + 1);
+    fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
+    await screen.findByText('Reply in ' + planner);
+    fireEvent.changeText(input(), 'To the new lead');
+    await tick(150);
+    fireEvent.press(sendButton());
+    await tick(150);
+    if (mode === 'saved') {
+      expect(frames(append)).toEqual([expect.objectContaining({thread_id, input:'To the new lead'})]);
+      expect(frames('send')).toHaveLength(0);
+    } else {
+      expect(frames('send')).toEqual([expect.objectContaining({host:'hostc', session_name:'fixture-other'})]);
+      expect(frames(append)).toHaveLength(0);
+    }
+    expect(frames('thread_ledger.thread.list')).toHaveLength(lists);
+  });
+
+  // Finding 1: a tap's record belongs to the account, connection and front desk identity it started on.
+  test.each(['saved','registered'] as const)('Assistant never lets a %s tap begun for another front desk identity supply the label or the reply', async mode => {
+    const {request, answer, stream_id} = await mountLinkedHome(mode);
+    await screen.findByTestId('thread-reply-' + thread_id);
+    holdNextShow = true;
+    fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
+    await tick(150);
+    expect(heldShowFrame).toBeDefined();
+    // The front desk moves to a successor on the same connection, which proves the thread again.
+    const sessions = stream.getPentacleStreamState().sessions;
+    const socketBefore = socket;
+    await act(async () => socket.message({type:'snapshot', events:[], sessions:sessions.map(s =>
+      s.stream_id === stream_id ? {...s, session_generation:'successor-generation'} : s)}));
+    await act(async () => {
+      const done = stream.requestStreamEvents(stream_id, 100, {purpose:'focused-refetch'});
+      const req = frames('request_stream_events').at(-1)!;
+      expect(req.include_thread_origins).toBe(true);
+      socket.message({type:'request_stream_events.ok', stream_id, session_generation:'successor-generation', request_id:req.request_id,
+        events:[request, answer].map(e => ({...e, session_generation:'successor-generation'}))});
+      await done;
+    });
+    await tick(150);
+    expect(socket).toBe(socketBefore);
+    expect(screen.getByTestId('thread-reply-' + thread_id)).toBeTruthy();
+    expect(screen.getAllByText(planner).length).toBeGreaterThan(0);
+    // The first identity's record answers late, naming another title.
+    await act(async () => socket.message({request_id:heldShowFrame!.request_id, ...show, title:'Made-up earlier desk title'}));
+    await tick(150);
+    expect(screen.queryByText('Made-up earlier desk title')).toBeNull();
+    expect(screen.queryByText('Reply in Made-up earlier desk title')).toBeNull();
+    expect(screen.queryByText('Reply in ' + planner)).toBeNull();
+    expect(frames('send')).toHaveLength(0);
+    expect(frames(append)).toHaveLength(0);
+  });
+
+  // Only the latest tap's read places a record: an earlier tap's record answering after it changes nothing.
+  test.each(['saved','registered'] as const)('Assistant keeps the later %s tap\'s record when an earlier tap\'s record answers after it', async mode => {
+    await mountLinkedHome(mode);
+    await screen.findByTestId('thread-reply-' + thread_id);
+    holdNextShow = true;
+    fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
+    await tick(150);
+    const earlier = heldShowFrame;
+    expect(earlier).toBeDefined();
+    show = {...show, title:'Made-up newer title'};
+    fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
+    await tick(150);
+    expect(screen.getAllByText('Made-up newer title').length).toBeGreaterThan(0);
+    await act(async () => socket.message({request_id:earlier!.request_id, ...show, title:'Made-up older title'}));
+    await tick(150);
+    expect(screen.queryByText('Made-up older title')).toBeNull();
+    expect(screen.getAllByText('Made-up newer title').length).toBeGreaterThan(0);
   });
 
   describe('a reply to an assistant line is an ordinary assistant message while the daemon offers it', () => {
@@ -4867,7 +5026,7 @@ describe('ordinary desk thread reading and sending', () => {
       .find(id => threadMarks([id]).get(id) === initial)!;
     const hidden = {...list.threads[0],thread_id:collision,canonical_thread_id:collision,title:'Not linked'};
     list = {...list, threads:[...list.threads,hidden]};
-    await mountLinkedHome();
+    const {request, answer} = await mountLinkedHome();
     const mark = await screen.findByTestId('thread-origin-' + thread_id);
     expect(path()).toBe(threadMarks([collision,thread_id]).get(thread_id));
     expect(path()).not.toBe(initial);
@@ -4875,7 +5034,13 @@ describe('ordinary desk thread reading and sending', () => {
     expect(require('expo-router').useRouter().push).toHaveBeenLastCalledWith({pathname:'/pentacle/thread/[threadId]',params:{threadId:thread_id}});
     list = {...list,threads:[hidden]};
     show = {...show,title:'Renamed offline project'};
-    await tick(15000);
+    // The focused chat reads its list every 120 seconds; the thread left it, so its record is read again.
+    const lists = frames('thread_ledger.thread.list').length;
+    await liveFor(119_000, [request, answer]);
+    expect(frames('thread_ledger.thread.list')).toHaveLength(lists);
+    expect(path()).not.toBe(initial);
+    await liveFor(1_000, [request, answer]);
+    expect(frames('thread_ledger.thread.list')).toHaveLength(lists + 1);
     expect(path()).toBe(initial);
     expect(screen.getByLabelText('Reply in Renamed offline project')).toBeTruthy();
     expect(frames('thread_ledger.thread.list').every(frame => frame.view === 'open_attention')).toBe(true);
@@ -5014,11 +5179,14 @@ describe('ordinary desk thread reading and sending', () => {
     const home = require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID;
     const protectedLead = {...lead,stream_id:home};
     show = {...show,lead:protectedLead,chat:protectedLead};
-    await mountLinkedHome();
+    const {request, answer} = await mountLinkedHome();
     await screen.findByTestId('thread-origin-'+thread_id);
     expect(screen.queryByTestId('thread-reply-'+thread_id)).toBeNull();
-    show = {...show,merged_into:'thr-'+'c'.repeat(32)};
-    await tick(15000);
+    const merged = 'thr-'+'c'.repeat(32);
+    show = {...show,merged_into:merged};
+    // The list row shows the merge too; at the next 120 second list read the changed row reads the record again.
+    list = {...list,threads:list.threads.map((row: ThreadOverview) => row.thread_id === thread_id ? {...row,merged_into:merged} : row)};
+    await liveFor(120_000, [request, answer]);
     expect(screen.queryByTestId('thread-origin-'+thread_id)).toBeNull();
     expect(screen.getByText('It fits on a phone.')).toBeTruthy();
   });

@@ -103,6 +103,33 @@ test('a plain socket close keeps the colours; the same identity keeps them and r
   expect(labels()).toEqual([undefined, undefined]);
 });
 
+test('the front desk identity holds through a plain close and moves on another generation, an explicit reconnect or an auth error, which also needs auth', async () => {
+  await fetchPage([user(10)]);
+  const held = stream.assistantHomeIdentity();
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(stream.assistantHomeIdentity()).toBe(held);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome([{...session, session_generation:'successor'}]);
+  const successor = stream.assistantHomeIdentity();
+  expect(successor).not.toBe(held);
+  stream.reconnectPentacleStream('refresh');
+  const refreshed = stream.assistantHomeIdentity();
+  expect(refreshed).not.toBe(successor);
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome([{...session, session_generation:'successor'}]);
+  expect(stream.assistantHomeIdentity()).not.toBe(refreshed);
+  const proven = stream.assistantHomeIdentity();
+  expect(stream.voiceTransportSnapshot()).toMatchObject({ready:true, authNeeded:false});
+  // A revocation as it arrives: the state the earlier-history sheet test models (auth needed, identity retired).
+  socket.message({type:'auth.error', error:'revoked'});
+  expect(stream.assistantHomeIdentity()).not.toBe(proven);
+  expect(stream.voiceTransportSnapshot()).toMatchObject({ready:false, authNeeded:true});
+});
+
 test('a second close before the next inventory still keeps the colours for the same identity', async () => {
   await fetchPage([user(10)]);
   socket.close();
@@ -139,27 +166,154 @@ test.each(['liveness timeout', 'socket error then close'])('a %s keeps the colou
   expect(labels()).toEqual([forThread(a)]);
 });
 
-test.each(['after', 'before'])('with the front desk focused, a tail answer %s the inventory gives at most two colour reads', async order => {
+// The focused front desk's reconnect tail waits for the connection's inventory, so it carries its own labels.
+test('with the front desk focused, the reconnect tail waits for the inventory and proves its own rows without a colour read', async () => {
   await fetchPage([user(9), user(10)]);
   stream.registerFocusedPentacleStream(primary);
   socket.close();
   await jest.advanceTimersByTimeAsync(5000);
   welcome(null);
-  const tail = reads().find(f => !f.include_thread_origins);
-  expect(tail).toBeDefined();
-  if (order === 'before') reply(tail!, [user(9), user(10)]);
+  expect(reads()).toHaveLength(0);
   socket.message({type:'snapshot', sessions:[session], events:[]});
   await jest.advanceTimersByTimeAsync(0);
-  if (order === 'after') reply(tail!, [user(9), user(10)]);
+  expect(reads()).toHaveLength(1);
+  expect(latest()).toMatchObject({include_thread_origins:true, limit:300});
+  expect(latest()).not.toHaveProperty('before_daemon_seq');
+  reply(latest(), [user(9), user(10, b)]);
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(reads().filter(f => f.request_id.startsWith('assistant-origins'))).toHaveLength(0);
+  expect(labels()).toEqual([forThread(a), forThread(b)]);
+});
+
+test('when the labelled reconnect tail fails, the newest window is proven by a colour read at once', async () => {
+  await fetchPage([user(9), user(10)]);
+  stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(reads()).toHaveLength(1);
+  reply(latest(), [], {type:'request_stream_events.error', error_code:'history_unavailable'});
+  await jest.advanceTimersByTimeAsync(0);
+  const colour = reads().filter(f => f.request_id.startsWith('assistant-origins'));
+  expect(colour).toHaveLength(1);
+  expect(colour[0]).toMatchObject({before_daemon_seq:11});
+});
+
+// Finding 7: the promise of a labelled tail belongs to one tail of one identity and ends when it settles. Without
+// a labelled answer for the present identity the newest window gets a colour read at once.
+const colourReads = () => reads().filter(f => f.request_id.startsWith('assistant-origins'));
+async function focusedReconnect() {
+  await fetchPage([user(9), user(10)]);
+  stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+}
+test.each([
+  ['a successor front desk on the same connection, after the labelled tail', async () => {
+    welcome();
+    await jest.advanceTimersByTimeAsync(0);
+    reply(latest(), [user(9), user(10)]);
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(colourReads()).toHaveLength(0);
+    socket.message({type:'snapshot', sessions:[{...session, session_generation:'successor'}], events:[]});
+  }],
+  ['a tail answered without labels before the first inventory', async () => {
+    welcome(null);
+    socket.message({type:'snapshot', events:[]});
+    await jest.advanceTimersByTimeAsync(0);
+    reply(latest(), [user(9), user(10)]);
+    await jest.advanceTimersByTimeAsync(1000);
+    socket.message({type:'snapshot', sessions:[session], events:[]});
+  }],
+  ['a labelled tail that answers incomplete', async () => {
+    welcome();
+    await jest.advanceTimersByTimeAsync(0);
+    reply(latest(), [user(10)], {complete:false});
+  }],
+])('%s: the newest window gets one colour read at once', async (_name, path) => {
+  await focusedReconnect();
+  await path();
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(colourReads()).toHaveLength(1);
+  const read = colourReads()[0];
+  expect(read).toMatchObject({include_thread_origins:true, before_daemon_seq:11});
+  socket.message({type:'request_stream_events.ok', stream_id:primary, request_id:read.request_id,
+    session_generation:stream.getPentacleStreamState().sessions.find(s => s.stream_id === primary)?.session_generation,
+    events:[user(9, b), user(10, b)]});
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(colourReads()).toHaveLength(1);
+  expect(labels()).toEqual([forThread(b), forThread(b)]);
+});
+
+test('the mount fetch shares the held reconnect tail; a close before the inventory rejects it and the next connection reads again', async () => {
+  await fetchPage([user(9), user(10)]);
+  stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome(null);
+  const mount = stream.requestStreamEvents(primary, 25, {purpose:'mount-fetch'});
+  const outcome = mount.then(rows => rows.length, (error: Error) => error.message);
+  expect(reads()).toHaveLength(0);
+  socket.close();
+  expect(await outcome).toBe('Pentacle stream disconnected');
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome(null);
+  const again = stream.requestStreamEvents(primary, 25, {purpose:'mount-fetch'})
+    .then(rows => rows.map(e => e.daemon_seq), (error: Error) => error.message);
+  socket.message({type:'snapshot', sessions:[session], events:[]});
+  await jest.advanceTimersByTimeAsync(0);
+  expect(reads()).toHaveLength(1);
+  expect(latest()).toMatchObject({include_thread_origins:true, limit:300});
+  reply(latest(), [user(9), user(10, b)]);
+  expect(await again).toEqual([9, 10]);
+});
+
+// Finding 16: only a mount fetch no larger than the focused tail shares the held tail.
+test('a mount fetch larger than the focused tail does not share the held reconnect tail', async () => {
+  await fetchPage([user(9), user(10)]);
+  stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome(null);
+  const mount = stream.requestStreamEvents(primary, 500, {purpose:'mount-fetch'})
+    .then(rows => rows.map(e => e.daemon_seq), (error: Error) => error.message);
+  expect(reads().map(r => r.limit)).toEqual([500]);
+  reply(latest(), [user(9), user(10)]);
+  expect(await mount).toEqual([9, 10]);
+});
+
+test('a first snapshot without an inventory still sends the held reconnect tail', async () => {
+  await fetchPage([user(9), user(10)]);
+  stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome(null);
+  expect(reads()).toHaveLength(0);
+  socket.message({type:'snapshot', events:[]});
+  await jest.advanceTimersByTimeAsync(0);
+  expect(reads()).toHaveLength(1);
+  expect(latest()).toMatchObject({limit:300});
+});
+
+test('a newest read sent before the inventory gets one colour read for its rows', async () => {
+  await fetchPage([user(9), user(10)]);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome(null);
+  const work = stream.requestStreamEvents(primary, 300, {purpose:'mount-fetch'});
+  const tail = latest();
+  expect(tail).not.toHaveProperty('include_thread_origins');
+  reply(tail, [user(9), user(10)]);
+  socket.message({type:'snapshot', sessions:[session], events:[]});
+  await work;
   for (let i = 0; i < 3; i++) {
     await jest.advanceTimersByTimeAsync(0);
     const open = reads().filter(f => f.request_id.startsWith('assistant-origins')).at(-1);
     if (open) reply(open, [user(9), user(10, b)]);
   }
   await jest.advanceTimersByTimeAsync(1000);
-  const colourReads = reads().filter(f => f.request_id.startsWith('assistant-origins'));
-  expect(colourReads.length).toBeGreaterThanOrEqual(1);
-  expect(colourReads.length).toBeLessThanOrEqual(2);
+  expect(reads().filter(f => f.request_id.startsWith('assistant-origins'))).toHaveLength(1);
   expect(labels()).toEqual([forThread(a), forThread(b)]);
 });
 
@@ -226,14 +380,16 @@ test('a burst of three triggers gives two reads at most, one at a time', async (
   expect(labels()).toEqual([forThread(a)]);
 });
 
-test.each([{complete:false}, {rehydrate_failed:true}])('an incomplete answer (%j) ends the read, keeps the colours, no loop', async extra => {
+// Trust ruling 5: a sweep that ends while connected without a complete answer for a window removes, once, the
+// colours of the rows it could not confirm (the tiny build kept them).
+test.each([{complete:false}, {rehydrate_failed:true}])('an incomplete answer (%j) ends the read and removes, once, what it could not confirm; no loop', async extra => {
   await fetchPage([user(10)]);
   const before = reads().length;
   changed();
   reply(latest(), [user(10, b)], extra);
   await jest.advanceTimersByTimeAsync(5000);
   expect(reads()).toHaveLength(before + 1);
-  expect(labels()).toEqual([forThread(a)]);
+  expect(labels()).toEqual([undefined]);
 });
 
 test('an error answer to a refresh retires every colour, older rows too', async () => {
@@ -243,4 +399,487 @@ test('an error answer to a refresh retires every colour, older rows too', async 
   reply(latest(), [], {type:'request_stream_events.error', error_code:'thread_ledger_unauthorized'});
   await Promise.resolve();
   expect(labels()).toEqual([undefined, undefined]);
+});
+
+const settle = () => jest.advanceTimersByTimeAsync(0);
+
+test('an older page overtaken by a trigger gets its labels from a read of its own window', async () => {
+  await fetchPage([user(900)]);
+  const older = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  const olderRead = latest();
+  changed();
+  const sweep = latest();
+  expect(sweep).not.toBe(olderRead);
+  reply(olderRead, [user(10, b)]);
+  await older;
+  expect(labels()).toEqual([undefined, forThread(a)]);
+  reply(sweep, [user(900)]);
+  await settle();
+  expect(latest()).toMatchObject({include_thread_origins:true, before_daemon_seq:11, limit:1});
+  reply(latest(), [user(10, b)]);
+  await settle();
+  expect(labels()).toEqual([forThread(b), forThread(a)]);
+});
+
+// The service's temporary phone limit (server.py at bef8aebc, 6501 to 6515): six admitted older reads per stream
+// and connection in 60 s; past that an answer has no rows, incomplete for origin reads and complete otherwise,
+// and (from the 2026-12-24 service) history_limited true.
+let admitted: number[] = [];
+const served = new Map<string, number>();
+function serviceReply(request: Frame, events: Frame[], field = false) {
+  if (typeof request.before_daemon_seq === 'number') {
+    const now = Date.now();
+    const recent = admitted.filter(t => t > now - 60_000);
+    if (recent.length >= 6) {
+      const origin = String(request.request_id).startsWith('assistant-origins-');
+      reply(request, [], {complete:!origin, ...(field && {history_limited:true})});
+      return;
+    }
+    admitted = [...recent, now];
+  }
+  reply(request, events);
+}
+// A live service answers the phone's liveness pings, so a long wait does not close the connection.
+async function wait(seconds: number) {
+  for (let t = 0; t < seconds; t += 5) {
+    socket.message({type:'pong'});
+    await jest.advanceTimersByTimeAsync(5000);
+  }
+}
+const originReadsSent = () => reads().filter(r => String(r.request_id).startsWith('assistant-origins-'));
+const windowRows = (request: Frame, seqs: number[], thread: string) =>
+  seqs.filter(seq => seq < request.before_daemon_seq && seq >= request.before_daemon_seq - request.limit).map(seq => user(seq, thread));
+const older = () => stream.selectStreamSlice(stream.getPentacleStreamState(), primary).hasOlderHistoryPage;
+const spread = (count: number) => Array.from({length:count}, (_, i) => 100 + i * 600);
+// Answers every unanswered origin read as the service would, every five seconds; returns when each was sent.
+async function serveOrigins(seqs: number[], seconds: number, thread = b, field = false) {
+  for (let t = 0; t < seconds; t += 5) {
+    for (const read of originReadsSent()) {
+      if (served.has(read.request_id)) continue;
+      served.set(read.request_id, Date.now());
+      serviceReply(read, windowRows(read, seqs, thread), field);
+    }
+    await wait(5);
+    expect(labels().every(Boolean)).toBe(true);
+  }
+  return [...served.values()];
+}
+const busiestMinute = (times: number[]) => Math.max(0, ...times.map(t => times.filter(u => u >= t && u < t + 60_000).length));
+
+test("the advisor's case: after a sweep's origin reads the user's own older page still finds rows and paging continues", async () => {
+  admitted = []; served.clear();
+  const seqs = spread(8);
+  await fetchPage(seqs.map(seq => user(seq)));
+  changed();
+  await serveOrigins(seqs, 60);
+  const page = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  const request = reads().filter(r => !String(r.request_id).startsWith('assistant-origins-')).at(-1)!;
+  expect(request.before_daemon_seq).toBe(100);
+  serviceReply(request, Array.from({length:100}, (_, i) => user(i)));
+  expect(await page).toHaveLength(100);
+  expect(older()).toBe(true);
+  expect(labels().every(Boolean)).toBe(true);
+});
+
+test('three changed notices in ten seconds keep every colour and read only the newest window, once each', async () => {
+  admitted = []; served.clear();
+  const seqs = spread(3);
+  await fetchPage(seqs.map(seq => user(seq)));
+  const release = stream.registerFocusedPentacleStream(primary);
+  for (let n = 0; n < 3; n++) {
+    changed();
+    await serveOrigins(seqs, 5);
+  }
+  const times = await serveOrigins(seqs, 120);
+  expect(busiestMinute(times)).toBeLessThanOrEqual(3);
+  expect(perWindow(seqs)).toEqual([0, 0, 3]);
+  expect(labels()).toEqual([forThread(a), forThread(a), forThread(b)]);
+  release();
+});
+
+// Finding 10: a window whose read ended incomplete loses, at the drain, only the colours no later accepted answer proved.
+test('a later complete answer for the rows of an incomplete window keeps their colours at the drain', async () => {
+  await fetchPage([user(900)]);
+  const label = (seq: number) => loaded().find(row => row.text === 'Request ' + seq)?.threadOrigin;
+  // An older page overtaken by a notice: its window is queued behind the newest one.
+  const page = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  const olderRead = latest();
+  changed();
+  const newest = latest();
+  reply(olderRead, [user(10, b)]);
+  await page;
+  // The newest window answers incomplete; the older window is read next.
+  reply(newest, [user(900, b)], {complete:false});
+  await settle();
+  const range = latest();
+  expect(range).toMatchObject({before_daemon_seq:11});
+  // A publication queues a wider newest window; its complete answer proves row 900.
+  const pub = {...answer, daemon_seq:901, message_id:'publication:901', reply_to_message_id:'input-900',
+    raw:{assistant_composite:true, publish_kind:'prose', thread_origin:{direction:'for', thread_ids:[b], thread_id:b}}};
+  socket.message({type:'chat.event', event:pub});
+  await settle();
+  reply(range, [user(10, b)]);
+  await settle();
+  const wider = latest();
+  expect(wider).toMatchObject({before_daemon_seq:902});
+  reply(wider, [user(900, b), pub]);
+  await settle();
+  expect(label(900)).toEqual(forThread(b));
+  // The older window again (its earlier answer was overtaken by the publication), after the minute's room.
+  for (let t = 0; t < 70 && latest() === wider; t += 5) await wait(5);
+  reply(latest(), [user(10, b)]);
+  await settle();
+  await wait(5);
+  expect(label(900)).toEqual(forThread(b));
+  expect(label(10)).toEqual(forThread(b));
+});
+
+test('an origin answer marked history_limited is retried later, never taken as proof', async () => {
+  admitted = [Date.now(), Date.now(), Date.now(), Date.now(), Date.now(), Date.now()]; served.clear();
+  await fetchPage([user(10)]);
+  changed();
+  const first = await serveOrigins([10], 5, b, true);
+  expect(first).toHaveLength(1);
+  expect(labels()).toEqual([forThread(a)]);
+  await serveOrigins([10], 120, b, true);
+  expect(labels()).toEqual([forThread(b)]);
+});
+
+// Finding 11: a limited answer is a pause for colour reads too. At the retry bound the window keeps its colours and
+// waits for the next trigger; a wider window that covers a limited one does not take over its tries.
+const openOrigin = () => originReadsSent().filter(r => !served.has(r.request_id)).at(-1);
+function limitedOrigin() {
+  const read = openOrigin()!;
+  served.set(read.request_id, Date.now());
+  // As the service answers a limited origin read (serviceReply): no rows, incomplete, history_limited.
+  reply(read, [], {complete:false, history_limited:true});
+}
+test('three limited answers for a colour window keep its colours and leave it to the next trigger', async () => {
+  admitted = []; served.clear();
+  await fetchPage([user(10)]);
+  changed();
+  for (let n = 0; n < 3; n++) {
+    for (let t = 0; t < 70 && !openOrigin(); t += 5) await wait(5);
+    limitedOrigin();
+    await settle();
+  }
+  await wait(130);
+  expect(originReadsSent()).toHaveLength(3);
+  expect(labels()).toEqual([forThread(a)]);
+  changed();
+  await settle();
+  expect(originReadsSent()).toHaveLength(4);
+  const read = openOrigin()!;
+  served.set(read.request_id, Date.now());
+  reply(read, [user(10, b)]);
+  await settle();
+  expect(labels()).toEqual([forThread(b)]);
+});
+
+test('a wider window that covers a twice limited one starts its own tries', async () => {
+  admitted = []; served.clear();
+  await fetchPage([user(10)]);
+  changed();
+  await settle();
+  limitedOrigin();
+  await settle();
+  for (let t = 0; t < 70 && !openOrigin(); t += 5) await wait(5);
+  limitedOrigin();
+  await settle();
+  // A publication queues the newest window again, wider than the limited one and covering it.
+  const pub = {...answer, daemon_seq:11, message_id:'publication:11'};
+  socket.message({type:'chat.event', event:pub});
+  await settle();
+  for (let t = 0; t < 70 && !openOrigin(); t += 5) await wait(5);
+  expect(openOrigin()).toMatchObject({before_daemon_seq:12});
+  limitedOrigin();
+  await settle();
+  // One limited answer for the wider window: it waits for a later minute, the colours stay.
+  for (let t = 0; t < 70 && !openOrigin(); t += 5) await wait(5);
+  expect(labels()[0]).toEqual(forThread(a));
+  const read = openOrigin()!;
+  expect(read).toMatchObject({before_daemon_seq:12});
+  served.set(read.request_id, Date.now());
+  reply(read, [user(10, b), pub]);
+  await settle();
+  expect(labels()[0]).toEqual(forThread(b));
+});
+
+test.each([true, false])('an empty limited page (field %s) is a pause: it is sent, ends nothing, and a pull after the minute gets rows', async field => {
+  admitted = []; served.clear();
+  await fetchPage([user(5000)]);
+  for (let n = 0; n < 6; n++) {
+    const page = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+    const top = latest().before_daemon_seq;
+    serviceReply(latest(), Array.from({length:100}, (_, i) => user(top - 100 + i)), field);
+    await page;
+  }
+  const sent = reads().length;
+  const seventh = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  expect(reads()).toHaveLength(sent + 1);
+  serviceReply(latest(), [], field);
+  expect(await seventh).toEqual([]);
+  expect(older()).toBe(true);
+  await wait(70);
+  const eighth = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  const top = latest().before_daemon_seq;
+  serviceReply(latest(), Array.from({length:100}, (_, i) => user(top - 100 + i)), field);
+  expect(await eighth).toHaveLength(100);
+});
+
+// Finding 3: the evidence is taken when the read is sent. A limited answer that arrives after the count has eased
+// is still a pause, not the beginning of history.
+test('an empty unflagged page sent at the limit and answered after the count eased is a pause', async () => {
+  admitted = []; served.clear();
+  await fetchPage([user(5000)]);
+  async function page() {
+    const work = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+    const top = latest().before_daemon_seq;
+    serviceReply(latest(), Array.from({length:100}, (_, i) => user(top - 100 + i)));
+    expect(await work).toHaveLength(100);
+  }
+  await page(); await page();
+  await wait(55);
+  for (let n = 0; n < 4; n++) await page();
+  socket.message({type:'pong'});
+  await jest.advanceTimersByTimeAsync(3000);
+  const seventh = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  const request = latest();
+  // The service limited it when it came (six admitted in its minute); the answer reaches the phone nine seconds later.
+  expect(admitted.filter(t => t > Date.now() - 60_000)).toHaveLength(6);
+  await wait(10);
+  reply(request, []);
+  expect(await seventh).toEqual([]);
+  expect(older()).toBe(true);
+});
+
+// Finding 2: the room a walk's own further page waits for.
+test('the room for one more older read opens when the sixth newest read leaves the 65 second window', async () => {
+  await fetchPage([user(5000)]);
+  expect(stream.olderReadRoomIn(primary)).toBe(0);
+  for (let n = 0; n < 6; n++) {
+    expect(stream.olderReadRoomIn(primary)).toBe(0);
+    const page = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+    const top = latest().before_daemon_seq;
+    reply(latest(), Array.from({length:100}, (_, i) => user(top - 100 + i)));
+    await page;
+  }
+  expect(stream.olderReadRoomIn(primary)).toBe(65_000);
+  await wait(30);
+  expect(stream.olderReadRoomIn(primary)).toBe(35_000);
+  await wait(35);
+  expect(stream.olderReadRoomIn(primary)).toBe(0);
+});
+
+test('seven quick pages against a service without a limit all arrive without a wait', async () => {
+  await fetchPage([user(5000)]);
+  for (let n = 0; n < 7; n++) {
+    const sent = reads().length;
+    const page = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+    expect(reads()).toHaveLength(sent + 1);
+    const top = latest().before_daemon_seq;
+    reply(latest(), Array.from({length:100}, (_, i) => user(top - 100 + i)));
+    expect(await page).toHaveLength(100);
+  }
+  expect(older()).toBe(true);
+});
+
+test('a short page within the count is the real beginning of history and ends paging', async () => {
+  admitted = []; served.clear();
+  await fetchPage([user(500)]);
+  const page = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  serviceReply(latest(), [user(3), user(4)]);
+  await page;
+  expect(older()).toBe(false);
+});
+
+// The front desk's case (review 3b5bb51a): a sparse Status demand walks ordinary pages into the service's limit.
+// A limited answer is a pause: the cursor and the way to older messages stay, and a later pull works.
+const pageReads = () => reads().filter(r => !String(r.request_id).startsWith('assistant-origins-'));
+async function sparseStatusWalk() {
+  admitted = []; served.clear();
+  await fetchPage([user(5000)]);
+  for (let n = 0; n < 7; n++) {
+    const sent = pageReads().length;
+    const page = stream.requestStreamEvents(primary, 300, {purpose:'older-page'});
+    if (pageReads().length > sent) {
+      const read = pageReads().at(-1)!;
+      serviceReply(read, Array.from({length:300}, (_, i) => user(read.before_daemon_seq - 300 + i)));
+    }
+    await page;
+  }
+  expect(older()).toBe(true);
+}
+async function chatPullsOlder() {
+  const page = stream.requestStreamEvents(primary, 48, {purpose:'older-page'});
+  const read = pageReads().at(-1)!;
+  serviceReply(read, Array.from({length:48}, (_, i) => user(read.before_daemon_seq - 48 + i)));
+  expect(await page).toHaveLength(48);
+  expect(older()).toBe(true);
+}
+
+test('a sparse Status walk that reaches the limit pauses; the chat gets its older messages after the minute', async () => {
+  await sparseStatusWalk();
+  await serveOrigins([], 70);
+  await chatPullsOlder();
+});
+
+test('a sparse Status walk that reaches the limit pauses; after a reconnect the chat gets its older messages at once', async () => {
+  await sparseStatusWalk();
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  admitted = [];
+  await jest.advanceTimersByTimeAsync(1000);
+  await chatPullsOlder();
+});
+
+// The focused path: answers come in chunks of eight, as the service sends them.
+function chunked(request: Frame, events: Frame[]) {
+  for (let i = events.length; i > 0; i -= 8) socket.message({type:'request_stream_events.chunk', stream_id:request.stream_id,
+    request_id:request.request_id, session_generation:session.session_generation, events:events.slice(Math.max(0, i - 8), i)});
+  socket.message({type:'request_stream_events.ok', stream_id:request.stream_id, request_id:request.request_id,
+    session_generation:session.session_generation, events:[], complete:true});
+}
+const tailReads = () => reads().filter(r => !String(r.request_id).startsWith('assistant-origins-') && typeof r.before_daemon_seq !== 'number');
+async function serveFocused(rows: Frame[], seconds: number, thread = a) {
+  for (let t = 0; t < seconds; t += 5) {
+    for (const read of reads()) {
+      if (served.has(read.request_id)) continue;
+      served.set(read.request_id, Date.now());
+      if (String(read.request_id).startsWith('assistant-origins-')) reply(read, windowRows(read, rows.map(r => r.daemon_seq), thread));
+      else chunked(read, rows.filter(r => typeof read.before_daemon_seq !== 'number' || r.daemon_seq < read.before_daemon_seq).slice(-(read.limit ?? 300)));
+    }
+    await wait(5);
+  }
+}
+
+test('a focused reconnect proves the newest rows from the tail that lands with the inventory; older rows keep their colours', async () => {
+  admitted = []; served.clear();
+  const history = (thread: string) => Array.from({length:600}, (_, i) => user((i + 1) * 3, thread));
+  const release = stream.registerFocusedPentacleStream(primary);
+  const mount = stream.requestStreamEvents(primary, 25, {purpose:'mount-fetch'});
+  await serveFocused(history(a), 10);
+  await mount;
+  for (let n = 0; n < 2; n++) {
+    const older = stream.requestStreamEvents(primary, 300, {purpose:'older-page'});
+    await serveFocused(history(a), 5);
+    await older;
+  }
+  expect(labels().length).toBeGreaterThan(500);
+  expect(labels().every(label => JSON.stringify(label) === JSON.stringify(forThread(a)))).toBe(true);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  // The tail read of the new connection is answered at once, in the same turn as its inventory.
+  welcome();
+  await serveFocused(history(b), 240, b);
+  const tail = tailReads().at(-1)!;
+  const lowest = 1800 - 3 * (tail.limit - 1);
+  const seqOf = (row: {text?: string}) => Number(String(row.text).slice('Request '.length));
+  expect(loaded().map(row => [seqOf(row), row.threadOrigin]))
+    .toEqual(loaded().map(row => [seqOf(row), forThread(seqOf(row) >= lowest ? b : a)]));
+  expect(originReadsSent().every(r => r.before_daemon_seq > lowest)).toBe(true);
+  release();
+});
+
+test('one newest-window read per reconnect for the focused front desk: the catch-up shares the refetch', async () => {
+  admitted = []; served.clear();
+  const rows = Array.from({length:40}, (_, i) => user(i + 1));
+  const release = stream.registerFocusedPentacleStream(primary);
+  const mount = stream.requestStreamEvents(primary, 25, {purpose:'mount-fetch'});
+  await serveFocused(rows, 20);
+  await mount;
+  // Opening the chat: the small first paint and then the newest window; no third read.
+  expect(tailReads().map(r => r.limit)).toEqual([25, 300]);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await serveFocused(rows, 20);
+  // The new connection's reads only: its focused refetch, and no catch-up of the same window.
+  expect(tailReads().map(r => r.limit)).toEqual([300]);
+  release();
+});
+
+test('a focused reconnect sends no colour read: the tail answer proves the newest rows, older rows keep their colours', async () => {
+  admitted = []; served.clear();
+  const rows = Array.from({length:600}, (_, i) => user(i + 1));
+  const release = stream.registerFocusedPentacleStream(primary);
+  const mount = stream.requestStreamEvents(primary, 25, {purpose:'mount-fetch'});
+  await serveFocused(rows, 10);
+  await mount;
+  const older = stream.requestStreamEvents(primary, 300, {purpose:'older-page'});
+  await serveFocused(rows, 5);
+  await older;
+  expect(loaded()).toHaveLength(600);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await serveFocused(rows, 240);
+  expect(originReadsSent()).toHaveLength(0);
+  expect(labels().every(label => JSON.stringify(label) === JSON.stringify(forThread(a)))).toBe(true);
+  release();
+});
+
+// The newest window at once on a reconnect, the first inventory and every changed notice. Older loaded rows keep
+// the colours of their own history read, as on the port: a correction to them shows after a reopen.
+async function reconnectWithEight() {
+  admitted = []; served.clear();
+  const seqs = spread(8);
+  await fetchPage(seqs.map(seq => user(seq)));
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  return seqs;
+}
+
+const perWindow = (seqs: number[]) => seqs.map(seq => originReadsSent().filter(r => r.before_daemon_seq === seq + 1).length);
+
+test.each([false, true])('idle with eight windows (focused %s): one colour read per reconnect and per notice, nothing more over several minutes', async focused => {
+  const seqs = await reconnectWithEight();
+  const release = focused ? stream.registerFocusedPentacleStream(primary) : undefined;
+  await serveOrigins(seqs, 120);
+  changed();
+  await serveOrigins(seqs, 180);
+  expect(perWindow(seqs)).toEqual([0, 0, 0, 0, 0, 0, 0, 2]);
+  release?.();
+});
+
+
+// A colour read that ends incomplete leaves out, at the drain, the rows a newer accepted answer proved meanwhile.
+test('a colour read that ends incomplete after a newer labelled answer keeps the colours that answer proved', async () => {
+  await fetchPage([user(900)]);
+  const label = (seq: number) => loaded().find(row => row.text === 'Request ' + seq)?.threadOrigin;
+  changed();
+  const origin = latest();
+  expect(String(origin.request_id)).toMatch(/^assistant-origins-/);
+  // A newer labelled read of the newest rows answers first and proves row 900.
+  const page = stream.requestStreamEvents(primary, 100, {purpose:'mount-fetch'});
+  const newer = latest();
+  expect(newer).not.toBe(origin);
+  reply(newer, [user(900, b)]);
+  await page;
+  await settle();
+  expect(label(900)).toEqual(forThread(b));
+  // The older read ends incomplete (with rows: an empty incomplete colour answer is the limit's pause).
+  reply(origin, [user(900, a)], {complete:false});
+  await settle();
+  await wait(5);
+  expect(label(900)).toEqual(forThread(b));
+});
+
+// A cold start: with nothing cached, the focused front desk's complete labelled tail proves the newest window.
+test('a complete labelled tail with nothing cached proves the newest window without a colour read', async () => {
+  stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await jest.advanceTimersByTimeAsync(0);
+  const tail = latest();
+  expect(tail).toMatchObject({include_thread_origins:true, limit:300});
+  expect(tail.before_daemon_seq).toBeUndefined();
+  reply(tail, Array.from({length:300}, (_, i) => user(i + 1)));
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(colourReads()).toHaveLength(0);
+  expect(labels()).toHaveLength(300);
+  expect(labels().every(label => JSON.stringify(label) === JSON.stringify(forThread(a)))).toBe(true);
 });
