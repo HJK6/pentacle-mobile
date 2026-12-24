@@ -45,8 +45,10 @@ types. This document does not prescribe a repository layout or dependency pin.
 Only authorized primary assistant history requests set `include_thread_origins`.
 `replaceThreadOrigins` applies the response to the same stream, sequence,
 message ID and kind. A fresh omission clears the link. Corrections refresh
-loaded ranges without adding rows or moving the history cursor. Reconnect
-and access loss retire old evidence. Quote previews stay out of saved history.
+loaded ranges without adding rows or moving the history cursor. A plain drop
+keeps proven colours for the same front desk identity. Another identity, a
+changed permission or credential, a closed front desk, an error answer and an
+access refusal retire them. Quote previews stay out of saved history.
 
 One destination shows its mark and name. Several show individual marks in
 the supplied order. The thread list and chat resolve collisions over the same
@@ -378,6 +380,81 @@ When the limit cuts a chat, the position for Load earlier moves to the oldest ro
 still held, and a start that was already reached is forgotten. An older page that
 was requested before such a cut no longer joins the held rows: it is dropped and
 the next Load earlier asks from the new position.
+
+## Reconnect and bounded reads
+
+A plain drop changes nothing on screen. The open chat keeps its rows, reading
+position, working line and thread colours until the new connection's answers
+replace them in one update. The earlier-history sheet stays open for the same
+account and front desk identity and is not read again.
+
+Each connection reads the focused chat's newest window once. The stream's
+focused refetch of 300 is that read; the screen's mount fetch shares it, and an
+answered window of 300 stands for the catch-up. The front desk's tail waits for
+the connection's inventory, at the latest its first snapshot, so it carries the
+labels of its own rows.
+
+The newest colour window is proven at once on a reconnect, the first inventory
+and every changed notice, by that tail or by one colour read; a publication
+reads it again. Older loaded rows keep the colours of their own history read and
+are not read again for them; history answers a trigger overtook get a colour read
+of their own windows. Rows answered without labels before the first inventory are
+proven with the newest window by that inventory's proof; such a row farther back
+shows its colour after the chat is opened again. Colour reads go one at a
+time and use at most three older reads in 65 seconds. A waiting window that another
+waiting window covers is not read on its own, so a burst of replies is proven
+by one read once there is room.
+
+Thread labels (title, mark and reply arrow) are held like the colours: for the
+same account and front desk identity through a plain drop, retired with them.
+While the chat is focused they read the thread list on each new connection, on
+each changed notice and on a tick every 120 seconds; not focused, they read
+nothing. A list read then reads a thread's record only when its row changed or
+left the list, or the thread is outside the list. A thread whose row left the
+list keeps its label only if its record is read again. A new linked row on the
+same connection reads only its own record, against the list already held, and
+reads no list. The tick restarts with it: the next list read comes 120 seconds
+after the last list the labels kept, then every 120 seconds. A list read by a
+changed notice does not move a tick that is already set. A new linked row
+normally comes with a changed notice, which reads the list anyway; if that list
+was still out when the row came, its answer
+is dropped and the list is read again at once.
+
+Looking for a linked message reads at most three older pages on the connection
+it started on. If the message is still not loaded the chat stays where it is and
+takes the not-found path. A reconnect does not restart the walk; opening the
+link again does.
+
+The service answers at most six older reads per stream and connection a minute.
+An answer marked `history_limited`, or an empty one once the phone's own count
+reached that limit, is a pause: the cursor and the older-history mark stay, the
+walk stops and a later pull may continue. A linked-message walk's own further
+pages (pages 2 and 3) wait for room under the phone's own count of older reads
+on that connection. A blur ends that wait: the walk pauses and goes on within
+its three pages when the same chat comes back on the same connection. Leaving the
+chat or a connection change ends it. The first page of something the user started
+(a link tap, a pull in the chat) and every pull of the user's are always sent:
+they are the one exception to the cap. An older page
+the 1200 event limit cut off on its way is dropped also when it is limited: it
+moves no cursor and no start mark, and the next Load earlier asks from the rows
+held.
+
+Known limits: a correction to a row older than the newest window shows after the
+chat is opened again. A colour window the service limited at every try keeps its
+colours and is read again at the next trigger. After a plain drop the
+reconnect's newest window proves its rows again; only its older rows outside that
+proof are proven again when the chat is opened again. A correction does not
+reach rows in an open earlier-history sheet. A thread rename shows at the next list read. The lead is
+not in the list row, so a reply arrow can name a lead that has moved until it is
+tapped: the tap re-reads the record and refuses, and the label takes that record,
+so the next tap goes to the new lead. The Status log reads its history as it
+did before this change: a demand goes on until it finds a status, its pages are
+not checked against the phone's count of older reads, and a reconnect with the
+log open behaves as before. A limited answer there is still a pause, because
+that is in the stream. A changed notice that arrives while a new row's record
+read is out, followed by another membership change before that record answers,
+can be lost until the next tick: titles and marks can then be up to 120 seconds
+late.
 
 ## Questions
 

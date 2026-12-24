@@ -21,7 +21,8 @@ let mockOptimistic: { notificationId: string; questionId: string }[] = [];
 
 let mockParams: Record<string, unknown> = { streamId: encodeURIComponent(STREAM_ID) };
 let mockState: PentacleStreamState;
-let mockVoiceTransport = { ready: true, scopeGeneration: 1, socketGeneration: 1 };
+let mockVoiceTransport = { ready: true, scopeGeneration: 1, socketGeneration: 1, authNeeded: false };
+let mockHomeIdentity = 1;
 const mockHistoryRead = jest.fn();
 const mockTransportListeners = new Set<() => void>();
 
@@ -73,6 +74,7 @@ jest.mock('../../../src/hooks/usePentacleToken', () => jest.fn());
 jest.mock('../../../src/services/pentacleStream', () => ({
   readThreadLedger: (...args: unknown[]) => mockHistoryRead(...args),
   voiceTransportSnapshot: () => mockVoiceTransport,
+  assistantHomeIdentity: () => mockHomeIdentity,
   subscribeVoiceTransport: (fn: () => void) => { mockTransportListeners.add(fn); return () => mockTransportListeners.delete(fn); },
   usePentacleStreamActions: jest.fn(),
   usePentacleStreamSelector: (selector: (state: any) => unknown) => selector(mockState),
@@ -124,7 +126,8 @@ function session(): PentacleSessionSummary {
 beforeEach(() => {
   questionCardStore.reset();
   mockHistoryRead.mockReset();
-  mockVoiceTransport = { ready: true, scopeGeneration: 1, socketGeneration: 1 };
+  mockVoiceTransport = { ready: true, scopeGeneration: 1, socketGeneration: 1, authNeeded: false };
+  mockHomeIdentity = 1;
   mockIsFocused = true;
   mockOptimistic = [];
   jest.requireActual('../../../src/services/pentacleStream').__resetPentacleStreamForTests();
@@ -193,7 +196,8 @@ test.each(['credential revocation', 'view rollback'])('earlier assistant history
   expect(screen.getByText('Back to conversation')).toBeTruthy();
   if (ending === 'credential revocation') {
     await act(async () => {
-      mockVoiceTransport = { ...mockVoiceTransport, ready: false };
+      mockVoiceTransport = { ...mockVoiceTransport, ready: false, authNeeded: true };
+      mockHomeIdentity += 1;
       mockTransportListeners.forEach(listener => listener());
     });
   } else {
@@ -206,6 +210,83 @@ test.each(['credential revocation', 'view rollback'])('earlier assistant history
   expect(screen.queryByText(row.text)).toBeNull();
   expect(screen.queryByText('Back to conversation')).toBeNull();
   expect(mockHistoryRead).toHaveBeenCalledTimes(2);
+});
+
+// The earlier-history sheet through a plain drop: the same account and front desk identity keep it open with
+// its rows; nothing is read while down; what the drop interrupted is read on the next ready connection.
+function earlierSheet() {
+  const source = 'thr-earlier', message = 'earlier-message';
+  const row = { subject_kind: 'operator_message', subject_stream: STREAM_ID, subject_id: message,
+    entry_kind: 'operator_message', happened_at: '2026-05-16T12:00:00Z', author: 'operator',
+    opening_words: 'Earlier ledger message', detail: '', source_missing: false, pointer: {},
+    full_text: true, text: 'Earlier ledger message' };
+  const anchor = [row.happened_at, message, row.subject_kind, STREAM_ID];
+  mockParams = { homeMessageId: message, homeHistorySource: source, homeHistoryAnchor: JSON.stringify(anchor) };
+  mockState.sessions = [{ ...session(), session_kind: 'assistant_composite',
+    capabilities: { protected_home_v1: true, shared_home_history_v1: true } }];
+  const page = { type: 'thread_ledger.assistant.home.history.ok', stream_id: STREAM_ID,
+    source_thread_id: source, entries: [row], next_key: anchor };
+  return { row, page };
+}
+const transport = (patch: Partial<typeof mockVoiceTransport>, identity = mockHomeIdentity) => act(async () => {
+  mockVoiceTransport = { ...mockVoiceTransport, ...patch };
+  mockHomeIdentity = identity;
+  mockTransportListeners.forEach(listener => listener());
+});
+const dropLink = () => transport({ ready: false, socketGeneration: mockVoiceTransport.socketGeneration + 1 });
+const restoreLink = () => transport({ ready: true, socketGeneration: mockVoiceTransport.socketGeneration + 1 });
+
+test('a plain drop keeps the earlier-history sheet open with its rows, and a loaded sheet is not read again', async () => {
+  const { row, page } = earlierSheet();
+  mockHistoryRead.mockResolvedValue(page);
+  render(<AssistantScreen />);
+  await act(async () => { jest.advanceTimersToNextTimer(); });
+  expect(screen.getByText(row.text)).toBeTruthy();
+  expect(mockHistoryRead).toHaveBeenCalledTimes(1);
+  await dropLink();
+  expect(screen.getByText('Back to conversation')).toBeTruthy();
+  expect(screen.getByText(row.text)).toBeTruthy();
+  await act(async () => { fireEvent.press(screen.getByText('Load earlier messages')); });
+  expect(mockHistoryRead).toHaveBeenCalledTimes(1);
+  await restoreLink();
+  await act(async () => { jest.advanceTimersToNextTimer(); });
+  expect(screen.getByText(row.text)).toBeTruthy();
+  expect(screen.queryByText('Earlier history unavailable')).toBeNull();
+  expect(mockHistoryRead).toHaveBeenCalledTimes(1);
+});
+
+test('a first page cut by a drop is not unavailable and loads on the next ready connection of the same identity', async () => {
+  const { row, page } = earlierSheet();
+  let fail!: (error: Error) => void;
+  mockHistoryRead.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+  render(<AssistantScreen />);
+  await act(async () => { jest.advanceTimersToNextTimer(); });
+  expect(mockHistoryRead).toHaveBeenCalledTimes(1);
+  await dropLink();
+  await act(async () => { fail(new Error('Pentacle stream disconnected')); });
+  expect(screen.getByText('Back to conversation')).toBeTruthy();
+  expect(screen.queryByText('Earlier history unavailable')).toBeNull();
+  mockHistoryRead.mockResolvedValue(page);
+  await restoreLink();
+  await act(async () => { jest.advanceTimersToNextTimer(); });
+  expect(mockHistoryRead).toHaveBeenCalledTimes(2);
+  expect(screen.getByText(row.text)).toBeTruthy();
+});
+
+test.each([
+  ['another front desk identity', () => transport({ ready: true, socketGeneration: 3 }, mockHomeIdentity + 1)],
+  ['a changed account', () => transport({ ready: false, scopeGeneration: 2 })],
+])('%s after a drop closes the earlier-history sheet', async (_name, change) => {
+  const { row, page } = earlierSheet();
+  mockHistoryRead.mockResolvedValue(page);
+  render(<AssistantScreen />);
+  await act(async () => { jest.advanceTimersToNextTimer(); });
+  expect(screen.getByText(row.text)).toBeTruthy();
+  await dropLink();
+  expect(screen.getByText('Back to conversation')).toBeTruthy();
+  await change();
+  expect(screen.queryByText('Back to conversation')).toBeNull();
+  expect(mockHistoryRead).toHaveBeenCalledTimes(1);
 });
 
 test('an older daemon without a ledger anchor leaves a missing requested occurrence unavailable', async () => {

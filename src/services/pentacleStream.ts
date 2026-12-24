@@ -877,6 +877,8 @@ type PendingRequest = {
   retryTelemetry?: RetryTelemetryContext;
   streamEvents?: PentacleEvent[];
   assistantOrigins?: OriginRead;
+  // The phone's own count of older reads was at the service's limit when this one was sent.
+  olderReadAtLimit?: boolean;
   awaitingAssistantInventory?: boolean;
   streamEventsStreamId?: string;
   streamEventsPurpose?: StreamEventsRequestPurpose;
@@ -2304,6 +2306,7 @@ function invalidateCurrentSocketGeneration(socketClosed = false) {
   resetHostedDashboardPolicy();
   setOperatorDocumentsOffered(false);
   currentSocketGeneration += 1;
+  dropHeldFocusedTail();
   if (socketClosed && (assistantInventory || heldOriginIdentity)) holdAssistantOriginsForSocketClose();
   else if (assistantInventory || heldOriginIdentity) {
     const next = retireAssistantOrigins(state);
@@ -2865,7 +2868,8 @@ function noteCompletedStreamEventsRequest(
   events: PentacleEvent[],
   pending: PendingRequest | undefined,
   notify = true,
-  rehydrateFailed = false,
+  // A rehydrate failure, or an answer the service's older-read limit emptied: no evidence of the beginning.
+  noEvidence = false,
 ) {
   if (!streamId) return false;
   let changed = updateStreamEventsResumeCursor(streamId, events, notify);
@@ -2884,7 +2888,7 @@ function noteCompletedStreamEventsRequest(
   // A missing/zero requested limit is likewise no evidence: without knowing what we asked for,
   // an empty response cannot distinguish "nothing older" from "we asked for nothing".
   const requested = pending?.streamEventsLimit;
-  const canInferExhaustion = !rehydrateFailed && typeof requested === 'number' && requested > 0;
+  const canInferExhaustion = !noEvidence && typeof requested === 'number' && requested > 0;
   if (canInferExhaustion && events.length < requested) {
     changed = markOlderStreamEventsPageExhausted(streamId, notify) || changed;
   }
@@ -3365,10 +3369,68 @@ function runHeartbeat(generation: number, socket: WebSocket) {
   }
 }
 
-function refetchFocusedStreamTail() {
+// The front desk's tail on a new connection waits for that connection's inventory, so the one read carries
+// the labels of its own rows and no colour read is needed for them. Its answer also serves the chat's mount
+// fetch on that connection. A close rejects a tail still held.
+type HeldFocusedTail = { generation: number; streamId: string; promise: Promise<PentacleEvent[]>;
+  resolve: (events: PentacleEvent[]) => void; reject: (error: unknown) => void };
+let focusedTailAfterInventory: HeldFocusedTail | null = null;
+// The connection whose open path has reached its tail read: until then, a focused front desk's tail is still to come.
+let focusedTailReadyGeneration: number | null = null;
+function refetchFocusedStreamTail(afterInventory = false): Promise<PentacleEvent[]> | undefined {
   const streamId = focusedStreamId;
-  if (!streamId || !ws || ws.readyState !== WebSocket.OPEN) return;
-  void requestStreamEvents(streamId, FOCUSED_STREAM_REFETCH_LIMIT, { purpose: 'focused-refetch' }).catch(() => {});
+  if (!streamId || !ws || ws.readyState !== WebSocket.OPEN) return undefined;
+  if (!afterInventory && streamId === getAssistantStreamId() && sendInventoryGeneration !== currentSocketGeneration) {
+    if (focusedTailAfterInventory?.generation !== currentSocketGeneration || focusedTailAfterInventory.streamId !== streamId) {
+      dropHeldFocusedTail();
+      let resolve!: HeldFocusedTail['resolve'], reject!: HeldFocusedTail['reject'];
+      const promise = new Promise<PentacleEvent[]>((res, rej) => { resolve = res; reject = rej; });
+      promise.catch(() => undefined);
+      focusedTailAfterInventory = { generation: currentSocketGeneration, streamId, promise, resolve, reject };
+    }
+    return focusedTailAfterInventory.promise;
+  }
+  const generation = currentSocketGeneration;
+  const work = requestStreamEvents(streamId, FOCUSED_STREAM_REFETCH_LIMIT, { purpose: 'focused-refetch' });
+  // Settled without an accepted labelled answer for the present identity (failed, incomplete, unlabelled, or
+  // answered for one since retired): the newest window is proven by a colour read after all.
+  const unproven = () => {
+    if (generation === currentSocketGeneration && assistantInventory?.stream_id === streamId && originProvenFrom === undefined)
+      queueOriginReads(originWindows(streamId).slice(0, 1));
+  };
+  work.then(unproven, unproven);
+  return work;
+}
+
+// At the connection's inventory, or at its first snapshot even without one: the tail is never held longer.
+function refetchFocusedTailAfterInventory() {
+  const held = focusedTailAfterInventory;
+  if (!held || held.generation !== currentSocketGeneration) return;
+  focusedTailAfterInventory = null;
+  const work = held.streamId === focusedStreamId ? refetchFocusedStreamTail(true) : undefined;
+  if (work) work.then(held.resolve, held.reject);
+  else held.reject(new Error('Pentacle focused stream changed'));
+}
+
+function dropHeldFocusedTail() {
+  focusedTailAfterInventory?.reject(new Error('Pentacle stream disconnected'));
+  focusedTailAfterInventory = null;
+}
+
+// The focused chat's newest read of this connection, held for the inventory or in flight, as large as a
+// mount fetch: that mount fetch shares it and takes its newest rows.
+function sharedFocusedTail(streamId: string, purpose: StreamEventsRequestPurpose, limit?: number) {
+  if (purpose !== 'mount-fetch' || streamId !== focusedStreamId || typeof limit !== 'number' ||
+      limit > FOCUSED_STREAM_REFETCH_LIMIT) return undefined;
+  const held = focusedTailAfterInventory;
+  if (held?.generation === currentSocketGeneration && held.streamId === streamId) return held.promise;
+  const tail = streamEventsInFlight.get(streamEventsInFlightKey(streamId, 'focused-refetch'));
+  return tail?.purpose === 'focused-refetch' && (tail.limit ?? 0) >= limit ? tail.promise : undefined;
+}
+
+function newestEvents(events: PentacleEvent[], limit: number) {
+  const keep = new Set(events.map(e => e.daemon_seq).sort((x, y) => y - x).slice(0, limit));
+  return events.filter(e => keep.has(e.daemon_seq));
 }
 
 function probeForegroundSocket(generation: number, socket: WebSocket) {
@@ -3390,7 +3452,7 @@ function runForegroundResync(needsProbe: boolean) {
   }
   const generation = currentSocketGeneration;
   const socket = ws;
-  refetchFocusedStreamTail();
+  void refetchFocusedStreamTail();
   if (needsProbe && awaitingPongSince === null) {
     probeForegroundSocket(generation, socket);
   }
@@ -4634,6 +4696,7 @@ function handleMessageInner(raw: string) {
       carryColdOutboxPreviews(state, nextState, sessions);
     }
     setState(sessions ? withAssistantInventory(nextState) : nextState);
+    refetchFocusedTailAfterInventory();
     if (firstSocketSnapshot) readOpenQuestions();
     dispatchOfflineQueuedSends(currentSocketGeneration);
     void restoreOutboxOnConnection().catch(() => undefined);
@@ -4667,7 +4730,10 @@ function handleMessageInner(raw: string) {
   }
 
   if (message.type === 'assistant.thread_origins.changed') {
-    if (assistantInventory && message.stream_id === assistantInventory.stream_id) refreshAssistantOrigins();
+    if (assistantInventory && message.stream_id === assistantInventory.stream_id) {
+      refreshAssistantOrigins();
+      for (const listener of [...assistantOriginNotices]) listener();
+    }
     return;
   }
 
@@ -4752,6 +4818,7 @@ function handleMessageInner(raw: string) {
     const next = applyPentacleSessionInventory(state, sessions);
     carryColdOutboxPreviews(state, next, sessions);
     setState(withAssistantInventory(next));
+    refetchFocusedTailAfterInventory();
     dispatchOfflineQueuedSends(currentSocketGeneration);
     void restoreOutboxOnConnection().catch(() => undefined);
     void reconcilePendingSessionCloses(sessions, currentSocketGeneration);
@@ -5359,7 +5426,9 @@ function handleMessageInner(raw: string) {
           (message.type === 'request_stream_events.ok' && message.complete === false) ||
           (pending.streamEvents?.length ?? 0) + events.length > ORIGIN_PAGE_LIMIT ||
           events.some(e => e.stream_id !== message.stream_id || !(e.daemon_seq < pending.streamEventsBefore!))) {
-        settlePendingRequest(message.request_id)?.reject(new Error('Thread origins unavailable'));
+        const limited = message.type === 'request_stream_events.ok' && olderAnswerLimited(message,
+          (pending.streamEvents?.length ?? 0) + events.length, true);
+        settlePendingRequest(message.request_id)?.reject(new Error(limited ? ORIGIN_LIMITED : 'Thread origins unavailable'));
         if (message.type === 'request_stream_events.error') invalidateAssistantThreadOrigins();
       } else if (message.type === 'request_stream_events.chunk') {
         pending.streamEvents = [...(pending.streamEvents ?? []), ...events];
@@ -5460,9 +5529,12 @@ function handleMessageInner(raw: string) {
     const detachedOlderPage = token.window === 'older-page' && typeof token.before === 'number' &&
       (streamEventsResumeBeforeByStream.get(token.streamId) ?? token.before) > token.before;
     let cursorChanged = false;
+    // A detached page moves no cursor and no start mark, limited or not; a limited answer stays a pause.
     if (result.cursorEvidence && !detachedOlderPage) {
+      const limited = typeof pending.streamEventsBefore === 'number'
+        && olderAnswerLimited(message, acceptedEvents.length, false, pending.olderReadAtLimit);
       cursorChanged = result.authoritativeAccepted
-        ? noteCompletedStreamEventsRequest(token.streamId, acceptedEvents, pending, false, false)
+        ? noteCompletedStreamEventsRequest(token.streamId, acceptedEvents, pending, false, limited)
         : updateStreamEventsResumeCursor(token.streamId, acceptedEvents, false);
     }
     const latestPurpose = pending.streamEventsPurpose === 'mount-fetch' ||
@@ -5488,15 +5560,21 @@ function handleMessageInner(raw: string) {
         },
         latestWindow,
       );
+      const overtaken = result.authoritativeAccepted && pending.assistantOrigins && pending.assistantOrigins.epoch !== originEpoch
+        ? acceptedEvents.filter(e => e.stream_id === assistantInventory?.stream_id).map(e => e.daemon_seq) : [];
+      if (overtaken.length) refreshAssistantOrigins({ first:Math.min(...overtaken), before:Math.max(...overtaken) + 1 });
     } else {
       stateChanged = setState(applyStreamEventsFinalState(state, token, result), false);
     }
     if (cursorChanged || stateChanged) emit();
   flushPendingHarnessLiveApplyTiming();
+    // An answered newest window as large as the catch-up is that catch-up: it is not read again.
+    const coversCatchUp = latestPurpose && !pending.streamEventsHadResumeCursor &&
+      (pending.streamEventsLimit ?? 0) >= FOCUSED_STREAM_REFETCH_LIMIT;
     if (
       result.authoritativeAccepted &&
       pending.streamEventsPurpose !== 'freshness-guard' &&
-      pending.streamEventsPurpose !== 'older-page' &&
+      pending.streamEventsPurpose !== 'older-page' && !coversCatchUp &&
       ((pending.streamEvents?.length || 0) > 0 || pending.streamEventsHadResumeCursor)
     ) {
       scheduleStreamEventsTailCatchUp(token.streamId, pending.streamEventsEntrySource);
@@ -5504,7 +5582,17 @@ function handleMessageInner(raw: string) {
     settlePendingRequest(message.request_id);
     pending.resolve(detachedOlderPage ? [] : accumulated.map(withoutThreadOrigin));
     if (result.authoritativeAccepted && pending.awaitingAssistantInventory &&
-        token.streamId === assistantInventory?.stream_id) refreshAssistantOrigins();
+        token.streamId === assistantInventory?.stream_id && acceptedEvents.length) {
+      const seqs = acceptedEvents.map(e => e.daemon_seq);
+      if (originProofPending === assistantInventory) originWaitingFrom = Math.min(originWaitingFrom ?? Infinity, ...seqs);
+      else refreshAssistantOrigins({ first:Math.min(...seqs), before:Math.max(...seqs) + 1 });
+    }
+    // A labelled newest window proves its own rows: a tail failing after it needs no colour read. This holds
+    // with nothing cached too, as on a cold start.
+    const newestAnswer = result.authoritativeAccepted && latestPurpose && !pending.streamEventsHadResumeCursor;
+    if (newestAnswer && pending.assistantOrigins?.epoch === originEpoch &&
+        token.streamId === assistantInventory?.stream_id && acceptedEvents.length)
+      originProvenFrom = Math.min(originProvenFrom ?? Infinity, ...acceptedEvents.map(e => e.daemon_seq));
     return;
   }
 
@@ -5699,7 +5787,8 @@ function connect() {
     dispatchOfflineQueuedNotificationResolves(myGen);
     void restoreOutboxOnConnection().catch(() => undefined);
     reconcilePendingSendReceipts();
-    refetchFocusedStreamTail();
+    focusedTailReadyGeneration = currentSocketGeneration;
+    void refetchFocusedStreamTail();
     refreshHeartbeatTimer();
   };
 
@@ -6002,10 +6091,13 @@ function registrationFailure(code: 'chat_agent_unknown' | 'chat_agent_changed' =
   return Object.assign(new Error(chatRegistrationError(code)), { code });
 }
 
-export async function verifyChatRegistration({ threadId, streamId, generation }: ChatRegistration, access = threadAccess(threadId)) {
+// onShow receives the record read for the check, before it is judged; a failed read passes nothing.
+export async function verifyChatRegistration({ threadId, streamId, generation }: ChatRegistration, access = threadAccess(threadId),
+  onShow?: (show: ThreadShow) => void) {
   if (!access.current()) throw registrationFailure();
   const show = decodeThreadShow(await readThreadLedger(threadShowRequest(threadId), requestId('thread')).catch(() => null), threadId);
   if (!access.current() || !show) throw registrationFailure();
+  onShow?.(show);
   const session = state.sessions.find(s => s.stream_id === streamId);
   if (show.state !== 'open' || show.merged_into !== null || show.canonical_thread_id !== threadId
     || !show.lead_qualifies || ![show.chat, show.lead].every(value => {
@@ -6171,6 +6263,7 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
     pendingRequests.set(request_id, pending);
     armPendingRequestTimeout(request_id, pending);
     options.onDispatched?.(request_id, myGen);
+    pending.olderReadAtLimit = noteOlderRead(payload, requestPrefix);
     socket.send(JSON.stringify({ ...payload, request_id }));
     if (
       requestPrefix === 'spawn.v2' &&
@@ -6187,6 +6280,12 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
 type ThreadAccess = {threadId: string; sameScope: () => boolean; current: () => boolean};
 const threadAccessById = new Map<string, ThreadAccess>();
 const chatDenials = new Set<(threadId: string) => void>();
+const assistantOriginNotices = new Set<() => void>();
+/** The front desk's thread origins changed notice: the thread labels read their list again. */
+export function subscribeAssistantOriginsChanged(listener: () => void) {
+  assistantOriginNotices.add(listener);
+  return () => { assistantOriginNotices.delete(listener); };
+}
 export function subscribeChatDenial(listener: (threadId: string) => void) {
   chatDenials.add(listener);
   return () => { chatDenials.delete(listener); };
@@ -6425,12 +6524,73 @@ type OriginRead = { epoch: number; order: number; covered?: Set<number> };
 type OriginIdentity = { streamId: string; generation?: string; protectedHome?: boolean };
 const ORIGIN_REFRESH = 'assistant-origins';
 const ORIGIN_PAGE_LIMIT = 500;
+// The service answers a phone's older reads (before_daemon_seq) for one stream and connection with no rows past
+// six in a minute, three of them for origin reads. The phone keeps its own count, with a margin for the
+// service's clock: origin work waits for room, and the count reads an empty answer to the user's own paging,
+// which is always sent, as a pause rather than the start of history.
+const OLDER_READS_PER_MINUTE = 6;
+const ORIGIN_OLDER_READS_PER_MINUTE = 3;
+const OLDER_READ_WINDOW_MS = 65_000;
+const ORIGIN_LIMITED_TRIES = 3;
+const ORIGIN_LIMITED = 'Thread origins limited';
+let olderReads = { generation: -1, byStream: new Map<string, { at: number; origin: boolean }[]>() };
+function recentOlderReads(streamId: string) {
+  if (olderReads.generation !== currentSocketGeneration) olderReads = { generation: currentSocketGeneration, byStream: new Map() };
+  const now = Date.now();
+  const recent = (olderReads.byStream.get(streamId) ?? []).filter(read => read.at > now - OLDER_READ_WINDOW_MS);
+  olderReads.byStream.set(streamId, recent);
+  return recent;
+}
+/** Milliseconds until the phone's own count of older reads for this stream on this connection has room for one
+ * more under the service's limit; 0 when it has room now. A walk's own further pages wait for it; the first page
+ * of something the user started, and every pull of the user's, never does. */
+export function olderReadRoomIn(streamId: string): number {
+  const recent = recentOlderReads(streamId);
+  if (recent.length < OLDER_READS_PER_MINUTE) return 0;
+  return Math.max(0, recent[recent.length - OLDER_READS_PER_MINUTE].at + OLDER_READ_WINDOW_MS - Date.now());
+}
+// Counts an older read as it is sent, and says whether the count, this read included, is then at the limit.
+function noteOlderRead(payload: Record<string, unknown>, requestPrefix: string) {
+  if (payload.type !== 'request_stream_events' || typeof payload.before_daemon_seq !== 'number') return undefined;
+  const recent = recentOlderReads(String(payload.stream_id));
+  recent.push({ at: Date.now(), origin: requestPrefix === ORIGIN_REFRESH });
+  return recent.length >= OLDER_READS_PER_MINUTE;
+}
+// The one test for an answer the limit emptied: the service's own field first, and for a service without it,
+// no rows from a read sent while the phone's count was at the limit, however late it answers (an origin read: no
+// rows and incomplete for a window that holds rows).
+function olderAnswerLimited(message: Record<string, unknown>, rows: number, origin: boolean, atLimit = false) {
+  if (message.history_limited === true) return true;
+  if (rows > 0) return false;
+  return origin ? message.complete === false : atLimit;
+}
 let assistantInventory: PentacleSessionSummary | undefined;
 // After a plain socket close the accepted colours stay on screen for the
 // identity they were proven for, until the next connection's first inventory.
 let heldOriginIdentity: OriginIdentity | undefined;
+// Moves whenever the front desk identity is retired, never on a plain close that holds it.
+let assistantHomeIdentityEpoch = 0;
 let originEpoch = 0, originOrder = 0;
 let originRefreshAgain = false;
+type OriginWindow = { first: number; before: number; tries?: number };
+// Windows still to prove (the newest runs first, one read at a time), the one being read, and those whose
+// read ended without a complete answer while connected: they lose their colours once, when the queue is empty.
+let originQueue: OriginWindow[] = [];
+let originInFlight: OriginWindow | undefined;
+// The inventory whose first proof has not started yet, and the lowest row answered meanwhile without labels:
+// that proof reads those rows too.
+let originProofPending: PentacleSessionSummary | undefined;
+let originWaitingFrom: number | undefined;
+// Set once the newest window is proven or queued for the current inventory: a front desk tail that fails
+// after that needs no colour read of its own. Older loaded rows keep the colours of their own history read.
+let originProvenFrom: number | undefined;
+// The rows of windows whose read ended without a complete answer while connected, less those a later accepted
+// answer proved: only these lose their colours at the drain.
+let originUnconfirmed = new Set<number>();
+// Windows the limit emptied at every try: they keep their colours and are read again at the next trigger.
+let originLimited: OriginWindow[] = [];
+let originWait: ReturnType<typeof setTimeout> | undefined;
+let originHoldUntil = 0;
 // Pushed duty states from before a socket close. An accepted page retires those of
 // its own messages that no newer push replaced, since a change may have been missed.
 let staleDuties: PentacleStreamState['messageDuties'];
@@ -6452,12 +6612,22 @@ function historyRows(events: PentacleEvent[], read?: OriginRead) {
 function fenceAssistantOrigins() {
   originEpoch++;
   originRefreshAgain = false;
+  originQueue = [];
+  originInFlight = undefined;
+  originUnconfirmed = new Set();
+  originLimited = [];
+  originHoldUntil = 0;
+  if (originWait) clearTimeout(originWait);
+  originWait = undefined;
+  originProvenFrom = undefined;
+  originWaitingFrom = undefined;
   for (const [id, pending] of pendingRequests)
     if (pending.requestPrefix === ORIGIN_REFRESH) settlePendingRequest(id)?.resolve(undefined);
 }
 
 function retireAssistantOrigins(next: PentacleStreamState) {
   fenceAssistantOrigins();
+  assistantHomeIdentityEpoch++;
   const held = heldOriginIdentity;
   heldOriginIdentity = undefined;
   if (held && held.streamId !== assistantInventory?.stream_id) next = replaceThreadOrigins(next, held.streamId, null);
@@ -6480,6 +6650,11 @@ function holdAssistantOriginsForSocketClose() {
   assistantInventory = undefined;
 }
 
+/** The same value across a plain drop of one front desk identity; another identity, account or an explicit reconnect moves it. */
+export function assistantHomeIdentity(): number {
+  return assistantHomeIdentityEpoch;
+}
+
 export function invalidateAssistantThreadOrigins() {
   if (assistantInventory || heldOriginIdentity) setState(retireAssistantOrigins(state));
 }
@@ -6499,20 +6674,53 @@ function withAssistantInventory(next: PentacleStreamState) {
   if (held && session && !prior && held.streamId === session.stream_id && held.generation === session.session_generation &&
       held.protectedHome === session.capabilities?.protected_home_v1) {
     // The same identity on the new connection keeps what was proven for it and
-    // re-proves only the newest window, once.
+    // re-proves only the newest window, at once.
     heldOriginIdentity = undefined;
     assistantInventory = session;
-    const epoch = originEpoch;
-    void Promise.resolve().then(() => { if (epoch === originEpoch) refreshAssistantOrigins(); });
+    proveNewestOriginsSoon(session);
     return next;
   }
   next = retireAssistantOrigins(next);
   assistantInventory = session;
-  if (session && peekEventsForStream(next, session.stream_id).length) {
-    const epoch = originEpoch;
-    void Promise.resolve().then(() => { if (epoch === originEpoch) refreshAssistantOrigins(); });
-  }
+  if (session && peekEventsForStream(next, session.stream_id).length) proveNewestOriginsSoon(session);
   return next;
+}
+
+// After the state that carries this inventory is published: the newest window at once, unless a labelled
+// newest-window read for it is already out. The close or retirement before the inventory already fenced older proof, so a colour
+// read sent since is for this inventory: it is neither fenced nor sent twice. Another trigger in the same
+// turn does not cancel this; another identity, a close or a retirement does.
+function proveNewestOriginsSoon(session: PentacleSessionSummary) {
+  const identity = assistantHomeIdentityEpoch;
+  originProofPending = session;
+  void Promise.resolve().then(() => {
+    if (originProofPending === session) originProofPending = undefined;
+    const waiting = originWaitingFrom;
+    originWaitingFrom = undefined;
+    if (assistantInventory !== session || identity !== assistantHomeIdentityEpoch || !voiceTransportSnapshot().ready) return;
+    const id = session.stream_id;
+    // A labelled newest read out for this identity, the open front desk's tail held for this connection or still
+    // to come from its open path, or a labelled answer already accepted, proves the newest rows. Each such promise
+    // ends when its tail settles, and a tail settled without one queues the newest window itself.
+    const tailOut = [...pendingRequests.values()].some(p => p.assistantOrigins?.epoch === originEpoch && p.streamEventsStreamId === id &&
+      !p.streamEventsHadResumeCursor && (p.streamEventsPurpose === 'mount-fetch' ||
+        p.streamEventsPurpose === 'focused-refetch' || p.streamEventsPurpose === 'freshness-guard'));
+    const tailComing = focusedStreamId === id && (focusedTailAfterInventory?.generation === currentSocketGeneration ||
+      focusedTailReadyGeneration !== currentSocketGeneration);
+    if ((tailOut || tailComing || originProvenFrom !== undefined) && waiting === undefined) return;
+    const newest = originWindows(id)[0];
+    const from = Math.min(newest?.first ?? Infinity, waiting ?? Infinity);
+    if (from === Infinity) return;
+    originProvenFrom = Math.min(originProvenFrom ?? Infinity, from);
+    queueOriginReads(originWindows(id, from));
+  });
+}
+
+// Queues windows for this inventory without a fence; the window being read is not queued again.
+function queueOriginReads(windows: OriginWindow[]) {
+  const running = originInFlight;
+  queueOriginWindows(windows.filter(w => !(running && w.first === running.first && w.before === running.before)));
+  if (![...pendingRequests.values()].some(p => p.requestPrefix === ORIGIN_REFRESH)) readNextOriginWindow();
 }
 
 function applyAssistantOrigins(next: PentacleStreamState, read: OriginRead | undefined, events: PentacleEvent[]) {
@@ -6525,6 +6733,7 @@ function applyAssistantOrigins(next: PentacleStreamState, read: OriginRead | und
     const other = pending.assistantOrigins;
     if (other && other.order < read.order) for (const e of page) (other.covered ??= new Set()).add(e.daemon_seq);
   }
+  for (const e of page) originUnconfirmed.delete(e.daemon_seq);
   return replaceThreadOrigins(withoutStaleDuties(next, assistantInventory.stream_id, page), assistantInventory.stream_id, page);
 }
 
@@ -6546,32 +6755,107 @@ const originRows = (id: string) => peekEventsForStream(state, id)
   .filter(e => !e.client_origin && Number.isSafeInteger(e.daemon_seq) && e.daemon_seq >= 0 &&
     e.daemon_seq < Number.MAX_SAFE_INTEGER && (e.kind === 'USER' || e.kind === 'ASSIST_TEXT'));
 
-// Reads the newest window only, one read at a time: a trigger during a read
-// runs exactly one more after it. Colours stay until an accepted answer replaces
-// them. These bounded reads never insert rows, change cursors or claim coverage.
-function refreshAssistantOrigins() {
+// The loaded rows in windows of at most ORIGIN_PAGE_LIMIT sequence numbers, newest first, within [lo, hi).
+function originWindows(id: string, lo = -Infinity, hi = Infinity): OriginWindow[] {
+  const seqs = [...new Set(originRows(id).map(e => e.daemon_seq).filter(seq => seq >= lo && seq < hi))].sort((x, y) => y - x);
+  const windows: OriginWindow[] = [];
+  for (let i = 0; i < seqs.length;) {
+    const before = seqs[i] + 1;
+    while (i < seqs.length && before - 1 - seqs[i] < ORIGIN_PAGE_LIMIT) i++;
+    windows.push({ first: seqs[i - 1], before });
+  }
+  return windows;
+}
+
+// One window reads every row of another. Each publication queues the newest window again with a later bound,
+// so without this the queue fills with near copies that are each read on their own.
+const coversWindow = (w: OriginWindow, q: OriginWindow) => w.first <= q.first && w.before >= q.before;
+
+function queueOriginWindows(windows: OriginWindow[]) {
+  for (const w of windows) {
+    if (originQueue.some(q => coversWindow(q, w))) continue;
+    // A window that covers limited ones is a read of its own: it does not take over their tries.
+    originQueue = originQueue.filter(q => !coversWindow(w, q));
+    originQueue.push(w);
+  }
+}
+
+// Re-proves loaded windows, newest first, one read at a time. 'newest' (a changed notice or a publication)
+// re-reads the newest window, and a range adds the windows of rows whose proof was overtaken. 'newest' fences
+// older proof and queues the running read's window again; queued windows stay. Colours stay until an accepted
+// answer replaces them. These bounded reads never insert rows, change cursors or claim coverage.
+function refreshAssistantOrigins(scope: 'newest' | OriginWindow = 'newest') {
   if (!assistantInventory || !voiceTransportSnapshot().ready) return;
-  // Older proof, the running read's included, cannot apply after this trigger;
-  // what is shown stays until the next accepted answer.
-  originEpoch++;
-  if ([...pendingRequests.values()].some(p => p.requestPrefix === ORIGIN_REFRESH)) { originRefreshAgain = true; return; }
   const id = assistantInventory.stream_id;
-  const seqs = originRows(id).map(e => e.daemon_seq);
-  if (!seqs.length) return;
-  const before = Math.max(...seqs) + 1;
-  const first = Math.min(...seqs.filter(seq => before - 1 - seq < ORIGIN_PAGE_LIMIT));
+  if (originLimited.length) { queueOriginWindows(originLimited); originLimited = []; }
+  if (typeof scope === 'object') queueOriginWindows(originWindows(id, scope.first, scope.before));
+  else {
+    originEpoch++;
+    const newest = originWindows(id).slice(0, 1);
+    if (originInFlight) queueOriginWindows([originInFlight]);
+    if (newest.length) originProvenFrom = Math.min(originProvenFrom ?? Infinity, newest[0].first);
+    queueOriginWindows(newest);
+  }
+  if ([...pendingRequests.values()].some(p => p.requestPrefix === ORIGIN_REFRESH)) { originRefreshAgain = true; return; }
+  readNextOriginWindow();
+}
+
+function readNextOriginWindow() {
+  originInFlight = undefined;
+  if (!assistantInventory || !voiceTransportSnapshot().ready) return;
+  if (!originQueue.length) { clearUnconfirmedOrigins(); return; }
+  if (originWait) return;
+  // No room in this minute: the queue waits, colours unchanged.
+  const id = assistantInventory.stream_id, now = Date.now();
+  const recent = recentOlderReads(id), mine = recent.filter(read => read.origin);
+  const free = Math.max(originHoldUntil,
+    mine.length >= ORIGIN_OLDER_READS_PER_MINUTE ? mine[mine.length - ORIGIN_OLDER_READS_PER_MINUTE].at + OLDER_READ_WINDOW_MS : 0,
+    recent.length >= OLDER_READS_PER_MINUTE ? recent[recent.length - OLDER_READS_PER_MINUTE].at + OLDER_READ_WINDOW_MS : 0);
+  if (free > now) {
+    // A trigger meanwhile queues its window and finds this wait, so the wait reads whatever is queued then;
+    // a fence clears it with the queue.
+    originWait = setTimeout(() => { originWait = undefined; readNextOriginWindow(); }, free - now);
+    return;
+  }
+  originQueue.sort((x, y) => y.before - x.before);
+  const window = originInFlight = originQueue.shift()!;
+  const epoch = originEpoch;
+  // Installed at dispatch; newer accepted answers mark the rows they proved in its covered set.
+  let read: OriginRead | undefined;
   void sendCommand<void>({
-    ...buildStreamEventsRequestPayload(id, before - first, 'focused-refetch'), before_daemon_seq:before,
+    ...buildStreamEventsRequestPayload(assistantInventory.stream_id, window.before - window.first, 'focused-refetch'),
+    before_daemon_seq:window.before,
   }, ORIGIN_REFRESH, {onDispatched: key => {
     const pending = pendingRequests.get(key)!;
-    pending.assistantOrigins = originRead();
-    pending.streamEventsBefore = before;
-    pending.streamEventsFirst = first;
-  }}).catch(() => undefined).finally(() => {
-    if (!originRefreshAgain) return;
+    pending.assistantOrigins = read = originRead();
+    pending.streamEventsBefore = window.before;
+    pending.streamEventsFirst = window.first;
+  }}).catch(error => {
+    if (epoch !== originEpoch || !assistantInventory || !voiceTransportSnapshot().ready) return;
+    // The limit emptied the answer: a pause, not a failed proof. The window waits for a later minute a fixed
+    // number of times; then it keeps its colours and is read again at the next trigger.
+    if (error instanceof Error && error.message === ORIGIN_LIMITED) {
+      if ((window.tries ?? 0) + 1 < ORIGIN_LIMITED_TRIES) {
+        originHoldUntil = Date.now() + OLDER_READ_WINDOW_MS;
+        queueOriginWindows([{ ...window, tries: (window.tries ?? 0) + 1 }]);
+      } else originLimited.push({ first: window.first, before: window.before });
+    } else for (const e of originRows(assistantInventory.stream_id))
+      if (e.daemon_seq >= window.first && e.daemon_seq < window.before && !read?.covered?.has(e.daemon_seq))
+        originUnconfirmed.add(e.daemon_seq);
+  }).finally(() => {
+    // A close or a retirement fenced this read and emptied the queue; a trigger asked for the next one.
+    if (!originRefreshAgain && epoch !== originEpoch) return;
     originRefreshAgain = false;
-    refreshAssistantOrigins();
+    readNextOriginWindow();
   });
+}
+
+function clearUnconfirmedOrigins() {
+  const rows = originUnconfirmed;
+  originUnconfirmed = new Set();
+  if (!rows.size || !assistantInventory) return;
+  const id = assistantInventory.stream_id;
+  setState(replaceThreadOrigins(state, id, originRows(id).filter(e => rows.has(e.daemon_seq)).map(withoutThreadOrigin)));
 }
 
 // The window's loaded rows the answer does not name lose their colour, as a
@@ -6836,6 +7120,8 @@ export async function requestStreamEvents(
     });
     return inFlight.promise;
   }
+  const sharedTail = sharedFocusedTail(trimmed, purpose, limit);
+  if (sharedTail) return sharedTail.then(events => newestEvents(events, limit!));
   if (
     process.env.EXPO_PUBLIC_HARNESS === '1' &&
     harnessRuntime.hasAction('fail_next_history_fetch') &&
@@ -9826,6 +10112,8 @@ export function __resetPentacleStreamForTests() {
   pendingClosePersistence = Promise.resolve();
   streamEventsResumeBeforeByStream.clear();
   streamEventsOlderExhaustedByStream.clear();
+  dropHeldFocusedTail();
+  focusedTailReadyGeneration = null;
   streamEventsInFlight.clear();
   streamSliceCache.clear();
   intentPrefetchQueue.clear();

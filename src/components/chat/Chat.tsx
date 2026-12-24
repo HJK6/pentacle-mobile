@@ -20,7 +20,7 @@ import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, u
 import { useChatTimeZone } from '../../../src/services/chatTimeZone';
 import { useComposerDraft, draftRevision, releaseDraft, restoreDraft, submitDraft, settleDraft } from '../../../src/services/composerDrafts';
 import { consumeStagedAttachments, stagingGeneration, useStagedAttachments } from '../../../src/services/composerAttachments';
-import { getPentacleStreamState, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
+import { getPentacleStreamState, olderReadRoomIn, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
 import { presentEarlierLocalMessages } from '../../../src/services/coldOutboxPresentation';
 import { selectSendNowVersion } from '../../../src/services/sendNowVersion';
 import { HOME_ROUTE } from '../../../src/services/homeRoute';
@@ -266,6 +266,8 @@ const SELECTABLE_TEXT = { selectable: true, get selectionColor() { return P.acce
 const NON_SELECTABLE_TEXT = { selectable: false } as const;
 const INITIAL_TRANSCRIPT_ROWS = 16;
 const TRANSCRIPT_PAGE_ROWS = 48;
+// Looking for a linked message reads at most this many older pages from the service, on one connection.
+const ANCHOR_OLDER_PAGE_LIMIT = 3;
 // Keep first paint richer than the 12-event emergency floor without returning
 // to the 300-event payload that blocked long-chat opens. The real-daemon gate
 // owns the 2s budget for this tuned window.
@@ -2255,13 +2257,16 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     id: quoteRow,
     unavailable: () => setQuoteJump(current => current === quoteJump ? {...current, missing:true} : current),
   } : undefined, [quoteRow, quoteJump]);
-  const quoteProgress = useRef<{ id?: string; oldest?: string; settled?: boolean }>({});
-  const homeAnchorProgress = useRef<{ id?: string; oldest?: string; settled?: boolean }>({});
+  type AnchorProgress = { id?: string; oldest?: string; settled?: boolean; pages?: number; connection?: number };
+  const quoteProgress = useRef<AnchorProgress>({});
+  // Moves when a walk that waited for room under the service's older-read limit may go on.
+  const [olderRoom, setOlderRoom] = useState(0);
+  const homeAnchorProgress = useRef<AnchorProgress>({});
   useEffect(() => {
     const ref = quoteJump ? quoteProgress : homeAnchorProgress;
     if (!quoteJump) quoteProgress.current = {};
     const key = quoteJump ? JSON.stringify([quoteJump.parent, quoteJump.id]) : homeAnchorKey;
-    if (ref.current.id !== key) ref.current = { id:key };
+    if (ref.current.id !== key) ref.current = { id:key, pages:0 };
     const progress = ref.current;
     if ((!homeAnchor && !earlierSource) || !isFocused || !transcriptReady || progress.settled || loadingEarlier) return;
     if (quoteTarget || quoteJump?.missing) return;
@@ -2276,9 +2281,28 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       return () => cancelAnimationFrame(frame);
     }
     const oldest = transcriptData.at(-1)?.id;
-    if (homeAnchor && (detail?.remainingCount || hasOlderHistoryPage) && oldest !== progress.oldest) {
+    // Rows already loaded are revealed freely; a page from the service counts, and a change from the connection the
+    // walk started on, also while it was revealing loaded rows, ends the walk.
+    const fromService = !detail?.remainingCount;
+    const connection = voiceTransportSnapshot().socketGeneration;
+    const bounded = fromService && ((progress.pages ?? 0) >= ANCHOR_OLDER_PAGE_LIMIT
+      || (progress.connection !== undefined && progress.connection !== connection));
+    if (homeAnchor && (detail?.remainingCount || hasOlderHistoryPage) && oldest !== progress.oldest && !bounded) {
+      // The first page is the tap's own. A further page waits for room under the service's six older reads a
+      // minute; leaving, a blur or a connection change ends the wait.
+      const wait = fromService && (progress.pages ?? 0) > 0 && streamId ? olderReadRoomIn?.(streamId) ?? 0 : 0;
+      if (wait > 0) {
+        const timer = setTimeout(() => setOlderRoom(n => n + 1), wait);
+        return () => clearTimeout(timer);
+      }
       progress.oldest = oldest;
+      progress.connection ??= connection;
+      if (fromService) progress.pages = (progress.pages ?? 0) + 1;
       handleLoadEarlierRef.current();
+      return;
+    }
+    if (bounded && homeAnchor && hasOlderHistoryPage && !quoteJump && !(earlierSource && onHomeAnchorMissing)) {
+      progress.settled = true;
       return;
     }
     if (quoteJump) {
@@ -2291,7 +2315,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       onHomeAnchorMissing(earlierSource, new Set(transcriptData.flatMap(item => item.messageId ? [item.messageId] : [])), ledgerAnchor);
     }
   }, [detail?.remainingCount, earlierSource, hasOlderHistoryPage, homeAnchor, homeAnchorKey, isFocused, ledgerAnchor, loadingEarlier,
-    quoteJump, quoteTarget, onHomeAnchorMissing, setAtBottom, transcriptData, transcriptReady, transcriptRef]);
+    olderRoom, quoteJump, quoteTarget, onHomeAnchorMissing, setAtBottom, streamId, transcriptData, transcriptReady, transcriptRef]);
   useEffect(() => {
     if (process.env.EXPO_PUBLIC_HARNESS !== '1' || !harnessRuntime?.isArmed() || !isFocused || !streamId) return;
     if (!harnessRuntime.hasAction('transcript_load_earlier_probe')) return;
