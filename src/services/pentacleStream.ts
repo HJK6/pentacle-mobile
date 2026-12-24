@@ -42,6 +42,10 @@ import * as harnessRuntime from '../utils/harnessRuntime';
 import { MOBILE_TELEMETRY_EVENTS } from './mobileTelemetryEvents';
 import { INITIAL_CHAT_FETCH_LIMIT } from './chatLoadTuning';
 import {
+  CHAT_BEHIND_SHOWN_AFTER_MS, chatRunFrom, confirmedSeq, holdCut, isNumberedRow, judgeNewestAnswer, newestReadPause, nextCut, noteInRun, selectChatBehind,
+  WAITING_ROWS_MAX, WAITING_ROWS_SHOWN_AFTER_MS, type ChatBehindState, type ChatRun,
+} from './chatRuns';
+import {
   finalizeStreamEventsResponse,
   hasReusableStreamEventsCoverage,
   streamEventsWindowForPurpose,
@@ -124,6 +128,7 @@ import {
   reconcileOptimisticSendWithServerEvent,
   isSystemEndOfTurnEvent,
   isReturnedToPromptUserEvent,
+  fetchedCopyReplacesHeldRow,
   pruneOptimisticSend,
   selectSessionDetail,
   isPentacleAssistantCompositeSession,
@@ -135,7 +140,6 @@ import {
   mutatePentacleEventBuckets,
   peekEventsForStream,
   mergeProgressiveUpdate,
-  PENTACLE_PER_STREAM_MAX_EVENTS,
   endUncheckedWorking,
   UNCHECKED_WORKING_LIMIT_MS,
   retainedPentacleEventCost,
@@ -843,6 +847,8 @@ type StreamEventsRequestPurpose = EventBucketRequestPurpose;
 type StreamEventsRequestOptions = {
   purpose?: StreamEventsRequestPurpose;
   entrySource?: StreamOpenEntrySource;
+  /** Asked for waiting rows alone: no read of 300 follows, unless a press or an opening of the chat joins it. */
+  background?: boolean;
 };
 
 type StreamEventsInFlight = {
@@ -850,6 +856,7 @@ type StreamEventsInFlight = {
   limit?: number;
   purpose: StreamEventsRequestPurpose;
   entrySource?: StreamOpenEntrySource;
+  background?: boolean;
 };
 
 type PrefetchQueueEntry = {
@@ -891,11 +898,15 @@ type PendingRequest = {
   streamEventsStreamId?: string;
   streamEventsPurpose?: StreamEventsRequestPurpose;
   streamEventsLimit?: number;
-  streamEventsCachedNewestSeq?: number;
+  // The newest row taken into the chat when a newest read was sent, or once the chat was decided after that.
+  streamEventsNumber?: number;
   // The chat's session generation at asking, what each piece of the answer named, and whether a piece was ignored.
   streamEventsSessionGeneration?: string;
+  streamEventsUnlisted?: boolean;
   streamEventsNamedGenerations?: string[];
   streamEventsPieceIgnored?: boolean;
+  // The chat's cuts when an older page was asked.
+  streamEventsCuts?: number;
   streamEventsEntrySource?: StreamOpenEntrySource;
   streamEventsHadResumeCursor?: boolean;
   streamEventsWindow?: EventBucketRequestWindow;
@@ -1075,6 +1086,21 @@ const streamSliceCache = new Map<string, PentacleStreamSlice>();
 const streamEventsInFlight = new Map<string, StreamEventsInFlight>();
 const streamEventsResumeBeforeByStream = new Map<string, number>();
 const streamEventsOlderExhaustedByStream = new Set<string>();
+const chatRuns = new Map<string, ChatRun>();
+// Readers on the older rows of a chat. While there is one, no cut takes rows out.
+const chatReaders = new Map<string, number>();
+// Chats that hold more than the limit only because someone reads them.
+const readerExpanded = new Set<string>();
+// Rows on their way into the store: one that the limit takes out at once was never held.
+let arrivingRows: readonly PentacleEvent[] = [];
+// Chats whose waiting rows still have to move them in the list of chats, a batch window at a time.
+const summariesDue = new Set<string>();
+let summaryTimer: ReturnType<typeof setTimeout> | null = null;
+// The chat whose rows a cut is taking out: that alone does not end its run.
+let cutChat: string | undefined;
+// Chats whose waiting rows need a read, and those reads on their way. Nothing pushes one out.
+const decidingReads = new Set<string>();
+let activeDecidingReads = 0;
 const PREFETCH_COVERAGE_FRESH_MS = 5 * 60 * 1000;
 const intentPrefetchQueue = new Map<string, PrefetchQueueEntry>();
 const deferredIntentPrefetches = new Map<string, {
@@ -1305,6 +1331,7 @@ function enqueueIntentPrefetch(streamId: string, entrySource: StreamOpenEntrySou
   }
   const inFlight = coalescableStreamEventsInFlight(trimmed, 'prefetch', INTENT_PREFETCH_FETCH_LIMIT);
   if (inFlight) {
+    inFlight.background = false;
     emitIntentPrefetchTelemetry(MOBILE_TELEMETRY_EVENTS.INTENT_PREFETCH_COALESCED, {
       stream_id: trimmed,
       entry_source: entrySource,
@@ -1991,7 +2018,8 @@ function shallowEqualState(a: PentacleStreamState, b: PentacleStreamState) {
     a.workLanes === b.workLanes &&
     a.messageDuties === b.messageDuties &&
     a.messageSummaries === b.messageSummaries &&
-    selectSendNowVersion(a) === selectSendNowVersion(b)
+    selectSendNowVersion(a) === selectSendNowVersion(b) &&
+    selectChatBehind(a) === selectChatBehind(b)
   );
 }
 
@@ -2122,20 +2150,32 @@ function setState(next: PentacleStreamState, notify = true) {
     return false;
   }
   const previous = state;
-  for (const streamId of Object.keys(previous.eventBucketsByStream ?? {})) {
-    if (next.eventBucketsByStream?.[streamId]) continue;
-    streamEventsResumeBeforeByStream.delete(streamId);
-    streamEventsOlderExhaustedByStream.delete(streamId);
-    intentPrefetchQueue.delete(streamId);
-    deferredIntentPrefetches.delete(streamId);
+  if (previous.eventBucketsByStream !== next.eventBucketsByStream) {
+    for (const [streamId, bucket] of Object.entries(previous.eventBucketsByStream ?? {})) {
+      const kept = next.eventBucketsByStream?.[streamId];
+      if (kept) {
+        if (kept.events !== bucket.events && streamId !== cutChat && holdsConfirmedRow(bucket.events) && !holdsConfirmedRow(kept.events))
+          forgetChatRun(streamId);
+        continue;
+      }
+      forgetChatRun(streamId);
+      intentPrefetchQueue.delete(streamId);
+      deferredIntentPrefetches.delete(streamId);
+    }
   }
   for (const [id, row] of Object.entries(next.optimisticSends ?? {})) {
     if (!composerSendGenerations.has(id) && !previous.optimisticSends?.[id]) {
       composerSendGenerations.set(id, next.sessions.find(session => session.stream_id === row.stream_id)?.session_generation ?? null);
     }
   }
+  // A chat that was decided or forgotten is not behind any more.
+  const behind = selectChatBehind(next);
+  if (behind && !chatRuns.get(behind.streamId)?.undecided) next = { ...next, chatBehind: undefined } as ChatBehindState;
   state = next;
-  if (previous.eventBucketsByStream !== state.eventBucketsByStream) rewindCappedHistoryCursors(previous);
+  if (previous.eventBucketsByStream !== state.eventBucketsByStream) {
+    rewindCappedHistoryCursors(previous);
+    hideSentMessagesBelowPosition(previous);
+  }
   if (previous.workingKeptSince !== state.workingKeptSince) armKeptWorkingTimer();
   if (previous.optimisticSends !== state.optimisticSends) armWaitingTextTimer();
   publishHostedDashboardPolicy();
@@ -2397,6 +2437,7 @@ function invalidateCurrentSocketGeneration(socketClosed = false) {
   resetHostedDashboardPolicy();
   setOperatorDocumentsOffered(false);
   currentSocketGeneration += 1;
+  leaveChatsUndecided();
   dropHeldFocusedTail();
   if (socketClosed && (assistantInventory || heldOriginIdentity)) holdAssistantOriginsForSocketClose();
   else if (assistantInventory || heldOriginIdentity) {
@@ -2449,6 +2490,7 @@ function armPendingRequestTimeout(requestId: string, pending: PendingRequest) {
     }
     const settled = settlePendingRequest(requestId);
     settled?.reject(new Error('Pentacle command timed out'));
+    if (pending.streamEventsStreamId && !pending.streamEventsHadResumeCursor) noteNewestReadFailed(pending.streamEventsStreamId);
     // The background question read leaves socket liveness to the watchdog.
     // The account read is advisory: a daemon that predates it never answers, and that must not
     // cost the operator their connection.
@@ -2858,16 +2900,6 @@ function stateContainsHarnessIdentity(
   return streamEvents.some((event) => eventSeq(event) === seq);
 }
 
-function oldestLoadedSeqForStream(streamId: string) {
-  let oldest: number | undefined;
-  for (const event of peekEventsForStream(state, streamId)) {
-    const seq = eventSeq(event);
-    if (seq === undefined) continue;
-    oldest = oldest === undefined ? seq : Math.min(oldest, seq);
-  }
-  return oldest;
-}
-
 // An answer belongs to the chat's present session: every piece that names one names it, or, when none does, it is
 // the one the answer was asked for. One known and the other unknown cannot be compared, so that is not a match.
 function answersPresentSession(pending: PendingRequest, streamId: string) {
@@ -2876,17 +2908,35 @@ function answersPresentSession(pending: PendingRequest, streamId: string) {
   return !!present && answered.every((generation) => generation === present.session_generation);
 }
 
+// An answer the chat cannot use, whatever its rows: a piece of it was ignored, a row has no number, or the session is
+// another one. One that decides a chat or was overtaken has to name the present session; any other only must not differ.
+function refusedAnswer(pending: PendingRequest, events: PentacleEvent[], streamId: string, overtaken = false) {
+  if (pending.streamEventsPieceIgnored || !events.every((event) => confirmedSeq(event) !== undefined)) return true;
+  const listed = state.sessions.find((session) => session.stream_id === streamId);
+  // A chat no list has named, then or now, has no session to compare.
+  const unlisted = !listed && pending.streamEventsUnlisted && !pending.streamEventsNamedGenerations;
+  if (overtaken || (chatRun(streamId).undecided && !unlisted)) return !answersPresentSession(pending, streamId);
+  const present = listed?.session_generation;
+  return typeof present === 'string' && !!pending.streamEventsNamedGenerations?.some((generation) => generation !== present);
+}
+
+/** Every row the chat holds came from this read, or it holds none. */
+function fillsChat(requestIdValue: string, pending: PendingRequest, streamId: string) {
+  const run = chatRun(streamId);
+  return !pending.streamEventsPieceIgnored && (run.newest === undefined || run.filledBy === requestIdValue);
+}
+
 function noteNamedGeneration(pending: PendingRequest, message: Record<string, unknown>) {
   if (typeof message.session_generation !== 'string') return;
   pending.streamEventsNamedGenerations = [...(pending.streamEventsNamedGenerations ?? []), message.session_generation];
 }
 
-// What an overtaken newest answer adds: the rows the chat lacks, and a held row with the rest of its text.
+// What an answer adds to held rows: the rows the chat lacks, and a held row with the rest of its text.
 // The phone's own sent message holds the row that confirmed it.
-function rowsBeyondHeld(streamId: string, answered: PentacleEvent[]) {
+function rowsBeyondHeld(streamId: string, answered: PentacleEvent[], base = state) {
   const held = new Map<number, PentacleEvent>();
   const confirmed = new Set<number>();
-  for (const event of peekEventsForStream(state, streamId)) {
+  for (const event of peekEventsForStream(base, streamId)) {
     if (event.client_origin !== true) held.set(event.daemon_seq, event);
     else if (typeof event.correlatedDaemonSeq === 'number') confirmed.add(event.correlatedDaemonSeq);
   }
@@ -2894,8 +2944,420 @@ function rowsBeyondHeld(streamId: string, answered: PentacleEvent[]) {
     const prior = held.get(event.daemon_seq);
     if (!prior) return confirmed.has(event.daemon_seq) ? [] : [event];
     const grown = mergeProgressiveUpdate(prior, event);
-    return grown && grown.text !== prior.text ? [grown] : [];
+    if (grown) return grown.text !== prior.text ? [grown] : [];
+    // The whole row takes the place of its shortened copy from a page.
+    return fetchedCopyReplacesHeldRow(event, prior) ? [] : [event];
   });
+}
+
+// ---- Chats after a dropped connection (docs/chat_surface.md, "After a dropped connection") ----
+
+function chatRun(streamId: string): ChatRun {
+  let run = chatRuns.get(streamId);
+  if (!run) chatRuns.set(streamId, run = chatRunFrom(peekEventsForStream(state, streamId)));
+  return run;
+}
+
+const holdsConfirmedRow = (events: readonly PentacleEvent[]) => events.some((event) => confirmedSeq(event) !== undefined);
+
+function stopChatRunTimers(run: ChatRun) {
+  if (run.showTimer) clearTimeout(run.showTimer);
+  if (run.retryTimer) clearTimeout(run.retryTimer);
+  run.showTimer = run.retryTimer = undefined;
+}
+
+// What the screen of the chat in front says while newer rows may be missing. The time until it says so runs on through
+// a new connection, and stands still while there is a reader.
+function noteChatBehind(notify = true) {
+  for (const streamId of new Set([focusedStreamId, selectChatBehind(state)?.streamId])) {
+    const run = chatRuns.get(streamId ?? '');
+    if (!run) continue;
+    const behind = streamId === focusedStreamId && run.undecided;
+    if (!behind) run.slow = false;
+    if (behind && !run.slow && !chatReaders.has(streamId!)) run.slowTimer ??= setTimeout(() => {
+      run.slowTimer = undefined;
+      run.slow = true;
+      noteChatBehind();
+    }, CHAT_BEHIND_SHOWN_AFTER_MS);
+    else if (run.slowTimer) {
+      clearTimeout(run.slowTimer);
+      run.slowTimer = undefined;
+    }
+  }
+  const run = focusedStreamId ? chatRuns.get(focusedStreamId) : undefined;
+  const held = selectChatBehind(state);
+  const next = run?.undecided ? { streamId: focusedStreamId!, waiting: run.waiting.length, slow: !!run.slow } : undefined;
+  if (held?.streamId === next?.streamId && held?.waiting === next?.waiting && held?.slow === next?.slow) return false;
+  return setState({ ...state, chatBehind: next } as ChatBehindState, notify);
+}
+
+/** How many of the rows that wait would show as new ones, counted as the chat counts rows: not its own messages. */
+export function countWaitingRows(snapshot: PentacleStreamState, streamId: string, showToolActions?: boolean) {
+  const run = chatRuns.get(streamId);
+  const session = snapshot.sessions.find((item) => item.stream_id === streamId);
+  const rows = run?.waiting.filter((event) => event.daemon_seq > run.newest! && !matchingOptimisticIdsForServerUser(event, snapshot).length);
+  if (!rows?.length || !session) return 0;
+  const alone = applyFetchedStreamEvents({ ...initialPentacleStreamState, sessions: [{ ...session, last_text: '' }] }, rows);
+  return selectSessionDetail(alone, streamId, { visibleCount: 'all', includeDraft: false, showToolActions, emitRenderTelemetry: false })
+    ?.transcriptItems.length ?? 0;
+}
+
+/** The chat's rows are gone in another way than by a cut: its next row starts it anew. */
+function forgetChatRun(streamId: string) {
+  const run = chatRuns.get(streamId);
+  if (run) stopChatRunTimers(run);
+  if (run?.slowTimer) clearTimeout(run.slowTimer);
+  chatRuns.delete(streamId);
+  decidingReads.delete(streamId);
+  streamEventsResumeBeforeByStream.delete(streamId);
+  streamEventsOlderExhaustedByStream.delete(streamId);
+}
+
+function forgetChatRuns() {
+  for (const streamId of [...chatRuns.keys()]) forgetChatRun(streamId);
+  streamEventsResumeBeforeByStream.clear();
+  streamEventsOlderExhaustedByStream.clear();
+}
+
+// Every end of a connection: rows may be missed from here on, so each chat that took one waits for a newest answer.
+function leaveChatsUndecided() {
+  decidingReads.clear();
+  activeDecidingReads = 0;
+  stopSummaries();
+  for (const streamId of new Set([...chatRuns.keys(), ...Object.keys(state.eventBucketsByStream ?? {})])) {
+    const run = chatRun(streamId);
+    stopChatRunTimers(run);
+    if (run.newest === undefined) {
+      chatRuns.delete(streamId);
+      continue;
+    }
+    run.waiting.forEach(confirmWithoutRow);
+    Object.assign(run, { undecided: true, waiting: [], thrownOut: undefined, overdue: false, failures: 0, filledBy: undefined });
+  }
+  noteChatBehind();
+}
+
+// Rows taken into chats, also those the store does not keep. `by` names the read whose pieces they are.
+function noteTakenRows(events: readonly PentacleEvent[], by?: string) {
+  const started = new Set<string>();
+  for (const event of events) {
+    if (!isNumberedRow(event) || event.client_origin === true) continue;
+    const streamId = String(event.stream_id || '');
+    const run = chatRun(streamId);
+    if (run.newest === undefined) started.add(streamId);
+    noteInRun(run, event.daemon_seq);
+    run.filledBy = by;
+  }
+  for (const streamId of started) numberNewestReads(streamId);
+}
+
+// A read sent before the chat was decided is compared with what the chat holds right after that.
+function numberNewestReads(streamId: string) {
+  for (const pending of pendingRequests.values()) {
+    if (pending.streamEventsStreamId === streamId && !pending.streamEventsHadResumeCursor) pending.streamEventsNumber ??= chatRun(streamId).newest;
+  }
+}
+
+function withoutConfirmedRowsBelow(base: PentacleStreamState, streamId: string, seq: number) {
+  const rows = peekEventsForStream(base, streamId);
+  const events = rows.filter((event) => event.client_origin === true || !(event.daemon_seq < seq));
+  return events.length === rows.length ? base : mutatePentacleEventBuckets(base, { type: 'replace-stream', streamId, events });
+}
+
+// A sent message whose confirming row lies below the position would stand next to newer rows without a mark.
+function hideSentMessagesBelowPosition(previous?: PentacleStreamState) {
+  for (const [streamId, position] of streamEventsResumeBeforeByStream) {
+    const rows = state.eventBucketsByStream?.[streamId]?.events;
+    if (!rows || rows === previous?.eventBucketsByStream?.[streamId]?.events) continue;
+    const below = rows.filter((event) => event.client_origin === true && (confirmedSeq(event) ?? position) < position);
+    if (!below.length) continue;
+    const run = chatRun(streamId);
+    const ids = new Set(below.map((event) => event.optimistic_id));
+    run.sentBelow = [...run.sentBelow.filter((event) => !ids.has(event.optimistic_id)), ...below];
+    state = mutatePentacleEventBuckets(state, { type: 'replace-stream', streamId, events: rows.filter((event) => !below.includes(event)) });
+  }
+}
+
+// Load earlier has reached their confirming rows: they stand in their place again, as the phone sent them.
+function withSentMessagesAbovePosition(base: PentacleStreamState, streamId: string) {
+  const run = chatRun(streamId);
+  const position = streamEventsResumeBeforeByStream.get(streamId);
+  const back = run.sentBelow.filter((event) => position === undefined || confirmedSeq(event)! >= position);
+  if (!back.length) return { base, numbers: new Set<number>() };
+  run.sentBelow = run.sentBelow.filter((event) => !back.includes(event));
+  return { numbers: new Set(back.map((event) => confirmedSeq(event)!)), base: mutatePentacleEventBuckets(base,
+    { type: 'replace-stream', streamId, events: [...peekEventsForStream(base, streamId), ...back] }) };
+}
+
+// A row that Load earlier will bring.
+function dropLiveRow(event: PentacleEvent) {
+  rememberHarnessLiveApplied([event]);
+  confirmWithoutRow(event);
+}
+
+/** A row that is not stored still confirms the sent message it is the echo of, by the same match as a stored one. */
+function confirmWithoutRow(event: PentacleEvent) {
+  if (String(event.kind || '').toUpperCase() !== 'USER' || event.client_origin === true) return;
+  const streamId = String(event.stream_id || '');
+  if (peekEventsForStream(state, streamId).some((row) => confirmedSeq(row) === event.daemon_seq)) return;
+  const { next } = reconcileAcceptedUserEchoes(
+    preserveUnprovedVoiceRows(state, applyPentacleEvent(state, event), [event]), [event], 'chat.event');
+  const rows = peekEventsForStream(next, streamId);
+  // A message returned to the prompt leaves the chat and is only marked. Any other one carries the row's number.
+  if (isReturnedToPromptUserEvent(event) ? next.optimisticSends === state.optimisticSends
+    : !rows.some((row) => row.client_origin === true && confirmedSeq(row) === event.daemon_seq)) return;
+  const { sessions, drafts, workingByStream } = state;
+  setState(mutatePentacleEventBuckets({ ...next, sessions, drafts, workingByStream }, { type: 'replace-stream', streamId,
+    events: rows.filter((row) => row.client_origin === true || row.daemon_seq !== event.daemon_seq) }), false);
+}
+
+// The live rows that may be stored. One below the position that the chat lacks came after the page above it. One that
+// confirmed two messages already adds nothing: its text is both of theirs.
+function storableLiveRows(events: PentacleEvent[]) {
+  return events.filter((event) => {
+    if (!isNumberedRow(event)) return true;
+    const streamId = String(event.stream_id || '');
+    const below = event.daemon_seq < (streamEventsResumeBeforeByStream.get(streamId) ?? -Infinity);
+    if (!below && String(event.kind || '').toUpperCase() !== 'USER') return true;
+    const held = peekEventsForStream(state, streamId).filter((row) => confirmedSeq(row) === event.daemon_seq);
+    if (held.length === 1 || (!held.length && !below)) return true;
+    dropLiveRow(event);
+    return false;
+  });
+}
+
+/** Keeps a live row of an undecided chat out of the store. Its chat still moves in the list, and its send is settled. */
+function waitForNewestAnswer(event: PentacleEvent) {
+  const streamId = String(event.stream_id || '');
+  if (!isNumberedRow(event) || !chatRun(streamId).undecided) return false;
+  const run = chatRun(streamId);
+  if (run.waiting.length >= WAITING_ROWS_MAX) {
+    run.thrownOut = Math.max(run.thrownOut ?? -Infinity, ...run.waiting.map((row) => row.daemon_seq));
+    run.waiting.forEach(confirmWithoutRow);
+    run.waiting = [];
+  }
+  run.waiting.push(event);
+  settleWaitingEcho(event);
+  handOverSummary(streamId);
+  if (run.overdue) showWaitingRows(streamId);
+  else armWaitingRows(streamId);
+  if (run.waiting.length === 1) askDecidingRead(streamId);
+  return true;
+}
+
+function armWaitingRows(streamId: string) {
+  const run = chatRun(streamId);
+  if (chatReaders.has(streamId) || !run.waiting.length) return;
+  run.showTimer ??= setTimeout(() => {
+    run.showTimer = undefined;
+    run.overdue = true;
+    showWaitingRows(streamId);
+  }, WAITING_ROWS_SHOWN_AFTER_MS);
+}
+
+/** A reader is on older rows of a chat: until every one has left, no confirmed row leaves by a cut. Returns the leaving. */
+export function holdPentacleChatRows(streamId: string) {
+  chatReaders.set(streamId, (chatReaders.get(streamId) ?? 0) + 1);
+  const run = chatRuns.get(streamId);
+  if (run?.showTimer) clearTimeout(run.showTimer);
+  if (run) Object.assign(run, { showTimer: undefined, overdue: false });
+  expandForReader(streamId);
+  noteChatBehind();
+  let left = false;
+  return () => {
+    if (left) return;
+    left = true;
+    const readers = chatReaders.get(streamId)! - 1;
+    if (readers) chatReaders.set(streamId, readers);
+    else {
+      chatReaders.delete(streamId);
+      if (readerExpanded.delete(streamId)) limitAgain(streamId);
+      noteChatBehind();
+      decideAfterReaders(streamId);
+    }
+  };
+}
+
+// The limit takes no row out of a chat while someone reads it. It counts again with the first row after that.
+function expandForReader(streamId: string) {
+  const expanded = state.historyExpandedStreamIds ?? [];
+  if (expanded.includes(streamId)) return;
+  readerExpanded.add(streamId);
+  setState({ ...state, historyExpandedStreamIds: [...expanded, streamId] }, false);
+}
+
+function limitAgain(streamId: string) {
+  setState({ ...state, historyExpandedStreamIds: state.historyExpandedStreamIds?.filter((id) => id !== streamId) }, false);
+}
+
+function decideAfterReaders(streamId: string) {
+  const run = chatRuns.get(streamId);
+  if (!run?.undecided || !state.connected) return;
+  armWaitingRows(streamId);
+  if (run.retryTimer) clearTimeout(run.retryTimer);
+  run.retryTimer = undefined;
+  askDecidingRead(streamId);
+}
+
+function settleWaitingEcho(event: PentacleEvent) {
+  if (String(event.kind || '').toUpperCase() !== 'USER' || event.client_origin === true) return;
+  publishVoiceUser(event);
+  for (const optimisticId of matchingOptimisticIdsForServerUser(event, state)) {
+    const requestIdValue = state.optimisticSends?.[optimisticId]?.request_id;
+    const pending = requestIdValue ? pendingRequests.get(requestIdValue) : undefined;
+    if (!pending) continue;
+    if (pending.retryTelemetry) emitRetryTelemetry(pending.retryTelemetry, 'chat.event', 'sent');
+    settlePendingRequest(requestIdValue!)?.resolve(true);
+  }
+}
+
+function keptByStore(events: PentacleEvent[]) {
+  return applyFetchedStreamEvents(initialPentacleStreamState, events).events.length > 0;
+}
+
+// The newest waiting row moves its chat in the list, the first at once and then one a chat in every batch window. The
+// count of waiting rows goes with it, so that a burst is one step on the screen.
+function handOverSummary(streamId: string) {
+  summariesDue.add(streamId);
+  if (!summaryTimer) handOverSummaries();
+}
+
+function handOverSummaries() {
+  summaryTimer = null;
+  if (!summariesDue.size) return;
+  let next = state;
+  for (const streamId of summariesDue) {
+    const event = [...(chatRuns.get(streamId)?.waiting ?? [])].reverse().find((row) => keptByStore([row]));
+    const session = next.sessions.find((item) => item.stream_id === streamId);
+    if (!event || !session || Date.parse(String(event.timestamp)) < Date.parse(String(session.last_event_at))) continue;
+    next = applyPentacleSessionSummary(next, {
+      stream_id: session.stream_id, host: session.host, provider: session.provider, session_name: session.session_name,
+      last_event_at: event.timestamp, last_text: event.text, last_kind: event.kind, draft: session.draft || '',
+      pending: session.pending || false, working: session.working || false, working_label: String(session.working_label || ''), online: true,
+    });
+  }
+  summariesDue.clear();
+  summaryTimer = setTimeout(handOverSummaries, focusedStreamId ? FOCUSED_LIVE_EVENT_BATCH_DELAY_MS : BACKGROUND_LIVE_EVENT_BATCH_DELAY_MS);
+  const changed = setState(next, false);
+  if (noteChatBehind(false) || changed) emit();
+}
+
+function stopSummaries() {
+  if (summaryTimer) clearTimeout(summaryTimer);
+  summaryTimer = null;
+  summariesDue.clear();
+}
+
+/** The rows of a piece that no earlier piece of its answer brought, each once, and a row that has grown since. */
+function newInAnswer(pending: PendingRequest, events: PentacleEvent[], streamId: string, base = state) {
+  const taken = new Map(onceEach(pending.streamEvents ?? []).map((event) => [event.daemon_seq, event.text]));
+  return rowsBeyondHeld(streamId, onceEach(events), base).filter((event) => taken.get(event.daemon_seq) !== event.text);
+}
+
+// Each row once, with its longest text, in the order it first came.
+function onceEach(events: PentacleEvent[]) {
+  const rows = new Map<number, PentacleEvent>();
+  for (const event of events) {
+    const prior = rows.get(event.daemon_seq);
+    rows.set(event.daemon_seq, prior ? mergeProgressiveUpdate(prior, event) ?? prior : event);
+  }
+  return [...rows.values()];
+}
+
+/**
+ * The chat takes live rows again, beginning with those that waited. Rows below a cut are dropped, and so are new ones
+ * below `oldest`, where an answer said that the service has none: they were of an earlier session.
+ */
+function decideChat(streamId: string, oldest = -Infinity, held = Infinity) {
+  const run = chatRun(streamId);
+  const waiting = run.waiting.filter((event) => {
+    if (event.daemon_seq >= oldest || event.daemon_seq <= held) return true;
+    dropLiveRow(event);
+    return false;
+  });
+  stopChatRunTimers(run);
+  Object.assign(run, { undecided: false, cutAbove: undefined, waiting: [], thrownOut: undefined, overdue: false, failures: 0 });
+  decidingReads.delete(streamId);
+  summariesDue.delete(streamId);
+  if (waiting.length) {
+    const rows = storableLiveRows(onceEach(waiting));
+    applyRequestStreamEvents(rowsBeyondHeld(streamId, rows), 'chat.event', false);
+    noteTakenRows(rows);
+  }
+  numberNewestReads(streamId);
+  noteChatBehind();
+}
+
+// Nothing hides new rows for long: without an answer they are shown, and the older ones wait behind Load earlier.
+function showWaitingRows(streamId: string) {
+  const run = chatRun(streamId);
+  // A new copy of a row held from before is no new row, and rows may be missing between the two.
+  const rows = onceEach(run.waiting.filter((event) => event.daemon_seq > run.newest!));
+  if (!run.undecided || !rows.length || !keptByStore(rows)) return;
+  moveChatPosition(streamId, Math.min(...rows.map((event) => event.daemon_seq)));
+  run.waiting = [];
+  cutChat = streamId;
+  try {
+    applyRequestStreamEvents(rows, 'chat.event', false, undefined, undefined, undefined,
+      withoutConfirmedRowsBelow(state, streamId, Infinity));
+  } finally { cutChat = undefined; }
+  noteTakenRows(rows);
+  decideChat(streamId);
+  emit();
+}
+
+function moveChatPosition(streamId: string, seq: number) {
+  chatRun(streamId).cuts = nextCut();
+  streamEventsResumeBeforeByStream.set(streamId, seq);
+  streamEventsOlderExhaustedByStream.delete(streamId);
+  emitStreamEventsCursorChanged(streamId, false);
+}
+
+function newestReadOnItsWay(streamId: string) {
+  return (focusedStreamId === streamId && focusedTailReadyGeneration !== currentSocketGeneration) ||
+    focusedTailAfterInventory?.streamId === streamId ||
+    [...pendingRequests.values()].some((pending) => pending.streamEventsStreamId === streamId && !pending.streamEventsHadResumeCursor);
+}
+
+function askDecidingRead(streamId: string) {
+  if (!chatRuns.get(streamId)?.undecided || newestReadOnItsWay(streamId)) return;
+  if (focusedStreamId === streamId) {
+    void refetchFocusedStreamTail()?.catch(() => undefined);
+    return;
+  }
+  decidingReads.add(streamId);
+  drainDecidingReads();
+}
+
+// Two at a time, the front desk first, then in the order the rows came.
+function drainDecidingReads() {
+  while (activeDecidingReads < INTENT_PREFETCH_CONCURRENCY && decidingReads.size) {
+    const assistant = getAssistantStreamId();
+    const streamId = decidingReads.has(assistant) ? assistant : decidingReads.values().next().value!;
+    decidingReads.delete(streamId);
+    if (!chatRuns.get(streamId)?.undecided || newestReadOnItsWay(streamId)) continue;
+    activeDecidingReads += 1;
+    const generation = currentSocketGeneration;
+    void requestStreamEvents(streamId, INTENT_PREFETCH_FETCH_LIMIT, { purpose: 'prefetch', background: true })
+      .catch(() => undefined)
+      .finally(() => {
+        if (generation !== currentSocketGeneration) return;
+        activeDecidingReads -= 1;
+        drainDecidingReads();
+      });
+  }
+}
+
+// A read that should have decided did not. The next one waits longer each time.
+function noteNewestReadFailed(streamId: string) {
+  const run = chatRun(streamId);
+  if (!run.undecided || run.retryTimer) return;
+  run.slow = streamId === focusedStreamId;
+  noteChatBehind();
+  run.retryTimer = setTimeout(() => {
+    run.retryTimer = undefined;
+    if (focusedStreamId === streamId || run.waiting.length) askDecidingRead(streamId);
+  }, newestReadPause(run.failures++));
 }
 
 function canRequestOlderStreamEventsPage(streamId: string) {
@@ -2924,7 +3386,7 @@ function emitStreamEventsCursorChanged(streamId: string, notify = true) {
 
 function updateStreamEventsResumeCursor(streamId: string, events: PentacleEvent[], notify = true) {
   const before = streamEventsResumeBeforeByStream.get(streamId);
-  let oldest = before ?? oldestLoadedSeqForStream(streamId);
+  let oldest = before ?? chatRun(streamId).oldest;
   for (const event of events) {
     if (event.stream_id !== streamId) continue;
     const seq = eventSeq(event);
@@ -2955,13 +3417,19 @@ function updateStreamEventsResumeCursor(streamId: string, events: PentacleEvent[
 // The per-stream limit drops the oldest rows. Older pages must then resume at the
 // oldest row still held, or Load earlier would skip everything that was dropped.
 function rewindCappedHistoryCursors(previous: PentacleStreamState) {
-  for (const [streamId, before] of streamEventsResumeBeforeByStream) {
-    const bucket = state.eventBucketsByStream?.[streamId];
-    if (!bucket || bucket === previous.eventBucketsByStream?.[streamId]) continue;
-    if (bucket.events.length < PENTACLE_PER_STREAM_MAX_EVENTS || state.historyExpandedStreamIds?.includes(streamId)) continue;
-    if (state.sessions.some((session) => session.stream_id === streamId && isPentacleAssistantCompositeSession(session))) continue;
-    const oldest = oldestLoadedSeqForStream(streamId);
-    if (oldest === undefined || oldest <= before) continue;
+  for (const [streamId, run] of chatRuns) {
+    const before = streamEventsResumeBeforeByStream.get(streamId) ?? run.oldest;
+    const bucket = state.eventBucketsByStream?.[streamId], held = previous.eventBucketsByStream?.[streamId];
+    if (before === undefined || !bucket || bucket === held) continue;
+    // The limit never takes the phone's own messages, so one says nothing about the rows around it.
+    const rows = bucket.events.filter((event) => event.client_origin !== true);
+    const oldest = Math.min(...(rows.length ? rows : bucket.events).flatMap((event) => confirmedSeq(event) ?? []));
+    if (oldest === Infinity || oldest <= before) continue;
+    // A row at or above the position has left, or never got in, whatever the chat holds now.
+    const own = new Set(bucket.events.flatMap((event) => (event.client_origin === true && confirmedSeq(event)) || []));
+    const left = (event: PentacleEvent) => event.stream_id === streamId && confirmedSeq(event)! >= before && confirmedSeq(event)! < oldest
+      && !own.has(confirmedSeq(event)!);
+    if (!held?.events.some(left) && !arrivingRows.some((event) => left(event) && keptByStore([event]))) continue;
     streamEventsResumeBeforeByStream.set(streamId, oldest);
     streamEventsOlderExhaustedByStream.delete(streamId);
     emitStreamEventsCursorChanged(streamId, false);
@@ -2972,7 +3440,9 @@ function rewindCappedHistoryCursors(previous: PentacleStreamState) {
 // the limit would drop the page again.
 function expandOpenHistory(streamId: string) {
   const expanded = state.historyExpandedStreamIds ?? [];
-  if (focusedStreamId !== streamId || expanded.includes(streamId)) return;
+  if (focusedStreamId !== streamId) return;
+  readerExpanded.delete(streamId);
+  if (expanded.includes(streamId)) return;
   setState({ ...state, historyExpandedStreamIds: [...expanded, streamId] }, false);
 }
 
@@ -3009,7 +3479,7 @@ function noteCompletedStreamEventsRequest(
   // an empty response cannot distinguish "nothing older" from "we asked for nothing".
   const requested = pending?.streamEventsLimit;
   const canInferExhaustion = !noEvidence && typeof requested === 'number' && requested > 0;
-  if (canInferExhaustion && events.length < requested) {
+  if (canInferExhaustion && new Set(events.map(eventSeq)).size < requested) {
     changed = markOlderStreamEventsPageExhausted(streamId, notify) || changed;
   }
   return changed;
@@ -3726,10 +4196,9 @@ function applyRequestStreamEvents(
   currentTailOptions?: CurrentTailReducerOptions,
   currentTailOutcome?: CurrentTailApplyOutcome,
   finalizeState?: (next: PentacleStreamState) => PentacleStreamState,
-  latestWindow?: { requestLimit: number; cachedNewestSeq: number; page: PentacleEvent[]; streamId: string },
+  // The rows to start from when an answer also takes rows out or puts some back: one step on the screen.
+  before = state,
 ) {
-  const beforeEvents = selectPentacleDerivedEventIndex(state).chronological;
-  const before = state;
   const currentTailSelection = source === 'chat.event' || !currentTailOptions
     ? undefined
     : selectCurrentTailEvents(
@@ -3764,21 +4233,10 @@ function applyRequestStreamEvents(
     acceptedEvents,
     source === 'chat.event'
       ? { mode: 'live' }
-      : latestWindow
-        ? { requestedStreamId: latestWindow.streamId, mode: 'fetch', latestWindow }
-        : currentTailOptions
-          ? { requestedStreamId: currentTailOptions.requestedStreamId, mode: 'fetch' }
-          : undefined,
+      : currentTailOptions
+        ? { requestedStreamId: currentTailOptions.requestedStreamId, mode: 'fetch' }
+        : undefined,
   ), acceptedEvents);
-  if (latestWindow && before.events.some((event) => event.stream_id === latestWindow.streamId &&
-      event.client_origin !== true && event.daemon_seq === latestWindow.cachedNewestSeq) &&
-      !reducedState.events.some((event) => event.stream_id === latestWindow.streamId &&
-        event.client_origin !== true && event.daemon_seq === latestWindow.cachedNewestSeq)) {
-    const oldest = Math.min(...latestWindow.page.map((event) => event.daemon_seq));
-    streamEventsResumeBeforeByStream.set(latestWindow.streamId, oldest);
-    streamEventsOlderExhaustedByStream.delete(latestWindow.streamId);
-    emitStreamEventsCursorChanged(latestWindow.streamId, false);
-  }
   const reconciled = reconcileAcceptedUserEchoes(
     reducedState,
     acceptedEvents,
@@ -3803,7 +4261,9 @@ function applyRequestStreamEvents(
   const setStateStartedAt = monotonicNowMs();
   const finalizedState = finalizeState ? finalizeState(reconciledState) : reconciledState;
   const deferHarnessLiveEmit = source === 'chat.event' && notify && process.env.EXPO_PUBLIC_HARNESS === '1';
+  arrivingRows = acceptedEvents;
   const stateChanged = setState(finalizedState, deferHarnessLiveEmit ? false : notify);
+  arrivingRows = [];
   if (source === 'chat.event' && events.some(isAssistantPublication)) refreshAssistantOrigins();
   const appliedBurstIds = source === 'chat.event'
     ? rememberHarnessLiveApplied(acceptedEvents, finalizedState, before)
@@ -3962,7 +4422,13 @@ function applyLiveStreamBatch() {
   if (!liveStreamEventBatch.length) return;
   const events = liveStreamEventBatch;
   liveStreamEventBatch = [];
-  applyRequestStreamEvents(events, 'chat.event');
+  storeLiveRows(events);
+}
+
+function storeLiveRows(events: PentacleEvent[]) {
+  const rows = storableLiveRows(events);
+  applyRequestStreamEvents(rows, 'chat.event');
+  noteTakenRows(rows);
 }
 
 function armLiveStreamBatchWindow() {
@@ -4044,8 +4510,12 @@ export function __drainLiveApplyThroughForHarness(expectedDaemonSeq?: number): {
 // own stream. Draining unrelated streams here makes a new background session
 // wait behind a focused transcript flood even though its USER frame has already
 // arrived. Preserve per-stream ordering without coupling independent streams.
-function flushLiveStreamEventBatchForStream(streamId: string) {
-  const matching: PentacleEvent[] = [];
+// The rows queued since the chat was left are older still, so they go first; its
+// working and draft frames stay queued for the next opening.
+function storeQueuedLiveRows(streamId: string) {
+  const left = deferredBackgroundLiveEventsByStream.get(streamId) ?? [];
+  const matching = left.filter(isNumberedRow);
+  if (matching.length) deferredBackgroundLiveEventsByStream.set(streamId, left.filter((event) => !matching.includes(event)));
   const remaining: PentacleEvent[] = [];
   for (const event of liveStreamEventBatch) {
     if (String(event.stream_id || '') === streamId) matching.push(event);
@@ -4053,7 +4523,7 @@ function flushLiveStreamEventBatchForStream(streamId: string) {
   }
   if (!matching.length) return;
   liveStreamEventBatch = remaining;
-  applyRequestStreamEvents(matching, 'chat.event');
+  storeLiveRows(matching);
 }
 
 function enqueueLiveStreamEvent(event: PentacleEvent) {
@@ -4855,6 +5325,12 @@ function handleMessageInner(raw: string) {
       carryColdOutboxPreviews(state, nextState, sessions);
     }
     setState(sessions ? withAssistantInventory(nextState) : nextState);
+    // Rows a snapshot carries replace what a chat held; a chat it does not name has none.
+    for (const streamId of new Set((events || []).map((event) => String(event.stream_id || '')))) forgetChatRun(streamId);
+    if (sessions) for (const streamId of [...chatRuns.keys()]) {
+      if (!sessions.some((session) => session.stream_id === streamId) && !holdsConfirmedRow(peekEventsForStream(state, streamId))) forgetChatRun(streamId);
+    }
+    noteChatBehind();
     refetchFocusedTailAfterInventory();
     if (firstSocketSnapshot) readOpenQuestions();
     dispatchOfflineQueuedSends(currentSocketGeneration);
@@ -4905,6 +5381,7 @@ function handleMessageInner(raw: string) {
   if (message.type === 'chat.event' && message.event) {
     const event = withoutThreadOrigin(message.event as PentacleEvent);
     rememberHarnessLiveReceived(event);
+    if (waitForNewestAnswer(event)) return;
     if (!shouldApplyLiveEventImmediately(event)) {
       rememberLiveBatchSeq(event);
       enqueueLiveStreamEvent(event);
@@ -4925,13 +5402,18 @@ function handleMessageInner(raw: string) {
     // Drain lower-sequence rows from THIS stream before its immediate event.
     // A global drain would couple an unrelated new-session USER frame to a
     // focused transcript flood and delay its session-list surface by seconds.
-    flushLiveStreamEventBatchForStream(streamId);
+    storeQueuedLiveRows(streamId);
+    if (!storableLiveRows([event]).length) {
+      emit();
+      return;
+    }
     logChatEventReceived(event, 'chat.event');
     if (process.env.EXPO_PUBLIC_HARNESS === '1') eventFlowDiagnostics?.recordInbound(event);
     const beforeEvents = selectPentacleDerivedEventIndex(state).chronological;
     const nextState = String(event.kind || '').toUpperCase() === 'USER' && event.client_origin !== true
       ? applyServerUserEventWithReconciliation(event)
       : applyEvent(event);
+    noteTakenRows([event]);
     if (isAssistantPublication(event)) refreshAssistantOrigins();
     if (isNewLiveSession) {
       emitHarnessUiTrace('live_new_session_event_applied', {
@@ -5632,10 +6114,14 @@ function handleMessageInner(raw: string) {
       return;
     }
     noteNamedGeneration(pending, message);
-    if (result.cursorEvidence) updateStreamEventsResumeCursor(token.streamId, events, false);
-    if (result.commit === 'progressive') {
+    // Only a chat whose rows all come from this read takes its pieces as they arrive.
+    if (result.commit === 'progressive' && fillsChat(message.request_id, pending, token.streamId) && refusedAnswer(pending, events, token.streamId))
+      pending.streamEventsPieceIgnored = true;
+    else if (result.commit === 'progressive' && fillsChat(message.request_id, pending, token.streamId)) {
+      updateStreamEventsResumeCursor(token.streamId, events, false);
+      noteTakenRows(events, message.request_id);
       applyRequestStreamEvents(
-        historyRows(events, pending.assistantOrigins),
+        historyRows(newInAnswer(pending, events, token.streamId), pending.assistantOrigins),
         'request_stream_events.chunk',
         true,
         undefined,
@@ -5653,6 +6139,8 @@ function handleMessageInner(raw: string) {
     const pending = pendingRequests.get(message.request_id);
     if (!pending) return;
     const token = pendingStreamEventsToken(message.request_id, pending);
+    const newestRead = !!token && !pending.streamEventsHadResumeCursor;
+    if (newestRead && !chatRun(token.streamId).undecided) storeQueuedLiveRows(token.streamId);
     const accumulated = [...(pending.streamEvents || []), ...events];
     const currentTailOptions = token?.window === 'current-tail'
       ? currentTailReducerOptions(pending, token.streamId, 'request_stream_events')
@@ -5660,11 +6148,23 @@ function handleMessageInner(raw: string) {
     const tailSelection = currentTailOptions && token
       ? selectCurrentTailEvents(state, accumulated, token.streamId, currentTailOptions.ingressSource)
       : undefined;
-    noteNamedGeneration(pending, message);
+    const named = pending.streamEventsNamedGenerations;
+    if (message.stream_id === token?.streamId) noteNamedGeneration(pending, message);
     // A live row overtook this answer. The rows it lacks still belong in the chat, so it is merged, not refused.
-    const tailOvertaken = !!token && !!tailSelection?.rejectedStreamIds.length &&
-      !pending.streamEventsPieceIgnored && answersPresentSession(pending, token.streamId);
+    const tailOvertaken = !!tailSelection?.rejectedStreamIds.length;
     const rehydrateFailed = message.rehydrate_failed === true;
+    const refused = !!pending.streamEventsPieceIgnored || (newestRead && (message.history_limited === true ||
+      refusedAnswer(pending, accumulated, token.streamId, tailOvertaken)));
+    const numbers = accumulated.map((event) => event.daemon_seq);
+    const verdict = refused || !newestRead || message.complete === false || rehydrateFailed ? undefined
+      // An empty answer from before a cut knows nothing of the rows below it.
+      : !numbers.length && pending.streamEventsCuts !== chatRun(token.streamId).cuts
+        ? chatRun(token.streamId).undecided ? 'failed' : 'below'
+      : judgeNewestAnswer(chatRun(token.streamId), streamEventsResumeBeforeByStream.get(token.streamId), {
+        oldest: numbers.length ? Math.min(...numbers) : undefined, newest: numbers.length ? Math.max(...numbers) : undefined,
+        count: new Set(numbers).size, limit: pending.streamEventsLimit,
+      }, pending.streamEventsNumber);
+    const cutWaits = verdict === 'cut' && chatReaders.has(token!.streamId);
     const result = finalizeStreamEventsResponse({
       kind: 'terminal',
       pending: token,
@@ -5672,15 +6172,16 @@ function handleMessageInner(raw: string) {
       currentGeneration: currentSocketGeneration,
       responseStreamId: typeof message.stream_id === 'string' ? message.stream_id : undefined,
       eventStreamIds: accumulated.map((event) => String(event.stream_id || '')),
-      complete: message.complete !== false,
+      complete: message.complete !== false && !refused && verdict !== 'failed',
       rehydrateFailed,
-      currentTailAccepted: tailSelection ? tailOvertaken || tailSelection.rejectedStreamIds.length === 0 : undefined,
+      currentTailAccepted: true,
       eventCount: accumulated.length,
       existingCoverage: streamEventsCoverage(token),
       now: Date.now(),
       freshnessMs: PREFETCH_COVERAGE_FRESH_MS,
     });
     if (!result.matched || !token) {
+      pending.streamEventsNamedGenerations = named;
       // A request that lost its window (absent/superseded target, stale socket)
       // can never match; settle it so its timeout cannot close a healthy socket.
       // A mismatched reply for a still-live window keeps waiting for its own.
@@ -5690,48 +6191,67 @@ function handleMessageInner(raw: string) {
       }
       return;
     }
-    const acceptedEvents = tailOvertaken ? accumulated : tailSelection?.events ?? accumulated;
     // The limit cut the chat while this older page was on its way. It no longer
     // joins the rows held, so it is dropped and Load earlier asks again.
-    const detachedOlderPage = token.window === 'older-page' && typeof token.before === 'number' &&
-      (streamEventsResumeBeforeByStream.get(token.streamId) ?? token.before) > token.before;
+    const detachedOlderPage = !newestRead && typeof token.before === 'number' &&
+      (pending.streamEventsCuts !== chatRun(token.streamId).cuts ||
+        (streamEventsResumeBeforeByStream.get(token.streamId) ?? token.before) > token.before);
+    // A chat that takes a read's pieces as they arrive holds all but the last. Otherwise the whole answer counts at its end.
+    const filling = newestRead && chatRun(token.streamId).filledBy === message.request_id;
+    const first = newestRead && fillsChat(message.request_id, pending, token.streamId);
+    const undecided = newestRead && chatRun(token.streamId).undecided;
+    // Not full and above every row held: the service has nothing between the two.
+    const heldTo = chatRun(token.streamId).cutAbove ?? chatRun(token.streamId).newest;
+    const nothingBetween = undecided && verdict === 'merge' && numbers.length > 0 && heldTo !== undefined && Math.min(...numbers) > heldTo;
+    const stores = result.authoritativeAccepted && !detachedOlderPage && verdict !== 'below' && !cutWaits;
     let cursorChanged = false;
     // A detached page moves no cursor and no start mark, limited or not; a limited answer stays a pause.
-    if (result.cursorEvidence && !detachedOlderPage) {
-      const limited = typeof pending.streamEventsBefore === 'number'
-        && olderAnswerLimited(message, acceptedEvents.length, false, pending.olderReadAtLimit);
-      cursorChanged = result.authoritativeAccepted
-        ? noteCompletedStreamEventsRequest(token.streamId, acceptedEvents, pending, false, limited)
-        : updateStreamEventsResumeCursor(token.streamId, acceptedEvents, false);
+    if (stores) {
+      const limited = !newestRead && olderAnswerLimited(message, accumulated.length, false, pending.olderReadAtLimit);
+      if (verdict === 'cut') moveChatPosition(token.streamId, Math.min(...numbers));
+      cursorChanged = noteCompletedStreamEventsRequest(token.streamId, accumulated, pending, false, limited) || verdict === 'cut';
     }
     const latestPurpose = pending.streamEventsPurpose === 'mount-fetch' ||
       pending.streamEventsPurpose === 'focused-refetch' || pending.streamEventsPurpose === 'freshness-guard';
-    const latestWindow = result.authoritativeAccepted && latestPurpose && !pending.streamEventsHadResumeCursor &&
-      typeof pending.streamEventsLimit === 'number' && pending.streamEventsCachedNewestSeq !== undefined
-      ? { requestLimit: pending.streamEventsLimit, cachedNewestSeq: pending.streamEventsCachedNewestSeq,
-          page: accumulated, streamId: token.streamId }
-      : undefined;
-    const terminalEvents = latestWindow ? acceptedEvents : token.window === 'history' ? events : acceptedEvents;
     let stateChanged = false;
-    if (result.commit !== 'none' && token.window === 'older-page') expandOpenHistory(token.streamId);
-    if (result.commit !== 'none' && !detachedOlderPage) {
-      const rows = historyRows(terminalEvents, pending.assistantOrigins);
-      stateChanged = applyRequestStreamEvents(
-        tailOvertaken ? rowsBeyondHeld(token.streamId, rows) : rows,
-        'request_stream_events',
-        false,
-        token.window === 'current-tail' && !tailOvertaken ? currentTailOptions : undefined,
-        undefined,
-        (next) => {
-          const page = applyStreamEventsFinalState(next, token, result);
-          return result.authoritativeAccepted ? applyAssistantOrigins(page, pending.assistantOrigins, acceptedEvents) : page;
-        },
-        latestWindow,
-      );
-      const overtaken = result.authoritativeAccepted && pending.assistantOrigins && pending.assistantOrigins.epoch !== originEpoch
-        ? acceptedEvents.filter(e => e.stream_id === assistantInventory?.stream_id).map(e => e.daemon_seq) : [];
+    if (stores && !newestRead) expandOpenHistory(token.streamId);
+    if (stores) {
+      const { base, numbers: back } = withSentMessagesAbovePosition(
+        verdict === 'cut' ? withoutConfirmedRowsBelow(state, token.streamId, Math.min(...numbers)) : state, token.streamId);
+      const rows = historyRows(filling ? newInAnswer(pending, events, token.streamId, base) : onceEach(accumulated), pending.assistantOrigins);
+      // An older page, a cut and an answer that a live row overtook add what the chat lacks. Any other answer also renews
+      // the rows held, except one that confirmed two messages: the store would show it as a third.
+      const adds = !newestRead || verdict === 'cut' || tailOvertaken ||
+        chatRun(token.streamId).waiting.some((event) => event.daemon_seq > Math.max(...numbers));
+      const confirmed = peekEventsForStream(base, token.streamId).flatMap((event) => event.client_origin ? confirmedSeq(event) ?? [] : []);
+      const repeats = (seq: number) => back.has(seq) || confirmed.indexOf(seq) !== confirmed.lastIndexOf(seq);
+      if (verdict === 'cut') cutChat = token.streamId;
+      try {
+        stateChanged = applyRequestStreamEvents(
+          adds ? rowsBeyondHeld(token.streamId, rows, base) : rows.filter((event) => !repeats(event.daemon_seq)),
+          'request_stream_events',
+          false,
+          // Rows a later answer has labelled are left out here, so the newest one may be missing.
+          adds || pending.assistantOrigins?.covered ? undefined : currentTailOptions,
+          undefined,
+          (next) => {
+            const page = applyStreamEventsFinalState(next, token, result);
+            return applyAssistantOrigins(page, pending.assistantOrigins, accumulated);
+          },
+          base,
+        );
+      } finally { cutChat = undefined; }
+      if (verdict === 'cut') hideSentMessagesBelowPosition();
+      noteTakenRows(accumulated, first ? message.request_id : undefined);
+      if (undecided) decideChat(token.streamId, nothingBetween ? Math.min(...numbers) : undefined, heldTo);
+      const overtaken = pending.assistantOrigins && pending.assistantOrigins.epoch !== originEpoch
+        ? accumulated.filter(e => e.stream_id === assistantInventory?.stream_id).map(e => e.daemon_seq) : [];
       if (overtaken.length) refreshAssistantOrigins({ first:Math.min(...overtaken), before:Math.max(...overtaken) + 1 });
     } else {
+      if (cutWaits) {
+        holdCut(chatRun(token.streamId), Math.min(...numbers), pending.streamEventsNumber);
+        noteChatBehind();
+      }
       stateChanged = setState(applyStreamEventsFinalState(state, token, result), false);
     }
     if (cursorChanged || stateChanged) emit();
@@ -5742,17 +6262,23 @@ function handleMessageInner(raw: string) {
     if (
       result.authoritativeAccepted &&
       pending.streamEventsPurpose !== 'freshness-guard' &&
-      pending.streamEventsPurpose !== 'older-page' && !coversCatchUp &&
+      pending.streamEventsPurpose !== 'older-page' && !coversCatchUp && !streamEventsInFlight.get(
+        streamEventsInFlightKey(token.streamId, pending.streamEventsPurpose!))?.background &&
       ((pending.streamEvents?.length || 0) > 0 || pending.streamEventsHadResumeCursor)
     ) {
       scheduleStreamEventsTailCatchUp(token.streamId, pending.streamEventsEntrySource);
     }
-    if (result.authoritativeAccepted && token.window !== 'older-page') failUnknownTexts(historyRead, token.streamId);
+    // An answer the chat did not store proves nothing about a sent text: its row can stand in that very answer.
+    if (stores && token.window !== 'older-page') failUnknownTexts(historyRead, token.streamId);
     settlePendingRequest(message.request_id);
     pending.resolve(detachedOlderPage ? [] : accumulated.map(withoutThreadOrigin));
+    if (newestRead && !result.authoritativeAccepted) noteNewestReadFailed(token.streamId);
+    // The cut left nothing to show: the page below is asked at once, one time.
+    if (stores && verdict === 'cut' && !holdsConfirmedRow(peekEventsForStream(state, token.streamId)))
+      void requestStreamEvents(token.streamId, INITIAL_CHAT_FETCH_LIMIT, { purpose: 'older-page' }).catch(() => undefined);
     if (result.authoritativeAccepted && pending.awaitingAssistantInventory &&
-        token.streamId === assistantInventory?.stream_id && acceptedEvents.length) {
-      const seqs = acceptedEvents.map(e => e.daemon_seq);
+        token.streamId === assistantInventory?.stream_id && accumulated.length) {
+      const seqs = accumulated.map(e => e.daemon_seq);
       if (originProofPending === assistantInventory) originWaitingFrom = Math.min(originWaitingFrom ?? Infinity, ...seqs);
       else refreshAssistantOrigins({ first:Math.min(...seqs), before:Math.max(...seqs) + 1 });
     }
@@ -5760,8 +6286,8 @@ function handleMessageInner(raw: string) {
     // with nothing cached too, as on a cold start.
     const newestAnswer = result.authoritativeAccepted && latestPurpose && !pending.streamEventsHadResumeCursor;
     if (newestAnswer && pending.assistantOrigins?.epoch === originEpoch &&
-        token.streamId === assistantInventory?.stream_id && acceptedEvents.length)
-      originProvenFrom = Math.min(originProvenFrom ?? Infinity, ...acceptedEvents.map(e => e.daemon_seq));
+        token.streamId === assistantInventory?.stream_id && accumulated.length)
+      originProvenFrom = Math.min(originProvenFrom ?? Infinity, ...accumulated.map(e => e.daemon_seq));
     return;
   }
 
@@ -5787,6 +6313,7 @@ function handleMessageInner(raw: string) {
       }
       settlePendingRequest(message.request_id);
       pending.reject(new Error(String(message.error || 'request_stream_events failed')));
+      if (result.matched && token && !pending.streamEventsHadResumeCursor) noteNewestReadFailed(token.streamId);
     }
     return;
   }
@@ -7405,6 +7932,7 @@ export async function requestStreamEvents(
   const purpose = options.purpose || 'manual';
   const inFlight = coalescableStreamEventsInFlight(trimmed, purpose, limit);
   if (inFlight) {
+    if (!options.background) inFlight.background = false;
     emitIntentPrefetchTelemetry(MOBILE_TELEMETRY_EVENTS.INTENT_PREFETCH_COALESCED, {
       stream_id: trimmed,
       entry_source: options.entrySource ?? inFlight.entrySource ?? null,
@@ -7440,18 +7968,18 @@ export async function requestStreamEvents(
       else if (purpose !== 'manual' && sendInventoryGeneration !== currentSocketGeneration)
         pending.awaitingAssistantInventory = true;
       pending.streamEventsStreamId = trimmed;
-      pending.streamEventsSessionGeneration = state.sessions.find((session) => session.stream_id === trimmed)?.session_generation;
+      const asked = state.sessions.find((session) => session.stream_id === trimmed);
+      pending.streamEventsSessionGeneration = asked?.session_generation;
+      pending.streamEventsUnlisted = !asked;
       pending.streamEventsPurpose = purpose;
       pending.streamEventsWindow = window;
       pending.streamEventsLimit = limit;
-      if ((purpose === 'mount-fetch' || purpose === 'focused-refetch' || purpose === 'freshness-guard') &&
-          !Object.prototype.hasOwnProperty.call(payload, 'before_daemon_seq')) {
-        const cachedSeqs = peekEventsForStream(state, trimmed)
-          .filter((event) => event.client_origin !== true && typeof event.daemon_seq === 'number' && Number.isFinite(event.daemon_seq))
-          .map((event) => event.daemon_seq);
-        pending.streamEventsCachedNewestSeq = cachedSeqs.length ? Math.max(...cachedSeqs) : undefined;
+      if (!Object.prototype.hasOwnProperty.call(payload, 'before_daemon_seq') && !chatRun(trimmed).undecided) {
+        storeQueuedLiveRows(trimmed);
+        pending.streamEventsNumber = chatRun(trimmed).newest;
       }
       pending.streamEventsBefore = before;
+      pending.streamEventsCuts = chatRun(trimmed).cuts;
       pending.streamEventsEntrySource = options.entrySource;
       pending.streamEventsHadResumeCursor = Object.prototype.hasOwnProperty.call(payload, 'before_daemon_seq');
       const priorToken = state.eventBucketsByStream?.[trimmed]?.requestsByWindow?.[window]?.token;
@@ -7495,6 +8023,7 @@ export async function requestStreamEvents(
     limit,
     purpose,
     entrySource: options.entrySource,
+    background: options.background,
   });
   return promise;
 }
@@ -10273,8 +10802,7 @@ export function reconnectPentacleStream(
   invalidateCurrentSocketGeneration();
   clearTimers();
   failPendingRequests(new Error('Pentacle stream disconnected'));
-  streamEventsResumeBeforeByStream.clear();
-  streamEventsOlderExhaustedByStream.clear();
+  forgetChatRuns();
   intentPrefetchQueue.clear();
   deferredIntentPrefetches.clear();
   const preserveHarnessEvents = process.env.EXPO_PUBLIC_HARNESS === '1' &&
@@ -10364,6 +10892,10 @@ export function registerFocusedPentacleStream(streamId: string) {
   // so the final non-immediate event of a burst (which relies on the batch
   // timer) can never be left stranded behind the synthesized placeholder row.
   flushLiveStreamEventBatch();
+  // A read asked for its waiting rows alone is now the read of an opened chat, with what follows it.
+  const onItsWay = streamEventsInFlight.get(streamEventsInFlightKey(registeredStreamId, 'prefetch'));
+  if (onItsWay) onItsWay.background = false;
+  noteChatBehind();
   refreshHeartbeatTimer();
   requestFocusedProbe('focus');
   return () => {
@@ -10395,15 +10927,18 @@ export function registerFocusedPentacleStream(streamId: string) {
     }
     if (focusedStreamId === registeredStreamId) {
       focusedStreamId = null;
+      const read = chatReaders.has(registeredStreamId);
+      if (read) readerExpanded.add(registeredStreamId);
       setState(mutatePentacleEventBuckets({
         ...state,
-        historyExpandedStreamIds: state.historyExpandedStreamIds?.filter((id) => id !== registeredStreamId),
+        historyExpandedStreamIds: state.historyExpandedStreamIds?.filter((id) => read || id !== registeredStreamId),
       }, {
         type: 'set-pin',
         streamId: registeredStreamId,
         pin: 'focused',
         pinned: false,
       }));
+      noteChatBehind();
       refreshHeartbeatTimer();
     }
   };
@@ -10457,8 +10992,10 @@ export function __resetPentacleStreamForTests() {
   pendingCloseHydrated = false;
   pendingCloseHydrationPromise = null;
   pendingClosePersistence = Promise.resolve();
-  streamEventsResumeBeforeByStream.clear();
-  streamEventsOlderExhaustedByStream.clear();
+  forgetChatRuns();
+  chatReaders.clear();
+  readerExpanded.clear();
+  stopSummaries();
   dropHeldFocusedTail();
   focusedTailReadyGeneration = null;
   streamEventsInFlight.clear();

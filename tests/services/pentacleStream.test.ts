@@ -1641,10 +1641,8 @@ test('freshness refetch retains its newer tail when an in-flight mount response 
   });
   await expect(mountPromise).resolves.toHaveLength(1);
 
-  expect(stream.getPentacleStreamState().events.map((event) => event.text)).toEqual([
-    'fresh tail while history drains',
-    'older mount history',
-  ]);
+  // Row 1 lies below the position the first answer set: rows between the two may be missing.
+  expect(stream.getPentacleStreamState().events.map((event) => event.text)).toEqual(['fresh tail while history drains']);
   expect(stream.getPentacleStreamState().eventBucketsByStream?.['hostc:codex:one']?.coverageByWindow).toMatchObject({
     history: { complete: true, requestLimit: 300 },
     'current-tail': { complete: true, requestLimit: 300 },
@@ -1964,7 +1962,19 @@ test('a current live terminal flushes lower batched rows and settles a pending o
   unsubscribe();
 });
 
-test('stale and replayed terminals cannot settle a newer pending optimistic turn', () => {
+// The sent messages a case works with, as the service holds them. None of them says that a turn has ended.
+const sentTexts: Record<number, string> = { 8: 'an old row', 10: 'known prior row', 12: 'newer turn' };
+const sentRow = (daemon_seq: number) => pentacleEvent({ daemon_seq, kind: 'USER', text: sentTexts[daemon_seq] });
+/** Answers the last newest read sent on a connection. */
+async function answerNewestRead(socket: MockWebSocket, events: ReturnType<typeof pentacleEvent>[]) {
+  const request = sentFrames(socket, 'request_stream_events').at(-1)!;
+  socket.message({
+    type: 'request_stream_events.ok', request_id: request.request_id, stream_id: request.stream_id, events, complete: true,
+  });
+  await jest.advanceTimersByTimeAsync(0);
+}
+
+test('stale and replayed terminals cannot settle a newer pending optimistic turn', async () => {
   const stream = loadStream();
   const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
   socket.open();
@@ -1985,6 +1995,7 @@ test('stale and replayed terminals cannot settle a newer pending optimistic turn
   jest.advanceTimersByTime(1_000);
   const reconnect = MockWebSocket.instances[1];
   reconnect.open();
+  await answerNewestRead(reconnect, [8, 10].map(sentRow));
   const staleTerminal = pentacleEvent({
     daemon_seq: 9,
     kind: 'SYSTEM',
@@ -2019,6 +2030,7 @@ test('stale and replayed terminals cannot settle a newer pending optimistic turn
   jest.advanceTimersByTime(1_000);
   const secondReconnect = MockWebSocket.instances[2];
   secondReconnect.open();
+  await answerNewestRead(secondReconnect, [8, 10, 12].map(sentRow));
   secondReconnect.message({ type: 'chat.event', event: delayedPriorTerminal });
   expect(stream.getPentacleStreamState().workingByStream?.['hostc:codex:one']?.phase).toBe('pending');
   const currentTerminal = pentacleEvent({
@@ -2038,6 +2050,48 @@ test('stale and replayed terminals cannot settle a newer pending optimistic turn
   stream.sendTurn('hostc:codex:one', 'newest turn');
   secondReconnect.message({ type: 'chat.event', event: currentTerminal });
   expect(stream.getPentacleStreamState().workingByStream?.['hostc:codex:one']?.phase).toBe('pending');
+  unregisterFocus();
+  unsubscribe();
+});
+
+// The same terminals arrive before the newest read of the new connection is answered.
+test.each([false, true])('terminals that wait for the newest answer cannot settle a newer pending turn (in the answer too: %s)', async (answered) => {
+  const stream = loadStream();
+  const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
+  const phase = () => stream.getPentacleStreamState().workingByStream?.['hostc:codex:one']?.phase;
+  const seqs = () => stream.getPentacleStreamState().events
+    .map((event) => Number(event.correlatedDaemonSeq ?? event.daemon_seq)).filter(Number.isFinite).sort((a, b) => a - b);
+  const terminal = (daemon_seq: number, text: string) => pentacleEvent({
+    daemon_seq, kind: 'SYSTEM', text, raw: { subtype: 'turn-summary' },
+  });
+  socket.open();
+  const unregisterFocus = stream.registerFocusedPentacleStream('hostc:codex:one');
+  socket.message({ type: 'session.inventory', sessions: [sessionSummary('hostc:codex:one', { working: false })] });
+  socket.message({ type: 'chat.event', event: sentRow(10) });
+  socket.closeFromServer();
+  jest.advanceTimersByTime(1_000);
+  const reconnect = MockWebSocket.instances[1];
+  reconnect.open();
+  const optimisticId = stream.sendTurn('hostc:codex:one', 'newer turn');
+  const waiting = [terminal(9, 'Worked for prior turn'), terminal(11, 'Worked for prior turn')];
+  for (const event of waiting) reconnect.message({ type: 'chat.event', event });
+  jest.advanceTimersByTime(500);
+  expect(seqs()).toEqual([10]);
+  expect(phase()).toBe('pending');
+  await answerNewestRead(reconnect, [sentRow(8), sentRow(10), ...(answered ? waiting : [])].sort((a, b) => a.daemon_seq - b.daemon_seq));
+  jest.advanceTimersByTime(500);
+  expect(seqs()).toEqual([8, 9, 10, 11]);
+  expect(phase()).toBe('pending');
+  reconnect.message({ type: 'chat.event', event: pentacleEvent({
+    daemon_seq: 12, kind: 'USER', text: 'newer turn', optimistic_id: optimisticId, client_origin: false,
+  }) });
+  reconnect.message({ type: 'chat.event', event: terminal(11, 'Worked for prior turn') });
+  jest.advanceTimersByTime(500);
+  expect(phase()).toBe('pending');
+  reconnect.message({ type: 'chat.event', event: terminal(13, 'Worked for current turn') });
+  jest.advanceTimersByTime(500);
+  expect(phase()).toBe('idle');
+  expect(seqs()).toEqual([8, 9, 10, 11, 12, 13]);
   unregisterFocus();
   unsubscribe();
 });
@@ -5946,16 +6000,26 @@ test('a short page marked rehydrate_failed proves nothing — affordance stays a
   });
   await fetchPromise;
 
-  // The daemon could not read history; older events may well exist.
-  expect(
-    stream.selectStreamSlice(stream.getPentacleStreamState(), 'hostc:codex:one').hasOlderHistoryPage,
-  ).toBe(true);
+  // The daemon could not read history, so nothing of its answer is stored.
+  expect(stream.getPentacleStreamState().events).toEqual([]);
   expect(stream.getPentacleStreamState().eventBucketsByStream?.['hostc:codex:one']).toMatchObject({
     coverageByWindow: { history: { complete: false } },
     requestsByWindow: { history: { status: 'error' } },
   });
   stream.prefetchStreamEvents('hostc:codex:one', 'press-in');
   expect(sentFrames(socket, 'request_stream_events')).toHaveLength(2);
+  // Older events may well exist: the next answer finds the start still open.
+  const again = sentFrames(socket, 'request_stream_events')[1];
+  socket.message({
+    type: 'request_stream_events.ok',
+    request_id: again.request_id,
+    stream_id: 'hostc:codex:one',
+    events: Array.from({ length: Number(again.limit) }, (_, i) => pentacleEvent({ daemon_seq: 100 + i, text: `history ${100 + i}` })),
+    complete: true,
+  });
+  expect(
+    stream.selectStreamSlice(stream.getPentacleStreamState(), 'hostc:codex:one').hasOlderHistoryPage,
+  ).toBe(true);
   unsubscribe();
 });
 

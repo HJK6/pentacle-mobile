@@ -12,7 +12,7 @@ import StatusSurface from '../../src/components/status/StatusSurface';
 import { selectOpenLanes, selectStatusUpdates } from '../../src/components/status/statusSelectors';
 import { ASSISTANT_STREAM_ID } from '../../src/services/assistantIdentity';
 import {
-  getPentacleStreamState, listNotifications, NOTIFICATION_BACKFILL_LIMIT, registerFocusedPentacleStream, requestStreamEvents, selectStreamEventsLoadState,
+  getPentacleStreamState, holdPentacleChatRows, listNotifications, NOTIFICATION_BACKFILL_LIMIT, registerFocusedPentacleStream, requestStreamEvents, selectStreamEventsLoadState,
   selectStreamSlice, usePentacleStreamSelectorWhen,
 } from '../../src/services/pentacleStream';
 import { performChatOpenNavigation } from '../../src/services/chatOpenNavigation';
@@ -48,6 +48,9 @@ function UpdatesScreen() {
     const release = registerFocusedPentacleStream(ASSISTANT_STREAM_ID);
     return () => { clearInterval(timer); release(); };
   }, [isFocused]);
+
+  // A reader of the front desk's older rows: none of them leaves while this is in front.
+  useEffect(() => (isFocused ? holdPentacleChatRows?.(ASSISTANT_STREAM_ID) : undefined), [isFocused]);
 
   useEffect(() => {
     if (isFocused && state.connected) {
