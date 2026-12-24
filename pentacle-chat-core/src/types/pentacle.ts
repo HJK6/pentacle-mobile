@@ -263,6 +263,8 @@ export interface PentacleSessionSummary {
   pending: boolean;
   working: boolean;
   working_label?: string;
+  // Existing daemon capture metadata: transport_unknown is not checked idle.
+  capture_liveness?: string;
   // Composite turn start in epoch milliseconds. Null means idle, absent means legacy.
   working_turn_started_ms?: number | null;
   eta_at?: string | null;
@@ -735,6 +737,9 @@ export interface PentacleStreamState {
   notifications: PentacleNotification[];
   workingStates?: Record<string, WorkingStateData>;
   workingByStream?: Record<string, TurnState>;
+  // Streams still shown as working although the last resync could not check
+  // them, with the time (epoch ms) since when.
+  workingKeptSince?: Record<string, number>;
   optimisticSends?: Record<string, OptimisticSendState>;
   optimisticByRequestId?: Record<string, string>;
   // Stage 5c — per-stream content-version counter. Monotonically increases for

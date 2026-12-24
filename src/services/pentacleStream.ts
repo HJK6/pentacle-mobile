@@ -123,6 +123,8 @@ import {
   mutatePentacleEventBuckets,
   peekEventsForStream,
   PENTACLE_PER_STREAM_MAX_EVENTS,
+  endUncheckedWorking,
+  UNCHECKED_WORKING_LIMIT_MS,
   retainedPentacleEventCost,
   selectPentacleDerivedEventIndex,
 } from 'pentacle-chat-core';
@@ -1025,6 +1027,7 @@ const deferredIntentPrefetches = new Map<string, {
 }>();
 const streamOpenEntrySources = new Map<string, StreamOpenEntrySource>();
 let activeIntentPrefetches = 0;
+let keptWorkingTimer: ReturnType<typeof setTimeout> | null = null;
 let deferredStreamEventsTimer: ReturnType<typeof setTimeout> | null = null;
 const deferredStreamEventBatches: Array<{
   events: PentacleEvent[];
@@ -1925,11 +1928,26 @@ function shallowEqualState(a: PentacleStreamState, b: PentacleStreamState) {
     a.notifications === b.notifications &&
     a.workingStates === b.workingStates &&
     a.workingByStream === b.workingByStream &&
+    a.workingKeptSince === b.workingKeptSince &&
     a.optimisticSends === b.optimisticSends &&
     a.optimisticByRequestId === b.optimisticByRequestId &&
     a.workLanes === b.workLanes &&
     selectSendNowVersion(a) === selectSendNowVersion(b)
   );
+}
+
+// Ends working that no checked report confirmed, also when no message arrives.
+// Without a kept state or a subscriber it only clears the timer.
+function armKeptWorkingTimer() {
+  if (keptWorkingTimer) clearTimeout(keptWorkingTimer);
+  keptWorkingTimer = null;
+  const since = Object.values(state.workingKeptSince ?? {});
+  if (!since.length || subscribers === 0) return;
+  const remaining = Math.min(...since) + UNCHECKED_WORKING_LIMIT_MS - Date.now();
+  keptWorkingTimer = setTimeout(() => {
+    keptWorkingTimer = null;
+    if (!setState(endUncheckedWorking(state))) armKeptWorkingTimer();
+  }, Math.min(Math.max(remaining, 0), UNCHECKED_WORKING_LIMIT_MS));
 }
 
 function setState(next: PentacleStreamState, notify = true) {
@@ -1988,6 +2006,7 @@ function setState(next: PentacleStreamState, notify = true) {
   }
   state = next;
   if (previous.eventBucketsByStream !== state.eventBucketsByStream) rewindCappedHistoryCursors(previous);
+  if (previous.workingKeptSince !== state.workingKeptSince) armKeptWorkingTimer();
   publishHostedDashboardPolicy();
   if (previous.notifications !== state.notifications) observeSnoozedQuestionCards(state.notifications);
   pruneComposerInterrupts();
@@ -5850,6 +5869,7 @@ function connect() {
 
 function ensureSubscribed() {
   subscribers += 1;
+  armKeptWorkingTimer();
   if (!deferredConnectTimer) {
     const timerGen = currentSocketGeneration;
     deferredConnectTimer = setTimeout(() => {
@@ -5868,6 +5888,7 @@ function ensureSubscribed() {
 function releaseSubscription() {
   subscribers = Math.max(0, subscribers - 1);
   if (subscribers > 0) return;
+  armKeptWorkingTimer();
   failAmbiguousOptimisticSends(currentSocketGeneration, 'delivery_unconfirmed_after_disconnect');
   invalidateCurrentSocketGeneration();
   clearTimers();
@@ -9361,6 +9382,7 @@ export function reconnectPentacleStream(
     optimisticSends: crossesAccountBoundary ? {} : state.optimisticSends,
     optimisticByRequestId: crossesAccountBoundary ? {} : state.optimisticByRequestId,
     workingByStream: crossesAccountBoundary ? {} : state.workingByStream,
+    workingKeptSince: crossesAccountBoundary ? {} : state.workingKeptSince,
   }, preserveHarnessEvents
     ? { type: 'snapshot-replace', events: state.events }
     : { type: 'reset', reason }));
@@ -9528,6 +9550,7 @@ export function __resetPentacleStreamForTests() {
   activeIntentPrefetches = 0;
   hostedDashboardPolicy = null;
   state = initialPentacleStreamState;
+  armKeptWorkingTimer();
   publishHostedDashboardPolicy();
 }
 

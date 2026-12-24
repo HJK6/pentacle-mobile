@@ -107,6 +107,17 @@ seconds prefer fresh `working.state.elapsed_ms`, anchored to the local clock,
 and fall back to `turn.firstServerEventAt`. A transient remote elapsed dip must
 not move the display backward within one working episode.
 
+After a service restart the first inventory can say `working: false` with
+`capture_liveness: transport_unknown`, before anything has looked at the agent.
+For the same session generation this does not end Working: a running turn stays,
+and so does a list row that said Working when the phone has seen no turn end.
+Working then ends at once on a checked idle state, a dead pane or a new session
+generation, and after 30 seconds without a checked report. `workingKeptSince`
+holds the start of that time and the stream service ends it with its own timer.
+A later working report shows Working again. An offline machine still reads
+offline in the lists. The front desk chat has its own working source and is not
+part of this rule.
+
 The stop action uses the same interrupt request as the keyboard escape path.
 Repeated presses in one turn are latched to one effective request. The daemon
 answers a delivered Escape with `interrupt_unconfirmed` because it cannot see the

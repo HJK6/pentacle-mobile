@@ -25,6 +25,8 @@ export class ChatSocket {
 
   send(message: string) {
     this.sent.push(message);
+    // A live service answers pings, so a quiet connection stays open.
+    if (JSON.parse(message).type === 'ping') setTimeout(() => this.message({ type: 'pong' }), 0);
   }
 
   close() {
