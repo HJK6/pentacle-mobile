@@ -384,17 +384,21 @@ cancel and destination change), `voiceDelivery.test.ts` (retention/retry/empty),
 
 ## Thread list
 
-The full-screen thread list opens on Recent. A row counts as Needs you only
-when the current authorized overview reports `waiting: true`. Unknown attention
-is shown as unavailable; it never creates a zero claim. Recent and Lanes use
-the same selectable rows. Lanes group by stable ID, preserve distinct equal
-titles, and distinguish no lane from unknown filing. Bounded `status_preview`
-is the only progress line. The shared list decoder drops a malformed optional
-fact independently. Ordinary pending refresh keeps the last authorized facts.
+The full-screen thread list opens on all lanes, newest first. One line under the
+heading holds the lane filter and the order. Lanes are chosen by stable ID, so
+equal titles stay apart; No lane means filed in no lane, and a thread whose lane
+is unknown shows under All lanes only. A row counts as Needs you only when the
+current authorized overview reports `waiting: true`. Those rows stay first in
+both orders, and a row without an activity time is last in each group. Unknown
+attention is not marked; it never creates a zero claim. A row holds title and
+time, then preview and lane; the lane is left out while one is chosen. Bounded
+`status_preview` is the only progress line. The shared list decoder drops a
+malformed optional fact independently. Ordinary pending refresh keeps the last
+authorized facts.
 A denied or removed thread and an unauthorized list clear the affected rows;
 late reads cannot restore them. After sixty seconds without a successful refresh,
 attention becomes unknown until the next authorized page. Back and same-account
-reconnect retain the tab, expanded lanes and scroll offset. A replacement account
+reconnect retain the chosen lane, the order and the scroll offset. A replacement account
 starts with a new position and read authority.
 
 ## Ordinary thread status and sources

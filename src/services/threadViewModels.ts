@@ -5,13 +5,14 @@ import { orderThreadsByRecent, resolveThreadLane, type ThreadOverview } from './
 import { blendLaneColor, laneHue, type LaneInventory } from './threadLaneColors';
 import type { ThreadView } from '../components/threads/ThreadBrowser';
 
+const LANE_UNAVAILABLE = 'Lane unavailable';
 type ThreadDecoration = Pick<ThreadView, 'color' | 'lightColor'>;
 
 /** The absent filing projection is unknown; only an explicit null means no lane. */
 export function threadLaneLabel(overview: Pick<ThreadOverview, 'filing'>, inventory: LaneInventory, current: boolean): string | null {
-  if (!overview.filing) return 'Lane unavailable';
+  if (!overview.filing) return LANE_UNAVAILABLE;
   const lane = resolveThreadLane(overview.filing.home_lane, inventory, current);
-  return lane.kind === 'none' ? null : lane.kind === 'resolved' ? lane.title : 'Lane unavailable';
+  return lane.kind === 'none' ? null : lane.kind === 'resolved' ? lane.title : LANE_UNAVAILABLE;
 }
 
 /** Keep row backgrounds neutral. Light-theme marks need a darker fill for their white glyphs. */
@@ -50,28 +51,37 @@ export function threadListStatusFacts(thread: ThreadOverview) {
   };
 }
 
-/** Port of shared groupThreadsByLane for projected phone rows. Lane identity is independent of title. */
-export function groupThreadsByLane(threads: readonly ThreadView[]) {
-  const groups = new Map<string, { key: string; title: string; rows: ThreadView[] }>();
-  for (const thread of threads) {
-    const id = thread.laneId;
-    const key = id === undefined ? 'unknown' : id === null ? 'none' : `lane:${id}`;
-    const group = groups.get(key);
-    if (group) group.rows.push(thread);
-    else groups.set(key, { key, title: thread.lane ?? 'No lane', rows: [thread] });
-  }
-  return [...groups.values()].map(group => ({ ...group,
-    waitingCount: group.rows.filter(row => row.waiting === true).length,
-    unknownAttention: group.rows.some(row => row.waiting == null),
-  })).sort((a, b) => a.title.localeCompare(b.title) || a.key.localeCompare(b.key));
+/** Newest or oldest first, for the threads that need the operator and for the rest. A thread without an activity time is last in both. */
+export function orderThreadRows(threads: readonly ThreadView[], order: ThreadListPosition['order']): ThreadView[] {
+  const direction = order === 'newest' ? 1 : -1;
+  return [...threads].sort((a, b) => Number(!a.activity) - Number(!b.activity)
+    || direction * (b.activityOrder - a.activityOrder) || a.id.localeCompare(b.id));
 }
+
+/** The lanes to choose from. Lane identity is independent of title, and a thread whose lane is unknown is in none of them. */
+export function threadLaneChoices(threads: readonly ThreadView[], chosen: ThreadLaneChoice | null) {
+  const lanes = new Map<string, { id: string; title: string; rows: ThreadView[] }>();
+  // The chosen lane stays in the menu when its last thread leaves or its title is being read again.
+  if (chosen?.id) lanes.set(chosen.id, { id: chosen.id, title: chosen.title, rows: [] });
+  for (const thread of threads) {
+    if (!thread.laneId) continue;
+    const known = thread.lane && thread.lane !== LANE_UNAVAILABLE ? thread.lane : undefined;
+    const lane = lanes.get(thread.laneId);
+    if (lane) { lane.rows.push(thread); lane.title = known ?? lane.title; }
+    else if (known) lanes.set(thread.laneId, { id: thread.laneId, title: known, rows: [thread] });
+  }
+  return [...lanes.values()].sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+}
+
+/** A chosen lane; a null ID is the threads filed in no lane. */
+export type ThreadLaneChoice = { id: string | null; title: string };
 
 /** Navigation state belongs to the authorized account, independent of a socket replacement. */
 export type ThreadListPosition = {
-  order: 'recent' | 'lane';
-  expanded: ReadonlySet<string>;
-  offsets: Record<'recent' | 'lane', number>;
+  order: 'newest' | 'oldest';
+  lane: ThreadLaneChoice | null;
+  offset: number;
 };
 export function createThreadListPosition(): ThreadListPosition {
-  return { order: 'recent', expanded: new Set(), offsets: { recent: 0, lane: 0 } };
+  return { order: 'newest', lane: null, offset: 0 };
 }

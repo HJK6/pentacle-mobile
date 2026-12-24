@@ -5282,7 +5282,8 @@ describe('Independent phone list QA', () => {
       expect(screen.getByText(secret)).toBeTruthy();
       await act(async () => { await jest.advanceTimersByTimeAsync(1); });
       expect(screen.queryByText('Needs you · 1')).toBeNull();
-      expect(screen.getByText('Attention unavailable')).toBeTruthy();
+      expect(screen.queryByText('Attention unavailable')).toBeNull();
+      expect(screen.getByLabelText('Open Existing')).toBeTruthy();
       expect(screen.getByText(secret)).toBeTruthy();
       list = confirmed;
       fireEvent.press(screen.getByLabelText('Open Existing'));
@@ -5347,20 +5348,21 @@ describe('Independent phone list QA', () => {
   });
 });
 
-test('QA same-account list reconnect retains Lanes, expansion and scroll', async () => {
+test('QA same-account list reconnect retains the lane, the order and scroll', async () => {
   const row = { ...wire.list.threads[0], waiting: true, status_preview: 'Persisted preview', filing: { home_lane: null, color_key: 'gray' } };
   list = { ...wire.list, view: 'open_attention', threads: [row] };
   render(<ThreadsScreen />);
   expect(await screen.findByLabelText('Open Existing')).toBeTruthy();
-  fireEvent.press(screen.getByRole('button', { name: 'Lanes' }));
-  fireEvent.press(screen.getByTestId('thread-lane-group-none'));
+  fireEvent.press(screen.getByLabelText('Order: Newest first'));
+  fireEvent.press(screen.getByLabelText('Lane: All lanes'));
+  fireEvent.press(screen.getByTestId('thread-lane-choice-none'));
   expect(screen.getByLabelText('Open Existing')).toBeTruthy();
   fireEvent.scroll(screen.getByTestId('thread-list-scroll'), { nativeEvent: { contentOffset: { x: 0, y: 64 } } });
   await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
   await act(async () => welcome());
   await screen.findByText('Persisted preview');
-  expect(screen.getByRole('button', { name: 'Lanes' })).toHaveProp('accessibilityState', { selected: true });
-  expect(screen.getByTestId('thread-lane-group-none')).toHaveProp('accessibilityState', { expanded: true });
+  expect(screen.getByLabelText('Order: Oldest first')).toBeTruthy();
+  expect(screen.getByLabelText('Lane: No lane')).toBeTruthy();
   expect(screen.getByTestId('thread-list-scroll').props.contentOffset).toEqual({ x: 0, y: 64 });
 });
 

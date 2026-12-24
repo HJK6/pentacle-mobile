@@ -1,6 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import { ThreadBrowser, type ThreadView } from '../src/components/threads/ThreadBrowser';
+import { createThreadListPosition } from '../src/services/threadViewModels';
 import { getActiveTheme, setActiveTheme } from '../constants/themes';
 import { StyleSheet } from 'react-native';
 
@@ -35,6 +36,8 @@ const threads: ThreadView[] = [
   { id: 'thread-b', title: 'Travel notes', lane: null, laneId: null, mark: 'M2 11l3.5-6 3 5 3-5 2.5 4', color: '#fd962c', lightColor: '#753f30', preview: 'Tickets are ready.', activity: '11:00', activityOrder: 2, messages: [{ id: 'b1', kind: 'reply', text: 'The tickets are ready.' }] },
 ];
 
+const shownTitles = () => screen.queryAllByLabelText(/^Open /).map(row => row.props.accessibilityLabel.slice('Open '.length));
+
 test('opens the selected existing thread and returns to the list', () => {
   render(<ThreadBrowser threads={threads} />);
   expect(screen.getByText('No lane')).toBeTruthy();
@@ -50,16 +53,20 @@ test('opens the selected existing thread and returns to the list', () => {
   expect(screen.queryByText('The plants are ready.')).toBeNull();
 });
 
-test('switches grouping and stops displaying a thread removed by its caller', () => {
+test('stops displaying a thread removed by its caller, and a chosen lane without threads stays chosen', () => {
   const view = render(<ThreadBrowser threads={threads} />);
-  fireEvent.press(screen.getByText('Lanes'));
-  expect(screen.queryByLabelText('Open Garden notes')).toBeNull();
-  fireEvent.press(screen.getByTestId('thread-lane-group-lane:lane-projects'));
+  fireEvent.press(screen.getByTestId('thread-list-lane'));
+  fireEvent.press(screen.getByTestId('thread-lane-choice-lane-projects'));
+  expect(shownTitles()).toEqual(['Garden notes']);
   fireEvent.press(screen.getByLabelText('Open Garden notes'));
   view.rerender(<ThreadBrowser threads={[threads[1]]} />);
   expect(screen.queryByText('The plants are ready.')).toBeNull();
-  fireEvent.press(screen.getByTestId('thread-lane-group-none'));
-  expect(screen.getByLabelText('Open Travel notes')).toBeTruthy();
+  expect(shownTitles()).toEqual([]);
+  expect(screen.getByLabelText('Lane: Projects')).toBeTruthy();
+  fireEvent.press(screen.getByTestId('thread-list-lane'));
+  expect(screen.getByLabelText('Projects, 0 threads')).toHaveProp('accessibilityState', { selected: true });
+  fireEvent.press(screen.getByTestId('thread-lane-choice-all'));
+  expect(shownTitles()).toEqual(['Travel notes']);
 });
 
 
@@ -416,31 +423,101 @@ test('a confirmed local row stays last in chat regardless of an older unresolved
   expect(rendered('Confirmed later send').timestamp).toBeUndefined();
 });
 
-test('opens Recent with confirmed attention first and preserves lane expansion and selection', () => {
+describe('the filter and order line', () => {
+  const base = { ...threads[0], unread: false, waiting: false, messages: [] };
+  const hour = (value: number) => new Date(Date.now() - value * 3_600_000).toISOString();
   const rows: ThreadView[] = [
-    { ...threads[0], waiting: true, laneId: 'lane-one' },
-    { ...threads[1], waiting: false, lane: 'Projects', laneId: 'lane-two' },
-    { ...threads[0], id: 'thread-c', title: 'Unknown attention', waiting: null, laneId: 'lane-one' },
+    { ...base, id: 'ask-old', title: 'Ask old', waiting: true, laneId: 'music', lane: 'Music', activity: hour(9), activityOrder: 5 },
+    { ...base, id: 'ask-undated', title: 'Ask undated', waiting: true, laneId: null, lane: null, activity: '', activityOrder: 6 },
+    { ...base, id: 'ask-new', title: 'Ask new', waiting: true, laneId: 'home', lane: 'Home', activity: hour(8), activityOrder: 7 },
+    { ...base, id: 'new', title: 'New', laneId: 'home', lane: 'Home', activity: hour(1), activityOrder: 4 },
+    { ...base, id: 'undated', title: 'Undated', laneId: 'home', lane: 'Home', activity: '', activityOrder: 1 },
+    { ...base, id: 'unknown-lane', title: 'Unknown lane', waiting: null, laneId: undefined, lane: 'Lane unavailable', activity: hour(2), activityOrder: 3 },
+    { ...base, id: 'old', title: 'Old', laneId: 'home-two', lane: 'Home', activity: hour(3), activityOrder: 2 },
   ];
-  render(<ThreadBrowser threads={rows} />);
-  expect(screen.getByRole('button', { name: 'Recent' })).toHaveProp('accessibilityState', { selected: true });
-  expect(screen.getByText('Needs you · 1')).toBeTruthy();
-  expect(screen.getByText('Attention unavailable')).toBeTruthy();
-  fireEvent.press(screen.getByRole('button', { name: 'Lanes' }));
-  fireEvent.press(screen.getByTestId('thread-lane-group-lane:lane-one'));
-  expect(screen.getByLabelText('Open Garden notes')).toBeTruthy();
-  expect(screen.queryByLabelText('Open Travel notes')).toBeNull();
-  fireEvent.scroll(screen.getByTestId('thread-list-scroll'), { nativeEvent: { contentOffset: { x: 0, y: 64 } } });
-  fireEvent.press(screen.getByLabelText('Open Garden notes'));
-  fireEvent.press(screen.getByLabelText('Back to threads'));
-  expect(screen.getByRole('button', { name: 'Lanes' })).toHaveProp('accessibilityState', { selected: true });
-  expect(screen.getByTestId('thread-list-scroll').props.contentOffset).toEqual({ x: 0, y: 64 });
-  expect(screen.getByLabelText('Open Garden notes')).toBeTruthy();
-  expect(screen.queryByLabelText('Open Travel notes')).toBeNull();
+
+  test('Needs you stays first in both orders and a row without an activity time is last in each group', () => {
+    render(<ThreadBrowser threads={rows} />);
+    expect(screen.getByText('Needs you · 3')).toBeTruthy();
+    expect(screen.queryByText('Latest activity')).toBeNull();
+    expect(screen.queryByText('Attention unavailable')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Lanes' })).toBeNull();
+    expect(shownTitles()).toEqual(['Ask new', 'Ask old', 'Ask undated', 'New', 'Unknown lane', 'Old', 'Undated']);
+    fireEvent.press(screen.getByLabelText('Order: Newest first'));
+    expect(screen.getByText('Oldest')).toBeTruthy();
+    expect(shownTitles()).toEqual(['Ask old', 'Ask new', 'Ask undated', 'Old', 'Unknown lane', 'New', 'Undated']);
+    fireEvent.press(screen.getByLabelText('Order: Oldest first'));
+    expect(shownTitles()[0]).toBe('Ask new');
+  });
+
+  test('lanes are chosen by ID, and an unknown lane is not the same as no lane', () => {
+    render(<ThreadBrowser threads={rows} />);
+    fireEvent.press(screen.getByLabelText('Lane: All lanes'));
+    expect(screen.getAllByRole('menuitem').map(item => item.props.accessibilityLabel))
+      .toEqual(['All lanes, 7 threads', 'Home, 3 threads', 'Home, 1 thread', 'Music, 1 thread', 'No lane, 1 thread']);
+    fireEvent.press(screen.getByTestId('thread-lane-choice-home-two'));
+    expect(screen.queryByTestId('thread-lane-menu')).toBeNull();
+    expect(shownTitles()).toEqual(['Old']);
+    fireEvent.press(screen.getByLabelText('Lane: Home'));
+    fireEvent.press(screen.getByTestId('thread-lane-choice-none'));
+    expect(shownTitles()).toEqual(['Ask undated']);
+    fireEvent.press(screen.getByLabelText('Lane: No lane'));
+    fireEvent.press(screen.getByTestId('thread-lane-menu-dismiss'));
+    expect(screen.queryByTestId('thread-lane-menu')).toBeNull();
+    expect(shownTitles()).toEqual(['Ask undated']);
+  });
+
+  test('a chosen lane keeps its rows and its name while the lane names are read again', () => {
+    const view = render(<ThreadBrowser threads={rows} />);
+    fireEvent.press(screen.getByTestId('thread-list-lane'));
+    fireEvent.press(screen.getByTestId('thread-lane-choice-music'));
+    view.rerender(<ThreadBrowser threads={rows.map(row => ({ ...row, lane: row.laneId === null ? null : 'Lane unavailable' }))} />);
+    expect(shownTitles()).toEqual(['Ask old']);
+    expect(screen.getByLabelText('Lane: Music')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('thread-list-lane'));
+    expect(screen.getAllByRole('menuitem').map(item => item.props.accessibilityLabel))
+      .toEqual(['All lanes, 7 threads', 'Music, 1 thread', 'No lane, 1 thread']);
+  });
+
+  test('a row holds title and time, then preview and lane, and leaves the lane out when one is chosen', () => {
+    render(<ThreadBrowser threads={[{ ...rows[3], preview: 'Moved a slow song.', unread: true }]} />);
+    const row = () => screen.getByLabelText('Open New');
+    const texts = () => within(row()).getAllByText(/./).map(node => node.props.children);
+    expect(texts()).toEqual(['New', 'Moved a slow song.', '1h', 'Home']);
+    expect(within(row()).getByLabelText('Unread')).toBeTruthy();
+    expect(StyleSheet.flatten(row().props.style).minHeight).toBe(54);
+    expect(StyleSheet.flatten(within(row()).getByTestId('thread-mark').props.style)).toMatchObject({ width: 30, height: 30 });
+    fireEvent.press(screen.getByTestId('thread-list-lane'));
+    fireEvent.press(screen.getByTestId('thread-lane-choice-home'));
+    expect(texts()).toEqual(['New', 'Moved a slow song.', '1h']);
+  });
+
+  test('the lane, the order and the place last through a visit to a thread and a new mount', () => {
+    const position = createThreadListPosition();
+    const pane = <ThreadBrowser threads={rows} listPosition={position} />;
+    const view = render(pane);
+    fireEvent.press(screen.getByLabelText('Order: Newest first'));
+    fireEvent.press(screen.getByTestId('thread-list-lane'));
+    fireEvent.press(screen.getByTestId('thread-lane-choice-home'));
+    fireEvent.scroll(screen.getByTestId('thread-list-scroll'), { nativeEvent: { contentOffset: { x: 0, y: 64 } } });
+    const check = () => {
+      expect(screen.getByLabelText('Order: Oldest first')).toBeTruthy();
+      expect(screen.getByLabelText('Lane: Home')).toBeTruthy();
+      expect(screen.getByTestId('thread-list-scroll').props.contentOffset).toEqual({ x: 0, y: 64 });
+      expect(shownTitles()).toEqual(['Ask new', 'New', 'Undated']);
+    };
+    fireEvent.press(screen.getByLabelText('Open New'));
+    fireEvent.press(screen.getByLabelText('Back to threads'));
+    check();
+    view.unmount();
+    render(pane);
+    check();
+    fireEvent.press(screen.getByTestId('thread-list-order'));
+    expect(screen.getByTestId('thread-list-scroll').props.contentOffset).toEqual({ x: 0, y: 0 });
+  });
 });
 
-
-test.each(['cosmic', 'light'] as const)('the %s list uses theme attention and bounded progress in both tabs', theme => {
+test.each(['cosmic', 'dark', 'light'] as const)('the %s list uses theme attention, bounded progress and its own mark colour', theme => {
   const prior = getActiveTheme().name;
   setActiveTheme(theme);
   const long = 'Progress '.repeat(25);
@@ -448,10 +525,7 @@ test.each(['cosmic', 'light'] as const)('the %s list uses theme attention and bo
   try {
     expect(StyleSheet.flatten(screen.getByText('Needs you · 1').props.style).color).toBe(getActiveTheme().palette.amber);
     expect(screen.getByText(long).props.numberOfLines).toBe(1);
-    fireEvent.press(screen.getByRole('button', { name: 'Lanes' }));
-    expect(StyleSheet.flatten(screen.getByText('Needs you · 1').props.style).color).toBe(getActiveTheme().palette.amber);
-    fireEvent.press(screen.getByTestId('thread-lane-group-lane:lane-projects'));
-    expect(screen.getByText('Needs you')).toBeTruthy();
-    expect(screen.getByText(long).props.numberOfLines).toBe(1);
+    expect(StyleSheet.flatten(screen.getAllByTestId('thread-mark')[0].props.style).backgroundColor)
+      .toBe(theme === 'light' ? threads[0].lightColor : threads[0].color);
   } finally { view.unmount(); setActiveTheme(prior); }
 });

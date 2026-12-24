@@ -7,7 +7,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import Svg, { Circle, Path } from 'react-native-svg';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
-import { createThreadListPosition, groupThreadsByLane, type ThreadListPosition } from '../../services/threadViewModels';
+import { createThreadListPosition, orderThreadRows, threadLaneChoices, type ThreadLaneChoice, type ThreadListPosition } from '../../services/threadViewModels';
 import { formatRelativeTime } from '../NotificationCard';
 import { ConnectedChat, NewThreadButton, type NewThreadAction } from './ThreadChat';
 import { hostChrome } from '../../../app/pentacle/session/[streamId]';
@@ -55,9 +55,6 @@ type Props = { onBack?: () => void; listPosition?: ThreadListPosition; status?: 
 export function ThreadBrowser({ onBack, newThread, threads, listPosition, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents, remote, delivery, status, waiting, milestones, readSource, statusContext }: Props) {
   const { palette: p, scheme } = useActiveTheme();
   const localPosition = useMemo(createThreadListPosition, []);
-  const position = listPosition ?? localPosition;
-  const [order, setOrder] = useState(position.order);
-  const chooseOrder = (value: ThreadListPosition['order']) => { position.order = value; setOrder(value); };
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
   const selectedId = selectedThreadId === undefined ? localSelectedId : selectedThreadId;
   const select = (id: string | null) => { if (selectedThreadId === undefined) setLocalSelectedId(id); onSelectThread?.(id); };
@@ -67,20 +64,8 @@ export function ThreadBrowser({ onBack, newThread, threads, listPosition, select
   const session = usePentacleStreamSelectorWhen(!!target, state => target && state.sessions.find(
     item => item.stream_id === target.stream_id && item.session_generation === target.generation,
   ), (left, right) => left?.host === right?.host && left?.session_kind === right?.session_kind);
-  const sorted = useMemo(() => [...threads].sort((a, b) => b.activityOrder - a.activityOrder || a.id.localeCompare(b.id)), [threads]);
-  const needsYou = sorted.filter(thread => thread.waiting === true);
-  const latest = sorted.filter(thread => thread.waiting !== true);
-  const attentionUnknown = sorted.some(thread => thread.waiting == null);
-  const groups = useMemo(() => groupThreadsByLane(sorted), [sorted]);
-  const [expanded, setExpanded] = useState(position.expanded);
-  const toggleGroup = (key: string) => {
-    const next = new Set(position.expanded);
-    if (next.has(key)) next.delete(key); else next.add(key);
-    position.expanded = next;
-    setExpanded(next);
-  };
   const color = (thread: ThreadView) => scheme === 'light' ? thread.lightColor : thread.color;
-  const mark = (thread: ThreadView) => <View testID="thread-mark" style={[styles.mark, { backgroundColor: color(thread) }]}><ThreadMark path={thread.mark} color={p.onAccent} /></View>;
+  const mark = (thread: ThreadView, size?: 'row') => <View testID="thread-mark" style={[styles.mark, size && styles.rowMark, { backgroundColor: color(thread) }]}><ThreadMark path={thread.mark} color={p.onAccent} size={size && 17} /></View>;
 
   const [statusScope, setStatusScope] = useState<object | null>(null);
   const open = !!status && statusScope === status.scope;
@@ -127,43 +112,97 @@ export function ThreadBrowser({ onBack, newThread, threads, listPosition, select
     </ThreadQuestions.Provider> : conversation(titleHeader);
   }
 
-  const renderRow = (thread: ThreadView, recent: boolean) => <Pressable key={thread.id} testID={`thread-list-row-${thread.id}`} accessibilityRole="button" accessibilityLabel={`Open ${thread.title}`} onPress={() => select(thread.id)} style={[styles.row, { borderBottomColor: p.rowLine }]}>
-    {mark(thread)}
+  return <ThreadList threads={threads} position={listPosition ?? localPosition} back={onBack && back} newThread={newThread}
+    onSelect={select} color={color} mark={mark} />;
+}
+
+function ThreadList({ threads, position, back, newThread, onSelect, color, mark }: {
+  threads: readonly ThreadView[]; position: ThreadListPosition; back?: React.ReactNode; newThread?: NewThreadAction;
+  onSelect: (id: string) => void; color: (thread: ThreadView) => string; mark: (thread: ThreadView, size?: 'row') => React.ReactNode;
+}) {
+  const { palette: p } = useActiveTheme();
+  const { headerTop } = useTabInsets();
+  const [{ order, lane }, setView] = useState({ order: position.order, lane: position.lane });
+  const [choosing, setChoosing] = useState(false);
+  const show = (next: Partial<Pick<ThreadListPosition, 'order' | 'lane'>>) => {
+    Object.assign(position, next, { offset: 0 });
+    setView({ order: position.order, lane: position.lane });
+    setChoosing(false);
+  };
+  const lanes = useMemo(() => threadLaneChoices(threads, lane), [threads, lane]);
+  const rows = useMemo(() => orderThreadRows(lane ? threads.filter(thread => thread.laneId === lane.id) : threads, order), [threads, lane, order]);
+  const laneTitle = lane ? lanes.find(item => item.id === lane.id)?.title ?? lane.title : 'All lanes';
+  const needsYou = rows.filter(thread => thread.waiting === true);
+  const rest = rows.filter(thread => thread.waiting !== true);
+  const laneDot = (id: string | null) => {
+    const row = id && lanes.find(item => item.id === id)?.rows[0];
+    return <View style={[styles.dot, id ? { backgroundColor: row ? color(row) : p.muted } : { borderWidth: 1, borderColor: p.muted }]} />;
+  };
+  const renderRow = (thread: ThreadView) => <Pressable key={thread.id} testID={`thread-list-row-${thread.id}`} accessibilityRole="button" accessibilityLabel={`Open ${thread.title}`} onPress={() => onSelect(thread.id)} style={[styles.row, { borderBottomColor: p.rowLine }]}>
+    {mark(thread, 'row')}
     <View style={styles.rowText}>
       <Text numberOfLines={1} style={[styles.title, { color: p.text }]}>{thread.title}</Text>
-      {!!thread.preview && <Text numberOfLines={1} style={[styles.preview, { color: p.dim }]}>{thread.preview}</Text>}
-      {recent && <Text numberOfLines={1} style={[styles.preview, { color: p.muted }]}>{thread.lane ?? 'No lane'}</Text>}
-      {!recent && thread.waiting === true && <Text style={[styles.preview, { color: p.amber }]}>Needs you</Text>}
+      {(!!thread.preview || !lane) && <Text numberOfLines={1} style={[styles.preview, { color: p.dim }]}>{thread.preview}</Text>}
     </View>
-    <View style={styles.rowEnd}><Text style={[styles.meta, { color: p.muted }]}>{formatRelativeTime(thread.activity)}</Text>{thread.unread ? <View accessibilityLabel="Unread" style={[styles.dot, { backgroundColor: color(thread) }]} /> : null}</View>
-  </Pressable>;
-  return <View style={[styles.screen, { backgroundColor: p.ink }]}>
-    <View style={styles.listHeader}>
-      <View style={styles.listHeading}>{onBack && back}<Text accessibilityRole="header" style={[styles.heading, { color: p.text }]}>Threads</Text>{newThread ? <NewThreadButton {...newThread} /> : null}</View>
-      <View style={[styles.toggle, { borderColor: p.lineStrong }]}>
-        {(['recent', 'lane'] as const).map(value => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: order === value }} onPress={() => chooseOrder(value)} style={[styles.toggleButton, order === value && { backgroundColor: p.greenWash }]}><Text style={[styles.toggleText, { color: order === value ? p.green : p.muted }]}>{value === 'lane' ? 'Lanes' : 'Recent'}</Text></Pressable>)}
+    <View style={styles.rowEnd}>
+      <View style={styles.rowTime}>
+        {thread.unread ? <View accessibilityLabel="Unread" style={[styles.dot, { backgroundColor: color(thread) }]} /> : null}
+        <Text style={[styles.time, { color: p.muted }]}>{formatRelativeTime(thread.activity)}</Text>
       </View>
+      {!lane && <Text numberOfLines={1} style={[styles.rowLane, { color: p.muted }]}>{thread.lane ?? 'No lane'}</Text>}
     </View>
-    <ScrollView key={order} testID="thread-list-scroll" contentOffset={{ x: 0, y: position.offsets[order] }} onScroll={event => { position.offsets[order] = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16} contentContainerStyle={styles.list}>
-      {order === 'recent' ? <>
-        {needsYou.length > 0 && <><Text accessibilityRole="header" style={[styles.group, { color: p.amber }]}>Needs you · {needsYou.length}</Text>{needsYou.map(thread => renderRow(thread, true))}</>}
-        {attentionUnknown && <Text style={[styles.preview, { color: p.muted }]}>Attention unavailable</Text>}
-        {latest.length > 0 && <><Text accessibilityRole="header" style={[styles.group, { color: p.muted }]}>Latest activity</Text>{latest.map(thread => renderRow(thread, true))}</>}
-      </> : groups.map(group => {
-        const open = expanded.has(group.key);
-        const { waitingCount, unknownAttention } = group;
-        return <View key={group.key}>
-          <Pressable testID={`thread-lane-group-${group.key}`} accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => toggleGroup(group.key)} style={[styles.laneHeader, { borderBottomColor: p.rowLine }]}>
-            <View style={[styles.dot, { backgroundColor: group.key.startsWith('lane:') ? color(group.rows[0]) : p.muted }]} />
-            <View style={styles.rowText}><Text numberOfLines={1} style={[styles.title, { color: p.text }]}>{group.title}</Text><Text style={[styles.preview, { color: p.muted }]}>{group.rows.length} {group.rows.length === 1 ? 'thread' : 'threads'}{unknownAttention ? ' · Attention unavailable' : ''}</Text></View>
-            {waitingCount > 0 && <Text style={[styles.preview, { color: p.amber }]}>Needs you · {waitingCount}</Text>}
-            <Text style={[styles.title, { color: p.muted }]}>{open ? '⌄' : '›'}</Text>
-          </Pressable>
-          {open && group.rows.map(thread => renderRow(thread, false))}
-        </View>;
-      })}
-    </ScrollView>
+  </Pressable>;
+  const choice = (value: ThreadLaneChoice | null, count: number) => {
+    const selected = lane === value || !!lane && !!value && lane.id === value.id;
+    const title = value ? value.title : 'All lanes';
+    return <Pressable key={value ? value.id ?? 'none' : 'all'} testID={`thread-lane-choice-${value ? value.id ?? 'none' : 'all'}`} accessibilityRole="menuitem"
+      accessibilityLabel={`${title}, ${count} ${count === 1 ? 'thread' : 'threads'}`} accessibilityState={{ selected }} onPress={() => show({ lane: value })} style={styles.choice}>
+      {value && laneDot(value.id)}
+      <Text numberOfLines={1} style={[styles.choiceText, { color: selected ? p.green : p.text }]}>{title}</Text>
+      <Text style={[styles.count, { color: p.muted }]}>{count}</Text>
+    </Pressable>;
+  };
+  return <View style={[styles.screen, { backgroundColor: p.ink }]}>
+    <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -headerTop }]}><Starfield /></View>
+    <View style={styles.listHeading}>{back}<Text accessibilityRole="header" style={[styles.heading, { color: p.text }]}>Threads</Text>{newThread ? <NewThreadButton {...newThread} /> : null}</View>
+    <View style={styles.controls}>
+      <Pressable testID="thread-list-lane" accessibilityRole="button" accessibilityLabel={`Lane: ${laneTitle}`} accessibilityState={{ expanded: choosing }}
+        hitSlop={CONTROL_SLOP} onPress={() => setChoosing(value => !value)} style={[styles.control, styles.laneControl]}>
+        {lane?.id ? laneDot(lane.id) : null}
+        <Text numberOfLines={1} style={[styles.controlText, { color: lane ? p.text : p.dim }]}>{laneTitle}</Text>
+        <Icon d="M6 9l6 6 6-6" size={12} color={p.muted} />
+      </Pressable>
+      <Pressable testID="thread-list-order" accessibilityRole="button" accessibilityLabel={`Order: ${order === 'newest' ? 'Newest' : 'Oldest'} first`}
+        hitSlop={CONTROL_SLOP} onPress={() => show({ order: order === 'newest' ? 'oldest' : 'newest' })} style={styles.control}>
+        <Text style={[styles.controlText, { color: p.dim }]}>{order === 'newest' ? 'Newest' : 'Oldest'}</Text>
+        <Icon d={order === 'newest' ? 'M12 5v14M6 13l6 6 6-6' : 'M12 19V5M6 11l6-6 6 6'} size={13} color={p.muted} />
+      </Pressable>
+    </View>
+    <View style={styles.screen}>
+      <ScrollView key={`${order}:${lane ? lane.id : 'all'}`} testID="thread-list-scroll" contentOffset={{ x: 0, y: position.offset }} onScroll={event => { position.offset = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16} contentContainerStyle={styles.list}>
+        {needsYou.length > 0 && <>
+          <Text accessibilityRole="header" style={[styles.group, { color: p.amber }]}>Needs you · {needsYou.length}</Text>
+          {needsYou.map(renderRow)}
+          <View style={styles.groupGap} />
+        </>}
+        {rest.map(renderRow)}
+      </ScrollView>
+      {choosing && <View style={StyleSheet.absoluteFill} accessibilityViewIsModal onAccessibilityEscape={() => setChoosing(false)}>
+        <Pressable testID="thread-lane-menu-dismiss" accessibilityRole="button" accessibilityLabel="Close lanes" onPress={() => setChoosing(false)} style={StyleSheet.absoluteFill} />
+        <ScrollView testID="thread-lane-menu" accessibilityRole="menu" style={[styles.menu, { backgroundColor: p.panel, borderColor: p.lineStrong }]} contentContainerStyle={styles.menuContent}>
+          {choice(null, threads.length)}
+          {lanes.map(item => choice({ id: item.id, title: item.title }, item.rows.length))}
+          {choice({ id: null, title: 'No lane' }, threads.filter(thread => thread.laneId === null).length)}
+        </ScrollView>
+      </View>}
+    </View>
   </View>;
+}
+
+function Icon({ d, size, color, width = 2 }: { d: string; size: number; color: string; width?: number }) {
+  return <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" accessible={false}>
+    <Path d={d} stroke={color} strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" />
+  </Svg>;
 }
 
 function StatusChip({ status, attention, open, toggle }: {
@@ -194,8 +233,24 @@ function StatusChip({ status, attention, open, toggle }: {
   </Pressable>;
 }
 
+// The filter line is 30 points high; its two buttons still take a full touch.
+const CONTROL_SLOP = { top: 7, bottom: 7, left: 8, right: 8 };
+
 const styles = StyleSheet.create({
-  screen: { flex: 1 }, header: { minHeight: 64, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: StyleSheet.hairlineWidth }, heading: { fontFamily: Fonts.rajdhani.bold, fontSize: 21, flex: 1 }, headerTitle: { flex: 1 }, title: { fontFamily: Fonts.rajdhani.bold, fontSize: 17 }, meta: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 9, letterSpacing: 0.3 }, toggle: { flexDirection: 'row', borderWidth: 1, borderRadius: 3 }, toggleButton: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 10 }, toggleText: { fontFamily: Fonts.rajdhani.bold, fontSize: 17 }, list: { paddingHorizontal: 14, paddingBottom: 24 }, group: { fontFamily: Fonts.rajdhani.bold, fontSize: 17, marginTop: 18, marginBottom: 4 }, row: { flexDirection: 'row', alignItems: 'center', minHeight: 68, gap: 11, borderBottomWidth: StyleSheet.hairlineWidth }, mark: { width: 36, height: 36, justifyContent: 'center', alignItems: 'center', borderTopLeftRadius: 6, borderBottomRightRadius: 6 }, rowText: { flex: 1, minWidth: 0, gap: 2 }, listHeader: { paddingHorizontal: 14, gap: 12, paddingBottom: 8 }, listHeading: { minHeight: 48, flexDirection: 'row', alignItems: 'center' }, laneHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 60, borderBottomWidth: StyleSheet.hairlineWidth }, preview: { fontFamily: Fonts.rajdhani.medium, fontSize: 14, lineHeight: 17 }, rowEnd: { alignSelf: 'stretch', alignItems: 'flex-end', justifyContent: 'center', gap: 9 }, dot: { width: 7, height: 7, borderRadius: 4 }, back: { width: 40, height: 40, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' }, backText: { fontSize: 28, lineHeight: 30 },
+  screen: { flex: 1 }, header: { minHeight: 64, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: StyleSheet.hairlineWidth }, headerTitle: { flex: 1 }, title: { fontFamily: Fonts.rajdhani.bold, fontSize: 17, lineHeight: 20 }, meta: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 9, letterSpacing: 0.3 }, mark: { width: 36, height: 36, justifyContent: 'center', alignItems: 'center', borderTopLeftRadius: 6, borderBottomRightRadius: 6 }, back: { width: 40, height: 40, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' }, backText: { fontSize: 28, lineHeight: 30 },
+  listHeading: { minHeight: 44, paddingLeft: 14, paddingRight: 4, flexDirection: 'row', alignItems: 'center', gap: 10 }, heading: { flex: 1, fontFamily: Fonts.rajdhani.bold, fontSize: 21 },
+  controls: { minHeight: 30, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 14 },
+  control: { minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 6 }, laneControl: { flexShrink: 1 },
+  controlText: { flexShrink: 1, fontFamily: Fonts.rajdhani.semiBold, fontSize: 14 },
+  menu: { position: 'absolute', top: 0, left: 10, width: 214, maxHeight: '90%', flexGrow: 0, borderWidth: 1, borderRadius: 4 }, menuContent: { paddingVertical: 4 },
+  choice: { minHeight: 36, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 9 }, choiceText: { flex: 1, fontFamily: Fonts.rajdhani.semiBold, fontSize: 15 },
+  count: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 10 },
+  list: { paddingHorizontal: 14, paddingBottom: 16 }, group: { marginTop: 8, fontFamily: Fonts.rajdhani.bold, fontSize: 13, lineHeight: 18 }, groupGap: { height: 10 },
+  row: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 11, borderBottomWidth: 1 }, rowMark: { width: 30, height: 30 },
+  rowText: { flex: 1, minWidth: 0 }, preview: { minHeight: 17, fontFamily: Fonts.rajdhani.medium, fontSize: 14, lineHeight: 17 },
+  rowEnd: { maxWidth: 76, alignItems: 'flex-end', gap: 3 }, rowTime: { minHeight: 17, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  time: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 9.5, letterSpacing: 0.3 }, rowLane: { fontFamily: Fonts.rajdhani.medium, fontSize: 13, lineHeight: 17 },
+  dot: { width: 7, height: 7, borderRadius: 4 },
   chipTarget: { minHeight: 44, justifyContent: 'center' },
   chip: { minHeight: 36, borderWidth: 1, flexDirection: 'row', gap: 7, paddingHorizontal: 10, alignItems: 'center' },
   chipText: { fontFamily: Fonts.rajdhani.bold, fontSize: 15 },
