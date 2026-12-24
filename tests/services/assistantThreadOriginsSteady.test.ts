@@ -516,6 +516,32 @@ test.each([true, false])('an empty limited page (field %s) is a pause: it is sen
   expect(await eighth).toHaveLength(100);
 });
 
+// Finding 3: the evidence is taken when the read is sent. A limited answer that arrives after the count has eased
+// is still a pause, not the beginning of history.
+test('an empty unflagged page sent at the limit and answered after the count eased is a pause', async () => {
+  admitted = []; served.clear();
+  await fetchPage([user(5000)]);
+  async function page() {
+    const work = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+    const top = latest().before_daemon_seq;
+    serviceReply(latest(), Array.from({length:100}, (_, i) => user(top - 100 + i)));
+    expect(await work).toHaveLength(100);
+  }
+  await page(); await page();
+  await wait(55);
+  for (let n = 0; n < 4; n++) await page();
+  socket.message({type:'pong'});
+  await jest.advanceTimersByTimeAsync(3000);
+  const seventh = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  const request = latest();
+  // The service limited it when it came (six admitted in its minute); the answer reaches the phone nine seconds later.
+  expect(admitted.filter(t => t > Date.now() - 60_000)).toHaveLength(6);
+  await wait(10);
+  reply(request, []);
+  expect(await seventh).toEqual([]);
+  expect(older()).toBe(true);
+});
+
 test('seven quick pages against a service without a limit all arrive without a wait', async () => {
   await fetchPage([user(5000)]);
   for (let n = 0; n < 7; n++) {

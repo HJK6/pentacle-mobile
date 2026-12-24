@@ -845,6 +845,8 @@ type PendingRequest = {
   retryTelemetry?: RetryTelemetryContext;
   streamEvents?: PentacleEvent[];
   assistantOrigins?: OriginRead;
+  // The phone's own count of older reads was at the service's limit when this one was sent.
+  olderReadAtLimit?: boolean;
   awaitingAssistantInventory?: boolean;
   streamEventsStreamId?: string;
   streamEventsPurpose?: StreamEventsRequestPurpose;
@@ -5321,7 +5323,7 @@ function handleMessageInner(raw: string) {
           (message.type === 'request_stream_events.ok' && message.complete === false) ||
           (pending.streamEvents?.length ?? 0) + events.length > ORIGIN_PAGE_LIMIT ||
           events.some(e => e.stream_id !== message.stream_id || !(e.daemon_seq < pending.streamEventsBefore!))) {
-        const limited = message.type === 'request_stream_events.ok' && olderAnswerLimited(message.stream_id as string, message,
+        const limited = message.type === 'request_stream_events.ok' && olderAnswerLimited(message,
           (pending.streamEvents?.length ?? 0) + events.length, true);
         settlePendingRequest(message.request_id)?.reject(new Error(limited ? ORIGIN_LIMITED : 'Thread origins unavailable'));
         if (message.type === 'request_stream_events.error') invalidateAssistantThreadOrigins();
@@ -5422,7 +5424,7 @@ function handleMessageInner(raw: string) {
     let cursorChanged = false;
     if (result.cursorEvidence) {
       const limited = typeof pending.streamEventsBefore === 'number'
-        && olderAnswerLimited(token.streamId, message, acceptedEvents.length, false);
+        && olderAnswerLimited(message, acceptedEvents.length, false, pending.olderReadAtLimit);
       cursorChanged = result.authoritativeAccepted
         ? noteCompletedStreamEventsRequest(token.streamId, acceptedEvents, pending, false, limited)
         : updateStreamEventsResumeCursor(token.streamId, acceptedEvents, false);
@@ -6112,7 +6114,7 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
     pendingRequests.set(request_id, pending);
     armPendingRequestTimeout(request_id, pending);
     options.onDispatched?.(request_id, myGen);
-    noteOlderRead(payload, requestPrefix);
+    pending.olderReadAtLimit = noteOlderRead(payload, requestPrefix);
     socket.send(JSON.stringify({ ...payload, request_id }));
     if (
       requestPrefix === 'spawn.v2' &&
@@ -6387,16 +6389,20 @@ function recentOlderReads(streamId: string) {
   olderReads.byStream.set(streamId, recent);
   return recent;
 }
+// Counts an older read as it is sent, and says whether the count, this read included, is then at the limit.
 function noteOlderRead(payload: Record<string, unknown>, requestPrefix: string) {
-  if (payload.type !== 'request_stream_events' || typeof payload.before_daemon_seq !== 'number') return;
-  recentOlderReads(String(payload.stream_id)).push({ at: Date.now(), origin: requestPrefix === ORIGIN_REFRESH });
+  if (payload.type !== 'request_stream_events' || typeof payload.before_daemon_seq !== 'number') return undefined;
+  const recent = recentOlderReads(String(payload.stream_id));
+  recent.push({ at: Date.now(), origin: requestPrefix === ORIGIN_REFRESH });
+  return recent.length >= OLDER_READS_PER_MINUTE;
 }
 // The one test for an answer the limit emptied: the service's own field first, and for a service without it,
-// no rows while the phone's count is at the limit (an origin read: no rows and incomplete for a window that holds rows).
-function olderAnswerLimited(streamId: string, message: Record<string, unknown>, rows: number, origin: boolean) {
+// no rows from a read sent while the phone's count was at the limit, however late it answers (an origin read: no
+// rows and incomplete for a window that holds rows).
+function olderAnswerLimited(message: Record<string, unknown>, rows: number, origin: boolean, atLimit = false) {
   if (message.history_limited === true) return true;
   if (rows > 0) return false;
-  return origin ? message.complete === false : recentOlderReads(streamId).length >= OLDER_READS_PER_MINUTE;
+  return origin ? message.complete === false : atLimit;
 }
 let assistantInventory: PentacleSessionSummary | undefined;
 // After a plain socket close the accepted colours stay on screen for the
