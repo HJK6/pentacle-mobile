@@ -20,6 +20,8 @@ export type ThreadSourceNavigation = {
   records: readonly StatusEvent[];
   /** The current status checks: the only ones Chat draws. */
   checks?: readonly StatusEvent[];
+  /** The held facts outlived a failed status read. */
+  stale?: boolean;
   /** The thread's lane colour. */
   color?: string;
   filings?: readonly ThreadFilingCard[];
@@ -232,6 +234,7 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
       return true;
     },
     markers: markerRows,
+    stale: navigation?.stale,
     color: navigation?.color,
     highlighted: highlight && highlight.scope === scope && identitiesHasRow(identities, highlight.id) ? highlight.id : undefined,
   };

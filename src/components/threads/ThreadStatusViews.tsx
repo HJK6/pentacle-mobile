@@ -81,15 +81,16 @@ function EventCopy({ label, aside, title, strong, struck }: { label: string; asi
 
 /** One saved fact, in the Event log and, with `line`, as a line in the chat. */
 export function RecordRow({ entry, color, onSource, line }: { entry: StatusEvent; color: string; onSource?: (source: StatusSource) => void;
-  line?: { words: string; hold: (change: () => void) => void } }) {
+  line?: { words: string; hold: (change: () => void) => void; stale?: boolean } }) {
   const { palette: p } = useActiveTheme();
   const [expanded, setExpanded] = useState(false);
   const decision = entry.kind === 'decision';
   const inactive = decision && !entry.active;
   const title = decision ? entry.choice : entry.kind === 'progress' ? entry.outcome ?? entry.result : entry.text;
   // A check names its state alone beside its message, where the message already says what it is about.
-  const label = threadFactLabel(entry) ?? (entry.kind !== 'check' ? 'Status updated'
+  const name = threadFactLabel(entry) ?? (entry.kind !== 'check' ? 'Status updated'
     : line ? (entry.state === 'met' ? 'Met' : 'Open') : entry.state === 'met' ? 'Criterion met' : 'Criterion open');
+  const label = line?.stale ? `${name} · not current` : name;
   // In the chat every kind has one form; in the log only an active decision stands out.
   const strong = !inactive && (decision || !!line);
   // A chat line shows the point number where the log row has the clock time.

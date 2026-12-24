@@ -870,3 +870,19 @@ test('a read-only chat words a rename the same way', async () => {
   expect(screen.getByText('Renamed to Threads design')).toBeTruthy();
   expect(screen.queryByText('Threads design')).toBeNull();
 });
+
+test('after a failed status read the Chat lines stay, marked not current, and the chip claims no progress', async () => {
+  await openStatus(onScreenFacts());
+  await waitFor(() => expect(lineNumbers()).toContain(29));
+  fireEvent.press(statusChip(false));
+  await screen.findByTestId('thread-status-scroll');
+  const answers = mockRead.getMockImplementation()!;
+  mockRead.mockImplementation((request: any, requestId: string) => request.type === statusType
+    ? Promise.reject(new Error('timeout')) : answers(request, requestId));
+  await act(async () => { fireEvent.press(screen.getByLabelText('Decisions')); await Promise.resolve(); });
+  expect(screen.getByText('Status unavailable')).toBeTruthy();
+  fireEvent.press(statusChip(true));
+  expect(lineNumbers()).toContain(29);
+  expect(within(screen.getByTestId('thread-event-line-29')).getByText('Met · not current')).toBeTruthy();
+  expect(statusChip(false).props.accessibilityValue.text).toBe('Progress unknown');
+});

@@ -151,7 +151,7 @@ function StatusChip({ status, attention, open, toggle }: {
   const { palette: p, name } = useActiveTheme();
   const checks = status.current?.current.checks ?? [];
   const met = checks.filter(item => item.state === 'met').length;
-  const value = checks.length ? met + ' of ' + checks.length + ' criteria met' : 'Progress unknown';
+  const value = checks.length && !status.unavailable ? met + ' of ' + checks.length + ' criteria met' : 'Progress unknown';
   const accent = open ? p.green : p.dim;
   return <Pressable accessibilityRole="button" accessibilityLabel="Status" testID="thread-status-chip"
     accessibilityState={{ expanded: open }} accessibilityValue={{ text: value + (attention ? ', needs you' : '') }}
