@@ -1001,6 +1001,8 @@ const queuedOptimisticDispatchRequests = new Set<string>();
 // Failures the phone decides by itself. The service has refused nothing.
 const DELIVERY_UNCONFIRMED = 'Delivery unconfirmed. Try again.';
 const NOT_CONNECTED = 'Pentacle stream is not connected';
+// Request IDs the service refused. Only these need a new one for the next Retry.
+const refusedSendRequests = new Set<string>();
 // notification_answer_replay_asymmetry §A — pending notification-answer resolves,
 // keyed by notification_id, that must survive a transport cut and auto-replay once
 // per reconnect generation exactly like a message send. The reducer's optimisticSends
@@ -4319,6 +4321,7 @@ function handleExplicitSendRejection(
     }
   }
 
+  refusedSendRequests.add(requestIdValue);
   setState(markOptimisticFailedByRequestId(state, requestIdValue, errorCode));
   const settled = settlePendingRequest(requestIdValue);
   if (pending.retryTelemetry) {
@@ -7072,6 +7075,7 @@ function applyDurableSendReceipt(
   }
   if (receiptState === 'not_landed') {
     const acceptedState = recordOptimisticSendAcceptanceByRequestId(state, requestId, acceptance);
+    refusedSendRequests.add(requestId);
     setState(markOptimisticFailedByRequestId(
       acceptedState,
       requestId,
@@ -7995,12 +7999,11 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
   }
   const session = state.sessions.find((item) => item.stream_id === optimistic.stream_id);
   if (!session) return false;
-  // The service knows a message by its request_id for good, by its optimistic_id only briefly. A text
-  // keeps the request_id unless the service refused it, so one the service already has is not sent twice.
-  // Otherwise rotate it; dispatchHeldSend re-reads it from state.
+  // The service knows a message by its request_id for good, by its optimistic_id only briefly. A send
+  // keeps the request_id unless the service refused it, so one the service already has is not sent twice:
+  // a failure found by the phone says nothing about an earlier attempt. dispatchHeldSend re-reads it from state.
   const priorRequestId = optimistic.request_id;
-  const newRequestId = !optimistic.attachments?.length && [DELIVERY_UNCONFIRMED, NOT_CONNECTED].includes(optimistic.failure_reason!)
-    ? priorRequestId : requestId('send');
+  const newRequestId = refusedSendRequests.has(priorRequestId) ? requestId('send') : priorRequestId;
   const retryTelemetry: RetryTelemetryContext = {
     streamId: optimistic.stream_id,
     priorOptimisticId: optimisticId,

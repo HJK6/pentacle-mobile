@@ -3387,7 +3387,7 @@ test('retry rekeys an optimistic identity conflict once and preserves one visibl
     optimistic_id: optimisticId,
     text: 'retry with attachment',
   });
-  expect(first?.request_id).not.toBe(prior?.request_id);
+  expect(first?.request_id).toBe(prior?.request_id);
 
   socket.message({
     type: 'send.result',
@@ -5883,7 +5883,7 @@ test('retryOptimisticSend re-uploads a retained staged asset before re-sending',
     text: 'photo after a drop',
     attachments: [expect.objectContaining({ key: blobSha })],
   });
-  expect(send?.request_id).not.toBe(prior?.request_id);
+  expect(send?.request_id).toBe(prior?.request_id);
   expect(stream.getPentacleStreamState().optimisticSends?.[optimisticId]?.attachments).toEqual([
     expect.objectContaining({ key: blobSha }),
   ]);

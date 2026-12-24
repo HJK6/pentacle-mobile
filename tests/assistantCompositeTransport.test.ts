@@ -138,7 +138,7 @@ test.each([false, true])('composite send keeps identity and reply metadata throu
   expect(retryPayload.thread_home_v2).toBe(home || undefined);
   expect(retryPayload.protected_home_v1).toBe(home || undefined);
   expect(retryPayload.msg_id).toBe(optimisticId);
-  expect(retryPayload.request_id).not.toBe(firstPayload.request_id);
+  expect(retryPayload.request_id).toBe(firstPayload.request_id);
   expect(retryPayload.reply_to_message_id).toBe('message-1');
   expect(retryPayload.reply_to_question_id).toBe('question-1');
   socket.message({ type: 'send.ok', request_id: retryPayload.request_id });

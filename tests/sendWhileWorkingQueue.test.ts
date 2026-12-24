@@ -771,7 +771,7 @@ test('explicit retry retains logical identity and can acquire fresh queue proof 
   env.stream.markOptimisticFailed(row.id, 'terminal');
   const retry = env.stream.retryOptimisticSend(row.id);
   const next = sentFrames(env.socket, 'send').at(-1)!;
-  expect(next.optimistic_id).toBe(row.id); expect(next.request_id).not.toBe(row.frame.request_id);
+  expect(next.optimistic_id).toBe(row.id); expect(next.request_id).toBe(row.frame.request_id);
   env.socket.message({ type: 'send.result', request_id: next.request_id, delivery: 'landed', provider_queued: true });
   await retry;
   expect(caption(env, row.id)).toBe('queued'); expect(env.stream.canSendQueuedNow(STREAM_ID, row.id)).toBe(true); env.unsubscribe();

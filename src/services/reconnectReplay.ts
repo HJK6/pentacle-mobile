@@ -105,13 +105,14 @@ export function markDaemonRestartSurvivorsIndeterminate(
   return changed ? { ...state, optimisticSends } : state;
 }
 
-// §A: an explicit user retry is a NEW logical send, so it mints a fresh
-// request_id (retaining optimistic_id). The server's durable send_idempotency
-// guard must therefore NOT collapse it onto the prior send's terminal (failed /
-// owner-lost) frame. Applied on top of the reducer's re-arm, this rotates the
-// row's request_id and re-points the optimisticByRequestId index, dropping the
-// abandoned key so a late frame for the retired request_id no longer resolves
-// here. No-op when the row is absent or the id is unchanged.
+// §A: an explicit user retry of a send the service REFUSED is a NEW logical
+// send, so it mints a fresh request_id (retaining optimistic_id). The server's
+// durable send_idempotency guard must therefore NOT collapse it onto the prior
+// send's terminal (failed / owner-lost) frame. Any other retry keeps its id.
+// Applied on top of the reducer's re-arm, this rotates the row's request_id and
+// re-points the optimisticByRequestId index, dropping the abandoned key so a
+// late frame for the retired request_id no longer resolves here. No-op when the
+// row is absent or the id is unchanged.
 export function rotateOptimisticSendRequestId(
   state: PentacleStreamState,
   optimisticId: string,
