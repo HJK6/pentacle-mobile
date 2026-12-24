@@ -1014,6 +1014,7 @@ const pendingRequests = new Map<string, PendingRequest>();
 const queuedOptimisticDispatchRequests = new Set<string>();
 // A failure the phone decides by itself, like the two of the send row. The service has refused nothing.
 const NOT_CONNECTED = 'Pentacle stream is not connected';
+const CHAT_REPLACED = 'Originating chat is unavailable or has been replaced.';
 // Request IDs the service refused. Only these need a new one for the next Retry.
 const refusedSendRequests = new Set<string>();
 // notification_answer_replay_asymmetry §A — pending notification-answer resolves,
@@ -2085,7 +2086,7 @@ function setState(next: PentacleStreamState, notify = true) {
         // Without its chat, unsaved words go back into the draft, unless their save still runs.
         const submitted = registeredSends.get(row.optimistic_id)?.draftRevision ?? textSubmissions.get(row.optimistic_id);
         if (submitted && !chatGone) outboxStore.discardSubmitted(submitted);
-        else if (submitted && !outboxTextWork.has(`${voiceScopeGeneration}:${row.request_id}`))
+        else if (submitted && !outboxPhotoSaves.has(row.optimistic_id) && !outboxTextWork.has(`${voiceScopeGeneration}:${row.request_id}`))
           void Promise.resolve().then(() => outboxStore.settleSubmitted(submitted));
         registeredSends.delete(row.optimistic_id);
         textSubmissions.delete(row.optimistic_id);
@@ -2096,7 +2097,8 @@ function setState(next: PentacleStreamState, notify = true) {
       if ((!current || current.status === 'acked' || current.status === 'echoed') && row.status !== 'returned_to_prompt') {
         const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || e.kind === 'photo') && e.frame.request_id === row.request_id);
         if (saved?.kind === 'text' && chatGone) keepText(saved.id);
-        else if (saved && (saved.kind === 'text' || saved.kind === 'photo')) void outboxStore.remove(saved.id).catch(() => undefined);
+        // A photo or file stays saved as it is and goes out by itself when its chat is back.
+        else if (saved && (saved.kind === 'text' || saved.kind === 'photo' && !chatGone)) void outboxStore.remove(saved.id).catch(() => undefined);
         const answer = savedAnswerOf(row);
         if (answer) void (chatGone ? giveUpSavedAnswer(answer) : outboxStore.remove(answer.id)).catch(() => undefined);
       }
@@ -5256,6 +5258,7 @@ function handleMessageInner(raw: string) {
     const receiptState = String(message.state || '');
     const acceptance = sendAcceptanceFromFrame(message);
     if (message.delivery === 'landed' || receiptState === 'landed') {
+      retireLandedPhoto(message.request_id);
       const queueAcceptance = providerQueueAcceptance(message);
       setState(recordOptimisticSendAcceptanceByRequestId(state, message.request_id, queueAcceptance));
       // Receipts remain useful after a timeout/accepted response settled the RPC.
@@ -6463,7 +6466,7 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
     const origin = state.sessions.find(session => session.stream_id === boundSend.stream_id);
     if (sendInventoryGeneration !== currentSocketGeneration || !origin || (origin.session_generation ?? null) !== boundSend.origin_generation) {
       queuedOptimisticDispatchRequests.delete(boundSend.optimistic_id);
-      markOptimisticFailed(boundSend.optimistic_id, 'Originating chat is unavailable or has been replaced.');
+      markOptimisticFailed(boundSend.optimistic_id, CHAT_REPLACED);
       return Promise.resolve(false as T);
     }
   }
@@ -7207,6 +7210,12 @@ function failUnknownTexts(evidence: Set<string>, id: string) {
   }
 }
 
+/** Delivered while its chat was missing from the list: no row is there to take the saved entry with it. */
+function retireLandedPhoto(requestId: string) {
+  if (!requestId.startsWith('photo-') || state.optimisticByRequestId?.[requestId]) return;
+  const saved = outboxStore.snapshot().entries.find(e => e.kind === 'photo' && e.frame.request_id === requestId);
+  if (saved) void outboxStore.remove(saved.id).catch(() => undefined);
+}
 function applyDurableSendReceipt(
   receipt: Record<string, unknown>,
   lookup: { toStreamId: string; requestId: string },
@@ -7219,6 +7228,7 @@ function applyDurableSendReceipt(
   const requestId = String(receipt.request_id || '').trim();
   const toStreamId = String(receipt.to_stream_id || '').trim();
   if (requestId !== lookup.requestId || toStreamId !== lookup.toStreamId) return false;
+  if (String(receipt.state || receipt.receipt_state || '') === 'landed') retireLandedPhoto(requestId);
   const optimisticId = state.optimisticByRequestId?.[requestId];
   const send = optimisticId ? state.optimisticSends?.[optimisticId] : undefined;
   if (!optimisticId || !send || send.stream_id !== toStreamId) return false;
@@ -8280,6 +8290,8 @@ export async function synchronizeOutbox() {
   await outboxStore.setScope(currentOutboxScope());
 }
 const outboxTextWork = new Map<string, Promise<unknown>>();
+/** Rows whose photos or files are being saved for the first time. */
+const outboxPhotoSaves = new Set<string>();
 let outboxRestore: Promise<void> | null = null;
 let outboxRestoreKey = '';
 const outboxPhotoWork = new Map<string, Promise<ChatAttachment[]>>();
@@ -8452,12 +8464,15 @@ function daemonHoldsDocumentMessage(e: OutboxPhoto, claimed: Set<number>): boole
   return Boolean(copy);
 }
 
+function chatMissing(streamId: string): boolean {
+  return !!state.hasHydrated && !state.sessions.some(session => session.stream_id === streamId);
+}
 function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): boolean {
   const id = String(e.frame.optimistic_id ?? e.frame.msg_id ?? '');
   if (!id || state.optimisticSends?.[id]) return false;
   const kept = e.kind === 'text' && (keptTexts.has(e.id) || Boolean(e.error));
   // A list without its chat would only drop the row again.
-  if (kept && state.hasHydrated && !state.sessions.some(session => session.stream_id === e.streamId)) return false;
+  if ((kept || e.kind === 'photo') && chatMissing(e.streamId)) return false;
   const now = Date.now();
   const hasDocument = e.kind === 'photo' && isDocumentEntry(e);
   const restoresFailed = Boolean((e.registration || isHomeReply(e.frame)) && e.error) || (hasDocument && Boolean(e.error)) || e.kind === 'text' && (kept || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
@@ -8569,8 +8584,11 @@ async function restoreOutboxOnConnection() {
       if (!voiceTransportSnapshot().ready) continue;
       if (e.kind === 'prompt_answer' || e.kind === 'thread_prompt_answer' || e.kind === 'prompt_snooze' || e.kind === 'legacy_answer')
         void dispatchOutboxAnswer(e.id).catch(() => undefined);
-      if (e.kind === 'photo' && voiceTransportSnapshot().ready)
-        void drivePhotoEntry(e.id).catch(() => undefined);
+      if (e.kind === 'photo' && !chatMissing(e.streamId)) {
+        // A worker of the last connection can still be ending. When it gives up, this connection goes on.
+        const running = outboxPhotoWork.get(e.id);
+        void (running ? running.then(() => undefined, () => drivePhotoEntry(e.id)) : drivePhotoEntry(e.id)).catch(() => undefined);
+      }
     }
     if (folded) {
       logTelemetry(MOBILE_TELEMETRY_EVENTS.OUTBOX_EARLIER_LOCAL_MESSAGES as Parameters<typeof logTelemetry>[0], {
@@ -8610,12 +8628,18 @@ export async function sendPhotoOutbox(
     return (
       require('./attachmentUpload') as typeof import('./attachmentUpload')
     ).uploadStagedAttachments(assets);
+  const scopeGeneration = voiceScopeGeneration;
+  // The words of a reply or of a message with a document stay beside the draft until this entry is durable.
+  const draftRevision = bound ? bound.draftRevision : textSubmissions.get(optimisticId);
   let entry: OutboxPhoto;
+  outboxPhotoSaves.add(optimisticId);
   try {
     const session = state.sessions.find((s) => s.stream_id === row.stream_id);
     if (!session) throw voiceError('origin_unavailable');
     await outboxStore.setScope(scope);
     if (bound && bound.scope !== voiceScopeGeneration) throw registrationFailure();
+    // The account can change while the scope loads. Never store this message under another one.
+    if (scopeGeneration !== voiceScopeGeneration || outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope)) throw voiceError('auth_needed');
     const id = row.request_id.startsWith('photo-') ? row.request_id : requestId('photo');
     const frame = {
       ...sendPayloadForSession(session, {
@@ -8626,8 +8650,6 @@ export async function sendPhotoOutbox(
       }),
       request_id: id,
     };
-    // The words of a reply or of a message with a document stay beside the draft until this entry is durable.
-    const draftRevision = bound ? bound.draftRevision : textSubmissions.get(optimisticId);
     entry = await outboxStore.putPhoto(
       {
         kind: 'photo',
@@ -8647,11 +8669,23 @@ export async function sendPhotoOutbox(
   } catch (error) {
     // Not admitted: the row keeps a message with a document's files for Retry.
     if (documents && state.optimisticSends?.[optimisticId]) documentAdmissions.set(optimisticId, assets);
+    if (draftRevision && !state.optimisticSends?.[optimisticId]) outboxStore.settleSubmitted(draftRevision);
     throw error;
+  } finally {
+    outboxPhotoSaves.delete(optimisticId);
   }
   documentAdmissions.delete(optimisticId);
   const id = entry.id;
-  if (bound && (bound.scope !== voiceScopeGeneration || !state.optimisticSends?.[optimisticId])) throw registrationFailure();
+  if (bound && bound.scope !== voiceScopeGeneration) throw registrationFailure();
+  if (!state.optimisticSends?.[optimisticId]) {
+    // A list without its chat came during the save. The entry waits for the chat, which can be back already.
+    // It is saved, so the composer lets go of it. Kept there too, it could go out twice.
+    bound?.stored?.();
+    replySaved(optimisticId);
+    for (const asset of assets) void releaseStagedDocument(asset);
+    void restoreOutboxOnConnection().catch(() => undefined);
+    throw voiceError('origin_unavailable');
+  }
   const byRequest = { ...state.optimisticByRequestId };
   delete byRequest[row.request_id];
   byRequest[id] = optimisticId;
@@ -8717,11 +8751,12 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
     const access = initialAccess ?? (e.registration && threadAccess(e.registration.threadId));
     if (e.error) throw voiceError(e.error);
     const scope = outboxStore.scopeHash(),
-      generation = voiceScopeGeneration;
+      generation = voiceScopeGeneration, { streamId } = e;
     const guard = () => {
       if (scope !== outboxStore.scopeHash() || generation !== voiceScopeGeneration)
         throw voiceError('auth_needed');
-      if (!ws || ws.readyState !== WebSocket.OPEN) throw voiceError('disconnected');
+      // While its chat is missing the entry waits, as it does without a connection.
+      if (!ws || ws.readyState !== WebSocket.OPEN || chatMissing(streamId)) throw voiceError('disconnected');
     };
     // A landed or discarded photo retires its entry while this worker is still running.
     const save = async (change: (entry: OutboxPhoto) => OutboxPhoto) => {
@@ -8736,11 +8771,14 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
     const retired = async () => {
       const entry = await outboxStore.settled(id);
       guard();
+      // Without a row its chat was away and can be back with another agent. The restore checks that and goes on.
+      if (entry && !state.optimisticSends?.[optimisticId]) throw voiceError('disconnected');
       return !entry;
     };
     const optimisticId = String(e.frame.optimistic_id ?? e.frame.msg_id);
     const row = state.optimisticSends?.[optimisticId];
-    if (row?.status === 'failed' && !e.error)
+    const origin = e.originGeneration && voiceOriginStatus(e.streamId, e.originGeneration);
+    if (row?.status === 'failed' && !e.error && origin !== 'unavailable')
       setState({
         ...state,
         optimisticSends: {
@@ -8756,9 +8794,11 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
       height,
     }));
     guard();
-    const origin = e.originGeneration && voiceOriginStatus(e.streamId, e.originGeneration);
     if (origin && origin !== 'available') {
-      if (!e.registration) throw voiceError('origin_unavailable');
+      if (!e.registration) {
+        if (origin === 'unavailable') markOptimisticFailed(optimisticId, CHAT_REPLACED);
+        throw voiceError('origin_unavailable');
+      }
       const error = registrationFailure(origin === 'unavailable' ? 'chat_agent_changed' : 'chat_agent_unknown');
       markOptimisticFailed(optimisticId, error.message);
       throw error;
@@ -8930,7 +8970,7 @@ export async function sendPentacleMessage(args: {
   if (args.streamId !== undefined && (!session || !session.stream_id || (
     !isPentacleAssistantCompositeSession(session) && (!session.host || !session.session_name)
   ))) {
-    throw new Error('Originating chat is unavailable or has been replaced.');
+    throw new Error(CHAT_REPLACED);
   }
   const streamId = session?.stream_id;
   const trimmed = String(args.text || '').trim();
