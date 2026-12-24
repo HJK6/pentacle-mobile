@@ -75,6 +75,7 @@ export function createThreadListCache(transport: Transport = { subscribe: subscr
   // The list itself is moving the filing evidence and settles its rows when it is done.
   let accepting = false;
   const listeners = new Set<() => void>();
+  const refusals = new Set<() => void>();
   const account = (of: Pick<ReturnType<Transport['snapshot']>, 'serverIdentity' | 'credentialId' | 'scopeGeneration'> = transport.snapshot()) =>
     `${of.serverIdentity}|${of.credentialId}|${of.scopeGeneration}`;
   let seen: string | undefined;
@@ -170,6 +171,8 @@ export function createThreadListCache(transport: Transport = { subscribe: subscr
   const liveOn = (on: ThreadConnection) => inFront(on, list.live?.connection === on ? list.live.ticket : undefined);
   /** The one place where the service refuses the whole list, for every surface and whichever of them asked. */
   function refuseList() {
+    // Told first, so what they keep is gone before any surface draws again. One that fails stops nothing.
+    for (const refused of refusals) try { refused(); } catch (error) { console.warn('A listener to the refused thread list failed', error); }
     const filings = connection?.filings;
     if (filings) evidence(() => filings.failList(filings.beginList()));
     clear();
@@ -207,6 +210,8 @@ export function createThreadListCache(transport: Transport = { subscribe: subscr
   }
   return {
     subscribe(listener: () => void) { watch(); listeners.add(listener); return () => { listeners.delete(listener); }; },
+    /** The whole list was refused or could not be read. For whatever else was kept under the same permission. */
+    subscribeRefusal(listener: () => void) { watch(); refusals.add(listener); return () => { refusals.delete(listener); }; },
     snapshot: () => list,
     peek: (scope: string | undefined) => (scope && list.saved?.scope === scope ? list.saved : null),
     /** The connection in use. Its evidence and its live answer last while a surface is mounted on it. */

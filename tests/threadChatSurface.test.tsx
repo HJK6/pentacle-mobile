@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import { FlatList, Keyboard, Platform, StyleSheet } from 'react-native';
 import ThreadsScreen from '../app/(tabs)/threads';
 
@@ -380,7 +380,7 @@ const sourceOf = (entry: any) => ({ happened_at: entry.happened_at, subject_id: 
 
 afterEach(() => { jest.useRealTimers(); });
 
-async function openStatus(initial = statusWire, anchor?: (request: any, requestId: string) => unknown) {
+async function openStatus(initial = statusWire, anchor?: (request: any, requestId: string) => unknown, older: any = olderStatusWire) {
   // Advance list layout and the exact-source positioning deadline inside act.
   jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
   const entries = mockData.timeline.entries.slice(0, 2);
@@ -392,7 +392,7 @@ async function openStatus(initial = statusWire, anchor?: (request: any, requestI
       case 'thread_ledger.thread.show': return Promise.resolve(mockData.show);
       case timelineType: return Promise.resolve(request.anchor_key ? anchor?.(request, requestId) :
         request.include_milestones ? { ...page, entries: [], next_key: null, request_id: requestId } : page);
-      case statusType: return Promise.resolve(responseFor(requestId, request.decisions ? decisionsStatusWire : request.before ? olderStatusWire : initial));
+      case statusType: return Promise.resolve(responseFor(requestId, request.decisions ? decisionsStatusWire : request.before ? older : initial));
     }
   });
   render(<ThreadsScreen />);
@@ -572,4 +572,108 @@ test('failed positioning of a loaded ledger source uses the one exact fallback w
   expect(mockRead.mock.calls.filter(([request]) => request.after_key)).toHaveLength(0);
   fireEvent.press(screen.getByLabelText('Back to Status'));
   expect(screen.getByText(objective.text)).toBeTruthy();
+});
+
+// Facts whose sources are the two rows on screen: his message carries the objective and the decisions.
+function onScreenFacts() {
+  const [reply, mine] = mockData.timeline.entries;
+  const at = (fact: any) => fact.source ? { ...fact, source: sourceOf(fact.kind === 'check' ? reply : mine) } : fact;
+  return { ...statusWire, current: { ...statusWire.current, objective: at(statusWire.current.objective),
+    checks: statusWire.current.checks.map(at), decisions: statusWire.current.decisions.map(at) },
+    // A page holds 25 facts, so one progress fact makes room for the objective.
+    events: [...statusWire.events.filter((fact: any) => fact.sequence !== 6), statusWire.current.objective].map(at), next_before: null };
+}
+const lineNumbers = () => screen.queryAllByTestId(/^thread-event-line-/).map(node => Number(node.props.testID.split('-').pop()))
+  .filter((value, index, all) => all.indexOf(value) === index);
+const statusReads = () => mockRead.mock.calls.filter(([request]) => request.type === statusType).length;
+
+test('held objectives and decisions read as lines after their source message, and checks keep their marker', async () => {
+  await openStatus(onScreenFacts());
+  await waitFor(() => expect(lineNumbers()).toEqual([1, 7, 20, 28]));
+  const objective = within(screen.getByTestId('thread-event-line-1'));
+  expect(objective.getByText('Objective set')).toBeTruthy();
+  expect(objective.getByText(statusWire.current.objective.text)).toBeTruthy();
+  expect(objective.getByTestId('thread-objective-mark')).toBeTruthy();
+  const decision = within(screen.getByTestId('thread-event-line-28'));
+  expect(decision.getByText('Decision')).toBeTruthy();
+  expect(decision.getByText('P28')).toBeTruthy();
+  const strength = (node: any) => { const style = StyleSheet.flatten(node.props.style); return [style.color, style.fontFamily]; };
+  expect(strength(objective.getByText(statusWire.current.objective.text)))
+    .toEqual(strength(decision.getByText(statusWire.events.find((entry: any) => entry.sequence === 28).choice)));
+  const old = within(screen.getByTestId('thread-event-line-7'));
+  expect(old.getByText('Superseded')).toBeTruthy();
+  const title = old.getByText(statusWire.events.find((entry: any) => entry.sequence === 7).choice);
+  expect(StyleSheet.flatten(title.props.style).textDecorationLine).toBe('line-through');
+  expect(screen.queryByText(/^Objective$|^(Objective|Decision) ⌄$/)).toBeNull();
+  expect(screen.getByText('Criterion')).toBeTruthy();
+
+  // The screen matcher folds line breaks, so the expected words are folded too.
+  const words = mockData.timeline.entries[1].text.replace(/\s+/g, ' ');
+  const shown = () => within(screen.getByTestId('thread-event-line-28')).queryByText(words);
+  expect(shown()).toBeNull();
+  const native = require('react-native/jest/MockNativeMethods').default;
+  native.measureInWindow.mockImplementation((done: (x: number, y: number, w: number, h: number) => void) => done(0, 100, 300, 60));
+  fireEvent.press(screen.getByTestId('thread-event-toggle-28'));
+  expect(shown()).toBeTruthy();
+  fireEvent.press(screen.getByTestId('thread-event-toggle-28'));
+  expect(shown()).toBeNull();
+  native.measureInWindow.mockReset();
+
+  const reads = statusReads();
+  await act(async () => { fireEvent.press(screen.getByText('Load earlier messages')); await Promise.resolve(); });
+  expect(statusReads()).toBe(reads);
+});
+
+// 30 facts, 25 on the first page: P3 is held only as a current decision, P2 not at all until More.
+test('the chat draws only the facts the client holds and asks for no older ones', async () => {
+  const src = sourceOf(mockData.timeline.entries[1]);
+  const template = (sequence: number) => statusWire.events.find((entry: any) => entry.sequence === sequence);
+  const decision = (sequence: number) => ({ ...template(28), sequence, source: src, supersedes: undefined });
+  const progress = (sequence: number) => ({ ...template(30), sequence });
+  const objective = { ...statusWire.current.objective, sequence: 1, source: src };
+  const first = { ...statusWire, current: { ...statusWire.current, objective, checks: [], decisions: [decision(28), decision(3)] },
+    events: Array.from({ length: 25 }, (_, index) => 30 - index).map(sequence => sequence === 28 ? decision(28) : progress(sequence)),
+    next_before: 6 };
+  const older = { ...first, events: [progress(5), progress(4), decision(3), decision(2), objective], next_before: null };
+  await openStatus(first, undefined, older);
+  await waitFor(() => expect(lineNumbers()).toEqual([1, 3, 28]));
+
+  const reads = statusReads();
+  await act(async () => { fireEvent.press(screen.getByText('Load earlier messages')); await Promise.resolve(); });
+  expect(statusReads()).toBe(reads);
+
+  fireEvent.press(statusChip(false));
+  await screen.findByTestId('thread-status-scroll');
+  await act(async () => { fireEvent.press(await screen.findByLabelText('More status events')); });
+  fireEvent.press(statusChip(true));
+  await waitFor(() => expect(lineNumbers()).toEqual([1, 2, 3, 28]));
+
+  // Opening Status again reads the first page, which replaces the older one.
+  fireEvent.press(statusChip(false));
+  await screen.findByTestId('thread-status-scroll');
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.press(statusChip(true));
+  await waitFor(() => expect(lineNumbers()).toEqual([1, 3, 28]));
+});
+
+test('a replaced decision stays replaced in every held copy, and the Status log uses the same labels and mark', async () => {
+  const wire = onScreenFacts();
+  wire.events = wire.events.map((fact: any) => fact.sequence === 28 ? { ...fact, active: false } : fact);
+  await openStatus(wire);
+  await waitFor(() => expect(within(screen.getByTestId('thread-event-line-28')).getByText('Superseded')).toBeTruthy());
+  fireEvent.press(statusChip(false));
+  await screen.findByTestId('thread-status-scroll');
+  expect((await screen.findAllByText('Objective set')).length).toBeGreaterThan(0);
+  expect(screen.getAllByTestId('thread-objective-mark').length).toBeGreaterThan(0);
+});
+
+test('a preview row draws no line, as it drew no marker', async () => {
+  const entries = mockData.timeline.entries;
+  const saved = entries[1];
+  entries[1] = { ...saved, full_text: false, text: undefined };
+  try {
+    await openStatus(onScreenFacts());
+    await screen.findByText('Criterion');
+    expect(lineNumbers()).toEqual([]);
+  } finally { entries[1] = saved; }
 });

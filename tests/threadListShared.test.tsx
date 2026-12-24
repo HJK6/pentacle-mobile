@@ -287,3 +287,34 @@ test('surfaces that disagree while the transport is down share one connection ag
   leave();
   expect(cache.connect('one', false, () => true)).not.toBe(first);
 });
+
+test.each([
+  ['a refused read', () => Promise.reject(refusal())],
+  ['an invalid list', () => Promise.resolve({ threads: 'none' })],
+  ['a refusal the transport announces', undefined],
+] as const)('%s tells the refusal listeners once, before the list is published, and one that fails stops nothing', async (_name, request) => {
+  const warned = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const announced = new Set<(asked: unknown) => void>();
+  const cache = require('../src/services/threadListCache').createThreadListCache({ subscribe: () => () => undefined, snapshot: () => mockSnapshot,
+    listDenials: (listener: (asked: unknown) => void) => { announced.add(listener); return () => undefined; } });
+  const on = cache.connect('one', false, () => true), leave = cache.hold(on), away = cache.enter(on, cache.ticket());
+  await cache.read(on, 'account', () => Promise.resolve(answer(alpha)));
+  expect(cache.snapshot().live.rows).toHaveLength(1);
+  const steps: string[] = [];
+  const count = () => cache.snapshot().saved?.rows.length ?? 0;
+  cache.subscribeRefusal(() => { throw new Error('broken'); });
+  cache.subscribeRefusal(() => { steps.push(`told with ${count()}`); });
+  cache.subscribe(() => { steps.push(`published with ${count()}`); });
+  // An interruption keeps the list and tells nobody.
+  await cache.read(on, 'account', () => Promise.reject(new Error('Pentacle stream disconnected')));
+  expect(steps).toEqual(['published with 1']);
+  steps.length = 0;
+  if (request) await cache.read(on, 'account', request);
+  else announced.forEach(listener => listener(mockSnapshot));
+  expect(steps[0]).toBe('told with 1');
+  expect(steps.filter(step => step.startsWith('told'))).toHaveLength(1);
+  expect(steps).toContain('published with 0');
+  expect(cache.snapshot()).toMatchObject({ saved: null, live: null, failed: expect.any(Number) });
+  expect(warned).toHaveBeenCalledTimes(1);
+  away(); leave(); warned.mockRestore();
+});

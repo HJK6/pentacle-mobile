@@ -18,6 +18,8 @@ export type SourceNavigator = {
 export type ThreadSourceNavigation = {
   navigator: MutableRefObject<SourceNavigator | null>;
   records: readonly StatusEvent[];
+  /** The thread's lane colour. */
+  color?: string;
   scope: object;
   exact?: ThreadTimelineEntry;
 };
@@ -44,10 +46,10 @@ export function nativeSourceRows(events: readonly PentacleEvent[], rows: readonl
     if (!user && !['ASSIST', 'ASSIST_TEXT'].includes(event.kind)) continue;
     const rawRequest = typeof event.raw?.request_id === 'string' ? event.raw.request_id : undefined;
     if (user && event.request_id && rawRequest && event.request_id !== rawRequest) continue;
-    const id = user ? event.request_id : String(sequence);
-    if (!id) continue;
-    const candidates = sources.filter(source => source.subject_stream === stream
-      && source.subject_kind === (user ? 'direct_message' : 'direct_reply') && source.subject_id === id);
+    const candidates = sources.filter(source => source.subject_stream === stream && (user
+      ? source.subject_kind === 'direct_message' && !!event.request_id && source.subject_id === event.request_id
+        || source.subject_kind === 'operator_message' && !!event.message_id && source.subject_id === event.message_id
+      : source.subject_kind === 'direct_reply' && source.subject_id === String(sequence)));
     if (!candidates.length) continue;
     for (const source of candidates) {
       const identity = sourceIdentity(source);
@@ -225,6 +227,7 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
       return true;
     },
     markers: markerRows,
+    color: navigation?.color,
     highlighted: highlight && highlight.scope === scope && identitiesHasRow(identities, highlight.id) ? highlight.id : undefined,
   };
 }

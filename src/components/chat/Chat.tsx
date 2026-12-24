@@ -1,7 +1,8 @@
 import { NavigationContainerRefContext } from '@react-navigation/core';
 import { openExistingThread } from '../../services/threadNavigation';
 import { OriginContext, ThreadOriginRow, type Quote } from './ThreadOriginRow';
-import { SummarizedMessage, SummaryPoints, SummaryScrollContext, useSummaryScroll } from './MessageSummary';
+import { SummarizedMessage, SummaryPoints, SummaryScrollContext, useHeldTop, useSummaryScroll } from './MessageSummary';
+import { RecordRow } from '../threads/ThreadStatusViews';
 import { useThreadLabels } from './useThreadLabels';
 import { useThreadReply } from './useThreadReply';
 import { DeliveryControls, type Delivery } from './Delivery';
@@ -98,6 +99,7 @@ import ChatActionSheet from '../../../src/components/ChatActionSheet';
 import { selectQuestionDeck, threadQuestionEntry } from '../questions/questionSelectors';
 import QuestionDeckCard, { type ThreadDeck } from '../questions/QuestionDeckCard';
 import { createQuestionCardStore } from '../questions/questionCardStore';
+import { ChatConfirmed } from './ChatConfirmed';
 import { ReviewReturn } from '../questions/designAnswerReturn';
 import { sameThreadQuestion, type OpenThreadQuestion } from '../../services/threadStatusContext';
 import ConversationSelectionOverlay from '../../../src/components/ConversationSelectionOverlay';
@@ -170,7 +172,7 @@ import { useUserPreference } from '../../../src/services/userPreferences';
 import { getAssistantRole, getHostTheme, getChatMachineName } from '../../../src/config/local';
 import { interpretPentacleEvent, peekEventsForStream, invalidateSessionDetailCache, MAX_CHAT_ATTACHMENTS, SESSION_SENDING_VISIBLE_AFTER_MS, parsePeerAgentMessage, type ChatAttachment, type ChildAgent, type DesignTarget, type PentacleTranscriptItem } from 'pentacle-chat-core';
 import PhoneAlarms from '../../../src/components/PhoneAlarms';
-import { readMarkdownFence, splitFencedText, localizeUtcInText, parseMarkdown, parseInline, decodeMessageSummary, type MdInline, type MdBlock } from 'pentacle-chat-core';
+import { readMarkdownFence, splitFencedText, localizeUtcInText, parseMarkdown, parseInline, decodeMessageSummary, threadFactLabel, type MdInline, type MdBlock } from 'pentacle-chat-core';
 import { stripClaudeExpandHint } from 'pentacle-chat-core';
 import { MISSING_SESSION_REDIRECT_MS, shouldArmRedirectTimer } from '../../../src/services/sessionScreenRedirect';
 import { autoscrollTelemetryReason, followingBottom, planScroll, queueBottomScroll } from '../../../src/services/sessionScreenScroll';
@@ -1480,7 +1482,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     setStatusOverlayOpen(true);
     setAgentThreadTarget({ parentStreamId: streamId, parentGeneration: session.session_generation ?? null, child });
   }, [params.agentHistoryGeneration, routeAgentHistoryId, session?.agents, session?.role, session?.session_generation, streamId]);
-  const sessionSendEligible = isPentacleSessionSendEligible(shellSlice.session ?? selectedSession);
+  const confirmed = React.useContext(ChatConfirmed);
+  const sessionSendEligible = confirmed && isPentacleSessionSendEligible(shellSlice.session ?? selectedSession);
   const voiceSurfaceId = useVoiceSurface({
     page_id: streamId === ASSISTANT_STREAM_ID ? 'assistant' : 'chat',
     title: streamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity({ sessions: getPentacleStreamState?.()?.sessions ?? [] }).name : title,
@@ -3588,7 +3591,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         history={history} streamId={streamId} ready={!!detail} visibleRows={visibleRows}
         chrome={chrome} transcriptData={transcriptData} sourceNavigation={sourceNavigation} threadSources={threadSources}
         native={{ actions, quoteTarget, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
-          directChildForTranscript, retryFromChat, discardFromChat, onTranscriptViewableItemsChanged, threadBinding,
+          directChildForTranscript, ...(confirmed && { retryFromChat, discardFromChat }), onTranscriptViewableItemsChanged, threadBinding,
           openChild: child => setAgentThreadTarget({parentStreamId: streamId, parentGeneration: session?.session_generation ?? null, child}) }}
         emptyStateVisible={emptyStateVisible} loadedEarlierRemaining={loadedEarlierRemaining}
         loadEarlier={loadEarlierAvailable ? handleLoadEarlier : undefined} loadingEarlier={loadingEarlier}
@@ -3692,7 +3695,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
             setQuestionSubmitError(null);
             setQuestionOverlayOpen(true);
           }}}
-        working={showWorking ? {onCancel: handleInterruptPress, streamId, workingIdentity, elapsedSeconds: fluidWorkingSeconds,
+        working={showWorking ? {onCancel: confirmed ? handleInterruptPress : undefined, streamId, workingIdentity, elapsedSeconds: fluidWorkingSeconds,
           retryNotice: interruptRetryIdentity === workingIdentity ? 'Stop did not take. Tap again to retry.' : null} : undefined}
       >
         {quoteJump && <Pressable onPress={leaveQuote} accessibilityRole="button" accessibilityLabel="Back to reply"
@@ -4983,9 +4986,10 @@ function conversationActivity(entry: ThreadTimelineEntry, seenLeadEvents: Set<st
 
 export const ThreadQuestions = React.createContext<ThreadDeck | null>(null);
 
-export function useChatQuestions(links?: OpenThreadQuestion[]) {
+export function useChatQuestions(links?: OpenThreadQuestion[], threadId?: string | null) {
   const deck = usePentacleStreamSelectorWhen(!!links?.length, state => links?.length ? selectQuestionDeck(state) : undefined);
-  const store = useMemo(() => createQuestionCardStore(), [links?.[0]?.threadId]);
+  // What was entered outlasts a loss of connection, when the thread has no links.
+  const store = useMemo(() => createQuestionCardStore(), [threadId]);
   return useMemo(() => {
     const questions: OpenThreadQuestion[] = [];
     const entries = (links ?? []).flatMap(link => {
@@ -5190,8 +5194,8 @@ type ChatSurfaceProps = HistoryProps & {
     latestThinkingRowId?: string | null;
     showTurnDuration: boolean;
     sendNowVersion: number;
-    retryFromChat: (id: string) => void;
-    discardFromChat: (id: string) => void;
+    retryFromChat?: (id: string) => void;
+    discardFromChat?: (id: string) => void;
     directChildForTranscript: (item: PentacleTranscriptItem) => ChildAgent | null;
     openChild: (child: ChildAgent) => void;
   };
@@ -5274,6 +5278,7 @@ function ChatViewport({
   questions, homeQuestions, working, composer, loadingEarlier, onTouch, onDrag, onOffset, onLatest,
 }: ChatSurfaceProps) {
   const threadDeck = React.useContext(ThreadQuestions);
+  const confirmed = React.useContext(ChatConfirmed);
   const restore = React.useContext(ReviewReturn);
   useEffect(() => {
     const link = restore?.inline;
@@ -5331,6 +5336,7 @@ function ChatViewport({
     <ChatMessageRow readOnly={readOnly} expanded={harnessExpandedRowId === item.id}
       item={item} notice={item.notice}
       statusMarkers={sourceAdapter.markers.get(item.id)}
+      laneColor={sourceAdapter.color}
       sourceHighlighted={sourceAdapter.highlighted === item.id}
       chrome={chrome}
       streamId={native ? streamId : undefined}
@@ -5343,7 +5349,7 @@ function ChatViewport({
       onOpenDashboard={openDashboard}
       onRetry={retryFromChat}
       onDiscard={discardFromChat}
-      canSendNow={item.queuedWhileWorking === true && Boolean(item.optimisticId) && (actions?.canSendQueuedNow?.(streamId!, item.optimisticId as string) ?? false)}
+      canSendNow={confirmed && item.queuedWhileWorking === true && Boolean(item.optimisticId) && (actions?.canSendQueuedNow?.(streamId!, item.optimisticId as string) ?? false)}
       sendNowPending={Boolean(item.optimisticId) && (actions?.isQueuedSendNowPending?.(streamId!, item.optimisticId as string) ?? false)}
       onSendNow={async (id) => {
         // No notice: a covered row reads Sending, and a refused or failed request leaves it Queued.
@@ -5353,7 +5359,7 @@ function ChatViewport({
       selectionRowPosition={transcriptData.length - 1 - index}
       onOpenDirectChildThread={openChild}
     />
-	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.highlighted, readOnly]);
+	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.color, sourceAdapter.highlighted, readOnly, confirmed]);
   // A callback used as a component type remounts the active paging button
   // whenever its props change. Keep the element mounted through refreshes.
   const transcriptFooter = useMemo(() => (
@@ -5677,30 +5683,33 @@ function ChatViewport({
   );
 }
 
-export function ChatMessageRow({ expanded, notice, statusMarkers, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; statusMarkers?: readonly StatusEvent[]; sourceHighlighted?: boolean }) {
+export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; statusMarkers?: readonly StatusEvent[]; laneColor?: string; sourceHighlighted?: boolean }) {
+  // Checks keep their marker on the message; objectives and decisions read as lines after it.
+  const checks = statusMarkers?.filter(entry => entry.kind === 'check');
+  const lines = statusMarkers?.filter(entry => threadFactLabel(entry)).sort((a, b) => a.sequence - b.sequence);
   const content = <TranscriptRowWithFetchedAttachments {...props} />;
   return (
     <View style={[styles.machineGroup, expanded && styles.harnessExpandedRow,
       sourceHighlighted && { borderColor: props.chrome.accent, borderWidth: 1, borderRadius: 5 }]}
       testID={sourceHighlighted ? 'thread-status-source-highlight' : undefined}>
-      {!!statusMarkers?.length && <ThreadStatusMarker entries={statusMarkers} color={props.chrome.accent} />}
+      {!!checks?.length && <ThreadStatusMarker color={props.chrome.accent} />}
       {props.item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{props.item.timestampLabel}</Text> : null}
       {notice ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{notice}</Text> : null}
       {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId} duty={props.item.duty}>{content}</ThreadOriginRow> : content}
+      {lines?.map(entry => <ThreadEventLine key={entry.sequence} entry={entry} color={laneColor ?? props.chrome.accent} words={props.item.text} />)}
     </View>
   );
 }
 
-function ThreadStatusMarker({ entries, color }: { entries: readonly StatusEvent[]; color: string }) {
-  const [expanded, setExpanded] = useState(false);
-  const reasons = entries.flatMap(entry => entry.kind === 'decision' && entry.reason ? [entry.reason] : []);
-  const label = [...new Set(entries.map(entry => entry.kind === 'check' ? 'Criterion' : entry.kind === 'objective' ? 'Objective' : 'Decision'))].join(' · ');
-  return <View style={{ paddingVertical: 3 }}>
-    {reasons.length ? <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)}
-      style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color }}>{label} {expanded ? '⌃' : '⌄'}</Text></Pressable>
-      : <Text style={{ color }}>{label}</Text>}
-    {expanded && reasons.map((reason, index) => <Text key={index} style={{ color: P.muted }}>{reason}</Text>)}
+function ThreadEventLine({ entry, color, words }: { entry: StatusEvent; color: string; words: string }) {
+  const { row, hold, settle } = useHeldTop();
+  return <View ref={row} onLayout={settle} collapsable={false} style={styles.eventLine} testID={`thread-event-line-${entry.sequence}`}>
+    <RecordRow entry={entry} color={color} line={{ words, hold }} />
   </View>;
+}
+
+function ThreadStatusMarker({ color }: { color: string }) {
+  return <View style={{ paddingVertical: 3 }}><Text style={{ color }}>Criterion</Text></View>;
 }
 
 function RestoredPhoto({ image, index }: { image: NonNullable<ThreadMedia['attachments']>[number]; index: number }) {
@@ -8124,6 +8133,10 @@ const styles = themedStyles(() => ({
   // The summary row already limits the width beside its icon.
   summaryBubble: {
     maxWidth: '100%',
+  },
+  // Clears the log row's marker overhang.
+  eventLine: {
+    marginLeft: 10,
   },
   userBubbleContent: {
     paddingHorizontal: 14,

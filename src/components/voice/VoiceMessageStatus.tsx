@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useContext, useRef, useState } from 'react';
 import { Alert, Text, View } from 'react-native';
 import { Fonts, Tokens } from '../../../constants/Colors';
 import { themedStyles } from '../../../constants/themes';
@@ -7,6 +7,7 @@ import { discardVoiceTake, sendVoiceTake } from '../../services/voiceRecordingEn
 import { formatDuration } from '../../services/voiceRecording';
 import { clearVoiceSendRetry, markVoiceSendRetry, useVoiceSendTime, voiceSendNeedsAttention } from '../../services/voiceSendStatus';
 import { SendFailedRow, SendingRow } from '../SendStatusRow';
+import { ChatConfirmed } from '../chat/ChatConfirmed';
 import { discardRetainedVoiceTake, VoiceControlButton } from './VoiceTakeControls';
 import VoiceBubble from './VoiceBubble';
 
@@ -38,6 +39,7 @@ export default function VoiceMessageStatus({ take, answerCount = 0, accent }: { 
     || !!take.manifest.threadDestination && take.status === 'checking'
     || serverOwned && ['server_owned', 'checking'].includes(take.status));
   const canReplay = uncertain && take.receiptAbsent && !serverOwned;
+  const confirmed = useContext(ChatConfirmed);
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [, refresh] = useState(0);
@@ -67,12 +69,12 @@ export default function VoiceMessageStatus({ take, answerCount = 0, accent }: { 
     <VoiceBubble levels={take.levels} durationS={take.durationS} failed={failed} />
     {take.status === 'unsent' ? <View style={styles.actions}>
       <Text style={styles.text}>UNSENT</Text>
-      <VoiceControlButton label="Send voice message" disabled={busy} onPress={() => { void run(() => sendVoiceTake(take.recordingId)); }}>Send</VoiceControlButton>
+      {confirmed && <><VoiceControlButton label="Send voice message" disabled={busy} onPress={() => { void run(() => sendVoiceTake(take.recordingId)); }}>Send</VoiceControlButton>
       <VoiceControlButton label="Discard voice message" testID="voice-transcription-discard" disabled={busy}
-        onPress={() => discardRetainedVoiceTake(take)}>Discard</VoiceControlButton>
+        onPress={() => discardRetainedVoiceTake(take)}>Discard</VoiceControlButton></>}
     </View>
       : failed ? <SendFailedRow testID="voice-send-failed" retryTestID="voice-send-retry" discardTestID="voice-send-discard"
-        accent={accent} retryDisabled={busy} onRetry={retry} onDiscard={() => { void run(() => removeVoiceMessage(take)); }} />
+        accent={accent} retryDisabled={busy} onRetry={confirmed ? retry : undefined} onDiscard={confirmed ? () => { void run(() => removeVoiceMessage(take)); } : undefined} />
       // Operator, 2026-11-15: "Uploading" while the audio uploads, then "Sending".
       : <SendingRow testID="voice-send-sending" label={take.status === 'uploading' ? 'Uploading' : 'Sending'} />}
   </View>;

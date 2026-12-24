@@ -4,6 +4,8 @@ import Svg, { Path } from 'react-native-svg';
 import { useActiveTheme } from '../../../constants/themes';
 import { Fonts } from '../../../constants/Colors';
 import Starfield from '../Starfield';
+import { ObjectiveMark } from './ObjectiveMark';
+import { threadFactLabel } from 'pentacle-chat-core';
 import { milestoneEvents, type ReviewLink, type RetainedReview, type OpenThreadQuestion, type MilestoneEvent } from '../../services/threadStatusContext';
 import type { StatusPanelPosition } from './useStatusPanelPosition';
 import type { ThreadMilestones } from './useThreadMilestones';
@@ -64,30 +66,42 @@ function Marker({ strong, inactive, attention }: { strong?: boolean; inactive?: 
   </View>;
 }
 
-function RecordRow({ entry, onSource }: { entry: StatusEvent; onSource?: (source: StatusSource) => void }) {
+/** One saved fact, in the Event log and, with `line`, as a line in the chat. */
+export function RecordRow({ entry, color, onSource, line }: { entry: StatusEvent; color: string; onSource?: (source: StatusSource) => void;
+  line?: { words: string; hold: (change: () => void) => void } }) {
   const { palette: p } = useActiveTheme();
   const [expanded, setExpanded] = useState(false);
   const decision = entry.kind === 'decision';
   const inactive = decision && !entry.active;
   const title = decision ? entry.choice : entry.kind === 'progress' ? entry.outcome ?? entry.result : entry.text;
-  const label = decision ? inactive ? 'Superseded' : 'Decision' : entry.kind === 'check' ? (entry.state === 'met' ? 'Criterion met' : 'Criterion open') : entry.kind === 'objective' ? 'Objective' : 'Status updated';
+  const label = threadFactLabel(entry) ?? (entry.kind === 'check' ? (entry.state === 'met' ? 'Criterion met' : 'Criterion open') : 'Status updated');
+  // In the chat every kind has one form; in the log only an active decision stands out.
+  const strong = !inactive && (decision || !!line);
+  // A chat line shows the point number where the log row has the clock time.
+  const aside = !line ? time(entry.saved_at) : decision ? `P${entry.sequence}` : '';
   const copy = <>
     <Text style={[styles.logLabel, { color: p.muted }]}>{label}</Text>
     <View style={styles.logTitleLine}>
-      <Text numberOfLines={expanded ? undefined : 1} style={[styles.logTitle, { color: decision && !inactive ? p.text : p.dim },
-        decision && !inactive && styles.emphasis, inactive && { textDecorationLine: 'line-through', color: p.muted }]}>{title}</Text>
-      <Text style={[styles.small, { color: p.muted }]}>{time(entry.saved_at)}</Text>
+      <Text numberOfLines={expanded ? undefined : 1} style={[styles.logTitle, { color: strong ? p.text : p.dim },
+        strong && styles.emphasis, inactive && { textDecorationLine: 'line-through', color: p.muted }]}>{title}</Text>
+      <Text style={[styles.small, { color: p.muted }]}>{aside}</Text>
     </View>
   </>;
   return <View style={styles.logRow}>
     {decision && expanded && <CutFill color={p.greenWash} />}
-    <Marker strong={decision} inactive={inactive} />
+    {entry.kind === 'objective' ? <View style={styles.marker} accessible={false}><ObjectiveMark color={color} /></View>
+      : <Marker strong={decision} inactive={inactive} />}
     <View style={styles.logCopy}>
-      {decision ? <Pressable accessibilityRole="button" accessibilityLabel={`Decision: ${title}`} testID={`thread-status-reason-${entry.sequence}`}
+      {line ? line.words ? <Pressable accessibilityRole="button" accessibilityLabel={`${label}: ${title}`} testID={`thread-event-toggle-${entry.sequence}`}
+          accessibilityState={{ expanded }} onPress={() => line.hold(() => setExpanded(value => !value))} style={styles.rowTarget}>{copy}</Pressable> : copy
+        : decision ? <Pressable accessibilityRole="button" accessibilityLabel={`Decision: ${title}`} testID={`thread-status-reason-${entry.sequence}`}
         accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)} style={styles.rowTarget}>{copy}</Pressable>
         : entry.source && onSource ? <Pressable accessibilityRole="button" accessibilityLabel={`Source: ${title}`} testID={`thread-status-source-${entry.sequence}`}
           onPress={() => onSource(entry.source!)} style={styles.rowTarget}>{copy}</Pressable> : copy}
-      {decision && expanded && <>
+      {line && expanded && !!line.words && <View style={[styles.words, { backgroundColor: p.panelAlt }]}>
+        <Text style={[styles.body, { color: p.text }]}>{line.words}</Text>
+      </View>}
+      {!line && decision && expanded && <>
         {!!entry.reason && <Text style={[styles.body, { color: p.dim }]}>{entry.reason}</Text>}
         {entry.source && onSource && <Link label="Show in thread" accessibilityLabel={`Show in thread: ${title}`} testID={`thread-status-source-${entry.sequence}`} onPress={() => onSource(entry.source)} />}
       </>}
@@ -198,7 +212,7 @@ export function ThreadStatusView({ status, context, position, milestones, laneCo
         return <View key={row.id} onLayout={position.layout(row.id)}>
           {newDay && <Text style={[styles.label, styles.day, { color: p.muted }]}>{group}</Text>}
           <View style={[styles.logItem, { borderLeftColor: laneColor }]}>
-            {'event' in row ? <RecordRow entry={row.event} onSource={onSource} />
+            {'event' in row ? <RecordRow entry={row.event} color={laneColor} onSource={onSource} />
               : <MilestoneRow entry={row.milestone} context={context} onReview={onReview} onQuestion={onQuestion} />}
           </View>
         </View>;
@@ -265,5 +279,6 @@ const styles = StyleSheet.create({
   dot: { width: 5, height: 5, borderRadius: 3 }, largeDot: { width: 10, height: 10, borderRadius: 5 },
   logCopy: { flex: 1, minWidth: 0, paddingRight: 3, gap: 4 }, logLabel: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.6 },
   logTitleLine: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 }, logTitle: { flex: 1, minWidth: 0, fontFamily: Fonts.rajdhani.medium, fontSize: 17 },
+  words: { paddingHorizontal: 10, paddingVertical: 8 },
   rowTarget: { minHeight: 44, justifyContent: 'center', gap: 2 },
 });
