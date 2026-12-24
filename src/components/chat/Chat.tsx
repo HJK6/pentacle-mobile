@@ -5004,7 +5004,8 @@ function LedgerChat({source, actions, extras, history}: LedgerConversation & His
         host: chrome.title, conversationVisible: source.conversationVisible,
         record: {value: draft, edit: onDraftChange, media: mediaDraft, setPreview,
           send: (text, consumed, media, claim) => onSend?.(text, () => { consumed?.(); scroll.jumpToLatest(); }, media, claim)},
-        ...(threadId && { threadVoiceDestination: { threadId, ...(typeof mediaDraft?.target === 'object' && { closedDecision: mediaDraft.target }) } }),
+        // Delivery decides from the thread it reads, or from the saved record of this recording.
+        ...(threadId && { threadVoiceDestination: { threadId } }),
         disabled: !onDraftChange, submissionDisabled: !canSend || !onSend, refocusToken: 0,
         onError: (message) => Alert.alert(message),
       }}

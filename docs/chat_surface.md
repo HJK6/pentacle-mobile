@@ -134,8 +134,9 @@ again before dispatch, including retry and reconnect. When that check fails,
 keep the original draft or pending send for recovery. Never route it to a
 replacement agent automatically. After reopening the thread, a new tap
 checks the current agent again. Saved thread messages keep their original protocol and
-destination. Closed history requires an advertised choice at the current
-revision. Checking delivery status is read-only.
+destination. When the service offers it, Send reopens a finished thread at the
+revision it shows; a choice saved earlier is kept exactly. Checking delivery
+status is read-only.
 
 ### Photo attachments
 
