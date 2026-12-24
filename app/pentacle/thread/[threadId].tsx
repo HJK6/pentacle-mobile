@@ -4,6 +4,8 @@ import { useNavigation, type NavigationProp, type ParamListBase } from '@react-n
 import { uuid } from 'expo-modules-core';
 import { decodeThreadTimelineKey, type ThreadTimelineKey } from 'pentacle-chat-core';
 import ThreadsScreen from '../../(tabs)/threads';
+import { ThreadOpening } from '../../../src/components/threads/ThreadOpening';
+import { heldThreadTitle } from '../../../src/components/threads/useThreadListRead';
 import usePentacleToken from '../../../src/hooks/usePentacleToken';
 import { ASSISTANT_STREAM_ID } from '../../../src/services/assistantIdentity';
 import { readThreadLedger, subscribeVoiceTransport, usePentacleStreamSelectorWhen, voiceTransportSnapshot } from '../../../src/services/pentacleStream';
@@ -85,6 +87,8 @@ function ThreadLink({ source, messageId, ledgerParam }: {
       { key, name, path, params },
     ] });
   }, [navigation, resolving]);
-  if (resolving) return null;
+  if (resolving) return source ? <ThreadOpening id={source} title={heldThreadTitle(transport, supported === true, source)}
+    // A cold link has no caller to go back to yet.
+    onBack={() => navigation.canGoBack() ? navigation.goBack() : router.replace('/(tabs)/threads')} /> : null;
   return <ThreadsScreen initialThreadId={threadId} onLeaveLink={leaveLink} onBack={navigation.goBack} />;
 }
