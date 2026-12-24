@@ -201,6 +201,90 @@ test('a reconnect keeps the list on screen while nothing can be sent or read liv
   expect(mockChildProps.listPending).toBe(true);
 });
 
+const REFUSED = 'This phone no longer has access. Open a new enrollment link to sign in again.';
+const WAITING = 'Waiting for the service…';
+
+test('a short reconnect says nothing, a lasting one says above the list that the phone is waiting', async () => {
+  await confirmedOnce();
+  mockRead.mockImplementation(never);
+  await act(async () => { setTransport({ ...account('first', false), socketGeneration: 2 }); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  await act(async () => { setTransport({ ...account('first', false), socketGeneration: 2, hold: 'waiting' }); });
+  expect(screen.getByRole('alert').props.children).toBe(WAITING);
+  expect(rows()).toBe('Existing,Prior');
+  await act(async () => { setTransport({ ...account('first'), socketGeneration: 3 }); });
+  await flush();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(rows()).toBe('Existing,Prior');
+});
+
+test('without a saved list the wait for the service is one line on an otherwise empty screen', async () => {
+  setTransport(account('first', false));
+  render(<Screen />);
+  await flush();
+  expect(screen.queryByRole('alert')).toBeNull();
+  await act(async () => { setTransport({ ...account('first', false), hold: 'waiting' }); });
+  expect(screen.getByRole('alert').props.children).toBe(WAITING);
+  expect(rows()).toBeNull();
+});
+
+test('refused access says so instead of the list, and a phone that is only not signed in yet says nothing', async () => {
+  await confirmedOnce();
+  await act(async () => { setTransport({ ...account('first', false), authNeeded: true, hold: 'refused' }); });
+  expect(screen.getByRole('alert').props.children).toBe(REFUSED);
+  expect(rows()).toBeNull();
+  await act(async () => { setTransport({ ...account('first', false), credentialId: null, authNeeded: true }); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(rows()).toBeNull();
+});
+
+test('a phone refused and accepted again under the same credential paints no list before a fresh answer', async () => {
+  await confirmedOnce();
+  const refused = { ...account('first', false), authNeeded: true, hold: 'refused' };
+  const early = held();
+  mockRead.mockImplementation(early.read);
+  await act(async () => { setTransport({ ...account('first'), socketGeneration: 2 }); });
+  await flush();
+  expect(rows()).toBe('Existing,Prior');
+  await act(async () => { setTransport({ ...refused, socketGeneration: 3 }); });
+  expect(keptTitles()).toBeNull();
+  // A read from before the refusal answers late. Nothing of it is kept.
+  await act(async () => { early.answer({ ...mockWire.list, threads: [mockExisting, mockPrior] }); });
+  await flush();
+  expect(keptTitles()).toBeNull();
+  const fresh = held();
+  mockRead.mockImplementation(fresh.read);
+  await act(async () => { setTransport({ ...account('first', false), socketGeneration: 4 }); });
+  expect(rows()).toBeNull();
+  await act(async () => { setTransport({ ...account('first'), socketGeneration: 4 }); });
+  await flush();
+  expect(rows() || null).toBeNull();
+  await act(async () => { fresh.answer({ ...mockWire.list, threads: [mockExisting] }); });
+  await flush();
+  expect(rows()).toBe('Existing');
+  expect(keptTitles()).toEqual(['Existing']);
+});
+
+test('one refusal clears the kept list once, its end and a wait for the service clear nothing', () => {
+  const { createThreadListCache } = require('../src/services/threadListCache');
+  const listeners = new Set<() => void>();
+  let now: any = account('first');
+  const cache = createThreadListCache({ subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); }, snapshot: () => now });
+  const move = (next: any) => { now = next; listeners.forEach(fn => fn()); };
+  const titles = () => cache.peek('scope')?.rows.map((row: any) => row.title) ?? null;
+  cache.keep(cache.ticket(), 'scope', [mockExisting], false);
+  move({ ...account('first', false), hold: 'waiting' });
+  move(account('first'));
+  expect(titles()).toEqual(['Existing']);
+  move({ ...account('first', false), authNeeded: true, hold: 'refused' });
+  expect(titles()).toBeNull();
+  const ticket = cache.ticket();
+  move({ ...account('first', false), authNeeded: true, hold: 'refused', socketGeneration: 5 });
+  move(account('first'));
+  cache.keep(ticket, 'scope', [mockPrior], false);
+  expect(titles()).toEqual(['Prior']);
+});
+
 test('another account, offline, sees nothing of the first account', async () => {
   const view = await confirmedOnce();
   mockRead.mockImplementation(never);
