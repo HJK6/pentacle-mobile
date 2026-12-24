@@ -29,6 +29,7 @@ const updateTransport = (ready: boolean, socketGeneration: number) => {
   mockListeners.forEach((fn) => fn());
 };
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 59, bottom: 34, left: 0, right: 0 }) }));
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
 jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock({ getParams: () => mockRouteParams }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true, useNavigation: () => ({getState: () => undefined, goBack: jest.fn()}) }));
 jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => 'fixture-uuid' } }));
