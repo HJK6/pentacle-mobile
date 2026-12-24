@@ -107,6 +107,17 @@ seconds prefer fresh `working.state.elapsed_ms`, anchored to the local clock,
 and fall back to `turn.firstServerEventAt`. A transient remote elapsed dip must
 not move the display backward within one working episode.
 
+After a service restart the first inventory can say `working: false` with
+`capture_liveness: transport_unknown`, before anything has looked at the agent.
+For the same session generation this does not end Working: a running turn stays,
+and so does a list row that said Working when the phone has seen no turn end.
+Working then ends at once on a checked idle state, a dead pane or a new session
+generation, and after 30 seconds without a checked report. `workingKeptSince`
+holds the start of that time and the stream service ends it with its own timer.
+A later working report shows Working again. An offline machine still reads
+offline in the lists. The front desk chat has its own working source and is not
+part of this rule.
+
 The stop action uses the same interrupt request as the keyboard escape path.
 Repeated presses in one turn are latched to one effective request. The daemon
 answers a delivered Escape with `interrupt_unconfirmed` because it cannot see the
@@ -281,6 +292,18 @@ recent history, tracks fetched and in-flight ids, retries failures after 1000 ms
 and clears those sets on disconnect. A successful response is folded as one
 historical batch so it cannot overwrite live working state. Emit a
 `chat:history_backfill_rendered` signal only after a real content row exists.
+
+A chat holds at most 1200 events. Above that the oldest by daemon sequence are
+dropped, never the newest, and messages still being sent stay. An older page
+applied by Load earlier lifts the limit for that chat
+(`historyExpandedStreamIds`) while it stays open, also through a reconnect or a
+snapshot. Leaving the chat clears the mark and the next event applies the limit
+again. The front desk chat has no limit.
+
+When the limit cuts a chat, the position for Load earlier moves to the oldest row
+still held, and a start that was already reached is forgotten. An older page that
+was requested before such a cut no longer joins the held rows: it is dropped and
+the next Load earlier asks from the new position.
 
 ## Questions
 

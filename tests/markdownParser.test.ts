@@ -42,6 +42,28 @@ test('inline parser degrades malformed or unsafe markup to visible non-link text
   ]);
 });
 
+test('link targets keep brackets, escaped characters and angle brackets', () => {
+  const link = (source: string) => parseInline(source).map((node) => (node.type === 'link' ? node.href : node));
+  expect(link('[report](/tmp/report(1).csv)')).toEqual(['/tmp/report(1).csv']);
+  expect(link('[wiki](https://example.com/a_(b)_(c)) after'))
+    .toEqual(['https://example.com/a_(b)_(c)', { type: 'text', value: ' after' }]);
+  expect(link('[escaped](/tmp/review\\ data/a\\(b\\).csv)')).toEqual(['/tmp/review%20data/a(b).csv']);
+  expect(link('[angle](</tmp/review data/report (2).xlsx>)')).toEqual(['/tmp/review%20data/report%20(2).xlsx']);
+  expect(link('[marks](/tmp/name\\#revision\\?.csv)')).toEqual(['/tmp/name%23revision%3F.csv']);
+  expect(link('[encoded](/tmp/name%23revision%3F.csv)')).toEqual(['/tmp/name%23revision%3F.csv']);
+});
+
+test('link targets with an open bracket end at the first closing one, and unsafe ones stay text', () => {
+  expect(parseInline('[open](https://example.com/a(b) after')).toEqual([
+    { type: 'link', href: 'https://example.com/a(b', children: [{ type: 'text', value: 'open' }] },
+    { type: 'text', value: ' after' },
+  ]);
+  expect(parseInline('[unsafe](javascript:alert(1))')).toEqual([{ type: 'text', value: 'unsafe' }]);
+  expect(parseInline('[unsafe](<javascript:alert(1)>)')).toEqual([{ type: 'text', value: 'unsafe' }]);
+  expect(parseInline('[drive](C:/examples/data.xlsx)')).toEqual([{ type: 'text', value: 'drive' }]);
+  expect(parseInline('[unclosed](</tmp/a b.csv')).toEqual([{ type: 'text', value: '[unclosed](</tmp/a b.csv' }]);
+});
+
 test('block parser recognizes headings, rules, fenced code, and ordered/unordered lists', () => {
   expect(parseMarkdown('\r\n## Release\r\n---\r\n```ts\r\nconst ok = true;\r\n```\r\n- one\r\n* two\r\n1. first\r\n2) second'))
     .toEqual([

@@ -174,6 +174,9 @@ export interface PentacleHostStatus {
 export interface PentacleMachineStats {
   host: string;
   cpu_load_1m: number;
+  // Additive wire-v1 field. Absent from legacy producers; null means the
+  // current producer could not measure CPU utilization.
+  cpu_usage_pct?: number | null;
   memory_used_bytes: number;
   memory_total_bytes: number;
   disk_used_bytes: number;
@@ -263,6 +266,8 @@ export interface PentacleSessionSummary {
   pending: boolean;
   working: boolean;
   working_label?: string;
+  // Existing daemon capture metadata: transport_unknown is not checked idle.
+  capture_liveness?: string;
   // Composite turn start in epoch milliseconds. Null means idle, absent means legacy.
   working_turn_started_ms?: number | null;
   eta_at?: string | null;
@@ -721,6 +726,9 @@ export interface PentacleStreamState {
   // incrementally to bucket/index accessors.
   eventBucketsByStream?: Record<string, PentacleEventBucket>;
   eventBucketMutationRevision?: number;
+  // Streams whose operator paged older history; their per-stream event cap is
+  // lifted so the older pages are not the first rows evicted.
+  historyExpandedStreamIds?: readonly string[];
   drafts: Record<string, PentacleEvent>;
   hosts: Record<string, PentacleHostStatus>;
   machineStats: Record<string, PentacleMachineStats>;
@@ -732,6 +740,9 @@ export interface PentacleStreamState {
   notifications: PentacleNotification[];
   workingStates?: Record<string, WorkingStateData>;
   workingByStream?: Record<string, TurnState>;
+  // Streams still shown as working although the last resync could not check
+  // them, with the time (epoch ms) since when.
+  workingKeptSince?: Record<string, number>;
   optimisticSends?: Record<string, OptimisticSendState>;
   optimisticByRequestId?: Record<string, string>;
   // Stage 5c — per-stream content-version counter. Monotonically increases for

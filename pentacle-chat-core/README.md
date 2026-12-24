@@ -54,7 +54,9 @@ raw daemon frame ──► apply*(state, …) ──► PentacleStreamState ─�
      `reconcileOptimisticSendWithServerEvent`, `onReconnect`).
 
 2. **State.** `PentacleStreamState` (in `types/pentacle.ts`) is the canonical
-   immutable state: the event ring (capped at `PENTACLE_RECENT_EVENT_LIMIT`),
+   immutable state: the event ring (capped at `PENTACLE_RECENT_EVENT_LIMIT` per
+   stream, oldest `daemon_seq` first; not capped for assistant composites and
+   streams in `historyExpandedStreamIds`),
    drafts, sessions, hosts, machine stats, working states, the optimistic-send
    map (`optimisticSends` keyed by `optimistic_id`, with an
    `optimisticByRequestId` index), per-stream turn phase (`workingByStream`),
@@ -131,6 +133,10 @@ daemon's output, it does not gate on an over-narrow schema. Pinned by
 `tests/hostsStatsReducer.test.ts` (micro/milli/nano precision plus preserved
 rejection of non-finite/negative numerics, used > total, non-positive totals,
 host-key mismatch, and unparseable/bare-fraction timestamps).
+
+`cpu_usage_pct` is optional: a value outside 0–100 becomes `null` without
+dropping the host, and an absent field stays absent. Mobile Settings shows "CPU"
+with the percentage when the daemon sends one and "Load 1m" otherwise.
 
 ## Injection seams
 
@@ -268,7 +274,9 @@ dangerous href.
 (`#`–`######`), `**bold**`/`__bold__`, `*italic*`/`_italic_` (underscore is
 boundary-only, so `snake_case` is untouched), `` `inline code` ``, ```` ``` ````
 fenced code, unordered (`-`,`*`,`+`) + ordered (`1.`/`1)`) lists, thematic
-breaks, conservative GFM-style pipe tables, and `[text](href)` links.
+breaks, conservative GFM-style pipe tables, and `[text](href)` links. A link
+target may hold balanced parentheses, escaped characters (`\ `, `\(`, `\)`), or
+stand in angle brackets with spaces; spaces reach the renderer as `%20`.
 Blockquotes, nested lists, images, and HTML passthrough are intentionally
 unsupported (rendered literally). A future swap to a full CommonMark library
 would replace this file behind the same `parseMarkdown` boundary. Tests live
