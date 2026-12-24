@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import DashboardScreen from '../../../app/pentacle/dashboard/[dashboardId]';
 import * as assets from '../../../src/services/pentacleAssets';
+import { DASHBOARD_FIRST_LOAD_LIMIT_MS as LIMIT } from '../../../src/features/dashboards/catalogDashboard';
 
 let mockParams: Record<string, string> = {};
 let mockPolicy: unknown;
@@ -441,6 +442,95 @@ describe('navigation inside the page', () => {
     act(() => { expect(old.onShouldStartLoadWithRequest({ url: 'https://boards.example.ts.net:8444/other/', isTopFrame: true })).toBe(false); });
     expect(webView().props.source).toEqual({ uri: snowUrl });
     expect(screen.queryByText('Snow Report did not load')).toBeNull();
+  });
+});
+
+describe('the first load has a limit; a loaded page never fails by it', () => {
+  const failed = () => screen.queryByText('Snow Report did not load');
+  const loading = () => screen.queryByLabelText('Loading Snow Report');
+  const wait = (ms: number) => act(() => { jest.advanceTimersByTime(ms); });
+  // Finding the page moves the fake clock, so count from the moment the page set its limit.
+  let limitAt = 0;
+  let limit: ReturnType<typeof setTimeout> | undefined;
+  const toLimit = () => limitAt - jest.now();
+  beforeEach(() => {
+    jest.useFakeTimers();
+    limit = undefined;
+    const set = global.setTimeout;
+    jest.spyOn(global, 'setTimeout').mockImplementation(((callback: () => void, ms?: number) => {
+      const timer = set(callback, ms);
+      if (ms === LIMIT) { limitAt = jest.now() + LIMIT; limit = timer; }
+      return timer;
+    }) as typeof setTimeout);
+  });
+  afterEach(() => { jest.useRealTimers(); });
+
+  test('the indicator shows while the first load runs, and the page fails at the limit, not before', async () => {
+    render(<DashboardScreen />);
+    const page = await screen.findByTestId('dashboard-webview');
+    expect(loading()).toBeVisible();
+    wait(toLimit() - 1);
+    expect(screen.getByTestId('dashboard-webview')).toBe(page);
+    expect(loading()).toBeVisible();
+    expect(failed()).toBeNull();
+    wait(1);
+    expect(await screen.findByText('Snow Report did not load')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeVisible();
+    expect(screen.queryByTestId('dashboard-webview')).toBeNull();
+  });
+
+  test('a load that finishes just before the limit stays, also while the policy is absent', async () => {
+    render(<DashboardScreen />);
+    const page = await screen.findByTestId('dashboard-webview');
+    wait(toLimit() - 1);
+    act(() => page.props.onLoad({ nativeEvent: { url: snowUrl } }));
+    expect(loading()).toBeNull();
+    wait(LIMIT * 3);
+    setPolicy(null);
+    wait(LIMIT * 3);
+    expect(screen.getByTestId('dashboard-webview')).toBe(page);
+    expect(failed()).toBeNull();
+  });
+
+  test('an error before the limit shows the same failed state once, and the limit adds nothing', async () => {
+    render(<DashboardScreen />);
+    const page = await screen.findByTestId('dashboard-webview');
+    wait(LIMIT / 2);
+    act(() => page.props.onError({ nativeEvent: { code: -1003, description: 'host not found' } }));
+    expect(await screen.findByText('Snow Report did not load')).toBeVisible();
+    wait(LIMIT * 2);
+    expect(screen.getAllByText('Snow Report did not load')).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1);
+  });
+
+  test('Try again re-reads the catalog and starts a new limit for the new page', async () => {
+    render(<DashboardScreen />);
+    await screen.findByTestId('dashboard-webview');
+    wait(toLimit());
+    await screen.findByText('Snow Report did not load');
+    const reads = get.mock.calls.length;
+    retry();
+    const again = await screen.findByTestId('dashboard-webview');
+    expect(get.mock.calls.length).toBe(reads + 1);
+    expect(loading()).toBeVisible();
+    wait(toLimit() - 1);
+    expect(failed()).toBeNull();
+    act(() => again.props.onLoad({ nativeEvent: { url: snowUrl } }));
+    wait(LIMIT * 2);
+    expect(screen.getByTestId('dashboard-webview')).toBe(again);
+    expect(failed()).toBeNull();
+  });
+
+  test('leaving the screen clears the limit', async () => {
+    const view = render(<DashboardScreen />);
+    await screen.findByTestId('dashboard-webview');
+    expect(limit).toBeDefined();
+    // React's act queues a fake microtask of its own, so count only the change unmount makes.
+    const pending = jest.getTimerCount();
+    const clear = jest.spyOn(global, 'clearTimeout');
+    view.unmount();
+    expect(clear).toHaveBeenCalledWith(limit);
+    expect(jest.getTimerCount()).toBe(pending - 1);
   });
 });
 

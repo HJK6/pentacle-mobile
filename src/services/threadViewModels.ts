@@ -1,4 +1,4 @@
-import { threadMarks } from 'pentacle-chat-core';
+import { localizeUtcInText, threadMarks } from 'pentacle-chat-core';
 export { threadMarks };
 import { Tokens } from '../../constants/Colors';
 import { orderThreadsByRecent, resolveThreadLane, type ThreadOverview } from './threadLedger';
@@ -40,10 +40,13 @@ export function threadOverviewViews(overviews: readonly ThreadOverview[], invent
 
 /** Phone projection of the shared threadListStatusFacts, retaining unknown attention. */
 export function threadListStatusFacts(thread: ThreadOverview) {
+  const activity = typeof thread.last_visible_at === 'string' && Number.isFinite(Date.parse(thread.last_visible_at)) ? thread.last_visible_at : '';
   return {
     waiting: typeof thread.waiting === 'boolean' ? thread.waiting : null,
-    preview: typeof thread.status_preview === 'string' ? thread.status_preview : '',
-    activity: typeof thread.last_visible_at === 'string' && Number.isFinite(Date.parse(thread.last_visible_at)) ? thread.last_visible_at : '',
+    // The row's time is not the preview's own, so only a full UTC date and time shows in the device zone.
+    preview: typeof thread.status_preview === 'string'
+      ? localizeUtcInText(thread.status_preview, activity, undefined, undefined, { datedOnly: true }) : '',
+    activity,
   };
 }
 

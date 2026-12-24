@@ -1054,12 +1054,16 @@ export interface WorkLaneShow {
   spec_changes: WorkLaneSpecChange[];
   /** Other audit events; item_change events are expanded in spec_changes. */
   events: WorkLaneLogEvent[];
+  /** The lane's slices, only on a reply to `with_slices`; the service's order is kept. */
+  slices?: import('../services/laneSlices').LaneSlices;
 }
 
 export interface WorkLaneShowOptions {
   members_limit?: number;
   members_after?: string;
   goal_id?: string;
+  /** Ask for the lane's slices; sent only on a first page with no goal filter. */
+  with_slices?: boolean;
 }
 
 export interface WorkLaneUpdate {

@@ -1,6 +1,7 @@
 jest.mock('../src/components/chat/Opening', () => ({ ChatOpening: () => null }));
 import React from 'react';
 import { act, render, screen } from '@testing-library/react-native';
+import { withDeviceZone } from './helpers/deviceZone';
 
 // The Threads tab paints the last confirmed list at once from memory and refreshes behind it. The
 // service here is slow (5 s) or never answers. Nothing is kept on disk.
@@ -271,4 +272,17 @@ describe('the kept list itself', () => {
     cache.keep(older, 's', [mockExisting], false);
     expect(ids(cache)).toEqual([mockPrior.thread_id]);
   });
+});
+
+test('an open list shows a preview time in the new zone after the phone changes zone', async () => {
+  const { refreshChatTimeZone } = require('../src/services/chatTimeZone');
+  mockRead.mockResolvedValue({ ...mockWire.list, threads: [
+    { ...mockExisting, status_preview: 'Build lands 2026-12-25T04:00Z', last_visible_at: '2026-12-23T23:45:00Z' }, mockPrior] });
+  await confirmedOnce();
+  const reads = listReads();
+  for (const [zone, local] of [['Asia/Kolkata', 'Dec 25, 9:30 AM GMT+5:30'], ['America/Los_Angeles', 'Dec 24, 8:00 PM PST']]) {
+    withDeviceZone(zone, () => act(refreshChatTimeZone));
+    expect(mockChildProps.threads[0].preview).toBe(`Build lands ${local}`);
+  }
+  expect(listReads()).toBe(reads);
 });

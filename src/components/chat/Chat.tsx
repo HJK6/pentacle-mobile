@@ -2571,6 +2571,12 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   // is newest-first (assembleSessionTranscriptRows ends in .reverse()); the
   // overlay reads oldest-first, so reverse a copy back to chronological order.
   const conversationText = useMemo(() => conversationSelectionText([...transcriptData].reverse()), [transcriptData]);
+  // The overlay shows the chat's own words, times in the device zone included, while Copy all
+  // keeps the original text. Built only while it is open; the last text stays as it slides away.
+  const openSelectionText = useMemo(() => selectionOverlayOpen
+    ? conversationSelectionText([...transcriptData].reverse(), rowShownText) : null, [selectionOverlayOpen, transcriptData, timeZone]);
+  const selectionText = useRef('');
+  if (openSelectionText !== null) selectionText.current = openSelectionText;
   const copyConversation = useCallback(() => {
     void copyFromChat({ targetId: CONVERSATION_COPY_TARGET_ID, copyKind: 'message', text: conversationText });
   }, [copyFromChat, conversationText]);
@@ -3463,7 +3469,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       />
       <ConversationSelectionOverlay
         visible={selectionOverlayOpen}
-        text={conversationText}
+        text={selectionText.current}
         copied={copiedTargetId === CONVERSATION_COPY_TARGET_ID}
         onCopyAll={copyConversation}
         onClose={() => setSelectionOverlayOpen(false)}
@@ -6702,7 +6708,7 @@ export function transcriptSelectionRows(newestFirst: PentacleTranscriptItem[]): 
 function userTextBlocks(item: PentacleTranscriptItem) {
   return splitFencedText(item.text).map(({ source, code }, index) => ({
     blockId: index ? `user-body-${index}` : 'user-body',
-    text: code === null ? localizeUtcInText(source, item.timestamp) : code || ' ',
+    text: code === null ? localizeUtcInText(source, item.timestamp, undefined, undefined, { dayWordBlocks: true }) : code || ' ',
     code: code !== null,
     joinBefore: index ? '\n' : '\n\n',
   }));
@@ -6716,6 +6722,11 @@ export function rowSelectionBlocks(item: PentacleTranscriptItem): RowSelectionBl
   }
   if (kind !== 'assistant') return [];
   return assistantSelectionBlocks(item.text, item.timestamp);
+}
+
+// The row's selection blocks as one text, or '' for a row without any.
+export function rowShownText(item: PentacleTranscriptItem): string {
+  return rowSelectionBlocks(item).map(({ text, joinBefore }, index) => index ? joinBefore + text : text).join('');
 }
 
 // Assistant blocks depend on the text, its timestamp and the device zone. The list data

@@ -44,6 +44,7 @@ export * from "./services/daemonUpdates";
 export * from './services/readableLanes';
 
 export * from './services/lanesMap';
+export * from './services/laneSlices';
 export type { LaneViewDefaultGoal, LaneViewExternal, LaneViewGoal, LaneViewGoalState, LaneViewInventory, LaneViewLane, LaneViewLaneRef, LaneViewMember, LaneViewProject, LaneViewProjectRef, LaneViewSeat } from './types/laneViewTypes';
 
 export * from './services/threadTimeline';

@@ -6835,10 +6835,14 @@ export function requestWorkLaneUpdatesSeen(request: Extract<WorkLaneUpdatesReque
 export function requestWorkLaneShow(laneId: string, options: import('pentacle-chat-core').WorkLaneShowOptions = {}): Promise<import('pentacle-chat-core').WorkLaneShow> {
   const lane_id = String(laneId || '').trim();
   if (!lane_id) return Promise.reject(Object.assign(new Error('Lane details need a lane id'), { errorCode: 'invalid_lane_id' }));
+  // The service refuses slices beside any cursor or filter key, even a null one: they go only on a first unfiltered page.
+  const withSlices = options.with_slices === true && options.members_after == null && options.goal_id == null;
   return sendCommand<Record<string, unknown>>({ type: 'work_lanes.show', lane_id,
     ...(options.members_limit !== undefined ? { members_limit: options.members_limit } : {}),
-    ...(options.members_after !== undefined ? { members_after: options.members_after } : {}),
-    ...(options.goal_id !== undefined ? { goal_id: options.goal_id } : {}),
+    ...(withSlices ? { with_slices: true } : {
+      ...(options.members_after !== undefined ? { members_after: options.members_after } : {}),
+      ...(options.goal_id !== undefined ? { goal_id: options.goal_id } : {}),
+    }),
   }, 'work_lanes_show')
     .then((reply) => {
       const result = parseWorkLaneShow(reply);

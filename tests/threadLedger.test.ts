@@ -1,5 +1,6 @@
-import { threadLaneLabel, threadMarks, threadOverviewViews } from '../src/services/threadViewModels';
+import { threadLaneLabel, threadListStatusFacts, threadMarks, threadOverviewViews } from '../src/services/threadViewModels';
 import { decodeThreadList, decodeThreadShow, decodeThreadTimeline, decodeThreadAppend, decodeThreadAppendStatus, hasThreadAppendTarget, mergeThreadTimelinePages, resolveThreadLane, threadListRequest, threadShowRequest, threadTimelineRequest } from '../src/services/threadLedger';
+import { withDeviceZone } from './helpers/deviceZone';
 const wire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 
 test('shared decoder preserves original IDs, state, merge link and stale write guard', () => {
@@ -93,6 +94,18 @@ test('overview preserves the row while treating malformed attention and progress
   expect(views.find(x => x.id === row.thread_id)).toMatchObject({ waiting: true, preview: 'Newest progress' });
   expect(views.find(x => x.id === 'older')).toMatchObject({ waiting: null, preview: '' });
   expect(views.find(x => x.id === 'invalid')).toMatchObject({ waiting: null, preview: '' });
+});
+
+test('a preview shows a full UTC time in the device zone and leaves a bare clock or an undated row as written', () => {
+  const preview = (status_preview: string, last_visible_at: unknown = '2026-12-23T23:45:00Z') =>
+    threadListStatusFacts({ ...wire.list.threads[0], status_preview, last_visible_at }).preview;
+  const full = "Tonight's build lands at 2026-12-24T04:00Z";
+  withDeviceZone('America/Chicago', () => {
+    expect(preview(full)).toBe("Tonight's build lands at Wed, Dec 23, 10:00 PM CST");
+    expect(preview('Build lands at 04:00 UTC')).toBe('Build lands at 04:00 UTC');
+    for (const missing of [null, 'not a time']) expect(preview(full, missing)).toBe(full);
+  });
+  withDeviceZone('Asia/Kolkata', () => expect(preview(full)).toBe("Tonight's build lands at Thu, Dec 24, 9:30 AM GMT+5:30"));
 });
 
 test.each(['default', 'open-attention', 'unknown-attention', 'older-service', 'malformed-client-input'])('projects service fixture %s without losing authorized rows', fixture => {

@@ -61,7 +61,12 @@ parked lane, including navigation from the outer circle. `lanes:roadmap_map_real
 approved two-circle design. `lanes:roadmap_overflow`, `_loose`, `_loose_done`,
 `_no_classes` and `_malformed` cover more goals than the frame sends, members
 under no goal, older daemons and malformed keys. `lanes:readable_sparse` and
-`lanes:readable_old` still cover missing optional fields. `lanes:readable_dot`
+`lanes:readable_old` still cover missing optional fields. `lanes:readable_slices`
+adds a lane with slices (`sample-lane-5`): three slices with goals in every state,
+an empty slice, goals in no slice and in an unknown slice, and seven loose
+finished items; the fixture reader answers its slices only on a first unfiltered
+page that asks. `lanes:readable_slices_large` is the large case, 13, 22 and 59
+goals in three slices and one in none over 840 items. `lanes:readable_dot`
 covers a lane waiting for external work, a lane working without live seats,
 queued backlog text, a working external entry counted on its item and the item table's Latest row.
 `lanes:updates_hours` seeds the updates feed (`work_lane_updates_v1` advertised):
