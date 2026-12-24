@@ -116,8 +116,8 @@ export function SummarizedMessage({ rowId, summaryBubble, wordsBubble }: {
   const scroll = useContext(SummaryScrollContext);
   const [original, setOriginal] = useState(false);
   const [lift, setLift] = useState(0);
-  const row = useRef<View>(null);
-  const heldTop = useRef<number | null>(null);
+  const placeRef = useRef(() => {});
+  const { row, hold, settle } = useHeldTop(() => placeRef.current());
 
   // A bubble taller than the screen keeps its icon at the lower edge of the visible part.
   const place = () => {
@@ -127,24 +127,13 @@ export function SummarizedMessage({ rowId, summaryBubble, wordsBubble }: {
       setLift(current => Math.abs(current - next) > 1 ? next : current);
     }));
   };
-  const placeRef = useRef(place);
   placeRef.current = place;
   useEffect(() => {
     if (!original) { setLift(0); return; }
     return scroll?.onScroll(() => placeRef.current());
   }, [original, scroll]);
 
-  const toggle = () => {
-    if (!scroll || !row.current) { setOriginal(value => !value); return; }
-    scroll.pause();
-    row.current.measureInWindow((_x, y) => { heldTop.current = y; setOriginal(value => !value); });
-  };
-  const settle = () => requestAnimationFrame(() => {
-    const before = heldTop.current;
-    heldTop.current = null;
-    if (before === null) { placeRef.current(); return; }
-    row.current?.measureInWindow((_x, y) => { scroll?.shift(before - y); placeRef.current(); });
-  });
+  const toggle = () => hold(() => setOriginal(value => !value));
 
   return <View style={styles.message}>
     <View ref={row} style={styles.row} onLayout={settle} collapsable={false}>
