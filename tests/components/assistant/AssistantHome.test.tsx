@@ -14,6 +14,7 @@ import { SessionScreen } from '../../../app/pentacle/session/[streamId]';
 import type { PentacleSessionSummary, PentacleStreamState } from 'pentacle-chat-core';
 import { legacyQuestion } from '../../questions/fixtures';
 import { assistantQuestion, assistantSession } from './fixtures';
+import { getActiveTheme } from '../../../constants/themes';
 
 const STREAM_ID = ASSISTANT_STREAM_ID;
 let mockIsFocused = true;
@@ -256,6 +257,24 @@ test('a plain drop keeps the earlier-history sheet open with its rows, and a loa
   expect(screen.getByText(row.text)).toBeTruthy();
   expect(screen.queryByText('Earlier history unavailable')).toBeNull();
   expect(mockHistoryRead).toHaveBeenCalledTimes(1);
+});
+
+// The sheet has its own colour and no composer: no text shows behind the arrow button, nor below it.
+test('the strip behind the arrow button of the earlier-history sheet has its colour and reaches its lower edge', async () => {
+  const { row, page } = earlierSheet();
+  mockHistoryRead.mockResolvedValue(page);
+  render(<AssistantScreen />);
+  await act(async () => { jest.advanceTimersToNextTimer(); });
+  expect(screen.getByText(row.text)).toBeTruthy();
+  fireEvent.scroll(screen.getAllByTestId('transcript-list').at(-1)!, { nativeEvent: {
+    contentOffset: { x: 0, y: 360 }, layoutMeasurement: { height: 400, width: 360 }, contentSize: { height: 1600, width: 360 },
+  } });
+  const strip = screen.getByTestId('new-messages-strip');
+  // The button stands where it stood: 8 points over the room of a composer.
+  expect(StyleSheet.flatten(strip.props.style)).toMatchObject({
+    backgroundColor: getActiveTheme().palette.panel, bottom: 0, paddingBottom: 90,
+  });
+  expect(within(strip).getByTestId('new-messages-pill')).toBeTruthy();
 });
 
 test('a first page cut by a drop is not unavailable and loads on the next ready connection of the same identity', async () => {

@@ -19,12 +19,14 @@
 // native half of that (position maintenance undoing a programmatic scroll) is unobservable
 // from Jest and is covered by test/e2e/scenarios/mock_autoscroll_at_bottom_follow.py.
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
+import { StyleSheet } from 'react-native';
 
 import { withDeviceZone, formatInZone } from './helpers/deviceZone';
 import { refreshChatTimeZone } from '../src/services/chatTimeZone';
 import usePentacleToken from '../src/hooks/usePentacleToken';
 import { useUserPreference } from '../src/services/userPreferences';
+import { getActiveTheme, setActiveTheme } from '../constants/themes';
 import type { PentacleEvent, PentacleSessionSummary } from 'pentacle-chat-core';
 
 type MockSocketEvent = { data?: string };
@@ -888,5 +890,60 @@ describe('a drag is never pulled back to the bottom', () => {
     mockScrollToOffset.mockClear();
     await append(socket, 4);
     expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
+  });
+});
+
+// The arrow button floated over the last lines, and nobody could read the text behind it. It now stands on a
+// strip in the colour of the chat, so the text ends at a clean edge above it. How that looks, no test here can show.
+describe('the strip behind the arrow button', () => {
+  const strip = () => screen.getByTestId('new-messages-strip');
+  const style = () => StyleSheet.flatten(strip().props.style);
+  afterEach(() => { act(() => { setActiveTheme('cosmic'); }); });
+
+  test.each(['cosmic', 'dark', 'light'])('hides the text behind it in the colour of the chat (%s)', async theme => {
+    setActiveTheme(theme);
+    await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    expect(within(strip()).getByTestId('new-messages-pill')).toBeTruthy();
+    expect(style().backgroundColor).toBe(getActiveTheme().palette.ink);
+    expect(style().backgroundColor).toMatch(/^#[0-9a-f]{6}$/i);
+  });
+
+  test('is as wide as the transcript and as high as the button with its margins', async () => {
+    await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    expect(style()).toMatchObject({ position: 'absolute', left: 0, right: 0, paddingVertical: 8 });
+    expect(style()).not.toHaveProperty('height');
+    // In the flow of the strip, the button gives it its height, also with a count or larger type.
+    expect(StyleSheet.flatten(screen.getByTestId('new-messages-pill').props.style)).not.toHaveProperty('position');
+  });
+
+  test('leaves every touch beside the button to the list', async () => {
+    await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    expect(strip().props.pointerEvents).toBe('box-none');
+  });
+
+  test('ends where the list ends, over a composer of several lines and the keyboard, also with a count', async () => {
+    const socket = await mountAtBottom();
+    await focusComposerAndOpenKeyboard(300);
+    await act(async () => {
+      fireEvent(screen.getByTestId('composer-wrap'), 'layout', { nativeEvent: { layout: { height: 150 } } });
+    });
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await act(async () => { socket.message({ type: 'chat.event', event: event(4, 'arrives while scrolled up') }); });
+    await settle();
+    expect(within(strip()).getByTestId('new-messages-count')).toBeTruthy();
+    expect(StyleSheet.flatten(lastFlatListProps.style).marginBottom).toBe(450);
+    expect(style().bottom).toBe(450);
+  });
+
+  test('is gone at the end of the chat, where the newest message stands', async () => {
+    await mountAtBottom();
+    expect(screen.queryByTestId('new-messages-strip')).toBeNull();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    expect(strip()).toBeTruthy();
+    await scrollTo(0);
+    expect(screen.queryByTestId('new-messages-strip')).toBeNull();
   });
 });
