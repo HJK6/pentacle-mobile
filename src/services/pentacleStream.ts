@@ -3700,7 +3700,9 @@ function failAmbiguousOptimisticSends(generation: number, reason: string) {
 // that reached the wire instead reconcile through their durable receipt.
 function dispatchOfflineQueuedSends(generation: number) {
   if (!serviceAccepted()) return;
-  for (const optimisticId of queuedOptimisticDispatchRequests) {
+  // In the order of the taps. A text restored late stands behind newer ones in the set.
+  const tappedAt = (id: string) => state.optimisticSends?.[id]?.created_at ?? 0;
+  for (const optimisticId of [...queuedOptimisticDispatchRequests].sort((a, b) => tappedAt(a) - tappedAt(b))) {
     const optimistic = state.optimisticSends?.[optimisticId];
     if (
       !optimistic || isVoiceOwnedSend(optimistic) || optimistic.request_id.startsWith('photo-') ||
@@ -6297,6 +6299,24 @@ type CommandOptions = {
   voiceUploadId?: string;
   registration?: ChatRegistration;
 };
+// Texts of one chat and account are written in the order they were sent. None holds the ones after it longer than this.
+const TEXT_TURN_MS = 10_000;
+const textTurns = new Map<string, Promise<unknown>>();
+// The account whose saved texts have been read. Before that a new text would overtake them.
+let savedTextsReadFor = -1;
+function takeTextTurn(line: string) {
+  const before = textTurns.get(line);
+  let over!: () => void;
+  const own = new Promise<void>(resolve => {
+    const limit = setTimeout(resolve, TEXT_TURN_MS);
+    over = () => { clearTimeout(limit); resolve(); };
+  });
+  // Over for the next one only when every turn before it is over too.
+  const turn = Promise.all([before, own]);
+  textTurns.set(line, turn);
+  void turn.then(() => { if (textTurns.get(line) === turn) textTurns.delete(line); });
+  return { before, over };
+}
 function sendCommand<T>(
   payload: Record<string, unknown>,
   requestPrefix: string,
@@ -6321,8 +6341,19 @@ function sendCommand<T>(
   const key = `${scopeGeneration}:${request_id}`;
   const inFlight = outboxTextWork.get(key);
   if (inFlight) return inFlight as Promise<T>;
+  const streamId = row?.stream_id ?? String(payload.stream_id ?? `${payload.host}:${payload.session_name}`);
+  const line = `${scopeGeneration}:${streamId}`;
+  let turn = savedTextsReadFor === scopeGeneration || !outboxRestore ? takeTextTurn(line) : undefined;
+  const checkAccount = () => {
+    if (scopeGeneration !== voiceScopeGeneration || outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope))
+      throw voiceError('auth_needed');
+  };
   const work = (async () => {
     await outboxStore.setScope(scope);
+    if (!turn) {
+      await outboxRestore?.catch(() => undefined);
+      turn = takeTextTurn(line);
+    }
     // The account can change while the scope loads. Never store these words under another one.
     const outboxScope = voiceScopeHashForOutbox(scope);
     if (scopeGeneration !== voiceScopeGeneration || outboxStore.scopeHash() !== outboxScope)
@@ -6331,9 +6362,7 @@ function sendCommand<T>(
       kind: 'text',
       id: options.optimisticId ?? request_id,
       createdAt: row?.created_at ?? Date.now(),
-      streamId:
-        row?.stream_id ?? String(payload.stream_id ?? `${payload.host}:${payload.session_name}`),
-      originGeneration, registration, draftRevision,
+      streamId, originGeneration, registration, draftRevision,
       frame: { ...payload, request_id },
     }, outboxScope).catch((error) => {
       // Delivered or sent anew in the meantime: the write below ends without an error.
@@ -6346,15 +6375,18 @@ function sendCommand<T>(
       if (row && draftRevision && !state.optimisticSends?.[row.optimistic_id]) outboxStore.settleSubmitted(draftRevision);
       throw error;
     });
-    if (
-      scopeGeneration !== voiceScopeGeneration ||
-      outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope)
-    )
-      throw voiceError('auth_needed');
+    checkAccount();
     if (bound) bound.stored?.();
     else if (options.optimisticId) replySaved(options.optimisticId);
-    return sendCommandOnSocket<T>(payload, requestPrefix, { ...options, requestId: request_id, registration, threadAccess: access });
+    if (turn.before) {
+      // Saved, so its box is free. Everything the write depends on is checked after the wait.
+      await turn.before;
+      checkAccount();
+    }
+    return sendCommandOnSocket<T>(payload, requestPrefix, { ...options, requestId: request_id, registration, threadAccess: access,
+      onSocketSent: (...sent) => { turn?.over(); options.onSocketSent?.(...sent); } });
   })().finally(() => {
+    turn?.over();
     outboxTextWork.delete(key);
   });
   outboxTextWork.set(key, work);
@@ -8598,6 +8630,7 @@ async function restoreOutboxOnConnection() {
         count_bucket: folded === 1 ? '1' : folded <= 4 ? '2–4' : '5+',
       });
     }
+    savedTextsReadFor = voiceScopeGeneration;
     dispatchOfflineQueuedSends(currentSocketGeneration);
     // Before the greeting nothing is written. The greeting itself comes back here.
     if (state.connected) dispatchOfflineQueuedNotificationResolves(currentSocketGeneration);
