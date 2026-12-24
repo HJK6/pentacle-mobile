@@ -53,7 +53,7 @@ jest.mock('pentacle-chat-core', () => ({canWriteThreadRecord: () => false}));
 
 import React, { Suspense, startTransition } from 'react';
 import { act, render, renderHook } from '@testing-library/react-native';
-import { useThreadLabels } from '../../../src/components/chat/useThreadLabels';
+import { noteThreadRecord, tapScope, useThreadLabels } from '../../../src/components/chat/useThreadLabels';
 
 const a = 'thr-' + 'a'.repeat(32), b = 'thr-' + 'b'.repeat(32);
 const rows = [{threadOrigin:{direction:'for' as const, threadIds:[a]}}, {threadOrigin:{direction:'for' as const, threadIds:[b]}}];
@@ -279,3 +279,66 @@ test('a changed notice reads the list and then only the changed rows', async () 
   expect([listReads(), recordReads()]).toEqual([1, [b]]);
   expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Renamed ${b}:gold`]);
 });
+
+// Finding 5: a record read commits only while the hook is live, on the same proof and identity, and never over a
+// record a tap placed since it started.
+const record = (id: string, title: string) => ({thread_id:id, title, merged_into:null, canonical_thread_id:id,
+  state:'open', chat:null, lead:null}) as never;
+// The next record read of b waits; the returned function answers it with an older record.
+function holdRecordOf(id: string) {
+  const read = require('../../../src/services/pentacleStream').readThreadLedger as jest.Mock;
+  const original = read.getMockImplementation()!;
+  let answer: (() => void) | undefined;
+  read.mockImplementation((request: {type: string; thread_id?: string}) => {
+    if (answer || request.type !== 'show' || request.thread_id !== id) return original(request);
+    mockReads.push('record:' + id);
+    return new Promise(resolve => { answer = () => resolve({thread_id:id, title:'Older record of ' + id}); });
+  });
+  return {answer: () => act(async () => answer!()), restore: () => read.mockImplementation(original)};
+}
+const notice = () => act(async () => { for (const fn of mockNotices) fn(); });
+
+test('a record a reply tap placed is not overwritten by an older record read that answers after it', async () => {
+  const view = await start();
+  const held = holdRecordOf(b);
+  try {
+    mockLists.push([a, {id:b, title:'Renamed ' + b}]);
+    await notice();
+    await flush();
+    expect(recordReads()).toContain(b);
+    await act(async () => noteThreadRecord(b, record(b, 'Tapped record of ' + b), tapScope()));
+    expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Tapped record of ${b}:gold`]);
+    await held.answer();
+    await flush();
+    expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Tapped record of ${b}:gold`]);
+  } finally { held.restore(); }
+});
+
+test('a record read begun before the linked rows changed does not overwrite the newer record', async () => {
+  let linked = [a, b];
+  mockLists.push([a, b]);
+  const view = renderHook(() => useThreadLabels('home:assistant', true, linkedTo(linked)));
+  await flush();
+  const held = holdRecordOf(b);
+  try {
+    mockTitles.set(b, 'Newer record of ' + b);
+    const renamed = [a, {id:b, title:'Renamed ' + b}];
+    mockLists.push(renamed);
+    await notice();
+    await flush();
+    linked = [a, b, c];
+    view.rerender({});
+    await flush();
+    expect(shown(view.result.current)).toContain(`Newer record of ${b}:gold`);
+    await held.answer();
+    await flush();
+    // The next list read, with the same rows, reads no record and shows the newer one.
+    mockReads.length = 0;
+    mockLists.push(renamed);
+    await notice();
+    await flush();
+    expect(recordReads().filter(id => id === b)).toEqual([]);
+    expect(shown(view.result.current)).toContain(`Newer record of ${b}:gold`);
+  } finally { held.restore(); }
+});
+

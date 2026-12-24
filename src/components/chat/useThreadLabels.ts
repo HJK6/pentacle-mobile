@@ -79,7 +79,9 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
   // Records are proof held for one account and front desk identity, as the thread colours are: a plain drop
   // keeps them, and whatever retires the colours (another identity or account, an auth error, a denial, an
   // explicit reconnect) moves that identity and so retires them too.
-  const held = useRef<{ key: string; records: Map<string, HeldRecord>; list?: readonly ThreadOverview[]; scope?: object }>(undefined);
+  // taps: per thread, how many records a reply tap has placed; a read begun before the latest one never commits.
+  const held = useRef<{ key: string; records: Map<string, HeldRecord>; taps: Map<string, number>;
+    list?: readonly ThreadOverview[]; scope?: object }>(undefined);
   useEffect(() => {
     if (!ready || !members) return;
     let live = true, busy = false, again = false;
@@ -87,7 +89,7 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
     const keyNow = () => `${stream.voiceTransportSnapshot().scopeGeneration}:${stream.assistantHomeIdentity()}`;
     const heldFor = () => {
       const key = keyNow();
-      if (held.current?.key !== key) held.current = {key, records:new Map()};
+      if (held.current?.key !== key) held.current = {key, records:new Map(), taps:new Map()};
       return held.current;
     };
     const rowOf = (list: readonly ThreadOverview[], id: string) => {
@@ -124,13 +126,18 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
         async function readLinked() {
           for (const id of pending) {
             if (!live) return;
+            const taps = proof.taps.get(id) ?? 0;
+            // A read commits only while this hook is live, on the same proof and identity, and only if no tap
+            // placed a record for the thread since it began.
+            const commits = () => live && held.current === proof && proof.key === keyNow() && (proof.taps.get(id) ?? 0) === taps;
             try {
               const show = await readDestination(id);
+              if (!commits()) continue;
               if (show && proven(show, id)) proof.records.set(id, {show, row:rowsById.get(id) ?? null});
               else proof.records.delete(id);
             } catch (error) {
-              proof.records.delete(id);
               if (threadReadAccessDenied(error)) throw error;
+              if (commits()) proof.records.delete(id);
             }
           }
         }
@@ -156,6 +163,7 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
       if (!live || !linked.includes(id) || !proof || !list || proof.key !== keyNow() || proof.scope !== scope ||
           from.scopeGeneration !== now.scopeGeneration || from.socketGeneration !== now.socketGeneration ||
           from.home !== now.home || proof.key !== `${from.scopeGeneration}:${from.home}`) return;
+      proof.taps.set(id, (proof.taps.get(id) ?? 0) + 1);
       if (proven(show, id)) proof.records.set(id, {show, row:rowOf(list, id)});
       else proof.records.delete(id);
       publish(proof, list);
