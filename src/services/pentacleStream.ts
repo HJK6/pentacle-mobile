@@ -6290,8 +6290,8 @@ let assistantInventory: PentacleSessionSummary | undefined;
 let heldOriginIdentity: OriginIdentity | undefined;
 let originEpoch = 0, originOrder = 0;
 let originRefreshAgain = false;
-// Pushed duty states from before a socket close; the next accepted page retires
-// those no newer push replaced, since a change may have been missed meanwhile.
+// Pushed duty states from before a socket close. An accepted page retires those of
+// its own messages that no newer push replaced, since a change may have been missed.
 let staleDuties: PentacleStreamState['messageDuties'];
 const originRead = (): OriginRead => ({epoch:originEpoch, order:++originOrder});
 
@@ -6384,15 +6384,16 @@ function applyAssistantOrigins(next: PentacleStreamState, read: OriginRead | und
     const other = pending.assistantOrigins;
     if (other && other.order < read.order) for (const e of page) (other.covered ??= new Set()).add(e.daemon_seq);
   }
-  return replaceThreadOrigins(withoutStaleDuties(next), assistantInventory.stream_id, page);
+  return replaceThreadOrigins(withoutStaleDuties(next, assistantInventory.stream_id, page), assistantInventory.stream_id, page);
 }
 
-function withoutStaleDuties(next: PentacleStreamState): PentacleStreamState {
-  const stale = staleDuties;
-  staleDuties = undefined;
-  if (!stale || !next.messageDuties) return next;
-  return { ...next, messageDuties: Object.fromEntries(Object.entries(next.messageDuties).map(([stream, held]) =>
-    [stream, Object.fromEntries(Object.entries(held).filter(([id, duty]) => duty !== stale[stream]?.[id]))])) };
+function withoutStaleDuties(next: PentacleStreamState, streamId: string, page: PentacleEvent[]): PentacleStreamState {
+  const stale = staleDuties?.[streamId], held = next.messageDuties?.[streamId];
+  if (!stale || !held) return next;
+  const answered = new Set(page.map(e => e.message_id));
+  const kept = Object.entries(held).filter(([id, duty]) => !answered.has(id) || duty !== stale[id]);
+  if (kept.length === Object.keys(held).length) return next;
+  return { ...next, messageDuties: { ...next.messageDuties, [streamId]: Object.fromEntries(kept) } };
 }
 
 function isAssistantPublication(event: PentacleEvent) {

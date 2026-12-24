@@ -128,6 +128,20 @@ test('after a dropped connection the next page retires the older pushes and keep
   expect(states()).toEqual([undefined, 'acknowledged']);
 });
 
+test('a message the reconnect read does not reach keeps its pushed state', async () => {
+  await fetchPage([held(9, 'working', 2), user(700)]);
+  push(9, 'answered', 3);
+  push(700, 'waiting', 1);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(latest()).toMatchObject({before_daemon_seq:701, limit:1});
+  reply(latest(), [user(700)]);
+  await Promise.resolve();
+  expect(states()).toEqual(['answered', undefined]);
+});
+
 test('losing the accepted origins removes the state with them', async () => {
   await fetchPage([held(9, 'working', 2)]);
   push(9, 'answered', 3);
