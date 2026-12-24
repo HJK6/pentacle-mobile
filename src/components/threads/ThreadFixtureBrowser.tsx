@@ -611,8 +611,8 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       return null;
     }
   }, [reader, refreshKey, reads, isShowCurrent, rejectRead, setRead, onShow, onReadFailure, signal, chatScope]);
-  // A thread asked for by its ID is the open one from the first frame, while its live row is still awaited.
-  const asked = initialThreadId && openedInitial.current !== initialThreadId && (listPending || reader.filtered || threads.some(row => row.id === initialThreadId))
+  // A thread asked for by its ID is the open one from the first frame, while its live row is still awaited. A failed list read ends the wait, also with a saved row.
+  const asked = initialThreadId && openedInitial.current !== initialThreadId && (reader.filtered || (listPending ? !listFailed : threads.some(row => row.id === initialThreadId)))
     ? { threadId: initialThreadId, reader, show: threadChatCache.peek(chatScope, initialThreadId) ?? null, pages: [], unavailable: false } : null;
   const reading: ReadState = current?.reader === reader ? current : asked;
   // An unconfirmed chat is only the kept copy: it leaves the screen when that copy is removed.

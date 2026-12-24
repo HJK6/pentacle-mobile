@@ -3367,6 +3367,34 @@ describe('ordinary desk thread reading and sending', () => {
       } finally { drawn.mockRestore(); }
     });
 
+    test('a failed list read after a tap on a chip shows the saved list with its alert, and its row still opens the thread', async () => {
+      await home();
+      holdBrowse = true;
+      fireEvent.press(screen.getByTestId('latest-thread-' + thread_id));
+      expect(listed()).toEqual(THREAD);
+      await act(async () => { for (const { request_id } of frames(browse)) socket.message({ type: browse + '.error', error_code: 'internal_error', request_id }); });
+      await tick(3000);
+      expect(listed()).toEqual(LIST);
+      expect(screen.getByText('Threads unavailable')).toBeTruthy();
+      expect(screen.queryByLabelText('Opening thread')).toBeNull();
+      fireEvent.press(screen.getByTestId('thread-list-row-' + thread_id));
+      await screen.findByTestId('thread-transcript-shell');
+    });
+
+    test('a linked thread that is not in the complete live list falls to the list', async () => {
+      const other = 'thr-' + '1'.repeat(32);
+      await home();
+      holdBrowse = true;
+      fireEvent.press(screen.getByTestId('latest-thread-' + thread_id));
+      expect(listed()).toEqual(THREAD);
+      list = { ...wire.list, threads: [{ ...wire.list.threads[0], title: 'Other', thread_id: other, canonical_thread_id: other }] };
+      await answerLists();
+      await tick(3000);
+      expect(listed()).toEqual({ row: false, thread: false });
+      expect(screen.getByTestId('thread-list-row-' + other)).toBeTruthy();
+      expect(screen.queryByText('Threads unavailable')).toBeNull();
+    });
+
     test('Threads by its tab is the list after a thread was open there, and stays the list', async () => {
       const { tab, openInTab } = await home();
       await openInTab();
