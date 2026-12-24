@@ -25,6 +25,16 @@ let mockHarnessParams = new Map<string, string>();
 const mockClearSavedThreads = jest.fn();
 jest.mock('../../src/services/threadListCache', () => ({ threadListCache: { clear: () => mockClearSavedThreads() } }));
 
+// Signing out leaves a marker and restarts; the next start deletes.
+let mockMarker = false;
+jest.mock('expo-file-system', () => ({ File: class { get exists() { return mockMarker; } create() { mockMarker = true; } } }));
+jest.mock('expo', () => ({ ...jest.requireActual('expo'), reloadAppAsync: async () => undefined }));
+const finishSignOut = async () => {
+  const files = require('expo-file-system/legacy');
+  files.deleteAsync.mockImplementation(async (uri: string) => { if (uri.endsWith('sign-out-v1')) mockMarker = false; });
+  await (require('../../src/services/signOut') as typeof import('../../src/services/signOut')).finishSignOut();
+};
+
 jest.mock('expo-secure-store', () => ({
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'WHEN_UNLOCKED_THIS_DEVICE_ONLY',
   AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY',
@@ -90,6 +100,7 @@ function secureStore() {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockMarker = false;
   mockPlatform.OS = 'ios';
   mockAppState.currentState = 'active';
   mockAppStateListeners.clear();
@@ -236,9 +247,9 @@ test('sign-out clears the SecureStore token key', async () => {
   const { result } = renderHook(() => usePentacleToken());
   await waitFor(() => expect(result.current.isReady).toBe(true));
 
-  await act(async () => {
-    await result.current.clearToken();
-  });
+  act(() => { expect(result.current.clearToken()).toBe(true); });
+  expect(secureStore().deleteItemAsync).not.toHaveBeenCalled();
+  await act(finishSignOut);
 
   expect(secureStore().deleteItemAsync).toHaveBeenCalledWith(
     'pentacle-stream-token',
@@ -262,22 +273,19 @@ test('sign-out forgets the enrolled endpoint and a later load hydrates the defau
   await waitFor(() => expect(result.current.token).toBe('token-123'));
   expect(result.current.wsUrl).toBe('ws://enrolled.example/ws');
 
-  await act(async () => {
-    await result.current.clearToken();
-  });
+  act(() => { expect(result.current.clearToken()).toBe(true); });
+  // The kept Threads list goes with the sign-in, in the turn of the tap.
+  expect(mockClearSavedThreads).toHaveBeenCalledTimes(1);
+  expect(mockClearSavedThreads.mock.invocationCallOrder[0]).toBeLessThan(mockSetPentacleAuthToken.mock.invocationCallOrder.at(-1)!);
+  expect(mockSetPentacleAuthToken).toHaveBeenLastCalledWith(null);
+  expect(result.current.token).toBeNull();
+  expect(store.has('pentacle-stream-ws-url')).toBe(true);
+  await act(finishSignOut);
 
   expect(secureStore().deleteItemAsync).toHaveBeenCalledWith(
     'pentacle-stream-ws-url',
     expect.objectContaining({ keychainService: 'pentacle-stream-ws-url' }),
   );
-  expect(mockSetPentacleWsUrl).toHaveBeenLastCalledWith('ws://default.example/ws');
-  expect(streamWsUrl).toBe('ws://default.example/ws');
-  // The kept Threads list goes with the sign-in, before anything is awaited.
-  expect(mockClearSavedThreads).toHaveBeenCalledTimes(1);
-  expect(mockClearSavedThreads.mock.invocationCallOrder[0]).toBeLessThan(secureStore().deleteItemAsync.mock.invocationCallOrder.at(-1)!);
-  expect(mockClearSavedThreads.mock.invocationCallOrder[0]).toBeLessThan(mockSetPentacleAuthToken.mock.invocationCallOrder.at(-1)!);
-  expect(result.current.token).toBeNull();
-  expect(result.current.wsUrl).toBe('ws://default.example/ws');
 
   await act(async () => {
     await result.current.reload();
@@ -388,7 +396,7 @@ test('harness mode exposes a sentinel token only when armed with disable auth ac
   await waitFor(() => expect(result.current.token).toBe('__auth_disabled__'));
   await act(async () => {
     await result.current.setToken('ignored');
-    await result.current.clearToken();
+    result.current.clearToken();
   });
 
   expect(secureStore().setItemAsync).not.toHaveBeenCalled();

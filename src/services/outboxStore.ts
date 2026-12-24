@@ -210,6 +210,22 @@ export class OutboxStore {
     );
   }
   snapshot = () => this.state;
+  /** What signing out would delete, under every account kept here. Before the load nothing can be ruled out. */
+  unsent() {
+    if (!this.loaded) return { messages: true, drafts: true };
+    const entries = [...new Map<string, OutboxEntry>([...this.records, ...this.pendingDrafts, ...this.pendingThreadDrafts]).values()]
+      .filter((e) => !e.removed);
+    const kept = (media?: ThreadMedia) => !!(media?.attachments?.length || media?.voice);
+    return {
+      messages: entries.some((e) => e.kind === 'thread_intent' ? !e.state || e.state === 'not_delivered'
+        : e.kind !== 'draft' && e.kind !== 'thread_draft' && e.kind !== 'thread_opening'),
+      drafts: entries.some((e) => {
+        if (e.kind === 'thread_opening') return !!(e.opening.draft.trim() || kept(e.opening.resumedMedia) || e.opening.refused?.length || e.opening.pending);
+        if (e.kind === 'draft') return !!(e.text.trim() || e.submitted?.length);
+        return e.kind === 'thread_draft' && !!(e.text.trim() || e.submitted?.length || kept(e.media));
+      }),
+    };
+  }
   scopeHash = () => this.scope;
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);

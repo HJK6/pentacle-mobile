@@ -3,22 +3,16 @@ import { AppState } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { getBackendWsUrl } from '../config/local';
 import { getPentacleWsUrl, setPentacleAuthToken, setPentacleWsUrl } from '../services/pentacleStream';
-import { deletePentacleDeviceToken, getPentacleDeviceToken, setPentacleDeviceToken } from '../services/deviceCredentialStore';
+import { getPentacleDeviceToken, setPentacleDeviceToken, WS_URL_KEY, WS_URL_STORE_OPTIONS } from '../services/deviceCredentialStore';
+import { refuseWhileSigningOut, signOut, signOutMarked } from '../services/signOut';
 import { threadListCache } from '../services/threadListCache';
 import { threadChatCache } from '../services/threadChatCache';
-
-const WS_URL_KEY = 'pentacle-stream-ws-url';
 
 let tokenHarness: typeof import('./usePentacleTokenHarness') | null = null;
 if (process.env.EXPO_PUBLIC_HARNESS === '1') {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   tokenHarness = require('./usePentacleTokenHarness');
 }
-
-const WS_URL_STORE_OPTIONS: SecureStore.SecureStoreOptions = {
-  keychainService: WS_URL_KEY,
-  requireAuthentication: false,
-};
 
 type Snapshot = {
   token: string | null;
@@ -58,6 +52,7 @@ function updateSnapshot(next: Partial<Snapshot>) {
 }
 
 async function loadFromSecureStore(force = false, harnessGeneration: number | null = null) {
+  if (signOutMarked()) return;
   const startedAtWrite = writeGeneration;
   const defaultWsUrl = getBackendWsUrl();
   const harnessWsUrl =
@@ -208,32 +203,33 @@ export default function usePentacleToken() {
     writeGeneration += 1;
     await setPentacleDeviceToken(value);
     writeGeneration += 1;
+    // Stored just before the tap on Sign out: it must not come back into use.
+    refuseWhileSigningOut();
     setPentacleAuthToken(value);
     updateSnapshot({ token: value, isReady: true, error: null });
   }, []);
 
-  const clearToken = useCallback(async () => {
-    // The kept Threads list and chats belong to the sign-in; they go before anything is awaited.
-    threadListCache.clear();
-    threadChatCache.clear();
+  /** Signs out and restarts. False when it could not begin and nothing has changed. */
+  const clearToken = useCallback(() => {
     if (process.env.EXPO_PUBLIC_HARNESS === '1') {
       if (tokenHarness?.shouldDisablePentacleAuth()) {
         setPentacleAuthToken(null);
         updateSnapshot({ token: tokenHarness.pentacleAuthDisabledToken(), isReady: true, error: null });
-        return;
+        return true;
       }
     }
-    writeGeneration += 1;
-    await deletePentacleDeviceToken();
-    writeGeneration += 1;
-    // Sign-out also forgets the enrolled endpoint so a stale host is recoverable.
-    await SecureStore.deleteItemAsync(WS_URL_KEY, WS_URL_STORE_OPTIONS);
-    setPentacleAuthToken(null);
-    setPentacleWsUrl(getBackendWsUrl());
-    updateSnapshot({ token: null, wsUrl: getPentacleWsUrl() as string, isReady: true, error: null });
+    return signOut(() => {
+      // The kept Threads list and chats belong to the sign-in.
+      threadListCache.clear();
+      threadChatCache.clear();
+      writeGeneration += 1;
+      setPentacleAuthToken(null);
+      updateSnapshot({ token: null, isReady: true, error: null });
+    });
   }, []);
 
   const setWsUrl = useCallback(async (value: string) => {
+    refuseWhileSigningOut();
     const normalized = value.trim();
     writeGeneration += 1;
     if (!normalized) {

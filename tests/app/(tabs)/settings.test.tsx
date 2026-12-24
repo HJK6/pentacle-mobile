@@ -1,4 +1,5 @@
 import React from 'react';
+import { Alert } from 'react-native';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import SettingsScreen, { buildMachineTabs } from '../../../app/(tabs)/settings';
 import usePentacleToken from '../../../src/hooks/usePentacleToken';
@@ -30,6 +31,7 @@ jest.mock('../../../src/hooks/useLimits', () => ({
   useLimitsHealth: jest.fn(),
 }));
 jest.mock('../../../src/services/pentacleStream', () => ({
+  getPentacleStreamState: () => ({}),
   usePentacleStreamActions: jest.fn(),
   usePentacleStreamSelectorWhen: jest.fn(),
 }));
@@ -119,15 +121,20 @@ test('renders loading and unenrolled settings states', async () => {
   expect(screen.getByText('Build 1')).toBeTruthy();
 });
 
-test('sign-out clears the stored Pentacle token', async () => {
-  const clearToken = jest.fn().mockResolvedValue(undefined);
+test('sign-out clears the stored Pentacle token once it is confirmed', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+  const clearToken = jest.fn(() => true);
   (usePentacleToken as jest.Mock).mockReturnValue({ isReady: true, token: 'test', clearToken });
   render(<SettingsScreen />);
   await act(async () => {});
 
   await act(async () => fireEvent.press(screen.getByTestId('settings-sign-out')));
+  expect(clearToken).not.toHaveBeenCalled();
+  await act(async () => alert.mock.calls[0][2]!.find((button) => button.text === 'Sign out and delete')!.onPress!());
 
   expect(clearToken).toHaveBeenCalledTimes(1);
+  expect(alert).toHaveBeenCalledTimes(1);
+  alert.mockRestore();
 });
 
 test('pull-to-refresh reconnects the stream', async () => {

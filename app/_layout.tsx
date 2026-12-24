@@ -12,14 +12,15 @@ LogBox.ignoreLogs([
 
 import { setHostConfigProvider } from 'pentacle-chat-core';
 import { getHostOrder, getHostTheme } from '../src/config/local';
-import { Stack } from 'expo-router';
+import { SplashScreen, Stack } from 'expo-router';
+import { finishSignOut, signOutMarked, signOutPhase, subscribeSignOut, type SignOutPhase } from '../src/services/signOut';
 
 // Feed the platform-neutral chat-core package its hostconfig data source.
 // pentacle-chat-core's chat-model selectors (getHostOrder/getHostTheme) delegate
 // to this provider; config/local owns the Expo-sourced host order + themes and
 // stays out of the package. Wired once at app startup, before any selector runs.
 setHostConfigProvider({ getHostOrder, getHostTheme });
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { AppState, View, StyleSheet, Text, TouchableOpacity, Platform } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import * as Updates from 'expo-updates';
@@ -35,6 +36,10 @@ import { useUserPreferencesHydrated } from '../src/services/userPreferences';
 
 export { ErrorBoundary } from 'expo-router';
 
+// A confirmed sign-out is finished first: this start only deletes, and nothing below is started or drawn.
+const finishingSignOut = signOutMarked();
+if (finishingSignOut) void finishSignOut();
+
 // Screenshot-harness-only: install the offline stream + window.__pentacleHarness
 // seam at module scope, before RootLayout mounts, so the first paint is seeded.
 // Strictly gated on EXPO_PUBLIC_SCREENSHOT_HARNESS so production dead-codes it.
@@ -49,7 +54,7 @@ if (process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1') {
 // carry zero handler code — env var is replaced with `undefined` at
 // bundle time and the conditional is dead-coded.
 // Spec: public_behavior_contract
-if (process.env.EXPO_PUBLIC_HARNESS === '1') {
+if (process.env.EXPO_PUBLIC_HARNESS === '1' && !finishingSignOut) {
   const telemetry = require('pentacle-chat-core') as typeof import('pentacle-chat-core');
   const harnessRuntime = require('../src/utils/harnessRuntime') as typeof import('../src/utils/harnessRuntime');
   const pentacleStream = require('../src/services/pentacleStream') as typeof import('../src/services/pentacleStream');
@@ -952,6 +957,30 @@ if (process.env.EXPO_PUBLIC_HARNESS === '1') {
 const DISABLE_LOCAL_AUTH_FOR_TESTING = process.env.EXPO_PUBLIC_DISABLE_BIOMETRIC_LOCK === '1';
 
 export default function RootLayout() {
+  const signingOut = useSyncExternalStore(subscribeSignOut, signOutPhase, signOutPhase);
+  return signingOut ? <SignOutCover phase={signingOut} /> : <AppLayout />;
+}
+
+/** Stands in for the whole app from the confirmed tap until the restart, and during a start that only deletes. */
+function SignOutCover({ phase }: { phase: NonNullable<SignOutPhase> }) {
+  useActiveTheme();
+  // The splash screen otherwise leaves with the first navigator, and none mounts here.
+  useEffect(() => { void SplashScreen.hideAsync(); }, []);
+  return (
+    <View style={lockStyles.overlay}>
+      <Text style={[lockStyles.title, { textAlign: 'center' }]}>
+        {phase === 'failed' ? 'Signing out is not finished.' : phase === 'stuck' ? 'Close Pentacle and open it again.' : 'Signing out'}
+      </Text>
+      {phase === 'failed' ? (
+        <TouchableOpacity style={lockStyles.button} onPress={() => { void finishSignOut(); }}>
+          <Text style={lockStyles.buttonText}>Try again</Text>
+        </TouchableOpacity>
+      ) : null}
+    </View>
+  );
+}
+
+function AppLayout() {
   const [fontsLoaded] = useFonts({
     [Fonts.rajdhani.medium]: require('../assets/fonts/Rajdhani_500Medium.ttf'),
     [Fonts.rajdhani.semiBold]: require('../assets/fonts/Rajdhani_600SemiBold.ttf'),
