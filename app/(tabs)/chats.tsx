@@ -84,6 +84,7 @@ import { reportUnreadCount, useSessionReports } from '../../src/services/pentacl
 import { MOBILE_TELEMETRY_EVENTS } from '../../src/services/mobileTelemetryEvents';
 import { CHAT_ROW_SWIPE_OPEN_THRESHOLD } from '../../src/services/chatRowSwipeSettle';
 import { performChatOpenNavigation } from '../../src/services/chatOpenNavigation';
+import { providerDisplayName } from '../../src/services/modelDisplay';
 import {
   questionForAction,
   submitQuestionSubmission,
@@ -1693,11 +1694,10 @@ const MutedProviderLabel = memo(function MutedProviderLabel({ provider }: { prov
   const normalized = String(provider).toLowerCase();
   const isClaude = normalized === 'claude';
   const isComposite = normalized === 'composite';
-  const isCodex = normalized === 'codex';
   return (
     <View style={styles.providerMuted}>
       {isClaude || isComposite ? <Spark size={11} color={Tokens.palette.muted} /> : <Brackets size={11} color={Tokens.palette.muted} />}
-      <Text {...SELECTABLE_TEXT} style={styles.providerMutedText}>{isClaude ? 'Claude' : isComposite ? 'Assistant' : isCodex ? 'Codex' : 'Agent'}</Text>
+      <Text {...SELECTABLE_TEXT} style={styles.providerMutedText}>{providerDisplayName(normalized, 'Agent')}</Text>
     </View>
   );
 });
