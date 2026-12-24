@@ -187,6 +187,21 @@ describe.each(Object.keys(kinds))('a waiting %s', kind => {
     await goesOutOnce();
     j.cleanup();
   });
+  test('the chat goes away while its file is still being read: nothing goes up until it is back', async () => {
+    const j = await connected();
+    const read = holdUploadRead();
+    send(j.stream, kinds[kind]); await settle();
+    expect(read.reached()).toBe(true);
+    minutes(2);
+    await list([other]);
+    const before = uploads().length;
+    await read.release();
+    expect(uploads()).toHaveLength(before);
+    stays();
+    await list(both);
+    await goesOutOnce();
+    j.cleanup();
+  });
   test('its file is still being read when the chat is back with another agent: nothing is written', async () => {
     const j = await connected();
     const read = holdUploadRead();
