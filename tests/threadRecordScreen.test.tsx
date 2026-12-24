@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor, cleanupAsync } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor, within, cleanupAsync } from '@testing-library/react-native';
 import { Alert, FlatList, Modal, StyleSheet, View } from 'react-native';
 import { TOP_INSET } from '../constants/Colors';
 import { disk } from './helpers/threadDisk';
@@ -4457,12 +4457,17 @@ describe('ordinary desk thread reading and sending', () => {
           {...answer, ...later(13), message_id:'publication:13', reply_to_message_id:'prompt-12', text:'There too.', raw:{...answer.raw,
             thread_origin:{...answer.raw.thread_origin, parent:{...answer.raw.thread_origin.parent, daemon_seq:12, message_id:'prompt-12', preview:'And on a tablet?'}}}}]);
         await screen.findByText('There too.');
-        const lines = screen.getAllByTestId('thread-reply-' + thread_id);
-        expect(lines).toHaveLength(2);
-        fireEvent.press(lines[0]);
+        // The nearest row around these words, not a place in the list.
+        const replyTo = (words: string) => {
+          const button = 'thread-reply-' + thread_id;
+          let row: ReturnType<typeof screen.getByText> | null = screen.getByText(words);
+          while (row && !within(row).queryAllByTestId(button).length) row = row.parent;
+          fireEvent.press(within(row!).getByTestId(button));
+        };
+        replyTo('It fits on a phone.');
         await waitFor(() => expect(replyLabel()).toBeTruthy());
         await startRecording();
-        fireEvent.press(screen.getAllByTestId('thread-reply-' + thread_id)[1]);
+        replyTo('There too.');
         await tick(150);
         fireEvent.press(screen.getByLabelText('Stop and send'));
         await waitFor(() => expect(frames('send')).toHaveLength(1));

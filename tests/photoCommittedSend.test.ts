@@ -19,7 +19,8 @@ test('U12 photo request ids never enter generic reconnect replay, including befo
 });
 
 // The transport fixture mocks only filesystem/native boundaries and the daemon peer.
-import { connect, flush, originId, image, mockDisk } from './helpers/outboxTransport';
+import { connect, flush, origin, originId, image, mockDisk } from './helpers/outboxTransport';
+import { getAssistantStreamId } from '../src/config/local';
 test('U12 commit is acknowledged before image bytes; after the last upload ACK the client never sends', async () => {
   const j = await connect(undefined, true);
   const optimisticId = j.stream.sendTurn(originId, 'Synthetic photo', [
@@ -186,13 +187,13 @@ test.each([true, false])('U12 photo reply targets survive persistence and restor
   } finally { fresh.cleanup(); }
 });
 
-const home = () => require('../src/config/local').getAssistantStreamId() as string;
-const homeSessions = () => [{ ...require('./helpers/outboxTransport').origin, stream_id: home(), capabilities: { home_direct_reply_v1: true } }];
+const home = getAssistantStreamId();
+const homeSessions = [{ ...origin, stream_id: home, capabilities: { home_direct_reply_v1: true } }];
 
 test('a photo reply to an assistant line is committed early with its link and never sent again', async () => {
-  const j = await connect(homeSessions(), true);
+  const j = await connect(homeSessions, true);
   try {
-    const id = j.stream.sendTurn(home(), 'Caption', [{ key: 'local', mime: 'image/jpeg' }], { replyToMessageId: 'publication:11' })!;
+    const id = j.stream.sendTurn(home, 'Caption', [{ key: 'local', mime: 'image/jpeg' }], { replyToMessageId: 'publication:11' })!;
     await j.stream.sendPhotoOutbox(id, [image]);
     await flush();
     const [commit] = j.socket.frames('outbound.commit');
@@ -203,8 +204,8 @@ test('a photo reply to an assistant line is committed early with its link and ne
 });
 
 test.each([false, true])('a photo reply that the daemon refused stays failed after a restart until Retry (early commit: %s)', async early => {
-  const j = await connect(homeSessions(), early);
-  const id = j.stream.sendTurn(home(), 'Caption', [{ key: 'local', mime: 'image/jpeg' }], { replyToMessageId: 'publication:11' })!;
+  const j = await connect(homeSessions, early);
+  const id = j.stream.sendTurn(home, 'Caption', [{ key: 'local', mime: 'image/jpeg' }], { replyToMessageId: 'publication:11' })!;
   const refused = 'assistant_explicit_reply_unresolved';
   try {
     if (early) {
@@ -219,19 +220,19 @@ test.each([false, true])('a photo reply that the daemon refused stays failed aft
     const work = (early ? j.stream.retryOptimisticSend(id) : j.stream.sendPhotoOutbox(id, [image])).catch(() => undefined);
     await flush();
     const [sent] = j.socket.sends();
-    expect(sent).toMatchObject({ stream_id: home(), reply_to_message_id: 'publication:11' });
+    expect(sent).toMatchObject({ stream_id: home, reply_to_message_id: 'publication:11' });
     j.socket.message({ type: 'send.error', request_id: sent.request_id, error_code: refused, error: refused });
     await work;
     await flush();
     expect(j.stream.getPentacleStreamState().optimisticSends?.[id]?.status).toBe('failed');
   } finally { j.cleanup(); }
-  const fresh = await connect(homeSessions(), early);
+  const fresh = await connect(homeSessions, early);
   try {
     await flush();
     expect(fresh.socket.sends()).toEqual([]);
     expect(fresh.stream.getPentacleStreamState().optimisticSends?.[id]?.status).toBe('failed');
     void fresh.stream.retryOptimisticSend(id).catch(() => undefined);
     await flush();
-    expect(fresh.socket.sends()).toEqual([expect.objectContaining({ stream_id: home(), reply_to_message_id: 'publication:11' })]);
+    expect(fresh.socket.sends()).toEqual([expect.objectContaining({ stream_id: home, reply_to_message_id: 'publication:11' })]);
   } finally { fresh.cleanup(); }
 });
