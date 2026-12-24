@@ -77,6 +77,7 @@ import {
   applyFetchedStreamEvents,
   replaceThreadOrigins,
   applyPentacleMessageDuty,
+  applyPentacleMessageSummary,
   selectCurrentTailEvents,
   applyPentacleLimits,
   applyPentacleHostsStats,
@@ -1928,6 +1929,7 @@ function shallowEqualState(a: PentacleStreamState, b: PentacleStreamState) {
     a.optimisticByRequestId === b.optimisticByRequestId &&
     a.workLanes === b.workLanes &&
     a.messageDuties === b.messageDuties &&
+    a.messageSummaries === b.messageSummaries &&
     selectSendNowVersion(a) === selectSendNowVersion(b)
   );
 }
@@ -4566,6 +4568,11 @@ function handleMessageInner(raw: string) {
       connecting: false,
       lastError: String(message.error || 'Pentacle authentication failed'),
     });
+    return;
+  }
+
+  if (message.type === 'message.summary') {
+    setState(applyPentacleMessageSummary(state, message));
     return;
   }
 

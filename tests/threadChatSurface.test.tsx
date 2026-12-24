@@ -96,6 +96,13 @@ test('Threads uses normal chat rows with formatting and message times', async ()
   }
 });
 
+test.each(['full', 'preview', 'missing'])('a thread message shows its summary only with the full words behind it (%s)', async kind => {
+  await open(undefined, { summary: { text: 'The short version', revision: 1 }, full_text: kind !== 'preview',
+    source_missing: kind === 'missing', text: 'Every word as typed', opening_words: 'Every word' });
+  expect(screen.queryAllByText('The short version')).toHaveLength(kind === 'full' ? 1 : 0);
+  expect(screen.queryAllByText('Summarized')).toHaveLength(kind === 'full' ? 1 : 0);
+});
+
 test('normal chat formatting renders the reply instead of exposing Markdown delimiters', async () => {
   await open('**Formatted reply**');
   expect(screen.getByText('Formatted reply')).toBeTruthy();
