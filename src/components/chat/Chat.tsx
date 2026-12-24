@@ -5305,6 +5305,7 @@ function ChatViewport({
     retryFromChat, discardFromChat, directChildForTranscript, openChild, onTranscriptViewableItemsChanged } = native ?? {};
   const { isAtBottom, isAtBottomRef, gestureRef, resetGesture, setAtBottom, transcriptRef } = scroll;
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const isFocused = useIsFocused();
   const placeholderShown = !inspecting && !!renderPlaceholder && !(cards && emptyStateVisible);
   // A blurred, unmounted or replaced list never sends the end of a gesture it was in.
@@ -5652,10 +5653,10 @@ function ChatViewport({
           // When new messages have arrived while scrolled up, it also shows a
           // minimal unread count; otherwise it is just the jump-to-latest arrow.
           // The strip hides the text behind the button. Only the button takes touches.
-          // A list without a composer has text down to its edge, so there the strip goes on to it.
+          // A list without a composer has text down to its edge. There the strip goes on to it, below the button.
           <View
             style={[styles.newMessagesStrip, { backgroundColor: chrome.header, bottom: composerHeight + keyboardHeight },
-              readOnly && { bottom: 0, paddingBottom: composerHeight + keyboardHeight + 8 }]}
+              readOnly && { bottom: 0, paddingBottom: insets.bottom + 8 }]}
             pointerEvents="box-none"
             testID="new-messages-strip"
           >
