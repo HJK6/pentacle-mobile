@@ -150,6 +150,30 @@ delivery in the thread." follows the sent reply itself: it shows while the
 reply failed or stayed unclear and goes away when Retry or a late receipt
 brings it through, or with the next reply or send.
 
+While the assistant session has `home_direct_reply_v1`, Reply only adds the
+label: the assistant's own composer keeps its words and sends an ordinary
+assistant message with `reply_to_message_id`, never together with
+`reply_to_question_id`. The way is chosen at the tap on Reply and stays with
+the message through Retry, reconnect and restart. Such a reply leaves only
+when the session list of the current connection still has the capability.
+Send without a connection queues nothing. The label and its words stay until the
+outbox has saved the message. If that fails, no row is left and nothing leaves.
+A reply under way waits for the new
+list and becomes a failed row with its words when the capability is gone. It
+never goes to the lead's chat instead. Another account or a change of the
+capability locks an open label; a new lead does not.
+
+A recording takes the line whose label is open at the tap on Send. Cancel takes
+the line away, and Reply on another line replaces it. Leaving the chat or a
+restart decides nothing, so the saved line stays. After that tap nothing changes
+it, also not while the audio is still being saved. The
+link is in the saved recording, in `send_mandate.reply_to_message_id` when the
+daemon sends the transcript, and in the ordinary send otherwise.
+`voice_operation` stays unchanged. The capability is checked before the upload, before the transcript
+leaves and on every Retry. Without it the recording stays a failed row with
+Retry and Discard. The label it locked closes once Retry brings the recording
+through.
+
 Registered chat checks the original thread, stream and session generation
 again before dispatch, including retry and reconnect. When that check fails,
 keep the original draft or pending send for recovery. Never route it to a
@@ -182,7 +206,43 @@ gets "Each image must be 25 MiB or smaller." before decoding. An accepted image 
 like a library photo and staged as the same item, so preview, remove, limits,
 failed send, Retry and discard are the photo path. Only the picker's copy in the
 app's cache or tmp folder is deleted afterwards. A binary without the picker
-shows "Could not open Files." Documents are not sent from the phone yet.
+shows "Could not open Files."
+
+Documents. In a direct chat with the front desk or an agent, while the current
+connection's snapshot lists `operator_documents_v1`, Files also attaches a
+document. The extension decides, never the reported type or the bytes: `.pdf`,
+`.zip`, `.3mf`, `.stl`, `.step`, `.stp`, `.scad`, `.txt`, `.csv` and `.md`.
+Every other non-image file then gets "This file type cannot be attached." A
+thread chat refuses a document with "Only images can be attached in a thread.",
+so does a reply under a label in the assistant chat, at Send also for a document
+staged before Reply (Cancel lets it go out as an ordinary message), and without the ability a document gets wave 1's "Only images can be attached."
+An empty file gets "Empty files cannot be attached." The ability is forgotten on
+disconnect and a daemon restart; the daemon checks again whatever the phone
+believes. A document is copied at its original bytes into the app cache
+(`composer-documents/`) and shows in the strip as a file chip with its name,
+size and X. The mic is off while a document is staged, because a voice message
+cannot carry one. One message is at most five items and 20 MiB, photos after
+compression plus documents, refused before staging with "Files in one message
+must total 20 MiB or less." in either pick order; a photo is still at most 4 MiB.
+
+A message with a document is saved in the durable outbox with each file's name,
+size and place, and the composer's cache copy is deleted once the outbox holds
+its own (and on X). It is sent upload first and never through the
+send-on-my-behalf mandate. Each document goes up as a managed upload
+(`purpose: "chat_attachment"` and its name) in 512 KiB pieces read 64 KiB at a
+time from the outbox copy, under a request id saved before the first byte and
+kept for that file in that message. Then one ordinary `send` carries each
+document as `{key, upload_id, mime, filename, size}` under the message's own
+`photo-` request id. A kill or a lost reply repeats the same ids, so nothing is
+sent twice. Only a definite `attachment_missing` for that send starts one new
+attempt: new ids, saved before use, every document of the message uploaded
+again and one new send. Without the ability, or without the durable outbox,
+nothing goes up another way and the row is "Failed sending" with Retry. A
+damaged stored entry keeps its words and files and shows failed. Discard removes
+the entry and its files, and sends nothing, also after a kill between the last
+upload and the send. The operator's row while sending or failed shows each
+document's name and size, no local path and no Save; the daemon's echo replaces
+it with one file bubble, also after a restart.
 
 Wire attachments contain a blob key, MIME type, and optional dimensions/size
 and hash. Local `file://` preview URIs are display-only and never go over the

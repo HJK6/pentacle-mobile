@@ -16,11 +16,18 @@ Other failures remain retryable. Single-flight and unmount cancellation prevent
 repeated or stale native share prompts. Completion of the OS share sheet is not
 reported as proof that a user saved a copy.
 
-Files travel to the phone only. The composer's Files button attaches images,
-which are sent as photos; documents are not sent from the phone yet (see the
-photo attachments section of `docs/chat_surface.md`).
+From the phone, the composer's Files button attaches images, which are sent as
+photos, and, in a direct chat while the connection shows `operator_documents_v1`,
+documents. A document goes up first as a managed upload with
+`purpose: "chat_attachment"` and its name, then one ordinary send carries its
+`upload_id`; the daemon takes type, name and size from its own record and hands
+the agent the file as it is, with nothing unpacked, run or scanned (see the photo
+attachments section of `docs/chat_surface.md` and the service's
+`docs/chat_protocol.md`, "Operator documents"). Thread chats take images only.
 
-Supported downloads: PDF, ZIP, 3MF, STL, STEP/STP and OpenSCAD. PNG/JPEG continue
+Supported downloads: PDF, ZIP, 3MF, STL, STEP/STP, OpenSCAD, and text, CSV and
+Markdown (`text/plain`, `text/csv`, `text/markdown`). Text files are saved or
+shared as files with their own extension and never rendered. PNG/JPEG continue
 through the existing image path. Managed metadata adds filename, size and upload_id
 to the existing shared type. The targeted ASSIST_TEXT attachment exemption fixes
 empty-caption file replies in live/history/snapshot ingestion without replacing
