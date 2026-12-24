@@ -4290,6 +4290,59 @@ describe('ordinary desk thread reading and sending', () => {
       expect(ownRow()).toHaveLength(saved ? 1 : 0);
     });
 
+    test.each([
+      ['saved, the box not cleared yet', true, '', ''],
+      ['saved, newer words in the box', true, 'Newer', 'Newer'],
+      ['not saved', false, '', 'Caption once'],
+      ['not saved, newer words in the box', false, 'Newer', 'Caption once\n\nNewer'],
+    ] as const)('a kill during a photo reply keeps its caption in one place (%s)', async (_step, saved, newer, box) => {
+      await mountOffered();
+      await openReply();
+      await stagePhoto();
+      const save = holdSave();
+      await sendReply('Caption once');
+      if (newer) fireEvent.changeText(input(), newer);
+      await tick(300);
+      const copy = disk();
+      let cut = false;
+      const kill = () => {
+        cut = true;
+        storage.files.forEach((value, path) => copy.files.set(path, value));
+        storage.dirs.forEach(path => copy.dirs.add(path));
+      };
+      const end = mockStore.subscribe(() => {
+        if (saved && !cut && mockStore.snapshot().entries.some(entry => entry.kind === 'photo')) kill();
+      });
+      if (!saved) kill();
+      await save();
+      await tick(300);
+      end();
+      expect(cut).toBe(true);
+      const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
+      const cold: OutboxStore = new Store(copy.io);
+      await cold.setScope({serverIdentity, credentialId:credentialId!});
+      const {entries, drafts} = cold.snapshot();
+      expect(entries).toEqual(saved ? [expect.objectContaining({kind:'photo',
+        frame:expect.objectContaining({message:'Caption once', reply_to_message_id:line})})] : []);
+      expect(drafts[ASSISTANT_STREAM_ID] ?? '').toBe(box);
+    });
+
+    test('newer words typed while a photo reply cannot be saved stay behind its caption', async () => {
+      await mountOffered();
+      await openReply();
+      await stagePhoto();
+      const save = holdSave();
+      await sendReply('First');
+      fireEvent.changeText(input(), 'Newer');
+      await save(new Error('Storage full'));
+      await tick(300);
+      expect(input().props.value).toBe('First\n\nNewer');
+      expect(screen.getByTestId('composer-attachment-thumb-0')).toBeTruthy();
+      expect(replyLabel()).toBeTruthy();
+      expect(ownRow()).toEqual([]);
+      expect(mockStore.snapshot().entries).toEqual([]);
+    });
+
     test('the next message leaves while a saved reply still waits for its receipt', async () => {
       await mountOffered();
       await openReply();

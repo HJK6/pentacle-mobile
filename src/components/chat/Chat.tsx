@@ -5650,7 +5650,7 @@ const claimedDrafts = new Set<string>();
 
 // The outboxes have different admission boundaries. Stream photos are durable
 // before upload. Record photos claim their original draft after upload.
-function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
+function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send, replyTo?: string) {
   const [value, edit] = useComposerDraft(streamId);
   const media = record?.media;
   const staging = useStagedAttachments(media?.stagingKey ?? streamId, !!media?.stagingKey);
@@ -5667,8 +5667,8 @@ function useChatDraft(streamId?: string, record?: RecordDraft, send?: Send) {
       const key = JSON.stringify([epoch, streamId, revision]);
       if (claimedDrafts.has(key)) throw new Error('A message is already sending. Please wait.');
       claimedDrafts.add(key);
-      // Text keeps its words beside the draft until the outgoing record is durable.
-      const submitted = streamId && send && !assets.length ? submitDraft(streamId, value.trim()) : undefined;
+      // Text and the caption of a reply keep their words beside the draft until the outgoing record is durable.
+      const submitted = streamId && send && (!assets.length || replyTo) ? submitDraft(streamId, value.trim()) : undefined;
       try {
         await send?.(value.trim(), optimistic, assets.length ? thumbs : undefined, assets.length ? beginStagedUpload(assets) : undefined, () => {
           if (current()) { edit(''); admitted(); }
@@ -5745,7 +5745,7 @@ export function ComposerBar({
   replyTo?: string;
 }) {
   const inputKey = registration?.addressed ? registeredDraftKey(registration) : streamId;
-  const {composer, setComposer, staging, submit} = useChatDraft(inputKey, record, onSend);
+  const {composer, setComposer, staging, submit} = useChatDraft(inputKey, record, onSend, replyTo);
   const mediaDraft = record?.media;
   const opening = !!record && !threadVoiceDestination;
   const focused = useIsFocused();

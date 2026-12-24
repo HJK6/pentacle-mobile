@@ -5899,7 +5899,7 @@ export function dropUnsavedReply(id: string): boolean {
   return true;
 }
 const textSubmissions = new Map<string, string>();
-/** An ordinary text row carries the composer revision captured at the tap. */
+/** An ordinary text row, or a photo reply, carries the composer revision captured at the tap. */
 export function onTextAdmission(id: string, submitted: string) {
   if (state.optimisticSends?.[id]) textSubmissions.set(id, submitted);
 }
@@ -7911,7 +7911,8 @@ export async function sendPhotoOutbox(
       id,
       createdAt: row.created_at,
       streamId: row.stream_id,
-      originGeneration: registration?.generation ?? session.session_generation, registration, draftRevision: bound?.draftRevision,
+      originGeneration: registration?.generation ?? session.session_generation, registration,
+      draftRevision: bound ? bound.draftRevision : textSubmissions.get(optimisticId),
       frame,
       operationId: uuid.v4(),
       committed: false,
