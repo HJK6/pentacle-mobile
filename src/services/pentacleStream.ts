@@ -159,6 +159,7 @@ import type {
   PentacleEventBucket,
   PentacleSafeSummaryPreview,
   PentacleSendAcceptance,
+  OptimisticSendState,
 } from 'pentacle-chat-core';
 
 export type DismissQuestionResult = {
@@ -3623,9 +3624,7 @@ function dispatchOfflineQueuedSends(generation: number) {
     const optimistic = state.optimisticSends?.[optimisticId];
     if (
       !optimistic || isVoiceOwnedSend(optimistic) || optimistic.request_id.startsWith('photo-') ||
-      optimistic.status !== 'queued' ||
-      // Held on a connection that never accepted the phone, a row can keep an older generation.
-      (optimistic.socket_generation !== generation && Date.now() - optimistic.created_at > RECONNECT_REPLAY_MAX_AGE_MS)
+      optimistic.status !== 'queued'
     ) continue;
     if (optimistic.origin_generation !== undefined && sendInventoryGeneration !== generation) continue;
     if (isHomeReply(optimistic) && homeReplyGate() === 'wait') continue;
@@ -5811,14 +5810,6 @@ function connect() {
     awaitingPongSince = null;
     clearDisconnectBannerTimer();
     const connectedAt = Date.now();
-    // A waiting text older than 30 minutes is not sent by itself: it asks. A card answer's row is not a text.
-    if (pendingReconnectSurvivorGeneration !== null) for (const send of Object.values(state.optimisticSends ?? {})) {
-      if (send.socket_generation !== pendingReconnectSurvivorGeneration || send.status !== 'queued'
-        || connectedAt - send.created_at <= RECONNECT_REPLAY_MAX_AGE_MS
-        || isVoiceOwnedSend(send) || send.attachments?.length || optimisticQuestionAnswers.has(send.optimistic_id)) continue;
-      queuedOptimisticDispatchRequests.delete(send.optimistic_id);
-      markOptimisticFailed(send.optimistic_id, DELIVERY_UNCONFIRMED);
-    }
     let reconnectState = state;
     if (pendingReconnectSurvivorGeneration !== null) {
       reconnectState = onReconnect(reconnectState, pendingReconnectSurvivorGeneration, connectedAt, myGen);
@@ -6289,6 +6280,7 @@ function sendCommandOnSocket<T>(
     // Re-read after staging and persistence, then write without another await.
     const { optimisticId } = options;
     if (!optimisticId) throw registrationFailure();
+    if (!mayWriteText(optimisticId)) return false as T;
     const scope = voiceScopeGeneration, socket = ws;
     try {
       const access = options.threadAccess ?? threadAccess(registration.threadId);
@@ -6314,7 +6306,26 @@ function sendCommandOnSocket<T>(
   }
 }
 
+// A text goes out by itself for 30 minutes after the last tap on it, Send or Retry.
+function waitedTooLong(row: OptimisticSendState): boolean {
+  return Date.now() - (row.dispatched_at ?? row.created_at) > RECONNECT_REPLAY_MAX_AGE_MS;
+}
+/** The gate of every ordinary text at its write. A text that is too old or whose row ended is not written. */
+function mayWriteText(id: string): boolean {
+  const row = state.optimisticSends?.[id];
+  const ended = !row || ['failed', 'cancelled', 'returned_to_prompt'].includes(row.status);
+  if (!ended && (row.attachments?.length || !waitedTooLong(row))) return true;
+  queuedOptimisticDispatchRequests.delete(id);
+  // A row that ended while its text was being saved found no saved entry to mark or remove.
+  if (row && ended) void outboxStore.update(id, e => ({ ...e, error: row.failure_reason ?? 'send_failed' })).catch(() => undefined);
+  else if (row) markOptimisticFailed(id, DELIVERY_UNCONFIRMED);
+  else if (state.sessions.some(session => session.stream_id === (outboxStore.get(id) as OutboxText | undefined)?.streamId)) void outboxStore.remove(id).catch(() => undefined);
+  return false;
+}
+
 function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: string, options: CommandOptions): Promise<T> {
+  if (requestPrefix === 'send' && options.optimisticId && !/^(voice-send|photo)-/.test(options.requestId ?? '')
+    && !mayWriteText(options.optimisticId)) return Promise.resolve(false as T);
   if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error(NOT_CONNECTED));
   // Every ordinary/queued/reconnect/conflict-rekey send reaches this boundary.
   // A pre-retry check is insufficient: inventory can change during its awaits.

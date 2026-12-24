@@ -357,7 +357,7 @@ test('after a failed attempt the younger of two waiting texts is sent, the one o
   expect(good.sent.filter(isText).map(frame => frame.request_id)).toEqual([younger.request_id]);
   j.cleanup();
 });
-test('a text that waited 31 minutes behind a running turn on a live connection is sent once, as before', async () => {
+test('a text that waited 31 minutes behind a running turn on a live connection asks, and Retry sends it once', async () => {
   const j = await connect(sessions);
   const id = j.stream.enqueueTurn(chat, words)!;
   for (let i = 0; i < 31 * 12; i++) {
@@ -370,8 +370,11 @@ test('a text that waited 31 minutes behind a running turn on a live connection i
   await flush();
   j.socket.message({type:'session.inventory', sessions});
   await flush();
+  expect(j.socket.sent.filter(isText)).toHaveLength(0);
+  expect(row(j)).toMatchObject({status:'failed', failure_reason:unconfirmed});
+  void j.stream.retryOptimisticSend(id);
+  await flush();
   expect(j.socket.sent.filter(isText)).toHaveLength(1);
-  expect(row(j)?.status).toBe('dispatched');
   j.cleanup();
 });
 

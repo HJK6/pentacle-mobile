@@ -1,0 +1,179 @@
+// A text never stays unsent without a word: it goes out once, or its row says it did not and Retry sends it.
+import {MockWebSocket, authenticate, connect, flush, image, origin} from '../helpers/outboxTransport';
+import {getAssistantStreamId} from '../../src/config/local';
+
+type Journey = Awaited<ReturnType<typeof connect>>;
+type Stream = Journey['stream'];
+type Frame = Record<string, any>;
+const words = 'Made-up unsent words';
+const unconfirmed = 'Delivery unconfirmed. Try again.';
+const chat = 'hosta:chat';
+const ordinary = {stream_id:chat, host:'hosta', session_name:'chat', provider:'codex', online:true, session_generation:'chat-generation-1'};
+const home = {...origin, stream_id:getAssistantStreamId(), capabilities:{home_direct_reply_v1:true}};
+const sessions = [ordinary, home];
+const account = '123e4567-e89b-12d3-a456-426614174000';
+const latest = () => MockWebSocket.instances.at(-1)!;
+const isText = (frame: Frame) => frame.type === 'send' && (frame.text ?? frame.message) === words;
+const texts = () => MockWebSocket.instances.flatMap(socket => socket.sent.filter(isText));
+const dismissals = () => MockWebSocket.instances.flatMap(socket => socket.frames('question.dismiss'));
+const rows = (stream: Stream) => Object.values(stream.getPentacleStreamState().optimisticSends ?? {});
+const outbox = () => (require('../../src/services/outboxStore') as typeof import('../../src/services/outboxStore')).outboxStore;
+const saved = () => outbox().snapshot().entries;
+// The clock moves on without a timer, as on a suspended phone.
+const minutes = (n: number) => jest.setSystemTime(Date.now() + n * 60_000);
+const landed = (request_id: string) => latest().message({type:'send.result', request_id, delivery:'landed'});
+
+async function lose(socket = latest()) { socket.close(); await flush(); }
+async function nextAttempt() {
+  const before = MockWebSocket.instances.length;
+  for (let waited = 0; waited < 60_000 && MockWebSocket.instances.length === before; waited += 500) await jest.advanceTimersByTimeAsync(500);
+  return latest();
+}
+const list = (listed: unknown[] = sessions) => latest().message({type:'session.inventory', sessions:listed});
+async function goodConnection(listed: unknown[] | undefined = sessions, opened?: MockWebSocket) {
+  const socket = opened ?? await nextAttempt();
+  authenticate(socket);
+  await flush();
+  socket.message({type:'snapshot', ...(listed && {sessions:listed}), events:[], capabilities:{outbound_commit_v1:false}});
+  await flush();
+  await jest.advanceTimersByTimeAsync(1000);
+  await flush();
+  return socket;
+}
+async function restart(before: {cleanup: () => void}, listed: unknown[] = sessions) {
+  await lose();
+  before.cleanup();
+  jest.resetModules();
+  MockWebSocket.instances = [];
+  const stream = require('../../src/services/pentacleStream') as Stream;
+  stream.setPentacleAuthToken('pentacle-auth-v2:' + Buffer.from(JSON.stringify({
+    client_kind:'pentacle-mobile', credential_id:account, proof_key:Buffer.alloc(32, 7).toString('base64url'), version:2,
+  })).toString('base64url'));
+  const cleanup = stream.subscribePentacleStream(jest.fn());
+  await goodConnection(listed);
+  return {stream, cleanup};
+}
+function write(j: {stream: Stream}, options: {replyToMessageId?: string; originGeneration?: string} = {}, streamId = chat) {
+  const {originGeneration, ...reply} = options;
+  const id = j.stream.sendTurn(streamId, words, undefined, reply)!;
+  expect(id).toBeTruthy();
+  void j.stream.sendPentacleMessage({streamId, text:words, optimisticId:id, ...options}).catch(() => undefined);
+  return id;
+}
+/** Holds every save from now on until the returned function is called. */
+function slowDisk() {
+  const store = outbox() as any, commit = store.commit.bind(store);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  store.commit = async (entry: unknown) => { await held; return commit(entry); };
+  return () => { store.commit = commit; release(); };
+}
+/** Refuses every save of an outgoing record from now on until the returned function is called. */
+function fullDisk() {
+  const store = outbox() as any, commit = store.commit.bind(store);
+  store.commit = async (entry: Frame) => { if (entry.kind === 'text') throw new Error('ENOSPC'); return commit(entry); };
+  return () => { store.commit = commit; };
+}
+async function idle(n: number, healthy = false) {
+  for (let i = 0; i < n * 12; i++) {
+    await jest.advanceTimersByTimeAsync(5000);
+    if (healthy) latest().message({type:'pong'});
+  }
+}
+/** The one row says it was not confirmed, nothing was written, and one tap sends it once under the same request ID. */
+async function asksThenRetrySendsOnce(stream: Stream) {
+  expect(texts()).toHaveLength(0);
+  expect(rows(stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed, text:words}]);
+  const {optimistic_id, request_id} = rows(stream)[0];
+  const retried = stream.retryOptimisticSend(optimistic_id);
+  await flush();
+  expect(texts().map(frame => frame.request_id)).toEqual([request_id]);
+  landed(request_id);
+  await expect(retried).resolves.toBe(true);
+  await flush();
+  await lose();
+  await goodConnection();
+  expect(texts()).toHaveLength(1);
+  expect(saved()).toEqual([]);
+}
+
+// Each holds a text for 29 minutes and lets it go two minutes later.
+const gates: Record<string, (j: Journey) => Promise<void>> = {
+  'the session list': async j => {
+    await lose(); write(j, {originGeneration:ordinary.session_generation}); await flush();
+    minutes(29);
+    const socket = await nextAttempt();
+    authenticate(socket); await flush();
+    expect(rows(j.stream)[0].status).toBe('queued');
+    minutes(2);
+    socket.message({type:'snapshot', sessions, events:[], capabilities:{}}); await flush();
+  },
+  'the reply gate': async j => {
+    await lose(); write(j, {replyToMessageId:'assistant-line-1'}, home.stream_id); await flush();
+    minutes(29);
+    const socket = await nextAttempt();
+    authenticate(socket); await flush();
+    expect(rows(j.stream)[0].status).toBe('queued');
+    minutes(2);
+    socket.message({type:'snapshot', sessions, events:[], capabilities:{}}); await flush();
+  },
+  'a connection greeted but not yet accepted': async j => {
+    await lose();
+    const socket = await nextAttempt();
+    authenticate(socket); await flush();
+    write(j); await flush();
+    minutes(31);
+    socket.message({type:'snapshot', sessions, events:[], capabilities:{}}); await flush();
+  },
+  'a running turn': async j => {
+    const id = j.stream.enqueueTurn(chat, words)!;
+    minutes(31);
+    j.stream.dispatchQueuedSendsByOptimisticId(chat, id); await flush();
+  },
+  'a slow save': async j => {
+    const release = slowDisk();
+    write(j); await flush();
+    minutes(31);
+    release(); await flush();
+  },
+};
+describe('older than 30 minutes at the write itself', () => {
+  test.each(Object.keys(gates))('held by %s: not written, it asks, Retry sends it once', async gate => {
+    const j = await connect(sessions);
+    await gates[gate](j);
+    expect(saved()).toMatchObject([{kind:'text', error:unconfirmed}]);
+    await asksThenRetrySendsOnce(j.stream);
+    j.cleanup();
+  });
+  test('a save that ends at 29 minutes is written', async () => {
+    const j = await connect(sessions);
+    const release = slowDisk();
+    write(j); await flush();
+    minutes(29);
+    release(); await flush();
+    expect(texts()).toHaveLength(1);
+    j.cleanup();
+  });
+  test('Retry of an old text whose message ID the service refuses goes out under the new one', async () => {
+    const j = await connect(sessions);
+    await gates['a running turn'](j);
+    void j.stream.retryOptimisticSend(rows(j.stream)[0].optimistic_id).catch(() => undefined);
+    await flush();
+    latest().message({type:'send.error', request_id:texts()[0].request_id, error_code:'optimistic_id_conflict'});
+    await flush();
+    expect(texts()).toHaveLength(2);
+    expect(rows(j.stream)).toMatchObject([{status:'dispatched', request_id:texts()[1].request_id}]);
+    j.cleanup();
+  });
+});
+
+test.each([29, 31])('a restart %s minutes after a write without an answer: again only under the same request ID', async waited => {
+  const j = await connect(sessions);
+  write(j); await flush();
+  const {request_id} = texts()[0];
+  minutes(waited);
+  const again = await restart(j);
+  expect(texts().map(frame => frame.request_id)).toEqual(waited === 29 ? [request_id] : []);
+  expect(rows(again.stream)).toMatchObject([waited === 29 ? {status:'dispatched', request_id} : {status:'failed', failure_reason:unconfirmed, request_id}]);
+  again.cleanup();
+});

@@ -270,7 +270,6 @@ export function rekeyOptimisticSend(
     optimistic_id: nextOptimisticId,
     request_id: nextRequestId,
     status: 'queued',
-    dispatched_at: undefined,
     acked_at: undefined,
     window_started_at: null,
     failure_reason: undefined,
