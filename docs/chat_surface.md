@@ -394,6 +394,22 @@ answered window of 300 stands for the catch-up. The front desk's tail waits for
 the connection's inventory, at the latest its first snapshot, so it carries the
 labels of its own rows.
 
+A live row may arrive before the answer of a newest read (the reconnect's or
+foreground's refetch, the follow-up read, or a mount fetch that shares one). The
+answer is then merged, not refused: the chat gets the rows it lacks and the rest
+of a held row that has grown, every other held row stays, and the read counts as
+answered, with its labels, its Load earlier position and its start mark. An
+answer of an earlier connection, of another session generation or of another
+chat, and an incomplete one, are refused whole. The generation is the one the
+answer names, or else the one known when the read was sent. If only one side is
+known, the overtaken answer is refused.
+
+An answer of 300 that starts above the newest row held at the last drop leaves
+rows missing between. The rows held from before that drop are then removed and
+Load earlier goes on from the answer's oldest row. The row held at the drop
+decides this, not the newest row held when the read is sent: a live row may be
+stored first. Each drop counts until a newest read of 300 is answered.
+
 The newest colour window is proven at once on a reconnect, the first inventory
 and every changed notice, by that tail or by one colour read; a publication
 reads it again. Older loaded rows keep the colours of their own history read and
