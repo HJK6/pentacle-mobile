@@ -695,14 +695,19 @@ test.each(['direct_message', 'direct_reply'] as const)('registered thread jumps 
   const source = { happened_at: raw.timestamp, subject_kind: kind, subject_stream: STREAM_ID,
     subject_id: kind === 'direct_message' ? raw.request_id : String(raw.daemon_seq) };
   const objective = { ...statusFixture.current.objective, source };
+  const scope = { ...objective, sequence: 31, kind: 'scope', text: 'Phone only for now' };
   const priorRead = mockRead.getMockImplementation()!;
   mockRead.mockImplementation((request, requestId) => {
     if (request.type === 'thread_ledger.thread.status') return Promise.resolve({ ...statusFixture, thread_id: threadId, request_id: requestId,
-      current: { ...statusFixture.current, objective } });
+      current: { ...statusFixture.current, objective, scope } });
     if (request.include_milestones) return Promise.resolve({ ...mockWire.timeline, entries: [], next_key: null, request_id: requestId });
     return priorRead(request, requestId);
   });
   await journey.open();
+  const line = within(await screen.findByTestId('thread-event-line-31'));
+  expect(line.getByText('Scope set')).toBeTruthy();
+  expect(line.getByText('Phone only for now')).toBeTruthy();
+  expect(line.getByTestId('thread-scope-mark')).toBeTruthy();
   const composer = screen.getByTestId('composer-input');
   const list = screen.UNSAFE_getByType(FlatList);
   const row = list.props.data.find((item: PentacleTranscriptItem) => item.eventKey === `${STREAM_ID}:${raw.daemon_seq}`);

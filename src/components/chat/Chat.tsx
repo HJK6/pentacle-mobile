@@ -5693,7 +5693,7 @@ function ChatViewport({
 }
 
 export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, filings, onOpenFiling, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; statusMarkers?: readonly StatusEvent[]; laneColor?: string; filings?: RowFilings; onOpenFiling?: (target: FilingTarget) => void; sourceHighlighted?: boolean }) {
-  // Checks keep their marker on the message; objectives and decisions read as lines after it.
+  // Checks keep their marker on the message; objectives, scopes and decisions read as lines after it.
   const checks = statusMarkers?.filter(entry => entry.kind === 'check');
   const lines = statusMarkers?.filter(entry => threadFactLabel(entry)).sort((a, b) => a.sequence - b.sequence);
   const content = <TranscriptRowWithFetchedAttachments {...props} />;

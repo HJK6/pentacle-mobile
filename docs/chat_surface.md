@@ -676,6 +676,12 @@ and revalidates the loaded window. Question and catalog data must match the
 selected scope and current refresh. Refused optional actions recheck ordinary
 contextual access before retaining the conversation.
 
+A saved `scope` fact reads as one line after its source message, labelled Scope
+set with a small ring in the lane colour and no number, and has the same label
+and ring in the Status event log. A replaced scope keeps its line. The service
+saves scopes only with its `thread.status.scope.enabled` setting on, and
+`current.scope` is absent until one exists.
+
 When the service sends `filings` on the first status page, the conversation
 draws one card per status call, with a line for each spec, goal or lane it
 created or updated and its name, in the chat bound to the lead's stream and in

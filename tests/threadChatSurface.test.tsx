@@ -667,6 +667,39 @@ test('a replaced decision stays replaced in every held copy, and the Status log 
   expect(screen.getAllByTestId('thread-objective-mark').length).toBeGreaterThan(0);
 });
 
+test('a saved scope is one line with its ring and no number, a replaced one stays, and the log names it the same', async () => {
+  const wire = onScreenFacts();
+  const [, mine] = mockData.timeline.entries;
+  const spare = wire.events.filter((fact: any) => fact.kind === 'progress' && fact.sequence !== wire.current.progress.sequence).slice(0, 2);
+  const scopes = spare.map((fact: any, index: number) => ({ kind: 'scope', sequence: fact.sequence, saved_at: fact.saved_at,
+    text: ['Web and phone', 'Web only'][index], source: sourceOf(mine) }));
+  wire.events = wire.events.map((fact: any) => scopes.find((scope: any) => scope.sequence === fact.sequence) ?? fact);
+  wire.current = { ...wire.current, scope: scopes[0] };
+  await openStatus(wire);
+  for (const scope of scopes) {
+    const line = within(await screen.findByTestId(`thread-event-line-${scope.sequence}`));
+    expect(line.getByText('Scope set')).toBeTruthy();
+    expect(line.getByText(scope.text)).toBeTruthy();
+    expect(line.getByTestId('thread-scope-mark')).toBeTruthy();
+    expect(line.queryByText(`P${scope.sequence}`)).toBeNull();
+  }
+  const [first] = scopes;
+  const words = mine.text.replace(/\s+/g, ' ');
+  const shown = () => within(screen.getByTestId(`thread-event-line-${first.sequence}`)).queryByText(words);
+  const native = require('react-native/jest/MockNativeMethods').default;
+  native.measureInWindow.mockImplementation((done: (x: number, y: number, w: number, h: number) => void) => done(0, 100, 300, 60));
+  expect(shown()).toBeNull();
+  fireEvent.press(screen.getByTestId(`thread-event-toggle-${first.sequence}`));
+  expect(shown()).toBeTruthy();
+  fireEvent.press(screen.getByTestId(`thread-event-toggle-${first.sequence}`));
+  expect(shown()).toBeNull();
+  native.measureInWindow.mockReset();
+  fireEvent.press(statusChip(false));
+  await screen.findByTestId('thread-status-scroll');
+  expect((await screen.findAllByText('Scope set')).length).toBeGreaterThan(0);
+  expect(screen.getAllByTestId('thread-scope-mark').length).toBeGreaterThan(0);
+});
+
 test('a preview row draws no line, as it drew no marker', async () => {
   const entries = mockData.timeline.entries;
   const saved = entries[1];

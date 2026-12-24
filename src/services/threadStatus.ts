@@ -9,13 +9,15 @@ export type StatusSource = {
 };
 type Authored = { sequence: number; saved_at: string; source: StatusSource };
 export type Objective = Authored & { kind: 'objective'; text: string };
+export type Scope = Authored & { kind: 'scope'; text: string };
 export type Check = Authored & { kind: 'check'; check_id: string; text: string; state: 'open' | 'met' };
 export type Decision = Authored & { kind: 'decision'; choice: string; reason?: string; supersedes?: number; active: boolean };
 export type Progress = Omit<Authored, 'source'> & { kind: 'progress'; source: StatusSource | null } &
   ({ result: string; next: string; owner: string; outcome?: never } | { outcome: string; result?: never; next?: never; owner?: never });
-export type StatusEvent = Objective | Check | Decision | Progress;
+export type StatusEvent = Objective | Scope | Check | Decision | Progress;
 export type ThreadStatusPage = {
-  current: { objective: Objective | null; checks: Check[]; decisions: Decision[]; progress: Progress | null };
+  // `scope` is sent only once a scope is saved.
+  current: { objective: Objective | null; scope?: Scope | null; checks: Check[]; decisions: Decision[]; progress: Progress | null };
   freshness: {
     objective_present: boolean | null;
     last_visible_save_at: string | null;
@@ -56,7 +58,7 @@ function event(value: unknown): value is StatusEvent {
   }
   if (!source(value.source)) return false;
   switch (value.kind) {
-    case 'objective': return nonempty(value.text);
+    case 'objective': case 'scope': return nonempty(value.text);
     case 'check': return nonempty(value.check_id) && nonempty(value.text) && (value.state === 'open' || value.state === 'met');
     case 'decision': return nonempty(value.choice) && typeof value.active === 'boolean'
       && (value.reason === undefined || typeof value.reason === 'string')
@@ -75,8 +77,9 @@ export function decodeThreadStatus(value: unknown, threadId: string, requestId: 
     || value.events.length > 25 || !value.events.every(event) || !descending(value.events, before)
     || (decisions && !value.events.every(entry => entry.kind === 'decision'))
     || (value.next_before !== null && (!positive(value.next_before) || value.next_before !== value.events.at(-1)?.sequence))) return null;
-  const { objective, checks, decisions: active, progress } = value.current;
+  const { objective, scope, checks, decisions: active, progress } = value.current;
   if (objective !== null && (!event(objective) || objective.kind !== 'objective')
+    || scope != null && (!event(scope) || scope.kind !== 'scope')
     || progress !== null && (!event(progress) || progress.kind !== 'progress')
     || !Array.isArray(checks) || !checks.every(check => event(check) && check.kind === 'check')
     || new Set(checks.map(check => check.check_id)).size !== checks.length
@@ -87,8 +90,8 @@ export function decodeThreadStatus(value: unknown, threadId: string, requestId: 
     || !nullableDate(f.last_visible_save_at) || !nullableDate(f.progress_at)
     || !(f.operator_messages_since_save === null || f.operator_messages_since_save === 0 || positive(f.operator_messages_since_save))) return null;
   if ((f.objective_present === true) !== (objective !== null) || (progress?.saved_at ?? null) !== f.progress_at
-    || (f.last_visible_save_at === null && (objective || checks.length || active.length || progress || value.events.length || f.operator_messages_since_save !== null))) return null;
+    || (f.last_visible_save_at === null && (objective || scope || checks.length || active.length || progress || value.events.length || f.operator_messages_since_save !== null))) return null;
   const filings = decodeThreadFilings(value.filings);
-  return { current: { objective, checks, decisions: active, progress }, freshness: f, events: value.events, next_before: value.next_before,
+  return { current: { objective, ...(scope ? { scope } : {}), checks, decisions: active, progress }, freshness: f, events: value.events, next_before: value.next_before,
     ...(filings.length ? { filings } : {}) } as ThreadStatusPage;
 }
