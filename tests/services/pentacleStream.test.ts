@@ -200,8 +200,179 @@ test('v2 welcome timeout fails closed without sending hello', () => {
   socket.open();
   jest.advanceTimersByTime(5_000);
   expect(sentFrames(socket, 'hello')).toEqual([]);
-  expect(stream.getPentacleStreamState().lastError).toBe('operator_auth_v2_required');
+  expect(stream.getPentacleStreamState().lastError).toBe('Pentacle service did not answer');
   unsubscribe();
+});
+
+describe('refused access and a slow greeting', () => {
+  const OTHER_ENVELOPE = `pentacle-auth-v2:${Buffer.from(Buffer.from(OPERATOR_V2_ENVELOPE.split(':')[1], 'base64url').toString()
+    .replace('426614174000', '426614174001')).toString('base64url')}`;
+  const latest = () => MockWebSocket.instances.at(-1)!;
+  const signedIn = (accepted = true) => {
+    const stream = loadStream();
+    stream.setPentacleAuthToken(OPERATOR_V2_ENVELOPE);
+    const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
+    const greet = () => { latest().open(); latest().message(operatorV2Welcome()); };
+    const snapshot = () => latest().message({ type: 'snapshot', events: [], sessions: [
+      sessionSummary(require('../../src/services/assistantIdentity').ASSISTANT_STREAM_ID, { session_generation: 'generation-one', session_kind: 'assistant_composite', working: false }),
+    ] });
+    greet();
+    if (accepted) snapshot();
+    return { stream, unsubscribe, socket, greet, snapshot };
+  };
+  /** The next attempt starts after exactly this pause. */
+  const expectPause = (ms: number) => {
+    const before = MockWebSocket.instances.length;
+    jest.advanceTimersByTime(ms - 1);
+    expect(MockWebSocket.instances).toHaveLength(before);
+    jest.advanceTimersByTime(1);
+    expect(MockWebSocket.instances).toHaveLength(before + 1);
+  };
+  const refuse = (error_code = 'operator_auth_invalid') => latest().message({ type: 'hello.error', error_code });
+  const REFUSED = { ready: false, authNeeded: true, hold: 'refused' };
+
+  test.each(['operator_auth_invalid', 'authentication_required'])('a hello refused with %s ends the connection and stays in force through growing pauses', code => {
+    const { stream, unsubscribe, socket, greet } = signedIn(false);
+    const seen = new Set<unknown>();
+    // A second reader starts the connection at once, so it joins before the refusal.
+    const stop = stream.subscribePentacleStream(() => {
+      const { authNeeded, hold } = stream.voiceTransportSnapshot();
+      seen.add(`${authNeeded} ${hold} ${stream.getPentacleStreamState().lastError}`);
+    });
+    jest.advanceTimersByTime(0);
+    refuse(code);
+    seen.clear();
+    expect(socket.readyState).toBe(MockWebSocket.CLOSED);
+    expect(stream.getPentacleStreamState()).toMatchObject({ connected: false, lastError: code });
+    for (const pause of [1_000, 2_000, 5_000, 10_000, 30_000, 30_000]) {
+      expect(stream.voiceTransportSnapshot()).toMatchObject(REFUSED);
+      expectPause(pause);
+      greet();
+      expect(stream.voiceTransportSnapshot()).toMatchObject(REFUSED);
+      refuse(code);
+    }
+    expect([...seen]).toEqual([`true refused ${code}`]);
+    stop(); unsubscribe();
+  });
+
+  test('a connection closed because the credential was revoked is a refusal too', () => {
+    const { stream, unsubscribe, socket, greet } = signedIn();
+    expect(stream.voiceTransportSnapshot()).toMatchObject({ ready: true, authNeeded: false });
+    socket.close(1008, 'operator_credential_revoked');
+    expect(stream.getPentacleStreamState()).toMatchObject({ connected: false, lastError: 'operator_credential_revoked' });
+    expect(stream.voiceTransportSnapshot()).toMatchObject(REFUSED);
+    for (const pause of [1_000, 2_000, 5_000]) {
+      expectPause(pause);
+      greet();
+      refuse();
+      expect(stream.voiceTransportSnapshot()).toMatchObject(REFUSED);
+    }
+    unsubscribe();
+  });
+
+  test('a refusal outlasts a network failure and a missing greeting between the attempts', () => {
+    const { stream, unsubscribe } = signedIn(false);
+    refuse();
+    expectPause(1_000);
+    latest().onerror?.();
+    expect(stream.voiceTransportSnapshot()).toMatchObject(REFUSED);
+    expectPause(2_000);
+    latest().open();
+    jest.advanceTimersByTime(5_000);
+    expect(latest().sent).toEqual([]);
+    expect(stream.voiceTransportSnapshot()).toMatchObject(REFUSED);
+    expectPause(5_000);
+    unsubscribe();
+  });
+
+  test('the first snapshot ends the refusal and the next pause is short again', () => {
+    const { stream, unsubscribe, greet, snapshot } = signedIn(false);
+    refuse();
+    expectPause(1_000); greet(); refuse();
+    expectPause(2_000); greet(); snapshot();
+    expect(stream.voiceTransportSnapshot()).toMatchObject({ ready: true, authNeeded: false, hold: undefined });
+    expect(stream.getPentacleStreamState().lastError).toBeUndefined();
+    latest().closeFromServer();
+    expectPause(1_000);
+    unsubscribe();
+  });
+
+  test('another credential ends the refusal at once and starts with a short pause', () => {
+    const { stream, unsubscribe, greet } = signedIn(false);
+    refuse();
+    expectPause(1_000); greet(); refuse();
+    stream.setPentacleAuthToken(OTHER_ENVELOPE);
+    expect(stream.voiceTransportSnapshot()).toMatchObject({ credentialId: '123e4567-e89b-12d3-a456-426614174001', authNeeded: false, hold: undefined });
+    expect(stream.getPentacleStreamState().lastError).toBeUndefined();
+    latest().closeFromServer();
+    expectPause(1_000);
+    unsubscribe();
+  });
+
+  test('other hello errors and other policy closes are no refusal', () => {
+    const { stream, unsubscribe, socket } = signedIn(false);
+    refuse('unsupported_protocol');
+    expect(socket.readyState).toBe(MockWebSocket.OPEN);
+    expect(stream.getPentacleStreamState().connected).toBe(true);
+    socket.close(1008, 'policy');
+    jest.advanceTimersByTime(1_500);
+    expect(stream.voiceTransportSnapshot()).toMatchObject({ authNeeded: false, hold: 'waiting' });
+    unsubscribe();
+  });
+
+  test('a missing greeting is a wait for the service, not a sign-in problem, and says nothing to it', () => {
+    const { stream, unsubscribe, socket, greet, snapshot } = signedIn();
+    socket.close(1012, 'service_restart');
+    expectPause(1_000);
+    latest().open();
+    const identity = stream.assistantHomeIdentity();
+    jest.advanceTimersByTime(5_000);
+    const silent = latest();
+    expect(silent.sent).toEqual([]);
+    expect(silent.readyState).toBe(MockWebSocket.CLOSED);
+    expect(stream.voiceTransportSnapshot()).toMatchObject({ ready: false, authNeeded: false, hold: 'waiting' });
+    expect(stream.assistantHomeIdentity()).toBe(identity);
+    jest.advanceTimersByTime(1_999);
+    expect(stream.getPentacleStreamState().lastError).toBe('Pentacle service did not answer');
+    expect(stream.voiceTransportSnapshot()).toMatchObject({ authNeeded: false, hold: 'waiting' });
+    jest.advanceTimersByTime(1);
+    expect(latest()).not.toBe(silent);
+    greet(); snapshot();
+    expect(stream.voiceTransportSnapshot()).toMatchObject({ ready: true, authNeeded: false, hold: undefined });
+    // The wait kept the front desk identity that a refusal retires.
+    latest().close(1008, 'operator_credential_revoked');
+    expect(stream.assistantHomeIdentity()).not.toBe(identity);
+    unsubscribe();
+  });
+
+  test('a drop is a wait only once it has lasted', () => {
+    const { stream, unsubscribe, socket, greet, snapshot } = signedIn();
+    socket.onerror?.();
+    socket.close(1006);
+    expectPause(1_000);
+    expect(stream.voiceTransportSnapshot().hold).toBeUndefined();
+    greet(); snapshot();
+    jest.advanceTimersByTime(1_000);
+    expect(stream.voiceTransportSnapshot()).toMatchObject({ ready: true, hold: undefined });
+    latest().close(1006);
+    jest.advanceTimersByTime(1_499);
+    expect(stream.voiceTransportSnapshot().hold).toBeUndefined();
+    jest.advanceTimersByTime(1);
+    expect(stream.voiceTransportSnapshot()).toMatchObject({ authNeeded: false, hold: 'waiting' });
+    unsubscribe();
+  });
+
+  test('a protocol mismatch after a lasting drop is no wait, because nothing is tried again', () => {
+    const { stream, unsubscribe, socket } = signedIn();
+    socket.close(1006);
+    jest.advanceTimersByTime(1_500);
+    expect(stream.voiceTransportSnapshot().hold).toBe('waiting');
+    latest().open();
+    latest().message({ ...operatorV2Welcome(), min_protocol_version: 3, max_protocol_version: 3 });
+    expect(stream.getPentacleStreamState().lastError).toBe('app_too_old');
+    expect(stream.voiceTransportSnapshot()).toMatchObject({ authNeeded: false, hold: undefined });
+    unsubscribe();
+  });
 });
 
 test('malformed v2 storage fails locally without opening a socket', () => {

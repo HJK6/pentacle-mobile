@@ -270,6 +270,8 @@ export type VoiceSendEvidence = {
 export type VoiceTransportSnapshot = {
   serverIdentity: string; credentialId: string | null; ready: boolean; inventoryFresh: boolean; authNeeded: boolean;
   scopeGeneration: number; socketGeneration: number; origins: readonly PentacleSessionSummary[];
+  /** Why the service has not let this phone in. Absent once it has, and during a short reconnect. */
+  hold?: 'refused' | 'waiting';
 };
 export type VoiceUploadAck = {
   protocol: 2; upload_id: string; next_offset: number; complete: boolean; blob_sha?: string; server_send?: boolean;
@@ -335,16 +337,16 @@ export function voiceTransportSnapshot(): VoiceTransportSnapshot {
   const serverIdentity = voiceServerIdentity(wsUrl || getDefaultPentacleWsUrl());
   const credentialId = voiceConfiguredCredentialId();
   const inventoryFresh = sendInventoryGeneration === currentSocketGeneration;
-  const authNeeded = !credentialId || /auth|credential|enroll|revoked|expired/i.test(state.lastError || '');
+  const authNeeded = !credentialId || serviceHold === 'refused' || /auth|credential|enroll|revoked|expired/i.test(state.lastError || '');
   const ready = !authNeeded && !!credentialId && !!serverIdentity && state.connected && !state.connecting
     && ws?.readyState === WebSocket.OPEN && inventoryFresh && voiceServerIdentity(ws.url) === serverIdentity;
   const prior = voiceSnapshotCache;
   if (prior && prior.serverIdentity === serverIdentity && prior.credentialId === credentialId
     && prior.ready === ready && prior.inventoryFresh === inventoryFresh && prior.authNeeded === authNeeded
     && prior.scopeGeneration === voiceScopeGeneration && prior.socketGeneration === currentSocketGeneration
-    && prior.origins === voiceOrigins) return prior;
+    && prior.origins === voiceOrigins && prior.hold === serviceHold) return prior;
   voiceSnapshotCache = Object.freeze({ serverIdentity, credentialId, ready, inventoryFresh, authNeeded,
-    scopeGeneration: voiceScopeGeneration, socketGeneration: currentSocketGeneration, origins: voiceOrigins });
+    scopeGeneration: voiceScopeGeneration, socketGeneration: currentSocketGeneration, origins: voiceOrigins, hold: serviceHold });
   return voiceSnapshotCache;
 }
 const HOME_REPLY_REFUSED = 'assistant_explicit_reply_unresolved';
@@ -926,6 +928,9 @@ let threadLaneInventoryGeneration: number | null = null;
 // last known answer, which keeps an open list on screen; requests need this connection's own.
 let laneUpdatesConfirmedGeneration: number | null = null;
 let reconnectAttempt = 0;
+// A refusal of this phone, or a drop or missing greeting that has lasted. The first snapshot or
+// another account ends either; a wait never replaces a refusal.
+let serviceHold: VoiceTransportSnapshot['hold'];
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let preOpenConnectTimer: ReturnType<typeof setTimeout> | null = null;
 let pingTimer: ReturnType<typeof setInterval> | null = null;
@@ -3134,8 +3139,17 @@ function scheduleDisconnectBanner(generation: number, message = 'Pentacle stream
     disconnectBannerTimer = null;
     pendingDisconnectBannerGeneration = null;
     if (state.connected) return;
+    serviceHold ??= 'waiting';
     updateState({ lastError: message, connecting: false });
   }, DISCONNECT_BANNER_GRACE_MS);
+}
+
+function endServiceHold() {
+  const refused = serviceHold === 'refused';
+  serviceHold = undefined;
+  if (!refused) return;
+  reconnectAttempt = 0;
+  updateState({ lastError: undefined });
 }
 
 function scheduleReconnect(generation = currentSocketGeneration) {
@@ -3159,8 +3173,10 @@ function forceCloseSocketForLiveness(
   generation: number,
   socket: WebSocket,
   reason: string,
+  lastError?: string,
 ) {
   if (!socketGenerationMatches(generation) || socket !== ws) return;
+  if (lastError) serviceHold ??= 'waiting';
   livenessCloseGeneration = generation;
   livenessCloseErrorMessage = reason === 'rpc_timeout'
     ? 'Pentacle command timed out'
@@ -3189,12 +3205,19 @@ function forceCloseSocketForLiveness(
   livenessCloseGeneration = null;
   livenessCloseErrorMessage = 'Pentacle stream disconnected';
   failPendingRequests(new Error(pendingErrorMessage));
-  updateState({ connected: false, connecting: true });
-  scheduleDisconnectBanner(generation, pendingErrorMessage);
+  updateState({ connected: false, connecting: true, ...(lastError && { lastError }) });
+  scheduleDisconnectBanner(generation, lastError ?? pendingErrorMessage);
   try {
     socket.close(4000, reason);
   } catch {}
   scheduleReconnect();
+}
+
+/** The service does not accept this phone. It answers an expired challenge the same way, so the phone keeps trying. */
+function refuseAccess(generation: number, socket: WebSocket, reason: string) {
+  serviceHold = 'refused';
+  invalidateAssistantThreadOrigins();
+  forceCloseSocketForLiveness(generation, socket, reason, reason);
 }
 
 function sendLivenessPing(
@@ -4590,6 +4613,7 @@ function handleMessageInner(raw: string) {
   }
 
   if (message.type === 'snapshot') {
+    endServiceHold();
     const firstSocketSnapshot = ws?.readyState === WebSocket.OPEN && socketOpenedAt !== null
       && snapshotReceivedGeneration !== currentSocketGeneration;
     if (firstSocketSnapshot) {
@@ -4704,6 +4728,12 @@ function handleMessageInner(raw: string) {
 
   if (message.type === 'limits.update') {
     setState(applyPentacleLimits(state, message.limits));
+    return;
+  }
+
+  if (message.type === 'hello.error' && ws
+    && (message.error_code === 'operator_auth_invalid' || message.error_code === 'authentication_required')) {
+    refuseAccess(currentSocketGeneration, ws, message.error_code);
     return;
   }
 
@@ -5717,7 +5747,9 @@ function connect() {
         attempt: reconnectAttempt,
       });
     }
-    reconnectAttempt = 0;
+    // Until the service accepts the phone, a refusal keeps its growing pause and its reason.
+    const refused = serviceHold === 'refused';
+    if (!refused) reconnectAttempt = 0;
     lastFrameReceivedAt = monotonicNowMs();
     awaitingPongSince = null;
     clearDisconnectBannerTimer();
@@ -5769,7 +5801,7 @@ function connect() {
       type: 'specs.capabilities',
       request_id: requestId('specs-capabilities'),
     }));
-    updateState({ connected: true, connecting: false, lastError: undefined });
+    updateState({ connected: true, connecting: false, lastError: refused ? state.lastError : undefined });
     void ensurePendingSessionClosesHydrated();
     dispatchOfflineQueuedSends(myGen);
     // §A: expire stale (>30 min) resolve survivors as visibly recoverable first, then
@@ -5842,7 +5874,8 @@ function connect() {
     if (v2Credential) {
       if (!connectionReady) {
         operatorWelcomeTimer = setTimeout(() => {
-          failOperatorAuthV2('operator_auth_v2_required');
+          // No greeting is a slow service, not a sign-in problem. Nothing was sent.
+          forceCloseSocketForLiveness(myGen, socket, 'welcome_timeout', 'Pentacle service did not answer');
         }, OPERATOR_AUTH_V2_WELCOME_TIMEOUT_MS);
       }
       return;
@@ -5964,6 +5997,10 @@ function connect() {
 
   ws.onclose = (event) => {
     if (!socketGenerationMatches(myGen) || socket !== ws) return;
+    if (event?.code === 1008 && event.reason === 'operator_credential_revoked') {
+      refuseAccess(myGen, socket, event.reason);
+      return;
+    }
     setOperatorDocumentsOffered(false);
     if (operatorWelcomeTimer) {
       clearTimeout(operatorWelcomeTimer);
@@ -5997,6 +6034,7 @@ function connect() {
 	    });
 	    if (operatorAuthFailure === 'app_too_old' || operatorAuthFailure === 'daemon_too_old') {
 	      failPendingRequests(new Error(operatorAuthFailure));
+	      if (serviceHold === 'waiting') serviceHold = undefined;
 	      updateState({ connected: false, connecting: false, lastError: operatorAuthFailure });
 	      return;
 	    }
@@ -9958,6 +9996,7 @@ export function reconnectPentacleStream(
     ws.close();
     ws = null;
   }
+  if (crossesAccountBoundary) endServiceHold();
   connect();
 }
 
@@ -10089,6 +10128,7 @@ export function __resetPentacleStreamForTests() {
   resumePendingAfterClose = false;
   harnessForcedReconnectIssued = false;
   harnessForcedHistoryFetchFailureIssued = false;
+  serviceHold = undefined;
   pendingReconnectSurvivorGeneration = null;
   receiptQueryInFlight = null;
   queuedReceiptQueries.length = 0;

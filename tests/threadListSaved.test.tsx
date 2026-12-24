@@ -179,6 +179,43 @@ test('a reconnect keeps the list on screen while nothing can be sent or read liv
   expect(mockChildProps.listPending).toBe(true);
 });
 
+const REFUSED = 'This phone no longer has access. Open a new enrollment link to sign in again.';
+const WAITING = 'Waiting for the service…';
+
+test('a short reconnect says nothing, a lasting one says above the list that the phone is waiting', async () => {
+  await confirmedOnce();
+  mockRead.mockImplementation(never);
+  await act(async () => { setTransport({ ...account('first', false), socketGeneration: 2 }); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  await act(async () => { setTransport({ ...account('first', false), socketGeneration: 2, hold: 'waiting' }); });
+  expect(screen.getByRole('alert').props.children).toBe(WAITING);
+  expect(rows()).toBe('Existing,Prior');
+  await act(async () => { setTransport({ ...account('first'), socketGeneration: 3 }); });
+  await flush();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(rows()).toBe('Existing,Prior');
+});
+
+test('without a saved list the wait for the service is one line on an otherwise empty screen', async () => {
+  setTransport(account('first', false));
+  render(<Screen />);
+  await flush();
+  expect(screen.queryByRole('alert')).toBeNull();
+  await act(async () => { setTransport({ ...account('first', false), hold: 'waiting' }); });
+  expect(screen.getByRole('alert').props.children).toBe(WAITING);
+  expect(rows()).toBeNull();
+});
+
+test('refused access says so instead of the list, and a phone that is only not signed in yet says nothing', async () => {
+  await confirmedOnce();
+  await act(async () => { setTransport({ ...account('first', false), authNeeded: true, hold: 'refused' }); });
+  expect(screen.getByRole('alert').props.children).toBe(REFUSED);
+  expect(rows()).toBeNull();
+  await act(async () => { setTransport({ ...account('first', false), credentialId: null, authNeeded: true }); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(rows()).toBeNull();
+});
+
 test('another account, offline, sees nothing of the first account', async () => {
   const view = await confirmedOnce();
   mockRead.mockImplementation(never);
