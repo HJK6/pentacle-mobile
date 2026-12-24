@@ -4340,14 +4340,25 @@ describe('ordinary desk thread reading and sending', () => {
 
     test('an ordinary message with the same words leaves beside a reply that still waits', async () => {
       await mountOffered();
+      const working = (seq: number, value: boolean) => act(async () => socket.message({type:'chat.event', event:{stream_id:ASSISTANT_STREAM_ID,
+        provider:'composite', timestamp:entry(seq, '').happened_at, daemon_seq:seq, kind:'WORKING', text:'', raw:{working:value}}}));
+      await working(14, true);
+      await tick(150);
       await openReply();
       await dropUnderway('OK');
       const list = await reconnect();
+      // Only an idle chat sends without naming its row.
+      await working(15, false);
+      await tick(150);
+      expect(stream.getPentacleStreamState().workingByStream?.[ASSISTANT_STREAM_ID]?.phase).toBe('idle');
       expect(replyLabel()).toBeNull();
       expect(ownRow()).toEqual([expect.objectContaining({text:'OK', status:'queued', reply_to_message_id:line})]);
       await tick(700);
       await sendReply('OK');
       expect(ownRow()).toHaveLength(2);
+      await tick(300);
+      expect(frames('send').map(frame => [frame.message, frame.reply_to_message_id ?? null])).toEqual([['OK', null]]);
+      expect(ownRow().find(row => row.reply_to_message_id)).toMatchObject({status:'queued', reply_to_message_id:line});
       await list(true);
       await tick(300);
       expect(frames('send').map(frame => [frame.message, frame.reply_to_message_id ?? null]).sort()).toEqual([['OK', null], ['OK', line]]);
@@ -4358,8 +4369,8 @@ describe('ordinary desk thread reading and sending', () => {
     test('a reply with the same words never takes the row of a waiting ordinary message', async () => {
       await mountOffered();
       await dropUnderway('OK');
-      await reconnect();
       const [ordinary] = ownRow();
+      expect(ordinary).toMatchObject({text:'OK', status:'queued'});
       await act(async () => { void stream.sendPentacleMessage({streamId:ASSISTANT_STREAM_ID, text:'OK', replyToMessageId:line}).catch(() => undefined); });
       expect(ownRow()).toHaveLength(2);
       expect(ownRow().find(row => row.optimistic_id === ordinary.optimistic_id)).not.toHaveProperty('reply_to_message_id');
