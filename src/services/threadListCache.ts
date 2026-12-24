@@ -1,6 +1,6 @@
 import type { ThreadOverview } from './threadLedger';
 import { sameFiling } from './threadLaneColors';
-import { subscribeVoiceTransport, voiceTransportSnapshot } from './pentacleStream';
+import { subscribeChatDenial, subscribeVoiceTransport, voiceTransportSnapshot } from './pentacleStream';
 
 // The last confirmed Threads list, in memory for as long as the app runs, so a visit to the tab or a
 // reconnect paints it at once while the live list refreshes behind it. It never stands in for live
@@ -25,14 +25,19 @@ function savedRow(row: ThreadOverview): ThreadOverview {
   return kept as ThreadOverview;
 }
 
-export function createThreadListCache(transport = { subscribe: subscribeVoiceTransport, snapshot: voiceTransportSnapshot }) {
+type Transport = { subscribe: typeof subscribeVoiceTransport; snapshot: typeof voiceTransportSnapshot; denials?: typeof subscribeChatDenial };
+
+export function createThreadListCache(transport: Transport = { subscribe: subscribeVoiceTransport, snapshot: voiceTransportSnapshot, denials: subscribeChatDenial }) {
   let saved: SavedThreads | null = null;
   // Moves with every ask, every clearing and every new list. An answer asked for before the last
   // clearing, or before the answer already kept, is not kept.
   let counter = 0, cleared = 0, keptAt = 0;
+  // When each refused thread was dropped. Only an answer asked for later can bring it back.
+  const dropped = new Map<string, number>();
   // Runs once from the first showing, through leaving, returning and reconnecting, until a live answer or a clearing.
   let deadline: ReturnType<typeof setTimeout> | undefined;
   const listeners = new Set<() => void>();
+  const dropListeners = new Set<(threadId: string) => void>();
   const account = () => { const now = transport.snapshot(); return `${now.serverIdentity}|${now.credentialId}|${now.scopeGeneration}`; };
   let seen: string | undefined;
   // A sign-out or an account change clears the list in the step that makes it, before anything is awaited.
@@ -40,10 +45,20 @@ export function createThreadListCache(transport = { subscribe: subscribeVoiceTra
     if (seen !== undefined) return;
     seen = account();
     transport.subscribe(() => { const next = account(); if (next !== seen) { seen = next; clear(); } });
+    // A refusal counts for every surface, whichever of them is mounted.
+    transport.denials?.(drop);
   };
   const publish = () => listeners.forEach(listener => listener());
   const stopDeadline = () => { clearTimeout(deadline); deadline = undefined; };
   function clear() { cleared = counter += 1; saved = null; stopDeadline(); publish(); }
+  /** A thread that is no longer allowed leaves the kept list and every live one at once. */
+  function drop(threadId: string) {
+    dropped.set(threadId, counter += 1);
+    dropListeners.forEach(listener => listener(threadId));
+    if (!saved?.rows.some(row => row.thread_id === threadId)) return;
+    saved = { ...saved, rows: saved.rows.filter(row => row.thread_id !== threadId) };
+    publish();
+  }
   function retireAttention() {
     stopDeadline();
     if (!saved?.rows.some(row => row.waiting !== undefined)) return;
@@ -55,11 +70,17 @@ export function createThreadListCache(transport = { subscribe: subscribeVoiceTra
     peek: (scope: string | undefined) => (scope && saved?.scope === scope ? saved : null),
     /** Taken when the list is asked for; every ask gets its own. */
     ticket: () => { watch(); return counter += 1; },
-    /** A confirmed list replaces the kept one, unless it was asked for before a clearing or before the kept one. */
-    keep(ticket: number, scope: string, rows: readonly ThreadOverview[], protectedHome: boolean) {
-      if (ticket < cleared || ticket < keptAt) return;
+    /**
+     * A confirmed list replaces the kept one. Returns the rows the reader may show, without the threads refused since
+     * it asked, or null when it asked before a clearing or before the kept list. Without a scope nothing is kept.
+     */
+    keep(ticket: number, scope: string | undefined, answered: readonly ThreadOverview[], protectedHome: boolean): readonly ThreadOverview[] | null {
+      if (ticket < cleared || ticket < keptAt) return null;
+      const rows = answered.filter(row => (dropped.get(row.thread_id) ?? 0) < ticket);
+      for (const [id, at] of dropped) if (at < ticket) dropped.delete(id);
       keptAt = ticket;
       counter += 1;
+      if (!scope) return rows;
       stopDeadline();
       // A colour stays with the filing it was verified for, so a lane inventory that answers after the list changes no row.
       const before = saved?.scope === scope && saved.protectedHome === protectedHome ? saved : null;
@@ -67,13 +88,10 @@ export function createThreadListCache(transport = { subscribe: subscribeVoiceTra
       const swatches = new Map([...before?.swatches ?? NO_SWATCHES].filter(([id]) => rows.some(row => row.thread_id === id && sameFiling(row.filing, filings.get(id)))));
       saved = { scope, rows: rows.map(savedRow), protectedHome, swatches };
       publish();
+      return rows;
     },
-    /** A thread that is no longer allowed leaves the kept list at once. */
-    drop(threadId: string) {
-      cleared = counter += 1;
-      if (saved) saved = { ...saved, rows: saved.rows.filter(row => row.thread_id !== threadId) };
-      publish();
-    },
+    drop,
+    onDrop(listener: (threadId: string) => void) { dropListeners.add(listener); return () => { dropListeners.delete(listener); }; },
     /** Called while a surface shows kept attention without a live answer. Only the first call starts the minute. */
     showAttention() {
       if (deadline === undefined && saved?.rows.some(row => row.waiting === true)) deadline = setTimeout(retireAttention, SAVED_ATTENTION_LIMIT);

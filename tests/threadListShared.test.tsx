@@ -7,6 +7,7 @@ import { LatestThreads } from '../src/components/assistant/LatestThreads';
 // front, as in the app. Only the transport, the service and the lane inventory are stood in for.
 const mockWire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 const mockListeners = new Set<() => void>();
+const mockDenials = new Set<(id: string) => void>();
 const mockRead = jest.fn();
 const mockFront = React.createContext(true);
 let mockSnapshot: any;
@@ -22,6 +23,7 @@ jest.mock('../src/services/pentacleStream', () => ({
   ...jest.requireActual('../src/services/pentacleStream'),
   voiceTransportSnapshot: () => mockSnapshot,
   subscribeVoiceTransport: (fn: () => void) => { mockListeners.add(fn); return () => mockListeners.delete(fn); },
+  subscribeChatDenial: (fn: (id: string) => void) => { mockDenials.add(fn); return () => mockDenials.delete(fn); },
   usePentacleStreamSelectorWhen: (_enabled: boolean, select: (value: unknown) => unknown) =>
     select({ workLanes: mockLanes, notifications: [], questions: [], machines: [], sessions: [] }),
   useThreadLaneInventoryCurrent: () => mockSnapshot.ready,
@@ -46,6 +48,7 @@ const surfaces = (front: Front, list = true) => <>
   {list && <mockFront.Provider value={front === 'list'}><Screen /></mockFront.Provider>}
   <mockFront.Provider value={front === 'chips'}><LatestThreads /></mockFront.Provider>
 </>;
+const chips = () => screen.queryAllByTestId(/^latest-thread-thr/).map(node => node.props.testID.slice('latest-thread-'.length));
 const chipMark = (id: string) => StyleSheet.flatten(within(screen.getByTestId(`latest-thread-${id}`)).getByTestId('thread-mark').props.style).backgroundColor;
 
 beforeEach(() => {
@@ -76,4 +79,38 @@ test('an older filing read by the surface in front settles at once and never bea
   await flush();
   expect(published).toBeLessThanOrEqual(4);
   stop();
+});
+
+const deny = (id: string) => act(async () => { mockDenials.forEach(listener => listener(id)); });
+test('a refused thread leaves the chips at once with no list mounted, and only an answer asked for later brings it back', async () => {
+  const view = render(surfaces('chips', false));
+  await flush();
+  const reads = held();
+  view.rerender(surfaces('list', false));
+  view.rerender(surfaces('chips', false));
+  await flush();
+  expect(chips()).toEqual(expect.arrayContaining(['thr-alpha', 'thr-beta']));
+  await deny('thr-alpha');
+  expect(chips()).toEqual(['thr-beta']);
+  await reads.answer(reads.count() - 1, answer(alpha, beta));
+  expect(chips()).toEqual(['thr-beta']);
+  mockRead.mockResolvedValue(answer(alpha, beta));
+  view.rerender(surfaces('list', false));
+  view.rerender(surfaces('chips', false));
+  await flush();
+  expect(chips()).toEqual(expect.arrayContaining(['thr-alpha', 'thr-beta']));
+});
+
+test('a row dropped from the kept list does not come back with a reply asked for before the drop, and leaves a live list', async () => {
+  const view = render(surfaces('list'));
+  await flush();
+  const reads = held();
+  view.rerender(surfaces('chips'));
+  await flush();
+  await act(async () => { kept().drop('thr-alpha'); });
+  expect(chips()).toEqual(['thr-beta']);
+  await reads.answer(reads.count() - 1, answer(alpha, beta));
+  expect(chips()).toEqual(['thr-beta']);
+  await act(async () => { kept().drop('thr-beta'); });
+  expect(chips()).toEqual([]);
 });

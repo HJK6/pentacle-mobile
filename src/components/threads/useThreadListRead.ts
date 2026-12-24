@@ -16,7 +16,7 @@ const withoutAttention = ({ waiting: _waiting, ...row }: ThreadOverview): Thread
 const leadKey = (stream: string, generation: string) => JSON.stringify([stream, generation]);
 const NO_OVERVIEWS: readonly ThreadOverview[] = [];
 const ATTENTION_REFRESH_LIMIT = 60_000;
-type ListAuthority = { generation: number; denied: Map<string, number>; timer?: ReturnType<typeof setTimeout> };
+type ListAuthority = { generation: number; timer?: ReturnType<typeof setTimeout> };
 export const threadViewScope = ({ scopeGeneration, serverIdentity, credentialId, authNeeded }: ReturnType<typeof voiceTransportSnapshot>) =>
   JSON.stringify([scopeGeneration, serverIdentity, credentialId, authNeeded]);
 
@@ -65,7 +65,7 @@ export function useThreadListRead({ focused, showing }: {
   const filingVersion = useSyncExternalStore(filingReads.subscribe, filingReads.snapshot, filingReads.snapshot);
   const currentReadBoundary = useRef(readBoundary);
   currentReadBoundary.current = readBoundary;
-  const listAuthority = useMemo<ListAuthority>(() => ({ generation: 0, denied: new Map() }), [readBoundary]);
+  const listAuthority = useMemo<ListAuthority>(() => ({ generation: 0 }), [readBoundary]);
   const [listVersion, setListVersion] = useState(0);
   const [threadList, setThreadList] = useState<{ boundary: symbol; version: number; filtered: boolean; attentionFresh: boolean; rows: readonly ThreadOverview[] } | null>(null);
   // A failed list read stays settled for its boundary, until another read or a success.
@@ -96,13 +96,10 @@ export function useThreadListRead({ focused, showing }: {
 
   const reload = useCallback(() => setListVersion(v => v + 1), []);
   const retireThread = useCallback((id: string) => {
-    if (currentReadBoundary.current !== readBoundary) return;
-    // A list already requested when this refusal arrived cannot restore it.
-    listAuthority.denied.set(id, listAuthority.generation);
-    threadListCache.drop(id);
-    setThreadList(previous => previous?.boundary === readBoundary
-      ? { ...previous, rows: previous.rows.filter(row => row.thread_id !== id) } : previous);
-  }, [readBoundary, listAuthority]);
+    if (currentReadBoundary.current === readBoundary) threadListCache.drop(id);
+  }, [readBoundary]);
+  useEffect(() => threadListCache.onDrop(id => setThreadList(previous => previous?.rows.some(row => row.thread_id === id)
+    ? { ...previous, rows: previous.rows.filter(row => row.thread_id !== id) } : previous)), []);
   useEffect(() => () => { clearTimeout(listAuthority.timer); }, [listAuthority]);
   const refresh = useCallback(async () => {
     if (!focused || !transport.ready) return;
@@ -128,16 +125,14 @@ export function useThreadListRead({ focused, showing }: {
       if (!current()) return;
       const result = decodeThreadList(raw);
       if (!result) throw new Error('Invalid thread list');
-      const rows = result.threads.filter(row => (listAuthority.denied.get(row.thread_id) ?? -1) < generation);
-      if (!filingReads.acceptList(token, rows)) return;
-      // Only a read issued after a denial can establish authority for that row.
-      for (const [id, deniedAt] of listAuthority.denied) if (deniedAt < generation) listAuthority.denied.delete(id);
+      // The kept list decides what this answer may still show: nothing from before a clearing or a newer list.
+      const rows = threadListCache.keep(ticket, accountScope, result.threads, protection.current.enabled);
+      if (!rows || !filingReads.acceptList(token, rows)) return;
       stopTimer();
       setOpening({ stamp, spawn: (raw as {chat_spawn?: boolean}).chat_spawn === true, media: supportsThreadMedia(raw), enabled: (raw as {start_protocol?: string}).start_protocol === 'composite_v2' });
       setThreadList({ boundary: readBoundary, version: listVersion, rows, attentionFresh: true,
         filtered: 'view' in result && result.view === 'open_attention' });
       setListFailure(null);
-      if (accountScope) threadListCache.keep(ticket, accountScope, rows, protection.current.enabled);
     } catch (error) {
       if (!boundaryCurrent()) return;
       // A refusal on this account/socket invalidates even another outstanding browse.
