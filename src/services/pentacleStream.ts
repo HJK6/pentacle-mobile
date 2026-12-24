@@ -3174,6 +3174,7 @@ function forceCloseSocketForLiveness(
   socket: WebSocket,
   reason: string,
   lastError?: string,
+  closed?: { code?: number; wasClean?: boolean },
 ) {
   if (!socketGenerationMatches(generation) || socket !== ws) return;
   if (lastError) serviceHold ??= 'waiting';
@@ -3196,9 +3197,9 @@ function forceCloseSocketForLiveness(
   resumePendingAfterClose = true;
   logTelemetry(TELEMETRY_EVENTS.CHAT_WS_CLOSE, {
     reason,
-    code: 4000,
-    was_clean: false,
-    source: 'liveness_force_close',
+    code: closed?.code ?? 4000,
+    was_clean: Boolean(closed?.wasClean),
+    ...(!closed && { source: 'liveness_force_close' }),
     subscriber_count: subscribers,
   });
   const pendingErrorMessage = livenessCloseErrorMessage;
@@ -3214,10 +3215,26 @@ function forceCloseSocketForLiveness(
 }
 
 /** The service does not accept this phone. It answers an expired challenge the same way, so the phone keeps trying. */
-function refuseAccess(generation: number, socket: WebSocket, reason: string) {
+function refuseAccess(generation: number, socket: WebSocket, reason: string, closed?: { code?: number; wasClean?: boolean }) {
   serviceHold = 'refused';
   invalidateAssistantThreadOrigins();
-  forceCloseSocketForLiveness(generation, socket, reason, reason);
+  forceCloseSocketForLiveness(generation, socket, reason, reason, closed);
+}
+
+// Nothing written on a connection whose hello was refused has landed, so its texts wait again, ahead
+// of later ones. A row this connection only took over from an earlier one has no pending request here.
+function requeueRefusedSends() {
+  const optimisticSends = { ...state.optimisticSends };
+  const waiting = [...queuedOptimisticDispatchRequests];
+  queuedOptimisticDispatchRequests.clear();
+  for (const requestId of pendingRequests.keys()) {
+    const send = optimisticSends[state.optimisticByRequestId?.[requestId] ?? ''];
+    if (send?.status !== 'dispatched' || isVoiceOwnedSend(send) || send.request_id.startsWith('photo-')) continue;
+    optimisticSends[send.optimistic_id] = { ...send, status: 'queued', dispatched_at: undefined, window_started_at: null };
+    queuedOptimisticDispatchRequests.add(send.optimistic_id);
+  }
+  for (const optimisticId of waiting) queuedOptimisticDispatchRequests.add(optimisticId);
+  updateState({ optimisticSends });
 }
 
 function sendLivenessPing(
@@ -4733,6 +4750,7 @@ function handleMessageInner(raw: string) {
 
   if (message.type === 'hello.error' && ws
     && (message.error_code === 'operator_auth_invalid' || message.error_code === 'authentication_required')) {
+    requeueRefusedSends();
     refuseAccess(currentSocketGeneration, ws, message.error_code);
     return;
   }
@@ -5998,7 +6016,8 @@ function connect() {
   ws.onclose = (event) => {
     if (!socketGenerationMatches(myGen) || socket !== ws) return;
     if (event?.code === 1008 && event.reason === 'operator_credential_revoked') {
-      refuseAccess(myGen, socket, event.reason);
+      flushLiveStreamEventBatch();
+      refuseAccess(myGen, socket, event.reason, event);
       return;
     }
     setOperatorDocumentsOffered(false);

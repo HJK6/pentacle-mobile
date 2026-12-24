@@ -373,6 +373,146 @@ describe('refused access and a slow greeting', () => {
     expect(stream.voiceTransportSnapshot()).toMatchObject({ authNeeded: false, hold: undefined });
     unsubscribe();
   });
+
+  test('a first connection without a greeting is a wait at once', () => {
+    const stream = loadStream();
+    stream.setPentacleAuthToken(OPERATOR_V2_ENVELOPE);
+    const { unsubscribe, socket } = subscribeAndCreateSocket(stream);
+    socket.open();
+    jest.advanceTimersByTime(4_999);
+    expect(stream.voiceTransportSnapshot().hold).toBeUndefined();
+    jest.advanceTimersByTime(1);
+    expect(socket.sent).toEqual([]);
+    expect(stream.voiceTransportSnapshot()).toMatchObject({ ready: false, authNeeded: false, hold: 'waiting' });
+    unsubscribe();
+  });
+
+  test('a return from the background tries at once and leaves the refusal in force', () => {
+    const { stream, unsubscribe, greet, snapshot } = signedIn(false);
+    refuse();
+    expectPause(1_000); greet(); refuse();
+    stream.__handlePentacleAppStateChangeForTests('background');
+    stream.__handlePentacleAppStateChangeForTests('active');
+    expect(stream.voiceTransportSnapshot()).toMatchObject(REFUSED);
+    expectPause(250);
+    greet();
+    expect(stream.voiceTransportSnapshot()).toMatchObject(REFUSED);
+    refuse();
+    expect(stream.voiceTransportSnapshot()).toMatchObject(REFUSED);
+    expectPause(5_000);
+    greet(); snapshot();
+    expect(stream.voiceTransportSnapshot()).toMatchObject({ ready: true, authNeeded: false, hold: undefined });
+    unsubscribe();
+  });
+
+  test('chat events received just before a revoked close are applied, and the telemetry carries that close', () => {
+    const { stream, unsubscribe, socket } = signedIn();
+    const { setTelemetrySink, TELEMETRY_EVENTS } = require('pentacle-chat-core') as typeof import('pentacle-chat-core');
+    const closes: unknown[] = [];
+    setTelemetrySink(({ message, data }) => { if (message === TELEMETRY_EVENTS.CHAT_WS_CLOSE) closes.push(data); });
+    const texts = () => stream.getPentacleStreamState().events.map((event) => event.text);
+    for (const seq of [1, 2, 3]) socket.message({ type: 'chat.event', event: assistantEvent(`event ${seq}`, seq) });
+    expect(texts()).not.toContain('event 3');
+    socket.close(1008, 'operator_credential_revoked');
+    expect(texts()).toEqual(expect.arrayContaining(['event 1', 'event 2', 'event 3']));
+    expect(closes).toEqual([{ reason: 'operator_credential_revoked', code: 1008, was_clean: false, subscriber_count: 1 }]);
+    setTelemetrySink(null);
+    unsubscribe();
+  });
+
+  describe('what was written on a refused connection', () => {
+    const CHAT = 'hostc:codex:one';
+    const chatSnapshot = () => latest().message({ type: 'snapshot', events: [], sessions: [sessionSummary(CHAT, { working: false })] });
+    const settle = () => flushMicrotasks(500);
+    const sends = () => sentFrames(latest(), 'send');
+    /** Accepted once, so the chat is known. */
+    const accepted = () => { const phone = signedIn(false); chatSnapshot(); return phone; };
+    const write = (stream: ReturnType<typeof loadStream>, text: string) => {
+      const optimisticId = stream.appendOptimisticUserMessage(CHAT, text);
+      stream.sendPentacleMessage({ streamId: CHAT, text, optimisticId }).catch(() => {});
+      return () => stream.getPentacleStreamState().optimisticSends?.[optimisticId];
+    };
+    const land = () => { for (const { request_id } of sends()) latest().message({ type: 'send.result', request_id, to_stream_id: CHAT, delivery: 'landed' }); };
+
+    test('a queued text and a queued card answer outlast two refusals and are delivered once by the accepted connection', async () => {
+      const { stream, unsubscribe, greet } = accepted();
+      latest().closeFromServer();
+      const row = write(stream, 'queued text');
+      await stream.resolveNotification({ notification_id: 'card', action_kind: 'ack' });
+      await settle();
+      const request_id = row()!.request_id;
+      let answerId: unknown;
+      for (const pause of [1_000, 1_000]) {
+        expectPause(pause); greet();
+        await settle();
+        expect(sends()).toEqual([expect.objectContaining({ text: 'queued text', request_id })]);
+        const [answer] = sentFrames(latest(), 'notification.resolve');
+        answerId ??= answer.request_id;
+        expect(answer.request_id).toBe(answerId);
+        refuse();
+        await settle();
+        expect(row()).toMatchObject({ status: 'queued', request_id });
+      }
+      expectPause(2_000); greet();
+      await settle();
+      chatSnapshot();
+      await settle();
+      expect(sends()).toEqual([expect.objectContaining({ text: 'queued text', request_id })]);
+      expect(sentFrames(latest(), 'notification.resolve')).toEqual([expect.objectContaining({ request_id: answerId })]);
+      land();
+      latest().message({ type: 'notification.resolve.ok', request_id: answerId });
+      await settle();
+      expect(row()?.status).toBe('acked');
+      // Both are settled: a later connection sends neither.
+      latest().closeFromServer();
+      expectPause(1_000); greet(); chatSnapshot();
+      await settle();
+      expect(sends()).toEqual([]);
+      expect(sentFrames(latest(), 'notification.resolve')).toEqual([]);
+      unsubscribe();
+    });
+
+    test('a text goes out again before a later one that the refusal overtook', async () => {
+      const { stream, unsubscribe, greet } = accepted();
+      latest().closeFromServer();
+      const first = write(stream, 'first');
+      await settle();
+      expectPause(1_000); greet();
+      await settle();
+      const second = write(stream, 'second');
+      expect(sends().map((frame) => frame.text)).toEqual(['first']);
+      refuse();
+      await settle();
+      expect([first()?.status, second()?.status]).toEqual(['queued', 'queued']);
+      expectPause(1_000); greet(); chatSnapshot();
+      await settle();
+      expect(sends().map((frame) => frame.text)).toEqual(['first', 'second']);
+      unsubscribe();
+    });
+
+    test('a text sent before the credential was revoked is not sent again, a later one is sent once', async () => {
+      const { stream, unsubscribe, greet } = accepted();
+      const old = write(stream, 'may have landed');
+      await settle();
+      expect(sends()).toHaveLength(1);
+      latest().close(1008, 'operator_credential_revoked');
+      const later = write(stream, 'later');
+      await settle();
+      for (const pause of [1_000, 2_000]) {
+        expectPause(pause); greet();
+        await settle();
+        expect(sends().map((frame) => frame.text)).toEqual(['later']);
+        refuse();
+        await settle();
+        expect([old()?.status, later()?.status]).toEqual(['dispatched', 'queued']);
+      }
+      expectPause(5_000); greet(); chatSnapshot();
+      await settle();
+      expect(sends().map((frame) => frame.text)).toEqual(['later']);
+      expect(old()?.status).toBe('dispatched');
+      unsubscribe();
+    });
+  });
 });
 
 test('malformed v2 storage fails locally without opening a socket', () => {
