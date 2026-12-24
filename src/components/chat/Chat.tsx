@@ -3012,6 +3012,17 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const rootNavigation = React.useContext(NavigationContainerRefContext);
   const { linkReturn } = history;
   useLayoutEffect(() => { transcriptVisibleAnchorRef.current = null; }, [linkReturn]);
+  // Rows that come below must not push the ones being read out of the window. It grows before the list renders without
+  // them, so that the list keeps its anchor.
+  const readWindowRef = useRef({ streamId, oldest: undefined as string | undefined, remaining: 0 });
+  const readWindow = readWindowRef.current;
+  if (reader.holding() && readWindow.streamId === streamId && readWindow.oldest && loadedEarlierRemaining > readWindow.remaining
+    && !detail?.transcriptItems.some(item => item.id === readWindow.oldest)) {
+    setVisibleRows(visibleRows + loadedEarlierRemaining - readWindow.remaining);
+  }
+  useLayoutEffect(() => {
+    readWindowRef.current = { streamId, oldest: detail?.transcriptItems[0]?.id, remaining: loadedEarlierRemaining };
+  }, [streamId, detail?.transcriptItems, loadedEarlierRemaining]);
   // New arrivals can push the anchor outside the first render window. Include
   // already retained history before positioning without requesting older pages.
   useLayoutEffect(() => {
@@ -5681,9 +5692,9 @@ function ChatViewport({
                 transcriptRef.current?.scrollToOffset({ offset: 0, animated: false });
               }
             }}
-            onTouchStart={() => { stopReturn(); reader.touchStarted(); onTouch?.(); }}
-            onTouchEnd={event => { if (!event.nativeEvent?.touches?.length) reader.set('touch', false); }}
-            onTouchCancel={() => reader.set('touch', false)}
+            onTouchStart={event => { stopReturn(); reader.touchStarted(event?.nativeEvent?.touches?.length); onTouch?.(); }}
+            onTouchEnd={event => reader.touchEnded(event.nativeEvent?.touches?.length ?? 0)}
+            onTouchCancel={() => reader.touchEnded(0)}
             onScrollBeginDrag={() => {
               gestureRef.current = true;
               reader.dragStarted();

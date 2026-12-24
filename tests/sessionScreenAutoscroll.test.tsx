@@ -1049,6 +1049,35 @@ describe('a cut waits for the reader', () => {
     expect(heldRows()).toBe(300);
   });
 
+  // The list shows the newest rows. What comes below must not push the row under the reader's eyes out of it.
+  test.each([
+    ['a join of 25', 25, true], ['a join whose answer is full', 299, true], ['60 live rows', 60, false],
+  ])('%s under a reader leaves the rows shown in the list and in place', async (_, count, afterDrop) => {
+    const seed = Array.from({ length: 80 }, (_, i) => event(1 + i, `row ${1 + i}`));
+    const added = Array.from({ length: count as number }, (_, i) => event(81 + i, `row ${81 + i}`));
+    let socket: MockWebSocket = await mountAtBottom(seed);
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const shown = () => lastFlatListProps.data.map((item: any) => item.text);
+    const before = shown();
+    expect(before.length).toBeLessThan(80);
+    if (afterDrop) {
+      socket = await lost(socket);
+      await back(socket);
+    }
+    mockScrollToOffset.mockClear();
+    if (afterDrop) await act(async () => {
+      socket.message({ type: 'request_stream_events.ok', request_id: newestReads(socket)[0].request_id, stream_id: STREAM_ID, complete: true,
+        events: [...seed, ...added].slice(-300) });
+    });
+    else for (const row of added) await act(async () => { socket.message({ type: 'chat.event', event: row }); });
+    await settle();
+    expect(heldRows()).toBe(80 + (count as number));
+    // Newest first: the new rows, then exactly what was there.
+    expect(shown()).toEqual([...added.map((row) => row.text).reverse(), ...before]);
+    expect(listIsAnchored()).toBe(true);
+    expect(mockScrollToOffset).not.toHaveBeenCalled();
+  });
+
   test('scrolling and touching in a chat that is decided sends nothing', async () => {
     const socket = await mountAtBottom();
     await settle();

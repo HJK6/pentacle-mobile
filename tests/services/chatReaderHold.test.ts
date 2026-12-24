@@ -28,14 +28,14 @@ test('a view above the newest message holds until it is back', () => {
 test('a finger that rests holds until it lifts', () => {
   reader.touchStarted();
   expect(wait(60_000)).toBe(true);
-  reader.set('touch', false);
+  reader.touchEnded(0);
   once();
 });
 
 test('a drag with a run-out is one hold from its start to the end of the run-out', () => {
   reader.touchStarted();
   reader.dragStarted();
-  reader.set('touch', false);
+  reader.touchEnded(0);
   reader.dragEnded();
   expect(wait(149)).toBe(true);
   reader.runOutStarted();
@@ -80,7 +80,7 @@ describe('a jump to the newest message', () => {
 
   test('ends when a touch begins, which holds where it stopped the view', () => {
     reader.touchStarted();
-    reader.set('touch', false);
+    reader.touchEnded(0);
     expect(wait(5000)).toBe(true);
     reader.set('above', false);
     once();
@@ -96,7 +96,7 @@ test('a jump from the end itself holds nothing: it makes no scroll event that co
 test('a new touch ends a gesture whose end never came', () => {
   reader.dragStarted();
   reader.touchStarted();
-  reader.set('touch', false);
+  reader.touchEnded(0);
   once();
 });
 
@@ -107,6 +107,20 @@ test.each([
 ])('%s proves that the finger is up when the end of the touch never came', (_, gesture) => {
   reader.touchStarted();
   gesture();
+  once();
+});
+
+test.each([
+  ['the drag ends first', () => { reader.dragEnded(); reader.touchEnded(1); }],
+  ['the touch ends first', () => { reader.touchEnded(1); reader.dragEnded(); }],
+  ['a run-out follows', () => { reader.dragEnded(); reader.runOutStarted(); reader.runOutEnded(); reader.touchEnded(1); }],
+])('of two fingers one ends its drag and the other rests: held until it lifts too, %s', (_, lift) => {
+  reader.touchStarted(1);
+  reader.touchStarted(2);
+  reader.dragStarted();
+  lift();
+  expect(wait(60_000)).toBe(true);
+  reader.touchEnded(0);
   once();
 });
 

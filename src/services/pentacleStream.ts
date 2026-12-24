@@ -1086,6 +1086,8 @@ const streamEventsOlderExhaustedByStream = new Set<string>();
 const chatRuns = new Map<string, ChatRun>();
 // Readers on the older rows of a chat. While there is one, no cut takes rows out.
 const chatReaders = new Map<string, number>();
+// Chats that hold more than the limit only because someone reads them.
+const readerExpanded = new Set<string>();
 // Rows on their way into the store: one that the limit takes out at once was never held.
 let arrivingRows: readonly PentacleEvent[] = [];
 // The chat whose rows a cut is taking out: that alone does not end its run.
@@ -3146,6 +3148,7 @@ export function holdPentacleChatRows(streamId: string) {
   const run = chatRuns.get(streamId);
   if (run?.showTimer) clearTimeout(run.showTimer);
   if (run) Object.assign(run, { showTimer: undefined, overdue: false });
+  expandForReader(streamId);
   noteChatBehind();
   let left = false;
   return () => {
@@ -3155,10 +3158,23 @@ export function holdPentacleChatRows(streamId: string) {
     if (readers) chatReaders.set(streamId, readers);
     else {
       chatReaders.delete(streamId);
+      if (readerExpanded.delete(streamId)) limitAgain(streamId);
       noteChatBehind();
       decideAfterReaders(streamId);
     }
   };
+}
+
+// The limit takes no row out of a chat while someone reads it. It counts again with the first row after that.
+function expandForReader(streamId: string) {
+  const expanded = state.historyExpandedStreamIds ?? [];
+  if (expanded.includes(streamId)) return;
+  readerExpanded.add(streamId);
+  setState({ ...state, historyExpandedStreamIds: [...expanded, streamId] }, false);
+}
+
+function limitAgain(streamId: string) {
+  setState({ ...state, historyExpandedStreamIds: state.historyExpandedStreamIds?.filter((id) => id !== streamId) }, false);
 }
 
 function decideAfterReaders(streamId: string) {
@@ -3387,7 +3403,9 @@ function rewindCappedHistoryCursors(previous: PentacleStreamState) {
 // the limit would drop the page again.
 function expandOpenHistory(streamId: string) {
   const expanded = state.historyExpandedStreamIds ?? [];
-  if (focusedStreamId !== streamId || expanded.includes(streamId)) return;
+  if (focusedStreamId !== streamId) return;
+  readerExpanded.delete(streamId);
+  if (expanded.includes(streamId)) return;
   setState({ ...state, historyExpandedStreamIds: [...expanded, streamId] }, false);
 }
 
@@ -10798,9 +10816,11 @@ export function registerFocusedPentacleStream(streamId: string) {
     }
     if (focusedStreamId === registeredStreamId) {
       focusedStreamId = null;
+      const read = chatReaders.has(registeredStreamId);
+      if (read) readerExpanded.add(registeredStreamId);
       setState(mutatePentacleEventBuckets({
         ...state,
-        historyExpandedStreamIds: state.historyExpandedStreamIds?.filter((id) => id !== registeredStreamId),
+        historyExpandedStreamIds: state.historyExpandedStreamIds?.filter((id) => read || id !== registeredStreamId),
       }, {
         type: 'set-pin',
         streamId: registeredStreamId,
@@ -10863,6 +10883,7 @@ export function __resetPentacleStreamForTests() {
   pendingClosePersistence = Promise.resolve();
   forgetChatRuns();
   chatReaders.clear();
+  readerExpanded.clear();
   dropHeldFocusedTail();
   focusedTailReadyGeneration = null;
   streamEventsInFlight.clear();

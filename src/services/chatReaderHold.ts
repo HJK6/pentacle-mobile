@@ -13,6 +13,8 @@ export function createChatReaderHold() {
   let hold: (() => (() => void) | undefined) | undefined;
   let release: (() => void) | undefined;
   let offset = 0;
+  // The most fingers that were down since the present touch began.
+  let fingers = 0;
   const reasons = new Map<ReadingReason, ReturnType<typeof setTimeout> | undefined>();
 
   const endHold = () => {
@@ -35,8 +37,18 @@ export function createChatReaderHold() {
     set('jump', false);
   };
 
+  const touchEnded = (left: number) => {
+    if (left > 0) return;
+    fingers = 0;
+    set('touch', false);
+  };
+  // A list says that its drag ended or runs out, not that every finger is up: with two, one may still rest. With one it
+  // is up, also when the end of the touch never came.
+  const listEnded = () => { if (fingers <= 1) touchEnded(0); };
+
   return {
     set,
+    holding: () => reasons.size > 0,
     open(next: () => (() => void) | undefined) {
       hold = next;
       offset = 0;
@@ -45,37 +57,43 @@ export function createChatReaderHold() {
       hold = undefined;
       for (const timer of reasons.values()) clearTimeout(timer);
       reasons.clear();
+      fingers = 0;
       endHold();
     },
     // A new touch also ends a gesture whose end the list never sent, as in the background.
-    touchStarted() {
+    touchStarted(down = 1) {
+      fingers = down > 1 ? Math.max(fingers, down) : 1;
       set('touch', true);
       set('drag', false);
       set('runOut', false);
       stopJump();
     },
+    touchEnded,
     dragStarted() {
       set('drag', true);
       set('runOut', false);
       stopJump();
     },
-    // The list says only afterwards whether a drag runs out. From its end on the finger is up, also when the end of
-    // the touch never came.
+    // The list says only afterwards whether a drag runs out.
     dragEnded() {
       set('runOut', true, DRAG_RUN_OUT_WAIT_MS);
       set('drag', false);
-      set('touch', false);
+      listEnded();
     },
     runOutStarted() {
       set('runOut', true);
-      set('touch', false);
+      listEnded();
     },
     runOutEnded() {
-      set('touch', false);
+      listEnded();
       set('runOut', false);
     },
     /** The list went away without saying how the gesture ended. */
-    endGesture() { for (const reason of ['touch', 'drag', 'runOut'] as const) set(reason, false); },
+    endGesture() {
+      touchEnded(0);
+      set('drag', false);
+      set('runOut', false);
+    },
     moved(y: number) {
       offset = y;
       if (y <= AT_NEWEST_OFFSET) set('jump', false);

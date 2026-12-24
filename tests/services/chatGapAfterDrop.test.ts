@@ -1156,6 +1156,40 @@ describe('at the edges of the rule', () => {
     expect(texts().filter(text => text === 'A sent message')).toHaveLength(2);
   });
 
+  test.each(['in front', 'not in front'])('the limit takes no row out under a reader and counts again when the last one leaves, chat %s', async place => {
+    if (place === 'in front') front();
+    await fill(1, 1200, one, 1200);
+    const releases = [stream.holdPentacleChatRows(one), stream.holdPentacleChatRows(one)];
+    live(...rows(1201, 1250));
+    await settle(1000);
+    expect(held()).toEqual(numbers(1, 1250));
+    await reconnect();
+    live(row(1301));
+    await settle();
+    answer(newest()[0], rows(place === 'in front' ? 1001 : 1240, 1300));
+    await settle();
+    expect([held(), position()]).toEqual([numbers(1, 1301), 1]);
+    releases[0]();
+    live(row(1302));
+    await settle(1000);
+    expect(held()).toEqual(numbers(1, 1302));
+    releases[1]();
+    live(row(1303));
+    await settle(1000);
+    expect([held(), position(), earlier()]).toEqual([numbers(104, 1303), 104, true]);
+  });
+
+  test('a page of older rows keeps its room when a reader leaves', async () => {
+    front();
+    await fill(301, 1500, one, 1200);
+    const release = stream.holdPentacleChatRows(one);
+    await older(300, rows(1, 300));
+    release();
+    live(row(1501));
+    await settle(1000);
+    expect(held()).toEqual(numbers(1, 1501));
+  });
+
   test('a waiting row that a short answer above the rows held does not know is dropped', async () => {
     sessions = [session(one, {session_generation: 'first'}), session(two)];
     await reconnect();
