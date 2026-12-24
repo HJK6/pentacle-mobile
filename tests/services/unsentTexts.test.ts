@@ -441,3 +441,22 @@ test('a service restart keeps the unwritten text waiting and does not write the 
   expect(rows(j.stream).map(row => row.status).sort()).toEqual(['dispatched', 'indeterminate']);
   j.cleanup();
 });
+
+describe('the disk is full', () => {
+  const full = 'Could not save the message. Free storage and retry.';
+  test('during a running turn: it says so, Retry sends it once', async () => {
+    const j = await connect(sessions);
+    const free = fullDisk();
+    const id = j.stream.enqueueTurn(chat, words)!;
+    j.stream.dispatchQueuedSendsByOptimisticId(chat, id); await flush();
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:full}]);
+    expect(texts()).toHaveLength(0);
+    free();
+    const retried = j.stream.retryOptimisticSend(id);
+    await flush();
+    expect(texts()).toHaveLength(1);
+    landed(texts()[0].request_id);
+    await expect(retried).resolves.toBe(true);
+    j.cleanup();
+  });
+});

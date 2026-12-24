@@ -1011,6 +1011,7 @@ const queuedOptimisticDispatchRequests = new Set<string>();
 // Failures the phone decides by itself. The service has refused nothing.
 const DELIVERY_UNCONFIRMED = 'Delivery unconfirmed. Try again.';
 const NOT_CONNECTED = 'Pentacle stream is not connected';
+const NOT_SAVED = 'Could not save the message. Free storage and retry.';
 // notification_answer_replay_asymmetry §A — pending notification-answer resolves,
 // keyed by notification_id, that must survive a transport cut and auto-replay once
 // per reconnect generation exactly like a message send. The reducer's optimisticSends
@@ -6298,7 +6299,14 @@ function sendCommand<T>(
         row?.stream_id ?? String(payload.stream_id ?? `${payload.host}:${payload.session_name}`),
       originGeneration, registration, draftRevision,
       frame: { ...payload, request_id },
-    }, outboxScope);
+    }, outboxScope).catch((error) => {
+      // Not every caller reports this. A reply that was never saved goes back into its box instead.
+      if (row && !unsavedReplies.has(row.optimistic_id)) {
+        queuedOptimisticDispatchRequests.delete(row.optimistic_id);
+        markOptimisticFailed(row.optimistic_id, NOT_SAVED);
+      }
+      throw error;
+    });
     if (
       scopeGeneration !== voiceScopeGeneration ||
       outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope)
