@@ -287,19 +287,21 @@ test('a photo the service would send itself is not handed over while its chat is
 });
 test.each(['scope', 'save'])('the account changes during the %s: nothing is kept, shown or sent under the other one', async step => {
   const j = await connected();
-  const scope = step === 'scope' ? holdOnce(outbox(), 'setScope') : undefined;
+  // The store takes an account at once and then waits for its saved messages.
+  const scope = step === 'scope' ? holdOnce(outbox(), 'restore') : undefined;
   const write = scope ? undefined : holdFile('writeAsStringAsync', uri => uri.endsWith('manifest.tmp.json'));
   send(j.stream, image as ProcessedAsset); await settle();
   if (write) expect(write.reached()).toBe(true);
   j.stream.setPentacleAuthToken(credential('223e4567-e89b-12d3-a456-426614174000'));
   await settle();
   await (scope ?? write!.release)();
-  await goodConnection(both);
+  await goodConnection(both, latest());
   expect([saved(), sends(), uploads()]).toEqual([[], [], []]);
   expect(rows(j.stream)).toEqual([]);
   // What was saved for the first account goes out there. What was not is gone from the disk too.
   j.stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174000'));
-  await goodConnection(both);
+  await settle();
+  await goodConnection(both, latest());
   if (write) { expect(rows(j.stream)).toMatchObject([{text:words}]); await goesOutOnce(); }
   else expect([saved(), copies(), sends()]).toEqual([[], [], []]);
   j.cleanup();
