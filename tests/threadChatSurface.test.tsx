@@ -18,8 +18,8 @@ jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => String(++mockUuid) } }));
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {},
-  subscribeThreadOriginsChanged: () => () => {},
-  usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: any) => unknown) => select({ sessions: [], workLanes: mockLaneInventory }), useThreadLaneInventoryCurrent: () => mockLaneInventory !== null,
+  subscribeAssistantOriginsChanged: () => () => {},
+  usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: any) => unknown) => select({ sessions: [], notifications: [], workLanes: mockLaneInventory }), useThreadLaneInventoryCurrent: () => mockLaneInventory !== null,
   readThreadLedger: (...args: unknown[]) => mockRead(...args),
   readLatestThreadTimeline: async (id: string, requestId: string) => ({ page: await mockRead({ type: 'thread_ledger.timeline', thread: id, full: true }, requestId), coveredConfirmed: new Set<string>() }),
   createThreadSendBinding: () => mockBind(),

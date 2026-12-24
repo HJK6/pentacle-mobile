@@ -714,6 +714,8 @@ function UnifiedScreen() {
             onFocus={() => {}}
             onSend={handleSend}
             onError={handleError}
+            // This route sends through sendMessage, not the durable outbox: no documents here.
+            offerDocuments={false}
           />
         </View>
       ) : null}

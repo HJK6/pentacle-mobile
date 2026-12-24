@@ -233,7 +233,8 @@ describe('pentacleStream terminal history replies for an absent target', () => {
     stream.__handlePentacleAppStateChangeForTests('active');
     const unregister = stream.registerFocusedPentacleStream(ABSENT);
     const socket = openSocket(stream);
-    const second = stream.requestStreamEvents(ABSENT, 25, { purpose: 'mount-fetch' });
+    // Larger than the focused refetch, so it is its own request and not shared with that one.
+    const second = stream.requestStreamEvents(ABSENT, 500, { purpose: 'mount-fetch' });
     const requests = historyFrames(socket).filter((frame) => frame.stream_id === ABSENT);
     expect(requests.length).toBeGreaterThanOrEqual(2);
     socket.message(snapshotWithout);

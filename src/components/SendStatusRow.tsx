@@ -8,7 +8,8 @@ import SendingIndicator from './SendingIndicator';
 
 // One send-status grammar for text and voice messages (operator option B, 2026-11-15):
 // Sending, or "!" Failed sending with a borderless retry symbol and a borderless X.
-// The same "!" row, without Retry, says "Not delivered: approval prompt waiting".
+// The same "!" row, without Retry, says "Not delivered: approval prompt waiting", and under
+// a message the service accepted "Could not get a reply" or "Delivery unconfirmed".
 const NON_SELECTABLE = { selectable: false } as const;
 
 export function SendingRow({ testID, label = 'Sending' }: { testID: string; label?: 'Sending' | 'Uploading' }) {
@@ -21,7 +22,7 @@ export function SendingRow({ testID, label = 'Sending' }: { testID: string; labe
 }
 
 /** Icon-only close control shared by the failed row and an in-flight image row. */
-export function SendDiscardButton({ testID, onPress }: { testID: string; onPress: () => void }) {
+export function SendDiscardButton({ testID, onPress }: { testID?: string; onPress: () => void }) {
   return (
     <Pressable
       testID={testID}
@@ -49,13 +50,13 @@ export function SendFailedRow({
   label = 'Failed sending',
 }: {
   testID: string;
-  retryTestID: string;
-  discardTestID: string;
+  retryTestID?: string;
+  discardTestID?: string;
   onRetry?: () => void;
   onDiscard?: () => void;
   retryDisabled?: boolean;
   accent?: string;
-  label?: 'Failed sending' | 'Not delivered: approval prompt waiting';
+  label?: 'Failed sending' | 'Not delivered: approval prompt waiting' | 'Could not get a reply' | 'Delivery unconfirmed';
 }) {
   return (
     <View style={styles.row} testID={testID}>

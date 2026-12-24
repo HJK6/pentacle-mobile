@@ -1490,7 +1490,7 @@ test('composite hello/send keeps wire identity, reply metadata, acceptance, and 
   const hello = socket.sent
     .map((frame) => JSON.parse(frame))
     .find((frame) => frame.type === 'hello');
-  expect(hello?.capabilities).toEqual({ assistant_composite_v1: true, work_lanes_v1: true, work_lane_updates_v1: true, consent_enrollment_offer_v1: true, consent_open_v1: true });
+  expect(hello?.capabilities).toEqual({ assistant_composite_v1: true, assistant_input_results_v1: true, work_lanes_v1: true, work_lane_updates_v1: true, consent_enrollment_offer_v1: true, consent_open_v1: true });
 
   const optimisticId = stream.sendTurn('hosta:hosta', 'follow up');
   const firstSend = stream.sendPentacleMessage({
@@ -1728,6 +1728,38 @@ describe('spawn catalog and V2 mobile spawn wire contract', () => {
       },
     });
     await expect(pending).resolves.toMatchObject({ schema_version: 'CatalogV1', catalog_version: 'spawn-catalog-v1' });
+    unsubscribe();
+  });
+
+  // spec_pentacle__cursor_cli_provider_2026_11 P1/W7: the service narrows the phone's offered
+  // providers to Claude, Codex and the providers the request names.
+  test('catalog request names the providers this build can show', () => {
+    const { stream, socket, unsubscribe } = connectedStream();
+    stream.getSpawnCatalog().catch(() => undefined);
+    const payload = JSON.parse(socket.sent.at(-1) || '{}');
+    expect(payload.accept_providers).toEqual(['claude', 'codex', 'cursor']);
+    unsubscribe();
+  });
+
+  // P3/W2: the daemon puts the code in `error_code` and the sentence in `error`.
+  test('a flat Cursor spawn refusal keeps its code and its sentence as received', async () => {
+    const { stream, socket, unsubscribe } = connectedStream();
+    const pending = stream.spawnPentacleSessionV2({
+      host: 'hostc', provider: 'cursor', model: 'auto', effort: 'default',
+      spawnProfile: 'desktop_manual', catalogVersion: 'spawn-catalog-v1', resolutionSource: 'profile_default',
+      idempotencyKey: 'mob-spawn-cursor',
+    });
+    const payload = JSON.parse(socket.sent.at(-1) || '{}');
+    expect(payload).toMatchObject({ provider: 'cursor', model: 'auto', effort: 'default' });
+    socket.message({
+      type: 'spawn.error', request_id: payload.request_id,
+      error_code: 'cursor_not_authenticated',
+      error: 'Cursor is signed out on this machine. Sign in with the Cursor command line, then start again.',
+    });
+    await expect(pending).rejects.toMatchObject({
+      errorCode: 'cursor_not_authenticated',
+      message: 'Cursor is signed out on this machine. Sign in with the Cursor command line, then start again.',
+    });
     unsubscribe();
   });
 

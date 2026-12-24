@@ -119,7 +119,7 @@ test.each([{complete:false}, {rehydrate_failed:true}, {session_generation:'other
 
 test('a change of thread origins is announced for the assistant alone, until the listener leaves', async () => {
   const told = jest.fn();
-  const stop = stream.subscribeThreadOriginsChanged(told);
+  const stop = stream.subscribeAssistantOriginsChanged(told);
   socket.message({type:'assistant.thread_origins.changed', stream_id:secondary});
   expect(told).not.toHaveBeenCalled();
   changed();
@@ -238,6 +238,9 @@ test('an advisory correction accepts only an exact complete page and cannot mirr
   reply(old, [user(10, b)]);
   await jest.advanceTimersByTimeAsync(0);
   expect(labels()).toEqual([undefined]);
+  // A fourth origin read inside a minute waits for the phone's own older-read budget (three a minute); the link stays live.
+  expect(latest().request_id).toBe(old.request_id);
+  for (let t = 0; t < 70; t += 5) { socket.message({type:'pong'}); await jest.advanceTimersByTimeAsync(5000); }
   const fresh = latest();
   expect(fresh.request_id).not.toBe(old.request_id);
   reply(fresh, [user(10, b)]);

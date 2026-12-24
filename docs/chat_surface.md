@@ -45,8 +45,10 @@ types. This document does not prescribe a repository layout or dependency pin.
 Only authorized primary assistant history requests set `include_thread_origins`.
 `replaceThreadOrigins` applies the response to the same stream, sequence,
 message ID and kind. A fresh omission clears the link. Corrections refresh
-loaded ranges without adding rows or moving the history cursor. Reconnect
-and access loss retire old evidence. Quote previews stay out of saved history.
+loaded ranges without adding rows or moving the history cursor. A plain drop
+keeps proven colours for the same front desk identity. Another identity, a
+changed permission or credential, a closed front desk, an error answer and an
+access refusal retire them. Quote previews stay out of saved history.
 
 One destination shows its mark and name. Several show individual marks in
 the supplied order. The thread list and chat resolve collisions over the same
@@ -125,6 +127,20 @@ landing: the composer then shows "Stop sent" and the turn's one Escape stays spe
 result with no pane to receive the Escape (`pane_unavailable`) re-arms the action
 and reports that the stop did not take.
 
+## Messages without an answer
+
+The service can accept a message to the front desk chat and then fail to hand it
+on. The phone asks for these results with `assistant_input_results_v1`, and the
+front desk chat's `working.state` then carries `assistant_input_results`: message
+ID to `failed` or `uncertain`, for the newest messages. A failed one reads "Could
+not get a reply" in place of Sent. An unconfirmed one reads "Delivery unconfirmed"
+and keeps Sent. Neither offers Retry, because a second send could arrive twice.
+The map of the latest frame is the only source: without it, as with an older
+service, no line shows, and a history row that says failed is not enough. Rows of
+the chat's earlier history look themselves up in the same map. A named message
+never reads Sending or Queued. A row that reads "Failed sending" or "Canceled"
+keeps only that.
+
 ## Composer
 
 The composer stays editable while work is in progress. The Send action follows
@@ -149,6 +165,30 @@ closed, because the second half of a double tap belongs to the reply. "Check
 delivery in the thread." follows the sent reply itself: it shows while the
 reply failed or stayed unclear and goes away when Retry or a late receipt
 brings it through, or with the next reply or send.
+
+While the assistant session has `home_direct_reply_v1`, Reply only adds the
+label: the assistant's own composer keeps its words and sends an ordinary
+assistant message with `reply_to_message_id`, never together with
+`reply_to_question_id`. The way is chosen at the tap on Reply and stays with
+the message through Retry, reconnect and restart. Such a reply leaves only
+when the session list of the current connection still has the capability.
+Send without a connection queues nothing. The label and its words stay until the
+outbox has saved the message. If that fails, no row is left and nothing leaves.
+A reply under way waits for the new
+list and becomes a failed row with its words when the capability is gone. It
+never goes to the lead's chat instead. Another account or a change of the
+capability locks an open label; a new lead does not.
+
+A recording takes the line whose label is open at the tap on Send. Cancel takes
+the line away, and Reply on another line replaces it. Leaving the chat or a
+restart decides nothing, so the saved line stays. After that tap nothing changes
+it, also not while the audio is still being saved. The
+link is in the saved recording, in `send_mandate.reply_to_message_id` when the
+daemon sends the transcript, and in the ordinary send otherwise.
+`voice_operation` stays unchanged. The capability is checked before the upload, before the transcript
+leaves and on every Retry. Without it the recording stays a failed row with
+Retry and Discard. The label it locked closes once Retry brings the recording
+through.
 
 Registered chat checks the original thread, stream and session generation
 again before dispatch, including retry and reconnect. When that check fails,
@@ -182,7 +222,43 @@ gets "Each image must be 25 MiB or smaller." before decoding. An accepted image 
 like a library photo and staged as the same item, so preview, remove, limits,
 failed send, Retry and discard are the photo path. Only the picker's copy in the
 app's cache or tmp folder is deleted afterwards. A binary without the picker
-shows "Could not open Files." Documents are not sent from the phone yet.
+shows "Could not open Files."
+
+Documents. In a direct chat with the front desk or an agent, while the current
+connection's snapshot lists `operator_documents_v1`, Files also attaches a
+document. The extension decides, never the reported type or the bytes: `.pdf`,
+`.zip`, `.3mf`, `.stl`, `.step`, `.stp`, `.scad`, `.txt`, `.csv` and `.md`.
+Every other non-image file then gets "This file type cannot be attached." A
+thread chat refuses a document with "Only images can be attached in a thread.",
+so does a reply under a label in the assistant chat, at Send also for a document
+staged before Reply (Cancel lets it go out as an ordinary message), and without the ability a document gets wave 1's "Only images can be attached."
+An empty file gets "Empty files cannot be attached." The ability is forgotten on
+disconnect and a daemon restart; the daemon checks again whatever the phone
+believes. A document is copied at its original bytes into the app cache
+(`composer-documents/`) and shows in the strip as a file chip with its name,
+size and X. The mic is off while a document is staged, because a voice message
+cannot carry one. One message is at most five items and 20 MiB, photos after
+compression plus documents, refused before staging with "Files in one message
+must total 20 MiB or less." in either pick order; a photo is still at most 4 MiB.
+
+A message with a document is saved in the durable outbox with each file's name,
+size and place, and the composer's cache copy is deleted once the outbox holds
+its own (and on X). It is sent upload first and never through the
+send-on-my-behalf mandate. Each document goes up as a managed upload
+(`purpose: "chat_attachment"` and its name) in 512 KiB pieces read 64 KiB at a
+time from the outbox copy, under a request id saved before the first byte and
+kept for that file in that message. Then one ordinary `send` carries each
+document as `{key, upload_id, mime, filename, size}` under the message's own
+`photo-` request id. A kill or a lost reply repeats the same ids, so nothing is
+sent twice. Only a definite `attachment_missing` for that send starts one new
+attempt: new ids, saved before use, every document of the message uploaded
+again and one new send. Without the ability, or without the durable outbox,
+nothing goes up another way and the row is "Failed sending" with Retry. A
+damaged stored entry keeps its words and files and shows failed. Discard removes
+the entry and its files, and sends nothing, also after a kill between the last
+upload and the send. The operator's row while sending or failed shows each
+document's name and size, no local path and no Save; the daemon's echo replaces
+it with one file bubble, also after a restart.
 
 Wire attachments contain a blob key, MIME type, and optional dimensions/size
 and hash. Local `file://` preview URIs are display-only and never go over the
@@ -304,6 +380,81 @@ When the limit cuts a chat, the position for Load earlier moves to the oldest ro
 still held, and a start that was already reached is forgotten. An older page that
 was requested before such a cut no longer joins the held rows: it is dropped and
 the next Load earlier asks from the new position.
+
+## Reconnect and bounded reads
+
+A plain drop changes nothing on screen. The open chat keeps its rows, reading
+position, working line and thread colours until the new connection's answers
+replace them in one update. The earlier-history sheet stays open for the same
+account and front desk identity and is not read again.
+
+Each connection reads the focused chat's newest window once. The stream's
+focused refetch of 300 is that read; the screen's mount fetch shares it, and an
+answered window of 300 stands for the catch-up. The front desk's tail waits for
+the connection's inventory, at the latest its first snapshot, so it carries the
+labels of its own rows.
+
+The newest colour window is proven at once on a reconnect, the first inventory
+and every changed notice, by that tail or by one colour read; a publication
+reads it again. Older loaded rows keep the colours of their own history read and
+are not read again for them; history answers a trigger overtook get a colour read
+of their own windows. Rows answered without labels before the first inventory are
+proven with the newest window by that inventory's proof; such a row farther back
+shows its colour after the chat is opened again. Colour reads go one at a
+time and use at most three older reads in 65 seconds. A waiting window that another
+waiting window covers is not read on its own, so a burst of replies is proven
+by one read once there is room.
+
+Thread labels (title, mark and reply arrow) are held like the colours: for the
+same account and front desk identity through a plain drop, retired with them.
+While the chat is focused they read the thread list on each new connection, on
+each changed notice and on a tick every 120 seconds; not focused, they read
+nothing. A list read then reads a thread's record only when its row changed or
+left the list, or the thread is outside the list. A thread whose row left the
+list keeps its label only if its record is read again. A new linked row on the
+same connection reads only its own record, against the list already held, and
+reads no list. The tick restarts with it: the next list read comes 120 seconds
+after the last list the labels kept, then every 120 seconds. A list read by a
+changed notice does not move a tick that is already set. A new linked row
+normally comes with a changed notice, which reads the list anyway; if that list
+was still out when the row came, its answer
+is dropped and the list is read again at once.
+
+Looking for a linked message reads at most three older pages on the connection
+it started on. If the message is still not loaded the chat stays where it is and
+takes the not-found path. A reconnect does not restart the walk; opening the
+link again does.
+
+The service answers at most six older reads per stream and connection a minute.
+An answer marked `history_limited`, or an empty one once the phone's own count
+reached that limit, is a pause: the cursor and the older-history mark stay, the
+walk stops and a later pull may continue. A linked-message walk's own further
+pages (pages 2 and 3) wait for room under the phone's own count of older reads
+on that connection. A blur ends that wait: the walk pauses and goes on within
+its three pages when the same chat comes back on the same connection. Leaving the
+chat or a connection change ends it. The first page of something the user started
+(a link tap, a pull in the chat) and every pull of the user's are always sent:
+they are the one exception to the cap. An older page
+the 1200 event limit cut off on its way is dropped also when it is limited: it
+moves no cursor and no start mark, and the next Load earlier asks from the rows
+held.
+
+Known limits: a correction to a row older than the newest window shows after the
+chat is opened again. A colour window the service limited at every try keeps its
+colours and is read again at the next trigger. After a plain drop the
+reconnect's newest window proves its rows again; only its older rows outside that
+proof are proven again when the chat is opened again. A correction does not
+reach rows in an open earlier-history sheet. A thread rename shows at the next list read. The lead is
+not in the list row, so a reply arrow can name a lead that has moved until it is
+tapped: the tap re-reads the record and refuses, and the label takes that record,
+so the next tap goes to the new lead. The Status log reads its history as it
+did before this change: a demand goes on until it finds a status, its pages are
+not checked against the phone's count of older reads, and a reconnect with the
+log open behaves as before. A limited answer there is still a pause, because
+that is in the stream. A changed notice that arrives while a new row's record
+read is out, followed by another membership change before that record answers,
+can be lost until the next tick: titles and marks can then be up to 120 seconds
+late.
 
 ## Questions
 

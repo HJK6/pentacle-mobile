@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useActiveTheme } from '../../../constants/themes';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import { useChatTimeZone } from '../../services/chatTimeZone';
-import { readThreadLedger, subscribeThreadOriginsChanged, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../services/pentacleStream';
+import { readThreadLedger, subscribeAssistantOriginsChanged, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../services/pentacleStream';
 import { laneSwatch, sameFiling } from '../../services/threadLaneColors';
 import { threadBrowseRequest, threadQualifiedLead, type ThreadOverview } from '../../services/threadLedger';
 import { threadListCache, withoutAttention } from '../../services/threadListCache';
@@ -107,7 +107,7 @@ export function useThreadListRead({ focused, showing }: {
     if (reading) await threadListCache.read(connection, accountScope, request);
   }, [reading, connection, accountScope, readBoundary, listVersion]);
   useEffect(() => { void refresh(); }, [refresh]);
-  useEffect(() => reading ? subscribeThreadOriginsChanged(() => threadListCache.notice(connection, accountScope, request)) : undefined,
+  useEffect(() => reading ? subscribeAssistantOriginsChanged(() => threadListCache.notice(connection, accountScope, request)) : undefined,
     [reading, connection, accountScope]);
 
   // A missed refresh behind a confirmed list is not a failure of that list.

@@ -2,6 +2,7 @@ import { acceptedOrigin, type OriginEvent, type ThreadOrigin } from './threadOri
 import { resolveMessageDuty } from './messageDuty';
 import { resolveMessageSummary } from './messageSummary';
 import type {
+  AssistantInputResult,
   ChatAttachment,
   PentacleEvent,
   PentacleMessageDutyState,
@@ -152,6 +153,8 @@ export type PentacleTranscriptItem = {
   // 'cancelled' on terminal non-delivery, undefined once confirmed (normal
   // bubble). Absent for server-origin rows.
   sendState?: PentacleSendState;
+  /** Present on an operator row only while the service names it as accepted but without an answer. */
+  inputResult?: AssistantInputResult;
   queuedWhileWorking?: boolean;
   eventKey?: string;
   optimisticId?: string;
@@ -804,6 +807,7 @@ function sameTranscriptItem(a: PentacleTranscriptItem, b: PentacleTranscriptItem
     a.pending === b.pending &&
     a.receiptCaption === b.receiptCaption &&
     a.sendState === b.sendState &&
+    a.inputResult === b.inputResult &&
     a.queuedWhileWorking === b.queuedWhileWorking &&
     a.attachments === b.attachments &&
     (a.voice?.duration_s) === (b.voice?.duration_s) &&
@@ -1665,6 +1669,7 @@ function sessionDetailInputSignature(
     timeZone: dateFormatter.resolvedOptions().timeZone,
     duties: Object.entries(state.messageDuties?.[streamId] ?? {}).map(([id, duty]) => [id, duty.revision]),
     summaries: Object.entries(state.messageSummaries?.[streamId] ?? {}).map(([id, summary]) => [id, summary.revision]),
+    inputResults: state.workingStates?.[streamId]?.assistant_input_results,
     session: {
       stream_id: session.stream_id,
       host: session.host,
@@ -1891,6 +1896,8 @@ function buildSessionTranscriptRows(
       const id = isPentacleAssistantCompositeSession(session) ? event.message_id : request;
       const summary = resolveMessageSummary(state.messageSummaries, streamId, [id], event.summary);
       if (summary) nextItem.summary = summary;
+      const inputResult = state.workingStates?.[streamId]?.assistant_input_results?.[event.message_id || event.optimistic_id || ''];
+      if (inputResult) nextItem.inputResult = inputResult;
     }
     if (event.meta?.voice && typeof event.meta.voice.duration_s === 'number') {
       nextItem.voice = { duration_s: event.meta.voice.duration_s };

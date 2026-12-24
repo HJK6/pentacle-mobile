@@ -37,7 +37,7 @@ jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockTransport,
   subscribeVoiceTransport: (fn: () => void) => { mockListeners.add(fn); return () => mockListeners.delete(fn); },
-  subscribeThreadOriginsChanged: () => () => {},
+  subscribeAssistantOriginsChanged: () => () => {},
   usePentacleStreamSelectorWhen: () => null, useThreadLaneInventoryCurrent: () => false,
   readThreadLedger: async () => mockWire.list,
   readLatestThreadTimeline: async () => ({ page: mockWire.list, coveredConfirmed: new Set<string>() }),

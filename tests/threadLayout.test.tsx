@@ -14,7 +14,7 @@ jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => 'test' } }));
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {},
-  subscribeThreadOriginsChanged: () => () => {},
+  subscribeAssistantOriginsChanged: () => () => {},
   usePentacleStreamSelectorWhen: () => null, useThreadLaneInventoryCurrent: () => false,
   // The detail tabs have independent optional reads. Do not consume the
   // ordered conversation RPC fixtures or count those reads as history paging.
@@ -101,7 +101,9 @@ test.each(['page', 'invalid'])('refresh replaces the paging cursor and ignores t
     const last = entries[1];
     const next_key = [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream];
     const updated = { ...original, entries, next_key };
-    mockRead.mockResolvedValueOnce(mockData.list)
+    // Three access checks, then the whole read of the first minute.
+    mockRead.mockResolvedValueOnce(mockData.show).mockResolvedValueOnce(mockData.show).mockResolvedValueOnce(mockData.show)
+      .mockResolvedValueOnce(mockData.list)
       .mockResolvedValueOnce(mockData.show)
       .mockReturnValueOnce(new Promise(resolve => { refresh = resolve; }))
       .mockReturnValueOnce(new Promise(resolve => { stale = resolve; }))
@@ -109,14 +111,14 @@ test.each(['page', 'invalid'])('refresh replaces the paging cursor and ignores t
     render(<ThreadsScreen />);
     fireEvent.press(await screen.findByLabelText('Open Existing'));
     await screen.findByText('Load earlier messages');
-    await act(async () => { jest.advanceTimersByTime(15000); });
-    expect(mockRead).toHaveBeenCalledTimes(6);
+    for (let check = 0; check < 4; check++) await act(async () => { jest.advanceTimersByTime(15000); });
+    expect(mockRead).toHaveBeenCalledTimes(9);
     fireEvent.press(screen.getByText('Load earlier messages'));
-    expect(mockRead.mock.calls[6][0].after_key).toEqual(original.next_key);
+    expect(mockRead.mock.calls[9][0].after_key).toEqual(original.next_key);
     await act(async () => refresh(updated));
     expect(screen.queryByText('Loading earlier messages')).toBeNull();
     fireEvent.press(screen.getByText('Load earlier messages'));
-    expect(mockRead.mock.calls[7][0].after_key).toEqual(next_key);
+    expect(mockRead.mock.calls[10][0].after_key).toEqual(next_key);
     await act(async () => stale(outcome === 'page' ? { ...original, next_key: null } : null));
     expect(screen.getByRole('button', { name: 'Loading earlier messages' })).toBeDisabled();
     await act(async () => latest({ ...original, entries: [], next_key: null }));
