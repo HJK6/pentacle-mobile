@@ -1338,6 +1338,18 @@ describe('at the edges of the rule', () => {
     expect(texts()).toEqual(written(90, 389));
   });
 
+  test('a row that waited whole takes the place of its shortened copy in the answer', async () => {
+    const whole = 'A long made-up text and its end';
+    await fill(1, 40);
+    await reconnect();
+    live(row(41, one, {text: whole}));
+    await settle();
+    answer(newest()[0], [...rows(17, 40),
+      row(41, one, {text: 'A long made-up text\n\n[Event truncated for backfill; original retained by daemon.]'})]);
+    await settle();
+    expect(texts()).toEqual([...written(1, 40), whole]);
+  });
+
   test('two waiting rows with one time are two', async () => {
     front();
     await fill(1, 40);

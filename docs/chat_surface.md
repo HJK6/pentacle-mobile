@@ -520,6 +520,8 @@ Limits:
 - Rows missed in an earlier session can never be loaded: the service has only those of
   the present one. While the present one is shorter than the read, the rows held stay
   and the new ones stand right after them, without a mark.
+- An ordinary answer that the service worked out before a held row grew can put the
+  shorter text back until the next read or copy of that row.
 - When one row confirmed two sent messages the chat shows two bubbles. That is known only
   while the phone holds the chat: when the whole chat is let go to save room, or a
   session list leaves it out, the row comes back as one bubble with both texts.

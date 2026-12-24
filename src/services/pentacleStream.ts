@@ -127,6 +127,7 @@ import {
   reconcileOptimisticSendWithServerEvent,
   isSystemEndOfTurnEvent,
   isReturnedToPromptUserEvent,
+  fetchedCopyReplacesHeldRow,
   pruneOptimisticSend,
   selectSessionDetail,
   isPentacleAssistantCompositeSession,
@@ -2940,7 +2941,9 @@ function rowsBeyondHeld(streamId: string, answered: PentacleEvent[], base = stat
     const prior = held.get(event.daemon_seq);
     if (!prior) return confirmed.has(event.daemon_seq) ? [] : [event];
     const grown = mergeProgressiveUpdate(prior, event);
-    return grown && grown.text !== prior.text ? [grown] : [];
+    if (grown) return grown.text !== prior.text ? [grown] : [];
+    // The whole row takes the place of its shortened copy from a page.
+    return fetchedCopyReplacesHeldRow(event, prior) ? [] : [event];
   });
 }
 
