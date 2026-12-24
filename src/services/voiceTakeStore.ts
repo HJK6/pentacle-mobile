@@ -6,6 +6,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { logTelemetry, validDecision, type ClosedDecision, type ChatAttachment } from 'pentacle-chat-core';
 import { MOBILE_TELEMETRY_EVENTS } from './mobileTelemetryEvents';
 import { getAppIdentity } from '../config/appIdentity';
+import { getAssistantStreamId } from '../config/local';
 import type { ProcessedAsset } from './imageCapture';
 import {
   validVoiceAnswersItems,
@@ -94,6 +95,8 @@ export type VoiceTakeManifest = {
   storage: VoiceStorageState;
   origin: { streamId: string; generation: string; label: string } & VoiceContextDestination;
   threadDestination?: ThreadVoiceDestination;
+  /** An ordinary assistant message that replies to this line. Absent in older recordings. */
+  replyToMessageId?: string;
   draft: {
     textPrefix: string;
     images: Array<Omit<ProcessedAsset, 'uri'> & { path: string }>;
@@ -296,6 +299,9 @@ function validManifest(
     if (t.threadDestination !== undefined && (opening || registration || !validThreadVoiceDestination(t.threadDestination))) return false;
     if (registration !== undefined && (!registration || registration.streamId !== t.origin.streamId
       || registration.generation !== t.origin.generation || typeof registration.threadId !== 'string' || !/^thr-[0-9a-f]{32}$/.test(registration.threadId))) return false;
+    if (t.replyToMessageId !== undefined && (typeof t.replyToMessageId !== 'string' || !t.replyToMessageId
+      || t.version !== VOICE_TAKE_VERSION || t.operation.operation_kind !== 'voice_chat')) return false;
+    if (t.dispatchIntent && t.dispatchIntent.payload.reply_to_message_id !== t.replyToMessageId) return false;
     if (t.dispatchIntent && JSON.stringify(t.dispatchIntent.registration) !== JSON.stringify(registration)) return false;
     if (opening !== undefined && (!opening || typeof opening !== 'object' || Array.isArray(opening)
       || Object.keys(opening).some(key => key !== 'linkedFrom') || registration
@@ -356,11 +362,23 @@ function validManifest(
   }
 }
 
+const canReply = (t: VoiceTakeManifest) => t.version === VOICE_TAKE_VERSION
+  && t.operation.operation_kind === 'voice_chat' && t.origin.streamId === getAssistantStreamId();
+let openReply: ((recordingId: string) => string | undefined) | undefined;
+/** The open reply label names the assistant line that a recording takes along at its Send. */
+export function holdReplyLine(line: NonNullable<typeof openReply>): () => void {
+  openReply = line;
+  return () => { if (openReply === line) openReply = undefined; };
+}
+export type ReplyAtTap = { line?: string };
+
 /** Single disk writer. An atomic manifest commit always precedes publication. */
 export class VoiceTakeStore {
   private records = new Map<string, VoiceTakeManifest>();
   private failures = new Map<string, VoiceRecoveryFailure>();
   private epochs = new Map<string, number>();
+  /** Lines chosen after the start, in case their own write failed. */
+  private lines = new Map<string, string | undefined>();
   private writes = new Map<string, Promise<unknown>>();
   private createTail: Promise<unknown> = Promise.resolve();
   private listeners = new Set<() => void>();
@@ -655,6 +673,7 @@ export class VoiceTakeStore {
     scope: VoiceScope;
     origin: VoiceTakeManifest['origin'];
     threadDestination?: ThreadVoiceDestination;
+    replyToMessageId?: string;
     draft?: { textPrefix: string; images: ProcessedAsset[] };
     operationKind?: VoiceOperation['operation_kind'];
     questionBinding?: VoiceQuestionSessionSnapshot;
@@ -714,6 +733,7 @@ export class VoiceTakeStore {
           storage: 'recording',
           origin,
           ...(input.threadDestination !== undefined ? { threadDestination: clone(input.threadDestination) } : {}),
+          ...(input.replyToMessageId !== undefined ? { replyToMessageId: input.replyToMessageId } : {}),
           draft: { textPrefix: input.draft?.textPrefix ?? '', images: [] },
           operation: {
             version: 1,
@@ -871,10 +891,17 @@ export class VoiceTakeStore {
       return this.commit({ ...t, storage: 'finalized', nativeUri: undefined });
     });
   }
+  /** The line on the screen at the tap on Send. A tap after it is for the next message, even while the audio is still being saved. */
+  replyAtTap(id: string): ReplyAtTap | undefined {
+    const t = this.get(id);
+    if (!t || !canReply(t) || t.sendRequestedAt !== null) return undefined;
+    return { line: openReply?.(id) ?? (this.lines.has(id) ? this.lines.get(id) : t.replyToMessageId) };
+  }
   requestSend(
     id: string,
-    options: { frozenAnswers?: VoiceAnswersItem[] } = {},
+    options: { frozenAnswers?: VoiceAnswersItem[]; reply?: ReplyAtTap } = {},
   ): Promise<VoiceTakeManifest> {
+    const reply = options.reply ?? this.replyAtTap(id);
     return this.mutate(id, (t) => {
       if (!t.audio || !['finalized', 'interrupted'].includes(t.storage))
         throw new VoiceStorageError('audio_unavailable');
@@ -886,12 +913,18 @@ export class VoiceTakeStore {
       if (t.sendRequestedAt !== null) return t;
       return {
         ...t,
+        ...(reply ? { replyToMessageId: reply.line } : {}),
         storage: 'finalized',
         sendRequestedAt: this.io.now(),
         ...(options.frozenAnswers ? { frozenAnswers: clone(options.frozenAnswers) } : {}),
         delivery: { phase: 'queued', retryCount: 0, retryAt: null },
       };
     });
+  }
+  /** Reply on a line, or Cancel without one. After Send nothing changes the line any more. */
+  chooseReplyLine(id: string, line?: string) {
+    this.lines.set(id, line);
+    void this.mutate(id, t => canReply(t) && t.sendRequestedAt === null ? { ...t, replyToMessageId: line } : t).catch(() => undefined);
   }
   setDelivery(
     id: string,

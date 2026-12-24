@@ -345,6 +345,17 @@ test('R11 authoritative origin replacement blocks Resume and preserves recording
   expect(recorder.isActive()).toBe(true); expect(ownership.requestSend).not.toHaveBeenCalled(); await recorder.discard();
 });
 
+test('the reply line is read at the tap that sends, not at a second tap, and again after a failed save', async () => {
+  const { recorder, ownership } = owned(); const saved = deferred<void>(); ownership.finalize.mockReturnValueOnce(saved.promise);
+  let line = 'publication:11'; const replyAtTap = jest.fn(() => ({ line })); Object.assign(ownership, { replyAtTap });
+  await recorder.start('hosta:origin'); const failed = recorder.send().catch(error => error);
+  line = 'publication:12'; void recorder.send().catch(() => undefined); expect(replyAtTap).toHaveBeenCalledTimes(1);
+  saved.reject(new Error('disk')); expect(await failed).toMatchObject({ message: 'disk' });
+  const sent = recorder.send(); line = 'publication:13'; await sent;
+  expect(ownership.requestSend).toHaveBeenCalledTimes(1);
+  expect(ownership.requestSend.mock.calls[0][0].reply).toEqual({ line: 'publication:12' });
+});
+
 test('R12 explicit Send racing cap finalization still durably requests exactly one send', async () => {
   const { recorder, engine, scheduler, ownership } = owned(); const finalized = deferred<void>();
   ownership.finalize.mockReturnValueOnce(finalized.promise); const stop = jest.spyOn(engine, 'stop');

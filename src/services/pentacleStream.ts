@@ -347,6 +347,20 @@ export function voiceTransportSnapshot(): VoiceTransportSnapshot {
     scopeGeneration: voiceScopeGeneration, socketGeneration: currentSocketGeneration, origins: voiceOrigins });
   return voiceSnapshotCache;
 }
+const HOME_REPLY_REFUSED = 'assistant_explicit_reply_unresolved';
+/** The daemon takes a reply to one assistant line as an ordinary assistant message. Undefined without a session. */
+export function homeReplyOffered(): boolean | undefined {
+  const session = state.sessions.find(row => row.stream_id === getAssistantStreamId());
+  return session && session.capabilities?.home_direct_reply_v1 === true;
+}
+/** With a question it is an answer, which needs no capability. */
+const isHomeReply = (row: { reply_to_message_id?: unknown; reply_to_question_id?: unknown }) => !!row.reply_to_message_id && !row.reply_to_question_id;
+/** Only the session list of this connection can say whether such a reply may leave. */
+export function homeReplyGate(): 'open' | 'wait' | 'gone' {
+  if (!voiceTransportSnapshot().ready) return 'wait';
+  return homeReplyOffered() ? 'open' : 'gone';
+}
+export const homeReplyRefusal = () => Object.assign(new Error('The thread no longer takes replies from this chat.'), { code: HOME_REPLY_REFUSED });
 /** Lane projections from an earlier connection are not current authorization evidence. */
 export function threadLaneInventoryCurrent() {
   return voiceTransportSnapshot().ready && threadLaneInventoryGeneration === currentSocketGeneration;
@@ -446,12 +460,13 @@ export function validateVoiceDispatchIntent(value: unknown): value is VoiceDispa
       || !voiceString(payload.session_name, 160) || typeof payload.text !== 'string' || 'msg_id' in payload || 'stream_id' in payload) return false;
     if (payload.attachments !== undefined && !Array.isArray(payload.attachments)) return false;
     if (payload.meta !== undefined && (!payload.meta || typeof payload.meta !== 'object' || Array.isArray(payload.meta))) return false;
+    if (payload.reply_to_message_id !== undefined && (typeof payload.reply_to_message_id !== 'string' || !payload.reply_to_message_id)) return false;
     return true;
   } catch { return false; }
 }
 export function prepareVoiceDispatchIntent(args: {
   recordingId: string; sequence: number; streamId: string; originGeneration: string;
-  text?: string; attachments?: ChatAttachment[]; meta?: PentacleEvent['meta']; operationId: string;
+  text?: string; attachments?: ChatAttachment[]; meta?: PentacleEvent['meta']; operationId: string; replyToMessageId?: string;
   previousIntent?: VoiceDispatchIntent; registration?: ChatRegistration;
 }): VoiceDispatchIntent {
   const proof = voiceOriginalRequest(args.recordingId, args.streamId, args.originGeneration, args.sequence);
@@ -465,7 +480,8 @@ export function prepareVoiceDispatchIntent(args: {
   const optimisticId = prior?.optimisticId || nextOptimisticId(args.streamId);
   const requestId = voiceRequestId(proof);
   const payload = prior ? { ...prior.payload, request_id: requestId } : {
-    ...sendPayloadForSession(origin, { text: args.text ?? '', attachments: args.attachments, meta: args.meta, optimisticId }),
+    ...sendPayloadForSession(origin, { text: args.text ?? '', attachments: args.attachments, meta: args.meta, optimisticId,
+      replyToMessageId: args.replyToMessageId }),
     operation_id: args.operationId, request_id: requestId,
   };
   const registration = prior ? prior.registration : args.registration;
@@ -517,12 +533,14 @@ export function hydrateVoiceDispatchIntent(intent: VoiceDispatchIntent, serverDi
     return;
   }
   const attachments = saved.payload.attachments as ChatAttachment[] | undefined;
+  const replyToMessageId = saved.payload.reply_to_message_id as string | undefined;
   let next = prior ? pruneOptimisticSend(state, intent.optimisticId) : state;
   if (prior) next = mutatePentacleEventBuckets(next, { type: 'optimistic-remove', streamId: prior.stream_id, optimisticId: intent.optimisticId });
   next = reduceSendOptimisticMessage(next, {
     streamId: intent.streamId, optimisticId: intent.optimisticId, requestId: intent.requestId,
     text, createdAt: intent.createdAt,
     windowStartedAt: null, socketGeneration: currentSocketGeneration, ...(attachments?.length ? { attachments } : {}),
+    ...(replyToMessageId ? { replyToMessageId } : {}),
   });
   const row = next.optimisticSends?.[intent.optimisticId];
   if (!row) throw voiceError('voice_hydration_failed');
@@ -2001,7 +2019,8 @@ function setState(next: PentacleStreamState, notify = true) {
   }
   if (next.optimisticSends !== state.optimisticSends) for (const row of Object.values(next.optimisticSends ?? {})) {
     if (row.status === 'failed' && state.optimisticSends?.[row.optimistic_id]?.status !== 'failed') {
-      const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || (e.kind === 'photo' && e.registration)) && e.frame.request_id === row.request_id);
+      // A refused reply stays failed after a restart. Any other failed photo goes out by itself.
+      const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || (e.kind === 'photo' && (e.registration || row.failure_reason === HOME_REPLY_REFUSED))) && e.frame.request_id === row.request_id);
       if (saved) void outboxStore.update(saved.id,e => ({...e,error:row.failure_reason ?? 'send_failed'})).catch(() => undefined);
     }
   }
@@ -3542,6 +3561,7 @@ function dispatchOfflineQueuedSends(generation: number) {
       optimistic.socket_generation !== generation
     ) continue;
     if (optimistic.origin_generation !== undefined && sendInventoryGeneration !== generation) continue;
+    if (isHomeReply(optimistic) && homeReplyGate() === 'wait') continue;
     const session = state.sessions.find((item) => item.stream_id === optimistic.stream_id);
     if (!session) continue;
     void dispatchHeldSend(optimisticId, session, optimistic.attachments).catch(() => {
@@ -6037,8 +6057,28 @@ export function onRegisteredAdmission(id: string, stored: () => void, submitted?
   bound.draftRevision = submitted ?? outboxStore.draftRevision(registeredDraftKey(bound.binding));
   bound.stored = () => { delete bound.stored; stored(); };
 }
+// A reply to an assistant line leaves its box only when the outbox has it.
+const unsavedReplies = new Map<string, () => void>();
+export function onReplySaved(id: string, saved: () => void) { unsavedReplies.set(id, saved); }
+function replySaved(id: string) {
+  const saved = unsavedReplies.get(id);
+  unsavedReplies.delete(id);
+  saved?.();
+}
+/** Takes the row of a reply that was never saved off the screen. False when the outbox has it. */
+export function dropUnsavedReply(id: string): boolean {
+  if (!unsavedReplies.delete(id)) return false;
+  // The box still has the words. Without this the store would drop them with the row.
+  textSubmissions.delete(id);
+  uploadRetryByOptimisticId.delete(id);
+  queuedOptimisticDispatchRequests.delete(id);
+  const row = state.optimisticSends?.[id];
+  discardOptimisticQuestionAnswer(id);
+  if (row) restoreSummaryAfterDiscard(row.stream_id, row.text);
+  return true;
+}
 const textSubmissions = new Map<string, string>();
-/** An ordinary text row carries the composer revision captured at the tap. */
+/** An ordinary text row, a photo reply or a message with a document carries the composer revision captured at the tap. */
 export function onTextAdmission(id: string, submitted: string) {
   if (state.optimisticSends?.[id]) textSubmissions.set(id, submitted);
 }
@@ -6095,6 +6135,7 @@ function sendCommand<T>(
   const registration = bound ? bound.binding : undefined;
   const access = registration && threadAccess(registration.threadId);
   const scope = currentOutboxScope();
+  if (!scope && row && unsavedReplies.has(row.optimistic_id)) return Promise.reject(voiceError('auth_needed'));
   if (!scope) return sendCommandOnSocket<T>(payload, requestPrefix, { ...options, registration, threadAccess: access });
   const scopeGeneration = voiceScopeGeneration;
   const request_id = options.requestId ?? requestId(requestPrefix);
@@ -6124,6 +6165,7 @@ function sendCommand<T>(
     )
       throw voiceError('auth_needed');
     if (bound) bound.stored?.();
+    else if (options.optimisticId) replySaved(options.optimisticId);
     return sendCommandOnSocket<T>(payload, requestPrefix, { ...options, requestId: request_id, registration, threadAccess: access });
   })().finally(() => {
     outboxTextWork.delete(key);
@@ -6175,6 +6217,18 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
   // Every ordinary/queued/reconnect/conflict-rekey send reaches this boundary.
   // A pre-retry check is insufficient: inventory can change during its awaits.
   const boundSend = options.optimisticId ? state.optimisticSends?.[options.optimisticId] : undefined;
+  if (requestPrefix === 'send' && isHomeReply(payload)) {
+    const gate = homeReplyGate();
+    // Held like any send without a connection. The next session list releases it.
+    if (gate === 'wait') return Promise.reject(new Error('Pentacle stream is not connected'));
+    if (gate === 'gone') {
+      if (boundSend && !isVoiceOwnedSend(boundSend)) {
+        queuedOptimisticDispatchRequests.delete(boundSend.optimistic_id);
+        markOptimisticFailed(boundSend.optimistic_id, HOME_REPLY_REFUSED);
+      }
+      return Promise.reject(homeReplyRefusal());
+    }
+  }
   if (requestPrefix === 'send' && boundSend?.origin_generation !== undefined) {
     const origin = state.sessions.find(session => session.stream_id === boundSend.stream_id);
     if (sendInventoryGeneration !== currentSocketGeneration || !origin || (origin.session_generation ?? null) !== boundSend.origin_generation) {
@@ -7814,7 +7868,7 @@ function waitForRetryConnection(optimisticId: string, sendRequestId: string): Pr
       if (!subscribers || !row || row.request_id !== sendRequestId || row.status !== 'dispatched') {
         finish(false);
       } else if (state.connected && ws?.readyState === WebSocket.OPEN
-        && (row.origin_generation === undefined || sendInventoryGeneration === currentSocketGeneration)) {
+        && (row.origin_generation === undefined && !isHomeReply(row) || sendInventoryGeneration === currentSocketGeneration)) {
         finish(true);
       }
     };
@@ -8150,7 +8204,7 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
   if (!id || state.optimisticSends?.[id]) return false;
   const now = Date.now();
   const hasDocument = e.kind === 'photo' && isDocumentEntry(e);
-  const restoresFailed = Boolean(e.registration && e.error) || (hasDocument && Boolean(e.error)) || e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
+  const restoresFailed = Boolean((e.registration || isHomeReply(e.frame)) && e.error) || (hasDocument && Boolean(e.error)) || e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
   // A scoped, already observed same-generation echo wins before the reducer
   // can replace its event with a client-origin row for the same logical ID.
   if (e.kind === 'text' && restoresFailed && hasObservedAuthoritativeUser(e, scopeHash, state)) return false;
@@ -8283,11 +8337,12 @@ export async function sendPhotoOutbox(
   const row = state.optimisticSends?.[optimisticId], scope = currentOutboxScope();
   const bound = registeredSends.get(optimisticId);
   if (bound && (!row || !scope || bound.scope !== voiceScopeGeneration)) throw registrationFailure();
+  if (!scope && unsavedReplies.has(optimisticId)) throw voiceError('auth_needed');
   const registration = bound?.binding;
   const access = registration && threadAccess(registration.threadId);
   const documents = assets.some(isDocumentAsset);
-  // A thread takes images only: nothing with a document is admitted for a registration.
-  if (registration && documents) throw Object.assign(new Error(documentRefusalText(DOCUMENTS_IN_THREAD)!), { code: DOCUMENTS_IN_THREAD });
+  // A thread takes images only: nothing with a document is admitted for a registration or a reply.
+  if ((registration || row && isHomeReply(row)) && documents) throw Object.assign(new Error(documentRefusalText(DOCUMENTS_IN_THREAD)!), { code: DOCUMENTS_IN_THREAD });
   if (row && !scope && documents) {
     // A document never goes up another way: the row keeps its files for Retry.
     documentAdmissions.set(optimisticId, assets);
@@ -8313,8 +8368,8 @@ export async function sendPhotoOutbox(
       }),
       request_id: id,
     };
-    // The words of a message with a document stay beside the draft until this entry is durable.
-    const draftRevision = bound?.draftRevision ?? (documents ? textSubmissions.get(optimisticId) : undefined);
+    // The words of a reply or of a message with a document stay beside the draft until this entry is durable.
+    const draftRevision = bound ? bound.draftRevision : textSubmissions.get(optimisticId);
     entry = await outboxStore.putPhoto(
       {
         kind: 'photo',
@@ -8357,6 +8412,7 @@ export async function sendPhotoOutbox(
     return !a.filename && typeof uri === 'string' && uri ? { ...a, uri } : a;
   }));
   bound?.stored?.();
+  replySaved(optimisticId);
   // The outbox holds its own copy of each document now; the composer's copy is not needed.
   for (const asset of assets) void releaseStagedDocument(asset);
   return drivePhotoEntry(entry.id, access);
@@ -8451,8 +8507,8 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
     }
     // A message with a document goes up first and is sent plainly; it never uses the mandate.
     if (isDocumentEntry(e)) {
-      // A registered entry with a document (written by an earlier build) is failed, never uploaded or sent.
-      if (e.registration) {
+      // A registered entry or a reply with a document (written by an earlier build) is failed, never uploaded or sent.
+      if (e.registration || isHomeReply(e.frame)) {
         if (await save((v) => ({ ...v, error: DOCUMENTS_IN_THREAD }))) markOptimisticFailed(optimisticId, documentRefusalText(DOCUMENTS_IN_THREAD)!);
         return rowAttachments(e);
       }
@@ -8487,6 +8543,17 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
         }),
       });
     }
+    // A refused reply stays failed. Without the saved error the next connection would send it by itself.
+    const checkReply = async () => {
+      if (!e || e.kind !== 'photo' || !isHomeReply(e.frame)) return;
+      const gate = homeReplyGate();
+      if (gate === 'wait') throw voiceError('disconnected');
+      if (gate === 'open') return;
+      await save((v) => ({ ...v, error: HOME_REPLY_REFUSED }));
+      markOptimisticFailed(optimisticId, HOME_REPLY_REFUSED);
+      throw homeReplyRefusal();
+    };
+    if (!e.committed) await checkReply();
     if (!e.registration && !e.committed && !e.mandateFailed && supportsOutboundCommit()) {
       const build = getAppIdentity();
       const client_build = `${build.version} (${build.buildNumber})`;
@@ -8560,6 +8627,7 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
           throw error;
         guard();
         if (!await save((v) => ({ ...v, mandateFailed: true })) || await retired()) return attachments;
+        await checkReply();
         // A rolled-back daemon has no committed path. Ordinary dispatch keeps the frozen identity.
         await sendCommandOnSocket({ ...e.frame, attachments }, 'send', {
           requestId: String(e.frame.request_id),
@@ -8567,6 +8635,7 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
         });
       }
     } else {
+      await checkReply();
       await sendCommandOnSocket({ ...e.frame, attachments }, 'send', {
         requestId: String(e.frame.request_id),
         optimisticId, registration: e.registration, threadAccess: access,
@@ -8623,7 +8692,9 @@ export async function sendPentacleMessage(args: {
       !isVoiceOwnedSend(send) &&
       !optimisticQuestionAnswers.has(send.optimistic_id) && !registeredSends.has(send.optimistic_id) &&
       send.stream_id === streamId &&
-      send.text === trimmed
+      send.text === trimmed &&
+      // The same words never join a reply to a message with one that is none.
+      (send.reply_to_message_id || undefined) === (args.replyToMessageId || undefined)
     ));
 
   // Composite input always has a stable local identity. Normal UI sends have

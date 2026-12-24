@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor, cleanupAsync } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor, within, cleanupAsync } from '@testing-library/react-native';
 import { Alert, FlatList, Modal, StyleSheet, View } from 'react-native';
 import { TOP_INSET } from '../constants/Colors';
 import { disk } from './helpers/threadDisk';
@@ -3116,7 +3116,7 @@ describe('ordinary desk thread reading and sending', () => {
     expect(observe).toHaveBeenCalledWith(thread, mode === 'denied');
   });
 
-  async function mountJourney(route: string, mountStack?: () => void, protectedHome = false) {
+  async function mountJourney(route: string, mountStack?: () => void, protectedHome: boolean | Record<string, boolean> = false) {
     mockJourney = true;
     const home = route === 'home';
     const saved = route.startsWith('ledger');
@@ -3124,7 +3124,7 @@ describe('ordinary desk thread reading and sending', () => {
     const session = { stream_id, session_generation: lead.generation, host: 'hostc', provider: 'codex',
       session_name: 'fixture-planner', bootstrap_state: 'ready', title: planner, online: true,
       ...(home && {session_kind: 'assistant_composite'}),
-      ...(protectedHome && {capabilities:{protected_home_v1:true}}) };
+      ...(protectedHome && {capabilities:protectedHome === true ? {protected_home_v1:true} : protectedHome}) };
     if (route.startsWith('registered')) show = {...show, chat: lead};
     const event = (n: number, text: string) => ({ ...session, session_id: stream_id, daemon_seq: n,
       kind: n === 2 ? 'USER' : 'ASSIST', timestamp: entry(n, text).happened_at, text });
@@ -3145,7 +3145,7 @@ describe('ordinary desk thread reading and sending', () => {
     return {home, saved, session, stream_id, event, events};
   }
 
-  async function mountLinkedHome(mode: 'saved' | 'registered' = 'saved', ids: string[] = [thread_id], offPage = false, mountStack?: () => void, protectedHome = false) {
+  async function mountLinkedHome(mode: 'saved' | 'registered' = 'saved', ids: string[] = [thread_id], offPage = false, mountStack?: () => void, protectedHome: boolean | Record<string, boolean> = false) {
     const { session, stream_id, event } = await mountJourney('home', mountStack, protectedHome);
     if (mode === 'registered') {
       show = { ...show, chat: lead };
@@ -3654,6 +3654,17 @@ describe('ordinary desk thread reading and sending', () => {
     fireEvent.press(sendButton());
     await tick(150);
   }
+  async function startRecording() {
+    const { setVoiceLifecycle, voiceDelivery, resetVoicePresentationForTests } = voiceServices();
+    await act(async () => {
+      resetVoicePresentationForTests();
+      setVoiceLifecycle({ foreground: true, unlocked: true });
+      await voiceDelivery.initialize();
+    });
+    await waitFor(() => expect(screen.getByTestId('composer-mic-button').props.accessibilityState.disabled).toBe(false));
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    await screen.findByLabelText('Stop and send');
+  }
   const replies = (mode: Mode) => mode === 'saved' ? frames(append).map(frame => frame.input)
     : frames('send').filter(frame => frame.session_name === 'fixture-handler').map(frame => frame.text);
   const homeSends = () => frames('send').filter(frame => frame.session_name !== 'fixture-handler');
@@ -3898,15 +3909,7 @@ describe('ordinary desk thread reading and sending', () => {
         mockRealVoice = true;
         show = {...show, media_protocol:'thread_media_v1'};
         await mountReply(mode, ordinary);
-        const { setVoiceLifecycle, voiceDelivery, resetVoicePresentationForTests } = voiceServices();
-        await act(async () => {
-          resetVoicePresentationForTests();
-          setVoiceLifecycle({ foreground: true, unlocked: true });
-          await voiceDelivery.initialize();
-        });
-        await waitFor(() => expect(screen.getByTestId('composer-mic-button').props.accessibilityState.disabled).toBe(false));
-        fireEvent.press(screen.getByTestId('composer-mic-button'));
-        await screen.findByLabelText('Stop and send');
+        await startRecording();
         expect(replyLabel()).toBeTruthy();
       }
       // The Discard button is in the voice bar, which this screen does not mount.
@@ -4089,6 +4092,857 @@ describe('ordinary desk thread reading and sending', () => {
     await tick(150);
     expect(screen.queryByText('Made-up older title')).toBeNull();
     expect(screen.getAllByText('Made-up newer title').length).toBeGreaterThan(0);
+  });
+
+  describe('a reply to an assistant line is an ordinary assistant message while the daemon offers it', () => {
+    const line = 'publication:11';
+    const offlineLine = () => screen.queryByText('Not connected. Try again when the connection is back.');
+    const { ASSISTANT_STREAM_ID } = require('../src/services/assistantIdentity');
+    let alert: jest.SpyInstance;
+    beforeEach(() => { alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {}); });
+    afterEach(() => alert.mockRestore());
+    async function mountOffered(mode: Mode = 'registered', offered = true) {
+      storage.io.now = () => Date.now();
+      return mountLinkedHome(mode, [thread_id], false, undefined, {home_direct_reply_v1:offered});
+    }
+    const sessions = (offered: boolean) => stream.getPentacleStreamState().sessions.map(session =>
+      session.stream_id === ASSISTANT_STREAM_ID ? {...session, capabilities:{...session.capabilities, home_direct_reply_v1:offered}} : session);
+    const offer = (offered: boolean) => act(async () => socket.message({type:'snapshot', sessions:sessions(offered), events:[]}));
+    // Leaves the new connection without its session list, until the returned call sends one.
+    async function reconnect() {
+      const list = {true:sessions(true), false:sessions(false)};
+      await act(async () => socket.close());
+      await tick(5000);
+      await act(async () => { socket = ThreadSocket.instances.at(-1)!; greet(socket); });
+      await tick(150);
+      return async (offered: boolean) => {
+        await act(async () => socket.message({type:'snapshot', sessions:list[`${offered}`], events:[]}));
+        await tick(300);
+      };
+    }
+    const linked = (text: string) => expect.objectContaining({stream_id:ASSISTANT_STREAM_ID, message:text, reply_to_message_id:line});
+    const ownRow = () => Object.values(stream.getPentacleStreamState().optimisticSends ?? {})
+      .filter(row => row.stream_id === ASSISTANT_STREAM_ID);
+    function nothingToTheLead() {
+      expect(replies('registered')).toEqual([]);
+      expect(frames(append)).toHaveLength(0);
+    }
+
+    test.each(modes)('%s: one message with the link in this chat and nothing to the lead', async mode => {
+      await mountOffered(mode);
+      fireEvent.changeText(input(), 'Words typed before');
+      await openReply();
+      expect(input().props.value).toBe('Words typed before');
+      await tick(150);
+      const send = sendButton();
+      fireEvent.press(send);
+      fireEvent.press(send);
+      await tick(150);
+      expect(frames('send')).toEqual([linked('Words typed before')]);
+      expect(frames('send')[0]).not.toHaveProperty('reply_to_question_id');
+      nothingToTheLead();
+      expect(ownRow()).toEqual([expect.objectContaining({text:'Words typed before', reply_to_message_id:line})]);
+      expect(screen.getAllByText('Words typed before')).toHaveLength(1);
+      expect(replyLabel()).toBeNull();
+      expect(input().props.value).toBe('');
+      expect(checkLine()).toBeNull();
+    });
+
+    test('an ordinary message after the reply has no link', async () => {
+      await mountOffered();
+      await openReply();
+      await sendReply('Linked');
+      await act(async () => socket.message({type:'send.result', request_id:frames('send')[0].request_id, delivery:'landed', to_stream_id:ASSISTANT_STREAM_ID}));
+      await tick(500);
+      await sendReply('Ordinary');
+      expect(frames('send').map(frame => [frame.message, frame.reply_to_message_id])).toEqual([['Linked', line], ['Ordinary', undefined]]);
+    });
+
+    test('Cancel keeps the words and sends them without the link', async () => {
+      await mountOffered();
+      await openReply();
+      fireEvent.changeText(input(), 'Changed my mind');
+      fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+      expect(input().props.value).toBe('Changed my mind');
+      await sendReply('Changed my mind');
+      expect(frames('send')).toHaveLength(1);
+      expect(frames('send')[0]).not.toHaveProperty('reply_to_message_id');
+    });
+
+    test('without the offer the reply goes to the lead as before', async () => {
+      await mountOffered('registered', false);
+      await openReply();
+      await sendReply('Direct');
+      expect(replies('registered')).toEqual(['Direct']);
+      expect(homeSends()).toHaveLength(0);
+      expect(frames('send')[0]).not.toHaveProperty('reply_to_message_id');
+    });
+
+    test('a reply sent while the assistant works keeps its link', async () => {
+      await mountOffered();
+      await act(async () => socket.message({type:'chat.event', event:{stream_id:ASSISTANT_STREAM_ID, provider:'composite',
+        timestamp:entry(14, '').happened_at, daemon_seq:14, kind:'WORKING', text:'', raw:{working:true}}}));
+      await tick(150);
+      await openReply();
+      await sendReply('Behind the turn');
+      expect(frames('send')).toEqual([linked('Behind the turn')]);
+      nothingToTheLead();
+      expect(replyLabel()).toBeNull();
+    });
+
+    test('a photo is saved with the link', async () => {
+      mockUpload.mockReset().mockResolvedValue([mockImage]);
+      storage.files.set('file:///example.jpg', 'x'.repeat(123));
+      await mountOffered();
+      await openReply();
+      fireEvent.press(screen.getByTestId('composer-plus-button'));
+      fireEvent.press(await screen.findByTestId('composer-photo-button'));
+      await screen.findByTestId('composer-attachment-thumb-0');
+      await sendReply('With a photo');
+      await tick(300);
+      expect(mockStore.snapshot().entries).toEqual([expect.objectContaining({kind:'photo', streamId:ASSISTANT_STREAM_ID,
+        frame:expect.objectContaining({message:'With a photo', reply_to_message_id:line})})]);
+      nothingToTheLead();
+      expect(replyLabel()).toBeNull();
+      expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+    });
+
+    describe('documents', () => {
+      const plan = {uri:'file:///cache/composer-documents/k1-ab12.pdf', fileName:'Fixture plan.pdf', mimeType:'application/pdf',
+        width:null, height:null, bytes:123, document:true};
+      let pick: jest.SpyInstance;
+      beforeEach(() => {
+        storage.files.set(plan.uri, 'x'.repeat(123));
+        pick = jest.spyOn(require('../src/services/imageCapture'), 'pickImageFromFiles').mockResolvedValue({asset:plan, release:async () => {}});
+      });
+      afterEach(() => pick.mockRestore());
+      async function mountWithDocuments() {
+        await mountOffered();
+        await act(async () => socket.message({type:'snapshot', sessions:sessions(true), events:[], capabilities:{operator_documents_v1:true}}));
+      }
+      async function openFiles() {
+        fireEvent.press(screen.getByTestId('composer-plus-button'));
+        fireEvent.press(await screen.findByTestId('composer-file-button'));
+        await tick(50);
+      }
+
+      test('Files takes images only while a label is open', async () => {
+        const {ImageFileRefusedError} = require('../src/services/imageCapture');
+        await mountWithDocuments();
+        await openReply();
+        pick.mockRejectedValueOnce(new ImageFileRefusedError('Only images can be attached in a thread.'));
+        await openFiles();
+        expect(pick.mock.calls).toEqual([['thread']]);
+        expect(alert).toHaveBeenCalledWith('Pentacle', 'Only images can be attached in a thread.');
+        expect(replyLabel()).toBeTruthy();
+        fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+        await openFiles();
+        expect(pick).toHaveBeenLastCalledWith('offered', expect.any(Number));
+        expect(screen.getByTestId('composer-attachment-file-0')).toBeTruthy();
+      });
+
+      test('a document from before the tap on Reply is refused at Send and leaves without the link after Cancel', async () => {
+        await mountWithDocuments();
+        await openFiles();
+        expect(screen.getByTestId('composer-attachment-file-0')).toBeTruthy();
+        await openReply();
+        const submit = jest.spyOn(mockStore, 'submitDraft');
+        await sendReply('About the plan');
+        expect(alert.mock.calls).toEqual([['Pentacle', 'Only images can be attached in a thread.']]);
+        // Refused before anything is taken from the box.
+        expect(submit).not.toHaveBeenCalled();
+        expect(replyLabel()).toBeTruthy();
+        expect(input().props.value).toBe('About the plan');
+        expect(screen.getByTestId('composer-attachment-file-0')).toBeTruthy();
+        expect(ownRow()).toEqual([]);
+        expect(mockStore.snapshot().entries).toEqual([]);
+        fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+        fireEvent.press(sendButton());
+        await tick(300);
+        const {entries} = mockStore.snapshot();
+        expect(entries).toEqual([expect.objectContaining({kind:'photo', documents:true, streamId:ASSISTANT_STREAM_ID,
+          frame:expect.objectContaining({message:'About the plan'})})]);
+        expect((entries[0] as {frame: object}).frame).not.toHaveProperty('reply_to_message_id');
+        expect(ownRow()).toHaveLength(1);
+        expect(input().props.value).toBe('');
+        expect(screen.queryByTestId('composer-attachment-file-0')).toBeNull();
+        nothingToTheLead();
+      });
+    });
+
+    test('a refused reply stays here as failed with its words, and Retry uses the same way', async () => {
+      await mountOffered();
+      await openReply();
+      await sendReply('Refused');
+      await act(async () => socket.message({type:'send.error', request_id:frames('send')[0].request_id,
+        error_code:'assistant_explicit_reply_unresolved', error:'assistant_explicit_reply_unresolved'}));
+      await tick(150);
+      expect(ownRow()).toEqual([expect.objectContaining({text:'Refused', status:'failed'})]);
+      expect(screen.getAllByText('Refused')).toHaveLength(1);
+      fireEvent.press(screen.getByLabelText('Retry sending'));
+      await tick(300);
+      expect(frames('send')).toEqual([linked('Refused'), linked('Refused')]);
+      nothingToTheLead();
+    });
+
+    test('the end of the offer locks an open label and keeps the words', async () => {
+      await mountOffered();
+      await openReply();
+      fireEvent.changeText(input(), 'Keep me');
+      await tick(150);
+      await offer(false);
+      expect(replyLabel()).toBeNull();
+      expect(input().props.editable).toBe(false);
+      expect(input().props.value).toBe('Keep me');
+      await offer(true);
+      expect(input().props.editable).toBe(false);
+      expect(frames('send')).toHaveLength(0);
+      nothingToTheLead();
+      fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+      expect(input().props.value).toBe('Keep me');
+      expect(input().props.editable).toBe(true);
+    });
+
+    test('a new offer locks a label that was opened for the direct way', async () => {
+      await mountOffered('registered', false);
+      await openReply();
+      fireEvent.changeText(input(), 'Direct words');
+      await tick(150);
+      await offer(true);
+      expect(input().props.editable).toBe(false);
+      expect(input().props.value).toBe('Direct words');
+      expect(frames('send')).toHaveLength(0);
+    });
+
+    test('a new lead does not lock the label', async () => {
+      await mountOffered();
+      await openReply();
+      fireEvent.changeText(input(), 'For whoever leads');
+      const next = {...lead, generation:'rotated'};
+      show = {...show, lead:next, chat:next};
+      await tick(15_000);
+      expect(replyLabel()).toBeTruthy();
+      expect(input().props.editable).toBe(true);
+      await sendReply('For whoever leads');
+      expect(frames('send')).toEqual([linked('For whoever leads')]);
+    });
+
+    test('another account locks the label and does not see the words', async () => {
+      await mountOffered();
+      await openReply();
+      fireEvent.changeText(input(), 'Private');
+      await tick(150);
+      await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+      await act(async () => welcome());
+      expect(replyLabel()).toBeNull();
+      expect(screen.queryByDisplayValue('Private')).toBeNull();
+      expect(frames('send')).toHaveLength(0);
+    });
+
+    test('Send without a connection sends and queues nothing, and the next tap after it works', async () => {
+      await mountOffered();
+      await openReply();
+      fireEvent.changeText(input(), 'Not yet');
+      await tick(150);
+      const list = sessions(true);
+      await act(async () => socket.close());
+      fireEvent.press(sendButton());
+      await tick(100);
+      expect(offlineLine()).toBeTruthy();
+      expect(replyLabel()).toBeTruthy();
+      expect(input().props.value).toBe('Not yet');
+      expect(ownRow()).toEqual([]);
+      await tick(5000);
+      await act(async () => { socket = ThreadSocket.instances.at(-1)!; greet(socket); });
+      await tick(150);
+      // Connected, but the list of this connection is still missing.
+      fireEvent.press(sendButton());
+      await tick(100);
+      expect(ownRow()).toEqual([]);
+      expect(offlineLine()).toBeTruthy();
+      await act(async () => socket.message({type:'snapshot', sessions:list, events:[]}));
+      await tick(150);
+      expect(offlineLine()).toBeNull();
+      expect(frames('send')).toHaveLength(0);
+      fireEvent.press(sendButton());
+      await tick(300);
+      expect(frames('send')).toEqual([linked('Not yet')]);
+      expect(replyLabel()).toBeNull();
+    });
+
+    // The connection drops after the tap, while the message is still being saved.
+    async function dropUnderway(text: string) {
+      const write = storage.io.write;
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      storage.io.write = async (path, contents) => {
+        if (JSON.parse(contents).kind === 'text') await gate;
+        await write(path, contents);
+      };
+      await sendReply(text);
+      const first = socket;
+      await act(async () => socket.close());
+      storage.io.write = write;
+      await act(async () => release());
+      await tick(150);
+      expect(first.sent.filter(frame => frame.type === 'send')).toEqual([]);
+    }
+
+    async function stagePhoto() {
+      mockUpload.mockReset().mockResolvedValue([mockImage]);
+      storage.files.set('file:///example.jpg', 'x'.repeat(123));
+      fireEvent.press(screen.getByTestId('composer-plus-button'));
+      fireEvent.press(await screen.findByTestId('composer-photo-button'));
+      await screen.findByTestId('composer-attachment-thumb-0');
+    }
+    /** The write of the outgoing message waits for the returned function, or fails with it. */
+    function holdSave() {
+      const write = storage.io.write;
+      let settle!: (error?: Error) => void;
+      const gate = new Promise<void>((resolve, reject) => { settle = error => error ? reject(error) : resolve(); });
+      gate.catch(() => undefined);
+      storage.io.write = async (path, contents) => {
+        if (['text','photo'].includes(JSON.parse(contents).kind)) await gate;
+        await write(path, contents);
+      };
+      return (error?: Error) => act(async () => { settle(error); storage.io.write = write; });
+    }
+
+    test.each(['text', 'photo'])('%s: label and words stay until the reply is saved, and a second tap sends nothing', async kind => {
+      await mountOffered();
+      await openReply();
+      if (kind === 'photo') await stagePhoto();
+      const save = holdSave();
+      await sendReply('Being saved');
+      expect(replyLabel()).toBeTruthy();
+      expect(input().props.value).toBe('Being saved');
+      if (kind === 'photo') expect(screen.getByTestId('composer-attachment-thumb-0')).toBeTruthy();
+      fireEvent.press(sendButton());
+      await tick(150);
+      expect(ownRow()).toHaveLength(1);
+      expect(frames('send')).toEqual([]);
+      await save();
+      await tick(300);
+      expect(ownRow()).toHaveLength(1);
+      if (kind === 'text') expect(frames('send')).toEqual([linked('Being saved')]);
+      expect(replyLabel()).toBeNull();
+      expect(input().props.value).toBe('');
+      expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+      nothingToTheLead();
+    });
+
+    test.each(['text', 'photo'])('%s: a reply that cannot be saved stays in its box and leaves no row', async kind => {
+      await mountOffered();
+      await openReply();
+      if (kind === 'photo') await stagePhoto();
+      const save = holdSave();
+      await sendReply('Not stored');
+      await save(new Error('Storage full'));
+      await tick(300);
+      expect(replyLabel()).toBeTruthy();
+      expect(input().props.value).toBe('Not stored');
+      if (kind === 'photo') expect(screen.getByTestId('composer-attachment-thumb-0')).toBeTruthy();
+      expect(ownRow()).toEqual([]);
+      expect(screen.queryByLabelText('Retry sending')).toBeNull();
+      expect(frames('send')).toEqual([]);
+      expect(mockStore.snapshot().entries).toEqual([]);
+      fireEvent.press(sendButton());
+      await tick(300);
+      expect(ownRow()).toHaveLength(1);
+      if (kind === 'text') expect(frames('send')).toEqual([linked('Not stored')]);
+      expect(replyLabel()).toBeNull();
+      expect(input().props.value).toBe('');
+      nothingToTheLead();
+    });
+
+    test('a reply that cannot be saved while the assistant works leaves no row either', async () => {
+      await mountOffered();
+      await act(async () => socket.message({type:'chat.event', event:{stream_id:ASSISTANT_STREAM_ID, provider:'composite',
+        timestamp:entry(14, '').happened_at, daemon_seq:14, kind:'WORKING', text:'', raw:{working:true}}}));
+      await tick(150);
+      await openReply();
+      const save = holdSave();
+      await sendReply('Behind the turn');
+      await save(new Error('Storage full'));
+      await tick(300);
+      expect(replyLabel()).toBeTruthy();
+      expect(input().props.value).toBe('Behind the turn');
+      expect(ownRow()).toEqual([]);
+      expect(frames('send')).toEqual([]);
+    });
+
+    test.each([true, false])('newer words typed while the reply is saved stay in the box (saved: %s)', async saved => {
+      await mountOffered();
+      await openReply();
+      const save = holdSave();
+      await sendReply('First');
+      fireEvent.changeText(input(), 'Newer');
+      await save(saved ? undefined : new Error('Storage full'));
+      await tick(300);
+      expect(input().props.value).toBe(saved ? 'Newer' : 'First\n\nNewer');
+      expect(replyLabel()).toBeTruthy();
+      expect(frames('send')).toEqual(saved ? [linked('First')] : []);
+      expect(ownRow()).toHaveLength(saved ? 1 : 0);
+    });
+
+    test.each([
+      ['saved, the box not cleared yet', true, '', ''],
+      ['saved, newer words in the box', true, 'Newer', 'Newer'],
+      ['not saved', false, '', 'Caption once'],
+      ['not saved, newer words in the box', false, 'Newer', 'Caption once\n\nNewer'],
+    ] as const)('a kill during a photo reply keeps its caption in one place (%s)', async (_step, saved, newer, box) => {
+      await mountOffered();
+      await openReply();
+      await stagePhoto();
+      const save = holdSave();
+      await sendReply('Caption once');
+      if (newer) fireEvent.changeText(input(), newer);
+      await tick(300);
+      const copy = disk();
+      let cut = false;
+      const kill = () => {
+        cut = true;
+        storage.files.forEach((value, path) => copy.files.set(path, value));
+        storage.dirs.forEach(path => copy.dirs.add(path));
+      };
+      const end = mockStore.subscribe(() => {
+        if (saved && !cut && mockStore.snapshot().entries.some(entry => entry.kind === 'photo')) kill();
+      });
+      if (!saved) kill();
+      await save();
+      await tick(300);
+      end();
+      expect(cut).toBe(true);
+      const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
+      const cold: OutboxStore = new Store(copy.io);
+      await cold.setScope({serverIdentity, credentialId:credentialId!});
+      const {entries, drafts} = cold.snapshot();
+      expect(entries).toEqual(saved ? [expect.objectContaining({kind:'photo',
+        frame:expect.objectContaining({message:'Caption once', reply_to_message_id:line})})] : []);
+      expect(drafts[ASSISTANT_STREAM_ID] ?? '').toBe(box);
+    });
+
+    test('newer words typed while a photo reply cannot be saved stay behind its caption', async () => {
+      await mountOffered();
+      await openReply();
+      await stagePhoto();
+      const save = holdSave();
+      await sendReply('First');
+      fireEvent.changeText(input(), 'Newer');
+      await save(new Error('Storage full'));
+      await tick(300);
+      expect(input().props.value).toBe('First\n\nNewer');
+      expect(screen.getByTestId('composer-attachment-thumb-0')).toBeTruthy();
+      expect(replyLabel()).toBeTruthy();
+      expect(ownRow()).toEqual([]);
+      expect(mockStore.snapshot().entries).toEqual([]);
+    });
+
+    test('newer words can leave once the reply is saved, and two taps send them once', async () => {
+      await mountOffered();
+      await openReply();
+      const save = holdSave();
+      await sendReply('First');
+      fireEvent.changeText(input(), 'Newer');
+      fireEvent.press(sendButton());
+      await tick(150);
+      expect(alert).toHaveBeenCalledWith('Pentacle', 'A message is already sending. Please wait.');
+      expect(ownRow()).toHaveLength(1);
+      expect(frames('send')).toEqual([]);
+      await save();
+      await tick(300);
+      expect(frames('send')).toEqual([linked('First')]);
+      expect(input().props.value).toBe('Newer');
+      expect(replyLabel()).toBeTruthy();
+      const send = sendButton();
+      fireEvent.press(send);
+      fireEvent.press(send);
+      await tick(300);
+      expect(frames('send')).toEqual([linked('First'), linked('Newer')]);
+      expect(ownRow()).toHaveLength(2);
+      expect(input().props.value).toBe('');
+      expect(replyLabel()).toBeNull();
+      nothingToTheLead();
+    });
+
+    test('the next message leaves while a saved reply still waits for its receipt', async () => {
+      await mountOffered();
+      await openReply();
+      await sendReply('First');
+      await tick(700);
+      await sendReply('Second');
+      expect(frames('send').map(frame => [frame.message, frame.reply_to_message_id])).toEqual([['First', line], ['Second', undefined]]);
+    });
+
+    test('an ordinary message leaves its box at once, before it is saved', async () => {
+      await mountOffered();
+      const save = holdSave();
+      await sendReply('Ordinary');
+      expect(input().props.value).toBe('');
+      expect(frames('send')).toEqual([]);
+      await save();
+      await tick(150);
+      expect(frames('send').map(frame => frame.message)).toEqual(['Ordinary']);
+    });
+
+    test('a reply under way waits for the new session list and then leaves once with its link', async () => {
+      await mountOffered();
+      await openReply();
+      await dropUnderway('Under way');
+      const list = await reconnect();
+      expect(frames('send')).toEqual([]);
+      await list(true);
+      expect(frames('send')).toEqual([linked('Under way')]);
+      nothingToTheLead();
+    });
+
+    test('a reply under way fails here when the new session list has no offer, and never leaves by itself', async () => {
+      await mountOffered();
+      await openReply();
+      await dropUnderway('Under way');
+      await (await reconnect())(false);
+      expect(frames('send')).toEqual([]);
+      expect(ownRow()).toEqual([expect.objectContaining({text:'Under way', status:'failed'})]);
+      expect(screen.getAllByText('Under way')).toHaveLength(1);
+      await (await reconnect())(true);
+      expect(frames('send')).toEqual([]);
+      nothingToTheLead();
+      fireEvent.press(screen.getByLabelText('Retry sending'));
+      await tick(300);
+      expect(frames('send')).toEqual([linked('Under way')]);
+      nothingToTheLead();
+    });
+
+    test('an ordinary message with the same words leaves beside a reply that still waits', async () => {
+      await mountOffered();
+      const working = (seq: number, value: boolean) => act(async () => socket.message({type:'chat.event', event:{stream_id:ASSISTANT_STREAM_ID,
+        provider:'composite', timestamp:entry(seq, '').happened_at, daemon_seq:seq, kind:'WORKING', text:'', raw:{working:value}}}));
+      await working(14, true);
+      await tick(150);
+      await openReply();
+      await dropUnderway('OK');
+      const list = await reconnect();
+      // Only an idle chat sends without naming its row.
+      await working(15, false);
+      await tick(150);
+      expect(stream.getPentacleStreamState().workingByStream?.[ASSISTANT_STREAM_ID]?.phase).toBe('idle');
+      expect(replyLabel()).toBeNull();
+      expect(ownRow()).toEqual([expect.objectContaining({text:'OK', status:'queued', reply_to_message_id:line})]);
+      await tick(700);
+      await sendReply('OK');
+      expect(ownRow()).toHaveLength(2);
+      await tick(300);
+      expect(frames('send').map(frame => [frame.message, frame.reply_to_message_id ?? null])).toEqual([['OK', null]]);
+      expect(ownRow().find(row => row.reply_to_message_id)).toMatchObject({status:'queued', reply_to_message_id:line});
+      await list(true);
+      await tick(300);
+      expect(frames('send').map(frame => [frame.message, frame.reply_to_message_id ?? null]).sort()).toEqual([['OK', null], ['OK', line]]);
+      expect(new Set(frames('send').map(frame => frame.msg_id)).size).toBe(2);
+      nothingToTheLead();
+    });
+
+    test('a reply with the same words never takes the row of a waiting ordinary message', async () => {
+      await mountOffered();
+      await dropUnderway('OK');
+      const [ordinary] = ownRow();
+      expect(ordinary).toMatchObject({text:'OK', status:'queued'});
+      await act(async () => { void stream.sendPentacleMessage({streamId:ASSISTANT_STREAM_ID, text:'OK', replyToMessageId:line}).catch(() => undefined); });
+      expect(ownRow()).toHaveLength(2);
+      expect(ownRow().find(row => row.optimistic_id === ordinary.optimistic_id)).not.toHaveProperty('reply_to_message_id');
+    });
+
+    test('an ordinary message in the same order still leaves without the offer', async () => {
+      await mountOffered();
+      await dropUnderway('Ordinary');
+      await (await reconnect())(false);
+      expect(frames('send').map(frame => [frame.message, frame.reply_to_message_id])).toEqual([['Ordinary', undefined]]);
+    });
+
+    test('text from elsewhere closes an empty label and never touches the words of an open one', async () => {
+      const { releaseDraft } = require('../src/services/composerDrafts');
+      await mountOffered();
+      await openReply();
+      fireEvent.changeText(input(), 'Unfinished');
+      let free: boolean | undefined;
+      act(() => { free = releaseDraft(ASSISTANT_STREAM_ID); });
+      expect(free).toBe(false);
+      expect(input().props.value).toBe('Unfinished');
+      expect(replyLabel()).toBeTruthy();
+      expect(screen.getByText('Finish or cancel the thread reply first.')).toBeTruthy();
+      fireEvent.changeText(input(), '');
+      act(() => { free = releaseDraft(ASSISTANT_STREAM_ID); });
+      expect(free).toBe(true);
+      expect(replyLabel()).toBeNull();
+      act(() => { free = releaseDraft(ASSISTANT_STREAM_ID); });
+      expect(free).toBe(true);
+    });
+
+    describe('recordings', () => {
+      const cancelLabel = () => screen.queryByLabelText('Cancel thread reply');
+      const landHere = (frame: Record<string, unknown>) => act(async () => {
+        socket.message({type:'send.result', request_id:frame.request_id, delivery:'landed', to_stream_id:ASSISTANT_STREAM_ID});
+      });
+      async function record(reply = true) {
+        mockRealVoice = true;
+        await mountOffered();
+        if (reply) await openReply();
+        await startRecording();
+      }
+
+      test('one message with the link in this chat and nothing to the lead', async () => {
+        await record();
+        expect(replyLabel()).toBeTruthy();
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(replyLabel()).toBeNull());
+        await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+        expect(frames('send')[0]).not.toHaveProperty('reply_to_question_id');
+        expect(frames('upload_blob_init')[0].voice_operation).not.toHaveProperty('reply_to_message_id');
+        expect(ownRow()).toEqual([expect.objectContaining({text:'Voice note', reply_to_message_id:line})]);
+        nothingToTheLead();
+        await landHere(frames('send')[0]);
+        await waitFor(() => expect(voiceServices().voiceDelivery.snapshot().takes).toEqual([]));
+        expect(checkLine()).toBeNull();
+      });
+
+      test('an ordinary recording has no link', async () => {
+        await record(false);
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(frames('send')).toHaveLength(1));
+        expect(frames('send')[0]).toMatchObject({stream_id:ASSISTANT_STREAM_ID, message:'Voice note'});
+        expect(frames('send')[0]).not.toHaveProperty('reply_to_message_id');
+      });
+
+      test('a discarded recording keeps the label and sends nothing', async () => {
+        await record();
+        // The Discard button is in the voice bar, which this screen does not mount.
+        const { discardVoiceTake, voiceRecorder } = voiceServices();
+        await act(async () => { await discardVoiceTake(voiceRecorder.snapshot().recordingId); });
+        await waitFor(() => expect(voiceServices().voiceRecorder.isActive()).toBe(false));
+        await tick(150);
+        expect(replyLabel()).toBeTruthy();
+        expect(frames('send')).toEqual([]);
+        nothingToTheLead();
+      });
+
+      test('Cancel during the recording makes it an ordinary message', async () => {
+        await record();
+        fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+        expect(voiceServices().voiceRecorder.isActive()).toBe(true);
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(frames('send')).toHaveLength(1));
+        expect(frames('send')[0]).toMatchObject({stream_id:ASSISTANT_STREAM_ID, message:'Voice note'});
+        expect(frames('send')[0]).not.toHaveProperty('reply_to_message_id');
+        nothingToTheLead();
+      });
+
+      test('Reply on another line during the recording gives it that line and closes that label', async () => {
+        mockRealVoice = true;
+        const {request, answer, accept} = await mountOffered();
+        const later = (seq: number) => ({daemon_seq:seq, timestamp:entry(seq, '').happened_at});
+        await accept([request, answer, {...request, ...later(12), message_id:'prompt-12', text:'And on a tablet?'},
+          {...answer, ...later(13), message_id:'publication:13', reply_to_message_id:'prompt-12', text:'There too.', raw:{...answer.raw,
+            thread_origin:{...answer.raw.thread_origin, parent:{...answer.raw.thread_origin.parent, daemon_seq:12, message_id:'prompt-12', preview:'And on a tablet?'}}}}]);
+        await screen.findByText('There too.');
+        // The nearest row around these words, not a place in the list.
+        const replyTo = (words: string) => {
+          const button = 'thread-reply-' + thread_id;
+          let row: ReturnType<typeof screen.getByText> | null = screen.getByText(words);
+          while (row && !within(row).queryAllByTestId(button).length) row = row.parent;
+          fireEvent.press(within(row!).getByTestId(button));
+        };
+        replyTo('It fits on a phone.');
+        await waitFor(() => expect(replyLabel()).toBeTruthy());
+        await startRecording();
+        replyTo('There too.');
+        await tick(150);
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(frames('send')).toHaveLength(1));
+        expect(frames('send')[0]).toMatchObject({message:'Voice note', reply_to_message_id:'publication:13'});
+        expect(replyLabel()).toBeNull();
+        nothingToTheLead();
+      });
+
+      test('Reply during a recording without a label gives it the line', async () => {
+        await record(false);
+        await openReply();
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+        expect(replyLabel()).toBeNull();
+      });
+
+      test.each([
+        ['Cancel', true, line, false], ['Reply', false, undefined, true], ['Cancel and Reply on the same line', true, line, true],
+      ] as const)('%s while the recording is being saved is for the next message', async (step, labelled, sentLine, open) => {
+        await record(labelled);
+        const {voiceTakeStore} = require('../src/services/voiceTakeStore');
+        const adopt = voiceTakeStore.adoptFinalized.bind(voiceTakeStore);
+        let save!: () => void;
+        const saving = new Promise<void>(resolve => { save = resolve; });
+        const slow = jest.spyOn(voiceTakeStore, 'adoptFinalized').mockImplementation(async (...args: unknown[]) => { await saving; return adopt(...args); });
+        try {
+          fireEvent.press(screen.getByLabelText('Stop and send'));
+          await waitFor(() => expect(slow).toHaveBeenCalled());
+          if (labelled) fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+          if (step !== 'Cancel') await openReply();
+        } finally {
+          await act(async () => save());
+          slow.mockRestore();
+        }
+        await waitFor(() => expect(frames('send')).toHaveLength(1));
+        expect(frames('send')[0].reply_to_message_id).toBe(sentLine);
+        await tick(150);
+        expect(!!replyLabel()).toBe(open);
+        nothingToTheLead();
+      });
+
+      test.each(['goes through', 'is discarded', 'loses its chat'])('the tap on Send is forgotten when the recording %s', async end => {
+        await record();
+        const {voiceRecorder, discardVoiceTake} = voiceServices();
+        const {voiceTakeStore} = require('../src/services/voiceTakeStore');
+        const id = voiceRecorder.snapshot().recordingId;
+        // The label of a tap is a number under the recording's id.
+        const taps = new Set<Map<unknown, unknown>>(), set = Map.prototype.set;
+        Map.prototype.set = function (this: Map<unknown, unknown>, key, value) {
+          if (key === id && typeof value === 'number') taps.add(this);
+          return set.call(this, key, value);
+        };
+        const kept = () => [...taps].some(map => map.has(id));
+        const save = end === 'goes through' ? undefined
+          : jest.spyOn(voiceTakeStore, 'adoptFinalized').mockRejectedValue(new Error('Storage full'));
+        try {
+          fireEvent.press(screen.getByLabelText('Stop and send'));
+          expect(kept()).toBe(true);
+          if (save) {
+            await waitFor(() => expect(save).toHaveBeenCalled());
+            await tick(150);
+            expect(kept()).toBe(true);
+          }
+        } finally { Map.prototype.set = set; save?.mockRestore(); }
+        if (end === 'goes through') await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+        else if (end === 'is discarded') await act(async () => { await discardVoiceTake(id); });
+        else screen.unmount();
+        await tick(150);
+        expect(taps.size).toBe(1);
+        expect(kept()).toBe(false);
+      });
+
+      test.each([true, false])('Send before the new session list waits for it, offer there: %s', async offered => {
+        await record();
+        const list = await reconnect();
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await tick(300);
+        expect(frames('upload_blob_init')).toEqual([]);
+        expect(frames('send')).toEqual([]);
+        await list(offered);
+        await tick(5000);
+        if (offered) {
+          await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+          await waitFor(() => expect(replyLabel()).toBeNull());
+        } else {
+          await screen.findByTestId('voice-send-retry');
+          expect(screen.getByTestId('voice-send-discard')).toBeTruthy();
+          expect(frames('upload_blob_init')).toEqual([]);
+          expect(frames('send')).toEqual([]);
+        }
+        nothingToTheLead();
+      });
+
+      const sendFromElsewhere = () => act(async () => {
+        const { sendVoiceTake, voiceRecorder } = voiceServices();
+        await sendVoiceTake(voiceRecorder.snapshot().recordingId);
+      });
+
+      test.each([false, true])('leaving the chat is not Cancel, and the line stays (opened again: %s)', async again => {
+        await record();
+        screen.unmount();
+        if (again) {
+          await mountOffered();
+          expect(replyLabel()).toBeNull();
+        }
+        expect(voiceServices().voiceRecorder.isActive()).toBe(true);
+        await sendFromElsewhere();
+        await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+        nothingToTheLead();
+      });
+
+      test('Reply during a recording and then leaving the chat keeps that line', async () => {
+        await record(false);
+        await openReply();
+        await tick(150);
+        screen.unmount();
+        await sendFromElsewhere();
+        await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+      });
+
+      test('a label that closed with its own message gives nothing to a later recording', async () => {
+        mockRealVoice = true;
+        await mountOffered();
+        await openReply();
+        await sendReply('Typed reply');
+        expect(replyLabel()).toBeNull();
+        await landHere(frames('send')[0]);
+        await tick(600);
+        await startRecording();
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(frames('send')).toHaveLength(2));
+        expect(frames('send')[0]).toMatchObject({message:'Typed reply', reply_to_message_id:line});
+        expect(frames('send')[1]).toMatchObject({message:'Voice note'});
+        expect(frames('send')[1]).not.toHaveProperty('reply_to_message_id');
+      });
+
+      test('text from elsewhere never closes the label of a running recording', async () => {
+        const { releaseDraft } = require('../src/services/composerDrafts');
+        await record();
+        let free: boolean | undefined;
+        act(() => { free = releaseDraft(ASSISTANT_STREAM_ID); });
+        expect(free).toBe(false);
+        expect(replyLabel()).toBeTruthy();
+      });
+
+      test('the end of the offer keeps the recording here, and the locked label closes when Retry gets it through', async () => {
+        await record();
+        await offer(false);
+        expect(replyLabel()).toBeNull();
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await screen.findByTestId('voice-send-retry');
+        expect(screen.getByTestId('voice-send-discard')).toBeTruthy();
+        expect(frames('upload_blob_init')).toEqual([]);
+        fireEvent.press(screen.getByTestId('voice-send-retry'));
+        await tick(300);
+        expect(frames('upload_blob_init')).toEqual([]);
+        expect(frames('send')).toEqual([]);
+        expect(cancelLabel()).toBeTruthy();
+        await offer(true);
+        await tick(300);
+        // Nothing leaves by itself.
+        expect(frames('upload_blob_init')).toEqual([]);
+        fireEvent.press(await screen.findByTestId('voice-send-retry'));
+        await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+        expect(cancelLabel()).toBeTruthy();
+        await landHere(frames('send')[0]);
+        await waitFor(() => expect(cancelLabel()).toBeNull());
+        nothingToTheLead();
+      });
+
+      test.each([true, false])('a recording under way waits for the new session list, offer there: %s', async offered => {
+        holdVoiceUpload = true;
+        await record();
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(frames('upload_blob_init')).toHaveLength(1));
+        holdVoiceUpload = false;
+        const list = await reconnect();
+        expect(frames('upload_blob_init')).toEqual([]);
+        await list(offered);
+        await tick(5000);
+        if (offered) await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+        else {
+          await screen.findByTestId('voice-send-retry');
+          expect(frames('upload_blob_init')).toEqual([]);
+          expect(frames('send')).toEqual([]);
+        }
+        nothingToTheLead();
+      });
+    });
   });
 
   test.each(['saved','registered'] as const)('Assistant locks a changed %s binding until reselected and preserves the original draft', async mode => {

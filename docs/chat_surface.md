@@ -152,6 +152,30 @@ delivery in the thread." follows the sent reply itself: it shows while the
 reply failed or stayed unclear and goes away when Retry or a late receipt
 brings it through, or with the next reply or send.
 
+While the assistant session has `home_direct_reply_v1`, Reply only adds the
+label: the assistant's own composer keeps its words and sends an ordinary
+assistant message with `reply_to_message_id`, never together with
+`reply_to_question_id`. The way is chosen at the tap on Reply and stays with
+the message through Retry, reconnect and restart. Such a reply leaves only
+when the session list of the current connection still has the capability.
+Send without a connection queues nothing. The label and its words stay until the
+outbox has saved the message. If that fails, no row is left and nothing leaves.
+A reply under way waits for the new
+list and becomes a failed row with its words when the capability is gone. It
+never goes to the lead's chat instead. Another account or a change of the
+capability locks an open label; a new lead does not.
+
+A recording takes the line whose label is open at the tap on Send. Cancel takes
+the line away, and Reply on another line replaces it. Leaving the chat or a
+restart decides nothing, so the saved line stays. After that tap nothing changes
+it, also not while the audio is still being saved. The
+link is in the saved recording, in `send_mandate.reply_to_message_id` when the
+daemon sends the transcript, and in the ordinary send otherwise.
+`voice_operation` stays unchanged. The capability is checked before the upload, before the transcript
+leaves and on every Retry. Without it the recording stays a failed row with
+Retry and Discard. The label it locked closes once Retry brings the recording
+through.
+
 Registered chat checks the original thread, stream and session generation
 again before dispatch, including retry and reconnect. When that check fails,
 keep the original draft or pending send for recovery. Never route it to a
@@ -192,7 +216,8 @@ document. The extension decides, never the reported type or the bytes: `.pdf`,
 `.zip`, `.3mf`, `.stl`, `.step`, `.stp`, `.scad`, `.txt`, `.csv` and `.md`.
 Every other non-image file then gets "This file type cannot be attached." A
 thread chat refuses a document with "Only images can be attached in a thread.",
-and without the ability a document gets wave 1's "Only images can be attached."
+so does a reply under a label in the assistant chat, at Send also for a document
+staged before Reply (Cancel lets it go out as an ordinary message), and without the ability a document gets wave 1's "Only images can be attached."
 An empty file gets "Empty files cannot be attached." The ability is forgotten on
 disconnect and a daemon restart; the daemon checks again whatever the phone
 believes. A document is copied at its original bytes into the app cache

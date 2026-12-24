@@ -22,6 +22,7 @@ import {
   voiceScopeHash,
   type VoiceTakeManifest,
   type VoiceDeliveryPhase,
+  type ReplyAtTap,
 } from './voiceTakeStore';
 import {
   installVoiceAnswersCarrier,
@@ -130,6 +131,7 @@ const DELIVERY_ERROR_CODES = new Set([
   'no_speech',
   'image_upload_unavailable',
   'thread_destination_unavailable',
+  'assistant_explicit_reply_unresolved',
   'voice_failed', 'transcribe_unavailable', 'credential_revoked', 'send_unconfirmed', 'not_landed',
 ]);
 const errorCode = (error: unknown): string =>
@@ -148,6 +150,7 @@ function errorMessage(error: unknown): string {
   const code = errorCode(error);
   if (code.startsWith('chat_agent_')) return stream.chatRegistrationError(code) ?? 'Original thread unavailable';
   if (code === 'thread_destination_unavailable') return 'Original thread unavailable';
+  if (code === 'assistant_explicit_reply_unresolved') return stream.homeReplyRefusal().message;
   if (code.startsWith('thread_') || code === 'local_destination_changed') return 'Thread declined the message. Retry when ready.';
   if (code === 'server_update_required') return 'Server update required';
   if (
@@ -429,7 +432,7 @@ export class VoiceDelivery {
   };
   enqueue = async (
     id: string,
-    options: { frozenAnswers?: VoiceAnswersItem[] } = {},
+    options: { frozenAnswers?: VoiceAnswersItem[]; reply?: ReplyAtTap } = {},
   ): Promise<void> => {
     await this.store.requestSend(id, options);
     this.clearStorageFailure();
@@ -605,6 +608,13 @@ export class VoiceDelivery {
     if (status === 'unavailable') throw new VoiceStorageError('origin_unavailable');
     if (status !== 'available') throw new VoiceStorageError('origin_unverifiable');
     if (!this.io.transport().inventoryFresh) throw new VoiceStorageError('voice_suspended');
+    this.requireReply(t);
+  }
+  /** Only this connection's session list can let a reply to an assistant line leave. */
+  private requireReply(t: VoiceTakeManifest) {
+    const gate = t.replyToMessageId ? stream.homeReplyGate() : 'open';
+    if (gate === 'wait') throw new VoiceStorageError('voice_suspended');
+    if (gate === 'gone') throw stream.homeReplyRefusal();
   }
   private reconcileKey(t: VoiceTakeManifest): string {
     const s = this.io.transport();
@@ -748,8 +758,8 @@ export class VoiceDelivery {
       }
       if (!take.threadDestination && !take.origin.opening && !take.origin.registration && this.io.serverOwned?.() && !take.serverMandate && !take.serverMandateFailed) {
         const meta = this.voiceMeta(take);
-        const intent = this.io.prepare({ recordingId:id,sequence:take.sequence,streamId:take.origin.streamId,originGeneration:take.origin.generation,operationId:id,text:'',meta,attachments:take.attachments });
-        const mandate = { version:1,request_id:intent.requestId,optimistic_id:intent.optimisticId,...(intent.msgId ? {msg_id:intent.msgId}:{}),sequence:take.sequence,original_request:intent.originalRequest,text_prefix:take.draft.textPrefix,attachments:take.attachments ?? [],meta,client_build:take.operation.client_build };
+        const intent = this.io.prepare({ recordingId:id,sequence:take.sequence,streamId:take.origin.streamId,originGeneration:take.origin.generation,operationId:id,text:'',meta,attachments:take.attachments,replyToMessageId:take.replyToMessageId });
+        const mandate = { version:1,request_id:intent.requestId,optimistic_id:intent.optimisticId,...(intent.msgId ? {msg_id:intent.msgId}:{}),sequence:take.sequence,original_request:intent.originalRequest,text_prefix:take.draft.textPrefix,attachments:take.attachments ?? [],meta,...(take.replyToMessageId ? {reply_to_message_id:take.replyToMessageId}:{}),client_build:take.operation.client_build };
         await this.store.saveServerMandate(id,{intent,mandate}); guard(); take = this.store.get(id)!;
       }
       if (!take.transcription) {
@@ -759,6 +769,7 @@ export class VoiceDelivery {
           retryAt: null,
         });
         guard();
+        this.requireReply(take);
         const result = await this.io.transcribe({
           recording: {
             uri: this.store.audioUri(take),
@@ -833,6 +844,7 @@ export class VoiceDelivery {
         operationId: id,
         meta,
         ...(take.attachments?.length ? { attachments: take.attachments } : {}),
+        ...(take.replyToMessageId ? { replyToMessageId: take.replyToMessageId } : {}),
       });
       const skeleton = take.serverMandate?.intent;
       const intent = skeleton && take.sequence === skeleton.sequence
@@ -870,6 +882,11 @@ export class VoiceDelivery {
       }
       if (t.origin.registration && stream.chatRegistrationError(errorCode(error))) {
         await this.store.setDelivery(id, { phase: 'failed', retryAt: null, error: errorCode(error) });
+        return;
+      }
+      if (hasIntent && t.replyToMessageId && errorCode(error) === 'assistant_explicit_reply_unresolved') {
+        // Refused before it left. The take keeps its state, so Retry works again with the offer.
+        await this.store.setDelivery(id, { error: errorCode(error) });
         return;
       }
       if (hasIntent) {
