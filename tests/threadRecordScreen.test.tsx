@@ -3821,7 +3821,9 @@ describe('ordinary desk thread reading and sending', () => {
     test('a registered reply without an answer shows the check line until its receipt comes', async () => {
       await mountReply('registered');
       await sendReply('No answer');
-      await tick(31_000);
+      // A live service answers pings: with the labels on their 120 second list clock no other frame comes in.
+      const heartbeat = setInterval(() => socket.message({type:'pong'}), 1000);
+      try { await tick(31_000); } finally { clearInterval(heartbeat); }
       expect(checkLine()).toBeTruthy();
       await land(frames('send')[0]);
       expect(checkLine()).toBeNull();
