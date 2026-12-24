@@ -7,7 +7,7 @@ import { ThreadMark } from '../threads/ThreadMark';
 import * as stream from '../../services/pentacleStream';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import { supportsThreadMedia, threadPhotoInput, type RecordSend } from '../../services/threadSendProtocol';
-import { destinationKey, noteThreadRecord, readDestination, writable, type Destination } from './useThreadLabels';
+import { destinationKey, noteThreadRecord, readDestination, tapScope, writable, type Destination } from './useThreadLabels';
 
 type Binding = Awaited<ReturnType<typeof stream.createThreadSendBinding>>;
 type Address = {
@@ -39,12 +39,13 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
     const attempt = ++generation.current;
     const access = stream.threadAccess(id);
     const scope = stream.voiceTransportSnapshot();
+    const from = tapScope();
     try {
       // The record this tap reads replaces the held label, so a refusal leaves the arrow right for the next tap.
-      if (target.registration) await stream.verifyChatRegistration(target.registration, access, show => noteThreadRecord(id, show));
+      if (target.registration) await stream.verifyChatRegistration(target.registration, access, show => noteThreadRecord(id, show, from));
       else {
         const fresh = await readDestination(id);
-        if (fresh && access.current()) noteThreadRecord(id, fresh);
+        if (fresh && access.current()) noteThreadRecord(id, fresh, from);
         if (!fresh || !writable(fresh, ASSISTANT_STREAM_ID) || destinationKey(fresh) !== target.key) throw new Error(stale);
       }
       const draftKey = JSON.stringify(['thread-reply',target.key]);
@@ -59,7 +60,9 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
       if (revision && snapshot?.threadIntents.some(({intent}) => intent.threadId === id && intent.draftRevision === revision))
         await binding?.clearDraftIfRevision(revision);
       if (attempt !== generation.current) return;
-      if (!access.current() || live.current.get(id)?.key !== target.key || (binding && !binding.isCurrent())) throw new Error(stale);
+      // A tap begun for another front desk identity selects nothing.
+      if (!access.current() || stream.assistantHomeIdentity() !== from.home || live.current.get(id)?.key !== target.key ||
+          (binding && !binding.isCurrent())) throw new Error(stale);
       const saved = binding?.snapshot();
       const next = {target, binding, access, account:scope.scopeGeneration, draftKey,
         revision:saved?.threadDraftRevisions[draftKey] ?? newId(),

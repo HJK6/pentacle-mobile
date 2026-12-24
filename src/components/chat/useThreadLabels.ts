@@ -45,11 +45,17 @@ const rowSignature = (row: ThreadOverview) => JSON.stringify([row.title, row.sta
 const LIST_INTERVAL_MS = 120_000;
 const proven = (show: ThreadShow, id: string) => show.merged_into === null && show.canonical_thread_id === id &&
   show.state !== 'unregistered';
+// The account, connection and front desk identity a reply tap started on.
+export type TapScope = { scopeGeneration: number; socketGeneration: number; home: number };
+export function tapScope(): TapScope {
+  const {scopeGeneration, socketGeneration} = stream.voiceTransportSnapshot();
+  return {scopeGeneration, socketGeneration, home:stream.assistantHomeIdentity()};
+}
 // A record a reply tap has just read for its own check. It replaces the held one for that thread, so a refused
-// tap corrects the label at once and nothing more is read.
-const freshRecords = new Set<(id: string, show: ThreadShow) => void>();
-export function noteThreadRecord(id: string, show: ThreadShow) {
-  for (const listener of freshRecords) listener(id, show);
+// tap corrects the label at once and nothing more is read; only while the tap's scope is the present one.
+const freshRecords = new Set<(id: string, show: ThreadShow, from: TapScope) => void>();
+export function noteThreadRecord(id: string, show: ThreadShow, from: TapScope) {
+  for (const listener of freshRecords) listener(id, show, from);
 }
 export function useThreadLabels(home: string, active: boolean, rows: readonly {threadOrigin?:ThreadOrigin}[]) {
   const { palette, scheme } = useActiveTheme();
@@ -65,10 +71,11 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
   const inventory = stream.usePentacleStreamSelectorWhen(!!members, s => s.workLanes ?? null);
   const sessions = stream.usePentacleStreamSelectorWhen(!!members, s => s.sessions);
   const ready = transport?.ready;
-  const scope = useMemo(() => ({}), [ready, transport?.scopeGeneration, transport?.socketGeneration]);
+  const identity = stream.usePentacleStreamSelectorWhen(!!members, () => members ? stream.assistantHomeIdentity() : undefined);
+  const scope = useMemo(() => ({}), [ready, transport?.scopeGeneration, transport?.socketGeneration, identity]);
   const [data, setData] = useState<LabelsRead>();
   const account = transport?.scopeGeneration;
-  const last = useRef<{ account?: number; labels: Map<string, Destination> }>(undefined);
+  const last = useRef<{ account?: number; identity?: number; labels: Map<string, Destination> }>(undefined);
   // Records are proof held for one account and front desk identity, as the thread colours are: a plain drop
   // keeps them, and whatever retires the colours (another identity or account, an auth error, a denial, an
   // explicit reconnect) moves that identity and so retires them too.
@@ -143,10 +150,12 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
       if (linked.includes(id)) { live = false; setData(undefined); }
     });
     const offNotice = stream.subscribeAssistantOriginsChanged(() => { void load(true); });
-    // Only a record read for this account and front desk identity, against the list this connection read.
-    const onFresh = (id: string, show: ThreadShow) => {
-      const proof = held.current, list = proof?.list;
-      if (!live || !linked.includes(id) || !proof || !list || proof.key !== keyNow() || proof.scope !== scope) return;
+    // Only a record a tap read on this account, connection and front desk identity, against the list it read.
+    const onFresh = (id: string, show: ThreadShow, from: TapScope) => {
+      const proof = held.current, list = proof?.list, now = tapScope();
+      if (!live || !linked.includes(id) || !proof || !list || proof.key !== keyNow() || proof.scope !== scope ||
+          from.scopeGeneration !== now.scopeGeneration || from.socketGeneration !== now.socketGeneration ||
+          from.home !== now.home || proof.key !== `${from.scopeGeneration}:${from.home}`) return;
       if (proven(show, id)) proof.records.set(id, {show, row:rowOf(list, id)});
       else proof.records.delete(id);
       publish(proof, list);
@@ -170,7 +179,7 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
       // connection's first list answer, the last labels proven for this account
       // stay. A denial or failed read (no data) and another account clear them at once.
       const held = last.current;
-      if (!data || !held || held.account !== account) return labels;
+      if (!data || !held || held.account !== account || held.identity !== identity) return labels;
       for (const [id, label] of held.labels) if (linked.has(id)) labels.set(id, label);
       return labels;
     }
@@ -188,7 +197,7 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
         show, key:destinationKey(show), writable:writable(show, home),
         registration:chat ? {addressed:true, threadId:id, streamId:chat.stream_id, generation:chat.generation} : undefined});
     }
-    last.current = {account, labels};
+    last.current = {account, identity, labels};
     return labels;
-  }, [members, scope, ready, data, account, inventory, current, sessions, home, scheme, palette.muted]);
+  }, [members, scope, ready, data, account, identity, inventory, current, sessions, home, scheme, palette.muted]);
 }

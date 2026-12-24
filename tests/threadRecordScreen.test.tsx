@@ -129,6 +129,9 @@ let inventory: typeof list;
 let timeline: typeof wire.timeline;
 let timelineReply: ((frame: Record<string, any>) => typeof wire.timeline) | undefined;
 let holdBrowse = false;
+// The next record read is left unanswered and kept here, for a test to answer late.
+let holdNextShow = false;
+let heldShowFrame: Record<string, any> | undefined;
 let statusResponse: Record<string, unknown> | undefined;
 let receipt: Record<string, unknown> | undefined;
 let lookup: Record<string, unknown>;
@@ -154,7 +157,9 @@ function respond(frame: Record<string, any>) {
     case 'thread_ledger.thread.list': return holdBrowse ? undefined : !frame.view && inventory ? inventory : list;
     case startStatus: if (missingStart) return {type: startStatus + '.ok', original_request_id: frame.original_request_id, state:'unknown'};
       return { type: startStatus + '.ok', original_request_id: frame.original_request_id, thread_id, state: 'saved', dispatch_id: 'route' };
-    case 'thread_ledger.thread.show': return show;
+    case 'thread_ledger.thread.show':
+      if (holdNextShow) { holdNextShow = false; heldShowFrame = frame; return undefined; }
+      return show;
     case 'thread_ledger.timeline':
       if (frame.include_milestones === true) return { ...wire.timeline, entries: [], next_key: null };
       return timelineReply ? timelineReply(frame) : timeline;
@@ -222,6 +227,8 @@ beforeEach(() => {
   answerAck = true;
   timelineReply = undefined;
   holdBrowse = false;
+  holdNextShow = false;
+  heldShowFrame = undefined;
   statusResponse = undefined;
   missingStart = false;
   show = capable;
@@ -3429,6 +3436,41 @@ describe('ordinary desk thread reading and sending', () => {
       expect(frames(append)).toHaveLength(0);
     }
     expect(frames('thread_ledger.thread.list')).toHaveLength(lists);
+  });
+
+  // Finding 1: a tap's record belongs to the account, connection and front desk identity it started on.
+  test.each(['saved','registered'] as const)('Assistant never lets a %s tap begun for another front desk identity supply the label or the reply', async mode => {
+    const {request, answer, stream_id} = await mountLinkedHome(mode);
+    await screen.findByTestId('thread-reply-' + thread_id);
+    holdNextShow = true;
+    fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
+    await tick(150);
+    expect(heldShowFrame).toBeDefined();
+    // The front desk moves to a successor on the same connection, which proves the thread again.
+    const sessions = stream.getPentacleStreamState().sessions;
+    const socketBefore = socket;
+    await act(async () => socket.message({type:'snapshot', events:[], sessions:sessions.map(s =>
+      s.stream_id === stream_id ? {...s, session_generation:'successor-generation'} : s)}));
+    await act(async () => {
+      const done = stream.requestStreamEvents(stream_id, 100, {purpose:'focused-refetch'});
+      const req = frames('request_stream_events').at(-1)!;
+      expect(req.include_thread_origins).toBe(true);
+      socket.message({type:'request_stream_events.ok', stream_id, session_generation:'successor-generation', request_id:req.request_id,
+        events:[request, answer].map(e => ({...e, session_generation:'successor-generation'}))});
+      await done;
+    });
+    await tick(150);
+    expect(socket).toBe(socketBefore);
+    expect(screen.getByTestId('thread-reply-' + thread_id)).toBeTruthy();
+    expect(screen.getAllByText(planner).length).toBeGreaterThan(0);
+    // The first identity's record answers late, naming another title.
+    await act(async () => socket.message({request_id:heldShowFrame!.request_id, ...show, title:'Made-up earlier desk title'}));
+    await tick(150);
+    expect(screen.queryByText('Made-up earlier desk title')).toBeNull();
+    expect(screen.queryByText('Reply in Made-up earlier desk title')).toBeNull();
+    expect(screen.queryByText('Reply in ' + planner)).toBeNull();
+    expect(frames('send')).toHaveLength(0);
+    expect(frames(append)).toHaveLength(0);
   });
 
   test.each(['saved','registered'] as const)('Assistant locks a changed %s binding until reselected and preserves the original draft', async mode => {
