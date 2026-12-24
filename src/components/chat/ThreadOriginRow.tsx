@@ -12,7 +12,7 @@ type Links = {
   labels: ReadonlyMap<string, ThreadLabel>;
   open: (id: string) => void;
   quote: (source: Quote, id: string) => void;
-  reply: (id: string) => void;
+  reply: (id: string, messageId?: string) => void;
 };
 export const OriginContext = createContext<Links | null>(null);
 
@@ -31,8 +31,8 @@ function Link({ label, open, named, outgoing }: {
   </Pressable>;
 }
 
-export function ThreadOriginRow({ origin, duty, children }: {
-  origin: ThreadOrigin; duty?: PentacleTranscriptItem['duty']; children: React.ReactNode;
+export function ThreadOriginRow({ origin, messageId, duty, children }: {
+  origin: ThreadOrigin; messageId?: string; duty?: PentacleTranscriptItem['duty']; children: React.ReactNode;
 }) {
   const links = useContext(OriginContext);
   const { palette } = useActiveTheme();
@@ -61,7 +61,7 @@ export function ThreadOriginRow({ origin, duty, children }: {
         <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.meta, {color:palette.dim}]}>“{parent.preview}”</Text>
       </Pressable>}
       {label.writable && <Pressable accessibilityRole="button" accessibilityLabel={'Reply in ' + label.title}
-        onPress={() => links.reply(label.id)} testID={'thread-reply-' + label.id} style={styles.target}>
+        onPress={() => links.reply(label.id, messageId)} testID={'thread-reply-' + label.id} style={styles.target}>
         <Svg width={18} height={18} viewBox="0 0 18 18" accessible={false}>
           <Path d="M7 4L3 8L7 12M3 8H10Q15 8 15 14" stroke={palette.dim} strokeWidth={1.8} fill="none" strokeLinecap="round" strokeLinejoin="round" />
         </Svg>

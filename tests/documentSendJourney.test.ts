@@ -4,6 +4,7 @@
 import { createHash } from 'crypto';
 import { authenticate, connect, flush, image, mockDisk, origin, originId, MockWebSocket } from './helpers/outboxTransport';
 import type { ProcessedAsset } from '../src/services/imageCapture';
+import { getAssistantStreamId } from '../src/config/local';
 
 const PDF = Buffer.from('%PDF-1.4\nmade-up plan for the walk\n');
 const KEY = createHash('sha256').update(PDF).digest('hex');
@@ -622,6 +623,88 @@ test('a thread registration never admits or replays a document message', async (
   expect(k.stream.getPentacleStreamState().optimisticSends?.['opt-thread-1']).toMatchObject({ status: 'failed', failure_reason: 'Only images can be attached in a thread.' });
   expect(outbox().snapshot().entries).toEqual([expect.objectContaining({ id: 'photo-thread-1', error: expect.stringMatching(/./) })]);
   k.cleanup();
+});
+
+// A reply to an assistant line belongs to its thread: photos go with it, documents do not.
+const home = getAssistantStreamId();
+const homeSessions = [{ ...origin, stream_id: home, capabilities: { home_direct_reply_v1: true } }];
+const link = { replyToMessageId: 'publication:11' };
+async function connectHome() {
+  const j = await connect(homeSessions);
+  withUploadIds(j.socket);
+  j.socket.message({ type: 'snapshot', sessions: homeSessions, events: [], capabilities: { operator_documents_v1: true } });
+  return j;
+}
+
+test('a document reply to an assistant line is refused before anything is stored and leaves no row', async () => {
+  const j = await connectHome();
+  const optimisticId = j.stream.sendTurn(home, 'Please read', pending, link)!;
+  const saved = jest.fn();
+  j.stream.onReplySaved(optimisticId, saved);
+  const staged = await stageDocument();
+  await expect(j.stream.sendPhotoOutbox(optimisticId, [staged])).rejects.toMatchObject({
+    code: 'documents_in_thread', message: 'Only images can be attached in a thread.' });
+  expect(outbox().snapshot().entries).toEqual([]);
+  expect(j.stream.dropUnsavedReply(optimisticId)).toBe(true);
+  await flush();
+  expect(j.stream.getPentacleStreamState().optimisticSends?.[optimisticId]).toBeUndefined();
+  expect(saved).not.toHaveBeenCalled();
+  // The box still has the file.
+  expect(mockDisk.get(staged.uri)).toEqual(PDF);
+  expect(j.socket.frames('upload_blob_init')).toEqual([]);
+  expect(j.socket.sends()).toEqual([]);
+  j.cleanup();
+});
+
+test('a stored document reply fails after a restart and on Retry, and never goes up', async () => {
+  const j = await connectHome();
+  await outbox().putPhoto({
+    kind: 'photo', id: 'photo-reply-1', createdAt: Date.now(), streamId: home, originGeneration: origin.session_generation,
+    frame: { type: 'send', request_id: 'photo-reply-1', msg_id: 'opt-reply-1', message: 'Please read', stream_id: home, reply_to_message_id: link.replyToMessageId },
+    operationId: 'op-reply-1', committed: false, uploaded: [], attachments: [],
+  }, [asset]);
+  j.cleanup();
+  for (const retry of [false, true]) {
+    const k = await connectHome();
+    const row = () => k.stream.getPentacleStreamState().optimisticSends?.['opt-reply-1'];
+    await settle(() => row()?.status === 'failed');
+    if (retry) await k.stream.retryOptimisticSend('opt-reply-1').catch(() => undefined);
+    for (let i = 0; i < 10; i++) await flush();
+    expect(k.socket.frames('upload_blob_init')).toEqual([]);
+    expect(k.socket.sends()).toEqual([]);
+    expect(row()).toMatchObject({ status: 'failed', failure_reason: 'Only images can be attached in a thread.', reply_to_message_id: link.replyToMessageId });
+    expect(outbox().snapshot().entries).toEqual([expect.objectContaining({ id: 'photo-reply-1', error: 'documents_in_thread' })]);
+    k.cleanup();
+  }
+});
+
+test('beside the offer for replies an ordinary document goes out as before, and a photo reply as a photo', async () => {
+  const j = await connectHome();
+  const documentId = j.stream.sendTurn(home, 'Same words', pending)!;
+  const photoId = j.stream.enqueueTurn(home, 'Same words', [{ key: 'local', mime: 'image/jpeg' }], link)!;
+  const saved = jest.fn();
+  j.stream.onReplySaved(photoId, saved);
+  const documentWork = j.stream.sendPhotoOutbox(documentId, [asset]);
+  await settle(() => j.socket.sends().length === 1);
+  // The saved document says nothing about the reply that waits beside it.
+  expect(saved).not.toHaveBeenCalled();
+  const [send] = j.socket.sends();
+  expect(send).toMatchObject({ stream_id: home, message: 'Same words', msg_id: documentId, attachments: [expect.objectContaining({ key: KEY, filename: 'Fixture plan.pdf' })] });
+  expect(send).not.toHaveProperty('reply_to_message_id');
+  const photoWork = j.stream.sendPhotoOutbox(photoId, [image]);
+  await settle(() => j.socket.sends().length === 2);
+  expect(saved).toHaveBeenCalledTimes(1);
+  const reply = j.socket.sends()[1];
+  expect(reply).toMatchObject({ stream_id: home, message: 'Same words', msg_id: photoId, reply_to_message_id: link.replyToMessageId });
+  expect(reply.attachments).toEqual([expect.objectContaining({ mime: 'image/jpeg' })]);
+  expect(reply.attachments[0]).not.toHaveProperty('filename');
+  const [plan, photo] = j.socket.frames('upload_blob_init');
+  expect(plan).toMatchObject({ purpose: 'chat_attachment', filename: 'Fixture plan.pdf' });
+  expect(photo).not.toHaveProperty('purpose');
+  expect(outbox().snapshot().entries.map((e) => (e as { documents?: true }).documents)).toEqual([true, undefined]);
+  for (const { request_id } of [send, reply]) j.socket.message({ type: 'send.result', request_id, to_stream_id: home, delivery: 'landed' });
+  await Promise.all([documentWork, photoWork]);
+  j.cleanup();
 });
 
 test('the composer\'s document copy stays when the outbox cannot store the message', async () => {

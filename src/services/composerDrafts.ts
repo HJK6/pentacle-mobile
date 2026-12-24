@@ -14,6 +14,14 @@ export function setDraft(streamId: string, value: string | ((text: string) => st
   if (outboxStore.scopeHash()) void outboxStore.setDraft(streamId,text).catch(() => undefined);
   for (const listener of listeners) listener();
 }
+// An open reply label owns the words in its box. Text from elsewhere asks first.
+const holders = new Map<string, () => boolean>();
+export function holdDraft(streamId: string, release: () => boolean) {
+  holders.set(streamId, release);
+  return () => { if (holders.get(streamId) === release) holders.delete(streamId); };
+}
+/** False when the box belongs to an unfinished reply. Nothing may be written into it then. */
+export const releaseDraft = (streamId: string) => holders.get(streamId)?.() ?? true;
 export function restoreDraft(streamId: string, revision: number, text: string) {
   if (draftRevision(streamId) === revision) setDraft(streamId, text);
 }
