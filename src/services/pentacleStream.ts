@@ -3221,7 +3221,7 @@ function forceCloseSocketForLiveness(
     : 'Pentacle stream disconnected';
   holdAssistantOriginsForSocketClose();
   updateState({ connected: false });
-  pendingReconnectSurvivorGeneration = generation;
+  pendingReconnectSurvivorGeneration ??= generation;
   failAmbiguousOptimisticSends(
     generation,
     reason === 'rpc_timeout'
@@ -6043,7 +6043,7 @@ function connect() {
         }
       }
     }
-    pendingReconnectSurvivorGeneration = myGen;
+    pendingReconnectSurvivorGeneration ??= myGen;
     failAmbiguousOptimisticSends(myGen, 'delivery_unconfirmed_after_disconnect');
     flushLiveStreamEventBatch();
     invalidateCurrentSocketGeneration(true);
@@ -9995,7 +9995,7 @@ export function reconnectPentacleStream(
   // state (sessions/events/etc.) before the first paint.
   if (process.env.EXPO_PUBLIC_SCREENSHOT_HARNESS === '1' && harnessOffline) return;
   clearDisconnectBannerTimer();
-  pendingReconnectSurvivorGeneration = currentSocketGeneration;
+  pendingReconnectSurvivorGeneration ??= currentSocketGeneration;
   failAmbiguousOptimisticSends(currentSocketGeneration, 'delivery_unconfirmed_after_disconnect');
   invalidateCurrentSocketGeneration();
   clearTimers();
