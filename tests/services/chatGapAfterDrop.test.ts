@@ -816,3 +816,166 @@ describe('the last subscriber', () => {
     expect(held()).toEqual(numbers(77, 101));
   });
 });
+
+describe('a reader on older rows', () => {
+  const hold = (id = one) => { const release = stream.holdPentacleChatRows(id); releases.push(release); return release; };
+  const shown = (first: number, last: number) => { expect(held()).toEqual(numbers(first, last)); expect(texts()).toEqual(written(first, last)); };
+
+  test.each([['in front', 300], ['not in front', 25]] as const)('a cut due after a drop waits for the reader, chat %s', async (place, limit) => {
+    if (place === 'in front') front();
+    await fill(1, 40);
+    const release = hold();
+    await reconnect();
+    live(row(401));
+    await settle();
+    answer(newest()[0], rows(401 - limit, 400));
+    await settle(30_000);
+    shown(1, 40);
+    expect(newest()).toHaveLength(1);
+    release();
+    await settle(0);
+    expect(newest().map(f => f.limit)).toEqual([limit, limit]);
+    shown(1, 40);
+    answer(newest()[1], rows(402 - limit, 401));
+    await settle(5000);
+    shown(402 - limit, 401);
+    expect([earlier(), position()]).toEqual([true, 402 - limit]);
+    expect(newest()).toHaveLength(2);
+  });
+
+  test('a join is applied at once under a hold', async () => {
+    front();
+    await fill(1, 40);
+    const release = hold();
+    await reconnect();
+    live(row(51));
+    await settle();
+    answer(newest()[0], rows(1, 50));
+    await settle();
+    shown(1, 51);
+    release();
+    await settle(1000);
+    expect(newest()).toHaveLength(1);
+  });
+
+  test('a cut due on a decided chat: an answer that joins only the newer rows still waits, also after a drop', async () => {
+    front();
+    await fill(1, 40);
+    const release = hold();
+    const read = stream.requestStreamEvents(one, 300, {purpose: 'freshness-guard'});
+    live(row(401));
+    await settle();
+    const both = [...numbers(1, 40), 401];
+    expect(held()).toEqual(both);
+    answer(newest().at(-1)!, rows(101, 400));
+    await read;
+    live(row(402));
+    await settle();
+    expect(held()).toEqual(both);
+    answer(newest().at(-1)!, rows(103, 402));
+    await settle();
+    expect(held()).toEqual(both);
+    await reconnect();
+    answer(newest()[0], rows(104, 403));
+    await settle();
+    expect(held()).toEqual(both);
+    release();
+    await settle(0);
+    answer(newest()[1], rows(105, 404));
+    await settle();
+    shown(105, 404);
+  });
+
+  test('an answer that joins below a due cut and ends below the newest row held is asked again', async () => {
+    front();
+    await fill(1, 40);
+    hold();
+    const read = stream.requestStreamEvents(one, 300, {purpose: 'freshness-guard'});
+    live(row(401));
+    await settle();
+    answer(newest().at(-1)!, rows(101, 400));
+    await read;
+    const again = stream.requestStreamEvents(one, 300, {purpose: 'freshness-guard'});
+    const count = newest().length;
+    answer(newest().at(-1)!, rows(31, 330));
+    await again;
+    await settle(0);
+    expect(held()).toEqual([...numbers(1, 40), 401]);
+    expect(newest()).toHaveLength(count + 1);
+    answer(newest().at(-1)!, rows(21, 401));
+    await settle();
+    shown(1, 401);
+  });
+
+  test('the 15 seconds stand still under a hold and start anew when it ends', async () => {
+    await fill(1, 40);
+    await reconnect();
+    live(row(401));
+    await settle(10_000);
+    const release = hold();
+    answer(newest()[0], rows(376, 400));
+    await settle(20_000);
+    shown(1, 40);
+    release();
+    await settle(14_000);
+    shown(1, 40);
+    await settle(1500);
+    shown(401, 401);
+  });
+
+  test('two readers: only the last one to leave ends the hold; leaving twice or a decided chat sends nothing', async () => {
+    front();
+    await fill(1, 40);
+    const [first, second] = [hold(), hold()];
+    await reconnect();
+    answer(newest()[0], rows(101, 400));
+    await settle();
+    first();
+    first();
+    await settle(1000);
+    expect(newest()).toHaveLength(1);
+    shown(1, 40);
+    second();
+    await settle(0);
+    expect(newest()).toHaveLength(2);
+    answer(newest()[1], rows(101, 400));
+    await settle();
+    shown(101, 400);
+    hold()();
+    await settle(1000);
+    expect(newest()).toHaveLength(2);
+  });
+
+  test.each(['in front', 'not in front'])('a reader who comes and goes has one newest read out at a time, chat %s', async place => {
+    if (place === 'in front') front();
+    await fill(1, 40);
+    const release = hold();
+    await reconnect();
+    live(row(401));
+    await settle();
+    answer(newest()[0], rows(101, 400));
+    await settle();
+    release();
+    for (let n = 0; n < 10; n++) {
+      hold()();
+      await settle(200);
+      expect(newest()).toHaveLength(2);
+    }
+  });
+
+  test('a reader who leaves while the connection is down or a read is on its way sends no read', async () => {
+    front();
+    await fill(1, 40);
+    const [first, second] = [hold(), hold()];
+    await drop();
+    first();
+    await accept();
+    expect(newest()).toHaveLength(1);
+    second();
+    await settle(1000);
+    expect(newest()).toHaveLength(1);
+    answer(newest()[0], rows(101, 400));
+    await settle();
+    shown(101, 400);
+  });
+});

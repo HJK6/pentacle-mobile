@@ -42,7 +42,7 @@ import * as harnessRuntime from '../utils/harnessRuntime';
 import { MOBILE_TELEMETRY_EVENTS } from './mobileTelemetryEvents';
 import { INITIAL_CHAT_FETCH_LIMIT } from './chatLoadTuning';
 import {
-  chatRunFrom, confirmedSeq, isNumberedRow, judgeNewestAnswer, newestReadPause, noteInRun, WAITING_ROWS_MAX,
+  chatRunFrom, confirmedSeq, holdCut, isNumberedRow, judgeNewestAnswer, newestReadPause, noteInRun, WAITING_ROWS_MAX,
   WAITING_ROWS_SHOWN_AFTER_MS, type ChatRun,
 } from './chatRuns';
 import {
@@ -1079,6 +1079,8 @@ const streamEventsInFlight = new Map<string, StreamEventsInFlight>();
 const streamEventsResumeBeforeByStream = new Map<string, number>();
 const streamEventsOlderExhaustedByStream = new Set<string>();
 const chatRuns = new Map<string, ChatRun>();
+// Readers on the older rows of a chat. While there is one, no cut takes rows out.
+const chatReaders = new Map<string, number>();
 // The chat whose rows a cut is taking out: that alone does not end its run.
 let cutChat: string | undefined;
 // Chats whose waiting rows need a read, and those reads on their way. Nothing pushes one out.
@@ -3002,13 +3004,47 @@ function waitForNewestAnswer(event: PentacleEvent) {
   settleWaitingEcho(event);
   handOverSummary(event);
   if (run.overdue) showWaitingRows(streamId);
-  else run.showTimer ??= setTimeout(() => {
+  else armWaitingRows(streamId);
+  if (run.waiting.length === 1) askDecidingRead(streamId);
+  return true;
+}
+
+function armWaitingRows(streamId: string) {
+  const run = chatRun(streamId);
+  if (chatReaders.has(streamId) || !run.waiting.length) return;
+  run.showTimer ??= setTimeout(() => {
     run.showTimer = undefined;
     run.overdue = true;
     showWaitingRows(streamId);
   }, WAITING_ROWS_SHOWN_AFTER_MS);
-  if (run.waiting.length === 1) askDecidingRead(streamId);
-  return true;
+}
+
+/** A reader is on older rows of a chat: until every one has left, no confirmed row leaves by a cut. Returns the leaving. */
+export function holdPentacleChatRows(streamId: string) {
+  chatReaders.set(streamId, (chatReaders.get(streamId) ?? 0) + 1);
+  const run = chatRuns.get(streamId);
+  if (run?.showTimer) clearTimeout(run.showTimer);
+  if (run) Object.assign(run, { showTimer: undefined, overdue: false });
+  let left = false;
+  return () => {
+    if (left) return;
+    left = true;
+    const readers = chatReaders.get(streamId)! - 1;
+    if (readers) chatReaders.set(streamId, readers);
+    else {
+      chatReaders.delete(streamId);
+      decideAfterReaders(streamId);
+    }
+  };
+}
+
+function decideAfterReaders(streamId: string) {
+  const run = chatRuns.get(streamId);
+  if (!run?.undecided || !state.connected) return;
+  armWaitingRows(streamId);
+  if (run.retryTimer) clearTimeout(run.retryTimer);
+  run.retryTimer = undefined;
+  askDecidingRead(streamId);
 }
 
 function settleWaitingEcho(event: PentacleEvent) {
@@ -3052,7 +3088,7 @@ function decideChat(streamId: string) {
   const run = chatRun(streamId);
   const waiting = run.waiting;
   stopChatRunTimers(run);
-  Object.assign(run, { undecided: false, waiting: [], thrownOut: undefined, overdue: false, failures: 0 });
+  Object.assign(run, { undecided: false, cutAbove: undefined, waiting: [], thrownOut: undefined, overdue: false, failures: 0 });
   decidingReads.delete(streamId);
   if (waiting.length) {
     const rows = storableLiveRows(onceEach(waiting));
@@ -5939,6 +5975,7 @@ function handleMessageInner(raw: string) {
         oldest: numbers.length ? Math.min(...numbers) : undefined, newest: numbers.length ? Math.max(...numbers) : undefined,
         count: new Set(numbers).size, limit: pending.streamEventsLimit,
       }, pending.streamEventsNumber);
+    const cutWaits = verdict === 'cut' && chatReaders.has(token!.streamId);
     const result = finalizeStreamEventsResponse({
       kind: 'terminal',
       pending: token,
@@ -5973,7 +6010,7 @@ function handleMessageInner(raw: string) {
     const filling = newestRead && chatRun(token.streamId).filledBy === message.request_id;
     const first = newestRead && fillsChat(message.request_id, pending, token.streamId);
     const undecided = newestRead && chatRun(token.streamId).undecided;
-    const stores = result.authoritativeAccepted && !detachedOlderPage && verdict !== 'below';
+    const stores = result.authoritativeAccepted && !detachedOlderPage && verdict !== 'below' && !cutWaits;
     let cursorChanged = false;
     // A detached page moves no cursor and no start mark, limited or not; a limited answer stays a pause.
     if (stores) {
@@ -6018,6 +6055,7 @@ function handleMessageInner(raw: string) {
         ? accumulated.filter(e => e.stream_id === assistantInventory?.stream_id).map(e => e.daemon_seq) : [];
       if (overtaken.length) refreshAssistantOrigins({ first:Math.min(...overtaken), before:Math.max(...overtaken) + 1 });
     } else {
+      if (cutWaits) holdCut(chatRun(token.streamId), Math.min(...numbers), pending.streamEventsNumber);
       stateChanged = setState(applyStreamEventsFinalState(state, token, result), false);
     }
     if (cursorChanged || stateChanged) emit();
@@ -6038,7 +6076,7 @@ function handleMessageInner(raw: string) {
     pending.resolve(detachedOlderPage ? [] : accumulated.map(withoutThreadOrigin));
     if (newestRead && !result.authoritativeAccepted) noteNewestReadFailed(token.streamId);
     // The cut left nothing to show: the page below is asked at once, one time.
-    if (verdict === 'cut' && !holdsConfirmedRow(peekEventsForStream(state, token.streamId)))
+    if (stores && verdict === 'cut' && !holdsConfirmedRow(peekEventsForStream(state, token.streamId)))
       void requestStreamEvents(token.streamId, INITIAL_CHAT_FETCH_LIMIT, { purpose: 'older-page' }).catch(() => undefined);
     if (result.authoritativeAccepted && pending.awaitingAssistantInventory &&
         token.streamId === assistantInventory?.stream_id && accumulated.length) {
@@ -10623,6 +10661,7 @@ export function __resetPentacleStreamForTests() {
   pendingCloseHydrationPromise = null;
   pendingClosePersistence = Promise.resolve();
   forgetChatRuns();
+  chatReaders.clear();
   dropHeldFocusedTail();
   focusedTailReadyGeneration = null;
   streamEventsInFlight.clear();

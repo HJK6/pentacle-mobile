@@ -1,0 +1,81 @@
+/**
+ * Why the view of a chat does not rest at its newest message. While one of these is true a cut must wait
+ * (docs/chat_surface.md, "After a dropped connection").
+ */
+export type ReadingReason = 'above' | 'touch' | 'drag' | 'runOut' | 'jump' | 'walk';
+
+export const DRAG_RUN_OUT_WAIT_MS = 150;
+export const JUMP_HOLD_MS = 2000;
+export const AT_NEWEST_OFFSET = 2;
+
+/** One reader's hold: it lasts from the first reason to the last, and closing ends it whatever is pending. */
+export function createChatReaderHold() {
+  let hold: (() => (() => void) | undefined) | undefined;
+  let release: (() => void) | undefined;
+  let offset = 0;
+  const reasons = new Map<ReadingReason, ReturnType<typeof setTimeout> | undefined>();
+
+  const endHold = () => {
+    const ended = release;
+    release = undefined;
+    ended?.();
+  };
+  const set = (reason: ReadingReason, on: boolean, forMs?: number, then = () => set(reason, false)) => {
+    if (!hold) return;
+    clearTimeout(reasons.get(reason));
+    if (on) reasons.set(reason, forMs === undefined ? undefined : setTimeout(then, forMs));
+    else reasons.delete(reason);
+    if (reasons.size) release ??= hold();
+    else endHold();
+  };
+  // A jump that did not arrive leaves the view where the last scroll put it.
+  const stopJump = () => {
+    if (!reasons.has('jump')) return;
+    set('above', offset > AT_NEWEST_OFFSET);
+    set('jump', false);
+  };
+
+  return {
+    set,
+    open(next: () => (() => void) | undefined) {
+      hold = next;
+      offset = 0;
+    },
+    close() {
+      hold = undefined;
+      for (const timer of reasons.values()) clearTimeout(timer);
+      reasons.clear();
+      endHold();
+    },
+    // A new touch also ends a gesture whose end the list never sent, as in the background.
+    touchStarted() {
+      set('touch', true);
+      set('drag', false);
+      set('runOut', false);
+      stopJump();
+    },
+    dragStarted() {
+      set('drag', true);
+      set('runOut', false);
+      stopJump();
+    },
+    // The list says only afterwards whether a drag runs out.
+    dragEnded() {
+      set('runOut', true, DRAG_RUN_OUT_WAIT_MS);
+      set('drag', false);
+    },
+    runOutStarted() { set('runOut', true); },
+    runOutEnded() { set('runOut', false); },
+    /** The list went away without saying how the gesture ended. */
+    endGesture() { for (const reason of ['touch', 'drag', 'runOut'] as const) set(reason, false); },
+    moved(y: number) {
+      offset = y;
+      if (y <= AT_NEWEST_OFFSET) set('jump', false);
+    },
+    // A jump from the end itself moves nothing, so no scroll would end it.
+    jumpStarted() {
+      if (offset > AT_NEWEST_OFFSET) set('jump', true, JUMP_HOLD_MS, stopJump);
+    },
+  };
+}
+export type ChatReaderHold = ReturnType<typeof createChatReaderHold>;

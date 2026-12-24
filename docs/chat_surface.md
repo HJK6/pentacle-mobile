@@ -460,6 +460,18 @@ waited 15 seconds without an answer they are shown, and the older ones wait behi
 Load earlier. At most 1200 rows wait in a chat; above that they are thrown away, and
 an answer older than the newest of them decides nothing.
 
+No row leaves under a reader's eyes. A chat is held (`holdPentacleChatRows`) while its
+own view does not rest at the newest message, while the Status page over the front
+desk is open and while the Updates tab is in front. The view holds while it stands
+above the newest message, while a finger is down, through a drag and its run-out,
+through a jump to the newest message until it arrives, and while the walk to a linked
+message loads. Leaving the screen ends its hold (`src/services/chatReaderHold.ts`).
+Under a hold a joining answer is stored as usual. An answer that calls for a cut is
+not kept: the chat becomes undecided, remembers the row above which rows are missing,
+and later answers are compared with that row. When the last reader leaves, one newest
+read decides, 300 for the chat in front and 25 for another. The 15 seconds stand still
+under a hold and start anew after it.
+
 A message the phone sent never leaves. Not confirmed, it is always shown. Confirmed by
 a row below the position, it is kept out of sight and stands in its place again when
 Load earlier brings that row. An echo that has to wait settles its send at once.

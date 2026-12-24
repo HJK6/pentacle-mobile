@@ -13,7 +13,7 @@ import StatusSurface from '../status/StatusSurface';
 import { selectOpenLanes, selectStatusUpdates } from '../status/statusSelectors';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import {
-  getPentacleStreamState, requestStreamEvents, selectStreamEventsLoadState,
+  getPentacleStreamState, holdPentacleChatRows, requestStreamEvents, selectStreamEventsLoadState,
   selectStreamSlice, usePentacleStreamSelectorWhen,
 } from '../../services/pentacleStream';
 import { performChatOpenNavigation } from '../../services/chatOpenNavigation';
@@ -55,6 +55,9 @@ export default function AssistantStatusOverlay({ onClose }: { onClose(): void })
     // The embedded SessionScreen owns the singleton focused-stream registration.
     return () => clearInterval(timer);
   }, [isFocused]);
+
+  // A reader of the front desk's older rows: none of them leaves while this is open.
+  useEffect(() => (isFocused ? holdPentacleChatRows?.(ASSISTANT_STREAM_ID) : undefined), [isFocused]);
 
   // One revalidation on each focused connection; the existing transport coalesces
   // in-flight requests and owns retained history. Clock ticks never trigger I/O.

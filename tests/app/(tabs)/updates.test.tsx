@@ -25,6 +25,8 @@ let mockIsFocused = true;
 let mockHasOlderHistory = false;
 let mockFresh = false;
 const mockReleaseFocus = jest.fn();
+const mockLeaveRows = jest.fn();
+const mockHoldRows = jest.fn((_streamId: string) => mockLeaveRows);
 
 jest.mock('expo-router', () => require('../../helpers/mocks/expoRouter').makeMock());
 jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
@@ -39,6 +41,7 @@ jest.mock('../../../src/services/pentacleStream', () => ({
   selectStreamSlice: () => ({ hasOlderHistoryPage: mockHasOlderHistory }),
   selectStreamEventsLoadState: () => ({ fresh: mockFresh, requestStatus: "idle" }),
   registerFocusedPentacleStream: jest.fn(() => mockReleaseFocus),
+  holdPentacleChatRows: (streamId: string) => mockHoldRows(streamId),
   requestStreamEvents: jest.fn(),
   listNotifications: jest.fn().mockResolvedValue([]),
   NOTIFICATION_BACKFILL_LIMIT: 100,
@@ -455,4 +458,21 @@ test('Updates refreshes the capped feed on each focused connection', async () =>
   view.rerender(<UpdatesScreen />);
   await act(async () => {});
   expect(listNotifications).toHaveBeenCalledTimes(2);
+});
+
+test('the tab in front holds the older rows of the front desk until it is left, blurred or unmounted', async () => {
+  mockHoldRows.mockClear();
+  mockLeaveRows.mockClear();
+  const view = render(<UpdatesScreen />);
+  await act(async () => {});
+  expect(mockHoldRows.mock.calls).toEqual([[ASSISTANT_ID]]);
+  expect(mockLeaveRows).not.toHaveBeenCalled();
+  mockIsFocused = false;
+  view.rerender(<UpdatesScreen />);
+  expect(mockLeaveRows).toHaveBeenCalledTimes(1);
+  mockIsFocused = true;
+  view.rerender(<UpdatesScreen />);
+  expect(mockHoldRows).toHaveBeenCalledTimes(2);
+  view.unmount();
+  expect(mockLeaveRows).toHaveBeenCalledTimes(2);
 });

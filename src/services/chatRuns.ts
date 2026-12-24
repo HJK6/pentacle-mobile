@@ -9,6 +9,8 @@ export type ChatRun = {
   newest?: number;
   /** Held since an earlier connection. No row is stored until one newest answer shows how it joins. */
   undecided: boolean;
+  /** A reader held a cut: the number above which rows are missing. It stands in for `newest` until the chat is decided. */
+  cutAbove?: number;
   /** Rows of the present connection that wait for that answer, in the order they came. */
   waiting: PentacleEvent[];
   /** The newest row thrown out of a full waiting list. An answer that ends below it decides nothing. */
@@ -43,6 +45,14 @@ export function noteInRun(run: ChatRun, seq: number | undefined) {
   run.newest = Math.max(run.newest ?? seq, seq);
 }
 
+/** A cut that has to wait for a reader: what the answer was compared with is kept, the answer is not. */
+export function holdCut(run: ChatRun, oldest: number, number: number | undefined) {
+  if (run.undecided) run.cutAbove ??= run.newest;
+  else run.cutAbove = number !== undefined && oldest > number ? number : run.newest;
+  run.undecided = true;
+  run.filledBy = undefined;
+}
+
 /** The service's number of a held row; for a message of the phone, of the row that confirmed it. */
 export function confirmedSeq(event: PentacleEvent): number | undefined {
   const seq = event.client_origin === true ? event.correlatedDaemonSeq : event.daemon_seq;
@@ -72,7 +82,9 @@ export function judgeNewestAnswer(
     return full && ((number !== undefined && oldest > number) || (run.newest !== undefined && oldest > run.newest)) ? 'cut' : 'merge';
   }
   if (newest < (position ?? run.oldest!)) return 'failed';
-  if (oldest <= run.newest!) return 'merge';
+  // Rows held above a held cut: an answer that ends below them leaves a gap to them.
+  if (run.cutAbove !== undefined && newest < run.newest!) return 'failed';
+  if (oldest <= (run.cutAbove ?? run.newest!)) return 'merge';
   if (full) return 'cut';
   // Without a limit nobody knows whether older rows are missing.
   return limit ? 'merge' : 'failed';

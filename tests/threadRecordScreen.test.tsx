@@ -3393,6 +3393,45 @@ describe('ordinary desk thread reading and sending', () => {
     } finally { scroll.mockRestore(); }
   });
 
+  test('a return to a link holds the rows of the chat while it is pending; leaving the chat ends that at once', async () => {
+    const stack = threadStack();
+    const scroll = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});
+    const readers = new Set<object>();
+    const hold = jest.spyOn(stream, 'holdPentacleChatRows').mockImplementation(() => {
+      const reader = {};
+      readers.add(reader);
+      return () => { readers.delete(reader); };
+    });
+    try {
+      await mountLinkedHome('saved', [thread_id], false, stack.mount);
+      expect(readers.size).toBe(0);
+      readEarlier();
+      expect(readers.size).toBe(1);
+      const { StackActions } = require('@react-navigation/core');
+      const leave = async () => {
+        await act(async () => { stack.ref.dispatch(StackActions.push('pentacle/thread/[threadId]', { threadId: thread_id })); });
+        await screen.findByTestId('thread-detail-back');
+        expect(readers.size).toBe(0);
+      };
+      const back = async () => {
+        await act(async () => { stack.pop(); });
+        await screen.findByTestId('thread-origin-' + thread_id);
+        expect(readers.size).toBe(1);
+      };
+      await leave();
+      await back();
+      // Left again before the list was laid out.
+      await leave();
+      await back();
+      fireEvent(screen.getByTestId('transcript-list'), 'contentSizeChange', 360, 380);
+      // The list is too short for the old place: the return gives up and the view rests at the newest message.
+      await tick(1900);
+      expect(readers.size).toBe(1);
+      await tick(200);
+      expect(readers.size).toBe(0);
+    } finally { scroll.mockRestore(); hold.mockRestore(); }
+  });
+
   test.each(['labels', 'touch', 'early touch', 'arrival', 'arrival touch', 'touch follow', 'touch midway', 'native sizing', 'arrival sizing', 'short list'])('linked return during layout (%s)', async mode => {
     const stack = threadStack();
     const scroll = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});

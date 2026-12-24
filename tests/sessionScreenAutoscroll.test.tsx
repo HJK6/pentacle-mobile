@@ -890,3 +890,162 @@ describe('a drag is never pulled back to the bottom', () => {
     expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
   });
 });
+
+// Every way to read older rows keeps them while an answer after a drop would take them out.
+describe('a cut waits for the reader', () => {
+  const at = (y: number) => ({ nativeEvent: { contentOffset: { y } } });
+  const list = (name: string, ...args: unknown[]) => act(async () => { lastFlatListProps[name](...args); });
+  const wait = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
+  const newestReads = (socket: MockWebSocket) => socket.sent.map((raw) => JSON.parse(raw))
+    .filter((frame) => frame.type === 'request_stream_events' && frame.before_daemon_seq === undefined && frame.limit === 300);
+  // Rows 101 to 400 came while the chat held rows 1 to 3.
+  const answer = (socket: MockWebSocket, read: any) => act(async () => {
+    socket.message({ type: 'request_stream_events.ok', request_id: read.request_id, stream_id: STREAM_ID, complete: true,
+      events: Array.from({ length: 300 }, (_, i) => event(101 + i, `missed row ${101 + i}`)) });
+  });
+  const heldRows = () => require('../src/services/pentacleStream').getPentacleStreamState().events.length;
+  const chatOf = () => session({ last_event_at: '2026-07-23T12:00:03.000Z' });
+
+  /** A drop and the answer that no longer joins; the chat was on screen all the time. */
+  async function dropped(socket: MockWebSocket) {
+    await act(async () => { socket.close(); });
+    for (let ms = 0; ms < 10_000 && latestSocket() === socket; ms += 500) await wait(500);
+    const next = latestSocket();
+    expect(next).not.toBe(socket);
+    await act(async () => { next.open(); next.message({ type: 'snapshot', sessions: [chatOf()], events: [] }); });
+    await settle();
+    expect(newestReads(next)).toHaveLength(1);
+    await answer(next, newestReads(next)[0]);
+    await settle();
+    return next;
+  }
+  const expectKept = (socket: MockWebSocket) => {
+    expect(heldRows()).toBe(3);
+    expect(screen.getByText('seed one')).toBeTruthy();
+    expect(newestReads(socket)).toHaveLength(1);
+  };
+  /** The reader has gone: one read, and its answer is the cut. */
+  async function expectCut(socket: MockWebSocket) {
+    expect(newestReads(socket)).toHaveLength(2);
+    await answer(socket, newestReads(socket)[1]);
+    await settle();
+    expect(heldRows()).toBe(300);
+    expect(screen.queryByText('seed one')).toBeNull();
+    await wait(5000);
+    expect(newestReads(socket)).toHaveLength(2);
+  }
+
+  test('nobody reads older rows: the cut comes with the first answer', async () => {
+    const socket = await dropped(await mountAtBottom());
+    expect(heldRows()).toBe(300);
+    expect(newestReads(socket)).toHaveLength(1);
+  });
+
+  test.each([
+    ['the view stands above the newest message', () => scrollTo(SCROLLED_UP_OFFSET), async () => { await scrollTo(0); await wait(150); }],
+    ['a finger rests on the list', () => list('onTouchStart', {}), () => list('onTouchEnd', { nativeEvent: { touches: [] } })],
+    ['a touch is cancelled', () => list('onTouchStart', {}), () => list('onTouchCancel', {})],
+    ['a drag ends without a run-out', () => list('onScrollBeginDrag', at(0)), async () => { await list('onScrollEndDrag', at(0)); await wait(150); }],
+    ['a drag runs out', async () => { await list('onScrollBeginDrag', at(0)); await list('onScrollEndDrag', at(1)); await list('onMomentumScrollBegin', at(1)); },
+      () => list('onMomentumScrollEnd', at(0))],
+  ] as [string, () => Promise<void>, () => Promise<void>][])('%s', async (_, begin, end) => {
+    const first = await mountAtBottom();
+    await begin();
+    const socket = await dropped(first);
+    mockScrollToOffset.mockClear();
+    await wait(16_000);
+    expectKept(socket);
+    // What the reader looks at has not moved either.
+    expect(mockScrollToOffset).not.toHaveBeenCalled();
+    await end();
+    await expectCut(socket);
+  });
+
+  test('a jump to the newest message holds until the view is there', async () => {
+    const first = await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const socket = await dropped(first);
+    await act(async () => { fireEvent.press(screen.getByTestId('new-messages-pill')); });
+    await wait(500);
+    expectKept(socket);
+    await list('onScroll', at(200));
+    expectKept(socket);
+    await list('onScroll', at(1));
+    await expectCut(socket);
+  });
+
+  test('a touch in a finger pair that lifts one finger still holds', async () => {
+    const first = await mountAtBottom();
+    await list('onTouchStart', {});
+    const socket = await dropped(first);
+    await list('onTouchEnd', { nativeEvent: { touches: [{}] } });
+    expectKept(socket);
+    await list('onTouchEnd', { nativeEvent: { touches: [] } });
+    await expectCut(socket);
+  });
+
+  test('two readers: the view and another one, whichever leaves last', async () => {
+    const first = await mountAtBottom();
+    const leave = require('../src/services/pentacleStream').holdPentacleChatRows(STREAM_ID);
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const socket = await dropped(first);
+    await scrollTo(0);
+    await wait(1000);
+    expectKept(socket);
+    await act(async () => { leave(); });
+    await expectCut(socket);
+  });
+
+  test('the app going away and coming back does not end the hold of a view that stands above', async () => {
+    const { AppState } = require('react-native');
+    const before = AppState.addEventListener.mock.calls.length;
+    const first = await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const socket = await dropped(first);
+    for (const next of ['background', 'active']) await act(async () => {
+      AppState.addEventListener.mock.calls.slice(before)
+        .forEach(([name, listener]: [string, (state: string) => void]) => { if (name === 'change') listener(next); });
+    });
+    await settle();
+    expectKept(socket);
+    await scrollTo(0);
+    await wait(150);
+    await expectCut(socket);
+  });
+
+  test('a reader who scrolls up and down again and again has one newest read out at a time', async () => {
+    const first = await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const socket = await dropped(first);
+    for (let n = 0; n < 5; n += 1) {
+      await scrollTo(0);
+      await wait(200);
+      expect(newestReads(socket)).toHaveLength(2);
+      await scrollTo(SCROLLED_UP_OFFSET);
+      await wait(200);
+    }
+    expect(newestReads(socket)).toHaveLength(2);
+    // Its answer finds the reader above again and waits; the next way back asks once more.
+    await answer(socket, newestReads(socket)[1]);
+    await settle();
+    expect(heldRows()).toBe(3);
+    await scrollTo(0);
+    await wait(200);
+    expect(newestReads(socket)).toHaveLength(3);
+    await answer(socket, newestReads(socket)[2]);
+    await settle();
+    expect(heldRows()).toBe(300);
+  });
+
+  test('scrolling and touching in a chat that is decided sends nothing', async () => {
+    const socket = await mountAtBottom();
+    await settle();
+    const sent = socket.sent.length;
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await scrollTo(0);
+    await list('onTouchStart', {});
+    await list('onTouchEnd', { nativeEvent: { touches: [] } });
+    await wait(1000);
+    expect(socket.sent.slice(sent).filter((raw) => JSON.parse(raw).type === 'request_stream_events')).toEqual([]);
+  });
+});

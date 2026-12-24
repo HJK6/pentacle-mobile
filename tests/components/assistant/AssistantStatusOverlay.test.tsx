@@ -24,6 +24,8 @@ let mockHasOlderHistory = false;
 let mockFresh = false;
 const mockClose = jest.fn();
 const mockReleaseFocus = jest.fn();
+const mockLeaveRows = jest.fn();
+const mockHoldRows = jest.fn((_streamId: string) => mockLeaveRows);
 
 jest.mock('expo-router', () => require('../../helpers/mocks/expoRouter').makeMock());
 jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
@@ -38,6 +40,7 @@ jest.mock('../../../src/services/pentacleStream', () => ({
   selectStreamSlice: () => ({ hasOlderHistoryPage: mockHasOlderHistory }),
   selectStreamEventsLoadState: () => ({ fresh: mockFresh, requestStatus: "idle" }),
   registerFocusedPentacleStream: jest.fn(() => mockReleaseFocus),
+  holdPentacleChatRows: (streamId: string) => mockHoldRows(streamId),
   requestStreamEvents: jest.fn(),
   usePentacleStreamActions: jest.fn(() => ({})),
 }));
@@ -218,4 +221,21 @@ test('closing status leaves the real parent-owned focused stream registration in
   releaseParent();
   expect(stream.__getFocusedPentacleStreamForTests()).toBeNull();
   stream.__resetPentacleStreamForTests();
+});
+
+test('the open status page holds the older rows of the front desk until it is left, blurred or unmounted', async () => {
+  mockHoldRows.mockClear();
+  mockLeaveRows.mockClear();
+  const view = render(<AssistantStatusOverlay onClose={mockClose} />);
+  await act(async () => {});
+  expect(mockHoldRows.mock.calls).toEqual([[ASSISTANT_ID]]);
+  expect(mockLeaveRows).not.toHaveBeenCalled();
+  mockIsFocused = false;
+  view.rerender(<AssistantStatusOverlay onClose={mockClose} />);
+  expect(mockLeaveRows).toHaveBeenCalledTimes(1);
+  mockIsFocused = true;
+  view.rerender(<AssistantStatusOverlay onClose={mockClose} />);
+  expect(mockHoldRows).toHaveBeenCalledTimes(2);
+  view.unmount();
+  expect(mockLeaveRows).toHaveBeenCalledTimes(2);
 });

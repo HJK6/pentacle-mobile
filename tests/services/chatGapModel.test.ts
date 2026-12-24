@@ -58,11 +58,17 @@ class Model {
   unsubscribe: () => void;
   // What the phone may be compared with: undecided since a drop, and since when a row of this connection waits.
   undecided: Record<string, boolean> = {};
+  /** A cut waits for a reader: the row it was found above. */
+  cutAbove: Record<string, number | undefined> = {};
   waitingSince: Record<string, number | undefined> = {};
+  /** The first row that waits and that the chat would show, and whether the chat was read on this connection. */
+  hiddenSince: Record<string, number | undefined> = {};
+  askedNow: Record<string, boolean> = {};
   held: Record<string, number[]> = {[home]: [], [one]: [], [two]: []};
   delivered: Asked[] = [];
   forgotten?: string;
   silent = false;
+  ending = false;
   trace: string[] = [];
 
   constructor(seed: number) {
@@ -91,6 +97,7 @@ class Model {
       const {noise, ...event} = this.live.shift()!;
       const chat = event.stream_id;
       if (this.undecided[chat]) this.waitingSince[chat] ??= Date.now();
+      if (this.undecided[chat] && !noise && event.daemon_seq > this.held[chat].at(-1)!) this.hiddenSince[chat] ??= Date.now();
       socket.message({type: 'chat.event', event});
     }
   }
@@ -100,6 +107,7 @@ class Model {
       if (frame.type === 'ping' && !this.silent) socket.message({type: 'pong'});
       if (frame.type === 'request_stream_events') {
         const chat = frame.stream_id, undecided = !!this.undecided[chat];
+        if (frame.before_daemon_seq === undefined) this.askedNow[chat] = true;
         this.asked.push({frame, chat, before: frame.before_daemon_seq, undecided, at: Date.now(),
           number: undecided ? undefined : this.held[chat].at(-1)});
       }
@@ -111,6 +119,8 @@ class Model {
     socket.message({type: 'send.result', request_id: frame.request_id, delivery: 'landed', reason: 'batch_submitted'});
     if (sent && !(sent as Frame).pair) this.add(sent.chat, {kind: 'USER', text: sent.text, optimistic_id: sent.id});
   }
+  /** Newest reads the service has not worked out yet. */
+  unread(chat: string) { return this.asked.filter(item => item.chat === chat && item.before === undefined && !item.frames); }
   // The service works a page out, then its frames wait to be sent.
   read(asked: Asked, fault?: string) {
     const limit = asked.frame.limit ?? 50;
@@ -132,10 +142,11 @@ class Model {
     if (fault === 'never') asked.frames = [];
   }
   deliver(asked: Asked, count = Infinity) {
-    // After 30 seconds the phone has given the read up.
+    // After 30 seconds without a piece the phone has given the read up.
     if (Date.now() - asked.at >= 30_000) asked.fault ??= 'late';
     for (; count > 0 && asked.frames?.length && this.connected(); count--) {
       const frame = asked.frames.shift()!;
+      if (asked.fault !== 'late') asked.at = Date.now();
       if (!asked.frames.length) this.delivered.push(asked);
       socket.message(frame);
     }
@@ -152,12 +163,13 @@ class Model {
     socket.onopen?.();
     socket.message({type: 'welcome', auth: {operator: {protocol_version: 2, scheme: 'hmac-sha256-v2',
       nonce: 'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8', expires_at: Date.now() / 1000 + 10}}});
-    this.forgotten = this.front?.chat !== two && this.chance(0.1) ? two : undefined;
+    this.forgotten = !this.ending && this.front?.chat !== two && this.chance(0.1) ? two : undefined;
     socket.message({type: 'snapshot', sessions: chats.filter(id => id !== this.forgotten).map(session), events: []});
     if (this.forgotten) {
       // A chat that lost its rows holds nothing to join: the next row starts it.
       this.undecided[two] = false;
-      this.waitingSince[two] = undefined;
+      this.cutAbove[two] = undefined;
+      this.waitingSince[two] = this.hiddenSince[two] = undefined;
       this.unsettled = this.unsettled.filter(item => item.chat !== two);
       socket.message({type: 'session.inventory', sessions: chats.map(session)});
     }
@@ -165,7 +177,8 @@ class Model {
   dropped() {
     for (const chat of chats) {
       if (this.held[chat].length) this.undecided[chat] = true;
-      this.waitingSince[chat] = undefined;
+      this.waitingSince[chat] = this.hiddenSince[chat] = undefined;
+      this.askedNow[chat] = false;
     }
     this.live = [];
     this.asked = [];
@@ -218,30 +231,58 @@ class Model {
           if (!row || lo === undefined || row.daemon_seq >= lo) say(chat, 'a sent message is gone', text);
         }
       const gone = this.held[chat].filter(seq => !all.includes(seq));
+      const reader = this.holds.some(item => item.chat === chat);
+      const waited = !reader && this.waitingSince[chat] !== undefined && Date.now() - this.waitingSince[chat]! >= 15_000;
       if (gone.length && this.forgotten !== chat) {
         const reached = answers.filter(item => (item.page?.length ?? 0) >= item.frame.limit && !item.fault);
         // Compared with the newest row held now or, on a decided chat, when the read was sent. A read sent while the
         // chat was empty has no such row.
         const cut = reached.some(({page, number, undecided}) => page![0].daemon_seq > gone.at(-1)!
           && (page![0].daemon_seq > this.held[chat].at(-1)! || (number === undefined ? !undecided : page![0].daemon_seq > number)));
-        const waited = this.waitingSince[chat] !== undefined && Date.now() - this.waitingSince[chat]! >= 15_000;
         if (!cut && !waited) say(chat, 'rows left without a reason', gone);
-        if (this.holds.some(item => item.chat === chat)) say(chat, 'rows left under a reader', gone);
+        if (reader) say(chat, 'rows left under a reader', gone);
       }
       // Decided again: a read still out is compared with what the chat holds now.
-      const grew = all.some(seq => !this.held[chat].includes(seq) && seq >= (this.held[chat].at(-1) ?? 0));
+      const added = all.filter(seq => !this.held[chat].includes(seq) && seq >= (this.held[chat].at(-1) ?? 0));
+      let grew = added.length > 0;
       const valid = answers.some(item => !item.fault);
-      if (this.undecided[chat] && (gone.length || grew || valid) && !this.holds.some(item => item.chat === chat)) {
+      const decided = () => {
         this.undecided[chat] = false;
-        this.waitingSince[chat] = undefined;
+        this.cutAbove[chat] = undefined;
+        this.waitingSince[chat] = this.hiddenSince[chat] = undefined;
         for (const item of this.asked) if (item.chat === chat) item.number ??= hi;
+      };
+      const newest = this.held[chat].at(-1);
+      if (reader && newest !== undefined) for (const {page, frame, fault, number} of answers) {
+        if (fault) continue;
+        const above = this.undecided[chat] ? this.cutAbove[chat] ?? newest : Math.min(number ?? newest, newest);
+        if (page!.length >= frame.limit && page![0].daemon_seq > above) {
+          // Live rows the phone had before the answer are stored first.
+          if (!this.undecided[chat]) grew = added.at(-1)! >= page![0].daemon_seq;
+          this.undecided[chat] = true;
+          this.cutAbove[chat] ??= above;
+        } else if (this.undecided[chat] && (!page!.length || page!.at(-1)!.daemon_seq >= (above === newest ? lo! : newest))) decided();
       }
+      if (this.undecided[chat] && grew && (reader || !valid) && !waited) say(chat, 'a row stored while undecided', all.slice(-3));
+      if (this.undecided[chat] && !reader && (gone.length || grew || valid)) decided();
+      const hidden = this.connected() && !reader && this.hiddenSince[chat] !== undefined ? Date.now() - this.hiddenSince[chat]! : 0;
+      if (hidden > 15_400) say(chat, 'new rows hidden for more than 15 seconds');
+      const others = new Set(this.asked.filter(item => item.before === undefined).map(item => item.chat)).size;
+      if (hidden > 2000 && !this.askedNow[chat] && others < 2) say(chat, 'rows wait and the chat is not read');
       this.held[chat] = all;
     }
     this.forgotten = undefined;
     this.delivered = [];
   }
 
+  // The 15 seconds stand still while there is a reader and start anew after the last one.
+  release(at: number) {
+    const [gone] = this.holds.splice(at, 1);
+    if (!gone) return;
+    gone.release();
+    if (this.holds.some(item => item.chat === gone.chat)) return;
+    for (const since of [this.waitingSince, this.hiddenSince]) if (since[gone.chat] !== undefined) since[gone.chat] = Date.now();
+  }
   leave() { this.front?.release(); this.front = undefined; }
   open(chat: string) {
     this.leave();
@@ -311,7 +352,33 @@ class Model {
       [3, `a reader of older rows in ${chat}`, () => {
         if (hold && this.holds.length < 3) this.holds.push({chat, release: hold(chat)});
       }],
-      [4, 'a reader goes', () => { this.holds.splice(Math.floor(this.next() * this.holds.length), 1)[0]?.release(); }],
+      [4, 'a reader goes', () => this.release(Math.floor(this.next() * this.holds.length))],
+      [4, `a page overtakes the live rows of ${chat}`, () => {
+        if (!this.connected()) return;
+        if (!this.unread(chat).length) this.open(chat);
+        this.check('a read is asked');
+        this.collect();
+        for (let n = 26 + Math.floor(this.next() * 10); n; n--) this.add(chat);
+        const asked = this.unread(chat).at(-1);
+        if (asked) { this.read(asked); this.deliver(asked); }
+      }],
+      [5, `two newest reads of ${chat} cross after a drop`, () => {
+        if (this.connected() || socket.readyState !== Socket.CONNECTING) return;
+        if (this.front?.chat !== chat) this.open(chat);
+        for (let n = 30 + Math.floor(this.next() * 40); n; n--) this.add(chat);
+        this.accept();
+        stream.prefetchStreamEvents(chat);
+        this.check('two reads are asked');
+        this.collect();
+        const reads = this.unread(chat);
+        if (this.chance(0.5)) reads.reverse();
+        const grows = this.chance(0.5);
+        for (const asked of reads) {
+          this.read(asked);
+          if (grows) for (let n = 26; n; n--) this.add(chat);
+        }
+        for (const asked of reads.reverse()) { this.deliver(asked); this.check('one of two answers'); }
+      }],
     ];
     let at = this.next() * steps.reduce((sum, [weight]) => sum + weight, 0);
     const [, name, run] = steps.find(([weight]) => (at -= weight) < 0)!;
@@ -336,7 +403,11 @@ class Model {
   }
   async end() {
     this.trace.push('the end');
-    for (const item of this.holds.splice(0)) item.release();
+    this.ending = true;
+    while (this.holds.length) this.release(0);
+    // A chat left with live rows queued takes them in when it is opened again.
+    for (const chat of chats) this.open(chat);
+    this.leave();
     // The phone waits up to half a minute between two attempts.
     for (let n = 0; n < 100 && !this.connected(); n++) await this.rest(400);
     for (let link; link !== this.link;) {
@@ -375,7 +446,8 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-const seeds = process.env.CHAT_GAP_SEEDS ? process.env.CHAT_GAP_SEEDS.split(',').map(Number) : [1, 2, 3, 4, 5, 6, 7, 8];
+// Chosen so that they find most of the ways the rule can be weakened.
+const seeds = process.env.CHAT_GAP_SEEDS ? process.env.CHAT_GAP_SEEDS.split(',').map(Number) : [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 24];
 test.each(seeds)('no gap, no double and no row lost without a reason, seed %i', async seed => {
   const model = new Model(seed);
   for (const chat of chats) for (let n = 0; n < 30; n++) model.add(chat);
