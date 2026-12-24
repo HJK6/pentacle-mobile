@@ -17,7 +17,6 @@ import {
 import {
   buildDurableQuestionResolution,
   durableQuestionCardModel,
-  filterUpdatesNotifications,
   isOpenAgentQuestionNotification,
 } from '../src/services/agentQuestionNotifications';
 import { buildNotificationResolvePayload } from '../src/services/pentacleStream';
@@ -232,7 +231,6 @@ test('pending resolution stays in Updates and shared selectors so surfaces can p
     client_resolution_pending: true,
   } as unknown as PentacleNotification;
 
-  expect(filterUpdatesNotifications([pending])).toEqual([pending]);
   expect(isOpenAgentQuestionNotification(pending)).toBe(true);
 });
 

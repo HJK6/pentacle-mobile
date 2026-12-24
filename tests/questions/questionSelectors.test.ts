@@ -1,7 +1,7 @@
 import { ASSISTANT_STREAM_ID } from '../../src/services/assistantIdentity';
 import { selectSmartChatList } from '../../app/(tabs)/chats';
 import { selectQuestionItems } from '../../app/(tabs)/unified';
-import { filterUpdatesNotifications, selectOpenAgentQuestionNotificationsForStream } from '../../src/services/agentQuestionNotifications';
+import { selectOpenAgentQuestionNotificationsForStream } from '../../src/services/agentQuestionNotifications';
 import { mobileQuestionItems } from '../../src/components/MobileQuestions';
 import { selectOptimisticQuestionAnswerIdentities } from '../../src/services/pentacleStream';
 import { questionForAction } from '../../src/services/questionSubmit';
@@ -295,11 +295,10 @@ test('a snoozed durable question leaves each mobile count and returns when the d
       selectSmartChatList(state).find(chat => chat.streamId === SESSION_B)?.openQuestions.length,
       selectQuestionItems(state.notifications, { [SESSION_B]: owner }).length,
       selectOpenAgentQuestionNotificationsForStream(state.notifications, SESSION_B).length,
-      filterUpdatesNotifications(state.notifications).length,
     ];
-    expect(pending()).toEqual([0, 0, 0, 0, 0]);
+    expect(pending()).toEqual([0, 0, 0, 0]);
     clock.mockReturnValue(end);
-    expect(pending()).toEqual([1, 1, 1, 1, 1]);
+    expect(pending()).toEqual([1, 1, 1, 1]);
   } finally {
     clock.mockRestore();
   }

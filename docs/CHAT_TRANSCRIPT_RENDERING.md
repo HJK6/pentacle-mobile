@@ -162,13 +162,13 @@ so a time split from its date by markup (`Dec 15 at **02:00 UTC**`) is never
 converted against the message date; it stays as written because the date's own
 node is not rewritten, while `**Dec 15 at 02:00 UTC**` converts.
 
-The chat-list row preview (also used by the assistant drawer) and in-app
-notification cards use the same converter: the preview converts the latest
+The chat-list row preview (also used by the assistant drawer)
+uses the same converter: the preview converts the latest
 message's markdown before it is flattened, so code spans keep UTC, resolved
 against the chat's latest event time, with the user bubble's day-word rule
 unless the agent spoke last. The Threads list preview converts only full dates and
 times (`datedOnly`), against the row's last visible time. A question row built from its
-notification, and a notification card's title and body, resolve against the
+notification resolves against the
 notification's `created_at`. Question cards use this same converter and no
 converter of their own: `durableQuestionCardModel` passes the card's title, body,
 block text, deadline, and option labels and descriptions through
