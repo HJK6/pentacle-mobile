@@ -1,7 +1,7 @@
 import HeaderVoiceMic from '../voice/HeaderVoiceMic';
 import { compactHeaderLayout } from '../headerLayout';
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, FlatList, Pressable, ScrollView, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { Animated, FlatList, Pressable, ScrollView, Text, View } from 'react-native';
 import type { PentacleEvent } from 'pentacle-chat-core';
 import { Fonts, Tokens } from '@/constants/Colors';
 import { themedStyles } from '@/constants/themes';
@@ -73,29 +73,10 @@ type Props = {
   showLog: boolean;
   onShowLog: (visible: boolean) => void;
   onOpen: (streamId: string) => void;
-  // Each end callback names the user gesture it belongs to, so one gesture starts at most one demand.
-  onLoadEarlier: (gesture: object) => void;
-  // Asked when a pull or scroll ends at the end of the log, also when its content length is unchanged.
-  onEndGesture?: (gesture: object) => void;
+  onLoadEarlier: () => void;
 };
 
-export default function StatusSurface({ updates, lanes, working, now, top, bottom, loading, error, showLog, onShowLog, onOpen, onLoadEarlier, onEndGesture }: Props) {
-  // The list reports its end once per content length. A pull or scroll that ends at the end of an unchanged log
-  // (a scan that found no status) asks again; the caller decides whether older history is left.
-  // The drag's token, from its start to the next drag, shared by its end of drag and end of momentum. The list's
-  // end reached for a log length the token was not used at is a new end: it gets a new token, which the rest of
-  // the drag then carries. An end reached with no drag gets a token of its own.
-  const drag = useRef<{ token: object; rows?: number } | null>(null);
-  const endReached = () => {
-    const now = drag.current;
-    if (!now) { onLoadEarlier({}); return; }
-    if (now.rows !== undefined && now.rows !== updates.length) now.token = {};
-    now.rows = updates.length;
-    onLoadEarlier(now.token);
-  };
-  const askAtEnd = onEndGesture && (({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }: NativeSyntheticEvent<NativeScrollEvent>) => {
-    if (contentSize.height - (contentOffset.y + layoutMeasurement.height) < layoutMeasurement.height * 0.3) onEndGesture(drag.current?.token ?? {});
-  });
+export default function StatusSurface({ updates, lanes, working, now, top, bottom, loading, error, showLog, onShowLog, onOpen, onLoadEarlier }: Props) {
   const assistant = useAssistantIdentity();
   const latest = updates[0];
   const empty = <Text style={styles.empty}>{error ? 'Updates unavailable' : loading ? 'Loading updates…' : 'No status updates yet'}</Text>;
@@ -116,8 +97,7 @@ export default function StatusSurface({ updates, lanes, working, now, top, botto
         <Text style={styles.caretText}>‹</Text><Text style={styles.label}>UPDATE LOG</Text>
       </Pressable><HeaderVoiceMic /></View>
       <FlatList data={updates} keyExtractor={(item) => `${item.stream_id}:${item.daemon_seq}`}
-        contentContainerStyle={[styles.log, { paddingBottom: bottom }]} onEndReached={endReached} onEndReachedThreshold={0.3}
-        onScrollBeginDrag={() => { drag.current = { token: {} }; }} onScrollEndDrag={askAtEnd} onMomentumScrollEnd={askAtEnd}
+        contentContainerStyle={[styles.log, { paddingBottom: bottom }]} onEndReached={onLoadEarlier} onEndReachedThreshold={0.3}
         ListEmptyComponent={empty} renderItem={({ item, index }) => <View testID={`status-update-${item.daemon_seq}`} style={styles.logRow}>
           <UpdateCard event={item} latest={index === 0} log />
         </View>} />

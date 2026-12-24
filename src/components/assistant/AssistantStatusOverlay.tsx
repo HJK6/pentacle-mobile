@@ -13,15 +13,11 @@ import StatusSurface from '../status/StatusSurface';
 import { selectOpenLanes, selectStatusUpdates } from '../status/statusSelectors';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import {
-  getPentacleStreamState, olderReadRoomIn, requestStreamEvents, selectStreamEventsLoadState,
-  selectStreamSlice, usePentacleStreamSelectorWhen, voiceTransportSnapshot,
+  getPentacleStreamState, requestStreamEvents, selectStreamEventsLoadState,
+  selectStreamSlice, usePentacleStreamSelectorWhen,
 } from '../../services/pentacleStream';
 import { performChatOpenNavigation } from '../../services/chatOpenNavigation';
 
-
-// One Status demand reads at most this many older pages of 300: a sparse log stops there instead of walking the
-// whole history, and the next demand reads that many more.
-const STATUS_OLDER_PAGES = 3;
 
 // Preserve the Updates history wiring while composing the locked surface in a modal.
 export default function AssistantStatusOverlay({ onClose }: { onClose(): void }) {
@@ -43,18 +39,10 @@ export default function AssistantStatusOverlay({ onClose }: { onClose(): void })
   const [showLog, setShowLog] = useState(false);
   useVoiceSurface({ page_id: showLog ? 'updates' : 'status', title: showLog ? 'Update log' : 'Status' }, isFocused, { priority: 2, bottom: Math.max(insets.bottom, 14) + 10, top: Math.max(insets.top, TOP_INSET) + 72 });
   const logActive = useRef(false);
-  // One token per opening of the log: closing it, a blur or a drop ends that opening and its demands.
-  const opening = useRef({});
-  const active = isFocused && state.connected && showLog;
-  if (logActive.current && !active) opening.current = {};
-  logActive.current = active;
-  useEffect(() => () => { logActive.current = false; opening.current = {}; }, []);
-  // The running demand: its opening and connection, and whether its page is on the wire. Only it clears itself,
-  // and only a current one with a page on the wire blocks another; one waiting for room is superseded.
-  const olderInFlight = useRef<{ opening: object; connection: number; onWire: boolean } | null>(null);
+  logActive.current = isFocused && state.connected && showLog;
+  useEffect(() => () => { logActive.current = false; }, []);
+  const olderInFlight = useRef(false);
   const pendingHistoryDemand = useRef(false);
-  // The user gesture of the latest demand.
-  const startedBy = useRef<object | undefined>(undefined);
   if (!logActive.current) pendingHistoryDemand.current = false;
   const hasOlderHistoryPage = usePentacleStreamSelectorWhen(isFocused, (snapshot) =>
     selectStreamSlice(snapshot, ASSISTANT_STREAM_ID, { visibleCount: 0, includeDraft: false }).hasOlderHistoryPage);
@@ -87,61 +75,33 @@ export default function AssistantStatusOverlay({ onClose }: { onClose(): void })
     return () => { cancelled = true; };
   }, [isFocused, state.connected]);
 
-  const loadEarlier = useCallback(async (gesture?: object) => {
-    // A gesture whose demand has started starts no other: its further end callbacks are the same pull.
-    if (gesture && gesture === startedBy.current) return;
-    const running = olderInFlight.current;
-    if (!logActive.current || (running && running.onWire && running.opening === opening.current &&
-        running.connection === voiceTransportSnapshot().socketGeneration)) return;
+  const loadEarlier = useCallback(async () => {
+    if (!logActive.current || olderInFlight.current) return;
     if (loading) { pendingHistoryDemand.current = true; return; }
     pendingHistoryDemand.current = false;
     if (!hasOlderHistoryPage) return;
-    const demand = { opening: opening.current, connection: voiceTransportSnapshot().socketGeneration, onWire: false };
-    const current = () => logActive.current && olderInFlight.current === demand && opening.current === demand.opening &&
-      voiceTransportSnapshot().socketGeneration === demand.connection;
-    if (gesture) startedBy.current = gesture;
-    olderInFlight.current = demand;
+    olderInFlight.current = true;
     let oldest = Math.min(...peekEventsForStream(getPentacleStreamState(), ASSISTANT_STREAM_ID)
       .map((event) => event.daemon_seq).filter(Number.isFinite));
     try {
       // A filtered-out page leaves the list height unchanged, so onEndReached
-      // will not fire again. Continue this one demand until a status is found,
-      // for at most STATUS_OLDER_PAGES pages. An empty page ends it: the start
-      // of history, or the service's limit on older reads, which only pauses
-      // paging; the next demand can read again.
-      let pages = 0;
+      // will not fire again. Continue this one demand until a status is found.
       do {
-        // The first page is the demand's own. A further page waits for room under the service's six older reads
-        // a minute; closing the log, a blur or a connection change ends the wait.
-        for (let wait = pages ? olderReadRoomIn(ASSISTANT_STREAM_ID) : 0; wait > 0; wait = olderReadRoomIn(ASSISTANT_STREAM_ID)) {
-          await new Promise(resolve => setTimeout(resolve, Math.min(wait, 1000)));
-          if (!current()) return;
-        }
-        demand.onWire = true;
-        const page = await requestStreamEvents(ASSISTANT_STREAM_ID, 300, { purpose: 'older-page' })
-          .finally(() => { demand.onWire = false; });
-        pages += 1;
-        if (!current() || page.some((event) => event.publish_kind === 'status')) break;
+        const page = await requestStreamEvents(ASSISTANT_STREAM_ID, 300, { purpose: 'older-page' });
+        if (!logActive.current || page.some((event) => event.publish_kind === 'status')) break;
         const nextOldest = Math.min(...page.map((event) => event.daemon_seq));
         if (!Number.isFinite(nextOldest) || nextOldest >= oldest) break;
         oldest = nextOldest;
-      } while (pages < STATUS_OLDER_PAGES && selectStreamSlice(getPentacleStreamState(), ASSISTANT_STREAM_ID).hasOlderHistoryPage);
+      } while (selectStreamSlice(getPentacleStreamState(), ASSISTANT_STREAM_ID).hasOlderHistoryPage);
     } catch {
-      if (current()) setError(true);
+      if (logActive.current) setError(true);
     } finally {
-      if (olderInFlight.current === demand) olderInFlight.current = null;
+      olderInFlight.current = false;
     }
   }, [hasOlderHistoryPage, loading]);
 
-  // An empty log asks once per opening; a reconnect does not start a walk by itself.
-  const openedEmpty = useRef(false);
   useEffect(() => {
-    if (!showLog) { openedEmpty.current = false; return; }
-    if (loading || error) return;
-    if (pendingHistoryDemand.current || (updates.length === 0 && !openedEmpty.current)) {
-      openedEmpty.current = true;
-      void loadEarlier();
-    }
+    if (showLog && !loading && !error && (updates.length === 0 || pendingHistoryDemand.current)) void loadEarlier();
   }, [showLog, loading, error, updates.length, loadEarlier]);
 
   const openSession = useCallback((streamId: string) => {
@@ -157,7 +117,7 @@ export default function AssistantStatusOverlay({ onClose }: { onClose(): void })
     <StatusSurface updates={updates} lanes={lanes} now={now}
       working={state.sessions.find((session) => session.stream_id === ASSISTANT_STREAM_ID)?.working === true}
       top={Math.max(insets.top, TOP_INSET)} bottom={Math.max(insets.bottom, 18)}
-      showLog={showLog} onShowLog={setShowLog} loading={loading} error={error} onOpen={openSession} onLoadEarlier={loadEarlier} onEndGesture={loadEarlier} />
+      showLog={showLog} onShowLog={setShowLog} loading={loading} error={error} onOpen={openSession} onLoadEarlier={loadEarlier} />
     <Pressable accessibilityRole="button" accessibilityLabel="Close status" onPress={onClose}
       style={[styles.close, { top: Math.max(insets.top, TOP_INSET) }]}><Text style={styles.closeText}>✕</Text></Pressable>
     </Animated.View>
