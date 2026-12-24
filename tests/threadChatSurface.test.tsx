@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import { FlatList, Keyboard, Platform, StyleSheet } from 'react-native';
 import ThreadsScreen from '../app/(tabs)/threads';
 
@@ -567,4 +567,73 @@ test('failed positioning of a loaded ledger source uses the one exact fallback w
   expect(mockRead.mock.calls.filter(([request]) => request.after_key)).toHaveLength(0);
   fireEvent.press(screen.getByLabelText('Back to Status'));
   expect(screen.getByText(objective.text)).toBeTruthy();
+});
+
+// Facts whose sources are the two rows on screen: his message carries the objective and the decisions.
+function onScreenFacts() {
+  const [reply, mine] = mockData.timeline.entries;
+  const at = (fact: any) => fact.source ? { ...fact, source: sourceOf(fact.kind === 'check' ? reply : mine) } : fact;
+  return { ...statusWire, current: { ...statusWire.current, objective: at(statusWire.current.objective),
+    checks: statusWire.current.checks.map(at), decisions: statusWire.current.decisions.map(at) },
+    // A page holds 25 facts, so one progress fact makes room for the objective.
+    events: [...statusWire.events.filter((fact: any) => fact.sequence !== 6), statusWire.current.objective].map(at), next_before: null };
+}
+const lineNumbers = () => screen.queryAllByTestId(/^thread-event-line-/).map(node => Number(node.props.testID.split('-').pop()))
+  .filter((value, index, all) => all.indexOf(value) === index);
+const statusReads = () => mockRead.mock.calls.filter(([request]) => request.type === statusType).length;
+
+test('held objectives and decisions read as lines after their source message, and checks keep their marker', async () => {
+  await openStatus(onScreenFacts());
+  await waitFor(() => expect(lineNumbers()).toEqual([1, 7, 20, 28]));
+  const objective = within(screen.getByTestId('thread-event-line-1'));
+  expect(objective.getByText('Objective set')).toBeTruthy();
+  expect(objective.getByText(statusWire.current.objective.text)).toBeTruthy();
+  expect(objective.getByTestId('thread-objective-mark')).toBeTruthy();
+  const decision = within(screen.getByTestId('thread-event-line-28'));
+  expect(decision.getByText('Decision')).toBeTruthy();
+  expect(decision.getByText('P28')).toBeTruthy();
+  const old = within(screen.getByTestId('thread-event-line-7'));
+  expect(old.getByText('Superseded')).toBeTruthy();
+  const title = old.getByText(statusWire.events.find((entry: any) => entry.sequence === 7).choice);
+  expect(StyleSheet.flatten(title.props.style).textDecorationLine).toBe('line-through');
+  expect(screen.queryByText(/^Objective$|^(Objective|Decision) ⌄$/)).toBeNull();
+  expect(screen.getByText('Criterion')).toBeTruthy();
+
+  // The screen matcher folds line breaks, so the expected words are folded too.
+  const words = mockData.timeline.entries[1].text.replace(/\s+/g, ' ');
+  const shown = () => within(screen.getByTestId('thread-event-line-28')).queryByText(words);
+  expect(shown()).toBeNull();
+  const native = require('react-native/jest/MockNativeMethods').default;
+  native.measureInWindow.mockImplementation((done: (x: number, y: number, w: number, h: number) => void) => done(0, 100, 300, 60));
+  fireEvent.press(screen.getByTestId('thread-event-toggle-28'));
+  expect(shown()).toBeTruthy();
+  fireEvent.press(screen.getByTestId('thread-event-toggle-28'));
+  expect(shown()).toBeNull();
+  native.measureInWindow.mockReset();
+
+  const reads = statusReads();
+  await act(async () => { fireEvent.press(screen.getByText('Load earlier messages')); await Promise.resolve(); });
+  expect(statusReads()).toBe(reads);
+});
+
+test('a replaced decision stays replaced in every held copy, and the Status log uses the same labels and mark', async () => {
+  const wire = onScreenFacts();
+  wire.events = wire.events.map((fact: any) => fact.sequence === 28 ? { ...fact, active: false } : fact);
+  await openStatus(wire);
+  await waitFor(() => expect(within(screen.getByTestId('thread-event-line-28')).getByText('Superseded')).toBeTruthy());
+  fireEvent.press(statusChip(false));
+  await screen.findByTestId('thread-status-scroll');
+  expect((await screen.findAllByText('Objective set')).length).toBeGreaterThan(0);
+  expect(screen.getAllByTestId('thread-objective-mark').length).toBeGreaterThan(0);
+});
+
+test('a preview row draws no line, as it drew no marker', async () => {
+  const entries = mockData.timeline.entries;
+  const saved = entries[1];
+  entries[1] = { ...saved, full_text: false, text: undefined };
+  try {
+    await openStatus(onScreenFacts());
+    await screen.findByText('Criterion');
+    expect(lineNumbers()).toEqual([]);
+  } finally { entries[1] = saved; }
 });

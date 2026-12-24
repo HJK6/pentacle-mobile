@@ -76,7 +76,7 @@ function Marker({ strong, inactive, attention }: { strong?: boolean; inactive?: 
 
 /** One saved fact, in the Event log and, with `line`, as a line in the chat. */
 export function RecordRow({ entry, color, onSource, line }: { entry: StatusEvent; color: string; onSource?: (source: StatusSource) => void;
-  line?: { words?: string; hold: (change: () => void) => void } }) {
+  line?: { words: string; hold: (change: () => void) => void } }) {
   const { palette: p } = useActiveTheme();
   const [expanded, setExpanded] = useState(false);
   const decision = entry.kind === 'decision';

@@ -5631,14 +5631,12 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, sou
       {props.item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{props.item.timestampLabel}</Text> : null}
       {notice ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{notice}</Text> : null}
       {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} duty={props.item.duty}>{content}</ThreadOriginRow> : content}
-      {lines?.map(entry => <ThreadEventLine key={entry.sequence} entry={entry} color={laneColor ?? props.chrome.accent}
-        // A preview or missing source has no full words to open.
-        words={notice ? undefined : props.item.text} />)}
+      {lines?.map(entry => <ThreadEventLine key={entry.sequence} entry={entry} color={laneColor ?? props.chrome.accent} words={props.item.text} />)}
     </View>
   );
 }
 
-function ThreadEventLine({ entry, color, words }: { entry: StatusEvent; color: string; words?: string }) {
+function ThreadEventLine({ entry, color, words }: { entry: StatusEvent; color: string; words: string }) {
   const { row, hold, settle } = useHeldTop();
   return <View ref={row} onLayout={settle} collapsable={false} style={styles.eventLine} testID={`thread-event-line-${entry.sequence}`}>
     <RecordRow entry={entry} color={color} line={{ words, hold }} />
