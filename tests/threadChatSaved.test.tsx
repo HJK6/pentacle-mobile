@@ -132,6 +132,33 @@ test.each([3000, 60_000])('a connection lost for %i ms keeps the messages, uncon
   expect(seen()).toBe('chat one');
 });
 
+test('a phone refused and accepted again under the same credential shows no old chat, also when an old read answers late', async () => {
+  await openedOnce();
+  const early = held();
+  show = early.read;
+  expect(await select(id)).toBe('chat one unconfirmed');
+  await transport({ ready: false, authNeeded: true, hold: 'refused', socketGeneration: 2 });
+  await act(async () => { early.answer(chatShow()); });
+  await tick();
+  show = never;
+  await transport({ socketGeneration: 3 });
+  await tick();
+  expect(seen()).toBe('spinner');
+  await select(null);
+  expect(await select(id)).toBe('spinner');
+  await select(null);
+  show = async () => chatShow();
+  await select(id);
+  await tick();
+  expect(seen()).toBe('chat one');
+});
+
+test('a wait for the service keeps the chat', async () => {
+  await openedOnce();
+  await transport({ ready: false, hold: 'waiting' });
+  expect(await select(id)).toBe('chat one unconfirmed');
+});
+
 test('a thread opened before can be opened while the connection is away', async () => {
   await openedOnce();
   await transport({ ready: false });

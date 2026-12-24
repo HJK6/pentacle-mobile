@@ -77,7 +77,7 @@ test('cold restoration folds only the exact old failed attempt and recovery is r
     await flush();
     const [attempt] = fresh.socket.sends();
     expect(attempt).toMatchObject({ optimistic_id: OLD, text: 'Synthetic text' });
-    expect(attempt.request_id).not.toBe(state.optimisticSends?.[OLD]?.request_id);
+    expect(attempt.request_id).toBe(state.optimisticSends?.[OLD]?.request_id);
     fresh.socket.message({ type: 'send.error', request_id: attempt.request_id, code: 'pane_unavailable' });
     await Promise.allSettled([request]);
     const retried = fresh.stream.getPentacleStreamState();

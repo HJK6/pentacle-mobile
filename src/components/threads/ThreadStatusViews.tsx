@@ -4,7 +4,7 @@ import Svg, { Path } from 'react-native-svg';
 import { useActiveTheme } from '../../../constants/themes';
 import { Fonts } from '../../../constants/Colors';
 import Starfield from '../Starfield';
-import { ObjectiveMark } from './ObjectiveMark';
+import { ObjectiveMark, ScopeMark } from './ObjectiveMark';
 import { threadFactLabel } from 'pentacle-chat-core';
 import { milestoneEvents, type ReviewLink, type RetainedReview, type OpenThreadQuestion, type MilestoneEvent } from '../../services/threadStatusContext';
 import type { StatusPanelPosition } from './useStatusPanelPosition';
@@ -96,6 +96,7 @@ export function RecordRow({ entry, color, onSource, line }: { entry: StatusEvent
   return <View style={styles.logRow}>
     {decision && expanded && <CutFill color={p.greenWash} />}
     {entry.kind === 'objective' ? <View style={styles.marker} accessible={false}><ObjectiveMark color={color} /></View>
+      : entry.kind === 'scope' ? <View style={styles.marker} accessible={false}><ScopeMark color={color} /></View>
       : <Marker strong={decision} inactive={inactive} />}
     <View style={styles.logCopy}>
       {line ? line.words ? <Pressable accessibilityRole="button" accessibilityLabel={`${label}: ${title}`} testID={`thread-event-toggle-${entry.sequence}`}

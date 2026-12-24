@@ -14,7 +14,7 @@ const mockBindOpening = jest.fn(async (): Promise<unknown> => ({}));
 const mockTop = 59;
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: mockTop, bottom: 34, left: 0, right: 0 }) }));
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
-jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true, useNavigation: () => ({}) }));
 jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => String(++mockUuid) } }));
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {},
@@ -667,6 +667,43 @@ test('a replaced decision stays replaced in every held copy, and the Status log 
   expect(screen.getAllByTestId('thread-objective-mark').length).toBeGreaterThan(0);
 });
 
+test('a saved scope is one line with its ring and no number, a replaced one stays, and the log names it the same', async () => {
+  const wire = onScreenFacts();
+  const [, mine] = mockData.timeline.entries;
+  const spare = wire.events.filter((fact: any) => fact.kind === 'progress' && fact.sequence !== wire.current.progress.sequence).slice(0, 2);
+  const scopes = spare.map((fact: any, index: number) => ({ kind: 'scope', sequence: fact.sequence, saved_at: fact.saved_at,
+    text: ['Web and phone', 'Web only'][index], source: sourceOf(mine) }));
+  wire.events = wire.events.map((fact: any) => scopes.find((scope: any) => scope.sequence === fact.sequence) ?? fact);
+  wire.current = { ...wire.current, scope: scopes[0] };
+  await openStatus(wire);
+  for (const scope of scopes) {
+    const line = within(await screen.findByTestId(`thread-event-line-${scope.sequence}`));
+    expect(line.getByText('Scope set')).toBeTruthy();
+    expect(line.getByText(scope.text)).toBeTruthy();
+    expect(line.getByTestId('thread-scope-mark')).toBeTruthy();
+    // The ring takes the thread's colour, as the objective's mark does.
+    const { Circle } = require('react-native-svg');
+    expect(line.UNSAFE_getByType(Circle).props.stroke)
+      .toBe(within(screen.getByTestId('thread-event-line-1')).UNSAFE_getAllByType(Circle)[0].props.stroke);
+    expect(line.queryByText(`P${scope.sequence}`)).toBeNull();
+  }
+  const [first] = scopes;
+  const words = mine.text.replace(/\s+/g, ' ');
+  const shown = () => within(screen.getByTestId(`thread-event-line-${first.sequence}`)).queryByText(words);
+  const native = require('react-native/jest/MockNativeMethods').default;
+  native.measureInWindow.mockImplementation((done: (x: number, y: number, w: number, h: number) => void) => done(0, 100, 300, 60));
+  expect(shown()).toBeNull();
+  fireEvent.press(screen.getByTestId(`thread-event-toggle-${first.sequence}`));
+  expect(shown()).toBeTruthy();
+  fireEvent.press(screen.getByTestId(`thread-event-toggle-${first.sequence}`));
+  expect(shown()).toBeNull();
+  native.measureInWindow.mockReset();
+  fireEvent.press(statusChip(false));
+  await screen.findByTestId('thread-status-scroll');
+  expect((await screen.findAllByText('Scope set')).length).toBeGreaterThan(0);
+  expect(screen.getAllByTestId('thread-scope-mark').length).toBeGreaterThan(0);
+});
+
 test('a preview row draws no line, as it drew no marker', async () => {
   const entries = mockData.timeline.entries;
   const saved = entries[1];
@@ -676,4 +713,80 @@ test('a preview row draws no line, as it drew no marker', async () => {
     await screen.findByText('Criterion');
     expect(lineNumbers()).toEqual([]);
   } finally { entries[1] = saved; }
+});
+
+const filed = (kind: 'spec' | 'goal' | 'lane', extra: object = {}) => ({ kind, id: `${kind}-1`, name: `The ${kind}`, created: false, points: [1], ...extra });
+const filing = (order: number, saved_at: string, items: object[] = [filed('lane', { id: `lane-${order}`, name: `Card ${order}` })]) => ({ saved_at, order, items });
+// Where each name sits in the drawn tree. The list is inverted, so the newest row comes first.
+const treeText = (node: any): string => typeof node === 'string' ? `${node}\n`
+  : Array.isArray(node) ? node.map(treeText).join('') : node?.children?.map(treeText).join('') ?? '';
+const drawn = (...words: string[]) => {
+  const tree = treeText(screen.toJSON());
+  return words.map(word => tree.indexOf(word)).every((at, index, all) => at >= 0 && (!index || all[index - 1] < at));
+};
+const rowWords = () => mockData.timeline.entries.slice(0, 2).map((entry: any) => entry.text.split('\n')[0]) as [string, string];
+
+test('the status read\'s filing cards draw their lines and open each home', async () => {
+  const push = require('expo-router').__mock.push as jest.Mock;
+  push.mockClear();
+  await openStatus({ ...onScreenFacts(), filings: [filing(9, '2026-12-20T03:00:05+00:00', [
+    filed('spec', { created: true, lane_id: 'lane-9', goal_id: 'g_9', epic_id: 'epic_9' }), filed('goal', { lane_id: 'lane-9', goal_id: 'g_9' }),
+    filed('lane', { created: true }), filed('spec', { id: 'spec-2', name: 'Loose' })])] });
+  const card = within(await screen.findByTestId('thread-filing-card-9'));
+  for (const words of ['Spec created', 'Goal updated', 'Lane created', 'Spec updated', 'The spec', 'The goal', 'The lane', 'Loose']) expect(card.getByText(words)).toBeTruthy();
+  expect(card.queryByText(/P1/)).toBeNull();
+  expect(card.getAllByText('›')).toHaveLength(3);
+  fireEvent.press(card.getByLabelText('Spec created: The spec'));
+  fireEvent.press(card.getByLabelText('Goal updated: The goal'));
+  fireEvent.press(card.getByLabelText('Lane created: The lane'));
+  fireEvent.press(card.getByLabelText('Spec updated: Loose'));
+  expect(push.mock.calls.map(([to]) => to)).toEqual([
+    { pathname: '/pentacle/lanes', params: { lane: 'lane-9', goal: 'g_9', spec: 'spec-1' } },
+    { pathname: '/pentacle/lanes', params: { lane: 'lane-9', goal: 'g_9' } },
+    { pathname: '/pentacle/lanes', params: { lane: 'lane-1' } },
+  ]);
+});
+
+test('the thread chat holds the three homes of one status call under one mark, created and updated', async () => {
+  const three = (created: boolean) => (['spec', 'goal', 'lane'] as const).map(kind => filed(kind, { created,
+    ...(kind !== 'lane' && { lane_id: 'lane-9', goal_id: 'g_9' }) }));
+  await openStatus({ ...onScreenFacts(), filings: [filing(1, '2026-12-20T03:00:05+00:00', three(true)),
+    filing(2, '2026-12-20T03:00:09+00:00', three(false))] });
+  for (const [order, verb] of [[1, 'created'], [2, 'updated']] as const) {
+    const card = within(await screen.findByTestId(`thread-filing-card-${order}`));
+    expect(card.getAllByTestId('thread-filing-mark')).toHaveLength(1);
+    for (const home of ['Spec', 'Goal', 'Lane']) expect(card.getByText(`${home} ${verb}`)).toBeTruthy();
+  }
+});
+
+test('a card follows the message of its saved time, and an older one waits for the earlier history', async () => {
+  const [reply, mine] = rowWords();
+  await openStatus({ ...onScreenFacts(), filings: [filing(3, '2026-12-20T03:00:09Z'), filing(2, '2026-12-20T03:00:05Z'), filing(1, '2026-12-20T02:00:00Z')] });
+  await screen.findByTestId('thread-filing-card-3');
+  expect(drawn(reply, 'Card 3', mine, 'Card 2')).toBe(true);
+  // "Load earlier messages" is still offered.
+  expect(screen.queryByTestId('thread-filing-card-1')).toBeNull();
+  const reads = statusReads();
+  await act(async () => { fireEvent.press(screen.getByText('Load earlier messages')); await Promise.resolve(); });
+  expect(statusReads()).toBe(reads);
+});
+
+test('a card older than every message stands at the top once the earlier history is exhausted', async () => {
+  const [reply, mine] = rowWords();
+  await openStatus({ ...onScreenFacts(), filings: [filing(1, '2026-12-20T02:00:00Z')] });
+  await waitFor(() => expect(lineNumbers()).toEqual([1, 7, 20, 28]));
+  expect(screen.queryByTestId('thread-filing-card-1')).toBeNull();
+  const impl = mockRead.getMockImplementation()!;
+  mockRead.mockImplementation((request: any, requestId: string) => request.type === timelineType && request.after_key
+    ? Promise.resolve({ ...mockData.timeline, entries: [], next_key: null }) : impl(request, requestId));
+  await act(async () => { fireEvent.press(screen.getByText('Load earlier messages')); await Promise.resolve(); });
+  await screen.findByTestId('thread-filing-card-1');
+  expect(screen.queryByText('Load earlier messages')).toBeNull();
+  expect(drawn(reply, 'Card 1', mine)).toBe(true);
+});
+
+test('a status reply without filings draws no card', async () => {
+  await openStatus(onScreenFacts());
+  await waitFor(() => expect(lineNumbers()).toEqual([1, 7, 20, 28]));
+  expect(screen.queryAllByTestId(/^thread-filing-/)).toHaveLength(0);
 });

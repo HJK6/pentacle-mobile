@@ -206,7 +206,7 @@ test('FEAT-SEND-NO-FALSE-FAILED: §A transport-cut survivors stay dispatched (no
   const first = MockWebSocket.instances[0];
   first.open();
   first.message({
-    type: 'session.inventory',
+    type: 'snapshot', events: [],
     sessions: [session('hostc:codex:one'), session('hostc:codex:two')],
   });
 

@@ -403,6 +403,30 @@ answered window of 300 stands for the catch-up. The front desk's tail waits for
 the connection's inventory, at the latest its first snapshot, so it carries the
 labels of its own rows.
 
+A live row may arrive before the answer of a newest read (the reconnect's or
+foreground's refetch, the follow-up read, or a mount fetch that shares one). The
+answer is then merged, not refused: the chat gets the rows it lacks. A held row
+stays, and one whose text has grown gets the rest of its text and keeps
+everything else. A sent message that a row already confirmed holds that row. The
+read counts as answered, with its labels, its Load earlier position and its
+start mark: no further catch-up read is sent, a label read may follow.
+
+An overtaken answer of an earlier connection, of another session generation or
+of another chat, and an incomplete one, are refused whole. The generation is
+checked on every piece of the answer that names one; when none does, the one
+known when the read was sent counts. If only one side is known, or a piece was
+ignored because it named another chat, the answer is refused, and no second read
+is sent for it. A refused answer still hands its rows to a mount fetch that
+shares the read, but the chat does not store them.
+
+An answer of 300 that starts above the newest row held when the read was sent
+replaces the older rows, and Load earlier goes on from the answer's oldest row.
+A live row stored before the read is sent hides such a gap: with more than 300
+rows missed, the older rows then stay with a hole above them. The hole also stays
+when the chat already holds every row of an overtaken answer. Sequence numbers
+are counted per service, so they do not tell whether rows of this chat are
+missing.
+
 The newest colour window is proven at once on a reconnect, the first inventory
 and every changed notice, by that tail or by one colour read; a publication
 reads it again. Older loaded rows keep the colours of their own history read and
@@ -675,6 +699,24 @@ without a link. Contextual refresh retires an outstanding older milestone read
 and revalidates the loaded window. Question and catalog data must match the
 selected scope and current refresh. Refused optional actions recheck ordinary
 contextual access before retaining the conversation.
+
+A saved `scope` fact reads as one line after its source message, labelled Scope
+set with a small ring in the lane colour and no number, and has the same label
+and ring in the Status event log. A replaced scope keeps its line. The service
+saves scopes only with its `thread.status.scope.enabled` setting on, and
+`current.scope` is absent until one exists.
+
+When the service sends `filings` on the first status page, the conversation
+draws one card per status call, with a line for each spec, goal or lane it
+created or updated and its name, in the chat bound to the lead's stream and in
+the ledger transcript alike. No request is added. A card sits inside the row it
+follows, by its saved time among the loaded rows, after a row of the same time.
+One older than every loaded row stays out until that history is loaded, and
+stands above the first row once no earlier history is left. A tap opens
+`/pentacle/lanes` with `lane`, `goal` and `spec` parameters: the lanes screen
+opens the lane once it is listed, then the goal and item screens once its
+members are read, so a failed read leaves the lane screen with its Retry. Back
+walks out of them. A spec or goal in no lane has no arrow and no tap.
 
 An expanded decision shows its reason and an exact Show in thread action. A
 source tap captures the filter, panel offset and visible record. Ledger source

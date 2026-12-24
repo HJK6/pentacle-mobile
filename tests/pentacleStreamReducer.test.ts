@@ -1466,7 +1466,7 @@ test('composite hello/send keeps wire identity, reply metadata, acceptance, and 
   const socket = DismissQuestionMockWebSocket.instances[0];
   socket.open();
   socket.message({
-    type: 'session.inventory',
+    type: 'snapshot', events: [],
     sessions: [{
       stream_id: 'hosta:hosta',
       host: 'hosta',
@@ -1490,7 +1490,7 @@ test('composite hello/send keeps wire identity, reply metadata, acceptance, and 
   const hello = socket.sent
     .map((frame) => JSON.parse(frame))
     .find((frame) => frame.type === 'hello');
-  expect(hello?.capabilities).toEqual({ assistant_composite_v1: true, assistant_input_results_v1: true, work_lanes_v1: true, work_lane_updates_v1: true, consent_enrollment_offer_v1: true, consent_open_v1: true });
+  expect(hello?.capabilities).toEqual({ assistant_composite_v1: true, assistant_input_results_v1: true, work_lanes_v1: true, work_lane_updates_v1: true, consent_enrollment_offer_v1: true, consent_open_v1: true, status_log_v1: true });
 
   const optimisticId = stream.sendTurn('hosta:hosta', 'follow up');
   const firstSend = stream.sendPentacleMessage({
@@ -1537,7 +1537,7 @@ test('composite hello/send keeps wire identity, reply metadata, acceptance, and 
   const retry = stream.retryOptimisticSend(optimisticId);
   const retryPayload = JSON.parse(socket.sent.at(-1) || '{}');
   expect(retryPayload.msg_id).toBe(optimisticId);
-  expect(retryPayload.request_id).not.toBe(firstPayload.request_id);
+  expect(retryPayload.request_id).toBe(firstPayload.request_id);
   expect(retryPayload.reply_to_message_id).toBe('message-1');
   expect(retryPayload.reply_to_question_id).toBe('question-1');
   socket.message({ type: 'send.ok', request_id: retryPayload.request_id });
