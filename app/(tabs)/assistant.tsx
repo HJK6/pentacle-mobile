@@ -17,7 +17,7 @@ import { resetChatOpenNavigationIntents } from '../../src/services/chatOpenNavig
 import { snoozedAgentQuestionUntil } from '../../src/services/agentQuestionNotifications';
 import { questionCardStore } from '../../src/components/questions/questionCardStore';
 import { logFocusedTab } from '../../src/services/mobileTabsTelemetry';
-import { themedStyles } from '../../constants/themes';
+import { getActiveTheme, themedStyles } from '../../constants/themes';
 
 function AssistantScreen() {
   const isFocused = useIsFocused();
@@ -124,7 +124,7 @@ function AssistantEarlierHistory({ source, visible, anchor, host, onClose }: {
       {unavailable ? <Text accessibilityRole="alert" style={styles.historyBack}>Earlier history unavailable</Text> : null}
       <Chat source={{readOnly: true, messages: [], pages, inlineHome: visible, loadingEarlier: loading}}
         actions={{onLoadEarlier: () => { const cursor = pages.at(-1)?.next_key; if (cursor) void load(cursor); }}}
-        extras={{chrome: hostChrome(host)}} />
+        extras={{chrome: {...hostChrome(host), header: getActiveTheme().palette.panel}}} />
     </View>
   </Modal>;
 }

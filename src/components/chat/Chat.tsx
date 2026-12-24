@@ -5651,30 +5651,39 @@ function ChatViewport({
           // One-tap scroll-to-bottom shown whenever the user has scrolled up.
           // When new messages have arrived while scrolled up, it also shows a
           // minimal unread count; otherwise it is just the jump-to-latest arrow.
-          <Pressable
-            style={[styles.newMessagesPill, { bottom: composerHeight + keyboardHeight + 8 }]}
-            onPress={() => {
-              stopReturn();
-              onLatest?.();
-              scroll.jumpToLatest();
-            }}
-            accessibilityLabel={unreadCount > 0
-              ? `Scroll to ${unreadCount} new message${unreadCount === 1 ? '' : 's'}`
-              : 'Scroll to latest messages'}
-            accessibilityRole="button"
-            testID="new-messages-pill"
+          // The strip hides the text behind the button. Only the button takes touches.
+          // A list without a composer has text down to its edge, so there the strip goes on to it.
+          <View
+            style={[styles.newMessagesStrip, { backgroundColor: chrome.header, bottom: composerHeight + keyboardHeight },
+              readOnly && { bottom: 0, paddingBottom: composerHeight + keyboardHeight + 8 }]}
+            pointerEvents="box-none"
+            testID="new-messages-strip"
           >
-            <FontAwesome name="arrow-down" size={11} color={chrome.accent} />
-            {unreadCount > 0 ? (
-              <Text
-                {...NON_SELECTABLE_TEXT}
-                style={[styles.newMessagesPillText, { color: chrome.accent }]}
-                testID="new-messages-count"
-              >
-                {unreadCount} new message{unreadCount === 1 ? '' : 's'}
-              </Text>
-            ) : null}
-          </Pressable>
+            <Pressable
+              style={styles.newMessagesPill}
+              onPress={() => {
+                stopReturn();
+                onLatest?.();
+                scroll.jumpToLatest();
+              }}
+              accessibilityLabel={unreadCount > 0
+                ? `Scroll to ${unreadCount} new message${unreadCount === 1 ? '' : 's'}`
+                : 'Scroll to latest messages'}
+              accessibilityRole="button"
+              testID="new-messages-pill"
+            >
+              <FontAwesome name="arrow-down" size={11} color={chrome.accent} />
+              {unreadCount > 0 ? (
+                <Text
+                  {...NON_SELECTABLE_TEXT}
+                  style={[styles.newMessagesPillText, { color: chrome.accent }]}
+                  testID="new-messages-count"
+                >
+                  {unreadCount} new message{unreadCount === 1 ? '' : 's'}
+                </Text>
+              ) : null}
+            </Pressable>
+          </View>
         ) : null}
       </View>
       {composer ? <View
@@ -8170,8 +8179,14 @@ const styles = themedStyles(() => ({
     paddingTop: 10,
     gap: 10,
   },
-  newMessagesPill: {
+  newMessagesStrip: {
     position: 'absolute',
+    left: 0,
+    right: 0,
+    paddingVertical: 8,
+    zIndex: 5,
+  },
+  newMessagesPill: {
     alignSelf: 'center',
     flexDirection: 'row',
     alignItems: 'center',
@@ -8182,7 +8197,6 @@ const styles = themedStyles(() => ({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: P.borderStrong,
     backgroundColor: P.panelAlt,
-    zIndex: 5,
   },
   newMessagesPillText: {
     fontSize: 12,
