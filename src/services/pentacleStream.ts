@@ -6676,8 +6676,9 @@ function readNextOriginWindow() {
     mine.length >= ORIGIN_OLDER_READS_PER_MINUTE ? mine[mine.length - ORIGIN_OLDER_READS_PER_MINUTE].at + OLDER_READ_WINDOW_MS : 0,
     recent.length >= OLDER_READS_PER_MINUTE ? recent[recent.length - OLDER_READS_PER_MINUTE].at + OLDER_READ_WINDOW_MS : 0);
   if (free > now) {
-    const epoch = originEpoch;
-    originWait = setTimeout(() => { originWait = undefined; if (epoch === originEpoch) readNextOriginWindow(); }, free - now);
+    // A trigger meanwhile queues its window and finds this wait, so the wait reads whatever is queued then;
+    // a fence clears it with the queue.
+    originWait = setTimeout(() => { originWait = undefined; readNextOriginWindow(); }, free - now);
     return;
   }
   originQueue.sort((x, y) => y.before - x.before);
