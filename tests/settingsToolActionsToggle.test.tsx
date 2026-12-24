@@ -86,6 +86,27 @@ test('renders the Show tool actions settings row', () => {
   expect(screen.getByText('Show "Worked for" divider rows after completed agent turns.')).toBeTruthy();
 });
 
+test.each([
+  ['the CPU percentage when the machine sends one', { cpu_usage_pct: 24.6 }, 'CPU', '25%'],
+  ['an idle CPU as zero percent', { cpu_usage_pct: 0 }, 'CPU', '0%'],
+  ['the load when the machine sends no CPU figure', {}, 'Load 1m', '1.5'],
+  ['the load when the machine could not measure its CPU', { cpu_usage_pct: null }, 'Load 1m', '1.5'],
+])('machine card shows %s', (_name, cpu, label, value) => {
+  mockAsyncStorage.getItem.mockReturnValueOnce(new Promise(() => undefined));
+  (usePentacleStreamSelectorWhen as jest.Mock).mockReturnValue([{
+    host: 'hostc', title: 'hostc', online: true, sessionCount: 1, statusLabel: 'Online',
+    stats: {
+      host: 'hostc', cpu_load_1m: 1.5, memory_used_bytes: 1, memory_total_bytes: 2, disk_used_bytes: 1,
+      disk_total_bytes: 2, uptime_seconds: 60, sampled_at: new Date().toISOString(), ...cpu,
+    },
+  }]);
+  render(<SettingsScreen />);
+
+  expect(screen.getByText(label)).toBeTruthy();
+  expect(screen.getByText(value)).toBeTruthy();
+  expect(screen.queryByText(label === 'CPU' ? 'Load 1m' : 'CPU')).toBeNull();
+});
+
 test('show tool actions toggle persists and hydrates across remount', async () => {
   mockAsyncStorage.getItem.mockReturnValueOnce(new Promise(() => undefined));
   const rendered = render(<SettingsScreen />);
