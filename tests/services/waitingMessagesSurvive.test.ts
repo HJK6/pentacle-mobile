@@ -156,16 +156,69 @@ test.each([0, 1, 3])('a text that was written before the drop is asked about, ne
   j.cleanup();
 });
 
-test('a text tapped before the drop is sent once after 31 minutes and a failed attempt', async () => {
+const minutes = (n: number) => jest.setSystemTime(Date.now() + n * 60_000);
+const forgotten = ['a text tapped on a connection that ended before it was saved',
+  'an offline text taken up by a connection that ended before it was written',
+  'an offline reply to an assistant line held for the session list'];
+const between: Record<string, (j: Journey) => Promise<MockWebSocket | void>> = {
+  ...failing,
+  'a refresh': async j => { j.stream.reconnectPentacleStream(); return latest(); },
+};
+describe.each(forgotten)('age: %s', kind => {
+  async function age(waited: number, then?: string) {
+    const j = await connect(sessions);
+    await waiting[kind].leave(j);
+    minutes(waited);
+    await goodConnection(then ? await between[then](j) ?? undefined : undefined);
+    const status = row(j)?.status;
+    await lose();
+    await goodConnection();
+    const sent = MockWebSocket.instances.flatMap(socket => socket.sent.filter(isText)).length;
+    j.cleanup();
+    return {sent, status};
+  }
+  test.each(Object.keys(between))('29 minutes and %s: sent once', async then => {
+    expect(await age(29, then)).toEqual({sent:1, status:'dispatched'});
+  });
+  test.each(Object.keys(between))('31 minutes and %s: not sent by itself', async then => {
+    expect(await age(31, then)).toEqual({sent:0, status:'queued'});
+  });
+  test('31 minutes and no failed attempt: sent once, as before', async () => {
+    expect(await age(31)).toEqual({sent:1, status:'dispatched'});
+  });
+});
+test('after a failed attempt the younger of two waiting texts is sent, the one older than 30 minutes is not', async () => {
   const j = await connect(sessions);
-  write(j);
   await lose();
-  jest.setSystemTime(Date.now() + 31 * 60_000);
+  write(j);
+  await flush();
+  minutes(20);
+  write(j, undefined, home.stream_id);
+  await flush();
+  authenticate(await nextAttempt());
+  await lose();
+  minutes(15);
   await failing['closed before the greeting']();
   const good = await goodConnection();
-  expect(good.sent.filter(isText)).toHaveLength(1);
-  await lose();
-  expect((await goodConnection()).sent.filter(isText)).toHaveLength(0);
+  const [older, younger] = Object.values(j.stream.getPentacleStreamState().optimisticSends ?? {}).sort((x, y) => x.created_at - y.created_at);
+  expect([older.status, younger.status]).toEqual(['queued', 'dispatched']);
+  expect(good.sent.filter(isText).map(frame => frame.request_id)).toEqual([younger.request_id]);
+  j.cleanup();
+});
+test('a text that waited 31 minutes behind a running turn on a live connection is sent once, as before', async () => {
+  const j = await connect(sessions);
+  const id = j.stream.enqueueTurn(chat, words)!;
+  for (let i = 0; i < 31 * 12; i++) {
+    await jest.advanceTimersByTimeAsync(5000);
+    j.socket.message({type:'pong'});
+  }
+  expect(MockWebSocket.instances).toEqual([j.socket]);
+  expect(j.socket.sent.filter(isText)).toHaveLength(0);
+  j.stream.dispatchQueuedSendsByOptimisticId(chat, id);
+  await flush();
+  j.socket.message({type:'session.inventory', sessions});
+  await flush();
+  expect(j.socket.sent.filter(isText)).toHaveLength(1);
   j.cleanup();
 });
 

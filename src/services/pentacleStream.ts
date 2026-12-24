@@ -5786,6 +5786,11 @@ function connect() {
     let reconnectState = state;
     if (pendingReconnectSurvivorGeneration !== null) {
       reconnectState = onReconnect(reconnectState, pendingReconnectSurvivorGeneration, connectedAt, myGen);
+      // A drop and the next attempt add two. More means a failed attempt or a refresh in between:
+      // a message older than 30 minutes then keeps its old generation and is not sent by itself.
+      if (myGen > pendingReconnectSurvivorGeneration + 2) for (const send of Object.values(state.optimisticSends ?? {})) {
+        if (connectedAt - send.created_at > RECONNECT_REPLAY_MAX_AGE_MS) reconnectState.optimisticSends![send.optimistic_id] = send;
+      }
       pendingReconnectSurvivorGeneration = null;
     }
     reconnectState = rearmOfflineQueuedSends(reconnectState, myGen, connectedAt);
