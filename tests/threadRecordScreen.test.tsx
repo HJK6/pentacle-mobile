@@ -930,8 +930,9 @@ test('replacing a history cursor keeps the draft and shows a pending message onc
   const { request_id } = frames(append)[0];
   page = () => ({ pending: [{ request_id, thread_id, state: 'saved', dispatch_id: 'route' }], next_key: null });
   fireEvent.changeText(composer(), 'Next draft');
-  // The whole read of the minute replaces the cursor.
-  await act(async () => { await jest.advanceTimersByTimeAsync(59_000); });
+  // The saved message is not on the page at 15 seconds, so all pages are read then and again a minute later.
+  // That read replaces the cursor.
+  await act(async () => { await jest.advanceTimersByTimeAsync(74_000); });
   const load = async () => {
     timelineReply = undefined;
     timeline = undefined; // Hold the older page on the socket until after refresh.
@@ -948,7 +949,7 @@ test('replacing a history cursor keeps the draft and shows a pending message onc
   timelineReply = frame => frame.after_key
     ? { ...wire.timeline, entries: [outside], next_key: [outside.happened_at, outside.subject_id, outside.subject_kind, outside.subject_stream] }
     : timeline;
-  await act(async () => { jest.advanceTimersByTime(1_000); });
+  await act(async () => { jest.advanceTimersByTime(2_000); });
   const latest = await load();
   expect(latest.after_key).toEqual(cursor);
   const deliver = (request: Record<string, unknown>, entries: unknown[]) => act(async () => {
@@ -4843,6 +4844,9 @@ describe('ordinary desk thread reading and sending', () => {
     const echo = entry(4, 'Already submitted here', frames(append)[0].request_id as string);
     const good = asPage([echo, ...timeline.entries]);
     timeline = undefined;
+    // The access check runs beside the held page, so a dead socket answers neither.
+    const permitted = show;
+    show = undefined;
     await tick(45_500);
     expect(stream.voiceTransportSnapshot().ready).toBe(false);
     expect(rows()).toEqual(before);
@@ -4850,6 +4854,7 @@ describe('ordinary desk thread reading and sending', () => {
     expect(input().props.editable).toBe(false);
     await tick(15_100);
     expect(ThreadSocket.instances.at(-1)).not.toBe(socket);
+    show = permitted;
     await act(async () => welcome());
     expect(input().props.editable).toBe(false);
     expect(latest()).toBeTruthy();
@@ -5036,6 +5041,45 @@ describe('ordinary desk thread reading and sending', () => {
     timelineReply = frame => frame.after_key ? asPage([older]) : asPage([echo, ...preSend.entries]);
     await filed();
     expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: echo.happened_at, threadSourcePointer: echo.pointer })]);
+  });
+
+  test('an own message filed inside an older loaded page is on screen at every moment, exactly once', async () => {
+    const entries = [10, 9, 8, 7].map(n => entry(n, 'Row ' + n));
+    const pageAfter = ({ after_key }: Record<string, any>) => {
+      const start = after_key ? entries.findIndex(row => JSON.stringify(cursor(row)) === JSON.stringify(after_key)) + 1 : 0;
+      return asPage(entries.slice(start, start + 2));
+    };
+    timelineReply = pageAfter;
+    await openPlanner();
+    readEarlier();
+    await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+    expect(rows()).toHaveLength(4);
+    const saved = receipt;
+    receipt = undefined;
+    fireEvent.changeText(input(), 'Filed between older rows');
+    fireEvent.press(sendButton());
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    const local = () => rows().filter(row => row.text === 'Filed between older rows');
+    expect(local()).toHaveLength(1);
+    const { request_id } = frames(append)[0];
+    // The service's clock places the message between rows 8 and 7.
+    entries.splice(3, 0, { ...entry(7, 'Filed between older rows', request_id as string), subject_id: 'own-message',
+      subject_kind: 'operator_message', happened_at: new Date(Date.UTC(2026, 0, 1, 0, 7, 30)).toISOString() });
+    const held: Record<string, any>[] = [];
+    timelineReply = frame => { held.push(frame); return undefined as any; };
+    await act(async () => socket.message({ ...saved, request_id }));
+    await tick(0);
+    let answers = 0;
+    while (held.length) {
+      expect(local()).toHaveLength(1);
+      const frame = held.shift()!;
+      await act(async () => socket.message({ ...pageAfter(frame), request_id: frame.request_id }));
+      await tick(0);
+      answers++;
+      expect(local()).toHaveLength(1);
+    }
+    expect(answers).toBeGreaterThan(2);
+    expect(rows().map(row => row.text)).toEqual(['Row 10', 'Row 9', 'Row 8', 'Filed between older rows', 'Row 7']);
   });
 
   test('an identical latest page requested after confirmation retires an old saved input until its older page', async () => {

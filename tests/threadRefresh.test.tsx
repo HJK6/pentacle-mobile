@@ -14,7 +14,8 @@ jest.mock('expo-secure-store', () => ({
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
 
 let mockProps: any;
-jest.mock('../src/components/threads/ThreadBrowser', () => ({ ThreadBrowser: (props: unknown) => { mockProps = props; return null; } }));
+let mockSeen: ((props: any) => void) | undefined;
+jest.mock('../src/components/threads/ThreadBrowser', () => ({ ThreadBrowser: (props: unknown) => { mockProps = props; mockSeen?.(props); return null; } }));
 type LiveState = { sessions: Record<string, unknown>[]; notifications: Record<string, unknown>[] };
 let mockLive: LiveState = { sessions: [], notifications: [] };
 const mockWatchers = new Set<() => void>();
@@ -73,11 +74,13 @@ const leadActs = (n: number) => live({ sessions: [{ stream_id: lead.stream_id, s
 const shown = () => (mockProps.threads[0].pages as ThreadTimeline[]).flatMap(page => page.entries.map(item => item.text));
 const lost = () => new Error('Pentacle command timed out');
 let appState: ((next: AppStateStatus) => void) | undefined;
+const inApp = (next: AppStateStatus) => { (AppState as { currentState: AppStateStatus }).currentState = next; appState!(next); };
 
 beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
   mockLive = { sessions: [], notifications: [] };
   mockWatchers.clear();
+  (AppState as { currentState: AppStateStatus }).currentState = 'active';
   jest.spyOn(AppState, 'addEventListener').mockImplementation((_name, handler) => {
     appState = handler as typeof appState;
     return { remove: jest.fn() } as never;
@@ -242,6 +245,7 @@ test.each(['show', 'page'] as const)('a failed %s read is repeated after 15 seco
 
 const own = (state?: string) => [{ kind: 'thread_intent', transportStarted: true, state,
   intent: { threadId: id, requestId: 'own', protocol: 'composite_v2', input: 'Mine' } }];
+const ownRow = (n: number) => ({ ...row(n, 'Mine'), subject_id: 'own', subject_kind: 'operator_message', request_id: 'own' });
 test('the own message is read at once when its state changes, and every 15 seconds while it is open', async () => {
   const fixture = service(40, { revision: false });
   const onRefresh = jest.fn();
@@ -249,6 +253,7 @@ test('the own message is read at once when its state changes, and every 15 secon
   await act(async () => view.change({ intents: own() }));
   await tick(0);
   expect(fixture.calls.pages).toHaveLength(1);
+  fixture.state.rows.unshift(ownRow(41));
   await act(async () => view.change({ intents: own('saved') }));
   await tick(0);
   expect(fixture.calls.pages).toHaveLength(2);
@@ -263,6 +268,23 @@ test('the own message is read at once when its state changes, and every 15 secon
   await act(async () => view.change({ intents: own('answered') }));
   await tick(0);
   expect(fixture.calls.pages.length - waited).toBe(2);
+});
+
+test('a confirmed message below the newest page is covered by a whole read, never by the newest page alone', async () => {
+  const fixture = service(120, { revision: false });
+  const view = await open(fixture, 3, { intents: own() });
+  fixture.state.rows.splice(60, 0, ownRow(60.5));
+  const seen: boolean[] = [];
+  mockSeen = props => {
+    const thread = props.threads[0];
+    if (thread.coveredConfirmed?.has('own')) seen.push(thread.pages.some((page: ThreadTimeline) => page.entries.some(item => item.request_id === 'own')));
+  };
+  await act(async () => view.change({ intents: own('saved') }));
+  await tick(0);
+  mockSeen = undefined;
+  expect(seen.length).toBeGreaterThan(0);
+  expect(seen).not.toContain(false);
+  expect(shown()).toEqual(fixture.state.rows.map(item => item.text));
 });
 
 test('an unanswered list read is asked again every 15 seconds until it is answered', async () => {
@@ -296,11 +318,11 @@ test('a question card also reads the list and the milestones', async () => {
 test('nothing is read in the background, and everything on return', async () => {
   const fixture = service(120);
   await open(fixture, 3);
-  await act(async () => appState!('background'));
+  await act(async () => inApp('background'));
   const before = fixture.reads();
   await tick(120_000);
   expect(fixture.reads()).toBe(before);
-  await act(async () => { appState!('inactive'); appState!('active'); });
+  await act(async () => { inApp('inactive'); inApp('active'); });
   await tick(0);
   expect(fixture.reads()).toBe(before + 4);
 });
@@ -312,4 +334,215 @@ test('a changed callback does not postpone the reads that are due', async () => 
   await tick(0);
   expect(fixture.calls.show).toBe(1 + 4);
   expect(fixture.calls.pages).toHaveLength(3 + 3);
+});
+
+const refusal = () => Object.assign(new Error('refused'), { code: 'thread_not_found' });
+test.each(['show', 'page'] as const)('a refused %s ends every read until a new choice or a new connection', async part => {
+  const fixture = service(120, { revision: false });
+  const view = await open(fixture, 2);
+  await tick(16_000);
+  if (part === 'show') fixture.state.showFailure = refusal(); else fixture.state.pageFailure = refusal();
+  await leadActs(1);
+  await tick(0);
+  expect(mockProps.threads[0]).toMatchObject({ unavailable: true, hideContent: true });
+  expect(jest.getTimerCount()).toBe(0);
+  const calls = { ...fixture.calls, pages: fixture.calls.pages.length };
+  await leadActs(2);
+  await live({ notifications: [{ notification_id: 'card', question: {}, resolved_at: null }] });
+  await act(async () => view.change({ intents: own('saved'), onShow: jest.fn() }));
+  await tick(200_000);
+  expect({ ...fixture.calls, pages: fixture.calls.pages.length }).toEqual(calls);
+  expect(jest.getTimerCount()).toBe(0);
+
+  fixture.state.showFailure = fixture.state.pageFailure = undefined;
+  await act(async () => mockProps.onSelectThread(id));
+  expect(shown()).toHaveLength(50);
+  const chosen = fixture.calls.show;
+  await tick(15_000);
+  expect(fixture.calls.show).toBe(chosen + 1);
+
+  fixture.state.showFailure = refusal();
+  await tick(15_000);
+  expect(jest.getTimerCount()).toBe(0);
+  fixture.state.showFailure = undefined;
+  await act(async () => view.change({ refreshKey: 'second connection' }));
+  await tick(0);
+  expect(mockProps.threads[0].unavailable).toBe(false);
+  expect(shown()).toHaveLength(50);
+});
+
+const heldPage = (fixture: ReturnType<typeof service>) => {
+  let release!: () => void;
+  fixture.state.hold = new Promise(resolve => { release = resolve; });
+  return async () => { fixture.state.hold = undefined; await act(async () => release()); await tick(0); };
+};
+describe('a page that takes long', () => {
+  test('does not delay the access check, and a refusal throws the late page away', async () => {
+    const fixture = service(40, { revision: false });
+    await open(fixture);
+    await tick(16_000);
+    const release = heldPage(fixture);
+    fixture.state.rows.unshift(row(41));
+    await leadActs(1);
+    await tick(5_000);
+    fixture.state.showFailure = refusal();
+    await tick(10_000);
+    expect(mockProps.threads[0]).toMatchObject({ unavailable: true, hideContent: true, pages: [] });
+    await release();
+    expect(mockProps.threads[0]).toMatchObject({ unavailable: true, pages: [] });
+  });
+
+  test('arrives after 40 seconds while access is proven beside it', async () => {
+    const fixture = service(40, { revision: false });
+    await open(fixture);
+    await tick(16_000);
+    const release = heldPage(fixture);
+    fixture.state.rows.unshift(row(41));
+    await leadActs(1);
+    await tick(0);
+    const before = { show: fixture.calls.show, pages: fixture.calls.pages.length };
+    fixture.state.show = { title: 'New title' };
+    await tick(40_000);
+    expect(fixture.calls.show).toBe(before.show + 2);
+    expect(fixture.calls.pages).toHaveLength(before.pages);
+    expect(shown()[0]).toBe('row 40');
+    await release();
+    expect(shown()[0]).toBe('row 41');
+    expect(mockProps.threads[0].title).toBe('New title');
+  });
+
+  test('is not started again when it is the first page of the thread', async () => {
+    const fixture = service(40);
+    const release = heldPage(fixture);
+    await open(fixture);
+    await tick(40_000);
+    expect(fixture.calls).toMatchObject({ show: 3, pages: [undefined] });
+    expect(mockProps.threads[0].loading).toBe(true);
+    await release();
+    expect(shown()).toHaveLength(40);
+    expect(fixture.calls.pages).toHaveLength(1);
+  });
+
+  test('does not hold the access check on return to the front', async () => {
+    const fixture = service(40, { revision: false });
+    await open(fixture);
+    await tick(16_000);
+    const release = heldPage(fixture);
+    await leadActs(1);
+    await tick(0);
+    await act(async () => inApp('background'));
+    await tick(60_000);
+    fixture.state.showFailure = refusal();
+    await act(async () => inApp('active'));
+    await tick(0);
+    expect(mockProps.threads[0]).toMatchObject({ unavailable: true, pages: [] });
+    await release();
+    expect(mockProps.threads[0]).toMatchObject({ unavailable: true, pages: [] });
+  });
+});
+
+test('a question card that arrives during a check still reads the list and the milestones', async () => {
+  const fixture = service(40);
+  await open(fixture);
+  await tick(14_000);
+  const { milestones } = fixture.calls;
+  let answer!: () => void;
+  const read = fixture.reader.show;
+  fixture.reader.show = async thread => { await new Promise<void>(resolve => { answer = resolve; }); return read(thread); };
+  fixture.state.rows.unshift(row(41));
+  await tick(1_000);
+  await live({ notifications: [{ notification_id: 'card', question: {}, resolved_at: null }] });
+  fixture.reader.show = read;
+  await act(async () => answer());
+  await tick(0);
+  await tick(0);
+  await tick(15_000);
+  expect(fixture.calls).toMatchObject({ list: 1, milestones: milestones + 1 });
+});
+
+test('a new connection in the background is read on return', async () => {
+  const fixture = service(40);
+  const view = await open(fixture);
+  await act(async () => inApp('background'));
+  const before = fixture.reads();
+  await act(async () => view.change({ refreshKey: 'second connection' }));
+  await tick(60_000);
+  expect(fixture.reads()).toBe(before);
+  await act(async () => inApp('active'));
+  await tick(0);
+  expect(fixture.reads()).toBe(before + 2);
+  expect(shown()).toHaveLength(40);
+});
+
+// A fixed seed makes every run the same. Time passes in steps of one second.
+// The last three seeds lose an access check beside the first page.
+const reached = { refused: 0, held: 0, reconnected: 0 };
+test.each([1, 2, 3, 4, 5, 201, 234, 250])('any order of events keeps the schedule sound (seed %i)', async seed => {
+  let value = seed;
+  const random = () => { value = (value + 0x6d2b79f5) | 0; let t = Math.imul(value ^ (value >>> 15), 1 | value);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const chance = (part: number) => random() < part;
+  const fixture = service(120);
+  const { reader } = fixture;
+  const { show, timeline } = reader;
+  // One generation ends with a refusal, a new choice or a new connection.
+  let generation = 0, front = true, connection = 0, step = 0, refusals = 0, longest = 0;
+  let lastCheck = Date.now(), instant = { at: 0, calls: 0, timers: 0 };
+  const open_ = { show: new Set<object>(), page: new Set<object>() };
+  let ended = false;
+  const onReadDenied = () => { ended = true; refusals++; };
+  const problems: string[] = [];
+  const count = (kind: 'calls' | 'timers') => {
+    if (instant.at !== Date.now()) instant = { at: Date.now(), calls: 0, timers: 0 };
+    if (++instant[kind] === 40) { problems.push('a loop at one instant, step ' + step); throw new Error('loop'); }
+  };
+  const armed = global.setTimeout;
+  jest.spyOn(global, 'setTimeout').mockImplementation(((run: () => void, ms: number) => { count('timers'); return armed(run, ms); }) as never);
+  const answer = async (kind: 'show' | 'page', read: () => Promise<unknown>) => {
+    count('calls');
+    const mine = {}, started = generation;
+    if (ended) problems.push(kind + ' after a refusal, step ' + step);
+    if (kind === 'page' && open_.page.size) problems.push('two page reads, step ' + step);
+    open_[kind].add(mine);
+    const roll = random();
+    const delay = roll < 0.6 ? 0 : roll < 0.9 ? Math.floor(random() * 12_000) : kind === 'page' ? 40_000 : 30_000;
+    if (kind === 'page') longest = Math.max(longest, delay);
+    if (delay) await new Promise<void>(resolve => { armed(resolve, delay); });
+    const result = random();
+    try {
+      if (kind === 'show' && delay === 30_000 || result < 0.12) throw lost();
+      if (result < 0.16) {
+        // Only an answer of the current window can still close the thread.
+        throw refusal();
+      }
+      return await read();
+    } finally { if (started === generation) open_[kind].delete(mine); }
+  };
+  const renew = () => { ended = false; generation++; open_.show.clear(); open_.page.clear(); lastCheck = Date.now(); };
+  reader.show = thread => { lastCheck = Date.now(); return answer('show', () => show(thread)); };
+  reader.timeline = (thread, cursor) => answer('page', () => timeline(thread, cursor));
+  const view = await open(fixture, 1, { refreshKey: 'connection 0', onReadDenied });
+  let rows = 120;
+  for (step = 0; step < 600; step++) {
+    if (ended && chance(0.1)) { renew(); await act(async () => mockProps.onSelectThread(id)); }
+    if (chance(0.1)) await leadActs(step + 1);
+    if (chance(0.05)) fixture.state.rows.unshift(row(++rows));
+    if (chance(0.04)) await live({ notifications: chance(0.5) ? [] : [{ notification_id: 'card-' + step, question: {}, resolved_at: null }] });
+    if (chance(0.04)) await act(async () => view.change({ intents: own(chance(0.5) ? undefined : 'saved') }));
+    if (chance(0.08)) await act(async () => view.change({ onShow: jest.fn(), onRefresh: jest.fn(), onReadFailure: jest.fn() }));
+    if (chance(0.04)) { front = !front; if (front) lastCheck = Math.max(lastCheck, Date.now()); await act(async () => inApp(front ? 'active' : 'background')); }
+    if (chance(0.02)) { renew(); await act(async () => view.change({ refreshKey: 'connection ' + ++connection })); }
+    await tick(1_000);
+    // A timer set by the last answer of this second runs a moment later.
+    await tick(1);
+    if (ended) continue;
+    if (front && !open_.show.size && Date.now() - lastCheck > 15_000) problems.push('no access check for ' + (Date.now() - lastCheck) + ' ms, step ' + step);
+  }
+  expect(problems).toEqual([]);
+  if (refusals) reached.refused++;
+  if (longest === 40_000) reached.held++;
+  if (connection) reached.reconnected++;
+});
+test('those runs reached refusals, long pages and new connections', () => {
+  for (const runs of Object.values(reached)) expect(runs).toBeGreaterThan(3);
 });
