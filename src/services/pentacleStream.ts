@@ -3286,14 +3286,11 @@ function runHeartbeat(generation: number, socket: WebSocket) {
 type HeldFocusedTail = { generation: number; streamId: string; promise: Promise<PentacleEvent[]>;
   resolve: (events: PentacleEvent[]) => void; reject: (error: unknown) => void };
 let focusedTailAfterInventory: HeldFocusedTail | null = null;
-// The connection whose open path has reached its tail read, and the last one on which the front desk's tail was
-// held or sent: until the first, a focused front desk's tail is still to come.
+// The connection whose open path has reached its tail read: until then, a focused front desk's tail is still to come.
 let focusedTailReadyGeneration: number | null = null;
-let frontDeskTailGeneration: number | null = null;
 function refetchFocusedStreamTail(afterInventory = false): Promise<PentacleEvent[]> | undefined {
   const streamId = focusedStreamId;
   if (!streamId || !ws || ws.readyState !== WebSocket.OPEN) return undefined;
-  if (streamId === getAssistantStreamId()) frontDeskTailGeneration = currentSocketGeneration;
   if (!afterInventory && streamId === getAssistantStreamId() && sendInventoryGeneration !== currentSocketGeneration) {
     if (focusedTailAfterInventory?.generation !== currentSocketGeneration || focusedTailAfterInventory.streamId !== streamId) {
       dropHeldFocusedTail();
@@ -3306,11 +3303,13 @@ function refetchFocusedStreamTail(afterInventory = false): Promise<PentacleEvent
   }
   const generation = currentSocketGeneration;
   const work = requestStreamEvents(streamId, FOCUSED_STREAM_REFETCH_LIMIT, { purpose: 'focused-refetch' });
-  work.catch(() => {
-    // Without the tail's labels the newest window is proven by a colour read after all.
+  // Settled without an accepted labelled answer for the present identity (failed, incomplete, unlabelled, or
+  // answered for one since retired): the newest window is proven by a colour read after all.
+  const unproven = () => {
     if (generation === currentSocketGeneration && assistantInventory?.stream_id === streamId && originProvenFrom === undefined)
       queueOriginReads(originWindows(streamId).slice(0, 1));
-  });
+  };
+  work.then(unproven, unproven);
   return work;
 }
 
@@ -6523,13 +6522,15 @@ function proveNewestOriginsSoon(session: PentacleSessionSummary) {
     originWaitingFrom = undefined;
     if (assistantInventory !== session || identity !== assistantHomeIdentityEpoch || !voiceTransportSnapshot().ready) return;
     const id = session.stream_id;
-    const tailOut = [...pendingRequests.values()].some(p => p.assistantOrigins && p.streamEventsStreamId === id &&
+    // A labelled newest read out for this identity, the open front desk's tail held for this connection or still
+    // to come from its open path, or a labelled answer already accepted, proves the newest rows. Each such promise
+    // ends when its tail settles, and a tail settled without one queues the newest window itself.
+    const tailOut = [...pendingRequests.values()].some(p => p.assistantOrigins?.epoch === originEpoch && p.streamEventsStreamId === id &&
       !p.streamEventsHadResumeCursor && (p.streamEventsPurpose === 'mount-fetch' ||
         p.streamEventsPurpose === 'focused-refetch' || p.streamEventsPurpose === 'freshness-guard'));
-    // The open front desk's tail of this connection, sent or still to come from its open path, proves the newest rows.
-    const tailComing = focusedStreamId === id && (frontDeskTailGeneration === currentSocketGeneration ||
+    const tailComing = focusedStreamId === id && (focusedTailAfterInventory?.generation === currentSocketGeneration ||
       focusedTailReadyGeneration !== currentSocketGeneration);
-    if ((tailOut || tailComing) && waiting === undefined) return;
+    if ((tailOut || tailComing || originProvenFrom !== undefined) && waiting === undefined) return;
     const newest = originWindows(id)[0];
     const from = Math.min(newest?.first ?? Infinity, waiting ?? Infinity);
     if (from === Infinity) return;
@@ -9739,7 +9740,7 @@ export function __resetPentacleStreamForTests() {
   streamEventsResumeBeforeByStream.clear();
   streamEventsOlderExhaustedByStream.clear();
   dropHeldFocusedTail();
-  focusedTailReadyGeneration = frontDeskTailGeneration = null;
+  focusedTailReadyGeneration = null;
   streamEventsInFlight.clear();
   streamSliceCache.clear();
   intentPrefetchQueue.clear();

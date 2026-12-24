@@ -200,6 +200,52 @@ test('when the labelled reconnect tail fails, the newest window is proven by a c
   expect(colour[0]).toMatchObject({before_daemon_seq:11});
 });
 
+// Finding 7: the promise of a labelled tail belongs to one tail of one identity and ends when it settles. Without
+// a labelled answer for the present identity the newest window gets a colour read at once.
+const colourReads = () => reads().filter(f => f.request_id.startsWith('assistant-origins'));
+async function focusedReconnect() {
+  await fetchPage([user(9), user(10)]);
+  stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+}
+test.each([
+  ['a successor front desk on the same connection, after the labelled tail', async () => {
+    welcome();
+    await jest.advanceTimersByTimeAsync(0);
+    reply(latest(), [user(9), user(10)]);
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(colourReads()).toHaveLength(0);
+    socket.message({type:'snapshot', sessions:[{...session, session_generation:'successor'}], events:[]});
+  }],
+  ['a tail answered without labels before the first inventory', async () => {
+    welcome(null);
+    socket.message({type:'snapshot', events:[]});
+    await jest.advanceTimersByTimeAsync(0);
+    reply(latest(), [user(9), user(10)]);
+    await jest.advanceTimersByTimeAsync(1000);
+    socket.message({type:'snapshot', sessions:[session], events:[]});
+  }],
+  ['a labelled tail that answers incomplete', async () => {
+    welcome();
+    await jest.advanceTimersByTimeAsync(0);
+    reply(latest(), [user(10)], {complete:false});
+  }],
+])('%s: the newest window gets one colour read at once', async (_name, path) => {
+  await focusedReconnect();
+  await path();
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(colourReads()).toHaveLength(1);
+  const read = colourReads()[0];
+  expect(read).toMatchObject({include_thread_origins:true, before_daemon_seq:11});
+  socket.message({type:'request_stream_events.ok', stream_id:primary, request_id:read.request_id,
+    session_generation:stream.getPentacleStreamState().sessions.find(s => s.stream_id === primary)?.session_generation,
+    events:[user(9, b), user(10, b)]});
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(colourReads()).toHaveLength(1);
+  expect(labels()).toEqual([forThread(b), forThread(b)]);
+});
+
 test('the mount fetch shares the held reconnect tail; a close before the inventory rejects it and the next connection reads again', async () => {
   await fetchPage([user(9), user(10)]);
   stream.registerFocusedPentacleStream(primary);
