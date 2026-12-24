@@ -124,8 +124,9 @@ function answerReads(socket: MockWebSocket) {
       session_generation: 'fixture-generation', events: Array.from({ length: 20 }, (_, i) => row(i + 1)) });
   }
 }
-async function workingWithRows() {
-  render(<SessionScreen />);
+// onCommit: called at every React commit of the screen, for the checks that must see each commit.
+async function workingWithRows(onCommit?: () => void) {
+  render(onCommit ? <React.Profiler id="steady" onRender={onCommit}><SessionScreen /></React.Profiler> : <SessionScreen />);
   act(() => { jest.advanceTimersByTime(0); });
   const first = latestSocket();
   await act(async () => {
@@ -387,4 +388,64 @@ test('a connection change while the walk reveals loaded rows stops it before any
   for (let i = 0; i < 30; i++) await act(async () => { answerDeep(second, again); jest.advanceTimersByTime(400); });
   expect(olderReads(first)).toHaveLength(0);
   expect(olderReads(second)).toHaveLength(0);
+});
+
+// Finding 18: not only the state after each act batch but every commit of the screen, so a clear and restore
+// inside one batch would be seen. Rows are recorded by their made-up seq.
+type Commit = { rows: number[]; dock: boolean };
+// Armed once the screen is up (its first commits come before RNTL's screen exists).
+let commits: Commit[] | undefined;
+const recordCommit = () => {
+  if (!commits) return;
+  commits.push({ rows: shownRows().map(text => Number(String(text).slice('Made-up row '.length))), dock: dock() });
+};
+async function reconnectInChunks(socket: MockWebSocket, session: PentacleSessionSummary, frame: Record<string, unknown>) {
+  await act(async () => { socket.open(); jest.advanceTimersByTime(400); });
+  await act(async () => { snapshot(socket, session, frame); socket.message({ type: 'session.inventory', sessions: [session] }); });
+  const newest = reads(socket);
+  expect(newest.length).toBeGreaterThan(0);
+  // Each newest read answers in two chunks and then its terminal frame, each a frame of its own.
+  for (const part of [[1, 10], [11, 20]]) {
+    await act(async () => {
+      for (const read of newest) socket.message({ type: 'request_stream_events.chunk', stream_id: read.stream_id, request_id: read.request_id,
+        session_generation: 'fixture-generation', events: Array.from({ length: 10 }, (_, i) => row(part[0] + i)) });
+    });
+  }
+  await act(async () => {
+    for (const read of newest) socket.message({ type: 'request_stream_events.ok', stream_id: read.stream_id, request_id: read.request_id,
+      session_generation: 'fixture-generation', events: [] });
+    jest.advanceTimersByTime(3000);
+  });
+}
+
+test.each(['server', 'liveness'] as const)('a %s drop commits the same rows and the working line at every commit through the close, the reconnect chunks and the terminal frame', async (kind) => {
+  const { first, rows } = await workingWithRows(recordCommit);
+  const held = { rows: rows.map(text => Number(String(text).slice('Made-up row '.length))), dock: true };
+  commits = [];
+  await dropBy(kind, first);
+  await act(async () => { jest.advanceTimersByTime(2000); });
+  const second = latestSocket();
+  expect(second).not.toBe(first);
+  await reconnectInChunks(second, working, workingFrame);
+  const seen = commits!;
+  commits = undefined;
+  expect(seen.length).toBeGreaterThan(0);
+  expect(seen.filter(commit => JSON.stringify(commit) !== JSON.stringify(held))).toEqual([]);
+});
+
+test('an idle snapshot after a drop turns the working line off in one commit, and every commit keeps the rows', async () => {
+  const { first, rows } = await workingWithRows(recordCommit);
+  const seqs = rows.map(text => Number(String(text).slice('Made-up row '.length)));
+  commits = [];
+  await dropBy('server', first);
+  await act(async () => { jest.advanceTimersByTime(2000); });
+  await reconnectInChunks(latestSocket(), idle, idleFrame);
+  const seen = commits!;
+  commits = undefined;
+  expect(seen.every(commit => JSON.stringify(commit.rows) === JSON.stringify(seqs))).toBe(true);
+  const docks = seen.map(commit => commit.dock);
+  expect(docks[0]).toBe(true);
+  expect(docks.at(-1)).toBe(false);
+  // One change only: no commit turns the line on again after it went off.
+  expect(docks.filter((on, i) => i > 0 && on !== docks[i - 1])).toEqual([false]);
 });
