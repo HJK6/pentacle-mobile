@@ -190,6 +190,21 @@ describe('after a restart', () => {
     await staysAt([first, second, third]);
     again.cleanup();
   });
+  test('two new texts, then a new connection, before the saved one is read', async () => {
+    const j = await waiting([first]);
+    let read!: () => void;
+    const again = await restart(j, () => {
+      const store = outbox() as any, recover = store.recover.bind(store), held = new Promise<void>(resolve => { read = resolve; });
+      store.recover = async () => { await held; return recover(); };
+    });
+    await goodConnection(latest());
+    tap(again.stream, second); tap(again.stream, third); await flush();
+    expect(order()).toEqual([]);
+    await lose(); await goodConnection();
+    read(); await flush();
+    await staysAt([first, second, third]);
+    again.cleanup();
+  });
 });
 
 describe('the first text does not go out in its turn', () => {
@@ -258,7 +273,7 @@ describe('the first text does not go out in its turn', () => {
     void j.stream.retryOptimisticSend(id).catch(() => undefined); await flush();
     const {request_id} = latest().frames('thread_ledger.thread.show').at(-1)!;
     latest().message({...show, lead, chat:lead, lead_qualifies:true, request_id}); await flush();
-    expect(order()).toEqual([first, second]);
+    await staysAt([first, second]);
     j.cleanup();
   });
 });
