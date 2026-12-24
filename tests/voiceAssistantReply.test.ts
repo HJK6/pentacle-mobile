@@ -6,7 +6,9 @@ const line = 'publication:11';
 const streamId = getAssistantStreamId();
 const session = (offered: boolean) => ({ ...origin, stream_id: streamId, capabilities: { home_direct_reply_v1: offered } });
 type Journey = Awaited<ReturnType<typeof connect>>;
-const reply = (j: Journey) => retain(j, { streamId, originGeneration: generation, replyToMessageId: line });
+/** The open label of the chat. The module is a new one after each connect. */
+const label = (id: string) => (require('../src/services/voiceTakeStore') as typeof import('../src/services/voiceTakeStore')).holdReplyLine(() => id);
+const reply = (j: Journey, withImage = false) => retain(j, { streamId, originGeneration: generation, replyToMessageId: line, withImage });
 async function offer(j: Journey, offered: boolean, serverOwned: boolean) {
   j.socket.message({ type: 'snapshot', sessions: [session(offered)], events: [], capabilities: { outbound_commit_v1: serverOwned } });
   await flush();
@@ -92,7 +94,7 @@ test.each([true, false])('without the offer nothing is uploaded, and Retry works
 test('an offer that ends while the photo uploads stops the recording before it leaves', async () => {
   const j = await connect([session(true)], true);
   try {
-    const take = await retain(j, { streamId, originGeneration: generation, replyToMessageId: line, withImage: true });
+    const take = await reply(j, true);
     j.socket.holdImageUploads = true;
     const sending = j.voiceDelivery.send(take.recordingId);
     await flush();
@@ -154,5 +156,85 @@ test.each([
     await again;
     await flush();
     expect(j.store.get(take.recordingId)).toBeUndefined();
+  } finally { j.cleanup(); }
+});
+
+const links = (j: Journey) => j.socket.frames('upload_blob_init').map(frame => frame.send_mandate.reply_to_message_id);
+
+test('a recording takes the line of the open label at its Send, and without a label the saved one', async () => {
+  const j = await connect([session(true)], true);
+  try {
+    const first = await reply(j), second = await reply(j);
+    const close = label('publication:12');
+    await j.voiceDelivery.send(first.recordingId);
+    await flush();
+    close();
+    await j.voiceDelivery.send(second.recordingId);
+    await flush();
+    expect(links(j)).toEqual(['publication:12', line]);
+  } finally { j.cleanup(); }
+});
+
+test.each([['another line', 'publication:12'], ['Cancel', undefined]])('%s before Send is saved with the recording, also when that write fails', async (_case, next) => {
+  const j = await connect([session(true)], true);
+  try {
+    const saved = await reply(j), unsaved = await reply(j);
+    j.store.chooseReplyLine(saved.recordingId, next);
+    await flush();
+    expect(j.store.get(saved.recordingId)?.replyToMessageId).toBe(next);
+    const { writeAsStringAsync } = require('expo-file-system/legacy');
+    writeAsStringAsync.mockRejectedValueOnce(new Error('disk'));
+    j.store.chooseReplyLine(unsaved.recordingId, next);
+    await flush();
+    expect(j.store.get(unsaved.recordingId)?.replyToMessageId).toBe(line);
+    await j.voiceDelivery.send(saved.recordingId);
+    await j.voiceDelivery.send(unsaved.recordingId);
+    await flush();
+    expect(links(j)).toEqual([next, next]);
+    // Too late: the message has its line.
+    j.store.chooseReplyLine(saved.recordingId, 'publication:13');
+    await flush();
+    expect(j.store.get(saved.recordingId)?.replyToMessageId).toBe(next);
+  } finally { j.cleanup(); }
+});
+
+test('after its Send a recording keeps its line, also through Retry under another label', async () => {
+  const j = await connect([session(true)], true);
+  try {
+    const take = await reply(j);
+    await offer(j, false, true);
+    await j.voiceDelivery.send(take.recordingId);
+    await flush();
+    expect(projected(j, take.recordingId).status).toBe('failed');
+    label('publication:12');
+    await offer(j, true, true);
+    await j.voiceDelivery.retry(take.recordingId);
+    await flush();
+    expect(links(j)).toEqual([line]);
+  } finally { j.cleanup(); }
+});
+
+test('a restart between start and Send keeps the saved line', async () => {
+  const before = await connect([session(true)], true);
+  const take = await reply(before);
+  before.cleanup();
+  const j = await connect([session(true)], true);
+  try {
+    expect(j.store.get(take.recordingId)).toMatchObject({ sendRequestedAt: null, replyToMessageId: line });
+    await j.voiceDelivery.send(take.recordingId);
+    await flush();
+    expect(j.socket.frames('upload_blob_init')[0].send_mandate.reply_to_message_id).toBe(line);
+  } finally { j.cleanup(); }
+});
+
+test('an open label never touches a recording for another chat', async () => {
+  const j = await connect(undefined, true);
+  try {
+    label(line);
+    const take = await retain(j);
+    j.store.chooseReplyLine(take.recordingId, line);
+    await j.voiceDelivery.send(take.recordingId);
+    await flush();
+    expect(j.socket.frames('upload_blob_init')[0].send_mandate).not.toHaveProperty('reply_to_message_id');
   } finally { j.cleanup(); }
 });

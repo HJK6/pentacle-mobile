@@ -6,6 +6,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { logTelemetry, validDecision, type ClosedDecision, type ChatAttachment } from 'pentacle-chat-core';
 import { MOBILE_TELEMETRY_EVENTS } from './mobileTelemetryEvents';
 import { getAppIdentity } from '../config/appIdentity';
+import { getAssistantStreamId } from '../config/local';
 import type { ProcessedAsset } from './imageCapture';
 import {
   validVoiceAnswersItems,
@@ -361,11 +362,22 @@ function validManifest(
   }
 }
 
+const canReply = (t: VoiceTakeManifest) => t.version === VOICE_TAKE_VERSION
+  && t.operation.operation_kind === 'voice_chat' && t.origin.streamId === getAssistantStreamId();
+let openReply: ((recordingId: string) => string | undefined) | undefined;
+/** The open reply label names the assistant line that a recording takes along at its Send. */
+export function holdReplyLine(line: NonNullable<typeof openReply>): () => void {
+  openReply = line;
+  return () => { if (openReply === line) openReply = undefined; };
+}
+
 /** Single disk writer. An atomic manifest commit always precedes publication. */
 export class VoiceTakeStore {
   private records = new Map<string, VoiceTakeManifest>();
   private failures = new Map<string, VoiceRecoveryFailure>();
   private epochs = new Map<string, number>();
+  /** Lines chosen after the start, in case their own write failed. */
+  private lines = new Map<string, string | undefined>();
   private writes = new Map<string, Promise<unknown>>();
   private createTail: Promise<unknown> = Promise.resolve();
   private listeners = new Set<() => void>();
@@ -889,14 +901,21 @@ export class VoiceTakeStore {
       )
         throw new VoiceStorageError('no_answers');
       if (t.sendRequestedAt !== null) return t;
+      const line = openReply?.(id) ?? (this.lines.has(id) ? this.lines.get(id) : t.replyToMessageId);
       return {
         ...t,
+        ...(canReply(t) ? { replyToMessageId: line } : {}),
         storage: 'finalized',
         sendRequestedAt: this.io.now(),
         ...(options.frozenAnswers ? { frozenAnswers: clone(options.frozenAnswers) } : {}),
         delivery: { phase: 'queued', retryCount: 0, retryAt: null },
       };
     });
+  }
+  /** Reply on a line, or Cancel without one. After Send nothing changes the line any more. */
+  chooseReplyLine(id: string, line?: string) {
+    this.lines.set(id, line);
+    void this.mutate(id, t => canReply(t) && t.sendRequestedAt === null ? { ...t, replyToMessageId: line } : t).catch(() => undefined);
   }
   setDelivery(
     id: string,

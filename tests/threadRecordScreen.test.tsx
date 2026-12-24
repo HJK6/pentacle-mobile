@@ -3949,7 +3949,7 @@ describe('ordinary desk thread reading and sending', () => {
     afterEach(() => alert.mockRestore());
     async function mountOffered(mode: Mode = 'registered', offered = true) {
       storage.io.now = () => Date.now();
-      await mountLinkedHome(mode, [thread_id], false, undefined, {home_direct_reply_v1:offered});
+      return mountLinkedHome(mode, [thread_id], false, undefined, {home_direct_reply_v1:offered});
     }
     const sessions = (offered: boolean) => stream.getPentacleStreamState().sessions.map(session =>
       session.stream_id === ASSISTANT_STREAM_ID ? {...session, capabilities:{...session.capabilities, home_direct_reply_v1:offered}} : session);
@@ -4268,6 +4268,90 @@ describe('ordinary desk thread reading and sending', () => {
         expect(replyLabel()).toBeTruthy();
         expect(frames('send')).toEqual([]);
         nothingToTheLead();
+      });
+
+      test('Cancel during the recording makes it an ordinary message', async () => {
+        await record();
+        fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+        expect(voiceServices().voiceRecorder.isActive()).toBe(true);
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(frames('send')).toHaveLength(1));
+        expect(frames('send')[0]).toMatchObject({stream_id:ASSISTANT_STREAM_ID, message:'Voice note'});
+        expect(frames('send')[0]).not.toHaveProperty('reply_to_message_id');
+        nothingToTheLead();
+      });
+
+      test('Reply on another line during the recording gives it that line and closes that label', async () => {
+        mockRealVoice = true;
+        const {request, answer, accept} = await mountOffered();
+        const later = (seq: number) => ({daemon_seq:seq, timestamp:entry(seq, '').happened_at});
+        await accept([request, answer, {...request, ...later(12), message_id:'prompt-12', text:'And on a tablet?'},
+          {...answer, ...later(13), message_id:'publication:13', reply_to_message_id:'prompt-12', text:'There too.', raw:{...answer.raw,
+            thread_origin:{...answer.raw.thread_origin, parent:{...answer.raw.thread_origin.parent, daemon_seq:12, message_id:'prompt-12', preview:'And on a tablet?'}}}}]);
+        await screen.findByText('There too.');
+        const lines = screen.getAllByTestId('thread-reply-' + thread_id);
+        expect(lines).toHaveLength(2);
+        fireEvent.press(lines[0]);
+        await waitFor(() => expect(replyLabel()).toBeTruthy());
+        await startRecording();
+        fireEvent.press(screen.getAllByTestId('thread-reply-' + thread_id)[1]);
+        await tick(150);
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(frames('send')).toHaveLength(1));
+        expect(frames('send')[0]).toMatchObject({message:'Voice note', reply_to_message_id:'publication:13'});
+        expect(replyLabel()).toBeNull();
+        nothingToTheLead();
+      });
+
+      test('Reply during a recording without a label gives it the line', async () => {
+        await record(false);
+        await openReply();
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+        expect(replyLabel()).toBeNull();
+      });
+
+      const sendFromElsewhere = () => act(async () => {
+        const { sendVoiceTake, voiceRecorder } = voiceServices();
+        await sendVoiceTake(voiceRecorder.snapshot().recordingId);
+      });
+
+      test.each([false, true])('leaving the chat is not Cancel, and the line stays (opened again: %s)', async again => {
+        await record();
+        screen.unmount();
+        if (again) {
+          await mountOffered();
+          expect(replyLabel()).toBeNull();
+        }
+        expect(voiceServices().voiceRecorder.isActive()).toBe(true);
+        await sendFromElsewhere();
+        await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+        nothingToTheLead();
+      });
+
+      test('Reply during a recording and then leaving the chat keeps that line', async () => {
+        await record(false);
+        await openReply();
+        await tick(150);
+        screen.unmount();
+        await sendFromElsewhere();
+        await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+      });
+
+      test('a label that closed with its own message gives nothing to a later recording', async () => {
+        mockRealVoice = true;
+        await mountOffered();
+        await openReply();
+        await sendReply('Typed reply');
+        expect(replyLabel()).toBeNull();
+        await landHere(frames('send')[0]);
+        await tick(600);
+        await startRecording();
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(frames('send')).toHaveLength(2));
+        expect(frames('send')[0]).toMatchObject({message:'Typed reply', reply_to_message_id:line});
+        expect(frames('send')[1]).toMatchObject({message:'Voice note'});
+        expect(frames('send')[1]).not.toHaveProperty('reply_to_message_id');
       });
 
       test('text from elsewhere never closes the label of a running recording', async () => {

@@ -11,6 +11,7 @@ import { draftText, holdDraft } from '../../services/composerDrafts';
 import { outboxStore } from '../../services/outboxStore';
 import { registeredDraftKey, supportsThreadMedia, threadPhotoInput, type RecordSend } from '../../services/threadSendProtocol';
 import { useVoiceDelivery, voiceDelivery } from '../../services/voiceDelivery';
+import { holdReplyLine, voiceTakeStore } from '../../services/voiceTakeStore';
 import { voiceRecorder } from '../../services/voiceRecordingEngine';
 import { useVoiceSendTime, voiceSendNeedsAttention } from '../../services/voiceSendStatus';
 import { destinationKey, readDestination, writable, type Destination } from './useThreadLabels';
@@ -95,6 +96,14 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
     setOffline(false);
   }, []);
   const recordings = useRef(new Map<string, () => void>());
+  // Reply and Cancel decide for a recording that waits for its Send. Leaving the chat decides nothing.
+  const choice = useRef<{line?: string} | undefined>(undefined);
+  const choose = useCallback((line?: string) => {
+    const last = selected.current?.home, live = voiceRecorder.snapshot()?.recordingId;
+    choice.current = {line};
+    for (const {recordingId, replyToMessageId, sendRequestedAt} of voiceTakeStore.snapshot().takes)
+      if (sendRequestedAt === null && (recordingId === live || last && replyToMessageId === last)) voiceTakeStore.chooseReplyLine(recordingId, line);
+  }, []);
   useLayoutEffect(() => () => {
     generation.current++;
     selected.current = undefined;
@@ -111,6 +120,7 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
     const scope = stream.voiceTransportSnapshot();
     if (messageId && stream.homeReplyOffered()) {
       const next = {tap:attempt, target, access, account:scope.scopeGeneration, home:messageId, draftKey:'', revision:'', text:''};
+      choose(messageId);
       selected.current = next;
       setAddress(next);
       setNotice('');
@@ -152,7 +162,7 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
         setNotice(stale);
       }
     }
-  }, [dismiss]);
+  }, [dismiss, choose]);
   // The way is chosen at the tap. The service picks the receiver of a home reply,
   // so only the offer or the account can end it, not a change of the thread's lead.
   stream.usePentacleStreamSelectorWhen(!!address, () => stream.homeReplyOffered() + ':' + stream.voiceTransportSnapshot().scopeGeneration);
@@ -258,28 +268,39 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
   } : undefined;
   const sentRow = (id: string) => ({kind:'row' as const, id, account:address!.account});
   // A recording leaves the box when it starts. The label waits for its Send, and a discarded one keeps it.
+  const chosen = choice.current;
   const recording = (id: string) => {
-    const from = address;
+    if (choice.current !== chosen) voiceTakeStore.chooseReplyLine(id, choice.current?.line);
+    const from = address?.home ? undefined : address;
+    let tap = from?.tap;
     let sent = false;
     const finish = () => {
       stop();
       recordings.current.delete(id);
-      if (from) close(from.tap);
+      if (tap !== undefined) close(tap);
     };
     const check = () => {
-      if (sent || voiceDelivery.snapshot().takes.find(take => take.recordingId === id)?.sendRequestedAt == null) return;
+      const take = voiceDelivery.snapshot().takes.find(take => take.recordingId === id);
+      if (sent || take?.sendRequestedAt == null) return;
       sent = true;
       dismiss();
-      if (from && !from.home) follow({kind:'voice', id, account:from.account});
-      // Under a locked label a home reply fails first. The label goes once Retry brings it through.
+      if (from) follow({kind:'voice', id, account:from.account});
       const current = selected.current;
-      if (!from?.home || current?.tap !== from.tap || !current.locked) finish();
+      const home = !!current?.home && current.home === take.manifest.replyToMessageId;
+      if (home) tap = current.tap;
+      // Under a locked label a home reply fails first. The label goes once Retry brings it through.
+      if (!home || !current.locked) finish();
     };
     const stops = [voiceDelivery.subscribe(check), voiceDelivery.subscribeLanded(({recordingId}) => { if (recordingId === id) finish(); })];
     const stop = () => stops.forEach(end => end());
     recordings.current.set(id, stop);
     check();
   };
+  // A recording for the assistant takes the line of the open label at its Send.
+  useLayoutEffect(() => address?.home ? holdReplyLine(id => {
+    if (!recordings.current.has(id)) recording(id);
+    return selected.current?.home;
+  }) : undefined, [address?.tap, address?.home]);
   const line = valid && (offline ? 'Not connected. Try again when the connection is back.' : notice) || (unclear ? checkDelivery : '');
   const banner = address ? <View style={{flexDirection:'row', minHeight:44, alignItems:'center', gap:6}}>
     {valid && <ThreadMark path={label.mark} color={label.color} />}
@@ -287,7 +308,7 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
       <Text numberOfLines={1} style={{color:palette.text}}>{valid ? 'Reply in ' + label.title : stale}</Text>
       {!!line && <Text accessibilityRole="alert" style={{color:palette.amber}}>{line}</Text>}
     </View>
-    <Pressable accessibilityRole="button" accessibilityLabel="Cancel thread reply" onPress={cancel}
+    <Pressable accessibilityRole="button" accessibilityLabel="Cancel thread reply" onPress={() => { if (address.home) choose(); cancel(); }}
       style={{minWidth:56,minHeight:44,justifyContent:'center'}}><Text style={{color:palette.dim}}>Cancel</Text></Pressable>
   </View> : notice || line ? <Text accessibilityRole="alert" style={{color:palette.amber}}>{notice || line}</Text> : null;
   return { select, banner, target:address?.home ? undefined : address?.target, replyTo:address?.home, valid, record, lock, dismiss, recording,
