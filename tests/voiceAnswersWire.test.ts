@@ -51,7 +51,7 @@ const voiceAnswers = {
 
 test('meta.voice_answers reaches the wire; an ambiguous-send replay reuses the transcript, optimistic id and binding', async () => {
   const { stream, socket, unsubscribe } = connect();
-  socket.message({ type: 'session.inventory', sessions: [{ stream_id: 'home:assistant', host: 'assistant', session_name: 'assistant', provider: 'claude', online: true }] });
+  socket.message({ type: 'snapshot', events: [], sessions: [{ stream_id: 'home:assistant', host: 'assistant', session_name: 'assistant', provider: 'claude', online: true }] });
   const optimisticId = stream.appendOptimisticUserMessage('home:assistant', 'ship it');
   const meta = { voice: { duration_s: 7 }, voice_answers: voiceAnswers };
   const first = stream.sendPentacleMessage({ host: 'assistant', sessionName: 'assistant', text: 'ship it', optimisticId, meta });

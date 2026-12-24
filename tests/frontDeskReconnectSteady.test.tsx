@@ -330,6 +330,7 @@ test('a slow link that breaks every minute: one newest page per reconnect, three
 // is timed as it ran at the port (3.4 to 3.9 s alone; about 5 s under load after these two).
 // Finding 2: the walk's own further pages wait for room under the service's six older reads a minute. Its first
 // page is the tap's own and is always sent.
+// Its own time budget, like the slow-link case: three seconds alone, more on a slow runner, every loop counted.
 test('a link walk after four older reads of the user sends two pages and waits for room before the third', async () => {
   mockParams = { streamId: encodeURIComponent(ASSISTANT_STREAM_ID) };
   const view = render(<SessionScreen />);
@@ -368,7 +369,7 @@ test('a link walk after four older reads of the user sends two pages and waits f
   await live(60_000);
   expect(olderReads(first)).toHaveLength(7);
   expect(first.readyState).toBe(MockWebSocket.OPEN);
-});
+}, 20_000);
 
 // Finding 15: the walk belongs to the connection it started on, also while it is still revealing loaded rows.
 test('a connection change while the walk reveals loaded rows stops it before any page on the new connection', async () => {

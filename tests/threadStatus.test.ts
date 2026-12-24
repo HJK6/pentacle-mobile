@@ -192,3 +192,14 @@ test('native event and receipt proof map only exact rendered identities, indepen
   expect(nativeSourceRows([...events, duplicate], rows, stream, 'generation', [input]).size).toBe(0);
   expect(statusSourceKey(input)).toEqual([input.happened_at, input.subject_id, input.subject_kind, stream]);
 });
+
+test('a page with a scope fact is read, with or without it in the current values', () => {
+  const scope = { ...current.current.objective, kind: 'scope', text: 'Web only' };
+  const withScope = { ...current, current: { ...current.current, scope } };
+  expect(decode(withScope)?.current.scope).toEqual(scope);
+  expect(decode(current)?.current).not.toHaveProperty('scope');
+  expect(decode({ ...current, current: { ...current.current, scope: current.current.objective } })).toBeNull();
+  expect(decode({ ...current, current: { ...current.current, scope: { ...scope, source: null } } })).toBeNull();
+  const events = current.events.map((entry: any, index: number) => index === 1 ? { ...scope, sequence: entry.sequence } : entry);
+  expect(decode({ ...current, events })?.events[1].kind).toBe('scope');
+});

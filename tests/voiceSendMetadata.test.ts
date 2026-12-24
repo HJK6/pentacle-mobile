@@ -38,7 +38,7 @@ afterEach(() => jest.useRealTimers());
 
 test('voice metadata reaches the wire, optimistic caption and retry without audio', async () => {
   const { stream, socket, unsubscribe } = connect();
-  socket.message({ type: 'session.inventory', sessions: [{ stream_id: 'hosta:origin', host: 'hosta', session_name: 'origin', provider: 'codex', online: true }] });
+  socket.message({ type: 'snapshot', events: [], sessions: [{ stream_id: 'hosta:origin', host: 'hosta', session_name: 'origin', provider: 'codex', online: true }] });
   const optimisticId = stream.appendOptimisticUserMessage('hosta:origin', 'voice transcript');
   const first = stream.sendPentacleMessage({ host: 'hosta', sessionName: 'origin', text: 'voice transcript', optimisticId, meta: { voice: { duration_s: 7 } } });
   const payload = JSON.parse(socket.sent.at(-1) || '{}');

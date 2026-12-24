@@ -85,10 +85,12 @@ export function eligibleReconnectReplayOptimisticIds(
 // crashed after the provider effect but before its idempotency row was durable.
 // Move only this generation's still-ambiguous survivors out of replay
 // eligibility; the stream layer then exposes them through its existing
-// indeterminate -> failed/retryable presentation path.
+// indeterminate -> failed/retryable presentation path. A queued text named in
+// `unsent` never left the phone and stays queued.
 export function markDaemonRestartSurvivorsIndeterminate(
   state: PentacleStreamState,
   generation: number,
+  unsent?: ReadonlySet<string>,
 ): PentacleStreamState {
   let changed = false;
   const optimisticSends: Record<string, OptimisticSendState> = {
@@ -97,7 +99,8 @@ export function markDaemonRestartSurvivorsIndeterminate(
   for (const [optimisticId, send] of Object.entries(optimisticSends)) {
     if (
       send.socket_generation !== generation ||
-      (send.status !== 'queued' && send.status !== 'dispatched')
+      (send.status !== 'queued' && send.status !== 'dispatched') ||
+      (send.status === 'queued' && unsent?.has(optimisticId) && !isPhotoOwnedSend(send))
     ) continue;
     optimisticSends[optimisticId] = { ...send, status: 'indeterminate' };
     changed = true;
@@ -105,13 +108,14 @@ export function markDaemonRestartSurvivorsIndeterminate(
   return changed ? { ...state, optimisticSends } : state;
 }
 
-// §A: an explicit user retry is a NEW logical send, so it mints a fresh
-// request_id (retaining optimistic_id). The server's durable send_idempotency
-// guard must therefore NOT collapse it onto the prior send's terminal (failed /
-// owner-lost) frame. Applied on top of the reducer's re-arm, this rotates the
-// row's request_id and re-points the optimisticByRequestId index, dropping the
-// abandoned key so a late frame for the retired request_id no longer resolves
-// here. No-op when the row is absent or the id is unchanged.
+// §A: an explicit user retry of a send the service REFUSED is a NEW logical
+// send, so it mints a fresh request_id (retaining optimistic_id). The server's
+// durable send_idempotency guard must therefore NOT collapse it onto the prior
+// send's terminal (failed / owner-lost) frame. Any other retry keeps its id.
+// Applied on top of the reducer's re-arm, this rotates the row's request_id and
+// re-points the optimisticByRequestId index, dropping the abandoned key so a
+// late frame for the retired request_id no longer resolves here. No-op when the
+// row is absent or the id is unchanged.
 export function rotateOptimisticSendRequestId(
   state: PentacleStreamState,
   optimisticId: string,
