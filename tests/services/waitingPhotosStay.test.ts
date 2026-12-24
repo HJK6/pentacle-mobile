@@ -31,14 +31,28 @@ function withUploadIds(socket: MockWebSocket) {
   socket.message = (payload: any) => message(payload?.type === 'upload_blob.ok' && /-file-\d+$/.test(String(payload.request_id))
     ? {...payload, upload_id:`up-${payload.request_id}`} : payload);
 }
-/** The next call of one step waits until the returned function is called. */
+/** The next call of one step waits until the returned function is called. With an error it fails instead. */
 function holdOnce(target: any, name: string) {
   const original = target[name].bind(target);
-  let release!: () => void;
-  const held = new Promise<void>(resolve => { release = resolve; });
-  target[name] = async (...args: unknown[]) => { target[name] = original; await held; return original(...args); };
-  return async () => { release(); await settle(); };
+  let release!: (error?: Error) => void;
+  const held = new Promise<Error | undefined>(resolve => { release = resolve; });
+  target[name] = async (...args: unknown[]) => { target[name] = original; const error = await held; if (error) throw error; return original(...args); };
+  return async (error?: Error) => { release(error); await settle(); };
 }
+/** The next read or write of a file that `when` names waits until it is released. */
+function holdFile(step: 'readAsStringAsync' | 'writeAsStringAsync', when: (uri: string) => boolean) {
+  const files = jest.requireMock('expo-file-system/legacy') as any;
+  const original = files[step].getMockImplementation();
+  let open!: () => void, reached = false;
+  const gate = new Promise<void>(resolve => { open = resolve; });
+  files[step].mockImplementation(async (uri: string, ...rest: unknown[]) => {
+    if (!reached && when(uri)) { reached = true; await gate; }
+    return original(uri, ...rest);
+  });
+  return {reached: () => reached, release: async () => { files[step].mockImplementation(original); open(); await settle(); }};
+}
+// The copy is inspected in the save already. Only the reading for the upload waits.
+const holdUploadRead = () => holdFile('readAsStringAsync', uri => uri.endsWith('.asset') && saved().length > 0);
 const uploads = () => MockWebSocket.instances.flatMap(socket => socket.sent.filter(frame => String(frame.type).startsWith('upload_blob')));
 /** A connected phone whose service takes documents. */
 async function connected() {
@@ -160,26 +174,35 @@ describe.each(Object.keys(kinds))('a waiting %s', kind => {
   });
   test('its file is still being read for the last connection when the chat is back on a new one', async () => {
     const j = await connected();
-    const files = jest.requireMock('expo-file-system/legacy') as any;
-    const read = files.readAsStringAsync.getMockImplementation();
-    let release!: () => void, held = false;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    files.readAsStringAsync.mockImplementation(async (uri: string, options: unknown) => {
-      // The copy is inspected in the save already. Only the reading for the upload waits.
-      if (uri.endsWith('.asset') && !held && saved().length) { held = true; await gate; }
-      return read(uri, options);
-    });
+    const read = holdUploadRead();
     send(j.stream, kinds[kind]); await settle();
-    expect(held).toBe(true);
+    expect(read.reached()).toBe(true);
     await lose();
     minutes(2);
     await goodConnection([other]);
     await list(both);
     expect(sends()).toEqual([]);
-    release(); await settle();
+    await read.release();
     // Without another list.
     await goesOutOnce();
-    files.readAsStringAsync.mockImplementation(read);
+    j.cleanup();
+  });
+  test('its file is still being read when the chat is back with another agent: nothing is written', async () => {
+    const j = await connected();
+    const read = holdUploadRead();
+    send(j.stream, kinds[kind]); await settle();
+    expect(read.reached()).toBe(true);
+    minutes(2);
+    await list([other]);
+    // The chat is in the list again, its row is not there yet.
+    const scope = holdOnce(outbox(), 'setScope');
+    await list([{...listed, session_generation:'chat-generation-2'}, other]);
+    expect(rows(j.stream)).toEqual([]);
+    await read.release();
+    expect(sends()).toEqual([]);
+    await scope();
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:'Originating chat is unavailable or has been replaced.'}]);
+    stays();
     j.cleanup();
   });
   test.each(['result', 'receipt'])('delivered while the chat is missing (%s): not kept, not written again', async proof => {
@@ -214,9 +237,12 @@ describe.each(Object.keys(kinds))('a waiting %s', kind => {
   test('the chat is back with another agent: nothing is written and the row says so', async () => {
     const j = await waiting(kinds[kind]);
     await goodConnection([other]);
-    await list([{...listed, session_generation:'chat-generation-2'}, other]);
-    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:'Originating chat is unavailable or has been replaced.'}]);
-    stays();
+    for (let lists = 0; lists < 2; lists++) {
+      await list([{...listed, session_generation:'chat-generation-2'}, other]);
+      expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:'Originating chat is unavailable or has been replaced.'}]);
+      stays();
+      expect(uploads()).toEqual([]);
+    }
     j.cleanup();
   });
   test('discarded, it does not come back', async () => {
@@ -259,14 +285,45 @@ test('a photo the service would send itself is not handed over while its chat is
   expect(sends()).toEqual([]);
   j.cleanup();
 });
-test.each(['scope', 'save'])('the account changes during the %s: nothing is kept or shown under the other one', async step => {
+test.each(['scope', 'save'])('the account changes during the %s: nothing is kept, shown or sent under the other one', async step => {
   const j = await connected();
-  const release = holdOnce(outbox(), step === 'scope' ? 'setScope' : 'put');
-  send(j.stream, image as ProcessedAsset); await flush();
+  const scope = step === 'scope' ? holdOnce(outbox(), 'setScope') : undefined;
+  const write = scope ? undefined : holdFile('writeAsStringAsync', uri => uri.endsWith('manifest.tmp.json'));
+  send(j.stream, image as ProcessedAsset); await settle();
+  if (write) expect(write.reached()).toBe(true);
   j.stream.setPentacleAuthToken(credential('223e4567-e89b-12d3-a456-426614174000'));
   await settle();
-  await release();
-  expect([saved(), sends()]).toEqual([[], []]);
+  await (scope ?? write!.release)();
+  await goodConnection(both);
+  expect([saved(), sends(), uploads()]).toEqual([[], [], []]);
   expect(rows(j.stream)).toEqual([]);
+  // What was saved for the first account goes out there. What was not is gone from the disk too.
+  j.stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174000'));
+  await goodConnection(both);
+  if (write) { expect(rows(j.stream)).toMatchObject([{text:words}]); await goesOutOnce(); }
+  else expect([saved(), copies(), sends()]).toEqual([[], [], []]);
   j.cleanup();
+});
+describe.each(['reply', 'thread'])('the chat goes away during the save of a photo from a %s box', box => {
+  const drafts = () => (outbox().snapshot().drafts as Record<string, string>)[chat] ?? '';
+  test.each(['saved', 'not saved'])('%s: its words are in one place only', async end => {
+    const j = await connected();
+    const revision = outbox().submitDraft(chat, words)!;
+    await outbox().setDraft(chat, '');
+    const binding = box === 'thread' ? {threadId:'made-up-thread', streamId:chat, generation:listed.session_generation} : undefined;
+    const id = j.stream.sendTurn(chat, words, [{key:'local', mime:image.mimeType}], undefined, binding)!;
+    const emptied = jest.fn();
+    if (binding) j.stream.onRegisteredAdmission(id, emptied, revision);
+    else { j.stream.onTextAdmission(id, revision); j.stream.onReplySaved(id, emptied); }
+    const release = holdOnce(outbox(), 'put');
+    void j.stream.sendPhotoOutbox(id, [image as ProcessedAsset]).catch(() => undefined); await settle();
+    minutes(2);
+    await list([other]);
+    expect([rows(j.stream), drafts()]).toEqual([[], '']);
+    await release(end === 'saved' ? undefined : Error('made-up'));
+    const photos = saved().filter(entry => entry.kind === 'photo');
+    // The box lets go of what is saved. What is not saved comes back into the draft.
+    expect([photos.length, emptied.mock.calls.length, drafts()]).toEqual(end === 'saved' ? [1, 1, ''] : [0, 0, words]);
+    j.cleanup();
+  });
 });

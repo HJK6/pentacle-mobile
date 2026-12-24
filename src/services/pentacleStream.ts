@@ -2086,7 +2086,7 @@ function setState(next: PentacleStreamState, notify = true) {
         // Without its chat, unsaved words go back into the draft, unless their save still runs.
         const submitted = registeredSends.get(row.optimistic_id)?.draftRevision ?? textSubmissions.get(row.optimistic_id);
         if (submitted && !chatGone) outboxStore.discardSubmitted(submitted);
-        else if (submitted && !outboxTextWork.has(`${voiceScopeGeneration}:${row.request_id}`))
+        else if (submitted && !outboxPhotoSaves.has(row.optimistic_id) && !outboxTextWork.has(`${voiceScopeGeneration}:${row.request_id}`))
           void Promise.resolve().then(() => outboxStore.settleSubmitted(submitted));
         registeredSends.delete(row.optimistic_id);
         textSubmissions.delete(row.optimistic_id);
@@ -8290,6 +8290,8 @@ export async function synchronizeOutbox() {
   await outboxStore.setScope(currentOutboxScope());
 }
 const outboxTextWork = new Map<string, Promise<unknown>>();
+/** Rows whose photos or files are being saved for the first time. */
+const outboxPhotoSaves = new Set<string>();
 let outboxRestore: Promise<void> | null = null;
 let outboxRestoreKey = '';
 const outboxPhotoWork = new Map<string, Promise<ChatAttachment[]>>();
@@ -8614,10 +8616,6 @@ export async function sendPhotoOutbox(
   if (!scope && unsavedReplies.has(optimisticId)) throw voiceError('auth_needed');
   const registration = bound?.binding;
   const access = registration && threadAccess(registration.threadId);
-  const scopeGeneration = voiceScopeGeneration;
-  const checkAccount = () => {
-    if (scopeGeneration !== voiceScopeGeneration || !scope || outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope)) throw voiceError('auth_needed');
-  };
   const documents = assets.some(isDocumentAsset);
   // A thread takes images only: nothing with a document is admitted for a registration or a reply.
   if ((registration || row && isHomeReply(row)) && documents) throw Object.assign(new Error(documentRefusalText(DOCUMENTS_IN_THREAD)!), { code: DOCUMENTS_IN_THREAD });
@@ -8630,13 +8628,18 @@ export async function sendPhotoOutbox(
     return (
       require('./attachmentUpload') as typeof import('./attachmentUpload')
     ).uploadStagedAttachments(assets);
+  const scopeGeneration = voiceScopeGeneration;
+  // The words of a reply or of a message with a document stay beside the draft until this entry is durable.
+  const draftRevision = bound ? bound.draftRevision : textSubmissions.get(optimisticId);
   let entry: OutboxPhoto;
+  outboxPhotoSaves.add(optimisticId);
   try {
     const session = state.sessions.find((s) => s.stream_id === row.stream_id);
     if (!session) throw voiceError('origin_unavailable');
     await outboxStore.setScope(scope);
     if (bound && bound.scope !== voiceScopeGeneration) throw registrationFailure();
-    checkAccount();
+    // The account can change while the scope loads. Never store this message under another one.
+    if (scopeGeneration !== voiceScopeGeneration || outboxStore.scopeHash() !== voiceScopeHashForOutbox(scope)) throw voiceError('auth_needed');
     const id = row.request_id.startsWith('photo-') ? row.request_id : requestId('photo');
     const frame = {
       ...sendPayloadForSession(session, {
@@ -8647,8 +8650,6 @@ export async function sendPhotoOutbox(
       }),
       request_id: id,
     };
-    // The words of a reply or of a message with a document stay beside the draft until this entry is durable.
-    const draftRevision = bound ? bound.draftRevision : textSubmissions.get(optimisticId);
     entry = await outboxStore.putPhoto(
       {
         kind: 'photo',
@@ -8668,15 +8669,19 @@ export async function sendPhotoOutbox(
   } catch (error) {
     // Not admitted: the row keeps a message with a document's files for Retry.
     if (documents && state.optimisticSends?.[optimisticId]) documentAdmissions.set(optimisticId, assets);
+    if (draftRevision && !state.optimisticSends?.[optimisticId]) outboxStore.settleSubmitted(draftRevision);
     throw error;
+  } finally {
+    outboxPhotoSaves.delete(optimisticId);
   }
   documentAdmissions.delete(optimisticId);
   const id = entry.id;
-  if (bound && (bound.scope !== voiceScopeGeneration || !state.optimisticSends?.[optimisticId])) throw registrationFailure();
-  // Saved under its own account, where it comes back.
-  checkAccount();
+  if (bound && bound.scope !== voiceScopeGeneration) throw registrationFailure();
   if (!state.optimisticSends?.[optimisticId]) {
     // A list without its chat came during the save. The entry waits for the chat, which can be back already.
+    // It is saved, so the composer lets go of it. Kept there too, it could go out twice.
+    bound?.stored?.();
+    replySaved(optimisticId);
     for (const asset of assets) void releaseStagedDocument(asset);
     void restoreOutboxOnConnection().catch(() => undefined);
     throw voiceError('origin_unavailable');
@@ -8766,6 +8771,8 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
     const retired = async () => {
       const entry = await outboxStore.settled(id);
       guard();
+      // Without a row its chat was away and can be back with another agent. The restore checks that and goes on.
+      if (entry && !state.optimisticSends?.[optimisticId]) throw voiceError('disconnected');
       return !entry;
     };
     const optimisticId = String(e.frame.optimistic_id ?? e.frame.msg_id);
