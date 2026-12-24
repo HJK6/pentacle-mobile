@@ -1094,3 +1094,186 @@ describe('what the chat in front knows while it is behind', () => {
     expect(behind()).toEqual({streamId: one, waiting: 0, slow: true});
   });
 });
+
+describe('at the edges of the rule', () => {
+  const own = (seq: number, id?: string, extra: Frame = {}) =>
+    row(seq, one, {kind: 'USER', text: 'A sent message', ...(id && {optimistic_id: id}), ...now(), ...extra});
+  const confirmedBy = (seq: number) => events().filter(e => e.client_origin && e.correlatedDaemonSeq === seq);
+
+  test('an own echo at the limit does not hide the row that left: the position moves', async () => {
+    front();
+    await fill(2, 1200, one, 1199);
+    const [id] = await sendIn(one, 'A sent message');
+    expect(position()).toBe(2);
+    await reconnect();
+    answer(newest()[0], [...rows(902, 1200), own(1201, id)]);
+    await settle();
+    expect(confirmedBy(1201)).toHaveLength(1);
+    expect(held()).toEqual(numbers(held()[0], 1200));
+    expect([held()[0] > 2, position(), earlier()]).toEqual([true, held()[0], true]);
+  });
+
+  test('the limit takes rows around a sent message, which goes with them and comes back with Load earlier', async () => {
+    front();
+    await fill(1, 40);
+    const [id] = await sendIn(one, 'A sent message');
+    live(own(41, id), ...rows(42, 1300));
+    await settle(1000);
+    const first = held()[0];
+    expect([held(), first > 41, position(), earlier()]).toEqual([numbers(first, 1300), true, first, true]);
+    expect(texts()).toEqual(written(first, 1300));
+    await older(first, [...rows(1, 40), own(41), ...rows(42, first - 1)]);
+    expect([held(), confirmedBy(41).length]).toEqual([[...numbers(1, 40), ...numbers(42, 1300)], 1]);
+  });
+
+  test('after a piece with a row that has no number no later piece of a first fill is stored', async () => {
+    const read = stream.requestStreamEvents(one, 25, {purpose: 'mount-fetch'}).catch(() => undefined);
+    const request = newest()[0];
+    part(request, rows(33, 40));
+    part(request, rows(25, 32).map(item => item.daemon_seq === 31 ? {...item, daemon_seq: undefined} : item));
+    part(request, rows(17, 24));
+    expect([held(), position()]).toEqual([numbers(33, 40), 33]);
+    end(request);
+    await read;
+    await settle();
+    expect([held(), position(), earlier()]).toEqual([numbers(33, 40), 33, true]);
+  });
+
+  test.each(['in one piece', 'in two pieces', 'in the last frame'])('a row that comes twice in a first fill confirms one of two messages with the same words, %s', async where => {
+    await sendIn(one, 'A sent message', 'A sent message');
+    accepted();
+    const read = stream.requestStreamEvents(one, 25, {purpose: 'mount-fetch'});
+    const request = newest()[0];
+    part(request, [own(33), ...(where === 'in one piece' ? [own(33)] : []), ...rows(34, 40)]);
+    if (where === 'in two pieces') part(request, [...rows(26, 32), own(33)]);
+    end(request, where === 'in the last frame' ? [...rows(26, 32), own(33)] : []);
+    await read;
+    await settle();
+    expect(confirmedBy(33)).toHaveLength(1);
+    live(own(41));
+    await settle();
+    expect(confirmedBy(41)).toHaveLength(1);
+    expect(texts().filter(text => text === 'A sent message')).toHaveLength(2);
+  });
+
+  test('a waiting row that a short answer above the rows held does not know is dropped', async () => {
+    sessions = [session(one, {session_generation: 'first'}), session(two)];
+    await reconnect();
+    await fill(1, 40);
+    await drop();
+    await accept();
+    live(row(70));
+    await settle();
+    sessions = [session(one, {session_generation: 'second'}), session(two)];
+    socket.message({type: 'session.inventory', sessions});
+    answer(newest()[0], rows(101, 105), {session_generation: 'second'});
+    live(row(106));
+    await settle();
+    expect(held()).toEqual([...numbers(1, 40), ...numbers(101, 106)]);
+  });
+
+  test.each(['a second drop', 'a full waiting list'])('an echo thrown away with the waiting rows still confirms its message: %s', async way => {
+    front();
+    await fill(1, 40);
+    const [id] = await sendIn(one, 'A sent message');
+    await reconnect();
+    live(own(41, id));
+    if (way === 'a second drop') await reconnect();
+    else live(...rows(42, 1241));
+    await settle(0);
+    expect(confirmedBy(41)).toHaveLength(1);
+    // Shown while the chat is undecided, and no row of the chat.
+    expect(texts()).toEqual([...written(1, 40), 'A sent message']);
+    answer(newest().at(-1)!, rows(1301, 1600));
+    await settle();
+    expect(texts()).toEqual(written(1301, 1600));
+    await older(1300, [...rows(1, 40), own(41), ...rows(42, 1300)]);
+    expect(texts().filter(text => text === 'A sent message')).toHaveLength(1);
+  });
+
+  test('an echo below the position confirms a message with a photo by its file, as a stored one does', async () => {
+    const key = 'a'.repeat(64);
+    await fill(1, 40);
+    stream.prefetchStreamEvents(one);
+    const request = newest().at(-1)!;
+    const id = stream.enqueueTurn(one, 'A made-up caption', [{key, content_type: 'image/png', name: 'made-up.png'} as never]);
+    stream.dispatchQueuedSendsByOptimisticId(one, [id]);
+    await settle(0);
+    answer(request, rows(61, 85));
+    await settle();
+    live(row(50, one, {kind: 'USER', text: `Look at the image file at /made-up/${key}.png, then respond to the user's message: A made-up caption`, ...now()}));
+    await settle(1000);
+    expect(held()).toEqual(numbers(61, 85));
+    expect(texts()).toEqual(written(61, 85));
+    expect(stream.getPentacleStreamState().optimisticSends?.[id]).toBeUndefined();
+  });
+
+  test('a chat that comes to the front adopts the background read on its way: its 300 follows', async () => {
+    await fill(1, 40);
+    await reconnect();
+    live(row(41));
+    await settle();
+    expect(newest().map(f => f.limit)).toEqual([25]);
+    front();
+    await settle();
+    expect(newest().map(f => f.limit)).toEqual([25]);
+    answer(newest()[0], rows(17, 41));
+    await settle();
+    expect(newest().map(f => f.limit)).toEqual([25, 300]);
+  });
+
+  test('an older page asked before a cut is dropped, also when a later cut goes below it again', async () => {
+    await fill(1, 40);
+    const small = stream.requestStreamEvents(one, 25, {purpose: 'prefetch'});
+    const large = stream.requestStreamEvents(one, 300, {purpose: 'freshness-guard'});
+    const [first, second] = [25, 300].map(limit => newest().filter(f => f.limit === limit).at(-1)!);
+    answer(first, rows(101, 125));
+    await small;
+    expect(position()).toBe(101);
+    const page = stream.requestStreamEvents(one, 20, {purpose: 'older-page'});
+    const request = reads().at(-1)!;
+    expect(request.before_daemon_seq).toBe(101);
+    answer(second, rows(90, 389));
+    await large;
+    expect([held(), position()]).toEqual([numbers(90, 389), 90]);
+    end(request, rows(81, 100).map(item => ({...item, text: item.text + ' from the old page'})));
+    await page;
+    await settle();
+    expect([held(), position()]).toEqual([numbers(90, 389), 90]);
+    expect(texts()).toEqual(written(90, 389));
+  });
+
+  test('two waiting rows with one time are two', async () => {
+    front();
+    await fill(1, 40);
+    await reconnect();
+    const time = now();
+    const count = () => stream.countWaitingRows(stream.getPentacleStreamState(), one);
+    live(row(51, one, time));
+    expect(count()).toBe(1);
+    live(row(52, one, time));
+    expect(count()).toBe(2);
+  });
+
+  test('a message written while the agent works leaves at once while rows wait and a reader is on older ones, and idle passes', async () => {
+    front();
+    sessions = [session(one, {working: true}), session(two)];
+    await fill(1, 40);
+    await reconnect();
+    releases.push(stream.holdPentacleChatRows(one));
+    live(row(51));
+    await settle();
+    const [id] = await sendIn(one, 'A sent message');
+    expect(socket.sent.filter(f => f.type === 'send').map(f => f.optimistic_id)).toEqual([id]);
+    accepted();
+    // The turn's end is a row and waits. The session list says idle, and that passes.
+    live(row(52, one, {kind: 'SYSTEM', text: '─ Worked for 1s ' + '─'.repeat(40)}));
+    sessions = [session(one, {working: false}), session(two)];
+    socket.message({type: 'session.inventory', sessions});
+    await settle();
+    expect(stream.getPentacleStreamState().sessions.find(item => item.stream_id === one)?.working).toBe(false);
+    expect(held()).toEqual(numbers(1, 40));
+    const [next] = await sendIn(one, 'Another sent message');
+    expect(socket.sent.filter(f => f.type === 'send').map(f => f.optimistic_id)).toEqual([id, next]);
+  });
+});

@@ -26,6 +26,8 @@ export type ChatRun = {
   retryTimer?: ReturnType<typeof setTimeout>;
   /** The read all rows held came from. Only its own pieces are stored as they come. */
   filledBy?: string;
+  /** A number of its own for this run, another one after each cut. An older page asked under another number is dropped. */
+  cuts: number;
   /** The phone's own messages whose confirming row lies below the position: kept, not shown. */
   sentBelow: PentacleEvent[];
 };
@@ -37,8 +39,11 @@ const READ_PAUSES_MS = [0, 1000, 3000];
 /** The pause before a failed newest read is asked again: at once, 1, 3 and then every 10 seconds. */
 export const newestReadPause = (failures: number) => READ_PAUSES_MS[failures] ?? 10_000;
 
+let cuts = 0;
+export const nextCut = () => ++cuts;
+
 export function chatRunFrom(events: readonly PentacleEvent[]): ChatRun {
-  const run: ChatRun = { undecided: false, waiting: [], failures: 0, sentBelow: [] };
+  const run: ChatRun = { undecided: false, waiting: [], failures: 0, cuts: nextCut(), sentBelow: [] };
   for (const event of events) noteInRun(run, confirmedSeq(event));
   return run;
 }
