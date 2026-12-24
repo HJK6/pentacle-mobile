@@ -562,6 +562,7 @@ const NAV_ALLOWLIST: { file: string; argExpression: string; count: number; reaso
   { file: "src/components/chat/Chat.tsx", argExpression: "catalogDashboardHref(dashboard, path)", count: 1, reason: "product: a typed catalog dashboard preview opens the fixed native dashboard route by its catalog id and target segments (non-session route)" },
   { file: "src/components/questions/QuestionDeckCard.tsx", argExpression: "designDashboardHref(target, current.key, current.thread)", count: 1, reason: "product: a design review card opens its tapped screen in the fixed native Design dashboard route with target parameters (typed question cards)" },
   { file: "src/components/personal/ListsIndex.tsx", argExpression: "{ pathname: '/pentacle/personal/list/[id]', params: { id } }", count: 1, reason: "product: Personal list detail (non-session route; id is a fixed Cosmo list name); granted by integration owner (S5)" },
+  { file: "src/components/chat/Chat.tsx", argExpression: "{ pathname: '/pentacle/lanes', params: { lane: laneId, ...(goalId && { goal: goalId }), ...(specId && { spec: specId }) } }", count: 1, reason: "product: a thread filing line opens the fixed Lanes screen on its lane, goal or spec (non-session route)" },
 ];
 
 function allowlistIndex(
@@ -758,7 +759,7 @@ test('drift guard 1 (insertion regression): imports and blank lines do not chang
     .map((call) => ({ rel, call }));
   const original = entries(source);
   const shifted = entries("import 'navigation-census-insertion-probe';\n\n// unrelated insertion\n" + source);
-  expect(original).toHaveLength(6); // 2 harness session opens, 2 home-route returns, 1 Design preview open and 1 catalog dashboard preview open
+  expect(original).toHaveLength(7); // 2 harness session opens, 2 home-route returns, 1 Design preview open, 1 catalog dashboard preview open and 1 filing line open
   expect(shifted.map(({ call }) => call.line)).toEqual(original.map(({ call }) => call.line + 3));
   expect(censusNavCalls(original, grants)).toEqual({ offenders: [], stale: [] });
   expect(censusNavCalls(shifted, grants)).toEqual({ offenders: [], stale: [] });

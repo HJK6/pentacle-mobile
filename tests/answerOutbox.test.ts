@@ -1,4 +1,5 @@
 import {
+  authenticate,
   connect,
   flush,
   origin,
@@ -194,4 +195,126 @@ test('U9 a composer loaded after hydration still sees its persisted scoped draft
   expect(drafts.draftRevision(originId)).toBe(0);
   drafts.setDraft(originId,old => {expect(old).toBe('Synthetic retained draft');return old;}); await flush();
   j.cleanup();
+});
+
+describe('a card answer belongs to one account', () => {
+  const envelope = (credential: string) => 'pentacle-auth-v2:' + Buffer.from(JSON.stringify({
+    client_kind: 'pentacle-mobile', credential_id: credential,
+    proof_key: Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString('base64url'), version: 2,
+  })).toString('base64url');
+  const FIRST = envelope(scope.credentialId);
+  const SECOND = envelope('123e4567-e89b-12d3-a456-426614174001');
+  const latest = () => MockWebSocket.instances.at(-1)!;
+  const snapshot = () => latest().message({ type: 'snapshot', sessions: [origin], events: [] });
+  const accept = async () => { authenticate(latest()); await flush(); snapshot(); await flush(); };
+  const answers = (type = 'notification.resolve') => MockWebSocket.instances.flatMap((socket) => socket.frames(type));
+  const outbox = () => require('../src/services/outboxStore').outboxStore;
+  const holdPut = (nth = 1) => {
+    const store = outbox(), commit = store.commit.bind(store);
+    let release!: () => void, count = 0;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    store.commit = async (entry: unknown) => { if (++count === nth) await held; return commit(entry); };
+    return release;
+  };
+
+  test('an answer queued under a refused account never leaves on another one and leaves once on its own', async () => {
+    const j = await connect();
+    j.socket.close();
+    await flush();
+    await j.stream.resolveNotification({ notification_id: 'card', action_kind: 'ack' });
+    jest.advanceTimersByTime(1_000);
+    authenticate(latest());
+    latest().message({ type: 'hello.error', error_code: 'operator_auth_invalid' });
+    await flush();
+    const before = answers().length;
+    j.stream.setPentacleAuthToken(SECOND);
+    await accept();
+    latest().close();
+    jest.advanceTimersByTime(1_000);
+    await accept();
+    expect(answers()).toHaveLength(before);
+    j.stream.setPentacleAuthToken(FIRST);
+    await accept();
+    expect(latest().frames('notification.resolve')).toHaveLength(1);
+    const { request_id } = latest().frames('notification.resolve')[0];
+    latest().message({ type: 'notification.resolve.ok', request_id });
+    await flush();
+    latest().close();
+    jest.advanceTimersByTime(1_000);
+    await accept();
+    expect(latest().frames('notification.resolve')).toEqual([]);
+    expect(outbox().snapshot().entries).toEqual([]);
+    j.cleanup();
+  });
+
+  test('an answer without a reply when the account changes stays saved and reports no failure', async () => {
+    const j = await connect();
+    const resolved = j.stream.resolveNotification({ notification_id: 'card', action_kind: 'ack' });
+    await flush();
+    const [sent] = j.socket.frames('notification.resolve');
+    j.stream.setPentacleAuthToken(SECOND);
+    expect(await resolved).toBe(true);
+    // The old account's reply comes too late: it settles nothing.
+    j.socket.message({ type: 'notification.resolve.ok', request_id: sent.request_id });
+    await accept();
+    expect(latest().frames('notification.resolve')).toEqual([]);
+    j.stream.setPentacleAuthToken(FIRST);
+    await accept();
+    expect(latest().frames('notification.resolve')).toEqual([sent]);
+    j.cleanup();
+  });
+
+  test('a save that ends after the change stays with its account and does not send the answer of the new one again', async () => {
+    const j = await connect();
+    const release = holdPut();
+    const first = j.stream.resolveNotification({ notification_id: 'card', action_kind: 'ack' });
+    await flush();
+    j.stream.setPentacleAuthToken(SECOND);
+    await accept();
+    void j.stream.resolveNotification({ notification_id: 'card', action_kind: 'dismiss' } as never).catch(() => undefined);
+    await flush();
+    expect(latest().frames('notification.resolve')).toHaveLength(1);
+    release();
+    expect(await first).toBe(true);
+    await flush();
+    expect(latest().frames('notification.resolve')).toHaveLength(1);
+    j.stream.setPentacleAuthToken(FIRST);
+    await accept();
+    expect(latest().frames('notification.resolve')).toEqual([expect.objectContaining({ action_kind: 'ack' })]);
+    j.cleanup();
+  });
+
+  test('an answer whose save had not started at the change is never saved under the other account', async () => {
+    const j = await connect();
+    const answer = j.stream.resolveNotification({ notification_id: 'card', action_kind: 'ack' }).then(() => 'kept', () => 'refused');
+    j.stream.setPentacleAuthToken(SECOND);
+    await flush();
+    expect(await answer).toBe('refused');
+    await accept();
+    expect(answers()).toEqual([]);
+    expect(outbox().snapshot().entries).toEqual([]);
+    j.cleanup();
+  });
+
+  test.each([['the dismissal', 2], ['the text', 3]])('a legacy card answer stops at the change while %s is being saved', async (_step, nth) => {
+    const j = await connect();
+    const optimisticId = j.stream.beginOptimisticQuestionAnswer({ streamId: originId, text: 'Synthetic answer' })!;
+    const release = holdPut(nth);
+    const pending = await j.stream.persistLegacyAnswer({ streamId: originId, optimisticId, host: origin.host as string,
+      sessionName: origin.session_name as string, questionKey: 'owned-key', text: 'Synthetic answer' });
+    void pending!.dispatch().catch(() => undefined);
+    await flush();
+    expect(answers('question.dismiss')).toHaveLength(1);
+    j.stream.setPentacleAuthToken(SECOND);
+    await accept();
+    release();
+    await flush();
+    expect(answers('send')).toEqual([]);
+    expect(outbox().snapshot().entries).toEqual([]);
+    j.stream.setPentacleAuthToken(FIRST);
+    await accept();
+    expect(latest().sends()).toHaveLength(1);
+    expect(latest().sends()[0].text ?? latest().sends()[0].message).toBe('Synthetic answer');
+    j.cleanup();
+  });
 });

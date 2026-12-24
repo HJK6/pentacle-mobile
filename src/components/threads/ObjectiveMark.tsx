@@ -8,3 +8,10 @@ export function ObjectiveMark({ color, size = 19 }: { color: string; size?: numb
     <Circle cx={12} cy={12} r={1.6} fill={color} />
   </Svg>;
 }
+
+/** The ring of a scope, in the same two places. */
+export function ScopeMark({ color, size = 19 }: { color: string; size?: number }) {
+  return <Svg testID="thread-scope-mark" width={size} height={size} viewBox="0 0 24 24" accessible={false}>
+    <Circle cx={12} cy={12} r={3.5} stroke={color} strokeWidth={1.8} fill="none" />
+  </Svg>;
+}
