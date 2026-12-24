@@ -1,11 +1,9 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import type { ClosedDecision } from 'pentacle-chat-core';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
 import { threadIntentStatus, threadIntentDetail } from '../../services/threadTurnPresentation';
 import type { ThreadIntentEntry } from '../../services/outboxStore';
-import type { ThreadOverview } from '../../services/threadLedger';
 import Bevel from '../Bevel';
 
 type Action = (entry: ThreadIntentEntry) => void;
@@ -13,15 +11,14 @@ export type Delivery = {
   source: {
     pending: {entry: ThreadIntentEntry; restored: boolean; canResume: boolean; canCheck: boolean; canRetry: boolean; matches: boolean}[];
     threadTitle: string; linkedFrom?: string; busy: boolean;
-    closed?: string; choice?: ClosedDecision; destinations: readonly ThreadOverview[];
   };
-  actions: { resume: Action; checkStatus: Action; retry: Action; choose: (decision: ClosedDecision) => void };
+  actions: { resume: Action; checkStatus: Action; retry: Action };
 };
 
 export function DeliveryControls({source, actions, navigate}: Delivery & {navigate?: (id: string) => void}) {
   const {palette} = useActiveTheme();
-  const {pending, threadTitle, linkedFrom, busy, closed, choice, destinations} = source;
-  const {resume, checkStatus, retry, choose} = actions;
+  const {pending, threadTitle, linkedFrom, busy} = source;
+  const {resume, checkStatus, retry} = actions;
   const button = (label: string, title: string, onPress: () => void, disabled = false) => (
     <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{disabled}} disabled={disabled}
       onPress={onPress} style={{opacity: disabled ? 0.45 : 1}}>
@@ -51,24 +48,6 @@ export function DeliveryControls({source, actions, navigate}: Delivery & {naviga
       {canRetry && button(`Retry message “${excerpt}”`, 'Retry', () => retry(entry), !matches)}
     </View>;
   });
-  if (closed) {
-    const option = (label: string, decision: ClosedDecision) => {
-      const active = choice?.route === decision.route && choice.destination_id === decision.destination_id
-        && choice.expected_revision === closed;
-      return <Pressable key={decision.destination_id ?? decision.route} accessibilityRole="radio"
-        accessibilityLabel={label} accessibilityState={{checked: active, disabled: busy}} disabled={busy}
-        onPress={() => { if (!active) choose(decision); }} style={{paddingVertical: 10}}>
-        <Text style={{color: active ? palette.green : palette.text}}>{active ? '● ' : '○ '}{label}</Text>
-      </Pressable>;
-    };
-    recovery.push(<View key="destination">
-      <Text style={{color: palette.dim}}>Choose a destination</Text>
-      {option('Reopen this thread', {route:'reopen', expected_revision:closed})}
-      {option('Start a new thread', {route:'new', expected_revision:closed})}
-      {destinations.map(row =>
-        option('Post in ' + row.title, {route:'existing', expected_revision:closed, destination_id:row.thread_id}))}
-    </View>);
-  }
   return <>
     {linkedFrom && navigate && <Pressable accessibilityRole="button" accessibilityLabel="Open source" disabled={busy}
       onPress={() => navigate(linkedFrom)} style={{ minHeight: 44, justifyContent: 'center' }}>

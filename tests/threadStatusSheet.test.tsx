@@ -1,6 +1,8 @@
 import React from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react-native';
-import { Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import Svg from 'react-native-svg';
+import type { ReactTestInstance } from 'react-test-renderer';
 import { ThreadStatusDetail } from '../src/components/threads/ThreadStatusDetail';
 import type { ThreadStatusController } from '../src/components/threads/useThreadStatus';
 import type { ThreadMilestones } from '../src/components/threads/useThreadMilestones';
@@ -39,7 +41,7 @@ function pane(statusValue = status(), extra: Record<string, unknown> = {}) {
   const adapter = extra.adapter as SourceNavigator | undefined;
   return <ThreadStatusDetail {...({ status: statusValue, waiting: true, statusVisible: true,
     onStatusVisibleChange: jest.fn(), milestones: milestones(), context: context(), titleHeader: <Text>Thread header</Text>,
-    sourceHeader: <Text>Source header</Text>, mark: <Text>Mark</Text>, laneColor: getActiveTheme().palette.green,
+    sourceHeader: <Text>Source header</Text>, laneColor: getActiveTheme().palette.green,
     conversation: (_header: React.ReactNode, navigation: ThreadSourceNavigation | undefined, visible: boolean) => <Conversation navigation={navigation} visible={visible} adapter={adapter} />,
     ...extra } as React.ComponentProps<typeof ThreadStatusDetail>)} />;
 }
@@ -142,14 +144,42 @@ test('a failed source jump never renders a neighboring message or a new reader',
   expect(screen.getByTestId('thread-status-scroll')).toBeTruthy();
 });
 
-test.each([0, null])('freshness stays visible and distinguishes zero from unknown (%s)', count => {
-  const loaded = status();
-  loaded.current = { ...loaded.current!, freshness: { ...loaded.current!.freshness, operator_messages_since_save: count } };
-  render(pane(loaded));
-  expect(screen.getByText(count === 0 ? /0 messages from you since this update/ : /Message count unknown/)).toBeTruthy();
+test('a loading sheet shows one spinner and an unavailable one a single message with Retry', () => {
+  const { ActivityIndicator } = require('react-native');
+  const loading: ThreadStatusController = { ...status(), current: undefined, all: undefined, decisions: undefined };
+  const view = render(pane(loading, { milestones: { ...milestones(), entries: [], next: undefined } }));
+  const sheet = () => within(screen.getByTestId('thread-status-sheet'));
+  expect(sheet().UNSAFE_getAllByType(ActivityIndicator).map((node: any) => node.props.accessibilityLabel)).toEqual(['Loading status']);
+  view.rerender(pane({ ...loading, unavailable: true, all: { events: [], next: null, error: true } }));
+  expect(sheet().getAllByRole('alert')).toHaveLength(1);
+  expect(sheet().getByText('Status unavailable')).toBeTruthy();
+  fireEvent.press(sheet().getByLabelText('Retry status'));
+  expect(loading.read).toHaveBeenCalledWith(false);
+  expect(sheet().queryByText('Status history unavailable')).toBeNull();
+  // An older fold does not bring the events spinner back while the status is unavailable.
+  view.rerender(pane({ ...status(), unavailable: true, all: undefined }));
+  expect(sheet().queryByLabelText('Loading events')).toBeNull();
 });
 
-test.each(['cosmic', 'light', 'dark'] as const)('the %s covering sheet uses the lifted surface and verified ring count', theme => {
+test.each([
+  [null, /^Updated .+\d:\d\d( [AP]M)?$/],
+  [0, /^Updated .+ · 0 messages from you since this update$/],
+  [1, /^Updated .+ · 1 message from you since this update$/],
+  [2, /^Updated .+ · 2 messages from you since this update$/],
+  [3, /^Updated .+ · 3 messages from you since this update · May be behind$/],
+])('the footer counts messages only when the service sends a number (%s)', (count, expected) => {
+  const loaded = status();
+  const freshness = { ...loaded.current!.freshness, operator_messages_since_save: count };
+  loaded.current = { ...loaded.current!, freshness };
+  const view = render(pane(loaded));
+  expect(screen.getByText(expected)).toBeTruthy();
+  expect(screen.queryByText(/Message count unknown/)).toBeNull();
+  loaded.current = { ...loaded.current!, freshness: { ...freshness, last_visible_save_at: null } };
+  view.rerender(pane({ ...loaded }));
+  expect(screen.getByText(/^Update time unavailable/)).toBeTruthy();
+});
+
+test.each(['cosmic', 'light', 'dark'] as const)('the %s covering sheet uses the chat background and names the criteria met', theme => {
   const previous = getActiveTheme().name;
   setActiveTheme(theme);
   const loaded = status();
@@ -161,16 +191,61 @@ test.each(['cosmic', 'light', 'dark'] as const)('the %s covering sheet uses the 
     view.rerender(pane(loaded));
     expect(screen.getByTestId('conversation', { includeHiddenElements: true })).toBe(conversation);
     const sheet = screen.getByTestId('thread-status-sheet');
-    expect(require('react-native').StyleSheet.flatten(sheet.props.style).backgroundColor).toBe(getActiveTheme().palette.statusSheet);
-    expect(screen.getByLabelText(/\d of 2 success criteria met/)).toBeTruthy();
-    if (theme === 'cosmic') {
-      for (const label of ['Objective', 'Needs you', 'Success criteria', 'Event log'])
-        expect(within(sheet).getByText(label)).toHaveStyle({textTransform: 'uppercase'});
-    }
+    expect(sheet).toHaveStyle({ backgroundColor: getActiveTheme().palette.ink });
+    const Starfield = require('../src/components/Starfield').default;
+    expect(within(sheet).UNSAFE_getByType(Starfield.type).children).toHaveLength(theme === 'cosmic' ? 1 : 0);
+    expect(within(sheet).UNSAFE_queryAllByType(require('react-native-svg').LinearGradient)).toHaveLength(0);
+    expect(screen.getByLabelText('2 of 2 success criteria met')).toBeTruthy();
     view.rerender(pane(loaded, { statusVisible: false }));
     expect(screen.getByText('Draft retained')).toBeTruthy();
     expect(screen.queryByTestId('thread-status-scroll')).toBeNull();
   } finally { view.unmount(); setActiveTheme(previous); }
+});
+
+test('the cut-corner shape reaches all four edges of the Needs you card and of an open decision', () => {
+  const previous = getActiveTheme().name;
+  setActiveTheme('cosmic');
+  try {
+    render(pane());
+    const choice = decisions.events[0];
+    fireEvent.press(screen.getByTestId(`thread-status-reason-${choice.sequence}`));
+    const host = (node: ReactTestInstance | null) => { while (node && typeof node.type !== 'string') node = node.parent; return node!; };
+    const shapes = screen.UNSAFE_getAllByType(Svg).filter(svg => svg.props.preserveAspectRatio === 'none');
+    expect(shapes).toHaveLength(2);
+    const cards = shapes.map(svg => {
+      // The Svg takes its size from its parent less the padding: that parent is pinned to the edges and has none.
+      const holder = host(svg.parent);
+      expect(StyleSheet.flatten(holder.props.style)).toEqual({ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 });
+      expect(holder.props.pointerEvents).toBe('none');
+      return host(holder.parent);
+    });
+    expect(within(cards[0]).getByText('Needs you')).toBeTruthy();
+    expect(within(cards[1]).getByText(choice.reason)).toBeTruthy();
+  } finally { setActiveTheme(previous); }
+});
+
+// The event row itself is shared with the chat line and is not part of this check.
+test('words around the event log are Rajdhani in three sizes and sentence case', () => {
+  const loaded = status();
+  loaded.current = { ...loaded.current!, current: { ...loaded.current!.current,
+    checks: loaded.current!.current.checks.map((check, index) => index ? { ...check, state: 'open' as const } : check) } };
+  loaded.all = { events: [], next: null };
+  render(pane(loaded, { milestones: undefined }));
+  const sheet = within(screen.getByTestId('thread-status-sheet'));
+  const { StyleSheet } = require('react-native');
+  const sizes = new Map<string, number>();
+  for (const node of sheet.UNSAFE_getAllByType(Text)) {
+    const style = StyleSheet.flatten(node.props.style);
+    expect(style.fontFamily).toMatch(/^Rajdhani_/);
+    expect(style.textTransform).toBeUndefined();
+    if (style.fontSize) sizes.set([node.props.children].flat().join(''), style.fontSize);
+  }
+  expect([...new Set(sizes.values())].sort()).toEqual([13, 17, 22]);
+  expect(sizes.get(current.current.objective.text)).toBe(22);
+  for (const words of [question.title, current.current.progress.result, 'No events yet']) expect(sizes.get(words)).toBe(17);
+  for (const label of ['Objective', 'Needs you', 'Success criteria', '1 of 2', 'Event log', 'All', 'Decisions']) expect(sizes.get(label)).toBe(13);
+  // Nothing beside the objective: its label and text are the whole block.
+  expect(screen.getByTestId('thread-status-objective-source').parent!.parent!.findAllByType(require('react-native-svg').default)).toHaveLength(0);
 });
 
 test('a contradictory exact read cannot supply a different row to the shared navigator', async () => {

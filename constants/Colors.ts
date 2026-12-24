@@ -22,7 +22,7 @@ export { Fonts, SCREEN_PAD, Spacing, TOP_INSET, TypeScale };
 export const FONT_FAMILIES = Fonts;
 
 export type MachineSigilKind = 'djinni' | 'sun' | 'mage' | 'flower' | 'ibis' | 'rune';
-export type ProviderName = 'claude' | 'codex' | 'composite' | 'CLAUDE' | 'CODEX' | 'COMPOSITE';
+export type ProviderName = 'claude' | 'codex' | 'cursor' | 'composite' | 'CLAUDE' | 'CODEX' | 'CURSOR' | 'COMPOSITE';
 export type WorkStatus = 'unresponsive' | 'working' | 'sending' | 'idle' | 'UNRESPONSIVE' | 'WORKING' | 'SENDING' | 'IDLE';
 export type Severity = 'info' | 'warning' | 'critical' | 'INFO' | 'WARNING' | 'CRITICAL';
 

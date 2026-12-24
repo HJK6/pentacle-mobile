@@ -17,3 +17,21 @@ export function modelDisplayName(modelId: string) {
     return segments;
   }, []).join(' ');
 }
+
+// Cursor's ids are its own: `auto` reads "Cursor Auto", any other id shows as sent.
+export function providerModelDisplayName(provider: string | undefined, modelId: string) {
+  if (String(provider || '').toLowerCase() !== 'cursor') return modelDisplayName(modelId);
+  return modelId.trim() === 'auto' ? 'Cursor Auto' : modelId.trim() || 'Unknown model';
+}
+
+const PROVIDER_NAMES: Record<string, string> = {
+  claude: 'Claude',
+  codex: 'Codex',
+  cursor: 'Cursor',
+  composite: 'Assistant',
+};
+
+// The name a provider label shows; `fallback` is the surface's existing name for anything else.
+export function providerDisplayName(provider: string, fallback: string) {
+  return PROVIDER_NAMES[String(provider).toLowerCase()] ?? fallback;
+}

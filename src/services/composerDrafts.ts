@@ -7,12 +7,21 @@ import { useCallback, useState, useSyncExternalStore } from 'react';
 const drafts = new Map<string, { text: string; revision: number }>();
 const listeners = new Set<() => void>();
 export const draftRevision = (streamId: string) => drafts.get(streamId)?.revision ?? 0;
+export const draftText = (streamId: string) => drafts.get(streamId)?.text ?? '';
 export function setDraft(streamId: string, value: string | ((text: string) => string)) {
   const text = typeof value === 'function' ? value(drafts.get(streamId)?.text ?? '') : value;
   drafts.set(streamId, { text, revision: draftRevision(streamId) + 1 });
   if (outboxStore.scopeHash()) void outboxStore.setDraft(streamId,text).catch(() => undefined);
   for (const listener of listeners) listener();
 }
+// An open reply label owns the words in its box. Text from elsewhere asks first.
+const holders = new Map<string, () => boolean>();
+export function holdDraft(streamId: string, release: () => boolean) {
+  holders.set(streamId, release);
+  return () => { if (holders.get(streamId) === release) holders.delete(streamId); };
+}
+/** False when the box belongs to an unfinished reply. Nothing may be written into it then. */
+export const releaseDraft = (streamId: string) => holders.get(streamId)?.() ?? true;
 export function restoreDraft(streamId: string, revision: number, text: string) {
   if (draftRevision(streamId) === revision) setDraft(streamId, text);
 }

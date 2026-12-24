@@ -1,7 +1,11 @@
 import { acceptedOrigin, type OriginEvent, type ThreadOrigin } from './threadOrigins';
+import { resolveMessageDuty } from './messageDuty';
+import { resolveMessageSummary } from './messageSummary';
 import type {
   ChatAttachment,
   PentacleEvent,
+  PentacleMessageDutyState,
+  PentacleMessageSummary,
   PentacleHostStatus,
   PentacleMachineStats,
   PentacleSendState,
@@ -157,6 +161,10 @@ export type PentacleTranscriptItem = {
   replyToQuestionId?: string;
   assistantPublication?: AssistantHistoryPublication;
   threadOrigin?: ThreadOrigin;
+  /** Present on an operator row only while a thread lead holds or has answered it. */
+  duty?: { threadId: string; state: PentacleMessageDutyState };
+  /** Present on an operator row only while the agent's summary of it is saved. */
+  summary?: PentacleMessageSummary;
   laneId?: string;
   publishKind?: PentacleAssistantPublishKind;
   // Typed work-lane update carried by a `publish_kind: 'lane_update'` composite event;
@@ -776,6 +784,10 @@ function sameTranscriptItem(a: PentacleTranscriptItem, b: PentacleTranscriptItem
     a.replyToMessageId === b.replyToMessageId &&
     a.replyToQuestionId === b.replyToQuestionId &&
     a.threadOrigin === b.threadOrigin &&
+    a.duty?.state === b.duty?.state &&
+    a.duty?.threadId === b.duty?.threadId &&
+    a.summary?.revision === b.summary?.revision &&
+    a.summary?.text === b.summary?.text &&
     JSON.stringify(a.assistantPublication) === JSON.stringify(b.assistantPublication) &&
     a.laneId === b.laneId &&
     a.publishKind === b.publishKind &&
@@ -1651,6 +1663,8 @@ function sessionDetailInputSignature(
     contentVersion: currentContentVersion,
     // Absolute row clocks can change even when the relative summary is identical.
     timeZone: dateFormatter.resolvedOptions().timeZone,
+    duties: Object.entries(state.messageDuties?.[streamId] ?? {}).map(([id, duty]) => [id, duty.revision]),
+    summaries: Object.entries(state.messageSummaries?.[streamId] ?? {}).map(([id, summary]) => [id, summary.revision]),
     session: {
       stream_id: session.stream_id,
       host: session.host,
@@ -1830,6 +1844,7 @@ function buildSessionTranscriptRows(
       seenLaneUpdateKeys.add(laneUpdateKey);
     }
     const threadOrigin = isPentacleAssistantCompositeSession(session) ? (event as OriginEvent)[acceptedOrigin] : undefined;
+    const duty = resolveMessageDuty(state.messageDuties, streamId, event.message_id, threadOrigin);
     const assistantPublication = isPentacleAssistantCompositeSession(session)
       && session.capabilities?.shared_home_history_v1 === true ? assistantHistoryPublication(event) : undefined;
     const nextItem: PentacleTranscriptItem = {
@@ -1862,12 +1877,20 @@ function buildSessionTranscriptRows(
       ...(event.publish_kind ? { publishKind: event.publish_kind } : {}),
       ...(assistantPublication ? { assistantPublication } : {}),
       ...(threadOrigin ? { threadOrigin } : {}),
+      ...(duty ? { duty } : {}),
       ...(laneUpdate ? { laneUpdate } : {}),
       ...(dashboardLink ? { dashboardLink } : {}),
       ...(item.notificationId ? { notificationId: item.notificationId } : {}),
     };
     if (event.attachments && event.attachments.length > 0) {
       nextItem.attachments = event.attachments;
+    }
+    if (nextItem.isUser) {
+      // The assistant composite names a message by its message ID, an ordinary chat by its request ID.
+      const request = typeof event.raw?.request_id === 'string' && event.raw.request_id ? event.raw.request_id : event.request_id;
+      const id = isPentacleAssistantCompositeSession(session) ? event.message_id : request;
+      const summary = resolveMessageSummary(state.messageSummaries, streamId, [id], event.summary);
+      if (summary) nextItem.summary = summary;
     }
     if (event.meta?.voice && typeof event.meta.voice.duration_s === 'number') {
       nextItem.voice = { duration_s: event.meta.voice.duration_s };

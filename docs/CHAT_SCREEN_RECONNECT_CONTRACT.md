@@ -48,7 +48,9 @@ below a few seconds so an actually deleted session does not look stuck.
 ## Turn state through reconnect
 
 Reconnect does not reset an in-flight turn. Snapshot replacement preserves
-`workingByStream[streamId]` for surviving streams. Optimistic reconciliation
+`workingByStream[streamId]` for surviving streams of the same session generation.
+An inventory row that could not check the agent does not end the turn; see
+"Working indicator" in `docs/chat_surface.md` for the limits. Optimistic reconciliation
 remains the single place that marks a row failed. When a stream disappears,
 remove both its working state and its selector cache version; do not let a
 reused stream id inherit stale state.

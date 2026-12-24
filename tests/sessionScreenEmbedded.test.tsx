@@ -553,7 +553,7 @@ test.each(['registered', 'ledger'] as const)('a newer list move or clear neutral
     expect(journey.shell()).toBe(shell);
     expect(input().props.value).toBe('Keep this draft');
     expect(screen.getByTestId('transcript-list').props.maintainVisibleContentPosition).toBeTruthy();
-    expect(screen.getByText('NO LANE')).toBeTruthy();
+    expect(screen.getByText('No lane')).toBeTruthy();
   } finally { journey.view.unmount(); setActiveTheme(priorTheme); }
 });
 

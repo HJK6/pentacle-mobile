@@ -54,18 +54,16 @@ test.each([0, 59])('the list and opened thread share one safe header inset at %i
   check();
 });
 
-test('real overview mapping gives each thread its own mark across sorting and detail', async () => {
+test('real overview mapping gives each thread its own mark across sorting, filtering and detail', async () => {
   render(<ThreadsScreen />);
   await screen.findByLabelText('Open Existing');
   const rowMark = (title: string) => within(screen.getByLabelText(`Open ${title}`)).getByTestId('thread-mark-path').props.d;
   const before = { existing: rowMark('Existing'), prior: rowMark('Prior') };
   expect(before.existing).not.toBe(before.prior);
-  expect(screen.getByRole('button', { name: 'Recent' })).toHaveProp('accessibilityState', { selected: true });
-  fireEvent.press(screen.getByRole('button', { name: 'Lanes' }));
-  expect(screen.getByRole('button', { name: 'Lanes' })).toHaveProp('accessibilityState', { selected: true });
-  fireEvent.press(screen.getByTestId('thread-lane-group-none'));
+  fireEvent.press(screen.getByLabelText('Order: Newest first'));
   expect({ existing: rowMark('Existing'), prior: rowMark('Prior') }).toEqual(before);
-  fireEvent.press(screen.getByRole('button', { name: 'Recent' }));
+  fireEvent.press(screen.getByLabelText('Lane: All lanes'));
+  fireEvent.press(screen.getByTestId('thread-lane-choice-none'));
   expect({ existing: rowMark('Existing'), prior: rowMark('Prior') }).toEqual(before);
   fireEvent.press(screen.getByLabelText('Open Existing'));
   await waitFor(() => expect(screen.queryAllByTestId('thread-mark-path').map(mark => mark.props.d)).toEqual([before.existing]));

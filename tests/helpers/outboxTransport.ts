@@ -400,6 +400,7 @@ export async function retain(
     originGeneration?: string;
     seconds?: number;
     answers?: VoiceAnswersItem[];
+    replyToMessageId?: string;
   } = {},
 ) {
   const sendsBefore = journey.socket.sends().length;
@@ -418,6 +419,7 @@ export async function retain(
       images: options.withImage ? [image] : [],
     },
     operationKind: options.answers ? 'voice_answer' : 'voice_chat',
+    replyToMessageId: options.replyToMessageId,
   });
   const uri = `file:///cache/${take.recordingId}.wav`;
   mockDisk.set(uri, audioBytes(seconds));
