@@ -14,7 +14,7 @@ import { useVoiceDelivery, voiceDelivery } from '../../services/voiceDelivery';
 import { holdReplyLine, voiceTakeStore } from '../../services/voiceTakeStore';
 import { voiceRecorder } from '../../services/voiceRecordingEngine';
 import { useVoiceSendTime, voiceSendNeedsAttention } from '../../services/voiceSendStatus';
-import { destinationKey, readDestination, writable, type Destination } from './useThreadLabels';
+import { destinationKey, noteThreadRecord, readDestination, tapScope, writable, type Destination } from './useThreadLabels';
 
 type Binding = Awaited<ReturnType<typeof stream.createThreadSendBinding>>;
 type Address = {
@@ -129,11 +129,17 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
       setNotice('');
       return;
     }
+    const from = tapScope();
     try {
       if (stream.homeReplyOffered()) throw new Error(stale);
-      if (target.registration) await stream.verifyChatRegistration(target.registration, access);
+      // The record this tap reads replaces the held label, so a refusal leaves the arrow right for the next tap.
+      // Only the latest tap's record does: an earlier tap answering after it places nothing.
+      const latest = () => attempt === generation.current;
+      if (target.registration) await stream.verifyChatRegistration(target.registration, access,
+        show => { if (latest()) noteThreadRecord(id, show, from); });
       else {
         const fresh = await readDestination(id);
+        if (fresh && access.current() && latest()) noteThreadRecord(id, fresh, from);
         if (!fresh || !writable(fresh, ASSISTANT_STREAM_ID) || destinationKey(fresh) !== target.key) throw new Error(stale);
       }
       const draftKey = JSON.stringify(['thread-reply',target.key]);
@@ -148,7 +154,9 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
       if (revision && snapshot?.threadIntents.some(({intent}) => intent.threadId === id && intent.draftRevision === revision))
         await binding?.clearDraftIfRevision(revision);
       if (attempt !== generation.current) return;
-      if (stream.homeReplyOffered() || !access.current() || live.current.get(id)?.key !== target.key || (binding && !binding.isCurrent())) throw new Error(stale);
+      // A tap begun for another front desk identity selects nothing.
+      if (stream.homeReplyOffered() || !access.current() || stream.assistantHomeIdentity() !== from.home ||
+          live.current.get(id)?.key !== target.key || (binding && !binding.isCurrent())) throw new Error(stale);
       const saved = binding?.snapshot();
       const next = {tap:attempt, target, binding, access, account:scope.scopeGeneration, draftKey,
         revision:saved?.threadDraftRevisions[draftKey] ?? newId(),

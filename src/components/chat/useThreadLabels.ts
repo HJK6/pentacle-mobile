@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { uuid } from 'expo-modules-core';
 import { canWriteThreadRecord, type ThreadOrigin } from 'pentacle-chat-core';
 import { useActiveTheme } from '../../../constants/themes';
@@ -37,6 +37,26 @@ export function destinationKey(show: ThreadShow) {
 }
 
 type LabelsRead = { scope: object; rows: readonly ThreadOverview[]; shows: Map<string, ThreadShow> };
+// A linked thread's record and the list row it was read against (null: outside the list).
+type HeldRecord = { show: ThreadShow; row: string | null };
+// What a record depends on in the list: a change here, or the row leaving the list, reads the record again.
+const rowSignature = (row: ThreadOverview) => JSON.stringify([row.title, row.state, row.merged_into,
+  row.canonical_thread_id, row.filing ?? null, row.last_visible_at ?? null]);
+const LIST_INTERVAL_MS = 120_000;
+const proven = (show: ThreadShow, id: string) => show.merged_into === null && show.canonical_thread_id === id &&
+  show.state !== 'unregistered';
+// The account, connection and front desk identity a reply tap started on.
+export type TapScope = { scopeGeneration: number; socketGeneration: number; home: number };
+export function tapScope(): TapScope {
+  const {scopeGeneration, socketGeneration} = stream.voiceTransportSnapshot();
+  return {scopeGeneration, socketGeneration, home:stream.assistantHomeIdentity()};
+}
+// A record a reply tap has just read for its own check. It replaces the held one for that thread, so a refused
+// tap corrects the label at once and nothing more is read; only while the tap's scope is the present one.
+const freshRecords = new Set<(id: string, show: ThreadShow, from: TapScope) => void>();
+export function noteThreadRecord(id: string, show: ThreadShow, from: TapScope) {
+  for (const listener of freshRecords) listener(id, show, from);
+}
 export function useThreadLabels(home: string, active: boolean, rows: readonly {threadOrigin?:ThreadOrigin}[]) {
   const { palette, scheme } = useActiveTheme();
   const ids = new Set<string>();
@@ -51,61 +71,145 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
   const inventory = stream.usePentacleStreamSelectorWhen(!!members, s => s.workLanes ?? null);
   const sessions = stream.usePentacleStreamSelectorWhen(!!members, s => s.sessions);
   const ready = transport?.ready;
-  const scope = useMemo(() => ({}), [ready, transport?.scopeGeneration, transport?.socketGeneration]);
+  const identity = stream.usePentacleStreamSelectorWhen(!!members, () => members ? stream.assistantHomeIdentity() : undefined);
+  const scope = useMemo(() => ({}), [ready, transport?.scopeGeneration, transport?.socketGeneration, identity]);
   const [data, setData] = useState<LabelsRead>();
   const account = transport?.scopeGeneration;
-  const last = useRef<{ account?: number; labels: Map<string, Destination> }>(undefined);
+  const last = useRef<{ account?: number; identity?: number; labels: Map<string, Destination> }>(undefined);
+  // Records are proof held for one account and front desk identity, as the thread colours are: a plain drop
+  // keeps them, and whatever retires the colours (another identity or account, an auth error, a denial, an
+  // explicit reconnect) moves that identity and so retires them too.
+  // taps: per thread, how many records a reply tap has placed; a read begun before the latest one never commits.
+  // listAt: when the held list was asked for; the 120 second clock counts from it, not from a new linked row.
+  // listOwed: a list read is out or its answer was dropped (the effect ended first); the next effect reads one.
+  const held = useRef<{ key: string; records: Map<string, HeldRecord>; taps: Map<string, number>;
+    list?: readonly ThreadOverview[]; listAt?: number; listOwed?: boolean; scope?: object }>(undefined);
   useEffect(() => {
     if (!ready || !members) return;
-    let live = true, busy = false;
+    let live = true, busy = false, again = false;
     const linked = members.split(',');
-    const load = async () => {
-      if (busy) return;
+    const keyNow = () => `${stream.voiceTransportSnapshot().scopeGeneration}:${stream.assistantHomeIdentity()}`;
+    const heldFor = () => {
+      const key = keyNow();
+      if (held.current?.key !== key) held.current = {key, records:new Map(), taps:new Map()};
+      return held.current;
+    };
+    const rowOf = (list: readonly ThreadOverview[], id: string) => {
+      const row = list.find(overview => overview.thread_id === id);
+      return row ? rowSignature(row) : null;
+    };
+    const publish = (proof: NonNullable<typeof held.current>, list: readonly ThreadOverview[]) => {
+      proof.scope = scope;
+      const shows = new Map<string, ThreadShow>();
+      for (const id of linked) { const record = proof.records.get(id); if (record) shows.set(id, record.show); }
+      setData({scope, rows:list, shows});
+    };
+    // Reads the list (unless only new members need their records), then only the records that are new, whose
+    // row changed, whose row left the list, or that were never in it.
+    const load = async (withList: boolean) => {
+      if (busy) { again ||= withList; return; }
       busy = true;
+      const began = stream.voiceTransportSnapshot().socketGeneration;
       try {
-        const result = decodeThreadList(await stream.readThreadLedger(threadBrowseRequest(), 'thread-' + uuid.v4()));
-        if (!live) return;
-        if (!result) throw new Error('Invalid thread inventory');
-        const shows = new Map<string, ThreadShow>();
-        const pending = linked.values();
+        const proof = heldFor();
+        let list = proof.list;
+        if (withList || !list) {
+          const askedAt = Date.now();
+          proof.listOwed = true;
+          const result = decodeThreadList(await stream.readThreadLedger(threadBrowseRequest(), 'thread-' + uuid.v4()));
+          if (!live) return;
+          if (!result) throw new Error('Invalid thread inventory');
+          list = proof.list = result.threads;
+          proof.listAt = askedAt;
+          proof.listOwed = false;
+        }
+        const rowsById = new Map(list.map(row => [row.thread_id, rowSignature(row)]));
+        const due = linked.filter(id => {
+          const record = proof.records.get(id);
+          const row = rowsById.get(id) ?? null;
+          return !record || row === null || record.row !== row;
+        });
+        const pending = due.values();
         async function readLinked() {
           for (const id of pending) {
             if (!live) return;
+            const taps = proof.taps.get(id) ?? 0;
+            // A read commits only while this hook is live, on the same proof and identity, and only if no tap
+            // placed a record for the thread since it began.
+            const commits = () => live && held.current === proof && proof.key === keyNow() && (proof.taps.get(id) ?? 0) === taps;
+            const began = stream.voiceTransportSnapshot().socketGeneration;
             try {
               const show = await readDestination(id);
-              if (show && show.merged_into === null && show.canonical_thread_id === id && show.state !== 'unregistered') shows.set(id, show);
+              if (!commits()) continue;
+              if (show && proven(show, id)) proof.records.set(id, {show, row:rowsById.get(id) ?? null});
+              else proof.records.delete(id);
             } catch (error) {
               if (threadReadAccessDenied(error)) throw error;
+              // Only an error on the connection the read began on, still present and ready, is about the thread; a
+              // closing connection's rejection leaves the record for the reconnect list.
+              const now = stream.voiceTransportSnapshot();
+              if (commits() && now.ready && now.socketGeneration === began) proof.records.delete(id);
             }
           }
         }
-        await Promise.all(Array.from({length:Math.min(4, linked.length)}, readLinked));
-        if (live) setData({scope, rows:result.threads, shows});
+        await Promise.all(Array.from({length:Math.min(4, due.length)}, readLinked));
+        if (!live || held.current !== proof) return;
+        publish(proof, list);
       } catch (error) {
         if (!live) return;
+        const denied = threadReadAccessDenied(error), now = stream.voiceTransportSnapshot();
+        // A closing connection's rejection is no evidence about the threads: the held labels stay for the
+        // reconnect's list. A denial, or an error on the connection the read began on, clears them.
+        if (!denied && (!now.ready || now.socketGeneration !== began)) return;
         setData(undefined);
-        if (threadReadAccessDenied(error)) stream.invalidateAssistantThreadOrigins();
-      } finally { busy = false; }
+        if (denied) stream.invalidateAssistantThreadOrigins();
+      } finally {
+        busy = false;
+        if (live && again) { again = false; void load(true); }
+      }
     };
-    const off = stream.subscribeChatDenial(id => {
+    const offDenial = stream.subscribeChatDenial(id => {
       if (linked.includes(id)) { live = false; setData(undefined); }
     });
-    void load();
-    const timer = setInterval(load, 15_000);
-    return () => { live = false; off(); clearInterval(timer); };
+    const offNotice = stream.subscribeAssistantOriginsChanged(() => { void load(true); });
+    // Only a record a tap read on this account, connection and front desk identity, against the list held: a
+    // changed row in the next list reads it again.
+    const onFresh = (id: string, show: ThreadShow, from: TapScope) => {
+      const proof = held.current, list = proof?.list, now = tapScope();
+      if (!live || !linked.includes(id) || !proof || !list || proof.key !== keyNow() ||
+          from.scopeGeneration !== now.scopeGeneration || from.socketGeneration !== now.socketGeneration ||
+          from.home !== now.home || proof.key !== `${from.scopeGeneration}:${from.home}`) return;
+      proof.taps.set(id, (proof.taps.get(id) ?? 0) + 1);
+      if (proven(show, id)) proof.records.set(id, {show, row:rowOf(list, id)});
+      else proof.records.delete(id);
+      // During a reconnect, before this connection's list commits, the record waits in the proof for that list.
+      if (proof.scope === scope) publish(proof, list);
+    };
+    freshRecords.add(onFresh);
+    // A new linked row on the same connection reads only its own records against the list already read, and
+    // leaves the list clock where it was; a list still owed (its answer dropped) is read again.
+    const withList = held.current?.scope !== scope || !!held.current?.listOwed;
+    void load(withList);
+    const since = withList ? undefined : held.current?.listAt;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => { void load(true); timer = setTimeout(tick, LIST_INTERVAL_MS); };
+    timer = setTimeout(tick, since === undefined ? LIST_INTERVAL_MS : Math.max(0, since + LIST_INTERVAL_MS - Date.now()));
+    return () => { live = false; offDenial(); offNotice(); freshRecords.delete(onFresh); clearTimeout(timer); };
   }, [members, scope, ready]);
+  // Leaving the chat (inactive, or no row with an origin) ends any hold, so a
+  // return waits for its list as before. Only a committed departure does: a
+  // render React abandons shares this ref and must not clear it.
+  useLayoutEffect(() => { if (!members) last.current = undefined; }, [members]);
   return useMemo(() => {
     const labels = new Map<string, Destination>();
-    // Leaving the chat (inactive, or no row with an origin) ends any hold, so a
-    // return waits for its list as before.
-    if (!members) { last.current = undefined; return labels; }
+    if (!members) return labels;
     const linked = new Set(members.split(','));
     if (!ready || data?.scope !== scope) {
       // Through a plain drop while the chat stays active, and until the new
       // connection's first list answer, the last labels proven for this account
       // stay. A denial or failed read (no data) and another account clear them at once.
       const held = last.current;
-      if (!data || !held || held.account !== account) return labels;
+      if (!data || !held || held.account !== account || held.identity !== identity) return labels;
       for (const [id, label] of held.labels) if (linked.has(id)) labels.set(id, label);
       return labels;
     }
@@ -114,7 +218,8 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
     const browse = new Map(project(data.rows).map(row => [row.id, row]));
     for (const [id, show] of data.shows) {
       if (!linked.has(id)) continue;
-      // An authorized exact lookup outside the browse set cannot change its collisions.
+      // An authorized exact lookup outside the browse set cannot change its collisions. This read replaces the
+      // held labels: a linked thread keeps a label exactly when its exact show was authorized here.
       const row = browse.get(id) ?? project([show])[0];
       if (!row) continue;
       const chat = show.chat as ThreadLead | undefined;
@@ -122,7 +227,7 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
         show, key:destinationKey(show), writable:writable(show, home),
         registration:chat ? {addressed:true, threadId:id, streamId:chat.stream_id, generation:chat.generation} : undefined});
     }
-    last.current = {account, labels};
+    last.current = {account, identity, labels};
     return labels;
-  }, [members, scope, ready, data, account, inventory, current, sessions, home, scheme, palette.muted]);
+  }, [members, scope, ready, data, account, identity, inventory, current, sessions, home, scheme, palette.muted]);
 }
