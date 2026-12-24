@@ -1,8 +1,9 @@
-import React, { useSyncExternalStore } from 'react';
+import React, { useContext, useSyncExternalStore } from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { outboxStore, type OutboxEntry } from '../services/outboxStore';
 import { discardPhotoOutbox, subscribeVoiceTransport, voiceTransportSnapshot } from '../services/pentacleStream';
 import { SendDiscardButton } from './SendStatusRow';
+import { ChatConfirmed } from './chat/ChatConfirmed';
 
 /**
  * Icon-only close control for an in-flight image send: it cancels the send. An uncommitted
@@ -12,9 +13,10 @@ import { SendDiscardButton } from './SendStatusRow';
  */
 export default function PhotoDiscardControl({ optimisticId, ownLine }: { optimisticId: string; ownLine?: StyleProp<ViewStyle> }) {
   const snapshot = useSyncExternalStore(outboxStore.subscribe, outboxStore.snapshot);
+  const confirmed = useContext(ChatConfirmed);
   const entry = snapshot.entries.find(v => v.kind === 'photo' &&
     (v.frame.optimistic_id ?? v.frame.msg_id) === optimisticId);
-  if (entry?.kind !== 'photo') return null;
+  if (entry?.kind !== 'photo' || !confirmed) return null;
   return <PhotoCancelButton optimisticId={optimisticId} entry={entry} ownLine={ownLine} />;
 }
 

@@ -118,3 +118,35 @@ test.each(['list', 'show'] as const)('same-source %s lane identity conflict stay
   accept(row(2, 'lane-b', 'chartreuse'));
   expect(reads.filing('thread-a', source)?.color_key).toBe('chartreuse');
 });
+
+test('a kept filing holds until a read on this connection contradicts it', () => {
+  const reads = new ThreadFilingReads();
+  const kept = row(4).filing;
+  expect(reads.supersedes('thread-a', kept)).toBe(false);
+  expect(reads.supersedes('thread-a', row(undefined).filing)).toBe(true);
+  expect(reads.supersedes('thread-a', undefined)).toBe(true);
+  reads.acceptShow('thread-a', reads.beginShow(), row(3));
+  expect(reads.supersedes('thread-a', kept)).toBe(false);
+  reads.acceptShow('thread-a', reads.beginShow(), row(4));
+  expect(reads.supersedes('thread-a', kept)).toBe(false);
+  expect(reads.supersedes('thread-a', row(4, 'lane-b').filing)).toBe(true);
+  reads.acceptShow('thread-a', reads.beginShow(), row(5));
+  expect(reads.supersedes('thread-a', kept)).toBe(true);
+});
+
+test('a listed row settles on the verified filing with the highest sequence, or on none in a conflict', () => {
+  const reads = new ThreadFilingReads();
+  const own = row(4).filing;
+  expect(reads.settled('thread-a', own)).toBe(own);
+  expect(reads.settled('thread-a', undefined)).toBeUndefined();
+  reads.acceptList(reads.beginList(), [row(5, 'lane-b', 'chartreuse')]);
+  reads.acceptList(reads.beginList(), [row(4)]);
+  expect(reads.settled('thread-a', own)).toMatchObject({ home_lane: 'lane-b', color_key: 'chartreuse', sequence: 5 });
+  reads.acceptShow('thread-a', reads.beginShow(), row(6));
+  expect(reads.settled('thread-a', own)).toMatchObject({ home_lane: 'lane-a', sequence: 6 });
+  // A selection that must prove its show again does not take the lane from the row.
+  reads.invalidateShow('thread-a');
+  expect(reads.settled('thread-a', row(6).filing)).toEqual(row(6).filing);
+  reads.acceptList(reads.beginList(), [row(6, 'lane-b')]);
+  expect(reads.settled('thread-a', row(6).filing)).toBeUndefined();
+});

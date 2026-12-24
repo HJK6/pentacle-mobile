@@ -99,6 +99,7 @@ import ChatActionSheet from '../../../src/components/ChatActionSheet';
 import { selectQuestionDeck, threadQuestionEntry } from '../questions/questionSelectors';
 import QuestionDeckCard, { type ThreadDeck } from '../questions/QuestionDeckCard';
 import { createQuestionCardStore } from '../questions/questionCardStore';
+import { ChatConfirmed } from './ChatConfirmed';
 import { ReviewReturn } from '../questions/designAnswerReturn';
 import { sameThreadQuestion, type OpenThreadQuestion } from '../../services/threadStatusContext';
 import ConversationSelectionOverlay from '../../../src/components/ConversationSelectionOverlay';
@@ -1481,7 +1482,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     setStatusOverlayOpen(true);
     setAgentThreadTarget({ parentStreamId: streamId, parentGeneration: session.session_generation ?? null, child });
   }, [params.agentHistoryGeneration, routeAgentHistoryId, session?.agents, session?.role, session?.session_generation, streamId]);
-  const sessionSendEligible = isPentacleSessionSendEligible(shellSlice.session ?? selectedSession);
+  const confirmed = React.useContext(ChatConfirmed);
+  const sessionSendEligible = confirmed && isPentacleSessionSendEligible(shellSlice.session ?? selectedSession);
   const voiceSurfaceId = useVoiceSurface({
     page_id: streamId === ASSISTANT_STREAM_ID ? 'assistant' : 'chat',
     title: streamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity({ sessions: getPentacleStreamState?.()?.sessions ?? [] }).name : title,
@@ -3589,7 +3591,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         history={history} streamId={streamId} ready={!!detail} visibleRows={visibleRows}
         chrome={chrome} transcriptData={transcriptData} sourceNavigation={sourceNavigation} threadSources={threadSources}
         native={{ actions, quoteTarget, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
-          directChildForTranscript, retryFromChat, discardFromChat, onTranscriptViewableItemsChanged, threadBinding,
+          directChildForTranscript, ...(confirmed && { retryFromChat, discardFromChat }), onTranscriptViewableItemsChanged, threadBinding,
           openChild: child => setAgentThreadTarget({parentStreamId: streamId, parentGeneration: session?.session_generation ?? null, child}) }}
         emptyStateVisible={emptyStateVisible} loadedEarlierRemaining={loadedEarlierRemaining}
         loadEarlier={loadEarlierAvailable ? handleLoadEarlier : undefined} loadingEarlier={loadingEarlier}
@@ -3693,7 +3695,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
             setQuestionSubmitError(null);
             setQuestionOverlayOpen(true);
           }}}
-        working={showWorking ? {onCancel: handleInterruptPress, streamId, workingIdentity, elapsedSeconds: fluidWorkingSeconds,
+        working={showWorking ? {onCancel: confirmed ? handleInterruptPress : undefined, streamId, workingIdentity, elapsedSeconds: fluidWorkingSeconds,
           retryNotice: interruptRetryIdentity === workingIdentity ? 'Stop did not take. Tap again to retry.' : null} : undefined}
       >
         {quoteJump && <Pressable onPress={leaveQuote} accessibilityRole="button" accessibilityLabel="Back to reply"
@@ -4984,9 +4986,10 @@ function conversationActivity(entry: ThreadTimelineEntry, seenLeadEvents: Set<st
 
 export const ThreadQuestions = React.createContext<ThreadDeck | null>(null);
 
-export function useChatQuestions(links?: OpenThreadQuestion[]) {
+export function useChatQuestions(links?: OpenThreadQuestion[], threadId?: string | null) {
   const deck = usePentacleStreamSelectorWhen(!!links?.length, state => links?.length ? selectQuestionDeck(state) : undefined);
-  const store = useMemo(() => createQuestionCardStore(), [links?.[0]?.threadId]);
+  // What was entered outlasts a loss of connection, when the thread has no links.
+  const store = useMemo(() => createQuestionCardStore(), [threadId]);
   return useMemo(() => {
     const questions: OpenThreadQuestion[] = [];
     const entries = (links ?? []).flatMap(link => {
@@ -5191,8 +5194,8 @@ type ChatSurfaceProps = HistoryProps & {
     latestThinkingRowId?: string | null;
     showTurnDuration: boolean;
     sendNowVersion: number;
-    retryFromChat: (id: string) => void;
-    discardFromChat: (id: string) => void;
+    retryFromChat?: (id: string) => void;
+    discardFromChat?: (id: string) => void;
     directChildForTranscript: (item: PentacleTranscriptItem) => ChildAgent | null;
     openChild: (child: ChildAgent) => void;
   };
@@ -5275,6 +5278,7 @@ function ChatViewport({
   questions, homeQuestions, working, composer, loadingEarlier, onTouch, onDrag, onOffset, onLatest,
 }: ChatSurfaceProps) {
   const threadDeck = React.useContext(ThreadQuestions);
+  const confirmed = React.useContext(ChatConfirmed);
   const restore = React.useContext(ReviewReturn);
   useEffect(() => {
     const link = restore?.inline;
@@ -5345,7 +5349,7 @@ function ChatViewport({
       onOpenDashboard={openDashboard}
       onRetry={retryFromChat}
       onDiscard={discardFromChat}
-      canSendNow={item.queuedWhileWorking === true && Boolean(item.optimisticId) && (actions?.canSendQueuedNow?.(streamId!, item.optimisticId as string) ?? false)}
+      canSendNow={confirmed && item.queuedWhileWorking === true && Boolean(item.optimisticId) && (actions?.canSendQueuedNow?.(streamId!, item.optimisticId as string) ?? false)}
       sendNowPending={Boolean(item.optimisticId) && (actions?.isQueuedSendNowPending?.(streamId!, item.optimisticId as string) ?? false)}
       onSendNow={async (id) => {
         // No notice: a covered row reads Sending, and a refused or failed request leaves it Queued.
@@ -5355,7 +5359,7 @@ function ChatViewport({
       selectionRowPosition={transcriptData.length - 1 - index}
       onOpenDirectChildThread={openChild}
     />
-	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.color, sourceAdapter.highlighted, readOnly]);
+	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.color, sourceAdapter.highlighted, readOnly, confirmed]);
   // A callback used as a component type remounts the active paging button
   // whenever its props change. Keep the element mounted through refreshes.
   const transcriptFooter = useMemo(() => (
