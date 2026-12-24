@@ -393,15 +393,17 @@ by one read once there is room.
 
 Thread labels (title, mark and reply arrow) are held like the colours: for the
 same account and front desk identity through a plain drop, retired with them.
-While the chat is focused they read the thread list every 120 seconds, on each
-new connection and on each changed notice; not focused, they read nothing. A
-list read then reads a thread's record only when its row changed or left the
-list, or the thread is outside the list. A thread whose row left the list keeps
-its label only if its record is read again. A new linked row on the same
-connection reads only its own record, against the list already held. It reads
-no list and does not move the 120 second clock, which counts from the last list
-the labels kept. A new linked row normally comes with a changed notice, which
-reads the list anyway; if that list was still out when the row came, its answer
+While the chat is focused they read the thread list on each new connection, on
+each changed notice and on a tick every 120 seconds; not focused, they read
+nothing. A list read then reads a thread's record only when its row changed or
+left the list, or the thread is outside the list. A thread whose row left the
+list keeps its label only if its record is read again. A new linked row on the
+same connection reads only its own record, against the list already held, and
+reads no list. The tick restarts with it: the next list read comes 120 seconds
+after the last list the labels kept, then every 120 seconds. A list read by a
+changed notice does not move a tick that is already set. A new linked row
+normally comes with a changed notice, which reads the list anyway; if that list
+was still out when the row came, its answer
 is dropped and the list is read again at once.
 
 Looking for a linked message reads at most three older pages on the connection
@@ -435,7 +437,10 @@ so the next tap goes to the new lead. The Status log reads its history as it
 did before this change: a demand goes on until it finds a status, its pages are
 not checked against the phone's count of older reads, and a reconnect with the
 log open behaves as before. A limited answer there is still a pause, because
-that is in the stream.
+that is in the stream. A changed notice that arrives while a new row's record
+read is out, followed by another membership change before that record answers,
+can be lost until the next tick: titles and marks can then be up to 120 seconds
+late.
 
 ## Questions
 
