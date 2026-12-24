@@ -256,6 +256,28 @@ test('a connection change during the walk stops it', async () => {
   expect(olderReads(second)).toHaveLength(0);
 });
 
+// Finding 15: the walk belongs to the connection it started on, also while it is still revealing loaded rows.
+test('a connection change while the walk reveals loaded rows stops it before any page on the new connection', async () => {
+  mockParams = { streamId: encodeURIComponent(ASSISTANT_STREAM_ID), homeMessageId: 'row-not-in-history' };
+  render(<SessionScreen />);
+  act(() => { jest.advanceTimersByTime(0); });
+  const first = latestSocket();
+  await act(async () => { snapshot(first, linked, workingFrame); first.message({ type: 'session.inventory', sessions: [linked] }); });
+  const answered = new Set<string>();
+  // The tail answers 300 rows; the walk starts by revealing those, a step every frame and 160 ms.
+  for (let i = 0; i < 2; i++) await act(async () => { answerDeep(first, answered); jest.advanceTimersByTime(100); });
+  expect(olderReads(first)).toHaveLength(0);
+  await dropBy('server', first);
+  await act(async () => { jest.advanceTimersByTime(2000); });
+  const second = latestSocket();
+  expect(second).not.toBe(first);
+  await act(async () => { snapshot(second, linked, workingFrame); second.message({ type: 'session.inventory', sessions: [linked] }); });
+  const again = new Set<string>();
+  for (let i = 0; i < 30; i++) await act(async () => { answerDeep(second, again); jest.advanceTimersByTime(400); });
+  expect(olderReads(first)).toHaveLength(0);
+  expect(olderReads(second)).toHaveLength(0);
+});
+
 // Finding 2: the walk's own further pages wait for room under the service's six older reads a minute. Its first
 // page is the tap's own and is always sent.
 test('a link walk after four older reads of the user sends two pages and waits for room before the third', async () => {

@@ -2273,7 +2273,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       return () => cancelAnimationFrame(frame);
     }
     const oldest = transcriptData.at(-1)?.id;
-    // Rows already loaded are revealed freely; a page from the service counts, and a connection change ends the walk.
+    // Rows already loaded are revealed freely; a page from the service counts, and a change from the connection the
+    // walk started on, also while it was revealing loaded rows, ends the walk.
     const fromService = !detail?.remainingCount;
     const connection = voiceTransportSnapshot().socketGeneration;
     const bounded = fromService && ((progress.pages ?? 0) >= ANCHOR_OLDER_PAGE_LIMIT
@@ -2287,10 +2288,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         return () => clearTimeout(timer);
       }
       progress.oldest = oldest;
-      if (fromService) {
-        progress.pages = (progress.pages ?? 0) + 1;
-        progress.connection ??= connection;
-      }
+      progress.connection ??= connection;
+      if (fromService) progress.pages = (progress.pages ?? 0) + 1;
       handleLoadEarlierRef.current();
       return;
     }
