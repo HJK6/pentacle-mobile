@@ -284,6 +284,30 @@ test.each([['room opens', 3], ['the connection changes', 1]] as const)('a Status
   expect(olderCalls()).toHaveLength(calls);
 });
 
+// Finding 13: each opening of the log and each demand has its own token with the connection. A demand of an
+// earlier opening neither blocks a new one nor continues its scan.
+test('reopening the log before an earlier demand answers starts a new demand; the old one stops', async () => {
+  mockState = mutatePentacleEventBuckets(mockState, { type: 'append', events: [event(1000, 'Retained status')] });
+  mockHasOlderHistory = true;
+  const rendered = render(<AssistantStatusOverlay onClose={mockClose} />);
+  await act(async () => {});
+  const answers: ((page: PentacleEvent[]) => void)[] = [];
+  (requestStreamEvents as jest.Mock).mockReset().mockImplementation((_id: string, _limit: number, options: { purpose: string }) =>
+    options.purpose === 'older-page' ? new Promise(resolve => answers.push(resolve)) : Promise.resolve([]));
+  fireEvent.press(screen.getByText('All updates · 1 ›'));
+  await reachEnd(rendered);
+  expect(olderCalls()).toHaveLength(1);
+  fireEvent.press(screen.getByLabelText('Back to status'));
+  fireEvent.press(screen.getByText('All updates · 1 ›'));
+  await reachEnd(rendered);
+  expect(olderCalls()).toHaveLength(2);
+  // The new demand finds a status; the earlier demand's prose page then ends it without a further page.
+  await act(async () => answers[1]([event(600, 'Older status')]));
+  await act(async () => answers[0](Array.from({ length: 300 }, (_, i) => event(700 + i, `Synthetic prose ${i}`, { publish_kind: 'prose' }))));
+  await act(async () => {});
+  expect(olderCalls()).toHaveLength(2);
+});
+
 test('a reconnect does not start a Status walk by itself', async () => {
   mockHasOlderHistory = true;
   const rendered = render(<AssistantStatusOverlay onClose={mockClose} />);
