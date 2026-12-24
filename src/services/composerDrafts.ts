@@ -7,6 +7,7 @@ import { useCallback, useState, useSyncExternalStore } from 'react';
 const drafts = new Map<string, { text: string; revision: number }>();
 const listeners = new Set<() => void>();
 export const draftRevision = (streamId: string) => drafts.get(streamId)?.revision ?? 0;
+export const draftText = (streamId: string) => drafts.get(streamId)?.text ?? '';
 export function setDraft(streamId: string, value: string | ((text: string) => string)) {
   const text = typeof value === 'function' ? value(drafts.get(streamId)?.text ?? '') : value;
   drafts.set(streamId, { text, revision: draftRevision(streamId) + 1 });

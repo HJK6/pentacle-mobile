@@ -405,6 +405,42 @@ test('only one durable transport claim is possible across concurrent calls and r
   await expect(reopened.beginThreadDispatch('intent-a', 'thread-b')).rejects.toThrow();
 });
 
+test('one automatic resubmit per request after a revision race survives a restart', async () => {
+  const f = disk(), store = new OutboxStore(f.io);
+  const intent: ThreadOutboxIntent = { protocol: 'composite_v2', threadId: 'thread-a', requestId: 'intent-a', input: 'Race',
+    closedDecision: { route: 'reopen', expected_revision: 'rev' } };
+  const automatic = (revision?: string) => ({ resumeRefused: true, automatic: true, stillCurrent: () => true,
+    decision: revision ? { route: 'reopen' as const, expected_revision: revision } : undefined });
+  await store.setScope(scope);
+  await store.prepareThreadIntent(intent);
+  await store.beginThreadDispatch('intent-a', 'thread-a');
+  await store.recordThreadRefusal('intent-a', 'thread-a', 'thread_revision_conflict');
+  const claim = await store.beginThreadDispatch('intent-a', 'thread-a', automatic('rev2'));
+  expect(claim).toMatchObject({ transportStarted: true, autoResubmitted: true,
+    intent: { ...intent, closedDecision: { route: 'reopen', expected_revision: 'rev2' } } });
+  expect(claim?.refusalCode).toBeUndefined();
+  await store.recordThreadRefusal('intent-a', 'thread-a', 'thread_revision_conflict');
+  const reopened = new OutboxStore(f.io); await reopened.setScope(scope);
+  expect(reopened.snapshot().threadIntents[0]).toMatchObject({ autoResubmitted: true, refusalCode: 'thread_revision_conflict' });
+  expect(await reopened.beginThreadDispatch('intent-a', 'thread-a', automatic())).toBeNull();
+  // The author's own Resume still claims it again, and the spent resubmit stays spent.
+  const resumed = await reopened.beginThreadDispatch('intent-a', 'thread-a', { ...automatic(), automatic: false });
+  expect(resumed).toMatchObject({ autoResubmitted: true, intent: { requestId: 'intent-a', input: 'Race' } });
+  expect(resumed?.intent.closedDecision).toBeUndefined();
+});
+
+test.each(['thread_evolution_disabled', 'thread_transition_invalid'])('no automatic resubmit follows %s', async code => {
+  const f = disk(), store = new OutboxStore(f.io);
+  await store.setScope(scope);
+  await store.prepareThreadIntent({ protocol: 'composite_v2', threadId: 'thread-a', requestId: 'intent-a', input: 'Refused',
+    closedDecision: { route: 'reopen', expected_revision: 'rev' } });
+  await store.beginThreadDispatch('intent-a', 'thread-a');
+  await store.recordThreadRefusal('intent-a', 'thread-a', code as 'thread_evolution_disabled');
+  expect(await store.beginThreadDispatch('intent-a', 'thread-a', { resumeRefused: true, automatic: true, stillCurrent: () => true,
+    decision: { route: 'reopen', expected_revision: 'rev2' } })).toBeNull();
+  expect(store.snapshot().threadIntents[0]).toMatchObject({ refusalCode: code, intent: { closedDecision: { expected_revision: 'rev' } } });
+});
+
 test('two explicit sends keep independent durable IDs and exact bodies', async () => {
   const f = disk(), store = new OutboxStore(f.io);
   const first = { threadId: 'thread-a', requestId: 'intent-a', input: 'One', expectedLead: { stream_id: 'fixture:lead', generation: 'generation-a' } };
