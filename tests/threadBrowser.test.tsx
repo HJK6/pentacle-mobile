@@ -328,7 +328,7 @@ describe('the thread header', () => {
   beforeEach(() => {
     sessions = [session];
     selector = jest.spyOn(stream, 'usePentacleStreamSelectorWhen').mockImplementation(((enabled: boolean, select: any) =>
-      enabled ? select({ sessions }) : null) as any);
+      enabled ? select({ sessions, notifications: [] }) : null) as any);
   });
   afterEach(() => selector.mockRestore());
   const meta = () => {
