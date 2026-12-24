@@ -167,8 +167,8 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
   }, [dismiss, choose]);
   // The way is chosen at the tap. The service picks the receiver of a home reply,
   // so only the offer or the account can end it, not a change of the thread's lead.
-  stream.usePentacleStreamSelectorWhen(!!address, () => stream.homeReplyOffered() + ':' + stream.voiceTransportSnapshot().scopeGeneration);
-  const waiting = !!stream.usePentacleStreamSelectorWhen(offline && !!address, () => stream.homeReplyGate() === 'wait');
+  stream.usePentacleStreamSelectorWhen(!!address, () => address && stream.homeReplyOffered() + ':' + stream.voiceTransportSnapshot().scopeGeneration);
+  const waiting = !!stream.usePentacleStreamSelectorWhen(offline && !!address, () => offline && stream.homeReplyGate() === 'wait');
   useLayoutEffect(() => { if (!waiting) setOffline(false); }, [waiting]);
   const label = address && (labels.get(address.target.id) ?? (address.home ? address.target : undefined));
   const sameWay = ({home, account}: Address) => stream.homeReplyOffered() !== !home && account === stream.voiceTransportSnapshot().scopeGeneration;
