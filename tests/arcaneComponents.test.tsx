@@ -5,7 +5,6 @@ import ArcaneRingFrame from '../src/components/ArcaneRingFrame';
 import Bevel from '../src/components/Bevel';
 import MachineSigil from '../src/components/MachineSigil';
 import ProviderTag from '../src/components/ProviderTag';
-import SevTag from '../src/components/SevTag';
 import Starfield from '../src/components/Starfield';
 import StatusTag from '../src/components/StatusTag';
 import { Bar, Brackets, Pill, Spark, Spinner } from '../src/components/ArcaneAtoms';
@@ -30,9 +29,6 @@ test('arcane SVG component library renders without throwing', () => {
         <ProviderTag provider="codex" color={Tokens.palette.green} />
         <StatusTag status="WORKING" />
         <StatusTag status="idle" />
-        <SevTag severity="INFO" />
-        <SevTag severity="WARNING" />
-        <SevTag severity="CRITICAL" />
         <Spark />
         <Brackets />
         <Spinner />

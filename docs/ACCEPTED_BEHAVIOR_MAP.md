@@ -10,7 +10,7 @@ This integration combines the accepted public mobile baseline `f772f511417e48555
 | Retained-photo Retry reconnects through the existing connection owner | `src/services/pentacleStream.ts` | Backoff, in-flight auth readiness, offline expiry, repeated tap, late echo cancellation, retained upload and acknowledgment-loss/replay controls |
 | Independently encoded large-image chunks and agent image rows | `src/services/pentacleStream.ts`, `app/pentacle/session/[streamId].tsx` | Byte-for-byte multichunk assembly; actual user/assistant media row and viewer tests |
 | Decoded images clear their loading overlay | `src/components/MediaBubble.tsx` | Normal/cached callback orders, replacement URI, stale callback, empty/error, same-source rerender and viewer tap; state telemetry omits URLs/content |
-| Saved answer differs from delivery | `src/components/NotificationCard.tsx`, core notification types | Pending/queued, delivered, positively failed, unconfirmed and unknown-reason fallback; stale transport error and late proof; stable-request reconnect tests |
+| Saved answer differs from delivery | Core notification types | Pending/queued, delivered, positively failed, unconfirmed and unknown-reason fallback; stale transport error and late proof; stable-request reconnect tests |
 | Wrapper/caption deduplication plus accepted send status and agent images | Vendored `pentacle-chat-core` | Wrapper fallback/LIVE/replay controls, accepted/proof_unavailable captions, image interpreter/reducer, public synthetic fixtures and cursor binding |
 
 ## Core identity
