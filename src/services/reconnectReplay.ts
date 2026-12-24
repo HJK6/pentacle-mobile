@@ -85,10 +85,12 @@ export function eligibleReconnectReplayOptimisticIds(
 // crashed after the provider effect but before its idempotency row was durable.
 // Move only this generation's still-ambiguous survivors out of replay
 // eligibility; the stream layer then exposes them through its existing
-// indeterminate -> failed/retryable presentation path.
+// indeterminate -> failed/retryable presentation path. A queued text named in
+// `unsent` never left the phone and stays queued.
 export function markDaemonRestartSurvivorsIndeterminate(
   state: PentacleStreamState,
   generation: number,
+  unsent?: ReadonlySet<string>,
 ): PentacleStreamState {
   let changed = false;
   const optimisticSends: Record<string, OptimisticSendState> = {
@@ -97,7 +99,8 @@ export function markDaemonRestartSurvivorsIndeterminate(
   for (const [optimisticId, send] of Object.entries(optimisticSends)) {
     if (
       send.socket_generation !== generation ||
-      (send.status !== 'queued' && send.status !== 'dispatched')
+      (send.status !== 'queued' && send.status !== 'dispatched') ||
+      (send.status === 'queued' && unsent?.has(optimisticId) && !isPhotoOwnedSend(send))
     ) continue;
     optimisticSends[optimisticId] = { ...send, status: 'indeterminate' };
     changed = true;

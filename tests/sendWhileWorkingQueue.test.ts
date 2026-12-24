@@ -101,7 +101,7 @@ function bootStream() {
   jest.advanceTimersByTime(0);
   const socket = MockWebSocket.instances[0];
   socket.open();
-  socket.message({ type: 'session.inventory', sessions: [session(STREAM_ID)] });
+  socket.message({ type: 'snapshot', events: [], sessions: [session(STREAM_ID)] });
   return { stream, socket, unsubscribe };
 }
 
@@ -427,6 +427,7 @@ test('a disconnected queued attachment dispatch replays once with the original w
   jest.advanceTimersByTime(1000);
   const recovered = MockWebSocket.instances[1];
   recovered.open();
+  recovered.message({ type: 'snapshot', sessions: [session(STREAM_ID)], events: [] });
 
   const replay = sentFrames(recovered, 'send');
   expect(replay).toHaveLength(1);
@@ -444,6 +445,7 @@ test('a disconnected queued attachment dispatch replays once with the original w
   jest.advanceTimersByTime(1000);
   const later = MockWebSocket.instances[2];
   later.open();
+  later.message({ type: 'snapshot', sessions: [session(STREAM_ID)], events: [] });
   expect(sentFrames(later, 'send')).toHaveLength(0);
 
   unsubscribe();
@@ -461,6 +463,7 @@ test('reconnect does not forward an attachment placeholder before replacement an
   jest.advanceTimersByTime(1000);
   const recovered = MockWebSocket.instances[1];
   recovered.open();
+  recovered.message({ type: 'snapshot', sessions: [session(STREAM_ID)], events: [] });
   expect(sentFrames(recovered, 'send')).toHaveLength(0);
 
   const readyAttachment = {
@@ -592,7 +595,7 @@ test('an ordinary send never reports a steer outcome and the composite payload n
   jest.advanceTimersByTime(0);
   const socket = MockWebSocket.instances[0];
   socket.open();
-  socket.message({ type: 'session.inventory', sessions: [
+  socket.message({ type: 'snapshot', events: [], sessions: [
     session(STREAM_ID),
     { ...session('alpha:assistant', { provider: 'composite' }), session_kind: 'assistant_composite', visibility: 'visible' },
   ] });
@@ -801,7 +804,7 @@ test('in-flight Escape plus disconnect retains one native-queue budget through r
   jest.advanceTimersByTime(1000);
   const recovered = MockWebSocket.instances[1];
   expect(recovered).toBeDefined(); recovered.open();
-  recovered.message({ type: 'session.inventory', sessions: [session(STREAM_ID, { session_generation: 'g1' })] });
+  recovered.message({ type: 'snapshot', events: [], sessions: [session(STREAM_ID, { session_generation: 'g1' })] });
   recovered.message({ type: 'send.result', request_id: row.frame.request_id, delivery: 'landed', provider_queued: true });
   expect(env.stream.canSendQueuedNow(STREAM_ID, row.id)).toBe(false);
   await env.stream.sendQueuedNow(STREAM_ID, row.id);
@@ -922,7 +925,7 @@ test('an unknown transport error keeps the row pending until the landed result m
   jest.advanceTimersByTime(1000);
   const recovered = MockWebSocket.instances[1];
   recovered.open();
-  recovered.message({ type: 'session.inventory', sessions: [session(STREAM_ID, { session_generation: 'g1' })] });
+  recovered.message({ type: 'snapshot', events: [], sessions: [session(STREAM_ID, { session_generation: 'g1' })] });
   expect(pending(env, row.id)).toBe(true);
   recovered.message({ type: 'send.result', request_id: row.frame.request_id, delivery: 'landed' });
   expect(caption(env, row.id)).toBe('sent');
