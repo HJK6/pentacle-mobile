@@ -1,6 +1,6 @@
 // A burst of question and reply pairs two seconds apart in the front desk chat: every reply's caption is
 // proven within five minutes on one live connection, under the service's older-read limit or without it.
-// Cases written by the phone faults seat for the stalled origin reader; taken in unchanged.
+// Cases written for the stalled origin reader; taken in unchanged.
 jest.mock('expo-notifications', () => ({}));
 jest.mock('../../src/config/pentacle', () => ({getDefaultPentacleWsUrl: () => 'ws://default.example/ws'}));
 jest.mock('expo-constants', () => require('../helpers/stubs/expoConstants.cjs'));
