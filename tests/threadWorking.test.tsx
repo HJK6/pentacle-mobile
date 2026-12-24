@@ -95,6 +95,11 @@ test('on the assistant row working threads stand after those that need the opera
   expect(order('latest-thread-')).toEqual(['thr-b', 'thr-c', 'thr-a']);
 });
 
+test('a thread ID with a line break marks its own row and no other', async () => {
+  await show(row('thr-a\nthr-c', 1, { qualified_lead: lead('a') }), row('thr-c', 2));
+  expect(working()).toEqual({ rows: ['thr-a\nthr-c'], chips: ['-a\nthr-c'] });
+});
+
 test('a change of working reads nothing and starts no timer', async () => {
   await show(row('thr-a', 1, { qualified_lead: lead('a') }), row('thr-b', 2, { qualified_lead: lead('b') }));
   const reads = mockRead.mock.calls.length;

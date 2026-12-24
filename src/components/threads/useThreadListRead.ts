@@ -203,11 +203,12 @@ export function useThreadListRead({ focused, showing }: {
     if (!leads.length) return '';
     const busy = new Set(state.sessions.flatMap(session => session.working === true && session.session_generation
       ? [leadKey(session.stream_id, session.session_generation)] : []));
-    return leads.filter(lead => busy.has(lead.key)).map(lead => lead.id).join('\n');
+    const ids = leads.filter(lead => busy.has(lead.key)).map(lead => lead.id);
+    return ids.length ? JSON.stringify(ids) : '';
   });
   const threads = useMemo(() => {
     if (!working) return rows;
-    const ids = new Set(working.split('\n'));
+    const ids = new Set<string>(JSON.parse(working));
     return rows.map(row => ids.has(row.id) ? { ...row, working: true } : row);
   }, [rows, working]);
   return { transport, accountScope, authScope, viewScope, stamp, currentStamp, readBoundary, currentReadBoundary, inventory, inventoryCurrent, filingReads,

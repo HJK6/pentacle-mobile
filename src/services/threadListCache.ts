@@ -17,7 +17,6 @@ export const SAVED_ATTENTION_LIMIT = 60_000;
 export type SavedThreads = { readonly scope: string; readonly rows: readonly ThreadOverview[]; readonly protectedHome: boolean;
   /** Palette keys by thread ID. A row without one is neutral. */
   readonly swatches: ReadonlyMap<string, string> };
-const NO_SWATCHES: ReadonlyMap<string, string> = new Map();
 
 function savedRow(row: ThreadOverview): ThreadOverview {
   const kept: Record<string, unknown> = {};
@@ -85,7 +84,10 @@ export function createThreadListCache(transport: Transport = { subscribe: subscr
       // A colour stays with the filing it was verified for, so a lane inventory that answers after the list changes no row.
       const before = saved?.scope === scope && saved.protectedHome === protectedHome ? saved : null;
       const filings = new Map(before?.rows.map(row => [row.thread_id, row.filing]));
-      const swatches = new Map([...before?.swatches ?? NO_SWATCHES].filter(([id]) => rows.some(row => row.thread_id === id && sameFiling(row.filing, filings.get(id)))));
+      const swatches = new Map(rows.flatMap(({ thread_id, filing }) => {
+        const swatch = before?.swatches.get(thread_id);
+        return swatch !== undefined && sameFiling(filing, filings.get(thread_id)) ? [[thread_id, swatch] as const] : [];
+      }));
       saved = { scope, rows: rows.map(savedRow), protectedHome, swatches };
       publish();
       return rows;
