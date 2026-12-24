@@ -340,6 +340,8 @@ export function homeReplyOffered(): boolean | undefined {
   const session = state.sessions.find(row => row.stream_id === getAssistantStreamId());
   return session && session.capabilities?.home_direct_reply_v1 === true;
 }
+/** With a question it is an answer, which needs no capability. */
+const isHomeReply = (row: { reply_to_message_id?: unknown; reply_to_question_id?: unknown }) => !!row.reply_to_message_id && !row.reply_to_question_id;
 /** Only the session list of this connection can say whether such a reply may leave. */
 export function homeReplyGate(): 'open' | 'wait' | 'gone' {
   if (!voiceTransportSnapshot().ready) return 'wait';
@@ -3428,7 +3430,7 @@ function dispatchOfflineQueuedSends(generation: number) {
       optimistic.socket_generation !== generation
     ) continue;
     if (optimistic.origin_generation !== undefined && sendInventoryGeneration !== generation) continue;
-    if (optimistic.reply_to_message_id && homeReplyGate() === 'wait') continue;
+    if (isHomeReply(optimistic) && homeReplyGate() === 'wait') continue;
     const session = state.sessions.find((item) => item.stream_id === optimistic.stream_id);
     if (!session) continue;
     void dispatchHeldSend(optimisticId, session, optimistic.attachments).catch(() => {
@@ -6010,7 +6012,7 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
   // Every ordinary/queued/reconnect/conflict-rekey send reaches this boundary.
   // A pre-retry check is insufficient: inventory can change during its awaits.
   const boundSend = options.optimisticId ? state.optimisticSends?.[options.optimisticId] : undefined;
-  if (requestPrefix === 'send' && payload.reply_to_message_id) {
+  if (requestPrefix === 'send' && isHomeReply(payload)) {
     const gate = homeReplyGate();
     // Held like any send without a connection. The next session list releases it.
     if (gate === 'wait') return Promise.reject(new Error('Pentacle stream is not connected'));
@@ -7448,7 +7450,7 @@ function waitForRetryConnection(optimisticId: string, sendRequestId: string): Pr
       if (!subscribers || !row || row.request_id !== sendRequestId || row.status !== 'dispatched') {
         finish(false);
       } else if (state.connected && ws?.readyState === WebSocket.OPEN
-        && (row.origin_generation === undefined && !row.reply_to_message_id || sendInventoryGeneration === currentSocketGeneration)) {
+        && (row.origin_generation === undefined && !isHomeReply(row) || sendInventoryGeneration === currentSocketGeneration)) {
         finish(true);
       }
     };
@@ -7733,7 +7735,7 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
   const id = String(e.frame.optimistic_id ?? e.frame.msg_id ?? '');
   if (!id || state.optimisticSends?.[id]) return false;
   const now = Date.now();
-  const restoresFailed = Boolean((e.registration || e.frame.reply_to_message_id) && e.error) || e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
+  const restoresFailed = Boolean((e.registration || isHomeReply(e.frame)) && e.error) || e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
   // A scoped, already observed same-generation echo wins before the reducer
   // can replace its event with a client-origin row for the same logical ID.
   if (e.kind === 'text' && restoresFailed && hasObservedAuthoritativeUser(e, scopeHash, state)) return false;
@@ -7999,7 +8001,7 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
     }
     // A refused reply stays failed. Without the saved error the next connection would send it by itself.
     const checkReply = async () => {
-      if (!e || e.kind !== 'photo' || !e.frame.reply_to_message_id) return;
+      if (!e || e.kind !== 'photo' || !isHomeReply(e.frame)) return;
       const gate = homeReplyGate();
       if (gate === 'wait') throw voiceError('disconnected');
       if (gate === 'open') return;

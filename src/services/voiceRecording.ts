@@ -1,4 +1,4 @@
-import { voiceLifecycle, OPENING_VOICE_ID, type VoiceContextDestination, type ThreadVoiceDestination } from './voiceTakeStore';
+import { voiceLifecycle, OPENING_VOICE_ID, type VoiceContextDestination, type ThreadVoiceDestination, type ReplyAtTap } from './voiceTakeStore';
 import { createVoiceContext, appendVoiceContext, finalizeVoiceContext, voiceContextPageSnapshot, subscribeVoiceContextPage, type VoiceContextV1 } from './voiceContext';
 import { uuid } from 'expo-modules-core';
 import type { ProcessedAsset } from './imageCapture';
@@ -53,7 +53,7 @@ export interface RecordingSnapshot {
 export type FinishedRecording = VoiceRecordingAsset & {
   draft?: RecordingDraft; streamId: string; recordingId: string; levels: number[]; interrupted: boolean;
   capturedAudioMs?: number; reason?: StopReason; sendRequested?: boolean;
-  questionBinding?: VoiceQuestionSessionSnapshot; frozenAnswers?: VoiceAnswersItem[]; context_v1?: VoiceContextV1;
+  questionBinding?: VoiceQuestionSessionSnapshot; frozenAnswers?: VoiceAnswersItem[]; context_v1?: VoiceContextV1; reply?: ReplyAtTap;
 };
 export interface RecordingOwnership {
   /** Opaque auth/server identity captured synchronously before any permission wait. */
@@ -61,6 +61,8 @@ export interface RecordingOwnership {
   create(streamId: string, draft?: RecordingDraft, expectedScope?: string): Promise<{ recordingId: string; draft?: RecordingDraft }>;
   checkpoint(snapshot: RecordingSnapshot, nativeUri?: string, questionBinding?: VoiceQuestionSessionSnapshot): Promise<void>;
   finalize(take: FinishedRecording): Promise<void>;
+  /** The assistant line this recording replies to, read at the tap on Send. */
+  replyAtTap?(recordingId: string): ReplyAtTap | undefined;
   requestSend(take: FinishedRecording): Promise<void>;
   invalidate?(recordingId: string): void;
   discard(recordingId: string, options?: { nativeUri?: string }): Promise<void>;
@@ -73,7 +75,7 @@ type ActiveRecording = {
   finished?: FinishedRecording;
   context_v1?: VoiceContextV1; stopContextObservation?: () => void;
   nativeInterrupted?: boolean;
-  discardUri?: string;
+  discardUri?: string; reply?: ReplyAtTap;
   releaseDraft?: () => void; draftTransferred?: boolean;
 };
 type Listener = (snapshot: RecordingSnapshot | null) => void;
@@ -355,9 +357,12 @@ export class VoiceRecorder {
   }
   send() { return this.stop('tap'); }
   stop(reason: StopReason): Promise<FinishedRecording> {
+    const a = this.active;
+    // Only the tap that sends reads the line. A second tap changes nothing.
+    if (a && reason === 'tap' && !(this.stopping && this.sendAfterStop)) a.reply = this.ownership?.replyAtTap?.(a.recordingId);
     if (this.stopping) { if (reason === 'tap') this.sendAfterStop = true; return this.stopping; }
     this.sendAfterStop = reason === 'tap';
-    const a = this.active; if (!a) return Promise.reject(new Error('no_active_recording'));
+    if (!a) return Promise.reject(new Error('no_active_recording'));
     const epoch = ++this.epoch;
     this.capturedAudioMs(); this.stopTick(); a.status = 'stopping'; this.emit();
     // Close capture eligibility now, even if start/checkpoint still owns the disk tail.
@@ -384,6 +389,7 @@ export class VoiceRecorder {
             if (this.ownership) { await this.ownership.discard(a.recordingId); this.guard(epoch, a); }
             a.stopContextObservation?.(); this.active = null; completeVoiceQuestionSession(a.recordingId, 'no_answers'); this.emit(); throw new NoVoiceAnswersError();
           }
+          take.reply = a.reply;
           if (this.ownership) { await this.ownership.requestSend(take); this.guard(epoch, a); }
           take.sendRequested = true; completeVoiceQuestionSession(a.recordingId, 'sent');
         }

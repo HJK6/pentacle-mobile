@@ -370,6 +370,7 @@ export function holdReplyLine(line: NonNullable<typeof openReply>): () => void {
   openReply = line;
   return () => { if (openReply === line) openReply = undefined; };
 }
+export type ReplyAtTap = { line?: string };
 
 /** Single disk writer. An atomic manifest commit always precedes publication. */
 export class VoiceTakeStore {
@@ -888,10 +889,17 @@ export class VoiceTakeStore {
       return this.commit({ ...t, storage: 'finalized', nativeUri: undefined });
     });
   }
+  /** The line on the screen at the tap on Send. A tap after it is for the next message, even while the audio is still being saved. */
+  replyAtTap(id: string): ReplyAtTap | undefined {
+    const t = this.get(id);
+    if (!t || !canReply(t) || t.sendRequestedAt !== null) return undefined;
+    return { line: openReply?.(id) ?? (this.lines.has(id) ? this.lines.get(id) : t.replyToMessageId) };
+  }
   requestSend(
     id: string,
-    options: { frozenAnswers?: VoiceAnswersItem[] } = {},
+    options: { frozenAnswers?: VoiceAnswersItem[]; reply?: ReplyAtTap } = {},
   ): Promise<VoiceTakeManifest> {
+    const reply = options.reply ?? this.replyAtTap(id);
     return this.mutate(id, (t) => {
       if (!t.audio || !['finalized', 'interrupted'].includes(t.storage))
         throw new VoiceStorageError('audio_unavailable');
@@ -901,10 +909,9 @@ export class VoiceTakeStore {
       )
         throw new VoiceStorageError('no_answers');
       if (t.sendRequestedAt !== null) return t;
-      const line = openReply?.(id) ?? (this.lines.has(id) ? this.lines.get(id) : t.replyToMessageId);
       return {
         ...t,
-        ...(canReply(t) ? { replyToMessageId: line } : {}),
+        ...(reply ? { replyToMessageId: reply.line } : {}),
         storage: 'finalized',
         sendRequestedAt: this.io.now(),
         ...(options.frozenAnswers ? { frozenAnswers: clone(options.frozenAnswers) } : {}),

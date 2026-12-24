@@ -96,6 +96,8 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
     setOffline(false);
   }, []);
   const recordings = useRef(new Map<string, () => void>());
+  // The label that was open at the tap on Send. Only this one closes with the recording.
+  const taps = useRef(new Map<string, number>());
   // Reply and Cancel decide for a recording that waits for its Send. Leaving the chat decides nothing.
   const choice = useRef<{line?: string} | undefined>(undefined);
   const choose = useCallback((line?: string) => {
@@ -286,8 +288,8 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
       dismiss();
       if (from) follow({kind:'voice', id, account:from.account});
       const current = selected.current;
-      const home = !!current?.home && current.home === take.manifest.replyToMessageId;
-      if (home) tap = current.tap;
+      tap ??= taps.current.get(id);
+      const home = !!current?.home && current.tap === tap;
       // Under a locked label a home reply fails first. The label goes once Retry brings it through.
       if (!home || !current.locked) finish();
     };
@@ -296,8 +298,9 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
     recordings.current.set(id, stop);
     check();
   };
-  // A recording for the assistant takes the line of the open label at its Send.
+  // A recording for the assistant takes the line of the label that is open at the tap on Send.
   useLayoutEffect(() => address?.home ? holdReplyLine(id => {
+    if (selected.current?.home) taps.current.set(id, selected.current.tap);
     if (!recordings.current.has(id)) recording(id);
     return selected.current?.home;
   }) : undefined, [address?.tap, address?.home]);

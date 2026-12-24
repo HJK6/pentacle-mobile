@@ -191,11 +191,12 @@ export const voiceRecorder = new VoiceRecorder(new NativeCaptureEngine(state => 
     take.frozenAnswers = frozenAnswers; take.questionBinding = voiceQuestionSnapshot(take.recordingId);
     await voiceTakeStore.adoptFinalized(take.recordingId, { uri: take.uri, mime: take.mime, capturedAudioMs: take.capturedAudioMs ?? take.durationS * 1000, levels: take.levels, frozenAnswers: take.frozenAnswers, questionBinding: take.questionBinding, context_v1: take.context_v1 });
   },
+  replyAtTap: id => voiceTakeStore.replyAtTap(id),
   requestSend: async take => {
     if (take.draft?.operationKind === 'voice_answer' && !take.frozenAnswers?.length) {
       await voiceDelivery.discard(take.recordingId); completeVoiceQuestionSession(take.recordingId, 'no_answers'); throw new NoVoiceAnswersError();
     }
-    await voiceDelivery.enqueue(take.recordingId, { frozenAnswers: take.frozenAnswers });
+    await voiceDelivery.enqueue(take.recordingId, { frozenAnswers: take.frozenAnswers, reply: take.reply });
   },
   invalidate: id => { voiceTakeStore.invalidate(id); },
   discard: (id, options) => voiceTakeStore.get(id) ? voiceDelivery.discard(id, options) : voiceTakeStore.discard(id, options),

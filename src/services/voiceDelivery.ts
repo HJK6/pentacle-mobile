@@ -22,6 +22,7 @@ import {
   voiceScopeHash,
   type VoiceTakeManifest,
   type VoiceDeliveryPhase,
+  type ReplyAtTap,
 } from './voiceTakeStore';
 import {
   installVoiceAnswersCarrier,
@@ -431,7 +432,7 @@ export class VoiceDelivery {
   };
   enqueue = async (
     id: string,
-    options: { frozenAnswers?: VoiceAnswersItem[] } = {},
+    options: { frozenAnswers?: VoiceAnswersItem[]; reply?: ReplyAtTap } = {},
   ): Promise<void> => {
     await this.store.requestSend(id, options);
     this.clearStorageFailure();

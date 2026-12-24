@@ -4311,6 +4311,52 @@ describe('ordinary desk thread reading and sending', () => {
         expect(replyLabel()).toBeNull();
       });
 
+      test.each([
+        ['Cancel', true, line, false], ['Reply', false, undefined, true], ['Cancel and Reply on the same line', true, line, true],
+      ] as const)('%s while the recording is being saved is for the next message', async (step, labelled, sentLine, open) => {
+        await record(labelled);
+        const {voiceTakeStore} = require('../src/services/voiceTakeStore');
+        const adopt = voiceTakeStore.adoptFinalized.bind(voiceTakeStore);
+        let save!: () => void;
+        const saving = new Promise<void>(resolve => { save = resolve; });
+        const slow = jest.spyOn(voiceTakeStore, 'adoptFinalized').mockImplementation(async (...args: unknown[]) => { await saving; return adopt(...args); });
+        try {
+          fireEvent.press(screen.getByLabelText('Stop and send'));
+          await waitFor(() => expect(slow).toHaveBeenCalled());
+          if (labelled) fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+          if (step !== 'Cancel') await openReply();
+        } finally {
+          await act(async () => save());
+          slow.mockRestore();
+        }
+        await waitFor(() => expect(frames('send')).toHaveLength(1));
+        expect(frames('send')[0].reply_to_message_id).toBe(sentLine);
+        await tick(150);
+        expect(!!replyLabel()).toBe(open);
+        nothingToTheLead();
+      });
+
+      test.each([true, false])('Send before the new session list waits for it, offer there: %s', async offered => {
+        await record();
+        const list = await reconnect();
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await tick(300);
+        expect(frames('upload_blob_init')).toEqual([]);
+        expect(frames('send')).toEqual([]);
+        await list(offered);
+        await tick(5000);
+        if (offered) {
+          await waitFor(() => expect(frames('send')).toEqual([linked('Voice note')]));
+          await waitFor(() => expect(replyLabel()).toBeNull());
+        } else {
+          await screen.findByTestId('voice-send-retry');
+          expect(screen.getByTestId('voice-send-discard')).toBeTruthy();
+          expect(frames('upload_blob_init')).toEqual([]);
+          expect(frames('send')).toEqual([]);
+        }
+        nothingToTheLead();
+      });
+
       const sendFromElsewhere = () => act(async () => {
         const { sendVoiceTake, voiceRecorder } = voiceServices();
         await sendVoiceTake(voiceRecorder.snapshot().recordingId);

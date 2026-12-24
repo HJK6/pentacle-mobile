@@ -150,9 +150,10 @@ list and becomes a failed row with its words when the capability is gone. It
 never goes to the lead's chat instead. Another account or a change of the
 capability locks an open label; a new lead does not.
 
-A recording takes the line whose label is open at its Send. Cancel takes the
-line away, and Reply on another line replaces it. Leaving the chat or a restart
-decides nothing, so the saved line stays. After Send nothing changes it. The
+A recording takes the line whose label is open at the tap on Send. Cancel takes
+the line away, and Reply on another line replaces it. Leaving the chat or a
+restart decides nothing, so the saved line stays. After that tap nothing changes
+it, also not while the audio is still being saved. The
 link is in the saved recording, in `send_mandate.reply_to_message_id` when the
 daemon sends the transcript, and in the ordinary send otherwise.
 `voice_operation` stays unchanged. The capability is checked before the upload, before the transcript

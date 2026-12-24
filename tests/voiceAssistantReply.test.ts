@@ -198,6 +198,22 @@ test.each([['another line', 'publication:12'], ['Cancel', undefined]])('%s befor
   } finally { j.cleanup(); }
 });
 
+test('the line of the tap counts, not what is tapped while the Send is being saved', async () => {
+  const j = await connect([session(true)], true);
+  try {
+    const take = await reply(j);
+    const close = label('publication:12');
+    const sending = j.voiceDelivery.send(take.recordingId);
+    close();
+    label('publication:13');
+    j.store.chooseReplyLine(take.recordingId, 'publication:13');
+    await sending;
+    await flush();
+    expect(links(j)).toEqual(['publication:12']);
+    expect(j.store.get(take.recordingId)?.replyToMessageId).toBe('publication:12');
+  } finally { j.cleanup(); }
+});
+
 test('after its Send a recording keeps its line, also through Retry under another label', async () => {
   const j = await connect([session(true)], true);
   try {
