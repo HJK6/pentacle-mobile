@@ -4,9 +4,19 @@ import { useNavigation, type NavigationProp, type ParamListBase } from '@react-n
 import { uuid } from 'expo-modules-core';
 import { decodeThreadTimelineKey, type ThreadTimelineKey } from 'pentacle-chat-core';
 import ThreadsScreen from '../../(tabs)/threads';
+import { withTabScreen } from '../../../src/components/TabScreen';
+import { ThreadBrowser } from '../../../src/components/threads/ThreadBrowser';
+import { heldThreadTitle } from '../../../src/components/threads/useThreadListRead';
 import usePentacleToken from '../../../src/hooks/usePentacleToken';
 import { ASSISTANT_STREAM_ID } from '../../../src/services/assistantIdentity';
 import { readThreadLedger, subscribeVoiceTransport, usePentacleStreamSelectorWhen, voiceTransportSnapshot } from '../../../src/services/pentacleStream';
+import { threadMarks } from '../../../src/services/threadViewModels';
+
+/** The thread's own page before the service has said where its link belongs. Nothing is read or shown of the thread. */
+const ThreadOpening = withTabScreen(function ThreadOpening({ id, title = 'Thread', onBack }: { id: string; title?: string; onBack: () => void }) {
+  return <ThreadBrowser selectedThreadId={id} onBack={onBack} threads={[{ id, title, lane: '', mark: threadMarks([id]).get(id)!,
+    color: 'transparent', lightColor: 'transparent', activity: '', activityOrder: 0, preview: '', messages: [], loading: true }]} />;
+});
 
 /** The route keeps the original opaque thread ID; it never follows a merge target. */
 export default function ThreadRoute() {
@@ -85,6 +95,8 @@ function ThreadLink({ source, messageId, ledgerParam }: {
       { key, name, path, params },
     ] });
   }, [navigation, resolving]);
-  if (resolving) return null;
+  if (resolving) return source ? <ThreadOpening id={source} title={heldThreadTitle(transport, supported === true, source)}
+    // A cold link has no caller to go back to yet.
+    onBack={() => navigation.canGoBack() ? navigation.goBack() : router.replace('/(tabs)/threads')} /> : null;
   return <ThreadsScreen initialThreadId={threadId} onLeaveLink={leaveLink} onBack={navigation.goBack} />;
 }
