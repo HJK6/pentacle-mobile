@@ -109,13 +109,14 @@ test('the live answer replaces both: attention moves, and a new filing is neutra
 
 test('a lane the inventory no longer has turns its row neutral, also on the next first frame', async () => {
   await visited();
-  held();
+  const reads = held();
   const view = render(<Screen />);
   await flush();
-  // The saved row waits for the list; the live one goes neutral with its lane.
-  mockRead.mockResolvedValue(answer(alpha, beta));
-  await change(transport(3));
+  expect([mark('thr-alpha'), mark('thr-beta')]).toEqual([CYAN, CHARTREUSE]);
+  // The inventory alone says that the lane is gone; the row does not wait for the list.
   await inventoryAnswers({ lanes: [lanes.lanes[0]] });
+  expect([mark('thr-alpha'), mark('thr-beta')]).toEqual([CYAN, getActiveTheme().palette.muted]);
+  await reads.answer(0, answer(alpha, beta));
   expect([mark('thr-alpha'), mark('thr-beta')]).toEqual([CYAN, getActiveTheme().palette.muted]);
   view.unmount();
   mockInventoryCurrent = false;

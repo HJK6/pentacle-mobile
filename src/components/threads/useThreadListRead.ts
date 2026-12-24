@@ -81,9 +81,10 @@ export function useThreadListRead({ focused, showing }: {
   const inventorySeen = useRef('');
   if (inventoryCurrent) inventorySeen.current = stamp;
   const inventoryPending = !inventoryCurrent && inventorySeen.current !== stamp;
-  /** The verified colour of a row, or the kept one until a live read decides it. */
+  /** The verified colour of a row, or the kept one until a live list or lane inventory decides it. */
   const rowSwatch = useCallback((row: ThreadOverview, kept: string | undefined) => {
-    if (!currentList) return filingReads.supersedes(row.thread_id, row.filing) ? undefined : kept;
+    if (!currentList) return filingReads.supersedes(row.thread_id, row.filing)
+      || inventoryCurrent && !laneSwatch(row.filing, inventory, true) ? undefined : kept;
     const filing = filingReads.filing(row.thread_id, 'list');
     return !inventoryPending ? laneSwatch(filing, inventory, inventoryCurrent) : sameFiling(filing, row.filing) ? kept : undefined;
   }, [currentList, filingReads, filingVersion, inventory, inventoryCurrent, inventoryPending]);
