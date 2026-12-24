@@ -268,6 +268,26 @@ describe('the row fails while its save still runs', () => {
     await expect(retried).resolves.toBe(true);
     j.cleanup();
   });
+  test('the link is lost during the save of a Retry: it fails as not connected, the next Retry keeps the request ID', async () => {
+    const j = await connect(sessions);
+    write(j); await flush();
+    const {request_id} = texts()[0];
+    minutes(31);
+    const again = await restart(j);
+    const {optimistic_id} = rows(again.stream)[0];
+    const release = slowDisk();
+    const retried = again.stream.retryOptimisticSend(optimistic_id);
+    await flush();
+    await lose();
+    release(); await flush();
+    await expect(retried).resolves.toBe(false);
+    expect(texts()).toHaveLength(0);
+    expect(rows(again.stream)).toMatchObject([{status:'failed', failure_reason:'Pentacle stream is not connected', request_id}]);
+    await goodConnection();
+    void again.stream.retryOptimisticSend(optimistic_id); await flush();
+    expect(texts().map(frame => frame.request_id)).toEqual([request_id]);
+    again.cleanup();
+  });
   test('nothing is written afterwards, the saved entry carries the failure, a restart shows one row', async () => {
     const j = await connect(sessions);
     const release = slowDisk();
