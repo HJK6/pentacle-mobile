@@ -153,6 +153,26 @@ test('a first list read that fails behind an open thread is a failure on Back, n
   expect(screen.getByText('Threads unavailable')).toBeTruthy();
 });
 
+test.each(['chosen', 'just created', 'refused'])('a list failure is said on the list, never above an open conversation (%s)', async kind => {
+  mockRead.mockResolvedValue({ ...mockWire.list, chat_spawn: true });
+  const view = await confirmedOnce();
+  let fail!: (error: Error) => void;
+  mockRead.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+  if (kind === 'just created') {
+    await act(async () => { mockChildProps.newThread.onCreated(mockExisting.thread_id, {}); });
+  } else {
+    await leaveAndReturn(view);
+    await flush();
+  }
+  await act(async () => { mockChildProps.onSelection(mockExisting.thread_id); });
+  await act(async () => { fail(kind === 'refused' ? Object.assign(new Error('refused'), { code: 'thread_ledger_unauthorized' }) : new Error('Pentacle stream disconnected')); });
+  await flush();
+  expect(mockChildProps.listFailed).toBe(true);
+  expect(screen.queryByText('Threads unavailable')).toBeNull();
+  await act(async () => { mockChildProps.onSelection(null); });
+  expect(screen.getByText('Threads unavailable')).toBeTruthy();
+});
+
 test('a created thread opened again after its list read failed does not wait for a read that is not running', async () => {
   mockRead.mockResolvedValue({ ...mockWire.list, chat_spawn: true });
   await confirmedOnce();

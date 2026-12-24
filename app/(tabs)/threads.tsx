@@ -201,7 +201,6 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
         filtered: 'view' in result && result.view === 'open_attention' });
       setListFailure(null);
       if (accountScope) threadListCache.keep(ticket, accountScope, rows, protection.current.enabled);
-      setError(previous => previous === 'Threads unavailable' ? '' : previous);
     } catch (error) {
       if (!boundaryCurrent()) return;
       // A refusal on this account/socket invalidates even another outstanding browse.
@@ -213,7 +212,6 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
         setOpening(null);
         setThreadList(null);
         setListFailure(readBoundary);
-        setError('Threads unavailable');
         throw error;
       }
       if (!current()) return;
@@ -227,7 +225,6 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const refreshOverviewRef = useRef(refreshOverview);
   refreshOverviewRef.current = refreshOverview;
   useEffect(() => {
-    let active = true;
     setOpening(null);
     if (appliedScope.current !== viewScope || !focused) {
       selectedRef.current = null;
@@ -240,8 +237,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     showRef.current = null; bindingRef.current = null; busyRef.current = false;
     pendingInput.current = null; draftRevisions.current = {}; draftResumeIds.current = {}; statusInFlight.current.clear(); selection.current++; lookupOffset.current = 0; sendToken.current += 1;
     setChoices(new Map()); setBinding(null); setSavedMedia(undefined); setDrafts({}); setThreadList(previous => previous?.boundary === readBoundary ? previous : null); setBusy(false); setError(''); setListFailure(null); setRetryProofs({});
-    if (focused && transport.ready) void refreshOverview().catch(() => { if (active && (!selectedRef.current || launch?.id === entryId)) setError('Threads unavailable'); });
-    return () => { active = false; showRef.current = null; bindingRef.current = null; };
+    if (focused && transport.ready) void refreshOverview().catch(() => {});
+    return () => { showRef.current = null; bindingRef.current = null; };
   }, [focused, stamp, transport.ready, listVersion, viewScope, refreshOverview]);
   const listCurrent = threadList?.boundary === readBoundary && threadList.version === listVersion;
   const filtered = currentList?.filtered === true;
@@ -739,6 +736,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       setChoices(previous => new Map(previous).set(selected, decision));
     }},
   } : undefined;
+  // The list's failure is said on the list, never above an open conversation.
   const alert = error || (listFailed && !selected ? 'Threads unavailable' : '');
   return <View style={{ flex: 1 }}>
     {alert ? <Text accessibilityRole="alert" style={{ paddingHorizontal: 14, paddingVertical: 6, color: palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 14 }}>{alert}</Text> : null}
