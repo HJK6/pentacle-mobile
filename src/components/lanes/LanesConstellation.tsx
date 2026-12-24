@@ -181,13 +181,26 @@ function ProjectsMap({width, entries, nodes, assistantName, assistantSigil = 'dj
   const [moving, setMoving] = useState<Move | null>(null);
   const [progress, setProgress] = useState(1);
   const live = useRef<{ token: number; value: Animated.Value } | null>(null), tokens = useRef(0);
+  // A finger down on the map, and a move's end held for it: the end swap would unmount the view under the finger and lose its press.
+  const down = useRef(false), held = useRef<{ token: number; timer: ReturnType<typeof setTimeout> } | null>(null);
   const stop = () => {
+    if (held.current) { clearTimeout(held.current.timer); held.current = null; }
     const m = live.current; if (!m) return;
     live.current = null; m.value.removeAllListeners(); m.value.stopAnimation();
   };
   useEffect(() => stop, []);
   // A move ends by the driver's callback or by its own timer, whichever comes first; the ending of a move already ended or replaced does nothing.
-  const end = (token: number) => { if (live.current?.token !== token) return; stop(); setMoving(null); };
+  // While a finger is down the end waits for its release or cancel, and comes anyway 1500 ms later (the finger is then taken as gone).
+  const end = (token: number, now = false) => {
+    if (live.current?.token !== token) return;
+    if (down.current && !now) { held.current ??= { token, timer: setTimeout(() => { down.current = false; end(token, true); }, 1500) }; return; }
+    stop(); setMoving(null);
+  };
+  const lift = (e: GestureResponderEvent) => {
+    const gone = new Set(e.nativeEvent.changedTouches.map(t => t.identifier));
+    down.current = e.nativeEvent.touches.some(t => !gone.has(t.identifier));
+    if (!down.current && held.current) end(held.current.token, true);
+  };
   // The timer counts from the commit of the move's views and goes with them when the move ends, is replaced or the map unmounts.
   useEffect(() => {
     if (!moving) return;
@@ -277,7 +290,8 @@ function ProjectsMap({width, entries, nodes, assistantName, assistantSigil = 'dj
     const shown=still ? (hiddenB(id) ? 1-at : at) : !a?at:!b?1-at:1;
     return [<View key={`${layer}:${id}`} pointerEvents="none" style={{opacity:shown}}><Link id={outer?`stub-${id}`:id} from={linkFrom} to={linkTo} kind={tone} motion={motion} strokeOpacity={tone==='quiet'?0.22:undefined} /></View>];
   });
-  return <Pressable accessible={false} testID="lanes-map-open" accessibilityLabel={`Open project: ${open}`} accessibilityValue={{text:open}} onPress={()=>{if(open)move('');}} style={{width,height:plan.height}}>
+  return <Pressable accessible={false} testID="lanes-map-open" accessibilityLabel={`Open project: ${open}`} accessibilityValue={{text:open}} onPress={()=>{if(open)move('');}} style={{width,height:plan.height}}
+    onTouchStart={() => { down.current = true; }} onTouchEnd={lift} onTouchCancel={lift}>
     <View testID="lanes-constellation" style={{width,height:plan.height}}>
       <Svg pointerEvents="none" width={width} height={plan.height} style={{position:'absolute'}}>
         <Circle cx={plan.cx} cy={plan.cy} r={plan.radius} stroke={p.green} strokeOpacity={0.16} strokeWidth={1} strokeDasharray="2 4" fill="none" />
