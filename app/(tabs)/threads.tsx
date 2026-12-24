@@ -9,7 +9,7 @@ import { ActivityIndicator, Text, View } from 'react-native';
 import type { Delivery } from '../../src/components/chat/Delivery';
 import { useActiveTheme } from '../../constants/themes';
 import { Fonts } from '../../constants/Colors';
-import { useIsFocused } from '@react-navigation/native';
+import { useIsFocused, useNavigation, type NavigationProp, type ParamListBase } from '@react-navigation/native';
 import { threadMedia, type ThreadMedia, canWriteThreadRecord, closedRevision } from 'pentacle-chat-core';
 import { isThreadVoiceRequestId, supportsThreadMedia, threadPhotoInput, threadTargetMatches } from '../../src/services/threadSendProtocol';
 import type { PhotoClaim } from '../../src/services/threadSendProtocol';
@@ -57,6 +57,12 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const linkScope = useRef(transport.scopeGeneration);
   const entryId = entry === 'link' ? initialThreadId
     : entry !== 'list' && entry.scope === transport.scopeGeneration ? entry.id : undefined;
+  const navigation = useNavigation<NavigationProp<ParamListBase>>();
+  // Another tab ends the thread that is open here. A screen pushed over the tabs does not: Back returns to it.
+  useEffect(() => navigation.addListener?.('state', ({ data: { state } }) => {
+    if (state.type === 'tab' && state.routes[state.index].name !== 'threads')
+      setNavigation(previous => previous.entry === 'list' ? previous : { ...previous, entry: 'list' });
+  }), [navigation]);
   const selectedRef = useRef<string | null>(null);
   const showRef = useRef<StampedShow | null>(null);
   const [, setShowVersion] = useState(0);
