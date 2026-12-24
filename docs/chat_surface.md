@@ -320,8 +320,9 @@ Known limits: a correction to an older row shows within about one to two
 minutes while the chat is open and the link is steady, and 60 seconds after the
 chat is opened when it was not. A correction does not reach rows in an open
 earlier-history sheet. A thread rename shows at the next list read. The lead is
-not in the list row, so a reply arrow can name a lead that has moved until the
-row changes or the identity is retired; a tap re-reads the record and refuses.
+not in the list row, so a reply arrow can name a lead that has moved until it is
+tapped: the tap re-reads the record and refuses, and the label takes that record,
+so the next tap goes to the new lead.
 
 ## Questions
 

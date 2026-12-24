@@ -3401,6 +3401,36 @@ describe('ordinary desk thread reading and sending', () => {
     expect(input().props.value).toBe('Home draft');
   });
 
+  // The refused tap's own re-read replaces the held record, so the next tap goes to the new lead without a list read.
+  test.each(['saved','registered'] as const)('Assistant heals a %s reply arrow from the refused tap when the lead moved', async mode => {
+    await mountLinkedHome(mode);
+    await screen.findByTestId('thread-reply-' + thread_id);
+    const moved = {stream_id:'hostc:fixture-other', generation:'other-generation'};
+    const sessions = stream.getPentacleStreamState().sessions;
+    await act(async () => socket.message({type:'snapshot', sessions:[...sessions, {...sessions[0], stream_id:moved.stream_id,
+      host:'hostc', session_kind:'agent', session_name:'fixture-other', session_generation:moved.generation}], events:[]}));
+    show = {...show, lead:moved, ...(mode === 'registered' && {chat:moved})};
+    const reads = frames('thread_ledger.thread.show').length, lists = frames('thread_ledger.thread.list').length;
+    fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
+    await tick(150);
+    expect(screen.getByText('Thread changed. Choose the thread again.')).toBeTruthy();
+    expect(frames('thread_ledger.thread.show')).toHaveLength(reads + 1);
+    fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
+    await screen.findByText('Reply in ' + planner);
+    fireEvent.changeText(input(), 'To the new lead');
+    await tick(150);
+    fireEvent.press(sendButton());
+    await tick(150);
+    if (mode === 'saved') {
+      expect(frames(append)).toEqual([expect.objectContaining({thread_id, input:'To the new lead'})]);
+      expect(frames('send')).toHaveLength(0);
+    } else {
+      expect(frames('send')).toEqual([expect.objectContaining({host:'hostc', session_name:'fixture-other'})]);
+      expect(frames(append)).toHaveLength(0);
+    }
+    expect(frames('thread_ledger.thread.list')).toHaveLength(lists);
+  });
+
   test.each(['saved','registered'] as const)('Assistant locks a changed %s binding until reselected and preserves the original draft', async mode => {
     await mountLinkedHome(mode);
     fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));

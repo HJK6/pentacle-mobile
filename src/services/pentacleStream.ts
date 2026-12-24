@@ -5955,10 +5955,13 @@ function registrationFailure(code: 'chat_agent_unknown' | 'chat_agent_changed' =
   return Object.assign(new Error(chatRegistrationError(code)), { code });
 }
 
-export async function verifyChatRegistration({ threadId, streamId, generation }: ChatRegistration, access = threadAccess(threadId)) {
+// onShow receives the record read for the check, before it is judged; a failed read passes nothing.
+export async function verifyChatRegistration({ threadId, streamId, generation }: ChatRegistration, access = threadAccess(threadId),
+  onShow?: (show: ThreadShow) => void) {
   if (!access.current()) throw registrationFailure();
   const show = decodeThreadShow(await readThreadLedger(threadShowRequest(threadId), requestId('thread')).catch(() => null), threadId);
   if (!access.current() || !show) throw registrationFailure();
+  onShow?.(show);
   const session = state.sessions.find(s => s.stream_id === streamId);
   if (show.state !== 'open' || show.merged_into !== null || show.canonical_thread_id !== threadId
     || !show.lead_qualifies || ![show.chat, show.lead].every(value => {

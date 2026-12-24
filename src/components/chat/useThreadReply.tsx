@@ -7,7 +7,7 @@ import { ThreadMark } from '../threads/ThreadMark';
 import * as stream from '../../services/pentacleStream';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import { supportsThreadMedia, threadPhotoInput, type RecordSend } from '../../services/threadSendProtocol';
-import { destinationKey, readDestination, writable, type Destination } from './useThreadLabels';
+import { destinationKey, noteThreadRecord, readDestination, writable, type Destination } from './useThreadLabels';
 
 type Binding = Awaited<ReturnType<typeof stream.createThreadSendBinding>>;
 type Address = {
@@ -40,9 +40,11 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
     const access = stream.threadAccess(id);
     const scope = stream.voiceTransportSnapshot();
     try {
-      if (target.registration) await stream.verifyChatRegistration(target.registration, access);
+      // The record this tap reads replaces the held label, so a refusal leaves the arrow right for the next tap.
+      if (target.registration) await stream.verifyChatRegistration(target.registration, access, show => noteThreadRecord(id, show));
       else {
         const fresh = await readDestination(id);
+        if (fresh && access.current()) noteThreadRecord(id, fresh);
         if (!fresh || !writable(fresh, ASSISTANT_STREAM_ID) || destinationKey(fresh) !== target.key) throw new Error(stale);
       }
       const draftKey = JSON.stringify(['thread-reply',target.key]);

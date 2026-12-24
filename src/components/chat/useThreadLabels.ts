@@ -43,6 +43,14 @@ type HeldRecord = { show: ThreadShow; row: string | null };
 const rowSignature = (row: ThreadOverview) => JSON.stringify([row.title, row.state, row.merged_into,
   row.canonical_thread_id, row.filing ?? null, row.last_visible_at ?? null]);
 const LIST_INTERVAL_MS = 120_000;
+const proven = (show: ThreadShow, id: string) => show.merged_into === null && show.canonical_thread_id === id &&
+  show.state !== 'unregistered';
+// A record a reply tap has just read for its own check. It replaces the held one for that thread, so a refused
+// tap corrects the label at once and nothing more is read.
+const freshRecords = new Set<(id: string, show: ThreadShow) => void>();
+export function noteThreadRecord(id: string, show: ThreadShow) {
+  for (const listener of freshRecords) listener(id, show);
+}
 export function useThreadLabels(home: string, active: boolean, rows: readonly {threadOrigin?:ThreadOrigin}[]) {
   const { palette, scheme } = useActiveTheme();
   const ids = new Set<string>();
@@ -69,10 +77,21 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
     if (!ready || !members) return;
     let live = true, busy = false, again = false;
     const linked = members.split(',');
+    const keyNow = () => `${stream.voiceTransportSnapshot().scopeGeneration}:${stream.assistantHomeIdentity()}`;
     const heldFor = () => {
-      const key = `${stream.voiceTransportSnapshot().scopeGeneration}:${stream.assistantHomeIdentity()}`;
+      const key = keyNow();
       if (held.current?.key !== key) held.current = {key, records:new Map()};
       return held.current;
+    };
+    const rowOf = (list: readonly ThreadOverview[], id: string) => {
+      const row = list.find(overview => overview.thread_id === id);
+      return row ? rowSignature(row) : null;
+    };
+    const publish = (proof: NonNullable<typeof held.current>, list: readonly ThreadOverview[]) => {
+      proof.scope = scope;
+      const shows = new Map<string, ThreadShow>();
+      for (const id of linked) { const record = proof.records.get(id); if (record) shows.set(id, record.show); }
+      setData({scope, rows:list, shows});
     };
     // Reads the list (unless only new members need their records), then only the records that are new, whose
     // row changed, whose row left the list, or that were never in it.
@@ -100,8 +119,7 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
             if (!live) return;
             try {
               const show = await readDestination(id);
-              if (show && show.merged_into === null && show.canonical_thread_id === id && show.state !== 'unregistered')
-                proof.records.set(id, {show, row:rowsById.get(id) ?? null});
+              if (show && proven(show, id)) proof.records.set(id, {show, row:rowsById.get(id) ?? null});
               else proof.records.delete(id);
             } catch (error) {
               proof.records.delete(id);
@@ -111,10 +129,7 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
         }
         await Promise.all(Array.from({length:Math.min(4, due.length)}, readLinked));
         if (!live || held.current !== proof) return;
-        proof.scope = scope;
-        const shows = new Map<string, ThreadShow>();
-        for (const id of linked) { const record = proof.records.get(id); if (record) shows.set(id, record.show); }
-        setData({scope, rows:list, shows});
+        publish(proof, list);
       } catch (error) {
         if (!live) return;
         setData(undefined);
@@ -128,10 +143,19 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
       if (linked.includes(id)) { live = false; setData(undefined); }
     });
     const offNotice = stream.subscribeAssistantOriginsChanged(() => { void load(true); });
+    // Only a record read for this account and front desk identity, against the list this connection read.
+    const onFresh = (id: string, show: ThreadShow) => {
+      const proof = held.current, list = proof?.list;
+      if (!live || !linked.includes(id) || !proof || !list || proof.key !== keyNow() || proof.scope !== scope) return;
+      if (proven(show, id)) proof.records.set(id, {show, row:rowOf(list, id)});
+      else proof.records.delete(id);
+      publish(proof, list);
+    };
+    freshRecords.add(onFresh);
     // A new linked row on the same connection reads only its own records against the list already read.
     void load(held.current?.scope !== scope);
     const timer = setInterval(() => { void load(true); }, LIST_INTERVAL_MS);
-    return () => { live = false; offDenial(); offNotice(); clearInterval(timer); };
+    return () => { live = false; offDenial(); offNotice(); freshRecords.delete(onFresh); clearInterval(timer); };
   }, [members, scope, ready]);
   // Leaving the chat (inactive, or no row with an origin) ends any hold, so a
   // return waits for its list as before. Only a committed departure does: a
