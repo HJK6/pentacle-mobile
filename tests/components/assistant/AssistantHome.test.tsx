@@ -326,7 +326,6 @@ test('the header lanes tap opens Atlas once per focus visit without losing the a
   fireEvent.press(lanes);
   expect(router.navigate).toHaveBeenCalledTimes(1);
   expect(router.navigate).toHaveBeenCalledWith('/(tabs)/atlas');
-  expect(screen.queryByTestId('assistant-status-overlay')).toBeNull();
   expect(registration).toHaveBeenCalledTimes(1);
   mockIsFocused = false;
   view.rerender(<AssistantScreen />);

@@ -23,11 +23,9 @@ replacement point for a future shared identity selector.
   pages across all chats, including the assistant, following the frozen Questions contract
 - Zero counts hide badges. Opening or closing a surface never clears a question
 - The name block, lamp ring and lanes count open the Atlas tab
-- The locked `StatusSurface` is no longer opened from the header; `AssistantStatusOverlay` is kept
-  but unmounted, and the status surface stays reachable from the hidden `Updates` route
+- The locked `StatusSurface` is not opened from the header; only the hidden `Updates` route shows it
 
-Implementation: [`AssistantHeader`](../src/components/assistant/AssistantHeader.tsx) and
-[`AssistantStatusOverlay`](../src/components/assistant/AssistantStatusOverlay.tsx). The locked
+Implementation: [`AssistantHeader`](../src/components/assistant/AssistantHeader.tsx). The locked
 [`StatusSurface`](../src/components/status/StatusSurface.tsx) and hidden
 [`Updates`](../app/(tabs)/updates.tsx) route are unchanged.
 
@@ -75,7 +73,6 @@ Shell coverage is collected from:
 - `tests/components/assistant/AssistantRenderStability.test.tsx` (real stream subscription isolation)
 - `tests/components/assistant/AssistantHeader.test.tsx`
 - `tests/components/assistant/AssistantHome.test.tsx` (real session and question selectors)
-- `tests/components/assistant/AssistantStatusOverlay.test.tsx` (real focus registration)
 - `tests/components/assistant/assistantSelectors.test.ts`
 - Existing `tests/app/(tabs)/_layout.test.tsx` and `tests/app/tabsLayout.test.tsx`
 
