@@ -21,6 +21,8 @@ jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock({ 
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused, useNavigation: () => ({getState: () => undefined, goBack: jest.fn()}) }));
 jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => 'fixture-uuid' } }));
 jest.mock('../src/hooks/usePentacleToken', () => () => ({ isReady: true, token: 'fixture' }));
+// The restart that follows the tap is not part of this suite.
+jest.mock('../src/services/signOut', () => ({ signOutMarked: () => false, refuseWhileSigningOut: () => {}, signOut: (drop: () => void) => { drop(); return true; } }));
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSnapshot,
   subscribeVoiceTransport: (fn: () => void) => { mockListeners.add(fn); return () => mockListeners.delete(fn); },
@@ -289,8 +291,8 @@ const events: Record<string, () => Promise<void>> = {
     await transport();
   },
   'the sign-out button, before the connection says so': async () => {
-    const { result, unmount } = renderHook(() => jest.requireActual('../src/hooks/usePentacleToken').default() as { clearToken: () => Promise<void> });
-    await act(async () => { await result.current.clearToken(); });
+    const { result, unmount } = renderHook(() => jest.requireActual('../src/hooks/usePentacleToken').default() as { clearToken: () => boolean });
+    await act(async () => { result.current.clearToken(); });
     unmount();
   },
   'an account change': async () => {

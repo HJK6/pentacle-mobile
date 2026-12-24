@@ -57,6 +57,7 @@ import {
 } from './documentAttachments';
 import { DOCUMENT_UPLOAD_PIECE_BYTES, driveDocumentEntry, rowAttachments } from './documentSend';
 import { releaseStagedDocument } from './stagedDocuments';
+import { refuseWhileSigningOut } from './signOut';
 import {
   createOperatorAuthV2Hello,
   OPERATOR_AUTH_V2_PREFIX,
@@ -10634,6 +10635,7 @@ function enrollPentacleDeviceWithProtocol(
     };
 
     try {
+      refuseWhileSigningOut();
       socket = new WebSocket(targetUrl);
     } catch (error) {
       reject(error instanceof Error ? error : new Error('Failed to open enrollment socket'));
@@ -10641,6 +10643,10 @@ function enrollPentacleDeviceWithProtocol(
     }
 
     socket.onopen = () => {
+      try { refuseWhileSigningOut(); } catch (error) {
+        finish(() => reject(error));
+        return;
+      }
       const request: Record<string, unknown> = {
         type: 'enroll',
         client: 'pentacle-mobile',
