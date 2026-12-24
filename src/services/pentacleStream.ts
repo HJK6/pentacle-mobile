@@ -3333,7 +3333,8 @@ function dropHeldFocusedTail() {
 // The focused chat's newest read of this connection, held for the inventory or in flight, as large as a
 // mount fetch: that mount fetch shares it and takes its newest rows.
 function sharedFocusedTail(streamId: string, purpose: StreamEventsRequestPurpose, limit?: number) {
-  if (purpose !== 'mount-fetch' || streamId !== focusedStreamId || typeof limit !== 'number') return undefined;
+  if (purpose !== 'mount-fetch' || streamId !== focusedStreamId || typeof limit !== 'number' ||
+      limit > FOCUSED_STREAM_REFETCH_LIMIT) return undefined;
   const held = focusedTailAfterInventory;
   if (held?.generation === currentSocketGeneration && held.streamId === streamId) return held.promise;
   const tail = streamEventsInFlight.get(streamEventsInFlightKey(streamId, 'focused-refetch'));

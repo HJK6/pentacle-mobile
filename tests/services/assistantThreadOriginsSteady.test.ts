@@ -269,6 +269,20 @@ test('the mount fetch shares the held reconnect tail; a close before the invento
   expect(await again).toEqual([9, 10]);
 });
 
+// Finding 16: only a mount fetch no larger than the focused tail shares the held tail.
+test('a mount fetch larger than the focused tail does not share the held reconnect tail', async () => {
+  await fetchPage([user(9), user(10)]);
+  stream.registerFocusedPentacleStream(primary);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome(null);
+  const mount = stream.requestStreamEvents(primary, 500, {purpose:'mount-fetch'})
+    .then(rows => rows.map(e => e.daemon_seq), (error: Error) => error.message);
+  expect(reads().map(r => r.limit)).toEqual([500]);
+  reply(latest(), [user(9), user(10)]);
+  expect(await mount).toEqual([9, 10]);
+});
+
 test('a first snapshot without an inventory still sends the held reconnect tail', async () => {
   await fetchPage([user(9), user(10)]);
   stream.registerFocusedPentacleStream(primary);
