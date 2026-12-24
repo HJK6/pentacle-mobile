@@ -137,3 +137,23 @@ test.each([[1,'open',6],[6,'open',6],[12,'open',6],[6,'away',6],[12,'away',6],[6
   expect(later).toBe('L'.repeat(3 + 2 * (pairs as number)));
   leave();
 });
+
+// Each reply queues the newest window again with a later bound. A queued window that another one covers is read
+// once, by the window that covers it, not on its own: 12 pairs make three reads in the burst and one after it.
+test('a burst reads each covered window once, through the window that covers it', async () => {
+  answered.clear(); spent = []; limited = 0; first = socket; limit = 6;
+  history = [user(9), user(10), {...answer}];
+  await fetchPage(history);
+  const leave = stream.registerFocusedPentacleStream(primary);
+  await run(3000);
+  for (let i = 0; i < 12; i++) {
+    for (const e of [user(12 + 2 * i, b), pub(13 + 2 * i, b)]) { history.push(e); socket.message({type: 'chat.event', event: e}); }
+    await run(2000);
+  }
+  await run(305_000);
+  const windows = reads().filter(f => f.before_daemon_seq !== undefined).map(f => `${f.before_daemon_seq - f.limit}-${f.before_daemon_seq}`);
+  expect(windows).toEqual(['9-14', '9-16', '9-18', '9-36']);
+  expect(labels().map(l => l ? 'L' : '-').join('')).toBe('L'.repeat(27));
+  expect(limited).toBe(0);
+  leave();
+});

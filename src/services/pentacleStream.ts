@@ -6630,11 +6630,19 @@ function originWindows(id: string, lo = -Infinity, hi = Infinity): OriginWindow[
   return windows;
 }
 
+// One window reads every row of another. Each publication queues the newest window again with a later bound,
+// so without this the queue fills with near copies that are each read on their own.
+// Older windows lie below the newest proven one, so one never covers the other.
+const coversWindow = (w: OriginWindow, q: OriginWindow) => w.first <= q.first && w.before >= q.before;
+
 function queueOriginWindows(windows: OriginWindow[]) {
   for (const w of windows) {
-    const queued = originQueue.find(q => q.first === w.first && q.before === w.before);
-    if (!queued) originQueue.push(w);
-    else queued.tries = Math.max(queued.tries ?? 0, w.tries ?? 0);
+    const queued = originQueue.find(q => coversWindow(q, w));
+    if (queued) { queued.tries = Math.max(queued.tries ?? 0, w.tries ?? 0); continue; }
+    const covered = originQueue.filter(q => coversWindow(w, q));
+    originQueue = originQueue.filter(q => !covered.includes(q));
+    const tries = Math.max(w.tries ?? 0, ...covered.map(q => q.tries ?? 0));
+    originQueue.push(tries ? { ...w, tries } : w);
   }
 }
 

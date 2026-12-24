@@ -291,7 +291,9 @@ is focused, newest first and one read at a time. A connection, a focus or a
 changed notice makes them due; a due sweep starts once the connection has been
 up and the chat focused for 60 seconds, counted from the latest of those and the
 end of the previous older sweep. A close or a lost focus stops it. Colour reads
-use at most three older reads in 65 seconds.
+use at most three older reads in 65 seconds. A waiting window that another
+waiting window covers is not read on its own, so a burst of replies is proven
+by one read once there is room.
 
 Thread labels (title, mark and reply arrow) are held like the colours: for the
 same account and front desk identity through a plain drop, retired with them.
