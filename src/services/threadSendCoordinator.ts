@@ -1,6 +1,7 @@
 import type { OutboxStore, ThreadIntentEntry, ThreadOutboxIntent } from './outboxStore';
-import { createThreadReplayBackoff, decodeThreadRecord, threadRecordLookup, decodeThreadPending, threadPendingLookup, type ThreadRecordResult } from 'pentacle-chat-core';
-import { isRecordRefusal, sameThreadIntent, threadAppendFrame, threadRecordIdentity, threadStatusFrame } from './threadSendProtocol';
+import { closedRevision, createThreadReplayBackoff, decodeThreadRecord, threadRecordLookup, decodeThreadPending, threadPendingLookup, type ThreadRecordResult } from 'pentacle-chat-core';
+import type { ThreadShow } from './threadLedger';
+import { isRecordRefusal, sameThreadIntent, threadAppendFrame, threadRecordIdentity, threadStatusFrame, threadTargetMatches } from './threadSendProtocol';
 
 /** Normalized outputs must come from the reviewed shared decoder, not this module. */
 export type ThreadAdmission = { threadId: string; requestId: string; state: 'unknown' | 'admitted' | 'delivered' | 'answered' | 'failed_after_delivery' | 'not_delivered'; dispatchId: string | null };
@@ -14,10 +15,13 @@ type Dependencies = {
   isTargetCurrent: (intent: ThreadOutboxIntent) => boolean;
   newReadRequestId: () => string;
   canReadRecords?: (threadId: string) => boolean;
+  /** Reads the thread again and makes it the target that isTargetCurrent checks. */
+  rereadShow?: (threadId: string) => Promise<ThreadShow | null>;
   decodeAdmission: (raw: unknown, intent: ThreadOutboxIntent, expectedDispatchId?: string) => ThreadAdmission;
   decodeStatus: (raw: unknown, threadId: string, originalRequestId: string, readRequestId: string, expectedDispatchId?: string) => ThreadReadStatus;
 };
 
+type Transmitted = { kind: 'admitted' | 'pending' | 'not_delivered'; entry: ThreadIntentEntry };
 const pagesPerRefresh = 4;
 export type PendingRecord = NonNullable<ReturnType<typeof decodeThreadPending>>['pending'][number];
 
@@ -109,7 +113,7 @@ export class ThreadSendCoordinator {
     try { this.checkTarget(claim.intent); } catch (error) { return cancel(error); }
     return this.transmit(claim, frame, scope);
   }
-  private async transmit(claim: ThreadIntentEntry, frame: ReturnType<typeof threadAppendFrame>, scope: string, replay = false) {
+  private async transmit(claim: ThreadIntentEntry, frame: ReturnType<typeof threadAppendFrame>, scope: string, replay = false): Promise<Transmitted> {
     if (this.deps.outbox.hasCancelledClaim(claim.intent.requestId)) throw new Error('Thread claim restore pending');
     let raw: unknown;
     try { raw = await this.deps.transport(frame, { requestId: claim.intent.requestId }); }
@@ -119,8 +123,10 @@ export class ThreadSendCoordinator {
       const code = failure?.code;
       // A refusal of a replay says nothing about the original attempt. Keep looking up its ID.
       if (!replay && failure?.definitive === true && (code === 'thread_public_append_stale_lead' || isRecordRefusal(code))) {
-        await this.deps.outbox.recordThreadRefusal(claim.intent.requestId, claim.intent.threadId, code);
+        const refused = await this.deps.outbox.recordThreadRefusal(claim.intent.requestId, claim.intent.threadId, code);
         this.checkScope(scope);
+        const again = code === 'thread_revision_conflict' ? await this.resubmit(refused, scope) : undefined;
+        if (again) return again;
       }
       throw error;
     }
@@ -139,6 +145,31 @@ export class ThreadSendCoordinator {
     const saved = await this.deps.outbox.recordThreadDelivery(claim.intent.requestId, claim.intent.threadId, admission.state, admission.dispatchId);
     this.checkScope(scope);
     return { kind: admission.state === 'not_delivered' ? 'not_delivered' as const : 'admitted' as const, entry: saved };
+  }
+  /**
+   * The service saved nothing when a reopen lost a revision race. Send the same request once more with a
+   * decision from a fresh read, or as a plain message if the thread is open now. Never reads or consumes a draft.
+   */
+  private async resubmit(refused: ThreadIntentEntry, scope: string): Promise<Transmitted | undefined> {
+    const { threadId, requestId, closedDecision } = refused.intent;
+    if (!this.deps.rereadShow || refused.autoResubmitted || closedDecision?.route !== 'reopen') return undefined;
+    const show = await this.deps.rereadShow(threadId).catch(() => null);
+    this.checkScope(scope);
+    // Only the reread decides. A failed read or a registered Chat leaves the refusal with Resume and the resubmit unspent.
+    if (!show || show.chat) return undefined;
+    const revision = closedRevision(show, threadId);
+    const decision = revision ? { route: 'reopen' as const, expected_revision: revision } : undefined;
+    const { closedDecision: _old, ...rest } = refused.intent;
+    const next = { ...rest, ...(decision && { closedDecision: decision }) } as ThreadOutboxIntent;
+    if (!threadTargetMatches(next, show, true) || !this.deps.isTargetCurrent(next)) return undefined;
+    const claim = await this.deps.outbox.beginThreadDispatch(requestId, threadId, {
+      resumeRefused: true, automatic: true, decision,
+      stillCurrent: () => this.deps.isScopeAuthorized(scope) && this.deps.isTargetCurrent(next),
+    }).catch(() => null);
+    if (!claim) return undefined;
+    try { this.checkScope(scope); this.checkTarget(claim.intent); }
+    catch (error) { await this.deps.outbox.cancelThreadClaim(claim); throw error; }
+    return this.transmit(claim, threadAppendFrame(claim.intent), scope);
   }
   async recover(intent: ThreadOutboxIntent, replayDue = this.replayDue) {
     const scope = this.scope();

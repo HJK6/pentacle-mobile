@@ -6,6 +6,9 @@ import usePentacleToken from '../../../src/hooks/usePentacleToken';
 import { getAssistantRole } from '../../../src/config/local';
 import { usePentacleStreamActions, usePentacleStreamSelectorWhen } from '../../../src/services/pentacleStream';
 import { INITIAL_PENTACLE_LIMITS } from 'pentacle-chat-core';
+import * as Clipboard from 'expo-clipboard';
+import { refreshChatTimeZone } from '../../../src/services/chatTimeZone';
+import { withDeviceZone } from '../../helpers/deviceZone';
 
 let mockParams: Record<string, unknown> = { streamId: 'hostc%3Acodex%3Aone' };
 let mockState: any;
@@ -50,6 +53,8 @@ jest.mock('expo-router', () => {
   };
 });
 jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
+jest.mock('../../../modules/pentacle-message-text', () => ({ __esModule: true, default: 'MessageTextNativeBoundary', selectionHostView: () => 'SelectionHostBoundary' }));
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn().mockResolvedValue(true) }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }) }));
 jest.mock('../../../src/hooks/usePentacleToken', () => jest.fn());
@@ -301,4 +306,29 @@ test('a stalled pending delete exposes Retry, Cancel, and Force actions on the d
   expect(mockActions.forcePendingClose).toHaveBeenCalledWith('hostc:codex:one');
   expect(mockActions.closeSession).not.toHaveBeenCalled();
   alertSpy.mockRestore();
+});
+
+test('Select text shows the chat times, follows a zone change while open, and Copy all copies the original', async () => {
+  const row = { stream_id: 'hostc:codex:one', host: 'hostc', provider: 'codex', session_name: 'one', timestamp: '2026-12-14T20:00:00Z' };
+  mockState.events = [
+    { ...row, daemon_seq: 1, kind: 'USER', text: 'Ping me at 18:30 UTC' },
+    { ...row, daemon_seq: 2, kind: 'ASSIST', text: '**Deploy** at 18:30 UTC, see `18:30 UTC`' },
+  ];
+  Object.assign(mockState.sessions[0], { last_event_at: row.timestamp, last_text: mockState.events[1].text });
+  const shown = () => screen.UNSAFE_getAllByType('MessageTextNativeBoundary' as any)
+    .find((node) => node.props.testID === 'conversation-selection-text')!.props.runs.map((run: { text: string }) => run.text).join('');
+  const inZone = (local: string) => `You: Ping me at ${local}\n\nHostc: Deploy at ${local}, see 18:30 UTC`;
+  withDeviceZone('America/Chicago', () => {
+    act(refreshChatTimeZone);
+    render(<SessionScreen />);
+    fireEvent.press(screen.getByTestId('session-header-menu-button'));
+    fireEvent.press(screen.getByTestId('chat-action-select-text'));
+    expect(shown()).toBe(inZone('12:30 PM CST'));
+  });
+  withDeviceZone('Asia/Kolkata', () => {
+    act(refreshChatTimeZone);
+    expect(shown()).toBe(inZone('12:00 AM GMT+5:30'));
+  });
+  await act(async () => { fireEvent.press(screen.getByTestId('conversation-selection-copy-all')); });
+  expect(Clipboard.setStringAsync).toHaveBeenCalledWith('You: Ping me at 18:30 UTC\n\nHostc: **Deploy** at 18:30 UTC, see `18:30 UTC`');
 });

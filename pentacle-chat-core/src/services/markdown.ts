@@ -80,14 +80,42 @@ function isBlockStart(trimmed: string): boolean {
   );
 }
 
-function safeHref(raw: string): string | null {
-  const href = raw.trim();
+function safeHref(raw: string, angleDestination = false): string | null {
+  let href = raw.trim().replace(/\\#/g, '%23').replace(/\\\?/g, '%3F');
+  if (angleDestination) {
+    href = href.replace(/\\([\\ ()<>])/g, '$1').replace(/ /g, '%20');
+  } else {
+    href = href.replace(/\\ /g, '%20').replace(/\\([\\()<>])/g, '$1');
+  }
   if (!href) return null;
   // Reject any whitespace (newline/tab/space) — this also defeats
   // "java\nscript:"-style scheme obfuscation. Hyphens and other URL-legal
   // characters stay allowed; scheme legality is gated by SAFE_HREF_RE.
   if (/\s/.test(href)) return null;
   return SAFE_HREF_RE.test(href) ? href : null;
+}
+
+function findUnescaped(src: string, delimiter: string, start: number): number {
+  for (let i = start; i < src.length; i++) {
+    if (src[i] === '\\') { i++; continue; }
+    if (src[i] === delimiter) return i;
+  }
+  return -1;
+}
+
+// A bare destination may hold balanced parentheses (`/tmp/report(1).csv`), as in
+// CommonMark. Without a balanced close it falls back to the first `)`.
+function findBareDestinationClose(src: string, start: number): number {
+  let depth = 0;
+  for (let i = start; i < src.length; i++) {
+    if (src[i] === '\\') { i++; continue; }
+    if (src[i] === '(') depth++;
+    else if (src[i] === ')') {
+      if (depth === 0) return i;
+      depth--;
+    } else if (/\s/.test(src[i])) break;
+  }
+  return findUnescaped(src, ')', start);
 }
 
 function splitTableRow(line: string): string[] | null {
@@ -168,14 +196,20 @@ export function parseInline(src: string): MdInline[] {
       }
     }
 
-    // 2) link: [text](href)
+    // 2) link: [text](href), including Codex angle destinations with spaces.
     if (c === '[') {
       const closeText = src.indexOf(']', i + 1);
       if (closeText > i && src[closeText + 1] === '(') {
-        const closeHref = src.indexOf(')', closeText + 2);
-        if (closeHref > closeText + 1) {
+        const destStart = closeText + 2;
+        const angleDestination = src[destStart] === '<';
+        const close = angleDestination
+          ? findUnescaped(src, '>', destStart + 1)
+          : findBareDestinationClose(src, destStart);
+        const hasClose = close >= destStart && (angleDestination ? src[close + 1] === ')' : true);
+        if (hasClose) {
           const linkText = src.slice(i + 1, closeText);
-          const href = safeHref(src.slice(closeText + 2, closeHref));
+          const rawHref = angleDestination ? src.slice(destStart + 1, close) : src.slice(destStart, close);
+          const href = safeHref(rawHref, angleDestination);
           flushText(i);
           if (href) {
             out.push({ type: 'link', href, children: parseInline(linkText) });
@@ -183,7 +217,7 @@ export function parseInline(src: string): MdInline[] {
             // Unsafe/empty href — keep the visible text, drop the link.
             out.push(...parseInline(linkText));
           }
-          i = closeHref + 1;
+          i = close + (angleDestination ? 2 : 1);
           textStart = i;
           continue;
         }

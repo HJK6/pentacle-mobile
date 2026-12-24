@@ -12,8 +12,10 @@ export * from './services/pentacleHosts';
 export * from './services/pentacleEventFlowDiagnostics';
 export * from './services/optimisticMatch';
 export * from './services/pentacleStreamReducer';
+export * from './services/messageSummary';
 export * from './services/pentacleChatModel';
 export { decodeThreadOrigin, type ThreadOrigin } from './services/threadOrigins';
+export { MESSAGE_DUTY_LABELS, applyPentacleMessageDuty, resolveMessageDuty } from './services/messageDuty';
 export * from './services/workLanes';
 export * from './services/laneIcons';
 export * from './services/markdown';
@@ -44,6 +46,7 @@ export * from "./services/daemonUpdates";
 export * from './services/readableLanes';
 
 export * from './services/lanesMap';
+export * from './services/laneSlices';
 export type { LaneViewDefaultGoal, LaneViewExternal, LaneViewGoal, LaneViewGoalState, LaneViewInventory, LaneViewLane, LaneViewLaneRef, LaneViewMember, LaneViewProject, LaneViewProjectRef, LaneViewSeat } from './types/laneViewTypes';
 
 export * from './services/threadTimeline';

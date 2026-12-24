@@ -84,6 +84,7 @@ import { reportUnreadCount, useSessionReports } from '../../src/services/pentacl
 import { MOBILE_TELEMETRY_EVENTS } from '../../src/services/mobileTelemetryEvents';
 import { CHAT_ROW_SWIPE_OPEN_THRESHOLD } from '../../src/services/chatRowSwipeSettle';
 import { performChatOpenNavigation } from '../../src/services/chatOpenNavigation';
+import { providerDisplayName } from '../../src/services/modelDisplay';
 import {
   questionForAction,
   submitQuestionSubmission,
@@ -503,7 +504,9 @@ export function selectSmartChatList(
       const machineName = getChatMachineName(chat.host, chat.sessionKind ?? session?.session_kind ?? null);
       // UTC times show in the device zone, as in the transcript. The converter reads the markdown
       // (so code spans keep UTC) before it is flattened, against the chat's latest event time.
-      const localized = localizeUtcInText(chat.previewText, session?.last_event_at || undefined);
+      // Unless the agent spoke last, the preview can be the user's own message.
+      const localized = localizeUtcInText(chat.previewText, session?.last_event_at || undefined, undefined, undefined,
+        { dayWordBlocks: !session?.last_kind?.startsWith('ASSIST') });
       const previewText = plainInlineMarkdown(localized) || localized;
       const candidate: SmartChatListItem = {
         ...chat,
@@ -1691,11 +1694,10 @@ const MutedProviderLabel = memo(function MutedProviderLabel({ provider }: { prov
   const normalized = String(provider).toLowerCase();
   const isClaude = normalized === 'claude';
   const isComposite = normalized === 'composite';
-  const isCodex = normalized === 'codex';
   return (
     <View style={styles.providerMuted}>
       {isClaude || isComposite ? <Spark size={11} color={Tokens.palette.muted} /> : <Brackets size={11} color={Tokens.palette.muted} />}
-      <Text {...SELECTABLE_TEXT} style={styles.providerMutedText}>{isClaude ? 'Claude' : isComposite ? 'Assistant' : isCodex ? 'Codex' : 'Agent'}</Text>
+      <Text {...SELECTABLE_TEXT} style={styles.providerMutedText}>{providerDisplayName(normalized, 'Agent')}</Text>
     </View>
   );
 });

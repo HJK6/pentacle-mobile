@@ -350,8 +350,16 @@ page:
   cannot be read and there is no cached catalog. Try again reads both again.
 - **<Name> did not load** with **Try again**: the live policy refuses the
   address, or the page fails: a failed main-frame load, an HTTP error on the
-  address, process loss, or a redirect away from it, including to a sign-in
-  page. Try again re-reads the policy and catalog and rebuilds the address.
+  address, process loss, a redirect away from it, including to a sign-in
+  page, or a first load that has not finished within 20 seconds (a host that
+  never answers). Try again re-reads the policy and catalog and rebuilds the
+  address, with a new limit. The limit covers only the first load: a page
+  that has finished loading is never failed by it.
+
+While the first load runs the viewer covers the page with its own
+**Loading <Name>** indicator. It does not use the web view's
+`startInLoadingState` view, which the device walk of build 90078 never
+showed while an unreachable page stayed blank.
 
 The app cannot see how the host signs people in. An adapter page on a host
 without identity sign-in answers 404, which is the last state. A hosted view

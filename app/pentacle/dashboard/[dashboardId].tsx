@@ -6,7 +6,7 @@ import { WebView, type WebViewProps } from 'react-native-webview';
 import { Tokens } from '@/constants/Colors';
 import { themedStyles } from '@/constants/themes';
 import { createDesignEmbed, isDesignEmbedNavigationAllowed, isPinnedReviewAddress, readPinnedReviewRevision, type DesignWebViewRequest, type PinnedReviewTarget } from '../../../src/features/dashboards/designEmbed';
-import { createCatalogDashboardResolver, dashboardAddress, isDashboardNavigationAllowed, offeredInApp, opensInApp, routeTarget, type DashboardSource, type DashboardWebViewRequest } from '../../../src/features/dashboards/catalogDashboard';
+import { createCatalogDashboardResolver, DASHBOARD_FIRST_LOAD_LIMIT_MS, dashboardAddress, isDashboardNavigationAllowed, offeredInApp, opensInApp, routeTarget, type DashboardSource, type DashboardWebViewRequest } from '../../../src/features/dashboards/catalogDashboard';
 import { hostedDashboardOrigin } from '../../../src/features/dashboards/catalogLoader';
 import { useLiveDashboardPolicy } from '../../../src/features/dashboards/dashboardCatalogStore';
 import { sameThreadQuestion, subscribeThreadReviewInvalidation, type ThreadQuestionBinding } from '../../../src/services/threadStatusContext';
@@ -316,51 +316,68 @@ function CatalogDashboardEmbed({ id, target, onTitle }: { id: string; target: Ro
     );
   }
 
-  const { source } = state;
+  // Callbacks from a replaced WebView find a newer state and change nothing.
+  const fail = () => setState(current => current === state ? { status: 'failed', name: state.name } : current);
+  return <CatalogDashboardPage source={state.source} name={state.name} fail={fail} />;
+}
+
+function CatalogDashboardPage({ source, name, fail }: { source: DashboardSource; name: string; fail: () => void }) {
   const uri = source.address;
+  // The first load ends at the first finished main-frame load after mount. The limit starts with the
+  // mount and is cleared by that, by an error (which replaces this page) and by unmount, so a page that
+  // has loaded is never failed by it.
+  const [loaded, setLoaded] = useState(false);
+  const latestFail = useRef(fail);
+  latestFail.current = fail;
+  useEffect(() => {
+    if (loaded) return;
+    const limit = setTimeout(() => latestFail.current(), DASHBOARD_FIRST_LOAD_LIMIT_MS);
+    return () => clearTimeout(limit);
+  }, [loaded]);
   // A hosted view is admitted by the catalog and opened only at its exact address, so its page may play sound and inline media.
   const media: Pick<WebViewProps, 'allowsInlineMediaPlayback' | 'mediaPlaybackRequiresUserAction'> = source.board.kind === 'hosted-view'
     ? { allowsInlineMediaPlayback: true, mediaPlaybackRequiresUserAction: false } : {};
-  // Callbacks from a replaced WebView find a newer state and change nothing.
-  const fail = () => setState(current => current === state ? { status: 'failed', name: state.name } : current);
   return (
-    <WebView
-      testID="dashboard-webview"
-      {...media}
-      source={{ uri }}
-      style={styles.webview}
-      // Route every URL to our exact guard. Whitelist misses in the wrapper invoke the system opener.
-      originWhitelist={['*']}
-      onShouldStartLoadWithRequest={(request: DashboardWebViewRequest) => {
-        const allowed = isDashboardNavigationAllowed(source, request, getHostedDashboardPolicy());
-        // Tapped links are discarded in place; any other refused page load (a redirect, a sign-in page) fails visibly.
-        if (!allowed && request.isTopFrame !== false && request.hasTargetFrame !== false && request.navigationType !== 'click') fail();
-        return allowed;
-      }}
-      onOpenWindow={() => {
-        // Discard popup and target=_blank requests inside the app.
-      }}
-      javaScriptCanOpenWindowsAutomatically={false}
-      sharedCookiesEnabled={false}
-      thirdPartyCookiesEnabled={false}
-      incognito
-      allowFileAccess={false}
-      mixedContentMode="never"
-      allowsBackForwardNavigationGestures={false}
-      // A long press must not preview, and so load, a link outside the one address.
-      allowsLinkPreview={false}
-      startInLoadingState
-      renderLoading={() => (
-        <View style={styles.status}>
-          <ActivityIndicator accessibilityLabel={`Loading ${state.name}`} color={Tokens.palette.green} />
+    <View style={styles.fill}>
+      <WebView
+        testID="dashboard-webview"
+        {...media}
+        source={{ uri }}
+        style={styles.webview}
+        // Route every URL to our exact guard. Whitelist misses in the wrapper invoke the system opener.
+        originWhitelist={['*']}
+        onShouldStartLoadWithRequest={(request: DashboardWebViewRequest) => {
+          const allowed = isDashboardNavigationAllowed(source, request, getHostedDashboardPolicy());
+          // Tapped links are discarded in place; any other refused page load (a redirect, a sign-in page) fails visibly.
+          if (!allowed && request.isTopFrame !== false && request.hasTargetFrame !== false && request.navigationType !== 'click') fail();
+          return allowed;
+        }}
+        onOpenWindow={() => {
+          // Discard popup and target=_blank requests inside the app.
+        }}
+        javaScriptCanOpenWindowsAutomatically={false}
+        sharedCookiesEnabled={false}
+        thirdPartyCookiesEnabled={false}
+        incognito
+        allowFileAccess={false}
+        mixedContentMode="never"
+        allowsBackForwardNavigationGestures={false}
+        // A long press must not preview, and so load, a link outside the one address.
+        allowsLinkPreview={false}
+        onLoad={() => setLoaded(true)}
+        onHttpError={({ nativeEvent }) => {
+          if (nativeEvent.statusCode >= 400 && nativeEvent.url === uri) fail();
+        }}
+        onError={fail}
+        onContentProcessDidTerminate={fail}
+      />
+      {/* Our own cover rather than the web view's startInLoadingState view, which the device walk never showed. */}
+      {loaded ? null : (
+        <View style={[StyleSheet.absoluteFill, styles.status]}>
+          <ActivityIndicator accessibilityLabel={`Loading ${name}`} color={Tokens.palette.green} />
         </View>
       )}
-      onHttpError={({ nativeEvent }) => {
-        if (nativeEvent.statusCode >= 400 && nativeEvent.url === uri) fail();
-      }}
-      onError={fail}
-      onContentProcessDidTerminate={fail}
-    />
+    </View>
   );
 }
 

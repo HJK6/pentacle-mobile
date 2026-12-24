@@ -1,4 +1,4 @@
-import { threadMarks } from 'pentacle-chat-core';
+import { localizeUtcInText, threadMarks } from 'pentacle-chat-core';
 export { threadMarks };
 import { Tokens } from '../../constants/Colors';
 import { orderThreadsByRecent, resolveThreadLane, type ThreadOverview } from './threadLedger';
@@ -7,11 +7,17 @@ import type { ThreadView } from '../components/threads/ThreadBrowser';
 
 type ThreadDecoration = Pick<ThreadView, 'color' | 'lightColor'>;
 
-/** The absent filing projection is unknown; only an explicit null means no lane. */
-export function threadLaneLabel(overview: Pick<ThreadOverview, 'filing'>, inventory: LaneInventory, current: boolean): string | null {
-  if (!overview.filing) return 'Lane unavailable';
+/** The absent filing projection is unknown; only an explicit null means no lane. A name still being read is blank. */
+export function threadLaneLabel(overview: Pick<ThreadOverview, 'filing'>, inventory: LaneInventory, current: boolean, reading = false): string | null {
+  const unknown = reading ? '' : 'Lane unavailable';
+  if (!overview.filing) return unknown;
   const lane = resolveThreadLane(overview.filing.home_lane, inventory, current);
-  return lane.kind === 'none' ? null : lane.kind === 'resolved' ? lane.title : 'Lane unavailable';
+  return lane.kind === 'none' ? null : lane.kind === 'resolved' ? lane.title : unknown;
+}
+
+function verifiedLaneTitle(overview: Pick<ThreadOverview, 'filing'>, inventory: LaneInventory, current: boolean) {
+  const lane = overview.filing && resolveThreadLane(overview.filing.home_lane, inventory, current);
+  return lane?.kind === 'resolved' ? lane.title : undefined;
 }
 
 /** Keep row backgrounds neutral. Light-theme marks need a darker fill for their white glyphs. */
@@ -21,7 +27,7 @@ export function threadLaneDecoration(filing: ThreadOverview['filing'], inventory
 }
 
 /** View decoration is supplied by the existing design; no thread or stream ID is displayed as a lane. */
-export function threadOverviewViews(overviews: readonly ThreadOverview[], inventory: LaneInventory, current: boolean, decorate: (thread: ThreadOverview) => ThreadDecoration, selectableOnly = false): ThreadView[] {
+export function threadOverviewViews(overviews: readonly ThreadOverview[], inventory: LaneInventory, current: boolean, decorate: (thread: ThreadOverview) => ThreadDecoration, selectableOnly = false, reading = false): ThreadView[] {
   const ordered = orderThreadsByRecent(selectableOnly ? overviews.filter(thread => thread.canonical_thread_id === thread.thread_id
     && thread.merged_into === null && thread.state !== 'unregistered') : overviews);
   const byId = threadMarks(ordered.map(thread => thread.thread_id));
@@ -30,8 +36,9 @@ export function threadOverviewViews(overviews: readonly ThreadOverview[], invent
     mark: byId.get(thread.thread_id)!,
     id: thread.thread_id,
     title: thread.title,
-    lane: threadLaneLabel(thread, inventory, current),
+    lane: threadLaneLabel(thread, inventory, current, reading),
     laneId: thread.filing?.home_lane,
+    laneTitle: verifiedLaneTitle(thread, inventory, current),
     ...threadListStatusFacts(thread),
     activityOrder: ordered.length - index,
     messages: [],
@@ -40,35 +47,46 @@ export function threadOverviewViews(overviews: readonly ThreadOverview[], invent
 
 /** Phone projection of the shared threadListStatusFacts, retaining unknown attention. */
 export function threadListStatusFacts(thread: ThreadOverview) {
+  const activity = typeof thread.last_visible_at === 'string' && Number.isFinite(Date.parse(thread.last_visible_at)) ? thread.last_visible_at : '';
   return {
     waiting: typeof thread.waiting === 'boolean' ? thread.waiting : null,
-    preview: typeof thread.status_preview === 'string' ? thread.status_preview : '',
-    activity: typeof thread.last_visible_at === 'string' && Number.isFinite(Date.parse(thread.last_visible_at)) ? thread.last_visible_at : '',
+    // The row's time is not the preview's own, so only a full UTC date and time shows in the device zone.
+    preview: typeof thread.status_preview === 'string'
+      ? localizeUtcInText(thread.status_preview, activity, undefined, undefined, { datedOnly: true }) : '',
+    activity,
   };
 }
 
-/** Port of shared groupThreadsByLane for projected phone rows. Lane identity is independent of title. */
-export function groupThreadsByLane(threads: readonly ThreadView[]) {
-  const groups = new Map<string, { key: string; title: string; rows: ThreadView[] }>();
-  for (const thread of threads) {
-    const id = thread.laneId;
-    const key = id === undefined ? 'unknown' : id === null ? 'none' : `lane:${id}`;
-    const group = groups.get(key);
-    if (group) group.rows.push(thread);
-    else groups.set(key, { key, title: thread.lane ?? 'No lane', rows: [thread] });
-  }
-  return [...groups.values()].map(group => ({ ...group,
-    waitingCount: group.rows.filter(row => row.waiting === true).length,
-    unknownAttention: group.rows.some(row => row.waiting == null),
-  })).sort((a, b) => a.title.localeCompare(b.title) || a.key.localeCompare(b.key));
+/** Newest or oldest first, for the threads that need the operator and for the rest. A thread without an activity time is last in both. */
+export function orderThreadRows(threads: readonly ThreadView[], order: ThreadListPosition['order']): ThreadView[] {
+  const direction = order === 'newest' ? 1 : -1;
+  return [...threads].sort((a, b) => Number(!a.activity) - Number(!b.activity)
+    || direction * (b.activityOrder - a.activityOrder) || a.id.localeCompare(b.id));
 }
+
+/** The lanes to choose from. Lane identity is independent of title, and a thread whose lane is unknown is in none of them. */
+export function threadLaneChoices(threads: readonly ThreadView[], chosen: ThreadLaneChoice | null) {
+  const lanes = new Map<string, { id: string; title: string; rows: ThreadView[] }>();
+  // The chosen lane stays in the menu when its last thread leaves or its title is being read again.
+  if (chosen?.id) lanes.set(chosen.id, { id: chosen.id, title: chosen.title, rows: [] });
+  for (const thread of threads) {
+    if (!thread.laneId) continue;
+    const lane = lanes.get(thread.laneId);
+    if (lane) { lane.rows.push(thread); lane.title = thread.laneTitle ?? lane.title; }
+    else if (thread.laneTitle) lanes.set(thread.laneId, { id: thread.laneId, title: thread.laneTitle, rows: [thread] });
+  }
+  return [...lanes.values()].sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+}
+
+/** A chosen lane; a null ID is the threads filed in no lane. */
+export type ThreadLaneChoice = { id: string | null; title: string };
 
 /** Navigation state belongs to the authorized account, independent of a socket replacement. */
 export type ThreadListPosition = {
-  order: 'recent' | 'lane';
-  expanded: ReadonlySet<string>;
-  offsets: Record<'recent' | 'lane', number>;
+  order: 'newest' | 'oldest';
+  lane: ThreadLaneChoice | null;
+  offset: number;
 };
 export function createThreadListPosition(): ThreadListPosition {
-  return { order: 'recent', expanded: new Set(), offsets: { recent: 0, lane: 0 } };
+  return { order: 'newest', lane: null, offset: 0 };
 }

@@ -36,6 +36,8 @@ export interface ThreadTimelineEntry {
   readonly subject_stream: string;
   readonly subject_id: string;
   readonly entry_kind: string;
+  /** The saved summary of an operator message, not yet checked. */
+  readonly summary?: unknown;
   readonly happened_at: string;
   readonly author: string;
   readonly opening_words: string;
