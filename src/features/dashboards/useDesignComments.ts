@@ -286,7 +286,8 @@ export function useDesignCommentMode(entry: QuestionDeckEntry | null, enabled: b
   const bar: DesignBarComments | undefined = comments.available ? {
     total: comments.total,
     status: comments.commenting && comments.total ? comments.status : null,
-    giveFeedback: comments.wholeDesign,
+    // In Preview, Give feedback opens today's text box, which keeps Comment away until it closes.
+    giveFeedback: comments.commenting ? comments.wholeDesign : undefined,
   } : undefined;
   return { comments, bar, held: comments.held, hidden: comments.commenting && (!!comments.draft.trim() || !!comments.editing) };
 }

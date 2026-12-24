@@ -381,10 +381,11 @@ describe('placing and writing', () => {
     await press('design-comment-all');
     expect(screen.queryByTestId('design-comment-group-pin-1')).toBeNull();
   });
-  it('Give feedback opens the whole design, saved with no anchor and counted', async () => {
+  it('in Comment mode, Give feedback opens the whole design, saved with no anchor and counted', async () => {
     rows = [];
     await openDesign();
     expect(screen.getByTestId('design-answer-approve')).toBeTruthy();
+    await comment();
     await press('design-answer-feedback');
     expect(screen.getByTestId('design-comment-group-whole')).toBeTruthy();
     type(String(STEPS['add-whole'].request.body));
@@ -851,9 +852,23 @@ describe('phone review findings', () => {
     expect(screen.getByTestId('design-answer-feedback-input').props.value).toBe('Typed before the proof');
     await press('design-answer-cancel');
     expect(screen.getByTestId('design-mode-switch')).toBeTruthy();
+    // Still in Preview: Give feedback opens today's text box again, never the whole design.
     await press('design-answer-feedback');
-    expect(screen.queryByTestId('design-answer-feedback-input')).toBeNull();
-    expect(screen.getByTestId('design-comment-group-whole')).toBeTruthy();
+    expect(screen.getByTestId('design-answer-feedback-input')).toBeTruthy();
+    expect(screen.queryByTestId('design-comment-group-whole')).toBeNull();
+  });
+  it.each([['no comments yet', true], ['comments', false]])('in Preview with a store and %s, Give feedback opens today\'s text box and Comment waits for it to close', async (_name, empty) => {
+    if (empty) rows = [];
+    await openDesign();
+    expect(screen.getByTestId('design-mode-switch')).toBeTruthy();
+    await press('design-answer-feedback');
+    expect(screen.getByTestId('design-answer-feedback-input')).toBeTruthy();
+    expect(screen.queryByTestId('design-comment-mode')).toBeNull();
+    expect(screen.queryByTestId('design-comment-group-whole')).toBeNull();
+    expect(screen.queryByTestId('design-mode-switch')).toBeNull();
+    await press('design-answer-cancel');
+    expect(screen.getByTestId('design-mode-switch')).toBeTruthy();
+    expect(screen.queryByTestId('design-comment-mode')).toBeNull();
   });
   it('(4) a refused re-read during an edit keeps the text, its line, Cancel and the leave guard', async () => {
     await openDesign();

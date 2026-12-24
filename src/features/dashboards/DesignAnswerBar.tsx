@@ -71,8 +71,8 @@ export type DesignBarComments = {
   total: number;
   // The status line while commenting with comments, such as "4 pins · Whole design"; null otherwise.
   status: string | null;
-  // Give feedback opens the whole design's comments instead of the text box.
-  giveFeedback: () => void;
+  // In Comment mode, Give feedback opens the whole design's comments instead of the text box; absent in Preview.
+  giveFeedback?: () => void;
 };
 
 // What Design's Comment mode hands the bar, as one set of props.
@@ -264,7 +264,7 @@ export default function DesignAnswerBar({ thread, reviewKey, target, goBack, bac
       <View testID="design-answer-buttons" style={styles.row}>
         {comments?.status ? null : (
           <Pressable testID="design-answer-feedback" accessibilityRole="button" accessibilityState={{ disabled: held }} disabled={held}
-            onPress={() => comments ? comments.giveFeedback() : setWriting(true)} style={[styles.button, held && styles.off]}>
+            onPress={() => comments?.giveFeedback ? comments.giveFeedback() : setWriting(true)} style={[styles.button, held && styles.off]}>
             <Text style={styles.buttonText}>Give feedback</Text>
           </Pressable>
         )}
