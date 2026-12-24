@@ -178,6 +178,7 @@ import { stripClaudeExpandHint } from 'pentacle-chat-core';
 import { MISSING_SESSION_REDIRECT_MS, shouldArmRedirectTimer } from '../../../src/services/sessionScreenRedirect';
 import { autoscrollTelemetryReason, followingBottom, planScroll, queueBottomScroll } from '../../../src/services/sessionScreenScroll';
 import { INITIAL_CHAT_FETCH_LIMIT } from '../../../src/services/chatLoadTuning';
+import { newestReadPause } from '../../../src/services/chatRuns';
 import { selectChatOpenLoadState, shouldPromoteChatOpenTranscript, shouldSelectChatOpenTranscript } from '../../../src/services/chatOpenLoadState';
 import { acknowledgeChatRowNavigationIntent } from '../../../src/services/chatOpenNavigationIntent';
 import {
@@ -1234,6 +1235,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const chatOpenShellPaintedForRef = useRef<string | null>(null);
   const chatOpenAuthoritativeRowPaintedForRef = useRef<string | null>(null);
   const historyRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Reads this chat has sent on the connection without a complete answer since. Each next one waits longer.
+  const historyAttemptsRef = useRef({ streamId, count: 0, due: true });
   const historyBackfillRenderedRef = useRef<Set<string>>(new Set());
   // Loading recovery (FEAT-LOAD-RECOVERY): the resilient session summary
   // (`last_event_at`) advances even when a one-shot live `chat.event` frame is
@@ -2786,8 +2789,25 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   // revalidation, and a matching in-flight prefetch is left to settle rather
   // than duplicated by screen-local fetch bookkeeping.
   useEffect(() => {
-    if (!streamId || !isFocused || !connectionSlice.connected) return;
-    if (historyLoadState.fresh || historyFetchInFlight) return;
+    const idle = !streamId || !isFocused || !connectionSlice.connected || historyLoadState.fresh;
+    if (idle || historyAttemptsRef.current.streamId !== streamId) {
+      if (historyRetryTimerRef.current) clearTimeout(historyRetryTimerRef.current);
+      historyRetryTimerRef.current = null;
+      historyAttemptsRef.current = { streamId, count: 0, due: true };
+    }
+    if (idle) return;
+    const attempts = historyAttemptsRef.current;
+    if (historyFetchInFlight || historyRetryTimerRef.current) return;
+    if (!attempts.due) {
+      historyRetryTimerRef.current = setTimeout(() => {
+        historyRetryTimerRef.current = null;
+        attempts.due = true;
+        setHistoryRetryToken((current) => current + 1);
+      }, newestReadPause(attempts.count - 1));
+      return;
+    }
+    attempts.due = false;
+    attempts.count += 1;
     let cancelled = false;
     const requestCycleId = `${streamId}:${Date.now()}:${++historyRequestCycleSequence}`;
     const reopenTelemetry = {
@@ -2825,12 +2845,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         // shows up in harness applogs without crashing the screen.
         // eslint-disable-next-line no-console
         console.warn('[session] requestStreamEvents failed', { streamId, error: message });
-        if (!historyRetryTimerRef.current) {
-          historyRetryTimerRef.current = setTimeout(() => {
-            historyRetryTimerRef.current = null;
-            setHistoryRetryToken((current) => current + 1);
-          }, 1000);
-        }
+        setHistoryRetryToken((current) => current + 1);
       })
       .finally(() => {
         if (!cancelled) {

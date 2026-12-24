@@ -405,6 +405,32 @@ test('history fetch retries after a failed attempt', async () => {
   expect(requestStreamEvents).toHaveBeenCalledTimes(2);
 });
 
+test('a fetch that keeps failing is asked again at once, after 1 and 3 seconds, then every 10; a new connection starts over', async () => {
+  const SessionScreen = require('../app/pentacle/session/[streamId]').default;
+  (requestStreamEvents as jest.Mock).mockRejectedValue(new Error('temporary failure'));
+  const rendered = render(<SessionScreen />);
+  const wait = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+  const sent = async (ms: number) => {
+    await wait(ms);
+    // The failure, its timer and the next read each take a render.
+    for (let n = 0; n < 4; n += 1) await wait(0);
+    return (requestStreamEvents as jest.Mock).mock.calls.length;
+  };
+  expect(await sent(0)).toBe(2);
+  for (const [pause, count] of [[1000, 3], [3000, 4], [10_000, 5], [10_000, 6]]) {
+    expect(await sent(pause - 100)).toBe(count - 1);
+    expect(await sent(110)).toBe(count);
+  }
+  mockState = { ...mockState, connected: false };
+  rendered.rerender(<SessionScreen />);
+  expect(await sent(20_000)).toBe(6);
+  mockState = { ...mockState, connected: true };
+  rendered.rerender(<SessionScreen />);
+  expect(await sent(0)).toBe(8);
+  rendered.unmount();
+  expect(await sent(20_000)).toBe(8);
+});
+
 test('history fetch is idempotent while connected and refetches after reconnect', async () => {
   const SessionScreen = require('../app/pentacle/session/[streamId]').default;
   const rendered = render(<SessionScreen />);

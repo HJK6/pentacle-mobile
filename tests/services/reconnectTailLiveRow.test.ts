@@ -85,7 +85,7 @@ test.each([false, true])('ten rows missed in a drop are all present after the re
   if (overtaken) {
     socket.message({type:'chat.event', event:row(51)});
     await jest.advanceTimersByTimeAsync(1000);
-    expect(held()).toEqual([...rows(1, 40), row(51)].map(e => e.daemon_seq));
+    expect(held()).toEqual(rows(1, 40).map(e => e.daemon_seq));
   }
   // The service took its page before the live row was saved.
   answer(reads()[0], rows(1, 50));
@@ -292,9 +292,9 @@ test.each([
   live(row(51));
   await settle(100);
   last(reads()[0], rows(1, 50), {session_generation:known, ...extra});
-  await settle(100);
-  expect(held()).toEqual(seqs([...rows(1, 40), row(51)]));
   expect(stream.getPentacleStreamState().eventBucketsByStream?.[primary]?.requestsByWindow?.['current-tail']?.status).toBe('error');
+  await settle(100);
+  expect(held()).toEqual(seqs(rows(1, 40)));
   release();
 });
 
@@ -381,7 +381,7 @@ test('a held row keeps its newer text; one that grew during the drop gets the re
   live({...row(40), text:'Made-up row 40, finished'});
   live(row(51));
   await settle(100);
-  expect(textOf(40)).toBe('Made-up row 40, finished');
+  expect(textOf(40)).toBe(row(40).text);
   answer(reads()[0], [...rows(1, 37), {...row(38), text:'Made-up row 38, finished'}, ...rows(39, 50)]);
   await settle();
   expect(textOf(40)).toBe('Made-up row 40, finished');
@@ -453,6 +453,38 @@ test('an overtaken read shared by the mount fetch serves both', async () => {
   release();
 });
 
+test('a refused overtaken answer still hands its rows to the mount fetch that shares the read', async () => {
+  const release = await openWith(rows(1, 40));
+  await drop();
+  welcome();
+  const mount = stream.requestStreamEvents(primary, 25, {purpose:'mount-fetch'});
+  await settle(0);
+  expect(reads()).toHaveLength(1);
+  live(row(51));
+  await settle(100);
+  last(reads()[0], rows(1, 50), {session_generation:'earlier-generation'});
+  expect(seqs(await mount).sort((x, y) => x - y)).toEqual(seqs(rows(26, 50)));
+  expect(held()).toEqual(seqs(rows(1, 40)));
+  release();
+});
+
+// The service sends one last piece. Another one under the same request id must neither count twice nor decide for it.
+test('of two last pieces under one request id only the one that fits its chat counts', async () => {
+  const {release, again, request} = await ordinaryRead({session_generation:known});
+  live(own(51, 51)[0]);
+  await settle(100);
+  last(request, [{...own(50, 50)[0], stream_id:'home:codex:two'}], {session_generation:'earlier-generation'});
+  expect(heldOf(ordinary)).toEqual(seqs([...rows(1, 40), row(51)]));
+  last(request, own(1, 50));
+  await again;
+  expect(heldOf(ordinary)).toEqual(seqs(rows(1, 51)));
+  last(request, own(52, 60));
+  await settle();
+  expect(heldOf(ordinary)).toEqual(seqs(rows(1, 51)));
+  expect(texts(ordinary)).toEqual(written(1, 51));
+  release();
+});
+
 test('an overtaken follow-up read brings the rows the chat lacks and is not repeated', async () => {
   const opened = stream.requestStreamEvents(primary, 25, {purpose:'mount-fetch'});
   answer(reads().at(-1)!, rows(26, 50));
@@ -519,7 +551,7 @@ test('more than 300 missed rows leave no hole when the live row comes after the 
   expect(reads()).toHaveLength(1);
   live(row(401));
   await settle(100);
-  expect(held()).toEqual(seqs([...rows(1, 40), row(401)]));
+  expect(held()).toEqual(seqs(rows(1, 40)));
   answer(reads()[0], rows(101, 400));
   await settle();
   expect(held()).toEqual(seqs(rows(101, 401)));
@@ -539,7 +571,11 @@ test('more than 300 missed rows leave no hole when the live row comes after the 
 test('rows held at a drop in which nothing was missed stay when a later full page starts above them', async () => {
   (await openWith(rows(1, 40)))();
   await reconnect();
-  for (const event of rows(41, 361)) live(event);
+  live(row(41));
+  await settle(0);
+  expect(reads().map(r => r.limit)).toEqual([25]);
+  answer(reads()[0], rows(17, 41));
+  for (const event of rows(42, 361)) live(event);
   await settle(1000);
   const read = stream.requestStreamEvents(primary, 300, {purpose:'focused-refetch'});
   answer(reads().at(-1)!, rows(62, 361));
