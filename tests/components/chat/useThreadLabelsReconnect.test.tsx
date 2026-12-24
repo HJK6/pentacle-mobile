@@ -342,3 +342,20 @@ test('a record read begun before the linked rows changed does not overwrite the 
   } finally { held.restore(); }
 });
 
+// Finding 6: a tap refused while the new connection's list is still out keeps its record for that list.
+test('a record a tap reads during a reconnect, before the new list answers, is the one the list shows', async () => {
+  const view = await start();
+  await drop();
+  const read = require('../../../src/services/pentacleStream').readThreadLedger as jest.Mock;
+  let resolveList!: () => void;
+  read.mockImplementationOnce(() => new Promise(resolve => { resolveList = () => resolve({threads:[a, b]}); }));
+  mockReads.length = 0;
+  await reconnect();
+  await flush();
+  await act(async () => noteThreadRecord(b, record(b, 'Tapped record of ' + b), tapScope()));
+  await act(async () => resolveList());
+  await flush();
+  expect(recordReads()).toEqual([]);
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Tapped record of ${b}:gold`]);
+});
+

@@ -157,16 +157,18 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
       if (linked.includes(id)) { live = false; setData(undefined); }
     });
     const offNotice = stream.subscribeAssistantOriginsChanged(() => { void load(true); });
-    // Only a record a tap read on this account, connection and front desk identity, against the list it read.
+    // Only a record a tap read on this account, connection and front desk identity, against the list held: a
+    // changed row in the next list reads it again.
     const onFresh = (id: string, show: ThreadShow, from: TapScope) => {
       const proof = held.current, list = proof?.list, now = tapScope();
-      if (!live || !linked.includes(id) || !proof || !list || proof.key !== keyNow() || proof.scope !== scope ||
+      if (!live || !linked.includes(id) || !proof || !list || proof.key !== keyNow() ||
           from.scopeGeneration !== now.scopeGeneration || from.socketGeneration !== now.socketGeneration ||
           from.home !== now.home || proof.key !== `${from.scopeGeneration}:${from.home}`) return;
       proof.taps.set(id, (proof.taps.get(id) ?? 0) + 1);
       if (proven(show, id)) proof.records.set(id, {show, row:rowOf(list, id)});
       else proof.records.delete(id);
-      publish(proof, list);
+      // During a reconnect, before this connection's list commits, the record waits in the proof for that list.
+      if (proof.scope === scope) publish(proof, list);
     };
     freshRecords.add(onFresh);
     // A new linked row on the same connection reads only its own records against the list already read.
