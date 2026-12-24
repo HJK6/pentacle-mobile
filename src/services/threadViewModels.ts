@@ -5,15 +5,19 @@ import { orderThreadsByRecent, resolveThreadLane, type ThreadOverview } from './
 import { blendLaneColor, laneHue, type LaneInventory } from './threadLaneColors';
 import type { ThreadView } from '../components/threads/ThreadBrowser';
 
-const LANE_UNAVAILABLE = 'Lane unavailable';
 type ThreadDecoration = Pick<ThreadView, 'color' | 'lightColor'>;
 
 /** The absent filing projection is unknown; only an explicit null means no lane. A name still being read is blank. */
 export function threadLaneLabel(overview: Pick<ThreadOverview, 'filing'>, inventory: LaneInventory, current: boolean, reading = false): string | null {
-  const unknown = reading ? '' : LANE_UNAVAILABLE;
+  const unknown = reading ? '' : 'Lane unavailable';
   if (!overview.filing) return unknown;
   const lane = resolveThreadLane(overview.filing.home_lane, inventory, current);
   return lane.kind === 'none' ? null : lane.kind === 'resolved' ? lane.title : unknown;
+}
+
+function verifiedLaneTitle(overview: Pick<ThreadOverview, 'filing'>, inventory: LaneInventory, current: boolean) {
+  const lane = overview.filing && resolveThreadLane(overview.filing.home_lane, inventory, current);
+  return lane?.kind === 'resolved' ? lane.title : undefined;
 }
 
 /** Keep row backgrounds neutral. Light-theme marks need a darker fill for their white glyphs. */
@@ -34,6 +38,7 @@ export function threadOverviewViews(overviews: readonly ThreadOverview[], invent
     title: thread.title,
     lane: threadLaneLabel(thread, inventory, current, reading),
     laneId: thread.filing?.home_lane,
+    laneTitle: verifiedLaneTitle(thread, inventory, current),
     ...threadListStatusFacts(thread),
     activityOrder: ordered.length - index,
     messages: [],
@@ -66,10 +71,9 @@ export function threadLaneChoices(threads: readonly ThreadView[], chosen: Thread
   if (chosen?.id) lanes.set(chosen.id, { id: chosen.id, title: chosen.title, rows: [] });
   for (const thread of threads) {
     if (!thread.laneId) continue;
-    const known = thread.lane && thread.lane !== LANE_UNAVAILABLE ? thread.lane : undefined;
     const lane = lanes.get(thread.laneId);
-    if (lane) { lane.rows.push(thread); lane.title = known ?? lane.title; }
-    else if (known) lanes.set(thread.laneId, { id: thread.laneId, title: known, rows: [thread] });
+    if (lane) { lane.rows.push(thread); lane.title = thread.laneTitle ?? lane.title; }
+    else if (thread.laneTitle) lanes.set(thread.laneId, { id: thread.laneId, title: thread.laneTitle, rows: [thread] });
   }
   return [...lanes.values()].sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
 }

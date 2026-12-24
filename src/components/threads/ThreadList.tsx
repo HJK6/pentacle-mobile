@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { Fonts } from '../../../constants/Colors';
@@ -27,6 +27,12 @@ export function ThreadList({ threads, state, position, back, newThread, onSelect
   const lanes = useMemo(() => threadLaneChoices(threads, lane), [threads, lane]);
   const rows = useMemo(() => orderThreadRows(lane ? threads.filter(thread => thread.laneId === lane.id) : threads, order), [threads, lane, order]);
   const laneTitle = lane ? lanes.find(item => item.id === lane.id)?.title ?? lane.title : 'All lanes';
+  useEffect(() => {
+    // A lane renamed while chosen keeps its new name when the names are read again.
+    if (!lane?.id || lane.title === laneTitle) return;
+    position.lane = { id: lane.id, title: laneTitle };
+    setView({ order: position.order, lane: position.lane });
+  }, [lane, laneTitle, position]);
   const needsYou = rows.filter(thread => thread.waiting === true);
   const rest = rows.filter(thread => thread.waiting !== true);
   const laneDot = (id: string | null) => {

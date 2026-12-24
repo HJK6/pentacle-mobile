@@ -33,6 +33,8 @@ export type ThreadView = {
   /** Null is no lane; blank is a name still being read. */
   lane: string | null;
   laneId?: string | null;
+  /** The verified name of the lane; absent whenever `lane` is only a word for not knowing it. */
+  laneTitle?: string;
   waiting?: boolean | null;
   mark: string;
   color: string;

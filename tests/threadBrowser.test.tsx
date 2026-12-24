@@ -32,7 +32,7 @@ const page = (entries: ReturnType<typeof sourceRow>[], next_key: readonly [strin
   ({ type: 'thread_ledger.timeline.ok' as const, entries, next_key });
 
 const threads: ThreadView[] = [
-  { id: 'thread-a', title: 'Garden notes', lane: 'Projects', laneId: 'lane-projects', mark: 'M2 10c2.5-6 4.5-6 6 0s3.5 6 6 0', color: '#baa0ff', lightColor: '#960ee7', preview: 'Plants are ready.', activity: '10:00', activityOrder: 1, unread: true, messages: [{ id: 'a1', kind: 'input', text: 'How is the garden?' }, { id: 'a2', kind: 'reply', text: 'The plants are ready.' }] },
+  { id: 'thread-a', title: 'Garden notes', lane: 'Projects', laneId: 'lane-projects', laneTitle: 'Projects', mark: 'M2 10c2.5-6 4.5-6 6 0s3.5 6 6 0', color: '#baa0ff', lightColor: '#960ee7', preview: 'Plants are ready.', activity: '10:00', activityOrder: 1, unread: true, messages: [{ id: 'a1', kind: 'input', text: 'How is the garden?' }, { id: 'a2', kind: 'reply', text: 'The plants are ready.' }] },
   { id: 'thread-b', title: 'Travel notes', lane: null, laneId: null, mark: 'M2 11l3.5-6 3 5 3-5 2.5 4', color: '#fd962c', lightColor: '#753f30', preview: 'Tickets are ready.', activity: '11:00', activityOrder: 2, messages: [{ id: 'b1', kind: 'reply', text: 'The tickets are ready.' }] },
 ];
 
@@ -533,7 +533,7 @@ test('an empty list says what it is: loading, settled, filtered or failed', () =
 });
 
 test('a lane name still being read is blank and cannot be chosen', () => {
-  render(<ThreadBrowser threads={[{ ...threads[0], lane: '' }]} />);
+  render(<ThreadBrowser threads={[{ ...threads[0], lane: '', laneTitle: undefined }]} />);
   expect(screen.queryByText(/No lane|Lane unavailable/)).toBeNull();
   fireEvent.press(screen.getByTestId('thread-list-lane'));
   expect(screen.getAllByRole('menuitem').map(item => item.props.accessibilityLabel)).toEqual(['All lanes, 1 thread', 'No lane, 0 threads']);
@@ -543,14 +543,16 @@ describe('the filter and order line', () => {
   const base = { ...threads[0], unread: false, waiting: false, messages: [] };
   const hour = (value: number) => new Date(Date.now() - value * 3_600_000).toISOString();
   const rows: ThreadView[] = [
-    { ...base, id: 'ask-old', title: 'Ask old', waiting: true, laneId: 'music', lane: 'Music', activity: hour(9), activityOrder: 5 },
+    { ...base, id: 'ask-old', title: 'Ask old', waiting: true, laneId: 'music', lane: 'Music', laneTitle: 'Music', activity: hour(9), activityOrder: 5 },
     { ...base, id: 'ask-undated', title: 'Ask undated', waiting: true, laneId: null, lane: null, activity: '', activityOrder: 6 },
-    { ...base, id: 'ask-new', title: 'Ask new', waiting: true, laneId: 'home', lane: 'Home', activity: hour(8), activityOrder: 7 },
-    { ...base, id: 'new', title: 'New', laneId: 'home', lane: 'Home', activity: hour(1), activityOrder: 4 },
-    { ...base, id: 'undated', title: 'Undated', laneId: 'home', lane: 'Home', activity: '', activityOrder: 1 },
+    { ...base, id: 'ask-new', title: 'Ask new', waiting: true, laneId: 'home', lane: 'Home', laneTitle: 'Home', activity: hour(8), activityOrder: 7 },
+    { ...base, id: 'new', title: 'New', laneId: 'home', lane: 'Home', laneTitle: 'Home', activity: hour(1), activityOrder: 4 },
+    { ...base, id: 'undated', title: 'Undated', laneId: 'home', lane: 'Home', laneTitle: 'Home', activity: '', activityOrder: 1 },
     { ...base, id: 'unknown-lane', title: 'Unknown lane', waiting: null, laneId: undefined, lane: 'Lane unavailable', activity: hour(2), activityOrder: 3 },
-    { ...base, id: 'old', title: 'Old', laneId: 'home-two', lane: 'Home', activity: hour(3), activityOrder: 2 },
+    { ...base, id: 'old', title: 'Old', laneId: 'home-two', lane: 'Home', laneTitle: 'Home', activity: hour(3), activityOrder: 2 },
   ];
+
+  const unread = (from: readonly ThreadView[]) => from.map(row => ({ ...row, lane: row.laneId === null ? null : 'Lane unavailable', laneTitle: undefined }));
 
   test('Needs you stays first in both orders and a row without an activity time is last in each group', () => {
     render(<ThreadBrowser threads={rows} />);
@@ -587,12 +589,38 @@ describe('the filter and order line', () => {
     const view = render(<ThreadBrowser threads={rows} />);
     fireEvent.press(screen.getByTestId('thread-list-lane'));
     fireEvent.press(screen.getByTestId('thread-lane-choice-music'));
-    view.rerender(<ThreadBrowser threads={rows.map(row => ({ ...row, lane: row.laneId === null ? null : 'Lane unavailable' }))} />);
+    view.rerender(<ThreadBrowser threads={unread(rows)} />);
     expect(shownTitles()).toEqual(['Ask old']);
     expect(screen.getByLabelText('Lane: Music')).toBeTruthy();
     fireEvent.press(screen.getByTestId('thread-list-lane'));
     expect(screen.getAllByRole('menuitem').map(item => item.props.accessibilityLabel))
       .toEqual(['All lanes, 7 threads', 'Music, 1 thread', 'No lane, 1 thread']);
+  });
+
+  test('a chosen lane renamed on screen keeps the new name when the names are read again and when its last row leaves', () => {
+    const position = createThreadListPosition();
+    const list = (next: readonly ThreadView[]) => <ThreadBrowser threads={next} listPosition={position} />;
+    const view = render(list(rows));
+    fireEvent.press(screen.getByTestId('thread-list-lane'));
+    fireEvent.press(screen.getByTestId('thread-lane-choice-music'));
+    const renamed = rows.map(row => row.laneId === 'music' ? { ...row, lane: 'Recordings', laneTitle: 'Recordings' } : row);
+    view.rerender(list(renamed));
+    expect(screen.getByLabelText('Lane: Recordings')).toBeTruthy();
+    view.rerender(list(unread(renamed)));
+    expect(screen.getByLabelText('Lane: Recordings')).toBeTruthy();
+    view.rerender(list(renamed.filter(row => row.laneId !== 'music')));
+    expect(screen.getByLabelText('Lane: Recordings')).toBeTruthy();
+    view.unmount();
+    render(list([]));
+    expect(screen.getByLabelText('Lane: Recordings')).toBeTruthy();
+  });
+
+  test('a lane really titled Lane unavailable can be chosen', () => {
+    render(<ThreadBrowser threads={[{ ...rows[0], lane: 'Lane unavailable', laneTitle: 'Lane unavailable' }, rows[5]]} />);
+    fireEvent.press(screen.getByTestId('thread-list-lane'));
+    fireEvent.press(screen.getByTestId('thread-lane-choice-music'));
+    expect(shownTitles()).toEqual(['Ask old']);
+    expect(screen.getByLabelText('Lane: Lane unavailable')).toBeTruthy();
   });
 
   test('a row holds title and time, then preview and lane, and leaves the lane out when one is chosen', () => {
