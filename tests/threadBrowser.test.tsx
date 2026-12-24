@@ -387,6 +387,28 @@ describe('the thread header', () => {
       expect(same(session, { ...session, ...change })).toBe(false);
   });
 
+  test('Status stays open for a new read scope, and ends for good with another thread, session or reader', () => {
+    const base = { reader: jest.fn(), threadId: 'thread-a' as string | undefined, boundary: 1 as unknown, binding: 'ledger' as string | undefined };
+    const tree = (scope: typeof base, selectedThreadId = 'thread-a') => <ThreadBrowser threads={threads} selectedThreadId={selectedThreadId}
+      status={{ scope, read: jest.fn(async () => {}) } as any} />;
+    const expanded = () => screen.getByTestId('thread-status-chip').props.accessibilityState.expanded;
+    const view = render(tree(base));
+    const open = () => { view.rerender(tree(base)); if (!expanded()) fireEvent.press(screen.getByTestId('thread-status-chip')); expect(expanded()).toBe(true); };
+    open();
+    for (const scope of [{ ...base, boundary: null, threadId: undefined, binding: undefined }, { ...base, boundary: 2 }]) {
+      view.rerender(tree(scope));
+      expect(expanded()).toBe(true);
+    }
+    const others: [typeof base, string?][] = [[{ ...base, threadId: 'thread-b' }, 'thread-b'], [{ ...base, binding: 'another session' }], [{ ...base, reader: jest.fn() }]];
+    for (const [scope, selected] of others) {
+      open();
+      view.rerender(tree(scope, selected));
+      expect(expanded()).toBe(false);
+      view.rerender(tree(base));
+      expect(expanded()).toBe(false);
+    }
+  });
+
   test('the Status button has no ring, an amber dot when the thread needs you and the close mark when open', () => {
     const { Circle } = require('react-native-svg');
     const fixture = require('./fixtures/thread-status/status-current.json');

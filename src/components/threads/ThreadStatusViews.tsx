@@ -22,7 +22,7 @@ function time(value: string) {
   return new Date(value).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 }
 
-function Link({ label, onPress, accessibilityLabel, testID }: { label: string; onPress: () => void; accessibilityLabel?: string; testID?: string }) {
+export function Link({ label, onPress, accessibilityLabel, testID }: { label: string; onPress: () => void; accessibilityLabel?: string; testID?: string }) {
   const { palette: p } = useActiveTheme();
   return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} testID={testID} onPress={onPress} style={styles.link}>
     <Text style={[styles.label, styles.emphasis, { color: p.green }]}>{label} ›</Text>

@@ -22,6 +22,9 @@ export function useThreadStatusContext(reader: FixtureThreadReader, show: Thread
   const chatQuestions = questionState?.scope === scope ? questionState.questions : [];
   const questions = questionState?.refresh === refresh ? chatQuestions : [];
   const catalog = catalogState?.scope === scope && catalogState.refresh === refresh ? catalogState.catalog : [];
+  // Whether each read has answered for this scope and refresh.
+  const questionsReady = !reader.questions || questionState?.scope === scope && questionState.refresh === refresh;
+  const catalogReady = !reader.catalog || catalogState?.scope === scope && catalogState.refresh === refresh;
   const reviews = useMemo(() => approvedReviews(milestones, catalog).filter(link => refused?.scope !== scope || !refused.reviews.includes(reviewKey(link))),
     [milestones, catalog, refused, scope]);
   async function readQuestions() {
@@ -82,7 +85,7 @@ export function useThreadStatusContext(reader: FixtureThreadReader, show: Thread
     return null;
   }
 
-  return { chatQuestions, questions, reviews, openQuestion, openReview, refuseReview };
+  return { questionsReady, catalogReady, chatQuestions, questions, reviews, openQuestion, openReview, refuseReview };
 }
 export type ThreadStatusContext = ReturnType<typeof useThreadStatusContext>;
 
