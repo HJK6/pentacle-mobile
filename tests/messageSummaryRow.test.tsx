@@ -1,9 +1,10 @@
 // The real chat row with a saved summary: what it shows, and what the icon and a long press give back.
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react-native';
 import type { PentacleTranscriptItem } from 'pentacle-chat-core';
-import { TranscriptRow } from '../app/pentacle/session/[streamId]';
-import { SummarizedMessage, SummaryScrollContext, type SummaryScroll } from '../src/components/chat/MessageSummary';
+import { assembleChatRows, TranscriptRow } from '../app/pentacle/session/[streamId]';
+import { SummarizedMessage, SummaryScrollContext, useSummaryScroll, type SummaryScroll } from '../src/components/chat/MessageSummary';
+import type { VoiceTake } from '../src/services/voiceDelivery';
 import { Text } from 'react-native';
 
 const MockNativeMethods = require('react-native/jest/MockNativeMethods').default;
@@ -44,6 +45,7 @@ test('the bubble shows the summary, the icon shows the exact words in its place,
   expect(screen.queryByTestId('message-summary-points')).toBeNull();
   expect(screen.queryByText('Summarized')).toBeNull();
   expect(toggle().props.accessibilityState).toEqual({ expanded: true });
+  expect(toggle().props.accessibilityLabel).toBe('Show summary');
 
   fireEvent.press(toggle());
   expect(screen.queryByText(words)).toBeNull();
@@ -55,7 +57,7 @@ test('opening holds the top of the bubble where it was', () => {
   MockNativeMethods.measureInWindow.mockImplementation((done: (x: number, y: number, w: number, h: number) => void) =>
     done(0, tops.shift() ?? 400, 300, 60));
   const frame = jest.spyOn(global, 'requestAnimationFrame').mockImplementation(run => { run(0); return 0; });
-  const scroll: SummaryScroll = { pause: jest.fn(), shift: jest.fn(), onScroll: () => () => {}, bottom: done => done(800) };
+  const scroll = { pause: jest.fn(), shift: jest.fn(), onScroll: () => () => {}, bottom: (done: (y: number) => void) => done(800) } as unknown as SummaryScroll;
   render(<SummaryScrollContext.Provider value={scroll}>
     <SummarizedMessage rowId="input_1" summaryBubble={<Text>short</Text>} wordsBubble={<Text>long</Text>} />
   </SummaryScrollContext.Provider>);
@@ -69,4 +71,43 @@ test('opening holds the top of the bubble where it was', () => {
   expect(scroll.shift).toHaveBeenCalledWith(400 - 120);
   MockNativeMethods.measureInWindow.mockReset();
   frame.mockRestore();
+});
+
+test('a chat too short to scroll gets the room first and scrolls once it is laid out', () => {
+  const scrollToOffset = jest.fn();
+  const offset = { current: 0 }, following = { current: true };
+  const { result } = renderHook(() => useSummaryScroll({ current: { scrollToOffset } }, offset, following, 24));
+  // 100 points of content in a 600 point list: opening has to move the bubble by 800.
+  act(() => { result.current.scroll.resized(600); result.current.scroll.contentResized(100); });
+  act(() => result.current.scroll.shift(800));
+  expect(result.current.spacer).toBe(1300);
+  expect(scrollToOffset).not.toHaveBeenCalled();
+  act(() => result.current.scroll.contentResized(100 + 1300));
+  expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 800, animated: false });
+  expect(following.current).toBe(false);
+  // Closing scrolls back at once and gives the room up.
+  offset.current = 800;
+  act(() => result.current.scroll.shift(-800));
+  expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: false });
+  expect(result.current.spacer).toBe(500);
+});
+
+test('a long chat scrolls at once and adds no room', () => {
+  const scrollToOffset = jest.fn();
+  const { result } = renderHook(() => useSummaryScroll({ current: { scrollToOffset } }, { current: 40 }, { current: false }, 24));
+  act(() => { result.current.scroll.resized(600); result.current.scroll.contentResized(5000); });
+  act(() => result.current.scroll.shift(300));
+  expect(scrollToOffset).toHaveBeenCalledWith({ offset: 340, animated: false });
+  expect(result.current.spacer).toBe(0);
+});
+
+test.each(['Preview', 'Source unavailable', undefined])('a pending voice recording keeps the limits of the history row it stands in for (%s)', label => {
+  const recordingId = '123e4567-e89b-12d3-a456-426614174000';
+  const rows = assembleChatRows({
+    ledger: { intents: [], messages: [{ id: 'held', kind: 'input', text: 'Excerpt', label, requestId: 'thread-voice-' + recordingId,
+      ...(!label && { summary }) }] },
+    takes: [{ recordingId, createdAt: Date.parse('2026-12-23T12:00:00Z'), manifest: {} } as unknown as VoiceTake],
+  });
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject(label ? { text: 'Excerpt', notice: label } : { text: 'Excerpt', summary });
 });

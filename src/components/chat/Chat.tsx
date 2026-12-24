@@ -1083,6 +1083,8 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry): T
       if (row.threadRequestId || !acknowledged) {
         // Only the retained take can retry or discard this recording.
         entries.push({...take, text:row.text, attachments:row.attachments ?? take.attachments,
+          // What limits a summary on the row it replaces still limits it here.
+          ...(row.summary && {summary:row.summary}), ...((row as ThreadRow).notice && {notice:(row as ThreadRow).notice}),
           ...(row.threadRequestId && {timestamp:row.timestamp, localIntent:row.localIntent, ledgerKey:row.ledgerKey,
             threadSourcePointer:row.threadSourcePointer, sourceKey:row.sourceKey})});
         continue;
@@ -5388,7 +5390,7 @@ function ChatViewport({
   const [, refreshAnchor] = React.useReducer((n: number) => n + 1, 0);
   const settleReturn = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const measuredOffset = useRef(0);
-  const summaryScroll = useSummaryScroll(transcriptRef, measuredOffset, isAtBottomRef, NEAR_BOTTOM_OFFSET);
+  const { scroll: summaryScroll, spacer: summarySpacer } = useSummaryScroll(transcriptRef, measuredOffset, isAtBottomRef, NEAR_BOTTOM_OFFSET);
   const cancelReturn = useRef<(() => void) | undefined>(undefined);
   const { linkReturn } = history;
   const stopReturn = useCallback(() => {
@@ -5471,7 +5473,8 @@ function ChatViewport({
               if (onExactIndexFailure?.()) return;
               transcriptRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
             }}
-            ListFooterComponent={inspecting ? null : transcriptFooter}
+            // The room above the oldest row lets a short chat hold an opened bubble's top.
+            ListFooterComponent={inspecting ? null : <>{transcriptFooter}<View testID="summary-spacer" style={{ height: summarySpacer }} /></>}
             ListHeaderComponent={inspecting ? null : cards ? <>{bottomContent}{cards}</> : bottomContent}
             inverted
             keyboardShouldPersistTaps="always"
@@ -5495,8 +5498,10 @@ function ChatViewport({
             // append would yank the viewport the user just scrolled — contract point 4.
             // The state is still what re-renders us (it drives the pill below), so the ref
             // read here always lands on a render the state change also schedules.
+            onLayout={event => summaryScroll.resized(event.nativeEvent.layout.height)}
             maintainVisibleContentPosition={isAtBottomRef.current || linkReturn.away ? undefined : TRANSCRIPT_BOTTOM_ANCHOR}
             onContentSizeChange={(_width, height) => {
+              summaryScroll.contentResized(height);
               const position = linkReturn;
               if (position.away) clearTimeout(settleReturn.current);
               if (position.away && (height <= 0 || cancelReturn.current)) return;

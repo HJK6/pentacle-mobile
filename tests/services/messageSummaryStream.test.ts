@@ -82,3 +82,44 @@ test.each([['assistant chat', composite, 'input-'], ['ordinary chat', ordinary, 
     expect(summaries(session)).toEqual(['Newer', 'Pushed']);
     expect(reads()).toHaveLength(read + 1);
   });
+
+function welcome() {
+  socket.readyState = Socket.OPEN;
+  socket.onopen?.();
+  socket.message({type:'welcome', auth:{operator:{protocol_version:2, scheme:'hmac-sha256-v2',
+    nonce:'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8', expires_at:Date.now() / 1000 + 10}}});
+  socket.message({type:'snapshot', sessions:[composite, ordinary], events:[]});
+}
+
+test.each([['assistant chat', composite, 'input-', 'request-'], ['ordinary chat', ordinary, 'request-', 'input-']] as const)(
+  'the %s reads only its own kind of identifier', async (_name, session, prefix, other) => {
+    await fetchPage(session, [user(session, 9)]);
+    push(session, other + 9, 'Another message', 5);
+    expect(summaries(session)).toEqual([undefined]);
+    push(session, prefix + 9, 'This message', 1);
+    expect(summaries(session)).toEqual(['This message']);
+  });
+
+test('after a dropped connection the next page retires older pushes and keeps newer ones', async () => {
+  await fetchPage(ordinary, [user(ordinary, 9), user(ordinary, 10)]);
+  push(ordinary, 'request-9', 'Before the drop', 2);
+  push(ordinary, 'request-10', 'Before the drop', 1);
+  socket.close();
+  expect(summaries(ordinary)).toEqual(['Before the drop', 'Before the drop']);
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  push(ordinary, 'request-10', 'After the drop', 3);
+  await fetchPage(ordinary, [user(ordinary, 9), user(ordinary, 10)]);
+  expect(summaries(ordinary)).toEqual([undefined, 'After the drop']);
+});
+
+test.each(['credential', 'endpoint'])('a %s change forgets pushed summaries', async kind => {
+  await fetchPage(ordinary, [user(ordinary, 9)]);
+  push(ordinary, 'request-9', 'Another account', 2);
+  if (kind === 'credential') stream.setPentacleAuthToken('pentacle-auth-v2:' + Buffer.from(JSON.stringify({
+    client_kind:'pentacle-mobile', credential_id:'123e4567-e89b-12d3-a456-426614174001',
+    proof_key: Buffer.alloc(32, 9).toString('base64url'), version:2,
+  })).toString('base64url'));
+  else stream.setPentacleWsUrl('ws://other.example/ws');
+  expect(stream.getPentacleStreamState().messageSummaries).toBeUndefined();
+});

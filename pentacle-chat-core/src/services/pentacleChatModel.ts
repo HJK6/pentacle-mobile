@@ -1888,7 +1888,8 @@ function buildSessionTranscriptRows(
     if (nextItem.isUser) {
       // The assistant composite names a message by its message ID, an ordinary chat by its request ID.
       const request = typeof event.raw?.request_id === 'string' && event.raw.request_id ? event.raw.request_id : event.request_id;
-      const summary = resolveMessageSummary(state.messageSummaries, streamId, [event.message_id, request], event.summary);
+      const id = isPentacleAssistantCompositeSession(session) ? event.message_id : request;
+      const summary = resolveMessageSummary(state.messageSummaries, streamId, [id], event.summary);
       if (summary) nextItem.summary = summary;
     }
     if (event.meta?.voice && typeof event.meta.voice.duration_s === 'number') {
