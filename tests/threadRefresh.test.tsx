@@ -4,6 +4,7 @@ import { act, render } from '@testing-library/react-native';
 import { ThreadFixtureBrowser, type FixtureThreadReader } from '../src/components/threads/ThreadFixtureBrowser';
 import type { ThreadView } from '../src/components/threads/ThreadBrowser';
 import type { ThreadTimeline, ThreadTimelineKey } from '../src/services/threadLedger';
+import type { OpenThreadQuestion } from '../src/services/threadStatusContext';
 
 jest.mock('expo-constants', () => require('./helpers/stubs/expoConstants.cjs'));
 jest.mock('expo-router', () => require('./helpers/mocks/expoRouter').makeMock());
@@ -423,6 +424,19 @@ describe('a page that takes long', () => {
     expect(fixture.calls.pages).toHaveLength(1);
   });
 
+  test('keeps running as the first page when the access check beside it is lost', async () => {
+    const fixture = service(40);
+    const release = heldPage(fixture);
+    await open(fixture);
+    fixture.state.showFailure = lost();
+    await tick(16_000);
+    fixture.state.showFailure = undefined;
+    expect(mockProps.threads[0]).toMatchObject({ loading: true, unavailable: false });
+    await release();
+    expect(shown()).toHaveLength(40);
+    expect(fixture.calls.pages).toHaveLength(1);
+  });
+
   test('does not hold the access check on return to the front', async () => {
     const fixture = service(40, { revision: false });
     await open(fixture);
@@ -439,6 +453,53 @@ describe('a page that takes long', () => {
     await release();
     expect(mockProps.threads[0]).toMatchObject({ unavailable: true, pages: [] });
   });
+});
+
+test.each(['first', 'later'] as const)('a %s page still open on the old connection does not hold the new one', async part => {
+  const fixture = service(40, { revision: false });
+  const releaseOld = heldPage(fixture);
+  if (part === 'later') fixture.state.hold = undefined;
+  const view = await open(fixture, 1, { refreshKey: 'connection A' });
+  let release = releaseOld;
+  if (part === 'later') {
+    await tick(16_000);
+    release = heldPage(fixture);
+    await leadActs(1);
+    await tick(0);
+  }
+  const pages = fixture.calls.pages.length;
+  fixture.state.rows.unshift(row(41));
+  const releaseNew = heldPage(fixture);
+  await act(async () => view.change({ refreshKey: 'connection B' }));
+  await tick(0);
+  expect(fixture.calls.pages).toHaveLength(pages + 1);
+  const before = mockProps.threads[0].pages;
+  // The old answer changes nothing, and the new read still counts as open.
+  await act(async () => release());
+  await leadActs(2);
+  await tick(30_000);
+  expect(mockProps.threads[0].pages).toEqual(before);
+  expect(fixture.calls.pages).toHaveLength(pages + 1);
+  await releaseNew();
+  expect(shown()).toEqual(fixture.state.rows.map(item => item.text));
+});
+
+const link = { threadId: id, questionId: 'question', notificationId: 'card', title: 'Which route?' } as OpenThreadQuestion;
+test('a question opens again after a refusal and a new connection that allows the thread', async () => {
+  const fixture = service(40);
+  const questions = jest.fn(async () => [link]);
+  fixture.reader.questions = questions;
+  const view = await open(fixture, 1, { refreshKey: 'connection A' });
+  expect(await act(async () => mockProps.statusContext.openQuestion(link))).toEqual(link);
+  fixture.state.showFailure = refusal();
+  await tick(15_000);
+  expect(mockProps.threads[0].hideContent).toBe(true);
+  fixture.state.showFailure = undefined;
+  await act(async () => view.change({ refreshKey: 'connection B' }));
+  await tick(0);
+  const before = { show: fixture.calls.show, questions: questions.mock.calls.length };
+  expect(await act(async () => mockProps.statusContext.openQuestion(link))).toEqual(link);
+  expect({ show: fixture.calls.show, questions: questions.mock.calls.length }).toEqual({ show: before.show + 1, questions: before.questions + 1 });
 });
 
 test('a question card that arrives during a check still reads the list and the milestones', async () => {
@@ -475,9 +536,8 @@ test('a new connection in the background is read on return', async () => {
 });
 
 // A fixed seed makes every run the same. Time passes in steps of one second.
-// The last three seeds lose an access check beside the first page.
-const reached = { refused: 0, held: 0, reconnected: 0 };
-test.each([1, 2, 3, 4, 5, 201, 234, 250])('any order of events keeps the schedule sound (seed %i)', async seed => {
+const reached = { refused: 0, held: 0, reconnected: 0, rechecked: 0 };
+test.each([1, 2, 3, 4, 5, 6, 7, 8])('any order of events keeps the schedule sound (seed %i)', async seed => {
   let value = seed;
   const random = () => { value = (value + 0x6d2b79f5) | 0; let t = Math.imul(value ^ (value >>> 15), 1 | value);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -489,6 +549,9 @@ test.each([1, 2, 3, 4, 5, 201, 234, 250])('any order of events keeps the schedul
   let generation = 0, front = true, connection = 0, step = 0, refusals = 0, longest = 0;
   let lastCheck = Date.now(), instant = { at: 0, calls: 0, timers: 0 };
   const open_ = { show: new Set<object>(), page: new Set<object>() };
+  // Set by a permission on a new connection until its whole read starts.
+  let joining = false, allowed = false, latestShow: object | undefined, certain = false;
+  reader.questions = async () => [link];
   let ended = false;
   const onReadDenied = () => { ended = true; refusals++; };
   const problems: string[] = [];
@@ -504,6 +567,9 @@ test.each([1, 2, 3, 4, 5, 201, 234, 250])('any order of events keeps the schedul
     if (ended) problems.push(kind + ' after a refusal, step ' + step);
     if (kind === 'page' && open_.page.size) problems.push('two page reads, step ' + step);
     open_[kind].add(mine);
+    if (kind === 'show') latestShow = mine;
+    else if (joining) joining = allowed = false;
+    if (certain) { open_[kind].delete(mine); return read(); }
     const roll = random();
     const delay = roll < 0.6 ? 0 : roll < 0.9 ? Math.floor(random() * 12_000) : kind === 'page' ? 40_000 : 30_000;
     if (kind === 'page') longest = Math.max(longest, delay);
@@ -515,14 +581,15 @@ test.each([1, 2, 3, 4, 5, 201, 234, 250])('any order of events keeps the schedul
         // Only an answer of the current window can still close the thread.
         throw refusal();
       }
+      if (kind === 'show' && started === generation && latestShow === mine) allowed = true;
       return await read();
     } finally { if (started === generation) open_[kind].delete(mine); }
   };
-  const renew = () => { ended = false; generation++; open_.show.clear(); open_.page.clear(); lastCheck = Date.now(); };
+  const renew = () => { ended = joining = allowed = false; generation++; open_.show.clear(); open_.page.clear(); lastCheck = Date.now(); };
   reader.show = thread => { lastCheck = Date.now(); return answer('show', () => show(thread)); };
   reader.timeline = (thread, cursor) => answer('page', () => timeline(thread, cursor));
   const view = await open(fixture, 1, { refreshKey: 'connection 0', onReadDenied });
-  let rows = 120;
+  let rows = 120, rechecks = 0;
   for (step = 0; step < 600; step++) {
     if (ended && chance(0.1)) { renew(); await act(async () => mockProps.onSelectThread(id)); }
     if (chance(0.1)) await leadActs(step + 1);
@@ -531,17 +598,28 @@ test.each([1, 2, 3, 4, 5, 201, 234, 250])('any order of events keeps the schedul
     if (chance(0.04)) await act(async () => view.change({ intents: own(chance(0.5) ? undefined : 'saved') }));
     if (chance(0.08)) await act(async () => view.change({ onShow: jest.fn(), onRefresh: jest.fn(), onReadFailure: jest.fn() }));
     if (chance(0.04)) { front = !front; if (front) lastCheck = Math.max(lastCheck, Date.now()); await act(async () => inApp(front ? 'active' : 'background')); }
-    if (chance(0.02)) { renew(); await act(async () => view.change({ refreshKey: 'connection ' + ++connection })); }
+    if (chance(0.02)) { renew(); joining = true; await act(async () => view.change({ refreshKey: 'connection ' + ++connection })); }
     await tick(1_000);
     // A timer set by the last answer of this second runs a moment later.
     await tick(1);
     if (ended) continue;
+    if (joining && allowed) problems.push('no whole read on the new connection, step ' + step);
+    const thread = mockProps.threads[0];
+    if (chance(0.1) && !joining && !thread.loading && !thread.unavailable && mockProps.onLoadEarlier) {
+      // The service answers this one at once and allows it.
+      certain = true;
+      const opened = await act(async () => mockProps.statusContext.openQuestion(link));
+      certain = false;
+      rechecks++;
+      if (!opened) problems.push('an allowed thread was not proven again, step ' + step);
+    }
     if (front && !open_.show.size && Date.now() - lastCheck > 15_000) problems.push('no access check for ' + (Date.now() - lastCheck) + ' ms, step ' + step);
   }
   expect(problems).toEqual([]);
   if (refusals) reached.refused++;
   if (longest === 40_000) reached.held++;
   if (connection) reached.reconnected++;
+  if (rechecks) reached.rechecked++;
 });
 test('those runs reached refusals, long pages and new connections', () => {
   for (const runs of Object.values(reached)) expect(runs).toBeGreaterThan(3);

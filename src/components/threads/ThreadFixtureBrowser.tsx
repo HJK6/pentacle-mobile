@@ -181,9 +181,9 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     && showRequest.current === token, [isCurrent]);
   const setRead = useCallback((next: ReadState) => { active.current = next; setCurrent(next); }, []);
   // The access check runs beside a page read. The newest permitted show counts,
-  // and a read whose window was retired no longer holds the next one.
+  // and a read whose window or connection was retired no longer holds the next one.
   const proven = useRef<Detail | null>(null);
-  const pageRead = useRef<{ version: number } | null>(null);
+  const pageRead = useRef<{ live: () => boolean } | null>(null);
   const wake = useRef<(() => void) | undefined>(undefined);
   const rejectRead = useCallback((threadId: string, denied: boolean, retireList = denied) => {
     epoch.current += 1;
@@ -222,7 +222,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     reads.invalidateShow(threadId);
     const token = showRequest.current = reads.beginShow();
     setRead({ threadId, reader, show: null, pages: [], unavailable: false });
-    const opening = { version };
+    const opening = { live: () => isCurrent(version) };
     void (async () => {
       try {
         const show = detail(await reader.show(threadId), threadId, reader);
@@ -329,7 +329,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       return !stopped && reading?.threadId === id && reading.reader === reader
         && !(reading.accessDenied && reading.deniedOn === refreshKey);
     };
-    const paging = () => !!pageRead.current && isCurrent(pageRead.current.version);
+    const paging = () => !!pageRead.current?.live();
     const pagesDue = (now: number) => !paging() && Math.min(due.newest, due.all) <= now;
     const arm = () => {
       clearTimeout(timer);
@@ -419,7 +419,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     // its epoch, a permission lets it finish however long a page takes.
     const readPages = async (started: number, token: number) => {
       const version = epoch.current;
-      const reading = pageRead.current = { version };
+      const reading = pageRead.current = { live: () => isCurrent(version) };
       let whole = due.all <= Date.now();
       const takeWhole = () => { whole = true; due.all = started + READ_ALL_EVERY; };
       if (whole) takeWhole();
@@ -498,7 +498,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
           // Replacing the last cursor releases its request. A late response cannot
           // append to these pages or clear a subsequent tap, even if the key returns.
           const sameCursor = JSON.stringify(latest.pages.at(-1)?.next_key) === JSON.stringify(pages.at(-1)?.next_key ?? null);
-          setRead({ ...latest, show, verifiedOn: refreshKey, pages: samePages ? latest.pages : pages, coveredConfirmed: sameCoverage ? previousCoverage : coveredConfirmed, unavailable: false,
+          setRead({ ...latest, show, verifiedOn: refreshKey, pages: samePages ? latest.pages : pages, coveredConfirmed: sameCoverage ? previousCoverage : coveredConfirmed, unavailable: false, accessDenied: undefined, deniedOn: undefined,
             earlierRequest: sameCursor ? latest.earlierRequest : undefined });
         }
         if (changed || revalidated) handlers.current.onShow?.(id, show);
