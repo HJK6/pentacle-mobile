@@ -408,6 +408,38 @@ test('Show more reads the whole update log of the open chat, and a later row fra
   expect(shown()).toEqual(steps(1, 9));
 });
 
+test('Show more without an open connection sends nothing and reads Try again', async () => {
+  const unsubscribe = stream.subscribePentacleStream(jest.fn());
+  cleanupFns.push(unsubscribe);
+
+  act(() => {
+    jest.advanceTimersByTime(0);
+  });
+  const socket = latestSocket();
+  const updates = Array.from({ length: 5 }, (_, index) => ({ ts: `2026-05-13T11:0${index}:00.000Z`, text: `Logged step ${index + 4}` }));
+  await act(async () => {
+    socket.open();
+    socket.message({ type: 'snapshot', events: [userEvent(120, 'open the log'), assistEvent(121, 'log transcript')], sessions: [session({
+      status_card: { goal: 'Read the log', update: updates[4].text, updates, updates_total: 8, updated_at: updates[4].ts } as PentacleSessionSummary['status_card'],
+    })] });
+  });
+
+  render(<SessionScreen />);
+  expect(await screen.findByText('log transcript')).toBeTruthy();
+  fireEvent.press(screen.getByTestId('session-status-overlay-trigger'));
+  fireEvent.press(screen.getByLabelText('Open 8 status updates'));
+  await act(async () => { socket.close(); });
+  expect(stream.getPentacleStreamState().connected).toBe(false);
+  expect(screen.getByText('Show more')).toBeTruthy();
+
+  await act(async () => { fireEvent.press(screen.getByTestId('status-update-log-more')); });
+  expect(screen.getByText('Try again')).toBeTruthy();
+  expect(screen.queryAllByText(/^Logged step \d+$/)).toHaveLength(5);
+  const sent = MockWebSocket.instances.flatMap((instance) => instance.sent).map((raw) => JSON.parse(raw).type);
+  expect(sent).toContain('hello');
+  expect(sent).not.toContain('inspect_stream');
+});
+
 test('session detail header updates when inventory adds status card fields', async () => {
   const unsubscribe = stream.subscribePentacleStream(jest.fn());
   cleanupFns.push(unsubscribe);

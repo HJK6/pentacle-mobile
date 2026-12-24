@@ -48,13 +48,15 @@ and shows the default name. Setup is in the README's
   knows `status_log_v1` puts only the newest updates in the chat's row and
   their full number in `status_card.updates_total`. **Show more** above them
   then reads the whole log once (`inspect_stream` with `event_tail: 0`), and
-  the entry being read stays in place. If the read fails or has no answer in
-  30 seconds, the button reads **Try again**; the connection stays open. The
-  loaded log is held while the status card is open, for that chat and session
-  generation. Later updates join it by the row's number, or, once the
-  service's log is full, by the time of its last entry. When the row does not
-  show that it reaches the loaded log, as with five new updates in one frame,
-  the log starts from the row again and offers **Show more**.
+  the entry being read stays in place. The button reads **Loading…** while the
+  read is out, and **Try again** if there is no connection, the read fails or
+  30 seconds pass without an answer. An unanswered read does not close the
+  connection. The loaded log is held while the status card is open, for that
+  chat and session generation. Later updates join it by the row's number, or,
+  once the service's log is full, by the time of its last entry; an update with
+  that same time cannot be told from it then and is not added. When the row
+  does not show that it reaches the loaded log, as with five new updates in one
+  frame, the log starts from the row again and offers **Show more**.
 
 ## Work lanes
 

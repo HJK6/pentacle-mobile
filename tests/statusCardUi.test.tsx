@@ -430,11 +430,11 @@ function logOverlay(row: LogRow, loadLog: (streamId: string) => Promise<LogEntry
     loadLog={loadLog} onClose={() => {}} onBackToChats={() => {}} />;
 }
 
-async function loadedLog(count = 12) {
+async function loadedLog(count = 12, log = wholeLog(count)) {
   const reads = logReads();
-  const view = render(logOverlay(shortRow(wholeLog(count)), reads.loadLog));
+  const view = render(logOverlay(shortRow(log), reads.loadLog));
   fireEvent.press(more()!);
-  await act(async () => reads.calls[0].resolve(wholeLog(count)));
+  await act(async () => reads.calls[0].resolve(log));
   expect(shownUpdates()).toEqual(names(1, count));
   const show = (row: LogRow, over?: Record<string, unknown>) => view.rerender(logOverlay(row, reads.loadLog, over));
   return { ...reads, ...view, show };
@@ -600,10 +600,14 @@ describe('update log with Show more', () => {
   // The service keeps the newest 50 updates: a full log keeps its total while its entries move on.
   const fullRow = (last: number) => logRow(wholeLog(last).slice(-5), 50);
 
-  test.each([['one', 51], ['three', 53], ['five', 55]])('a full log gets %s new updates of one row frame at its end and loses none at its top', async (_name, last) => {
+  test.each([
+    ['one new update of one row frame', [51]],
+    ['three new updates of one row frame', [53]],
+    ['two and then three new updates of two row frames', [52, 55]],
+  ])('a full log gets %s at its end and loses none at its top', async (_name, frames) => {
     const { show } = await loadedLog(50);
-    if (last === 55) show(fullRow(52));
-    show(fullRow(last));
+    frames.forEach((last) => show(fullRow(last)));
+    const last = frames.at(-1)!;
     expect(shownUpdates()).toEqual(names(1, last));
     expect(more()).toBeNull();
     fireEvent.press(screen.getByTestId('status-update-log-back'));
@@ -627,11 +631,30 @@ describe('update log with Show more', () => {
     expect(within(more()!).getByText('Show more')).toBeTruthy();
   });
 
-  test('a full log that moved past every entry of the row is dropped and the button is back', async () => {
+  test.each([['five', 55], ['six', 56]])('a full log with %s new updates in one row frame is dropped and the button is back', async (_name, last) => {
     const { show } = await loadedLog(50);
-    show(fullRow(56));
-    expect(shownUpdates()).toEqual(names(52, 56));
+    show(fullRow(last));
+    expect(shownUpdates()).toEqual(names(last - 4, last));
     expect(within(more()!).getByText('Show more')).toBeTruthy();
+  });
+
+  test('a full log joins at the last entry with the time of its own last one', async () => {
+    const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+    // 49 and 50 have one time, and 51 and 52 another.
+    const log = wholeLog(53).map((entry, index) => index === 49 || index === 51 ? { ...entry, ts: logEntry(index).ts } : entry);
+    const { show } = await loadedLog(50, log.slice(0, 50));
+    const showTo = (last: number) => show(logRow(log.slice(last - 5, last), 50));
+    showTo(51);
+    expect(shownUpdates()).toEqual(names(1, 51));
+    // The limit: 52 cannot be told from 51, so it is not added.
+    showTo(52);
+    expect(shownUpdates()).toEqual(names(1, 51));
+    showTo(53);
+    expect(shownUpdates()).toEqual([...names(1, 51), 'Update 53']);
+    expect(more()).toBeNull();
+    // React reports two entries with one key here.
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
   });
 
   test('a row frame without a newer update adds nothing and draws once', async () => {
