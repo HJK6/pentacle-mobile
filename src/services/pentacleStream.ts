@@ -34,7 +34,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSyncExternalStoreWithSelector } from 'use-sync-external-store/shim/with-selector';
 import { getAssistantStreamId } from '../config/local';
 import { getDefaultPentacleWsUrl } from '../config/pentacle';
-import { decodeThreadRead, logTelemetry, getHostTheme } from 'pentacle-chat-core';
+import { decodeThreadRead, logTelemetry, getHostTheme, parseServerEventTimeStrict, serverUserEchoMatchesAttachmentWrapper } from 'pentacle-chat-core';
 import { buildDaemonQuestionAnswer } from './daemonQuestionAnswer';
 import { TELEMETRY_EVENTS } from 'pentacle-chat-core';
 import { applyScheduleLifecycle, replaceScheduledFromSnapshot, type RecurringEdit, type RecurringRule } from './recurringSchedules';
@@ -51,6 +51,12 @@ import {
 import { validateSpawnCatalog, type SpawnCatalog, type SpawnProvider } from './spawnCatalog';
 import { AccountStatusError, validateAccountStatus, type AccountStatus } from './accountStatus';
 import { selectSendNowVersion, type SendNowStreamState } from './sendNowVersion';
+import {
+  ATTACHMENT_UNREADABLE, DOCUMENT_UPLOAD_PURPOSE, documentRefusalText, DOCUMENTS_IN_THREAD, DOCUMENTS_UNAVAILABLE, isDocumentAsset, isDocumentEntry, OPERATOR_DOCUMENTS_CAPABILITY, operatorDocumentsEpoch,
+  operatorDocumentsOffered, setOperatorDocumentsOffered,
+} from './documentAttachments';
+import { DOCUMENT_UPLOAD_PIECE_BYTES, driveDocumentEntry, rowAttachments } from './documentSend';
+import { releaseStagedDocument } from './stagedDocuments';
 import {
   createOperatorAuthV2Hello,
   OPERATOR_AUTH_V2_PREFIX,
@@ -280,6 +286,8 @@ const VOICE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const VOICE_SHA256 = /^[0-9a-f]{64}$/;
 let outboundCommitSupported = false;
 export const supportsOutboundCommit = () => outboundCommitSupported;
+// Operator documents (wave 2): offered only while the current connection's snapshot shows it.
+export const supportsOperatorDocuments = operatorDocumentsOffered;
 export type OutboundStatus = { state: string; milestones: Record<string, unknown>; display_text?: string };
 export function getOutboundOperation(operationId: string): Promise<OutboundStatus> { return sendCommand({ type: 'outbound.get', operation_id: operationId }, 'outbound.get'); }
 export function cancelOutboundOperation(operationId: string): Promise<{state: string}> { return sendCommand({ type: 'outbound.cancel', operation_id: operationId }, 'outbound.cancel'); }
@@ -383,6 +391,7 @@ function rememberVoiceClose(message: Record<string, unknown>) {
 function resetVoiceScope() {
   resetColdOutboxPresentation();
   outboundCommitSupported = false;
+  setOperatorDocumentsOffered(false);
   void synchronizeOutbox().catch(() => undefined);
   voiceScopeGeneration += 1;
   threadAccessById.clear();
@@ -948,6 +957,9 @@ const listeners = new Set<() => void>();
 // once the optimistic_id leaves optimisticSends (landed, cancelled, rekeyed) —
 // and never persist across app restarts.
 const uploadRetryByOptimisticId = new Map<string, () => Promise<ChatAttachment[]>>();
+// A message with a document that the outbox does not hold yet keeps its files with
+// its row: Retry admits the same files, and a discarded row releases them.
+const documentAdmissions = new Map<string, ProcessedAsset[]>();
 
 function pruneUploadRetries(next: PentacleStreamState) {
   if (!uploadRetryByOptimisticId.size) return;
@@ -1977,6 +1989,9 @@ function setState(next: PentacleStreamState, notify = true) {
         if (submitted) outboxStore.discardSubmitted(submitted);
         registeredSends.delete(row.optimistic_id);
         textSubmissions.delete(row.optimistic_id);
+        const files = documentAdmissions.get(row.optimistic_id);
+        documentAdmissions.delete(row.optimistic_id);
+        for (const asset of files ?? []) void releaseStagedDocument(asset);
       }
       if ((!current || current.status === 'acked' || current.status === 'echoed') && row.status !== 'returned_to_prompt') {
         const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || e.kind === 'photo') && e.frame.request_id === row.request_id);
@@ -2270,6 +2285,7 @@ function socketGenerationMatches(generation: number) {
 function invalidateCurrentSocketGeneration(socketClosed = false) {
   resetConsentConnection();
   resetHostedDashboardPolicy();
+  setOperatorDocumentsOffered(false);
   currentSocketGeneration += 1;
   dropHeldFocusedTail();
   if (socketClosed && (assistantInventory || heldOriginIdentity)) holdAssistantOriginsForSocketClose();
@@ -4567,6 +4583,7 @@ function handleMessageInner(raw: string) {
     replaceScheduledFromSnapshot(message);
     const capabilities = message.capabilities as Record<string, unknown> | undefined;
     outboundCommitSupported = capabilities?.outbound_commit_v1 === true;
+    setOperatorDocumentsOffered(capabilities?.[OPERATOR_DOCUMENTS_CAPABILITY] === true);
     consentProtocolSupported = capabilities?.consent_enrollment_offer_v1 === true && capabilities?.consent_open_v1 === true;
     consentHostId = typeof message.consent_host_id === 'string' ? message.consent_host_id : '';
     const sessions = Array.isArray(message.sessions)
@@ -4836,6 +4853,8 @@ function handleMessageInner(raw: string) {
       pending.resolve({
         blob_sha: String(message.blob_sha || ''),
         size_bytes: typeof message.size_bytes === 'number' ? message.size_bytes : undefined,
+        // A managed upload (documents) answers with the daemon's own upload id.
+        ...(typeof message.upload_id === 'string' ? { upload_id: message.upload_id } : {}),
       });
     }
     return;
@@ -4846,7 +4865,8 @@ function handleMessageInner(raw: string) {
     if (pending) {
       settlePendingRequest(message.request_id);
       pending.reject(pending.voiceUploadId ? voiceError(String(message.error_code || 'invalid_request'))
-        : new Error(String(message.error || message.error_code || 'blob upload failed')));
+        : Object.assign(new Error(String(message.error || message.error_code || 'blob upload failed')),
+          typeof message.error_code === 'string' ? { code: message.error_code } : {}));
     }
     return;
   }
@@ -5923,6 +5943,7 @@ function connect() {
 
   ws.onclose = (event) => {
     if (!socketGenerationMatches(myGen) || socket !== ws) return;
+    setOperatorDocumentsOffered(false);
     if (operatorWelcomeTimer) {
       clearTimeout(operatorWelcomeTimer);
       operatorWelcomeTimer = null;
@@ -7812,10 +7833,22 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
       if (status.state !== 'failed') { queueSendReceiptQuery(String(saved.frame.request_id)); return false; }
       failure = String(status.milestones.server_finish_failed_code ?? failure ?? 'send_unconfirmed');
     }
-    const nextId = failure === 'not_landed' ? requestId('photo') : optimistic.request_id;
-    await outboxStore.update(saved.id,e => e.kind === 'photo' ? {...e,mandateFailed:true,error:undefined,frame:{...e.frame,request_id:nextId}}:e);
+    // A document message refused as attachment_missing delivered nothing: every file goes up again under new ids, then one new send.
+    const reupload = failure === 'attachment_missing' && isDocumentEntry(saved);
+    const nextId = failure === 'not_landed' || reupload ? requestId('photo') : optimistic.request_id;
+    await outboxStore.update(saved.id,e => e.kind === 'photo' ? {...e,mandateFailed:true,error:undefined,frame:{...e.frame,request_id:nextId},
+      ...(reupload ? { uploaded: [], attachments: e.attachments.map(({ upload_request: _r, upload_id: _u, ...a }) => a) } : {})}:e);
     if (nextId !== optimistic.request_id) setState(rotateOptimisticSendRequestId(state,optimisticId,nextId));
     await drivePhotoEntry(saved.id); return true;
+  }
+  // A message with a document that the outbox did not hold: admit the same files again.
+  const unadmitted = documentAdmissions.get(optimisticId);
+  if (unadmitted) {
+    setState(reduceRetryOptimisticSend(state, optimisticId, Date.now()));
+    return sendPhotoOutbox(optimisticId, unadmitted).then(() => true, (error) => {
+      markOptimisticFailed(optimisticId, error instanceof Error ? error.message : 'upload_error');
+      return false;
+    });
   }
   const session = state.sessions.find((item) => item.stream_id === optimistic.stream_id);
   if (!session) return false;
@@ -7899,7 +7932,14 @@ export function replaceOptimisticAttachments(
   attachments: ChatAttachment[],
 ) {
   const optimistic = state.optimisticSends?.[optimistic_id];
-  if (!optimistic || isVoiceOwnedSend(optimistic) || optimistic.request_id.startsWith('photo-') || !attachments.length) return;
+  if (!optimistic || optimistic.request_id.startsWith('photo-')) return;
+  installOptimisticAttachments(optimistic_id, attachments);
+}
+
+/** Puts `attachments` on the live row and its optimistic event. */
+function installOptimisticAttachments(optimistic_id: string, attachments: ChatAttachment[]) {
+  const optimistic = state.optimisticSends?.[optimistic_id];
+  if (!optimistic || isVoiceOwnedSend(optimistic) || !attachments.length) return;
   const optimisticSends = {
     ...(state.optimisticSends ?? {}),
     [optimistic_id]: {
@@ -8069,17 +8109,50 @@ export async function persistLegacyAnswer(args: {
   });
   return { id, dispatch: () => dispatchOutboxAnswer(id) };
 }
+/**
+ * Whether this chat's history already holds the daemon's copy of a document message:
+ * its row stamped with this optimistic id, or the bare wrapper carrying its keys and
+ * caption, written after the entry. Then the message was delivered.
+ */
+function newestDaemonSeq(streamId: string): number {
+  let newest = 0;
+  for (const event of peekEventsForStream(state, streamId)) {
+    const seq = Number(event.daemon_seq);
+    if (event.client_origin !== true && Number.isSafeInteger(seq) && seq > newest) newest = seq;
+  }
+  return newest;
+}
+
+// A copy without an optimistic id counts only if the phone had not seen it when the
+// entry was written (the daemon's order, not the phone's clock), and settles one entry.
+function daemonHoldsDocumentMessage(e: OutboxPhoto, claimed: Set<number>): boolean {
+  if (e.damaged) return false;
+  const optimisticId = String(e.frame.optimistic_id ?? e.frame.msg_id ?? '');
+  const caption = String(e.frame.text ?? e.frame.message ?? '');
+  const attachments = rowAttachments(e);
+  const seen = Number.isSafeInteger(e.historySeq) && (e.historySeq as number) >= 0 ? e.historySeq as number : undefined;
+  const copy = peekEventsForStream(state, e.streamId).find((event) => event.kind === 'USER' && event.client_origin !== true && (
+    event.optimistic_id ? event.optimistic_id === optimisticId
+      : seen !== undefined && Number.isSafeInteger(Number(event.daemon_seq)) && Number(event.daemon_seq) > seen
+        && !claimed.has(Number(event.daemon_seq))
+        && (parseServerEventTimeStrict(event) ?? 0) > e.createdAt && serverUserEchoMatchesAttachmentWrapper(attachments, caption, event.text)));
+  if (copy && !copy.optimistic_id) claimed.add(Number(copy.daemon_seq));
+  return Boolean(copy);
+}
+
 function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): boolean {
   const id = String(e.frame.optimistic_id ?? e.frame.msg_id ?? '');
   if (!id || state.optimisticSends?.[id]) return false;
   const now = Date.now();
-  const restoresFailed = Boolean(e.registration && e.error) || e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
+  const hasDocument = e.kind === 'photo' && isDocumentEntry(e);
+  const restoresFailed = Boolean(e.registration && e.error) || (hasDocument && Boolean(e.error)) || e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
   // A scoped, already observed same-generation echo wins before the reducer
   // can replace its event with a client-origin row for the same logical ID.
   if (e.kind === 'text' && restoresFailed && hasObservedAuthoritativeUser(e, scopeHash, state)) return false;
   if (e.registration) registeredSends.set(id, { binding: e.registration, scope: voiceScopeGeneration });
   const attachments =
-    e.kind === 'photo'
+    hasDocument ? rowAttachments(e as OutboxPhoto)
+    : e.kind === 'photo'
       ? e.attachments.map((a) => ({
           key: a.sha256,
           mime: a.mime,
@@ -8115,7 +8188,7 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
             : {}),
           ...(e.originGeneration !== undefined ? { origin_generation: e.originGeneration } : {}),
           ...(restoresFailed
-            ? { status: 'failed' as const, failure_reason: e.registration && e.error || 'Delivery unconfirmed. Try again.' }
+            ? { status: 'failed' as const, failure_reason: hasDocument && e.error ? documentRefusalText(e.error) ?? e.error : e.registration && e.error || 'Delivery unconfirmed. Try again.' }
             : {}),
         },
       },
@@ -8159,7 +8232,13 @@ async function restoreOutboxOnConnection() {
     )
       return;
     let folded = 0;
+    const claimed = new Set<number>();
     for (const e of outboxStore.snapshot().entries) {
+      // A delivered document message: the daemon's copy is its row; it is not shown twice or sent again.
+      if (e.kind === 'photo' && isDocumentEntry(e) && daemonHoldsDocumentMessage(e, claimed)) {
+        void outboxStore.remove(e.id).catch(() => undefined);
+        continue;
+      }
       if (e.kind === 'text' || e.kind === 'photo') {
         if (hydrateOutboxText(e, scopeHash)) folded++;
       } else if (e.kind === 'notification_resolve') {
@@ -8201,39 +8280,59 @@ export async function sendPhotoOutbox(
   if (bound && (!row || !scope || bound.scope !== voiceScopeGeneration)) throw registrationFailure();
   const registration = bound?.binding;
   const access = registration && threadAccess(registration.threadId);
+  const documents = assets.some(isDocumentAsset);
+  // A thread takes images only: nothing with a document is admitted for a registration.
+  if (registration && documents) throw Object.assign(new Error(documentRefusalText(DOCUMENTS_IN_THREAD)!), { code: DOCUMENTS_IN_THREAD });
+  if (row && !scope && documents) {
+    // A document never goes up another way: the row keeps its files for Retry.
+    documentAdmissions.set(optimisticId, assets);
+    throw Object.assign(new Error(documentRefusalText(DOCUMENTS_UNAVAILABLE) ?? DOCUMENTS_UNAVAILABLE), { code: DOCUMENTS_UNAVAILABLE });
+  }
   if (!row || !scope)
     return (
       require('./attachmentUpload') as typeof import('./attachmentUpload')
     ).uploadStagedAttachments(assets);
-  const session = state.sessions.find((s) => s.stream_id === row.stream_id);
-  if (!session) throw voiceError('origin_unavailable');
-  await outboxStore.setScope(scope);
-  if (bound && bound.scope !== voiceScopeGeneration) throw registrationFailure();
-  const id = row.request_id.startsWith('photo-') ? row.request_id : requestId('photo');
-  const frame = {
-    ...sendPayloadForSession(session, {
-      text: row.text,
-      optimisticId,
-      replyToMessageId: row.reply_to_message_id,
-      replyToQuestionId: row.reply_to_question_id,
-    }),
-    request_id: id,
-  };
-  const entry = await outboxStore.putPhoto(
-    {
-      kind: 'photo',
-      id,
-      createdAt: row.created_at,
-      streamId: row.stream_id,
-      originGeneration: registration?.generation ?? session.session_generation, registration, draftRevision: bound?.draftRevision,
-      frame,
-      operationId: uuid.v4(),
-      committed: false,
-      uploaded: [],
-      attachments: [],
-    },
-    assets,
-  );
+  let entry: OutboxPhoto;
+  try {
+    const session = state.sessions.find((s) => s.stream_id === row.stream_id);
+    if (!session) throw voiceError('origin_unavailable');
+    await outboxStore.setScope(scope);
+    if (bound && bound.scope !== voiceScopeGeneration) throw registrationFailure();
+    const id = row.request_id.startsWith('photo-') ? row.request_id : requestId('photo');
+    const frame = {
+      ...sendPayloadForSession(session, {
+        text: row.text,
+        optimisticId,
+        replyToMessageId: row.reply_to_message_id,
+        replyToQuestionId: row.reply_to_question_id,
+      }),
+      request_id: id,
+    };
+    // The words of a message with a document stay beside the draft until this entry is durable.
+    const draftRevision = bound?.draftRevision ?? (documents ? textSubmissions.get(optimisticId) : undefined);
+    entry = await outboxStore.putPhoto(
+      {
+        kind: 'photo',
+        id,
+        createdAt: row.created_at,
+        streamId: row.stream_id,
+        originGeneration: registration?.generation ?? session.session_generation, registration, draftRevision,
+        ...(documents ? { historySeq: newestDaemonSeq(row.stream_id) } : {}),
+        frame,
+        operationId: uuid.v4(),
+        committed: false,
+        uploaded: [],
+        attachments: [],
+      },
+      assets,
+    );
+  } catch (error) {
+    // Not admitted: the row keeps a message with a document's files for Retry.
+    if (documents && state.optimisticSends?.[optimisticId]) documentAdmissions.set(optimisticId, assets);
+    throw error;
+  }
+  documentAdmissions.delete(optimisticId);
+  const id = entry.id;
   if (bound && (bound.scope !== voiceScopeGeneration || !state.optimisticSends?.[optimisticId])) throw registrationFailure();
   const byRequest = { ...state.optimisticByRequestId };
   delete byRequest[row.request_id];
@@ -8246,7 +8345,15 @@ export async function sendPhotoOutbox(
       [optimisticId]: { ...row, request_id: id, origin_generation: entry.originGeneration },
     },
   });
+  // A message with a document: the live row and its event take the content hashes now, before
+  // dispatch, so the daemon's wrapper and echo match this one row. A photo keeps its thumbnail.
+  if (isDocumentEntry(entry)) installOptimisticAttachments(optimisticId, rowAttachments(entry).map((a, i) => {
+    const uri = (row.attachments?.[i] as { uri?: unknown } | undefined)?.uri;
+    return !a.filename && typeof uri === 'string' && uri ? { ...a, uri } : a;
+  }));
   bound?.stored?.();
+  // The outbox holds its own copy of each document now; the composer's copy is not needed.
+  for (const asset of assets) void releaseStagedDocument(asset);
   return drivePhotoEntry(entry.id, access);
 }
 export async function discardPhotoOutbox(
@@ -8336,6 +8443,44 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
       const error = registrationFailure(origin === 'unavailable' ? 'chat_agent_changed' : 'chat_agent_unknown');
       markOptimisticFailed(optimisticId, error.message);
       throw error;
+    }
+    // A message with a document goes up first and is sent plainly; it never uses the mandate.
+    if (isDocumentEntry(e)) {
+      // A registered entry with a document (written by an earlier build) is failed, never uploaded or sent.
+      if (e.registration) {
+        if (await save((v) => ({ ...v, error: DOCUMENTS_IN_THREAD }))) markOptimisticFailed(optimisticId, documentRefusalText(DOCUMENTS_IN_THREAD)!);
+        return rowAttachments(e);
+      }
+      const { readAttachmentBase64 } = require('./attachmentUpload') as typeof import('./attachmentUpload');
+      const registration = e.registration;
+      // The uploads and the send belong to this connection and this showing of the ability.
+      const socketGeneration = currentSocketGeneration, documentsEpoch = operatorDocumentsEpoch();
+      const documentGuard = () => {
+        guard();
+        if (socketGeneration !== currentSocketGeneration) throw voiceError('disconnected');
+        if (!supportsOperatorDocuments() || documentsEpoch !== operatorDocumentsEpoch())
+          throw Object.assign(new Error(DOCUMENTS_UNAVAILABLE), { code: DOCUMENTS_UNAVAILABLE });
+      };
+      return driveDocumentEntry(e, {
+        guard: documentGuard, save, retired,
+        supported: supportsOperatorDocuments,
+        fail: async (code) => {
+          if (await save((v) => ({ ...v, error: code }))) markOptimisticFailed(optimisticId, documentRefusalText(code) ?? code);
+        },
+        uploadImage: async (a) => {
+          let encoded: string;
+          try { encoded = await readAttachmentBase64(a.staged_path); }
+          catch { throw Object.assign(new Error(ATTACHMENT_UNREADABLE), { code: ATTACHMENT_UNREADABLE }); }
+          documentGuard();
+          return uploadBlobBase64(encoded, a.bytes);
+        },
+        uploadDocument: (args) => uploadDocumentBlob({ ...args, guard: documentGuard }),
+        send: (frame) => sendCommandOnSocket(frame, 'send', {
+          requestId: String(frame.request_id),
+          optimisticId, registration, threadAccess: access,
+          onDispatched: (req, gen) => setState(markOptimisticDispatchedByRequestId(state, req, Date.now(), gen)),
+        }),
+      });
     }
     if (!e.registration && !e.committed && !e.mandateFailed && supportsOutboundCommit()) {
       const build = getAppIdentity();
@@ -8620,6 +8765,7 @@ export function uploadVoiceBlobRpc(fields: VoiceUploadRpc): Promise<VoiceUploadA
 export interface UploadBlobResult {
   blob_sha: string;
   size_bytes?: number;
+  upload_id?: string;
 }
 
 export interface FetchBlobResult {
@@ -8679,6 +8825,37 @@ export async function uploadBlobBase64(
     sendBlobChunk(request_id, chunks[index], false);
   }
   return sendBlobChunk(request_id, chunks[chunks.length - 1], true);
+}
+
+/**
+ * A document goes up as a managed upload with its name, in bounded pieces read
+ * from the saved copy one at a time; the whole file is never one string. The
+ * caller's request id is stable for that file, so a repeat returns the same
+ * upload. Each piece is read only after the previous one was handed to the socket.
+ */
+export async function uploadDocumentBlob(args: {
+  requestId: string;
+  filename: string;
+  bytes: number;
+  readPiece: (offset: number, length: number) => Promise<string>;
+  /** Throws when the connection or the ability this upload started on is gone; checked before every write. */
+  guard?: () => void;
+}): Promise<UploadBlobResult> {
+  args.guard?.();
+  await sendCommand<boolean>(
+    { type: 'upload_blob_init', size_hint_bytes: args.bytes, purpose: DOCUMENT_UPLOAD_PURPOSE, filename: args.filename },
+    'upload_blob',
+    { requestId: args.requestId },
+  );
+  if (!Number.isSafeInteger(args.bytes) || args.bytes < 1) throw Object.assign(new Error('attachment_empty'), { code: 'attachment_empty' });
+  for (let offset = 0; ;) {
+    const length = Math.min(DOCUMENT_UPLOAD_PIECE_BYTES, args.bytes - offset);
+    const piece = await args.readPiece(offset, length);
+    args.guard?.();
+    offset += length;
+    if (offset >= args.bytes) return sendBlobChunk(args.requestId, piece, true);
+    sendBlobChunk(args.requestId, piece, false);
+  }
 }
 
 /** A voice take's images use v1 bytes, but remain bound to its original scope.
