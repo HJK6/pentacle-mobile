@@ -292,6 +292,89 @@ test.each(Object.keys(repeats))('a written text retried after a restart, the ser
   expect([...written, ...texts().map(frame => frame.request_id)]).toEqual([request_id, request_id]);
   unsubscribe();
 });
+// After a restart the first Retry fails on the phone alone. That says nothing about the text written before.
+const threadShow = require('../../pentacle-chat-core/tests/fixtures/thread-wire-v1.json').show;
+const lead = {stream_id:chat, generation:ordinary.session_generation};
+const binding = {threadId:threadShow.thread_id, streamId:chat, generation:ordinary.session_generation};
+const bound = [{...ordinary, bootstrap_state:'ready'}, home];
+async function answerThreadRead(fields: Frame = {}) {
+  const request = latest().sent.filter(isType('thread_ledger.thread.show')).at(-1)!;
+  latest().message({...threadShow, lead, chat:lead, lead_qualifies:true, request_id:request.request_id, ...fields});
+  await flush();
+}
+async function sessionList(list: Frame[]) {
+  latest().message({type:'snapshot', sessions:list, events:[], capabilities:{outbound_commit_v1:false}});
+  await flush();
+}
+const unsentRetries: Record<string, {registration?: typeof binding; reason: string; before: () => Promise<void>; fail: () => Promise<void>; after: () => Promise<void>}> = {
+  'the session list has not arrived': {
+    reason:'Originating chat is unavailable or has been replaced.',
+    before: async () => undefined,
+    fail: async () => undefined,
+    after: () => sessionList(sessions),
+  },
+  'the thread cannot be read': {
+    registration:binding,
+    reason:'Couldn’t verify the thread’s agent. Your draft is saved.',
+    before: () => sessionList(bound),
+    fail: () => answerThreadRead({type:'thread_ledger.thread.show.error', error_code:'thread_ledger_unavailable'}),
+    after: async () => undefined,
+  },
+};
+test.each(Object.keys(unsentRetries))('a written text, the first Retry fails because %s: the next Retry keeps the request ID', async why => {
+  const {registration, reason, before: arrive, fail, after} = unsentRetries[why];
+  const before = await connect(registration ? bound : sessions);
+  const id = before.stream.sendTurn(chat, words, undefined, undefined, registration)!;
+  void before.stream.sendPentacleMessage({streamId:chat, text:words, optimisticId:id}).catch(() => undefined);
+  await flush();
+  if (registration) await answerThreadRead();
+  const {request_id} = row(before);
+  expect(texts().map(frame => frame.request_id)).toEqual([request_id]);
+  await lose();
+  before.cleanup();
+  minutes(31);
+  jest.resetModules();
+  MockWebSocket.instances = [];
+  const stream = require('../../src/services/pentacleStream') as Journey['stream'];
+  stream.setPentacleAuthToken(credential(account));
+  const unsubscribe = stream.subscribePentacleStream(jest.fn());
+  await goodConnection();
+  await lose();
+  authenticate(await nextAttempt());
+  await flush();
+  await arrive();
+  const failed = () => Object.values(stream.getPentacleStreamState().optimisticSends ?? {})[0];
+  expect(failed()).toMatchObject({status:'failed', failure_reason:unconfirmed, request_id});
+  const first = stream.retryOptimisticSend(id).catch(() => false);
+  await flush();
+  await fail();
+  await expect(first).resolves.toBe(false);
+  expect(failed()).toMatchObject({status:'failed', failure_reason:reason});
+  expect(texts()).toHaveLength(0);
+  await after();
+  const second = stream.retryOptimisticSend(id);
+  await flush();
+  if (registration) await answerThreadRead();
+  expect(texts().map(frame => frame.request_id)).toEqual([request_id]);
+  landed(request_id);
+  await expect(second).resolves.toBe(true);
+  unsubscribe();
+});
+test('a text the service refused gets a new request ID at the next Retry', async () => {
+  const j = await connect(sessions);
+  write(j);
+  await flush();
+  const {optimistic_id, request_id} = row(j);
+  latest().message({type:'send.result', request_id, to_stream_id:chat, delivery:'not_landed'});
+  await flush();
+  expect(row(j)?.status).toBe('failed');
+  void j.stream.retryOptimisticSend(optimistic_id).catch(() => undefined);
+  await flush();
+  const sent = texts().map(frame => frame.request_id);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).not.toBe(request_id);
+  j.cleanup();
+});
 test('a Retry that finds no connection, then another Retry: the same request ID', async () => {
   const j = await waitedFor(forgotten[0], 31, 'no failed attempt');
   const {optimistic_id, request_id} = row(j);
