@@ -105,6 +105,15 @@ and map height stay fixed. Motion follows the circle over 460 ms, or jumps when
 Reduce Motion is enabled. A project lane keeps its project title in the lane
 header, and parked lanes stay in Parked without a project heading.
 
+Opening, switching or closing a project moves only the ring it stands on; every
+place on the other ring stays where the closed map has it. An outer place that
+an opened inner project's names would cover fades where it stands and cannot be
+pressed or reached by accessibility until that project closes. An opened inner
+ring holds at most eight entries. The map ends each move itself: by the
+animation's end callback or by its own timer 120 ms after the 460 ms move,
+whichever comes first, and at rest it draws the end state in plain views that
+no animation feeds.
+
 In the list, a project heads its lane cards in stored order in the section of
 its busiest lane. Cards whose class differs from the project show that class
 before the age. Within every section, entries needing an answer come first,
@@ -206,7 +215,7 @@ malformed value hides only the element that needs it.
 
 The `lanes:updates_hours` fixtures (and `_quiet`, every line seen and no question)
 render the eight design originals over a fixture feed daemon whose seen
-requests push a fresh inventory. The `lanes:roadmap_*` fixtures follow the daemon wire contract; `roadmap_projects` exercises both a busy and a quiet project. The older
+requests push a fresh inventory. The `lanes:roadmap_*` fixtures follow the daemon wire contract; `roadmap_projects` exercises both a busy and a quiet project, and the synthetic `lanes:rings` map has two inner and two outer projects. The older
 `lanes:readable_*` fixtures still cover sparse and older wire shapes. The
 [screenshot harness](SCREENSHOT_HARNESS.md) captures the real components; native
 release validation remains separate.
