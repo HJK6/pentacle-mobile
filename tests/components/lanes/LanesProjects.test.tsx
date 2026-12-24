@@ -429,9 +429,9 @@ import { lanesRingsFixture } from '../../../src/harness/lanesRingsFixture';
 type Drawn = number | { __getValue(): number };
 const drawn = (v: Drawn) => typeof v === 'number' ? v : v.__getValue();
 /* The places stepped back in each inner project's state of lanes:rings, fixed here so a renderer without the rule fails on what it
-   draws. A +N is named by its tone. */
+   draws. A +N is named by its tone. At 440, the widest map, the outer ring stays whole: nothing steps back there. */
 const BACK: Record<number, Record<string, string[]>> = {
-  440: { 'rings-pa': ['rings-pq', 'rings-pr', 'rings-lane-q1', 'rings-lane-wy', 'rings-lane-q2', 'rings-lane-q6'], 'rings-pb': [] },
+  440: { 'rings-pa': [], 'rings-pb': [] },
   402: { 'rings-pa': ['rings-lane-wy', 'rings-pq', 'rings-pr', 'rings-lane-q0', 'rings-lane-q1', 'rings-lane-q2', 'rings-lane-q3'],
     'rings-pb': ['rings-lane-wy', 'rings-pq', 'rings-pr', 'rings-lane-q0', 'rings-lane-q1', 'rings-lane-q2', 'rings-lane-q3', '+quiet'] },
 };
@@ -578,18 +578,42 @@ test('rings: every reachable move between the closed map and each project holds 
     cut.view.unmount(); jest.restoreAllMocks();
   }
   // Pairs a press cannot reach: the target project is stepped back, or folded into +N, in the state the move would start from.
-  expect(skipped.sort()).toEqual(['402 rings-pa -> rings-pq', '402 rings-pa -> rings-pr', '402 rings-pb -> rings-pq', '402 rings-pb -> rings-pr', '402 rings-pq -> rings-pr', '440 rings-pa -> rings-pq', '440 rings-pa -> rings-pr']);
+  expect(skipped.sort()).toEqual(['402 rings-pa -> rings-pq', '402 rings-pa -> rings-pr', '402 rings-pb -> rings-pq', '402 rings-pb -> rings-pr', '402 rings-pq -> rings-pr']);
 }, 600000);
 test('rings: with reduced motion an opened inner project draws its stepped-back places not at all', async () => {
   (AccessibilityInfo.isReduceMotionEnabled as jest.Mock).mockResolvedValue(true);
+  // At 402, where places still step back; at 440 none does.
+  const { Dimensions } = jest.requireActual('react-native') as typeof import('react-native');
+  jest.spyOn(Dimensions, 'get').mockReturnValue({ width: 402, height: 956, scale: 3, fontScale: 1 });
   const fixture = lanesRingsFixture(Date.parse('2026-12-20T12:00:00Z')), state = applyWorkLanesInventory(initialPentacleStreamState, fixture.inventory);
   const view = render(<LanesOverlay lanes={selectLaneCardViewModels(state)} inventory={state.workLanes} assistantName="Assistant" connected updates={[]} top={0} bottom={0} onChat={jest.fn()} onClose={jest.fn()} readShow={jest.fn(async (id: string) => fixture.shows[id])} />);
   await act(async () => {});
   for (const key of INNER_KEYS) {
     fireEvent.press(view.getByTestId(`lanes-map-project-${key}`));
     const hidden = { includeHiddenElements: true };
-    for (const id of BACK[440][key]) if (!id.startsWith('+')) expect([id, view.queryByTestId(`lanes-map-lane-${id}`, hidden) ?? view.queryByTestId(`lanes-map-project-${id}`, hidden)]).toEqual([id, null]);
+    expect(BACK[402][key].length).toBeGreaterThan(0);
+    for (const id of BACK[402][key]) if (!id.startsWith('+')) expect([id, view.queryByTestId(`lanes-map-lane-${id}`, hidden) ?? view.queryByTestId(`lanes-map-project-${id}`, hidden)]).toEqual([id, null]);
   }
+  jest.restoreAllMocks();
+});
+test('rings: at 440 opening one inner project, then the other, then closing keeps every outer place and +N of the closed map drawn whole, where it stands, pressable and exposed, at every point of each move', async () => {
+  const r = ringsSetup(440); await act(async () => {});
+  const outer = [...r.closed].filter(([, p]) => p.ring === 'out');
+  expect(outer.length).toBeGreaterThan(4);
+  for (const key of ['rings-pa', 'rings-pb', '']) {
+    r.press(key);
+    for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+      r.to(t);
+      for (const [id, at] of outer) {
+        const p = r.read(id), tag = `${key || 'closed'} ${id} at ${t}`;
+        expect([tag, !!p]).toEqual([tag, true]);
+        expect([tag, near(p!.x, at.x), near(p!.y, at.y), p!.scale, near(p!.opacity, 1), p!.inert, p!.disabled, p!.exposed]).toEqual([tag, true, true, 1, true, false, false, true]);
+      }
+    }
+    r.end();
+    settled(r, key, 440, `${key || 'closed'} end`);
+  }
+  r.view.unmount(); jest.restoreAllMocks();
 });
 
 /* The map sets its end state itself (desk, 2026-12-23: "prefer a map that sets its end state itself over one that trusts the animation driver
