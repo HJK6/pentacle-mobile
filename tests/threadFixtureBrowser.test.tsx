@@ -381,13 +381,14 @@ test('a fresh all-events fold removing a decision source clears the hidden decis
   await screen.findByText(missing.choice);
   fireEvent.press(screen.getByLabelText('Decisions'));
   await screen.findByText(missing.choice);
-  expect(screen.getByText('Decision ⌄', { includeHiddenElements: true })).toBeTruthy();
+  const line = `thread-event-line-${missing.sequence}`;
+  expect(screen.getByTestId(line, { includeHiddenElements: true })).toBeTruthy();
   revoked = true;
   fireEvent.press(screen.getByLabelText('All events'));
   await screen.findByText(/Message count unknown/);
   const hidden = screen.queryAllByText(missing.choice, { includeHiddenElements: true });
   expect(hidden).toHaveLength(0);
-  expect(screen.queryByText('Decision ⌄', { includeHiddenElements: true })).toBeNull();
+  expect(screen.queryByTestId(line, { includeHiddenElements: true })).toBeNull();
   fireEvent.press(screen.getByLabelText('Decisions'));
   await waitFor(() => expect(reader.status).toHaveBeenCalledWith('thread-a', true, undefined));
   expect(screen.queryByText(missing.choice, { includeHiddenElements: true })).toBeNull();
