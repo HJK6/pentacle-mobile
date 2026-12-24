@@ -1,7 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react-native';
 import { StyleSheet, Text, View } from 'react-native';
-import Svg from 'react-native-svg';
+import Svg, { Circle } from 'react-native-svg';
 import type { ReactTestInstance } from 'react-test-renderer';
 import { ThreadStatusDetail } from '../src/components/threads/ThreadStatusDetail';
 import type { ThreadStatusController } from '../src/components/threads/useThreadStatus';
@@ -224,28 +224,58 @@ test('the cut-corner shape reaches all four edges of the Needs you card and of a
   } finally { setActiveTheme(previous); }
 });
 
-// The event row itself is shared with the chat line and is not part of this check.
-test('words around the event log are Rajdhani in three sizes and sentence case', () => {
+test('words in the sheet are Rajdhani in three sizes and sentence case, and only clock times are mono', () => {
   const loaded = status();
   loaded.current = { ...loaded.current!, current: { ...loaded.current!.current,
     checks: loaded.current!.current.checks.map((check, index) => index ? { ...check, state: 'open' as const } : check) } };
-  loaded.all = { events: [], next: null };
-  render(pane(loaded, { milestones: undefined }));
+  loaded.all = { events: [{ ...current.current.objective, text: 'An earlier objective' }, current.current.progress, decisions.events[0]], next: null };
+  const view = render(pane(loaded));
   const sheet = within(screen.getByTestId('thread-status-sheet'));
   const { StyleSheet } = require('react-native');
   const sizes = new Map<string, number>();
+  let clocks = 0;
   for (const node of sheet.UNSAFE_getAllByType(Text)) {
     const style = StyleSheet.flatten(node.props.style);
-    expect(style.fontFamily).toMatch(/^Rajdhani_/);
+    const words = [node.props.children].flat().join('');
     expect(style.textTransform).toBeUndefined();
-    if (style.fontSize) sizes.set([node.props.children].flat().join(''), style.fontSize);
+    if (/^\d{1,2}:\d\d\s[AP]M$/.test(words)) { clocks += 1; expect(style.fontFamily).toMatch(/^JetBrainsMono_/); continue; }
+    expect(style.fontFamily).toMatch(/^Rajdhani_/);
+    if (style.fontSize) sizes.set(words, style.fontSize);
   }
   expect([...new Set(sizes.values())].sort()).toEqual([13, 17, 22]);
   expect(sizes.get(current.current.objective.text)).toBe(22);
-  for (const words of [question.title, current.current.progress.result, 'No events yet']) expect(sizes.get(words)).toBe(17);
-  for (const label of ['Objective', 'Needs you', 'Success criteria', '1 of 2', 'Event log', 'All', 'Decisions']) expect(sizes.get(label)).toBe(13);
+  for (const words of [question.title, current.current.progress.result, decisions.events[0].choice, 'An earlier objective', 'Retained phone design']) expect(sizes.get(words)).toBe(17);
+  for (const label of ['Objective', 'Needs you', 'Success criteria', '1 of 2', 'Event log', 'All', 'Decisions', 'Objective set', 'Decision', 'Design accepted']) expect(sizes.get(label)).toBe(13);
+  expect(clocks).toBe(screen.getAllByTestId('thread-event-head').length);
   // Nothing beside the objective: its label and text are the whole block.
   expect(screen.getByTestId('thread-status-objective-source').parent!.parent!.findAllByType(require('react-native-svg').default)).toHaveLength(0);
+  view.rerender(pane({ ...loaded, all: { events: [], next: null } }, { milestones: undefined }));
+  expect(StyleSheet.flatten(screen.getByText('No events yet').props.style).fontSize).toBe(17);
+});
+
+test('an event row has its kind and time on one line and its title below at full width', () => {
+  render(pane());
+  const choice = decisions.events[0];
+  for (const [kind, title, row] of [['Decision', choice.choice, screen.getByTestId(`thread-status-reason-${choice.sequence}`)],
+    ['Design accepted', 'Retained phone design', screen.getByLabelText('View approved design: Retained phone design')]] as const) {
+    const head = within(row).getByTestId('thread-event-head');
+    expect(within(head).getAllByText(/./).map(node => node.props.children)).toEqual([kind, expect.stringMatching(/^\d{1,2}:\d\d/)]);
+    expect(within(head).queryByText(title)).toBeNull();
+    // Nothing shares the title's line: it is the head's next sibling in one column.
+    const copy = within(row).getByTestId('thread-event-copy');
+    expect(copy.children).toHaveLength(2);
+    expect(StyleSheet.flatten(copy.props.style).flexDirection).toBeUndefined();
+    expect(within(copy.children[1] as ReactTestInstance).getByText(title)).toBeTruthy();
+  }
+});
+
+test('the objective event carries the target mark in the lane colour', () => {
+  const loaded = status();
+  loaded.all = { events: [current.current.objective, ...decisions.events], next: null };
+  render(pane(loaded, { laneColor: getActiveTheme().palette.amber }));
+  expect(screen.getAllByTestId('thread-objective-mark')).toHaveLength(1);
+  const circles = screen.UNSAFE_getAllByType(Circle).map(({ props }) => [props.r, props.stroke ?? props.fill]);
+  expect(circles).toEqual(expect.arrayContaining([[9, getActiveTheme().palette.amber], [5, getActiveTheme().palette.amber], [1.6, getActiveTheme().palette.amber]]));
 });
 
 test('a contradictory exact read cannot supply a different row to the shared navigator', async () => {

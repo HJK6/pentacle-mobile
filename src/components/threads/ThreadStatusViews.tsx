@@ -66,6 +66,19 @@ function Marker({ strong, inactive, attention }: { strong?: boolean; inactive?: 
   </View>;
 }
 
+/** The words of one event, in the log and in the chat: its kind and time on one line, its title below at full width. */
+function EventCopy({ label, aside, title, strong, struck, open }: { label: string; aside: string; title: string; strong: boolean; struck?: boolean; open?: boolean }) {
+  const { palette: p } = useActiveTheme();
+  return <View testID="thread-event-copy" style={styles.eventCopy}>
+    <View testID="thread-event-head" style={styles.eventHead}>
+      <Text style={[styles.label, { color: p.muted }]}>{label}</Text>
+      {!!aside && <Text style={[styles.clock, { color: p.muted }]}>{aside}</Text>}
+    </View>
+    {title !== label && <Text numberOfLines={open ? undefined : 1} style={[styles.body, { color: struck ? p.muted : strong ? p.text : p.dim },
+      strong && styles.emphasis, struck && styles.struck]}>{title}</Text>}
+  </View>;
+}
+
 /** One saved fact, in the Event log and, with `line`, as a line in the chat. */
 export function RecordRow({ entry, color, onSource, line }: { entry: StatusEvent; color: string; onSource?: (source: StatusSource) => void;
   line?: { words: string; hold: (change: () => void) => void } }) {
@@ -79,14 +92,7 @@ export function RecordRow({ entry, color, onSource, line }: { entry: StatusEvent
   const strong = !inactive && (decision || !!line);
   // A chat line shows the point number where the log row has the clock time.
   const aside = !line ? time(entry.saved_at) : decision ? `P${entry.sequence}` : '';
-  const copy = <>
-    <Text style={[styles.logLabel, { color: p.muted }]}>{label}</Text>
-    <View style={styles.logTitleLine}>
-      <Text numberOfLines={expanded ? undefined : 1} style={[styles.logTitle, { color: strong ? p.text : p.dim },
-        strong && styles.emphasis, inactive && { textDecorationLine: 'line-through', color: p.muted }]}>{title}</Text>
-      <Text style={[styles.small, { color: p.muted }]}>{aside}</Text>
-    </View>
-  </>;
+  const copy = <EventCopy label={label} aside={aside} title={title} strong={strong} struck={inactive} open={expanded} />;
   return <View style={styles.logRow}>
     {decision && expanded && <CutFill color={p.greenWash} />}
     {entry.kind === 'objective' ? <View style={styles.marker} accessible={false}><ObjectiveMark color={color} /></View>
@@ -102,7 +108,7 @@ export function RecordRow({ entry, color, onSource, line }: { entry: StatusEvent
         <Text style={[styles.body, { color: p.text }]}>{line.words}</Text>
       </View>}
       {!line && decision && expanded && <>
-        {!!entry.reason && <Text style={[styles.body, { color: p.dim }]}>{entry.reason}</Text>}
+        {!!entry.reason && <Text style={[styles.body, styles.reason, { color: p.dim }]}>{entry.reason}</Text>}
         {entry.source && onSource && <Link label="Show in thread" accessibilityLabel={`Show in thread: ${title}`} testID={`thread-status-source-${entry.sequence}`} onPress={() => onSource(entry.source)} />}
       </>}
     </View>
@@ -117,13 +123,7 @@ function MilestoneRow({ entry, context, onQuestion, onReview }: { entry: Milesto
   const review = accepted ? context?.reviews.find(link => link.questionId === entry.reviewQuestionId
     && link.revisionId === entry.reviewRevisionId && link.happenedAt === entry.happenedAt) : undefined;
   const title = question ? question.title : review?.title || entry.text || entry.label;
-  const copy = <>
-    {title !== entry.label && <Text style={[styles.logLabel, { color: p.muted }]}>{question ? 'Open question' : entry.label}</Text>}
-    <View style={styles.logTitleLine}>
-      <Text numberOfLines={1} style={[styles.logTitle, { color: question || accepted ? p.text : p.dim }, (question || accepted) && styles.emphasis]}>{title}</Text>
-      <Text style={[styles.small, { color: p.muted }]}>{time(entry.happenedAt)}</Text>
-    </View>
-  </>;
+  const copy = <EventCopy label={question ? 'Open question' : entry.label} aside={time(entry.happenedAt)} title={title} strong={!!question || accepted} />;
   return <View style={styles.logRow}>
     <Marker strong={!!question || accepted} attention={!!question} />
     <View style={styles.logCopy}>
@@ -273,12 +273,13 @@ const styles = StyleSheet.create({
   criterion: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 9 },
   logHeading: { zIndex: 1 }, filters: { marginVertical: -FILTER_ROOM, paddingVertical: FILTER_ROOM, marginHorizontal: -7, paddingHorizontal: 7, flexDirection: 'row', alignItems: 'center', gap: 14 },
   day: { marginTop: 12, marginBottom: 2 }, freshness: { marginTop: 18, fontFamily: Fonts.rajdhani.medium },
-  small: { fontSize: 11, fontFamily: Fonts.jetBrainsMono.medium },
-  logItem: { borderLeftWidth: StyleSheet.hairlineWidth, marginLeft: 10 }, logRow: { flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 2, gap: 8 },
-  marker: { marginLeft: -10, width: 20, minHeight: 30, alignItems: 'center', justifyContent: 'center' },
+  // The words start 20 points in. A marker's centre is on the lane line and level with the kind.
+  logItem: { borderLeftWidth: StyleSheet.hairlineWidth, marginLeft: 5 }, logRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 5 },
+  marker: { marginLeft: -10, width: 20, height: 28, alignItems: 'center', justifyContent: 'center' },
   dot: { width: 5, height: 5, borderRadius: 3 }, largeDot: { width: 10, height: 10, borderRadius: 5 },
-  logCopy: { flex: 1, minWidth: 0, paddingRight: 3, gap: 4 }, logLabel: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.6 },
-  logTitleLine: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 }, logTitle: { flex: 1, minWidth: 0, fontFamily: Fonts.rajdhani.medium, fontSize: 17 },
-  words: { paddingHorizontal: 10, paddingVertical: 8 },
-  rowTarget: { minHeight: 44, justifyContent: 'center', gap: 2 },
+  logCopy: { flex: 1, minWidth: 0 }, eventCopy: { paddingTop: 5, paddingBottom: 7 },
+  eventHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  clock: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 10.5 }, struck: { textDecorationLine: 'line-through' },
+  reason: { paddingBottom: 7 }, words: { marginBottom: 7, paddingHorizontal: 10, paddingVertical: 8 },
+  rowTarget: { minHeight: 44 },
 });
