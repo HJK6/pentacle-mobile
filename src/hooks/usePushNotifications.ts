@@ -14,6 +14,7 @@ import { logTelemetry } from 'pentacle-chat-core';
 import { TELEMETRY_EVENTS } from 'pentacle-chat-core';
 import {consentHint,navigateConsent,type ConsentHint} from '../services/consentNavigation';
 import { getNativeNotifications } from '../services/nativeNotifications';
+import { signOutMarker } from '../services/signOut';
 
 const Notifications = getNativeNotifications();
 
@@ -38,7 +39,7 @@ function shouldPresentForegroundNotification(data: Record<string, unknown>) {
 Notifications?.setNotificationHandler({
   handleNotification: async (notification) => {
     const data = notification.request.content.data as Record<string, unknown>;
-    const shouldPresent = shouldPresentForegroundNotification(data);
+    const shouldPresent = signOutMarker() === 'absent' && shouldPresentForegroundNotification(data);
     return {
       shouldShowAlert: shouldPresent,
       shouldPlaySound: shouldPresent,
