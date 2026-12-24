@@ -676,6 +676,17 @@ and revalidates the loaded window. Question and catalog data must match the
 selected scope and current refresh. Refused optional actions recheck ordinary
 contextual access before retaining the conversation.
 
+When the service sends `filings` on the first status page, the conversation
+draws one card per status call, with a line for each spec, goal or lane it
+created or updated and its name, in the chat bound to the lead's stream and in
+the ledger transcript alike. No request is added. A card sits inside the row it
+follows, by its saved time among the loaded rows, after a row of the same time.
+One older than every loaded row stays out until that history is loaded, and
+stands above the first row once no earlier history is left. A tap opens
+`/pentacle/lanes` with `lane`, `goal` and `spec` parameters: the lanes screen
+pushes the lane, goal and item screens once its lane is listed, and Back walks
+out of them. A spec or goal in no lane has no arrow and no tap.
+
 An expanded decision shows its reason and an exact Show in thread action. A
 source tap captures the filter, panel offset and visible record. Ledger source
 keys use the complete timeline tuple. Registered Chat joins a server USER

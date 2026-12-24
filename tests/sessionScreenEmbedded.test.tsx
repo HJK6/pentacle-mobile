@@ -752,3 +752,30 @@ test('registered generic message ID cannot certify a source and never pages nati
   fireEvent.press(screen.getByLabelText('Back to Status'));
   expect(screen.getByText(statusFixture.current.objective.text)).toBeTruthy();
 });
+
+test('the chat bound to the lead draws a filing card after the message of its saved time', async () => {
+  const journey = laneJourney('registered');
+  const [before, newest] = mockState.events.slice(-2);
+  const saved = before.timestamp;
+  const priorRead = mockRead.getMockImplementation()!;
+  mockRead.mockImplementation((request, requestId) => {
+    if (request.type === 'thread_ledger.thread.status') return Promise.resolve({ ...statusFixture, thread_id: threadId, request_id: requestId,
+      filings: [{ saved_at: saved, order: 4, items: [{ kind: 'lane', id: 'lane-4', name: 'Bound card', created: true, points: [1] }] }] });
+    if (request.include_milestones) return Promise.resolve({ ...mockWire.timeline, entries: [], next_key: null, request_id: requestId });
+    return priorRead(request, requestId);
+  });
+  await journey.open();
+  const card = await screen.findByTestId('thread-filing-card-4');
+  expect(within(card).getByText('Lane created')).toBeTruthy();
+  expect(within(card).getByText('Bound card')).toBeTruthy();
+  const order = treeText();
+  expect(order.indexOf(newest.text)).toBeLessThan(order.indexOf(before.text));
+  expect(order.indexOf(before.text)).toBeLessThan(order.indexOf('Bound card'));
+});
+
+// The drawn words in tree order. The list is inverted, so the newest row comes first.
+function treeText(node: any = screen.toJSON()): string {
+  if (typeof node === 'string') return `${node}\n`;
+  if (Array.isArray(node)) return node.map(treeText).join('');
+  return node?.children?.map(treeText).join('') ?? '';
+}

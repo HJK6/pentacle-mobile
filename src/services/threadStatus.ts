@@ -1,3 +1,4 @@
+import { decodeThreadFilings, type ThreadFilingCard } from 'pentacle-chat-core';
 import type { ThreadTimelineKey } from './threadLedger';
 
 export type StatusSource = {
@@ -23,6 +24,8 @@ export type ThreadStatusPage = {
   };
   events: StatusEvent[];
   next_before: number | null;
+  /** What was saved for filed points; only the operator's first page carries it. */
+  filings?: ThreadFilingCard[];
 };
 
 export const statusSourceKey = (source: StatusSource): ThreadTimelineKey =>
@@ -85,5 +88,7 @@ export function decodeThreadStatus(value: unknown, threadId: string, requestId: 
     || !(f.operator_messages_since_save === null || f.operator_messages_since_save === 0 || positive(f.operator_messages_since_save))) return null;
   if ((f.objective_present === true) !== (objective !== null) || (progress?.saved_at ?? null) !== f.progress_at
     || (f.last_visible_save_at === null && (objective || checks.length || active.length || progress || value.events.length || f.operator_messages_since_save !== null))) return null;
-  return { current: { objective, checks, decisions: active, progress }, freshness: f, events: value.events, next_before: value.next_before } as ThreadStatusPage;
+  const filings = decodeThreadFilings(value.filings);
+  return { current: { objective, checks, decisions: active, progress }, freshness: f, events: value.events, next_before: value.next_before,
+    ...(filings.length ? { filings } : {}) } as ThreadStatusPage;
 }

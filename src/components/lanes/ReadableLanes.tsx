@@ -494,9 +494,12 @@ function UpdatesScreen({ laneId, lane, feed, laneOpen, onOpen, onBack, onClose, 
     onLane={(row, e) => onOpen({ kind: 'lane', laneId: row.lane_id }, e)} />;
 }
 
-export default function ReadableLanes({ lanes, inventory, assistantName, connected, top, bottom, onClose, readShow, active = true, feedSupported = false, feedConnection, readUpdates, markUpdates }: {
+export type LaneTarget = { laneId: string; goalId?: string; specId?: string };
+
+export default function ReadableLanes({ lanes, inventory, assistantName, connected, top, bottom, onClose, readShow, active = true, feedSupported = false, feedConnection, readUpdates, markUpdates, target }: {
   lanes: LaneCardViewModel[]; inventory?: WorkLanesInventory | null; assistantName: string; connected: boolean; top: number; bottom: number; onClose?(): void; readShow?: ReadWorkLaneShow; active?: boolean;
   feedSupported?: boolean; feedConnection?: number | null; readUpdates?: ReadLaneUpdates; markUpdates?: MarkLaneUpdates;
+  target?: LaneTarget;
 }) {
   const reduceMotion = useReduceMotion();
   const stack = useScreenStack<Entry>({ kind: 'home' }, reduceMotion);
@@ -537,6 +540,16 @@ export default function ReadableLanes({ lanes, inventory, assistantName, connect
   useEffect(() => { if (!active) { leaveRef.current(undefined, true); setDismissed(new Set()); } }, [active]);
   useEffect(() => () => leaveRef.current(), []);
   useEffect(() => { if (laneId && !selected) stack.reset({ kind: 'home' }); }, [laneId, selected]);
+  // A link into a lane, goal or spec opens those screens once, when its lane is listed; Back walks out of them.
+  const arrived = useRef(false);
+  const listed = !!target && lanes.some(m => m.lane.lane_id === target.laneId);
+  useEffect(() => {
+    if (!target || !listed || arrived.current) return;
+    arrived.current = true;
+    stack.open({ kind: 'lane', laneId: target.laneId });
+    if (target.goalId) stack.open({ kind: 'goal', laneId: target.laneId, goalId: target.goalId });
+    if (target.specId) stack.open({ kind: 'item', laneId: target.laneId, goalId: target.goalId ?? null, memberId: target.specId });
+  }, [target, listed]);
   useEffect(() => {
     if (current.kind === 'item' && show.complete && !(data?.members ?? []).some(m => m.spec_id === current.memberId)) stack.back();
   }, [current, show.complete, data]);

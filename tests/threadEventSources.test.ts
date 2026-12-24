@@ -3,7 +3,9 @@ import { nativeSourceRows, sourceIdentity } from '../src/components/threads/thre
 import type { StatusSource } from '../src/services/threadStatus';
 
 test('the phone and Web name a saved fact the same way', () => {
-  expect(THREAD_FACT_LABELS).toEqual({ objective: 'Objective set', decision: 'Decision', superseded: 'Superseded' });
+  expect(THREAD_FACT_LABELS).toEqual({ objective: 'Objective set', decision: 'Decision', superseded: 'Superseded',
+    spec_created: 'Spec created', spec_updated: 'Spec updated', goal_created: 'Goal created', goal_updated: 'Goal updated',
+    lane_created: 'Lane created', lane_updated: 'Lane updated' });
   expect([{ kind: 'objective' }, { kind: 'decision', active: true }, { kind: 'decision', active: false }, { kind: 'check' }]
     .map(threadFactLabel)).toEqual(['Objective set', 'Decision', 'Superseded', undefined]);
 });

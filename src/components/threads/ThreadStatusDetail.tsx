@@ -88,7 +88,7 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
     return [...held.values()];
   }, [status.all, status.decisions, status.current]);
   const navigation = useMemo<ThreadSourceNavigation | undefined>(() => status.scope.threadId
-    ? { scope: status.scope, records: sourceRecords, color: laneColor, navigator, exact: source?.row } : undefined, [status.scope, sourceRecords, laneColor, source?.row]);
+    ? { scope: status.scope, records: sourceRecords, color: laneColor, filings: status.current?.filings, navigator, exact: source?.row } : undefined, [status.scope, sourceRecords, laneColor, status.current?.filings, source?.row]);
 
   const origin = (): Origin => ({ scope: status.scope, decisions, place: position.capture() });
   const begin = () => {

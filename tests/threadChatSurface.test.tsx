@@ -677,3 +677,67 @@ test('a preview row draws no line, as it drew no marker', async () => {
     expect(lineNumbers()).toEqual([]);
   } finally { entries[1] = saved; }
 });
+
+const filed = (kind: 'spec' | 'goal' | 'lane', extra: object = {}) => ({ kind, id: `${kind}-1`, name: `The ${kind}`, created: false, points: [1], ...extra });
+const filing = (order: number, saved_at: string, items: object[] = [filed('lane', { id: `lane-${order}`, name: `Card ${order}` })]) => ({ saved_at, order, items });
+// Where each name sits in the drawn tree. The list is inverted, so the newest row comes first.
+const treeText = (node: any): string => typeof node === 'string' ? `${node}\n`
+  : Array.isArray(node) ? node.map(treeText).join('') : node?.children?.map(treeText).join('') ?? '';
+const drawn = (...words: string[]) => {
+  const tree = treeText(screen.toJSON());
+  return words.map(word => tree.indexOf(word)).every((at, index, all) => at >= 0 && (!index || all[index - 1] < at));
+};
+const rowWords = () => mockData.timeline.entries.slice(0, 2).map((entry: any) => entry.text.split('\n')[0]) as [string, string];
+
+test('the status read\'s filing cards draw their lines and open each home', async () => {
+  const push = require('expo-router').__mock.push as jest.Mock;
+  push.mockClear();
+  await openStatus({ ...onScreenFacts(), filings: [filing(9, '2026-12-20T03:00:05+00:00', [
+    filed('spec', { created: true, lane_id: 'lane-9', goal_id: 'g_9', epic_id: 'epic_9' }), filed('goal', { lane_id: 'lane-9', goal_id: 'g_9' }),
+    filed('lane', { created: true }), filed('spec', { id: 'spec-2', name: 'Loose' })])] });
+  const card = within(await screen.findByTestId('thread-filing-card-9'));
+  for (const words of ['Spec created', 'Goal updated', 'Lane created', 'Spec updated', 'The spec', 'The goal', 'The lane', 'Loose']) expect(card.getByText(words)).toBeTruthy();
+  expect(card.queryByText(/P1/)).toBeNull();
+  expect(card.getAllByText('›')).toHaveLength(3);
+  fireEvent.press(card.getByLabelText('Spec created: The spec'));
+  fireEvent.press(card.getByLabelText('Goal updated: The goal'));
+  fireEvent.press(card.getByLabelText('Lane created: The lane'));
+  fireEvent.press(card.getByLabelText('Spec updated: Loose'));
+  expect(push.mock.calls.map(([to]) => to)).toEqual([
+    { pathname: '/pentacle/lanes', params: { lane: 'lane-9', goal: 'g_9', spec: 'spec-1' } },
+    { pathname: '/pentacle/lanes', params: { lane: 'lane-9', goal: 'g_9' } },
+    { pathname: '/pentacle/lanes', params: { lane: 'lane-1' } },
+  ]);
+});
+
+test('a card follows the message of its saved time, and an older one waits for the earlier history', async () => {
+  const [reply, mine] = rowWords();
+  await openStatus({ ...onScreenFacts(), filings: [filing(3, '2026-12-20T03:00:09Z'), filing(2, '2026-12-20T03:00:05Z'), filing(1, '2026-12-20T02:00:00Z')] });
+  await screen.findByTestId('thread-filing-card-3');
+  expect(drawn(reply, 'Card 3', mine, 'Card 2')).toBe(true);
+  // "Load earlier messages" is still offered.
+  expect(screen.queryByTestId('thread-filing-card-1')).toBeNull();
+  const reads = statusReads();
+  await act(async () => { fireEvent.press(screen.getByText('Load earlier messages')); await Promise.resolve(); });
+  expect(statusReads()).toBe(reads);
+});
+
+test('a card older than every message stands at the top once the earlier history is exhausted', async () => {
+  const [reply, mine] = rowWords();
+  await openStatus({ ...onScreenFacts(), filings: [filing(1, '2026-12-20T02:00:00Z')] });
+  await waitFor(() => expect(lineNumbers()).toEqual([1, 7, 20, 28]));
+  expect(screen.queryByTestId('thread-filing-card-1')).toBeNull();
+  const impl = mockRead.getMockImplementation()!;
+  mockRead.mockImplementation((request: any, requestId: string) => request.type === timelineType && request.after_key
+    ? Promise.resolve({ ...mockData.timeline, entries: [], next_key: null }) : impl(request, requestId));
+  await act(async () => { fireEvent.press(screen.getByText('Load earlier messages')); await Promise.resolve(); });
+  await screen.findByTestId('thread-filing-card-1');
+  expect(screen.queryByText('Load earlier messages')).toBeNull();
+  expect(drawn(reply, 'Card 1', mine)).toBe(true);
+});
+
+test('a status reply without filings draws no card', async () => {
+  await openStatus(onScreenFacts());
+  await waitFor(() => expect(lineNumbers()).toEqual([1, 7, 20, 28]));
+  expect(screen.queryAllByTestId(/^thread-filing-/)).toHaveLength(0);
+});
