@@ -569,24 +569,41 @@ cancel and destination change), `voiceDelivery.test.ts` (retention/retry/empty),
 
 ## Thread list
 
-The full-screen thread list opens on Recent. A row counts as Needs you only
-when the current authorized overview reports `waiting: true`. Unknown attention
-is shown as unavailable; it never creates a zero claim. Recent and Lanes use
-the same selectable rows. Lanes group by stable ID, preserve distinct equal
-titles, and distinguish no lane from unknown filing. Bounded `status_preview`
-is the only progress line. The shared list decoder drops a malformed optional
-fact independently. Ordinary pending refresh keeps the last authorized facts.
+The full-screen thread list opens on all lanes, newest first. One line under the
+heading holds the lane filter and the order. Lanes are chosen by stable ID, so
+equal titles stay apart; No lane means filed in no lane, and a thread whose lane
+is unknown shows under All lanes only. A row counts as Needs you only when the
+current authorized overview reports `waiting: true`. Those rows stay first in
+both orders, and a row without an activity time is last in each group. Unknown
+attention is not marked; it never creates a zero claim. A row holds title and
+time, then preview and lane; the lane is left out while one is chosen. Bounded
+`status_preview` is the only progress line. The shared list decoder drops a
+malformed optional fact independently. Ordinary pending refresh keeps the last
+authorized facts.
+A saved row whose lane name is still being read leaves it blank; Lane unavailable
+is shown only after the live list answered or failed. An empty list shows a
+spinner while it is read and says so once it is settled. A failed list read stays
+settled through a visit to a thread; only another list read or a success ends it.
+The menu offers a lane by its verified title, never by those words, and a chosen
+lane keeps the last verified one. The lane and order buttons are drawn 30 points
+high and take a 44 point touch.
 A denied or removed thread and an unauthorized list clear the affected rows;
 late reads cannot restore them. After sixty seconds without a successful refresh,
 attention becomes unknown until the next authorized page. Back and same-account
-reconnect retain the tab, expanded lanes and scroll offset. A replacement account
+reconnect retain the chosen lane, the order and the scroll offset. A replacement account
 starts with a new position and read authority.
 
 ## Ordinary thread status and sources
 
-Selected ordinary Threads details open directly on Chat. A single Status chip in
-its header covers the conversation with a lifted Status sheet. Cosmic uses its
-own theme sheet, starfield and ring decoration. The registered Chat and ledger
+Selected ordinary Threads details open directly on Chat. The header names the
+lane, then the model and effort of the qualified lead while the detail is
+verified and that exact lead and generation is in the session list. A state is
+named only when the thread is not open. A single Status chip in
+its header covers the conversation with the Status sheet, on the chat's own
+background and starfield. Words in the sheet are Rajdhani at 22 for the
+objective, 17 for content and 13 for labels. The event rows keep their own
+styles. The log's two filters are drawn 18 points high and take a 44 point touch;
+a criterion row takes the 36 points it is drawn in. The registered Chat and ledger
 transcript stay mounted with draft, media and native reading position intact;
 covered conversation controls pass voice ownership to the global voice bar.
 
@@ -594,9 +611,10 @@ The selected contextual show identifies the physical, unmerged thread and its
 current binding. The client reads `thread_ledger.thread.status` for that ID on
 open, Status entry, filter change, foreground and reconnect. The response must
 match the request ID, operation and thread. Objective, criteria, progress and
-freshness come from the independent server fold. The criteria ring uses only the
+freshness come from the independent server fold. The criteria count uses only the
 verified denominator and met count. Status and its inline event log use one
-scroller; freshness at the bottom distinguishes zero from unknown.
+scroller; the footer names a message count, zero included, only when the service
+sends a number.
 
 The supplemental full timeline with `include_milestones: true` is independent of
 conversation paging. The log merges authorized authored and supplemental rows by
