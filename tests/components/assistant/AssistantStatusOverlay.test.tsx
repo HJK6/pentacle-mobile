@@ -336,3 +336,30 @@ test('a reconnect does not start a Status walk by itself', async () => {
   await act(async () => {});
   expect(olderCalls()).toHaveLength(walked);
 });
+
+// One user gesture starts one demand: the end callbacks of a drag share its token, and a new drag arms the next.
+const atEnd = (length = 160) => ({ nativeEvent: { contentOffset: { x: 0, y: 0 }, contentSize: { width: 390, height: length },
+  layoutMeasurement: { width: 390, height: 600 } } });
+const dragBegin = (rendered: ReturnType<typeof render>) =>
+  act(async () => fireEvent(rendered.UNSAFE_getByType(FlatList), 'scrollBeginDrag', atEnd()));
+const momentumEnd = (rendered: ReturnType<typeof render>) =>
+  act(async () => fireEvent(rendered.UNSAFE_getByType(FlatList), 'momentumScrollEnd', atEnd()));
+
+test('the end callbacks of one gesture start one demand, and a new drag at the same height starts the next', async () => {
+  mockState = mutatePentacleEventBuckets(mockState, { type: 'append', events: [event(1000, 'Retained status')] });
+  mockHasOlderHistory = true;
+  const rendered = render(<AssistantStatusOverlay onClose={mockClose} />);
+  await act(async () => {});
+  endlessProse();
+  fireEvent.press(screen.getByText('All updates · 1 ›'));
+  await dragBegin(rendered);
+  await reachEnd(rendered);
+  expect(olderCalls()).toHaveLength(3);
+  // The same gesture's end of drag and end of momentum, after its demand has settled, start nothing.
+  await endGesture(rendered);
+  await momentumEnd(rendered);
+  expect(olderCalls()).toHaveLength(3);
+  await dragBegin(rendered);
+  await endGesture(rendered);
+  expect(olderCalls()).toHaveLength(6);
+});

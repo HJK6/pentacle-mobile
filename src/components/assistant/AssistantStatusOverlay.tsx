@@ -52,6 +52,8 @@ export default function AssistantStatusOverlay({ onClose }: { onClose(): void })
   // The running demand: its opening and connection. Only it clears itself, and only a current one blocks another.
   const olderInFlight = useRef<{ opening: object; connection: number } | null>(null);
   const pendingHistoryDemand = useRef(false);
+  // The user gesture of the latest demand.
+  const startedBy = useRef<object | undefined>(undefined);
   if (!logActive.current) pendingHistoryDemand.current = false;
   const hasOlderHistoryPage = usePentacleStreamSelectorWhen(isFocused, (snapshot) =>
     selectStreamSlice(snapshot, ASSISTANT_STREAM_ID, { visibleCount: 0, includeDraft: false }).hasOlderHistoryPage);
@@ -84,7 +86,9 @@ export default function AssistantStatusOverlay({ onClose }: { onClose(): void })
     return () => { cancelled = true; };
   }, [isFocused, state.connected]);
 
-  const loadEarlier = useCallback(async () => {
+  const loadEarlier = useCallback(async (gesture?: object) => {
+    // A gesture whose demand has started starts no other: its further end callbacks are the same pull.
+    if (gesture && gesture === startedBy.current) return;
     const running = olderInFlight.current;
     if (!logActive.current || (running && running.opening === opening.current &&
         running.connection === voiceTransportSnapshot().socketGeneration)) return;
@@ -94,6 +98,7 @@ export default function AssistantStatusOverlay({ onClose }: { onClose(): void })
     const demand = { opening: opening.current, connection: voiceTransportSnapshot().socketGeneration };
     const current = () => logActive.current && opening.current === demand.opening &&
       voiceTransportSnapshot().socketGeneration === demand.connection;
+    if (gesture) startedBy.current = gesture;
     olderInFlight.current = demand;
     let oldest = Math.min(...peekEventsForStream(getPentacleStreamState(), ASSISTANT_STREAM_ID)
       .map((event) => event.daemon_seq).filter(Number.isFinite));

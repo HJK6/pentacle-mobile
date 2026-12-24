@@ -73,16 +73,22 @@ type Props = {
   showLog: boolean;
   onShowLog: (visible: boolean) => void;
   onOpen: (streamId: string) => void;
-  onLoadEarlier: () => void;
+  // Each end callback names the user gesture it belongs to, so one gesture starts at most one demand.
+  onLoadEarlier: (gesture: object) => void;
   // Asked when a pull or scroll ends at the end of the log, also when its content length is unchanged.
-  onEndGesture?: () => void;
+  onEndGesture?: (gesture: object) => void;
 };
 
 export default function StatusSurface({ updates, lanes, working, now, top, bottom, loading, error, showLog, onShowLog, onOpen, onLoadEarlier, onEndGesture }: Props) {
   // The list reports its end once per content length. A pull or scroll that ends at the end of an unchanged log
   // (a scan that found no status) asks again; the caller decides whether older history is left.
+  // One token per drag, shared by its end reached, end of drag and end of momentum; a new drag arms a new one. An
+  // end reached without a drag (a list that grew) gets a token of its own.
+  const gesture = useRef<object | null>(null);
+  useEffect(() => { gesture.current = null; }, [updates.length]);
+  const token = () => gesture.current ?? {};
   const askAtEnd = onEndGesture && (({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }: NativeSyntheticEvent<NativeScrollEvent>) => {
-    if (contentSize.height - (contentOffset.y + layoutMeasurement.height) < layoutMeasurement.height * 0.3) onEndGesture();
+    if (contentSize.height - (contentOffset.y + layoutMeasurement.height) < layoutMeasurement.height * 0.3) onEndGesture(token());
   });
   const assistant = useAssistantIdentity();
   const latest = updates[0];
@@ -104,8 +110,8 @@ export default function StatusSurface({ updates, lanes, working, now, top, botto
         <Text style={styles.caretText}>‹</Text><Text style={styles.label}>UPDATE LOG</Text>
       </Pressable><HeaderVoiceMic /></View>
       <FlatList data={updates} keyExtractor={(item) => `${item.stream_id}:${item.daemon_seq}`}
-        contentContainerStyle={[styles.log, { paddingBottom: bottom }]} onEndReached={onLoadEarlier} onEndReachedThreshold={0.3}
-        onScrollEndDrag={askAtEnd} onMomentumScrollEnd={askAtEnd}
+        contentContainerStyle={[styles.log, { paddingBottom: bottom }]} onEndReached={() => onLoadEarlier(token())} onEndReachedThreshold={0.3}
+        onScrollBeginDrag={() => { gesture.current = {}; }} onScrollEndDrag={askAtEnd} onMomentumScrollEnd={askAtEnd}
         ListEmptyComponent={empty} renderItem={({ item, index }) => <View testID={`status-update-${item.daemon_seq}`} style={styles.logRow}>
           <UpdateCard event={item} latest={index === 0} log />
         </View>} />
