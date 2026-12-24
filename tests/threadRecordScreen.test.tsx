@@ -3592,7 +3592,8 @@ describe('ordinary desk thread reading and sending', () => {
       await tick(150);
       if (mode === 'saved') expect(frames(append)[0]).toMatchObject({thread_id, input:'Addressed reply'});
       else expect(frames('send')[0]).toMatchObject({session_name:'fixture-handler', text:'Addressed reply'});
-      fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+      expect(replyLabel()).toBeNull();
+      await tick(500);
     }
     // Finish the active turn. A busy composer queues by stream id already.
     await act(async () => socket.message({type:'chat.event', event:{stream_id, provider:'composite',
@@ -3608,28 +3609,332 @@ describe('ordinary desk thread reading and sending', () => {
       protected_home_v1:true, msg_id:expect.any(String)});
   });
 
-  test.each(['saved','registered'] as const)('Assistant sends exactly once to the addressed %s thread and keeps the ordinary draft', async mode => {
-    await mountLinkedHome(mode);
-    fireEvent.changeText(input(), 'Unrelated');
+  const replyLabel = () => screen.queryByText('Reply in ' + planner);
+  const checkLine = () => screen.queryByText('Check delivery in the thread.');
+  const modes = ['saved','registered'] as const;
+  type Mode = typeof modes[number];
+  async function openReply() {
     fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
     await screen.findByText('Reply in ' + planner);
-    fireEvent.changeText(input(), 'Addressed reply');
+  }
+  async function mountReply(mode: Mode, ordinary = 'Unrelated') {
+    storage.io.now = () => Date.now();
+    await mountLinkedHome(mode);
+    if (ordinary) fireEvent.changeText(input(), ordinary);
+    await openReply();
+  }
+  async function sendReply(text: string) {
+    fireEvent.changeText(input(), text);
     await tick(150);
-    const send = sendButton();
-    fireEvent.press(send);
-    fireEvent.press(send);
+    fireEvent.press(sendButton());
     await tick(150);
-    if (mode === 'saved') {
-      expect(frames(append)).toEqual([expect.objectContaining({thread_id, input:'Addressed reply'})]);
-      expect(frames('send')).toHaveLength(0);
-    } else {
-      expect(frames('send')).toEqual([expect.objectContaining({host:'hostc', session_name:'fixture-handler'})]);
-      expect(frames('send')[0].text ?? frames('send')[0].message).toBe('Addressed reply');
-      expect(frames(append)).toHaveLength(0);
-    }
-    expect(input().props.value).toBe('');
-    fireEvent.press(screen.getByLabelText('Cancel thread reply'));
-    expect(input().props.value).toBe('Unrelated');
+  }
+  const replies = (mode: Mode) => mode === 'saved' ? frames(append).map(frame => frame.input)
+    : frames('send').filter(frame => frame.session_name === 'fixture-handler').map(frame => frame.text);
+  const homeSends = () => frames('send').filter(frame => frame.session_name !== 'fixture-handler');
+  const refuse = (frame: Record<string, unknown>) => act(async () => {
+    socket.message({type:'send.result', request_id:frame.request_id, delivery:'not_landed', reason:'pane_unavailable'});
+  });
+  const land = (frame: Record<string, unknown>) => act(async () => {
+    socket.message({type:'send.result', request_id:frame.request_id, delivery:'landed', to_stream_id:lead.stream_id});
+  });
+
+  describe('a sent reply closes its label', () => {
+    let alert: jest.SpyInstance;
+    beforeEach(() => { alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {}); });
+    afterEach(() => alert.mockRestore());
+
+    test.each(modes)('%s: one send goes to the thread, the label is gone and the ordinary draft is back', async mode => {
+      await mountReply(mode);
+      fireEvent.changeText(input(), 'Addressed reply');
+      await tick(150);
+      const send = sendButton();
+      fireEvent.press(send);
+      fireEvent.press(send);
+      await tick(150);
+      expect(replies(mode)).toEqual(['Addressed reply']);
+      expect(frames(append)).toHaveLength(mode === 'saved' ? 1 : 0);
+      expect(homeSends()).toHaveLength(0);
+      expect(replyLabel()).toBeNull();
+      expect(screen.queryByLabelText('Cancel thread reply')).toBeNull();
+      expect(input().props.value).toBe('Unrelated');
+      expect(checkLine()).toBeNull();
+      // A new tap on Reply starts empty.
+      await openReply();
+      expect(input().props.value).toBe('');
+    });
+
+    test.each(modes)('%s: the second half of a double tap never sends the ordinary draft', async mode => {
+      await mountReply(mode);
+      await sendReply('Addressed reply');
+      expect(replyLabel()).toBeNull();
+      fireEvent.press(sendButton());
+      await tick(100);
+      expect(homeSends()).toHaveLength(0);
+      expect(input().props.value).toBe('Unrelated');
+      await tick(500);
+      fireEvent.press(sendButton());
+      await tick(150);
+      expect(homeSends()).toHaveLength(1);
+      expect(replies(mode)).toEqual(['Addressed reply']);
+    });
+
+    test.each(modes)('%s: a new tap on Reply ends the wait of the double tap at once', async mode => {
+      await mountReply(mode);
+      await sendReply('First');
+      if (mode === 'registered') await land(frames('send')[0]);
+      const sentAt = Date.now();
+      await openReply();
+      fireEvent.changeText(input(), 'Second');
+      fireEvent.press(sendButton());
+      expect(Date.now() - sentAt).toBeLessThan(350);
+      await tick(200);
+      expect(replies(mode)).toEqual(['First', 'Second']);
+      expect(replyLabel()).toBeNull();
+    });
+
+    test.each(modes)('%s: a reply that could not be saved keeps the label and the words', async mode => {
+      await mountReply(mode);
+      const write = storage.io.write;
+      storage.io.write = async (path, contents) => {
+        if (['thread_intent', 'registered_text'].includes(JSON.parse(contents).kind)) throw new Error('Storage full');
+        await write(path, contents);
+      };
+      try {
+        await sendReply('Addressed reply');
+        expect(replies(mode)).toEqual([]);
+        expect(replyLabel()).toBeTruthy();
+        expect(input().props.value).toBe('Addressed reply');
+      } finally { storage.io.write = write; }
+    });
+
+    test.each(modes)('%s: words typed after the tap keep the label', async mode => {
+      await mountReply(mode);
+      const write = storage.io.write;
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      storage.io.write = async (path, contents) => {
+        if (['thread_intent', 'registered_text'].includes(JSON.parse(contents).kind)) await gate;
+        await write(path, contents);
+      };
+      try {
+        await sendReply('First');
+        fireEvent.changeText(input(), 'Newer words');
+        await act(async () => release());
+        await tick(300);
+        expect(replies(mode)).toEqual(['First']);
+        expect(replyLabel()).toBeTruthy();
+        expect(input().props.value).toBe('Newer words');
+      } finally { storage.io.write = write; release(); }
+    });
+
+    test.each(modes)('%s: a late takeover never closes a newer label', async mode => {
+      await mountReply(mode);
+      const write = storage.io.write;
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      storage.io.write = async (path, contents) => {
+        if (['thread_intent', 'registered_text'].includes(JSON.parse(contents).kind)) await gate;
+        await write(path, contents);
+      };
+      try {
+        await sendReply('First');
+        fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+        await openReply();
+        await act(async () => release());
+        await tick(300);
+        expect(replies(mode)).toEqual(['First']);
+        expect(replyLabel()).toBeTruthy();
+        expect(input().props.value).toBe('');
+      } finally { storage.io.write = write; release(); }
+    });
+
+    test('a refused thread record shows the check line alone until the next reply', async () => {
+      await mountReply('saved');
+      receipt = {type:append + '.error', error_code:'thread_transition_invalid'};
+      await sendReply('Refused later');
+      expect(replyLabel()).toBeNull();
+      expect(input().props.value).toBe('Unrelated');
+      expect(checkLine()).toBeTruthy();
+      await openReply();
+      expect(checkLine()).toBeNull();
+      expect(frames(append)).toHaveLength(1);
+    });
+
+    test('a lost thread receipt shows the check line until the record is saved', async () => {
+      await mountReply('saved');
+      receipt = undefined;
+      await sendReply('Receipt lost');
+      expect(replyLabel()).toBeNull();
+      expect(checkLine()).toBeNull();
+      await tick(31_000);
+      expect(checkLine()).toBeTruthy();
+      const [{request_id}] = frames(append);
+      await act(async () => { await mockStore.recordThreadDelivery(String(request_id), thread_id, 'saved', 'route'); });
+      expect(checkLine()).toBeNull();
+    });
+
+    test('a registered reply that fails later shows the check line until Retry gets through', async () => {
+      await mountReply('registered');
+      await sendReply('Fails later');
+      expect(replyLabel()).toBeNull();
+      expect(checkLine()).toBeNull();
+      await refuse(frames('send')[0]);
+      expect(checkLine()).toBeTruthy();
+      expect(input().props.value).toBe('Unrelated');
+      const [row] = Object.values(stream.getPentacleStreamState().optimisticSends ?? {});
+      expect(row).toMatchObject({stream_id:lead.stream_id, status:'failed', text:'Fails later'});
+      await act(async () => { void stream.retryOptimisticSend(row.optimistic_id); });
+      await tick(150);
+      expect(checkLine()).toBeNull();
+      expect(replies('registered')).toEqual(['Fails later', 'Fails later']);
+      await land(frames('send')[1]);
+      expect(checkLine()).toBeNull();
+      expect(homeSends()).toHaveLength(0);
+    });
+
+    test('a registered reply without an answer shows the check line until its receipt comes', async () => {
+      await mountReply('registered');
+      await sendReply('No answer');
+      await tick(31_000);
+      expect(checkLine()).toBeTruthy();
+      await land(frames('send')[0]);
+      expect(checkLine()).toBeNull();
+    });
+
+    test('with two open replies the check line stays until neither needs it', async () => {
+      await mountReply('registered');
+      await sendReply('One');
+      await openReply();
+      await sendReply('Two');
+      expect(replies('registered')).toEqual(['One', 'Two']);
+      const [one, two] = frames('send');
+      await refuse(one);
+      await refuse(two);
+      const rows = () => Object.values(stream.getPentacleStreamState().optimisticSends ?? {});
+      expect(rows().map(row => row.status)).toEqual(['failed', 'failed']);
+      for (const text of ['One', 'Two']) {
+        expect(checkLine()).toBeTruthy();
+        const row = rows().find(item => item.text === text)!;
+        await act(async () => { void stream.retryOptimisticSend(row.optimistic_id); });
+        await tick(150);
+        await land(frames('send').at(-1)!);
+      }
+      expect(checkLine()).toBeNull();
+    });
+
+    test('the next ordinary send takes the check line away', async () => {
+      await mountReply('registered');
+      await sendReply('Fails later');
+      await refuse(frames('send')[0]);
+      expect(checkLine()).toBeTruthy();
+      await tick(500);
+      fireEvent.press(sendButton());
+      await tick(150);
+      expect(homeSends()).toHaveLength(1);
+      expect(checkLine()).toBeNull();
+    });
+
+    test.each(modes)('%s: the check line never shows to another account', async mode => {
+      await mountReply(mode);
+      receipt = {type:append + '.error', error_code:'thread_transition_invalid'};
+      await sendReply('Private');
+      if (mode === 'registered') await refuse(frames('send')[0]);
+      expect(checkLine()).toBeTruthy();
+      await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+      await act(async () => welcome());
+      expect(checkLine()).toBeNull();
+      expect(screen.queryByDisplayValue('Unrelated')).toBeNull();
+    });
+
+    test.each(modes)('%s: a photo closes the label too', async mode => {
+      show = {...show, media_protocol:'thread_media_v1'};
+      mockUpload.mockReset().mockResolvedValue([mockImage]);
+      storage.files.set('file:///example.jpg', 'x'.repeat(123));
+      await mountReply(mode);
+      fireEvent.press(screen.getByTestId('composer-plus-button'));
+      fireEvent.press(await screen.findByTestId('composer-photo-button'));
+      await screen.findByTestId('composer-attachment-thumb-0');
+      await sendReply('With a photo');
+      await tick(300);
+      expect(replyLabel()).toBeNull();
+      expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+      expect(input().props.value).toBe('Unrelated');
+      expect(homeSends()).toHaveLength(0);
+      if (mode === 'saved') expect(frames(append)).toEqual([expect.objectContaining({input:'With a photo',
+        attachments:[expect.objectContaining({key:mockImage.key})]})]);
+      else expect(mockStore.snapshot().entries).toEqual([expect.objectContaining({kind:'photo', streamId:lead.stream_id})]);
+    });
+
+    describe('recordings', () => {
+      async function record(mode: Mode, ordinary = 'Unrelated') {
+        mockRealVoice = true;
+        await mountReply(mode, ordinary);
+        const { setVoiceLifecycle, voiceDelivery, resetVoicePresentationForTests } = voiceServices();
+        await act(async () => {
+          resetVoicePresentationForTests();
+          setVoiceLifecycle({ foreground: true, unlocked: true });
+          await voiceDelivery.initialize();
+        });
+        await waitFor(() => expect(screen.getByTestId('composer-mic-button').props.accessibilityState.disabled).toBe(false));
+        fireEvent.press(screen.getByTestId('composer-mic-button'));
+        await screen.findByLabelText('Stop and send');
+        expect(replyLabel()).toBeTruthy();
+      }
+      const spoken = (mode: Mode) => replies(mode).filter(text => text === 'Voice note');
+
+      test.each(modes)('%s: the label stays while recording and closes when the recording is sent', async mode => {
+        await record(mode);
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(replyLabel()).toBeNull());
+        await waitFor(() => expect(spoken(mode)).toHaveLength(1));
+        expect(homeSends()).toHaveLength(0);
+        expect(input().props.value).toBe('Unrelated');
+        expect(checkLine()).toBeNull();
+      });
+
+      test.each(modes)('%s: a discarded recording keeps the label', async mode => {
+        await record(mode);
+        fireEvent.press(screen.getByLabelText('Discard recording'));
+        await waitFor(() => expect(voiceServices().voiceRecorder.isActive()).toBe(false));
+        await tick(150);
+        expect(replyLabel()).toBeTruthy();
+        expect(spoken(mode)).toHaveLength(0);
+      });
+
+      test.each(modes)('%s: a recording that fails later shows the check line until Retry gets through', async mode => {
+        failVoiceUpload = true;
+        await record(mode);
+        fireEvent.press(screen.getByLabelText('Stop and send'));
+        await waitFor(() => expect(replyLabel()).toBeNull());
+        await waitFor(() => expect(checkLine()).toBeTruthy());
+        const { voiceDelivery } = voiceServices();
+        failVoiceUpload = false;
+        await act(async () => { await voiceDelivery.retry(voiceDelivery.snapshot().takes[0].recordingId); });
+        await waitFor(() => expect(spoken(mode)).toHaveLength(1));
+        await waitFor(() => expect(checkLine()).toBeNull());
+      });
+
+      test('the second half of a double tap never starts a recording for the Assistant', async () => {
+        mockRealVoice = true;
+        await mountReply('registered', '');
+        const { setVoiceLifecycle, voiceDelivery, voiceRecorder, resetVoicePresentationForTests } = voiceServices();
+        await act(async () => {
+          resetVoicePresentationForTests();
+          setVoiceLifecycle({ foreground: true, unlocked: true });
+          await voiceDelivery.initialize();
+        });
+        await sendReply('Addressed reply');
+        expect(replyLabel()).toBeNull();
+        fireEvent.press(screen.getByTestId('composer-mic-button'));
+        await tick(100);
+        expect(voiceRecorder.isActive()).toBe(false);
+        await tick(500);
+        fireEvent.press(screen.getByTestId('composer-mic-button'));
+        await tick(150);
+        expect(voiceRecorder.isActive()).toBe(true);
+      });
+    });
   });
 
   test.each(['saved','registered'] as const)('Assistant locks a changed %s binding until reselected and preserves the original draft', async mode => {
@@ -3874,7 +4179,7 @@ describe('ordinary desk thread reading and sending', () => {
     const sent = [...frames('send'),...frames(append)];
     expect(sent).toHaveLength(1);
     const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
-    fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+    expect(replyLabel()).toBeNull();
     await act(async () => socket.close());
     const restart = new Store(storage.io);
     await restart.setScope({serverIdentity,credentialId:credentialId!});
@@ -4102,6 +4407,7 @@ describe('ordinary desk thread reading and sending', () => {
         expect(writes.cuts.length).toBeGreaterThan(2);
         for (const cut of writes.cuts) expectRecoverable(route, await coldRead(cut), cut.op);
         const settled = await coldRead(storage);
+        if (route.startsWith('addressed')) expect(replyLabel()).toBeTruthy();
         expect(settled.composer).toEqual([edit]);
         expect(sent()).toEqual([line]);
         expect(input().props.value).toBe(edit);

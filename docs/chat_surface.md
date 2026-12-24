@@ -129,6 +129,16 @@ tap while the first send is pending keeps the new text and asks the user
 to wait. In a saved thread the next send can start after local admission.
 A retained recording owns its status and controls until acknowledgement.
 
+Reply on a thread's line in the assistant chat opens a label above the
+composer. The label closes once the reply is taken over: the outbox entry or
+the thread record is saved, or a recording has its Send. A refusal before that
+keeps the label and the words, and so do newer words or photos. The assistant's
+own composer drops Send and the microphone for half a second after the label
+closed, because the second half of a double tap belongs to the reply. "Check
+delivery in the thread." follows the sent reply itself: it shows while the
+reply failed or stayed unclear and goes away when Retry or a late receipt
+brings it through, or with the next reply or send.
+
 Registered chat checks the original thread, stream and session generation
 again before dispatch, including retry and reconnect. When that check fails,
 keep the original draft or pending send for recovery. Never route it to a

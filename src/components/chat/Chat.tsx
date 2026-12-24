@@ -3055,7 +3055,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     });
     const afterSend = () => {
       onAdmitted?.();
-      if (!address.target) {
+      if (address.target) address.taken(optimisticId);
+      else {
         actions.clearDraft(streamId);
         jumpToLatest();
       }
@@ -3097,6 +3098,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       }
     };
     setComposerNotice(null);
+    address.dismiss();
     const queued = address.target
       ? ['pending', 'working'].includes(selectStreamSlice(live, streamId, { visibleCount: 1, includeDraft:false }).turn.phase)
       : isWorkingRef.current;
@@ -3152,6 +3154,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           stream_id: streamId,
           optimistic_id: optimisticId,
         });
+        if (address.target) address.timedOut(optimisticId);
         return;
       }
       markFailedAndThrow(optimisticId, error);
@@ -3628,6 +3631,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           refocusToken: 0, guardedPrefillText: address.target ? undefined : returnedDraftPrefill?.text,
           guardedPrefillToken: address.target ? undefined : returnedDraftPrefill?.token, onFocus: handleComposerFocus,
           onSend: handleComposerSend, onError: presentSendError,
+          onRecording: address.recording, secondTap: address.secondTap,
         }}
         questions={{count: questionOverlayOpen || questionsInHeader ? 0 : visibleQuestionFlow.unansweredCount,
           onPress: () => {
@@ -5697,6 +5701,8 @@ export function ComposerBar({
   onFocus,
   onSend,
   onError,
+  onRecording,
+  secondTap,
 }: {
   record?: RecordDraft;
   registration?: pentacleStreamRuntime.ChatRegistration;
@@ -5716,6 +5722,9 @@ export function ComposerBar({
   onFocus: () => void;
   onSend?: Send;
   onError: (message: string) => void;
+  onRecording?: (recordingId: string) => void;
+  /** This press is the second half of a double tap that closed a reply label. */
+  secondTap?: () => boolean;
 }) {
   const inputKey = registration?.addressed ? registeredDraftKey(registration) : streamId;
   const {composer, setComposer, staging, submit} = useChatDraft(inputKey, record, onSend);
@@ -5774,7 +5783,7 @@ export function ComposerBar({
         const revision = record ? undefined : draftRevision(inputKey ?? captureStreamId);
         const capturedImages = stagedAttachments;
         if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../../../src/utils/m1Diagnostic').m1Diagnostic('recorder_start', { origin: 'composer_or_chat_delegation', stream_id: captureStreamId, operation_kind: 'voice_chat' });
-        await voiceRecorder.start(captureStreamId, {
+        try { await voiceRecorder.start(captureStreamId, {
           originGeneration: capturedOrigin.session_generation,
           originLabel: record ? voiceOriginLabel ?? chrome.title : captureStreamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity(getPentacleStreamState()).name : voiceOriginLabel || (origin?.title || origin?.display_name ? displayTitleForShell(origin) : 'Chat'),
           textPrefix: composer.trim(),
@@ -5785,7 +5794,12 @@ export function ComposerBar({
           // A later storage-recovery Send clears only the unchanged captured revision.
           restoreDraft(inputKey ?? captureStreamId, revision!, '');
           setStagedAttachments(current => current.filter(asset => !capturedImages.includes(asset)));
-        });
+        }); }
+        finally {
+          // A start that could not be saved keeps its recording, and Send can still follow.
+          const id = voiceRecorder.snapshot()?.recordingId;
+          if (id) onRecording?.(id);
+        }
       }
     } catch (error) {
       if (error instanceof CaptureUnsupportedError) onError(error.message);
@@ -5873,7 +5887,7 @@ export function ComposerBar({
   const sendInactive = (!composer.trim() && !hasPhotos) || disabled || submissionDisabled || voiceHidesComposer || mediaBusy
     || (!mediaEnabled && requiresMedia);
   const handleSend = async () => {
-    if (sendInactive || voiceBusyRef.current || inputEpoch !== inputEpochRef.current) return;
+    if (sendInactive || voiceBusyRef.current || inputEpoch !== inputEpochRef.current || secondTap?.()) return;
     if (sendInFlightRef.current) return onError('A message is already sending. Please wait.');
     sendInFlightRef.current = true;
     // An admitted send may still be awaiting its receipt when the next upload begins.
@@ -6113,7 +6127,7 @@ export function ComposerBar({
           </Pressable>
         ) : null}
         {(!composer.trim() || hasPhotos) ? (
-          <Pressable testID="composer-mic-button" accessibilityRole="button" accessibilityLabel="Voice mode" accessibilityState={{ disabled: micDisabled }} disabled={micDisabled} onPress={() => { if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../../../src/utils/m1Diagnostic').m1Diagnostic('voice_press', { origin: 'composer', stream_id: streamId }); void handleVoicePress(); }} style={[styles.sendButton, hasPhotos && { right: 50 }]} hitSlop={8}>
+          <Pressable testID="composer-mic-button" accessibilityRole="button" accessibilityLabel="Voice mode" accessibilityState={{ disabled: micDisabled }} disabled={micDisabled} onPress={() => { if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../../../src/utils/m1Diagnostic').m1Diagnostic('voice_press', { origin: 'composer', stream_id: streamId }); if (!secondTap?.()) void handleVoicePress(); }} style={[styles.sendButton, hasPhotos && { right: 50 }]} hitSlop={8}>
             <VoiceRecordFace recording={false} />
           </Pressable>
         ) : null}
