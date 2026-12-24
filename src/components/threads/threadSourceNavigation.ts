@@ -18,6 +18,8 @@ export type SourceNavigator = {
 export type ThreadSourceNavigation = {
   navigator: MutableRefObject<SourceNavigator | null>;
   records: readonly StatusEvent[];
+  /** The current status checks: the only ones Chat draws. */
+  checks?: readonly StatusEvent[];
   /** The thread's lane colour. */
   color?: string;
   filings?: readonly ThreadFilingCard[];
@@ -194,8 +196,10 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
   const markerRows = useMemo(() => {
     if (!navigation) return EMPTY_MARKERS;
     const map = new Map<string, StatusEvent[]>();
+    // Older check revisions stay in `records` for navigation; only the current one is drawn.
+    const drawn = new Set(navigation.checks?.map(check => check.sequence));
     for (const record of navigation.records) {
-      if (record.kind === 'progress') continue;
+      if (record.kind === 'progress' || record.kind === 'check' && !drawn.has(record.sequence)) continue;
       const id = identities.get(sourceIdentity(record.source));
       if (!id) continue;
       map.set(id, [...(map.get(id) ?? []), record]);

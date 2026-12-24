@@ -31,7 +31,7 @@ export function ThreadFilingCards({ cards, onOpen }: { cards: readonly ThreadFil
         const label = threadFilingLabel(item), target = threadFilingTarget(item);
         const copy = <>
           <Text style={[styles.label, { color: p.muted }]}>{label}</Text>
-          <Text numberOfLines={2} style={[styles.name, { color: p.text }]}>{item.name}</Text>
+          <Text style={[styles.name, { color: p.text }]}>{item.name}</Text>
           {!!target && <Text style={[styles.arrow, { color: p.muted }]} accessible={false}>›</Text>}
         </>;
         return target ? <Pressable key={`${item.kind} ${item.id}`} testID={`thread-filing-${item.kind}-${item.id}`}
