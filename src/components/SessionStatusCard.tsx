@@ -10,6 +10,7 @@ import type { PentacleSpecStatusCapability, SessionSpecIssue, SessionStatusCard,
 import Bevel from './Bevel';
 import { Spinner } from './ArcaneAtoms';
 import { providerModelDisplayName } from '../services/modelDisplay';
+import { useStatusLog, type StatusCard, type StatusUpdate } from './useStatusLog';
 
 const SELECTABLE_TEXT = { selectable: false, get selectionColor() { return Tokens.palette.green; } };
 
@@ -61,6 +62,7 @@ type StatusCardSession = SessionStatusCardSource & {
   stream_id?: string;
   streamId?: string;
   session_name?: string;
+  session_generation?: string | null;
   provider?: string;
   status?: string;
   model?: string | null;
@@ -144,12 +146,47 @@ export const CardStatusMini = memo(function CardStatusMini({
   );
 });
 
-export const StatusUpdateLog = memo(function StatusUpdateLog({ updates, onBack }: { updates: Array<{ ts: string; text: string }>; onBack: () => void }) {
+// An entry keeps its key when older ones are put above it.
+function updateKeys(updates: readonly StatusUpdate[]) {
+  const seen = new Map<string, number>();
+  return updates.map(({ ts }) => ts).reverse().map((ts) => {
+    const nth = seen.get(ts) ?? 0;
+    seen.set(ts, nth + 1);
+    return `${ts}-${nth}`;
+  }).reverse();
+}
+
+export const StatusUpdateLog = memo(function StatusUpdateLog({ updates, count = updates.length, loaded = false, more, onBack }: {
+  updates: readonly StatusUpdate[];
+  /** The chat's number of updates, which loading the older ones does not change. */
+  count?: number;
+  loaded?: boolean;
+  more?: { read?: 'out' | 'failed'; load: () => void };
+  onBack: () => void;
+}) {
   const scrollRef = React.useRef<ScrollView>(null);
   const isAtBottomRef = React.useRef(true);
+  const offsetRef = React.useRef(0);
+  const keys = updateKeys(updates);
+  // Where each entry lies, and the one that was the oldest before the whole log was loaded: once the entries above
+  // it have moved it, the view moves by the same distance.
+  const places = React.useRef(new Map<string, number>());
+  const before = React.useRef({ loaded, oldest: keys[0] });
+  const kept = React.useRef<string | undefined>(undefined);
+  React.useLayoutEffect(() => {
+    if (loaded !== before.current.loaded) kept.current = loaded ? before.current.oldest : undefined;
+    before.current = { loaded, oldest: keys[0] };
+  });
+  const placed = (key: string, y: number) => {
+    const from = places.current.get(key);
+    places.current.set(key, y);
+    if (kept.current !== key || from === undefined) return;
+    kept.current = undefined;
+    scrollRef.current?.scrollTo({ y: offsetRef.current + y - from, animated: false });
+  };
   const previousContentKeyRef = React.useRef<string | null>(null);
   const latestUpdate = updates[updates.length - 1];
-  const contentKey = `${updates.length}:${latestUpdate?.ts ?? ''}:${normalizedText(latestUpdate?.text)}`;
+  const contentKey = `${count}:${latestUpdate?.ts ?? ''}:${normalizedText(latestUpdate?.text)}`;
   React.useEffect(() => {
     const opening = previousContentKeyRef.current === null;
     const contentChanged = previousContentKeyRef.current !== contentKey;
@@ -161,6 +198,7 @@ export const StatusUpdateLog = memo(function StatusUpdateLog({ updates, onBack }
   }, [contentKey]);
   const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    offsetRef.current = contentOffset.y;
     isAtBottomRef.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 24;
   };
   return (
@@ -169,12 +207,15 @@ export const StatusUpdateLog = memo(function StatusUpdateLog({ updates, onBack }
         <Pressable testID="status-update-log-back" onPress={onBack} accessibilityRole="button" accessibilityLabel="Back to status card"><Text style={overlayStyles.updateLogBack}>‹</Text></Pressable>
         <Text {...SELECTABLE_TEXT} style={overlayStyles.updateLogLabel}>UPDATE LOG</Text><HeaderVoiceMic />
       </View>
+      {more ? <Pressable testID="status-update-log-more" onPress={more.load} disabled={more.read === 'out'} accessibilityRole="button" accessibilityState={{ busy: more.read === 'out', disabled: more.read === 'out' }} style={overlayStyles.updateLogMore}>
+        <Text style={overlayStyles.updateLogLabel}>{more.read === 'out' ? 'Loading…' : more.read === 'failed' ? 'Try again' : 'Show more'}</Text>
+      </Pressable> : null}
       {updates.map((update, index) => {
         const latest = index === updates.length - 1;
-        return <Bevel key={`${update.ts}-${index}`} cut={10} fill={latest ? `${Tokens.palette.green}0c` : Tokens.palette.liftFaint} stroke={latest ? `${Tokens.palette.green}55` : Tokens.palette.line} style={overlayStyles.updateEntry} contentStyle={overlayStyles.updateEntryContent}>
+        return <View key={keys[index]} testID="status-update-entry" onLayout={(event) => placed(keys[index], event.nativeEvent.layout.y)}><Bevel cut={10} fill={latest ? `${Tokens.palette.green}0c` : Tokens.palette.liftFaint} stroke={latest ? `${Tokens.palette.green}55` : Tokens.palette.line} style={overlayStyles.updateEntry} contentStyle={overlayStyles.updateEntryContent}>
           <View style={overlayStyles.updateEntryMeta}><Text {...SELECTABLE_TEXT} style={[overlayStyles.updateTime, latest && overlayStyles.latestUpdateTime]}>{formatStatusCardAge(update.ts)}</Text>{latest ? <><View style={overlayStyles.updatePulse} /><Text {...SELECTABLE_TEXT} style={overlayStyles.latestUpdateLabel}>LATEST</Text></> : null}</View>
           <Text {...SELECTABLE_TEXT} style={overlayStyles.updateText}>{normalizedText(update.text)}</Text>
-        </Bevel>;
+        </Bevel></View>;
       })}
     </ScrollView>
   );
@@ -188,23 +229,29 @@ export const StatusOverlay = memo(function StatusOverlay({
   onBackToChats,
   onClose,
   specStatuses = [],
+  loadLog,
   renderHeader,
   children,
 }: {
   active?: boolean;
   session: StatusCardSession;
-  card: SessionStatusCard;
+  card: StatusCard;
   initialView?: 'card' | 'updates';
   onBackToChats: () => void;
   onClose: () => void;
   specStatuses?: PentacleSpecStatusCapability[];
+  /** Reads a chat's whole update log, oldest first. */
+  loadLog?: (streamId: string) => Promise<StatusUpdate[]>;
   renderHeader?: (props: { close: () => void; backToChats: () => void; viewingUpdates: boolean }) => React.ReactNode;
   children?: React.ReactNode;
 }) {
   const [view, setView] = React.useState<'card' | 'updates'>(initialView);
   React.useEffect(() => setView(initialView), [initialView]);
   const { steps, done, total } = planSummary(card.plan);
-  const updates = Array.isArray(card.updates) ? card.updates.filter((item) => normalizedText(item?.text)) : [];
+  const streamId = session.stream_id || session.streamId || '';
+  const log = useStatusLog(card, JSON.stringify([streamId, session.session_generation ?? null]), loadLog && (() => loadLog(streamId)));
+  const updates = log.updates.filter((item) => normalizedText(item?.text));
+  const updateCount = log.more ? log.total! : updates.length;
   const specs = Array.isArray(card.specs) ? [...card.specs].sort((left, right) => Number(left.ok) - Number(right.ok)) : [];
   const issueCount = specs.filter((spec) => !spec.ok).length;
   const age = formatStatusCardAge(card.updated_at);
@@ -220,11 +267,11 @@ export const StatusOverlay = memo(function StatusOverlay({
         <View style={overlayStyles.headerCopy}><View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><Text {...SELECTABLE_TEXT} style={[overlayStyles.title, { flexShrink: 1 }]} numberOfLines={1}>{title}</Text><HeaderVoiceMic /></View><Text {...SELECTABLE_TEXT} style={overlayStyles.subtitle}>{session.provider || 'session'} · {session.status || 'live'}</Text></View>
         <Pressable testID="status-overlay-close" onPress={close} accessibilityRole="button" accessibilityLabel={view === 'updates' ? 'Back to status card' : 'Close session status'}><Text style={overlayStyles.close}>✕</Text></Pressable>
       </View>}
-      {view === 'updates' ? <StatusUpdateLog updates={updates} onBack={() => setView('card')} /> : <ScrollView contentContainerStyle={overlayStyles.content}>
+      {view === 'updates' ? <StatusUpdateLog updates={updates} count={log.total ?? updates.length} loaded={log.loaded} more={log.more} onBack={() => setView('card')} /> : <ScrollView contentContainerStyle={overlayStyles.content}>
         {modelEffort ? <Text {...SELECTABLE_TEXT} testID="status-overlay-model-effort" style={overlayStyles.modelEffort}>{modelEffort}</Text> : null}
         {normalizedText(card.goal) || age || contextLabel(session) || card.handoff_planned ? <View style={overlayStyles.section}><View style={overlayStyles.goalHeader}><Text {...SELECTABLE_TEXT} style={overlayStyles.label}>GOAL</Text>{age ? <Text {...SELECTABLE_TEXT} style={overlayStyles.age}>· {age}</Text> : null}<View style={overlayStyles.goalSpacer} /><ContextChip session={session} variant="overlay" /><HandoffChip card={card} variant="overlay" /></View>{normalizedText(card.goal) ? <Text {...SELECTABLE_TEXT} style={overlayStyles.goal}>{normalizedText(card.goal)}</Text> : null}</View> : null}
         {total ? <View style={overlayStyles.section}><View style={overlayStyles.planHeader}><Text {...SELECTABLE_TEXT} style={overlayStyles.label}>PLAN</Text><Text {...SELECTABLE_TEXT} style={overlayStyles.planSummary}>{progressLabel(done, total)}</Text></View><View style={overlayStyles.planTrack} accessibilityLabel={`${done} of ${total} plan steps complete`}><View style={[overlayStyles.planFill, { width: `${Math.round((done / total) * 100)}%` }]} /></View>{steps.map((step, index) => <View key={`${step.text}-${index}`} style={[overlayStyles.step, step.status === 'active' && overlayStyles.stepActive]} accessibilityLabel={`${step.status} plan step: ${step.text}`}><View style={overlayStyles.glyph}>{step.status === 'done' ? <Text style={overlayStyles.done}>✓</Text> : step.status === 'active' ? <Spinner size={15} strokeWidth={2} /> : <Text style={overlayStyles.pending}>○</Text>}</View><Text {...SELECTABLE_TEXT} style={[overlayStyles.stepText, step.status === 'active' && overlayStyles.stepTextActive]}>{normalizedText(step.text)}</Text></View>)}</View> : null}
-        {normalizedText(card.update) ? <View style={overlayStyles.section}><View style={overlayStyles.updateHeader}><Text {...SELECTABLE_TEXT} style={overlayStyles.label}>LATEST UPDATE</Text><View style={overlayStyles.updatePulse} />{updates.length > 1 ? <Text {...SELECTABLE_TEXT} style={overlayStyles.updateCount}>{updates.length} updates</Text> : null}</View><Pressable disabled={!updates.length} onPress={() => setView('updates')} accessibilityRole={updates.length ? 'button' : 'text'} accessibilityLabel={updates.length ? `Open ${updates.length} status updates` : 'Latest status update'}><Bevel cut={12} fill={Tokens.palette.greenHaze} stroke={`${Tokens.palette.green}55`} style={overlayStyles.updateBevel} contentStyle={overlayStyles.updateBevelContent}><Text {...SELECTABLE_TEXT} style={overlayStyles.overlayUpdateText}>{normalizedText(card.update)}</Text><Text style={overlayStyles.updateChevron}>›</Text></Bevel></Pressable></View> : null}
+        {normalizedText(card.update) ? <View style={overlayStyles.section}><View style={overlayStyles.updateHeader}><Text {...SELECTABLE_TEXT} style={overlayStyles.label}>LATEST UPDATE</Text><View style={overlayStyles.updatePulse} />{updateCount > 1 ? <Text {...SELECTABLE_TEXT} style={overlayStyles.updateCount}>{updateCount} updates</Text> : null}</View><Pressable disabled={!updates.length} onPress={() => setView('updates')} accessibilityRole={updates.length ? 'button' : 'text'} accessibilityLabel={updates.length ? `Open ${updateCount} status updates` : 'Latest status update'}><Bevel cut={12} fill={Tokens.palette.greenHaze} stroke={`${Tokens.palette.green}55`} style={overlayStyles.updateBevel} contentStyle={overlayStyles.updateBevelContent}><Text {...SELECTABLE_TEXT} style={overlayStyles.overlayUpdateText}>{normalizedText(card.update)}</Text><Text style={overlayStyles.updateChevron}>›</Text></Bevel></Pressable></View> : null}
         {specs.length ? <View style={overlayStyles.section} testID="status-overlay-specs"><View style={overlayStyles.specHeading}><Text style={[overlayStyles.specIcon, { color: issueCount ? Tokens.palette.amber : Tokens.palette.green }]}>{issueCount ? '⚠' : '✓'}</Text><Text {...SELECTABLE_TEXT} style={[overlayStyles.label, { color: issueCount ? Tokens.palette.amber : Tokens.palette.green }]}>SPECS</Text><Text {...SELECTABLE_TEXT} style={overlayStyles.specCount}>· {issueCount ? `${issueCount} issue${issueCount === 1 ? '' : 's'}` : `${specs.length} ok`}</Text></View>{specs.map((spec) => {
           const lifecycle = statusesByName.get(normalizedText(spec.status));
           const lifecycleLabel = normalizedText(lifecycle?.display_label || spec.status);
@@ -262,7 +309,7 @@ const overlayStyles = themedStyles(() => ({
   goalHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 }, age: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 10.5 }, goalSpacer: { flex: 1 },
   goal: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.medium, fontSize: 17, lineHeight: 24 }, planHeader: { flexDirection: 'row', alignItems: 'baseline', gap: 12 }, planSummary: { marginLeft: 'auto', color: Tokens.palette.dim, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10.5 }, planTrack: { height: 6, borderRadius: 999, backgroundColor: Tokens.palette.codePanel, overflow: 'hidden' }, planFill: { height: '100%', borderRadius: 999, backgroundColor: Tokens.palette.green },
   step: { flexDirection: 'row', alignItems: 'center', gap: 11, borderWidth: 1, borderColor: 'transparent', borderRadius: 4, paddingVertical: 5, paddingHorizontal: 11 }, stepActive: { backgroundColor: `${Tokens.palette.green}18`, borderColor: `${Tokens.palette.green}55`, paddingVertical: 9 }, glyph: { width: 19, alignItems: 'center' }, done: { color: Tokens.palette.green, fontSize: 14 }, pending: { color: Tokens.palette.muted, fontSize: 17 }, stepText: { flex: 1, color: Tokens.palette.muted, fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, lineHeight: 20 }, stepTextActive: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold },
-  updateHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 }, updateCount: { marginLeft: 'auto', color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10 }, updatePulse: { width: 6, height: 6, borderRadius: 3, backgroundColor: Tokens.palette.green }, updateBevel: { minHeight: 72 }, updateBevelContent: { minHeight: 72, paddingVertical: 12, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 12 }, updateEntry: {}, updateEntryContent: { padding: 11, gap: 5 }, overlayUpdateText: { flex: 1, color: Tokens.palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, lineHeight: 22 }, updateChevron: { color: Tokens.palette.green, fontSize: 24, lineHeight: 24 }, updateLog: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 28, gap: 14 }, updateLogHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingBottom: 2 }, updateLogBack: { color: Tokens.palette.dim, fontSize: 26, lineHeight: 26 }, updateLogLabel: { color: Tokens.palette.green, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 11, letterSpacing: 1.5 }, updateEntryMeta: { flexDirection: 'row', alignItems: 'center', gap: 6 }, updateTime: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10 }, latestUpdateTime: { color: Tokens.palette.green }, latestUpdateLabel: { color: Tokens.palette.green, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 9, letterSpacing: 1 }, updateText: { color: Tokens.palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, lineHeight: 22 }, spec: {}, specContent: { padding: 10, gap: 4 },
+  updateHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 }, updateCount: { marginLeft: 'auto', color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10 }, updatePulse: { width: 6, height: 6, borderRadius: 3, backgroundColor: Tokens.palette.green }, updateBevel: { minHeight: 72 }, updateBevelContent: { minHeight: 72, paddingVertical: 12, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 12 }, updateEntry: {}, updateEntryContent: { padding: 11, gap: 5 }, overlayUpdateText: { flex: 1, color: Tokens.palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, lineHeight: 22 }, updateChevron: { color: Tokens.palette.green, fontSize: 24, lineHeight: 24 }, updateLog: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 28, gap: 14 }, updateLogHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingBottom: 2 }, updateLogMore: { minHeight: 44, alignItems: 'center', justifyContent: 'center' }, updateLogBack: { color: Tokens.palette.dim, fontSize: 26, lineHeight: 26 }, updateLogLabel: { color: Tokens.palette.green, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 11, letterSpacing: 1.5 }, updateEntryMeta: { flexDirection: 'row', alignItems: 'center', gap: 6 }, updateTime: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10 }, latestUpdateTime: { color: Tokens.palette.green }, latestUpdateLabel: { color: Tokens.palette.green, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 9, letterSpacing: 1 }, updateText: { color: Tokens.palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 14.5, lineHeight: 22 }, spec: {}, specContent: { padding: 10, gap: 4 },
   specHeading: { flexDirection: 'row', alignItems: 'center', gap: 7 }, specCount: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 10.5 }, specRow: { flexDirection: 'row', alignItems: 'center', gap: 9 }, specIcon: { fontSize: 14 }, specLabel: { flex: 1, color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 14.5, lineHeight: 19 }, specLifecycle: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 9.5 }, specMeta: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 9.5 }, specNote: { marginLeft: 24, color: Tokens.palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 13 },
 }));
 
