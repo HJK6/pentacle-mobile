@@ -251,6 +251,13 @@ function reachEnd(rendered: ReturnType<typeof render>, length = 160) {
   return act(async () => list._maybeCallOnEdgeReached());
 }
 
+// A drag that ends at the end of the log, as a pull does.
+function endGesture(rendered: ReturnType<typeof render>, length = 160) {
+  const list = rendered.UNSAFE_getByType(FlatList);
+  return act(async () => fireEvent(list, 'scrollEndDrag', { nativeEvent: { contentOffset: { x: 0, y: 0 },
+    contentSize: { width: 390, height: length }, layoutMeasurement: { width: 390, height: 600 } } }));
+}
+
 test('one Status demand reads at most three older pages, and the next demand may read three more', async () => {
   mockState = mutatePentacleEventBuckets(mockState, { type: 'append', events: [event(1000, 'Retained status')] });
   mockHasOlderHistory = true;
@@ -261,7 +268,11 @@ test('one Status demand reads at most three older pages, and the next demand may
   await reachEnd(rendered);
   expect(olderCalls()).toHaveLength(3);
   rendered.rerender(<AssistantStatusOverlay onClose={mockClose} />);
-  await reachEnd(rendered, 170);
+  // The three pages held no status, so the log's height is unchanged and the list will not report its end again.
+  await reachEnd(rendered);
+  expect(olderCalls()).toHaveLength(3);
+  // The user's next pull at the end of the unchanged log starts the next demand.
+  await endGesture(rendered);
   expect(olderCalls()).toHaveLength(6);
 });
 

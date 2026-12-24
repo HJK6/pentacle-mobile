@@ -149,7 +149,7 @@ export default function AssistantStatusOverlay({ onClose }: { onClose(): void })
     <StatusSurface updates={updates} lanes={lanes} now={now}
       working={state.sessions.find((session) => session.stream_id === ASSISTANT_STREAM_ID)?.working === true}
       top={Math.max(insets.top, TOP_INSET)} bottom={Math.max(insets.bottom, 18)}
-      showLog={showLog} onShowLog={setShowLog} loading={loading} error={error} onOpen={openSession} onLoadEarlier={loadEarlier} />
+      showLog={showLog} onShowLog={setShowLog} loading={loading} error={error} onOpen={openSession} onLoadEarlier={loadEarlier} onEndGesture={loadEarlier} />
     <Pressable accessibilityRole="button" accessibilityLabel="Close status" onPress={onClose}
       style={[styles.close, { top: Math.max(insets.top, TOP_INSET) }]}><Text style={styles.closeText}>✕</Text></Pressable>
     </Animated.View>

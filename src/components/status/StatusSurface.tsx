@@ -1,7 +1,7 @@
 import HeaderVoiceMic from '../voice/HeaderVoiceMic';
 import { compactHeaderLayout } from '../headerLayout';
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, FlatList, Pressable, ScrollView, Text, View } from 'react-native';
+import { Animated, FlatList, Pressable, ScrollView, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import type { PentacleEvent } from 'pentacle-chat-core';
 import { Fonts, Tokens } from '@/constants/Colors';
 import { themedStyles } from '@/constants/themes';
@@ -74,9 +74,16 @@ type Props = {
   onShowLog: (visible: boolean) => void;
   onOpen: (streamId: string) => void;
   onLoadEarlier: () => void;
+  // Asked when a pull or scroll ends at the end of the log, also when its content length is unchanged.
+  onEndGesture?: () => void;
 };
 
-export default function StatusSurface({ updates, lanes, working, now, top, bottom, loading, error, showLog, onShowLog, onOpen, onLoadEarlier }: Props) {
+export default function StatusSurface({ updates, lanes, working, now, top, bottom, loading, error, showLog, onShowLog, onOpen, onLoadEarlier, onEndGesture }: Props) {
+  // The list reports its end once per content length. A pull or scroll that ends at the end of an unchanged log
+  // (a scan that found no status) asks again; the caller decides whether older history is left.
+  const askAtEnd = onEndGesture && (({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (contentSize.height - (contentOffset.y + layoutMeasurement.height) < layoutMeasurement.height * 0.3) onEndGesture();
+  });
   const assistant = useAssistantIdentity();
   const latest = updates[0];
   const empty = <Text style={styles.empty}>{error ? 'Updates unavailable' : loading ? 'Loading updates…' : 'No status updates yet'}</Text>;
@@ -98,6 +105,7 @@ export default function StatusSurface({ updates, lanes, working, now, top, botto
       </Pressable><HeaderVoiceMic /></View>
       <FlatList data={updates} keyExtractor={(item) => `${item.stream_id}:${item.daemon_seq}`}
         contentContainerStyle={[styles.log, { paddingBottom: bottom }]} onEndReached={onLoadEarlier} onEndReachedThreshold={0.3}
+        onScrollEndDrag={askAtEnd} onMomentumScrollEnd={askAtEnd}
         ListEmptyComponent={empty} renderItem={({ item, index }) => <View testID={`status-update-${item.daemon_seq}`} style={styles.logRow}>
           <UpdateCard event={item} latest={index === 0} log />
         </View>} />
