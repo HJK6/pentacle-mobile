@@ -681,6 +681,10 @@ test('a saved scope is one line with its ring and no number, a replaced one stay
     expect(line.getByText('Scope set')).toBeTruthy();
     expect(line.getByText(scope.text)).toBeTruthy();
     expect(line.getByTestId('thread-scope-mark')).toBeTruthy();
+    // The ring takes the thread's colour, as the objective's mark does.
+    const { Circle } = require('react-native-svg');
+    expect(line.UNSAFE_getByType(Circle).props.stroke)
+      .toBe(within(screen.getByTestId('thread-event-line-1')).UNSAFE_getAllByType(Circle)[0].props.stroke);
     expect(line.queryByText(`P${scope.sequence}`)).toBeNull();
   }
   const [first] = scopes;

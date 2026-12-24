@@ -707,7 +707,8 @@ test.each(['direct_message', 'direct_reply'] as const)('registered thread jumps 
   const line = within(await screen.findByTestId('thread-event-line-31'));
   expect(line.getByText('Scope set')).toBeTruthy();
   expect(line.getByText('Phone only for now')).toBeTruthy();
-  expect(line.getByTestId('thread-scope-mark')).toBeTruthy();
+  const { Circle } = require('react-native-svg');
+  expect(line.UNSAFE_getByType(Circle).props.stroke).toBe(within(screen.getByTestId(`thread-event-line-${objective.sequence}`)).UNSAFE_getAllByType(Circle)[0].props.stroke);
   const composer = screen.getByTestId('composer-input');
   const list = screen.UNSAFE_getByType(FlatList);
   const row = list.props.data.find((item: PentacleTranscriptItem) => item.eventKey === `${STREAM_ID}:${raw.daemon_seq}`);
