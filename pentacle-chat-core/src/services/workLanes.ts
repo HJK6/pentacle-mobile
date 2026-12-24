@@ -34,6 +34,7 @@ import type {
   WorkIndex,
 } from '../types/pentacle';
 import { LANE_ICON_KEYS, type LaneIconKey } from './laneIcons';
+import { parseLaneSlices } from './laneSlices';
 
 const LANE_STATES: readonly WorkLaneState[] = ['active', 'paused', 'blocked', 'done'];
 const OWNER_KINDS: readonly WorkLaneOwnerKind[] = ['operator', 'fd'];
@@ -837,6 +838,7 @@ export function parseWorkLaneShow(value: unknown): WorkLaneShow | null {
     });
   }
   const workIndex = normalizeWorkIndex(raw.work_index);
+  const slices = parseLaneSlices(raw);
   return {
     lane_id: laneId,
     projection,
@@ -850,6 +852,7 @@ export function parseWorkLaneShow(value: unknown): WorkLaneShow | null {
       .flatMap((event) => specChanges(event, membersById))),
     events: audit.filter((event) => event.operation !== 'item_change')
       .map(({ event_id, created_at, operation, summary }) => ({ event_id, created_at, operation, summary })),
+    ...(slices ? { slices } : {}),
   };
 }
 

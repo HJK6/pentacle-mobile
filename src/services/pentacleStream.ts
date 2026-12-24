@@ -76,6 +76,7 @@ import {
   applyPentacleEvent,
   applyFetchedStreamEvents,
   replaceThreadOrigins,
+  applyPentacleMessageDuty,
   selectCurrentTailEvents,
   applyPentacleLimits,
   applyPentacleHostsStats,
@@ -122,6 +123,9 @@ import {
   IDLE_TURN,
   mutatePentacleEventBuckets,
   peekEventsForStream,
+  PENTACLE_PER_STREAM_MAX_EVENTS,
+  endUncheckedWorking,
+  UNCHECKED_WORKING_LIMIT_MS,
   retainedPentacleEventCost,
   selectPentacleDerivedEventIndex,
 } from 'pentacle-chat-core';
@@ -1042,6 +1046,7 @@ const deferredIntentPrefetches = new Map<string, {
 }>();
 const streamOpenEntrySources = new Map<string, StreamOpenEntrySource>();
 let activeIntentPrefetches = 0;
+let keptWorkingTimer: ReturnType<typeof setTimeout> | null = null;
 let deferredStreamEventsTimer: ReturnType<typeof setTimeout> | null = null;
 const deferredStreamEventBatches: Array<{
   events: PentacleEvent[];
@@ -1930,6 +1935,7 @@ function shallowEqualState(a: PentacleStreamState, b: PentacleStreamState) {
     a.events === b.events &&
     a.eventBucketsByStream === b.eventBucketsByStream &&
     a.eventBucketMutationRevision === b.eventBucketMutationRevision &&
+    a.historyExpandedStreamIds === b.historyExpandedStreamIds &&
     a.drafts === b.drafts &&
     a.hosts === b.hosts &&
     a.machineStats === b.machineStats &&
@@ -1941,11 +1947,27 @@ function shallowEqualState(a: PentacleStreamState, b: PentacleStreamState) {
     a.notifications === b.notifications &&
     a.workingStates === b.workingStates &&
     a.workingByStream === b.workingByStream &&
+    a.workingKeptSince === b.workingKeptSince &&
     a.optimisticSends === b.optimisticSends &&
     a.optimisticByRequestId === b.optimisticByRequestId &&
     a.workLanes === b.workLanes &&
+    a.messageDuties === b.messageDuties &&
     selectSendNowVersion(a) === selectSendNowVersion(b)
   );
+}
+
+// Ends working that no checked report confirmed, also when no message arrives.
+// Without a kept state or a subscriber it only clears the timer.
+function armKeptWorkingTimer() {
+  if (keptWorkingTimer) clearTimeout(keptWorkingTimer);
+  keptWorkingTimer = null;
+  const since = Object.values(state.workingKeptSince ?? {});
+  if (!since.length || subscribers === 0) return;
+  const remaining = Math.min(...since) + UNCHECKED_WORKING_LIMIT_MS - Date.now();
+  keptWorkingTimer = setTimeout(() => {
+    keptWorkingTimer = null;
+    if (!setState(endUncheckedWorking(state))) armKeptWorkingTimer();
+  }, Math.min(Math.max(remaining, 0), UNCHECKED_WORKING_LIMIT_MS));
 }
 
 function setState(next: PentacleStreamState, notify = true) {
@@ -2004,6 +2026,8 @@ function setState(next: PentacleStreamState, notify = true) {
     }
   }
   state = next;
+  if (previous.eventBucketsByStream !== state.eventBucketsByStream) rewindCappedHistoryCursors(previous);
+  if (previous.workingKeptSince !== state.workingKeptSince) armKeptWorkingTimer();
   publishHostedDashboardPolicy();
   if (previous.notifications !== state.notifications) observeSnoozedQuestionCards(state.notifications);
   pruneComposerInterrupts();
@@ -2783,6 +2807,30 @@ function updateStreamEventsResumeCursor(streamId: string, events: PentacleEvent[
     return true;
   }
   return false;
+}
+
+// The per-stream limit drops the oldest rows. Older pages must then resume at the
+// oldest row still held, or Load earlier would skip everything that was dropped.
+function rewindCappedHistoryCursors(previous: PentacleStreamState) {
+  for (const [streamId, before] of streamEventsResumeBeforeByStream) {
+    const bucket = state.eventBucketsByStream?.[streamId];
+    if (!bucket || bucket === previous.eventBucketsByStream?.[streamId]) continue;
+    if (bucket.events.length < PENTACLE_PER_STREAM_MAX_EVENTS || state.historyExpandedStreamIds?.includes(streamId)) continue;
+    if (state.sessions.some((session) => session.stream_id === streamId && isPentacleAssistantCompositeSession(session))) continue;
+    const oldest = oldestLoadedSeqForStream(streamId);
+    if (oldest === undefined || oldest <= before) continue;
+    streamEventsResumeBeforeByStream.set(streamId, oldest);
+    streamEventsOlderExhaustedByStream.delete(streamId);
+    emitStreamEventsCursorChanged(streamId, false);
+  }
+}
+
+// An older page lifts the per-stream limit while its chat stays open. Otherwise
+// the limit would drop the page again.
+function expandOpenHistory(streamId: string) {
+  const expanded = state.historyExpandedStreamIds ?? [];
+  if (focusedStreamId !== streamId || expanded.includes(streamId)) return;
+  setState({ ...state, historyExpandedStreamIds: [...expanded, streamId] }, false);
 }
 
 function markOlderStreamEventsPageExhausted(streamId: string, notify = true) {
@@ -4587,6 +4635,11 @@ function handleMessageInner(raw: string) {
     return;
   }
 
+  if (message.type === 'message.duty') {
+    if (assistantInventory && message.stream_id === assistantInventory.stream_id) setState(applyPentacleMessageDuty(state, message));
+    return;
+  }
+
   if (message.type === 'assistant.thread_origins.changed') {
     if (assistantInventory && message.stream_id === assistantInventory.stream_id) refreshAssistantOrigins();
     return;
@@ -5373,8 +5426,12 @@ function handleMessageInner(raw: string) {
       return;
     }
     const acceptedEvents = tailSelection?.events ?? accumulated;
+    // The limit cut the chat while this older page was on its way. It no longer
+    // joins the rows held, so it is dropped and Load earlier asks again.
+    const detachedOlderPage = token.window === 'older-page' && typeof token.before === 'number' &&
+      (streamEventsResumeBeforeByStream.get(token.streamId) ?? token.before) > token.before;
     let cursorChanged = false;
-    if (result.cursorEvidence) {
+    if (result.cursorEvidence && !detachedOlderPage) {
       cursorChanged = result.authoritativeAccepted
         ? noteCompletedStreamEventsRequest(token.streamId, acceptedEvents, pending, false, false)
         : updateStreamEventsResumeCursor(token.streamId, acceptedEvents, false);
@@ -5388,7 +5445,8 @@ function handleMessageInner(raw: string) {
       : undefined;
     const terminalEvents = latestWindow ? acceptedEvents : token.window === 'history' ? events : acceptedEvents;
     let stateChanged = false;
-    if (result.commit !== 'none') {
+    if (result.commit !== 'none' && token.window === 'older-page') expandOpenHistory(token.streamId);
+    if (result.commit !== 'none' && !detachedOlderPage) {
       stateChanged = applyRequestStreamEvents(
         historyRows(terminalEvents, pending.assistantOrigins),
         'request_stream_events',
@@ -5415,7 +5473,7 @@ function handleMessageInner(raw: string) {
       scheduleStreamEventsTailCatchUp(token.streamId, pending.streamEventsEntrySource);
     }
     settlePendingRequest(message.request_id);
-    pending.resolve(accumulated.map(withoutThreadOrigin));
+    pending.resolve(detachedOlderPage ? [] : accumulated.map(withoutThreadOrigin));
     if (result.authoritativeAccepted && pending.awaitingAssistantInventory &&
         token.streamId === assistantInventory?.stream_id) refreshAssistantOrigins();
     return;
@@ -5838,6 +5896,7 @@ function connect() {
 
 function ensureSubscribed() {
   subscribers += 1;
+  armKeptWorkingTimer();
   if (!deferredConnectTimer) {
     const timerGen = currentSocketGeneration;
     deferredConnectTimer = setTimeout(() => {
@@ -5856,6 +5915,7 @@ function ensureSubscribed() {
 function releaseSubscription() {
   subscribers = Math.max(0, subscribers - 1);
   if (subscribers > 0) return;
+  armKeptWorkingTimer();
   failAmbiguousOptimisticSends(currentSocketGeneration, 'delivery_unconfirmed_after_disconnect');
   invalidateCurrentSocketGeneration();
   clearTimers();
@@ -6340,6 +6400,9 @@ let assistantInventory: PentacleSessionSummary | undefined;
 let heldOriginIdentity: OriginIdentity | undefined;
 let originEpoch = 0, originOrder = 0;
 let originRefreshAgain = false;
+// Pushed duty states from before a socket close. An accepted page retires those of
+// its own messages that no newer push replaced, since a change may have been missed.
+let staleDuties: PentacleStreamState['messageDuties'];
 const originRead = (): OriginRead => ({epoch:originEpoch, order:++originOrder});
 
 function withoutThreadOrigin(event: PentacleEvent) {
@@ -6367,6 +6430,8 @@ function retireAssistantOrigins(next: PentacleStreamState) {
   const held = heldOriginIdentity;
   heldOriginIdentity = undefined;
   if (held && held.streamId !== assistantInventory?.stream_id) next = replaceThreadOrigins(next, held.streamId, null);
+  staleDuties = undefined;
+  if (next.messageDuties) next = { ...next, messageDuties: undefined };
   return assistantInventory ? replaceThreadOrigins(next, assistantInventory.stream_id, null) : next;
 }
 
@@ -6379,6 +6444,7 @@ const originIdentity = (session: PentacleSessionSummary): OriginIdentity => ({st
 function holdAssistantOriginsForSocketClose() {
   if (!assistantInventory && !heldOriginIdentity) return;
   fenceAssistantOrigins();
+  staleDuties = state.messageDuties;
   if (assistantInventory) heldOriginIdentity = originIdentity(assistantInventory);
   assistantInventory = undefined;
 }
@@ -6428,7 +6494,16 @@ function applyAssistantOrigins(next: PentacleStreamState, read: OriginRead | und
     const other = pending.assistantOrigins;
     if (other && other.order < read.order) for (const e of page) (other.covered ??= new Set()).add(e.daemon_seq);
   }
-  return replaceThreadOrigins(next, assistantInventory.stream_id, page);
+  return replaceThreadOrigins(withoutStaleDuties(next, assistantInventory.stream_id, page), assistantInventory.stream_id, page);
+}
+
+function withoutStaleDuties(next: PentacleStreamState, streamId: string, page: PentacleEvent[]): PentacleStreamState {
+  const stale = staleDuties?.[streamId], held = next.messageDuties?.[streamId];
+  if (!stale || !held) return next;
+  const answered = new Set(page.map(e => e.message_id));
+  const kept = Object.entries(held).filter(([id, duty]) => !answered.has(id) || duty !== stale[id]);
+  if (kept.length === Object.keys(held).length) return next;
+  return { ...next, messageDuties: { ...next.messageDuties, [streamId]: Object.fromEntries(kept) } };
 }
 
 function isAssistantPublication(event: PentacleEvent) {
@@ -6889,10 +6964,14 @@ export function requestWorkLaneUpdatesSeen(request: Extract<WorkLaneUpdatesReque
 export function requestWorkLaneShow(laneId: string, options: import('pentacle-chat-core').WorkLaneShowOptions = {}): Promise<import('pentacle-chat-core').WorkLaneShow> {
   const lane_id = String(laneId || '').trim();
   if (!lane_id) return Promise.reject(Object.assign(new Error('Lane details need a lane id'), { errorCode: 'invalid_lane_id' }));
+  // The service refuses slices beside any cursor or filter key, even a null one: they go only on a first unfiltered page.
+  const withSlices = options.with_slices === true && options.members_after == null && options.goal_id == null;
   return sendCommand<Record<string, unknown>>({ type: 'work_lanes.show', lane_id,
     ...(options.members_limit !== undefined ? { members_limit: options.members_limit } : {}),
-    ...(options.members_after !== undefined ? { members_after: options.members_after } : {}),
-    ...(options.goal_id !== undefined ? { goal_id: options.goal_id } : {}),
+    ...(withSlices ? { with_slices: true } : {
+      ...(options.members_after !== undefined ? { members_after: options.members_after } : {}),
+      ...(options.goal_id !== undefined ? { goal_id: options.goal_id } : {}),
+    }),
   }, 'work_lanes_show')
     .then((reply) => {
       const result = parseWorkLaneShow(reply);
@@ -9400,6 +9479,7 @@ export function reconnectPentacleStream(
     optimisticSends: crossesAccountBoundary ? {} : state.optimisticSends,
     optimisticByRequestId: crossesAccountBoundary ? {} : state.optimisticByRequestId,
     workingByStream: crossesAccountBoundary ? {} : state.workingByStream,
+    workingKeptSince: crossesAccountBoundary ? {} : state.workingKeptSince,
   }, preserveHarnessEvents
     ? { type: 'snapshot-replace', events: state.events }
     : { type: 'reset', reason }));
@@ -9496,7 +9576,10 @@ export function registerFocusedPentacleStream(streamId: string) {
     }
     if (focusedStreamId === registeredStreamId) {
       focusedStreamId = null;
-      setState(mutatePentacleEventBuckets(state, {
+      setState(mutatePentacleEventBuckets({
+        ...state,
+        historyExpandedStreamIds: state.historyExpandedStreamIds?.filter((id) => id !== registeredStreamId),
+      }, {
         type: 'set-pin',
         streamId: registeredStreamId,
         pin: 'focused',
@@ -9564,6 +9647,7 @@ export function __resetPentacleStreamForTests() {
   activeIntentPrefetches = 0;
   hostedDashboardPolicy = null;
   state = initialPentacleStreamState;
+  armKeptWorkingTimer();
   publishHostedDashboardPolicy();
 }
 

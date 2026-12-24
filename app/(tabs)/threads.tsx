@@ -23,6 +23,7 @@ import { ChatOpening } from '../../src/components/chat/Opening';
 import { decodeThreadList, decodeThreadShow, threadReadAccessDenied, hasThreadAppendTarget, threadBrowseRequest, threadShowRequest, threadTimelineRequest, type ThreadLead, type ThreadOverview, type ThreadShow } from '../../src/services/threadLedger';
 import { ThreadFilingReads } from '../../src/services/threadLaneColors';
 import { createThreadListPosition, threadLaneDecoration, threadOverviewViews } from '../../src/services/threadViewModels';
+import { useChatTimeZone } from '../../src/services/chatTimeZone';
 import { mergeRemoteTurns, threadTurnAccepted, type RemoteTurn } from '../../src/services/threadTurnPresentation';
 import { createThreadSendBinding, readThreadLedger, readLatestThreadTimeline, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../src/services/pentacleStream';
 import type { ThreadIntentEntry, ThreadOutboxIntent } from '../../src/services/outboxStore';
@@ -309,9 +310,10 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   }, [authScope, viewScope]);
   // A finished thread offered for closed sends takes an ordinary message and reopens with it.
   const closed = selected && closedRevision(showRef.current?.show ?? null, selected);
+  const timeZone = useChatTimeZone();
   const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, thread =>
     threadLaneDecoration(filingReads.filing(thread.thread_id, 'list'), inventory, inventoryCurrent, palette.muted), filtered),
-  [overviews, inventory, inventoryCurrent, palette.muted, filingReads, filingVersion, filtered]);
+  [overviews, inventory, inventoryCurrent, palette.muted, filingReads, filingVersion, filtered, timeZone]);
   const openCreated = (id: string, chat: ThreadLead) => {
     onLeaveLink?.();
     const created = { scope: transport.scopeGeneration, id, chat };

@@ -1,10 +1,12 @@
+import type { LaneSlices, WorkLaneGoal, WorkLaneMember } from 'pentacle-chat-core';
 import { lanesGoalsFixture } from './lanesGoalsFixture';
 
 /** The synthetic wait the served web and simulator readbacks also show. */
 export const WAIT_FIXTURE = { until: '2027-01-08T19:00:00Z', reason: 'Thirty-day comparison.', by: 'the operator', registered_at: '2026-12-16T19:00:00Z', shipped: 'release-fixture' };
 
 /** Synthetic complete, sparse and pre-projection journeys through the real lane reducers. */
-export function readableLanesFixture(variant: 'full' | 'sparse' | 'old' | 'dot' | 'wait' | 'wait_due' | 'stored' | 'review' = 'full', now = Date.now()): ReturnType<typeof lanesGoalsFixture> {
+export function readableLanesFixture(variant: 'full' | 'sparse' | 'old' | 'dot' | 'wait' | 'wait_due' | 'stored' | 'review' | 'slices' | 'slices_large' = 'full', now = Date.now()): ReturnType<typeof lanesGoalsFixture> {
+  if (variant === 'slices' || variant === 'slices_large') return slicedLaneFixture(variant === 'slices_large', now);
   if (variant === 'stored' || variant === 'review') {
     const fixture = readableLanesFixture(variant === 'stored' ? 'wait' : 'wait_due', now);
     const lane = fixture.inventory.lanes[3];
@@ -121,5 +123,93 @@ export function readableLanesFixture(variant: 'full' | 'sparse' | 'old' | 'dot' 
     }
     show.projection = lane;
   }
+  return fixture;
+}
+
+/** The synthetic lane with slices: `slices` in the order the service sends them, deliberately not by name. */
+export const SLICED_LANE_ID = 'sample-lane-5';
+type SliceGoal = [title: string, letter: string, slice: string | null, parked?: boolean];
+/** Sent order is the road's. One slice has no goals, one link names a slice the reply does not have. */
+const SLICES: Array<[string, string]> = [['sl-sample-water', 'Watering rounds'], ['sl-sample-seed', 'Seed trays'], ['sl-sample-shed', 'Tool shed'], ['sl-sample-empty', 'Empty corner']];
+const SLICE_GOALS: SliceGoal[] = [
+  ['Plan the spring beds', 'q', 'sl-sample-water'],
+  ['Fix the drip line', 'm', 'sl-sample-water'],
+  ['Measure the rain barrel', 'w', 'sl-sample-water'],
+  ['Order a new hose', 'b', 'sl-sample-water'],
+  ['Check the soil sensor', 'm', 'sl-sample-water'],
+  ['Wait for the frost to pass', 'x', 'sl-sample-water'],
+  ['Sharpen the shears', 'q', 'sl-sample-water', true],
+  ['Clear the gutters', 'd', 'sl-sample-water'],
+  ['Label the old cans', 'd', 'sl-sample-water'],
+  ['Sow the bean seeds', 'm', 'sl-sample-seed'],
+  ['Buy more trays', 'q', 'sl-sample-seed'],
+  ['Wash the old trays', 'd', 'sl-sample-seed'],
+  ['Oil the wheelbarrow', 'q', 'sl-sample-shed'],
+  ['Hang the rakes', 'q', 'sl-sample-shed'],
+  ['Draw the bed map', 'q', null],
+  ['Move the bird bath', 'm', 'sl-sample-gone'],
+  ['Fill the feeder', 'd', null],
+  ['Paint the fence', 'q', null, true],
+];
+/** The large case: 13, 22 and 59 goals in three slices and one in none, 840 items, 27 pages of 32. */
+const LARGE_SIZES = [13, 22, 59];
+const LARGE_LETTERS = 'wmbqxdm';
+
+function slicedLaneFixture(large: boolean, now: number): ReturnType<typeof lanesGoalsFixture> {
+  const fixture = readableLanesFixture('full', now);
+  const lane = fixture.inventory.lanes[4], show = fixture.shows[lane.lane_id];
+  const stamp = new Date(now - 12 * 60000).toISOString(), day = new Date(now - 3 * 86400000).toISOString();
+  const slices: Array<[string, string]> = large ? [['sl-sample-north', 'North field'], ['sl-sample-barn', 'Barn repairs'], ['sl-sample-orchard', 'Orchard']] : SLICES;
+  const specs: SliceGoal[] = large
+    ? [...LARGE_SIZES.flatMap((size, s) => Array.from({ length: size }, (_, i): SliceGoal => [`Sample task ${s + 1}.${i + 1}`, LARGE_LETTERS[(i + s) % LARGE_LETTERS.length], slices[s][0]])), ['Sample loose task', 'q', null]]
+    : SLICE_GOALS;
+  const template = show.members[0];
+  const item = (spec_id: string, title: string, goal_id: string | null, status: WorkLaneMember['status'], waiting = false): WorkLaneMember => ({ ...template, spec_id, title, goal_id, status,
+    terminal: status === 'completed' ? 'completed' : null, seats: [], seats_total: 0, lead_seat: null, open_questions: { count: 0, first_question_id: null },
+    ...(waiting ? { expected_wait: { state: 'waiting' as const, until: WAIT_FIXTURE.until, reason: WAIT_FIXTURE.reason, by: WAIT_FIXTURE.by, registered_at: WAIT_FIXTURE.registered_at } } : {}) });
+  // Every goal holds items (840 in the large case: eight or nine a goal), its totals count them; seven finished items belong to
+  // no goal, behind "Finished earlier". A waiting goal's open items carry a valid expected wait.
+  const sizes = specs.map((_, g) => large ? 8 + (g < 73 ? 1 : 0) : 1);
+  const members = [
+    ...specs.flatMap(([title, letter], g) => Array.from({ length: sizes[g] }, (_, j) => {
+      const done = letter === 'd' || (large && j === 0);
+      return item(`spec_slice_${String(g * 10 + j).padStart(4, '0')}`, `${title} part ${j + 1}`, `g_slice_${String(g + 1).padStart(3, '0')}`,
+        done ? 'completed' : letter === 'q' ? 'backlog' : letter === 'b' || letter === 'x' ? 'blocked' : 'in_progress', !done && letter === 'x');
+    })),
+    ...Array.from({ length: 7 }, (_, j) => item(`spec_slice_loose_${j + 1}`, `Earlier chore ${j + 1}`, null, 'completed')),
+  ];
+  const goals = specs.map(([title, letter, , parked], i): WorkLaneGoal => {
+    const items = members.filter(m => m.goal_id === `g_slice_${String(i + 1).padStart(3, '0')}`), done = items.filter(m => m.status === 'completed').length;
+    // Raw fields count a wait as blocked; the wait-aware view (goal_view_classes) names the goal waiting.
+    const waiting = letter === 'x' ? items.length - done : 0;
+    return {
+      goal_id: `g_slice_${String(i + 1).padStart(3, '0')}`, title, state: letter === 'd' ? 'done' : letter === 'q' ? 'not_started' : 'in_progress',
+      done, total: items.length, rank: i + 1, moving: letter === 'm' ? 1 : 0, blocked: letter === 'b' ? 1 : waiting, working: letter === 'w',
+      left_h: 6, progress_at: letter === 'd' ? day : stamp, summary_line: 'Keep this sample outcome moving.',
+      ...(waiting ? { waiting, wait: { items: waiting, next_check: WAIT_FIXTURE.until } } : {}),
+      ...(parked ? { parked_at: '2026-12-01' } : {}),
+    };
+  });
+  const view = specs.map(spec => spec[1]), raw = view.map(letter => letter === 'x' ? 'b' : letter);
+  const tally = (letters: string[], ...of: string[]) => letters.filter(letter => of.includes(letter)).length;
+  // The service's shape: the inventory previews eight goals, the detail carries them all.
+  const shape = (sent: number) => ({
+    goals: goals.slice(0, sent), goals_total: goals.length,
+    goal_classes: `${raw.slice(0, sent).join('')}d`, goal_view_classes: `${view.slice(0, sent).join('')}d`,
+    goal_counts: [tally(raw, 'w', 'm'), tally(raw, 'b'), tally(raw, 'q'), tally(raw, 'd')] as [number, number, number, number],
+    goal_view_counts: [tally(view, 'w', 'm'), tally(view, 'b'), tally(view, 'q'), tally(view, 'd'), tally(view, 'x')],
+  });
+  Object.assign(lane, {
+    title: large ? 'Sample farm' : 'Garden planner',
+    default_goal: { state: 'done', done: 7, total: 7, moving: 0, blocked: 0, working: false, left_h: null, progress_at: null },
+    members: members.slice(0, 8), members_total: members.length, items_total: members.length,
+    items_open: members.filter(m => !m.terminal).length, items_completed: members.filter(m => m.status === 'completed').length, items_dropped: 0,
+    ...(large ? { detail_revision: 'c'.repeat(64) } : {}),
+  }, shape(8));
+  const detail = { ...lane, ...shape(goals.length) };
+  const parsed: LaneSlices = { slices: slices.map(([slice_id, name]) => ({ slice_id, name })),
+    links: new Map(specs.flatMap(([, , slice], i) => slice ? [[goals[i].goal_id, slice] as [string, string]] : [])) };
+  fixture.shows[lane.lane_id] = { ...show, projection: detail, members, slices: parsed,
+    ...(large ? { members_total: members.length, members_next: null, detail_revision: lane.detail_revision } : {}) };
   return fixture;
 }

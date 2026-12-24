@@ -1,5 +1,2185 @@
 // Jest Snapshot v1, https://goo.gl/fbAQLP
 
+exports[`an opened slice with Finished expanded keeps its look: opened slice with Finished expanded 1`] = `
+{
+  "children": [
+    {
+      "children": null,
+      "props": {
+        "style": {
+          "backgroundColor": "#3dff6666",
+          "bottom": 0,
+          "left": -9,
+          "position": "absolute",
+          "top": 8,
+          "width": 1.5,
+        },
+        "testID": "slice-accent-sl-sample-water",
+      },
+      "type": "View",
+    },
+    {
+      "children": [
+        {
+          "children": [
+            {
+              "children": [
+                "Watering rounds",
+              ],
+              "props": {
+                "numberOfLines": 2,
+                "style": {
+                  "color": "#e6fff2",
+                  "flex": 1,
+                  "fontFamily": "Rajdhani_700Bold",
+                  "fontSize": 16.5,
+                  "lineHeight": 20,
+                },
+                "testID": "slice-name-sl-sample-water",
+              },
+              "type": "Text",
+            },
+            {
+              "children": [
+                "9 goals",
+              ],
+              "props": {
+                "style": {
+                  "color": "#7fa896",
+                  "fontFamily": "JetBrainsMono_400Regular",
+                  "fontSize": 10.5,
+                  "letterSpacing": 0.8,
+                  "lineHeight": 20,
+                  "textTransform": "uppercase",
+                },
+                "testID": "slice-count-sl-sample-water",
+              },
+              "type": "Text",
+            },
+            {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "children": [
+                        {
+                          "children": null,
+                          "props": {
+                            "d": "M9 6l6 6-6 6",
+                            "fill": {
+                              "payload": 4278190080,
+                              "type": 0,
+                            },
+                          },
+                          "type": "RNSVGPath",
+                        },
+                      ],
+                      "props": {
+                        "fill": null,
+                        "propList": [
+                          "fill",
+                          "stroke",
+                          "strokeWidth",
+                          "strokeLinecap",
+                          "strokeLinejoin",
+                        ],
+                        "stroke": {
+                          "payload": 4286556310,
+                          "type": 0,
+                        },
+                        "strokeLinecap": 1,
+                        "strokeLinejoin": 1,
+                        "strokeWidth": 2.2,
+                      },
+                      "type": "RNSVGGroup",
+                    },
+                  ],
+                  "props": {
+                    "align": "xMidYMid",
+                    "bbHeight": 13,
+                    "bbWidth": 13,
+                    "fill": "none",
+                    "focusable": false,
+                    "height": 13,
+                    "meetOrSlice": 0,
+                    "minX": 0,
+                    "minY": 0,
+                    "stroke": "#7fa896",
+                    "strokeLinecap": "round",
+                    "strokeLinejoin": "round",
+                    "strokeWidth": 2.2,
+                    "style": [
+                      {
+                        "backgroundColor": "transparent",
+                        "borderWidth": 0,
+                      },
+                      {
+                        "flex": 0,
+                        "height": 13,
+                        "width": 13,
+                      },
+                    ],
+                    "vbHeight": 24,
+                    "vbWidth": 24,
+                    "width": 13,
+                  },
+                  "type": "RNSVGSvgView",
+                },
+              ],
+              "props": {
+                "style": {
+                  "height": 20,
+                  "justifyContent": "center",
+                  "transform": [
+                    {
+                      "rotate": "90deg",
+                    },
+                  ],
+                },
+              },
+              "type": "View",
+            },
+          ],
+          "props": {
+            "style": {
+              "alignItems": "flex-start",
+              "flexDirection": "row",
+              "gap": 12,
+            },
+          },
+          "type": "View",
+        },
+        {
+          "children": [
+            "1 working · 2 in progress · 1 blocked · 1 waiting",
+          ],
+          "props": {
+            "style": {
+              "color": "#7fa896",
+              "fontFamily": "JetBrainsMono_400Regular",
+              "fontSize": 10.5,
+              "letterSpacing": 0.8,
+              "marginTop": 3,
+              "textTransform": "uppercase",
+            },
+            "testID": "slice-state-sl-sample-water",
+          },
+          "type": "Text",
+        },
+      ],
+      "props": {
+        "accessibilityLabel": "Watering rounds, 9 goals, 1 working · 2 in progress · 1 blocked · 1 waiting",
+        "accessibilityRole": "button",
+        "accessibilityState": {
+          "expanded": true,
+        },
+        "accessibilityValue": {},
+        "accessible": true,
+        "collapsable": false,
+        "focusable": true,
+        "style": {
+          "justifyContent": "center",
+          "minHeight": 44,
+          "paddingBottom": 8,
+          "paddingTop": 8,
+        },
+        "testID": "slice-head-sl-sample-water",
+      },
+      "type": "View",
+    },
+    {
+      "children": [
+        {
+          "children": [
+            {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "children": null,
+                      "props": {
+                        "style": {
+                          "backgroundColor": "#3dff66",
+                          "borderRadius": 8,
+                          "height": 15,
+                          "opacity": 0.18,
+                          "position": "absolute",
+                          "width": 15,
+                        },
+                        "testID": "goal-mark-g_slice_003-working-halo",
+                      },
+                      "type": "View",
+                    },
+                    {
+                      "children": null,
+                      "props": {
+                        "style": {
+                          "backgroundColor": "#3dff66",
+                          "borderRadius": 5,
+                          "height": 9,
+                          "width": 9,
+                        },
+                      },
+                      "type": "View",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "center",
+                      "height": 18,
+                      "justifyContent": "center",
+                      "width": 14,
+                    },
+                    "testID": "goal-mark-g_slice_003-working",
+                  },
+                  "type": "View",
+                },
+              ],
+              "props": {
+                "collapsable": false,
+                "style": {
+                  "paddingTop": 1,
+                },
+              },
+              "type": "View",
+            },
+            {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "children": [
+                        "Measure the rain barrel",
+                      ],
+                      "props": {
+                        "numberOfLines": 2,
+                        "style": {
+                          "color": "#e6fff2",
+                          "flex": 1,
+                          "fontFamily": "Rajdhani_700Bold",
+                          "fontSize": 16.5,
+                          "lineHeight": 20,
+                        },
+                      },
+                      "type": "Text",
+                    },
+                    {
+                      "children": [
+                        "12m",
+                      ],
+                      "props": {
+                        "style": {
+                          "color": "#3dff66",
+                          "fontFamily": "JetBrainsMono_400Regular",
+                          "fontSize": 9.5,
+                          "letterSpacing": 0.6,
+                          "textTransform": "uppercase",
+                        },
+                      },
+                      "type": "Text",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "baseline",
+                      "flexDirection": "row",
+                      "gap": 10,
+                    },
+                  },
+                  "type": "View",
+                },
+                {
+                  "children": [
+                    "Keep this sample outcome moving.",
+                  ],
+                  "props": {
+                    "style": {
+                      "color": "#9dc4b3",
+                      "fontFamily": "Rajdhani_500Medium",
+                      "fontSize": 15,
+                      "lineHeight": 19,
+                      "marginTop": 3,
+                    },
+                    "testID": "goal-line-g_slice_003",
+                  },
+                  "type": "Text",
+                },
+                {
+                  "children": [
+                    {
+                      "children": null,
+                      "props": {
+                        "style": {
+                          "backgroundColor": "#3dff661f",
+                          "borderRadius": 2.5,
+                          "flexDirection": "row",
+                          "gap": 1.5,
+                          "height": 5,
+                          "overflow": "hidden",
+                          "width": 92,
+                        },
+                        "testID": "goal-meter-g_slice_003-bar",
+                      },
+                      "type": "View",
+                    },
+                    {
+                      "children": [
+                        {
+                          "children": [
+                            "0",
+                            "/",
+                            "1",
+                          ],
+                          "props": {
+                            "style": {
+                              "color": "#9dc4b3",
+                            },
+                          },
+                          "type": "Text",
+                        },
+                        " · ~6h left",
+                      ],
+                      "props": {
+                        "numberOfLines": 1,
+                        "style": {
+                          "color": "#7fa896",
+                          "flex": 1,
+                          "fontFamily": "JetBrainsMono_400Regular",
+                          "fontSize": 10.5,
+                          "letterSpacing": 0.8,
+                          "textTransform": "uppercase",
+                        },
+                        "testID": "goal-meter-g_slice_003-label",
+                      },
+                      "type": "Text",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "center",
+                      "flexDirection": "row",
+                      "gap": 10,
+                      "marginTop": 8,
+                    },
+                    "testID": "goal-meter-g_slice_003",
+                  },
+                  "type": "View",
+                },
+              ],
+              "props": {
+                "style": {
+                  "flex": 1,
+                  "minWidth": 0,
+                },
+              },
+              "type": "View",
+            },
+          ],
+          "props": {
+            "accessibilityRole": "button",
+            "accessibilityState": {},
+            "accessibilityValue": {},
+            "accessible": true,
+            "collapsable": false,
+            "focusable": true,
+            "style": {
+              "flexDirection": "row",
+              "gap": 10,
+              "paddingVertical": 12,
+            },
+            "testID": "goal-head-g_slice_003",
+          },
+          "type": "View",
+        },
+        {
+          "children": [
+            {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "children": null,
+                      "props": {
+                        "style": {
+                          "borderColor": "#3dff66",
+                          "borderRadius": 5,
+                          "borderWidth": 1.5,
+                          "height": 9,
+                          "width": 9,
+                        },
+                      },
+                      "type": "View",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "center",
+                      "height": 18,
+                      "justifyContent": "center",
+                      "width": 14,
+                    },
+                    "testID": "goal-mark-g_slice_002-moving",
+                  },
+                  "type": "View",
+                },
+              ],
+              "props": {
+                "collapsable": false,
+                "style": {
+                  "paddingTop": 1,
+                },
+              },
+              "type": "View",
+            },
+            {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "children": [
+                        "Fix the drip line",
+                      ],
+                      "props": {
+                        "numberOfLines": 2,
+                        "style": {
+                          "color": "#e6fff2",
+                          "flex": 1,
+                          "fontFamily": "Rajdhani_700Bold",
+                          "fontSize": 16.5,
+                          "lineHeight": 20,
+                        },
+                      },
+                      "type": "Text",
+                    },
+                    {
+                      "children": [
+                        "12m",
+                      ],
+                      "props": {
+                        "style": {
+                          "color": "#7fa896",
+                          "fontFamily": "JetBrainsMono_400Regular",
+                          "fontSize": 9.5,
+                          "letterSpacing": 0.6,
+                          "textTransform": "uppercase",
+                        },
+                      },
+                      "type": "Text",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "baseline",
+                      "flexDirection": "row",
+                      "gap": 10,
+                    },
+                  },
+                  "type": "View",
+                },
+                {
+                  "children": [
+                    "Keep this sample outcome moving.",
+                  ],
+                  "props": {
+                    "style": {
+                      "color": "#9dc4b3",
+                      "fontFamily": "Rajdhani_500Medium",
+                      "fontSize": 15,
+                      "lineHeight": 19,
+                      "marginTop": 3,
+                    },
+                    "testID": "goal-line-g_slice_002",
+                  },
+                  "type": "Text",
+                },
+                {
+                  "children": [
+                    {
+                      "children": [
+                        {
+                          "children": null,
+                          "props": {
+                            "style": {
+                              "backgroundColor": "#3dff66",
+                              "opacity": 0.45,
+                              "width": "100%",
+                            },
+                            "testID": "goal-meter-g_slice_002-bar-moving",
+                          },
+                          "type": "View",
+                        },
+                      ],
+                      "props": {
+                        "style": {
+                          "backgroundColor": "#3dff661f",
+                          "borderRadius": 2.5,
+                          "flexDirection": "row",
+                          "gap": 1.5,
+                          "height": 5,
+                          "overflow": "hidden",
+                          "width": 92,
+                        },
+                        "testID": "goal-meter-g_slice_002-bar",
+                      },
+                      "type": "View",
+                    },
+                    {
+                      "children": [
+                        {
+                          "children": [
+                            "0",
+                            "/",
+                            "1",
+                          ],
+                          "props": {
+                            "style": {
+                              "color": "#9dc4b3",
+                            },
+                          },
+                          "type": "Text",
+                        },
+                        " · ~6h left",
+                      ],
+                      "props": {
+                        "numberOfLines": 1,
+                        "style": {
+                          "color": "#7fa896",
+                          "flex": 1,
+                          "fontFamily": "JetBrainsMono_400Regular",
+                          "fontSize": 10.5,
+                          "letterSpacing": 0.8,
+                          "textTransform": "uppercase",
+                        },
+                        "testID": "goal-meter-g_slice_002-label",
+                      },
+                      "type": "Text",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "center",
+                      "flexDirection": "row",
+                      "gap": 10,
+                      "marginTop": 8,
+                    },
+                    "testID": "goal-meter-g_slice_002",
+                  },
+                  "type": "View",
+                },
+              ],
+              "props": {
+                "style": {
+                  "flex": 1,
+                  "minWidth": 0,
+                },
+              },
+              "type": "View",
+            },
+          ],
+          "props": {
+            "accessibilityRole": "button",
+            "accessibilityState": {},
+            "accessibilityValue": {},
+            "accessible": true,
+            "collapsable": false,
+            "focusable": true,
+            "style": {
+              "flexDirection": "row",
+              "gap": 10,
+              "paddingVertical": 12,
+            },
+            "testID": "goal-head-g_slice_002",
+          },
+          "type": "View",
+        },
+        {
+          "children": [
+            {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "children": null,
+                      "props": {
+                        "style": {
+                          "borderColor": "#3dff66",
+                          "borderRadius": 5,
+                          "borderWidth": 1.5,
+                          "height": 9,
+                          "width": 9,
+                        },
+                      },
+                      "type": "View",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "center",
+                      "height": 18,
+                      "justifyContent": "center",
+                      "width": 14,
+                    },
+                    "testID": "goal-mark-g_slice_005-moving",
+                  },
+                  "type": "View",
+                },
+              ],
+              "props": {
+                "collapsable": false,
+                "style": {
+                  "paddingTop": 1,
+                },
+              },
+              "type": "View",
+            },
+            {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "children": [
+                        "Check the soil sensor",
+                      ],
+                      "props": {
+                        "numberOfLines": 2,
+                        "style": {
+                          "color": "#e6fff2",
+                          "flex": 1,
+                          "fontFamily": "Rajdhani_700Bold",
+                          "fontSize": 16.5,
+                          "lineHeight": 20,
+                        },
+                      },
+                      "type": "Text",
+                    },
+                    {
+                      "children": [
+                        "12m",
+                      ],
+                      "props": {
+                        "style": {
+                          "color": "#7fa896",
+                          "fontFamily": "JetBrainsMono_400Regular",
+                          "fontSize": 9.5,
+                          "letterSpacing": 0.6,
+                          "textTransform": "uppercase",
+                        },
+                      },
+                      "type": "Text",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "baseline",
+                      "flexDirection": "row",
+                      "gap": 10,
+                    },
+                  },
+                  "type": "View",
+                },
+                {
+                  "children": [
+                    "Keep this sample outcome moving.",
+                  ],
+                  "props": {
+                    "style": {
+                      "color": "#9dc4b3",
+                      "fontFamily": "Rajdhani_500Medium",
+                      "fontSize": 15,
+                      "lineHeight": 19,
+                      "marginTop": 3,
+                    },
+                    "testID": "goal-line-g_slice_005",
+                  },
+                  "type": "Text",
+                },
+                {
+                  "children": [
+                    {
+                      "children": [
+                        {
+                          "children": null,
+                          "props": {
+                            "style": {
+                              "backgroundColor": "#3dff66",
+                              "opacity": 0.45,
+                              "width": "100%",
+                            },
+                            "testID": "goal-meter-g_slice_005-bar-moving",
+                          },
+                          "type": "View",
+                        },
+                      ],
+                      "props": {
+                        "style": {
+                          "backgroundColor": "#3dff661f",
+                          "borderRadius": 2.5,
+                          "flexDirection": "row",
+                          "gap": 1.5,
+                          "height": 5,
+                          "overflow": "hidden",
+                          "width": 92,
+                        },
+                        "testID": "goal-meter-g_slice_005-bar",
+                      },
+                      "type": "View",
+                    },
+                    {
+                      "children": [
+                        {
+                          "children": [
+                            "0",
+                            "/",
+                            "1",
+                          ],
+                          "props": {
+                            "style": {
+                              "color": "#9dc4b3",
+                            },
+                          },
+                          "type": "Text",
+                        },
+                        " · ~6h left",
+                      ],
+                      "props": {
+                        "numberOfLines": 1,
+                        "style": {
+                          "color": "#7fa896",
+                          "flex": 1,
+                          "fontFamily": "JetBrainsMono_400Regular",
+                          "fontSize": 10.5,
+                          "letterSpacing": 0.8,
+                          "textTransform": "uppercase",
+                        },
+                        "testID": "goal-meter-g_slice_005-label",
+                      },
+                      "type": "Text",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "center",
+                      "flexDirection": "row",
+                      "gap": 10,
+                      "marginTop": 8,
+                    },
+                    "testID": "goal-meter-g_slice_005",
+                  },
+                  "type": "View",
+                },
+              ],
+              "props": {
+                "style": {
+                  "flex": 1,
+                  "minWidth": 0,
+                },
+              },
+              "type": "View",
+            },
+          ],
+          "props": {
+            "accessibilityRole": "button",
+            "accessibilityState": {},
+            "accessibilityValue": {},
+            "accessible": true,
+            "collapsable": false,
+            "focusable": true,
+            "style": {
+              "flexDirection": "row",
+              "gap": 10,
+              "paddingVertical": 12,
+            },
+            "testID": "goal-head-g_slice_005",
+          },
+          "type": "View",
+        },
+        {
+          "children": [
+            {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "children": [
+                        {
+                          "children": [
+                            {
+                              "children": null,
+                              "props": {
+                                "cx": 50,
+                                "cy": 50,
+                                "fill": null,
+                                "propList": [
+                                  "fill",
+                                  "stroke",
+                                  "strokeWidth",
+                                ],
+                                "r": 41,
+                                "stroke": {
+                                  "payload": 4294961469,
+                                  "type": 0,
+                                },
+                                "strokeWidth": 13,
+                              },
+                              "type": "RNSVGCircle",
+                            },
+                            {
+                              "children": null,
+                              "props": {
+                                "fill": {
+                                  "payload": 4278190080,
+                                  "type": 0,
+                                },
+                                "propList": [
+                                  "stroke",
+                                  "strokeWidth",
+                                ],
+                                "stroke": {
+                                  "payload": 4294961469,
+                                  "type": 0,
+                                },
+                                "strokeWidth": 17,
+                                "x1": 21.00862197135155,
+                                "x2": 78.99137802864846,
+                                "y1": 78.99137802864846,
+                                "y2": 21.00862197135155,
+                              },
+                              "type": "RNSVGLine",
+                            },
+                          ],
+                          "props": {
+                            "fill": {
+                              "payload": 4278190080,
+                              "type": 0,
+                            },
+                          },
+                          "type": "RNSVGGroup",
+                        },
+                      ],
+                      "props": {
+                        "align": "xMidYMid",
+                        "bbHeight": 12,
+                        "bbWidth": 12,
+                        "focusable": false,
+                        "height": 12,
+                        "meetOrSlice": 0,
+                        "minX": 0,
+                        "minY": 0,
+                        "style": [
+                          {
+                            "backgroundColor": "transparent",
+                            "borderWidth": 0,
+                          },
+                          {
+                            "flex": 0,
+                            "height": 12,
+                            "width": 12,
+                          },
+                        ],
+                        "vbHeight": 100,
+                        "vbWidth": 100,
+                        "width": 12,
+                      },
+                      "type": "RNSVGSvgView",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "center",
+                      "height": 18,
+                      "justifyContent": "center",
+                      "width": 14,
+                    },
+                    "testID": "goal-mark-g_slice_004-blocked",
+                  },
+                  "type": "View",
+                },
+              ],
+              "props": {
+                "collapsable": false,
+                "style": {
+                  "paddingTop": 1,
+                },
+              },
+              "type": "View",
+            },
+            {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "children": [
+                        "Order a new hose",
+                      ],
+                      "props": {
+                        "numberOfLines": 2,
+                        "style": {
+                          "color": "#e6fff2",
+                          "flex": 1,
+                          "fontFamily": "Rajdhani_700Bold",
+                          "fontSize": 16.5,
+                          "lineHeight": 20,
+                        },
+                      },
+                      "type": "Text",
+                    },
+                    {
+                      "children": [
+                        "12m",
+                      ],
+                      "props": {
+                        "style": {
+                          "color": "#7fa896",
+                          "fontFamily": "JetBrainsMono_400Regular",
+                          "fontSize": 9.5,
+                          "letterSpacing": 0.6,
+                          "textTransform": "uppercase",
+                        },
+                      },
+                      "type": "Text",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "baseline",
+                      "flexDirection": "row",
+                      "gap": 10,
+                    },
+                  },
+                  "type": "View",
+                },
+                {
+                  "children": [
+                    "Keep this sample outcome moving.",
+                  ],
+                  "props": {
+                    "style": {
+                      "color": "#ffe93d",
+                      "fontFamily": "Rajdhani_500Medium",
+                      "fontSize": 15,
+                      "lineHeight": 19,
+                      "marginTop": 3,
+                    },
+                    "testID": "goal-line-g_slice_004",
+                  },
+                  "type": "Text",
+                },
+                {
+                  "children": [
+                    {
+                      "children": [
+                        {
+                          "children": [
+                            {
+                              "children": [
+                                {
+                                  "children": [
+                                    {
+                                      "children": [
+                                        {
+                                          "children": [
+                                            {
+                                              "children": null,
+                                              "props": {
+                                                "d": "M-1.5909902576697321 1.5909902576697321L1.5909902576697321 -1.5909902576697321M0 6.3639610306789285L6.3639610306789285 0M4.772970773009196 7.954951288348661L7.954951288348661 4.772970773009196",
+                                                "fill": {
+                                                  "payload": 4278190080,
+                                                  "type": 0,
+                                                },
+                                                "opacity": 1,
+                                                "propList": [
+                                                  "stroke",
+                                                  "strokeWidth",
+                                                ],
+                                                "stroke": {
+                                                  "payload": 4294961469,
+                                                  "type": 0,
+                                                },
+                                                "strokeWidth": 2,
+                                              },
+                                              "type": "RNSVGPath",
+                                            },
+                                          ],
+                                          "props": {
+                                            "height": 6.3639610306789285,
+                                            "matrix": [
+                                              1,
+                                              0,
+                                              0,
+                                              1,
+                                              0,
+                                              0,
+                                            ],
+                                            "name": "hatch",
+                                            "patternContentUnits": 1,
+                                            "patternTransform": [
+                                              1,
+                                              0,
+                                              0,
+                                              1,
+                                              0,
+                                              0,
+                                            ],
+                                            "patternUnits": 1,
+                                            "width": 6.3639610306789285,
+                                            "x": "0%",
+                                            "y": "0%",
+                                          },
+                                          "type": "RNSVGPattern",
+                                        },
+                                      ],
+                                      "props": {},
+                                      "type": "RNSVGDefs",
+                                    },
+                                    {
+                                      "children": null,
+                                      "props": {
+                                        "fill": {
+                                          "brushRef": "hatch",
+                                          "type": 1,
+                                        },
+                                        "height": 5,
+                                        "propList": [
+                                          "fill",
+                                        ],
+                                        "testID": "goal-meter-g_slice_004-bar-hatch",
+                                        "width": "100%",
+                                        "x": 0,
+                                        "y": 0,
+                                      },
+                                      "type": "RNSVGRect",
+                                    },
+                                  ],
+                                  "props": {
+                                    "fill": {
+                                      "payload": 4278190080,
+                                      "type": 0,
+                                    },
+                                  },
+                                  "type": "RNSVGGroup",
+                                },
+                              ],
+                              "props": {
+                                "bbHeight": 5,
+                                "bbWidth": "100%",
+                                "focusable": false,
+                                "height": 5,
+                                "style": [
+                                  {
+                                    "backgroundColor": "transparent",
+                                    "borderWidth": 0,
+                                  },
+                                  {
+                                    "flex": 0,
+                                    "height": 5,
+                                    "width": "100%",
+                                  },
+                                ],
+                                "width": "100%",
+                              },
+                              "type": "RNSVGSvgView",
+                            },
+                          ],
+                          "props": {
+                            "style": {
+                              "width": "100%",
+                            },
+                            "testID": "goal-meter-g_slice_004-bar-blocked",
+                          },
+                          "type": "View",
+                        },
+                      ],
+                      "props": {
+                        "style": {
+                          "backgroundColor": "#3dff661f",
+                          "borderRadius": 2.5,
+                          "flexDirection": "row",
+                          "gap": 1.5,
+                          "height": 5,
+                          "overflow": "hidden",
+                          "width": 92,
+                        },
+                        "testID": "goal-meter-g_slice_004-bar",
+                      },
+                      "type": "View",
+                    },
+                    {
+                      "children": [
+                        {
+                          "children": [
+                            "0",
+                            "/",
+                            "1",
+                          ],
+                          "props": {
+                            "style": {
+                              "color": "#9dc4b3",
+                            },
+                          },
+                          "type": "Text",
+                        },
+                        " · ~6h left",
+                      ],
+                      "props": {
+                        "numberOfLines": 1,
+                        "style": {
+                          "color": "#7fa896",
+                          "flex": 1,
+                          "fontFamily": "JetBrainsMono_400Regular",
+                          "fontSize": 10.5,
+                          "letterSpacing": 0.8,
+                          "textTransform": "uppercase",
+                        },
+                        "testID": "goal-meter-g_slice_004-label",
+                      },
+                      "type": "Text",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "center",
+                      "flexDirection": "row",
+                      "gap": 10,
+                      "marginTop": 8,
+                    },
+                    "testID": "goal-meter-g_slice_004",
+                  },
+                  "type": "View",
+                },
+              ],
+              "props": {
+                "style": {
+                  "flex": 1,
+                  "minWidth": 0,
+                },
+              },
+              "type": "View",
+            },
+          ],
+          "props": {
+            "accessibilityRole": "button",
+            "accessibilityState": {},
+            "accessibilityValue": {},
+            "accessible": true,
+            "collapsable": false,
+            "focusable": true,
+            "style": {
+              "flexDirection": "row",
+              "gap": 10,
+              "paddingVertical": 12,
+            },
+            "testID": "goal-head-g_slice_004",
+          },
+          "type": "View",
+        },
+        {
+          "children": [
+            {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "children": null,
+                      "props": {
+                        "style": {
+                          "borderColor": "#7fa896",
+                          "borderRadius": 5,
+                          "borderWidth": 1.5,
+                          "height": 9,
+                          "width": 9,
+                        },
+                      },
+                      "type": "View",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "center",
+                      "height": 18,
+                      "justifyContent": "center",
+                      "width": 14,
+                    },
+                    "testID": "goal-mark-g_slice_001-queued",
+                  },
+                  "type": "View",
+                },
+              ],
+              "props": {
+                "collapsable": false,
+                "style": {
+                  "paddingTop": 1,
+                },
+              },
+              "type": "View",
+            },
+            {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "children": [
+                        "Plan the spring beds",
+                      ],
+                      "props": {
+                        "numberOfLines": 2,
+                        "style": {
+                          "color": "#9dc4b3",
+                          "flex": 1,
+                          "fontFamily": "Rajdhani_700Bold",
+                          "fontSize": 16.5,
+                          "lineHeight": 20,
+                        },
+                      },
+                      "type": "Text",
+                    },
+                    {
+                      "children": [
+                        "12m",
+                      ],
+                      "props": {
+                        "style": {
+                          "color": "#7fa896",
+                          "fontFamily": "JetBrainsMono_400Regular",
+                          "fontSize": 9.5,
+                          "letterSpacing": 0.6,
+                          "textTransform": "uppercase",
+                        },
+                      },
+                      "type": "Text",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "baseline",
+                      "flexDirection": "row",
+                      "gap": 10,
+                    },
+                  },
+                  "type": "View",
+                },
+                {
+                  "children": [
+                    "Keep this sample outcome moving.",
+                  ],
+                  "props": {
+                    "style": {
+                      "color": "#9dc4b3",
+                      "fontFamily": "Rajdhani_500Medium",
+                      "fontSize": 15,
+                      "lineHeight": 19,
+                      "marginTop": 3,
+                    },
+                    "testID": "goal-line-g_slice_001",
+                  },
+                  "type": "Text",
+                },
+                {
+                  "children": [
+                    {
+                      "children": null,
+                      "props": {
+                        "style": {
+                          "backgroundColor": "#3dff661f",
+                          "borderRadius": 2.5,
+                          "flexDirection": "row",
+                          "gap": 1.5,
+                          "height": 5,
+                          "overflow": "hidden",
+                          "width": 92,
+                        },
+                        "testID": "goal-meter-g_slice_001-bar",
+                      },
+                      "type": "View",
+                    },
+                    {
+                      "children": [
+                        {
+                          "children": [
+                            "0",
+                            "/",
+                            "1",
+                          ],
+                          "props": {
+                            "style": {
+                              "color": "#9dc4b3",
+                            },
+                          },
+                          "type": "Text",
+                        },
+                        " · ~6h left",
+                      ],
+                      "props": {
+                        "numberOfLines": 1,
+                        "style": {
+                          "color": "#7fa896",
+                          "flex": 1,
+                          "fontFamily": "JetBrainsMono_400Regular",
+                          "fontSize": 10.5,
+                          "letterSpacing": 0.8,
+                          "textTransform": "uppercase",
+                        },
+                        "testID": "goal-meter-g_slice_001-label",
+                      },
+                      "type": "Text",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "center",
+                      "flexDirection": "row",
+                      "gap": 10,
+                      "marginTop": 8,
+                    },
+                    "testID": "goal-meter-g_slice_001",
+                  },
+                  "type": "View",
+                },
+              ],
+              "props": {
+                "style": {
+                  "flex": 1,
+                  "minWidth": 0,
+                },
+              },
+              "type": "View",
+            },
+          ],
+          "props": {
+            "accessibilityRole": "button",
+            "accessibilityState": {},
+            "accessibilityValue": {},
+            "accessible": true,
+            "collapsable": false,
+            "focusable": true,
+            "style": {
+              "flexDirection": "row",
+              "gap": 10,
+              "paddingVertical": 12,
+            },
+            "testID": "goal-head-g_slice_001",
+          },
+          "type": "View",
+        },
+        {
+          "children": [
+            {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "children": [
+                        {
+                          "children": [
+                            {
+                              "children": null,
+                              "props": {
+                                "cx": 12,
+                                "cy": 12,
+                                "fill": null,
+                                "propList": [
+                                  "fill",
+                                  "stroke",
+                                  "strokeWidth",
+                                ],
+                                "r": 9.5,
+                                "stroke": {
+                                  "payload": 4286556310,
+                                  "type": 0,
+                                },
+                                "strokeWidth": 2.4,
+                              },
+                              "type": "RNSVGCircle",
+                            },
+                            {
+                              "children": null,
+                              "props": {
+                                "d": "M12 6.5V12h4.5",
+                                "fill": null,
+                                "propList": [
+                                  "fill",
+                                  "stroke",
+                                  "strokeWidth",
+                                  "strokeLinecap",
+                                ],
+                                "stroke": {
+                                  "payload": 4286556310,
+                                  "type": 0,
+                                },
+                                "strokeLinecap": 1,
+                                "strokeWidth": 2.4,
+                              },
+                              "type": "RNSVGPath",
+                            },
+                          ],
+                          "props": {
+                            "fill": {
+                              "payload": 4278190080,
+                              "type": 0,
+                            },
+                          },
+                          "type": "RNSVGGroup",
+                        },
+                      ],
+                      "props": {
+                        "align": "xMidYMid",
+                        "bbHeight": 12,
+                        "bbWidth": 12,
+                        "focusable": false,
+                        "height": 12,
+                        "meetOrSlice": 0,
+                        "minX": 0,
+                        "minY": 0,
+                        "style": [
+                          {
+                            "backgroundColor": "transparent",
+                            "borderWidth": 0,
+                          },
+                          {
+                            "flex": 0,
+                            "height": 12,
+                            "width": 12,
+                          },
+                        ],
+                        "vbHeight": 24,
+                        "vbWidth": 24,
+                        "width": 12,
+                      },
+                      "type": "RNSVGSvgView",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "center",
+                      "height": 18,
+                      "justifyContent": "center",
+                      "width": 14,
+                    },
+                    "testID": "goal-mark-g_slice_006-waiting",
+                  },
+                  "type": "View",
+                },
+              ],
+              "props": {
+                "collapsable": false,
+                "style": {
+                  "paddingTop": 1,
+                },
+              },
+              "type": "View",
+            },
+            {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "children": [
+                        "Wait for the frost to pass",
+                      ],
+                      "props": {
+                        "numberOfLines": 2,
+                        "style": {
+                          "color": "#e6fff2",
+                          "flex": 1,
+                          "fontFamily": "Rajdhani_700Bold",
+                          "fontSize": 16.5,
+                          "lineHeight": 20,
+                        },
+                      },
+                      "type": "Text",
+                    },
+                    {
+                      "children": [
+                        "12m",
+                      ],
+                      "props": {
+                        "style": {
+                          "color": "#7fa896",
+                          "fontFamily": "JetBrainsMono_400Regular",
+                          "fontSize": 9.5,
+                          "letterSpacing": 0.6,
+                          "textTransform": "uppercase",
+                        },
+                      },
+                      "type": "Text",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "baseline",
+                      "flexDirection": "row",
+                      "gap": 10,
+                    },
+                  },
+                  "type": "View",
+                },
+                {
+                  "children": [
+                    "Keep this sample outcome moving.",
+                  ],
+                  "props": {
+                    "style": {
+                      "color": "#9dc4b3",
+                      "fontFamily": "Rajdhani_500Medium",
+                      "fontSize": 15,
+                      "lineHeight": 19,
+                      "marginTop": 3,
+                    },
+                    "testID": "goal-line-g_slice_006",
+                  },
+                  "type": "Text",
+                },
+                {
+                  "children": [
+                    {
+                      "children": null,
+                      "props": {
+                        "style": {
+                          "backgroundColor": "#3dff661f",
+                          "borderRadius": 2.5,
+                          "flexDirection": "row",
+                          "gap": 1.5,
+                          "height": 5,
+                          "overflow": "hidden",
+                          "width": 92,
+                        },
+                        "testID": "goal-meter-g_slice_006-bar",
+                      },
+                      "type": "View",
+                    },
+                    {
+                      "children": [
+                        {
+                          "children": [
+                            "0",
+                            "/",
+                            "1",
+                          ],
+                          "props": {
+                            "style": {
+                              "color": "#9dc4b3",
+                            },
+                          },
+                          "type": "Text",
+                        },
+                        " · ~6h left",
+                      ],
+                      "props": {
+                        "numberOfLines": 1,
+                        "style": {
+                          "color": "#7fa896",
+                          "flex": 1,
+                          "fontFamily": "JetBrainsMono_400Regular",
+                          "fontSize": 10.5,
+                          "letterSpacing": 0.8,
+                          "textTransform": "uppercase",
+                        },
+                        "testID": "goal-meter-g_slice_006-label",
+                      },
+                      "type": "Text",
+                    },
+                    {
+                      "children": [
+                        {
+                          "children": [
+                            "Jan 8",
+                          ],
+                          "props": {
+                            "style": {
+                              "color": "#7fa896",
+                            },
+                          },
+                          "type": "Text",
+                        },
+                      ],
+                      "props": {
+                        "style": {
+                          "color": "#7fa896",
+                          "fontFamily": "JetBrainsMono_400Regular",
+                          "fontSize": 10.5,
+                          "letterSpacing": 0.8,
+                          "textTransform": "uppercase",
+                        },
+                      },
+                      "type": "Text",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "alignItems": "center",
+                      "flexDirection": "row",
+                      "gap": 10,
+                      "marginTop": 8,
+                    },
+                    "testID": "goal-meter-g_slice_006",
+                  },
+                  "type": "View",
+                },
+              ],
+              "props": {
+                "style": {
+                  "flex": 1,
+                  "minWidth": 0,
+                },
+              },
+              "type": "View",
+            },
+          ],
+          "props": {
+            "accessibilityRole": "button",
+            "accessibilityState": {},
+            "accessibilityValue": {},
+            "accessible": true,
+            "collapsable": false,
+            "focusable": true,
+            "style": {
+              "flexDirection": "row",
+              "gap": 10,
+              "paddingVertical": 12,
+            },
+            "testID": "goal-head-g_slice_006",
+          },
+          "type": "View",
+        },
+        {
+          "children": [
+            {
+              "children": [
+                {
+                  "children": [
+                    "Parked",
+                  ],
+                  "props": {
+                    "style": {
+                      "color": "#9dc4b3",
+                      "flex": 1,
+                      "fontFamily": "Rajdhani_500Medium",
+                      "fontSize": 15.5,
+                    },
+                  },
+                  "type": "Text",
+                },
+                {
+                  "children": [
+                    "1",
+                  ],
+                  "props": {
+                    "style": {
+                      "color": "#7fa896",
+                      "fontFamily": "JetBrainsMono_400Regular",
+                      "fontSize": 10.5,
+                    },
+                  },
+                  "type": "Text",
+                },
+                {
+                  "children": [
+                    {
+                      "children": [
+                        {
+                          "children": [
+                            {
+                              "children": null,
+                              "props": {
+                                "d": "M9 6l6 6-6 6",
+                                "fill": {
+                                  "payload": 4278190080,
+                                  "type": 0,
+                                },
+                              },
+                              "type": "RNSVGPath",
+                            },
+                          ],
+                          "props": {
+                            "fill": null,
+                            "propList": [
+                              "fill",
+                              "stroke",
+                              "strokeWidth",
+                              "strokeLinecap",
+                              "strokeLinejoin",
+                            ],
+                            "stroke": {
+                              "payload": 4286556310,
+                              "type": 0,
+                            },
+                            "strokeLinecap": 1,
+                            "strokeLinejoin": 1,
+                            "strokeWidth": 2.2,
+                          },
+                          "type": "RNSVGGroup",
+                        },
+                      ],
+                      "props": {
+                        "align": "xMidYMid",
+                        "bbHeight": 13,
+                        "bbWidth": 13,
+                        "fill": "none",
+                        "focusable": false,
+                        "height": 13,
+                        "meetOrSlice": 0,
+                        "minX": 0,
+                        "minY": 0,
+                        "stroke": "#7fa896",
+                        "strokeLinecap": "round",
+                        "strokeLinejoin": "round",
+                        "strokeWidth": 2.2,
+                        "style": [
+                          {
+                            "backgroundColor": "transparent",
+                            "borderWidth": 0,
+                          },
+                          {
+                            "flex": 0,
+                            "height": 13,
+                            "width": 13,
+                          },
+                        ],
+                        "vbHeight": 24,
+                        "vbWidth": 24,
+                        "width": 13,
+                      },
+                      "type": "RNSVGSvgView",
+                    },
+                  ],
+                  "props": {},
+                  "type": "View",
+                },
+              ],
+              "props": {
+                "accessibilityRole": "button",
+                "accessibilityState": {
+                  "expanded": false,
+                },
+                "accessibilityValue": {},
+                "accessible": true,
+                "collapsable": false,
+                "focusable": true,
+                "style": {
+                  "alignItems": "center",
+                  "flexDirection": "row",
+                  "gap": 12,
+                  "minHeight": 44,
+                },
+                "testID": "fold-parked-goals-sl-sample-water",
+              },
+              "type": "View",
+            },
+            {
+              "children": [
+                {
+                  "children": [
+                    "Finished",
+                  ],
+                  "props": {
+                    "style": {
+                      "color": "#7fa896",
+                      "flex": 1,
+                      "fontFamily": "Rajdhani_500Medium",
+                      "fontSize": 15.5,
+                    },
+                  },
+                  "type": "Text",
+                },
+                {
+                  "children": [
+                    "2",
+                  ],
+                  "props": {
+                    "style": {
+                      "color": "#7fa896",
+                      "fontFamily": "JetBrainsMono_400Regular",
+                      "fontSize": 10.5,
+                    },
+                  },
+                  "type": "Text",
+                },
+                {
+                  "children": [
+                    {
+                      "children": [
+                        {
+                          "children": [
+                            {
+                              "children": null,
+                              "props": {
+                                "d": "M9 6l6 6-6 6",
+                                "fill": {
+                                  "payload": 4278190080,
+                                  "type": 0,
+                                },
+                              },
+                              "type": "RNSVGPath",
+                            },
+                          ],
+                          "props": {
+                            "fill": null,
+                            "propList": [
+                              "fill",
+                              "stroke",
+                              "strokeWidth",
+                              "strokeLinecap",
+                              "strokeLinejoin",
+                            ],
+                            "stroke": {
+                              "payload": 4286556310,
+                              "type": 0,
+                            },
+                            "strokeLinecap": 1,
+                            "strokeLinejoin": 1,
+                            "strokeWidth": 2.2,
+                          },
+                          "type": "RNSVGGroup",
+                        },
+                      ],
+                      "props": {
+                        "align": "xMidYMid",
+                        "bbHeight": 13,
+                        "bbWidth": 13,
+                        "fill": "none",
+                        "focusable": false,
+                        "height": 13,
+                        "meetOrSlice": 0,
+                        "minX": 0,
+                        "minY": 0,
+                        "stroke": "#7fa896",
+                        "strokeLinecap": "round",
+                        "strokeLinejoin": "round",
+                        "strokeWidth": 2.2,
+                        "style": [
+                          {
+                            "backgroundColor": "transparent",
+                            "borderWidth": 0,
+                          },
+                          {
+                            "flex": 0,
+                            "height": 13,
+                            "width": 13,
+                          },
+                        ],
+                        "vbHeight": 24,
+                        "vbWidth": 24,
+                        "width": 13,
+                      },
+                      "type": "RNSVGSvgView",
+                    },
+                  ],
+                  "props": {
+                    "style": {
+                      "transform": [
+                        {
+                          "rotate": "90deg",
+                        },
+                      ],
+                    },
+                  },
+                  "type": "View",
+                },
+              ],
+              "props": {
+                "accessibilityRole": "button",
+                "accessibilityState": {
+                  "expanded": true,
+                },
+                "accessibilityValue": {},
+                "accessible": true,
+                "collapsable": false,
+                "focusable": true,
+                "style": {
+                  "alignItems": "center",
+                  "flexDirection": "row",
+                  "gap": 12,
+                  "minHeight": 44,
+                },
+                "testID": "fold-finished-goals-sl-sample-water",
+              },
+              "type": "View",
+            },
+            {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "children": [
+                        {
+                          "children": [
+                            {
+                              "children": [
+                                {
+                                  "children": null,
+                                  "props": {
+                                    "d": "M5 12.5l4.5 4.5L19 7.5",
+                                    "fill": null,
+                                    "propList": [
+                                      "fill",
+                                      "stroke",
+                                      "strokeWidth",
+                                      "strokeLinecap",
+                                      "strokeLinejoin",
+                                    ],
+                                    "stroke": {
+                                      "payload": 4286556310,
+                                      "type": 0,
+                                    },
+                                    "strokeLinecap": 1,
+                                    "strokeLinejoin": 1,
+                                    "strokeWidth": 2.6,
+                                  },
+                                  "type": "RNSVGPath",
+                                },
+                              ],
+                              "props": {
+                                "fill": {
+                                  "payload": 4278190080,
+                                  "type": 0,
+                                },
+                              },
+                              "type": "RNSVGGroup",
+                            },
+                          ],
+                          "props": {
+                            "align": "xMidYMid",
+                            "bbHeight": 11,
+                            "bbWidth": 11,
+                            "focusable": false,
+                            "height": 11,
+                            "meetOrSlice": 0,
+                            "minX": 0,
+                            "minY": 0,
+                            "style": [
+                              {
+                                "backgroundColor": "transparent",
+                                "borderWidth": 0,
+                              },
+                              {
+                                "flex": 0,
+                                "height": 11,
+                                "width": 11,
+                              },
+                            ],
+                            "vbHeight": 24,
+                            "vbWidth": 24,
+                            "width": 11,
+                          },
+                          "type": "RNSVGSvgView",
+                        },
+                      ],
+                      "props": {
+                        "style": {
+                          "alignItems": "center",
+                          "height": 18,
+                          "justifyContent": "center",
+                          "width": 14,
+                        },
+                      },
+                      "type": "View",
+                    },
+                    {
+                      "children": [
+                        "Clear the gutters",
+                      ],
+                      "props": {
+                        "numberOfLines": 1,
+                        "style": {
+                          "color": "#9dc4b3",
+                          "flex": 1,
+                          "fontFamily": "Rajdhani_500Medium",
+                          "fontSize": 15,
+                        },
+                      },
+                      "type": "Text",
+                    },
+                    {
+                      "children": [
+                        "done Nov 7",
+                      ],
+                      "props": {
+                        "style": {
+                          "color": "#7fa896",
+                          "fontFamily": "JetBrainsMono_400Regular",
+                          "fontSize": 9.5,
+                          "letterSpacing": 0.6,
+                          "textTransform": "uppercase",
+                        },
+                      },
+                      "type": "Text",
+                    },
+                  ],
+                  "props": {
+                    "accessibilityRole": "button",
+                    "accessibilityState": {},
+                    "accessibilityValue": {},
+                    "accessible": true,
+                    "collapsable": false,
+                    "focusable": true,
+                    "style": {
+                      "alignItems": "center",
+                      "flexDirection": "row",
+                      "gap": 10,
+                      "paddingVertical": 7,
+                    },
+                    "testID": "fold-finished-goals-sl-sample-water-row-g_slice_008",
+                  },
+                  "type": "View",
+                },
+                {
+                  "children": [
+                    {
+                      "children": [
+                        {
+                          "children": [
+                            {
+                              "children": [
+                                {
+                                  "children": null,
+                                  "props": {
+                                    "d": "M5 12.5l4.5 4.5L19 7.5",
+                                    "fill": null,
+                                    "propList": [
+                                      "fill",
+                                      "stroke",
+                                      "strokeWidth",
+                                      "strokeLinecap",
+                                      "strokeLinejoin",
+                                    ],
+                                    "stroke": {
+                                      "payload": 4286556310,
+                                      "type": 0,
+                                    },
+                                    "strokeLinecap": 1,
+                                    "strokeLinejoin": 1,
+                                    "strokeWidth": 2.6,
+                                  },
+                                  "type": "RNSVGPath",
+                                },
+                              ],
+                              "props": {
+                                "fill": {
+                                  "payload": 4278190080,
+                                  "type": 0,
+                                },
+                              },
+                              "type": "RNSVGGroup",
+                            },
+                          ],
+                          "props": {
+                            "align": "xMidYMid",
+                            "bbHeight": 11,
+                            "bbWidth": 11,
+                            "focusable": false,
+                            "height": 11,
+                            "meetOrSlice": 0,
+                            "minX": 0,
+                            "minY": 0,
+                            "style": [
+                              {
+                                "backgroundColor": "transparent",
+                                "borderWidth": 0,
+                              },
+                              {
+                                "flex": 0,
+                                "height": 11,
+                                "width": 11,
+                              },
+                            ],
+                            "vbHeight": 24,
+                            "vbWidth": 24,
+                            "width": 11,
+                          },
+                          "type": "RNSVGSvgView",
+                        },
+                      ],
+                      "props": {
+                        "style": {
+                          "alignItems": "center",
+                          "height": 18,
+                          "justifyContent": "center",
+                          "width": 14,
+                        },
+                      },
+                      "type": "View",
+                    },
+                    {
+                      "children": [
+                        "Label the old cans",
+                      ],
+                      "props": {
+                        "numberOfLines": 1,
+                        "style": {
+                          "color": "#9dc4b3",
+                          "flex": 1,
+                          "fontFamily": "Rajdhani_500Medium",
+                          "fontSize": 15,
+                        },
+                      },
+                      "type": "Text",
+                    },
+                    {
+                      "children": [
+                        "done Nov 7",
+                      ],
+                      "props": {
+                        "style": {
+                          "color": "#7fa896",
+                          "fontFamily": "JetBrainsMono_400Regular",
+                          "fontSize": 9.5,
+                          "letterSpacing": 0.6,
+                          "textTransform": "uppercase",
+                        },
+                      },
+                      "type": "Text",
+                    },
+                  ],
+                  "props": {
+                    "accessibilityRole": "button",
+                    "accessibilityState": {},
+                    "accessibilityValue": {},
+                    "accessible": true,
+                    "collapsable": false,
+                    "focusable": true,
+                    "style": {
+                      "alignItems": "center",
+                      "flexDirection": "row",
+                      "gap": 10,
+                      "paddingVertical": 7,
+                    },
+                    "testID": "fold-finished-goals-sl-sample-water-row-g_slice_009",
+                  },
+                  "type": "View",
+                },
+              ],
+              "props": {
+                "style": {
+                  "paddingBottom": 6,
+                },
+                "testID": "fold-finished-goals-sl-sample-water-rows",
+              },
+              "type": "View",
+            },
+          ],
+          "props": {
+            "style": {
+              "marginTop": 10,
+            },
+          },
+          "type": "View",
+        },
+      ],
+      "props": {
+        "testID": "slice-rows-sl-sample-water",
+      },
+      "type": "View",
+    },
+  ],
+  "props": {
+    "style": {
+      "marginBottom": 14,
+    },
+    "testID": "slice-sl-sample-water",
+  },
+  "type": "View",
+}
+`;
+
 exports[`legacy fixture card and item remain visually unchanged without optional keys: legacy item 1`] = `
 {
   "children": [

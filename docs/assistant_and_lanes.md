@@ -130,7 +130,37 @@ A lane screen shows the newest update as lead text, the lane bar, a counts line
 (working, blocked, waiting, not estimated), the open question card, the lane's
 Updates tile, then goals grouped as Working now, In progress, Blocked, Up next
 and Waiting, then Parked, Finished and Finished earlier folds. Goal rows carry
-no numbers and no rail. Skip and the card's close button dismiss the card
+no numbers and no rail.
+
+A lane with slices shows, where the goal sections start, one heading per slice
+that has goals, in the order the service sends them; the app never orders or
+names a slice. A heading is one button: the slice's name in the bold title face
+(two lines at most), at the right "N goals" counting every goal of the slice
+(open, parked and finished) and a chevron, and under the name the state line,
+the slice's working, in progress, blocked and waiting goals, non-zero parts
+only ("2 working · 1 blocked"). It is spoken as name, count and state line and
+carries its expanded state. Every heading is closed when the lane screen opens;
+a tap opens or closes it and several may be open. Open slices are remembered by
+slice id over a visit to a goal and back and over a refresh of the lane's data,
+and forgotten when the lane screen is left; closing a slice closes its folds.
+An opened slice shows its open goals as goal rows in state order without state
+headings, then its own Parked and Finished folds when it has such goals, beside
+a thin accent line from the heading to its last drawn row. Goals in no slice,
+or linked to a slice the reply does not have, keep the state sections and the
+lane's Parked and Finished folds below the headings; Finished earlier stays at
+lane level, last. A slice without goals is not drawn, and a lane without slices
+looks as before.
+
+The slices come with the lane's first page: every first page with no goal
+filter (opening the lane, the restart on a detail change, a reconnect, a retry)
+sends `with_slices`, and its slices replace the ones held; later pages keep
+them. The service refuses the option beside any cursor or filter key, so it is
+never sent with one, not even a null one. A first page refused with
+`work_lane_slice_read_invalid` is asked once more without the option and the
+lane draws without headings; a reply without the fields (an older service) is
+drawn as before, with no retry. An edit of slices alone shows at the next such
+read. The shared `laneSlices.ts` in the chat core parses the reply, groups the
+goals and words the heading. Skip and the card's close button dismiss the card
 locally and submit nothing; an "N open questions" row reopens it until the
 Lanes area closes. A goal screen shows its summary, its bar with hours left and
 day, its start date, hours worked and range left, the facts Blocked on, Waiting,

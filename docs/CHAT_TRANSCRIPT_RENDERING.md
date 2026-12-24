@@ -155,7 +155,8 @@ pentacle `docs/desktop_chat_ui_shared_core.md`. An undated range whose last end 
 
 `assistantRenderUnits(text, timestamp)` converts the text nodes of prose groups
 (paragraphs, headings, list items and `>` lines drawn as prose), and the user
-bubble converts its body. Markup splits a line into nodes, so each text node
+bubble converts its body, where a full date and time near any day word stays as
+written (`dayWordBlocks`). Markup splits a line into nodes, so each text node
 is converted with the line's earlier text in front of it (`localizeInlineNodes`),
 so a time split from its date by markup (`Dec 15 at **02:00 UTC**`) is never
 converted against the message date; it stays as written because the date's own
@@ -164,7 +165,9 @@ node is not rewritten, while `**Dec 15 at 02:00 UTC**` converts.
 The chat-list row preview (also used by the assistant drawer) and in-app
 notification cards use the same converter: the preview converts the latest
 message's markdown before it is flattened, so code spans keep UTC, resolved
-against the chat's latest event time; a question row built from its
+against the chat's latest event time, with the user bubble's day-word rule
+unless the agent spoke last. The Threads list preview converts only full dates and
+times (`datedOnly`), against the row's last visible time. A question row built from its
 notification, and a notification card's title and body, resolve against the
 notification's `created_at`. Question cards use this same converter and no
 converter of their own: `durableQuestionCardModel` passes the card's title, body,
@@ -193,7 +196,7 @@ On iOS, the message text module forwards the system time zone change notificatio
 While chat views are mounted they share one listener. That signal and the stream's
 return to the foreground both check the zone with a fresh Intl formatter. A changed
 identifier refreshes open transcript rows, answer clocks, selection text, the Chats
-list and the assistant drawer. Session details include the zone in their cache
+and Threads lists and the assistant drawer. Session details include the zone in their cache
 signature, so a previously visited chat also refreshes on its next selection.
 An unchanged zone preserves cached rows. A selection whose endpoints no longer
 match the text is cleared before we accept another copy.

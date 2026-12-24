@@ -503,7 +503,9 @@ export function selectSmartChatList(
       const machineName = getChatMachineName(chat.host, chat.sessionKind ?? session?.session_kind ?? null);
       // UTC times show in the device zone, as in the transcript. The converter reads the markdown
       // (so code spans keep UTC) before it is flattened, against the chat's latest event time.
-      const localized = localizeUtcInText(chat.previewText, session?.last_event_at || undefined);
+      // Unless the agent spoke last, the preview can be the user's own message.
+      const localized = localizeUtcInText(chat.previewText, session?.last_event_at || undefined, undefined, undefined,
+        { dayWordBlocks: !session?.last_kind?.startsWith('ASSIST') });
       const previewText = plainInlineMarkdown(localized) || localized;
       const candidate: SmartChatListItem = {
         ...chat,
