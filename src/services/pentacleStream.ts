@@ -48,7 +48,7 @@ import {
   type StreamEventsFinalizerResult,
   type StreamEventsPendingToken,
 } from './streamEventsCoverage';
-import { validateSpawnCatalog, type SpawnCatalog, type SpawnProvider } from './spawnCatalog';
+import { SPAWN_PROVIDERS, validateSpawnCatalog, type SpawnCatalog, type SpawnProvider } from './spawnCatalog';
 import { AccountStatusError, validateAccountStatus, type AccountStatus } from './accountStatus';
 import { selectSendNowVersion, type SendNowStreamState } from './sendNowVersion';
 import {
@@ -6741,7 +6741,8 @@ type SpawnRpcDispatchHooks = {
 
 export function getSpawnCatalog(options: SpawnRpcDispatchHooks = {}) {
   return sendCommand<SpawnCatalog>(
-    { type: 'spawn_catalog_get' },
+    // The service offers this build Claude, Codex and each provider named here.
+    { type: 'spawn_catalog_get', accept_providers: [...SPAWN_PROVIDERS] },
     'spawn_catalog_get',
     options,
   );
