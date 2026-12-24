@@ -844,3 +844,25 @@ test.each([false, true])('idle with eight windows (focused %s): one colour read 
   release?.();
 });
 
+
+// A colour read that ends incomplete leaves out, at the drain, the rows a newer accepted answer proved meanwhile.
+test('a colour read that ends incomplete after a newer labelled answer keeps the colours that answer proved', async () => {
+  await fetchPage([user(900)]);
+  const label = (seq: number) => loaded().find(row => row.text === 'Request ' + seq)?.threadOrigin;
+  changed();
+  const origin = latest();
+  expect(String(origin.request_id)).toMatch(/^assistant-origins-/);
+  // A newer labelled read of the newest rows answers first and proves row 900.
+  const page = stream.requestStreamEvents(primary, 100, {purpose:'mount-fetch'});
+  const newer = latest();
+  expect(newer).not.toBe(origin);
+  reply(newer, [user(900, b)]);
+  await page;
+  await settle();
+  expect(label(900)).toEqual(forThread(b));
+  // The older read ends incomplete (with rows: an empty incomplete colour answer is the limit's pause).
+  reply(origin, [user(900, a)], {complete:false});
+  await settle();
+  await wait(5);
+  expect(label(900)).toEqual(forThread(b));
+});

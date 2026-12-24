@@ -6763,12 +6763,14 @@ function readNextOriginWindow() {
   originQueue.sort((x, y) => y.before - x.before);
   const window = originInFlight = originQueue.shift()!;
   const epoch = originEpoch;
+  // Installed at dispatch; newer accepted answers mark the rows they proved in its covered set.
+  let read: OriginRead | undefined;
   void sendCommand<void>({
     ...buildStreamEventsRequestPayload(assistantInventory.stream_id, window.before - window.first, 'focused-refetch'),
     before_daemon_seq:window.before,
   }, ORIGIN_REFRESH, {onDispatched: key => {
     const pending = pendingRequests.get(key)!;
-    pending.assistantOrigins = originRead();
+    pending.assistantOrigins = read = originRead();
     pending.streamEventsBefore = window.before;
     pending.streamEventsFirst = window.first;
   }}).catch(error => {
@@ -6781,7 +6783,8 @@ function readNextOriginWindow() {
         queueOriginWindows([{ ...window, tries: (window.tries ?? 0) + 1 }]);
       } else originLimited.push({ first: window.first, before: window.before });
     } else for (const e of originRows(assistantInventory.stream_id))
-      if (e.daemon_seq >= window.first && e.daemon_seq < window.before) originUnconfirmed.add(e.daemon_seq);
+      if (e.daemon_seq >= window.first && e.daemon_seq < window.before && !read?.covered?.has(e.daemon_seq))
+        originUnconfirmed.add(e.daemon_seq);
   }).finally(() => {
     // A close or a retirement fenced this read and emptied the queue; a trigger asked for the next one.
     if (!originRefreshAgain && epoch !== originEpoch) return;
