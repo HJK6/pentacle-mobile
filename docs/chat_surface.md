@@ -40,6 +40,15 @@ provided by the application. Its public seams are event interpretation,
 reducer state, selectors, host configuration, telemetry names, and shared
 types. This document does not prescribe a repository layout or dependency pin.
 
+A registered thread opened before in this run starts from its last confirmed
+answer, also while the connection is away. `threadChatCache` holds that answer
+in memory for one account and one protection mode. Until the service confirms
+the thread again, the chat shows its loaded messages and sends, answers and
+stops nothing. A refusal, a sign-out, another account or protection mode, a
+changed lead and a closed or merged thread remove the answer and take an
+unconfirmed chat off the screen. When the account cannot be established, the
+chat waits for the service.
+
 ## Thread links in assistant chat
 
 Only authorized primary assistant history requests set `include_thread_origins`.
@@ -394,6 +403,30 @@ answered window of 300 stands for the catch-up. The front desk's tail waits for
 the connection's inventory, at the latest its first snapshot, so it carries the
 labels of its own rows.
 
+A live row may arrive before the answer of a newest read (the reconnect's or
+foreground's refetch, the follow-up read, or a mount fetch that shares one). The
+answer is then merged, not refused: the chat gets the rows it lacks. A held row
+stays, and one whose text has grown gets the rest of its text and keeps
+everything else. A sent message that a row already confirmed holds that row. The
+read counts as answered, with its labels, its Load earlier position and its
+start mark: no further catch-up read is sent, a label read may follow.
+
+An overtaken answer of an earlier connection, of another session generation or
+of another chat, and an incomplete one, are refused whole. The generation is
+checked on every piece of the answer that names one; when none does, the one
+known when the read was sent counts. If only one side is known, or a piece was
+ignored because it named another chat, the answer is refused, and no second read
+is sent for it. A refused answer still hands its rows to a mount fetch that
+shares the read, but the chat does not store them.
+
+An answer of 300 that starts above the newest row held when the read was sent
+replaces the older rows, and Load earlier goes on from the answer's oldest row.
+A live row stored before the read is sent hides such a gap: with more than 300
+rows missed, the older rows then stay with a hole above them. The hole also stays
+when the chat already holds every row of an overtaken answer. Sequence numbers
+are counted per service, so they do not tell whether rows of this chat are
+missing.
+
 The newest colour window is proven at once on a reconnect, the first inventory
 and every changed notice, by that tail or by one colour read; a publication
 reads it again. Older loaded rows keep the colours of their own history read and
@@ -573,7 +606,8 @@ The full-screen thread list opens on all lanes, newest first. One line under the
 heading holds the lane filter and the order. Lanes are chosen by stable ID, so
 equal titles stay apart; No lane means filed in no lane, and a thread whose lane
 is unknown shows under All lanes only. A row counts as Needs you only when the
-current authorized overview reports `waiting: true`. Those rows stay first in
+current authorized overview, or briefly the last confirmed one, reports
+`waiting: true`. Those rows stay first in
 both orders, and a row without an activity time is last in each group. Unknown
 attention is not marked; it never creates a zero claim. A row holds title and
 time, then preview and lane; the lane is left out while one is chosen. Bounded
@@ -587,11 +621,48 @@ settled through a visit to a thread; only another list read or a success ends it
 The menu offers a lane by its verified title, never by those words, and a chosen
 lane keeps the last verified one. The lane and order buttons are drawn 30 points
 high and take a 44 point touch.
-A denied or removed thread and an unauthorized list clear the affected rows;
-late reads cannot restore them. After sixty seconds without a successful refresh,
-attention becomes unknown until the next authorized page. Back and same-account
+`threadListCache` owns the list for every surface: the kept rows, the live answer, the
+read under way, what was refused and one filing per thread. A surface keeps no list of
+its own; through `useThreadListRead` it asks for a read while focused: on focus, on a new
+connection and when the service says that thread origins changed. There is no timer for
+reading; notices during a read, the first one on focus or a new connection included,
+share one more read after it. Only notices wait like this: the scheduled refresh of an
+open thread and an explicit refresh, as after a new thread, read at once and may overtake
+a read that a notice started. Then only the newest successful answer counts. A refusal is
+the exception: also one to an older read on the present connection empties the list.
+A denied or removed thread and an unauthorized list clear the affected rows on every
+surface, also when the surface that asked is gone or the thread labels asked: the
+transport announces a refused list with the account and connection it was asked on, and
+only a refusal on the present ones counts. Only a read asked for later can restore them. After sixty seconds without a successful refresh, attention becomes
+unknown until the next authorized page.
+Lane name, lane filter and colour of a row come from one filing: the verified one with
+the highest sequence, whichever read proved it. Two lanes for one sequence leave the row
+in no lane, with a neutral mark, until a newer filing.
+The last confirmed list stays in memory and paints on the first frame with its
+Needs you rows and lane colours, for display only: nothing that opens a link, sends
+or asks reads that attention. One minute after the list first shows it without a live
+answer it is retired; leaving, returning and reconnecting do not restart the minute,
+and a read behind an open thread does not start it.
+A saved colour is a palette key verified for that thread's own filing, so the theme
+paints it again, and a newer filing, a conflict or a lane that no longer resolves
+turns the row neutral. Back and same-account
 reconnect retain the chosen lane, the order and the scroll offset. A replacement account
 starts with a new position and read authority.
+
+A live row may name its `qualified_lead` (`stream_id`, `generation`). The row shows the
+working spinner before its time while exactly that session is working in the session
+list the phone already holds. No lead, no match or the assistant's own stream shows
+nothing, the order does not change, and the saved list keeps no lead. This adds no read
+and no timer.
+
+### Open threads on the assistant's chat
+
+One line of chips under the assistant's header holds every open thread: those that need the
+operator, then those working, then the rest, newest first. A thread that needs the operator
+while its lead works shows both marks. It uses the same read, saved list and one minute
+limit on saved attention as the Threads tab. A tap opens the thread's own route, once
+per visit, and Back returns to the assistant. Chips do not open while disconnected. The line is
+absent when no thread is open.
 
 ## Ordinary thread status and sources
 
@@ -601,8 +672,11 @@ verified and that exact lead and generation is in the session list. A state is
 named only when the thread is not open. A single Status chip in
 its header covers the conversation with the Status sheet, on the chat's own
 background and starfield. Words in the sheet are Rajdhani at 22 for the
-objective, 17 for content and 13 for labels. The event rows keep their own
-styles. The log's two filters are drawn 18 points high and take a 44 point touch;
+objective, 17 for content and 13 for labels; only clock times are mono. An event
+row has its kind and time on one line and its title below at full width, and the
+objective's event carries the target mark in the lane colour. A saved fact's line
+in the conversation is the same row, with a decision's point number in place of
+the time and its own tap. The log's two filters are drawn 18 points high and take a 44 point touch;
 a criterion row takes the 36 points it is drawn in. The registered Chat and ledger
 transcript stay mounted with draft, media and native reading position intact;
 covered conversation controls pass voice ownership to the global voice bar.

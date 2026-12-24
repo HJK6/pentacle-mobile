@@ -130,6 +130,7 @@ import {
   IDLE_TURN,
   mutatePentacleEventBuckets,
   peekEventsForStream,
+  mergeProgressiveUpdate,
   PENTACLE_PER_STREAM_MAX_EVENTS,
   endUncheckedWorking,
   UNCHECKED_WORKING_LIMIT_MS,
@@ -884,6 +885,10 @@ type PendingRequest = {
   streamEventsPurpose?: StreamEventsRequestPurpose;
   streamEventsLimit?: number;
   streamEventsCachedNewestSeq?: number;
+  // The chat's session generation at asking, what each piece of the answer named, and whether a piece was ignored.
+  streamEventsSessionGeneration?: string;
+  streamEventsNamedGenerations?: string[];
+  streamEventsPieceIgnored?: boolean;
   streamEventsEntrySource?: StreamOpenEntrySource;
   streamEventsHadResumeCursor?: boolean;
   streamEventsWindow?: EventBucketRequestWindow;
@@ -2775,6 +2780,36 @@ function oldestLoadedSeqForStream(streamId: string) {
     oldest = oldest === undefined ? seq : Math.min(oldest, seq);
   }
   return oldest;
+}
+
+// An answer belongs to the chat's present session: every piece that names one names it, or, when none does, it is
+// the one the answer was asked for. One known and the other unknown cannot be compared, so that is not a match.
+function answersPresentSession(pending: PendingRequest, streamId: string) {
+  const present = state.sessions.find((session) => session.stream_id === streamId);
+  const answered = pending.streamEventsNamedGenerations ?? [pending.streamEventsSessionGeneration];
+  return !!present && answered.every((generation) => generation === present.session_generation);
+}
+
+function noteNamedGeneration(pending: PendingRequest, message: Record<string, unknown>) {
+  if (typeof message.session_generation !== 'string') return;
+  pending.streamEventsNamedGenerations = [...(pending.streamEventsNamedGenerations ?? []), message.session_generation];
+}
+
+// What an overtaken newest answer adds: the rows the chat lacks, and a held row with the rest of its text.
+// The phone's own sent message holds the row that confirmed it.
+function rowsBeyondHeld(streamId: string, answered: PentacleEvent[]) {
+  const held = new Map<number, PentacleEvent>();
+  const confirmed = new Set<number>();
+  for (const event of peekEventsForStream(state, streamId)) {
+    if (event.client_origin !== true) held.set(event.daemon_seq, event);
+    else if (typeof event.correlatedDaemonSeq === 'number') confirmed.add(event.correlatedDaemonSeq);
+  }
+  return answered.flatMap((event) => {
+    const prior = held.get(event.daemon_seq);
+    if (!prior) return confirmed.has(event.daemon_seq) ? [] : [event];
+    const grown = mergeProgressiveUpdate(prior, event);
+    return grown && grown.text !== prior.text ? [grown] : [];
+  });
 }
 
 function canRequestOlderStreamEventsPage(streamId: string) {
@@ -5471,7 +5506,11 @@ function handleMessageInner(raw: string) {
       now: Date.now(),
       freshnessMs: PREFETCH_COVERAGE_FRESH_MS,
     });
-    if (!result.matched || !token) return;
+    if (!result.matched || !token) {
+      pending.streamEventsPieceIgnored = true;
+      return;
+    }
+    noteNamedGeneration(pending, message);
     if (result.cursorEvidence) updateStreamEventsResumeCursor(token.streamId, events, false);
     if (result.commit === 'progressive') {
       applyRequestStreamEvents(
@@ -5505,6 +5544,10 @@ function handleMessageInner(raw: string) {
     const tailSelection = currentTailOptions && token
       ? selectCurrentTailEvents(state, accumulated, token.streamId, currentTailOptions.ingressSource)
       : undefined;
+    noteNamedGeneration(pending, message);
+    // A live row overtook this answer. The rows it lacks still belong in the chat, so it is merged, not refused.
+    const tailOvertaken = !!token && !!tailSelection?.rejectedStreamIds.length &&
+      !pending.streamEventsPieceIgnored && answersPresentSession(pending, token.streamId);
     const rehydrateFailed = message.rehydrate_failed === true;
     const result = finalizeStreamEventsResponse({
       kind: 'terminal',
@@ -5515,7 +5558,7 @@ function handleMessageInner(raw: string) {
       eventStreamIds: accumulated.map((event) => String(event.stream_id || '')),
       complete: message.complete !== false,
       rehydrateFailed,
-      currentTailAccepted: tailSelection ? tailSelection.rejectedStreamIds.length === 0 : undefined,
+      currentTailAccepted: tailSelection ? tailOvertaken || tailSelection.rejectedStreamIds.length === 0 : undefined,
       eventCount: accumulated.length,
       existingCoverage: streamEventsCoverage(token),
       now: Date.now(),
@@ -5531,7 +5574,7 @@ function handleMessageInner(raw: string) {
       }
       return;
     }
-    const acceptedEvents = tailSelection?.events ?? accumulated;
+    const acceptedEvents = tailOvertaken ? accumulated : tailSelection?.events ?? accumulated;
     // The limit cut the chat while this older page was on its way. It no longer
     // joins the rows held, so it is dropped and Load earlier asks again.
     const detachedOlderPage = token.window === 'older-page' && typeof token.before === 'number' &&
@@ -5556,11 +5599,12 @@ function handleMessageInner(raw: string) {
     let stateChanged = false;
     if (result.commit !== 'none' && token.window === 'older-page') expandOpenHistory(token.streamId);
     if (result.commit !== 'none' && !detachedOlderPage) {
+      const rows = historyRows(terminalEvents, pending.assistantOrigins);
       stateChanged = applyRequestStreamEvents(
-        historyRows(terminalEvents, pending.assistantOrigins),
+        tailOvertaken ? rowsBeyondHeld(token.streamId, rows) : rows,
         'request_stream_events',
         false,
-        token.window === 'current-tail' ? currentTailOptions : undefined,
+        token.window === 'current-tail' && !tailOvertaken ? currentTailOptions : undefined,
         undefined,
         (next) => {
           const page = applyStreamEventsFinalState(next, token, result);
@@ -6299,6 +6343,13 @@ export function subscribeChatDenial(listener: (threadId: string) => void) {
   chatDenials.add(listener);
   return () => { chatDenials.delete(listener); };
 }
+type ListScope = Pick<VoiceTransportSnapshot, 'serverIdentity' | 'credentialId' | 'scopeGeneration' | 'socketGeneration'>;
+const threadListDenials = new Set<(asked: ListScope) => void>();
+/** The service refused the list of all threads. It names no thread, so every holder of a list hears the account and connection it was asked on. */
+export function subscribeThreadListDenial(listener: (asked: ListScope) => void) {
+  threadListDenials.add(listener);
+  return () => { threadListDenials.delete(listener); };
+}
 export function threadAccess(threadId: string): ThreadAccess {
   const prior = threadAccessById.get(threadId);
   if (prior?.sameScope()) return prior;
@@ -6333,7 +6384,12 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string, acc
   const threadId = payload.thread_id ?? payload.thread;
   if (!access && typeof threadId === 'string') access = threadAccess(threadId);
   if (access && !access.current()) throw new Error('Thread authorization changed');
-  const result = await sendCommandOnSocket(payload, `thread-rpc:${type}`, { requestId:id, threadAccess:access });
+  let result: unknown;
+  try { result = await sendCommandOnSocket(payload, `thread-rpc:${type}`, { requestId:id, threadAccess:access }); }
+  catch (error) {
+    if (type === 'thread_ledger.thread.list' && threadReadAccessDenied(error)) for (const listener of threadListDenials) listener(snapshot);
+    throw error;
+  }
   const now = voiceTransportSnapshot();
   if (!now.ready || now.scopeGeneration !== snapshot.scopeGeneration || now.socketGeneration !== snapshot.socketGeneration || now.serverIdentity !== snapshot.serverIdentity || now.credentialId !== snapshot.credentialId) throw new Error('Thread authorization changed');
   return result;
@@ -7154,6 +7210,7 @@ export async function requestStreamEvents(
       else if (purpose !== 'manual' && sendInventoryGeneration !== currentSocketGeneration)
         pending.awaitingAssistantInventory = true;
       pending.streamEventsStreamId = trimmed;
+      pending.streamEventsSessionGeneration = state.sessions.find((session) => session.stream_id === trimmed)?.session_generation;
       pending.streamEventsPurpose = purpose;
       pending.streamEventsWindow = window;
       pending.streamEventsLimit = limit;

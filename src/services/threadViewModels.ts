@@ -2,7 +2,7 @@ import { localizeUtcInText, threadMarks } from 'pentacle-chat-core';
 export { threadMarks };
 import { Tokens } from '../../constants/Colors';
 import { orderThreadsByRecent, resolveThreadLane, type ThreadOverview } from './threadLedger';
-import { blendLaneColor, laneHue, type LaneInventory } from './threadLaneColors';
+import { blendLaneColor, laneHue, swatchHue, type LaneInventory } from './threadLaneColors';
 import type { ThreadView } from '../components/threads/ThreadBrowser';
 
 type ThreadDecoration = Pick<ThreadView, 'color' | 'lightColor'>;
@@ -22,7 +22,15 @@ function verifiedLaneTitle(overview: Pick<ThreadOverview, 'filing'>, inventory: 
 
 /** Keep row backgrounds neutral. Light-theme marks need a darker fill for their white glyphs. */
 export function threadLaneDecoration(filing: ThreadOverview['filing'], inventory: LaneInventory, current: boolean, neutral: string): ThreadDecoration {
-  const hue = laneHue(filing, inventory, current);
+  return hueDecoration(laneHue(filing, inventory, current), neutral);
+}
+
+/** A saved row keeps only the palette key, so it takes the theme's own paint each time. */
+export function savedLaneDecoration(swatch: string | undefined, neutral: string): ThreadDecoration {
+  return hueDecoration(swatchHue(swatch), neutral);
+}
+
+function hueDecoration(hue: string | undefined, neutral: string): ThreadDecoration {
   return { color: hue ?? neutral, lightColor: hue ? blendLaneColor(Tokens.palette.shadow, hue, 0.42) : neutral };
 }
 
@@ -62,6 +70,14 @@ export function orderThreadRows(threads: readonly ThreadView[], order: ThreadLis
   const direction = order === 'newest' ? 1 : -1;
   return [...threads].sort((a, b) => Number(!a.activity) - Number(!b.activity)
     || direction * (b.activityOrder - a.activityOrder) || a.id.localeCompare(b.id));
+}
+
+/** The open threads for one line: those that need the operator, then those working, then the rest, newest first. */
+export function latestThreads(threads: readonly ThreadView[], overviews: readonly ThreadOverview[]): ThreadView[] {
+  const open = new Set(overviews.filter(row => row.state === 'open' && row.merged_into === null
+    && row.canonical_thread_id === row.thread_id).map(row => row.thread_id));
+  const rank = (thread: ThreadView) => thread.waiting === true ? 0 : thread.working ? 1 : 2;
+  return orderThreadRows(threads.filter(thread => open.has(thread.id)), 'newest').sort((a, b) => rank(a) - rank(b));
 }
 
 /** The lanes to choose from. Lane identity is independent of title, and a thread whose lane is unknown is in none of them. */

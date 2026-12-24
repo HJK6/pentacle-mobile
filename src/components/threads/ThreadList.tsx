@@ -6,6 +6,7 @@ import { useActiveTheme } from '../../../constants/themes';
 import { orderThreadRows, threadLaneChoices, type ThreadLaneChoice, type ThreadListPosition } from '../../services/threadViewModels';
 import { formatRelativeTime } from '../NotificationCard';
 import Starfield from '../Starfield';
+import StatusTag from '../StatusTag';
 import { useTabInsets } from '../TabScreen';
 import type { ThreadView } from './ThreadBrowser';
 import { NewThreadButton, type NewThreadAction } from './ThreadChat';
@@ -47,7 +48,7 @@ export function ThreadList({ threads, state, position, back, newThread, onSelect
     </View>
     <View style={styles.rowEnd}>
       <View style={styles.rowTime}>
-        {thread.unread ? <View accessibilityLabel="Unread" style={[styles.dot, { backgroundColor: color(thread) }]} /> : null}
+        {thread.working ? <StatusTag status="working" /> : thread.unread ? <View accessibilityLabel="Unread" style={[styles.dot, { backgroundColor: color(thread) }]} /> : null}
         <Text style={[styles.time, { color: p.muted }]}>{formatRelativeTime(thread.activity)}</Text>
       </View>
       {!lane && <Text numberOfLines={1} style={[styles.rowLane, { color: p.muted }]}>{thread.lane ?? 'No lane'}</Text>}
