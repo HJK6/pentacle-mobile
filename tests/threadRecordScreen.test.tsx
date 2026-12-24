@@ -4072,6 +4072,25 @@ describe('ordinary desk thread reading and sending', () => {
     expect(frames(append)).toHaveLength(0);
   });
 
+  // Only the latest tap's read places a record: an earlier tap's record answering after it changes nothing.
+  test.each(['saved','registered'] as const)('Assistant keeps the later %s tap\'s record when an earlier tap\'s record answers after it', async mode => {
+    await mountLinkedHome(mode);
+    await screen.findByTestId('thread-reply-' + thread_id);
+    holdNextShow = true;
+    fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
+    await tick(150);
+    const earlier = heldShowFrame;
+    expect(earlier).toBeDefined();
+    show = {...show, title:'Made-up newer title'};
+    fireEvent.press(screen.getByTestId('thread-reply-' + thread_id));
+    await tick(150);
+    expect(screen.getAllByText('Made-up newer title').length).toBeGreaterThan(0);
+    await act(async () => socket.message({request_id:earlier!.request_id, ...show, title:'Made-up older title'}));
+    await tick(150);
+    expect(screen.queryByText('Made-up older title')).toBeNull();
+    expect(screen.getAllByText('Made-up newer title').length).toBeGreaterThan(0);
+  });
+
   test.each(['saved','registered'] as const)('Assistant locks a changed %s binding until reselected and preserves the original draft', async mode => {
     await mountLinkedHome(mode);
     fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));

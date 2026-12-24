@@ -105,10 +105,13 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
     const from = tapScope();
     try {
       // The record this tap reads replaces the held label, so a refusal leaves the arrow right for the next tap.
-      if (target.registration) await stream.verifyChatRegistration(target.registration, access, show => noteThreadRecord(id, show, from));
+      // Only the latest tap's record does: an earlier tap answering after it places nothing.
+      const latest = () => attempt === generation.current;
+      if (target.registration) await stream.verifyChatRegistration(target.registration, access,
+        show => { if (latest()) noteThreadRecord(id, show, from); });
       else {
         const fresh = await readDestination(id);
-        if (fresh && access.current()) noteThreadRecord(id, fresh, from);
+        if (fresh && access.current() && latest()) noteThreadRecord(id, fresh, from);
         if (!fresh || !writable(fresh, ASSISTANT_STREAM_ID) || destinationKey(fresh) !== target.key) throw new Error(stale);
       }
       const draftKey = JSON.stringify(['thread-reply',target.key]);
