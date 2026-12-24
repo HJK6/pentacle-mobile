@@ -472,6 +472,16 @@ and later answers are compared with that row. When the last reader leaves, one n
 read decides, 300 for the chat in front and 25 for another. The 15 seconds stand still
 under a hold and start anew after it.
 
+The chat in front says when newer rows may be missing (`chatBehind` in the state). It
+is behind from the end of a connection until it is decided. After 3 seconds, or at
+once after a failed read, "Loading newer messages" stands below the newest message,
+and "Reconnecting…" while the connection is down. It is the element of Load earlier in
+its busy state and takes no tap. A new connection does not start the 3 seconds again;
+under a hold they stand still. The arrow to the newest message counts waiting rows with
+the new ones. While the chat is behind, the session's last text is not shown as a row
+and the screen's own check for lost rows sends nothing. A chat whose newest page holds
+nothing to show offers Load earlier in place of its words for an empty chat.
+
 A message the phone sent never leaves. Not confirmed, it is always shown. Confirmed by
 a row below the position, it is kept out of sight and stands in its place again when
 Load earlier brings that row. An echo that has to wait settles its send at once.

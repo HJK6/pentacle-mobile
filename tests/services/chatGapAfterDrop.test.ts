@@ -979,3 +979,91 @@ describe('a reader on older rows', () => {
     shown(101, 400);
   });
 });
+
+describe('what the chat in front knows while it is behind', () => {
+  const behind = () => (require('../../src/services/chatRuns') as typeof import('../../src/services/chatRuns'))
+    .selectChatBehind(stream.getPentacleStreamState());
+  const waiting = () => stream.countWaitingRows(stream.getPentacleStreamState(), one);
+
+  test('from the drop to the decision, only for the chat in front', async () => {
+    await fill(1, 40);
+    const leave = front();
+    expect(behind()).toBeUndefined();
+    await drop();
+    expect(behind()).toEqual({streamId: one, waiting: 0, slow: false});
+    leave();
+    expect(behind()).toBeUndefined();
+    await accept();
+    live(row(51), row(52));
+    await settle(5000);
+    expect(behind()).toBeUndefined();
+    front();
+    expect(behind()).toEqual({streamId: one, waiting: 2, slow: false});
+    await settle(3000);
+    expect(behind()).toEqual({streamId: one, waiting: 2, slow: true});
+    answer(newest()[0], rows(28, 52));
+    await settle(0);
+    expect(behind()).toBeUndefined();
+    // The next drop has its own three seconds.
+    await drop();
+    expect(behind()).toEqual({streamId: one, waiting: 0, slow: false});
+  });
+
+  test.each([
+    ['a snapshot no longer names it', async () => { sessions = [session(two)]; await accept(); }],
+    ['a snapshot brings rows of it', async () => {
+      await accept();
+      socket.message({type: 'snapshot', sessions, events: rows(401, 402)});
+    }],
+    ['the reader refreshes', async () => stream.reconnectPentacleStream()],
+  ])('no longer when %s', async (_, end) => {
+    front();
+    await fill(1, 40);
+    await drop();
+    await settle(3000);
+    expect(behind()).toEqual({streamId: one, waiting: 0, slow: true});
+    await end();
+    expect(behind()).toBeUndefined();
+  });
+
+  test('the 15 seconds end it without an answer', async () => {
+    front();
+    await fill(1, 40);
+    await reconnect();
+    live(row(401));
+    await settle(14_000);
+    expect(behind()).toEqual({streamId: one, waiting: 1, slow: true});
+    await settle(2000);
+    expect(behind()).toBeUndefined();
+    expect(held()).toEqual([401]);
+  });
+
+  test('counts the rows that would show: no blank one, no copy, none of its own messages', async () => {
+    front();
+    await fill(1, 40);
+    const [id] = await sendIn(one, 'A made-up question');
+    accepted();
+    await reconnect();
+    live(row(40), row(51), row(51), ...blank(52, 53), row(54), row(55, one, {kind: 'USER', text: 'A made-up question', optimistic_id: id}));
+    await settle();
+    expect(waiting()).toBe(2);
+    answer(newest()[0], rows(1, 50));
+    await settle();
+    expect(waiting()).toBe(0);
+  });
+
+  test('a cut that waits for a reader on a decided chat puts it behind', async () => {
+    front();
+    await fill(1, 40);
+    const release = stream.holdPentacleChatRows(one);
+    releases.push(release);
+    const read = stream.requestStreamEvents(one, 300, {purpose: 'freshness-guard'});
+    answer(newest().at(-1)!, rows(101, 400));
+    await read;
+    await settle(10_000);
+    expect(behind()).toEqual({streamId: one, waiting: 0, slow: false});
+    release();
+    await settle(3000);
+    expect(behind()).toEqual({streamId: one, waiting: 0, slow: true});
+  });
+});

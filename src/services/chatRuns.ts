@@ -1,4 +1,4 @@
-import type { PentacleEvent } from 'pentacle-chat-core';
+import type { PentacleEvent, PentacleStreamState } from 'pentacle-chat-core';
 
 /**
  * The confirmed rows a chat holds are one run: every row the service has between the Load earlier position (or, before
@@ -18,6 +18,9 @@ export type ChatRun = {
   /** Rows have waited long enough to be shown without an answer. */
   overdue?: boolean;
   showTimer?: ReturnType<typeof setTimeout>;
+  /** In front and without an answer for long enough to say so, and the time until then. */
+  slow?: boolean;
+  slowTimer?: ReturnType<typeof setTimeout>;
   /** Failed reads in a row, and the next one. */
   failures: number;
   retryTimer?: ReturnType<typeof setTimeout>;
@@ -29,6 +32,7 @@ export type ChatRun = {
 
 export const WAITING_ROWS_MAX = 1200;
 export const WAITING_ROWS_SHOWN_AFTER_MS = 15_000;
+export const CHAT_BEHIND_SHOWN_AFTER_MS = 3000;
 const READ_PAUSES_MS = [0, 1000, 3000];
 /** The pause before a failed newest read is asked again: at once, 1, 3 and then every 10 seconds. */
 export const newestReadPause = (failures: number) => READ_PAUSES_MS[failures] ?? 10_000;
@@ -63,6 +67,15 @@ export function confirmedSeq(event: PentacleEvent): number | undefined {
 export function isNumberedRow(event: PentacleEvent) {
   const kind = String(event.kind || '').toUpperCase();
   return kind !== 'DRAFT' && kind !== 'WORKING' && typeof event.daemon_seq === 'number' && Number.isFinite(event.daemon_seq);
+}
+
+/** The chat in front while newer rows may be missing: how many wait, and whether it has taken long enough to say so. */
+export type ChatBehind = { streamId: string; waiting: number; slow: boolean };
+// The stream service keeps it in the state, so that a mounted screen sees the change.
+export type ChatBehindState = PentacleStreamState & { chatBehind?: ChatBehind };
+
+export function selectChatBehind(snapshot: PentacleStreamState): ChatBehind | undefined {
+  return (snapshot as ChatBehindState).chatBehind;
 }
 
 export type NewestAnswer = { oldest?: number; newest?: number; count: number; limit?: number };

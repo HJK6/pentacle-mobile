@@ -42,8 +42,8 @@ import * as harnessRuntime from '../utils/harnessRuntime';
 import { MOBILE_TELEMETRY_EVENTS } from './mobileTelemetryEvents';
 import { INITIAL_CHAT_FETCH_LIMIT } from './chatLoadTuning';
 import {
-  chatRunFrom, confirmedSeq, holdCut, isNumberedRow, judgeNewestAnswer, newestReadPause, noteInRun, WAITING_ROWS_MAX,
-  WAITING_ROWS_SHOWN_AFTER_MS, type ChatRun,
+  CHAT_BEHIND_SHOWN_AFTER_MS, chatRunFrom, confirmedSeq, holdCut, isNumberedRow, judgeNewestAnswer, newestReadPause, noteInRun, selectChatBehind,
+  WAITING_ROWS_MAX, WAITING_ROWS_SHOWN_AFTER_MS, type ChatBehindState, type ChatRun,
 } from './chatRuns';
 import {
   finalizeStreamEventsResponse,
@@ -2002,7 +2002,8 @@ function shallowEqualState(a: PentacleStreamState, b: PentacleStreamState) {
     a.workLanes === b.workLanes &&
     a.messageDuties === b.messageDuties &&
     a.messageSummaries === b.messageSummaries &&
-    selectSendNowVersion(a) === selectSendNowVersion(b)
+    selectSendNowVersion(a) === selectSendNowVersion(b) &&
+    selectChatBehind(a) === selectChatBehind(b)
   );
 }
 
@@ -2084,6 +2085,9 @@ function setState(next: PentacleStreamState, notify = true) {
       composerSendGenerations.set(id, next.sessions.find(session => session.stream_id === row.stream_id)?.session_generation ?? null);
     }
   }
+  // A chat that was decided or forgotten is not behind any more.
+  const behind = selectChatBehind(next);
+  if (behind && !chatRuns.get(behind.streamId)?.undecided) next = { ...next, chatBehind: undefined } as ChatBehindState;
   state = next;
   if (previous.eventBucketsByStream !== state.eventBucketsByStream) {
     rewindCappedHistoryCursors(previous);
@@ -2886,10 +2890,45 @@ function stopChatRunTimers(run: ChatRun) {
   run.showTimer = run.retryTimer = undefined;
 }
 
+// What the screen of the chat in front says while newer rows may be missing. The time until it says so runs on through
+// a new connection, and stands still while there is a reader.
+function noteChatBehind() {
+  for (const [streamId, run] of chatRuns) {
+    const behind = streamId === focusedStreamId && run.undecided;
+    if (!behind) run.slow = false;
+    if (behind && !run.slow && !chatReaders.has(streamId)) run.slowTimer ??= setTimeout(() => {
+      run.slowTimer = undefined;
+      run.slow = true;
+      noteChatBehind();
+    }, CHAT_BEHIND_SHOWN_AFTER_MS);
+    else if (run.slowTimer) {
+      clearTimeout(run.slowTimer);
+      run.slowTimer = undefined;
+    }
+  }
+  const run = focusedStreamId ? chatRuns.get(focusedStreamId) : undefined;
+  const held = selectChatBehind(state);
+  const next = run?.undecided ? { streamId: focusedStreamId!, waiting: run.waiting.length, slow: !!run.slow } : undefined;
+  if (held?.streamId === next?.streamId && held?.waiting === next?.waiting && held?.slow === next?.slow) return;
+  setState({ ...state, chatBehind: next } as ChatBehindState);
+}
+
+/** How many of the rows that wait would show as new ones, counted as the chat counts rows: not its own messages. */
+export function countWaitingRows(snapshot: PentacleStreamState, streamId: string, showToolActions?: boolean) {
+  const run = chatRuns.get(streamId);
+  const session = snapshot.sessions.find((item) => item.stream_id === streamId);
+  const rows = run?.waiting.filter((event) => event.daemon_seq > run.newest! && !matchingOptimisticIdsForServerUser(event, snapshot).length);
+  if (!rows?.length || !session) return 0;
+  const alone = applyFetchedStreamEvents({ ...initialPentacleStreamState, sessions: [{ ...session, last_text: '' }] }, rows);
+  return selectSessionDetail(alone, streamId, { visibleCount: 'all', includeDraft: false, showToolActions, emitRenderTelemetry: false })
+    ?.transcriptItems.length ?? 0;
+}
+
 /** The chat's rows are gone in another way than by a cut: its next row starts it anew. */
 function forgetChatRun(streamId: string) {
   const run = chatRuns.get(streamId);
   if (run) stopChatRunTimers(run);
+  if (run?.slowTimer) clearTimeout(run.slowTimer);
   chatRuns.delete(streamId);
   decidingReads.delete(streamId);
   streamEventsResumeBeforeByStream.delete(streamId);
@@ -2915,6 +2954,7 @@ function leaveChatsUndecided() {
     }
     Object.assign(run, { undecided: true, waiting: [], thrownOut: undefined, overdue: false, failures: 0, filledBy: undefined });
   }
+  noteChatBehind();
 }
 
 // Rows taken into chats, also those the store does not keep. `by` names the read whose pieces they are.
@@ -3006,6 +3046,7 @@ function waitForNewestAnswer(event: PentacleEvent) {
   if (run.overdue) showWaitingRows(streamId);
   else armWaitingRows(streamId);
   if (run.waiting.length === 1) askDecidingRead(streamId);
+  noteChatBehind();
   return true;
 }
 
@@ -3025,6 +3066,7 @@ export function holdPentacleChatRows(streamId: string) {
   const run = chatRuns.get(streamId);
   if (run?.showTimer) clearTimeout(run.showTimer);
   if (run) Object.assign(run, { showTimer: undefined, overdue: false });
+  noteChatBehind();
   let left = false;
   return () => {
     if (left) return;
@@ -3033,6 +3075,7 @@ export function holdPentacleChatRows(streamId: string) {
     if (readers) chatReaders.set(streamId, readers);
     else {
       chatReaders.delete(streamId);
+      noteChatBehind();
       decideAfterReaders(streamId);
     }
   };
@@ -3096,6 +3139,7 @@ function decideChat(streamId: string) {
     noteTakenRows(rows);
   }
   numberNewestReads(streamId);
+  noteChatBehind();
 }
 
 // Nothing hides new rows for long: without an answer they are shown, and the older ones wait behind Load earlier.
@@ -3161,6 +3205,8 @@ function drainDecidingReads() {
 function noteNewestReadFailed(streamId: string) {
   const run = chatRun(streamId);
   if (!run.undecided || run.retryTimer) return;
+  run.slow = streamId === focusedStreamId;
+  noteChatBehind();
   run.retryTimer = setTimeout(() => {
     run.retryTimer = undefined;
     if (focusedStreamId === streamId || run.waiting.length) askDecidingRead(streamId);
@@ -5139,6 +5185,7 @@ function handleMessageInner(raw: string) {
     if (sessions) for (const streamId of [...chatRuns.keys()]) {
       if (!sessions.some((session) => session.stream_id === streamId) && !holdsConfirmedRow(peekEventsForStream(state, streamId))) forgetChatRun(streamId);
     }
+    noteChatBehind();
     refetchFocusedTailAfterInventory();
     if (firstSocketSnapshot) readOpenQuestions();
     dispatchOfflineQueuedSends(currentSocketGeneration);
@@ -6055,7 +6102,10 @@ function handleMessageInner(raw: string) {
         ? accumulated.filter(e => e.stream_id === assistantInventory?.stream_id).map(e => e.daemon_seq) : [];
       if (overtaken.length) refreshAssistantOrigins({ first:Math.min(...overtaken), before:Math.max(...overtaken) + 1 });
     } else {
-      if (cutWaits) holdCut(chatRun(token.streamId), Math.min(...numbers), pending.streamEventsNumber);
+      if (cutWaits) {
+        holdCut(chatRun(token.streamId), Math.min(...numbers), pending.streamEventsNumber);
+        noteChatBehind();
+      }
       stateChanged = setState(applyStreamEventsFinalState(state, token, result), false);
     }
     if (cursorChanged || stateChanged) emit();
@@ -10567,6 +10617,7 @@ export function registerFocusedPentacleStream(streamId: string) {
   // so the final non-immediate event of a burst (which relies on the batch
   // timer) can never be left stranded behind the synthesized placeholder row.
   flushLiveStreamEventBatch();
+  noteChatBehind();
   refreshHeartbeatTimer();
   requestFocusedProbe('focus');
   return () => {
@@ -10607,6 +10658,7 @@ export function registerFocusedPentacleStream(streamId: string) {
         pin: 'focused',
         pinned: false,
       }));
+      noteChatBehind();
       refreshHeartbeatTimer();
     }
   };

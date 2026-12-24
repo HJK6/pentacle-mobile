@@ -107,6 +107,7 @@ jest.mock('react-native', () => {
       : props.ListFooterComponent;
     return (
       <ReactNative.View testID={props.testID}>
+        {props.ListHeaderComponent}
         {rows}
         {footer}
       </ReactNative.View>
@@ -425,6 +426,9 @@ test('refocusing the same chat follows new messages after reading older rows', a
     const refocusedSocket = latestSocket();
     if (refocusedSocket.readyState !== MockWebSocket.OPEN) refocusedSocket.open();
     refocusedSocket.message({ type: 'chat.event', event: event(40, 'arrives after refocus') });
+    const [read] = newestReads(refocusedSocket);
+    refocusedSocket.message({ type: 'request_stream_events.ok', request_id: read.request_id, stream_id: STREAM_ID, complete: true,
+      events: [event(1, 'seed one'), event(2, 'seed two'), event(3, 'seed three')] });
   });
   await settle();
   expect(screen.getByText('arrives after refocus')).toBeTruthy();
@@ -891,29 +895,37 @@ describe('a drag is never pulled back to the bottom', () => {
   });
 });
 
+const at = (y: number) => ({ nativeEvent: { contentOffset: { y } } });
+const list = (name: string, ...args: unknown[]) => act(async () => { lastFlatListProps[name](...args); });
+const wait = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
+const newestReads = (socket: MockWebSocket) => socket.sent.map((raw) => JSON.parse(raw))
+  .filter((frame) => frame.type === 'request_stream_events' && frame.before_daemon_seq === undefined && frame.limit === 300);
+// Rows 101 to 400 came while the chat held rows 1 to 3.
+const answer = (socket: MockWebSocket, read: any) => act(async () => {
+  socket.message({ type: 'request_stream_events.ok', request_id: read.request_id, stream_id: STREAM_ID, complete: true,
+    events: Array.from({ length: 300 }, (_, i) => event(101 + i, `missed row ${101 + i}`)) });
+});
+const heldRows = () => require('../src/services/pentacleStream').getPentacleStreamState().events.length;
+const chatOf = () => session({ last_event_at: '2026-07-23T12:00:03.000Z' });
+
+/** The connection ends and the phone tries a new one. */
+async function lost(socket: MockWebSocket) {
+  await act(async () => { socket.close(); });
+  for (let ms = 0; ms < 10_000 && latestSocket() === socket; ms += 100) await wait(100);
+  expect(latestSocket()).not.toBe(socket);
+  return latestSocket();
+}
+async function back(socket: MockWebSocket, extra: Partial<PentacleSessionSummary> = {}) {
+  await act(async () => { socket.open(); socket.message({ type: 'snapshot', sessions: [{ ...chatOf(), ...extra }], events: [] }); });
+  await settle();
+}
+
 // Every way to read older rows keeps them while an answer after a drop would take them out.
 describe('a cut waits for the reader', () => {
-  const at = (y: number) => ({ nativeEvent: { contentOffset: { y } } });
-  const list = (name: string, ...args: unknown[]) => act(async () => { lastFlatListProps[name](...args); });
-  const wait = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
-  const newestReads = (socket: MockWebSocket) => socket.sent.map((raw) => JSON.parse(raw))
-    .filter((frame) => frame.type === 'request_stream_events' && frame.before_daemon_seq === undefined && frame.limit === 300);
-  // Rows 101 to 400 came while the chat held rows 1 to 3.
-  const answer = (socket: MockWebSocket, read: any) => act(async () => {
-    socket.message({ type: 'request_stream_events.ok', request_id: read.request_id, stream_id: STREAM_ID, complete: true,
-      events: Array.from({ length: 300 }, (_, i) => event(101 + i, `missed row ${101 + i}`)) });
-  });
-  const heldRows = () => require('../src/services/pentacleStream').getPentacleStreamState().events.length;
-  const chatOf = () => session({ last_event_at: '2026-07-23T12:00:03.000Z' });
-
   /** A drop and the answer that no longer joins; the chat was on screen all the time. */
   async function dropped(socket: MockWebSocket) {
-    await act(async () => { socket.close(); });
-    for (let ms = 0; ms < 10_000 && latestSocket() === socket; ms += 500) await wait(500);
-    const next = latestSocket();
-    expect(next).not.toBe(socket);
-    await act(async () => { next.open(); next.message({ type: 'snapshot', sessions: [chatOf()], events: [] }); });
-    await settle();
+    const next = await lost(socket);
+    await back(next);
     expect(newestReads(next)).toHaveLength(1);
     await answer(next, newestReads(next)[0]);
     await settle();
@@ -1047,5 +1059,149 @@ describe('a cut waits for the reader', () => {
     await list('onTouchEnd', { nativeEvent: { touches: [] } });
     await wait(1000);
     expect(socket.sent.slice(sent).filter((raw) => JSON.parse(raw).type === 'request_stream_events')).toEqual([]);
+  });
+});
+
+// Between a drop and the answer that decides, newer rows may be missing. The chat says so and hides nothing else.
+describe('a chat that is behind', () => {
+  const LOADING = 'Loading newer messages', WAITING = 'Reconnecting…';
+  const lines = () => [LOADING, WAITING].filter((label) => screen.queryByLabelText(label));
+  const live = (socket: MockWebSocket, ...rows: PentacleEvent[]) => act(async () => {
+    for (const row of rows) socket.message({ type: 'chat.event', event: row });
+  });
+  const historyReads = (socket: MockWebSocket) => socket.sent.map((raw) => JSON.parse(raw))
+    .filter((frame) => frame.type === 'request_stream_events');
+  const join = (socket: MockWebSocket, read: any, last: number) => act(async () => {
+    socket.message({ type: 'request_stream_events.ok', request_id: read.request_id, stream_id: STREAM_ID, complete: true,
+      events: Array.from({ length: last }, (_, i) => event(1 + i, i < 3 ? ['seed one', 'seed two', 'seed three'][i] : `new row ${1 + i}`)) });
+  });
+
+  test('says so below the newest message after three seconds, counted from the drop and through a second one', async () => {
+    const first = await mountAtBottom();
+    const second = await lost(first);
+    await back(second);
+    expect(lines()).toEqual([]);
+    const third = await lost(second);
+    for (let ms = 0; ms < 3000 && !lines().length; ms += 100) await wait(100);
+    expect(lines()).toEqual([WAITING]);
+    expect(Date.now() - Date.parse('2026-07-23T12:00:00.000Z')).toBeLessThan(4500);
+    await back(third);
+    expect(lines()).toEqual([LOADING]);
+    // First in the inverted list: below the newest message. It takes no tap.
+    expect(screen.getByLabelText(LOADING).props.accessibilityState).toMatchObject({ busy: true, disabled: true });
+    expect(JSON.stringify(screen.toJSON()).indexOf(LOADING)).toBeLessThan(JSON.stringify(screen.toJSON()).indexOf('seed three'));
+    await join(third, newestReads(third)[0], 4);
+    await settle();
+    expect(lines()).toEqual([]);
+    expect(screen.getByText('new row 4')).toBeTruthy();
+  });
+
+  test('is not said for a drop that is over within three seconds, nor later', async () => {
+    const next = await lost(await mountAtBottom());
+    await back(next);
+    await join(next, newestReads(next)[0], 4);
+    await wait(10_000);
+    expect(lines()).toEqual([]);
+  });
+
+  test('says so at once after a failed read', async () => {
+    const next = await lost(await mountAtBottom());
+    await back(next);
+    expect(lines()).toEqual([]);
+    await act(async () => {
+      next.message({ type: 'request_stream_events.error', request_id: newestReads(next)[0].request_id, stream_id: STREAM_ID, error: 'made up' });
+    });
+    expect(lines()).toEqual([LOADING]);
+    await wait(0);
+    await join(next, newestReads(next)[1], 4);
+    await settle();
+    expect(lines()).toEqual([]);
+  });
+
+  test('the three seconds stand still while a reader is on older rows', async () => {
+    const first = await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await back(await lost(first));
+    await wait(8000);
+    expect(lines()).toEqual([]);
+    await scrollTo(0);
+    await wait(2500);
+    expect(lines()).toEqual([]);
+    await wait(1000);
+    expect(lines()).toEqual([LOADING]);
+  });
+
+  test('the arrow counts the rows that wait, as it counts new ones', async () => {
+    const first = await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const next = await lost(first);
+    await back(next);
+    expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+    await live(next, event(4, 'new row 4'), event(5, ''), event(6, 'new row 6'), event(4, 'new row 4'));
+    await settle();
+    expect(heldRows()).toBe(3);
+    expect(screen.getByText('2 new messages')).toBeTruthy();
+    expect(screen.getByLabelText('Scroll to 2 new messages')).toBeTruthy();
+    await join(next, newestReads(next)[0], 4);
+    await settle();
+    expect(screen.getByText('2 new messages')).toBeTruthy();
+    expect(screen.getByText('new row 6')).toBeTruthy();
+  });
+
+  test('while its reads fail, only the pauses decide when it is read again: the check for lost rows sends nothing', async () => {
+    const next = await lost(await mountAtBottom());
+    await back(next);
+    await live(next, event(70, 'a row that waits'));
+    const sent: [number, number][] = [], began = Date.now();
+    for (let done = 0; Date.now() - began < 9000; await wait(100)) for (const read of historyReads(next).slice(done)) {
+      done += 1;
+      sent.push([Math.round((Date.now() - began) / 1000), read.limit]);
+      await act(async () => {
+        next.message({ type: 'request_stream_events.error', request_id: read.request_id, stream_id: STREAM_ID, error: 'made up' });
+      });
+    }
+    expect(sent).toEqual([[0, 300], [0, 300], [1, 300], [4, 300]]);
+  });
+
+  test('the last text of the session does not stand above the rows that wait', async () => {
+    const next = await lost(await mountAtBottom());
+    await back(next);
+    await live(next, event(70, 'a row that waits'));
+    await wait(9000);
+    expect(screen.queryByText('a row that waits')).toBeNull();
+    await answer(next, newestReads(next)[0]);
+    await settle();
+    expect(lines()).toEqual([]);
+    expect(screen.getByText('missed row 400')).toBeTruthy();
+  });
+
+  test('a chat whose newest page holds nothing to show offers its older rows', async () => {
+    const next = await lost(await mountAtBottom());
+    await back(next, { last_text: 'a last text' });
+    await act(async () => {
+      next.message({ type: 'request_stream_events.ok', request_id: newestReads(next)[0].request_id, stream_id: STREAM_ID, complete: true,
+        events: Array.from({ length: 300 }, (_, i) => event(101 + i, '')) });
+    });
+    await settle();
+    const page = historyReads(next).at(-1);
+    expect(page).toMatchObject({ before_daemon_seq: 101 });
+    await act(async () => {
+      next.message({ type: 'request_stream_events.error', request_id: page.request_id, stream_id: STREAM_ID, error: 'made up' });
+    });
+    await settle();
+    expect(screen.queryByText(/LOADING CHAT|No messages yet|Syncing/)).toBeNull();
+    const olderReads = () => historyReads(next).filter((frame) => frame.before_daemon_seq !== undefined);
+    expect(olderReads()).toHaveLength(1);
+    await act(async () => { fireEvent.press(screen.getByLabelText('Load earlier messages')); });
+    await settle();
+    expect(olderReads()).toHaveLength(2);
+    const older = olderReads()[1];
+    expect(older).toMatchObject({ before_daemon_seq: 101 });
+    await act(async () => {
+      next.message({ type: 'request_stream_events.ok', request_id: older.request_id, stream_id: STREAM_ID, complete: true,
+        events: [event(99, 'an older row'), event(100, 'one more')] });
+    });
+    await settle();
+    expect(screen.getByText('one more')).toBeTruthy();
   });
 });
