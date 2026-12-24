@@ -516,3 +516,82 @@ describe('a written text the service has no receipt for', () => {
     j.cleanup();
   });
 });
+
+describe('the chat disappears from the list', () => {
+  const without = [home];
+  async function gone() {
+    const j = await connect(sessions);
+    await lose(); write(j); await flush();
+    minutes(2);
+    await goodConnection(without);
+    return j;
+  }
+  test('the words stay saved after the grace time; with the chat back one row asks and Retry sends it once', async () => {
+    const j = await gone();
+    list(without); await flush();
+    expect(texts()).toHaveLength(0);
+    expect(rows(j.stream)).toEqual([]);
+    expect(saved()).toMatchObject([{kind:'text', error:unconfirmed, frame:{text:words}}]);
+    list(); await flush();
+    await asksThenRetrySendsOnce(j.stream);
+    j.cleanup();
+  });
+  test('restart, a list without the chat, restart again: still saved, never written', async () => {
+    const j = await gone();
+    const second = await restart(j, without);
+    list(without); await flush();
+    expect(saved()).toMatchObject([{error:unconfirmed}]);
+    const third = await restart(second);
+    await asksThenRetrySendsOnce(third.stream);
+    third.cleanup();
+  });
+  test('the mark could not be written: still only by Retry', async () => {
+    const j = await connect(sessions);
+    await lose(); write(j); await flush();
+    minutes(2);
+    const free = fullDisk();
+    await goodConnection(without);
+    list(); await flush();
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed}]);
+    free();
+    await asksThenRetrySendsOnce(j.stream);
+    j.cleanup();
+  });
+  test('while the text is still being saved: kept, not written', async () => {
+    const j = await connect(sessions);
+    const release = slowDisk();
+    write(j); await flush();
+    minutes(2);
+    list(without); await flush();
+    expect(rows(j.stream)).toEqual([]);
+    release(); await flush();
+    expect(texts()).toHaveLength(0);
+    expect(saved()).toMatchObject([{kind:'text', error:unconfirmed}]);
+    list(); await flush();
+    await asksThenRetrySendsOnce(j.stream);
+    j.cleanup();
+  });
+  test('words that were never saved as a message go back into the draft', async () => {
+    const j = await connect(sessions);
+    fullDisk();
+    const revision = outbox().submitDraft(chat, words)!;
+    await outbox().setDraft(chat, '');
+    const id = j.stream.enqueueTurn(chat, words)!;
+    j.stream.onTextAdmission(id, revision);
+    j.stream.dispatchQueuedSendsByOptimisticId(chat, id); await flush();
+    list(without); await flush();
+    expect(rows(j.stream)).toEqual([]);
+    expect(outbox().snapshot().drafts[chat]).toBe(words);
+    j.cleanup();
+  });
+  test('a discard and a delivery still remove the saved words', async () => {
+    const j = await gone();
+    list(); await flush();
+    await j.stream.discardFailedOptimisticSend(rows(j.stream)[0].optimistic_id);
+    await flush();
+    expect(saved()).toEqual([]);
+    list(); await flush();
+    expect(rows(j.stream)).toEqual([]);
+    j.cleanup();
+  });
+});

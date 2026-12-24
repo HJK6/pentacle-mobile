@@ -2015,6 +2015,12 @@ async function giveUpSavedAnswer(e: SavedAnswer) {
   await outboxStore.put<OutboxText>({ ...e.send, error: DELIVERY_UNCONFIRMED });
   await outboxStore.remove(e.id);
 }
+// The phone never deletes a saved text by itself. Kept here, it comes back as a failed row with its chat, also without the mark on disk.
+const keptTexts = new Set<string>();
+function keepText(id: string) {
+  keptTexts.add(id);
+  if (!outboxStore.get(id)?.error) void outboxStore.update(id, e => ({ ...e, error: DELIVERY_UNCONFIRMED })).catch(() => undefined);
+}
 // Recordings, uploads and answers with a frame of their own are no texts. Two states already say more than Sending.
 function isPlainText(row: OptimisticSendState): boolean {
   const answer = optimisticQuestionAnswers.get(row.optimistic_id);
@@ -2057,10 +2063,16 @@ function setState(next: PentacleStreamState, notify = true) {
   if (next.optimisticSends !== state.optimisticSends) {
     for (const row of Object.values(state.optimisticSends ?? {})) {
       const current = next.optimisticSends?.[row.optimistic_id];
+      // Dropped because a list came without its chat, not by a tap and not by a delivery.
+      const chatGone = !current && row.status !== 'acked' && row.status !== 'echoed' && next.sessions !== state.sessions
+        && !next.sessions.some(session => session.stream_id === row.stream_id);
       if (!current) {
         // A discarded row takes its saved words with it. A durable send already dropped them.
+        // Without its chat, unsaved words go back into the draft, unless their save still runs.
         const submitted = registeredSends.get(row.optimistic_id)?.draftRevision ?? textSubmissions.get(row.optimistic_id);
-        if (submitted) outboxStore.discardSubmitted(submitted);
+        if (submitted && !chatGone) outboxStore.discardSubmitted(submitted);
+        else if (submitted && !outboxTextWork.has(`${voiceScopeGeneration}:${row.request_id}`))
+          void Promise.resolve().then(() => outboxStore.settleSubmitted(submitted));
         registeredSends.delete(row.optimistic_id);
         textSubmissions.delete(row.optimistic_id);
         const files = documentAdmissions.get(row.optimistic_id);
@@ -2069,9 +2081,10 @@ function setState(next: PentacleStreamState, notify = true) {
       }
       if ((!current || current.status === 'acked' || current.status === 'echoed') && row.status !== 'returned_to_prompt') {
         const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || e.kind === 'photo') && e.frame.request_id === row.request_id);
-        if (saved && (saved.kind === 'text' || saved.kind === 'photo')) void outboxStore.remove(saved.id).catch(() => undefined);
+        if (saved?.kind === 'text' && chatGone) keepText(saved.id);
+        else if (saved && (saved.kind === 'text' || saved.kind === 'photo')) void outboxStore.remove(saved.id).catch(() => undefined);
         const answer = savedAnswerOf(row);
-        if (answer) void outboxStore.remove(answer.id).catch(() => undefined);
+        if (answer) void (chatGone ? giveUpSavedAnswer(answer) : outboxStore.remove(answer.id)).catch(() => undefined);
       }
     }
   }
@@ -6311,6 +6324,7 @@ function sendCommand<T>(
         queuedOptimisticDispatchRequests.delete(row.optimistic_id);
         markOptimisticFailed(row.optimistic_id, NOT_SAVED);
       }
+      if (row && draftRevision && !state.optimisticSends?.[row.optimistic_id]) outboxStore.settleSubmitted(draftRevision);
       throw error;
     });
     if (
@@ -6381,6 +6395,7 @@ function mayWriteText(id: string): boolean {
   if (row && ended) void outboxStore.update(id, e => ({ ...e, error: row.failure_reason ?? 'send_failed' })).catch(() => undefined);
   else if (row) markOptimisticFailed(id, DELIVERY_UNCONFIRMED);
   else if (state.sessions.some(session => session.stream_id === (outboxStore.get(id) as OutboxText | undefined)?.streamId)) void outboxStore.remove(id).catch(() => undefined);
+  else keepText(id);
   return false;
 }
 
@@ -8417,9 +8432,12 @@ function daemonHoldsDocumentMessage(e: OutboxPhoto, claimed: Set<number>): boole
 function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): boolean {
   const id = String(e.frame.optimistic_id ?? e.frame.msg_id ?? '');
   if (!id || state.optimisticSends?.[id]) return false;
+  const kept = e.kind === 'text' && (keptTexts.has(e.id) || Boolean(e.error));
+  // A list without its chat would only drop the row again.
+  if (kept && state.hasHydrated && !state.sessions.some(session => session.stream_id === e.streamId)) return false;
   const now = Date.now();
   const hasDocument = e.kind === 'photo' && isDocumentEntry(e);
-  const restoresFailed = Boolean((e.registration || isHomeReply(e.frame)) && e.error) || (hasDocument && Boolean(e.error)) || e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
+  const restoresFailed = Boolean((e.registration || isHomeReply(e.frame)) && e.error) || (hasDocument && Boolean(e.error)) || e.kind === 'text' && (kept || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
   // A scoped, already observed same-generation echo wins before the reducer
   // can replace its event with a client-origin row for the same logical ID.
   if (e.kind === 'text' && restoresFailed && hasObservedAuthoritativeUser(e, scopeHash, state)) return false;
