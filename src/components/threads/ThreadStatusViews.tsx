@@ -47,9 +47,12 @@ function CriterionMark({ met }: { met: boolean }) {
 function CutFill({ color }: { color: string }) {
   const { name } = useActiveTheme();
   if (name !== 'cosmic') return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: color, borderRadius: 6 }]} />;
-  return <Svg pointerEvents="none" viewBox="0 0 100 100" preserveAspectRatio="none" style={StyleSheet.absoluteFill}>
-    <Path d="M3 0 H100 V84 L97 100 H0 V16 Z" fill={color} />
-  </Svg>;
+  // An Svg without a size is 100% of its parent less the parent's padding, so a view without padding holds it.
+  return <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+    <Svg viewBox="0 0 100 100" preserveAspectRatio="none" style={StyleSheet.absoluteFill}>
+      <Path d="M3 0 H100 V84 L97 100 H0 V16 Z" fill={color} />
+    </Svg>
+  </View>;
 }
 
 function Marker({ strong, inactive, attention }: { strong?: boolean; inactive?: boolean; attention?: boolean }) {

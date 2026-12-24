@@ -385,6 +385,8 @@ export class VoiceTakeStore {
     const t = this.records.get(id);
     return t?.scopeHash === this.currentScope && !terminal(t) ? t : undefined;
   }
+  /** Thrown away by the person, before or after its Send. */
+  discarded = (id: string) => this.records.get(id)?.storage === 'discarded';
   scopeHash = () => this.currentScope;
   invalidate(id: string): void {
     if (this.records.has(id)) this.epochs.set(id, this.epoch(id) + 1);
