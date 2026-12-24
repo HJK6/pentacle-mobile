@@ -36,6 +36,7 @@ import { readableLanesFixture } from './readableLanesFixture';
 import { laneFeedDaemon, laneUpdatesFixture } from './laneUpdatesFixture';
 import { lanesRoadmapFixture, MAP_VARIANTS, type RoadmapVariant } from './lanesRoadmapFixture';
 import { lanesProjectsFixture } from './lanesProjectsFixture';
+import { lanesRingsFixture } from './lanesRingsFixture';
 import { questionsEmbeddedFixture } from './questionsEmbeddedFixture';
 import { typedQuestionsFixture } from './typedQuestionsFixture';
 import secretCards from '../../tests/fixtures/secret_card_v1.json';
@@ -1187,6 +1188,7 @@ export const FIXTURES: Record<string, HarnessFixture> = {
     return [`lanes:roadmap_${variant}`, { snapshot: { ...EMPTY_SNAPSHOT, sessions: f.sessions, notifications: f.notifications,
       work_lanes: { type: 'work_lanes.inventory', ...f.inventory } }, opts: SEEDED, workLaneShows: f.shows }];
   })),
+  'lanes:rings': (() => { const f=lanesRingsFixture(); return {snapshot:{...EMPTY_SNAPSHOT,sessions:f.sessions,notifications:f.notifications,work_lanes:{type:'work_lanes.inventory',...f.inventory}},opts:SEEDED,workLaneShows:f.shows}; })(),
   'lanes:roadmap_projects': (() => { const f=lanesProjectsFixture(); return {snapshot:{...EMPTY_SNAPSHOT,sessions:f.sessions,notifications:f.notifications,work_lanes:{type:'work_lanes.inventory',...f.inventory}},opts:SEEDED,workLaneShows:f.shows}; })(),
   'lanes:goals': { snapshot: { ...EMPTY_SNAPSHOT, work_lanes: { type: 'work_lanes.inventory', ...lanesGoalsFixture().inventory } }, opts: SEEDED, workLaneShows: lanesGoalsFixture().shows },
   'lanes:paging': { snapshot: { ...EMPTY_SNAPSHOT, work_lanes: { type: 'work_lanes.inventory', ...lanesPagingFixture().inventory } }, opts: SEEDED, workLaneShows: lanesPagingFixture().shows },
