@@ -36,15 +36,6 @@ function normalizedText(value: unknown) {
   return String(value ?? '').replace(/\s+/g, ' ').trim();
 }
 
-export function statusCardStepLabel(plan?: SessionStatusCardStep[] | null) {
-  if (!Array.isArray(plan) || plan.length === 0) return '';
-  const total = plan.length;
-  const doneCount = plan.filter((step) => step?.status === 'done').length;
-  const active = plan.find((step) => step?.status === 'active');
-  if (active) return `${Math.min(doneCount + 1, total)}/${total} · ${normalizedText(active.text)}`;
-  return doneCount === total ? `${total}/${total} done` : `${doneCount}/${total}`;
-}
-
 function roundedTokenLabel(tokens: number) {
   return `${Math.round(tokens / 1000)}k`;
 }
@@ -66,91 +57,6 @@ export function hasSessionStatusCardContent(source?: SessionStatusCardSource | n
   const card = source.status_card && typeof source.status_card === 'object' ? source.status_card : null;
   return Boolean(card);
 }
-
-export const SessionStatusCardView = memo(function SessionStatusCardView({
-  source,
-  showIssueDetails = false,
-  variant = 'row',
-}: {
-  source?: SessionStatusCardSource | null;
-  showIssueDetails?: boolean;
-  variant?: 'row' | 'header';
-}) {
-  if (!hasSessionStatusCardContent(source)) return null;
-
-  const card = source?.status_card && typeof source.status_card === 'object' ? source.status_card : null;
-  const goal = normalizedText(card?.goal);
-  const step = statusCardStepLabel(card?.plan);
-  const update = normalizedText(card?.update);
-  const age = card ? formatStatusCardAge(card.updated_at) : '';
-  const tokens = Number(source?.context_tokens);
-  const windowTokens = Number(source?.model_context_window);
-  const contextPct = Number.isFinite(tokens) && tokens > 0 && Number.isFinite(windowTokens) && windowTokens > 0
-    ? `${Math.round((tokens / windowTokens) * 100)}%`
-    : '';
-  const specIssues = Array.isArray(source?.spec_issues) ? source.spec_issues.filter(Boolean) : [];
-  const rootStyle = variant === 'header' ? [styles.card, styles.headerCard] : styles.card;
-
-  return (
-    <View testID="session-status-card" style={rootStyle}>
-      {goal ? (
-        <Text {...SELECTABLE_TEXT} style={styles.goalText}>
-          {goal}
-        </Text>
-      ) : null}
-      {step ? (
-        <Text {...SELECTABLE_TEXT} style={styles.stepText}>
-          {step}
-        </Text>
-      ) : null}
-      {update ? (
-        <Text {...SELECTABLE_TEXT} style={styles.updateText}>
-          {update}
-        </Text>
-      ) : null}
-      {(age || card?.handoff_planned === true || (Number.isFinite(tokens) && tokens > 0) || specIssues.length > 0) ? (
-        <View style={styles.metaRow}>
-          {age ? (
-            <Text {...SELECTABLE_TEXT} style={styles.ageText}>
-              {age}
-            </Text>
-          ) : null}
-          {card?.handoff_planned === true ? (
-            <View testID="session-status-card-handoff" style={[styles.badge, styles.badgeHandoff]}>
-              <Text {...SELECTABLE_TEXT} style={styles.badgeText}>handoff planned</Text>
-            </View>
-          ) : null}
-          {Number.isFinite(tokens) && tokens > 0 ? (
-            <View testID="session-status-card-context" style={[styles.badge, contextBadgeTone(source?.context_level)]}>
-              <Text {...SELECTABLE_TEXT} style={styles.badgeText}>
-                {`${roundedTokenLabel(tokens)}${contextPct ? ` · ${contextPct}` : ''}`}
-              </Text>
-            </View>
-          ) : null}
-          {specIssues.length > 0 ? (
-            <View testID="session-status-card-spec-issues" style={[styles.badge, styles.badgeSpecIssue]}>
-              <Text {...SELECTABLE_TEXT} style={styles.badgeText}>
-                {`${specIssues.length} spec issue${specIssues.length === 1 ? '' : 's'}`}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-      ) : null}
-      {showIssueDetails && specIssues.length > 0 ? (
-        <View style={styles.issueList}>
-          {specIssues.map((issue, index) => {
-            const detail = normalizedText(issue.detail || issue.obligation_id || 'spec issue');
-            return (
-              <Text {...SELECTABLE_TEXT} key={`${issue.obligation_id || 'issue'}-${index}`} style={styles.issueText}>
-                {detail}
-              </Text>
-            );
-          })}
-        </View>
-      ) : null}
-    </View>
-  );
-});
 
 type StatusCardSession = SessionStatusCardSource & {
   stream_id?: string;
@@ -415,55 +321,6 @@ const chipStyles = themedStyles(() => ({
 }));
 
 const styles = themedStyles(() => ({
-  card: {
-    borderWidth: 1,
-    borderColor: Tokens.palette.line,
-    borderRadius: 6,
-    backgroundColor: Tokens.palette.codeGlass,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
-    gap: 6,
-  },
-  headerCard: {
-    alignSelf: 'stretch',
-    marginTop: 6,
-    paddingHorizontal: 9,
-    paddingVertical: 7,
-  },
-  goalText: {
-    color: Tokens.palette.text,
-    fontFamily: Fonts.rajdhani.semiBold,
-    fontSize: 13,
-    lineHeight: 17,
-    letterSpacing: 0,
-  },
-  stepText: {
-    color: Tokens.palette.green,
-    fontFamily: Fonts.jetBrainsMono.medium,
-    fontSize: 10.5,
-    lineHeight: 14,
-    letterSpacing: 0,
-  },
-  updateText: {
-    color: Tokens.palette.dim,
-    fontFamily: Fonts.rajdhani.medium,
-    fontSize: 12,
-    lineHeight: 16,
-    letterSpacing: 0,
-  },
-  metaRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 6,
-  },
-  ageText: {
-    color: Tokens.palette.muted,
-    fontFamily: Fonts.jetBrainsMono.regular,
-    fontSize: 9.5,
-    lineHeight: 13,
-    letterSpacing: 0,
-  },
   badge: {
     minHeight: 18,
     paddingHorizontal: 6,
@@ -498,22 +355,5 @@ const styles = themedStyles(() => ({
   badgeHandoff: {
     borderColor: `${Tokens.palette.green}66`,
     backgroundColor: `${Tokens.palette.green}1c`,
-  },
-  badgeSpecIssue: {
-    borderColor: `${Tokens.palette.amber}72`,
-    backgroundColor: `${Tokens.palette.amber}1f`,
-  },
-  issueList: {
-    borderTopWidth: 1,
-    borderTopColor: Tokens.palette.line,
-    paddingTop: 6,
-    gap: 4,
-  },
-  issueText: {
-    color: Tokens.palette.amber,
-    fontFamily: Fonts.rajdhani.medium,
-    fontSize: 11.5,
-    lineHeight: 15,
-    letterSpacing: 0,
   },
 }));

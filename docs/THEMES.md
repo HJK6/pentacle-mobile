@@ -242,7 +242,7 @@ adapters discovered at runtime may use a fallback accent.
 
 - `MachineSigil`, `ArcaneRingFrame`, and `Starfield` provide deterministic
   decorative primitives.
-- `Bevel`, `ProviderTag`, `StatusTag`, `SevTag`, and `ArcaneAtoms` are shared
+- `Bevel`, `ProviderTag`, `StatusTag`, and `ArcaneAtoms` are shared
   presentation components.
 - Every screen reads the same tokens through the active theme.
 

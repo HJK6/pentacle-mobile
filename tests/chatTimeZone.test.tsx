@@ -11,7 +11,7 @@ import { __handlePentacleAppStateChangeForTests as appStateChange } from '../src
 import { durableQuestionCardModel } from '../src/services/agentQuestionNotifications';
 import { rowSelectionBlocks, rowShownText, sessionQuestionProjectionItem, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import { formatClock as unifiedClock } from '../app/(tabs)/unified';
-import { formatRelativeTime } from '../src/components/NotificationCard';
+import { formatRelativeTime } from '../src/utils/formatRelativeTime';
 import { conversationSelectionText } from '../src/utils/conversationSelectionText';
 import { localizeInlineNodes } from '../src/utils/localizeInlineNodes';
 import { formatInZone, withDeviceZone as inZone } from './helpers/deviceZone';

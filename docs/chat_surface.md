@@ -480,11 +480,10 @@ proof are proven again when the chat is opened again. A correction does not
 reach rows in an open earlier-history sheet. A thread rename shows at the next list read. The lead is
 not in the list row, so a reply arrow can name a lead that has moved until it is
 tapped: the tap re-reads the record and refuses, and the label takes that record,
-so the next tap goes to the new lead. The Status log reads its history as it
-did before this change: a demand goes on until it finds a status, its pages are
-not checked against the phone's count of older reads, and a reconnect with the
-log open behaves as before. A limited answer there is still a pause, because
-that is in the stream. A changed notice that arrives while a new row's record
+so the next tap goes to the new lead. The Status log on the hidden Updates route
+is not bounded: a demand goes on until it finds a status, and its pages are not
+checked against the phone's count of older reads. A limited answer there is
+still a pause, because that is in the stream. A changed notice that arrives while a new row's record
 read is out, followed by another membership change before that record answers,
 can be lost until the next tick: titles and marks can then be up to 120 seconds
 late.

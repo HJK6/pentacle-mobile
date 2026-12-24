@@ -4,7 +4,7 @@ import { Alert, Dimensions, Keyboard, PanResponder, StyleSheet, Text } from 'rea
 import { initialPentacleStreamState } from 'pentacle-chat-core';
 import HeaderVoiceMic from '../src/components/voice/HeaderVoiceMic';
 import GlobalVoiceBar from '../src/components/voice/GlobalVoiceBar';
-import VoiceTakeControls from '../src/components/voice/VoiceTakeControls';
+import { discardRetainedVoiceTake } from '../src/components/voice/VoiceTakeControls';
 import VoiceMessageStatus from '../src/components/voice/VoiceMessageStatus';
 import VoiceRecordingOverlay from '../src/components/voice/VoiceRecordingOverlay';
 import RenameChatModal from '../src/components/RenameChatModal';
@@ -474,8 +474,7 @@ test('retained card discards a live server mandate with a cancel, no dialog, and
     }
   });
   try {
-    const view = render(<VoiceTakeControls take={owned as any} onReturn={() => {}} />);
-    await act(async () => { fireEvent.press(view.getByLabelText('Discard')); });
+    await act(async () => { discardRetainedVoiceTake(owned as any); });
     expect(mockDiscard.mock.calls).toEqual([['take-1']]);
     expect(mockDelivery.takes).toHaveLength(1);
     expect(withButtons(alert)).toEqual([]);
@@ -494,8 +493,7 @@ test('retained card does nothing for a live server mandate while the transport i
   const ready = mockTransport.ready;
   mockTransport = { ...mockTransport, ready: false } as any;
   try {
-    const view = render(<VoiceTakeControls take={owned as any} onReturn={() => {}} />);
-    await act(async () => { fireEvent.press(view.getByLabelText('Discard')); });
+    await act(async () => { discardRetainedVoiceTake(owned as any); });
     expect(mockDiscard).not.toHaveBeenCalled();
     expect(alert).not.toHaveBeenCalled();
   } finally {
@@ -510,8 +508,7 @@ test('retained card removes a take with a dispatch intent directly, with no dial
   mockDelivery = { ...mockDelivery, takes: [sent] };
   const alert = jest.spyOn(Alert, 'alert');
   try {
-    const view = render(<VoiceTakeControls take={sent as any} onReturn={() => {}} />);
-    await act(async () => { fireEvent.press(view.getByLabelText('Discard')); });
+    await act(async () => { discardRetainedVoiceTake(sent as any); });
     expect(mockDiscard.mock.calls).toEqual([['take-1', { removeLocalCopy: true }]]);
     expect(alert).not.toHaveBeenCalled();
   } finally {
