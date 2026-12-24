@@ -59,22 +59,31 @@ export function createChatReaderHold() {
       set('runOut', false);
       stopJump();
     },
-    // The list says only afterwards whether a drag runs out.
+    // The list says only afterwards whether a drag runs out. From its end on the finger is up, also when the end of
+    // the touch never came.
     dragEnded() {
       set('runOut', true, DRAG_RUN_OUT_WAIT_MS);
       set('drag', false);
+      set('touch', false);
     },
-    runOutStarted() { set('runOut', true); },
-    runOutEnded() { set('runOut', false); },
+    runOutStarted() {
+      set('runOut', true);
+      set('touch', false);
+    },
+    runOutEnded() {
+      set('touch', false);
+      set('runOut', false);
+    },
     /** The list went away without saying how the gesture ended. */
     endGesture() { for (const reason of ['touch', 'drag', 'runOut'] as const) set(reason, false); },
     moved(y: number) {
       offset = y;
       if (y <= AT_NEWEST_OFFSET) set('jump', false);
     },
-    // A jump from the end itself moves nothing, so no scroll would end it.
+    // A jump from the end itself moves nothing, so no scroll would end it. A view that came back to the front above the
+    // end has not scrolled yet.
     jumpStarted() {
-      if (offset > AT_NEWEST_OFFSET) set('jump', true, JUMP_HOLD_MS, stopJump);
+      if (offset > AT_NEWEST_OFFSET || reasons.has('above')) set('jump', true, JUMP_HOLD_MS, stopJump);
     },
   };
 }

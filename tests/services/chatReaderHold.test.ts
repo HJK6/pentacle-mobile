@@ -100,6 +100,31 @@ test('a new touch ends a gesture whose end never came', () => {
   once();
 });
 
+test.each([
+  ['a drag', () => { reader.dragStarted(); reader.dragEnded(); wait(150); }],
+  ['the start of a run-out', () => { reader.runOutStarted(); reader.set('runOut', false); }],
+  ['the end of a run-out', () => { reader.runOutEnded(); }],
+])('%s proves that the finger is up when the end of the touch never came', (_, gesture) => {
+  reader.touchStarted();
+  gesture();
+  once();
+});
+
+test('a view that comes back to the front above the end holds through a jump', () => {
+  reader.moved(480);
+  reader.set('above', true);
+  reader.close();
+  reader.open(hold);
+  reader.set('above', true);
+  reader.jumpStarted();
+  reader.set('above', false);
+  expect(holds()).toBe(true);
+  reader.moved(200);
+  expect(holds()).toBe(true);
+  reader.moved(0);
+  expect(holds()).toBe(false);
+});
+
 test('closing ends the hold whatever is pending, and a closed reader holds nothing', () => {
   reader.set('walk', true);
   reader.dragEnded();
