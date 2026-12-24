@@ -5474,7 +5474,8 @@ function ChatViewport({
               transcriptRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
             }}
             // The room above the oldest row lets a short chat hold an opened bubble's top.
-            ListFooterComponent={inspecting ? null : <>{transcriptFooter}<View testID="summary-spacer" style={{ height: summarySpacer }} /></>}
+            // The exact source reader holds a bubble's top too, without the ordinary footer.
+            ListFooterComponent={<>{inspecting ? null : transcriptFooter}<View testID="summary-spacer" style={{ height: summarySpacer }} /></>}
             ListHeaderComponent={inspecting ? null : cards ? <>{bottomContent}{cards}</> : bottomContent}
             inverted
             keyboardShouldPersistTaps="always"

@@ -523,6 +523,34 @@ test.each(['objective', 'decision', 'old-server mismatch'])('unloaded %s source 
   expect(screen.queryByText('Exact older source')).toBeNull();
 });
 
+test('a summary opened in the exact source reader still gets room to hold its top', async () => {
+  const source = statusWire.current.objective.source;
+  const row = { ...mockData.timeline.entries[1], ...source, text: 'Exact older source', opening_words: 'Exact older source',
+    request_id: source.subject_id, full_text: true, summary: { text: 'The short version', revision: 1 } };
+  await openStatus(statusWire, (_request, requestId) => ({ ...mockData.timeline, request_id: requestId, entries: [row],
+    next_key: [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream] }));
+  fireEvent.press(statusChip(false));
+  fireEvent.press(await screen.findByLabelText('Objective source'));
+  await screen.findByTestId('thread-status-source-reader');
+  const list = screen.getByTestId('transcript-list');
+  act(() => {
+    list.props.onLayout({ nativeEvent: { layout: { height: 600 } } });
+    list.props.onContentSizeChange(300, 100);
+  });
+  const native = require('react-native/jest/MockNativeMethods').default;
+  let top = 400;
+  native.measureInWindow.mockImplementation((done: (x: number, y: number, w: number, h: number) => void) => done(0, top, 300, 60));
+  const toggle = screen.getByLabelText('Show original message');
+  fireEvent.press(toggle);
+  let held = toggle.parent!;
+  while (!held.props.onLayout) held = held.parent!;
+  top = 120;
+  fireEvent(held, 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 900 } } });
+  // 280 to scroll, a 600 point window and 100 of content.
+  await waitFor(() => expect(StyleSheet.flatten(screen.getByTestId('summary-spacer').props.style).height).toBe(780));
+  native.measureInWindow.mockReset();
+});
+
 test('failed positioning of a loaded ledger source uses the one exact fallback without ordinary paging', async () => {
   const entry = mockData.timeline.entries[1];
   const objective = { ...statusWire.current.objective, source: sourceOf(entry) };

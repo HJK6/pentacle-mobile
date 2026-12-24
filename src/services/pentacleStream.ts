@@ -2247,13 +2247,14 @@ function invalidateCurrentSocketGeneration(socketClosed = false) {
   resetConsentConnection();
   resetHostedDashboardPolicy();
   currentSocketGeneration += 1;
-  if (socketClosed) staleSummaries = state.messageSummaries;
   if (socketClosed && (assistantInventory || heldOriginIdentity)) holdAssistantOriginsForSocketClose();
   else if (assistantInventory || heldOriginIdentity) {
     const next = retireAssistantOrigins(state);
     assistantInventory = undefined;
     setState(next);
   }
+  // A change may be missed from here on, so reads alone supply saved summaries again.
+  if (state.messageSummaries) setState({ ...state, messageSummaries: undefined });
   threadAccessById.clear();
   notificationVersions.clear();
   helloNotificationVersion = notificationMutationVersion;
@@ -5392,8 +5393,7 @@ function handleMessageInner(raw: string) {
         undefined,
         (next) => {
           const page = applyStreamEventsFinalState(next, token, result);
-          return result.authoritativeAccepted
-            ? applyAssistantOrigins(withoutStaleSummaries(page, token.streamId, acceptedEvents), pending.assistantOrigins, acceptedEvents) : page;
+          return result.authoritativeAccepted ? applyAssistantOrigins(page, pending.assistantOrigins, acceptedEvents) : page;
         },
         latestWindow,
       );
@@ -6302,8 +6302,6 @@ let originRefreshAgain = false;
 // Pushed duty states from before a socket close. An accepted page retires those of
 // its own messages that no newer push replaced, since a change may have been missed.
 let staleDuties: PentacleStreamState['messageDuties'];
-// Pushed summaries from before a socket close, retired the same way.
-let staleSummaries: PentacleStreamState['messageSummaries'];
 const originRead = (): OriginRead => ({epoch:originEpoch, order:++originOrder});
 
 function withoutThreadOrigin(event: PentacleEvent) {
@@ -6343,7 +6341,6 @@ const originIdentity = (session: PentacleSessionSummary): OriginIdentity => ({st
 // late answers are fenced, nothing is read, the colours stay. It runs before the
 // disconnected state is published, which would otherwise retire them.
 function holdAssistantOriginsForSocketClose() {
-  staleSummaries = state.messageSummaries;
   if (!assistantInventory && !heldOriginIdentity) return;
   fenceAssistantOrigins();
   staleDuties = state.messageDuties;
@@ -6406,15 +6403,6 @@ function withoutStaleDuties(next: PentacleStreamState, streamId: string, page: P
   const kept = Object.entries(held).filter(([id, duty]) => !answered.has(id) || duty !== stale[id]);
   if (kept.length === Object.keys(held).length) return next;
   return { ...next, messageDuties: { ...next.messageDuties, [streamId]: Object.fromEntries(kept) } };
-}
-
-function withoutStaleSummaries(next: PentacleStreamState, streamId: string, page: PentacleEvent[]): PentacleStreamState {
-  const stale = staleSummaries?.[streamId], held = next.messageSummaries?.[streamId];
-  if (!stale || !held) return next;
-  const answered = new Set(page.flatMap(e => [e.message_id, e.request_id, e.raw?.request_id]));
-  const kept = Object.entries(held).filter(([id, summary]) => !answered.has(id) || summary !== stale[id]);
-  if (kept.length === Object.keys(held).length) return next;
-  return { ...next, messageSummaries: { ...next.messageSummaries, [streamId]: Object.fromEntries(kept) } };
 }
 
 function isAssistantPublication(event: PentacleEvent) {
@@ -9358,7 +9346,7 @@ export function reconnectPentacleStream(
   const preserveHarnessEvents = process.env.EXPO_PUBLIC_HARNESS === '1' &&
     harnessRuntime.isArmed() && harnessRuntime.hasAction('all_chats_regression');
   const crossesAccountBoundary = reason === 'credential-change' || reason === 'endpoint-change';
-  if (crossesAccountBoundary) { resetVoiceScope(); staleSummaries = undefined; }
+  if (crossesAccountBoundary) resetVoiceScope();
   setState(mutatePentacleEventBuckets({
     ...state,
     connected: false,
@@ -9372,7 +9360,6 @@ export function reconnectPentacleStream(
     optimisticSends: crossesAccountBoundary ? {} : state.optimisticSends,
     optimisticByRequestId: crossesAccountBoundary ? {} : state.optimisticByRequestId,
     workingByStream: crossesAccountBoundary ? {} : state.workingByStream,
-    messageSummaries: crossesAccountBoundary ? undefined : state.messageSummaries,
   }, preserveHarnessEvents
     ? { type: 'snapshot-replace', events: state.events }
     : { type: 'reset', reason }));

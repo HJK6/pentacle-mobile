@@ -101,17 +101,16 @@ test.each([['assistant chat', composite, 'input-', 'request-'], ['ordinary chat'
     expect(summaries(session)).toEqual(['This message']);
   });
 
-test('after a dropped connection the next page retires older pushes and keeps newer ones', async () => {
+test.each(['a dropped connection', 'a refresh'])('%s forgets every pushed summary, and the next read brings the saved one back', async kind => {
   await fetchPage(ordinary, [user(ordinary, 9), user(ordinary, 10)]);
-  push(ordinary, 'request-9', 'Before the drop', 2);
-  push(ordinary, 'request-10', 'Before the drop', 1);
-  socket.close();
-  expect(summaries(ordinary)).toEqual(['Before the drop', 'Before the drop']);
+  push(ordinary, 'request-9', 'Pushed', 2);
+  socket.message({type:'message.summary', stream_id:'thread:alpha', message_id:'message-1', summary:{text:'Thread push', revision:1}});
+  if (kind === 'a refresh') stream.reconnectPentacleStream(); else socket.close();
+  expect(stream.getPentacleStreamState().messageSummaries).toBeUndefined();
   await jest.advanceTimersByTimeAsync(5000);
   welcome();
-  push(ordinary, 'request-10', 'After the drop', 3);
-  await fetchPage(ordinary, [user(ordinary, 9), user(ordinary, 10)]);
-  expect(summaries(ordinary)).toEqual([undefined, 'After the drop']);
+  await fetchPage(ordinary, [user(ordinary, 9, {summary:{text:'Saved', revision:2}}), user(ordinary, 10)]);
+  expect(summaries(ordinary)).toEqual(['Saved', undefined]);
 });
 
 test.each(['credential', 'endpoint'])('a %s change forgets pushed summaries', async kind => {
