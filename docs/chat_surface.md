@@ -405,19 +405,27 @@ labels of its own rows.
 
 A live row may arrive before the answer of a newest read (the reconnect's or
 foreground's refetch, the follow-up read, or a mount fetch that shares one). The
-answer is then merged, not refused: the chat gets the rows it lacks and the rest
-of a held row that has grown, every other held row stays, and the read counts as
-answered, with its labels, its Load earlier position and its start mark. An
-answer of an earlier connection, of another session generation or of another
-chat, and an incomplete one, are refused whole. The generation is the one the
-answer names, or else the one known when the read was sent. If only one side is
-known, the overtaken answer is refused.
+answer is then merged, not refused: the chat gets the rows it lacks. A held row
+stays, and one whose text has grown gets the rest of its text and keeps
+everything else. A sent message that a row already confirmed holds that row. The
+read counts as answered, with its labels, its Load earlier position and its
+start mark: no further catch-up read is sent, a label read may follow.
 
-An answer of 300 that starts above the newest row held at the last drop leaves
-rows missing between. The rows held from before that drop are then removed and
-Load earlier goes on from the answer's oldest row. The row held at the drop
-decides this, not the newest row held when the read is sent: a live row may be
-stored first. Each drop counts until a newest read of 300 is answered.
+An overtaken answer of an earlier connection, of another session generation or
+of another chat, and an incomplete one, are refused whole. The generation is
+checked on every piece of the answer that names one; when none does, the one
+known when the read was sent counts. If only one side is known, or a piece was
+ignored because it named another chat, the answer is refused, and no second read
+is sent for it. A refused answer still hands its rows to a mount fetch that
+shares the read, but the chat does not store them.
+
+An answer of 300 that starts above the newest row held when the read was sent
+replaces the older rows, and Load earlier goes on from the answer's oldest row.
+A live row stored before the read is sent hides such a gap: with more than 300
+rows missed, the older rows then stay with a hole above them. The hole also stays
+when the chat already holds every row of an overtaken answer. Sequence numbers
+are counted per service, so they do not tell whether rows of this chat are
+missing.
 
 The newest colour window is proven at once on a reconnect, the first inventory
 and every changed notice, by that tail or by one colour read; a publication

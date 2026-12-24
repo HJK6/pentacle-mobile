@@ -885,7 +885,10 @@ type PendingRequest = {
   streamEventsPurpose?: StreamEventsRequestPurpose;
   streamEventsLimit?: number;
   streamEventsCachedNewestSeq?: number;
+  // The chat's session generation at asking, what each piece of the answer named, and whether a piece was ignored.
   streamEventsSessionGeneration?: string;
+  streamEventsNamedGenerations?: string[];
+  streamEventsPieceIgnored?: boolean;
   streamEventsEntrySource?: StreamOpenEntrySource;
   streamEventsHadResumeCursor?: boolean;
   streamEventsWindow?: EventBucketRequestWindow;
@@ -1055,8 +1058,6 @@ const streamSliceCache = new Map<string, PentacleStreamSlice>();
 const streamEventsInFlight = new Map<string, StreamEventsInFlight>();
 const streamEventsResumeBeforeByStream = new Map<string, number>();
 const streamEventsOlderExhaustedByStream = new Set<string>();
-// The newest row each chat held at every drop since its last answered catch-up: rows may be missing after each.
-const streamEventsDropSeqsByStream = new Map<string, number[]>();
 const PREFETCH_COVERAGE_FRESH_MS = 5 * 60 * 1000;
 const intentPrefetchQueue = new Map<string, PrefetchQueueEntry>();
 const deferredIntentPrefetches = new Map<string, {
@@ -2040,7 +2041,6 @@ function setState(next: PentacleStreamState, notify = true) {
     if (next.eventBucketsByStream?.[streamId]) continue;
     streamEventsResumeBeforeByStream.delete(streamId);
     streamEventsOlderExhaustedByStream.delete(streamId);
-    streamEventsDropSeqsByStream.delete(streamId);
     intentPrefetchQueue.delete(streamId);
     deferredIntentPrefetches.delete(streamId);
   }
@@ -2311,7 +2311,6 @@ function invalidateCurrentSocketGeneration(socketClosed = false) {
   resetHostedDashboardPolicy();
   setOperatorDocumentsOffered(false);
   currentSocketGeneration += 1;
-  noteStreamEventsDrop();
   dropHeldFocusedTail();
   if (socketClosed && (assistantInventory || heldOriginIdentity)) holdAssistantOriginsForSocketClose();
   else if (assistantInventory || heldOriginIdentity) {
@@ -2782,51 +2781,33 @@ function oldestLoadedSeqForStream(streamId: string) {
   return oldest;
 }
 
-function newestHeldSeqForStream(streamId: string) {
-  let newest: number | undefined;
-  for (const event of peekEventsForStream(state, streamId)) {
-    if (event.client_origin === true || typeof event.daemon_seq !== 'number' || !Number.isFinite(event.daemon_seq)) continue;
-    newest = newest === undefined ? event.daemon_seq : Math.max(newest, event.daemon_seq);
-  }
-  return newest;
-}
-
-function noteStreamEventsDrop() {
-  for (const streamId of Object.keys(state.eventBucketsByStream ?? {})) {
-    const newest = newestHeldSeqForStream(streamId), oldest = oldestLoadedSeqForStream(streamId);
-    if (newest === undefined || oldest === undefined) continue;
-    // A drop below the oldest row held has no rows left to part, so the list is never longer than the chat.
-    const drops = (streamEventsDropSeqsByStream.get(streamId) ?? []).filter((seq) => seq >= oldest && seq !== newest);
-    streamEventsDropSeqsByStream.set(streamId, [...drops, newest]);
-  }
-}
-
-// The newest row held at a drop that lies below the page. A live row stored since the drop does not show
-// that the page joins the older rows, so the newest row held when the read was sent cannot tell.
-function newestDropSeqBelow(streamId: string, page: PentacleEvent[]) {
-  const oldest = Math.min(...page.map((event) => event.daemon_seq));
-  const below = (streamEventsDropSeqsByStream.get(streamId) ?? []).filter((seq) => seq < oldest);
-  return below.length ? Math.max(...below) : undefined;
-}
-
-// An answer belongs to the chat's present session: the one it names, or else the one it was asked for.
-// One known and the other unknown cannot be compared, so that is not a match.
-function answersPresentSession(message: Record<string, unknown>, pending: PendingRequest, streamId: string) {
+// An answer belongs to the chat's present session: every piece that names one names it, or, when none does, it is
+// the one the answer was asked for. One known and the other unknown cannot be compared, so that is not a match.
+function answersPresentSession(pending: PendingRequest, streamId: string) {
   const present = state.sessions.find((session) => session.stream_id === streamId);
-  return !!present && present.session_generation === (typeof message.session_generation === 'string'
-    ? message.session_generation : pending.streamEventsSessionGeneration);
+  const answered = pending.streamEventsNamedGenerations ?? [pending.streamEventsSessionGeneration];
+  return !!present && answered.every((generation) => generation === present.session_generation);
 }
 
-// What an overtaken newest answer adds: the rows the chat lacks, and the rest of a held row that has grown.
-// Any other held row stays as it is.
+function noteNamedGeneration(pending: PendingRequest, message: Record<string, unknown>) {
+  if (typeof message.session_generation !== 'string') return;
+  pending.streamEventsNamedGenerations = [...(pending.streamEventsNamedGenerations ?? []), message.session_generation];
+}
+
+// What an overtaken newest answer adds: the rows the chat lacks, and a held row with the rest of its text.
+// The phone's own sent message holds the row that confirmed it.
 function rowsBeyondHeld(streamId: string, answered: PentacleEvent[]) {
   const held = new Map<number, PentacleEvent>();
-  for (const event of peekEventsForStream(state, streamId)) if (event.client_origin !== true) held.set(event.daemon_seq, event);
-  return answered.filter((event) => {
+  const confirmed = new Set<number>();
+  for (const event of peekEventsForStream(state, streamId)) {
+    if (event.client_origin !== true) held.set(event.daemon_seq, event);
+    else if (typeof event.correlatedDaemonSeq === 'number') confirmed.add(event.correlatedDaemonSeq);
+  }
+  return answered.flatMap((event) => {
     const prior = held.get(event.daemon_seq);
-    if (!prior) return true;
+    if (!prior) return confirmed.has(event.daemon_seq) ? [] : [event];
     const grown = mergeProgressiveUpdate(prior, event);
-    return grown !== null && grown.text !== prior.text;
+    return grown && grown.text !== prior.text ? [grown] : [];
   });
 }
 
@@ -5515,7 +5496,11 @@ function handleMessageInner(raw: string) {
       now: Date.now(),
       freshnessMs: PREFETCH_COVERAGE_FRESH_MS,
     });
-    if (!result.matched || !token) return;
+    if (!result.matched || !token) {
+      pending.streamEventsPieceIgnored = true;
+      return;
+    }
+    noteNamedGeneration(pending, message);
     if (result.cursorEvidence) updateStreamEventsResumeCursor(token.streamId, events, false);
     if (result.commit === 'progressive') {
       applyRequestStreamEvents(
@@ -5549,9 +5534,10 @@ function handleMessageInner(raw: string) {
     const tailSelection = currentTailOptions && token
       ? selectCurrentTailEvents(state, accumulated, token.streamId, currentTailOptions.ingressSource)
       : undefined;
+    noteNamedGeneration(pending, message);
     // A live row overtook this answer. The rows it lacks still belong in the chat, so it is merged, not refused.
     const tailOvertaken = !!token && !!tailSelection?.rejectedStreamIds.length &&
-      answersPresentSession(message, pending, token.streamId);
+      !pending.streamEventsPieceIgnored && answersPresentSession(pending, token.streamId);
     const rehydrateFailed = message.rehydrate_failed === true;
     const result = finalizeStreamEventsResponse({
       kind: 'terminal',
@@ -5594,23 +5580,18 @@ function handleMessageInner(raw: string) {
     }
     const latestPurpose = pending.streamEventsPurpose === 'mount-fetch' ||
       pending.streamEventsPurpose === 'focused-refetch' || pending.streamEventsPurpose === 'freshness-guard';
-    // An answered newest window as large as the catch-up is that catch-up: it is not read again.
-    const coversCatchUp = latestPurpose && !pending.streamEventsHadResumeCursor &&
-      (pending.streamEventsLimit ?? 0) >= FOCUSED_STREAM_REFETCH_LIMIT;
     const latestWindow = result.authoritativeAccepted && latestPurpose && !pending.streamEventsHadResumeCursor &&
       typeof pending.streamEventsLimit === 'number' && pending.streamEventsCachedNewestSeq !== undefined
-      ? { requestLimit: pending.streamEventsLimit,
-          cachedNewestSeq: (coversCatchUp ? newestDropSeqBelow(token.streamId, accumulated) : undefined)
-            ?? pending.streamEventsCachedNewestSeq,
+      ? { requestLimit: pending.streamEventsLimit, cachedNewestSeq: pending.streamEventsCachedNewestSeq,
           page: accumulated, streamId: token.streamId }
       : undefined;
-    const terminalEvents = tailOvertaken ? rowsBeyondHeld(token.streamId, accumulated)
-      : latestWindow ? acceptedEvents : token.window === 'history' ? events : acceptedEvents;
+    const terminalEvents = latestWindow ? acceptedEvents : token.window === 'history' ? events : acceptedEvents;
     let stateChanged = false;
     if (result.commit !== 'none' && token.window === 'older-page') expandOpenHistory(token.streamId);
     if (result.commit !== 'none' && !detachedOlderPage) {
+      const rows = historyRows(terminalEvents, pending.assistantOrigins);
       stateChanged = applyRequestStreamEvents(
-        historyRows(terminalEvents, pending.assistantOrigins),
+        tailOvertaken ? rowsBeyondHeld(token.streamId, rows) : rows,
         'request_stream_events',
         false,
         token.window === 'current-tail' && !tailOvertaken ? currentTailOptions : undefined,
@@ -5629,7 +5610,9 @@ function handleMessageInner(raw: string) {
     }
     if (cursorChanged || stateChanged) emit();
   flushPendingHarnessLiveApplyTiming();
-    if (result.authoritativeAccepted && coversCatchUp) streamEventsDropSeqsByStream.delete(token.streamId);
+    // An answered newest window as large as the catch-up is that catch-up: it is not read again.
+    const coversCatchUp = latestPurpose && !pending.streamEventsHadResumeCursor &&
+      (pending.streamEventsLimit ?? 0) >= FOCUSED_STREAM_REFETCH_LIMIT;
     if (
       result.authoritativeAccepted &&
       pending.streamEventsPurpose !== 'freshness-guard' &&
@@ -7222,7 +7205,10 @@ export async function requestStreamEvents(
       pending.streamEventsLimit = limit;
       if ((purpose === 'mount-fetch' || purpose === 'focused-refetch' || purpose === 'freshness-guard') &&
           !Object.prototype.hasOwnProperty.call(payload, 'before_daemon_seq')) {
-        pending.streamEventsCachedNewestSeq = newestHeldSeqForStream(trimmed);
+        const cachedSeqs = peekEventsForStream(state, trimmed)
+          .filter((event) => event.client_origin !== true && typeof event.daemon_seq === 'number' && Number.isFinite(event.daemon_seq))
+          .map((event) => event.daemon_seq);
+        pending.streamEventsCachedNewestSeq = cachedSeqs.length ? Math.max(...cachedSeqs) : undefined;
       }
       pending.streamEventsBefore = before;
       pending.streamEventsEntrySource = options.entrySource;
@@ -10002,7 +9988,6 @@ export function reconnectPentacleStream(
   failPendingRequests(new Error('Pentacle stream disconnected'));
   streamEventsResumeBeforeByStream.clear();
   streamEventsOlderExhaustedByStream.clear();
-  streamEventsDropSeqsByStream.clear();
   intentPrefetchQueue.clear();
   deferredIntentPrefetches.clear();
   const preserveHarnessEvents = process.env.EXPO_PUBLIC_HARNESS === '1' &&
@@ -10182,7 +10167,6 @@ export function __resetPentacleStreamForTests() {
   pendingClosePersistence = Promise.resolve();
   streamEventsResumeBeforeByStream.clear();
   streamEventsOlderExhaustedByStream.clear();
-  streamEventsDropSeqsByStream.clear();
   dropHeldFocusedTail();
   focusedTailReadyGeneration = null;
   streamEventsInFlight.clear();

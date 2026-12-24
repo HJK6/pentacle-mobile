@@ -98,11 +98,36 @@ test.each([false, true])('ten rows missed in a drop are all present after the re
 const live = (event: Frame) => socket.message({type:'chat.event', event});
 const seqs = (events: Frame[]) => events.map(e => e.daemon_seq);
 const allReads = () => socket.sent.filter(f => f.type === 'request_stream_events');
-const shown = () => (require('pentacle-chat-core') as typeof import('pentacle-chat-core')).selectSessionDetail(
-  stream.getPentacleStreamState(), primary, {visibleCount:'all', emitRenderTelemetry:false})?.transcriptItems ?? [];
+const shown = (id = primary) => (require('pentacle-chat-core') as typeof import('pentacle-chat-core')).selectSessionDetail(
+  stream.getPentacleStreamState(), id, {visibleCount:'all', emitRenderTelemetry:false})?.transcriptItems ?? [];
+const texts = (id = primary) => shown(id).map(item => item.text);
+const written = (first: number, last: number) => rows(first, last).map(e => e.text);
 const textOf = (seq: number) => stream.getPentacleStreamState().events.find(e => e.stream_id === primary && e.daemon_seq === seq)?.text;
 const older = () => stream.selectStreamSlice(stream.getPentacleStreamState(), primary).hasOlderHistoryPage;
 const settle = (ms = 1000) => jest.advanceTimersByTimeAsync(ms);
+
+const ordinary = 'home:codex:one';
+const chat = {stream_id:ordinary, host:'home', provider:'codex', session_name:'one'};
+const own = (first: number, last: number): Frame[] => rows(first, last).map(({daemon_seq, text, timestamp, kind}) =>
+  ({...chat, daemon_seq, text, timestamp, kind:kind === 'USER' ? 'USER' : 'ASSIST'}));
+const heldOf = (id: string) => stream.getPentacleStreamState().events.filter(e => e.stream_id === id && !e.client_origin)
+  .map(e => e.daemon_seq).sort((x, y) => x - y);
+const list = (extra: Frame = {}) => socket.message({type:'session.inventory', sessions:[session, {...chat, online:true, ...extra}]});
+const last = (request: Frame, events: Frame[], extra: Frame = {}) => socket.message({type:'request_stream_events.ok',
+  stream_id:request.stream_id, request_id:request.request_id, events, complete:true, ...extra});
+const piece = (request: Frame, events: Frame[], extra: Frame = {}) => socket.message({type:'request_stream_events.chunk',
+  stream_id:request.stream_id, request_id:request.request_id, events, ...extra});
+// An ordinary chat holding rows 1 to 40, and its next newest read on its way.
+async function ordinaryRead(asked: Frame = {}) {
+  list(asked);
+  const release = stream.registerFocusedPentacleStream(ordinary);
+  const opened = stream.requestStreamEvents(ordinary, 300, {purpose:'focused-refetch'});
+  last(reads().at(-1)!, own(1, 40));
+  await opened;
+  await settle(0);
+  const again = stream.requestStreamEvents(ordinary, 300, {purpose:'focused-refetch'});
+  return {release, again, request:reads().at(-1)!};
+}
 
 async function openWith(events: Frame[]) {
   const release = stream.registerFocusedPentacleStream(primary);
@@ -136,7 +161,7 @@ test('a live row between two chunks of the answer, and a second one before its e
   socket.message({type:'request_stream_events.ok', ...frame, events:rows(1, 34), complete:true});
   await settle();
   expect(held()).toEqual(seqs(rows(1, 52)));
-  expect(shown().map(item => item.text)).toEqual(rows(1, 52).map(e => e.text));
+  expect(texts()).toEqual(written(1, 52));
   release();
 });
 
@@ -190,56 +215,57 @@ test.each([
   ['named, unknown now', {named:known}, false],
 ] as [string, {asked?: string; now?: string; named?: string}, boolean][])(
 'an overtaken answer whose session is %s (%j): merged %s', async (_, {asked, now, named}, merged) => {
-  const id = 'home:codex:one';
-  const listed = (session_generation?: string) => ({stream_id:id, host:'home', provider:'codex', session_name:'one', online:true,
-    ...(session_generation && {session_generation})});
-  const own = (first: number, last: number) => rows(first, last).map(({daemon_seq, text, timestamp, kind}) =>
-    ({stream_id:id, host:'home', provider:'codex', session_name:'one', daemon_seq, text, timestamp, kind:kind === 'USER' ? 'USER' : 'ASSIST'}));
-  const heldHere = () => stream.getPentacleStreamState().events.filter(e => e.stream_id === id).map(e => e.daemon_seq).sort((x, y) => x - y);
-  const list = (generation?: string) => socket.message({type:'session.inventory', sessions:[session, listed(generation)]});
-  list(asked);
-  const release = stream.registerFocusedPentacleStream(id);
-  const opened = stream.requestStreamEvents(id, 300, {purpose:'focused-refetch'});
-  socket.message({type:'request_stream_events.ok', stream_id:id, request_id:reads().at(-1)!.request_id, events:own(1, 40), complete:true});
-  await opened;
-  await settle(0);
-  const again = stream.requestStreamEvents(id, 300, {purpose:'focused-refetch'});
-  const request = reads().at(-1)!;
-  list(now);
+  const {release, again, request} = await ordinaryRead(asked ? {session_generation:asked} : {});
+  list(now ? {session_generation:now} : {});
   live(own(51, 51)[0]);
   await settle(100);
-  expect(heldHere()).toEqual(seqs([...rows(1, 40), row(51)]));
-  socket.message({type:'request_stream_events.ok', stream_id:id, request_id:request.request_id, events:own(1, 50), complete:true,
-    ...(named && {session_generation:named})});
+  expect(heldOf(ordinary)).toEqual(seqs([...rows(1, 40), row(51)]));
+  last(request, own(1, 50), named ? {session_generation:named} : {});
   await again;
-  expect(heldHere()).toEqual(seqs(merged ? rows(1, 51) : [...rows(1, 40), row(51)]));
+  expect(heldOf(ordinary)).toEqual(seqs(merged ? rows(1, 51) : [...rows(1, 40), row(51)]));
+  expect(texts(ordinary)).toEqual(merged ? written(1, 51) : [...written(1, 40), row(51).text]);
+  release();
+});
+
+// Every piece counts, not only the last one.
+test.each([
+  ['the first piece names another session', false, {session_generation:'earlier-generation'}, {session_generation:known}],
+  ['only the first piece names one, another', false, {session_generation:'earlier-generation'}, {}],
+  ['only the first piece names one, the present', true, {session_generation:known}, {}],
+  ['a piece names another chat', false, {stream_id:'home:codex:two', session_generation:known}, {session_generation:known}],
+  ['a piece carries a row of another chat', false,
+    {session_generation:known, events:[{...own(50, 50)[0], stream_id:'home:codex:two'}]}, {session_generation:known}],
+] as [string, boolean, Frame, Frame][])('an overtaken answer in pieces where %s: merged %s', async (_, merged, first, end) => {
+  const {release, again, request} = await ordinaryRead({session_generation:known});
+  live(own(51, 51)[0]);
+  await settle(100);
+  piece(request, own(43, 50), first);
+  last(request, own(1, 42), end);
+  await again;
+  expect(heldOf(ordinary)).toEqual(seqs(merged ? rows(1, 51) : [...rows(1, 40), row(51)]));
+  expect(texts(ordinary)).toEqual(merged ? written(1, 51) : [...written(1, 40), row(51).text]);
   release();
 });
 
 // An app opened on an ordinary chat: its read goes out before the first session list, and the answer names the generation.
 test('a read sent before the session list brings its rows when the list and a live row come before its answer', async () => {
-  const id = 'home:codex:one';
-  const chat = {stream_id:id, host:'home', provider:'codex', session_name:'one'};
-  const own = (first: number, last: number) => rows(first, last).map(({daemon_seq, text, timestamp, kind}) =>
-    ({...chat, daemon_seq, text, timestamp, kind:kind === 'USER' ? 'USER' : 'ASSIST'}));
   await drop();
-  const release = stream.registerFocusedPentacleStream(id);
+  const release = stream.registerFocusedPentacleStream(ordinary);
   const send = socket.message.bind(socket);
   let snapshot: Frame | undefined;
   socket.message = data => { if (data.type === 'snapshot') snapshot = data; else send(data); };
   welcome();
   await settle(0);
-  expect(stream.getPentacleStreamState().sessions.some(item => item.stream_id === id)).toBe(false);
-  const request = reads().filter(r => r.stream_id === id);
+  expect(stream.getPentacleStreamState().sessions.some(item => item.stream_id === ordinary)).toBe(false);
+  const request = reads().filter(r => r.stream_id === ordinary);
   expect(request).toHaveLength(1);
   send({...snapshot!, sessions:[session, {...chat, online:true, session_generation:'first-known'}]});
   live(own(51, 51)[0]);
   await settle(100);
-  send({type:'request_stream_events.ok', stream_id:id, request_id:request[0].request_id, session_generation:'first-known',
-    events:own(1, 50), complete:true});
+  last(request[0], own(1, 50), {session_generation:'first-known'});
   await settle();
-  expect(stream.getPentacleStreamState().events.filter(e => e.stream_id === id).map(e => e.daemon_seq).sort((x, y) => x - y))
-    .toEqual(seqs(rows(1, 51)));
+  expect(heldOf(ordinary)).toEqual(seqs(rows(1, 51)));
+  expect(texts(ordinary)).toEqual(written(1, 51));
   release();
 });
 
@@ -257,15 +283,95 @@ test('an overtaken answer for a chat that left the session list is refused whole
   release();
 });
 
-test('an overtaken answer that is incomplete is refused whole', async () => {
+test.each([
+  ['is incomplete', {complete:false}],
+  ['says the history could not be read', {rehydrate_failed:true}],
+])('an overtaken answer that %s is refused whole', async (_, extra) => {
   const release = await openWith(rows(1, 40));
   await reconnect();
   live(row(51));
   await settle(100);
-  socket.message({type:'request_stream_events.ok', stream_id:primary, request_id:reads()[0].request_id,
-    session_generation:session.session_generation, events:rows(1, 50), complete:false});
+  last(reads()[0], rows(1, 50), {session_generation:known, ...extra});
   await settle(100);
   expect(held()).toEqual(seqs([...rows(1, 40), row(51)]));
+  expect(stream.getPentacleStreamState().eventBucketsByStream?.[primary]?.requestsByWindow?.['current-tail']?.status).toBe('error');
+  release();
+});
+
+test('an overtaken answer without rows changes no row', async () => {
+  const release = await openWith(rows(1, 40));
+  await reconnect();
+  live(row(51));
+  await settle(100);
+  last(reads()[0], [], {session_generation:known});
+  await settle(100);
+  expect(held()).toEqual(seqs([...rows(1, 40), row(51)]));
+  expect(texts()).toEqual([...written(1, 40), row(51).text]);
+  release();
+});
+
+test('the last piece may come while live rows still wait to be stored', async () => {
+  const {release, again, request} = await ordinaryRead();
+  const assist = (seq: number) => ({...own(seq, seq)[0], kind:'ASSIST'});
+  for (const seq of [51, 52, 53, 54]) live(assist(seq));
+  // No timer has run: the first rows are stored, the last one waits.
+  expect(heldOf(ordinary)).toContain(51);
+  expect(heldOf(ordinary)).not.toContain(54);
+  piece(request, own(43, 50));
+  last(request, own(1, 42));
+  await again;
+  await settle();
+  expect(heldOf(ordinary)).toEqual(seqs(rows(1, 54)));
+  expect(texts(ordinary)).toEqual(written(1, 54));
+  release();
+});
+
+test.each([false, true])('a live row right after the last piece joins (another one before it: %s)', async before => {
+  const {release, again, request} = await ordinaryRead();
+  if (before) { live(own(51, 51)[0]); await settle(100); }
+  last(request, own(1, 50));
+  live(own(52, 52)[0]);
+  await again;
+  await settle();
+  const expected = before ? rows(1, 52) : [...rows(1, 50), row(52)];
+  expect(heldOf(ordinary)).toEqual(seqs(expected));
+  expect(texts(ordinary)).toEqual(expected.map(e => e.text));
+  release();
+});
+
+test('two sent messages that one row confirmed stay two bubbles, once each', async () => {
+  const {release, again, request} = await ordinaryRead({working:true});
+  const ids = ['First sent message', 'Second sent message'].map(text => stream.enqueueTurn(ordinary, text));
+  stream.dispatchQueuedSendsByOptimisticId(ordinary, ids);
+  for (const frame of socket.sent.filter(f => f.type === 'send'))
+    socket.message({type:'send.result', request_id:frame.request_id, delivery:'landed', reason:'batch_submitted'});
+  const both = {...own(51, 51)[0], text:'First sent message\nSecond sent message', timestamp:new Date().toISOString()};
+  live(both);
+  live({...own(53, 53)[0], timestamp:new Date(Date.now() + 1000).toISOString()});
+  await settle(100);
+  expect(heldOf(ordinary)).toContain(53);
+  const sent = () => texts(ordinary).filter(text => String(text).includes('sent message'));
+  expect(sent()).toEqual(['First sent message', 'Second sent message']);
+  last(request, [...own(1, 50), both]);
+  await again;
+  expect(sent()).toEqual(['First sent message', 'Second sent message']);
+  expect(texts(ordinary)).toEqual([...written(1, 50), 'First sent message', 'Second sent message', row(53).text]);
+  release();
+});
+
+test('a sent message that only the overtaken answer confirms is one bubble', async () => {
+  const {release, again, request} = await ordinaryRead();
+  const id = stream.enqueueTurn(ordinary, 'A sent message');
+  stream.dispatchQueuedSendsByOptimisticId(ordinary, [id]);
+  live(own(53, 53)[0]);
+  await settle(100);
+  expect(heldOf(ordinary)).toContain(53);
+  expect(shown(ordinary).filter(item => item.text === 'A sent message')).toHaveLength(1);
+  last(request, [...own(1, 50), {...own(51, 51)[0], text:'A sent message', optimistic_id:id, timestamp:new Date().toISOString()}]);
+  await again;
+  const bubble = shown(ordinary).filter(item => item.text === 'A sent message');
+  expect(bubble).toHaveLength(1);
+  expect(bubble[0]).toMatchObject({optimisticId:id, correlatedDaemonSeq:51});
   release();
 });
 
@@ -281,6 +387,22 @@ test('a held row keeps its newer text; one that grew during the drop gets the re
   expect(textOf(40)).toBe('Made-up row 40, finished');
   expect(textOf(38)).toBe('Made-up row 38, finished');
   expect(held()).toEqual(seqs(rows(1, 51)));
+  expect(texts()).toEqual([...written(1, 37), 'Made-up row 38, finished', row(39).text, 'Made-up row 40, finished', ...written(41, 51)]);
+  release();
+});
+
+test('a held row that grew keeps the picture and the reply link the answer does not carry', async () => {
+  const picture = {kind:'image', name:'made-up.png', mime:'image/png', url:'https://default.example/made-up.png'};
+  const release = await openWith([...rows(1, 39), {...row(40), attachments:[picture], reply_to_message_id:'row-39'}]);
+  const row40 = () => stream.getPentacleStreamState().events.find(e => e.stream_id === primary && e.daemon_seq === 40);
+  expect(row40()).toMatchObject({attachments:[picture], reply_to_message_id:'row-39'});
+  await reconnect();
+  live(row(51));
+  await settle(100);
+  answer(reads()[0], [...rows(1, 39), {...row(40), text:'Made-up row 40, finished'}, ...rows(41, 50)]);
+  await settle();
+  expect(row40()).toMatchObject({text:'Made-up row 40, finished', attachments:[picture], reply_to_message_id:'row-39'});
+  expect(shown().find(item => item.text === 'Made-up row 40, finished')?.attachments).toMatchObject([picture]);
   release();
 });
 
@@ -308,6 +430,7 @@ test('an overtaken foreground read brings the rows the chat lacks', async () => 
   answer(reads().at(-1)!, rows(1, 50));
   await settle();
   expect(held()).toEqual(seqs(rows(1, 51)));
+  expect(texts()).toEqual(written(1, 51));
   expect(allReads()).toHaveLength(sent + 1);
   release();
 });
@@ -325,6 +448,7 @@ test('an overtaken read shared by the mount fetch serves both', async () => {
   expect(seqs(await mount).sort((x, y) => x - y)).toEqual(seqs(rows(26, 50)));
   await settle();
   expect(held()).toEqual(seqs(rows(1, 51)));
+  expect(texts()).toEqual(written(1, 51));
   expect(allReads()).toHaveLength(1);
   release();
 });
@@ -340,35 +464,28 @@ test('an overtaken follow-up read brings the rows the chat lacks and is not repe
   answer(reads()[1], rows(1, 50));
   await settle(5000);
   expect(held()).toEqual(seqs(rows(1, 51)));
+  expect(texts()).toEqual(written(1, 51));
   expect(reads()).toHaveLength(2);
 });
 
 test('an ordinary chat, whose answers name no generation, gets its missed rows too', async () => {
-  const id = 'home:codex:one';
-  const chat = {stream_id:id, host:'home', provider:'codex', session_name:'one', online:true};
-  const own = (first: number, last: number) => rows(first, last).map(({daemon_seq, text, timestamp, kind}) =>
-    ({...chat, daemon_seq, text, timestamp, kind:kind === 'USER' ? 'USER' : 'ASSIST'}));
-  const reply = (request: Frame, events: Frame[]) => socket.message({type:'request_stream_events.ok', stream_id:id,
-    request_id:request.request_id, events, complete:true});
-  const heldHere = () => stream.getPentacleStreamState().events.filter(e => e.stream_id === id).map(e => e.daemon_seq).sort((x, y) => x - y);
-  socket.message({type:'session.inventory', sessions:[session, chat]});
-  const release = stream.registerFocusedPentacleStream(id);
-  const opened = stream.requestStreamEvents(id, 300, {purpose:'mount-fetch'});
-  reply(reads().at(-1)!, own(1, 40));
-  await opened;
+  const {release, again, request:first} = await ordinaryRead();
+  last(first, own(1, 40));
+  await again;
   await drop();
   const send = socket.message.bind(socket);
-  socket.message = data => send(data.type === 'snapshot' ? {...data, sessions:[session, chat]} : data);
+  socket.message = data => send(data.type === 'snapshot' ? {...data, sessions:[session, {...chat, online:true}]} : data);
   welcome();
   await settle(0);
-  expect(heldHere()).toEqual(seqs(rows(1, 40)));
-  const request = reads().filter(r => r.stream_id === id);
+  expect(heldOf(ordinary)).toEqual(seqs(rows(1, 40)));
+  const request = reads().filter(r => r.stream_id === ordinary);
   expect(request).toHaveLength(1);
   live(own(51, 51)[0]);
   await settle(100);
-  reply(request[0], own(1, 50));
+  last(request[0], own(1, 50));
   await settle();
-  expect(heldHere()).toEqual(seqs(rows(1, 51)));
+  expect(heldOf(ordinary)).toEqual(seqs(rows(1, 51)));
+  expect(texts(ordinary)).toEqual(written(1, 51));
   release();
 });
 
@@ -396,56 +513,37 @@ test('labels and lead state of an overtaken answer apply as for an accepted one'
 });
 
 // More rows missed than one read brings: the rows below its page go and Load earlier goes on from the page.
-// Whether rows are missing between is told by the newest row held when the connection dropped.
-test.each([
-  ['after the read was sent', false, 101],
-  ['before the read was sent, not in its page', true, 101],
-  ['before the read was sent, in its page', true, 102],
-])('more than 300 missed rows leave no hole: live row %s', async (_, first, from) => {
+test('more than 300 missed rows leave no hole when the live row comes after the read was sent', async () => {
   const release = await openWith(rows(1, 40));
-  await drop();
-  socket.readyState = Socket.OPEN;
-  if (first) {
-    const send = socket.message.bind(socket);
-    // The live row comes ahead of this connection's inventory, for which the read waits.
-    socket.message = data => { if (data.type === 'snapshot') { send({type:'chat.event', event:row(401)}); jest.advanceTimersByTime(100); } send(data); };
-  }
-  welcome();
-  await settle(0);
+  await reconnect();
   expect(reads()).toHaveLength(1);
-  if (!first) live(row(401));
+  live(row(401));
   await settle(100);
   expect(held()).toEqual(seqs([...rows(1, 40), row(401)]));
-  answer(reads()[0], rows(from, from + 299));
+  answer(reads()[0], rows(101, 400));
   await settle();
-  expect(held()).toEqual(seqs(rows(from, 401)));
+  expect(held()).toEqual(seqs(rows(101, 401)));
+  expect(texts()).toEqual(written(101, 401));
   expect(older()).toBe(true);
   const page = stream.requestStreamEvents(primary, 300, {purpose:'older-page'});
   const request = allReads().at(-1)!;
-  expect(request.before_daemon_seq).toBe(from);
-  answer(request, rows(1, from - 1));
+  expect(request.before_daemon_seq).toBe(101);
+  answer(request, rows(1, 100));
   await page;
   expect(held()).toEqual(seqs(rows(1, 401)));
   expect(older()).toBe(false);
   release();
 });
 
-test.each([
-  ['above the first drop', 450, [500]],
-  ['above both', 800, []],
-])('two drops with a live row between them and a full page %s leave no hole', async (_, from, kept) => {
-  const release = await openWith(rows(1, 40));
+// Sequence numbers do not tell missed rows from rows of other chats, so rows held at a drop are not cut for it.
+test('rows held at a drop in which nothing was missed stay when a later full page starts above them', async () => {
+  (await openWith(rows(1, 40)))();
   await reconnect();
-  live(row(500));
-  await settle(100);
-  await reconnect();
-  live(row(from + 300));
-  await settle(100);
-  answer(reads()[0], rows(from, from + 299));
-  await settle();
-  expect(held()).toEqual(seqs(rows(from, from + 300)));
-  expect(held()).toEqual(expect.arrayContaining(kept));
-  stream.requestStreamEvents(primary, 300, {purpose:'older-page'}).catch(() => undefined);
-  expect(allReads().at(-1)!.before_daemon_seq).toBe(from);
-  release();
+  for (const event of rows(41, 361)) live(event);
+  await settle(1000);
+  const read = stream.requestStreamEvents(primary, 300, {purpose:'focused-refetch'});
+  answer(reads().at(-1)!, rows(62, 361));
+  await read;
+  expect(held()).toEqual(seqs(rows(1, 361)));
+  expect(texts()).toEqual(written(1, 361));
 });
