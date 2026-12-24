@@ -1,0 +1,108 @@
+// Videos in chat: availability, save from disk, the page and threads (not yet run).
+const mockDownload = jest.fn();
+const mockCancel = jest.fn();
+const mockCreateDownload = jest.fn();
+const mockGetInfo = jest.fn();
+const mockDelete = jest.fn();
+const mockRead = jest.fn();
+const mockShare = jest.fn();
+const mockFetchBlobBase64 = jest.fn();
+jest.mock('expo-file-system/legacy', () => ({
+  cacheDirectory: 'file:///cache/',
+  makeDirectoryAsync: jest.fn().mockResolvedValue(undefined),
+  getInfoAsync: (...args: unknown[]) => mockGetInfo(...args),
+  deleteAsync: (...args: unknown[]) => mockDelete(...args),
+  readAsStringAsync: (...args: unknown[]) => mockRead(...args),
+  writeAsStringAsync: jest.fn().mockResolvedValue(undefined),
+  createDownloadResumable: (...args: unknown[]) => { mockCreateDownload(...args); return { downloadAsync: mockDownload, cancelAsync: mockCancel }; },
+  EncodingType: { Base64: 'base64' },
+}));
+jest.mock('expo-sharing', () => ({ isAvailableAsync: jest.fn().mockResolvedValue(true), shareAsync: (...args: unknown[]) => mockShare(...args) }));
+let mockPolicy: unknown = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' };
+jest.mock('../src/services/pentacleStream', () => ({
+  getHostedDashboardPolicy: () => mockPolicy,
+  fetchBlobBase64: (...args: unknown[]) => mockFetchBlobBase64(...args),
+}));
+
+import { chatVideoAttachment } from 'pentacle-chat-core';
+import { checkFilm, clearFilmMemoryForTests, filmAvailability, rememberedFilm, saveFilm, threadFilmMedia } from '../src/services/chatFilm';
+import { filmPage, readFilmPageMessage } from '../src/services/chatFilmPage';
+
+const fixture = require('../pentacle-chat-core/tests/fixtures/chat_video_attachment_v1.json');
+const film = fixture.valid[0].attachment;
+const video = chatVideoAttachment(film)!;
+const ORIGIN = 'https://chat.example.ts.net';
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  clearFilmMemoryForTests();
+  mockPolicy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: ORIGIN };
+  mockDownload.mockResolvedValue({ status: 200, uri: 'x' });
+  mockGetInfo.mockResolvedValue({ exists: true, isDirectory: false, size: film.size });
+  mockDelete.mockResolvedValue(undefined);
+  mockCancel.mockResolvedValue(undefined);
+  mockShare.mockResolvedValue(undefined);
+});
+
+test('only 410 is gone; every other refusal and no answer is away', async () => {
+  expect([200, 206, 410, 401, 404, 503, 500].map(filmAvailability)).toEqual(['ready', 'ready', 'gone', 'away', 'away', 'away', 'away']);
+  await expect(checkFilm(film.upload_id, jest.fn().mockRejectedValue(new TypeError('offline')))).resolves.toBe('away');
+  expect(rememberedFilm(film.upload_id)).toBe('away');
+  mockPolicy = null;
+  const fetcher = jest.fn();
+  await expect(checkFilm(film.upload_id, fetcher)).resolves.toBe('away');
+  expect(fetcher).not.toHaveBeenCalled();
+  mockPolicy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: ORIGIN };
+  await expect(checkFilm(film.upload_id, jest.fn().mockResolvedValue({ status: 410 }))).resolves.toBe('gone');
+  await checkFilm(film.upload_id, jest.fn().mockResolvedValue({ status: 200 }));
+  expect(rememberedFilm(film.upload_id)).toBe('gone');
+});
+
+test('Save downloads the download form to a scratch file, shares that file and removes it, never reading it into memory', async () => {
+  await saveFilm(video);
+  const [address, uri] = mockCreateDownload.mock.calls[0];
+  expect(address).toBe(`${ORIGIN}/api/chat/video/${film.upload_id}?download=1`);
+  expect(uri).toMatch(/^file:\/\/\/cache\/pentacle-film-save\/[^/]+\/pentacle-wide\.mp4$/);
+  expect(mockShare).toHaveBeenCalledWith(uri, expect.objectContaining({ mimeType: 'video/mp4' }));
+  expect(mockDelete).toHaveBeenCalledWith(uri.slice(0, uri.lastIndexOf('/') + 1), { idempotent: true });
+  expect(mockRead).not.toHaveBeenCalled();
+});
+
+test('Save refuses a gone, away or short film and still removes its scratch file', async () => {
+  mockDownload.mockResolvedValueOnce({ status: 410 });
+  await expect(saveFilm(video)).rejects.toMatchObject({ code: 'film_gone' });
+  mockDownload.mockResolvedValueOnce({ status: 503 });
+  await expect(saveFilm(video)).rejects.toMatchObject({ code: 'film_away' });
+  mockGetInfo.mockResolvedValueOnce({ exists: true, isDirectory: false, size: film.size - 1 });
+  await expect(saveFilm(video)).rejects.toMatchObject({ code: 'film_incomplete' });
+  expect(mockShare).not.toHaveBeenCalled();
+  expect(mockDelete).toHaveBeenCalledTimes(3);
+});
+
+test('a cancelled Save stops the native download', async () => {
+  const controller = new AbortController();
+  mockDownload.mockImplementationOnce(() => { controller.abort(); return Promise.resolve(undefined); });
+  await expect(saveFilm(video, controller.signal)).rejects.toMatchObject({ code: 'cancelled' });
+  expect(mockCancel).toHaveBeenCalled();
+  expect(mockShare).not.toHaveBeenCalled();
+});
+
+test('the page holds one video at the film address, allows only the Web host, and its messages are checked', () => {
+  const html = filmPage({ origin: ORIGIN, src: `${ORIGIN}/api/chat/video/${film.upload_id}`, start: 0, length: '1:00' });
+  expect(html.match(/<video/g)).toHaveLength(1);
+  expect(html).toContain(`media-src ${ORIGIN};`);
+  expect(html).toContain("default-src 'none'");
+  expect(html.match(/https?:\/\/[^\s"'<;]+/g)!.every(url => url.startsWith(ORIGIN))).toBe(true);
+  expect(readFilmPageMessage('{"state":"playing","t":3.5}')).toEqual({ state: 'playing', t: 3.5 });
+  for (const junk of ['{"state":"navigate","t":0}', '{"state":"playing","t":-1}', 'x', 5, '{"state":"playing"}']) {
+    expect(readFilmPageMessage(junk)).toBeNull();
+  }
+});
+
+test('threads keep one checked film and nothing else that is not a picture', () => {
+  expect(threadFilmMedia({ attachments: [film] })).toEqual({ attachments: [video] });
+  expect(threadFilmMedia({ attachments: [film, film] })).toEqual({});
+  expect(threadFilmMedia({ attachments: [{ ...film, upload_id: 'nope' }] })).toEqual({});
+  expect(threadFilmMedia({ attachments: [{ key: 'a'.repeat(64), mime: 'application/pdf', size: 3 }] })).toEqual({});
+  expect(threadFilmMedia(null)).toEqual({});
+});
