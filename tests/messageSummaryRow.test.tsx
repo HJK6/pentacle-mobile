@@ -53,9 +53,9 @@ test('the bubble shows the summary, the icon shows the exact words in its place,
 });
 
 test('opening holds the top of the bubble where it was', () => {
-  const tops = [400, 120];
+  let top = 400;
   MockNativeMethods.measureInWindow.mockImplementation((done: (x: number, y: number, w: number, h: number) => void) =>
-    done(0, tops.shift() ?? 400, 300, 60));
+    done(0, top, 300, 60));
   const frame = jest.spyOn(global, 'requestAnimationFrame').mockImplementation(run => { run(0); return 0; });
   const scroll = { pause: jest.fn(), shift: jest.fn(), onScroll: () => () => {}, bottom: (done: (y: number) => void) => done(800) } as unknown as SummaryScroll;
   render(<SummaryScrollContext.Provider value={scroll}>
@@ -67,8 +67,13 @@ test('opening holds the top of the bubble where it was', () => {
   const row = toggle().parent!;
   let held = row;
   while (!held.props.onLayout) held = held.parent!;
+  top = 120;
   fireEvent(held, 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 200 } } });
   expect(scroll.shift).toHaveBeenCalledWith(400 - 120);
+  // Native text can settle its size over a later layout; the top is still held.
+  top = 350;
+  fireEvent(held, 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 240 } } });
+  expect(scroll.shift).toHaveBeenLastCalledWith(400 - 350);
   MockNativeMethods.measureInWindow.mockReset();
   frame.mockRestore();
 });

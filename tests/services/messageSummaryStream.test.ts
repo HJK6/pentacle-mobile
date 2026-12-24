@@ -27,7 +27,8 @@ const ordinary = {stream_id:'home:claude:one', host:'home', provider:'claude', s
   session_generation:'fixture-generation', online:true, bootstrap_state:'ready'};
 const user = (session: Frame, seq: number, extra: Frame = {}) => ({...session, session_id:session.stream_id, kind:'USER',
   timestamp:'2026-12-23T05:41:00.000Z', text:'Words ' + seq, daemon_seq:seq, message_id:'input-' + seq,
-  raw: session === composite ? {assistant_composite:true} : {request_id:'request-' + seq}, ...extra});
+  // Every row carries both identifiers, so the chat kind alone picks the one that counts.
+  raw: {request_id:'request-' + seq, ...(session === composite && {assistant_composite:true})}, ...extra});
 const original = global.WebSocket;
 let socket: Socket;
 let stream: typeof import('../../src/services/pentacleStream');
