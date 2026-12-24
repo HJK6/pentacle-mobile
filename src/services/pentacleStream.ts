@@ -8203,6 +8203,8 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
     currentOptimisticId: optimisticId,
     currentRequestId: newRequestId,
   };
+  // An earlier write may have arrived. A Retry that finds no connection does not change that.
+  const notConnected = optimistic.failure_reason === DELIVERY_UNCONFIRMED ? DELIVERY_UNCONFIRMED : NOT_CONNECTED;
   setState(rotateOptimisticSendRequestId(
     reduceRetryOptimisticSend(state, optimisticId, Date.now()),
     optimisticId,
@@ -8215,10 +8217,12 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
     const current = state.optimisticSends?.[optimisticId];
     if (!current || current.request_id !== newRequestId || current.status !== 'dispatched') return !!current && isDelivered(current);
     if (!ready) {
-      markOptimisticFailed(optimisticId, NOT_CONNECTED);
+      markOptimisticFailed(optimisticId, notConnected);
       emitRetryTelemetry(retryTelemetry, 'transport_undispatched', 'failed');
       return false;
     }
+    // Every connection that failed in between has cleared it.
+    attempted.add(newRequestId);
   }
   const dispatch = (attachments?: ChatAttachment[]) => dispatchHeldSend(
     optimisticId,
@@ -8229,7 +8233,7 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
     if (error instanceof Error && error.message === NOT_CONNECTED) {
       // Rejected before any frame left (socket not open): nothing was
       // dispatched, so there is no echo to wait for — terminal, not ambiguous.
-      markOptimisticFailed(optimisticId, error.message);
+      markOptimisticFailed(optimisticId, notConnected);
       emitRetryTelemetry(retryTelemetry, 'transport_undispatched', 'failed');
       return false;
     }
@@ -8619,7 +8623,8 @@ async function restoreOutboxOnConnection() {
       });
     }
     dispatchOfflineQueuedSends(currentSocketGeneration);
-    dispatchOfflineQueuedNotificationResolves(currentSocketGeneration);
+    // Before the greeting nothing is written. The greeting itself comes back here.
+    if (state.connected) dispatchOfflineQueuedNotificationResolves(currentSocketGeneration);
   })().finally(() => {
     if (outboxRestore === work) outboxRestore = null;
   });

@@ -270,6 +270,23 @@ describe('seen in time', () => {
   });
 });
 
+test('a Retry without a connection still says that the text may have arrived', async () => {
+  const j = await connect(sessions);
+  write(j); await flush();
+  const {request_id} = texts()[0];
+  await lose();
+  await idle(31);
+  const {optimistic_id} = rows(j.stream)[0];
+  for (let tap = 0; tap < 2; tap++) {
+    const retried = j.stream.retryOptimisticSend(optimistic_id);
+    await jest.advanceTimersByTimeAsync(20_000);
+    await expect(retried).resolves.toBe(false);
+    expect(rows(j.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed, request_id}]);
+  }
+  expect(texts()).toHaveLength(1);
+  j.cleanup();
+});
+
 describe('the row fails while its save still runs', () => {
   test('Retry meets the save that is still running: written once', async () => {
     const j = await connect(sessions);
@@ -285,7 +302,7 @@ describe('the row fails while its save still runs', () => {
     await expect(retried).resolves.toBe(true);
     j.cleanup();
   });
-  test('the link is lost during the save of a Retry: it fails as not connected, the next Retry keeps the request ID', async () => {
+  test('the link is lost during the save of a Retry: it still asks, the next Retry keeps the request ID', async () => {
     const j = await connect(sessions);
     write(j); await flush();
     const {request_id} = texts()[0];
@@ -299,7 +316,7 @@ describe('the row fails while its save still runs', () => {
     release(); await flush();
     await expect(retried).resolves.toBe(false);
     expect(texts()).toHaveLength(0);
-    expect(rows(again.stream)).toMatchObject([{status:'failed', failure_reason:'Pentacle stream is not connected', request_id}]);
+    expect(rows(again.stream)).toMatchObject([{status:'failed', failure_reason:unconfirmed, request_id}]);
     await goodConnection();
     void again.stream.retryOptimisticSend(optimistic_id); await flush();
     expect(texts().map(frame => frame.request_id)).toEqual([request_id]);
@@ -592,6 +609,31 @@ describe('the last screen was gone and came back', () => {
   });
 });
 
+test('a saved answer to a notification is not written before the service has greeted', async () => {
+  const j = await connect(sessions);
+  await lose();
+  void j.stream.resolveNotification({notification_id:'card', action_kind:'ack'}).catch(() => undefined); await flush();
+  expect(saved()).toMatchObject([{kind:'notification_resolve'}]);
+  j.cleanup();
+  jest.resetModules();
+  MockWebSocket.instances = [];
+  const fs = require('expo-file-system/legacy'), read = fs.readDirectoryAsync.getMockImplementation();
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  fs.readDirectoryAsync.mockImplementation(async (uri: string) => { await held; return read(uri); });
+  const stream = require('../../src/services/pentacleStream') as Stream;
+  stream.setPentacleAuthToken(credential(account));
+  const cleanup = stream.subscribePentacleStream(jest.fn());
+  await jest.advanceTimersByTimeAsync(0); await flush();
+  const socket = latest(), answers = () => socket.frames('notification.resolve');
+  socket.open();
+  release(); await flush();
+  expect(answers()).toEqual([]);
+  await goodConnection(sessions, socket);
+  expect(answers()).toHaveLength(1);
+  cleanup();
+});
+
 test('a service restart keeps the unwritten text waiting and does not write the written one again', async () => {
   const j = await connect(sessions);
   write(j); await flush();
@@ -712,6 +754,22 @@ describe('a written text the service has no receipt for', () => {
     await history(j, []);
     const release = slowDisk();
     void j.stream.retryOptimisticSend(id); await flush();
+    await history(j, []);
+    expect(rows(j.stream)).toMatchObject([{status:'dispatched'}]);
+    release(); await flush();
+    expect(texts()).toHaveLength(2);
+    j.cleanup();
+  });
+  test('a Retry that waited for this connection is not ended by the older answer', async () => {
+    const j = await connect(sessions);
+    const id = write(j); await flush();
+    await lose(); await goodConnection();
+    await history(j, []);
+    await lose();
+    void j.stream.retryOptimisticSend(id); await flush();
+    await lose();
+    const release = slowDisk();
+    await goodConnection();
     await history(j, []);
     expect(rows(j.stream)).toMatchObject([{status:'dispatched'}]);
     release(); await flush();
