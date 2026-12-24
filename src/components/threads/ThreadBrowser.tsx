@@ -116,7 +116,7 @@ export function ThreadBrowser({ onBack, newThread, threads, listPosition, select
     return status && !selected.hideContent ? <ThreadQuestions.Provider key={selected.id} value={threadDeck}>
       <ThreadStatusDetail status={status} waiting={waiting} milestones={milestones}
       context={statusContext && { ...statusContext, questions: questions.filter(q => statusContext.questions.includes(q)) }} readSource={readSource} titleHeader={titleHeader}
-      sourceHeader={header(false)} mark={<ThreadMark path={selected.mark} color={color(selected)} />} laneColor={color(selected)}
+      sourceHeader={header(false)} laneColor={color(selected)}
       statusVisible={open} onStatusVisibleChange={shown => setStatusScope(shown ? status.scope : null)}
       conversation={conversation} />
     </ThreadQuestions.Provider> : conversation(titleHeader);

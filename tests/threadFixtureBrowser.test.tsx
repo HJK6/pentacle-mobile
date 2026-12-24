@@ -384,7 +384,8 @@ test('a fresh all-events fold removing a decision source clears the hidden decis
   expect(screen.getByText('Decision ⌄', { includeHiddenElements: true })).toBeTruthy();
   revoked = true;
   fireEvent.press(screen.getByLabelText('All events'));
-  await screen.findByText(/Message count unknown/);
+  await waitFor(() => expect(screen.queryAllByText(missing.choice, { includeHiddenElements: true })).toHaveLength(0));
+  expect(screen.queryByText(/Message count unknown/)).toBeNull();
   const hidden = screen.queryAllByText(missing.choice, { includeHiddenElements: true });
   expect(hidden).toHaveLength(0);
   expect(screen.queryByText('Decision ⌄', { includeHiddenElements: true })).toBeNull();

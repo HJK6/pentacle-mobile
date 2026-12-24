@@ -23,7 +23,6 @@ type Props = {
   onStatusVisibleChange: (visible: boolean) => void;
   titleHeader: React.ReactNode;
   sourceHeader: React.ReactNode;
-  mark: React.ReactNode;
   laneColor: string;
   conversation: (header: React.ReactNode, navigation: ThreadSourceNavigation | undefined, visible: boolean) => React.ReactNode;
 };
@@ -39,7 +38,7 @@ function Back({ onPress }: { onPress: () => void }) {
 
 /** One header and a covering sheet. The conversation never unmounts during a Status visit. */
 export function ThreadStatusDetail({ status, waiting, milestones, context, readSource, titleHeader, sourceHeader,
-  mark, laneColor, statusVisible, onStatusVisibleChange, conversation }: Props) {
+  laneColor, statusVisible, onStatusVisibleChange, conversation }: Props) {
   const { palette: p } = useActiveTheme();
   const navigator = useRef<SourceNavigator | null>(null);
   const attempt = useRef(0);
@@ -203,7 +202,7 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
       <View style={[StyleSheet.absoluteFill, sheetHidden && styles.hidden]} pointerEvents={sheetHidden ? 'none' : 'auto'}
         accessibilityElementsHidden={sheetHidden} importantForAccessibility={sheetHidden ? 'no-hide-descendants' : 'auto'}>
         <ThreadStatusView status={status} waiting={waiting} context={context} milestones={milestones} position={position}
-          mark={mark} laneColor={laneColor} decisions={decisions} onFilter={setDecisions}
+          laneColor={laneColor} decisions={decisions} onFilter={setDecisions}
           onQuestion={openQuestion} onReview={openReview} onSource={openSource} />
       </View>
       {sourceOverlay && <View testID="thread-status-source-reader" style={[StyleSheet.absoluteFill, { backgroundColor: p.panel }]} accessibilityViewIsModal>

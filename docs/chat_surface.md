@@ -407,8 +407,10 @@ Selected ordinary Threads details open directly on Chat. The header names the
 lane, then the model and effort of the qualified lead while the detail is
 verified and that exact lead and generation is in the session list. A state is
 named only when the thread is not open. A single Status chip in
-its header covers the conversation with a lifted Status sheet. Cosmic uses its
-own theme sheet, starfield and ring decoration. The registered Chat and ledger
+its header covers the conversation with the Status sheet, on the chat's own
+background and starfield. Words in the sheet are Rajdhani at 22 for the
+objective, 17 for content and 13 for labels. The event rows keep their own
+styles. The registered Chat and ledger
 transcript stay mounted with draft, media and native reading position intact;
 covered conversation controls pass voice ownership to the global voice bar.
 
@@ -416,9 +418,10 @@ The selected contextual show identifies the physical, unmerged thread and its
 current binding. The client reads `thread_ledger.thread.status` for that ID on
 open, Status entry, filter change, foreground and reconnect. The response must
 match the request ID, operation and thread. Objective, criteria, progress and
-freshness come from the independent server fold. The criteria ring uses only the
+freshness come from the independent server fold. The criteria count uses only the
 verified denominator and met count. Status and its inline event log use one
-scroller; freshness at the bottom distinguishes zero from unknown.
+scroller; the footer names a message count, zero included, only when the service
+sends a number.
 
 The supplemental full timeline with `include_milestones: true` is independent of
 conversation paging. The log merges authorized authored and supplemental rows by
