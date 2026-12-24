@@ -137,7 +137,8 @@ export type TypedFooter =
 
 export function typedFooter(card: PentacleQuestionCard, draft: MobileQuestionDraft): TypedFooter {
   if (card.kind === 'review') return { variant: 'review' };
-  if (card.subkind === 'routine') return { variant: 'routine' };
+  // An own answer typed on a routine is sent alone by the ordinary Send; its two buttons come back when the field is empty.
+  if (card.subkind === 'routine' && !draft.note.trim()) return { variant: 'routine' };
   // An own answer typed on an action card is sent alone, like on any card; the done option is then a chip.
   if (card.kind === 'action' && !card.input && draft.note.trim()) return { variant: 'default', sendLabel: 'Send' };
   if (card.kind === 'action') return { variant: 'action', hasInput: !!card.input };
@@ -150,7 +151,7 @@ export function typedFooter(card: PentacleQuestionCard, draft: MobileQuestionDra
 
 // Own-answer field placeholder, or null when the kind has none.
 export function ownFieldPlaceholder(card: PentacleQuestionCard, hasSelection: boolean): string | null {
-  if (card.subkind === 'routine' || card.kind === 'review') return null;
+  if (card.kind === 'review') return null;
   if (card.kind === 'action' && card.input) return null;
   if (card.kind === 'input') return 'Add a note…';
   if (card.kind === 'check') return 'Say what you saw…';

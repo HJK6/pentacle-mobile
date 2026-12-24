@@ -32,13 +32,13 @@ shows the generic card unchanged and stays answerable.
 | `TypedCardBody.tsx` | title, deadline, blocks, answer area, blocks after, own-answer field; routes a review to `ReviewCard` |
 | `TypedBlocks.tsx` | amount + facts (one box), flag, link, meter, steps, list, image, preview, text |
 | `TypedOptions.tsx` | plain rows with RECOMMENDED, grouped rows with "Applies to" chips, number stepper, picture tiles with the picked one larger |
-| `TypedFooter.tsx` | Skip + Send; routine buttons; action primary (and "Send code"); input "Send 8 mm"; review Give feedback / Approve / Cancel / Send feedback |
+| `TypedFooter.tsx` | Skip + Send; routine buttons while no own answer is typed; action primary (and "Send code"); input "Send 8 mm"; review Give feedback / Approve / Cancel / Send feedback |
 | `LaterChips.tsx` | "Or do it later" on an action card: In 1 hour, Tonight (9 PM, hidden from 8 PM), Tomorrow morning (8 AM), Pick a time |
 | `ReviewCard.tsx` | screen carousel, strip, drag, Design hand-off, stale-version line, feedback box with speech to text |
 | `typedAnswer.ts` | selection, "can send", and the text-slot encoding (pure) |
 | `SecretCard.tsx` | the secret card's fields (lock, dots, eye), "Saved as" / "Used by", the decline chip, the refusal line, the "Saved" receipt |
 | `secretEntry.ts` | what is typed on the secret card on screen (`useSecretEntry`), the values sent, the refusal words |
-| `QuestionPicture.tsx`, `useQuestionPicture.ts` | blob pictures with a placeholder; cached per session |
+| `QuestionPicture.tsx`, `useQuestionPicture.ts` | blob pictures with a placeholder; cached per session; image blocks and the larger picked option open in the image viewer |
 
 The header shows the kind line (`APPROVAL · SPEND`, `REVIEW · DESIGN`) above the source line.
 Typed cards are drawn in the theme's green.
@@ -54,6 +54,12 @@ Typed cards are drawn in the theme's green.
 - **One text field.** Typing clears the selection; choosing an option afterwards keeps the
   text as a note. Encoding: input `8 mm` (+ `\nnote`), entry `85%` (+ `\nnote`), note on an
   option, own answer with no selection, the code as text.
+- **Routine.** Its two options are the two buttons. A typed own answer replaces them with Skip and
+  Send, which sends the words alone; clearing the field brings the buttons back.
+- **Pictures.** A tap on an image block opens it in `ImageViewerModal` among the card's image
+  blocks; the larger picture under picture options opens alone. The viewer reads the picture by its
+  blob key, so it can share the file. A picture that is loading or unavailable does not open, a
+  picture option's tile only picks it, and a review's screens keep Design and the strip.
 - **Action card.** Without an input, the first option is the footer's primary and the others
   are chips that answer by themselves (a typed own answer is sent alone, and then every option
   is a chip that sends with it as the note). With an input, the value is sent as text (a number
