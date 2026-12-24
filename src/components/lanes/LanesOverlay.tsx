@@ -2,7 +2,7 @@ import React from 'react';
 import type { WorkLanesInventory } from 'pentacle-chat-core';
 import type { LaneCardViewModel, LaneUpdateEntry } from '../../services/workLanes';
 import type { ReadWorkLaneShow } from './useWorkLaneShow';
-import ReadableLanes from './ReadableLanes';
+import ReadableLanes, { type LaneTarget } from './ReadableLanes';
 import type { ReadLaneUpdates, MarkLaneUpdates } from "./useLaneUpdates";
 
 export default function LanesOverlay(props: {
@@ -22,6 +22,7 @@ export default function LanesOverlay(props: {
   feedConnection?: number | null;
   readUpdates?: ReadLaneUpdates;
   markUpdates?: MarkLaneUpdates;
+  target?: LaneTarget;
 }) {
   return <ReadableLanes {...props} />;
 }

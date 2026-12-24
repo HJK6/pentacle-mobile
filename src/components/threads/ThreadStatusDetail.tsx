@@ -76,7 +76,7 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
   const sourceRecords = useMemo(() => {
     const current = status.current?.current;
     const records = [...(status.all?.events ?? []), ...(status.decisions?.events ?? []),
-      ...(current?.objective ? [current.objective] : []), ...(current?.checks ?? []), ...(current?.decisions ?? []),
+      ...(current?.objective ? [current.objective] : []), ...(current?.scope ? [current.scope] : []), ...(current?.checks ?? []), ...(current?.decisions ?? []),
       ...(current?.progress ? [current.progress] : [])];
     const held = new Map<number, (typeof records)[number]>();
     for (const record of records) {
@@ -88,7 +88,7 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
     return [...held.values()];
   }, [status.all, status.decisions, status.current]);
   const navigation = useMemo<ThreadSourceNavigation | undefined>(() => status.scope.threadId
-    ? { scope: status.scope, records: sourceRecords, color: laneColor, navigator, exact: source?.row } : undefined, [status.scope, sourceRecords, laneColor, source?.row]);
+    ? { scope: status.scope, records: sourceRecords, color: laneColor, filings: status.current?.filings, navigator, exact: source?.row } : undefined, [status.scope, sourceRecords, laneColor, status.current?.filings, source?.row]);
 
   const origin = (): Origin => ({ scope: status.scope, decisions, place: position.capture() });
   const begin = () => {
