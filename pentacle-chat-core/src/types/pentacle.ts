@@ -86,7 +86,11 @@ export interface PentacleMessageEnvelope {
   [key: string]: unknown;
 }
 
+export type PentacleMessageSummary = { text: string; revision: number };
+
 export interface PentacleEvent {
+  /** The agent's summary of this operator message, when one is saved. */
+  summary?: PentacleMessageSummary;
   daemon_seq: number;
   host: string;
   provider: string;
@@ -174,6 +178,9 @@ export interface PentacleHostStatus {
 export interface PentacleMachineStats {
   host: string;
   cpu_load_1m: number;
+  // Additive wire-v1 field. Absent from legacy producers; null means the
+  // current producer could not measure CPU utilization.
+  cpu_usage_pct?: number | null;
   memory_used_bytes: number;
   memory_total_bytes: number;
   disk_used_bytes: number;
@@ -263,6 +270,8 @@ export interface PentacleSessionSummary {
   pending: boolean;
   working: boolean;
   working_label?: string;
+  // Existing daemon capture metadata: transport_unknown is not checked idle.
+  capture_liveness?: string;
   // Composite turn start in epoch milliseconds. Null means idle, absent means legacy.
   working_turn_started_ms?: number | null;
   eta_at?: string | null;
@@ -708,7 +717,14 @@ export interface PentacleEventBucket {
   requestsByWindow?: Partial<Record<EventBucketRequestWindow, EventBucketRequestState>>;
 }
 
+export type PentacleMessageDutyState = 'waiting' | 'working' | 'acknowledged' | 'answered';
+
 export interface PentacleStreamState {
+  /** Pushed summaries by stream ID, then by message or request ID. */
+  messageSummaries?: Readonly<Record<string, Readonly<Record<string, PentacleMessageSummary>>>>;
+  /** Pushed duty states by stream and message. */
+  messageDuties?: Readonly<Record<string, Readonly<Record<string,
+    { threadId: string; state: PentacleMessageDutyState | null; revision: number }>>>>;
   /** The daemon advertised `work_lane_updates_v1` on this connection; feed requests are sent only while true. */
   workLaneUpdatesSupported?: boolean;
   connected: boolean;
@@ -721,6 +737,9 @@ export interface PentacleStreamState {
   // incrementally to bucket/index accessors.
   eventBucketsByStream?: Record<string, PentacleEventBucket>;
   eventBucketMutationRevision?: number;
+  // Streams whose operator paged older history; their per-stream event cap is
+  // lifted so the older pages are not the first rows evicted.
+  historyExpandedStreamIds?: readonly string[];
   drafts: Record<string, PentacleEvent>;
   hosts: Record<string, PentacleHostStatus>;
   machineStats: Record<string, PentacleMachineStats>;
@@ -732,6 +751,9 @@ export interface PentacleStreamState {
   notifications: PentacleNotification[];
   workingStates?: Record<string, WorkingStateData>;
   workingByStream?: Record<string, TurnState>;
+  // Streams still shown as working although the last resync could not check
+  // them, with the time (epoch ms) since when.
+  workingKeptSince?: Record<string, number>;
   optimisticSends?: Record<string, OptimisticSendState>;
   optimisticByRequestId?: Record<string, string>;
   // Stage 5c — per-stream content-version counter. Monotonically increases for

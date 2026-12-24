@@ -107,6 +107,17 @@ seconds prefer fresh `working.state.elapsed_ms`, anchored to the local clock,
 and fall back to `turn.firstServerEventAt`. A transient remote elapsed dip must
 not move the display backward within one working episode.
 
+After a service restart the first inventory can say `working: false` with
+`capture_liveness: transport_unknown`, before anything has looked at the agent.
+For the same session generation this does not end Working: a running turn stays,
+and so does a list row that said Working when the phone has seen no turn end.
+Working then ends at once on a checked idle state, a dead pane or a new session
+generation, and after 30 seconds without a checked report. `workingKeptSince`
+holds the start of that time and the stream service ends it with its own timer.
+A later working report shows Working again. An offline machine still reads
+offline in the lists. The front desk chat has its own working source and is not
+part of this rule.
+
 The stop action uses the same interrupt request as the keyboard escape path.
 Repeated presses in one turn are latched to one effective request. The daemon
 answers a delivered Escape with `interrupt_unconfirmed` because it cannot see the
@@ -129,13 +140,48 @@ tap while the first send is pending keeps the new text and asks the user
 to wait. In a saved thread the next send can start after local admission.
 A retained recording owns its status and controls until acknowledgement.
 
+Reply on a thread's line in the assistant chat opens a label above the
+composer. The label closes once the reply is taken over: the outbox entry or
+the thread record is saved, or a recording has its Send. A refusal before that
+keeps the label and the words, and so do newer words or photos. The assistant's
+own composer drops Send and the microphone for half a second after the label
+closed, because the second half of a double tap belongs to the reply. "Check
+delivery in the thread." follows the sent reply itself: it shows while the
+reply failed or stayed unclear and goes away when Retry or a late receipt
+brings it through, or with the next reply or send.
+
+While the assistant session has `home_direct_reply_v1`, Reply only adds the
+label: the assistant's own composer keeps its words and sends an ordinary
+assistant message with `reply_to_message_id`, never together with
+`reply_to_question_id`. The way is chosen at the tap on Reply and stays with
+the message through Retry, reconnect and restart. Such a reply leaves only
+when the session list of the current connection still has the capability.
+Send without a connection queues nothing. The label and its words stay until the
+outbox has saved the message. If that fails, no row is left and nothing leaves.
+A reply under way waits for the new
+list and becomes a failed row with its words when the capability is gone. It
+never goes to the lead's chat instead. Another account or a change of the
+capability locks an open label; a new lead does not.
+
+A recording takes the line whose label is open at the tap on Send. Cancel takes
+the line away, and Reply on another line replaces it. Leaving the chat or a
+restart decides nothing, so the saved line stays. After that tap nothing changes
+it, also not while the audio is still being saved. The
+link is in the saved recording, in `send_mandate.reply_to_message_id` when the
+daemon sends the transcript, and in the ordinary send otherwise.
+`voice_operation` stays unchanged. The capability is checked before the upload, before the transcript
+leaves and on every Retry. Without it the recording stays a failed row with
+Retry and Discard. The label it locked closes once Retry brings the recording
+through.
+
 Registered chat checks the original thread, stream and session generation
 again before dispatch, including retry and reconnect. When that check fails,
 keep the original draft or pending send for recovery. Never route it to a
 replacement agent automatically. After reopening the thread, a new tap
 checks the current agent again. Saved thread messages keep their original protocol and
-destination. Closed history requires an advertised choice at the current
-revision. Checking delivery status is read-only.
+destination. When the service offers it, Send reopens a finished thread at the
+revision it shows; a choice saved earlier is kept exactly. Checking delivery
+status is read-only.
 
 ### Photo attachments
 
@@ -160,7 +206,43 @@ gets "Each image must be 25 MiB or smaller." before decoding. An accepted image 
 like a library photo and staged as the same item, so preview, remove, limits,
 failed send, Retry and discard are the photo path. Only the picker's copy in the
 app's cache or tmp folder is deleted afterwards. A binary without the picker
-shows "Could not open Files." Documents are not sent from the phone yet.
+shows "Could not open Files."
+
+Documents. In a direct chat with the front desk or an agent, while the current
+connection's snapshot lists `operator_documents_v1`, Files also attaches a
+document. The extension decides, never the reported type or the bytes: `.pdf`,
+`.zip`, `.3mf`, `.stl`, `.step`, `.stp`, `.scad`, `.txt`, `.csv` and `.md`.
+Every other non-image file then gets "This file type cannot be attached." A
+thread chat refuses a document with "Only images can be attached in a thread.",
+so does a reply under a label in the assistant chat, at Send also for a document
+staged before Reply (Cancel lets it go out as an ordinary message), and without the ability a document gets wave 1's "Only images can be attached."
+An empty file gets "Empty files cannot be attached." The ability is forgotten on
+disconnect and a daemon restart; the daemon checks again whatever the phone
+believes. A document is copied at its original bytes into the app cache
+(`composer-documents/`) and shows in the strip as a file chip with its name,
+size and X. The mic is off while a document is staged, because a voice message
+cannot carry one. One message is at most five items and 20 MiB, photos after
+compression plus documents, refused before staging with "Files in one message
+must total 20 MiB or less." in either pick order; a photo is still at most 4 MiB.
+
+A message with a document is saved in the durable outbox with each file's name,
+size and place, and the composer's cache copy is deleted once the outbox holds
+its own (and on X). It is sent upload first and never through the
+send-on-my-behalf mandate. Each document goes up as a managed upload
+(`purpose: "chat_attachment"` and its name) in 512 KiB pieces read 64 KiB at a
+time from the outbox copy, under a request id saved before the first byte and
+kept for that file in that message. Then one ordinary `send` carries each
+document as `{key, upload_id, mime, filename, size}` under the message's own
+`photo-` request id. A kill or a lost reply repeats the same ids, so nothing is
+sent twice. Only a definite `attachment_missing` for that send starts one new
+attempt: new ids, saved before use, every document of the message uploaded
+again and one new send. Without the ability, or without the durable outbox,
+nothing goes up another way and the row is "Failed sending" with Retry. A
+damaged stored entry keeps its words and files and shows failed. Discard removes
+the entry and its files, and sends nothing, also after a kill between the last
+upload and the send. The operator's row while sending or failed shows each
+document's name and size, no local path and no Save; the daemon's echo replaces
+it with one file bubble, also after a restart.
 
 Wire attachments contain a blob key, MIME type, and optional dimensions/size
 and hash. Local `file://` preview URIs are display-only and never go over the
@@ -270,6 +352,18 @@ recent history, tracks fetched and in-flight ids, retries failures after 1000 ms
 and clears those sets on disconnect. A successful response is folded as one
 historical batch so it cannot overwrite live working state. Emit a
 `chat:history_backfill_rendered` signal only after a real content row exists.
+
+A chat holds at most 1200 events. Above that the oldest by daemon sequence are
+dropped, never the newest, and messages still being sent stay. An older page
+applied by Load earlier lifts the limit for that chat
+(`historyExpandedStreamIds`) while it stays open, also through a reconnect or a
+snapshot. Leaving the chat clears the mark and the next event applies the limit
+again. The front desk chat has no limit.
+
+When the limit cuts a chat, the position for Load earlier moves to the oldest row
+still held, and a start that was already reached is forgotten. An older page that
+was requested before such a cut no longer joins the held rows: it is dropped and
+the next Load earlier asks from the new position.
 
 ## Questions
 

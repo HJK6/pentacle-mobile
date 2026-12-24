@@ -406,7 +406,9 @@ function MachineStatsPanel({ machine, now }: { machine: DisplayMachineStatsCard;
           <StatMeter label="RAM" value={memPct} detail={bytesDetail(stats.memory_used_bytes, stats.memory_total_bytes)} />
           <StatMeter label="Storage" value={diskPct} detail={bytesDetail(stats.disk_used_bytes, stats.disk_total_bytes)} />
           <View style={styles.statGrid}>
-            <StatPill label="Load 1m" value={formatLoad(stats.cpu_load_1m)} />
+            {typeof stats.cpu_usage_pct === 'number'
+              ? <StatPill label="CPU" value={formatPct(stats.cpu_usage_pct)} />
+              : <StatPill label="Load 1m" value={formatLoad(stats.cpu_load_1m)} />}
             <StatPill label="Uptime" value={formatUptime(stats.uptime_seconds)} />
           </View>
         </View>
