@@ -1,7 +1,8 @@
 import { NavigationContainerRefContext } from '@react-navigation/core';
 import { openExistingThread } from '../../services/threadNavigation';
 import { OriginContext, ThreadOriginRow, type Quote } from './ThreadOriginRow';
-import { SummarizedMessage, SummaryPoints, SummaryScrollContext, useSummaryScroll } from './MessageSummary';
+import { SummarizedMessage, SummaryPoints, SummaryScrollContext, useHeldTop, useSummaryScroll } from './MessageSummary';
+import { RecordRow } from '../threads/ThreadStatusViews';
 import { useThreadLabels } from './useThreadLabels';
 import { useThreadReply } from './useThreadReply';
 import { DeliveryControls, type Delivery } from './Delivery';
@@ -171,7 +172,7 @@ import { useUserPreference } from '../../../src/services/userPreferences';
 import { getAssistantRole, getHostTheme, getChatMachineName } from '../../../src/config/local';
 import { interpretPentacleEvent, peekEventsForStream, invalidateSessionDetailCache, MAX_CHAT_ATTACHMENTS, SESSION_SENDING_VISIBLE_AFTER_MS, parsePeerAgentMessage, type ChatAttachment, type ChildAgent, type DesignTarget, type PentacleTranscriptItem } from 'pentacle-chat-core';
 import PhoneAlarms from '../../../src/components/PhoneAlarms';
-import { readMarkdownFence, splitFencedText, localizeUtcInText, parseMarkdown, parseInline, decodeMessageSummary, type MdInline, type MdBlock } from 'pentacle-chat-core';
+import { readMarkdownFence, splitFencedText, localizeUtcInText, parseMarkdown, parseInline, decodeMessageSummary, threadFactLabel, type MdInline, type MdBlock } from 'pentacle-chat-core';
 import { stripClaudeExpandHint } from 'pentacle-chat-core';
 import { MISSING_SESSION_REDIRECT_MS, shouldArmRedirectTimer } from '../../../src/services/sessionScreenRedirect';
 import { autoscrollTelemetryReason, followingBottom, planScroll, queueBottomScroll } from '../../../src/services/sessionScreenScroll';
@@ -5335,6 +5336,7 @@ function ChatViewport({
     <ChatMessageRow readOnly={readOnly} expanded={harnessExpandedRowId === item.id}
       item={item} notice={item.notice}
       statusMarkers={sourceAdapter.markers.get(item.id)}
+      laneColor={sourceAdapter.color}
       sourceHighlighted={sourceAdapter.highlighted === item.id}
       chrome={chrome}
       streamId={native ? streamId : undefined}
@@ -5357,7 +5359,7 @@ function ChatViewport({
       selectionRowPosition={transcriptData.length - 1 - index}
       onOpenDirectChildThread={openChild}
     />
-	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.highlighted, readOnly, confirmed]);
+	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.color, sourceAdapter.highlighted, readOnly, confirmed]);
   // A callback used as a component type remounts the active paging button
   // whenever its props change. Keep the element mounted through refreshes.
   const transcriptFooter = useMemo(() => (
@@ -5681,30 +5683,33 @@ function ChatViewport({
   );
 }
 
-export function ChatMessageRow({ expanded, notice, statusMarkers, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; statusMarkers?: readonly StatusEvent[]; sourceHighlighted?: boolean }) {
+export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; statusMarkers?: readonly StatusEvent[]; laneColor?: string; sourceHighlighted?: boolean }) {
+  // Checks keep their marker on the message; objectives and decisions read as lines after it.
+  const checks = statusMarkers?.filter(entry => entry.kind === 'check');
+  const lines = statusMarkers?.filter(entry => threadFactLabel(entry)).sort((a, b) => a.sequence - b.sequence);
   const content = <TranscriptRowWithFetchedAttachments {...props} />;
   return (
     <View style={[styles.machineGroup, expanded && styles.harnessExpandedRow,
       sourceHighlighted && { borderColor: props.chrome.accent, borderWidth: 1, borderRadius: 5 }]}
       testID={sourceHighlighted ? 'thread-status-source-highlight' : undefined}>
-      {!!statusMarkers?.length && <ThreadStatusMarker entries={statusMarkers} color={props.chrome.accent} />}
+      {!!checks?.length && <ThreadStatusMarker color={props.chrome.accent} />}
       {props.item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{props.item.timestampLabel}</Text> : null}
       {notice ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{notice}</Text> : null}
       {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId} duty={props.item.duty}>{content}</ThreadOriginRow> : content}
+      {lines?.map(entry => <ThreadEventLine key={entry.sequence} entry={entry} color={laneColor ?? props.chrome.accent} words={props.item.text} />)}
     </View>
   );
 }
 
-function ThreadStatusMarker({ entries, color }: { entries: readonly StatusEvent[]; color: string }) {
-  const [expanded, setExpanded] = useState(false);
-  const reasons = entries.flatMap(entry => entry.kind === 'decision' && entry.reason ? [entry.reason] : []);
-  const label = [...new Set(entries.map(entry => entry.kind === 'check' ? 'Criterion' : entry.kind === 'objective' ? 'Objective' : 'Decision'))].join(' · ');
-  return <View style={{ paddingVertical: 3 }}>
-    {reasons.length ? <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)}
-      style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color }}>{label} {expanded ? '⌃' : '⌄'}</Text></Pressable>
-      : <Text style={{ color }}>{label}</Text>}
-    {expanded && reasons.map((reason, index) => <Text key={index} style={{ color: P.muted }}>{reason}</Text>)}
+function ThreadEventLine({ entry, color, words }: { entry: StatusEvent; color: string; words: string }) {
+  const { row, hold, settle } = useHeldTop();
+  return <View ref={row} onLayout={settle} collapsable={false} style={styles.eventLine} testID={`thread-event-line-${entry.sequence}`}>
+    <RecordRow entry={entry} color={color} line={{ words, hold }} />
   </View>;
+}
+
+function ThreadStatusMarker({ color }: { color: string }) {
+  return <View style={{ paddingVertical: 3 }}><Text style={{ color }}>Criterion</Text></View>;
 }
 
 function RestoredPhoto({ image, index }: { image: NonNullable<ThreadMedia['attachments']>[number]; index: number }) {
@@ -8128,6 +8133,10 @@ const styles = themedStyles(() => ({
   // The summary row already limits the width beside its icon.
   summaryBubble: {
     maxWidth: '100%',
+  },
+  // Clears the log row's marker overhang.
+  eventLine: {
+    marginLeft: 10,
   },
   userBubbleContent: {
     paddingHorizontal: 14,
