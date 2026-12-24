@@ -442,6 +442,14 @@ turns the row neutral. Back and same-account
 reconnect retain the chosen lane, the order and the scroll offset. A replacement account
 starts with a new position and read authority.
 
+### Open threads on Bart
+
+One line of chips under Bart's header holds every open thread: those that need the
+operator, then the rest, newest first. It uses the same read, saved list and one minute
+limit on saved attention as the Threads tab. A tap opens the thread's own route, once
+per visit, and Back returns to Bart. Chips do not open while disconnected. The line is
+absent when no thread is open.
+
 ## Ordinary thread status and sources
 
 Selected ordinary Threads details open directly on Chat. The header names the

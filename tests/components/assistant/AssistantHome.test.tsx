@@ -71,7 +71,10 @@ jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockIsFocused
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }) }));
 jest.mock('../../../src/hooks/usePentacleToken', () => jest.fn());
 jest.mock('../../../src/services/pentacleStream', () => ({
-  readThreadLedger: (...args: unknown[]) => mockHistoryRead(...args),
+  // The row of open threads has its own tests. Its list never answers here, so only history reads are counted.
+  readThreadLedger: (request: { type: string }, ...rest: unknown[]) => request.type === 'thread_ledger.thread.list'
+    ? new Promise(() => undefined) : mockHistoryRead(request, ...rest),
+  subscribeThreadOriginsChanged: () => () => {}, useThreadLaneInventoryCurrent: () => false,
   voiceTransportSnapshot: () => mockVoiceTransport,
   subscribeVoiceTransport: (fn: () => void) => { mockTransportListeners.add(fn); return () => mockTransportListeners.delete(fn); },
   usePentacleStreamActions: jest.fn(),

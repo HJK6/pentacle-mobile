@@ -2957,6 +2957,33 @@ describe('ordinary desk thread reading and sending', () => {
     expect(screen.getByTestId('thread-reply-' + thread_id)).toBeTruthy();
   });
 
+  test('one tap on Bart opens a thread, Status goes back to it, and Back returns to Bart', async () => {
+    const waiting = { ...wire.list.threads[0], waiting: true, status_preview: 'Persisted preview' };
+    list = { ...wire.list, threads: [waiting] };
+    const stack = threadStack();
+    await mountLinkedHome('saved', [thread_id], false, stack.mount);
+    const original = stack.ref.getCurrentRoute().key;
+    const chip = await screen.findByTestId('latest-thread-' + thread_id);
+    expect(chip.props.accessibilityLabel).toBe('Open Existing, needs you');
+    fireEvent.press(chip);
+    fireEvent.press(chip);
+    await screen.findByTestId('thread-transcript-shell');
+    expect(stack.ref.getCurrentRoute().params).toEqual({ threadId: thread_id });
+    expect(stack.ref.getRootState().routes).toHaveLength(2);
+    fireEvent.press(await screen.findByTestId('thread-status-chip'));
+    await screen.findByTestId('thread-status-sheet');
+    fireEvent.press(screen.getByLabelText('Back to conversation'));
+    expect(stack.ref.getCurrentRoute().params).toEqual({ threadId: thread_id });
+    expect(screen.getByTestId('thread-transcript-shell')).toBeTruthy();
+    list = { ...wire.list, threads: [{ ...waiting, state: 'finished', waiting: false }] };
+    fireEvent.press(screen.getByTestId('thread-detail-back'));
+    expect(stack.ref.getCurrentRoute().key).toBe(original);
+    expect(stack.ref.getRootState().routes).toHaveLength(1);
+    // Coming back reads the list again. The last open thread is finished, so the line goes.
+    await waitFor(() => expect(screen.queryByTestId('latest-threads')).toBeNull());
+    expect(screen.getByTestId('assistant-header')).toBeTruthy();
+  });
+
   test.each(['header', 'swipe', 'system', 'message link'])('linked chat returns to the same reading position via %s', async via => {
     const stack = threadStack();
     const scroll = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});

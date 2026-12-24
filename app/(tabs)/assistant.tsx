@@ -8,6 +8,7 @@ import { SessionScreen, hostChrome, type SessionScreenProps } from '../pentacle/
 import { decodeAssistantHomeHistory, type ThreadTimelineKey, type ThreadTimelinePage } from 'pentacle-chat-core';
 import { selectAssistantIdentity, ASSISTANT_STREAM_ID } from '../../src/services/assistantIdentity';
 import AssistantHeader from '../../src/components/assistant/AssistantHeader';
+import { LatestThreads } from '../../src/components/assistant/LatestThreads';
 import { selectPendingQuestionCount } from '../../src/components/questions/questionSelectors';
 import { selectOpenLaneCount, selectWorkLaneCounts } from '../../src/services/workLanes';
 import { readThreadLedger, subscribeVoiceTransport, usePentacleStreamSelectorWhen, voiceTransportSnapshot } from '../../src/services/pentacleStream';
@@ -67,7 +68,7 @@ function AssistantScreen() {
 
 // The real SessionScreen keeps its own narrow live subscriptions.
 const AssistantThread = React.memo(function AssistantThread({ onHomeAnchorMissing, ...props }: React.ComponentProps<typeof AssistantHeader> & Pick<SessionScreenProps, 'onHomeAnchorMissing'>) {
-  return <SessionScreen streamId={ASSISTANT_STREAM_ID} header={<AssistantHeader {...props} />} questionsInHeader onHomeAnchorMissing={onHomeAnchorMissing} />;
+  return <SessionScreen streamId={ASSISTANT_STREAM_ID} header={<><AssistantHeader {...props} /><LatestThreads /></>} questionsInHeader onHomeAnchorMissing={onHomeAnchorMissing} />;
 });
 
 function AssistantEarlierHistory({ source, visible, anchor, host, onClose }: {
