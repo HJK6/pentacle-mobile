@@ -880,5 +880,6 @@ test('a complete labelled tail with nothing cached proves the newest window with
   reply(tail, Array.from({length:300}, (_, i) => user(i + 1)));
   await jest.advanceTimersByTimeAsync(1000);
   expect(colourReads()).toHaveLength(0);
+  expect(labels()).toHaveLength(300);
   expect(labels().every(label => JSON.stringify(label) === JSON.stringify(forThread(a)))).toBe(true);
 });
