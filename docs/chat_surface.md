@@ -403,29 +403,129 @@ answered window of 300 stands for the catch-up. The front desk's tail waits for
 the connection's inventory, at the latest its first snapshot, so it carries the
 labels of its own rows.
 
-A live row may arrive before the answer of a newest read (the reconnect's or
-foreground's refetch, the follow-up read, or a mount fetch that shares one). The
-answer is then merged, not refused: the chat gets the rows it lacks. A held row
-stays, and one whose text has grown gets the rest of its text and keeps
-everything else. A sent message that a row already confirmed holds that row. The
-read counts as answered, with its labels, its Load earlier position and its
-start mark: no further catch-up read is sent, a label read may follow.
+A live row may arrive before the answer of a newest read (the foreground's
+refetch, the follow-up read, or a mount fetch that shares one). The answer is
+then merged, not refused: the chat gets the rows it lacks. A held row stays. If
+the answer's text begins with the held text and goes on, the row gets the longer
+text and the answer's `raw`, and keeps every other field; a text that differs in
+another way changes nothing. A sent message that a row already confirmed holds
+that row. The read counts as answered, with its labels, its Load earlier position
+and its start mark: no further catch-up read is sent, a label read may follow.
+The chat core's own telemetry still names such an answer rejected.
 
 An overtaken answer of an earlier connection, of another session generation or
 of another chat, and an incomplete one, are refused whole. The generation is
 checked on every piece of the answer that names one; when none does, the one
 known when the read was sent counts. If only one side is known, or a piece was
-ignored because it named another chat, the answer is refused, and no second read
-is sent for it. A refused answer still hands its rows to a mount fetch that
-shares the read, but the chat does not store them.
+ignored because it named another chat, the answer is refused. When neither the
+answer, the read nor the present session knows a generation, it is merged. A last
+piece that does not fit its request leaves nothing behind, also not the
+generation it named. A refused answer still hands its rows to a mount fetch that
+shares the read, but the chat does not store them. A decided chat sends no second
+read for it.
 
-An answer of 300 that starts above the newest row held when the read was sent
-replaces the older rows, and Load earlier goes on from the answer's oldest row.
-A live row stored before the read is sent hides such a gap: with more than 300
-rows missed, the older rows then stay with a hole above them. The hole also stays
-when the chat already holds every row of an overtaken answer. Sequence numbers
-are counted per service, so they do not tell whether rows of this chat are
-missing.
+### After a dropped connection
+
+The confirmed rows a chat holds are one run: from the Load earlier position to the
+newest row taken into the chat no row of the service is missing. Rows the chat core
+does not keep count too. `src/services/chatRuns.ts` holds the rule,
+`pentacleStream.ts` applies it.
+
+When a connection ends, in whatever way, every chat that has taken a row becomes
+undecided. Rows may be missing above its newest one, so its live rows wait outside
+the store and no piece of a newest answer is stored. Sequence numbers are counted
+per service and do not tell whether rows of this chat are missing; one valid newest
+answer does:
+
+- Its oldest row is not above the newest one held, and its newest one is not below the
+  position: it joins, and nothing leaves. It need not hold the newest row itself.
+- It is full and starts above that row: rows may be missing between. The older
+  confirmed rows leave in the same update, and Load earlier goes on from the
+  answer's oldest row.
+- It is not full and starts above that row: the service has nothing between. It is
+  stored and nothing leaves. A waiting row in that space is one of an earlier session
+  and is dropped.
+- It is empty: the same, but only while no row above the newest one held waits. A row
+  that waits and that the service does not have is one of an earlier session, and rows
+  before it may be missing, so the answer then counts as failed. When its read was sent
+  before a cut, it stores nothing and marks no start of history.
+- It lies wholly below the position: it stores nothing and counts as failed.
+
+The rows that waited are stored next, in the order they came. A live row below the
+position that the chat lacks is dropped, because Load earlier brings it. An answer
+is valid when it is complete, not limited, had no piece ignored, holds only numbered
+rows of this chat and names the present session as above. An answer that is not
+stores nothing and marks no start of history. Only a chat that holds nothing takes the
+pieces of its first read as they come, up to one that fails this check. On a decided
+chat a full answer cuts in the same way when it starts above the newest row held at the
+time its read was sent, or above the newest one held when it is stored. A page of older
+rows that was asked before a cut is dropped, and Load earlier asks again.
+
+The limit of rows in a chat takes the oldest ones out. The position then moves to the
+oldest row left, whatever else came in the same update.
+
+The chat in front is read as on every connection. Another chat gets a read of 25 at
+its first waiting row, two chats at a time and the front desk first, without a read
+of 300 behind it. Pressing or opening the chat meanwhile takes that read over, and the
+read of 300 follows. A failed read is asked again at once, after 1 second, after 3 and
+then every 10 seconds, while the chat is in front or has rows waiting. When rows have
+waited 15 seconds without an answer they are shown, and the older ones wait behind
+Load earlier. Rows that would show nothing do not count: the older ones stay until one
+comes that shows something. At most 1200 rows wait in a chat; above that they are thrown away, and
+an answer older than the newest of them decides nothing.
+A waiting row moves its chat in the list of chats, at most once in each batch window.
+
+No row leaves under a reader's eyes. A chat is held (`holdPentacleChatRows`) while its
+own view does not rest at the newest message and while the Updates tab is in front. The
+view holds while it stands above the newest message, while a finger is down, through a
+drag and its run-out, through a jump to the newest message until it arrives, while the
+walk to a linked message loads, and while a return to a linked place is pending, which
+counts as standing above. A drag without a run-out ends its hold after 150 milliseconds,
+a jump that does not arrive after 2 seconds, and an app in the background ends every
+gesture. The end of a drag or run-out also ends a touch of one finger, whose own end may
+never come; of several fingers the last one ends it. Leaving the screen ends the view's
+hold (`src/services/chatReaderHold.ts`).
+
+Under a hold a joining answer is stored as usual. The list shows the newest rows, so its
+window grows by what comes below the oldest one shown, for live rows too, and the rows
+being read stay in it. The limit takes nothing out of the chat until the last reader has
+left, and counts again with the next row. An
+answer that calls for a cut is not kept: the chat becomes undecided, remembers the row
+above which rows are missing, and later answers are compared with that row. When the
+last reader leaves, one newest read decides, 300 for the chat in front and 25 for
+another. The 15 seconds stand still under a hold and start anew after it.
+
+The chat in front says when newer rows may be missing (`chatBehind` in the state). It
+is behind from the end of a connection until it is decided. After 3 seconds, or at
+once after a failed read, "Loading newer messages" stands below the newest message,
+and "Reconnecting…" while the connection is down. It is the element of Load earlier in
+its busy state and takes no tap. A new connection does not start the 3 seconds again;
+under a hold they stand still. The arrow to the newest message counts waiting rows with
+the new ones. While the chat is behind, the session's last text is not shown as a row
+and the screen's own check for lost rows sends nothing. A chat without
+a row to show has the line in its empty or loading place, in an empty one at once and in
+place of "No messages yet.". A chat whose newest page holds nothing to show offers Load
+earlier there. When a cut leaves nothing to show, one older page is asked by itself;
+what lies farther back takes a tap.
+
+A message the phone sent never leaves. Not confirmed, it is always shown. Confirmed by
+a row below the position, it is kept out of sight and stands in its place again when
+Load earlier brings that row. An echo that has to wait settles its send at once, and
+one that is thrown away or lies below the position still confirms its message, by the
+same match as a stored row.
+
+Limits:
+
+- A frame lost while the connection stays up is found only by the next newest read.
+- A chat that missed rows and gets none afterwards stays as it is until it is opened.
+- Rows missed in an earlier session can never be loaded: the service has only those of
+  the present one. While the present one is shorter than the read, the rows held stay
+  and the new ones stand right after them, without a mark.
+- An ordinary answer that the service worked out before a held row grew can put the
+  shorter text back until the next read or copy of that row.
+- When one row confirmed two sent messages the chat shows two bubbles. That is known only
+  while the phone holds the chat: when the whole chat is let go to save room, or a
+  session list leaves it out, the row comes back as one bubble with both texts.
 
 The newest colour window is proven at once on a reconnect, the first inventory
 and every changed notice, by that tail or by one colour read; a publication

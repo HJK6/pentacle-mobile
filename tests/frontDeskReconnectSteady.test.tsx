@@ -257,12 +257,72 @@ test('a connection change during the walk stops it', async () => {
   expect(olderReads(second)).toHaveLength(0);
 });
 
+// The rows held from before the drop are what the walk goes back from, so the answer that would take them out waits for
+// its end (docs/chat_surface.md, "After a dropped connection").
+test('a link walk after a drop keeps the rows held until it ends, then one more newest read brings the cut', async () => {
+  stream.__resetPentacleStreamForTests();
+  let newest = 5000;
+  const newestReads = (socket: MockWebSocket) => reads(socket).filter(read => typeof read.before_daemon_seq !== 'number');
+  const answer = (socket: MockWebSocket, read: Record<string, unknown>) => {
+    const top = typeof read.before_daemon_seq === 'number' ? read.before_daemon_seq : newest + 1;
+    const first = Math.max(1, top - Number(read.limit));
+    socket.message({ type: 'request_stream_events.ok', stream_id: read.stream_id, request_id: read.request_id,
+      session_generation: 'fixture-generation', events: Array.from({ length: top - first }, (_, i) => row(first + i)) });
+  };
+  const wait = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
+  const held = () => stream.getPentacleStreamState().events.filter(event => event.stream_id === ASSISTANT_STREAM_ID).map(event => event.daemon_seq);
+  const open = (socket: MockWebSocket) => act(async () => {
+    snapshot(socket, linked, workingFrame);
+    socket.message({ type: 'session.inventory', sessions: [linked] });
+  });
+  const rendered = render(<SessionScreen />);
+  act(() => { jest.advanceTimersByTime(0); });
+  const first = latestSocket();
+  await open(first);
+  await act(async () => { newestReads(first).forEach(read => answer(first, read)); });
+  await wait(1000);
+  expect([Math.min(...held()), Math.max(...held())]).toEqual([4701, 5000]);
+
+  await dropBy('server', first);
+  newest = 5400;
+  await wait(2000);
+  const second = latestSocket();
+  mockParams = { streamId: encodeURIComponent(ASSISTANT_STREAM_ID), homeMessageId: 'row-not-in-history' };
+  rendered.rerender(<SessionScreen />);
+  await open(second);
+  for (let i = 0; i < 20 && !olderReads(second).length; i++) await wait(400);
+  expect(olderReads(second)).toHaveLength(1);
+  await act(async () => { newestReads(second).forEach(read => answer(second, read)); });
+  await wait(1000);
+  expect(newestReads(second)).toHaveLength(1);
+  const older = new Set<string>();
+  let lowest = 4701;
+  for (let i = 0; i < 30 && newestReads(second).length < 2; i++) {
+    const read = olderReads(second).find(item => !older.has(item.request_id));
+    if (read) {
+      older.add(read.request_id);
+      await act(async () => { answer(second, read); });
+      lowest = Number(read.before_daemon_seq) - Number(read.limit);
+    }
+    await wait(400);
+    expect([Math.min(...held()), Math.max(...held())]).toEqual([lowest, 5000]);
+  }
+  expect(newestReads(second)).toHaveLength(2);
+  expect(olderReads(second)).toHaveLength(3);
+  await act(async () => { answer(second, newestReads(second)[1]); });
+  await wait(1000);
+  expect([Math.min(...held()), Math.max(...held())]).toEqual([5101, 5400]);
+  await wait(5000);
+  expect(newestReads(second)).toHaveLength(2);
+});
+
 // Target State 5: no whole-history download by itself. The front desk is opened on a link 5,000 events back in a
 // 20,000-event history, over a slow link (each answer three seconds late) that the server breaks every 60 seconds,
 // five times. Outside the user's own Load earlier, nothing reads more than the bounded pages.
 // Its own time budget: five connections of sixty one-second rounds with the whole screen drawn each round take
 // about four seconds alone and more on a slow runner. Every loop here has a fixed count, so it cannot wait forever.
 test('a slow link that breaks every minute: one newest page per reconnect, three older pages once, never the whole history', async () => {
+  stream.__resetPentacleStreamForTests();
   const newest = 20_000;
   mockParams = { streamId: encodeURIComponent(ASSISTANT_STREAM_ID), homeMessageId: 'row-' + (newest - 5000) };
   render(<SessionScreen />);

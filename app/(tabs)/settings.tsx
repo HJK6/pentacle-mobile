@@ -3,7 +3,7 @@ import { withTabScreen, useTabInsets } from '../../src/components/TabScreen';
 import HeaderVoiceMic from '../../src/components/voice/HeaderVoiceMic';
 import { useVoiceSurface } from '../../src/services/voicePresentation';
 import React, { useEffect, useMemo, useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, Switch, Text, View } from 'react-native';
+import { Alert, Pressable, RefreshControl, ScrollView, Switch, Text, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import {
   Fonts,
@@ -31,6 +31,7 @@ import {
 } from 'pentacle-chat-core';
 import useLimits, { useLimitsHealth } from '../../src/hooks/useLimits';
 import { useUserPreference } from '../../src/services/userPreferences';
+import { signOutWarning } from '../../src/services/unsentKinds';
 import { logFocusedTab } from '../../src/services/mobileTabsTelemetry';
 import { getAppIdentity } from '../../src/config/appIdentity';
 
@@ -119,6 +120,13 @@ function SettingsScreen() {
     }
   };
 
+  const confirmSignOut = () => Alert.alert('Sign out?', signOutWarning(), [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Sign out and delete', style: 'destructive', onPress: () => {
+      if (!clearToken()) Alert.alert('Pentacle', 'Could not sign out. Try again.');
+    } },
+  ]);
+
   if (!isReady) {
     return (
       <View style={[styles.center, styles.container]}>
@@ -177,9 +185,7 @@ function SettingsScreen() {
           testID="settings-sign-out"
           accessibilityRole="button"
           accessibilityLabel="Sign out of Pentacle"
-          onPress={() => {
-            void clearToken();
-          }}
+          onPress={confirmSignOut}
           style={({ pressed }) => [styles.signOutButton, pressed && styles.signOutButtonPressed]}
         >
           <Text style={styles.signOutText}>Sign out</Text>

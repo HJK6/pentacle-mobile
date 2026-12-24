@@ -22,7 +22,7 @@ import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, u
 import { useChatTimeZone } from '../../../src/services/chatTimeZone';
 import { useComposerDraft, draftRevision, releaseDraft, restoreDraft, submitDraft, settleDraft } from '../../../src/services/composerDrafts';
 import { consumeStagedAttachments, stagingGeneration, useStagedAttachments } from '../../../src/services/composerAttachments';
-import { getPentacleStreamState, olderReadRoomIn, requestStatusLog, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
+import { countWaitingRows, getPentacleStreamState, holdPentacleChatRows, olderReadRoomIn, requestStatusLog, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
 import { presentEarlierLocalMessages } from '../../../src/services/coldOutboxPresentation';
 import { selectSendNowVersion } from '../../../src/services/sendNowVersion';
 import { HOME_ROUTE } from '../../../src/services/homeRoute';
@@ -179,6 +179,8 @@ import { stripClaudeExpandHint } from 'pentacle-chat-core';
 import { MISSING_SESSION_REDIRECT_MS, shouldArmRedirectTimer } from '../../../src/services/sessionScreenRedirect';
 import { autoscrollTelemetryReason, followingBottom, planScroll, queueBottomScroll } from '../../../src/services/sessionScreenScroll';
 import { INITIAL_CHAT_FETCH_LIMIT } from '../../../src/services/chatLoadTuning';
+import { newestReadPause, selectChatBehind } from '../../../src/services/chatRuns';
+import { createChatReaderHold } from '../../../src/services/chatReaderHold';
 import { selectChatOpenLoadState, shouldPromoteChatOpenTranscript, shouldSelectChatOpenTranscript } from '../../../src/services/chatOpenLoadState';
 import { acknowledgeChatRowNavigationIntent } from '../../../src/services/chatOpenNavigationIntent';
 import {
@@ -284,6 +286,8 @@ const NEAR_BOTTOM_OFFSET = 2;
 // the captured resize burst. Only start this quiet period after landing.
 const RETURN_LAYOUT_QUIET_MS = 200;
 const RETURN_LIMIT_MS = 2000;
+// A quote's row is shown on the next frame, or given up after this time.
+const WALK_ARRIVAL_MS = 1500;
 // Hoisted so the transcript's anchoring prop keeps a stable identity across renders — this
 // screen has an explicit render-stability contract (tests/sessionScreenRenderStability).
 const TRANSCRIPT_BOTTOM_ANCHOR = { minIndexForVisible: 0 } as const;
@@ -1175,7 +1179,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const actions = usePentacleStreamActions();
   const {history} = props;
   const { scroll, copyFromChat, copiedTargetId, viewerGallery, isDragging, setIsDragging, timeZone } = history;
-  const { isAtBottomRef, gestureRef, setAtBottom, transcriptRef, jumpToLatest } = scroll;
+  const { reader, isAtBottomRef, gestureRef, setAtBottom, transcriptRef, jumpToLatest } = scroll;
   const [menuVisible, setMenuVisible] = useState(false);
   const [reportsVisible, setReportsVisible] = useState(false);
   const [statusOverlayOpen, setStatusOverlayOpen] = useState(false);
@@ -1234,6 +1238,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const chatOpenShellPaintedForRef = useRef<string | null>(null);
   const chatOpenAuthoritativeRowPaintedForRef = useRef<string | null>(null);
   const historyRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Reads this chat has sent on the connection without a complete answer since. Each next one waits longer.
+  const historyAttemptsRef = useRef({ streamId, count: 0, due: true });
   const historyBackfillRenderedRef = useRef<Set<string>>(new Set());
   // Loading recovery (FEAT-LOAD-RECOVERY): the resilient session summary
   // (`last_event_at`) advances even when a one-shot live `chat.event` frame is
@@ -1377,6 +1383,11 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     selectPentacleConnectionSlice,
     samePentacleConnectionSlice,
   );
+  // Newer rows may be missing here: they wait for an answer, or none has come since the connection ended.
+  const chatBehind = usePentacleStreamSelectorWhen(isFocused, (state) => {
+    const chat = selectChatBehind(state);
+    return chat?.streamId === streamId ? chat : undefined;
+  }, Object.is);
   const transcriptPeerSources = usePentacleStreamSelectorWhen(
     isFocused,
     (state) => (state.events ?? [])
@@ -1622,6 +1633,9 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     };
   const detailIsHydrating = chatOpenLoadState.spinner;
   const isLoadedEmpty = chatOpenLoadState.status === 'empty';
+  // An empty chat says so at once: until its answer nobody knows that it has no messages.
+  const newerLabel = !chatBehind || !(chatBehind.slow || isLoadedEmpty) ? undefined
+    : connectionSlice.connected ? 'Loading newer messages' : 'Reconnecting…';
   const emptyStateVisible = isFocused && transcriptReady && isLoadedEmpty;
   const shouldRenderTranscript = isFocused &&
     (transcriptReady || !shellSelectorAvailable || hasPendingVoice) &&
@@ -1649,7 +1663,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   // FEAT-LOAD-RECONNECTING-HINT: while genuinely loading, surface "Reconnecting…"
   // when the socket is down/connecting or the load has been running long (the
   // history fetch keeps retrying with backoff underneath — we never blank out).
-  const reconnectingHintVisible = detailIsHydrating &&
+  const reconnectingHintVisible = detailIsHydrating && !newerLabel &&
     (loadingRunningLong || connectionSlice.connecting || !connectionSlice.connected);
   const chrome = useMemo(() => hostChrome(session?.host || '', session?.session_kind ?? null), [session?.host, session?.session_kind]);
   const activeQuestionRenderKey = session?.question ? buildQuestionKey(session.question) : '';
@@ -2110,10 +2124,12 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   }, [canonicalQuestionEntries, questionFlow, session?.question, submitDurableQuestionAnswer, submitQuestionAnswer, visibleDurableQuestionCards, visibleQuestionFlow.allAnswered]);
 
   const feed = useMemo<ChatFeed>(() => ({
-    events: presentEarlierLocalMessages(detail?.transcriptItems ?? [], earlierLocalMessageIds, earlierLocalRows),
+    // The session's last text would stand above rows that still wait.
+    events: presentEarlierLocalMessages((detail?.transcriptItems ?? []).filter((item) => !chatBehind || !item.id.startsWith('fallback:')),
+      earlierLocalMessageIds, earlierLocalRows),
     authoritative: authoritativeQuestionAnswerProjections, projections: questionAnswerProjections,
     timestamps: questionEventTimestamps, takes: voiceState.takes.filter(t => t.streamId === streamId),
-  }), [authoritativeQuestionAnswerProjections, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
+  }), [authoritativeQuestionAnswerProjections, !!chatBehind, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
     questionAnswerProjections, questionEventTimestamps, voiceState, streamId, timeZone]);
   const transcriptData = useChatTranscript(feed, sourceNavigation?.exact);
   const threadSources = usePentacleStreamSelectorWhen(!!sourceNavigation && !!threadBinding && isFocused, state => {
@@ -2272,14 +2288,23 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     const key = quoteJump ? JSON.stringify([quoteJump.parent, quoteJump.id]) : homeAnchorKey;
     if (ref.current.id !== key) ref.current = { id:key, pages:0 };
     const progress = ref.current;
-    if ((!homeAnchor && !earlierSource) || !isFocused || !transcriptReady || progress.settled || loadingEarlier) return;
-    if (quoteTarget || quoteJump?.missing) return;
+    if ((!homeAnchor && !earlierSource) || !isFocused || !transcriptReady || progress.settled) {
+      reader.set('walk', false);
+      return;
+    }
+    if (loadingEarlier) return;
+    if (quoteTarget || quoteJump?.missing) {
+      reader.set('walk', !!quoteTarget, WALK_ARRIVAL_MS);
+      return;
+    }
     const index = !quoteJump && homeAnchor ? transcriptData.findIndex(item => item.messageId === homeAnchor) : -1;
     if (index >= 0 && transcriptRef.current) {
+      reader.set('walk', true);
       const frame = requestAnimationFrame(() => {
         if (ref.current !== progress || !transcriptRef.current) return;
         progress.settled = true;
         setAtBottom(false);
+        reader.set('walk', false);
         transcriptRef.current.scrollToIndex({ index, viewPosition: 0.5, animated: false });
       });
       return () => cancelAnimationFrame(frame);
@@ -2295,6 +2320,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       // The first page is the tap's own. A further page waits for room under the service's six older reads a
       // minute; leaving, a blur or a connection change ends the wait.
       const wait = fromService && (progress.pages ?? 0) > 0 && streamId ? olderReadRoomIn?.(streamId) ?? 0 : 0;
+      reader.set('walk', true);
       if (wait > 0) {
         const timer = setTimeout(() => setOlderRoom(n => n + 1), wait);
         return () => clearTimeout(timer);
@@ -2305,6 +2331,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       handleLoadEarlierRef.current();
       return;
     }
+    reader.set('walk', false);
     if (bounded && homeAnchor && hasOlderHistoryPage && !quoteJump && !(earlierSource && onHomeAnchorMissing)) {
       progress.settled = true;
       return;
@@ -2319,7 +2346,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       onHomeAnchorMissing(earlierSource, new Set(transcriptData.flatMap(item => item.messageId ? [item.messageId] : [])), ledgerAnchor);
     }
   }, [detail?.remainingCount, earlierSource, hasOlderHistoryPage, homeAnchor, homeAnchorKey, isFocused, ledgerAnchor, loadingEarlier,
-    olderRoom, quoteJump, quoteTarget, onHomeAnchorMissing, setAtBottom, streamId, transcriptData, transcriptReady, transcriptRef]);
+    olderRoom, quoteJump, quoteTarget, onHomeAnchorMissing, setAtBottom, streamId, transcriptData, transcriptReady, transcriptRef, reader]);
   useEffect(() => {
     if (process.env.EXPO_PUBLIC_HARNESS !== '1' || !harnessRuntime?.isArmed() || !isFocused || !streamId) return;
     if (!harnessRuntime.hasAction('transcript_load_earlier_probe')) return;
@@ -2662,6 +2689,11 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   }, [actions, presentSendError]);
   const loadedEarlierRemaining = detail?.remainingCount || 0;
   const loadEarlierAvailable = loadedEarlierRemaining > 0 || hasOlderHistoryPage;
+  // A chat whose newest page holds nothing to show was read, and still has its older rows.
+  const earlierButton = loadEarlierAvailable && chatOpenLoadState.list === 'deferred' && !['offline', 'error'].includes(chatOpenLoadState.status)
+    ? <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={handleLoadEarlier} /> : null;
+  const waitingCount = useMemo(() => (chatBehind?.waiting && !scroll.isAtBottom
+    ? countWaitingRows?.(getPentacleStreamState(), streamId, showToolActions) ?? 0 : 0), [chatBehind, scroll.isAtBottom, showToolActions, streamId]);
   useEffect(() => {
     if (!isFocused || !streamId || !loadEarlierAvailable || loadEarlierAffordanceLoggedRef.current) return;
     loadEarlierAffordanceLoggedRef.current = true;
@@ -2781,13 +2813,34 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     requestFocusedPentacleLivenessProbe(reason);
   }
 
+  // The end of a pause, or a tap on Retry before it.
+  const retryHistoryNow = useCallback(() => {
+    if (historyRetryTimerRef.current) clearTimeout(historyRetryTimerRef.current);
+    historyRetryTimerRef.current = null;
+    historyAttemptsRef.current.due = true;
+    setHistoryRetryToken((current) => current + 1);
+  }, []);
+
   // The bucket owns both coverage and in-flight identity. A completed fresh
   // prefetch is already authoritative for this mount; stale coverage gets one
   // revalidation, and a matching in-flight prefetch is left to settle rather
   // than duplicated by screen-local fetch bookkeeping.
   useEffect(() => {
-    if (!streamId || !isFocused || !connectionSlice.connected) return;
-    if (historyLoadState.fresh || historyFetchInFlight) return;
+    const idle = !streamId || !isFocused || !connectionSlice.connected || historyLoadState.fresh;
+    if (idle || historyAttemptsRef.current.streamId !== streamId) {
+      if (historyRetryTimerRef.current) clearTimeout(historyRetryTimerRef.current);
+      historyRetryTimerRef.current = null;
+      historyAttemptsRef.current = { streamId, count: 0, due: true };
+    }
+    if (idle) return;
+    const attempts = historyAttemptsRef.current;
+    if (historyFetchInFlight || historyRetryTimerRef.current) return;
+    if (!attempts.due) {
+      historyRetryTimerRef.current = setTimeout(retryHistoryNow, newestReadPause(attempts.count - 1));
+      return;
+    }
+    attempts.due = false;
+    attempts.count += 1;
     let cancelled = false;
     const requestCycleId = `${streamId}:${Date.now()}:${++historyRequestCycleSequence}`;
     const reopenTelemetry = {
@@ -2825,12 +2878,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         // shows up in harness applogs without crashing the screen.
         // eslint-disable-next-line no-console
         console.warn('[session] requestStreamEvents failed', { streamId, error: message });
-        if (!historyRetryTimerRef.current) {
-          historyRetryTimerRef.current = setTimeout(() => {
-            historyRetryTimerRef.current = null;
-            setHistoryRetryToken((current) => current + 1);
-          }, 1000);
-        }
+        setHistoryRetryToken((current) => current + 1);
       })
       .finally(() => {
         if (!cancelled) {
@@ -2870,8 +2918,9 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   // dropped on the lossy link. Refetch this stream's recent history to backfill
   // it. Debounced + min-interval cooled down, and re-armed via `recoveryTick`
   // after each attempt so it keeps trying (without storming) until we catch up.
+  // While the chat is behind, the stream service reads it.
   useEffect(() => {
-    if (!streamId || !isFocused || !connectionSlice.connected) return;
+    if (!streamId || !isFocused || !connectionSlice.connected || chatBehind) return;
     const RECOVERY_DEBOUNCE_MS = 800;
     const RECOVERY_MIN_INTERVAL_MS = 4000;
     const summaryAtMs = session?.last_event_at ? Date.parse(session.last_event_at) : NaN;
@@ -2930,7 +2979,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         recoveryTimerRef.current = null;
       }
     };
-  }, [streamId, isFocused, connectionSlice.connected, session?.last_event_at, detail?.latestEventAt, recoveryTick]);
+  }, [streamId, isFocused, connectionSlice.connected, !!chatBehind, session?.last_event_at, detail?.latestEventAt, recoveryTick]);
 
   useEffect(() => () => {
     if (historyRetryTimerRef.current) {
@@ -2965,6 +3014,17 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const rootNavigation = React.useContext(NavigationContainerRefContext);
   const { linkReturn } = history;
   useLayoutEffect(() => { transcriptVisibleAnchorRef.current = null; }, [linkReturn]);
+  // Rows that come below must not push the ones being read out of the window. It grows before the list renders without
+  // them, so that the list keeps its anchor.
+  const readWindowRef = useRef({ streamId, oldest: undefined as string | undefined, remaining: 0 });
+  const readWindow = readWindowRef.current;
+  if (reader.holding() && readWindow.streamId === streamId && readWindow.oldest && loadedEarlierRemaining > readWindow.remaining
+    && !detail?.transcriptItems.some(item => item.id === readWindow.oldest)) {
+    setVisibleRows(visibleRows + loadedEarlierRemaining - readWindow.remaining);
+  }
+  useLayoutEffect(() => {
+    readWindowRef.current = { streamId, oldest: detail?.transcriptItems[0]?.id, remaining: loadedEarlierRemaining };
+  }, [streamId, detail?.transcriptItems, loadedEarlierRemaining]);
   // New arrivals can push the anchor outside the first render window. Include
   // already retained history before positioning without requesting older pages.
   useLayoutEffect(() => {
@@ -3595,6 +3655,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         native={{ actions, quoteTarget, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
           directChildForTranscript, ...(confirmed && { retryFromChat, discardFromChat }), onTranscriptViewableItemsChanged, threadBinding,
           openChild: child => setAgentThreadTarget({parentStreamId: streamId, parentGeneration: session?.session_generation ?? null, child}) }}
+        newerLabel={newerLabel} waitingCount={waitingCount}
         emptyStateVisible={emptyStateVisible} loadedEarlierRemaining={loadedEarlierRemaining}
         loadEarlier={loadEarlierAvailable ? handleLoadEarlier : undefined} loadingEarlier={loadingEarlier}
         onTouch={() => probeFocusedLiveness('tap')}
@@ -3644,6 +3705,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
               </Text>
               {chatOpenLoadState.status === 'syncing' ? <Text {...NON_SELECTABLE_TEXT} style={styles.loadingLabel}>Syncing chat…</Text> : null}
             </View>
+          ) : earlierButton ? (
+            <View style={styles.transcriptLoading} testID="session-shell-earlier">{earlierButton}</View>
           ) : chatOpenLoadState.spinner || chatOpenLoadState.list === 'authoritative' ? (
             // Retained rows whose transcript is still deferred to the interaction
             // flush are loading, never "No messages yet."
@@ -3665,15 +3728,15 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
               style={styles.transcriptLoading}
               testID={`session-shell-${chatOpenLoadState.status}`}
             >
-              <Text {...NON_SELECTABLE_TEXT} style={styles.loadingLabel}>
+              {isLoadedEmpty && newerLabel ? null : <Text {...NON_SELECTABLE_TEXT} style={styles.loadingLabel}>
                 {chatOpenLoadState.status === 'offline'
                   ? 'Offline. Reconnect to load this chat.'
                   : chatOpenLoadState.status === 'error'
                     ? 'Could not load this chat.'
                     : 'No messages yet.'}
-              </Text>
+              </Text>}
               {chatOpenLoadState.status === 'error' ? (
-                <Pressable onPress={() => setHistoryRetryToken((current) => current + 1)} accessibilityRole="button" accessibilityLabel="Retry loading chat">
+                <Pressable onPress={retryHistoryNow} accessibilityRole="button" accessibilityLabel="Retry loading chat">
                   <Text {...NON_SELECTABLE_TEXT} style={styles.loadingLabel}>Retry</Text>
                 </Pressable>
               ) : null}
@@ -4930,10 +4993,13 @@ export function useChatScroll() {
   // isDragging is its rendered copy and trails it by a commit.
   const gestureRef = useRef(false);
   const [isDragging, setIsDragging] = useState(false);
+  // The view's hold on the rows it shows, for as long as it does not rest at the newest one.
+  const [reader] = useState(createChatReaderHold);
   const setAtBottom = useCallback((value: boolean) => {
     isAtBottomRef.current = value;
     setIsAtBottom(value);
-  }, []);
+    reader.set('above', !value);
+  }, [reader]);
   // The one place a gesture ends, whether or not the list sent its end.
   const resetGesture = useCallback(() => {
     gestureRef.current = false;
@@ -4941,16 +5007,21 @@ export function useChatScroll() {
   }, []);
   const jumpToLatest = useCallback(() => {
     resetGesture();
+    reader.jumpStarted();
     setAtBottom(true);
     transcriptRef.current?.scrollToOffset({ offset: 0, animated: true });
-  }, [resetGesture, setAtBottom]);
+  }, [resetGesture, setAtBottom, reader]);
   // A list in the background never sends the end of a gesture it was in. Inactive is not enough: a system
   // overlay makes the app inactive while the drag goes on, and one that takes the pan ends it natively.
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', (next) => { if (next === 'background') resetGesture(); });
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next !== 'background') return;
+      resetGesture();
+      reader.endGesture();
+    });
     return () => subscription.remove();
-  }, [resetGesture]);
-  return { isAtBottom, isAtBottomRef, gestureRef, isDragging, setIsDragging, resetGesture, setAtBottom, transcriptRef, jumpToLatest };
+  }, [resetGesture, reader]);
+  return { reader, isAtBottom, isAtBottomRef, gestureRef, isDragging, setIsDragging, resetGesture, setAtBottom, transcriptRef, jumpToLatest };
 }
 
 const inputKey = threadInputRowId;
@@ -5207,6 +5278,9 @@ type ChatSurfaceProps = HistoryProps & {
   chrome: HostChrome;
   transcriptData: ThreadRow[];
   bottomContent?: React.ReactElement | null;
+  /** Said below the newest message while newer ones may be missing, and how many of them wait. */
+  newerLabel?: string;
+  waitingCount?: number;
   homeQuestions?: boolean;
   renderPlaceholder?: () => React.ReactNode;
   children?: React.ReactNode;
@@ -5279,7 +5353,7 @@ function useChatHistory(streamId: string) {
 
 function ChatViewport({
   history, streamId, native, chrome, newestEntry, transcriptData, sourceNavigation, sourceRows, ready = true, visibleRows = transcriptData.length,
-  emptyStateVisible, loadedEarlierRemaining, loadEarlier, bottomContent, renderPlaceholder, children,
+  newerLabel, waitingCount = 0, emptyStateVisible, loadedEarlierRemaining, loadEarlier, bottomContent, renderPlaceholder, children,
   questions, homeQuestions, working, composer, loadingEarlier, onTouch, onDrag, onOffset, onLatest,
 }: ChatSurfaceProps) {
   const threadDeck = React.useContext(ThreadQuestions);
@@ -5303,12 +5377,20 @@ function ChatViewport({
     unreadCount, setUnreadCount, lastSeenKeyRef, readRowsRef, previousLengthRef, hasInitializedLastSeenRef } = history;
   const { actions, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
     retryFromChat, discardFromChat, directChildForTranscript, openChild, onTranscriptViewableItemsChanged } = native ?? {};
-  const { isAtBottom, isAtBottomRef, gestureRef, resetGesture, setAtBottom, transcriptRef } = scroll;
+  const { reader, isAtBottom, isAtBottomRef, gestureRef, resetGesture, setAtBottom, transcriptRef } = scroll;
   const router = useRouter();
   const isFocused = useIsFocused();
   const placeholderShown = !inspecting && !!renderPlaceholder && !(cards && emptyStateVisible);
   // A blurred, unmounted or replaced list never sends the end of a gesture it was in.
-  useEffect(() => () => resetGesture(), [isFocused, placeholderShown, resetGesture]);
+  useEffect(() => () => { resetGesture(); reader.endGesture(); }, [isFocused, placeholderShown, resetGesture, reader]);
+  // Leaving the screen ends the hold. A return to a link's place that is still pending stands above, so it holds again.
+  const readsStream = !!native && !!streamId && isFocused;
+  useLayoutEffect(() => {
+    if (!readsStream) return;
+    reader.open(() => holdPentacleChatRows?.(streamId!));
+    reader.set('above', !isAtBottomRef.current);
+    return () => reader.close();
+  }, [readsStream, streamId, reader, isAtBottomRef]);
   const endGesture = (event: { nativeEvent?: { contentOffset?: { y: number } } }) => {
     // An end without an offset keeps the position the last scroll reported.
     const y = event.nativeEvent?.contentOffset?.y;
@@ -5377,7 +5459,7 @@ function ChatViewport({
   // whenever its props change. Keep the element mounted through refreshes.
   const transcriptFooter = useMemo(() => (
     <>
-      {emptyStateVisible ? (
+      {emptyStateVisible && !loadEarlier && !newerLabel ? (
         <View style={styles.emptyWrap}>
           <Text {...NON_SELECTABLE_TEXT} style={styles.emptyText}>No messages yet.</Text>
         </View>
@@ -5387,7 +5469,12 @@ function ChatViewport({
           count={loadedEarlierRemaining === undefined ? undefined : Math.min(TRANSCRIPT_PAGE_ROWS, loadedEarlierRemaining)} />
       ) : null}
     </>
-  ), [emptyStateVisible, loadEarlier, loadedEarlierRemaining, loadingEarlier, chrome]);
+  ), [emptyStateVisible, loadEarlier, loadedEarlierRemaining, loadingEarlier, newerLabel, chrome]);
+
+  // Below the newest message, where the rows it speaks of will come. It takes no tap.
+  const newerLine = newerLabel
+    ? <LoadEarlierButton chrome={chrome} loading label={newerLabel} /> : null;
+  const newCount = unreadCount + waitingCount;
 
   useEffect(() => {
     if (!isFocused || !ready || loadingEarlier) return;
@@ -5532,6 +5619,7 @@ function ChatViewport({
         {placeholderShown ? (
           <View style={[styles.transcript, {marginBottom: composerHeight + keyboardHeight}]}>
             {renderPlaceholder!()}
+            {newerLine}
             {threadDeck && cards}
           </View>
         ) : (
@@ -5556,7 +5644,7 @@ function ChatViewport({
             // The room above the oldest row lets a short chat hold an opened bubble's top.
             // The exact source reader holds a bubble's top too, without the ordinary footer.
             ListFooterComponent={<>{inspecting ? null : transcriptFooter}<View testID="summary-spacer" style={{ height: summarySpacer }} /></>}
-            ListHeaderComponent={inspecting ? null : cards ? <>{bottomContent}{cards}</> : bottomContent}
+            ListHeaderComponent={inspecting ? null : cards || newerLine ? <>{newerLine}{bottomContent}{cards}</> : bottomContent}
             inverted
             keyboardShouldPersistTaps="always"
             keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
@@ -5607,9 +5695,12 @@ function ChatViewport({
                 transcriptRef.current?.scrollToOffset({ offset: 0, animated: false });
               }
             }}
-            onTouchStart={() => { stopReturn(); onTouch?.(); }}
+            onTouchStart={event => { stopReturn(); reader.touchStarted(event?.nativeEvent?.touches?.length); onTouch?.(); }}
+            onTouchEnd={event => reader.touchEnded(event.nativeEvent?.touches?.length ?? 0)}
+            onTouchCancel={() => reader.touchEnded(0)}
             onScrollBeginDrag={() => {
               gestureRef.current = true;
+              reader.dragStarted();
               stopReturn();
               setIsDragging(true); onDrag?.(true);
               dismissComposer();
@@ -5628,6 +5719,7 @@ function ChatViewport({
               }
               const atBottom = !position.away && y <= NEAR_BOTTOM_OFFSET;
               setAtBottom(atBottom);
+              reader.moved(y);
               sourceAdapter.onOffset(y, atBottom); onOffset?.(y, atBottom);
               summaryScroll.emit();
             }}
@@ -5635,9 +5727,9 @@ function ChatViewport({
             viewabilityConfig={viewabilityConfig}
             viewabilityConfigCallbackPairs={viewabilityConfigCallbackPairs}
             scrollEventThrottle={32}
-            onScrollEndDrag={endGesture}
-            onMomentumScrollBegin={() => { gestureRef.current = true; }}
-            onMomentumScrollEnd={endGesture}
+            onScrollEndDrag={event => { endGesture(event); reader.dragEnded(); }}
+            onMomentumScrollBegin={() => { gestureRef.current = true; reader.runOutStarted(); }}
+            onMomentumScrollEnd={event => { endGesture(event); reader.runOutEnded(); }}
             maxToRenderPerBatch={TRANSCRIPT_RENDER_BATCH_ROWS}
             initialNumToRender={INITIAL_RENDERED_TRANSCRIPT_ROWS}
             windowSize={3}
@@ -5658,20 +5750,20 @@ function ChatViewport({
               onLatest?.();
               scroll.jumpToLatest();
             }}
-            accessibilityLabel={unreadCount > 0
-              ? `Scroll to ${unreadCount} new message${unreadCount === 1 ? '' : 's'}`
+            accessibilityLabel={newCount > 0
+              ? `Scroll to ${newCount} new message${newCount === 1 ? '' : 's'}`
               : 'Scroll to latest messages'}
             accessibilityRole="button"
             testID="new-messages-pill"
           >
             <FontAwesome name="arrow-down" size={11} color={chrome.accent} />
-            {unreadCount > 0 ? (
+            {newCount > 0 ? (
               <Text
                 {...NON_SELECTABLE_TEXT}
                 style={[styles.newMessagesPillText, { color: chrome.accent }]}
                 testID="new-messages-count"
               >
-                {unreadCount} new message{unreadCount === 1 ? '' : 's'}
+                {newCount} new message{newCount === 1 ? '' : 's'}
               </Text>
             ) : null}
           </Pressable>
