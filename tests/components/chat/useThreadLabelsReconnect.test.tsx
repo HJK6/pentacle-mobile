@@ -381,3 +381,35 @@ test('a new linked thread every 90 seconds does not postpone the list read', asy
   jest.useRealTimers();
 });
 
+
+// Finding 5, its drop: a closing connection rejects the record read out on it, and on a liveness close that
+// rejection comes before the hook hears of the drop. A transport error is no evidence about the thread.
+test('a record read rejected by a closing connection keeps the held record for the reconnect list', async () => {
+  const view = await start();
+  const read = require('../../../src/services/pentacleStream').readThreadLedger as jest.Mock;
+  const original = read.getMockImplementation()!;
+  let refuse: (() => void) | undefined;
+  read.mockImplementation((request: {type: string; thread_id?: string}) => {
+    if (refuse || request.type !== 'show' || request.thread_id !== b) return original(request);
+    mockReads.push('record:' + b);
+    return new Promise((_, reject) => { refuse = () => reject(new Error('Pentacle stream disconnected')); });
+  });
+  try {
+    mockLists.push([a, {id:b, title:'Renamed ' + b}]);
+    await notice();
+    await flush();
+    expect(recordReads()).toContain(b);
+    // The connection closes and its pending read is rejected before the transport listeners are told.
+    setTransport({ready:false, socketGeneration:mockTransport.snap.socketGeneration + 1});
+    await act(async () => refuse!());
+    await flush();
+    await notify();
+    expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+    // The same identity reconnects and its list shows the row the held record was read against.
+    mockReads.length = 0;
+    await reconnect([a, b]);
+    await flush();
+    expect([listReads(), recordReads()]).toEqual([1, []]);
+    expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+  } finally { read.mockImplementation(original); }
+});

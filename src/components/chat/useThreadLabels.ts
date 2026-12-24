@@ -132,6 +132,7 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
             // A read commits only while this hook is live, on the same proof and identity, and only if no tap
             // placed a record for the thread since it began.
             const commits = () => live && held.current === proof && proof.key === keyNow() && (proof.taps.get(id) ?? 0) === taps;
+            const began = stream.voiceTransportSnapshot().socketGeneration;
             try {
               const show = await readDestination(id);
               if (!commits()) continue;
@@ -139,7 +140,10 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
               else proof.records.delete(id);
             } catch (error) {
               if (threadReadAccessDenied(error)) throw error;
-              if (commits()) proof.records.delete(id);
+              // Only an error on the connection the read began on, still present and ready, is about the thread; a
+              // closing connection's rejection leaves the record for the reconnect list.
+              const now = stream.voiceTransportSnapshot();
+              if (commits() && now.ready && now.socketGeneration === began) proof.records.delete(id);
             }
           }
         }
