@@ -277,6 +277,8 @@ class Model {
         const full = !!limit && page!.length >= limit, above = cutAbove ?? hi;
         if (next.thrownOut !== undefined && !(newest! >= next.thrownOut)) return next;
         if (oldest === undefined || newest === undefined) {
+          // "In a chat that had no position the lower of the answer's oldest row and its own": with an empty answer its own.
+          if (!next.position && hi !== undefined && !(next.undecided && next.waits.some(seq => seq > hi))) next.position = true;
           // Without a new row that waits: what is missing up to here is of an earlier session.
           if (next.undecided && !next.waits.some(seq => seq > hi!)) {
             next.gaps = [...next.gaps, [hi!, asked.upTo! + 1]];
