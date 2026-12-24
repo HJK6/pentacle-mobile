@@ -12,7 +12,6 @@ import RenameChatModal from '../src/components/RenameChatModal';
 import { AgentThreadHistoryModal } from '../src/components/AgentThreadHistoryModal';
 import ChatActionSheet from '../src/components/ChatActionSheet';
 import ReportViewerModal from '../src/components/ReportViewerModal';
-import AssistantStatusOverlay from '../src/components/assistant/AssistantStatusOverlay';
 import UnifiedScreen from '../app/(tabs)/unified';
 import QuestionsRoute from '../app/pentacle/questions';
 import LanesRoute from '../app/pentacle/lanes';
@@ -135,7 +134,6 @@ const NATIVE_HOSTS: NativeHost[] = [
   { name: 'thread-history', component: (open, close) => <AgentThreadHistoryModal target={open ? mockChildTarget : null} connected={false} readThread={mockReadThread} onClose={close} /> },
   { name: 'chat-actions', component: (open, close) => <ChatActionSheet visible={open} onClose={close} onRename={noop} /> },
   { name: 'report-viewer', component: (open, close) => <ReportViewerModal visible={open} streamId={OTHER_CHAT} onClose={close} /> },
-  { name: 'assistant-status', component: (open, close) => open ? <AssistantStatusOverlay onClose={close} /> : null },
   { name: 'unified-questions', component: () => <UnifiedScreen />, open: view => fireEvent.press(view.getByTestId('unified-question-badge')) },
 ];
 const ACTIONS = ['Return to original chat', 'Resume recording', 'Send recording', 'Discard recording'];

@@ -56,12 +56,6 @@ jest.mock('../../../src/components/ReportViewerModal', () => {
   const { View } = require('react-native');
   return ({ streamId }: { streamId: string }) => ReactActual.createElement(View, { testID: `reports-overlay-${streamId}` });
 });
-jest.mock('../../../src/hooks/useUnreadNotifications', () => ({
-  __esModule: true,
-  default: () => 0,
-  useHasUnreadNotification: () => false,
-  markRead: jest.fn(),
-}));
 
 function questionNotification(streamId: string, notificationId: string): PentacleNotification {
   return {
