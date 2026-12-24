@@ -1,6 +1,7 @@
 import { NavigationContainerRefContext } from '@react-navigation/core';
 import { openExistingThread } from '../../services/threadNavigation';
 import { OriginContext, ThreadOriginRow, type Quote } from './ThreadOriginRow';
+import { SummarizedMessage, SummaryPoints, SummaryScrollContext, useSummaryScroll } from './MessageSummary';
 import { useThreadLabels } from './useThreadLabels';
 import { useThreadReply } from './useThreadReply';
 import { DeliveryControls, type Delivery } from './Delivery';
@@ -169,7 +170,7 @@ import { useUserPreference } from '../../../src/services/userPreferences';
 import { getAssistantRole, getHostTheme, getChatMachineName } from '../../../src/config/local';
 import { interpretPentacleEvent, peekEventsForStream, invalidateSessionDetailCache, MAX_CHAT_ATTACHMENTS, SESSION_SENDING_VISIBLE_AFTER_MS, parsePeerAgentMessage, type ChatAttachment, type ChildAgent, type DesignTarget, type PentacleTranscriptItem } from 'pentacle-chat-core';
 import PhoneAlarms from '../../../src/components/PhoneAlarms';
-import { readMarkdownFence, splitFencedText, localizeUtcInText, parseMarkdown, parseInline, type MdInline, type MdBlock } from 'pentacle-chat-core';
+import { readMarkdownFence, splitFencedText, localizeUtcInText, parseMarkdown, parseInline, decodeMessageSummary, type MdInline, type MdBlock } from 'pentacle-chat-core';
 import { stripClaudeExpandHint } from 'pentacle-chat-core';
 import { MISSING_SESSION_REDIRECT_MS, shouldArmRedirectTimer } from '../../../src/services/sessionScreenRedirect';
 import { autoscrollTelemetryReason, followingBottom, planScroll, queueBottomScroll } from '../../../src/services/sessionScreenScroll';
@@ -1087,6 +1088,8 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry): T
       if (row.threadRequestId || !acknowledged) {
         // Only the retained take can retry or discard this recording.
         entries.push({...take, text:row.text, attachments:row.attachments ?? take.attachments,
+          // What limits a summary on the row it replaces still limits it here.
+          ...(row.summary && {summary:row.summary}), ...((row as ThreadRow).notice && {notice:(row as ThreadRow).notice}),
           ...(row.threadRequestId && {timestamp:row.timestamp, localIntent:row.localIntent, ledgerKey:row.ledgerKey,
             threadSourcePointer:row.threadSourcePointer, sourceKey:row.sourceKey})});
         continue;
@@ -3066,7 +3069,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     });
     const afterSend = () => {
       onAdmitted?.();
-      if (!address.target) {
+      if (address.target) address.taken(optimisticId);
+      else {
         actions.clearDraft(streamId);
         jumpToLatest();
       }
@@ -3108,6 +3112,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       }
     };
     setComposerNotice(null);
+    address.dismiss();
     const queued = address.target
       ? ['pending', 'working'].includes(selectStreamSlice(live, streamId, { visibleCount: 1, includeDraft:false }).turn.phase)
       : isWorkingRef.current;
@@ -3163,6 +3168,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           stream_id: streamId,
           optimistic_id: optimisticId,
         });
+        if (address.target) address.timedOut(optimisticId);
         return;
       }
       markFailedAndThrow(optimisticId, error);
@@ -3639,6 +3645,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           refocusToken: 0, guardedPrefillText: address.target ? undefined : returnedDraftPrefill?.text,
           guardedPrefillToken: address.target ? undefined : returnedDraftPrefill?.token, onFocus: handleComposerFocus,
           onSend: handleComposerSend, onError: presentSendError,
+          onRecording: address.recording, secondTap: address.secondTap,
         }}
         questions={{count: questionOverlayOpen || questionsInHeader ? 0 : visibleQuestionFlow.unansweredCount,
           onPress: () => {
@@ -4024,6 +4031,11 @@ export const TranscriptRow = memo(function TranscriptRow({
   const voiceTake = readOnly ? undefined : voiceState.takes.find(t => voiceTakeRowId(t) === item.id);
   const rowKind = transcriptRowKind(item, showTurnDuration);
   const hidesTurnDuration = rowKind === 'hidden';
+  // A thread history row is named by its own stream and message; a preview or missing source shows none.
+  const { ledgerKey, notice: sourceNotice } = item as ThreadRow;
+  const summaryKey = item.isUser && !sourceNotice ? ledgerKey : undefined;
+  const pushed = usePentacleStreamSelectorWhen(!!summaryKey, state => summaryKey ? state.messageSummaries?.[summaryKey[3]]?.[summaryKey[1]] : undefined);
+  const summary = pushed && (!item.summary || pushed.revision > item.summary.revision) ? pushed : item.summary;
   const shouldAnimate = !animatedRowIds.has(item.id);
   const fade = useRef(new Animated.Value(shouldAnimate ? 0 : 1)).current;
   const lift = useRef(new Animated.Value(shouldAnimate ? 6 : 0)).current;
@@ -4144,33 +4156,44 @@ export const TranscriptRow = memo(function TranscriptRow({
             <VoiceMessageStatus take={voiceTake} accent={chrome.accent} answerCount={voiceTake.manifest.frozenAnswers?.length ?? voiceAnswersItemCount(voiceTake.recordingId)} />
           </>
         ) : item.voice ? <View style={styles.voiceCaptionRow} testID="voice-message-caption" accessibilityLabel="Transcribed from voice"><View style={styles.voiceDurationTag}><MicGlyph color={Tokens.palette.green} size={10} /><Text style={[styles.voiceCaptionText, styles.voiceDurationText]}>{formatDuration(item.voice.duration_s)}</Text></View></View> : null}
-        {hasTextBody ? (
-          <MessageBodyContainer
-            testID={`message-bubble-${item.id}`}
-            onLongPress={Platform.OS === 'ios' ? undefined : () => onCopy?.({ targetId, copyKind: 'message', text: item.text })}
-            delayLongPress={350}
-          >
-            <Bevel
-              cut={10}
-              fill={P.userBubble}
-              stroke={item.pending === false ? P.warning : P.userBorder}
-              style={[styles.userBubble, item.pending === false && styles.userBubbleFailed]}
-              contentStyle={styles.userBubbleContent}
+        {hasTextBody ? (() => {
+          const copyWords = () => onCopy?.({ targetId, copyKind: 'message', text: item.text });
+          const bubble = (content: React.ReactNode, short = false) => {
+            const Body = short ? Pressable : MessageBodyContainer;
+            return <Body
+              testID={`message-bubble-${item.id}`}
+              // The summary is not selectable, so a long press gives the exact words on every phone.
+              onLongPress={!short && Platform.OS === 'ios' ? undefined : copyWords}
+              delayLongPress={350}
             >
-              <MessageTextRow.Provider value={item.id}>
-                <MessageSelectionOrder.Provider value={selectionOrder}>
-                  {answer
-                    ? <AnswerBubble answer={answer} />
-                    : userTextBlocks(item).map(({ blockId, text, code }) => code
-                      ? <View key={blockId} style={styles.codeBlock}>
-                          <PreformattedScrollBlock text={text} textStyle={styles.codeText} nativeSelection blockId={blockId} literal />
-                        </View>
-                      : <MessageSelectableText key={blockId} shrinkToFit style={styles.userText} blockId={blockId} nodes={messageLinkNodes(text)}>{text}</MessageSelectableText>)}
-                </MessageSelectionOrder.Provider>
-              </MessageTextRow.Provider>
-            </Bevel>
-          </MessageBodyContainer>
-        ) : null}
+              <Bevel
+                cut={10}
+                fill={P.userBubble}
+                stroke={item.pending === false ? P.warning : P.userBorder}
+                style={[summary ? styles.summaryBubble : styles.userBubble, item.pending === false && styles.userBubbleFailed]}
+                contentStyle={styles.userBubbleContent}
+              >
+                {content}
+              </Bevel>
+            </Body>;
+          };
+          const words = (
+            <MessageTextRow.Provider value={item.id}>
+              <MessageSelectionOrder.Provider value={selectionOrder}>
+                {answer
+                  ? <AnswerBubble answer={answer} />
+                  : userTextBlocks(item).map(({ blockId, text, code }) => code
+                    ? <View key={blockId} style={styles.codeBlock}>
+                        <PreformattedScrollBlock text={text} textStyle={styles.codeText} nativeSelection blockId={blockId} literal />
+                      </View>
+                    : <MessageSelectableText key={blockId} shrinkToFit style={styles.userText} blockId={blockId} nodes={messageLinkNodes(text)}>{text}</MessageSelectableText>)}
+              </MessageSelectionOrder.Provider>
+            </MessageTextRow.Provider>
+          );
+          return summary ? <SummarizedMessage rowId={item.id} wordsBubble={bubble(words)}
+            summaryBubble={bubble(<SummaryPoints summary={summary} timestamp={item.timestamp} style={styles.userText} />, true)} />
+            : bubble(words);
+        })() : null}
         {item.voiceAnswersStatus ? <VoiceAnswersStatusNote status={item.voiceAnswersStatus} /> : null}
         {canceled ? (
           <View style={styles.userSendStatusRow} testID="user-send-canceled">
@@ -5017,7 +5040,8 @@ function LedgerChat({source, actions, extras, history}: LedgerConversation & His
         host: chrome.title, conversationVisible: source.conversationVisible,
         record: {value: draft, edit: onDraftChange, media: mediaDraft, setPreview,
           send: (text, consumed, media, claim) => onSend?.(text, () => { consumed?.(); scroll.jumpToLatest(); }, media, claim)},
-        ...(threadId && { threadVoiceDestination: { threadId, ...(typeof mediaDraft?.target === 'object' && { closedDecision: mediaDraft.target }) } }),
+        // Delivery decides from the thread it reads, or from the saved record of this recording.
+        ...(threadId && { threadVoiceDestination: { threadId } }),
         disabled: !onDraftChange, submissionDisabled: !canSend || !onSend, refocusToken: 0,
         onError: (message) => Alert.alert(message),
       }}
@@ -5034,7 +5058,7 @@ function ledgerMessage(message: ThreadMessageView): ThreadRow {
     sourceKey: message.sourceKey, threadSourcePointer: message.source, ledgerKey:message.ledgerKey,
     localIntent: message.localIntent, threadRequestId: message.requestId, notice:message.label,
     ...(message.dashboardLink && {dashboardLink:message.dashboardLink}), ...(message.voice && {voice:message.voice}),
-    ...(message.attachments && {attachments: [...message.attachments]})};
+    ...(message.attachments && {attachments: [...message.attachments]}), ...(message.summary && {summary:message.summary})};
 }
 
 function ledgerEvent(entry: ThreadTimelineEntry, inline: Set<string>, seen: Set<string>, readOnly: boolean, exact: boolean) {
@@ -5054,7 +5078,9 @@ function ledgerEvent(entry: ThreadTimelineEntry, inline: Set<string>, seen: Set<
     sourceKey: accessible ? sourceIdentity(entry) : undefined,
     label:sourceMissing ? 'Source unavailable' : !full && kind !== 'activity' ? 'Preview' : undefined,
     ...(dashboardLink && {dashboardLink}),
-    ...((dashboardLink || (accessible && kind === 'input' && (!readOnly || exact))) && visibleMedia(entry))});
+    ...((dashboardLink || (accessible && kind === 'input' && (!readOnly || exact))) && visibleMedia(entry)),
+    // A summary needs his full words behind it, so a preview or missing source shows none.
+    ...(accessible && kind === 'input' && { summary: decodeMessageSummary(entry.summary) })});
 }
 
 function ledgerReceipts(turns: readonly ThreadTurn[]) {
@@ -5376,6 +5402,7 @@ function ChatViewport({
   const [, refreshAnchor] = React.useReducer((n: number) => n + 1, 0);
   const settleReturn = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const measuredOffset = useRef(0);
+  const { scroll: summaryScroll, spacer: summarySpacer } = useSummaryScroll(transcriptRef, measuredOffset, isAtBottomRef, NEAR_BOTTOM_OFFSET);
   const cancelReturn = useRef<(() => void) | undefined>(undefined);
   const { linkReturn } = history;
   const stopReturn = useCallback(() => {
@@ -5440,6 +5467,7 @@ function ChatViewport({
             {threadDeck && cards}
           </View>
         ) : (
+          <SummaryScrollContext.Provider value={summaryScroll}>
           <TranscriptSelectionHost
             style={styles.transcript}
             clearRequest={extendedSelection.clearRequest}
@@ -5457,7 +5485,9 @@ function ChatViewport({
               if (onExactIndexFailure?.()) return;
               transcriptRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
             }}
-            ListFooterComponent={inspecting ? null : transcriptFooter}
+            // The room above the oldest row lets a short chat hold an opened bubble's top.
+            // The exact source reader holds a bubble's top too, without the ordinary footer.
+            ListFooterComponent={<>{inspecting ? null : transcriptFooter}<View testID="summary-spacer" style={{ height: summarySpacer }} /></>}
             ListHeaderComponent={inspecting ? null : cards ? <>{bottomContent}{cards}</> : bottomContent}
             inverted
             keyboardShouldPersistTaps="always"
@@ -5481,8 +5511,10 @@ function ChatViewport({
             // append would yank the viewport the user just scrolled — contract point 4.
             // The state is still what re-renders us (it drives the pill below), so the ref
             // read here always lands on a render the state change also schedules.
+            onLayout={event => summaryScroll.resized(event.nativeEvent.layout.height)}
             maintainVisibleContentPosition={isAtBottomRef.current || linkReturn.away ? undefined : TRANSCRIPT_BOTTOM_ANCHOR}
             onContentSizeChange={(_width, height) => {
+              summaryScroll.contentResized(height);
               const position = linkReturn;
               if (position.away) clearTimeout(settleReturn.current);
               if (position.away && (height <= 0 || cancelReturn.current)) return;
@@ -5529,6 +5561,7 @@ function ChatViewport({
               const atBottom = !position.away && y <= NEAR_BOTTOM_OFFSET;
               setAtBottom(atBottom);
               sourceAdapter.onOffset(y, atBottom); onOffset?.(y, atBottom);
+              summaryScroll.emit();
             }}
             onViewableItemsChanged={onViewableItemsChanged}
             viewabilityConfig={viewabilityConfig}
@@ -5543,6 +5576,7 @@ function ChatViewport({
             removeClippedSubviews
           />
           </TranscriptSelectionHost>
+          </SummaryScrollContext.Provider>
         )}
         {streamId && <CopyConfirmationToast streamId={streamId} targetId={copiedTargetId} />}
         {!inspecting && !isAtBottom ? (
@@ -5711,6 +5745,8 @@ export function ComposerBar({
   onFocus,
   onSend,
   onError,
+  onRecording,
+  secondTap,
   offerDocuments = true,
 }: {
   record?: RecordDraft;
@@ -5731,6 +5767,9 @@ export function ComposerBar({
   onFocus: () => void;
   onSend?: Send;
   onError: (message: string) => void;
+  onRecording?: (recordingId: string) => void;
+  /** This press is the second half of a double tap that closed a reply label. */
+  secondTap?: () => boolean;
   /** False where the send path is not the durable outbox's (All Chats): Files stays images only. */
   offerDocuments?: boolean;
 }) {
@@ -5792,7 +5831,7 @@ export function ComposerBar({
         const revision = record ? undefined : draftRevision(inputKey ?? captureStreamId);
         const capturedImages = stagedAttachments;
         if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../../../src/utils/m1Diagnostic').m1Diagnostic('recorder_start', { origin: 'composer_or_chat_delegation', stream_id: captureStreamId, operation_kind: 'voice_chat' });
-        await voiceRecorder.start(captureStreamId, {
+        try { await voiceRecorder.start(captureStreamId, {
           originGeneration: capturedOrigin.session_generation,
           originLabel: record ? voiceOriginLabel ?? chrome.title : captureStreamId === ASSISTANT_STREAM_ID ? selectAssistantIdentity(getPentacleStreamState()).name : voiceOriginLabel || (origin?.title || origin?.display_name ? displayTitleForShell(origin) : 'Chat'),
           textPrefix: composer.trim(),
@@ -5803,7 +5842,12 @@ export function ComposerBar({
           // A later storage-recovery Send clears only the unchanged captured revision.
           restoreDraft(inputKey ?? captureStreamId, revision!, '');
           setStagedAttachments(current => current.filter(asset => !capturedImages.includes(asset)));
-        });
+        }); }
+        finally {
+          // A start that could not be saved keeps its recording, and Send can still follow.
+          const id = voiceRecorder.snapshot()?.recordingId;
+          if (id) onRecording?.(id);
+        }
       }
     } catch (error) {
       if (error instanceof CaptureUnsupportedError) onError(error.message);
@@ -5914,7 +5958,7 @@ export function ComposerBar({
   const sendInactive = (!composer.trim() && !hasPhotos) || disabled || submissionDisabled || voiceHidesComposer || mediaBusy
     || (!mediaEnabled && requiresMedia);
   const handleSend = async () => {
-    if (sendInactive || voiceBusyRef.current || inputEpoch !== inputEpochRef.current) return;
+    if (sendInactive || voiceBusyRef.current || inputEpoch !== inputEpochRef.current || secondTap?.()) return;
     if (sendInFlightRef.current) return onError('A message is already sending. Please wait.');
     // A thread takes images only: a document staged elsewhere is refused before anything is admitted.
     if ((record || registration) && stagedAttachments.some(isDocumentAsset)) return onError(THREAD_DOCUMENT_REFUSED);
@@ -6166,7 +6210,7 @@ export function ComposerBar({
           </Pressable>
         ) : null}
         {(!composer.trim() || hasPhotos) ? (
-          <Pressable testID="composer-mic-button" accessibilityRole="button" accessibilityLabel="Voice mode" accessibilityState={{ disabled: micDisabled }} disabled={micDisabled} onPress={() => { if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../../../src/utils/m1Diagnostic').m1Diagnostic('voice_press', { origin: 'composer', stream_id: streamId }); void handleVoicePress(); }} style={[styles.sendButton, hasPhotos && { right: 50 }]} hitSlop={8}>
+          <Pressable testID="composer-mic-button" accessibilityRole="button" accessibilityLabel="Voice mode" accessibilityState={{ disabled: micDisabled }} disabled={micDisabled} onPress={() => { if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../../../src/utils/m1Diagnostic').m1Diagnostic('voice_press', { origin: 'composer', stream_id: streamId }); if (!secondTap?.()) void handleVoicePress(); }} style={[styles.sendButton, hasPhotos && { right: 50 }]} hitSlop={8}>
             <VoiceRecordFace recording={false} />
           </Pressable>
         ) : null}
@@ -8022,6 +8066,10 @@ const styles = themedStyles(() => ({
   },
   userBubble: {
     maxWidth: '84%',
+  },
+  // The summary row already limits the width beside its icon.
+  summaryBubble: {
+    maxWidth: '100%',
   },
   userBubbleContent: {
     paddingHorizontal: 14,

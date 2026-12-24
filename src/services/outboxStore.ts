@@ -82,7 +82,8 @@ function validRefusal(intent: ThreadOutboxIntent, code: string) {
 export type OutboxEntry =
   | (Base & { kind: 'thread_opening'; opening: ThreadOpening })
   | (Base & { kind: 'thread_draft'; threadId: string; text: string; revision?: string; media?: ThreadMedia; resumeRequestId?: string; submitted?: Submitted[] })
-  | (Base & { kind: 'thread_intent'; intent: ThreadOutboxIntent; destinationThreadId?: string; transportStarted?: boolean; refusalCode?: ThreadRefusal; state?: ThreadDelivery; dispatchId?: string })
+  // autoResubmitted: the one automatic resubmit after a revision race is spent for this request.
+  | (Base & { kind: 'thread_intent'; intent: ThreadOutboxIntent; destinationThreadId?: string; transportStarted?: boolean; refusalCode?: ThreadRefusal; state?: ThreadDelivery; dispatchId?: string; autoResubmitted?: true })
   | OutboxText
   | OutboxPhoto
   | (Base & {
@@ -365,7 +366,8 @@ export class OutboxStore {
               || (e.transportStarted !== undefined && typeof e.transportStarted !== 'boolean')
               || (e.state !== undefined && (!validDelivery(e.intent, e.state) || e.transportStarted !== true || typeof e.dispatchId !== 'string' || !e.dispatchId.trim()))
               || (e.dispatchId !== undefined && (typeof e.dispatchId !== 'string' || !e.dispatchId.trim() || !e.state))
-              || (e.refusalCode !== undefined && (!validRefusal(e.intent, e.refusalCode) || !e.transportStarted || !!e.state || !!e.dispatchId)))) continue;
+              || (e.refusalCode !== undefined && (!validRefusal(e.intent, e.refusalCode) || !e.transportStarted || !!e.state || !!e.dispatchId))
+              || (e.autoResubmitted !== undefined && (e.autoResubmitted !== true || e.intent.protocol !== 'composite_v2')))) continue;
           if (
             e.kind === 'photo' &&
             e.attachments.some(
@@ -745,6 +747,8 @@ export class OutboxStore {
   /** Claim the one initial transport attempt before touching the socket. */
   async beginThreadDispatch(requestId: string, threadId: string, record?: {
     resumeRefused: boolean;
+    /** Only the first revision race of a request, never twice across restarts. */
+    automatic?: boolean;
     decision?: ClosedDecision;
     stillCurrent: () => boolean;
   }): Promise<ThreadIntentEntry | null> {
@@ -758,11 +762,14 @@ export class OutboxStore {
       if (this.cancelled.has(key)) await this.restoreClaim(key);
       const previous = this.records.get(key);
       if (!previous || previous.removed || previous.kind !== 'thread_intent' || previous.intent.threadId !== threadId) throw new Error('Thread intent not found');
-      const retry = record?.resumeRefused && previous.intent.protocol === 'composite_v2' && !!previous.refusalCode;
+      const retry = record?.resumeRefused && previous.intent.protocol === 'composite_v2' && !!previous.refusalCode
+        && (!record.automatic || (previous.refusalCode === 'thread_revision_conflict' && !previous.autoResubmitted));
       if (!retry && (previous.transportStarted || previous.refusalCode)) return null;
-      const intent = retry ? { ...previous.intent, closedDecision: record?.decision } : previous.intent;
+      const { closedDecision: _old, ...rest } = previous.intent;
+      const intent = retry ? { ...rest, ...(record?.decision && { closedDecision: record.decision }) } as ThreadOutboxIntent : previous.intent;
       if (!validThreadIntent(intent)) throw new Error('Invalid thread intent');
-      const saved = await this.commit({ ...previous, intent, transportStarted: true, refusalCode: undefined }) as ThreadIntentEntry;
+      const saved = await this.commit({ ...previous, intent, transportStarted: true, refusalCode: undefined,
+        ...(retry && record?.automatic && { autoResubmitted: true as const }) }) as ThreadIntentEntry;
       // No transport can have observed this claim yet. Restore its original scoped
       // manifest under the same lock if authorization changed during the write.
       const moved = !!record && previous.intent.protocol === 'composite_v2' && (scopeHash !== this.scope || !record.stillCurrent());

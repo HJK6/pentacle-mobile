@@ -24,7 +24,7 @@ export function supportsThreadMedia(row: unknown) {
 }
 
 export type ThreadMediaDraft = {
-  target?: string | ThreadOutboxIntent['closedDecision'];
+  target?: string;
   stagingKey?: string;
   revision?: string | number;
   currentRevision: () => string | number | undefined;
