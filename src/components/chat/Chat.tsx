@@ -17,7 +17,7 @@ import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
 import { selectSessionDetail, decodeThreadTimelineKey, QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart, type ThreadTimelineKey } from 'pentacle-chat-core';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState } from 'react';
 import { useChatTimeZone } from '../../../src/services/chatTimeZone';
-import { useComposerDraft, draftRevision, restoreDraft, submitDraft, settleDraft } from '../../../src/services/composerDrafts';
+import { useComposerDraft, draftRevision, releaseDraft, restoreDraft, submitDraft, settleDraft } from '../../../src/services/composerDrafts';
 import { consumeStagedAttachments, stagingGeneration, useStagedAttachments } from '../../../src/services/composerAttachments';
 import { getPentacleStreamState, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
 import { presentEarlierLocalMessages } from '../../../src/services/coldOutboxPresentation';
@@ -3036,6 +3036,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       }
       if ((current && !current()) || (address.target && !address.current())) return;
     }
+    if (address.replyTo && address.held()) return;
     const live = pentacleStreamRuntime.getPentacleStreamState();
     const streamId = replyStreamId;
     const liveSession = live.sessions
@@ -3058,6 +3059,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       if (address.target) address.taken(optimisticId);
       else {
         actions.clearDraft(streamId);
+        if (address.replyTo) address.taken(optimisticId);
         jumpToLatest();
       }
     };
@@ -3099,14 +3101,16 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     };
     setComposerNotice(null);
     address.dismiss();
+    const replyMetadata = address.replyTo ? { replyToMessageId: address.replyTo } : undefined;
     const queued = address.target
       ? ['pending', 'working'].includes(selectStreamSlice(live, streamId, { visibleCount: 1, includeDraft:false }).turn.phase)
       : isWorkingRef.current;
     const optimisticId = queued
       ? registration ? actions.enqueueTurn(streamId, text, optimisticRowAttachments, undefined, { registration })
-        : actions.enqueueTurn(streamId, text, optimisticRowAttachments)
+        : replyMetadata ? actions.enqueueTurn(streamId, text, optimisticRowAttachments, replyMetadata)
+          : actions.enqueueTurn(streamId, text, optimisticRowAttachments)
       : registration ? actions.sendTurn(streamId, text, optimisticRowAttachments, undefined, registration)
-        : hasAttachments ? actions.sendTurn(streamId, text, optimisticRowAttachments) : actions.sendTurn(streamId, text);
+        : hasAttachments || replyMetadata ? actions.sendTurn(streamId, text, optimisticRowAttachments, replyMetadata) : actions.sendTurn(streamId, text);
     if (!optimisticId) return;
     if (!address.target) isWorkingRef.current = true;
     const trace = {stream_id: streamId, optimistic_id: optimisticId, attachment_count: optimisticRowAttachments?.length ?? 0};
@@ -3132,7 +3136,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     }
     try {
       await actions.sendMessage({streamId, text,
-        ...((registration || upload) && { optimisticId }), ...(wireAttachments?.length && { attachments: wireAttachments })});
+        ...((registration || upload || replyMetadata) && { optimisticId }), ...(wireAttachments?.length && { attachments: wireAttachments })});
       logHarnessUiTrace('send_rpc_resolved', {
         stream_id: streamId,
         optimistic_id: optimisticId,
@@ -3627,7 +3631,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           threadVoiceDestination: address.record && address.target ? {threadId:address.target.id} : undefined,
           voiceSurfaceId: address.target ? undefined : voiceSurfaceId,
           voiceOriginLabel: address.target?.title ?? title, host: hostTitle, conversationVisible,
-          disabled: !!address.target && !address.valid, submissionDisabled: address.target ? !address.valid : !sessionSendEligible,
+          disabled: !!(address.target || address.replyTo) && !address.valid,
+          submissionDisabled: address.target ? !address.valid : !sessionSendEligible || !!address.replyTo && !address.valid,
           refocusToken: 0, guardedPrefillText: address.target ? undefined : returnedDraftPrefill?.text,
           guardedPrefillToken: address.target ? undefined : returnedDraftPrefill?.token, onFocus: handleComposerFocus,
           onSend: handleComposerSend, onError: presentSendError,
@@ -5595,7 +5600,7 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, sourceHighligh
       {!!statusMarkers?.length && <ThreadStatusMarker entries={statusMarkers} color={props.chrome.accent} />}
       {props.item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{props.item.timestampLabel}</Text> : null}
       {notice ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{notice}</Text> : null}
-      {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin}>{content}</ThreadOriginRow> : content}
+      {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId}>{content}</ThreadOriginRow> : content}
     </View>
   );
 }
@@ -5834,7 +5839,7 @@ export function ComposerBar({
 
   useEffect(() => {
     if (!guardedPrefillToken || guardedPrefillText === undefined) return;
-    if (!composer) setComposer(guardedPrefillText);
+    if (!composer && (!streamId || releaseDraft(streamId))) setComposer(guardedPrefillText);
     inputRef.current?.focus();
   }, [guardedPrefillText, guardedPrefillToken]);
 

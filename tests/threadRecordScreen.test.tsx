@@ -3109,7 +3109,7 @@ describe('ordinary desk thread reading and sending', () => {
     expect(observe).toHaveBeenCalledWith(thread, mode === 'denied');
   });
 
-  async function mountJourney(route: string, mountStack?: () => void, protectedHome = false) {
+  async function mountJourney(route: string, mountStack?: () => void, protectedHome: boolean | Record<string, boolean> = false) {
     mockJourney = true;
     const home = route === 'home';
     const saved = route.startsWith('ledger');
@@ -3117,7 +3117,7 @@ describe('ordinary desk thread reading and sending', () => {
     const session = { stream_id, session_generation: lead.generation, host: 'hostc', provider: 'codex',
       session_name: 'fixture-planner', bootstrap_state: 'ready', title: planner, online: true,
       ...(home && {session_kind: 'assistant_composite'}),
-      ...(protectedHome && {capabilities:{protected_home_v1:true}}) };
+      ...(protectedHome && {capabilities:protectedHome === true ? {protected_home_v1:true} : protectedHome}) };
     if (route.startsWith('registered')) show = {...show, chat: lead};
     const event = (n: number, text: string) => ({ ...session, session_id: stream_id, daemon_seq: n,
       kind: n === 2 ? 'USER' : 'ASSIST', timestamp: entry(n, text).happened_at, text });
@@ -3138,7 +3138,7 @@ describe('ordinary desk thread reading and sending', () => {
     return {home, saved, session, stream_id, event, events};
   }
 
-  async function mountLinkedHome(mode: 'saved' | 'registered' = 'saved', ids: string[] = [thread_id], offPage = false, mountStack?: () => void, protectedHome = false) {
+  async function mountLinkedHome(mode: 'saved' | 'registered' = 'saved', ids: string[] = [thread_id], offPage = false, mountStack?: () => void, protectedHome: boolean | Record<string, boolean> = false) {
     const { session, stream_id, event } = await mountJourney('home', mountStack, protectedHome);
     if (mode === 'registered') {
       show = { ...show, chat: lead };
@@ -3934,6 +3934,292 @@ describe('ordinary desk thread reading and sending', () => {
         await tick(150);
         expect(voiceRecorder.isActive()).toBe(true);
       });
+    });
+  });
+
+  describe('a reply to an assistant line is an ordinary assistant message while the daemon offers it', () => {
+    const line = 'publication:11';
+    const offlineLine = () => screen.queryByText('Not connected. Try again when the connection is back.');
+    const { ASSISTANT_STREAM_ID } = require('../src/services/assistantIdentity');
+    let alert: jest.SpyInstance;
+    beforeEach(() => { alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {}); });
+    afterEach(() => alert.mockRestore());
+    async function mountOffered(mode: Mode = 'registered', offered = true) {
+      storage.io.now = () => Date.now();
+      await mountLinkedHome(mode, [thread_id], false, undefined, {home_direct_reply_v1:offered});
+    }
+    const sessions = (offered: boolean) => stream.getPentacleStreamState().sessions.map(session =>
+      session.stream_id === ASSISTANT_STREAM_ID ? {...session, capabilities:{...session.capabilities, home_direct_reply_v1:offered}} : session);
+    const offer = (offered: boolean) => act(async () => socket.message({type:'snapshot', sessions:sessions(offered), events:[]}));
+    // Leaves the new connection without its session list, until the returned call sends one.
+    async function reconnect() {
+      const list = {true:sessions(true), false:sessions(false)};
+      await act(async () => socket.close());
+      await tick(5000);
+      await act(async () => { socket = ThreadSocket.instances.at(-1)!; greet(socket); });
+      await tick(150);
+      return async (offered: boolean) => {
+        await act(async () => socket.message({type:'snapshot', sessions:list[`${offered}`], events:[]}));
+        await tick(300);
+      };
+    }
+    const linked = (text: string) => expect.objectContaining({stream_id:ASSISTANT_STREAM_ID, message:text, reply_to_message_id:line});
+    const ownRow = () => Object.values(stream.getPentacleStreamState().optimisticSends ?? {})
+      .filter(row => row.stream_id === ASSISTANT_STREAM_ID);
+    function nothingToTheLead() {
+      expect(replies('registered')).toEqual([]);
+      expect(frames(append)).toHaveLength(0);
+    }
+
+    test.each(modes)('%s: one message with the link in this chat and nothing to the lead', async mode => {
+      await mountOffered(mode);
+      fireEvent.changeText(input(), 'Words typed before');
+      await openReply();
+      expect(input().props.value).toBe('Words typed before');
+      await tick(150);
+      const send = sendButton();
+      fireEvent.press(send);
+      fireEvent.press(send);
+      await tick(150);
+      expect(frames('send')).toEqual([linked('Words typed before')]);
+      expect(frames('send')[0]).not.toHaveProperty('reply_to_question_id');
+      nothingToTheLead();
+      expect(ownRow()).toEqual([expect.objectContaining({text:'Words typed before', reply_to_message_id:line})]);
+      expect(screen.getAllByText('Words typed before')).toHaveLength(1);
+      expect(replyLabel()).toBeNull();
+      expect(input().props.value).toBe('');
+      expect(checkLine()).toBeNull();
+    });
+
+    test('an ordinary message after the reply has no link', async () => {
+      await mountOffered();
+      await openReply();
+      await sendReply('Linked');
+      await act(async () => socket.message({type:'send.result', request_id:frames('send')[0].request_id, delivery:'landed', to_stream_id:ASSISTANT_STREAM_ID}));
+      await tick(500);
+      await sendReply('Ordinary');
+      expect(frames('send').map(frame => [frame.message, frame.reply_to_message_id])).toEqual([['Linked', line], ['Ordinary', undefined]]);
+    });
+
+    test('Cancel keeps the words and sends them without the link', async () => {
+      await mountOffered();
+      await openReply();
+      fireEvent.changeText(input(), 'Changed my mind');
+      fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+      expect(input().props.value).toBe('Changed my mind');
+      await sendReply('Changed my mind');
+      expect(frames('send')).toHaveLength(1);
+      expect(frames('send')[0]).not.toHaveProperty('reply_to_message_id');
+    });
+
+    test('without the offer the reply goes to the lead as before', async () => {
+      await mountOffered('registered', false);
+      await openReply();
+      await sendReply('Direct');
+      expect(replies('registered')).toEqual(['Direct']);
+      expect(homeSends()).toHaveLength(0);
+      expect(frames('send')[0]).not.toHaveProperty('reply_to_message_id');
+    });
+
+    test('a reply sent while the assistant works keeps its link', async () => {
+      await mountOffered();
+      await act(async () => socket.message({type:'chat.event', event:{stream_id:ASSISTANT_STREAM_ID, provider:'composite',
+        timestamp:entry(14, '').happened_at, daemon_seq:14, kind:'WORKING', text:'', raw:{working:true}}}));
+      await tick(150);
+      await openReply();
+      await sendReply('Behind the turn');
+      expect(frames('send')).toEqual([linked('Behind the turn')]);
+      nothingToTheLead();
+      expect(replyLabel()).toBeNull();
+    });
+
+    test('a photo is saved with the link', async () => {
+      mockUpload.mockReset().mockResolvedValue([mockImage]);
+      storage.files.set('file:///example.jpg', 'x'.repeat(123));
+      await mountOffered();
+      await openReply();
+      fireEvent.press(screen.getByTestId('composer-plus-button'));
+      fireEvent.press(await screen.findByTestId('composer-photo-button'));
+      await screen.findByTestId('composer-attachment-thumb-0');
+      await sendReply('With a photo');
+      await tick(300);
+      expect(mockStore.snapshot().entries).toEqual([expect.objectContaining({kind:'photo', streamId:ASSISTANT_STREAM_ID,
+        frame:expect.objectContaining({message:'With a photo', reply_to_message_id:line})})]);
+      nothingToTheLead();
+      expect(replyLabel()).toBeNull();
+      expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
+    });
+
+    test('a refused reply stays here as failed with its words, and Retry uses the same way', async () => {
+      await mountOffered();
+      await openReply();
+      await sendReply('Refused');
+      await act(async () => socket.message({type:'send.error', request_id:frames('send')[0].request_id,
+        error_code:'assistant_explicit_reply_unresolved', error:'assistant_explicit_reply_unresolved'}));
+      await tick(150);
+      expect(ownRow()).toEqual([expect.objectContaining({text:'Refused', status:'failed'})]);
+      expect(screen.getAllByText('Refused')).toHaveLength(1);
+      fireEvent.press(screen.getByLabelText('Retry sending'));
+      await tick(300);
+      expect(frames('send')).toEqual([linked('Refused'), linked('Refused')]);
+      nothingToTheLead();
+    });
+
+    test('the end of the offer locks an open label and keeps the words', async () => {
+      await mountOffered();
+      await openReply();
+      fireEvent.changeText(input(), 'Keep me');
+      await tick(150);
+      await offer(false);
+      expect(replyLabel()).toBeNull();
+      expect(input().props.editable).toBe(false);
+      expect(input().props.value).toBe('Keep me');
+      await offer(true);
+      expect(input().props.editable).toBe(false);
+      expect(frames('send')).toHaveLength(0);
+      nothingToTheLead();
+      fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+      expect(input().props.value).toBe('Keep me');
+      expect(input().props.editable).toBe(true);
+    });
+
+    test('a new offer locks a label that was opened for the direct way', async () => {
+      await mountOffered('registered', false);
+      await openReply();
+      fireEvent.changeText(input(), 'Direct words');
+      await tick(150);
+      await offer(true);
+      expect(input().props.editable).toBe(false);
+      expect(input().props.value).toBe('Direct words');
+      expect(frames('send')).toHaveLength(0);
+    });
+
+    test('a new lead does not lock the label', async () => {
+      await mountOffered();
+      await openReply();
+      fireEvent.changeText(input(), 'For whoever leads');
+      const next = {...lead, generation:'rotated'};
+      show = {...show, lead:next, chat:next};
+      await tick(15_000);
+      expect(replyLabel()).toBeTruthy();
+      expect(input().props.editable).toBe(true);
+      await sendReply('For whoever leads');
+      expect(frames('send')).toEqual([linked('For whoever leads')]);
+    });
+
+    test('another account locks the label and does not see the words', async () => {
+      await mountOffered();
+      await openReply();
+      fireEvent.changeText(input(), 'Private');
+      await tick(150);
+      await act(async () => { stream.setPentacleAuthToken(credential('123e4567-e89b-12d3-a456-426614174002')); });
+      await act(async () => welcome());
+      expect(replyLabel()).toBeNull();
+      expect(screen.queryByDisplayValue('Private')).toBeNull();
+      expect(frames('send')).toHaveLength(0);
+    });
+
+    test('Send without a connection sends and queues nothing, and the next tap after it works', async () => {
+      await mountOffered();
+      await openReply();
+      fireEvent.changeText(input(), 'Not yet');
+      await tick(150);
+      const list = sessions(true);
+      await act(async () => socket.close());
+      fireEvent.press(sendButton());
+      await tick(100);
+      expect(offlineLine()).toBeTruthy();
+      expect(replyLabel()).toBeTruthy();
+      expect(input().props.value).toBe('Not yet');
+      expect(ownRow()).toEqual([]);
+      await tick(5000);
+      await act(async () => { socket = ThreadSocket.instances.at(-1)!; greet(socket); });
+      await tick(150);
+      // Connected, but the list of this connection is still missing.
+      fireEvent.press(sendButton());
+      await tick(100);
+      expect(ownRow()).toEqual([]);
+      expect(offlineLine()).toBeTruthy();
+      await act(async () => socket.message({type:'snapshot', sessions:list, events:[]}));
+      await tick(150);
+      expect(offlineLine()).toBeNull();
+      expect(frames('send')).toHaveLength(0);
+      fireEvent.press(sendButton());
+      await tick(300);
+      expect(frames('send')).toEqual([linked('Not yet')]);
+      expect(replyLabel()).toBeNull();
+    });
+
+    // The connection drops after the tap, while the message is still being saved.
+    async function dropUnderway(text: string) {
+      const write = storage.io.write;
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      storage.io.write = async (path, contents) => {
+        if (JSON.parse(contents).kind === 'text') await gate;
+        await write(path, contents);
+      };
+      await sendReply(text);
+      const first = socket;
+      await act(async () => socket.close());
+      storage.io.write = write;
+      await act(async () => release());
+      await tick(150);
+      expect(first.sent.filter(frame => frame.type === 'send')).toEqual([]);
+    }
+
+    test('a reply under way waits for the new session list and then leaves once with its link', async () => {
+      await mountOffered();
+      await openReply();
+      await dropUnderway('Under way');
+      const list = await reconnect();
+      expect(frames('send')).toEqual([]);
+      await list(true);
+      expect(frames('send')).toEqual([linked('Under way')]);
+      nothingToTheLead();
+    });
+
+    test('a reply under way fails here when the new session list has no offer, and never leaves by itself', async () => {
+      await mountOffered();
+      await openReply();
+      await dropUnderway('Under way');
+      await (await reconnect())(false);
+      expect(frames('send')).toEqual([]);
+      expect(ownRow()).toEqual([expect.objectContaining({text:'Under way', status:'failed'})]);
+      expect(screen.getAllByText('Under way')).toHaveLength(1);
+      await (await reconnect())(true);
+      expect(frames('send')).toEqual([]);
+      nothingToTheLead();
+      fireEvent.press(screen.getByLabelText('Retry sending'));
+      await tick(300);
+      expect(frames('send')).toEqual([linked('Under way')]);
+      nothingToTheLead();
+    });
+
+    test('an ordinary message in the same order still leaves without the offer', async () => {
+      await mountOffered();
+      await dropUnderway('Ordinary');
+      await (await reconnect())(false);
+      expect(frames('send').map(frame => [frame.message, frame.reply_to_message_id])).toEqual([['Ordinary', undefined]]);
+    });
+
+    test('text from elsewhere closes an empty label and never touches the words of an open one', async () => {
+      const { releaseDraft } = require('../src/services/composerDrafts');
+      await mountOffered();
+      await openReply();
+      fireEvent.changeText(input(), 'Unfinished');
+      let free: boolean | undefined;
+      act(() => { free = releaseDraft(ASSISTANT_STREAM_ID); });
+      expect(free).toBe(false);
+      expect(input().props.value).toBe('Unfinished');
+      expect(replyLabel()).toBeTruthy();
+      expect(screen.getByText('Finish or cancel the thread reply first.')).toBeTruthy();
+      fireEvent.changeText(input(), '');
+      act(() => { free = releaseDraft(ASSISTANT_STREAM_ID); });
+      expect(free).toBe(true);
+      expect(replyLabel()).toBeNull();
+      act(() => { free = releaseDraft(ASSISTANT_STREAM_ID); });
+      expect(free).toBe(true);
     });
   });
 

@@ -334,6 +334,18 @@ export function voiceTransportSnapshot(): VoiceTransportSnapshot {
     scopeGeneration: voiceScopeGeneration, socketGeneration: currentSocketGeneration, origins: voiceOrigins });
   return voiceSnapshotCache;
 }
+const HOME_REPLY_REFUSED = 'assistant_explicit_reply_unresolved';
+/** The daemon takes a reply to one assistant line as an ordinary assistant message. Undefined without a session. */
+export function homeReplyOffered(): boolean | undefined {
+  const session = state.sessions.find(row => row.stream_id === getAssistantStreamId());
+  return session && session.capabilities?.home_direct_reply_v1 === true;
+}
+/** Only the session list of this connection can say whether such a reply may leave. */
+export function homeReplyGate(): 'open' | 'wait' | 'gone' {
+  if (!voiceTransportSnapshot().ready) return 'wait';
+  return homeReplyOffered() ? 'open' : 'gone';
+}
+const homeReplyRefusal = () => Object.assign(new Error('The thread no longer takes replies from this chat.'), { code: HOME_REPLY_REFUSED });
 /** Lane projections from an earlier connection are not current authorization evidence. */
 export function threadLaneInventoryCurrent() {
   return voiceTransportSnapshot().ready && threadLaneInventoryGeneration === currentSocketGeneration;
@@ -3412,6 +3424,7 @@ function dispatchOfflineQueuedSends(generation: number) {
       optimistic.socket_generation !== generation
     ) continue;
     if (optimistic.origin_generation !== undefined && sendInventoryGeneration !== generation) continue;
+    if (optimistic.reply_to_message_id && homeReplyGate() === 'wait') continue;
     const session = state.sessions.find((item) => item.stream_id === optimistic.stream_id);
     if (!session) continue;
     void dispatchHeldSend(optimisticId, session, optimistic.attachments).catch(() => {
@@ -5993,6 +6006,18 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
   // Every ordinary/queued/reconnect/conflict-rekey send reaches this boundary.
   // A pre-retry check is insufficient: inventory can change during its awaits.
   const boundSend = options.optimisticId ? state.optimisticSends?.[options.optimisticId] : undefined;
+  if (requestPrefix === 'send' && payload.reply_to_message_id) {
+    const gate = homeReplyGate();
+    // Held like any send without a connection. The next session list releases it.
+    if (gate === 'wait') return Promise.reject(new Error('Pentacle stream is not connected'));
+    if (gate === 'gone') {
+      if (boundSend && !isVoiceOwnedSend(boundSend)) {
+        queuedOptimisticDispatchRequests.delete(boundSend.optimistic_id);
+        markOptimisticFailed(boundSend.optimistic_id, HOME_REPLY_REFUSED);
+      }
+      return Promise.reject(homeReplyRefusal());
+    }
+  }
   if (requestPrefix === 'send' && boundSend?.origin_generation !== undefined) {
     const origin = state.sessions.find(session => session.stream_id === boundSend.stream_id);
     if (sendInventoryGeneration !== currentSocketGeneration || !origin || (origin.session_generation ?? null) !== boundSend.origin_generation) {
@@ -7419,7 +7444,7 @@ function waitForRetryConnection(optimisticId: string, sendRequestId: string): Pr
       if (!subscribers || !row || row.request_id !== sendRequestId || row.status !== 'dispatched') {
         finish(false);
       } else if (state.connected && ws?.readyState === WebSocket.OPEN
-        && (row.origin_generation === undefined || sendInventoryGeneration === currentSocketGeneration)) {
+        && (row.origin_generation === undefined && !row.reply_to_message_id || sendInventoryGeneration === currentSocketGeneration)) {
         finish(true);
       }
     };
@@ -7704,7 +7729,7 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
   const id = String(e.frame.optimistic_id ?? e.frame.msg_id ?? '');
   if (!id || state.optimisticSends?.[id]) return false;
   const now = Date.now();
-  const restoresFailed = Boolean(e.registration && e.error) || e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
+  const restoresFailed = Boolean((e.registration || e.frame.reply_to_message_id) && e.error) || e.kind === 'text' && Boolean(e.error || now - e.createdAt > RECONNECT_REPLAY_MAX_AGE_MS);
   // A scoped, already observed same-generation echo wins before the reducer
   // can replace its event with a client-origin row for the same logical ID.
   if (e.kind === 'text' && restoresFailed && hasObservedAuthoritativeUser(e, scopeHash, state)) return false;
@@ -7968,6 +7993,17 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
       markOptimisticFailed(optimisticId, error.message);
       throw error;
     }
+    // A refused reply stays failed. Without the saved error the next connection would send it by itself.
+    const checkReply = async () => {
+      if (!e || e.kind !== 'photo' || !e.frame.reply_to_message_id) return;
+      const gate = homeReplyGate();
+      if (gate === 'wait') throw voiceError('disconnected');
+      if (gate === 'open') return;
+      await save((v) => ({ ...v, error: HOME_REPLY_REFUSED }));
+      markOptimisticFailed(optimisticId, HOME_REPLY_REFUSED);
+      throw homeReplyRefusal();
+    };
+    if (!e.committed) await checkReply();
     if (!e.registration && !e.committed && !e.mandateFailed && supportsOutboundCommit()) {
       const build = getAppIdentity();
       const client_build = `${build.version} (${build.buildNumber})`;
@@ -8041,6 +8077,7 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
           throw error;
         guard();
         if (!await save((v) => ({ ...v, mandateFailed: true })) || await retired()) return attachments;
+        await checkReply();
         // A rolled-back daemon has no committed path. Ordinary dispatch keeps the frozen identity.
         await sendCommandOnSocket({ ...e.frame, attachments }, 'send', {
           requestId: String(e.frame.request_id),
@@ -8048,6 +8085,7 @@ function drivePhotoEntry(id: string, initialAccess?: ThreadAccess): Promise<Chat
         });
       }
     } else {
+      await checkReply();
       await sendCommandOnSocket({ ...e.frame, attachments }, 'send', {
         requestId: String(e.frame.request_id),
         optimisticId, registration: e.registration, threadAccess: access,
