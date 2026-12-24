@@ -75,6 +75,21 @@ test('the chat-list preview shows UTC times in each device zone, keeping code as
   inZone(CHICAGO, () => expect(previewFor('Deploy at 18:30 UTC')).toBe('Deploy at 12:30 PM CST'));
 });
 
+test('a full time near a day word converts in an agent preview only', () => {
+  const text = 'We ship Tuesday, window opens 2026-12-15T22:00Z';
+  const preview = (last_kind: string) => selectSmartChatList({
+    ...initialPentacleStreamState,
+    sessions: [{
+      stream_id: 'laptop:codex:s', host: 'laptop', provider: 'codex', session_name: 's', title: 'laptop chat',
+      last_event_at: AT, last_text: text, last_kind, online: true,
+    }],
+  } as any)[0].previewText;
+  inZone(CHICAGO, () => {
+    for (const kind of ['ASSIST', 'ASSIST_TEXT']) expect(preview(kind)).toBe('We ship Tuesday, window opens Tue, Dec 15, 4:00 PM CST');
+    expect(preview('USER')).toBe(text);
+  });
+});
+
 test('a question row built from its notification converts the same way', () => {
   inZone(CHICAGO, () => expect(questionPreviewFor('Run it Dec 15 at 02:00 UTC?')).toBe('Run it Dec 14, 8:00 PM CST?'));
   inZone(KOLKATA, () => expect(questionPreviewFor('Run it Dec 15 at 02:00 UTC?')).toBe('Run it Dec 15, 7:30 AM GMT+5:30?'));

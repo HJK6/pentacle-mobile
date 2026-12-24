@@ -35,12 +35,15 @@ export function conversationRowLabel(item: Pick<SelectionRow, 'isUser' | 'label'
  * `<label>: <text>`, joined by blank lines, so a native drag-selection in the
  * overlay spans several messages — unlike the per-bubble native selection in the
  * transcript, which cannot cross a message boundary.
+ *
+ * `shownText` supplies the text the chat shows for a row; a row it gives none for
+ * keeps its own text.
  */
-export function conversationSelectionText(items: readonly PentacleTranscriptItem[]): string {
+export function conversationSelectionText(items: readonly PentacleTranscriptItem[], shownText?: (item: PentacleTranscriptItem) => string): string {
   const lines: string[] = [];
   for (const item of items) {
     if (!isConversationMessageRow(item)) continue;
-    const text = String(item.text ?? '').trim();
+    const text = shownText?.(item).trim() || String(item.text ?? '').trim();
     if (text.length === 0) continue;
     lines.push(`${conversationRowLabel(item)}: ${text}`);
   }

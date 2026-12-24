@@ -29,14 +29,14 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-type Setup = { feed?: boolean; rows?: (rows: WorkLaneFeedRow[]) => WorkLaneFeedRow[]; change?: (inventory: WorkLanesInventory) => void; markFails?: boolean; showPending?: boolean };
-function setup({ feed = true, rows, change, markFails = false, showPending = false }: Setup = {}) {
+type Setup = { feed?: boolean; rows?: (rows: WorkLaneFeedRow[]) => WorkLaneFeedRow[]; change?: (inventory: WorkLanesInventory) => void; markFails?: boolean; showPending?: boolean; harness?: boolean };
+function setup({ feed = true, rows, change, markFails = false, showPending = false, harness = false }: Setup = {}) {
   const f = laneUpdatesFixture(NOW);
   change?.(f.inventory);
   const daemon = laneFeedDaemon(rows ? rows(f.rows) : f.rows, f.inventory);
   const read = jest.fn(daemon.read), mark = jest.fn(markFails ? async () => { throw new Error('offline'); } : daemon.mark);
   const readShow = jest.fn(showPending ? () => new Promise<never>(() => {}) : async (id: string) => f.shows[id]), onClose = jest.fn();
-  let supported = feed, active = true, connection: number | null = 1, generation = 1;
+  let supported = feed, active = true, connection: number | null | undefined = harness ? undefined : 1, generation = 1;
   const frame = () => {
     if (supported) return daemon.inventory();
     // A daemon without the capability sends none of the feed fields.
@@ -56,8 +56,10 @@ function setup({ feed = true, rows, change, markFails = false, showPending = fal
   const confirm = (skipped = 0) => { generation += 1 + skipped; connection = generation; push(); };
   /** Lanes loses focus. */
   const hide = () => { active = false; push(); };
+  /** Lanes gains focus again. */
+  const reveal = () => { active = true; push(); };
   const sent = () => mark.mock.calls.map(([request]) => request);
-  return { view, daemon, read, mark, sent, readShow, onClose, push, drop, gap, confirm, hide, f };
+  return { view, daemon, read, mark, sent, readShow, onClose, push, drop, gap, confirm, hide, reveal, f };
 }
 const settle = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
 const top = (view: ReturnType<typeof render>) => within(view.getByTestId('lanes-layer-top'));
@@ -422,6 +424,68 @@ test('a list opened before the new connection confirms the feed reads nothing, t
   s.confirm(); await settle();
   expect(rowIds(s.view).length).toBeGreaterThan(0);
   expect(listReads(s.read)).toBe(1);
+  expect(s.sent()).toHaveLength(1);
+});
+
+test('a hidden list whose first page is missing reads and marks nothing across a reconnect, then loads once when shown', async () => {
+  const s = setup(); await settle();
+  let fail!: (error: Error) => void;
+  s.read.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+  await press(s.view, 'updates-tile-all');
+  s.gap();
+  await act(async () => { fail(new Error('Pentacle stream disconnected')); });
+  s.hide(); await settle();
+  s.confirm(); await settle();
+  expect(listReads(s.read)).toBe(1);
+  expect(s.sent()).toEqual([]);
+  s.reveal(); await settle();
+  expect(rowIds(s.view).length).toBeGreaterThan(0);
+  expect(listReads(s.read)).toBe(2);
+  expect(s.sent()).toEqual([{ type: 'work_lanes.updates.seen', scope: 'all', through: expect.any(Number) }]);
+});
+
+test('a first page that arrives while Lanes is hidden is not marked; the list loads again when shown', async () => {
+  const s = setup(); await settle();
+  let answer!: () => void;
+  s.read.mockImplementationOnce(request => new Promise(resolve => { answer = () => resolve(s.daemon.read(request)); }));
+  await press(s.view, 'updates-tile-all');
+  s.hide();
+  await act(async () => { answer(); }); await settle();
+  expect(s.sent()).toEqual([]);
+  s.reveal(); await settle();
+  expect(rowIds(s.view).length).toBeGreaterThan(0);
+  expect(s.sent()).toHaveLength(1);
+});
+
+test('a loaded list that is hidden, reconnected and shown keeps its rows and dots and reads or marks nothing again', async () => {
+  const s = setup(); await settle();
+  await press(s.view, 'updates-tile-all');
+  const rows = rowIds(s.view), fresh = dots(s.view), sent = s.sent().length;
+  s.hide(); s.gap(); await settle(); s.confirm(); await settle(); s.reveal(); await settle();
+  expect(rowIds(s.view)).toEqual(rows);
+  expect(dots(s.view)).toEqual(fresh);
+  expect(listReads(s.read)).toBe(1);
+  expect(s.sent()).toHaveLength(sent);
+});
+
+test('a goal reads its holds once per feed change, hidden or shown', async () => {
+  const s = setup(); await settle();
+  await press(s.view, 'lane-row-wl-pentacle'); await press(s.view, `goal-head-${gid(5)}`); await settle();
+  const holds = () => s.read.mock.calls.filter(([request]) => 'goal_id' in request).length;
+  expect(holds()).toBe(1);
+  s.hide(); await settle(); expect(holds()).toBe(1);
+  s.gap(); await settle(); expect(holds()).toBe(2);
+  s.confirm(); await settle(); expect(holds()).toBe(3);
+  s.reveal(); await settle(); expect(holds()).toBe(3);
+});
+
+test('without a connection value a list opens at once and loads again only when it was hidden before its first page', async () => {
+  const s = setup({ harness: true }); await settle();
+  s.read.mockImplementationOnce(() => new Promise(() => {}));
+  await press(s.view, 'updates-tile-all');
+  s.hide(); await settle(); s.reveal(); await settle();
+  expect(rowIds(s.view).length).toBeGreaterThan(0);
+  expect(listReads(s.read)).toBe(2);
   expect(s.sent()).toHaveLength(1);
 });
 
