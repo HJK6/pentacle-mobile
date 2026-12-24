@@ -55,7 +55,7 @@ export class ThreadFilingReads {
   private listeners = new Set<() => void>();
   private version = 0;
   private request = 0;
-  private listRequest = 0;
+  private listSettled = 0;
   private listFailure = 0;
 
   subscribe = (listener: () => void) => {
@@ -64,7 +64,7 @@ export class ThreadFilingReads {
   };
   snapshot = () => this.version;
   beginShow = () => ++this.request;
-  beginList = () => (this.listRequest = ++this.request);
+  beginList = () => ++this.request;
 
   private publish() {
     this.version += 1;
@@ -88,7 +88,8 @@ export class ThreadFilingReads {
   }
 
   acceptList(token: number, rows: readonly ThreadOverview[]): boolean {
-    if (token !== this.listRequest) return false;
+    if (token < this.listSettled) return false;
+    this.listSettled = token;
     const ids = new Set<string>();
     const duplicates = new Set<string>();
     for (const row of rows) {
@@ -105,7 +106,8 @@ export class ThreadFilingReads {
   }
 
   failList(token: number) {
-    if (token !== this.listRequest) return;
+    if (token < this.listSettled) return;
+    this.listSettled = token;
     this.listFailure = token;
     for (const id of this.records.keys()) this.accept(id, 'list', token);
     this.publish();
@@ -149,6 +151,22 @@ export class ThreadFilingReads {
     }
     return read.filing;
   }
+}
+
+let connection: { scope: string; reads: ThreadFilingReads; holders: number } | null = null;
+
+/** The filing evidence of the connection in use: one for all the surfaces mounted on it, so none falls behind another. */
+export function connectionFilingReads(scope: string): ThreadFilingReads {
+  if (connection?.scope !== scope) connection = { scope, reads: new ThreadFilingReads(), holders: 0 };
+  return connection.reads;
+}
+
+/** Held by each mounted surface. The last one to leave takes the evidence with it. */
+export function holdFilingReads(scope: string, reads: ThreadFilingReads): () => void {
+  const held = connection ??= { scope, reads, holders: 0 };
+  if (held.reads !== reads) return () => {};
+  held.holders += 1;
+  return () => { if (!--held.holders && connection === held) connection = null; };
 }
 
 function eligibleFiling(row: ThreadOverview): Filing | undefined {

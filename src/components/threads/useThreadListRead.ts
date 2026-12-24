@@ -4,7 +4,7 @@ import { useActiveTheme } from '../../../constants/themes';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import { useChatTimeZone } from '../../services/chatTimeZone';
 import { readThreadLedger, subscribeThreadOriginsChanged, subscribeVoiceTransport, usePentacleStreamSelectorWhen, useThreadLaneInventoryCurrent, voiceTransportSnapshot } from '../../services/pentacleStream';
-import { laneSwatch, sameFiling, ThreadFilingReads } from '../../services/threadLaneColors';
+import { connectionFilingReads, holdFilingReads, laneSwatch, sameFiling } from '../../services/threadLaneColors';
 import { decodeThreadList, threadBrowseRequest, threadQualifiedLead, threadReadAccessDenied, type ThreadOverview } from '../../services/threadLedger';
 import { threadListCache } from '../../services/threadListCache';
 import { supportsThreadMedia } from '../../services/threadSendProtocol';
@@ -56,7 +56,9 @@ export function useThreadListRead({ focused, showing }: {
   currentStamp.current = stamp;
   const inventory = usePentacleStreamSelectorWhen(focused, (state) => state.workLanes ?? null);
   const inventoryCurrent = useThreadLaneInventoryCurrent() && focused && transport.ready;
-  const filingReads = useMemo(() => new ThreadFilingReads(), [viewScope, stamp]);
+  const connectionScope = JSON.stringify([viewScope, stamp]);
+  const filingReads = useMemo(() => connectionFilingReads(connectionScope), [connectionScope]);
+  useEffect(() => holdFilingReads(connectionScope, filingReads), [connectionScope, filingReads]);
   // Focus or readiness changes retire outstanding reads without lowering the
   // sequence bound for a thread on the same authorized connection.
   const readBoundary = useMemo(() => Symbol('thread reads'), [viewScope, stamp, focused, transport.ready]);
@@ -85,10 +87,11 @@ export function useThreadListRead({ focused, showing }: {
     const filing = filingReads.filing(row.thread_id, 'list');
     return !inventoryPending ? laneSwatch(filing, inventory, inventoryCurrent) : sameFiling(filing, row.filing) ? kept : undefined;
   }, [currentList, filingReads, filingVersion, inventory, inventoryCurrent, inventoryPending]);
+  // Only the surface in front vouches for colours; one behind it may hold an older list.
   useEffect(() => {
-    if (saved) threadListCache.paint(saved.scope, (row, kept) => currentList && !sameFiling(filingReads.filing(row.thread_id, 'list'), row.filing)
+    if (saved && focused) threadListCache.paint(saved.scope, (row, kept) => currentList && !sameFiling(filingReads.filing(row.thread_id, 'list'), row.filing)
       ? undefined : rowSwatch(row, kept));
-  }, [saved, currentList, filingReads, rowSwatch]);
+  }, [saved, focused, currentList, filingReads, rowSwatch]);
   useEffect(() => { if (focused && showing && !currentList && savedRows) threadListCache.showAttention(); }, [focused, showing, currentList, savedRows]);
 
   const reload = useCallback(() => setListVersion(v => v + 1), []);
