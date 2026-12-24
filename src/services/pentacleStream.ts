@@ -2473,16 +2473,14 @@ function findMatchingOptimisticId(event: PentacleEvent, baseState = state) {
       }
     }
   }
-  for (const [optimisticId, optimistic] of Object.entries(baseState.optimisticSends ?? {})) {
-    if (
-      !isVoiceOwnedSend(optimistic) &&
-      isReconcilableOptimisticStatus(optimistic.status) &&
-      optimisticMatchesServerUser(optimistic, event, OPTIMISTIC_RECONCILE_WINDOW_MS)
-    ) {
-      return optimisticId;
-    }
-  }
-  return null;
+  const matches = Object.values(baseState.optimisticSends ?? {}).filter(optimistic => (
+    !isVoiceOwnedSend(optimistic) &&
+    isReconcilableOptimisticStatus(optimistic.status) &&
+    optimisticMatchesServerUser(optimistic, event, OPTIMISTIC_RECONCILE_WINDOW_MS)
+  ));
+  // The comparison ignores blank space. The same words sent twice settle in order, but two waiting
+  // messages that differ only there cannot be told apart here, so both keep waiting.
+  return matches.every(optimistic => optimistic.text === matches[0].text) ? matches[0]?.optimistic_id ?? null : null;
 }
 
 function matchingOptimisticIdsForServerUser(
