@@ -83,13 +83,15 @@ export function RecordRow({ entry, color, onSource, line }: { entry: StatusEvent
   const inactive = decision && !entry.active;
   const title = decision ? entry.choice : entry.kind === 'progress' ? entry.outcome ?? entry.result : entry.text;
   const label = threadFactLabel(entry) ?? (entry.kind === 'check' ? (entry.state === 'met' ? 'Criterion met' : 'Criterion open') : 'Status updated');
+  // In the chat every kind has one form; in the log only an active decision stands out.
+  const strong = !inactive && (decision || !!line);
   // A chat line shows the point number where the log row has the clock time.
   const aside = !line ? time(entry.saved_at) : decision ? `P${entry.sequence}` : '';
   const copy = <>
     <Text style={[styles.logLabel, { color: p.muted }]}>{label}</Text>
     <View style={styles.logTitleLine}>
-      <Text numberOfLines={expanded ? undefined : 1} style={[styles.logTitle, { color: decision && !inactive ? p.text : p.dim },
-        decision && !inactive && styles.emphasis, inactive && { textDecorationLine: 'line-through', color: p.muted }]}>{title}</Text>
+      <Text numberOfLines={expanded ? undefined : 1} style={[styles.logTitle, { color: strong ? p.text : p.dim },
+        strong && styles.emphasis, inactive && { textDecorationLine: 'line-through', color: p.muted }]}>{title}</Text>
       <Text style={[styles.small, { color: p.muted }]}>{aside}</Text>
     </View>
   </>;
@@ -288,6 +290,6 @@ const styles = StyleSheet.create({
   dot: { width: 5, height: 5, borderRadius: 3 }, largeDot: { width: 10, height: 10, borderRadius: 5 },
   logCopy: { flex: 1, minWidth: 0, paddingRight: 3, gap: 4 }, logLabel: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.6 },
   logTitleLine: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 }, logTitle: { flex: 1, minWidth: 0, fontFamily: Fonts.rajdhani.medium, fontSize: 17 },
-  words: { paddingHorizontal: 10, paddingVertical: 8, borderRadius: 6 },
+  words: { paddingHorizontal: 10, paddingVertical: 8 },
   rowTarget: { minHeight: 44, justifyContent: 'center', gap: 2 }, day: { marginLeft: 21, marginTop: 6, marginBottom: 4 }, freshness: { marginTop: 15 },
 });

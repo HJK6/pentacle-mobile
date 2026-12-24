@@ -379,7 +379,7 @@ const sourceOf = (entry: any) => ({ happened_at: entry.happened_at, subject_id: 
 
 afterEach(() => { jest.useRealTimers(); });
 
-async function openStatus(initial = statusWire, anchor?: (request: any, requestId: string) => unknown) {
+async function openStatus(initial = statusWire, anchor?: (request: any, requestId: string) => unknown, older: any = olderStatusWire) {
   // Advance list layout and the exact-source positioning deadline inside act.
   jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
   const entries = mockData.timeline.entries.slice(0, 2);
@@ -391,7 +391,7 @@ async function openStatus(initial = statusWire, anchor?: (request: any, requestI
       case 'thread_ledger.thread.show': return Promise.resolve(mockData.show);
       case timelineType: return Promise.resolve(request.anchor_key ? anchor?.(request, requestId) :
         request.include_milestones ? { ...page, entries: [], next_key: null, request_id: requestId } : page);
-      case statusType: return Promise.resolve(responseFor(requestId, request.decisions ? decisionsStatusWire : request.before ? olderStatusWire : initial));
+      case statusType: return Promise.resolve(responseFor(requestId, request.decisions ? decisionsStatusWire : request.before ? older : initial));
     }
   });
   render(<ThreadsScreen />);
@@ -592,6 +592,9 @@ test('held objectives and decisions read as lines after their source message, an
   const decision = within(screen.getByTestId('thread-event-line-28'));
   expect(decision.getByText('Decision')).toBeTruthy();
   expect(decision.getByText('P28')).toBeTruthy();
+  const strength = (node: any) => { const style = StyleSheet.flatten(node.props.style); return [style.color, style.fontFamily]; };
+  expect(strength(objective.getByText(statusWire.current.objective.text)))
+    .toEqual(strength(decision.getByText(statusWire.events.find((entry: any) => entry.sequence === 28).choice)));
   const old = within(screen.getByTestId('thread-event-line-7'));
   expect(old.getByText('Superseded')).toBeTruthy();
   const title = old.getByText(statusWire.events.find((entry: any) => entry.sequence === 7).choice);
@@ -614,6 +617,38 @@ test('held objectives and decisions read as lines after their source message, an
   const reads = statusReads();
   await act(async () => { fireEvent.press(screen.getByText('Load earlier messages')); await Promise.resolve(); });
   expect(statusReads()).toBe(reads);
+});
+
+// 30 facts, 25 on the first page: P3 is held only as a current decision, P2 not at all until More.
+test('the chat draws only the facts the client holds and asks for no older ones', async () => {
+  const src = sourceOf(mockData.timeline.entries[1]);
+  const template = (sequence: number) => statusWire.events.find((entry: any) => entry.sequence === sequence);
+  const decision = (sequence: number) => ({ ...template(28), sequence, source: src, supersedes: undefined });
+  const progress = (sequence: number) => ({ ...template(30), sequence });
+  const objective = { ...statusWire.current.objective, sequence: 1, source: src };
+  const first = { ...statusWire, current: { ...statusWire.current, objective, checks: [], decisions: [decision(28), decision(3)] },
+    events: Array.from({ length: 25 }, (_, index) => 30 - index).map(sequence => sequence === 28 ? decision(28) : progress(sequence)),
+    next_before: 6 };
+  const older = { ...first, events: [progress(5), progress(4), decision(3), decision(2), objective], next_before: null };
+  await openStatus(first, undefined, older);
+  await waitFor(() => expect(lineNumbers()).toEqual([1, 3, 28]));
+
+  const reads = statusReads();
+  await act(async () => { fireEvent.press(screen.getByText('Load earlier messages')); await Promise.resolve(); });
+  expect(statusReads()).toBe(reads);
+
+  fireEvent.press(statusChip(false));
+  await screen.findByTestId('thread-status-scroll');
+  await act(async () => { fireEvent.press(await screen.findByLabelText('More status events')); });
+  fireEvent.press(statusChip(true));
+  await waitFor(() => expect(lineNumbers()).toEqual([1, 2, 3, 28]));
+
+  // Opening Status again reads the first page, which replaces the older one.
+  fireEvent.press(statusChip(false));
+  await screen.findByTestId('thread-status-scroll');
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.press(statusChip(true));
+  await waitFor(() => expect(lineNumbers()).toEqual([1, 3, 28]));
 });
 
 test('a replaced decision stays replaced in every held copy, and the Status log uses the same labels and mark', async () => {
