@@ -1,6 +1,8 @@
 import React from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react-native';
-import { Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import Svg from 'react-native-svg';
+import type { ReactTestInstance } from 'react-test-renderer';
 import { ThreadStatusDetail } from '../src/components/threads/ThreadStatusDetail';
 import type { ThreadStatusController } from '../src/components/threads/useThreadStatus';
 import type { ThreadMilestones } from '../src/components/threads/useThreadMilestones';
@@ -198,6 +200,28 @@ test.each(['cosmic', 'light', 'dark'] as const)('the %s covering sheet uses the 
     expect(screen.getByText('Draft retained')).toBeTruthy();
     expect(screen.queryByTestId('thread-status-scroll')).toBeNull();
   } finally { view.unmount(); setActiveTheme(previous); }
+});
+
+test('the cut-corner shape reaches all four edges of the Needs you card and of an open decision', () => {
+  const previous = getActiveTheme().name;
+  setActiveTheme('cosmic');
+  try {
+    render(pane());
+    const choice = decisions.events[0];
+    fireEvent.press(screen.getByTestId(`thread-status-reason-${choice.sequence}`));
+    const host = (node: ReactTestInstance | null) => { while (node && typeof node.type !== 'string') node = node.parent; return node!; };
+    const shapes = screen.UNSAFE_getAllByType(Svg).filter(svg => svg.props.preserveAspectRatio === 'none');
+    expect(shapes).toHaveLength(2);
+    const cards = shapes.map(svg => {
+      // The Svg takes its size from its parent less the padding: that parent is pinned to the edges and has none.
+      const holder = host(svg.parent);
+      expect(StyleSheet.flatten(holder.props.style)).toEqual({ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 });
+      expect(holder.props.pointerEvents).toBe('none');
+      return host(holder.parent);
+    });
+    expect(within(cards[0]).getByText('Needs you')).toBeTruthy();
+    expect(within(cards[1]).getByText(choice.reason)).toBeTruthy();
+  } finally { setActiveTheme(previous); }
 });
 
 // The event row itself is shared with the chat line and is not part of this check.
