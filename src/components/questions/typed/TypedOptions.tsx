@@ -60,7 +60,7 @@ export default function TypedOptions({ question, draft, hasDraft, accent, disabl
         {picked ? (
           <View testID={`${testPrefix}-zoom`} style={styles.zoom}>
             <Text style={styles.zoomLabel}>{`${picked.label}, shown larger`}</Text>
-            <QuestionPicture blob={picked.image!.blob} alt={picked.image!.alt} title={picked.label} aspect={1.45} testID={`${testPrefix}-zoom-picture`} />
+            <QuestionPicture blob={picked.image!.blob} alt={picked.image!.alt} title={picked.label} aspect={1.45} testID={`${testPrefix}-zoom-picture`} opensAmong={[picked.image!.blob]} />
           </View>
         ) : null}
       </View>

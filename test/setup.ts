@@ -64,13 +64,15 @@ jest.mock('../modules/pentacle-message-text', () => {
 });
 
 // The package root is loaded only for a Files pick. Model the native document
-// picker as a user cancel unless a suite places a picked file.
+// picker as a user cancel unless a suite places a picked file. The documents folder can be listed
+// and is always empty here: a suite about the sign-out marker has to bring its own.
 jest.mock('expo-file-system', () => ({
   File: {
     pickFileAsync: jest.fn(async () => {
       throw Object.assign(new Error('File picking was cancelled by the user'), { code: 'ERR_FILE_PICKING_CANCELLED' });
     }),
   },
+  Directory: class { list() { return []; } },
 }));
 
 // Documents writes are part of the send boundary. Model the native filesystem,

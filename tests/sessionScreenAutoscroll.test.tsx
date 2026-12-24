@@ -107,6 +107,7 @@ jest.mock('react-native', () => {
       : props.ListFooterComponent;
     return (
       <ReactNative.View testID={props.testID}>
+        {props.ListHeaderComponent}
         {rows}
         {footer}
       </ReactNative.View>
@@ -260,6 +261,23 @@ async function mountAtBottom(events = [event(1, 'seed one'), event(2, 'seed two'
   // happens AFTER the chat is settled at the bottom.
   mockScrollToOffset.mockClear();
   return Object.assign(socket, { rerenderScreen: rendered.rerender });
+}
+
+/** A chat whose rows the store does not keep: it was read and shows none. */
+async function mountEmpty(rows: PentacleEvent[]) {
+  render(<SessionScreen />);
+  act(() => { jest.advanceTimersByTime(0); });
+  const socket = latestSocket();
+  await act(async () => {
+    socket.open();
+    socket.message({ type: 'snapshot', sessions: [session()], events: [] });
+  });
+  await settle();
+  for (const raw of socket.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.type === 'request_stream_events')) await act(async () => {
+    socket.message({ type: 'request_stream_events.ok', request_id: raw.request_id, stream_id: STREAM_ID, complete: true, events: rows });
+  });
+  await settle();
+  return socket;
 }
 
 let SessionScreen: React.ComponentType;
@@ -425,6 +443,9 @@ test('refocusing the same chat follows new messages after reading older rows', a
     const refocusedSocket = latestSocket();
     if (refocusedSocket.readyState !== MockWebSocket.OPEN) refocusedSocket.open();
     refocusedSocket.message({ type: 'chat.event', event: event(40, 'arrives after refocus') });
+    const [read] = newestReads(refocusedSocket);
+    refocusedSocket.message({ type: 'request_stream_events.ok', request_id: read.request_id, stream_id: STREAM_ID, complete: true,
+      events: [event(1, 'seed one'), event(2, 'seed two'), event(3, 'seed three')] });
   });
   await settle();
   expect(screen.getByText('arrives after refocus')).toBeTruthy();
@@ -888,5 +909,361 @@ describe('a drag is never pulled back to the bottom', () => {
     mockScrollToOffset.mockClear();
     await append(socket, 4);
     expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
+  });
+});
+
+const at = (y: number) => ({ nativeEvent: { contentOffset: { y } } });
+const list = (name: string, ...args: unknown[]) => act(async () => { lastFlatListProps[name](...args); });
+const wait = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
+const newestReads = (socket: MockWebSocket) => socket.sent.map((raw) => JSON.parse(raw))
+  .filter((frame) => frame.type === 'request_stream_events' && frame.before_daemon_seq === undefined && frame.limit === 300);
+// Rows 101 to 400 came while the chat held rows 1 to 3.
+const answer = (socket: MockWebSocket, read: any) => act(async () => {
+  socket.message({ type: 'request_stream_events.ok', request_id: read.request_id, stream_id: STREAM_ID, complete: true,
+    events: Array.from({ length: 300 }, (_, i) => event(101 + i, `missed row ${101 + i}`)) });
+});
+const heldRows = () => require('../src/services/pentacleStream').getPentacleStreamState().events.length;
+const chatOf = () => session({ last_event_at: '2026-07-23T12:00:03.000Z' });
+
+/** The connection ends and the phone tries a new one. */
+async function lost(socket: MockWebSocket) {
+  await act(async () => { socket.close(); });
+  for (let ms = 0; ms < 10_000 && latestSocket() === socket; ms += 100) await wait(100);
+  expect(latestSocket()).not.toBe(socket);
+  return latestSocket();
+}
+async function back(socket: MockWebSocket, extra: Partial<PentacleSessionSummary> = {}) {
+  await act(async () => { socket.open(); socket.message({ type: 'snapshot', sessions: [{ ...chatOf(), ...extra }], events: [] }); });
+  await settle();
+}
+
+// Every way to read older rows keeps them while an answer after a drop would take them out.
+describe('a cut waits for the reader', () => {
+  /** A drop and the answer that no longer joins; the chat was on screen all the time. */
+  async function dropped(socket: MockWebSocket) {
+    const next = await lost(socket);
+    await back(next);
+    expect(newestReads(next)).toHaveLength(1);
+    await answer(next, newestReads(next)[0]);
+    await settle();
+    return next;
+  }
+  const expectKept = (socket: MockWebSocket) => {
+    expect(heldRows()).toBe(3);
+    expect(screen.getByText('seed one')).toBeTruthy();
+    expect(newestReads(socket)).toHaveLength(1);
+  };
+  /** The reader has gone: one read, and its answer is the cut. */
+  async function expectCut(socket: MockWebSocket) {
+    expect(newestReads(socket)).toHaveLength(2);
+    await answer(socket, newestReads(socket)[1]);
+    await settle();
+    expect(heldRows()).toBe(300);
+    expect(screen.queryByText('seed one')).toBeNull();
+    await wait(5000);
+    expect(newestReads(socket)).toHaveLength(2);
+  }
+
+  test('nobody reads older rows: the cut comes with the first answer', async () => {
+    const socket = await dropped(await mountAtBottom());
+    expect(heldRows()).toBe(300);
+    expect(newestReads(socket)).toHaveLength(1);
+  });
+
+  test.each([
+    ['the view stands above the newest message', () => scrollTo(SCROLLED_UP_OFFSET), async () => { await scrollTo(0); await wait(150); }],
+    ['a finger rests on the list', () => list('onTouchStart', {}), () => list('onTouchEnd', { nativeEvent: { touches: [] } })],
+    ['a touch is cancelled', () => list('onTouchStart', {}), () => list('onTouchCancel', {})],
+    ['a drag ends without a run-out', () => list('onScrollBeginDrag', at(0)), async () => { await list('onScrollEndDrag', at(0)); await wait(150); }],
+    ['a drag runs out', async () => { await list('onScrollBeginDrag', at(0)); await list('onScrollEndDrag', at(1)); await list('onMomentumScrollBegin', at(1)); },
+      () => list('onMomentumScrollEnd', at(0))],
+  ] as [string, () => Promise<void>, () => Promise<void>][])('%s', async (_, begin, end) => {
+    const first = await mountAtBottom();
+    await begin();
+    const socket = await dropped(first);
+    mockScrollToOffset.mockClear();
+    await wait(16_000);
+    expectKept(socket);
+    // What the reader looks at has not moved either.
+    expect(mockScrollToOffset).not.toHaveBeenCalled();
+    await end();
+    await expectCut(socket);
+  });
+
+  test('a jump to the newest message holds until the view is there', async () => {
+    const first = await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const socket = await dropped(first);
+    await act(async () => { fireEvent.press(screen.getByTestId('new-messages-pill')); });
+    await wait(500);
+    expectKept(socket);
+    await list('onScroll', at(200));
+    expectKept(socket);
+    await list('onScroll', at(1));
+    await expectCut(socket);
+  });
+
+  test('a touch in a finger pair that lifts one finger still holds', async () => {
+    const first = await mountAtBottom();
+    await list('onTouchStart', {});
+    const socket = await dropped(first);
+    await list('onTouchEnd', { nativeEvent: { touches: [{}] } });
+    expectKept(socket);
+    await list('onTouchEnd', { nativeEvent: { touches: [] } });
+    await expectCut(socket);
+  });
+
+  test('two readers: the view and another one, whichever leaves last', async () => {
+    const first = await mountAtBottom();
+    const leave = require('../src/services/pentacleStream').holdPentacleChatRows(STREAM_ID);
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const socket = await dropped(first);
+    await scrollTo(0);
+    await wait(1000);
+    expectKept(socket);
+    await act(async () => { leave(); });
+    await expectCut(socket);
+  });
+
+  test('the app going away and coming back does not end the hold of a view that stands above', async () => {
+    const { AppState } = require('react-native');
+    const before = AppState.addEventListener.mock.calls.length;
+    const first = await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const socket = await dropped(first);
+    for (const next of ['background', 'active']) await act(async () => {
+      AppState.addEventListener.mock.calls.slice(before)
+        .forEach(([name, listener]: [string, (state: string) => void]) => { if (name === 'change') listener(next); });
+    });
+    await settle();
+    expectKept(socket);
+    await scrollTo(0);
+    await wait(150);
+    await expectCut(socket);
+  });
+
+  test('a reader who scrolls up and down again and again has one newest read out at a time', async () => {
+    const first = await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const socket = await dropped(first);
+    for (let n = 0; n < 5; n += 1) {
+      await scrollTo(0);
+      await wait(200);
+      expect(newestReads(socket)).toHaveLength(2);
+      await scrollTo(SCROLLED_UP_OFFSET);
+      await wait(200);
+    }
+    expect(newestReads(socket)).toHaveLength(2);
+    // Its answer finds the reader above again and waits; the next way back asks once more.
+    await answer(socket, newestReads(socket)[1]);
+    await settle();
+    expect(heldRows()).toBe(3);
+    await scrollTo(0);
+    await wait(200);
+    expect(newestReads(socket)).toHaveLength(3);
+    await answer(socket, newestReads(socket)[2]);
+    await settle();
+    expect(heldRows()).toBe(300);
+  });
+
+  // The list shows the newest rows. What comes below must not push the row under the reader's eyes out of it.
+  test.each([
+    ['a join of 25', 25, true], ['a join whose answer is full', 299, true], ['60 live rows', 60, false],
+  ])('%s under a reader leaves the rows shown in the list and in place', async (_, count, afterDrop) => {
+    const seed = Array.from({ length: 80 }, (_, i) => event(1 + i, `row ${1 + i}`));
+    const added = Array.from({ length: count as number }, (_, i) => event(81 + i, `row ${81 + i}`));
+    let socket: MockWebSocket = await mountAtBottom(seed);
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const shown = () => lastFlatListProps.data.map((item: any) => item.text);
+    const before = shown();
+    expect(before.length).toBeLessThan(80);
+    if (afterDrop) {
+      socket = await lost(socket);
+      await back(socket);
+    }
+    mockScrollToOffset.mockClear();
+    if (afterDrop) await act(async () => {
+      socket.message({ type: 'request_stream_events.ok', request_id: newestReads(socket)[0].request_id, stream_id: STREAM_ID, complete: true,
+        events: [...seed, ...added].slice(-300) });
+    });
+    else for (const row of added) await act(async () => { socket.message({ type: 'chat.event', event: row }); });
+    await settle();
+    expect(heldRows()).toBe(80 + (count as number));
+    // Newest first: the new rows, then exactly what was there.
+    expect(shown()).toEqual([...added.map((row) => row.text).reverse(), ...before]);
+    expect(listIsAnchored()).toBe(true);
+    expect(mockScrollToOffset).not.toHaveBeenCalled();
+  });
+
+  test('scrolling and touching in a chat that is decided sends nothing', async () => {
+    const socket = await mountAtBottom();
+    await settle();
+    const sent = socket.sent.length;
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await scrollTo(0);
+    await list('onTouchStart', {});
+    await list('onTouchEnd', { nativeEvent: { touches: [] } });
+    await wait(1000);
+    expect(socket.sent.slice(sent).filter((raw) => JSON.parse(raw).type === 'request_stream_events')).toEqual([]);
+  });
+});
+
+// Between a drop and the answer that decides, newer rows may be missing. The chat says so and hides nothing else.
+describe('a chat that is behind', () => {
+  const LOADING = 'Loading newer messages', WAITING = 'Reconnecting…';
+  const lines = () => [LOADING, WAITING].filter((label) => screen.queryByLabelText(label));
+  const live = (socket: MockWebSocket, ...rows: PentacleEvent[]) => act(async () => {
+    for (const row of rows) socket.message({ type: 'chat.event', event: row });
+  });
+  const historyReads = (socket: MockWebSocket) => socket.sent.map((raw) => JSON.parse(raw))
+    .filter((frame) => frame.type === 'request_stream_events');
+  const join = (socket: MockWebSocket, read: any, last: number) => act(async () => {
+    socket.message({ type: 'request_stream_events.ok', request_id: read.request_id, stream_id: STREAM_ID, complete: true,
+      events: Array.from({ length: last }, (_, i) => event(1 + i, i < 3 ? ['seed one', 'seed two', 'seed three'][i] : `new row ${1 + i}`)) });
+  });
+
+  test('says so below the newest message after three seconds, counted from the drop and through a second one', async () => {
+    const first = await mountAtBottom();
+    const second = await lost(first);
+    await back(second);
+    expect(lines()).toEqual([]);
+    const third = await lost(second);
+    for (let ms = 0; ms < 3000 && !lines().length; ms += 100) await wait(100);
+    expect(lines()).toEqual([WAITING]);
+    expect(Date.now() - Date.parse('2026-07-23T12:00:00.000Z')).toBeLessThan(4500);
+    await back(third);
+    expect(lines()).toEqual([LOADING]);
+    // First in the inverted list: below the newest message. It takes no tap.
+    expect(screen.getByLabelText(LOADING).props.accessibilityState).toMatchObject({ busy: true, disabled: true });
+    expect(JSON.stringify(screen.toJSON()).indexOf(LOADING)).toBeLessThan(JSON.stringify(screen.toJSON()).indexOf('seed three'));
+    await join(third, newestReads(third)[0], 4);
+    await settle();
+    expect(lines()).toEqual([]);
+    expect(screen.getByText('new row 4')).toBeTruthy();
+  });
+
+  test('is not said for a drop that is over within three seconds, nor later', async () => {
+    const next = await lost(await mountAtBottom());
+    await back(next);
+    await join(next, newestReads(next)[0], 4);
+    await wait(10_000);
+    expect(lines()).toEqual([]);
+  });
+
+  test('a chat with no row to show says so in its loading place', async () => {
+    const next = await lost(await mountEmpty([event(40, '')]));
+    await back(next);
+    await live(next, event(51, ''));
+    expect(lines()).toEqual([]);
+    await wait(3000);
+    expect(lines()).toEqual([LOADING]);
+    expect(screen.queryByText('No messages yet.')).toBeNull();
+    await act(async () => {
+      next.message({ type: 'request_stream_events.ok', request_id: newestReads(next)[0].request_id, stream_id: STREAM_ID, complete: true,
+        events: [event(40, ''), event(51, '')] });
+    });
+    await settle();
+    expect(lines()).toEqual([]);
+  });
+
+  test('says so at once after a failed read', async () => {
+    const next = await lost(await mountAtBottom());
+    await back(next);
+    expect(lines()).toEqual([]);
+    await act(async () => {
+      next.message({ type: 'request_stream_events.error', request_id: newestReads(next)[0].request_id, stream_id: STREAM_ID, error: 'made up' });
+    });
+    expect(lines()).toEqual([LOADING]);
+    await wait(0);
+    await join(next, newestReads(next)[1], 4);
+    await settle();
+    expect(lines()).toEqual([]);
+  });
+
+  test('the three seconds stand still while a reader is on older rows', async () => {
+    const first = await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await back(await lost(first));
+    await wait(8000);
+    expect(lines()).toEqual([]);
+    await scrollTo(0);
+    await wait(2500);
+    expect(lines()).toEqual([]);
+    await wait(1000);
+    expect(lines()).toEqual([LOADING]);
+  });
+
+  test('the arrow counts the rows that wait, as it counts new ones', async () => {
+    const first = await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const next = await lost(first);
+    await back(next);
+    expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+    await live(next, event(4, 'new row 4'), event(5, ''), event(6, 'new row 6'), event(4, 'new row 4'));
+    await settle();
+    expect(heldRows()).toBe(3);
+    expect(screen.getByText('2 new messages')).toBeTruthy();
+    expect(screen.getByLabelText('Scroll to 2 new messages')).toBeTruthy();
+    await join(next, newestReads(next)[0], 4);
+    await settle();
+    expect(screen.getByText('2 new messages')).toBeTruthy();
+    expect(screen.getByText('new row 6')).toBeTruthy();
+  });
+
+  test('while its reads fail, only the pauses decide when it is read again: the check for lost rows sends nothing', async () => {
+    const next = await lost(await mountAtBottom());
+    await back(next);
+    await live(next, event(70, 'a row that waits'));
+    const sent: [number, number][] = [], began = Date.now();
+    for (let done = 0; Date.now() - began < 9000; await wait(100)) for (const read of historyReads(next).slice(done)) {
+      done += 1;
+      sent.push([Math.round((Date.now() - began) / 1000), read.limit]);
+      await act(async () => {
+        next.message({ type: 'request_stream_events.error', request_id: read.request_id, stream_id: STREAM_ID, error: 'made up' });
+      });
+    }
+    expect(sent).toEqual([[0, 300], [0, 300], [1, 300], [4, 300]]);
+  });
+
+  test('the last text of the session does not stand above the rows that wait', async () => {
+    const next = await lost(await mountAtBottom());
+    await back(next);
+    await live(next, event(70, 'a row that waits'));
+    await wait(9000);
+    expect(screen.queryByText('a row that waits')).toBeNull();
+    await answer(next, newestReads(next)[0]);
+    await settle();
+    expect(lines()).toEqual([]);
+    expect(screen.getByText('missed row 400')).toBeTruthy();
+  });
+
+  test('a chat whose newest page holds nothing to show offers its older rows', async () => {
+    const next = await lost(await mountAtBottom());
+    await back(next, { last_text: 'a last text' });
+    await act(async () => {
+      next.message({ type: 'request_stream_events.ok', request_id: newestReads(next)[0].request_id, stream_id: STREAM_ID, complete: true,
+        events: Array.from({ length: 300 }, (_, i) => event(101 + i, '')) });
+    });
+    await settle();
+    const page = historyReads(next).at(-1);
+    expect(page).toMatchObject({ before_daemon_seq: 101 });
+    await act(async () => {
+      next.message({ type: 'request_stream_events.error', request_id: page.request_id, stream_id: STREAM_ID, error: 'made up' });
+    });
+    await settle();
+    expect(screen.queryByText(/LOADING CHAT|No messages yet|Syncing/)).toBeNull();
+    const olderReads = () => historyReads(next).filter((frame) => frame.before_daemon_seq !== undefined);
+    expect(olderReads()).toHaveLength(1);
+    await act(async () => { fireEvent.press(screen.getByLabelText('Load earlier messages')); });
+    await settle();
+    expect(olderReads()).toHaveLength(2);
+    const older = olderReads()[1];
+    expect(older).toMatchObject({ before_daemon_seq: 101 });
+    await act(async () => {
+      next.message({ type: 'request_stream_events.ok', request_id: older.request_id, stream_id: STREAM_ID, complete: true,
+        events: [event(99, 'an older row'), event(100, 'one more')] });
+    });
+    await settle();
+    expect(screen.getByText('one more')).toBeTruthy();
   });
 });

@@ -101,7 +101,7 @@ describe('send rules', () => {
     expect(placeholder('spend', false)).toBe('Or type your answer…');
     expect(placeholder('input', false)).toBe('Add a note…');
     expect(placeholder('check', false)).toBe('Say what you saw…');
-    expect(placeholder('routine', false)).toBeNull();
+    expect(placeholder('routine', false)).toBe('Or type your answer…');
     expect(placeholder('review', false)).toBeNull();
     expect(placeholder('action-code', false)).toBeNull();
     expect(placeholder('action', false)).toBe('Or type your answer…');

@@ -362,7 +362,7 @@ describe('full latest-window refetch after a long disconnect', () => {
     expect(state.events.some(item => item.stream_id === streamId && item.daemon_seq === 1)).toBe(false);
   });
 
-  it('preserves a live row received after the latest-window request began', async () => {
+  it('cuts a live row stored after the latest-window request began too when the answer starts above it', async () => {
     const stream = loadStream();
     const socket = openSocket(stream);
     socket.message({ type: 'snapshot', sessions: [{ stream_id: streamId, host: 'mock-host', provider: 'codex', session_name: 'mock-session' }], events: rows(1, 5) });
@@ -373,7 +373,8 @@ describe('full latest-window refetch after a long disconnect', () => {
     socket.message({ type: 'request_stream_events.ok', request_id: request.request_id, stream_id: streamId, events: rows(401, 300), complete: true });
     await refresh;
     const seqs = stream.getPentacleStreamState().events.map(item => item.daemon_seq);
-    expect(seqs).toContain(350);
+    // Rows 351 to 400 are missing next to it. Load earlier brings it with them.
+    expect(seqs).not.toContain(350);
     expect(seqs).not.toContain(1);
   });
 

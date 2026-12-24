@@ -7,6 +7,7 @@ type Update = ProcessedAsset[] | ((current: ProcessedAsset[]) => ProcessedAsset[
 const EMPTY: ProcessedAsset[] = [];
 const staged = new Map<string, { assets: ProcessedAsset[]; scoped: boolean }>();
 export const hasStagedAttachments = (key?: string) => !!key && staged.has(key);
+export const hasAnyStagedAttachments = () => staged.size > 0;
 const listeners = new Set<() => void>();
 let generation = 0;
 export const stagingGeneration = () => generation;
