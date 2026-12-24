@@ -449,14 +449,18 @@ test('one Status sheet retains the summary while its log pages and filters decis
 
 test.each([
   [emptyStatusWire, 'No status yet'],
-  [unknownStatusWire, /Message count unknown/],
+  [unknownStatusWire, /^Updated .+\d:\d\d( [AP]M)?$/],
   [{ ...statusWire, freshness: { ...statusWire.freshness, operator_messages_since_save: 0 } }, /0 messages from you since this update/],
   [{ ...statusWire, freshness: { ...statusWire.freshness, operator_messages_since_save: 3 } }, /May be behind/],
 ])('status distinguishes empty, unknown, zero and stale readings', async (value, expected) => {
   await openStatus(value);
   fireEvent.press(statusChip(false));
   expect(await screen.findByText(expected)).toBeTruthy();
-  if (value === emptyStatusWire) expect(screen.getByLabelText('Success criteria unavailable')).toBeTruthy();
+  expect(screen.queryByText(/Message count unknown/)).toBeNull();
+  if (value === emptyStatusWire) {
+    expect(screen.queryByText('Success criteria')).toBeNull();
+    expect(statusChip(true).props.accessibilityValue.text).toBe('Progress unknown');
+  }
 });
 
 test('loaded source follows the exact durable echoed input key and returns to the same Status sheet', async () => {

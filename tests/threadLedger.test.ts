@@ -61,6 +61,7 @@ test('overview list resolves only current authorized lane titles and keeps missi
   expect(views.find((item) => item.id === 'a')?.lane).toBe('Projects');
   expect(views.find((item) => item.id === 'b')?.lane).toBeNull();
   expect(views.find((item) => item.id === 'c')?.lane).toBe('Lane unavailable');
+  expect(['a', 'b', 'c'].map(id => views.find(item => item.id === id)?.laneTitle)).toEqual(['Projects', undefined, undefined]);
   expect(threadLaneLabel(overviews[0], inventory, false)).toBe('Lane unavailable');
   expect(threadLaneLabel(overviews[0], { lanes: [] }, true)).toBe('Lane unavailable');
 });
