@@ -4080,7 +4080,15 @@ export const TranscriptRow = memo(function TranscriptRow({
   const shouldAnimate = !animatedRowIds.has(item.id);
   const fade = useRef(new Animated.Value(shouldAnimate ? 0 : 1)).current;
   const lift = useRef(new Animated.Value(shouldAnimate ? 6 : 0)).current;
-  const sendAffordance = userSendAffordance(item, sendNowPending);
+  // Earlier history is read from the ledger, so its rows look up their own result.
+  const earlierKey = readOnly && item.isUser ? ledgerKey : undefined;
+  const earlierResult = usePentacleStreamSelectorWhen(!!earlierKey, state => earlierKey ? state.workingStates?.[earlierKey[3]]?.assistant_input_results?.[earlierKey[1]] : undefined);
+  const localAffordance = userSendAffordance(item, sendNowPending);
+  const namedResult = item.inputResult ?? earlierResult;
+  // Our own failed or canceled send says enough. A result this version does not know says nothing.
+  const inputResult = localAffordance !== 'failed' && localAffordance !== 'cancelled' && (namedResult === 'failed' || namedResult === 'uncertain') ? namedResult : undefined;
+  // The service took a message it names, whatever the local receipt still says.
+  const sendAffordance = inputResult && (localAffordance === 'queued' || localAffordance === 'sending') ? 'sent' : localAffordance;
   const rowTelemetry = {
     streamId,
     rowId: item.id,
@@ -4269,7 +4277,7 @@ export const TranscriptRow = memo(function TranscriptRow({
             retryTestID="user-send-retry"
             discardTestID="user-send-discard"
             accent={chrome.accent}
-            onRetry={item.optimisticId ? () => onRetry?.(item.optimisticId as string) : undefined}
+            onRetry={item.optimisticId && onRetry ? () => onRetry(item.optimisticId as string) : undefined}
             onDiscard={item.optimisticId && onDiscard ? () => onDiscard(item.optimisticId as string) : undefined}
           />
         ) : null}
@@ -4283,7 +4291,9 @@ export const TranscriptRow = memo(function TranscriptRow({
           />
         ) : null}
         {sendAffordance === 'none' && photoDiscardAllowed ? <PhotoDiscardControl optimisticId={item.optimisticId as string} ownLine={styles.userSendStatusRow} /> : null}
-        {isSentAffordance ? (
+        {inputResult === 'failed' ? <SendFailedRow testID="user-input-failed" label="Could not get a reply" />
+          : inputResult === 'uncertain' ? <SendFailedRow testID="user-input-uncertain" label="Delivery unconfirmed" /> : null}
+        {isSentAffordance && inputResult !== 'failed' ? (
           <View style={styles.userSendStatusRow} testID="user-send-sent">
             <FontAwesome name="check" size={10} color={P.muted} />
             <Text {...NON_SELECTABLE_TEXT} style={styles.queuedSentText}>Sent</Text>

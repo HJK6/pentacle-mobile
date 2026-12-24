@@ -2076,6 +2076,7 @@ function sameWorkingStateData(a: WorkingStateData, b: WorkingStateData) {
     a.shell_count_started === b.shell_count_started &&
     a.elapsed_ms === b.elapsed_ms &&
     a.working_turn_started_ms === b.working_turn_started_ms &&
+    JSON.stringify(a.assistant_input_results) === JSON.stringify(b.assistant_input_results) &&
     sameWorkingTaskSummary(a.task_summary, b.task_summary) &&
     a.tasks.length === b.tasks.length &&
     a.tasks.every((task, index) => sameWorkingTaskData(task, b.tasks[index]))
