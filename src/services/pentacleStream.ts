@@ -77,6 +77,7 @@ import {
   applyFetchedStreamEvents,
   replaceThreadOrigins,
   applyPentacleMessageDuty,
+  applyPentacleMessageSummary,
   selectCurrentTailEvents,
   applyPentacleLimits,
   applyPentacleHostsStats,
@@ -1934,6 +1935,7 @@ function shallowEqualState(a: PentacleStreamState, b: PentacleStreamState) {
     a.optimisticByRequestId === b.optimisticByRequestId &&
     a.workLanes === b.workLanes &&
     a.messageDuties === b.messageDuties &&
+    a.messageSummaries === b.messageSummaries &&
     selectSendNowVersion(a) === selectSendNowVersion(b)
   );
 }
@@ -2273,6 +2275,8 @@ function invalidateCurrentSocketGeneration(socketClosed = false) {
     assistantInventory = undefined;
     setState(next);
   }
+  // A change may be missed from here on, so reads alone supply saved summaries again.
+  if (state.messageSummaries) setState({ ...state, messageSummaries: undefined });
   threadAccessById.clear();
   notificationVersions.clear();
   helloNotificationVersion = notificationMutationVersion;
@@ -4615,6 +4619,11 @@ function handleMessageInner(raw: string) {
     return;
   }
 
+  if (message.type === 'message.summary') {
+    setState(applyPentacleMessageSummary(state, message));
+    return;
+  }
+
   if (message.type === 'message.duty') {
     if (assistantInventory && message.stream_id === assistantInventory.stream_id) setState(applyPentacleMessageDuty(state, message));
     return;
@@ -6253,8 +6262,10 @@ export async function bindThreadOpening(enabled: boolean, mediaEnabled = false,
   };
 }
 
-/** Recreate after reconnect: a previous show or outbox binding is never fresh on a new socket. */
-export async function createThreadSendBinding(currentShow: () => { show: ThreadShow; socketGeneration: number; scopeGeneration: number } | null, originalThreadId: string, draftKey = originalThreadId) {
+/** Recreate after reconnect: a previous show or outbox binding is never fresh on a new socket.
+ * rereadShow reads the thread again and makes it what currentShow returns, for one resubmit after a revision race. */
+export async function createThreadSendBinding(currentShow: () => { show: ThreadShow; socketGeneration: number; scopeGeneration: number } | null, originalThreadId: string, draftKey = originalThreadId,
+  rereadShow?: (threadId: string) => Promise<ThreadShow | null>) {
   const access = threadAccess(originalThreadId);
   const { origin, scope, isCurrent } = await threadScope();
   const coordinator = new ThreadSendCoordinator({
@@ -6272,6 +6283,7 @@ export async function createThreadSendBinding(currentShow: () => { show: ThreadS
       return access.current() && id === originalThreadId && target?.show.thread_id === id && target.show.pending_protocol === 'composite_v2'
         && target.socketGeneration === origin.socketGeneration && target.scopeGeneration === origin.scopeGeneration && isCurrent(scope);
     },
+    ...(rereadShow && { rereadShow: async (id: string) => access.current() && id === originalThreadId && isCurrent(scope) ? rereadShow(id) : null }),
     newReadRequestId: () => `thread-status-${uuid.v4()}`,
     decodeAdmission: (raw, intent, expected) => {
       const response = decodeThreadAppend(raw, intent.threadId, intent.requestId, expected);
