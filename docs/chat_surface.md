@@ -358,8 +358,10 @@ labels of its own rows.
 The newest colour window is proven at once on a reconnect, the first inventory
 and every changed notice, by that tail or by one colour read; a publication
 reads it again. Older loaded rows keep the colours of their own history read and
-are not read again for them; rows answered without labels and history answers a
-trigger overtook get a colour read of their own windows. Colour reads go one at a
+are not read again for them; history answers a trigger overtook get a colour read
+of their own windows. Rows answered without labels before the first inventory are
+proven with the newest window by that inventory's proof; such a row farther back
+shows its colour after the chat is opened again. Colour reads go one at a
 time and use at most three older reads in 65 seconds. A waiting window that another
 waiting window covers is not read on its own, so a burst of replies is proven
 by one read once there is room.
@@ -388,8 +390,10 @@ An answer marked `history_limited`, or an empty one once the phone's own count
 reached that limit, is a pause: the cursor and the older-history mark stay, the
 walk stops and a later pull may continue. A walk's own further pages (pages 2
 and 3 of a linked-message walk or of a Status demand) wait for room under the
-phone's own count of older reads on that connection; leaving, a blur or a
-connection change ends the wait. The first page of something the user started
+phone's own count of older reads on that connection. A blur ends that wait: a
+Status demand stops there, and a linked-message walk pauses and goes on within
+its three pages when the same chat comes back on the same connection. Leaving the
+chat or a connection change ends either. The first page of something the user started
 (a link tap, opening or pulling the log, a pull in the chat) and every pull of
 the user's are always sent: they are the one exception to the cap. An older page
 the 1200 event limit cut off on its way is dropped also when it is limited: it
@@ -397,7 +401,9 @@ moves no cursor and no start mark, and the next Load earlier asks from the rows
 held.
 
 Known limits: a correction to a row older than the newest window shows after the
-chat is opened again. A correction does not reach rows in an open earlier-history
+chat is opened again. A colour window the service limited at every try keeps its
+colours and is read again at the next trigger; after a plain drop it is proven
+again only when the chat is opened again. A correction does not reach rows in an open earlier-history
 sheet. A thread rename shows at the next list read. The lead is
 not in the list row, so a reply arrow can name a lead that has moved until it is
 tapped: the tap re-reads the record and refuses, and the label takes that record,
