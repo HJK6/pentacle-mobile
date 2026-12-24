@@ -87,9 +87,12 @@ test('on the assistant row working threads stand after those that need the opera
   expect(order('latest-thread-')).toEqual(['thr-b', 'thr-a', 'thr-c']);
   expect(order('thread-list-row-')).toEqual(['thr-b', 'thr-c', 'thr-a']);
   expect(screen.getByTestId('latest-thread-thr-a').props.accessibilityLabel).toBe('Open thr-a, working');
-  // The need for the operator is the chip's one mark; the list row keeps both facts.
+  // The two facts are independent: a thread that needs the operator while its lead works shows both, and stays first.
   await sessions(home(false), session('b', true));
-  expect(working()).toEqual({ rows: ['thr-b'], chips: [] });
+  expect(working()).toEqual({ rows: ['thr-b'], chips: ['-b'] });
+  expect(within(screen.getByTestId('latest-thread-thr-b')).getByTestId('latest-thread-attention')).toBeTruthy();
+  expect(screen.getByTestId('latest-thread-thr-b').props.accessibilityLabel).toBe('Open thr-b, needs you, working');
+  expect(order('latest-thread-')).toEqual(['thr-b', 'thr-c', 'thr-a']);
 });
 
 test('a change of working reads nothing and starts no timer', async () => {

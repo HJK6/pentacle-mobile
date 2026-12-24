@@ -464,7 +464,8 @@ and no timer.
 ### Open threads on the assistant's chat
 
 One line of chips under the assistant's header holds every open thread: those that need the
-operator, then those working, then the rest, newest first. It uses the same read, saved list and one minute
+operator, then those working, then the rest, newest first. A thread that needs the operator
+while its lead works shows both marks. It uses the same read, saved list and one minute
 limit on saved attention as the Threads tab. A tap opens the thread's own route, once
 per visit, and Back returns to the assistant. Chips do not open while disconnected. The line is
 absent when no thread is open.

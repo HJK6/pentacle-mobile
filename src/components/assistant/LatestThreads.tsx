@@ -30,15 +30,15 @@ export const LatestThreads = React.memo(function LatestThreads() {
   return <ScrollView horizontal testID="latest-threads" showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
     style={[styles.strip, { borderBottomColor: p.rowLine }]} contentContainerStyle={styles.content}>
     {rows.map(thread => <Pressable key={thread.id} testID={`latest-thread-${thread.id}`} accessibilityRole="button"
-      accessibilityLabel={`Open ${thread.title}${thread.waiting ? ', needs you' : thread.working ? ', working' : ''}`} disabled={!transport.ready}
+      accessibilityLabel={`Open ${thread.title}${thread.waiting ? ', needs you' : ''}${thread.working ? ', working' : ''}`} disabled={!transport.ready}
       accessibilityState={{ disabled: !transport.ready }} onPress={() => open(thread.id)} style={styles.target}>
       {({ pressed }) => <View style={[styles.chip, corners, { backgroundColor: p.inkGlass, borderColor: pressed ? p.green : thread.waiting ? `${p.amber}80` : p.line }]}>
         <View testID="thread-mark" style={[styles.mark, { backgroundColor: scheme === 'light' ? thread.lightColor : thread.color }]}>
           <ThreadMark path={thread.mark} color={p.onAccent} size={12} />
         </View>
         <Text numberOfLines={1} style={[styles.title, { color: p.text }]}>{thread.title}</Text>
-        {thread.waiting ? <View testID="latest-thread-attention" style={[styles.attention, { backgroundColor: p.amber }]} />
-          : thread.working && <StatusTag status="working" />}
+        {thread.waiting === true && <View testID="latest-thread-attention" style={[styles.attention, { backgroundColor: p.amber }]} />}
+        {thread.working && <StatusTag status="working" />}
       </View>}
     </Pressable>)}
   </ScrollView>;
