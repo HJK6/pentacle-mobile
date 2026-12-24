@@ -542,6 +542,24 @@ test('an empty unflagged page sent at the limit and answered after the count eas
   expect(older()).toBe(true);
 });
 
+// Finding 2: the room a walk's own further page waits for.
+test('the room for one more older read opens when the sixth newest read leaves the 65 second window', async () => {
+  await fetchPage([user(5000)]);
+  expect(stream.olderReadRoomIn(primary)).toBe(0);
+  for (let n = 0; n < 6; n++) {
+    expect(stream.olderReadRoomIn(primary)).toBe(0);
+    const page = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+    const top = latest().before_daemon_seq;
+    reply(latest(), Array.from({length:100}, (_, i) => user(top - 100 + i)));
+    await page;
+  }
+  expect(stream.olderReadRoomIn(primary)).toBe(65_000);
+  await wait(30);
+  expect(stream.olderReadRoomIn(primary)).toBe(35_000);
+  await wait(35);
+  expect(stream.olderReadRoomIn(primary)).toBe(0);
+});
+
 test('seven quick pages against a service without a limit all arrive without a wait', async () => {
   await fetchPage([user(5000)]);
   for (let n = 0; n < 7; n++) {

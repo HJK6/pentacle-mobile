@@ -6389,6 +6389,14 @@ function recentOlderReads(streamId: string) {
   olderReads.byStream.set(streamId, recent);
   return recent;
 }
+/** Milliseconds until the phone's own count of older reads for this stream on this connection has room for one
+ * more under the service's limit; 0 when it has room now. A walk's own further pages wait for it; the first page
+ * of something the user started, and every pull of the user's, never does. */
+export function olderReadRoomIn(streamId: string): number {
+  const recent = recentOlderReads(streamId);
+  if (recent.length < OLDER_READS_PER_MINUTE) return 0;
+  return Math.max(0, recent[recent.length - OLDER_READS_PER_MINUTE].at + OLDER_READ_WINDOW_MS - Date.now());
+}
 // Counts an older read as it is sent, and says whether the count, this read included, is then at the limit.
 function noteOlderRead(payload: Record<string, unknown>, requestPrefix: string) {
   if (payload.type !== 'request_stream_events' || typeof payload.before_daemon_seq !== 'number') return undefined;

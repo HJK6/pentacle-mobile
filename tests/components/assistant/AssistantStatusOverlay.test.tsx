@@ -22,6 +22,8 @@ let mockState: PentacleStreamState;
 let mockIsFocused = true;
 let mockHasOlderHistory = false;
 let mockFresh = false;
+let mockRoomIn = 0;
+let mockSocketGeneration = 1;
 const mockClose = jest.fn();
 const mockReleaseFocus = jest.fn();
 
@@ -39,6 +41,8 @@ jest.mock('../../../src/services/pentacleStream', () => ({
   selectStreamEventsLoadState: () => ({ fresh: mockFresh, requestStatus: "idle" }),
   registerFocusedPentacleStream: jest.fn(() => mockReleaseFocus),
   requestStreamEvents: jest.fn(),
+  olderReadRoomIn: jest.fn(() => mockRoomIn),
+  voiceTransportSnapshot: () => ({ socketGeneration: mockSocketGeneration }),
   usePentacleStreamActions: jest.fn(() => ({})),
 }));
 jest.mock('pentacle-chat-core', () => ({
@@ -91,6 +95,8 @@ beforeEach(() => {
   mockIsFocused = true;
   mockHasOlderHistory = false;
   mockFresh = false;
+  mockRoomIn = 0;
+  mockSocketGeneration = 1;
   mockState = { ...initialPentacleStreamState, connected: true, hasHydrated: true, sessions: [], events: [], notifications: [] };
   (requestStreamEvents as jest.Mock).mockReset().mockResolvedValue([]);
 });
@@ -257,6 +263,25 @@ test('one Status demand reads at most three older pages, and the next demand may
   rendered.rerender(<AssistantStatusOverlay onClose={mockClose} />);
   await reachEnd(rendered, 170);
   expect(olderCalls()).toHaveLength(6);
+});
+
+// Finding 2: a demand's own further pages wait for room under the service's six older reads a minute; the first
+// page is the demand's own. A connection change ends the wait.
+test.each([['room opens', 3], ['the connection changes', 1]] as const)('a Status demand waits for room before its second page until %s', async (end, calls) => {
+  mockState = mutatePentacleEventBuckets(mockState, { type: 'append', events: [event(1000, 'Retained status')] });
+  mockHasOlderHistory = true;
+  const rendered = render(<AssistantStatusOverlay onClose={mockClose} />);
+  await act(async () => {});
+  endlessProse();
+  mockRoomIn = 30_000;
+  fireEvent.press(screen.getByText('All updates · 1 ›'));
+  await reachEnd(rendered);
+  for (let i = 0; i < 10; i++) await act(async () => { jest.advanceTimersByTime(1000); });
+  expect(olderCalls()).toHaveLength(1);
+  if (end === 'the connection changes') mockSocketGeneration = 2;
+  mockRoomIn = 0;
+  for (let i = 0; i < 3; i++) await act(async () => { jest.advanceTimersByTime(1000); });
+  expect(olderCalls()).toHaveLength(calls);
 });
 
 test('a reconnect does not start a Status walk by itself', async () => {

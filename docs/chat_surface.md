@@ -311,8 +311,12 @@ starts none.
 The service answers at most six older reads per stream and connection a minute.
 An answer marked `history_limited`, or an empty one once the phone's own count
 reached that limit, is a pause: the cursor and the older-history mark stay, the
-walk stops and a later pull may continue. A page the user asks for is always
-sent.
+walk stops and a later pull may continue. A walk's own further pages (pages 2
+and 3 of a linked-message walk or of a Status demand) wait for room under the
+phone's own count of older reads on that connection; leaving, a blur or a
+connection change ends the wait. The first page of something the user started
+(a link tap, opening or pulling the log, a pull in the chat) and every pull of
+the user's are always sent: they are the one exception to the cap.
 
 Known limits: a correction to a row older than the newest window shows after the
 chat is opened again. A correction does not reach rows in an open earlier-history

@@ -19,7 +19,7 @@ import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, u
 import { useChatTimeZone } from '../../../src/services/chatTimeZone';
 import { useComposerDraft, draftRevision, restoreDraft, submitDraft, settleDraft } from '../../../src/services/composerDrafts';
 import { consumeStagedAttachments, stagingGeneration, useStagedAttachments } from '../../../src/services/composerAttachments';
-import { getPentacleStreamState, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
+import { getPentacleStreamState, olderReadRoomIn, voiceTransportSnapshot, voiceOriginStatus } from '../../../src/services/pentacleStream';
 import { presentEarlierLocalMessages } from '../../../src/services/coldOutboxPresentation';
 import { selectSendNowVersion } from '../../../src/services/sendNowVersion';
 import { HOME_ROUTE } from '../../../src/services/homeRoute';
@@ -2251,6 +2251,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   } : undefined, [quoteRow, quoteJump]);
   type AnchorProgress = { id?: string; oldest?: string; settled?: boolean; pages?: number; connection?: number };
   const quoteProgress = useRef<AnchorProgress>({});
+  // Moves when a walk that waited for room under the service's older-read limit may go on.
+  const [olderRoom, setOlderRoom] = useState(0);
   const homeAnchorProgress = useRef<AnchorProgress>({});
   useEffect(() => {
     const ref = quoteJump ? quoteProgress : homeAnchorProgress;
@@ -2277,6 +2279,13 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     const bounded = fromService && ((progress.pages ?? 0) >= ANCHOR_OLDER_PAGE_LIMIT
       || (progress.connection !== undefined && progress.connection !== connection));
     if (homeAnchor && (detail?.remainingCount || hasOlderHistoryPage) && oldest !== progress.oldest && !bounded) {
+      // The first page is the tap's own. A further page waits for room under the service's six older reads a
+      // minute; leaving, a blur or a connection change ends the wait.
+      const wait = fromService && (progress.pages ?? 0) > 0 && streamId ? olderReadRoomIn?.(streamId) ?? 0 : 0;
+      if (wait > 0) {
+        const timer = setTimeout(() => setOlderRoom(n => n + 1), wait);
+        return () => clearTimeout(timer);
+      }
       progress.oldest = oldest;
       if (fromService) {
         progress.pages = (progress.pages ?? 0) + 1;
@@ -2299,7 +2308,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       onHomeAnchorMissing(earlierSource, new Set(transcriptData.flatMap(item => item.messageId ? [item.messageId] : [])), ledgerAnchor);
     }
   }, [detail?.remainingCount, earlierSource, hasOlderHistoryPage, homeAnchor, homeAnchorKey, isFocused, ledgerAnchor, loadingEarlier,
-    quoteJump, quoteTarget, onHomeAnchorMissing, setAtBottom, transcriptData, transcriptReady, transcriptRef]);
+    olderRoom, quoteJump, quoteTarget, onHomeAnchorMissing, setAtBottom, streamId, transcriptData, transcriptReady, transcriptRef]);
   useEffect(() => {
     if (process.env.EXPO_PUBLIC_HARNESS !== '1' || !harnessRuntime?.isArmed() || !isFocused || !streamId) return;
     if (!harnessRuntime.hasAction('transcript_load_earlier_probe')) return;

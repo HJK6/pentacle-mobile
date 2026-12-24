@@ -13,8 +13,8 @@ import StatusSurface from '../status/StatusSurface';
 import { selectOpenLanes, selectStatusUpdates } from '../status/statusSelectors';
 import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import {
-  getPentacleStreamState, requestStreamEvents, selectStreamEventsLoadState,
-  selectStreamSlice, usePentacleStreamSelectorWhen,
+  getPentacleStreamState, olderReadRoomIn, requestStreamEvents, selectStreamEventsLoadState,
+  selectStreamSlice, usePentacleStreamSelectorWhen, voiceTransportSnapshot,
 } from '../../services/pentacleStream';
 import { performChatOpenNavigation } from '../../services/chatOpenNavigation';
 
@@ -94,7 +94,14 @@ export default function AssistantStatusOverlay({ onClose }: { onClose(): void })
       // of history, or the service's limit on older reads, which only pauses
       // paging; the next demand can read again.
       let pages = 0;
+      const connection = voiceTransportSnapshot().socketGeneration;
       do {
+        // The first page is the demand's own. A further page waits for room under the service's six older reads
+        // a minute; closing the log, a blur or a connection change ends the wait.
+        for (let wait = pages ? olderReadRoomIn(ASSISTANT_STREAM_ID) : 0; wait > 0; wait = olderReadRoomIn(ASSISTANT_STREAM_ID)) {
+          await new Promise(resolve => setTimeout(resolve, Math.min(wait, 1000)));
+          if (!logActive.current || voiceTransportSnapshot().socketGeneration !== connection) return;
+        }
         const page = await requestStreamEvents(ASSISTANT_STREAM_ID, 300, { purpose: 'older-page' });
         pages += 1;
         if (!logActive.current || page.some((event) => event.publish_kind === 'status')) break;
