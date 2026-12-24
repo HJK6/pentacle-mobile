@@ -66,7 +66,7 @@ export function ThreadList({ threads, state, position, back, newThread, onSelect
   return <View style={[styles.screen, { backgroundColor: p.ink }]}>
     <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -headerTop }]}><Starfield /></View>
     <View style={styles.listHeading}>{back}<Text accessibilityRole="header" style={[styles.heading, { color: p.text }]}>Threads</Text>{newThread ? <NewThreadButton {...newThread} /> : null}</View>
-    <View style={styles.controls}>
+    <View pointerEvents="box-none" style={styles.controls}>
       <Pressable testID="thread-list-lane" accessibilityRole="button" accessibilityLabel={`Lane: ${laneTitle}`} accessibilityState={{ expanded: choosing }}
         hitSlop={CONTROL_SLOP} onPress={() => setChoosing(value => !value)} style={[styles.control, styles.laneControl]}>
         {lane?.id ? laneDot(lane.id) : null}
@@ -108,13 +108,15 @@ export function Icon({ d, size, color, width = 2 }: { d: string; size: number; c
   </Svg>;
 }
 
-// The filter line is 30 points high; its two buttons still take a full touch.
-const CONTROL_SLOP = { top: 7, bottom: 7, left: 8, right: 8 };
+// The filter line takes 30 points of the screen. A touch ends at the parent's edge, so the line itself is 44
+// high, over 7 points of the heading and 7 of the list, and its two buttons fill that height.
+const CONTROL_ROOM = 7;
+const CONTROL_SLOP = { top: CONTROL_ROOM, bottom: CONTROL_ROOM, left: 8, right: 8 };
 
 const styles = StyleSheet.create({
   screen: { flex: 1 }, title: { fontFamily: Fonts.rajdhani.bold, fontSize: 17, lineHeight: 20 },
   listHeading: { minHeight: 44, paddingLeft: 14, paddingRight: 4, flexDirection: 'row', alignItems: 'center', gap: 10 }, heading: { flex: 1, fontFamily: Fonts.rajdhani.bold, fontSize: 21 },
-  controls: { minHeight: 30, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 14 },
+  controls: { minHeight: 30 + 2 * CONTROL_ROOM, marginVertical: -CONTROL_ROOM, paddingVertical: CONTROL_ROOM, zIndex: 1, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 14 },
   control: { minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 6 }, laneControl: { flexShrink: 1 },
   controlText: { flexShrink: 1, fontFamily: Fonts.rajdhani.semiBold, fontSize: 14 },
   menu: { position: 'absolute', top: 0, left: 10, width: 214, maxHeight: '90%', flexGrow: 0, borderWidth: 1, borderRadius: 4 }, menuContent: { paddingVertical: 4 },

@@ -615,6 +615,20 @@ describe('the filter and order line', () => {
     expect(screen.getByLabelText('Lane: Recordings')).toBeTruthy();
   });
 
+  test('both buttons get a 44 point touch inside a line that still takes 30 points', () => {
+    render(<ThreadBrowser threads={rows} />);
+    for (const id of ['thread-list-lane', 'thread-list-order']) {
+      const button = screen.getByTestId(id);
+      let line = button.parent!;
+      while (StyleSheet.flatten(line.props.style)?.zIndex === undefined) line = line.parent!;
+      const { minHeight, marginVertical, paddingVertical } = StyleSheet.flatten(line.props.style);
+      expect(minHeight + 2 * marginVertical).toBe(30);
+      expect(button.props.hitSlop).toMatchObject({ top: paddingVertical, bottom: paddingVertical });
+      expect(StyleSheet.flatten(button.props.style).minHeight + 2 * paddingVertical).toBe(44);
+      expect(line.props.pointerEvents).toBe('box-none');
+    }
+  });
+
   test('a lane really titled Lane unavailable can be chosen', () => {
     render(<ThreadBrowser threads={[{ ...rows[0], lane: 'Lane unavailable', laneTitle: 'Lane unavailable' }, rows[5]]} />);
     fireEvent.press(screen.getByTestId('thread-list-lane'));

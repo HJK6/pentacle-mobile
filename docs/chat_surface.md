@@ -397,7 +397,11 @@ malformed optional fact independently. Ordinary pending refresh keeps the last
 authorized facts.
 A saved row whose lane name is still being read leaves it blank; Lane unavailable
 is shown only after the live list answered or failed. An empty list shows a
-spinner while it is read and says so once it is settled.
+spinner while it is read and says so once it is settled. A failed list read stays
+settled through a visit to a thread; only another list read or a success ends it.
+The menu offers a lane by its verified title, never by those words, and a chosen
+lane keeps the last verified one. The lane and order buttons are drawn 30 points
+high and take a 44 point touch.
 A denied or removed thread and an unauthorized list clear the affected rows;
 late reads cannot restore them. After sixty seconds without a successful refresh,
 attention becomes unknown until the next authorized page. Back and same-account
@@ -413,7 +417,8 @@ named only when the thread is not open. A single Status chip in
 its header covers the conversation with the Status sheet, on the chat's own
 background and starfield. Words in the sheet are Rajdhani at 22 for the
 objective, 17 for content and 13 for labels. The event rows keep their own
-styles. The registered Chat and ledger
+styles. The log's two filters are drawn 18 points high and take a 44 point touch;
+a criterion row takes the 36 points it is drawn in. The registered Chat and ledger
 transcript stay mounted with draft, media and native reading position intact;
 covered conversation controls pass voice ownership to the global voice bar.
 

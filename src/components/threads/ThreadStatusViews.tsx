@@ -173,12 +173,12 @@ export function ThreadStatusView({ status, context, position, milestones, laneCo
       </View>}
       {total > 0 && <Section title="Success criteria" action={<Text accessibilityLabel={`${met} of ${total} success criteria met`} style={[styles.label, { color: p.muted }]}>{met} of {total}</Text>} />}
       {current?.checks.map(check => <View key={check.check_id} onLayout={position.layout(`check-${check.check_id}`)}>
-        <Pressable accessibilityRole="button" disabled={!onSource} accessibilityLabel={`Criterion source: ${check.text}`} onPress={() => onSource?.(check.source)} hitSlop={CRITERION_SLOP} style={styles.criterion}>
+        <Pressable accessibilityRole="button" disabled={!onSource} accessibilityLabel={`Criterion source: ${check.text}`} onPress={() => onSource?.(check.source)} style={styles.criterion}>
           <CriterionMark met={check.state === 'met'} />
           <Text style={[styles.body, { color: check.state === 'met' ? p.text : p.dim, flex: 1 }]}>{check.text}</Text>
         </Pressable>
       </View>)}
-      <View onLayout={position.layout('event-log')}>
+      <View onLayout={position.layout('event-log')} style={styles.logHeading}>
         <Section title="Event log" action={<View style={styles.filters}>
           <Pressable accessibilityRole="button" accessibilityState={{ selected: !decisions }} accessibilityLabel="All events" onPress={() => onFilter(false)} hitSlop={FILTER_SLOP}><Text style={[styles.label, styles.emphasis, { color: !decisions ? p.text : p.muted }]}>All</Text></Pressable>
           <Pressable accessibilityRole="button" accessibilityState={{ selected: decisions }} accessibilityLabel="Decisions" onPress={() => onFilter(true)} hitSlop={FILTER_SLOP}><Text style={[styles.label, styles.emphasis, { color: decisions ? p.text : p.muted }]}>Decisions</Text></Pressable>
@@ -233,9 +233,10 @@ export function RetainedDesignReview({ review, onFailure }: { review: RetainedRe
   </View>;
 }
 
-// These targets are drawn smaller than a full touch.
-const CRITERION_SLOP = { top: 4, bottom: 4 };
-const FILTER_SLOP = { top: 13, bottom: 13, left: 7, right: 7 };
+// The two filters are 18 points high. A touch ends at the parent's edge, so their line reaches 13 points into the
+// empty space above and below it, over the rows that follow. The words stay where they are.
+const FILTER_ROOM = 13;
+const FILTER_SLOP = { top: FILTER_ROOM, bottom: FILTER_ROOM, left: 7, right: 7 };
 // One question takes the whole card, its label included.
 const ATTENTION_SLOP = { top: 27, bottom: 11, left: 14, right: 14 };
 
@@ -253,7 +254,7 @@ const styles = StyleSheet.create({
   attention: { position: 'relative', marginTop: 16, paddingHorizontal: 14, paddingTop: 9, paddingBottom: 11 },
   attentionTarget: { flexDirection: 'row', alignItems: 'center', gap: 8 }, attentionMany: { minHeight: 44 },
   criterion: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 9 },
-  filters: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  logHeading: { zIndex: 1 }, filters: { marginVertical: -FILTER_ROOM, paddingVertical: FILTER_ROOM, marginHorizontal: -7, paddingHorizontal: 7, flexDirection: 'row', alignItems: 'center', gap: 14 },
   day: { marginTop: 12, marginBottom: 2 }, freshness: { marginTop: 18, fontFamily: Fonts.rajdhani.medium },
   small: { fontSize: 11, fontFamily: Fonts.jetBrainsMono.medium },
   logItem: { borderLeftWidth: StyleSheet.hairlineWidth, marginLeft: 10 }, logRow: { flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 2, gap: 8 },
