@@ -684,8 +684,9 @@ follows, by its saved time among the loaded rows, after a row of the same time.
 One older than every loaded row stays out until that history is loaded, and
 stands above the first row once no earlier history is left. A tap opens
 `/pentacle/lanes` with `lane`, `goal` and `spec` parameters: the lanes screen
-pushes the lane, goal and item screens once its lane is listed, and Back walks
-out of them. A spec or goal in no lane has no arrow and no tap.
+opens the lane once it is listed, then the goal and item screens once its
+members are read, so a failed read leaves the lane screen with its Retry. Back
+walks out of them. A spec or goal in no lane has no arrow and no tap.
 
 An expanded decision shows its reason and an exact Show in thread action. A
 source tap captures the filter, panel offset and visible record. Ledger source
