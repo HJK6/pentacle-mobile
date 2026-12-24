@@ -413,3 +413,26 @@ test('a record read rejected by a closing connection keeps the held record for t
     expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
   } finally { read.mockImplementation(original); }
 });
+
+// A list read rejected by a closing connection, before the hook hears of the drop, is no evidence about the
+// threads: the labels stay drawn and the reconnect's list replaces them.
+test('a list read rejected by a closing connection keeps the labels until the reconnect list answers', async () => {
+  const view = await start();
+  const read = require('../../../src/services/pentacleStream').readThreadLedger as jest.Mock;
+  let refuse!: () => void;
+  read.mockImplementationOnce((request: {type: string}) => {
+    mockReads.push(request.type === 'browse' ? 'list' : 'record');
+    return new Promise((_, reject) => { refuse = () => reject(new Error('Pentacle stream disconnected')); });
+  });
+  await notice();
+  await flush();
+  setTransport({ready:false, socketGeneration:mockTransport.snap.socketGeneration + 1});
+  await act(async () => refuse());
+  await flush();
+  await notify();
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+  mockTitles.set(b, 'Renamed ' + b);
+  await reconnect([a, {id:b, title:'Renamed ' + b}]);
+  await flush();
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Renamed ${b}:gold`]);
+});

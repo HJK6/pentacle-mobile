@@ -108,6 +108,7 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
     const load = async (withList: boolean) => {
       if (busy) { again ||= withList; return; }
       busy = true;
+      const began = stream.voiceTransportSnapshot().socketGeneration;
       try {
         const proof = heldFor();
         let list = proof.list;
@@ -152,8 +153,12 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
         publish(proof, list);
       } catch (error) {
         if (!live) return;
+        const denied = threadReadAccessDenied(error), now = stream.voiceTransportSnapshot();
+        // A closing connection's rejection is no evidence about the threads: the held labels stay for the
+        // reconnect's list. A denial, or an error on the connection the read began on, clears them.
+        if (!denied && (!now.ready || now.socketGeneration !== began)) return;
         setData(undefined);
-        if (threadReadAccessDenied(error)) stream.invalidateAssistantThreadOrigins();
+        if (denied) stream.invalidateAssistantThreadOrigins();
       } finally {
         busy = false;
         if (live && again) { again = false; void load(true); }
