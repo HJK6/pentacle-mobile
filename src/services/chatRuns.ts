@@ -94,7 +94,9 @@ export function judgeNewestAnswer(
   const { oldest, newest, count, limit } = answer;
   const full = !!limit && count >= limit;
   if (run.thrownOut !== undefined && !(newest !== undefined && newest >= run.thrownOut)) return 'failed';
-  if (oldest === undefined || newest === undefined) return 'merge';
+  // An empty answer does not know a row that waits: that one is of an earlier session, and others may be missing before it.
+  if (oldest === undefined || newest === undefined)
+    return run.undecided && run.waiting.some((event) => event.daemon_seq > run.newest!) ? 'failed' : 'merge';
   if (!run.undecided) {
     if (position !== undefined && newest < position) return 'below';
     return full && ((number !== undefined && oldest > number) || (run.newest !== undefined && oldest > run.newest)) ? 'cut' : 'merge';

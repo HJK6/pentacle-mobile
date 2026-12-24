@@ -445,6 +445,9 @@ answer does:
 - It is not full and starts above that row: the service has nothing between. It is
   stored and nothing leaves. A waiting row in that space is one of an earlier session
   and is dropped.
+- It is empty: the same, but only while no row above the newest one held waits. A row
+  that waits and that the service does not have is one of an earlier session, and rows
+  before it may be missing, so the answer then counts as failed.
 - It lies wholly below the position: it stores nothing and counts as failed.
 
 The rows that waited are stored next, in the order they came. A live row below the
@@ -514,6 +517,9 @@ Limits:
 
 - A frame lost while the connection stays up is found only by the next newest read.
 - A chat that missed rows and gets none afterwards stays as it is until it is opened.
+- Rows missed in an earlier session can never be loaded: the service has only those of
+  the present one. While the present one is shorter than the read, the rows held stay
+  and the new ones stand right after them, without a mark.
 - When one row confirmed two sent messages the chat shows two bubbles. That is known only
   while the phone holds the chat: when the whole chat is let go to save room, or a
   session list leaves it out, the row comes back as one bubble with both texts.

@@ -305,6 +305,10 @@ test('an overtaken answer without rows changes no row', async () => {
   await settle(100);
   last(reads()[0], [], {session_generation:known});
   await settle(100);
+  expect(held()).toEqual(seqs(rows(1, 40)));
+  expect(reads()).toHaveLength(2);
+  answer(reads()[1], [...rows(1, 40), row(51)]);
+  await settle(100);
   expect(held()).toEqual(seqs([...rows(1, 40), row(51)]));
   expect(texts()).toEqual([...written(1, 40), row(51).text]);
   release();

@@ -3097,7 +3097,9 @@ function confirmWithoutRow(event: PentacleEvent) {
   const { next } = reconcileAcceptedUserEchoes(
     preserveUnprovedVoiceRows(state, applyPentacleEvent(state, event), [event]), [event], 'chat.event');
   const rows = peekEventsForStream(next, streamId);
-  if (!rows.some((row) => row.client_origin === true && confirmedSeq(row) === event.daemon_seq)) return;
+  // A message returned to the prompt leaves the chat and is only marked. Any other one carries the row's number.
+  if (isReturnedToPromptUserEvent(event) ? next.optimisticSends === state.optimisticSends
+    : !rows.some((row) => row.client_origin === true && confirmedSeq(row) === event.daemon_seq)) return;
   const { sessions, drafts, workingByStream } = state;
   setState(mutatePentacleEventBuckets({ ...next, sessions, drafts, workingByStream }, { type: 'replace-stream', streamId,
     events: rows.filter((row) => row.client_origin === true || row.daemon_seq !== event.daemon_seq) }), false);
@@ -3240,10 +3242,10 @@ function stopSummaries() {
   summariesDue.clear();
 }
 
-/** The rows of a piece that no earlier piece of its answer brought, each once. */
-function newInAnswer(pending: PendingRequest, events: PentacleEvent[]) {
-  const taken = new Set(pending.streamEvents?.map((event) => event.daemon_seq));
-  return onceEach(events).filter((event) => !taken.has(event.daemon_seq));
+/** The rows of a piece that no earlier piece of its answer brought, each once, and a row that has grown since. */
+function newInAnswer(pending: PendingRequest, events: PentacleEvent[], streamId: string, base = state) {
+  const taken = new Map(onceEach(pending.streamEvents ?? []).map((event) => [event.daemon_seq, event.text]));
+  return rowsBeyondHeld(streamId, onceEach(events), base).filter((event) => taken.get(event.daemon_seq) !== event.text);
 }
 
 // Each row once, with its longest text, in the order it first came.
@@ -6110,7 +6112,7 @@ function handleMessageInner(raw: string) {
       updateStreamEventsResumeCursor(token.streamId, events, false);
       noteTakenRows(events, message.request_id);
       applyRequestStreamEvents(
-        historyRows(newInAnswer(pending, events), pending.assistantOrigins),
+        historyRows(newInAnswer(pending, events, token.streamId), pending.assistantOrigins),
         'request_stream_events.chunk',
         true,
         undefined,
@@ -6204,7 +6206,7 @@ function handleMessageInner(raw: string) {
     if (stores) {
       const { base, numbers: back } = withSentMessagesAbovePosition(
         verdict === 'cut' ? withoutConfirmedRowsBelow(state, token.streamId, Math.min(...numbers)) : state, token.streamId);
-      const rows = historyRows(filling ? newInAnswer(pending, events) : onceEach(accumulated), pending.assistantOrigins);
+      const rows = historyRows(filling ? newInAnswer(pending, events, token.streamId, base) : onceEach(accumulated), pending.assistantOrigins);
       // An older page, a cut and an answer that a live row overtook add what the chat lacks. Any other answer also renews
       // the rows held, except one that confirmed two messages: the store would show it as a third.
       const adds = !newestRead || verdict === 'cut' || tailOvertaken ||

@@ -167,14 +167,30 @@ describe('the answer decides', () => {
     expect([earlier(), position()]).toEqual([false, 1]);
   });
 
-  test('an empty valid answer and a row waiting: the row is stored, nothing leaves', async () => {
+  test('an empty valid answer and a row waiting: nothing is stored, and the next answer brings the row', async () => {
     await fill(1, 40);
     await reconnect();
     live(row(50));
     await settle();
     end(newest()[0]);
     await settle();
-    expect(held()).toEqual([...numbers(1, 40), 50]);
+    expect([held(), newest().length]).toEqual([numbers(1, 40), 2]);
+    answer(newest()[1], rows(26, 50));
+    await settle();
+    expect(held()).toEqual(numbers(1, 50));
+  });
+
+  test('an empty valid answer and no new row waiting: the chat is decided, nothing leaves', async () => {
+    front();
+    await fill(1, 40);
+    await reconnect();
+    live(row(40));
+    await settle();
+    end(newest()[0]);
+    await settle();
+    live(row(41));
+    await settle(1000);
+    expect([held(), newest().length, position()]).toEqual([numbers(1, 41), 1, 1]);
   });
 
   test('a page the store keeps no row of: the waiting row appears and Load earlier stays', async () => {
@@ -1156,6 +1172,18 @@ describe('at the edges of the rule', () => {
     expect(texts().filter(text => text === 'A sent message')).toHaveLength(2);
   });
 
+  test.each(['in a piece', 'in the last frame'])('a longer copy of a row that a first fill brings later is taken, %s', async where => {
+    const read = stream.requestStreamEvents(one, 25, {purpose: 'mount-fetch'});
+    const request = newest()[0];
+    const grown = [...rows(26, 32), row(33, one, {text: 'Made-up row 33 and more'})];
+    part(request, rows(33, 40));
+    if (where === 'in a piece') part(request, grown);
+    end(request, where === 'in a piece' ? [] : grown);
+    await read;
+    await settle();
+    expect(texts()).toEqual([...written(26, 32), 'Made-up row 33 and more', ...written(34, 40)]);
+  });
+
   test.each(['in front', 'not in front'])('the limit takes no row out under a reader and counts again when the last one leaves, chat %s', async place => {
     if (place === 'in front') front();
     await fill(1, 1200, one, 1200);
@@ -1206,6 +1234,25 @@ describe('at the edges of the rule', () => {
     expect(held()).toEqual([...numbers(1, 40), ...numbers(101, 106)]);
   });
 
+  test.each(['the next answer', '15 seconds'])('a waiting row of an earlier session is not stored by an empty answer of the new one: %s', async way => {
+    sessions = [session(one, {session_generation: 'first'}), session(two)];
+    await reconnect();
+    await fill(1, 40);
+    await reconnect();
+    live(row(70));
+    await settle();
+    sessions = [session(one, {session_generation: 'second'}), session(two)];
+    socket.message({type: 'session.inventory', sessions});
+    end(newest()[0], [], {session_generation: 'second'});
+    await settle();
+    expect([held(), earlier(), newest().length]).toEqual([numbers(1, 40), false, 2]);
+    if (way === '15 seconds') await settle(15_000);
+    else answer(newest()[1], rows(101, 105), {session_generation: 'second'});
+    await settle();
+    expect([held(), position(), earlier()]).toEqual(way === '15 seconds' ? [[70], 70, true]
+      : [[...numbers(1, 40), ...numbers(101, 105)], 1, false]);
+  });
+
   test.each(['a second drop', 'a full waiting list'])('an echo thrown away with the waiting rows still confirms its message: %s', async way => {
     front();
     await fill(1, 40);
@@ -1240,6 +1287,20 @@ describe('at the edges of the rule', () => {
     expect(held()).toEqual(numbers(61, 85));
     expect(texts()).toEqual(written(61, 85));
     expect(stream.getPentacleStreamState().optimisticSends?.[id]).toBeUndefined();
+  });
+
+  test('a row below the position that returns its message to the prompt marks that message', async () => {
+    await fill(1, 40);
+    stream.prefetchStreamEvents(one);
+    const request = newest().at(-1)!;
+    const [id] = await sendIn(one, 'A sent message');
+    answer(request, rows(61, 85));
+    await settle();
+    expect(texts()).toEqual([...written(61, 85), 'A sent message']);
+    live(own(50, id, {raw: {returned_to_prompt: true}}));
+    await settle(1000);
+    expect([held(), texts()]).toEqual([numbers(61, 85), written(61, 85)]);
+    expect(stream.getPentacleStreamState().optimisticSends?.[id]?.status).toBe('returned_to_prompt');
   });
 
   test('a chat that comes to the front adopts the background read on its way: its 300 follows', async () => {

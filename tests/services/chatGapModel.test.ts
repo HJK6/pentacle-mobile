@@ -10,7 +10,9 @@ type Frame = Record<string, any>;
 type Row = Frame & {daemon_seq: number; text: string; noise?: boolean; earlier?: boolean; came?: boolean};
 type Asked = {frame: Frame; chat: string; before?: number; frames?: Frame[]; page?: Row[]; fault?: string; at: number;
   /** A later read of the same kind was asked: the phone may have given this one up. */
-  passed?: boolean};
+  passed?: boolean;
+  /** The newest number of the service when it worked the page out. */
+  upTo?: number};
 /** What a chat may hold. `lo` and `hi` are the ends of its run, rows without a text counted. */
 type Held = {
   lo?: number; hi?: number;
@@ -275,7 +277,11 @@ class Model {
         const full = !!limit && page!.length >= limit, above = cutAbove ?? hi;
         if (next.thrownOut !== undefined && !(newest! >= next.thrownOut)) return next;
         if (oldest === undefined || newest === undefined) {
-          if (next.undecided) this.decide(next);
+          // Without a new row that waits: what is missing up to here is of an earlier session.
+          if (next.undecided && !next.waits.some(seq => seq > hi!)) {
+            next.gaps = [...next.gaps, [hi!, asked.upTo! + 1]];
+            this.decide(next);
+          }
           return next;
         }
         if (next.undecided) {
@@ -291,7 +297,7 @@ class Model {
         next.lo = cut ? oldest : Math.min(lo ?? oldest, oldest);
         next.hi = Math.max(hi ?? newest, newest);
         if (cut) Object.assign(next, {cuts: next.cuts + 1, gaps: []});
-        if (none) next.gaps = [...next.gaps, [above!, oldest]];
+        if (none) next.gaps = [...next.gaps, [hi!, oldest]];
         Object.assign(next, {position: true, filledBy: first ? id : undefined});
         if (next.undecided) this.decide(next, none ? above : undefined, none ? oldest : undefined);
         else next.asked = this.numbered(next);
@@ -326,6 +332,7 @@ class Model {
   // The service works a page out, then its frames wait to be sent.
   read(asked: Asked, fault?: string) {
     const limit = asked.frame.limit ?? 50;
+    asked.upTo = this.seq;
     asked.page = this.rows[asked.chat].filter(row => !row.earlier && (asked.before === undefined || row.daemon_seq < asked.before))
       .slice(-limit).map(row => ({...row}));
     // A piece of another chat is none when the answer comes in one.
@@ -595,6 +602,9 @@ class Model {
         // An answer on its way names the session before.
         for (const asked of this.asked) if (asked.chat === two && asked.frames) asked.fault ??= 'session';
         if (this.connected()) socket.message({type: 'session.inventory', sessions: chats.map(session)});
+        // The service works these out before the new session has a row.
+        this.collect();
+        for (const asked of this.unread(two)) this.read(asked);
         for (let n = 1 + Math.floor(this.next() * 12); n; n--) this.add(two);
       }],
       [1, 'a chat reaches its limit with a sent message', () => {
