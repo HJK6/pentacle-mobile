@@ -37,6 +37,8 @@ export type ThreadView = {
   /** The verified name of the lane; absent whenever `lane` is only a word for not knowing it. */
   laneTitle?: string;
   waiting?: boolean | null;
+  /** The thread's verified lead is working now. */
+  working?: boolean;
   mark: string;
   color: string;
   lightColor: string;

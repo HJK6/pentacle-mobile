@@ -6288,6 +6288,13 @@ export function subscribeChatDenial(listener: (threadId: string) => void) {
   chatDenials.add(listener);
   return () => { chatDenials.delete(listener); };
 }
+type ListScope = Pick<VoiceTransportSnapshot, 'serverIdentity' | 'credentialId' | 'scopeGeneration' | 'socketGeneration'>;
+const threadListDenials = new Set<(asked: ListScope) => void>();
+/** The service refused the list of all threads. It names no thread, so every holder of a list hears the account and connection it was asked on. */
+export function subscribeThreadListDenial(listener: (asked: ListScope) => void) {
+  threadListDenials.add(listener);
+  return () => { threadListDenials.delete(listener); };
+}
 export function threadAccess(threadId: string): ThreadAccess {
   const prior = threadAccessById.get(threadId);
   if (prior?.sameScope()) return prior;
@@ -6322,7 +6329,12 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string, acc
   const threadId = payload.thread_id ?? payload.thread;
   if (!access && typeof threadId === 'string') access = threadAccess(threadId);
   if (access && !access.current()) throw new Error('Thread authorization changed');
-  const result = await sendCommandOnSocket(payload, `thread-rpc:${type}`, { requestId:id, threadAccess:access });
+  let result: unknown;
+  try { result = await sendCommandOnSocket(payload, `thread-rpc:${type}`, { requestId:id, threadAccess:access }); }
+  catch (error) {
+    if (type === 'thread_ledger.thread.list' && threadReadAccessDenied(error)) for (const listener of threadListDenials) listener(snapshot);
+    throw error;
+  }
   const now = voiceTransportSnapshot();
   if (!now.ready || now.scopeGeneration !== snapshot.scopeGeneration || now.socketGeneration !== snapshot.socketGeneration || now.serverIdentity !== snapshot.serverIdentity || now.credentialId !== snapshot.credentialId) throw new Error('Thread authorization changed');
   return result;

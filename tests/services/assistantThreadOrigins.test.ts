@@ -117,6 +117,18 @@ test.each([{complete:false}, {rehydrate_failed:true}, {session_generation:'other
     expect(JSON.stringify(stream.getPentacleStreamState())).not.toContain('thread_origin');
   });
 
+test('a change of thread origins is announced for the assistant alone, until the listener leaves', async () => {
+  const told = jest.fn();
+  const stop = stream.subscribeAssistantOriginsChanged(told);
+  socket.message({type:'assistant.thread_origins.changed', stream_id:secondary});
+  expect(told).not.toHaveBeenCalled();
+  changed();
+  expect(told).toHaveBeenCalledTimes(1);
+  stop();
+  changed();
+  expect(told).toHaveBeenCalledTimes(1);
+});
+
 test('classification and correction replace old loaded rows only, preserving history and the older cursor', async () => {
   await fetchPage([user(900)]);
   await fetchPage([user(10)], 'older-page');

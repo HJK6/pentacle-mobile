@@ -1,5 +1,5 @@
 import { decodeThreadTimeline } from 'pentacle-chat-core';
-import type { ThreadTimelineEntry, ThreadTimelinePage, ThreadTimelineKey } from 'pentacle-chat-core';
+import type { ThreadLead, ThreadOverview, ThreadTimelineEntry, ThreadTimelinePage, ThreadTimelineKey } from 'pentacle-chat-core';
 export { decodeThreadList, decodeThreadShow, decodeThreadTimeline, decodeThreadAppend, decodeThreadAppendStatus, hasThreadAppendTarget, orderThreadsByRecent, threadEntryBody, threadEntryPresentation } from 'pentacle-chat-core';
 export type { ThreadLead, ThreadShow, ThreadOverview, ThreadTimelineEntry, ThreadTimelinePage, ThreadTimelineKey } from 'pentacle-chat-core';
 export type ThreadTimeline = ThreadTimelinePage;
@@ -35,6 +35,13 @@ export function threadShowRequest(threadId: string) {
 export function threadTimelineRequest(threadId: string, afterKey?: unknown) {
   if (typeof threadId !== 'string' || !threadId.trim()) throw new Error('Thread ID required');
   return { type: 'thread_ledger.timeline', thread: threadId, full: true, ...(afterKey == null ? {} : { after_key: afterKey }) } as const;
+}
+/** The lead a list row names when the thread's detail would qualify it now. The assistant's own stream is never one. */
+export function threadQualifiedLead(row: ThreadOverview, assistantStreamId: string): ThreadLead | null {
+  const value = row.qualified_lead as Partial<ThreadLead> | null | undefined;
+  return value && typeof value === 'object' && typeof value.stream_id === 'string' && !!value.stream_id
+    && typeof value.generation === 'string' && !!value.generation && value.stream_id !== assistantStreamId
+    ? { stream_id: value.stream_id, generation: value.generation } : null;
 }
 export type ThreadLaneResolution = { kind: 'none' } | { kind: 'resolved'; laneId: string; title: string } | { kind: 'unavailable'; laneId: string };
 export function resolveThreadLane(laneId: string | null, inventory: { lanes: readonly { lane_id: string; title: string }[] } | null, current: boolean): ThreadLaneResolution {

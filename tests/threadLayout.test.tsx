@@ -14,6 +14,7 @@ jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => 'test' } }));
 jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {},
+  subscribeAssistantOriginsChanged: () => () => {},
   usePentacleStreamSelectorWhen: () => null, useThreadLaneInventoryCurrent: () => false,
   // The detail tabs have independent optional reads. Do not consume the
   // ordered conversation RPC fixtures or count those reads as history paging.

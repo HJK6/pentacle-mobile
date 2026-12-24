@@ -25,6 +25,7 @@ jest.mock('../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSnapshot,
   subscribeVoiceTransport: (fn: () => void) => { mockListeners.add(fn); return () => mockListeners.delete(fn); },
   subscribeChatDenial: (fn: (threadId: string) => void) => { mockDenials.add(fn); return () => mockDenials.delete(fn); },
+  subscribeAssistantOriginsChanged: () => () => {},
   usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: unknown) => unknown) => select({ notifications: [],
     sessions: [{ stream_id: require('../src/services/assistantIdentity').ASSISTANT_STREAM_ID, capabilities: { protected_home_v1: mockProtectedHome } }],
   }),
@@ -138,6 +139,15 @@ test('a thread opened before can be opened while the connection is away', async 
   expect(seen()).toBe('chat one');
 });
 
+test('a list read that fails without a refusal keeps the messages', async () => {
+  await openedOnce();
+  list = async () => { throw new Error('Pentacle stream disconnected'); };
+  await focus(false);
+  await focus(true);
+  show = never;
+  expect(await select(id)).toBe('chat one unconfirmed');
+});
+
 test('a first live read that times out leaves the messages, and the next check confirms them', async () => {
   await openedOnce();
   show = async () => { throw new Error('Pentacle command timed out'); };
@@ -233,6 +243,14 @@ const events: Record<string, () => Promise<void>> = {
   },
   'a refusal of the whole list': async () => {
     list = async () => { throw refusal(); };
+    await focus(false);
+    await focus(true);
+    list = rows(row());
+    await focus(false);
+    await focus(true);
+  },
+  'an invalid list': async () => {
+    list = async () => ({ threads: 'none' });
     await focus(false);
     await focus(true);
     list = rows(row());

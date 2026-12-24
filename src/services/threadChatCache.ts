@@ -1,5 +1,6 @@
 import type { ThreadLead, ThreadShow } from './threadLedger';
 import { subscribeChatDenial, subscribeVoiceTransport, voiceTransportSnapshot } from './pentacleStream';
+import { threadListCache } from './threadListCache';
 
 // The last confirmed answer of each chat thread, in memory for as long as the app runs, so another visit
 // shows the messages the app still holds at once. Nothing may be sent from it: only a live answer allows that.
@@ -7,7 +8,8 @@ import { subscribeChatDenial, subscribeVoiceTransport, voiceTransportSnapshot } 
 
 export type ChatShow = ThreadShow & { chat?: ThreadLead };
 
-export function createThreadChatCache(transport = { subscribe: subscribeVoiceTransport, snapshot: voiceTransportSnapshot, denied: subscribeChatDenial }) {
+export function createThreadChatCache(transport = { subscribe: subscribeVoiceTransport, snapshot: voiceTransportSnapshot, denied: subscribeChatDenial,
+  listRefused: threadListCache.subscribeRefusal }) {
   let scope: string | undefined;
   // Moves with every ask and every removal. An answer asked for before the last removal, or before the answer
   // already kept, is not kept. A removed thread leaves its ticket behind.
@@ -28,6 +30,7 @@ export function createThreadChatCache(transport = { subscribe: subscribeVoiceTra
       seen = account();
       transport.subscribe(() => { const now = account(); if (now !== seen) { seen = now; clear(); } });
       transport.denied?.(drop);
+      transport.listRefused?.(clear);
     },
     peek: (from: string | undefined, threadId: string) => (from !== undefined && from === scope ? chats.get(threadId)?.show : undefined),
     /** Taken when a thread is asked for; every ask gets its own. */
