@@ -176,6 +176,20 @@ describe('after a restart', () => {
     await staysAt([first, second, third]);
     again.cleanup();
   });
+  test('two new texts on a good connection, before the saved one is read', async () => {
+    const j = await waiting([first]);
+    let read!: () => void;
+    const again = await restart(j, () => {
+      const store = outbox() as any, recover = store.recover.bind(store), held = new Promise<void>(resolve => { read = resolve; });
+      store.recover = async () => { await held; return recover(); };
+    });
+    await goodConnection(latest());
+    tap(again.stream, second); tap(again.stream, third); await flush();
+    expect(order()).toEqual([]);
+    read(); await flush();
+    await staysAt([first, second, third]);
+    again.cleanup();
+  });
 });
 
 describe('the first text does not go out in its turn', () => {
@@ -214,6 +228,37 @@ describe('the first text does not go out in its turn', () => {
     await pass(5000);
     await release();
     await staysAt([second, first]);
+    j.cleanup();
+  });
+  test('a save that hangs is waited for once: the texts after it keep their own order', async () => {
+    const j = await connect(sessions);
+    holdSave('hanging'); tap(j.stream, 'hanging'); tap(j.stream, first); await flush();
+    await pass(11_000);
+    expect(order()).toEqual([first]);
+    const release = holdSave(second);
+    tap(j.stream, second); tap(j.stream, third); await flush();
+    expect(order()).toEqual([first]);
+    // Longer than the hanging one could still hold them, shorter than their own ten seconds.
+    await pass(9000);
+    expect(order()).toEqual([first]);
+    await release();
+    expect(order()).toEqual([first, second, third]);
+    tap(j.stream, 'a last one'); await flush();
+    expect(order()).toEqual([first, second, third, 'a last one']);
+    j.cleanup();
+  });
+  test('a text in a thread chat waits, then its connection is replaced: it says so, Retry sends it once', async () => {
+    const j = await connect(sessions);
+    const release = holdSave(first);
+    tap(j.stream, first, threadChat); const id = tap(j.stream, second, threadChat, {registration:binding}); await flush();
+    await lose(); await goodConnection();
+    await release();
+    const row = () => rows(j.stream).find(item => item.optimistic_id === id);
+    expect([order(), row()?.status]).toEqual([[first], 'failed']);
+    void j.stream.retryOptimisticSend(id).catch(() => undefined); await flush();
+    const {request_id} = latest().frames('thread_ledger.thread.show').at(-1)!;
+    latest().message({...show, lead, chat:lead, lead_qualifies:true, request_id}); await flush();
+    expect(order()).toEqual([first, second]);
     j.cleanup();
   });
 });
