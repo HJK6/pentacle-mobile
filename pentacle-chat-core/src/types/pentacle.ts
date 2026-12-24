@@ -71,6 +71,18 @@ export interface ChatAttachment {
   height?: number; // px, for bubble layout.
   bytes?: number; // size after client-side compression.
   sha256?: string; // content hash (dedupe; local BlobStore parity).
+  duration_ms?: number; // videos: length.
+  still?: ChatVideoStill; // videos: the JPEG still, loaded like any chat picture by its key.
+}
+
+// Videos: width/height above are as seen on screen, after rotation. Read a
+// video attachment only through `chatVideoAttachment`, never field by field.
+export interface ChatVideoStill {
+  key: string;
+  mime: 'image/jpeg';
+  bytes: number;
+  width: number;
+  height: number;
 }
 
 // Max attachments per send (spec ## Decisions D2). Shared so both the mobile
