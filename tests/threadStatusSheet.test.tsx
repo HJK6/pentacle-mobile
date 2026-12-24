@@ -142,6 +142,23 @@ test('a failed source jump never renders a neighboring message or a new reader',
   expect(screen.getByTestId('thread-status-scroll')).toBeTruthy();
 });
 
+test('a loading sheet shows one spinner and an unavailable one a single message with Retry', () => {
+  const { ActivityIndicator } = require('react-native');
+  const loading: ThreadStatusController = { ...status(), current: undefined, all: undefined, decisions: undefined };
+  const view = render(pane(loading, { milestones: { ...milestones(), entries: [], next: undefined } }));
+  const sheet = () => within(screen.getByTestId('thread-status-sheet'));
+  expect(sheet().UNSAFE_getAllByType(ActivityIndicator).map((node: any) => node.props.accessibilityLabel)).toEqual(['Loading status']);
+  view.rerender(pane({ ...loading, unavailable: true, all: { events: [], next: null, error: true } }));
+  expect(sheet().getAllByRole('alert')).toHaveLength(1);
+  expect(sheet().getByText('Status unavailable')).toBeTruthy();
+  fireEvent.press(sheet().getByLabelText('Retry status'));
+  expect(loading.read).toHaveBeenCalledWith(false);
+  expect(sheet().queryByText('Status history unavailable')).toBeNull();
+  // An older fold does not bring the events spinner back while the status is unavailable.
+  view.rerender(pane({ ...status(), unavailable: true, all: undefined }));
+  expect(sheet().queryByLabelText('Loading events')).toBeNull();
+});
+
 test.each([
   [null, /^Updated .+\d:\d\d( [AP]M)?$/],
   [0, /^Updated .+ · 0 messages from you since this update$/],

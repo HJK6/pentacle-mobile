@@ -8,11 +8,12 @@ import type { ThreadView } from '../components/threads/ThreadBrowser';
 const LANE_UNAVAILABLE = 'Lane unavailable';
 type ThreadDecoration = Pick<ThreadView, 'color' | 'lightColor'>;
 
-/** The absent filing projection is unknown; only an explicit null means no lane. */
-export function threadLaneLabel(overview: Pick<ThreadOverview, 'filing'>, inventory: LaneInventory, current: boolean): string | null {
-  if (!overview.filing) return LANE_UNAVAILABLE;
+/** The absent filing projection is unknown; only an explicit null means no lane. A name still being read is blank. */
+export function threadLaneLabel(overview: Pick<ThreadOverview, 'filing'>, inventory: LaneInventory, current: boolean, reading = false): string | null {
+  const unknown = reading ? '' : LANE_UNAVAILABLE;
+  if (!overview.filing) return unknown;
   const lane = resolveThreadLane(overview.filing.home_lane, inventory, current);
-  return lane.kind === 'none' ? null : lane.kind === 'resolved' ? lane.title : LANE_UNAVAILABLE;
+  return lane.kind === 'none' ? null : lane.kind === 'resolved' ? lane.title : unknown;
 }
 
 /** Keep row backgrounds neutral. Light-theme marks need a darker fill for their white glyphs. */
@@ -22,7 +23,7 @@ export function threadLaneDecoration(filing: ThreadOverview['filing'], inventory
 }
 
 /** View decoration is supplied by the existing design; no thread or stream ID is displayed as a lane. */
-export function threadOverviewViews(overviews: readonly ThreadOverview[], inventory: LaneInventory, current: boolean, decorate: (thread: ThreadOverview) => ThreadDecoration, selectableOnly = false): ThreadView[] {
+export function threadOverviewViews(overviews: readonly ThreadOverview[], inventory: LaneInventory, current: boolean, decorate: (thread: ThreadOverview) => ThreadDecoration, selectableOnly = false, reading = false): ThreadView[] {
   const ordered = orderThreadsByRecent(selectableOnly ? overviews.filter(thread => thread.canonical_thread_id === thread.thread_id
     && thread.merged_into === null && thread.state !== 'unregistered') : overviews);
   const byId = threadMarks(ordered.map(thread => thread.thread_id));
@@ -31,7 +32,7 @@ export function threadOverviewViews(overviews: readonly ThreadOverview[], invent
     mark: byId.get(thread.thread_id)!,
     id: thread.thread_id,
     title: thread.title,
-    lane: threadLaneLabel(thread, inventory, current),
+    lane: threadLaneLabel(thread, inventory, current, reading),
     laneId: thread.filing?.home_lane,
     ...threadListStatusFacts(thread),
     activityOrder: ordered.length - index,

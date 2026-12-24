@@ -355,7 +355,8 @@ describe('the thread header', () => {
     // A dropped connection leaves the conversation, but the lead is no longer verified.
     view.rerender(tree(null));
     expect(screen.getByLabelText('Message input')).toBeTruthy();
-    expect(meta()).not.toMatch(/Fable|high/);
+    // Its lane is being read again too: blank, not unavailable.
+    expect(meta()).toBe('');
   });
 
   test('names a state other than open', async () => {
@@ -509,6 +510,33 @@ test('a confirmed local row stays last in chat regardless of an older unresolved
   expect(screen.getByTestId('transcript-list').props.data.map((row: {text: string}) => row.text))
     .toEqual(['Confirmed later send', 'Recent saved reply', 'Older unresolved send']);
   expect(rendered('Confirmed later send').timestamp).toBeUndefined();
+});
+
+test('an empty list says what it is: loading, settled, filtered or failed', () => {
+  const view = render(<ThreadBrowser threads={[]} listState="loading" />);
+  const texts = () => [/No threads yet/, /No threads here/].map(text => !!screen.queryByText(text));
+  expect(screen.getByLabelText('Loading threads')).toBeTruthy();
+  expect(screen.getByLabelText('Lane: All lanes')).toBeTruthy();
+  expect(texts()).toEqual([false, false]);
+  view.rerender(<ThreadBrowser threads={[]} listState="failed" />);
+  expect(screen.queryByLabelText('Loading threads')).toBeNull();
+  expect(texts()).toEqual([false, false]);
+  view.rerender(<ThreadBrowser threads={[]} />);
+  expect(texts()).toEqual([true, false]);
+  view.rerender(<ThreadBrowser threads={[threads[0]]} listState="loading" />);
+  expect(shownTitles()).toEqual(['Garden notes']);
+  expect(screen.queryByLabelText('Loading threads')).toBeNull();
+  fireEvent.press(screen.getByTestId('thread-list-lane'));
+  fireEvent.press(screen.getByTestId('thread-lane-choice-none'));
+  view.rerender(<ThreadBrowser threads={[threads[0]]} />);
+  expect(texts()).toEqual([false, true]);
+});
+
+test('a lane name still being read is blank and cannot be chosen', () => {
+  render(<ThreadBrowser threads={[{ ...threads[0], lane: '' }]} />);
+  expect(screen.queryByText(/No lane|Lane unavailable/)).toBeNull();
+  fireEvent.press(screen.getByTestId('thread-list-lane'));
+  expect(screen.getAllByRole('menuitem').map(item => item.props.accessibilityLabel)).toEqual(['All lanes, 1 thread', 'No lane, 0 threads']);
 });
 
 describe('the filter and order line', () => {

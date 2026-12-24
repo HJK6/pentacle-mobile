@@ -91,6 +91,26 @@ test('a second open of the tab shows the last list at once while a 5 s refresh r
   expect(mockChildProps.listPending).toBe(false);
 });
 
+test.each(['answers', 'fails'])('a saved row leaves its lane name blank until the live list %s', async outcome => {
+  const filed = { ...mockWire.list, threads: [{ ...mockExisting, filing: { home_lane: 'lane-one', color_key: 'gray', sequence: 1 } }, { ...mockPrior, filing: { home_lane: null, color_key: 'gray', sequence: 1 } }] };
+  mockRead.mockResolvedValue(filed);
+  const view = await confirmedOnce();
+  const lanes = () => mockChildProps.threads.map((row: any) => row.lane);
+  expect(lanes()).toEqual(['Lane unavailable', null]);
+  const late = held();
+  let fail!: (error: Error) => void;
+  mockRead.mockImplementation(outcome === 'answers' ? late.read : () => new Promise((_resolve, reject) => { fail = reject; }));
+  await leaveAndReturn(view);
+  await flush();
+  expect(lanes()).toEqual(['', null]);
+  expect(mockChildProps).toMatchObject({ listPending: true, listFailed: false });
+  await act(async () => { if (outcome === 'answers') late.answer(filed); else fail(new Error('Pentacle stream disconnected')); });
+  await flush();
+  expect(rows()).toBe('Existing,Prior');
+  expect(lanes()).toEqual(['Lane unavailable', null]);
+  expect(mockChildProps.listFailed).toBe(outcome === 'fails');
+});
+
 test('a reconnect keeps the list on screen while nothing can be sent or read live', async () => {
   await confirmedOnce();
   mockRead.mockImplementation(never);

@@ -395,6 +395,9 @@ time, then preview and lane; the lane is left out while one is chosen. Bounded
 `status_preview` is the only progress line. The shared list decoder drops a
 malformed optional fact independently. Ordinary pending refresh keeps the last
 authorized facts.
+A saved row whose lane name is still being read leaves it blank; Lane unavailable
+is shown only after the live list answered or failed. An empty list shows a
+spinner while it is read and says so once it is settled.
 A denied or removed thread and an unauthorized list clear the affected rows;
 late reads cannot restore them. After sixty seconds without a successful refresh,
 attention becomes unknown until the next authorized page. Back and same-account

@@ -8,6 +8,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import { ActivityIndicator, Text, View } from 'react-native';
 import type { Delivery } from '../../src/components/chat/Delivery';
 import { useActiveTheme } from '../../constants/themes';
+import { Fonts } from '../../constants/Colors';
 import { useIsFocused } from '@react-navigation/native';
 import { ASSISTANT_STREAM_ID } from '../../src/services/assistantIdentity';
 import { threadMedia, type ThreadMedia, canWriteThreadRecord, closedRevision, type ClosedDecision } from 'pentacle-chat-core';
@@ -334,9 +335,12 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const choice = savedChoice?.route === 'existing' && !destinations.some(row => row.thread_id === savedChoice.destination_id)
     ? undefined : savedChoice;
   const timeZone = useChatTimeZone();
+  const listFailed = error === 'Threads unavailable';
+  // A saved row leaves an unknown lane name blank until the live list answers or fails.
+  const readingLanes = !currentList && !listFailed;
   const threads = useMemo(() => threadOverviewViews(overviews, inventory, inventoryCurrent, thread =>
-    threadLaneDecoration(filingReads.filing(thread.thread_id, 'list'), inventory, inventoryCurrent, palette.muted), filtered),
-  [overviews, inventory, inventoryCurrent, palette.muted, filingReads, filingVersion, filtered, timeZone]);
+    threadLaneDecoration(filingReads.filing(thread.thread_id, 'list'), inventory, inventoryCurrent, palette.muted), filtered, readingLanes),
+  [overviews, inventory, inventoryCurrent, palette.muted, filingReads, filingVersion, filtered, readingLanes, timeZone]);
   const openCreated = (id: string, chat: ThreadLead) => {
     onLeaveLink?.();
     const created = { scope: transport.scopeGeneration, id, chat };
@@ -708,11 +712,11 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     }},
   } : undefined;
   return <View style={{ flex: 1 }}>
-    {error ? <Text accessibilityRole="alert">{error}</Text> : null}
+    {error ? <Text accessibilityRole="alert" style={{ paddingHorizontal: 14, paddingVertical: 6, color: palette.dim, fontFamily: Fonts.rajdhani.medium, fontSize: 14 }}>{error}</Text> : null}
     {focused && transport.ready && !selected && opening?.stamp === stamp
       ? <ChatOpening key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} accountScope={accountScope} threads={overviews} onSaved={reload} /> : null}
     <ReviewReturn.Provider value={returnToReview}>
-    <ThreadFixtureBrowser key={viewScope} refreshKey={focused && transport.ready ? readBoundary : null} filingReads={filingReads} listPending={!listCurrent} listPosition={listPosition} onReadDenied={retireListThread} initialThreadId={
+    <ThreadFixtureBrowser key={viewScope} refreshKey={focused && transport.ready ? readBoundary : null} filingReads={filingReads} listPending={!listCurrent} listFailed={listFailed} listPosition={listPosition} onReadDenied={retireListThread} initialThreadId={
       entry === 'link' && linkScope.current !== transport.scopeGeneration && !threads.some(row => row.id === entryId)
         ? undefined : entryId}
       newThread={opening?.stamp === stamp && opening.spawn ? { intent, onCreated: openCreated } : undefined}

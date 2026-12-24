@@ -184,8 +184,8 @@ export function ThreadStatusView({ status, context, position, milestones, laneCo
           <Pressable accessibilityRole="button" accessibilityState={{ selected: decisions }} accessibilityLabel="Decisions" onPress={() => onFilter(true)} hitSlop={FILTER_SLOP}><Text style={[styles.label, styles.emphasis, { color: decisions ? p.text : p.muted }]}>Decisions</Text></Pressable>
         </View>} />
       </View>
-      {(feed?.error || status.unavailable) ? <><Text accessibilityRole="alert" style={[styles.body, { color: p.muted }]}>Status history unavailable</Text><Link label="Retry status events" onPress={() => void status.read(decisions)} /></>
-        : status.scope.threadId && !feed ? <ActivityIndicator accessibilityLabel="Loading events" /> : null}
+      {feed?.error && !status.unavailable ? <><Text accessibilityRole="alert" style={[styles.body, { color: p.muted }]}>Status history unavailable</Text><Link label="Retry status events" onPress={() => void status.read(decisions)} /></>
+        : current && !status.unavailable && !feed ? <ActivityIndicator accessibilityLabel="Loading events" /> : null}
       {feed && !feed.error && !status.unavailable && !rows.length && (!milestones || milestones.next === null && !milestones.failed)
         && <Text style={[styles.body, { color: p.muted }]}>No events yet</Text>}
       {rows.map(row => {
@@ -200,7 +200,7 @@ export function ThreadStatusView({ status, context, position, milestones, laneCo
           </View>
         </View>;
       })}
-      {milestones?.supported && milestones.next === undefined && !milestones.failed && <ActivityIndicator accessibilityLabel="Loading thread activity" />}
+      {current && milestones?.supported && milestones.next === undefined && !milestones.failed && <ActivityIndicator accessibilityLabel="Loading thread activity" />}
       {(milestones?.failed || milestones && !milestones.supported) && <Text accessibilityRole="alert" style={[styles.label, { color: p.muted }]}>Thread activity unavailable</Text>}
       {incomplete && <Text style={[styles.label, { color: p.muted }]}>Partial history</Text>}
       {feed?.next != null && <Link label="More" accessibilityLabel="More status events" onPress={() => void status.read(decisions, feed.next!)} />}

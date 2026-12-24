@@ -30,6 +30,7 @@ export type ThreadView = {
   id: string;
   title: string;
   lifecycle?: string;
+  /** Null is no lane; blank is a name still being read. */
   lane: string | null;
   laneId?: string | null;
   waiting?: boolean | null;
@@ -52,10 +53,10 @@ export type ThreadView = {
   coveredConfirmed?: ReadonlySet<string>;
 };
 
-type Props = { onBack?: () => void; listPosition?: ThreadListPosition; status?: ThreadStatusController; statusContext?: ThreadStatusContext; milestones?: ThreadMilestones; readSource?: (key: ThreadTimelineKey) => Promise<ThreadTimelineEntry | null>; waiting?: boolean; newThread?: NewThreadAction; threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; delivery?: Delivery };
+type Props = { /** Without this the list is settled. */ listState?: 'loading' | 'failed'; onBack?: () => void; listPosition?: ThreadListPosition; status?: ThreadStatusController; statusContext?: ThreadStatusContext; milestones?: ThreadMilestones; readSource?: (key: ThreadTimelineKey) => Promise<ThreadTimelineEntry | null>; waiting?: boolean; newThread?: NewThreadAction; threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; delivery?: Delivery };
 
 /** The base view deliberately performs no network requests or sends. */
-export function ThreadBrowser({ onBack, newThread, threads, listPosition, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents, remote, delivery, status, waiting, milestones, readSource, statusContext }: Props) {
+export function ThreadBrowser({ listState, onBack, newThread, threads, listPosition, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents, remote, delivery, status, waiting, milestones, readSource, statusContext }: Props) {
   const { palette: p, scheme } = useActiveTheme();
   const localPosition = useMemo(createThreadListPosition, []);
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
@@ -80,13 +81,14 @@ export function ThreadBrowser({ onBack, newThread, threads, listPosition, select
     style={[styles.back, { borderColor: p.lineStrong }]}><Icon d="M15 5l-7 7 7 7" size={20} color={p.dim} width={1.8} /></Pressable>;
   const state = selected?.lifecycle && selected.lifecycle !== 'open' ? selected.lifecycle : '';
   const lead = selected?.verified ? session : undefined;
+  const lane = selected?.lane ?? 'No lane';
   const facts = [state && state[0].toUpperCase() + state.slice(1), lead?.model?.trim() && modelDisplayName(lead.model), lead?.effort?.trim()].filter(Boolean);
   const header = (chip: boolean) => selected && <View style={[styles.header, { borderBottomColor: p.line }]}>
       {back}
       {mark(selected)}
       <View style={styles.headerTitle}>
         <Text numberOfLines={1} style={[styles.title, { color: p.text }]}>{selected.title}</Text>
-        <Text testID="thread-header-meta" numberOfLines={1} style={[styles.meta, { color: p.muted }]}><Text style={{ color: p.dim }}>{selected.lane || 'No lane'}</Text>{facts.map(fact => ` · ${fact}`).join('')}</Text>
+        <Text testID="thread-header-meta" numberOfLines={1} style={[styles.meta, { color: p.muted }]}><Text style={{ color: p.dim }}>{lane}</Text>{facts.map((fact, index) => `${lane || index ? ' · ' : ''}${fact}`).join('')}</Text>
       </View>
       {chip && status && <StatusChip status={status} attention={!!waiting || !!statusContext?.questions.length} open={open}
         toggle={() => setStatusScope(open ? null : status.scope)} />}
@@ -122,12 +124,12 @@ export function ThreadBrowser({ onBack, newThread, threads, listPosition, select
     </ThreadQuestions.Provider> : conversation(titleHeader);
   }
 
-  return <ThreadList threads={threads} position={listPosition ?? localPosition} back={onBack && back} newThread={newThread}
+  return <ThreadList threads={threads} state={listState} position={listPosition ?? localPosition} back={onBack && back} newThread={newThread}
     onSelect={select} color={color} mark={mark} />;
 }
 
-function ThreadList({ threads, position, back, newThread, onSelect, color, mark }: {
-  threads: readonly ThreadView[]; position: ThreadListPosition; back?: React.ReactNode; newThread?: NewThreadAction;
+function ThreadList({ threads, state, position, back, newThread, onSelect, color, mark }: {
+  threads: readonly ThreadView[]; state: Props['listState']; position: ThreadListPosition; back?: React.ReactNode; newThread?: NewThreadAction;
   onSelect: (id: string) => void; color: (thread: ThreadView) => string; mark: (thread: ThreadView, size?: 'row') => React.ReactNode;
 }) {
   const { palette: p } = useActiveTheme();
@@ -196,6 +198,8 @@ function ThreadList({ threads, position, back, newThread, onSelect, color, mark 
           <View style={styles.groupGap} />
         </>}
         {rest.map(renderRow)}
+        {!rows.length && (state === 'loading' ? <ActivityIndicator accessibilityLabel="Loading threads" style={styles.empty} />
+          : state !== 'failed' && <Text style={[styles.preview, styles.empty, { color: p.muted }]}>{lane ? 'No threads here' : 'No threads yet'}</Text>)}
       </ScrollView>
       {choosing && <View style={StyleSheet.absoluteFill} accessibilityViewIsModal onAccessibilityEscape={() => setChoosing(false)}>
         <Pressable testID="thread-lane-menu-dismiss" accessibilityRole="button" accessibilityLabel="Close lanes" onPress={() => setChoosing(false)} style={StyleSheet.absoluteFill} />
@@ -239,7 +243,7 @@ function StatusChip({ status, attention, open, toggle }: {
 const CONTROL_SLOP = { top: 7, bottom: 7, left: 8, right: 8 };
 
 const styles = StyleSheet.create({
-  screen: { flex: 1 }, header: { minHeight: 56, paddingHorizontal: 14, paddingBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 1 }, headerTitle: { flex: 1, minWidth: 0 }, title: { fontFamily: Fonts.rajdhani.bold, fontSize: 17, lineHeight: 20 }, meta: { fontFamily: Fonts.rajdhani.medium, fontSize: 13, lineHeight: 16 }, mark: { width: 36, height: 36, justifyContent: 'center', alignItems: 'center', borderTopLeftRadius: 6, borderBottomRightRadius: 6 }, back: { width: 40, height: 40, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
+  screen: { flex: 1 }, header: { minHeight: 56, paddingHorizontal: 14, paddingBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 1 }, headerTitle: { flex: 1, minWidth: 0 }, title: { fontFamily: Fonts.rajdhani.bold, fontSize: 17, lineHeight: 20 }, meta: { minHeight: 16, fontFamily: Fonts.rajdhani.medium, fontSize: 13, lineHeight: 16 }, mark: { width: 36, height: 36, justifyContent: 'center', alignItems: 'center', borderTopLeftRadius: 6, borderBottomRightRadius: 6 }, back: { width: 40, height: 40, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
   listHeading: { minHeight: 44, paddingLeft: 14, paddingRight: 4, flexDirection: 'row', alignItems: 'center', gap: 10 }, heading: { flex: 1, fontFamily: Fonts.rajdhani.bold, fontSize: 21 },
   controls: { minHeight: 30, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 14 },
   control: { minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 6 }, laneControl: { flexShrink: 1 },
@@ -247,11 +251,11 @@ const styles = StyleSheet.create({
   menu: { position: 'absolute', top: 0, left: 10, width: 214, maxHeight: '90%', flexGrow: 0, borderWidth: 1, borderRadius: 4 }, menuContent: { paddingVertical: 4 },
   choice: { minHeight: 36, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 9 }, choiceText: { flex: 1, fontFamily: Fonts.rajdhani.semiBold, fontSize: 15 },
   count: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 10 },
-  list: { paddingHorizontal: 14, paddingBottom: 16 }, group: { marginTop: 8, fontFamily: Fonts.rajdhani.bold, fontSize: 13, lineHeight: 18 }, groupGap: { height: 10 },
+  list: { paddingHorizontal: 14, paddingBottom: 16 }, group: { marginTop: 8, fontFamily: Fonts.rajdhani.bold, fontSize: 13, lineHeight: 18 }, groupGap: { height: 10 }, empty: { marginTop: 14 },
   row: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 11, borderBottomWidth: 1 }, rowMark: { width: 30, height: 30 },
   rowText: { flex: 1, minWidth: 0 }, preview: { minHeight: 17, fontFamily: Fonts.rajdhani.medium, fontSize: 14, lineHeight: 17 },
   rowEnd: { maxWidth: 76, alignItems: 'flex-end', gap: 3 }, rowTime: { minHeight: 17, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  time: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 9.5, letterSpacing: 0.3 }, rowLane: { fontFamily: Fonts.rajdhani.medium, fontSize: 13, lineHeight: 17 },
+  time: { fontFamily: Fonts.jetBrainsMono.medium, fontSize: 9.5, letterSpacing: 0.3 }, rowLane: { minHeight: 17, fontFamily: Fonts.rajdhani.medium, fontSize: 13, lineHeight: 17 },
   dot: { width: 7, height: 7, borderRadius: 4 },
   chipTarget: { minHeight: 44, justifyContent: 'center' },
   chip: { minHeight: 36, borderWidth: 1, flexDirection: 'row', gap: 7, paddingHorizontal: 11, alignItems: 'center' },
