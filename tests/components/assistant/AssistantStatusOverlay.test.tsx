@@ -363,3 +363,42 @@ test('the end callbacks of one gesture start one demand, and a new drag at the s
   await endGesture(rendered);
   expect(olderCalls()).toHaveLength(6);
 });
+
+// A demand waiting for room has nothing on the wire: a new pull supersedes it and sends its own first page at once.
+test('a new pull while a demand waits for room sends its first page at once, and the waiting demand does not go on', async () => {
+  mockState = mutatePentacleEventBuckets(mockState, { type: 'append', events: [event(1000, 'Retained status')] });
+  mockHasOlderHistory = true;
+  const rendered = render(<AssistantStatusOverlay onClose={mockClose} />);
+  await act(async () => {});
+  endlessProse();
+  mockRoomIn = 30_000;
+  fireEvent.press(screen.getByText('All updates · 1 ›'));
+  await dragBegin(rendered);
+  await reachEnd(rendered);
+  for (let i = 0; i < 5; i++) await act(async () => { jest.advanceTimersByTime(1000); });
+  expect(olderCalls()).toHaveLength(1);
+  await dragBegin(rendered);
+  await endGesture(rendered);
+  expect(olderCalls()).toHaveLength(2);
+  // Room opens: only the new demand goes on, to its three pages.
+  mockRoomIn = 0;
+  for (let i = 0; i < 5; i++) await act(async () => { jest.advanceTimersByTime(1000); });
+  expect(olderCalls()).toHaveLength(4);
+});
+
+// A demand whose page is on the wire absorbs a new pull: the gesture's page is that answer.
+test('a new pull while a demand has its page on the wire sends nothing more', async () => {
+  mockState = mutatePentacleEventBuckets(mockState, { type: 'append', events: [event(1000, 'Retained status')] });
+  mockHasOlderHistory = true;
+  const rendered = render(<AssistantStatusOverlay onClose={mockClose} />);
+  await act(async () => {});
+  (requestStreamEvents as jest.Mock).mockReset().mockImplementation((_id: string, _limit: number, options: { purpose: string }) =>
+    options.purpose === 'older-page' ? new Promise(() => {}) : Promise.resolve([]));
+  fireEvent.press(screen.getByText('All updates · 1 ›'));
+  await dragBegin(rendered);
+  await reachEnd(rendered);
+  expect(olderCalls()).toHaveLength(1);
+  await dragBegin(rendered);
+  await endGesture(rendered);
+  expect(olderCalls()).toHaveLength(1);
+});

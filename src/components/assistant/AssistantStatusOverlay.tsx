@@ -49,8 +49,9 @@ export default function AssistantStatusOverlay({ onClose }: { onClose(): void })
   if (logActive.current && !active) opening.current = {};
   logActive.current = active;
   useEffect(() => () => { logActive.current = false; opening.current = {}; }, []);
-  // The running demand: its opening and connection. Only it clears itself, and only a current one blocks another.
-  const olderInFlight = useRef<{ opening: object; connection: number } | null>(null);
+  // The running demand: its opening and connection, and whether its page is on the wire. Only it clears itself,
+  // and only a current one with a page on the wire blocks another; one waiting for room is superseded.
+  const olderInFlight = useRef<{ opening: object; connection: number; onWire: boolean } | null>(null);
   const pendingHistoryDemand = useRef(false);
   // The user gesture of the latest demand.
   const startedBy = useRef<object | undefined>(undefined);
@@ -90,13 +91,13 @@ export default function AssistantStatusOverlay({ onClose }: { onClose(): void })
     // A gesture whose demand has started starts no other: its further end callbacks are the same pull.
     if (gesture && gesture === startedBy.current) return;
     const running = olderInFlight.current;
-    if (!logActive.current || (running && running.opening === opening.current &&
+    if (!logActive.current || (running && running.onWire && running.opening === opening.current &&
         running.connection === voiceTransportSnapshot().socketGeneration)) return;
     if (loading) { pendingHistoryDemand.current = true; return; }
     pendingHistoryDemand.current = false;
     if (!hasOlderHistoryPage) return;
-    const demand = { opening: opening.current, connection: voiceTransportSnapshot().socketGeneration };
-    const current = () => logActive.current && opening.current === demand.opening &&
+    const demand = { opening: opening.current, connection: voiceTransportSnapshot().socketGeneration, onWire: false };
+    const current = () => logActive.current && olderInFlight.current === demand && opening.current === demand.opening &&
       voiceTransportSnapshot().socketGeneration === demand.connection;
     if (gesture) startedBy.current = gesture;
     olderInFlight.current = demand;
@@ -116,7 +117,9 @@ export default function AssistantStatusOverlay({ onClose }: { onClose(): void })
           await new Promise(resolve => setTimeout(resolve, Math.min(wait, 1000)));
           if (!current()) return;
         }
-        const page = await requestStreamEvents(ASSISTANT_STREAM_ID, 300, { purpose: 'older-page' });
+        demand.onWire = true;
+        const page = await requestStreamEvents(ASSISTANT_STREAM_ID, 300, { purpose: 'older-page' })
+          .finally(() => { demand.onWire = false; });
         pages += 1;
         if (!current() || page.some((event) => event.publish_kind === 'status')) break;
         const nextOldest = Math.min(...page.map((event) => event.daemon_seq));
