@@ -383,7 +383,11 @@ Looking for a linked message reads at most three older pages on the connection
 it started on. If the message is still not loaded the chat stays where it is and
 takes the not-found path. A reconnect does not restart the walk; opening the
 link again does. One Status demand reads at most three pages and a reconnect
-starts none.
+starts none. One gesture in the log (a drag with its end and its momentum)
+starts at most one demand; a new drag arms the next, and the list's own end for
+a log that grew is one demand of its own. A new pull supersedes a demand that
+waits for room and sends its first page at once; a demand with its page on the
+wire takes the pull as answered by that page.
 
 The service answers at most six older reads per stream and connection a minute.
 An answer marked `history_limited`, or an empty one once the phone's own count
