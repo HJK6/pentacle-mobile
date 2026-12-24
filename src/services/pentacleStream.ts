@@ -6174,6 +6174,7 @@ function releaseSubscription() {
   if (subscribers > 0) return;
   armKeptWorkingTimer();
   armWaitingTextTimer();
+  pendingReconnectSurvivorGeneration ??= currentSocketGeneration;
   failAmbiguousOptimisticSends(currentSocketGeneration, 'delivery_unconfirmed_after_disconnect');
   invalidateCurrentSocketGeneration();
   clearTimers();

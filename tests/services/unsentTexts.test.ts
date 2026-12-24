@@ -400,3 +400,44 @@ describe('the older card kind, answered offline', () => {
     again.cleanup();
   });
 });
+
+describe('the last screen was gone and came back', () => {
+  async function back(waited: number) {
+    const j = await connect(sessions);
+    write(j);
+    j.cleanup();
+    await flush();
+    expect(j.stream.__getPentacleStreamSubscriberCountForTests()).toBe(0);
+    minutes(waited);
+    const unsubscribe = j.stream.subscribePentacleStream(jest.fn());
+    await jest.advanceTimersByTimeAsync(0);
+    await goodConnection(sessions, latest());
+    return {stream:j.stream, unsubscribe};
+  }
+  test('a tapped text goes out once', async () => {
+    const {stream, unsubscribe} = await back(1);
+    expect(texts()).toHaveLength(1);
+    expect(rows(stream)).toMatchObject([{status:'dispatched', reconnect_count:1}]);
+    await lose(); await goodConnection();
+    expect(texts()).toHaveLength(1);
+    unsubscribe();
+  });
+  test('after 31 minutes it asks', async () => {
+    const {stream, unsubscribe} = await back(31);
+    await asksThenRetrySendsOnce(stream);
+    unsubscribe();
+  });
+});
+
+test('a service restart keeps the unwritten text waiting and does not write the written one again', async () => {
+  const j = await connect(sessions);
+  write(j); await flush();
+  const release = slowDisk();
+  write(j, undefined, home.stream_id);
+  (latest().onclose as any)({code:1012, reason:'service_restart'});
+  release(); await flush();
+  await goodConnection();
+  expect(texts()).toHaveLength(2);
+  expect(rows(j.stream).map(row => row.status).sort()).toEqual(['dispatched', 'indeterminate']);
+  j.cleanup();
+});
