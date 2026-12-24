@@ -17,7 +17,7 @@ jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('../../../src/services/pentacleStream', () => ({
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {},
-  usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: any) => unknown) => select({ sessions: [], workLanes: null }), useThreadLaneInventoryCurrent: () => false,
+  usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: any) => unknown) => select({ sessions: [], notifications: [], workLanes: null }), useThreadLaneInventoryCurrent: () => false,
   readThreadLedger: (...args: unknown[]) => mockRead(...args),
   readLatestThreadTimeline: async (id: string, requestId: string) => ({ page: await mockRead({ type: 'thread_ledger.timeline', thread: id, full: true }, requestId), coveredConfirmed: new Set<string>() }),
   createThreadSendBinding: async () => ({ isCurrent: () => false }),

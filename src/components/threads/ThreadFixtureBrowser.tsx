@@ -2,9 +2,12 @@ import type { Delivery } from '../chat/Delivery';
 import { subscribeChatDenial } from '../../services/pentacleStream';
 import type { RecordSend, ThreadMediaDraft } from '../../services/threadSendProtocol';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { AppState } from 'react-native';
+import { usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
+import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
 import type { NewThreadAction } from './ThreadChat';
 import { ThreadBrowser, type ThreadMessageView, type ThreadView } from './ThreadBrowser';
-import { decodeThreadShow, decodeThreadTimeline, threadReadAccessDenied, compareTimelineKeys as compareKeys, timelineEntryKey as entryKey, type ThreadShow, type ThreadLead, type ThreadTimeline, type ThreadTimelineEntry, type ThreadTimelineKey, type ThreadOverview } from '../../services/threadLedger';
+import { decodeThreadShow, decodeThreadTimeline, threadEntryPresentation, threadReadAccessDenied, compareTimelineKeys as compareKeys, timelineEntryKey as entryKey, type ThreadShow, type ThreadLead, type ThreadTimeline, type ThreadTimelineEntry, type ThreadTimelineKey, type ThreadOverview } from '../../services/threadLedger';
 import { useActiveTheme } from '../../../constants/themes';
 import { ThreadFilingReads, type LaneInventory } from '../../services/threadLaneColors';
 import { threadLaneDecoration, threadLaneLabel, threadMarks, type ThreadListPosition } from '../../services/threadViewModels';
@@ -38,6 +41,75 @@ function detailBinding(show: Detail) {
 }
 const NO_MESSAGES: readonly ThreadMessageView[] = [];
 const NO_CONFIRMED: ReadonlySet<string> = new Set();
+
+// An open thread proves its access every 15 seconds. Its history is read when
+// something happened, and as a whole every minute: the service orders rows by
+// when they happened, so one filed late can appear below the newest page.
+const CHECK_EVERY = 15_000;
+const READ_ALL_EVERY = 60_000;
+const OWN_REPLY_WAIT = 10 * 60_000;
+type Signal = 'sent' | 'changed' | 'question';
+
+/** The loaded rows older than a newly read page, with the pages that hold them. */
+function pagesBelow(pages: readonly ThreadTimeline[], key: ThreadTimelineKey): ThreadTimeline[] {
+  return pages.flatMap(page => {
+    const entries = page.entries.filter(row => compareKeys(entryKey(row), key) > 0);
+    return entries.length === page.entries.length ? [page] : entries.length ? [{ ...page, entries }] : [];
+  });
+}
+const loadedKeys = (pages: readonly ThreadTimeline[]) => {
+  const rows = pages.flatMap(page => page.entries);
+  return rows.length ? { first: entryKey(rows[0]), last: entryKey(rows[rows.length - 1]) } : null;
+};
+
+type StreamState = ReturnType<typeof import('../../services/pentacleStream').getPentacleStreamState>;
+// The selector runs for every stream change, the cards change rarely.
+const cardKeys = new WeakMap<StreamState['notifications'], string>();
+function questionCards({ notifications }: StreamState) {
+  let key = cardKeys.get(notifications);
+  if (key === undefined) cardKeys.set(notifications, key = JSON.stringify(notifications
+    .filter(item => item.question && !item.resolved_at).map(item => item.notification_id).sort()));
+  return key;
+}
+
+/** Report what already reaches the phone and can mean that this thread changed. */
+function useThreadSignals(threadId: string | undefined, show: Detail | null | undefined, intents: readonly ThreadTurn[] | undefined, signal: (kind: Signal) => void) {
+  const linked = !!show?.chat;
+  const lead = (show?.chat ?? show?.lead) as Partial<ThreadLead> | null | undefined;
+  const leadId = lead?.stream_id;
+  // A linked chat receives its own messages. Only its lead's place can change here.
+  const activity = usePentacleStreamSelectorWhen(!!show, state => {
+    const row = leadId ? state.sessions.find(item => item.stream_id === leadId) : undefined;
+    const home = linked ? undefined : state.sessions.find(item => item.stream_id === ASSISTANT_STREAM_ID);
+    return JSON.stringify([row?.session_generation, !!row && 'status' in row && row.status === 'closed',
+      ...(linked ? [] : [row?.last_event_at, row?.working, home?.last_event_at])]);
+  });
+  const cards = usePentacleStreamSelectorWhen(!!show, questionCards);
+  const target = show && threadId ? JSON.stringify([threadId, leadId, linked]) : undefined;
+  const seen = useRef<{ target?: string; activity: string; cards: string }>({ activity, cards });
+  useEffect(() => {
+    const prior = seen.current;
+    seen.current = { target, activity, cards };
+    if (!target || prior.target !== target) return;
+    if (prior.cards !== cards) signal('question');
+    else if (prior.activity !== activity) signal('changed');
+  }, [target, activity, cards, signal]);
+
+  const own = (intents ?? []).flatMap(entry => entry.kind === 'thread_intent' && entry.intent.threadId === threadId ? [entry] : []);
+  const states = JSON.stringify(own.map(entry => [entry.intent.requestId, entry.state ?? entry.refusalCode ?? null]));
+  const open = JSON.stringify(own.filter(entry => !entry.refusalCode
+    && !['answered', 'dropped', 'not_delivered', 'failed_after_delivery'].includes(entry.state ?? '')).map(entry => entry.intent.requestId));
+  const sent = useRef<{ threadId?: string; states: Map<string, string | null> }>({ states: new Map() });
+  const waiting = useRef({ open: '[]', since: 0 });
+  useEffect(() => {
+    const prior = sent.current;
+    const next = new Map<string, string | null>(JSON.parse(states));
+    sent.current = { threadId, states: next };
+    if (waiting.current.open !== open) waiting.current = { open, since: Date.now() };
+    if (prior.threadId === threadId && [...next].some(([id, state]) => prior.states.has(id) && prior.states.get(id) !== state)) signal('sent');
+  }, [threadId, states, open, signal]);
+  return useCallback(() => waiting.current.open !== '[]' && Math.abs(Date.now() - waiting.current.since) < OWN_REPLY_WAIT, []);
+}
 
 function detail(value: unknown, id: string, { launch, filtered }: FixtureThreadReader): Detail | null | 'pending' {
   const decoded = decodeThreadShow(value, id);
@@ -73,7 +145,7 @@ function transientReadFailure(error: unknown) {
 }
 
 
-type ReadState = { threadId: string; reader: FixtureThreadReader; show: Detail | null; pages: ThreadTimeline[]; coveredConfirmed?: ReadonlySet<string>; verifiedOn?: string | symbol; earlierRequest?: symbol; unavailable: boolean; accessDenied?: boolean } | null;
+type ReadState = { threadId: string; reader: FixtureThreadReader; show: Detail | null; pages: ThreadTimeline[]; coveredConfirmed?: ReadonlySet<string>; verifiedOn?: string | symbol; earlierRequest?: symbol; unavailable: boolean; accessDenied?: boolean; deniedOn?: string | symbol | null } | null;
 
 export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onSend, mediaDraft, localProjectionPending = false, sendEnabled, sendPending, initialThreadId, intents, remote, onRefresh, delivery, refreshKey = 'fixture', listPending = false, listFailed = false, filingReads, listPosition, onReadDenied }: { onBack?: () => void; listPosition?: ThreadListPosition; onReadDenied?: (threadId: string) => void; filingReads?: ThreadFilingReads; refreshKey?: string | symbol | null; listPending?: boolean; listFailed?: boolean; localProjectionPending?: boolean; threads: readonly ThreadView[]; newThread?: NewThreadAction; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: LaneInventory; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; onRefresh?: (id: string) => void; delivery?: Delivery }) {
   const { palette } = useActiveTheme();
@@ -108,11 +180,16 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   const isShowCurrent = useCallback((version: number, token: number) => isCurrent(version)
     && showRequest.current === token, [isCurrent]);
   const setRead = useCallback((next: ReadState) => { active.current = next; setCurrent(next); }, []);
+  // The access check runs beside a page read. The newest permitted show counts,
+  // and a read whose window or connection was retired no longer holds the next one.
+  const proven = useRef<Detail | null>(null);
+  const pageRead = useRef<{ live: () => boolean } | null>(null);
+  const wake = useRef<(() => void) | undefined>(undefined);
   const rejectRead = useCallback((threadId: string, denied: boolean, retireList = denied) => {
     epoch.current += 1;
     reads.invalidateShow(threadId);
     if (retireList) onReadDenied?.(threadId);
-    setRead({ threadId, reader, show: null, pages: [], unavailable: true, accessDenied: denied });
+    setRead({ threadId, reader, show: null, pages: [], unavailable: true, accessDenied: denied, deniedOn: denied ? currentRefreshKey.current : undefined });
     onShow?.(threadId, null);
   }, [reader, setRead, onShow, reads, onReadDenied]);
   useEffect(() => subscribeChatDenial?.(id => {
@@ -145,6 +222,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     reads.invalidateShow(threadId);
     const token = showRequest.current = reads.beginShow();
     setRead({ threadId, reader, show: null, pages: [], unavailable: false });
+    const opening = { live: () => isCurrent(version) };
     void (async () => {
       try {
         const show = detail(await reader.show(threadId), threadId, reader);
@@ -156,24 +234,29 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
           return;
         }
         reads.acceptShow(threadId, token, show);
+        proven.current = show;
         if (show.chat) {
           setRead({ threadId, reader, show, pages: [], verifiedOn: refreshKey, unavailable: false });
           return;
         }
+        pageRead.current = opening;
         const latest = await readLatest(threadId);
         const page = timelinePage(latest.page, threadId);
-        if (!isShowCurrent(version, token)) return;
+        if (!isCurrent(version)) return;
         if (!page) throw new Error('Thread unavailable');
-        setRead({ threadId, reader, show, pages: [page], coveredConfirmed: latest.coveredConfirmed, verifiedOn: refreshKey, unavailable: false });
-        onShow?.(threadId, show);
+        const permitted = proven.current ?? show;
+        setRead({ threadId, reader, show: permitted, pages: [page], coveredConfirmed: latest.coveredConfirmed, verifiedOn: refreshKey, unavailable: false });
+        onShow?.(threadId, permitted);
       } catch (error) {
-        if (isShowCurrent(version, token)) {
+        if (pageRead.current === opening ? isCurrent(version) : isShowCurrent(version, token)) {
           rejectRead(threadId, threadReadAccessDenied(error));
           onReadFailure?.(threadId);
         }
+      } finally {
+        if (pageRead.current === opening) { pageRead.current = null; wake.current?.(); }
       }
     })();
-  }, [reader, readLatest, setRead, onReadFailure, onSelection, onShow, isShowCurrent, refreshKey, rejectRead, reads]);
+  }, [reader, readLatest, setRead, onReadFailure, onSelection, onShow, isCurrent, isShowCurrent, refreshKey, rejectRead, reads]);
   const openedInitial = useRef<string | undefined>(undefined);
   useEffect(() => {
     // A saved list row is not a live one: a link opens once the live list has answered, as before saved lists.
@@ -205,122 +288,261 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       }
     })();
   }, [reader, setRead, onReadFailure, isCurrent, refreshKey, rejectRead]);
+  const signalRead = useRef<((kind: Signal) => void) | undefined>(undefined);
+  const signal = useCallback((kind: Signal) => signalRead.current?.(kind), []);
+  const awaitingReply = useThreadSignals(current?.threadId, current?.reader === reader ? current.show : null, intents, signal);
+  // The screen retires its attention facts a minute after a list read without an answer.
+  const list = useRef({ overviews, listPending });
+  list.current = { overviews, listPending };
+  const listAsked = useRef<readonly ThreadOverview[] | null>(null);
+  const known = (rows: readonly ThreadOverview[]) => rows.some(row => row.waiting !== undefined);
+  // Expired attention also replaces the rows, but it is not an answer.
+  if (listAsked.current && listAsked.current !== overviews && (known(overviews) || !known(listAsked.current))) listAsked.current = null;
+  const milestonesFailed = useRef(false);
+  // A changed callback must not restart the schedule below.
+  const handlers = useRef({ rejectRead, onShow, onReadFailure, onRefresh });
+  handlers.current = { rejectRead, onShow, onReadFailure, onRefresh };
+  // A refusal ends the schedule. A new choice or a new connection starts a fresh one.
+  const refused = !!current?.accessDenied && current.deniedOn === refreshKey;
   // Refresh only the selected thread, including the window already paged in.
   useEffect(() => {
     const reconnected = lastRefreshKey.current !== refreshKey;
     lastRefreshKey.current = refreshKey;
-    if (!current?.threadId || current.reader !== reader) return;
+    if (!current?.threadId || current.reader !== reader || refused) return;
     if (refreshKey === null) {
       if (active.current) setRead({ ...active.current, verifiedOn: undefined, earlierRequest: undefined });
       return;
     }
     const id = current.threadId;
-    let inFlight = false;
-    const refresh = (refreshList = true) => {
-      if (inFlight || active.current?.threadId !== id || active.current.reader !== reader || active.current.accessDenied) return;
-      // A fresh authorization check supersedes an unfinished initial show or first page.
-      if (!active.current.show) epoch.current += 1;
-      const version = epoch.current;
-      if (refreshList) reader.refreshOverview?.();
-      const token = showRequest.current = reads.beginShow();
-      inFlight = true;
-      void (async () => {
-        try {
-          const show = detail(await reader.show(id), id, reader);
-          if (!isShowCurrent(version, token)) return;
-          if (show === 'pending') {
-            reads.acceptShow(id, token);
-            setRead({ threadId: id, reader, show: null, pages: [], unavailable: false });
-            return;
-          }
-          if (!show || show.state === 'unregistered') {
-            rejectRead(id, show?.state === 'unregistered', true);
-            return;
-          }
-          const prior = active.current;
-          if (!prior || prior.threadId !== id) return;
-          reads.acceptShow(id, token, show);
-          if (refreshList) setMilestoneRefresh(value => value + 1);
-          if (show.chat) {
-            if (prior.verifiedOn !== refreshKey || JSON.stringify(show) !== JSON.stringify(prior.show))
-              setRead({ threadId: id, reader, show, pages: [], verifiedOn: refreshKey, unavailable: false });
-            return;
-          }
-          const pages: ThreadTimeline[] = [];
-          let coveredConfirmed = prior.coveredConfirmed ?? NO_CONFIRMED;
-          let window = prior.pages;
-          let boundary = window.length > 1 ? window.at(-1)?.next_key : undefined;
-          let cursor: ThreadTimelineKey | null = null;
-          do {
-            const response = cursor === null ? await readLatest(id) : { page: await reader.timeline(id, cursor) };
-            const page = timelinePage(response.page, id);
-            if (!isShowCurrent(version, token)) return;
-            if ('coveredConfirmed' in response && response.coveredConfirmed) coveredConfirmed = response.coveredConfirmed;
-            if (!page || (cursor && page.next_key && compareKeys(cursor, page.next_key) >= 0))
-              throw new Error('Thread unavailable');
-            const reading = active.current;
-            if (!reading) return;
-            if (reading.pages !== window) {
-              // A successful tap extends the window while keeping its existing pages.
-              if (!window.every((loaded, index) => reading.pages[index] === loaded)) return;
-              window = reading.pages;
-              boundary = window.at(-1)?.next_key;
-            }
-            if (!pages.length) {
-              const first = window[0];
-              const oldCursor = first?.next_key;
-              if (reading.earlierRequest && JSON.stringify(oldCursor) !== JSON.stringify(page.next_key))
-                setRead({ ...reading, earlierRequest: undefined });
-              // A new row can displace the first page's tail even before the first tap.
-              // A replacement containing only known rows can publish its new cursor directly.
-              if (boundary === undefined && oldCursor && page.next_key && compareKeys(page.next_key, oldCursor) < 0) {
-                const known = new Set(first.entries.map(row => JSON.stringify(entryKey(row))));
-                if (page.entries.some(row => !known.has(JSON.stringify(entryKey(row))))) boundary = oldCursor;
-              }
-            }
-            cursor = page.next_key;
-            const endOfWindow = boundary;
-            if (endOfWindow && cursor && compareKeys(cursor, endOfWindow) > 0) {
-              // The refresh can cross the old boundary when new rows shift the pages.
-              // Keep the oldest row already read and leave earlier rows for the next tap.
-              const entries = page.entries.filter(entry => compareKeys(entryKey(entry), endOfWindow) <= 0);
-              const last = entries.at(-1);
-              if (last) pages.push({ ...page, entries, next_key: entryKey(last) });
-              cursor = pages.at(-1)?.next_key ?? null;
-              break;
-            }
-            pages.push(page);
-          } while (cursor !== null && (boundary === null || (boundary && compareKeys(cursor, boundary) < 0)));
-          const latest = active.current;
-          if (!isShowCurrent(version, token) || !latest || latest.threadId !== id || latest.pages !== window) return;
-          const changed = JSON.stringify(latest.show) !== JSON.stringify(show);
-          const samePages = JSON.stringify(latest.pages) === JSON.stringify(pages);
-          const revalidated = latest.verifiedOn !== refreshKey;
-          const previousCoverage = latest.coveredConfirmed ?? NO_CONFIRMED;
-          const sameCoverage = previousCoverage.size === coveredConfirmed.size && [...coveredConfirmed].every(id => previousCoverage.has(id));
-          if (changed || !samePages || !sameCoverage || latest.unavailable || revalidated) {
-            // Replacing the last cursor releases its request. A late response cannot
-            // append to these pages or clear a subsequent tap, even if the key returns.
-            const sameCursor = JSON.stringify(latest.pages.at(-1)?.next_key) === JSON.stringify(cursor);
-            setRead({ ...latest, show, verifiedOn: refreshKey, pages: samePages ? latest.pages : pages, coveredConfirmed: sameCoverage ? previousCoverage : coveredConfirmed, unavailable: false,
-              earlierRequest: sameCursor ? latest.earlierRequest : undefined });
-          }
-          if (changed || revalidated) onShow?.(id, show);
-          if (!revalidated) onRefresh?.(id);
-        } catch (error) {
-          if (isShowCurrent(version, token)) {
-            reads.acceptShow(id, token);
-            if (active.current?.show && transientReadFailure(error)) return;
-            rejectRead(id, threadReadAccessDenied(error));
-            onReadFailure?.(id);
-          }
-        } finally { inFlight = false; }
-      })();
+    const opened = Date.now();
+    // When each read is due next. A page read has no say over the access check.
+    const due = { check: opened + CHECK_EVERY, newest: Infinity, all: opened + READ_ALL_EVERY, extras: opened + READ_ALL_EVERY };
+    let free = opened + CHECK_EVERY;
+    let checking = false;
+    let stopped = false;
+    // The screen reads the list itself on a new connection.
+    let joining = reconnected;
+    let away = AppState.currentState === 'background';
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const mine = () => {
+      const reading = active.current;
+      return !stopped && reading?.threadId === id && reading.reader === reader
+        && !(reading.accessDenied && reading.deniedOn === refreshKey);
     };
-    if (reconnected) refresh(false);
-    const timer = setInterval(() => refresh(), 15_000);
-    return () => clearInterval(timer);
-  }, [current?.threadId, current?.reader, reader, readLatest, setRead, onShow, onReadFailure, onRefresh, isShowCurrent, refreshKey, rejectRead, reads]);
+    const paging = () => !!pageRead.current?.live();
+    const pagesDue = (now: number) => !paging() && Math.min(due.newest, due.all) <= now;
+    const arm = () => {
+      clearTimeout(timer);
+      if (checking || away || !mine()) return;
+      const next = Math.min(due.check, due.extras, paging() ? Infinity : Math.min(due.newest, due.all));
+      timer = setTimeout(run, Math.min(Math.max(next - Date.now(), 0), CHECK_EVERY));
+    };
+    const run = () => {
+      if (checking || away || !mine()) return;
+      const now = Date.now();
+      // A device clock set back must not hold the next whole read.
+      due.all = Math.min(due.all, now + READ_ALL_EVERY);
+      due.extras = Math.min(due.extras, now + READ_ALL_EVERY);
+      if (awaitingReply()) due.newest = Math.min(due.newest, now);
+      void check(now);
+    };
+    // Repeat what was not read, at the pace of the access check.
+    const retryAt = (started: number) => Math.max(started + CHECK_EVERY, Date.now());
+    const check = async (started: number) => {
+      const reading = active.current!;
+      const whole = !paging() && due.all <= started;
+      const extras = !joining && (whole || due.extras <= started);
+      due.check = started + CHECK_EVERY;
+      if (extras || whole) due.extras = started + READ_ALL_EVERY;
+      // A fresh authorization check supersedes an unfinished initial show.
+      if (!reading.show && !paging()) epoch.current += 1;
+      const version = epoch.current;
+      // A refused thread left the list. Only a newer list can carry it again.
+      if (extras || (!joining && (listAsked.current || list.current.listPending || !reading.show))) {
+        listAsked.current = list.current.overviews;
+        reader.refreshOverview?.();
+      }
+      joining = false;
+      const token = showRequest.current = reads.beginShow();
+      checking = true;
+      let done = false;
+      const noHistory = () => { due.newest = Infinity; due.all = Math.max(due.all, started + READ_ALL_EVERY); };
+      try {
+        const show = detail(await reader.show(id), id, reader);
+        if (!isShowCurrent(version, token)) return;
+        done = true;
+        if (!show || show === 'pending' || show.state === 'unregistered') {
+          noHistory();
+          if (show !== 'pending') { handlers.current.rejectRead(id, show?.state === 'unregistered', true); return; }
+          if (paging()) epoch.current += 1;
+          reads.acceptShow(id, token);
+          setRead({ threadId: id, reader, show: null, pages: [], unavailable: false });
+          return;
+        }
+        const prior = active.current;
+        if (!prior || prior.threadId !== id) return;
+        reads.acceptShow(id, token, show);
+        // Any difference in the thread's own facts can come with new history.
+        const changed = JSON.stringify(show) !== JSON.stringify(proven.current);
+        proven.current = show;
+        if (extras || milestonesFailed.current) setMilestoneRefresh(value => value + 1);
+        if (show.chat) {
+          noHistory();
+          if (paging()) epoch.current += 1;
+          if (prior.verifiedOn !== refreshKey || JSON.stringify(show) !== JSON.stringify(prior.show))
+            setRead({ threadId: id, reader, show, pages: [], verifiedOn: refreshKey, unavailable: false });
+          return;
+        }
+        const now = Date.now();
+        if (changed || (!paging() && !prior.pages.length)) due.newest = Math.min(due.newest, now);
+        if (!paging() && (!prior.show || prior.unavailable || prior.verifiedOn !== refreshKey)) due.all = Math.min(due.all, now);
+        if (pagesDue(now)) void readPages(started, token);
+      } catch (error) {
+        if (!isShowCurrent(version, token)) return;
+        reads.acceptShow(id, token);
+        // The first page still runs on the permission it was given.
+        if ((active.current?.show || paging()) && transientReadFailure(error)) return;
+        handlers.current.rejectRead(id, threadReadAccessDenied(error));
+        handlers.current.onReadFailure?.(id);
+      } finally {
+        checking = false;
+        if (!done) {
+          const retry = retryAt(started);
+          if (due.newest <= retry) due.newest = retry;
+          if (due.all <= retry) due.all = retry;
+          if (extras) due.extras = retry;
+        }
+        arm();
+      }
+    };
+    // Runs after a permission. Later checks go on beside it: a refusal retires
+    // its epoch, a permission lets it finish however long a page takes.
+    const readPages = async (started: number, token: number) => {
+      const version = epoch.current;
+      const reading = pageRead.current = { live: () => isCurrent(version) };
+      let whole = due.all <= Date.now();
+      const takeWhole = () => { whole = true; due.all = started + READ_ALL_EVERY; };
+      if (whole) takeWhole();
+      due.newest = Infinity;
+      free = started + CHECK_EVERY;
+      let done = false;
+      try {
+        const prior = active.current!;
+        let pages: ThreadTimeline[] = [];
+        let coveredConfirmed = prior.coveredConfirmed ?? NO_CONFIRMED;
+        let window = prior.pages;
+        let boundary = window.length > 1 ? window.at(-1)?.next_key : undefined;
+        let cursor: ThreadTimelineKey | null = null;
+        do {
+          const response = cursor === null ? await readLatest(id) : { page: await reader.timeline(id, cursor) };
+          const page = timelinePage(response.page, id);
+          if (!isCurrent(version)) return;
+          if ('coveredConfirmed' in response && response.coveredConfirmed) coveredConfirmed = response.coveredConfirmed;
+          if (!page || (cursor && page.next_key && compareKeys(cursor, page.next_key) >= 0))
+            throw new Error('Thread unavailable');
+          const reading = active.current;
+          if (!reading) return;
+          if (reading.pages !== window) {
+            // A successful tap extends the window while keeping its existing pages.
+            if (!window.every((loaded, index) => reading.pages[index] === loaded)) return;
+            window = reading.pages;
+            boundary = window.at(-1)?.next_key;
+          }
+          if (whole && !pages.length) {
+            const first = window[0];
+            const oldCursor = first?.next_key;
+            if (reading.earlierRequest && JSON.stringify(oldCursor) !== JSON.stringify(page.next_key))
+              setRead({ ...reading, earlierRequest: undefined });
+            // A new row can displace the first page's tail even before the first tap.
+            // A replacement containing only known rows can publish its new cursor directly.
+            if (boundary === undefined && oldCursor && page.next_key && compareKeys(page.next_key, oldCursor) < 0) {
+              const known = new Set(first.entries.map(row => JSON.stringify(entryKey(row))));
+              if (page.entries.some(row => !known.has(JSON.stringify(entryKey(row))))) boundary = oldCursor;
+            }
+          }
+          cursor = page.next_key;
+          const endOfWindow = whole ? boundary : undefined;
+          if (endOfWindow && cursor && compareKeys(cursor, endOfWindow) > 0) {
+            // The refresh can cross the old boundary when new rows shift the pages.
+            // Keep the oldest row already read and leave earlier rows for the next tap.
+            const entries = page.entries.filter(entry => compareKeys(entryKey(entry), endOfWindow) <= 0);
+            const last = entries.at(-1);
+            if (last) pages.push({ ...page, entries, next_key: entryKey(last) });
+            cursor = pages.at(-1)?.next_key ?? null;
+            break;
+          }
+          pages.push(page);
+          if (whole) continue;
+          const loaded = loadedKeys(window);
+          // Rows between this page and the loaded ones are still unread.
+          if (loaded && cursor && compareKeys(cursor, loaded.first) < 0) continue;
+          if (loaded && cursor && compareKeys(cursor, loaded.last) <= 0) pages.push(...pagesBelow(window, cursor));
+          const covered = reading.coveredConfirmed ?? NO_CONFIRMED;
+          const sent = new Set(pages.flatMap(({ entries }) => entries.filter(entry => threadEntryPresentation(entry) === 'input').map(entry => entry.request_id)));
+          if ([...coveredConfirmed].every(request => covered.has(request) || sent.has(request))) break;
+          // A message can be filed below the newest page. Only the whole window may retire its local copy.
+          takeWhole();
+          pages = [];
+          cursor = null;
+          boundary = window.length > 1 ? window.at(-1)?.next_key : undefined;
+        } while (!pages.length || (cursor !== null && (!whole || boundary === null || (boundary && compareKeys(cursor, boundary) < 0))));
+        const latest = active.current;
+        const show = proven.current;
+        if (!isCurrent(version) || !latest || latest.threadId !== id || latest.pages !== window || !show) return;
+        const changed = JSON.stringify(latest.show) !== JSON.stringify(show);
+        const samePages = JSON.stringify(latest.pages) === JSON.stringify(pages);
+        const revalidated = latest.verifiedOn !== refreshKey;
+        const previousCoverage = latest.coveredConfirmed ?? NO_CONFIRMED;
+        const sameCoverage = previousCoverage.size === coveredConfirmed.size && [...coveredConfirmed].every(id => previousCoverage.has(id));
+        if (changed || !samePages || !sameCoverage || latest.unavailable || revalidated) {
+          // Replacing the last cursor releases its request. A late response cannot
+          // append to these pages or clear a subsequent tap, even if the key returns.
+          const sameCursor = JSON.stringify(latest.pages.at(-1)?.next_key) === JSON.stringify(pages.at(-1)?.next_key ?? null);
+          setRead({ ...latest, show, verifiedOn: refreshKey, pages: samePages ? latest.pages : pages, coveredConfirmed: sameCoverage ? previousCoverage : coveredConfirmed, unavailable: false, accessDenied: undefined, deniedOn: undefined,
+            earlierRequest: sameCursor ? latest.earlierRequest : undefined });
+        }
+        if (changed || revalidated) handlers.current.onShow?.(id, show);
+        if (!revalidated) handlers.current.onRefresh?.(id);
+        done = true;
+      } catch (error) {
+        if (isCurrent(version)) {
+          reads.acceptShow(id, token);
+          if (active.current?.show && transientReadFailure(error)) return;
+          handlers.current.rejectRead(id, threadReadAccessDenied(error));
+          handlers.current.onReadFailure?.(id);
+        }
+      } finally {
+        if (pageRead.current === reading) pageRead.current = null;
+        if (!done) {
+          const retry = retryAt(started);
+          due.newest = Math.min(due.newest, retry);
+          if (whole) due.all = Math.min(due.all, retry);
+        }
+        arm();
+      }
+    };
+    wake.current = arm;
+    signalRead.current = kind => {
+      const now = Date.now();
+      due.newest = Math.min(due.newest, kind === 'sent' ? now : Math.max(now, free));
+      if (kind === 'question') due.extras = Math.min(due.extras, due.newest);
+      arm();
+    };
+    const appState = AppState.addEventListener('change', next => {
+      if (next === 'background') { away = true; clearTimeout(timer); }
+      else if (next === 'active' && away) {
+        away = joining = false;
+        due.check = due.all = due.extras = Date.now();
+        arm();
+      }
+    });
+    if (joining) {
+      due.check = due.all = opened;
+      run();
+    }
+    arm();
+    return () => { stopped = true; clearTimeout(timer); appState.remove(); signalRead.current = wake.current = undefined; };
+  }, [awaitingReply, current?.threadId, current?.reader, refused, reader, readLatest, setRead, isCurrent, isShowCurrent, refreshKey, reads]);
   // Optional navigation failures can mean either a retired source or lost
   // thread authority. Reuse the ordinary contextual read before retaining
   // the mounted surface and its send binding.
@@ -343,11 +565,13 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         return null;
       }
       reads.acceptShow(id, token, show);
+      proven.current = show;
       const latest = active.current;
       if (!latest || latest.threadId !== id) return null;
       if (JSON.stringify(latest.show) !== JSON.stringify(show)) {
         setRead({ ...latest, show, verifiedOn: refreshKey, unavailable: false });
         if (!show.chat) onShow?.(id, show);
+        signal('changed');
       }
       return show;
     } catch (error) {
@@ -360,7 +584,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       }
       return null;
     }
-  }, [reader, refreshKey, reads, isShowCurrent, rejectRead, setRead, onShow, onReadFailure]);
+  }, [reader, refreshKey, reads, isShowCurrent, rejectRead, setRead, onShow, onReadFailure, signal]);
   const selected = current?.reader === reader ? current : null;
   const authorized = selected?.show && selected.verifiedOn === refreshKey && refreshKey !== null
     && selected.show.thread_id === selected.threadId && selected.show.canonical_thread_id === selected.threadId
@@ -368,6 +592,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   const status = useThreadStatus(reader.status, authorized ? selected?.threadId : undefined, refreshKey,
     authorized && selected?.show ? detailBinding(selected.show) : undefined, recheckAccess);
   const milestones = useThreadMilestones(reader.milestones, authorized ? selected?.threadId : undefined, status.scope, milestoneRefresh, recheckAccess);
+  milestonesFailed.current = !!milestones.failed;
   const context = useThreadStatusContext(reader, authorized ? selected?.show ?? null : null, status.scope, milestones.entries, milestoneRefresh, recheckAccess, rejectRead);
   // A filtered-out destination exists only in the detail view. Never add it to the list or chooser.
   let visible = threads;

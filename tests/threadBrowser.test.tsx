@@ -291,7 +291,7 @@ test('ordinary threads use the shared Chat backdrop and the current host accent'
   const { Chat } = require('../src/components/chat/Chat');
   const stream = require('../src/services/pentacleStream');
   const selector = jest.spyOn(stream, 'usePentacleStreamSelectorWhen').mockImplementation((_, select: any) =>
-    select({ sessions: [{ stream_id: 'hostb:work', session_generation: 'current', host: 'hostb' }] }));
+    select({ sessions: [{ stream_id: 'hostb:work', session_generation: 'current', host: 'hostb' }], notifications: [] }));
   try {
     const { ThreadFixtureBrowser } = require('../src/components/threads/ThreadFixtureBrowser');
     const open = async (generation: string) => {
