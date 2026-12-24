@@ -1963,9 +1963,8 @@ test('a current live terminal flushes lower batched rows and settles a pending o
 });
 
 // The sent messages a case works with, as the service holds them. None of them says that a turn has ended.
-const sentRow = (daemon_seq: number) => pentacleEvent({
-  daemon_seq, kind: 'USER', text: { 8: 'an old row', 10: 'known prior row', 12: 'newer turn' }[daemon_seq],
-});
+const sentTexts: Record<number, string> = { 8: 'an old row', 10: 'known prior row', 12: 'newer turn' };
+const sentRow = (daemon_seq: number) => pentacleEvent({ daemon_seq, kind: 'USER', text: sentTexts[daemon_seq] });
 /** Answers the last newest read sent on a connection. */
 async function answerNewestRead(socket: MockWebSocket, events: ReturnType<typeof pentacleEvent>[]) {
   const request = sentFrames(socket, 'request_stream_events').at(-1)!;
