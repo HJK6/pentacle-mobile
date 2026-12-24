@@ -286,12 +286,10 @@ labels of its own rows.
 
 The newest colour window is proven at once on a reconnect, the first inventory
 and every changed notice, by that tail or by one colour read; a publication
-reads it again. Older loaded windows are proven only while the front desk chat
-is focused, newest first and one read at a time. A connection, a focus or a
-changed notice makes them due; a due sweep starts once the connection has been
-up and the chat focused for 60 seconds, counted from the latest of those and the
-end of the previous older sweep. A close or a lost focus stops it. Colour reads
-use at most three older reads in 65 seconds. A waiting window that another
+reads it again. Older loaded rows keep the colours of their own history read and
+are not read again for them; rows answered without labels and history answers a
+trigger overtook get a colour read of their own windows. Colour reads go one at a
+time and use at most three older reads in 65 seconds. A waiting window that another
 waiting window covers is not read on its own, so a burst of replies is proven
 by one read once there is room.
 
@@ -316,10 +314,9 @@ reached that limit, is a pause: the cursor and the older-history mark stay, the
 walk stops and a later pull may continue. A page the user asks for is always
 sent.
 
-Known limits: a correction to an older row shows within about one to two
-minutes while the chat is open and the link is steady, and 60 seconds after the
-chat is opened when it was not. A correction does not reach rows in an open
-earlier-history sheet. A thread rename shows at the next list read. The lead is
+Known limits: a correction to a row older than the newest window shows after the
+chat is opened again. A correction does not reach rows in an open earlier-history
+sheet. A thread rename shows at the next list read. The lead is
 not in the list row, so a reply arrow can name a lead that has moved until it is
 tapped: the tap re-reads the record and refuses, and the label takes that record,
 so the next tap goes to the new lead.
