@@ -4075,6 +4075,69 @@ describe('ordinary desk thread reading and sending', () => {
       expect(screen.queryByTestId('composer-attachment-thumb-0')).toBeNull();
     });
 
+    describe('documents', () => {
+      const plan = {uri:'file:///cache/composer-documents/k1-ab12.pdf', fileName:'Fixture plan.pdf', mimeType:'application/pdf',
+        width:null, height:null, bytes:123, document:true};
+      let pick: jest.SpyInstance;
+      beforeEach(() => {
+        storage.files.set(plan.uri, 'x'.repeat(123));
+        pick = jest.spyOn(require('../src/services/imageCapture'), 'pickImageFromFiles').mockResolvedValue({asset:plan, release:async () => {}});
+      });
+      afterEach(() => pick.mockRestore());
+      async function mountWithDocuments() {
+        await mountOffered();
+        await act(async () => socket.message({type:'snapshot', sessions:sessions(true), events:[], capabilities:{operator_documents_v1:true}}));
+      }
+      async function openFiles() {
+        fireEvent.press(screen.getByTestId('composer-plus-button'));
+        fireEvent.press(await screen.findByTestId('composer-file-button'));
+        await tick(50);
+      }
+
+      test('Files takes images only while a label is open', async () => {
+        const {ImageFileRefusedError} = require('../src/services/imageCapture');
+        await mountWithDocuments();
+        await openReply();
+        pick.mockRejectedValueOnce(new ImageFileRefusedError('Only images can be attached in a thread.'));
+        await openFiles();
+        expect(pick.mock.calls).toEqual([['thread']]);
+        expect(alert).toHaveBeenCalledWith('Pentacle', 'Only images can be attached in a thread.');
+        expect(replyLabel()).toBeTruthy();
+        fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+        await openFiles();
+        expect(pick).toHaveBeenLastCalledWith('offered', expect.any(Number));
+        expect(screen.getByTestId('composer-attachment-file-0')).toBeTruthy();
+      });
+
+      test('a document from before the tap on Reply is refused at Send and leaves without the link after Cancel', async () => {
+        await mountWithDocuments();
+        await openFiles();
+        expect(screen.getByTestId('composer-attachment-file-0')).toBeTruthy();
+        await openReply();
+        const submit = jest.spyOn(mockStore, 'submitDraft');
+        await sendReply('About the plan');
+        expect(alert.mock.calls).toEqual([['Pentacle', 'Only images can be attached in a thread.']]);
+        // Refused before anything is taken from the box.
+        expect(submit).not.toHaveBeenCalled();
+        expect(replyLabel()).toBeTruthy();
+        expect(input().props.value).toBe('About the plan');
+        expect(screen.getByTestId('composer-attachment-file-0')).toBeTruthy();
+        expect(ownRow()).toEqual([]);
+        expect(mockStore.snapshot().entries).toEqual([]);
+        fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+        fireEvent.press(sendButton());
+        await tick(300);
+        const {entries} = mockStore.snapshot();
+        expect(entries).toEqual([expect.objectContaining({kind:'photo', documents:true, streamId:ASSISTANT_STREAM_ID,
+          frame:expect.objectContaining({message:'About the plan'})})]);
+        expect((entries[0] as {frame: object}).frame).not.toHaveProperty('reply_to_message_id');
+        expect(ownRow()).toHaveLength(1);
+        expect(input().props.value).toBe('');
+        expect(screen.queryByTestId('composer-attachment-file-0')).toBeNull();
+        nothingToTheLead();
+      });
+    });
+
     test('a refused reply stays here as failed with its words, and Retry uses the same way', async () => {
       await mountOffered();
       await openReply();

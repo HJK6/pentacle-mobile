@@ -3,6 +3,7 @@ import type { ChatAttachment } from 'pentacle-chat-core';
 
 import { uploadBlobBase64, uploadVoiceImageBase64 } from './pentacleStream';
 import type { ProcessedAsset } from './imageCapture';
+import { DOCUMENTS_UNAVAILABLE, isDocumentAsset } from './documentAttachments';
 
 /**
  * Upload leg of the A1 photo/camera send.
@@ -38,6 +39,8 @@ export async function uploadStagedAttachments(
   guard?: Parameters<typeof uploadVoiceImageBase64>[2],
 ): Promise<ChatAttachment[]> {
   if (assets.length === 0) return [];
+  // A document goes up only through the durable outbox's managed upload, never here.
+  if (assets.some(isDocumentAsset)) throw Object.assign(new Error(DOCUMENTS_UNAVAILABLE), { code: DOCUMENTS_UNAVAILABLE });
 
   const attachments: ChatAttachment[] = [];
   for (const asset of assets) {
