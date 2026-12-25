@@ -35,6 +35,7 @@ jest.mock('expo-secure-store', () => ({
 import { ComposerBar, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import { SCREEN_PAD } from '../constants/Colors';
 import { Chat, ChatMessageRow } from '../src/components/chat/Chat';
+import { timelineEntryKey } from '../src/services/threadLedger';
 import { getActiveTheme, setActiveTheme } from '../constants/themes';
 
 async function open(reply?: string, input?: object, replyFields?: object) {
@@ -926,7 +927,7 @@ describe('late thread facts', () => {
   async function openNotes() {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
     const timeline = deferred(), status = deferred();
-    const page = { ...mockData.timeline, entries: notes, next_key: null };
+    const page = { ...mockData.timeline, entries: notes, next_key: timelineEntryKey(notes[notes.length - 1]) };
     let answer = status.promise;
     mockBind.mockResolvedValueOnce({
       isCurrent: () => true, subscribe: () => () => {}, setDraft: async () => {},
@@ -936,7 +937,7 @@ describe('late thread facts', () => {
       switch (request.type) {
         case 'thread_ledger.thread.list': return mockData.list;
         case 'thread_ledger.thread.show': return mockData.show;
-        case timelineType: return request.include_milestones ? { ...page, entries: [], request_id: id } : timeline.promise;
+        case timelineType: return request.include_milestones ? { ...page, entries: [], next_key: null, request_id: id } : timeline.promise;
         case statusType: {
           const value = await answer;
           if (value instanceof Error) throw value;
@@ -947,6 +948,7 @@ describe('late thread facts', () => {
     render(<ThreadsScreen />);
     const open = await screen.findByLabelText('Open Existing');
     await act(async () => { fireEvent.press(open); });
+    expect(mockRead.mock.calls.some(([request]) => request.type === timelineType && request.full)).toBe(true);
     return {
       messages: () => act(async () => { timeline.finish(page); }),
       facts: (value: any) => act(async () => { status.finish(value); }),
@@ -960,12 +962,24 @@ describe('late thread facts', () => {
   const visibleRows = () => screen.UNSAFE_getAllByType(ChatMessageRow).map(row => ({
     id: row.props.item.id, text: row.props.item.text, lines: row.props.statusMarkers, cards: row.props.filings,
   }));
+  async function layOutNotes() {
+    // FlatList mounts four rows initially. Supply the native measurements so
+    // it can mount the remaining batches, including both fact sources.
+    const list = screen.getByTestId('transcript-list');
+    act(() => {
+      list.props.onLayout({ nativeEvent: { layout: { width: 393, height: 540 } } });
+      list.props.onContentSizeChange(393, 1600);
+    });
+    await waitFor(() => expect(visibleRows().length).toBe(notes.length));
+  }
 
   test.each([true, false])('a delayed first read leaves every earlier note in place (multiple %s)', async multiple => {
     const read = await openNotes();
     await read.messages();
     await advance(250);
+    await layOutNotes();
     scrollUp();
+    expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
     const before = visibleRows();
     expect(before.map(row => row.text)).toEqual(notes.map(row => row.text));
     await read.facts(saved(check(), multiple));
@@ -982,6 +996,7 @@ describe('late thread facts', () => {
     await read.facts(value);
     await read.messages();
     expect(screen.getByTestId('transcript-list')).toBeTruthy();
+    await layOutNotes();
     expect(lineNumbers()).toEqual(value instanceof Error ? [] : [4, 2, 3]);
   });
 
@@ -994,12 +1009,13 @@ describe('late thread facts', () => {
     await act(async () => { fireEvent.changeText(composer, 'Draft'); });
     expect(composer.props.value).toBe('Draft');
     await advance(delay - 1);
-    expect(screen.queryByTestId('transcript-list')).toBeNull();
+    expect(screen.queryAllByTestId('transcript-list').length).toBe(0);
     if (delay < 250) await read.facts(saved());
     else await advance(1);
     expect(screen.getByTestId('transcript-list')).toBeTruthy();
     expect(screen.getByTestId('composer-input')).toBe(composer);
     if (delay === 250) await read.facts(saved());
+    await layOutNotes();
     expect(lineNumbers()).toEqual([4, 2, 3]);
   });
 });
