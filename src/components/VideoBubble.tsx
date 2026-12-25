@@ -1,7 +1,7 @@
 import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
-import { WebView, type WebViewMessageEvent, type WebViewProps } from 'react-native-webview';
+import type { WebView as NativeWebView, WebViewMessageEvent, WebViewProps } from 'react-native-webview';
 import { NavigationContext } from '@react-navigation/native';
 import { chatVideoDurationLabel, chatVideoSizeLabel, type ChatVideo } from 'pentacle-chat-core';
 import {
@@ -36,12 +36,14 @@ export function VideoBubble({ video, stillUri, testID, borderColor, onStillError
   video: ChatVideo; stillUri: string; testID: string; borderColor: string; onStillError?: () => void;
 }) {
   const token = useRef({}).current;
-  const web = useRef<WebView>(null);
+  const web = useRef<NativeWebView>(null);
   const position = useRef(0);
   const mounted = useRef(true);
   const saving = useRef<AbortController | null>(null);
   const [status, setStatus] = useState<Status>(() => rememberedFilm(video.upload_id) ?? 'ready');
   const [page, setPage] = useState<Page | null>(null);
+  // Loading ordinary attachment rows must not initialize the native player.
+  const WebView = page ? (require('react-native-webview') as typeof import('react-native-webview')).WebView : null;
   const [pageState, setPageState] = useState<FilmPageState>('loading');
   const [save, setSave] = useState<'idle' | 'busy' | 'failed'>('idle');
   const navigation = useContext(NavigationContext);
@@ -131,7 +133,7 @@ export function VideoBubble({ video, stillUri, testID, borderColor, onStillError
 
   return <View style={styles.wrap} testID={`${testID}-video`}>
     <View style={[styles.frame, size, { borderColor }]}>
-      {page ? <WebView
+      {page && WebView ? <WebView
         ref={web}
         testID={`${testID}-video-player`}
         source={page}

@@ -43,9 +43,12 @@ export function filmAvailability(status: number): FilmAvailability {
 const remembered = new Map<string, 'away' | 'gone'>();
 const positions = new Map<string, number>();
 export function rememberedFilm(uploadId: string) { return remembered.get(uploadId); }
-export function rememberFilm(uploadId: string, availability: FilmAvailability) {
+export function rememberFilm(uploadId: string, availability: FilmAvailability): FilmAvailability {
+  // A late answer from an earlier request cannot undo a 410.
+  if (remembered.get(uploadId) === 'gone') return 'gone';
   if (availability === 'ready') remembered.delete(uploadId);
-  else if (remembered.get(uploadId) !== 'gone') remembered.set(uploadId, availability);
+  else remembered.set(uploadId, availability);
+  return availability;
 }
 /** Where a film was when another one took the player, so a new tap goes on from there. */
 export function filmPosition(uploadId: string) { return positions.get(uploadId) ?? 0; }
@@ -57,14 +60,13 @@ export function clearFilmMemoryForTests() { remembered.clear(); positions.clear(
 /** One HEAD, no film data. No connection or no answer counts as away. */
 export async function checkFilm(uploadId: string, fetcher: typeof fetch = fetch): Promise<FilmAvailability> {
   const origin = filmOrigin();
-  if (!origin) { rememberFilm(uploadId, 'away'); return 'away'; }
+  if (!origin) return rememberFilm(uploadId, 'away');
   let availability: FilmAvailability;
   try {
     const response = await fetcher(filmAddress(origin, uploadId), { method: 'HEAD', cache: 'no-store' });
     availability = filmAvailability(response.status);
   } catch { availability = 'away'; }
-  rememberFilm(uploadId, availability);
-  return availability;
+  return rememberFilm(uploadId, availability);
 }
 
 function savedName(video: ChatVideo) {
