@@ -34,6 +34,7 @@ jest.mock('expo-secure-store', () => ({
 }));
 import { ComposerBar, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import { SCREEN_PAD } from '../constants/Colors';
+import { Chat } from '../src/components/chat/Chat';
 import { getActiveTheme, setActiveTheme } from '../constants/themes';
 
 async function open(reply?: string, input?: object, replyFields?: object) {
@@ -587,9 +588,9 @@ const lineNumbers = () => screen.queryAllByTestId(/^thread-event-line-/).map(nod
   .filter((value, index, all) => all.indexOf(value) === index);
 const statusReads = () => mockRead.mock.calls.filter(([request]) => request.type === statusType).length;
 
-test('held objectives and decisions read as lines after their source message, and checks keep their marker', async () => {
+test('held objectives and decisions read as lines after their source message, and checks read the same way', async () => {
   await openStatus(onScreenFacts());
-  await waitFor(() => expect(lineNumbers()).toEqual([1, 7, 20, 28]));
+  await waitFor(() => expect(lineNumbers()).toEqual([8, 29, 1, 7, 20, 28]));
   const objective = within(screen.getByTestId('thread-event-line-1'));
   expect(objective.getByText('Objective set')).toBeTruthy();
   expect(objective.getByText(statusWire.current.objective.text)).toBeTruthy();
@@ -605,7 +606,7 @@ test('held objectives and decisions read as lines after their source message, an
   const title = old.getByText(statusWire.events.find((entry: any) => entry.sequence === 7).choice);
   expect(StyleSheet.flatten(title.props.style).textDecorationLine).toBe('line-through');
   expect(screen.queryByText(/^Objective$|^(Objective|Decision) ⌄$/)).toBeNull();
-  expect(screen.getByText('Criterion')).toBeTruthy();
+  expect(screen.getAllByText('Met')).toHaveLength(2);
 
   // The screen matcher folds line breaks, so the expected words are folded too.
   const words = mockData.timeline.entries[1].text.replace(/\s+/g, ' ');
@@ -710,8 +711,8 @@ test('a preview row draws no line, as it drew no marker', async () => {
   entries[1] = { ...saved, full_text: false, text: undefined };
   try {
     await openStatus(onScreenFacts());
-    await screen.findByText('Criterion');
-    expect(lineNumbers()).toEqual([]);
+    // The checks read after the other message, which has its full words.
+    await waitFor(() => expect(lineNumbers()).toEqual([8, 29]));
   } finally { entries[1] = saved; }
 });
 
@@ -774,7 +775,7 @@ test('a card follows the message of its saved time, and an older one waits for t
 test('a card older than every message stands at the top once the earlier history is exhausted', async () => {
   const [reply, mine] = rowWords();
   await openStatus({ ...onScreenFacts(), filings: [filing(1, '2026-12-20T02:00:00Z')] });
-  await waitFor(() => expect(lineNumbers()).toEqual([1, 7, 20, 28]));
+  await waitFor(() => expect(lineNumbers()).toEqual([8, 29, 1, 7, 20, 28]));
   expect(screen.queryByTestId('thread-filing-card-1')).toBeNull();
   const impl = mockRead.getMockImplementation()!;
   mockRead.mockImplementation((request: any, requestId: string) => request.type === timelineType && request.after_key
@@ -787,6 +788,108 @@ test('a card older than every message stands at the top once the earlier history
 
 test('a status reply without filings draws no card', async () => {
   await openStatus(onScreenFacts());
-  await waitFor(() => expect(lineNumbers()).toEqual([1, 7, 20, 28]));
+  await waitFor(() => expect(lineNumbers()).toEqual([8, 29, 1, 7, 20, 28]));
   expect(screen.queryAllByTestId(/^thread-filing-/)).toHaveLength(0);
+});
+
+// One check per id in Chat, from the current status only, under its newest evidence message.
+const checkAt = (sequence: number, state: string, source: any) => ({
+  ...statusWire.current.checks.find((check: any) => check.sequence === 29), sequence, state, source });
+function movedCheck(currentSource?: object) {
+  const [reply, mine] = mockData.timeline.entries;
+  const base = onScreenFacts();
+  const newest = checkAt(29, 'met', currentSource ?? sourceOf(reply));
+  return { ...base, current: { ...base.current, checks: [newest] },
+    events: base.events.map((event: any) => event.sequence === 29 ? newest
+      : event.sequence === 8 ? checkAt(8, 'open', sourceOf(mine)) : event) };
+}
+
+test('Chat shows a moved check once, from the current status, under its newest source', async () => {
+  await openStatus(movedCheck());
+  await waitFor(() => expect(lineNumbers()).toContain(29));
+  expect(lineNumbers()).not.toContain(8);
+  expect(within(screen.getByTestId('thread-event-line-29')).getByText('Met')).toBeTruthy();
+  expect(screen.queryByText('Open')).toBeNull();
+  expect(screen.queryByText('Criterion')).toBeNull();
+});
+
+test('an unloaded check source waits and never falls back to the older revision', async () => {
+  await openStatus(movedCheck({ ...sourceOf(mockData.timeline.entries[0]), subject_id: 'not-loaded' }));
+  await waitFor(() => expect(lineNumbers()).toContain(1));
+  expect(lineNumbers()).not.toContain(29);
+  expect(lineNumbers()).not.toContain(8);
+  expect(screen.queryByText('Open')).toBeNull();
+});
+
+test('facts under one message read in sequence order, checks among them', async () => {
+  const base = onScreenFacts();
+  const mine = sourceOf(mockData.timeline.entries[1]);
+  const moved = (fact: any) => fact.kind === 'check' ? { ...fact, source: mine } : fact;
+  await openStatus({ ...base, current: { ...base.current, checks: base.current.checks.map(moved) }, events: base.events.map(moved) });
+  await waitFor(() => expect(lineNumbers()).toEqual([1, 7, 8, 20, 28, 29]));
+});
+
+const renamed = (fields: object) => ({ subject_kind: 'thread_event', entry_kind: 'thread_event', subject_id: '41',
+  subject_stream: '', detail: 'renamed', text: 'Threads design', opening_words: 'Threads design', full_text: true,
+  source_missing: false, pointer: {}, ...fields });
+
+test.each([
+  ['Renamed to Threads design', {}],
+  ['Renamed to Activity', { text: 'Activity', opening_words: 'Activity' }],
+  ['Thread renamed', { text: '', opening_words: '' }],
+  ['Thread renamed', { source_missing: true }],
+])('a saved rename reads "%s"', async (words, fields) => {
+  await open(undefined, renamed(fields));
+  expect(screen.getByText(words)).toBeTruthy();
+  expect(screen.queryByText('Threads design')).toBeNull();
+});
+
+test('a message with the same words as a title stays a message', async () => {
+  await open(undefined, { text: 'Threads design', opening_words: 'Threads design', full_text: true });
+  expect(screen.getByText('Threads design')).toBeTruthy();
+  expect(screen.queryByText(/Renamed/)).toBeNull();
+});
+
+test('an older check revision in the Status log still leads to its own message', async () => {
+  await openStatus(movedCheck());
+  await waitFor(() => expect(lineNumbers()).toContain(29));
+  const list = screen.UNSAFE_getByType(FlatList);
+  const row = list.props.data.find((item: any) => item.isUser);
+  act(() => list.props.onViewableItemsChanged({ viewableItems: [{ item: row, index: 1, isViewable: true, key: row.id }] }));
+  fireEvent.press(statusChip(false));
+  fireEvent.press(await screen.findByTestId('thread-status-source-8'));
+  expect(await screen.findByTestId('thread-status-source-highlight')).toBeTruthy();
+  expect(screen.queryByTestId('thread-status-source-reader')).toBeNull();
+});
+
+test('a read-only chat words a rename the same way', async () => {
+  await open();
+  const { extras } = screen.UNSAFE_getByType(Chat).props;
+  const entry = { ...mockData.timeline.entries[1], ...renamed({}) };
+  render(<Chat source={{ readOnly: true, messages: [], pages: [{ ...mockData.timeline, entries: [entry], next_key: null }] }} actions={{}} extras={extras} />);
+  expect(screen.getByText('Renamed to Threads design')).toBeTruthy();
+  expect(screen.queryByText('Threads design')).toBeNull();
+});
+
+test('after a failed status read the Chat lines stay, marked not current, and the chip claims no progress', async () => {
+  await openStatus({ ...onScreenFacts(), filings: [filing(9, '2026-12-20T03:00:05+00:00')] });
+  await waitFor(() => expect(lineNumbers()).toContain(29));
+  expect(within(screen.getByTestId('thread-filing-card-9')).getByText('Lane updated')).toBeTruthy();
+  fireEvent.press(statusChip(false));
+  await screen.findByTestId('thread-status-scroll');
+  expect(screen.getByText('Success criteria')).toBeTruthy();
+  const answers = mockRead.getMockImplementation()!;
+  mockRead.mockImplementation((request: any, requestId: string) => request.type === statusType
+    ? Promise.reject(new Error('timeout')) : answers(request, requestId));
+  await act(async () => { fireEvent.press(screen.getByLabelText('Decisions')); await Promise.resolve(); });
+  expect(screen.getByText('Status unavailable')).toBeTruthy();
+  expect(screen.queryByText('Success criteria')).toBeNull();
+  expect(screen.queryByLabelText(/success criteria met|^Criterion source/)).toBeNull();
+  fireEvent.press(statusChip(true));
+  expect(lineNumbers()).toContain(29);
+  expect(within(screen.getByTestId('thread-event-line-29')).getByText('Met · not current')).toBeTruthy();
+  const card = within(screen.getByTestId('thread-filing-card-9'));
+  expect(card.getByText('Lane updated · not current')).toBeTruthy();
+  expect(card.getByLabelText('Lane updated · not current: Card 9')).toBeTruthy();
+  expect(statusChip(false).props.accessibilityValue.text).toBe('Progress unknown');
 });

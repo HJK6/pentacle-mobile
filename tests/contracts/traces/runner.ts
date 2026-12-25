@@ -887,16 +887,7 @@ async function assertStableQuietWindow(
       );
     }
 
-    if (now >= quietDeadlineMs) {
-      return {
-        ok: true,
-        initial_satisfied_at_ms: initialAtMs,
-        quiet_window_ms: options.quiet_window_ms,
-        mutations,
-      };
-    }
-
-    if (now >= maxDeadlineMs) {
+    if (now >= maxDeadlineMs && maxDeadlineMs < quietDeadlineMs) {
       throw buildAssertStableError(
         'max_wait_exceeded',
         `max_wait exceeded before ${options.quiet_window_ms}ms quiet window completed`,
@@ -904,6 +895,15 @@ async function assertStableQuietWindow(
         mutations,
         observed,
       );
+    }
+
+    if (now >= quietDeadlineMs) {
+      return {
+        ok: true,
+        initial_satisfied_at_ms: initialAtMs,
+        quiet_window_ms: options.quiet_window_ms,
+        mutations,
+      };
     }
 
     await delay(nextAssertStableDelay(now, quietDeadlineMs, maxDeadlineMs));

@@ -672,8 +672,8 @@ named only when the thread is not open. A single Status chip in
 its header covers the conversation with the Status sheet, on the chat's own
 background and starfield. Words in the sheet are Rajdhani at 22 for the
 objective, 17 for content and 13 for labels; only clock times are mono. An event
-row has its kind and time on one line and its title below at full width, and the
-objective's event carries the target mark in the lane colour. A saved fact's line
+row has its kind and time on one line and its title below in full, without a line
+limit, and the objective's event carries the target mark in the lane colour. A saved fact's line
 in the conversation is the same row, with a decision's point number in place of
 the time and its own tap. The log's two filters are drawn 18 points high and take a 44 point touch;
 a criterion row takes the 36 points it is drawn in. The registered Chat and ledger
@@ -698,6 +698,25 @@ without a link. Contextual refresh retires an outstanding older milestone read
 and revalidates the loaded window. Question and catalog data must match the
 selected scope and current refresh. Refused optional actions recheck ordinary
 contextual access before retaining the conversation.
+
+A check reads after the message that carries its newest evidence: Met with the
+Success criteria tick or Open with its ring, then the check's full words, ordered
+among the other facts of that message by sequence. The conversation draws only
+the checks of the current status, so a check moves when its evidence moves and is
+absent while that message is not loaded. Older revisions stay in the Status event
+log, labelled Criterion met or Criterion open, and still lead to their own
+message.
+
+When a first status read fails without being refused, the conversation keeps the
+facts and filing cards it holds, each labelled not current, so no row shrinks
+under the reader. Until a read succeeds the Status chip reads no progress and the
+sheet reads Status unavailable, without the objective, criteria, events or update
+time it held. A refused read, or a change of account or thread scope, clears
+every fact at once.
+
+A rename reads Renamed to and the title that event saved, in an interactive or a
+read-only conversation. It reads Thread renamed when it has no usable title or
+its source is missing.
 
 A saved `scope` fact reads as one line after its source message, labelled Scope
 set with a small ring in the lane colour and no number, and has the same label
