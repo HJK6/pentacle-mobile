@@ -1,36 +1,53 @@
 import React, { useState } from 'react';
-import { Image, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Image, Keyboard, Pressable, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import type { PentacleQuestionBlob } from 'pentacle-chat-core';
 import { Fonts, Tokens } from '../../../../constants/Colors';
 import { themedStyles } from '../../../../constants/themes';
+import { createImageGallery, type ImageGallery } from '../../../services/imageGallery';
+import { ImageViewerModal } from '../../ImageViewerModal';
 import { forgetQuestionPicture, useQuestionPicture } from './useQuestionPicture';
 
 // A card picture with a neutral placeholder (carrying the picture's title) while it loads or
-// after it failed. It never blocks answering.
-export default function QuestionPicture({ blob, alt, title, aspect, style, testID }: {
+// after it failed. It never blocks answering. Given `opensAmong`, a tap opens it large, with those
+// pictures as its gallery; without it the picture leaves the tap to what it is drawn in.
+export default function QuestionPicture({ blob, alt, title, aspect, style, testID, opensAmong }: {
   blob: PentacleQuestionBlob;
   alt: string;
   title?: string;
   aspect: number;
   style?: StyleProp<ViewStyle>;
   testID?: string;
+  opensAmong?: readonly PentacleQuestionBlob[];
 }) {
   const { uri, failed } = useQuestionPicture(blob);
   // Bytes that arrived but do not decode as a picture: fall back to the placeholder and do not keep them.
   const [undecodable, setUndecodable] = useState<string | null>(null);
   const shown = uri && undecodable !== uri ? uri : null;
   const unavailable = failed || (uri != null && undecodable === uri);
+  const [gallery, setGallery] = useState<ImageGallery | null>(null);
+  const openLarge = (among: readonly PentacleQuestionBlob[]) => {
+    Keyboard.dismiss();
+    // By blob key, not by the data URI drawn here: the viewer shares a file.
+    setGallery(createImageGallery([{ id: 'card', attachments: among.map(({ sha, mime }) => ({ key: sha, mime })) }], 'card', among.indexOf(blob)));
+  };
+  const image = shown ? (
+    <Image testID={testID ? `${testID}-image` : undefined} source={{ uri: shown }} accessibilityLabel={alt} resizeMode="cover" style={styles.image}
+      onError={() => { forgetQuestionPicture(blob.sha); setUndecodable(shown); }} />
+  ) : null;
   return (
     <View testID={testID} style={[styles.frame, { aspectRatio: aspect }, style]}>
-      {shown ? (
-        <Image testID={testID ? `${testID}-image` : undefined} source={{ uri: shown }} accessibilityLabel={alt} resizeMode="cover" style={styles.image}
-          onError={() => { forgetQuestionPicture(blob.sha); setUndecodable(shown); }} />
-      ) : (
+      {image ? (opensAmong ? (
+        <Pressable testID={testID ? `${testID}-open` : undefined} accessibilityRole="button" accessibilityLabel={`${alt}. Open large`}
+          onPress={() => openLarge(opensAmong)} style={styles.image}>
+          {image}
+        </Pressable>
+      ) : image) : (
         <View testID={testID ? `${testID}-placeholder` : undefined} accessibilityLabel={alt} style={styles.placeholder}>
           <Text numberOfLines={2} style={styles.placeholderText}>{title || alt}</Text>
           {unavailable ? <Text style={styles.placeholderNote}>Picture unavailable</Text> : null}
         </View>
       )}
+      {gallery ? <ImageViewerModal gallery={gallery} onClose={() => setGallery(null)} /> : null}
     </View>
   );
 }

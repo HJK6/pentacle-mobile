@@ -1,6 +1,6 @@
 import React from 'react';
 import { Linking, Pressable, Text, View } from 'react-native';
-import type { PentacleQuestionCardBlock } from 'pentacle-chat-core';
+import type { PentacleQuestionBlob, PentacleQuestionCardBlock } from 'pentacle-chat-core';
 import { Fonts, Tokens } from '../../../../constants/Colors';
 import { themedStyles } from '../../../../constants/themes';
 import { ChevronRightIcon, ClockIcon, ExternalIcon, WarnIcon } from './TypedIcons';
@@ -16,7 +16,7 @@ function openLink(url: string) { void Linking.openURL(url).catch(() => undefined
 // A labelled paragraph leads with its label in bold; a decision keeps it as a small heading above, as drawn.
 const leadIn = (label: string) => (/[?!.:]$/.test(label) ? label : `${label}:`);
 
-export function CardBlock({ block, accent, testPrefix, heading }: { block: Block; accent: string; testPrefix: string; heading?: boolean }) {
+export function CardBlock({ block, pictures, accent, testPrefix, heading }: { block: Block; pictures: readonly PentacleQuestionBlob[]; accent: string; testPrefix: string; heading?: boolean }) {
   switch (block.type) {
     case 'amount': return <View testID={`${testPrefix}-amount`} style={styles.pay}><Hero block={block} /></View>;
     case 'facts': return <View testID={`${testPrefix}-facts`} style={styles.pay}><FactRows block={block} /></View>;
@@ -68,7 +68,7 @@ export function CardBlock({ block, accent, testPrefix, heading }: { block: Block
     );
     case 'image': return (
       <View testID={`${testPrefix}-image-block`} style={[styles.pay, styles.plate]}>
-        <QuestionPicture blob={block.blob} alt={block.alt} title={block.title} aspect={1} style={styles.plateImage} testID={`${testPrefix}-picture`} />
+        <QuestionPicture blob={block.blob} alt={block.alt} title={block.title} aspect={1} style={styles.plateImage} testID={`${testPrefix}-picture`} opensAmong={pictures} />
         <View style={styles.plateCopy}>
           {block.title ? <Text style={styles.plateTitle}>{block.title}</Text> : null}
           {(block.lines ?? []).map((line, index) => <Text key={`${line}-${index}`} style={styles.plateLine}>{line}</Text>)}
@@ -151,6 +151,7 @@ export function CardIntro({ deadline, body, testPrefix }: { deadline?: string; b
 
 export function CardBlocks({ blocks, accent, testPrefix, heading }: { blocks: readonly Block[] | undefined; accent: string; testPrefix: string; heading?: boolean }) {
   if (!blocks?.length) return null;
+  const pictures = blocks.flatMap((block) => (block.type === 'image' ? [block.blob] : []));
   return <>{blocks.map((block, index) => {
     const previous = blocks[index - 1];
     // The amount and the facts after it are one box, as drawn.
@@ -162,7 +163,7 @@ export function CardBlocks({ blocks, accent, testPrefix, heading }: { blocks: re
         <View testID={`${testPrefix}-block-${index + 1}-facts`}><FactRows block={next} ruled /></View>
       </View>
     );
-    return <CardBlock key={`${block.type}-${index}`} block={block} accent={accent} heading={heading} testPrefix={`${testPrefix}-block-${index}`} />;
+    return <CardBlock key={`${block.type}-${index}`} block={block} pictures={pictures} accent={accent} heading={heading} testPrefix={`${testPrefix}-block-${index}`} />;
   })}</>;
 }
 
