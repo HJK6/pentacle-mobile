@@ -93,11 +93,12 @@ export function useThreadStatus(reader: StatusReader | undefined, threadId: stri
         requests.decisions = undefined;
       }
       update(old => {
-        return {
-          ...old, [feed]: { events: [], next: null, error: true },
-          ...(lostCurrent
-            ? { current: undefined, unavailable: true, refused: denied || undefined, all: undefined, decisions: undefined, [feed]: { events: [], next: null, error: true } } : {}),
-        };
+        const empty = { events: [], next: null, error: true };
+        if (denied) return { ...old, current: undefined, unavailable: true, refused: true, all: undefined, decisions: undefined, [feed]: empty };
+        // A first page that merely failed keeps what is held, marked unavailable so nothing reads it as current.
+        return lostCurrent
+          ? { ...old, unavailable: true, refused: undefined, [feed]: { ...empty, events: old[feed]?.events ?? [] } }
+          : { ...old, [feed]: empty };
       });
       if (denied) await recheck.current?.(threadId);
     }).finally(() => {
