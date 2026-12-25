@@ -5399,7 +5399,12 @@ function ChatViewport({
   const endGesture = (event: { nativeEvent?: { contentOffset?: { y: number } } }) => {
     // An end without an offset keeps the position the last scroll reported.
     const y = event.nativeEvent?.contentOffset?.y;
-    if (typeof y === 'number') setAtBottom(y <= NEAR_BOTTOM_OFFSET);
+    if (typeof y === 'number') {
+      const atBottom = y <= NEAR_BOTTOM_OFFSET;
+      setAtBottom(atBottom);
+      // The last scroll may have reported this place as not followed. Back from a source returns to what is told here.
+      sourceAdapter.onOffset(Math.max(0, y), atBottom);
+    }
     resetGesture(); onDrag?.(false);
   };
   const sourceAdapter = useThreadSourceNavigation(sourceNavigation, sourceRows, transcriptData, transcriptRef, setAtBottom, link => {
@@ -5722,8 +5727,9 @@ function ChatViewport({
                 clearTimeout(settleReturn.current);
                 if (Math.abs(y - position.offset) <= NEAR_BOTTOM_OFFSET) confirmReturn();
               }
-              // Rows that lose height, as when captions go, can bring the list here by itself. Only the reader
-              // starts following: by a gesture, or by a jump that arrives.
+              // Rows that lose height, as when captions go, can bring the list here by itself. A position alone does
+              // not start following: a gesture does, or a jump that arrives. Outside this handler so do a bubble that
+              // lands here, the end of a return from a link or a source, and the end of any scroll the app commands.
               const atBottom = !position.away && y <= NEAR_BOTTOM_OFFSET
                 && (isAtBottomRef.current || gestureRef.current || jumpRef.current);
               if (atBottom) jumpRef.current = false;
