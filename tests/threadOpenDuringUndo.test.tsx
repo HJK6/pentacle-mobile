@@ -54,21 +54,22 @@ const report = 'Ink report — sample dried evenly';
 // The recorded report is a separate asset. Publish a short report with a live source link
 // here so the actual transcript has both report text and a tap target to withdraw.
 const fromA: Entry[] = [
-  { happened_at: stamp(5), subject_id: 'q-ink', subject_kind: 'question', entry_kind: 'question',
+  { happened_at: stamp(8), subject_id: 'q-ink', subject_kind: 'question', entry_kind: 'question',
     subject_stream: '', author: '', opening_words: 'Which ink?', detail: '', source_missing: false,
     pointer: { question_id: 'q-ink' } },
-  message(A, 4, 'a-2', 'Use indigo ink'),
-  message(A, 3, 'a-1', '[' + report + '](' + link + ')', true),
-  message(A, 2, 'a-1', 'Check the ink'),
+  message(A, 7, 'a-2', 'Use indigo ink'),
+  message(A, 6, 'a-1', '[' + report + '](' + link + ')', true),
+  message(A, 5, 'a-1', 'Check the ink'),
 ];
 const later = message(B, 70, 'b-3', 'Round the corners');
 function history(long: boolean, state: State) {
-  // 52 newer rows, four from A, then B's oldest row. The fiftieth row is
-  // unchanged by undo. Even the short window ends on a surviving B cursor.
-  const newer = Array.from({length: long ? 52 : 2}, (_, i) =>
-    message(B, 60 - i, 'fold-' + i, 'Fold line ' + i));
-  return [...(state === 'later' || state === 'revoked' ? [later] : []), ...newer,
-    ...(combined(state) ? fromA : []), message(B, 1, 'b-1', 'Score first')];
+  // The list initially mounts four rows. Put all four A rows there for the
+  // link press, or below 52 newer rows for paging. Both end on a B cursor.
+  const folds = Array.from({length: long ? 52 : 2}, (_, i) =>
+    message(B, (long ? 60 : 4) - i, 'fold-' + i, 'Fold line ' + i));
+  const ink = combined(state) ? fromA : [];
+  return [...(state === 'later' || state === 'revoked' ? [later] : []),
+    ...(long ? [...folds, ...ink] : [...ink, ...folds]), message(B, 1, 'b-1', 'Score first')];
 }
 
 const tick = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
@@ -106,7 +107,7 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-async function openB(long = false, initial: State = 'replaced') {
+async function openB(long = false, initial: State = 'replaced', onCommit?: () => void) {
   let state = initial;
   const denied = jest.fn(), selected = jest.fn(), send = jest.fn();
   const listeners = new Set<(id: string) => void>();
@@ -130,9 +131,10 @@ async function openB(long = false, initial: State = 'replaced') {
   const reader = { filtered: true, show, timeline, refreshOverview: jest.fn() };
   function Phone({ connection }: {connection: string | null}) {
     const [drafts, setDrafts] = React.useState<Record<string, string>>({});
-    return <ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} refreshKey={connection}
+    const browser = <ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} refreshKey={connection}
       onSelection={selected} onReadDenied={denied} drafts={drafts} onSend={send} sendEnabled
       onDraftChange={(id, value) => setDrafts(old => ({...old, [id]: value}))} />;
+    return onCommit ? <React.Profiler id="history" onRender={onCommit}>{browser}</React.Profiler> : browser;
   }
   const view = render(<Phone connection="first" />);
   await act(async () => { fireEvent.press(screen.getByLabelText('Open ' + title)); });
@@ -297,4 +299,70 @@ test('an unchanged B checks access at most every 15 seconds and history and list
   expect(timeline.mock.calls.length).toBeLessThanOrEqual(2);
   expect(refreshOverview.mock.calls.length).toBeLessThanOrEqual(1);
   expect(transcript()).toEqual(expected(history(false, 'replaced')));
+});
+
+test('a new message in two own pages reads just the head and keeps every loaded row', async () => {
+  const before = expected(history(true, 'undone'));
+  const frames: { rows: ReturnType<typeof transcript>; earlier: boolean }[] = [];
+  let watching = false;
+  const b = await openB(true, 'undone', () => {
+    if (watching) frames.push({ rows: transcript().slice(-before.length), earlier: !!screen.queryByLabelText('Load earlier messages') });
+  });
+  const { timeline } = b.reader;
+  expect(timeline).toHaveBeenCalledTimes(2);
+  expect(screen.getByLabelText('Load earlier messages')).toBeTruthy();
+  const answer = timeline.getMockImplementation()!;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  timeline.mockClear().mockImplementationOnce(async (...args) => { await held; return answer(...args); });
+  watching = true;
+  b.change('later');
+  await tick(15_000);
+  expect(timeline.mock.calls).toEqual([[B]]);
+  expect(transcript()).toEqual(before);
+  expect(screen.getByLabelText('Load earlier messages')).toBeTruthy();
+  await act(async () => { release(); });
+  watching = false;
+  expect(timeline.mock.calls).toEqual([[B]]);
+  expect(b.snapshot()).toEqual(b.clean());
+  expect(screen.getByLabelText('Load earlier messages')).toBeTruthy();
+  expect(frames.length).toBeGreaterThan(0);
+  for (const frame of frames) expect(frame).toEqual({ rows: before, earlier: true });
+});
+
+test.each(['own', 'combined'] as const)('a slow first page survives changing revisions (%s)', async mode => {
+  const initial = mode === 'combined' ? 'replaced' : 'undone';
+  let checks = 0;
+  const show = jest.fn(async () => {
+    checks++;
+    if (checks === 1) return mode === 'combined' ? detail(initial) : { ...detail(initial), revision: '0'.repeat(64) };
+    return detail(checks === 2 ? 'undone' : 'later');
+  });
+  let release!: () => void;
+  const replacement = new Promise<void>(resolve => { release = resolve; });
+  const timeline = jest.fn(async () => {
+    const entries = history(false, checks === 1 ? initial : 'later');
+    // Hold the replacement too. It cannot cover a flash of the old page or supply its B rows.
+    if (checks === 1) await new Promise<void>(resolve => setTimeout(resolve, 40_000));
+    else await replacement;
+    return { type: 'thread_ledger.timeline.ok', entries, next_key: timelineEntryKey(entries[entries.length - 1]) };
+  });
+  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={{ filtered: true, show, timeline }} />);
+  await act(async () => { fireEvent.press(screen.getByLabelText('Open ' + title)); });
+  await tick(15_000);
+  expect(show).toHaveBeenCalledTimes(2);
+  await tick(15_000);
+  expect(show).toHaveBeenCalledTimes(3);
+  await tick(9_999);
+  expect(timeline).toHaveBeenCalledTimes(1);
+  expect(transcript()).toEqual([]);
+  await tick(1);
+  expect(tracesOfA()).toEqual(absent);
+  expect(transcript()).toEqual(expected(history(false, 'undone')));
+  await tick(1);
+  expect(timeline).toHaveBeenCalledTimes(2);
+  expect(transcript()).toEqual(expected(history(false, 'undone')));
+  await act(async () => { release(); });
+  expect(transcript()).toEqual(expected(history(false, 'later')));
+  expect(tracesOfA()).toEqual(absent);
 });
