@@ -5179,11 +5179,18 @@ function ChatPane({intents, remote, threadSources, ...props}: PaneProps) {
   }, [sourceNavigation, threadSources, binding, transcriptData]);
   const { scroll, linkReturn } = props.history;
   const waiting = useFirstStatusWait(sourceNavigation, !props.renderPlaceholder);
-  const display = useThreadFactDisplay(sourceNavigation, sources, transcriptData, !props.loadEarlier,
-    linkReturn.away || !followingBottom(scroll.isAtBottomRef, scroll.gestureRef));
+  const reading = linkReturn.away || !followingBottom(scroll.isAtBottomRef, scroll.gestureRef);
+  const display = useThreadFactDisplay(sourceNavigation, sources, transcriptData, !props.loadEarlier, reading);
+  // Momentum can end after the bottom state has already rendered. Recheck the
+  // held display when the viewport reports that the gesture has settled.
+  const [, refreshFacts] = React.useReducer((value: number) => value + 1, 0);
+  const onDrag = (active: boolean) => {
+    props.onDrag?.(active);
+    if (!active && reading && !linkReturn.away && followingBottom(scroll.isAtBottomRef, scroll.gestureRef)) refreshFacts();
+  };
   const active = [...intents ?? [], ...remote ?? []].filter(threadTurnWorking);
   const first = active[0];
-  return <ChatViewport {...props} sourceRows={sources} sourceNavigation={display}
+  return <ChatViewport {...props} sourceRows={sources} sourceNavigation={display} onDrag={sourceNavigation ? onDrag : props.onDrag}
     renderPlaceholder={waiting ? () => <ActivityIndicator accessibilityLabel="Opening messages" /> : props.renderPlaceholder}
     working={props.working ?? (first && {
     workingIdentity:first.intent.requestId, pendingCount:active.length, startedAt:first.kind === 'remote' ? undefined : first.createdAt,
@@ -5731,12 +5738,11 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, staleFacts, la
 
 function ThreadEventLine({ entry, color, words, stale }: { entry: ChatMarker; color: string; words: string; stale?: boolean }) {
   const { row, hold, settle } = useHeldTop();
-  const height = useRef<number | undefined>(undefined);
   const held = entry.kind === 'updated' || entry.kind === 'removed';
   return <View ref={row} onLayout={event => {
-    if (!held) height.current = event.nativeEvent.layout.height;
+    if (!held) entry.size.height = event.nativeEvent.layout.height;
     settle();
-  }} collapsable={false} style={[styles.eventLine, held && { height: height.current }]}
+  }} collapsable={false} style={[styles.eventLine, held && { height: entry.size.height }]}
     testID={entry.kind === 'removed' ? 'thread-event-space' : entry.kind === 'updated' ? 'thread-check-updated' : `thread-event-line-${entry.sequence}`}>
     {entry.kind === 'removed' ? null : entry.kind === 'updated'
       ? <Text style={[styles.updatedCheck, { color: P.muted }]}>{stale ? 'Check updated · not current' : 'Check updated'}</Text>

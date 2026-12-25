@@ -5,43 +5,50 @@ import { useActiveTheme } from '../../../constants/themes';
 import { Fonts } from '../../../constants/Colors';
 
 export type FilingTarget = NonNullable<ReturnType<typeof threadFilingTarget>>;
-export type RowFilings = { above?: ThreadFilingCard[]; below?: ThreadFilingCard[] };
+type PlacedCard = ThreadFilingCard & { size?: { height?: number; rows: Map<string, number> } };
+export type RowFilings = { above?: PlacedCard[]; below?: PlacedCard[] };
 export const NO_ROW_FILINGS: ReadonlyMap<string, RowFilings> = new Map();
 
 /** The cards of each loaded row. `rows` are newest first, as the inverted list holds them. */
 export function filingRows(cards: readonly ThreadFilingCard[] | ReadonlyMap<string, RowFilings> | undefined,
-  rows: readonly { id: string; timestamp?: string }[], exhausted: boolean): ReadonlyMap<string, RowFilings> {
+  rows: readonly { id: string; timestamp?: string }[], exhausted: boolean,
+  previous?: ReadonlyMap<string, RowFilings>): ReadonlyMap<string, RowFilings> {
   if (cards && 'get' in cards) return cards;
   if (!cards?.length) return NO_ROW_FILINGS;
   const shown = [...rows].reverse();
   const result = new Map<string, RowFilings>();
   for (const [index, group] of placeThreadFilings(cards, shown.map(row => row.timestamp), exhausted)) {
     const id = shown[Math.max(index, 0)].id;
-    result.set(id, { ...result.get(id), [index < 0 ? 'above' : 'below']: group });
+    const side = index < 0 ? 'above' : 'below';
+    const prior = previous?.get(id)?.[side];
+    const placed = group.map(card => {
+      const live = prior?.find(old => old.items.length && old.saved_at === card.saved_at && old.order === card.order);
+      return { ...card, size: live?.size ?? { rows: new Map<string, number>() } };
+    });
+    result.set(id, { ...result.get(id), [side]: placed });
   }
   return result;
 }
 
 /** One card per status call: one mark, and a line for each spec, goal or lane it saved. */
-export function ThreadFilingCards({ cards, stale, onOpen }: { cards: readonly ThreadFilingCard[]; stale?: boolean; onOpen: (target: FilingTarget) => void }) {
+export function ThreadFilingCards({ cards, stale, onOpen }: { cards: readonly PlacedCard[]; stale?: boolean; onOpen: (target: FilingTarget) => void }) {
   return <>{cards.map(card => <FilingCard key={`${card.saved_at} ${card.order}`} card={card} stale={stale} onOpen={onOpen} />)}</>;
 }
 
-function FilingCard({ card, stale, onOpen }: { card: ThreadFilingCard; stale?: boolean; onOpen: (target: FilingTarget) => void }) {
+function FilingCard({ card, stale, onOpen }: { card: PlacedCard; stale?: boolean; onOpen: (target: FilingTarget) => void }) {
   const { palette: p } = useActiveTheme();
-  const height = React.useRef<number | undefined>(undefined);
-  const rowHeights = React.useRef(new Map<string, number>());
-  if (!card.items.length) return <View style={{ height: height.current }} />;
-  return <View onLayout={event => { height.current = event.nativeEvent.layout.height; }} style={styles.card} testID={`thread-filing-card-${card.order}`}>
+  const { size } = card;
+  if (!card.items.length) return <View style={{ height: size?.height }} />;
+  return <View onLayout={event => { if (size) size.height = event.nativeEvent.layout.height; }} style={styles.card} testID={`thread-filing-card-${card.order}`}>
     <View style={styles.mark} accessible={false} testID="thread-filing-mark"><View style={[styles.dot, { backgroundColor: p.muted }]} /></View>
     <View style={styles.rows}>
       {card.items.map(item => {
         const label = stale ? `${threadFilingLabel(item)} · not current` : threadFilingLabel(item), target = threadFilingTarget(item);
         const key = item.kind + ' ' + item.id;
-        const measure = ({ nativeEvent }: LayoutChangeEvent) => { if (!stale) rowHeights.current.set(key, nativeEvent.layout.height); };
+        const measure = ({ nativeEvent }: LayoutChangeEvent) => { if (!stale) size?.rows.set(key, nativeEvent.layout.height); };
         const copy = <>
           <Text adjustsFontSizeToFit={stale} numberOfLines={stale ? 2 : undefined}
-            style={[styles.label, { color: p.muted }, stale && { maxHeight: rowHeights.current.get(key) }]}>{label}</Text>
+            style={[styles.label, { color: p.muted }, stale && { maxHeight: size?.rows.get(key) }]}>{label}</Text>
           <Text style={[styles.name, { color: p.text }]}>{item.name}</Text>
           {!!target && <Text style={[styles.arrow, { color: p.muted }]} accessible={false}>›</Text>}
         </>;

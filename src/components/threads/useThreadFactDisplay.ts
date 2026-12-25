@@ -33,14 +33,18 @@ type Display = {
   filings: ReadonlyMap<string, RowFilings>;
 };
 
-function latestMarkers(navigation: ThreadSourceNavigation, sources: SourceRows) {
+function latestMarkers(navigation: ThreadSourceNavigation, sources: SourceRows, previous?: Display) {
   const markers = new Map<string, ChatMarker[]>();
   // Historical checks remain available to Status and source navigation.
   const current = new Set(navigation.checks?.map(check => check.sequence));
   for (const event of navigation.records) {
     if (event.kind === 'progress' || event.kind === 'check' && !current.has(event.sequence)) continue;
     const id = sources.get(sourceIdentity(event.source));
-    if (id) markers.set(id, [...(markers.get(id) ?? []), event]);
+    if (!id) continue;
+    // Native layout need not fire again for a live line that stayed in place.
+    const live = previous?.markers.get(id)?.find(slot => slot.kind === event.kind &&
+      (slot.kind === 'check' && event.kind === 'check' ? slot.check_id === event.check_id : slot.sequence === event.sequence));
+    markers.set(id, [...(markers.get(id) ?? []), { ...event, size: live?.size ?? {} }]);
   }
   for (const group of markers.values()) group.sort((a, b) => a.sequence - b.sequence);
   return markers;
@@ -48,34 +52,36 @@ function latestMarkers(navigation: ThreadSourceNavigation, sources: SourceRows) 
 
 // Only the live records can supply content. Match the committed positions,
 // never a queue of intermediate revisions. An absent fact loses its content.
-function keepPlaces(previous: Display | undefined, navigation: ThreadSourceNavigation, sources: SourceRows): Display {
+function keepPlaces(previous: Display, navigation: ThreadSourceNavigation, sources: SourceRows): Display {
   const markers = new Map<string, ChatMarker[]>();
   const filings = new Map<string, RowFilings>();
   const scope = navigation.scope;
-  if (previous?.scope !== scope || navigation.refused) return { scope, markers, filings };
   const bySequence = new Map(navigation.records.map(event => [event.sequence, event]));
   const checks = new Map(navigation.checks?.flatMap(check => check.kind === 'check' ? [[check.check_id, check] as const] : []));
   for (const [id, slots] of previous.markers) {
     const lines: ChatMarker[] = [];
     for (const slot of slots) {
+      const { size } = slot;
       if (slot.kind === 'removed') lines.push(slot);
       else if (slot.kind === 'check' || slot.kind === 'updated') {
         const check = checks.get(slot.check_id);
-        if (!check) lines.push({ kind: 'removed', check_id: slot.check_id, sequence: slot.sequence });
+        if (!check) lines.push({ kind: 'removed', check_id: slot.check_id, sequence: slot.sequence, size });
         else if (slot.kind === 'check' && check.text === slot.text && sourceIdentity(check.source) === sourceIdentity(slot.source)
-          && sources.get(sourceIdentity(check.source)) === id) lines.push(check);
-        else lines.push({ kind: 'updated', check_id: slot.check_id, sequence: slot.sequence });
+          && sources.get(sourceIdentity(check.source)) === id) lines.push({ ...check, size });
+        else lines.push({ kind: 'updated', check_id: slot.check_id, sequence: slot.sequence, size });
       } else {
         const event = bySequence.get(slot.sequence);
-        if (event && event.kind === slot.kind && event.source && sources.get(sourceIdentity(event.source)) === id) lines.push(event);
-        else lines.push({ kind: 'removed', sequence: slot.sequence });
+        if (event && event.kind === slot.kind && event.source && sources.get(sourceIdentity(event.source)) === id) lines.push({ ...event, size });
+        else lines.push({ kind: 'removed', sequence: slot.sequence, size });
       }
     }
     if (lines.length) markers.set(id, lines);
   }
   const cards = new Set(navigation.cards?.map(card => JSON.stringify(card)));
-  const retained = (group: RowFilings['above']) => group?.map(card => cards.has(JSON.stringify(card))
-    ? card : { saved_at: card.saved_at, order: card.order, items: [] });
+  const retained = (group: RowFilings['above']) => group?.map(slot => {
+    const { size, ...card } = slot;
+    return cards.has(JSON.stringify(card)) ? slot : { saved_at: card.saved_at, order: card.order, items: [], size };
+  });
   for (const [id, group] of previous.filings) filings.set(id, { above: retained(group.above), below: retained(group.below) });
   return { scope, markers, filings };
 }
@@ -84,10 +90,12 @@ export function useThreadFactDisplay(navigation: ThreadSourceNavigation | undefi
   rows: readonly { id: string; timestamp?: string }[], exhausted: boolean, reading: boolean) {
   const committed = useRef<Display | undefined>(undefined);
   const display = useMemo(() => {
-    if (!navigation || navigation.exact) return;
-    if (reading) return keepPlaces(committed.current, navigation, sources);
-    return { scope: navigation.scope, markers: latestMarkers(navigation, sources),
-      filings: filingRows(navigation.cards, rows, exhausted) };
+    if (!navigation || navigation.exact || navigation.refused) return;
+    // Measured slots belong to this display even when an exact source unmounts its rows.
+    const previous = committed.current?.scope === navigation.scope ? committed.current : undefined;
+    if (reading) return previous && keepPlaces(previous, navigation, sources);
+    return { scope: navigation.scope, markers: latestMarkers(navigation, sources, previous),
+      filings: filingRows(navigation.cards, rows, exhausted, previous?.filings) };
   }, [navigation, sources, rows, exhausted, reading]);
   useLayoutEffect(() => {
     if (!navigation?.exact || navigation.refused || navigation.scope !== committed.current?.scope) committed.current = display;

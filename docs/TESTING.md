@@ -743,7 +743,10 @@ connection, thread and binding. The harness traces `thread_status_first_read`
 Above newest, compare all mounted notes and their layout inputs. Status and
 source jumps keep using live records. Chat updates same-source check states,
 holds measured space without old actions for moved or removed facts, and
-rebuilds from current records at newest. Refusal drops the held display.
+rebuilds from current records when momentum settles at newest. Verify the held
+heights survive an off-page source visit and Back. Moving or removing a check
+retires its current source jump, while an Event Log visit keeps its historical
+source. Refusal drops the held display.
 The mounted tests exercise layout inputs and synthetic heights. On the phone,
 compare the IDs and text coordinates of every visible note before and after
 the response at normal and large text. Check the middle even when the lowest

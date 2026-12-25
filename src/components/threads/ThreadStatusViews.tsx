@@ -143,7 +143,7 @@ function MilestoneRow({ entry, context, onQuestion, onReview }: { entry: Milesto
 export function ThreadStatusView({ status, context, position, milestones, laneColor, decisions, onFilter, onSource, onQuestion, onReview }: {
   status: ThreadStatusController; waiting?: boolean; context?: ThreadStatusContext; position: StatusPanelPosition; milestones?: ThreadMilestones;
   laneColor: string; decisions: boolean; onFilter: (value: boolean) => void;
-  onSource?: (source: StatusSource) => void; onQuestion?: (link: OpenThreadQuestion) => void; onReview?: (link: ReviewLink) => void;
+  onSource?: (source: StatusSource, checkId?: string) => void; onQuestion?: (link: OpenThreadQuestion) => void; onReview?: (link: ReviewLink) => void;
 }) {
   const { palette: p } = useActiveTheme();
   // After a failed read the sheet shows no held facts or events: nothing here would mark them as old.
@@ -199,7 +199,7 @@ export function ThreadStatusView({ status, context, position, milestones, laneCo
       </View>}
       {total > 0 && <Section title="Success criteria" action={<Text accessibilityLabel={`${met} of ${total} success criteria met`} style={[styles.label, { color: p.muted }]}>{met} of {total}</Text>} />}
       {current?.checks.map(check => <View key={check.check_id} onLayout={position.layout(`check-${check.check_id}`)}>
-        <Pressable accessibilityRole="button" disabled={!onSource} accessibilityLabel={`Criterion source: ${check.text}`} onPress={() => onSource?.(check.source)} style={styles.criterion}>
+        <Pressable accessibilityRole="button" disabled={!onSource} accessibilityLabel={`Criterion source: ${check.text}`} onPress={() => onSource?.(check.source, check.check_id)} style={styles.criterion}>
           <CriterionMark met={check.state === 'met'} />
           <Text style={[styles.body, { color: check.state === 'met' ? p.text : p.dim, flex: 1 }]}>{check.text}</Text>
         </Pressable>

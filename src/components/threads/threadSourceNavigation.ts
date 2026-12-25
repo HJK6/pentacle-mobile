@@ -16,9 +16,9 @@ export type SourceNavigator = {
   jumpQuestion?: (question: OpenThreadQuestion) => Promise<boolean>;
   restore: () => void;
 };
-export type ChatMarker = StatusEvent
+export type ChatMarker = (StatusEvent
   | { kind: 'updated'; sequence: number; check_id: string }
-  | { kind: 'removed'; sequence: number; check_id?: string };
+  | { kind: 'removed'; sequence: number; check_id?: string }) & { size: { height?: number } };
 export type ThreadSourceNavigation = {
   navigator: MutableRefObject<SourceNavigator | null>;
   records: readonly StatusEvent[];
@@ -39,7 +39,7 @@ export type ThreadSourceNavigation = {
 };
 export type SourceRows = ReadonlyMap<string, string>;
 export const EMPTY_SOURCE_ROWS: SourceRows = new Map();
-const EMPTY_MARKERS: ReadonlyMap<string, StatusEvent[]> = new Map();
+const EMPTY_MARKERS: ReadonlyMap<string, ChatMarker[]> = new Map();
 
 export const sourceIdentity = (source: StatusSource) => JSON.stringify(statusSourceKey(source));
 
