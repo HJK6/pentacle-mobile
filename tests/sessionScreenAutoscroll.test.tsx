@@ -912,6 +912,176 @@ describe('a drag is never pulled back to the bottom', () => {
   });
 });
 
+// A caption stands on its row until a read says otherwise. A thread closed to the account, or a failed read of the
+// thread list, takes all captions away at once: every row that had one loses height, and the list can then report the
+// newest message's position by itself. That must not start following. What does: the reader's own scroll, a tap on the
+// arrow, a message sent, and opening the chat.
+describe('only the reader starts following the newest message', () => {
+  type Frame = Record<string, any>;
+  const HOME = 'home:assistant';
+  const FAR_ABOVE_OFFSET = 2380;
+  const wire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
+  const closing = 'thr-' + 'a'.repeat(32), staying = 'thr-' + 'b'.repeat(32);
+  const credential = 'pentacle-auth-v2:' + Buffer.from(JSON.stringify({ client_kind: 'pentacle-mobile',
+    credential_id: '123e4567-e89b-12d3-a456-426614174000', proof_key: Buffer.alloc(32, 7).toString('base64url'), version: 2 })).toString('base64url');
+  const home = session({ stream_id: HOME, host: 'home', provider: 'composite', session_name: 'assistant', session_kind: 'assistant_composite',
+    session_generation: 'fixture-generation', bootstrap_state: 'ready' } as Partial<PentacleSessionSummary>);
+  const row = (seq: number, text: string, extra: Frame = {}): Frame => ({ ...event(seq, text, 'USER'), host: 'home', provider: 'composite',
+    session_id: HOME, session_name: 'assistant', stream_id: HOME, session_generation: 'fixture-generation', message_id: 'input-' + seq,
+    raw: { assistant_composite: true }, ...extra });
+  const captioned = (thread_origin: Frame) => ({ raw: { assistant_composite: true, thread_origin } });
+  const rows = [
+    row(1, 'First question', captioned({ direction: 'for', thread_ids: [closing] })),
+    row(2, 'First answer', { kind: 'ASSIST_TEXT', publish_kind: 'prose', message_id: 'publication:2', ...captioned({ direction: 'from', thread_id: closing }) }),
+    row(3, 'Second question', captioned({ direction: 'for', thread_ids: [staying] })),
+  ];
+  const thread = (id: string) => ({ thread_id: id, canonical_thread_id: id, title: id === closing ? 'Trail notes' : 'Bridge notes',
+    filing: { ...wire.show.filing, mark: id } });
+  let service: { open: string[]; listFails: boolean; historyAnswers: boolean };
+  let answered: Set<string>;
+  function reply(frame: Frame): Frame | undefined {
+    switch (frame.type) {
+      case 'request_stream_events': return service.historyAnswers && frame.stream_id === HOME ? { type: 'request_stream_events.ok', stream_id: HOME,
+        session_generation: 'fixture-generation', complete: true, events: rows.filter((held) => held.daemon_seq < (frame.before_daemon_seq ?? Infinity)) } : undefined;
+      case 'thread_ledger.thread.list': return service.listFails ? { type: 'thread_ledger.thread.list.error', error_code: 'internal_error' }
+        : { ...wire.list, threads: service.open.map((id) => ({ ...wire.list.threads[0], ...thread(id) })) };
+      case 'thread_ledger.thread.show': return service.open.includes(frame.thread_id) ? { ...wire.show, ...thread(frame.thread_id) }
+        : { type: 'thread_ledger.thread.show.error', error_code: 'thread_not_found' };
+    }
+  }
+  /** Answers the reads that are out, and those the answers lead to. */
+  async function serve(socket: MockWebSocket) {
+    for (let round = 0; round < 6; round += 1) {
+      for (const frame of socket.sent.map((raw) => JSON.parse(raw) as Frame)) {
+        const answer = !answered.has(frame.request_id) && reply(frame);
+        if (!answer) continue;
+        answered.add(frame.request_id);
+        await act(async () => { socket.message({ ...answer, request_id: frame.request_id }); });
+      }
+      await settle();
+    }
+  }
+  const captions = () => screen.queryAllByTestId(/^thread-(origin|named-answer)-/);
+  async function mountFrontDesk() {
+    mockParams = { streamId: encodeURIComponent(HOME) };
+    require('../src/services/pentacleStream').setPentacleAuthToken(credential);
+    render(<SessionScreen />);
+    act(() => { jest.advanceTimersByTime(0); });
+    const socket = latestSocket();
+    await act(async () => {
+      socket.open();
+      socket.message({ type: 'welcome', auth: { operator: { protocol_version: 2, scheme: 'hmac-sha256-v2',
+        nonce: 'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8', expires_at: Date.now() / 1000 + 10 } } });
+      socket.message({ type: 'snapshot', sessions: [home], events: [] });
+    });
+    await settle();
+    await serve(socket);
+    expect(captions()).toHaveLength(3);
+    return socket;
+  }
+  const arrow = () => screen.queryByTestId('new-messages-pill');
+  /** What the list reports by itself when its rows lose height: no touch, no drag. */
+  async function rowsLoseHeight() {
+    await list('onScroll', at(0));
+    await list('onContentSizeChange', 390, 1300);
+    await settle();
+  }
+  async function expectFollowing() {
+    expect(arrow()).toBeNull();
+    expect(listIsAnchored()).toBe(false);
+    mockScrollToOffset.mockClear();
+    await list('onContentSizeChange', 390, 2000);
+    expect(scrolledToBottomCalls()).toHaveLength(1);
+  }
+  function expectReading() {
+    expect(scrolledToBottomCalls()).toHaveLength(0);
+    expect(arrow()).toBeTruthy();
+    expect(listIsAnchored()).toBe(true);
+  }
+
+  beforeEach(() => {
+    service = { open: [closing, staying], listFails: false, historyAnswers: true };
+    answered = new Set();
+  });
+  afterEach(() => { require('../src/services/pentacleStream').setPentacleAuthToken(null); });
+
+  test.each([
+    ['a thread is closed to the account', () => { service.open = [staying]; }],
+    ['the thread list cannot be read', () => { service.listFails = true; }],
+  ] as [string, () => void][])('captions go because %s, and the reader stays far above', async (_, change) => {
+    const socket = await mountFrontDesk();
+    await scrollTo(FAR_ABOVE_OFFSET);
+    mockScrollToOffset.mockClear();
+    change();
+    service.historyAnswers = false;
+    await act(async () => { socket.message({ type: 'assistant.thread_origins.changed', stream_id: HOME }); });
+    await serve(socket);
+    // Not only the closed thread's captions: all of them.
+    expect(captions()).toHaveLength(0);
+    await rowsLoseHeight();
+    expectReading();
+    await act(async () => { socket.message({ type: 'chat.event', event: row(4, 'Arrives while reading') }); });
+    await settle();
+    expect(screen.getByText('Arrives while reading')).toBeTruthy();
+    expectReading();
+  });
+
+  test('a touch that stops the way to the newest message leaves the reader there', async () => {
+    await mountAtBottom();
+    await scrollTo(FAR_ABOVE_OFFSET);
+    await act(async () => { fireEvent.press(arrow()!); });
+    await list('onScroll', at(900));
+    await list('onTouchStart', {});
+    await list('onTouchEnd', { nativeEvent: { touches: [] } });
+    mockScrollToOffset.mockClear();
+    await rowsLoseHeight();
+    expectReading();
+  });
+
+  test('a chat that opens follows while its captions come', async () => {
+    await mountFrontDesk();
+    await expectFollowing();
+  });
+
+  test.each([
+    ['the reader drags to the newest message', async () => {
+      await list('onScrollBeginDrag', at(900));
+      await list('onScroll', at(0));
+      await list('onScrollEndDrag', at(0));
+    }],
+    ['a drag runs out at the newest message', async () => {
+      await list('onScrollBeginDrag', at(900));
+      await list('onScrollEndDrag', at(600));
+      await list('onMomentumScrollBegin', at(600));
+      await list('onScroll', at(0));
+      await list('onMomentumScrollEnd', at(0));
+    }],
+    ['the reader taps the arrow', async () => {
+      await act(async () => { fireEvent.press(arrow()!); });
+      await list('onScroll', at(900));
+      await list('onScroll', at(0));
+    }],
+    ['the reader sends a message', async () => {
+      fireEvent.changeText(screen.getByTestId('composer-input'), 'my own message');
+      await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
+      await settle();
+      await list('onScroll', at(900));
+      await list('onScroll', at(0));
+    }],
+    ['the reader taps the status bar', async () => {
+      await list('onScroll', at(900));
+      await list('onScroll', at(0));
+      await act(async () => { lastFlatListProps.onScrollToTop?.(at(0)); });
+    }],
+  ] as [string, () => Promise<void>][])('%s, and the chat follows again', async (_, arrive) => {
+    await mountAtBottom();
+    await scrollTo(FAR_ABOVE_OFFSET);
+    expect(arrow()).toBeTruthy();
+    await arrive();
+    await expectFollowing();
+  });
+});
+
 const at = (y: number) => ({ nativeEvent: { contentOffset: { y } } });
 const list = (name: string, ...args: unknown[]) => act(async () => { lastFlatListProps[name](...args); });
 const wait = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
