@@ -918,7 +918,8 @@ describe('a drag is never pulled back to the bottom', () => {
 // A caption stands on its row until a read says otherwise. A thread closed to the account, or a failed read of the
 // thread list, takes all captions away at once: every row that had one loses height, and the list can then report the
 // newest message's position by itself. That must not start following. What does: the reader's own scroll, a tap on the
-// arrow, a message sent, and opening the chat.
+// arrow, a message sent, opening the chat, a bubble that lands there, a return from a link or a source, and the end of
+// any scroll the app commands.
 describe('only the reader starts following the newest message', () => {
   type Frame = Record<string, any>;
   const HOME = 'home:assistant';
@@ -1047,6 +1048,28 @@ describe('only the reader starts following the newest message', () => {
     await act(async () => { mockSummaryScroll!.pause(); });
     await list('onScroll', at(0));
     await act(async () => { mockSummaryScroll!.shift(0); });
+    await expectFollowing();
+  });
+
+  // The last position on the way does not follow yet, the end of the way does. Back returns to that end.
+  test('the reader taps the status bar, opens a source and goes back, and the chat follows', async () => {
+    const source = { happened_at: '2026-07-23T12:00:01.000Z', subject_id: 'message-1', subject_kind: 'operator_message', subject_stream: STREAM_ID };
+    const navigation: import('../src/components/threads/threadSourceNavigation').ThreadSourceNavigation = { navigator: { current: null }, records: [], scope: {} };
+    const { SessionScreen: Conversation } = require('../src/components/chat/Chat');
+    SessionScreen = () => <Conversation streamId={STREAM_ID} sourceNavigation={navigation} />;
+    await mountAtBottom();
+    await scrollTo(FAR_ABOVE_OFFSET);
+    await list('onScroll', at(900));
+    await list('onScroll', at(0));
+    await act(async () => { lastFlatListProps.onScrollToTop?.(at(0)); });
+    await act(async () => {
+      const shown = navigation.navigator.current!.jumpSource!(source, { ...source, entry_kind: 'message', author: 'operator',
+        opening_words: 'seed one', detail: '', source_missing: false, pointer: {}, full_text: true, text: 'seed one' });
+      jest.advanceTimersByTime(60);
+      expect(await shown).toBe(true);
+    });
+    expect(arrow()).toBeTruthy();
+    await act(async () => { navigation.navigator.current!.restore(); });
     await expectFollowing();
   });
 
