@@ -182,6 +182,36 @@ describe('assertStable', () => {
     })).rejects.toMatchObject({ kind: 'max_wait_exceeded' });
   });
 
+  test('a stalled quiet-window poll reports the earlier expired deadline', async () => {
+    const condition: AssertStablePredicate = (snap) => snap.state.connected;
+    // The second poll comes after both deadlines.
+    const stalled = () => {
+      const { setup } = harnessWithState();
+      let polls = 0;
+      setup.monotonic = () => (polls < 2 ? 0 : 150);
+      setup.flush = async () => {
+        polls += 1;
+      };
+      return setup;
+    };
+
+    await expect(assertStable(stalled(), {
+      condition,
+      initial: condition,
+      settle_ms: 20,
+      quiet_window_ms: 80,
+      max_wait_ms: 10,
+    })).rejects.toMatchObject({ kind: 'max_wait_exceeded' });
+
+    await expect(assertStable(stalled(), {
+      condition,
+      initial: condition,
+      settle_ms: 20,
+      quiet_window_ms: 80,
+      max_wait_ms: 100,
+    })).resolves.toMatchObject({ ok: true });
+  });
+
   test('FlatList-remount-equivalence case: same row_id set with new React identities passes', async () => {
     const before = baseState({
       events: [rowEvent('row-a', 'native-1', 1), rowEvent('row-b', 'native-2', 2)],
