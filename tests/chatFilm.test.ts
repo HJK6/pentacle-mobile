@@ -106,3 +106,25 @@ test('threads keep one checked film and nothing else that is not a picture', () 
   expect(threadFilmMedia({ attachments: [{ key: 'a'.repeat(64), mime: 'application/pdf', size: 3 }] })).toEqual({});
   expect(threadFilmMedia(null)).toEqual({});
 });
+
+// Run the actual inline page with a pending HEAD, including the injected stop
+// command. Unmounting the native view and completing the fetch can race.
+test('a released page ignores both a late 200 and its own play button', async () => {
+  const html = filmPage({ origin: ORIGIN, src: ORIGIN+'/api/chat/video/'+film.upload_id, start: 0, length: '1:00' });
+  const play = jest.fn(async () => {});
+  const video = { play, pause:jest.fn(), paused:true, addEventListener:jest.fn(), removeAttribute:jest.fn(), load:jest.fn() };
+  const button = { setAttribute:jest.fn(), onclick:()=>{} };
+  const document = { getElementById:(id:string) => id==='v' ? video : id==='p' ? button : {} };
+  const window = { ReactNativeWebView:{postMessage:jest.fn()} };
+  let resolve!: (result:{status:number})=>void;
+  const pending = new Promise<{status:number}>(done=>{resolve=done;});
+  const head = jest.fn(()=>pending);
+  const script = html.split('<script>')[1].split('</script>')[0];
+  new Function('window','document','fetch',script)(window,document,head);
+  expect(head).toHaveBeenCalledWith(expect.any(String),expect.objectContaining({method:'HEAD'}));
+  new Function('window',require('../src/services/chatFilmPage').FILM_PAGE_PAUSE)(window);
+  resolve({status:200});
+  await pending;
+  button.onclick();
+  expect(play).not.toHaveBeenCalled();
+});

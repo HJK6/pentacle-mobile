@@ -207,3 +207,68 @@ test('Save hands the film to the save path once and shows gone when the host say
   expect(mockSave).toHaveBeenCalledTimes(1);
   expect(mockSave.mock.calls[0][0]).toMatchObject({ upload_id: film.upload_id, size: film.size });
 });
+
+test.each(['loading','playing'])('capture releases the mounted %s player until a new tap', state => {
+  const ui = render(<AttachmentBubble {...base} attachment={film} testID="a" />);
+  fireEvent.press(ui.getByTestId('a-video-play'));
+  if (state==='playing') send(ui,'a','playing',9);
+  const previous = page(ui,'a');
+  act(() => { mockRecording=true; mockRecorderListeners.forEach(listener=>listener({status:'recording'})); });
+  expect(ui.queryByTestId('a-video-player') === null).toBe(true);
+  fireEvent.press(ui.getByTestId('a-video-play'));
+  expect(ui.queryByTestId('a-video-player')).toBeNull();
+  act(() => { mockRecording=false; mockRecorderListeners.forEach(listener=>listener(null)); });
+  expect(ui.queryByTestId('a-video-player')).toBeNull();
+  fireEvent.press(ui.getByTestId('a-video-play'));
+  const next = page(ui,'a').source;
+  expect(next).not.toBe(previous.source);
+  if (state==='playing') expect(next.html).toContain('start=9');
+  act(()=>previous.onContentProcessDidTerminate({nativeEvent:{}}));
+  expect(page(ui,'a').source).toBe(next);
+});
+
+test('background releases the mounted player and foreground waits for a tap', () => {
+  const listeners: ((state: string) => void)[] = [];
+  const spy = jest.spyOn(AppState,'addEventListener').mockImplementation((_type,listener)=>{
+    listeners.push(listener as (state:string)=>void); return {remove:jest.fn()} as never;
+  });
+  try {
+    const ui=render(<AttachmentBubble {...base} attachment={film} testID="a" />);
+    fireEvent.press(ui.getByTestId('a-video-play'));
+    send(ui,'a','playing',5);
+    act(()=>listeners.forEach(listener=>listener('background')));
+    expect(ui.queryByTestId('a-video-player') === null).toBe(true);
+    fireEvent.press(ui.getByTestId('a-video-play'));
+    act(()=>listeners.forEach(listener=>listener('active')));
+    expect(ui.queryByTestId('a-video-player')).toBeNull();
+    fireEvent.press(ui.getByTestId('a-video-play'));
+    expect(page(ui,'a').source.html).toContain('start=5');
+  } finally { spy.mockRestore(); }
+});
+
+jest.mock('@react-navigation/native',()=>({
+  NavigationContext:require('react').createContext(undefined), useIsFocused:()=>true,
+}));
+jest.mock('../src/components/threads/ThreadStatusViews',()=>({ThreadStatusView:()=>null}));
+
+test('opening Status releases playback without unmounting the retained conversation', () => {
+  const {ThreadStatusDetail} = require('../src/components/threads/ThreadStatusDetail') as typeof import('../src/components/threads/ThreadStatusDetail');
+  const status = {scope:{threadId:'thread-a',reader:undefined,boundary:'fixture',binding:'ledger'},read:jest.fn(async()=>{})};
+  const unmount = jest.fn();
+  function Conversation() {
+    React.useEffect(()=>()=>{unmount();},[]);
+    return <AttachmentBubble {...base} attachment={film} testID="a" />;
+  }
+  const view=(visible:boolean)=><ThreadStatusDetail status={status} statusVisible={visible} laneColor="#444"
+    titleHeader={null} sourceHeader={null} onStatusVisibleChange={jest.fn()} conversation={()=><Conversation />} />;
+  const ui=render(view(false));
+  fireEvent.press(ui.getByTestId('a-video-play'));
+  send(ui,'a','playing',7);
+  ui.rerender(view(true));
+  expect(unmount).not.toHaveBeenCalled();
+  expect(ui.queryByTestId('a-video-player',{includeHiddenElements:true}) === null).toBe(true);
+  ui.rerender(view(false));
+  expect(ui.queryByTestId('a-video-player')).toBeNull();
+  fireEvent.press(ui.getByTestId('a-video-play'));
+  expect(page(ui,'a').source.html).toContain('start=7');
+});
