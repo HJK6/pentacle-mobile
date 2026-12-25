@@ -9,6 +9,9 @@ have no composer.
 
 Each pane has one inverted list. On iOS the rows within the virtualized window
 stay attached so the native scroll anchor can keep the reader's place.
+Across a layout update the same native view must still belong to the same
+row. If it was detached or reused, the next surviving visible row anchors
+the transcript. If none survives, the list skips that correction.
 Load earlier keeps its space while behind the header. It becomes visible
 and tappable when the reader reaches the oldest displayed row.
 
