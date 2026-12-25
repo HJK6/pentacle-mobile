@@ -2346,7 +2346,8 @@ describe('thread media on the shared composer', () => {
   test('an unlinked staged photo is invisible in a linked opening and returns on unlink', async () => {
     await editor(true);
     await stagePhoto();
-    fireEvent.press(await screen.findByLabelText('Open Existing'));
+    const existing = await screen.findByLabelText('Open Existing');
+    await act(async () => { fireEvent.press(existing); });
     await restoreLinkedOpening();
     const unlink = await screen.findByLabelText('Remove link');
     await screen.findByTestId('composer-input');
