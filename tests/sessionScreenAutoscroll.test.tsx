@@ -35,6 +35,8 @@ const SCROLLED_UP_OFFSET = 480;
 
 let mockParams: Record<string, unknown> = { streamId: encodeURIComponent(STREAM_ID) };
 let lastFlatListProps: any = null;
+// What a bubble that opens or closes asks of the list.
+let mockSummaryScroll: import('../src/components/chat/MessageSummary').SummaryScroll | null = null;
 let mockIsFocused = true;
 // One entry per transcript-list render: how many rows it mounted, and whether native
 // position maintenance was armed for that exact commit.
@@ -90,6 +92,7 @@ jest.mock('react-native', () => {
   // scroll calls can be asserted directly instead of inferred.
   const MockFlatList = ReactForMock.forwardRef((props: any, ref: any) => {
     lastFlatListProps = props;
+    mockSummaryScroll = ReactForMock.useContext(require('../src/components/chat/MessageSummary').SummaryScrollContext);
     mockRenderLog.push({
       // Inverted list: data[0] is the newest row, so this identifies the commit that first
       // carried an arriving message.
@@ -1036,6 +1039,15 @@ describe('only the reader starts following the newest message', () => {
     mockScrollToOffset.mockClear();
     await rowsLoseHeight();
     expectReading();
+  });
+
+  // Its rows get shorter and the list goes back to the newest message by itself, before the bubble says where it landed.
+  test('a bubble that closes at the newest message of a short chat leaves no arrow', async () => {
+    await mountAtBottom();
+    await act(async () => { mockSummaryScroll!.pause(); });
+    await list('onScroll', at(0));
+    await act(async () => { mockSummaryScroll!.shift(0); });
+    await expectFollowing();
   });
 
   test('a chat that opens follows while its captions come', async () => {
