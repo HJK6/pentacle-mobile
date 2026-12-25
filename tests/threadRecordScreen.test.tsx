@@ -6600,7 +6600,7 @@ describe('ordinary desk thread reading and sending', () => {
     };
     readEarlier();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
-    expect(rows().map(row => row.text)).toContain(evidence.opening_words);
+    expect(rows().map(row => row.text)).toContain(`Renamed to ${evidence.opening_words}`);
     expect(rows().map(row => row.text)).not.toContain(assigned.opening_words);
     const oldIDs = rows().map(row => row.id);
     entries.unshift(entry(4, 'New planner message'));

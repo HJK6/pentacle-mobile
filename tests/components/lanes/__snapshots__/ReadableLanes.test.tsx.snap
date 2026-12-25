@@ -2728,7 +2728,7 @@ exports[`legacy fixture card and item remain visually unchanged without optional
                             {
                               "children": null,
                               "props": {
-                                "d": "M9 3h6M10 3v6l-5.5 9.5A2 2 0 0 0 6.2 21h11.6a2 2 0 0 0 1.7-2.5L14 9V3M7.5 15h9",
+                                "d": "M12 4l8 8-8 8-8-8z",
                                 "fill": {
                                   "payload": 4278190080,
                                   "type": 0,
@@ -2796,7 +2796,7 @@ exports[`legacy fixture card and item remain visually unchanged without optional
                       "justifyContent": "center",
                       "width": 18,
                     },
-                    "testID": "lane-icon-flask",
+                    "testID": "lane-icon-unknown",
                   },
                   "type": "View",
                 },

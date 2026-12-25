@@ -162,6 +162,17 @@ test('a loading sheet shows one spinner and an unavailable one a single message 
   expect(sheet().queryByLabelText('Loading events')).toBeNull();
 });
 
+test('a failed read leaves no kept criteria, log rows or update time reading as current', () => {
+  const view = render(pane());
+  const sheet = () => within(screen.getByTestId('thread-status-sheet'));
+  const kept = () => [sheet().queryAllByText('Success criteria'), sheet().queryAllByLabelText(/success criteria met|^Criterion source/),
+    sheet().queryAllByTestId(/^thread-status-(source|reason)-/), sheet().queryAllByText(/^Updated /)].map(found => found.length > 0);
+  expect(kept()).toEqual([true, true, true, true]);
+  view.rerender(pane({ ...status(), unavailable: true, all: { events: current.events, next: null, error: true } }));
+  expect(sheet().getByText('Status unavailable')).toBeTruthy();
+  expect(kept()).toEqual([false, false, false, false]);
+});
+
 test.each([
   [null, /^Updated .+\d:\d\d( [AP]M)?$/],
   [0, /^Updated .+ · 0 messages from you since this update$/],

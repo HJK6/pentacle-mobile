@@ -5046,6 +5046,11 @@ function visibleMedia(entry: unknown): ThreadMedia {
   try { return threadMedia(entry as ThreadMedia); } catch { return {}; }
 }
 
+// A missing source never shows the title it was saved with.
+function renameActivity(entry: ThreadTimelineEntry, title: string): string {
+  return !entry.source_missing && title.trim() ? `Renamed to ${title}` : 'Thread renamed';
+}
+
 function conversationActivity(entry: ThreadTimelineEntry, seenLeadEvents: Set<string>, text: string): string | undefined {
   const source = entry.pointer.thread_id;
   if (entry.detail === 'opened') return entry.source_missing ? 'Thread opened' : undefined;
@@ -5201,8 +5206,10 @@ function ledgerEvent(entry: ThreadTimelineEntry, inline: Set<string>, seen: Set<
   const {text, full, sourceMissing} = threadEntryBody(entry);
   const kind = threadEntryPresentation(entry);
   const words = sourceMissing ? entry.opening_words : text;
-  const body = !readOnly && entry.subject_kind === 'thread_event' && entry.entry_kind === 'thread_event'
-    ? conversationActivity(entry, seen, words) : words;
+  const event = entry.subject_kind === 'thread_event' && entry.entry_kind === 'thread_event';
+  // A rename is worded before the empty-row filter, and in a read-only chat too.
+  const body = event && entry.detail === 'renamed' ? renameActivity(entry, words)
+    : !readOnly && event ? conversationActivity(entry, seen, words) : words;
   if (body === undefined || (!readOnly && kind === 'activity' && (!/[\p{L}\p{N}]/u.test(body) || /^activity$/i.test(body.trim())))) return;
   const accessible = full && !sourceMissing;
   const dashboardLink = accessible && kind === 'reply' && parseDashboardLinkEvent({raw:{dashboard_link:entry.dashboard_link}});
@@ -5439,6 +5446,7 @@ function ChatViewport({
     <ChatMessageRow readOnly={readOnly} expanded={harnessExpandedRowId === item.id}
       item={item} notice={item.notice}
       statusMarkers={sourceAdapter.markers.get(item.id)}
+      staleFacts={sourceAdapter.stale}
       laneColor={sourceAdapter.color}
       filings={rowFilings.get(item.id)}
       onOpenFiling={openFiling}
@@ -5464,7 +5472,7 @@ function ChatViewport({
       selectionRowPosition={transcriptData.length - 1 - index}
       onOpenDirectChildThread={openChild}
     />
-	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.color, sourceAdapter.highlighted, rowFilings, openFiling, readOnly, confirmed]);
+	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.stale, sourceAdapter.color, sourceAdapter.highlighted, rowFilings, openFiling, readOnly, confirmed]);
   // A callback used as a component type remounts the active paging button
   // whenever its props change. Keep the element mounted through refreshes.
   const transcriptFooter = useMemo(() => (
@@ -5805,35 +5813,29 @@ function ChatViewport({
   );
 }
 
-export function ChatMessageRow({ expanded, notice, statusMarkers, laneColor, filings, onOpenFiling, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; statusMarkers?: readonly StatusEvent[]; laneColor?: string; filings?: RowFilings; onOpenFiling?: (target: FilingTarget) => void; sourceHighlighted?: boolean }) {
-  // Checks keep their marker on the message; objectives, scopes and decisions read as lines after it.
-  const checks = statusMarkers?.filter(entry => entry.kind === 'check');
-  const lines = statusMarkers?.filter(entry => threadFactLabel(entry)).sort((a, b) => a.sequence - b.sequence);
+export function ChatMessageRow({ expanded, notice, statusMarkers, staleFacts, laneColor, filings, onOpenFiling, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; staleFacts?: boolean; statusMarkers?: readonly StatusEvent[]; laneColor?: string; filings?: RowFilings; onOpenFiling?: (target: FilingTarget) => void; sourceHighlighted?: boolean }) {
+  // Saved facts read as lines after their source message.
+  const lines = statusMarkers?.filter(entry => entry.kind === 'check' || threadFactLabel(entry)).sort((a, b) => a.sequence - b.sequence);
   const content = <TranscriptRowWithFetchedAttachments {...props} />;
   return (
     <View style={[styles.machineGroup, expanded && styles.harnessExpandedRow,
       sourceHighlighted && { borderColor: props.chrome.accent, borderWidth: 1, borderRadius: 5 }]}
       testID={sourceHighlighted ? 'thread-status-source-highlight' : undefined}>
-      {!!filings?.above && !!onOpenFiling && <ThreadFilingCards cards={filings.above} onOpen={onOpenFiling} />}
-      {!!checks?.length && <ThreadStatusMarker color={props.chrome.accent} />}
+      {!!filings?.above && !!onOpenFiling && <ThreadFilingCards cards={filings.above} stale={staleFacts} onOpen={onOpenFiling} />}
       {props.item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{props.item.timestampLabel}</Text> : null}
       {notice ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{notice}</Text> : null}
       {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId} duty={props.item.duty}>{content}</ThreadOriginRow> : content}
-      {lines?.map(entry => <ThreadEventLine key={entry.sequence} entry={entry} color={laneColor ?? props.chrome.accent} words={props.item.text} />)}
-      {!!filings?.below && !!onOpenFiling && <ThreadFilingCards cards={filings.below} onOpen={onOpenFiling} />}
+      {lines?.map(entry => <ThreadEventLine key={entry.sequence} entry={entry} color={laneColor ?? props.chrome.accent} words={props.item.text} stale={staleFacts} />)}
+      {!!filings?.below && !!onOpenFiling && <ThreadFilingCards cards={filings.below} stale={staleFacts} onOpen={onOpenFiling} />}
     </View>
   );
 }
 
-function ThreadEventLine({ entry, color, words }: { entry: StatusEvent; color: string; words: string }) {
+function ThreadEventLine({ entry, color, words, stale }: { entry: StatusEvent; color: string; words: string; stale?: boolean }) {
   const { row, hold, settle } = useHeldTop();
   return <View ref={row} onLayout={settle} collapsable={false} style={styles.eventLine} testID={`thread-event-line-${entry.sequence}`}>
-    <RecordRow entry={entry} color={color} line={{ words, hold }} />
+    <RecordRow entry={entry} color={color} line={{ words, hold, stale }} />
   </View>;
-}
-
-function ThreadStatusMarker({ color }: { color: string }) {
-  return <View style={{ paddingVertical: 3 }}><Text style={{ color }}>Criterion</Text></View>;
 }
 
 function RestoredPhoto({ image, index }: { image: NonNullable<ThreadMedia['attachments']>[number]; index: number }) {
