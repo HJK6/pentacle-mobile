@@ -4992,6 +4992,9 @@ export function useChatScroll() {
   // bottom checks it when it fires, because isAtBottomRef still reads true until the first onScroll.
   // isDragging is its rendered copy and trails it by a commit.
   const gestureRef = useRef(false);
+  // True from a tap on the arrow, or a send, until the list is at the newest message or the reader touches it. On
+  // the way the list reports the positions above, and no gesture belongs to its arrival.
+  const jumpRef = useRef(false);
   const [isDragging, setIsDragging] = useState(false);
   // The view's hold on the rows it shows, for as long as it does not rest at the newest one.
   const [reader] = useState(createChatReaderHold);
@@ -5003,10 +5006,12 @@ export function useChatScroll() {
   // The one place a gesture ends, whether or not the list sent its end.
   const resetGesture = useCallback(() => {
     gestureRef.current = false;
+    jumpRef.current = false;
     setIsDragging(false);
   }, []);
   const jumpToLatest = useCallback(() => {
     resetGesture();
+    jumpRef.current = true;
     reader.jumpStarted();
     setAtBottom(true);
     transcriptRef.current?.scrollToOffset({ offset: 0, animated: true });
@@ -5021,7 +5026,7 @@ export function useChatScroll() {
     });
     return () => subscription.remove();
   }, [resetGesture, reader]);
-  return { reader, isAtBottom, isAtBottomRef, gestureRef, isDragging, setIsDragging, resetGesture, setAtBottom, transcriptRef, jumpToLatest };
+  return { reader, isAtBottom, isAtBottomRef, gestureRef, jumpRef, isDragging, setIsDragging, resetGesture, setAtBottom, transcriptRef, jumpToLatest };
 }
 
 const inputKey = threadInputRowId;
@@ -5377,7 +5382,7 @@ function ChatViewport({
     unreadCount, setUnreadCount, lastSeenKeyRef, readRowsRef, previousLengthRef, hasInitializedLastSeenRef } = history;
   const { actions, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
     retryFromChat, discardFromChat, directChildForTranscript, openChild, onTranscriptViewableItemsChanged } = native ?? {};
-  const { reader, isAtBottom, isAtBottomRef, gestureRef, resetGesture, setAtBottom, transcriptRef } = scroll;
+  const { reader, isAtBottom, isAtBottomRef, gestureRef, jumpRef, resetGesture, setAtBottom, transcriptRef } = scroll;
   const router = useRouter();
   const isFocused = useIsFocused();
   const placeholderShown = !inspecting && !!renderPlaceholder && !(cards && emptyStateVisible);
@@ -5695,7 +5700,7 @@ function ChatViewport({
                 transcriptRef.current?.scrollToOffset({ offset: 0, animated: false });
               }
             }}
-            onTouchStart={event => { stopReturn(); reader.touchStarted(event?.nativeEvent?.touches?.length); onTouch?.(); }}
+            onTouchStart={event => { stopReturn(); jumpRef.current = false; reader.touchStarted(event?.nativeEvent?.touches?.length); onTouch?.(); }}
             onTouchEnd={event => reader.touchEnded(event.nativeEvent?.touches?.length ?? 0)}
             onTouchCancel={() => reader.touchEnded(0)}
             onScrollBeginDrag={() => {
@@ -5717,7 +5722,11 @@ function ChatViewport({
                 clearTimeout(settleReturn.current);
                 if (Math.abs(y - position.offset) <= NEAR_BOTTOM_OFFSET) confirmReturn();
               }
-              const atBottom = !position.away && y <= NEAR_BOTTOM_OFFSET;
+              // Rows that lose height, as when captions go, can bring the list here by itself. Only the reader
+              // starts following: by a gesture, or by a jump that arrives.
+              const atBottom = !position.away && y <= NEAR_BOTTOM_OFFSET
+                && (isAtBottomRef.current || gestureRef.current || jumpRef.current);
+              if (atBottom) jumpRef.current = false;
               setAtBottom(atBottom);
               reader.moved(y);
               sourceAdapter.onOffset(y, atBottom); onOffset?.(y, atBottom);
@@ -5730,6 +5739,8 @@ function ChatViewport({
             onScrollEndDrag={event => { endGesture(event); reader.dragEnded(); }}
             onMomentumScrollBegin={() => { gestureRef.current = true; reader.runOutStarted(); }}
             onMomentumScrollEnd={event => { endGesture(event); reader.runOutEnded(); }}
+            // A tap on the status bar is the reader's own way to the newest message, and sends no drag.
+            onScrollToTop={endGesture}
             maxToRenderPerBatch={TRANSCRIPT_RENDER_BATCH_ROWS}
             initialNumToRender={INITIAL_RENDERED_TRANSCRIPT_ROWS}
             windowSize={3}

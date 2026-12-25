@@ -58,6 +58,9 @@ loaded ranges without adding rows or moving the history cursor. A plain drop
 keeps proven colours for the same front desk identity. Another identity, a
 changed permission or credential, a closed front desk, an error answer and an
 access refusal retire them. Quote previews stay out of saved history.
+Marks and names that go take height from their rows, and the list can then report the
+newest message's position without a touch. That does not start following: only opening
+the chat, the reader's own scroll, the arrow to the newest message and a message sent do.
 
 One destination shows its mark and name. Several show individual marks in
 the supplied order. The thread list and chat resolve collisions over the same
