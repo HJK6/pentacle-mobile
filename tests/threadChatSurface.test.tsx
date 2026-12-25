@@ -1206,6 +1206,47 @@ describe('late thread facts', () => {
       expect(screen.queryAllByTestId('thread-event-space')).toHaveLength(0);
     });
 
+    test.each([
+      ['moved', 'moved'], ['moved', 'removed'], ['removed', 'moved'], ['removed', 'removed'],
+    ])('second hold keeps the original heights after a check is %s, returned and %s', async (first, second) => {
+      const read = await openNotes();
+      await read.facts(saved());
+      await read.messages();
+      await layOutNotes();
+      const measure = (id: string, height: number) => fireEvent(screen.getByTestId(id), 'layout',
+        { nativeEvent: { layout: { width: 320, height } } });
+      measure('thread-event-line-4', 178);
+      measure('thread-event-line-2', 124);
+      measure('thread-event-line-3', 64);
+      measure('thread-filing-card-1', 96);
+
+      const refresh = async (value: typeof emptyStatusWire | ReturnType<typeof saved>) => {
+        read.next(value);
+        await act(async () => { fireEvent.press(statusChip(false)); });
+        fireEvent.press(statusChip(true));
+      };
+      const hold = async (kind: string, sequence: number) => {
+        scrollUp();
+        await refresh(kind === 'moved' ? saved(check(sequence, 23), false) : emptyStatusWire);
+        expect(lineNumbers()).toEqual([]);
+        expect(screen.queryAllByTestId('thread-check-updated')).toHaveLength(kind === 'moved' ? 1 : 0);
+        expect(screen.queryByTestId('thread-filing-card-1')).toBeNull();
+        const lines = screen.getAllByTestId(/^thread-(check-updated|event-space)$/);
+        const card = screen.UNSAFE_getByType(ThreadFilingCards).findByType(View);
+        return [...lines, card].map(view => StyleSheet.flatten(view.props.style).height);
+      };
+
+      expect(await hold(first, 5)).toEqual([178, 124, 64, 96]);
+      await refresh(saved(check(6, 24)));
+      fireEvent.press(screen.getByTestId('new-messages-pill'));
+      expect(lineNumbers()).toEqual([6, 2, 3]);
+      expect(within(screen.getByTestId('thread-event-line-6')).getByText(check().text)).toBeTruthy();
+      expect(screen.getByTestId('thread-filing-card-1')).toBeTruthy();
+
+      // The same keyed views have their original geometry. Native need not send another layout.
+      expect(await hold(second, 7)).toEqual([178, 124, 64, 96]);
+    });
+
     test('momentum settling at newest applies held facts without another render trigger', async () => {
       const read = await readingNotes();
       await read.refresh(saved(check(5, 23)));

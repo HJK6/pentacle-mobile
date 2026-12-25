@@ -13,7 +13,7 @@ import { registeredDraftKey, isThreadVoiceRequestId, threadInputRowId, threadVoi
 import type { VoiceTake } from '../../services/voiceDelivery';
 import { sourceIdentity, EMPTY_SOURCE_ROWS, nativeSourceRows, useThreadSourceNavigation, type ChatMarker, type QuoteTarget, type ThreadSourceNavigation } from '../../../src/components/threads/threadSourceNavigation';
 import { compareTimelineKeys, timelineEntryKey, mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline, type ThreadTimelineEntry, type ThreadLead } from '../../../src/services/threadLedger';
-import { useFirstStatusWait, useThreadFactDisplay } from '../threads/useThreadFactDisplay';
+import { markerKey, useFirstStatusWait, useThreadFactDisplay } from '../threads/useThreadFactDisplay';
 import { LoadEarlierButton, historyStyles } from '../../../src/components/LoadEarlierButton';
 import { messageLinkNodes, openMessageLink } from '../../../src/services/messageLinks';
 import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
@@ -5729,7 +5729,7 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, staleFacts, la
       {props.item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{props.item.timestampLabel}</Text> : null}
       {notice ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{notice}</Text> : null}
       {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId} duty={props.item.duty}>{content}</ThreadOriginRow> : content}
-      {lines?.map(entry => <ThreadEventLine key={'check_id' in entry && entry.check_id ? 'check-' + entry.check_id : entry.sequence}
+      {lines?.map(entry => <ThreadEventLine key={markerKey(entry)}
         entry={entry} color={laneColor ?? props.chrome.accent} words={props.item.text} stale={staleFacts} />)}
       {!!filings?.below && !!onOpenFiling && <ThreadFilingCards cards={filings.below} stale={staleFacts} onOpen={onOpenFiling} />}
     </View>

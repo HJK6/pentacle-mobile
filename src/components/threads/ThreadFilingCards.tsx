@@ -9,6 +9,8 @@ type PlacedCard = ThreadFilingCard & { size?: { height?: number; rows: Map<strin
 export type RowFilings = { above?: PlacedCard[]; below?: PlacedCard[] };
 export const NO_ROW_FILINGS: ReadonlyMap<string, RowFilings> = new Map();
 
+const filingKey = (card: ThreadFilingCard) => `${card.saved_at} ${card.order}`;
+
 /** The cards of each loaded row. `rows` are newest first, as the inverted list holds them. */
 export function filingRows(cards: readonly ThreadFilingCard[] | ReadonlyMap<string, RowFilings> | undefined,
   rows: readonly { id: string; timestamp?: string }[], exhausted: boolean,
@@ -22,8 +24,9 @@ export function filingRows(cards: readonly ThreadFilingCard[] | ReadonlyMap<stri
     const side = index < 0 ? 'above' : 'below';
     const prior = previous?.get(id)?.[side];
     const placed = group.map(card => {
-      const live = prior?.find(old => old.items.length && old.saved_at === card.saved_at && old.order === card.order);
-      return { ...card, size: live?.size ?? { rows: new Map<string, number>() } };
+      const key = filingKey(card);
+      const slot = prior?.find(old => filingKey(old) === key);
+      return { ...card, size: slot?.size ?? { rows: new Map<string, number>() } };
     });
     result.set(id, { ...result.get(id), [side]: placed });
   }
@@ -32,7 +35,7 @@ export function filingRows(cards: readonly ThreadFilingCard[] | ReadonlyMap<stri
 
 /** One card per status call: one mark, and a line for each spec, goal or lane it saved. */
 export function ThreadFilingCards({ cards, stale, onOpen }: { cards: readonly PlacedCard[]; stale?: boolean; onOpen: (target: FilingTarget) => void }) {
-  return <>{cards.map(card => <FilingCard key={`${card.saved_at} ${card.order}`} card={card} stale={stale} onOpen={onOpen} />)}</>;
+  return <>{cards.map(card => <FilingCard key={filingKey(card)} card={card} stale={stale} onOpen={onOpen} />)}</>;
 }
 
 function FilingCard({ card, stale, onOpen }: { card: PlacedCard; stale?: boolean; onOpen: (target: FilingTarget) => void }) {

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { StatusEvent } from '../../services/threadStatus';
 import { filingRows, type RowFilings } from './ThreadFilingCards';
 import { sourceIdentity, type ChatMarker, type SourceRows, type ThreadSourceNavigation } from './threadSourceNavigation';
 import { traceThreadStatus } from './threadStatusTrace';
@@ -33,6 +34,12 @@ type Display = {
   filings: ReadonlyMap<string, RowFilings>;
 };
 
+// A neutral or empty line can become live again without another native layout.
+// Its measurement follows the same key React uses within this message.
+export function markerKey(entry: StatusEvent | ChatMarker) {
+  return 'check_id' in entry && entry.check_id ? 'check-' + entry.check_id : entry.sequence;
+}
+
 function latestMarkers(navigation: ThreadSourceNavigation, sources: SourceRows, previous?: Display) {
   const markers = new Map<string, ChatMarker[]>();
   // Historical checks remain available to Status and source navigation.
@@ -41,10 +48,9 @@ function latestMarkers(navigation: ThreadSourceNavigation, sources: SourceRows, 
     if (event.kind === 'progress' || event.kind === 'check' && !current.has(event.sequence)) continue;
     const id = sources.get(sourceIdentity(event.source));
     if (!id) continue;
-    // Native layout need not fire again for a live line that stayed in place.
-    const live = previous?.markers.get(id)?.find(slot => slot.kind === event.kind &&
-      (slot.kind === 'check' && event.kind === 'check' ? slot.check_id === event.check_id : slot.sequence === event.sequence));
-    markers.set(id, [...(markers.get(id) ?? []), { ...event, size: live?.size ?? {} }]);
+    const key = markerKey(event);
+    const prior = previous?.markers.get(id)?.find(slot => markerKey(slot) === key);
+    markers.set(id, [...(markers.get(id) ?? []), { ...event, size: prior?.size ?? {} }]);
   }
   for (const group of markers.values()) group.sort((a, b) => a.sequence - b.sequence);
   return markers;
