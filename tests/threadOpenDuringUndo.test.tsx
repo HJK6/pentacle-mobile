@@ -109,14 +109,15 @@ afterEach(() => {
 
 async function openB(long = false, initial: State = 'replaced', onCommit?: () => void) {
   let state = initial;
-  const denied = jest.fn(), selected = jest.fn(), send = jest.fn();
+  let lead = detail(initial).lead;
+  const denied = jest.fn(), selected = jest.fn(), send = jest.fn(), shown = jest.fn();
   const listeners = new Set<(id: string) => void>();
   jest.spyOn(stream, 'subscribeChatDenial').mockImplementation(listener => {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   });
   const show = jest.fn(async (id: string) => {
-    if (id === B) return detail(state);
+    if (id === B) return { ...detail(state), lead };
     if (id === A && state === 'revoked') throw Object.assign(new Error('Thread unavailable'), { code: 'thread_not_found' });
     throw new Error('Unexpected thread');
   });
@@ -132,7 +133,7 @@ async function openB(long = false, initial: State = 'replaced', onCommit?: () =>
   function Phone({ connection }: {connection: string | null}) {
     const [drafts, setDrafts] = React.useState<Record<string, string>>({});
     const browser = <ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} refreshKey={connection}
-      onSelection={selected} onReadDenied={denied} drafts={drafts} onSend={send} sendEnabled
+      onSelection={selected} onShow={shown} onReadDenied={denied} drafts={drafts} onSend={send} sendEnabled
       onDraftChange={(id, value) => setDrafts(old => ({...old, [id]: value}))} />;
     return onCommit ? <React.Profiler id="history" onRender={onCommit}>{browser}</React.Profiler> : browser;
   }
@@ -160,7 +161,8 @@ async function openB(long = false, initial: State = 'replaced', onCommit?: () =>
   }
   const clean = () => ({rows: expected(history(long, state)), draft, foreign: absent});
   return {
-    reader, send, snapshot, clean,
+    reader, send, shown, snapshot, clean,
+    assign(next: typeof lead) { lead = next; },
     change(next: State) { state = next; },
     connection: (connection: string | null) => act(async () => { view.rerender(<Phone connection={connection} />); }),
     // A refused in-flight thread RPC on this connection emits subscribeChatDenial.
@@ -365,4 +367,98 @@ test.each(['own', 'combined'] as const)('a slow first page survives changing rev
   await act(async () => { release(); });
   expect(transcript()).toEqual(expected(history(false, 'later')));
   expect(tracesOfA()).toEqual(absent);
+});
+
+const nextLead = { stream_id: 'fixture:bind', generation: '2' };
+const assigned = expect.objectContaining({ lead: nextLead });
+
+test('a. one answer changes the lead and undoes the combine across both pages', async () => {
+  const b = await openB(true);
+  b.change('undone');
+  b.assign(nextLead);
+  await tick(15_000);
+  expect(b.reader.show).toHaveBeenCalledTimes(2);
+  expect(b.shown).toHaveBeenLastCalledWith(B, assigned);
+  const first = b.snapshot();
+  await tick(45_000);
+  expect({ first, minute: b.snapshot() }).toEqual({ first: b.clean(), minute: b.clean() });
+});
+
+test('b. a session change brings the undo check forward without a second loss or return', async () => {
+  // The old lead leaves the inventory. Only the subsequent access answer binds B to the new one.
+  const inventory = (lead: typeof nextLead) => stream.__handlePentacleStreamMessageForTests({
+    type: 'session.inventory', sessions: [{ stream_id: lead.stream_id, session_generation: lead.generation,
+      session_name: 'printing', host: '', bootstrap_state: 'ready', working: false }],
+  });
+  try {
+    inventory(detail('replaced').lead);
+    let watching = false;
+    const frames: ReturnType<typeof transcript>[] = [];
+    const b = await openB(true, 'replaced', () => { if (watching) frames.push(transcript()); });
+    // After a quiet check the signal can beat the next one, due at 30 seconds.
+    await tick(20_000);
+    expect(b.reader.show).toHaveBeenCalledTimes(2);
+    expect(b.reader.timeline).toHaveBeenCalledTimes(2);
+    b.change('undone');
+    b.assign(nextLead);
+    await act(async () => { inventory(nextLead); });
+    await tick(1);
+    expect(b.reader.show).toHaveBeenCalledTimes(3);
+    expect(b.shown).toHaveBeenLastCalledWith(B, assigned);
+    expect(b.snapshot()).toEqual(b.clean());
+    watching = true;
+    const reads = b.reader.timeline.mock.calls.length;
+    await tick(39_998);
+    expect(b.reader.timeline).toHaveBeenCalledTimes(reads);
+    await tick(1);
+    watching = false;
+    expect(b.snapshot()).toEqual(b.clean());
+    for (const frame of frames) expect(frame).toEqual(b.clean().rows);
+  } finally {
+    cleanup();
+    stream.__resetPentacleStreamForTests();
+  }
+});
+
+test('c. a lead change during the undo read cannot restore the old pages', async () => {
+  const b = await openB(true);
+  const { show, timeline } = b.reader;
+  const answer = timeline.getMockImplementation()!;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  timeline.mockImplementationOnce(async (...args) => {
+    const page = await answer(...args);
+    await held;
+    return page;
+  });
+  b.change('undone');
+  await tick(15_000);
+  expect(timeline.mock.calls.slice(2)).toEqual([[B]]);
+  b.assign(nextLead);
+  await tick(15_000);
+  expect(show).toHaveBeenCalledTimes(3);
+  expect(timeline).toHaveBeenCalledTimes(3);
+  await act(async () => { release(); });
+  // Inspect the completed read before advancing the clock for the queued refresh.
+  expect(b.shown).toHaveBeenLastCalledWith(B, assigned);
+  expect(b.snapshot()).toEqual(b.clean());
+  expect(timeline).toHaveBeenLastCalledWith(B, timelineEntryKey(history(true, 'undone')[49]));
+  await tick(1);
+  expect(timeline).toHaveBeenLastCalledWith(B);
+  expect(b.snapshot()).toEqual(b.clean());
+  await tick(29_999);
+  expect(b.snapshot()).toEqual(b.clean());
+});
+
+test('d. a lead change alone rereads the still combined thread and keeps the draft', async () => {
+  const b = await openB(true);
+  const before = b.snapshot();
+  b.assign(nextLead);
+  await tick(15_000);
+  expect(b.reader.show).toHaveBeenCalledTimes(2);
+  expect(b.reader.timeline.mock.calls.length).toBeGreaterThan(2);
+  expect(b.shown).toHaveBeenLastCalledWith(B, assigned);
+  expect(b.snapshot()).toEqual(before);
+  await tick(45_000);
+  expect(b.snapshot()).toEqual(before);
 });
