@@ -927,6 +927,7 @@ describe('late thread facts', () => {
   async function openNotes() {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
     const timeline = deferred(), status = deferred();
+    let show = mockData.show;
     const page = { ...mockData.timeline, entries: notes, next_key: timelineEntryKey(notes[notes.length - 1]) };
     let answer = status.promise;
     mockBind.mockResolvedValueOnce({
@@ -936,7 +937,7 @@ describe('late thread facts', () => {
     mockRead.mockReset().mockImplementation(async (request: any, id: string) => {
       switch (request.type) {
         case 'thread_ledger.thread.list': return mockData.list;
-        case 'thread_ledger.thread.show': return mockData.show;
+        case 'thread_ledger.thread.show': return show;
         case timelineType: return request.include_milestones ? { ...page, entries: [], next_key: null, request_id: id } : timeline.promise;
         case statusType: {
           const value = await answer;
@@ -953,6 +954,13 @@ describe('late thread facts', () => {
       messages: () => act(async () => { timeline.finish(page); }),
       facts: (value: any) => act(async () => { status.finish(value); }),
       next: (value: any) => { answer = Promise.resolve(value); },
+      reopen: async (value: any, changed = false) => {
+        fireEvent.press(screen.getByTestId('thread-detail-back'));
+        if (changed) show = { ...show, lead: { ...show.lead, generation: 'another-generation' } };
+        answer = Promise.resolve(value);
+        const again = await screen.findByLabelText('Open Existing');
+        await act(async () => { fireEvent.press(again); });
+      },
     };
   }
   const scrollUp = () => fireEvent.scroll(screen.getByTestId('transcript-list'), {
@@ -1017,5 +1025,119 @@ describe('late thread facts', () => {
     if (delay === 250) await read.facts(saved());
     await layOutNotes();
     expect(lineNumbers()).toEqual([4, 2, 3]);
+  });
+
+  async function readingNotes() {
+    const read = await openNotes();
+    await read.facts(saved());
+    await read.messages();
+    await layOutNotes();
+    expect(lineNumbers()).toEqual([4, 2, 3]);
+    scrollUp();
+    return { ...read, refresh: async (value: any) => {
+      read.next(value);
+      await act(async () => { fireEvent.press(statusChip(false)); });
+      fireEvent.press(statusChip(true));
+    } };
+  }
+
+  test('two moves and a state change keep one neutral space while Status opens the latest source', async () => {
+    const read = await readingNotes();
+    const line = screen.getByTestId('thread-event-line-4');
+    fireEvent(line, 'layout', { nativeEvent: { layout: { width: 320, height: 178 } } });
+    for (const revision of [check(5, 23), check(6, 22), check(7, 22, 'met')]) {
+      await read.refresh(saved(revision));
+      expect(screen.getByText('Check updated')).toBeTruthy();
+      expect(StyleSheet.flatten(screen.getByTestId('thread-check-updated').props.style).height).toBe(178);
+      expect(screen.queryByLabelText(/^(Open|Met):/)).toBeNull();
+      expect(screen.queryByTestId('thread-event-toggle-4')).toBeNull();
+      expect(lineNumbers()).toEqual([2, 3]);
+    }
+    expect(statusChip(false).props.accessibilityValue.text).toBe('1 of 1 criteria met');
+    const list = screen.UNSAFE_getByType(FlatList);
+    const row = list.props.data[6];
+    act(() => list.props.onViewableItemsChanged({ viewableItems: [{ item: row, index: 6, isViewable: true, key: row.id }] }));
+    await act(async () => { fireEvent.press(statusChip(false)); });
+    fireEvent.press(screen.getByLabelText('Criterion source: ' + check().text));
+    const highlight = await screen.findByTestId('thread-status-source-highlight');
+    expect(within(highlight).getByText(notes[6].text)).toBeTruthy();
+    fireEvent.press(screen.getByLabelText('Back to Status'));
+    fireEvent.press(statusChip(true));
+    fireEvent.press(screen.getByTestId('new-messages-pill'));
+    expect(lineNumbers()).toEqual([2, 3, 7]);
+    expect(screen.queryByText('Check updated')).toBeNull();
+    expect(within(screen.getByTestId('thread-event-line-7')).getByText('Met')).toBeTruthy();
+    expect(visibleRows()[6].lines.map((entry: any) => entry.sequence)).toEqual([7]);
+  });
+
+  test('same-source state changes in place, failure marks held facts and recovery clears the warning', async () => {
+    const read = await readingNotes();
+    await read.refresh(saved(check(5, 24, 'met')));
+    expect(within(screen.getByTestId('thread-event-line-5')).getByText('Met')).toBeTruthy();
+    await read.refresh(new Error('offline'));
+    expect(screen.getByText('Met · not current')).toBeTruthy();
+    expect(screen.getByText('Lane updated · not current')).toBeTruthy();
+    expect(statusChip(false).props.accessibilityValue.text).toBe('Progress unknown');
+    await read.refresh(saved(check(6)));
+    expect(screen.queryByText(/not current/)).toBeNull();
+    expect(within(screen.getByTestId('thread-event-line-6')).getByText('Open')).toBeTruthy();
+    expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+  });
+
+  test('removed facts lose their labels and actions immediately but keep measured space until newest', async () => {
+    const read = await readingNotes();
+    fireEvent(screen.getByTestId('thread-event-line-4'), 'layout', { nativeEvent: { layout: { width: 320, height: 118 } } });
+    await read.refresh(emptyStatusWire);
+    expect(screen.queryByLabelText(/^Open:/)).toBeNull();
+    expect(screen.queryByTestId('thread-filing-card-1')).toBeNull();
+    expect(lineNumbers()).toEqual([]);
+    const heights = screen.getAllByTestId('thread-event-space').map(row => StyleSheet.flatten(row.props.style).height);
+    expect(heights).toContain(118);
+    fireEvent.press(screen.getByTestId('new-messages-pill'));
+    expect(screen.queryAllByTestId('thread-event-space')).toHaveLength(0);
+  });
+
+  test('an unloaded move never uses the old source, even at newest', async () => {
+    const read = await readingNotes();
+    await read.refresh(saved({ ...check(5), source: { ...at(24), subject_id: 'not-loaded' } }));
+    expect(screen.getByText('Check updated')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('new-messages-pill'));
+    expect(lineNumbers()).toEqual([2, 3]);
+    expect(screen.queryByText('Check updated')).toBeNull();
+  });
+
+  test('a refusal clears visible and pending facts and leaves no warm copy', async () => {
+    const read = await readingNotes();
+    await read.refresh(saved(check(5, 23)));
+    await read.refresh(Object.assign(new Error('denied'), { code: 'thread_ledger_unauthorized' }));
+    expect(lineNumbers()).toEqual([]);
+    expect(screen.queryByText('Check updated')).toBeNull();
+    expect(screen.queryByTestId('thread-filing-card-1')).toBeNull();
+    fireEvent.press(screen.getByTestId('new-messages-pill'));
+    expect(lineNumbers()).toEqual([]);
+    await read.reopen(deferred().promise);
+    expect(screen.queryByTestId('transcript-list')).toBeNull();
+    await advance(250);
+    expect(lineNumbers()).toEqual([]);
+  });
+
+  test.each([false, true])('Back reuses only the last authorized revision for the same binding (changed %s)', async changed => {
+    const read = await readingNotes();
+    await read.refresh(saved(check(5, 23)));
+    await read.refresh(saved(check(6, 22, 'met')));
+    const pending = deferred();
+    await read.reopen(pending.promise, changed);
+    if (changed) {
+      expect(screen.queryByTestId('transcript-list')).toBeNull();
+      expect(statusChip(false).props.accessibilityValue.text).toBe('Progress unknown');
+      await advance(250);
+    } else {
+      expect(screen.getByTestId('transcript-list')).toBeTruthy();
+      expect(statusChip(false).props.accessibilityValue.text).toBe('1 of 1 criteria met');
+    }
+    await layOutNotes();
+    expect(lineNumbers()).toEqual(changed ? [] : [2, 3, 6]);
+    await act(async () => { pending.finish(saved(check(7))); });
+    expect(lineNumbers()).toEqual([7, 2, 3]);
   });
 });

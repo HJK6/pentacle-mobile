@@ -119,7 +119,11 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
     return [...held.values()];
   }, [status.all, status.decisions, status.current]);
   const navigation = useMemo<ThreadSourceNavigation | undefined>(() => status.scope.threadId
-    ? { scope: status.scope, records: sourceRecords, checks: status.current?.current.checks, stale: !!status.unavailable && !!status.current, color: laneColor, filings: status.current?.filings, navigator, exact: source?.row } : undefined, [status.scope, status.unavailable, sourceRecords, laneColor, status.current?.filings, source?.row]);
+    ? { scope: status.scope, records: sourceRecords, checks: status.current?.current.checks,
+      pending: !!status.scope.reader && !status.current && !status.unavailable, messagesReadyAt: status.messagesReadyAt,
+      refused: status.refused, stale: !!status.unavailable && !!status.current, color: laneColor,
+      cards: status.current?.filings, navigator, exact: source?.row } : undefined,
+    [status.scope, status.current, status.messagesReadyAt, status.unavailable, status.refused, sourceRecords, laneColor, source?.row]);
 
   const origin = (): Origin => ({ scope: status.scope, decisions, place: position.capture() });
   const begin = () => {
