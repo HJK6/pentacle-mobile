@@ -83,6 +83,38 @@ test('a late alternate first page cannot repopulate a feed after a newer fold cl
   expect(result.current.all?.events).toHaveLength(25);
 });
 
+test('a failed first page keeps the held facts, not current, and its older reads stay retired', async () => {
+  const slow = deferred<typeof older>();
+  let fail = false;
+  const reader = jest.fn((_id, _filter, before) => before ? slow.promise : fail ? Promise.reject(new Error('timeout')) : Promise.resolve(current));
+  const { result } = renderHook(() => useThreadStatus(reader, 'fixture', 'scope', 'generation'));
+  await act(async () => { await result.current.read(); });
+  await act(async () => { void result.current.read(false, 6); await Promise.resolve(); });
+  fail = true;
+  await act(async () => { await result.current.read(); });
+  expect(result.current.unavailable).toBe(true);
+  expect(result.current.current?.current.objective?.text).toBe(current.current.objective.text);
+  expect(result.current.all?.events).toHaveLength(25);
+  await act(async () => slow.resolve(older));
+  expect(result.current.all?.events).toHaveLength(25);
+  fail = false;
+  await act(async () => { await result.current.read(); });
+  expect(result.current.unavailable).toBe(false);
+});
+
+test('a refused first page still clears every held fact', async () => {
+  let refused = false;
+  const reader = jest.fn(() => refused
+    ? Promise.reject(Object.assign(new Error('refused'), { code: 'thread_not_found' })) : Promise.resolve(current));
+  const { result } = renderHook(() => useThreadStatus(reader, 'fixture', 'scope', 'generation'));
+  await act(async () => { await result.current.read(); });
+  refused = true;
+  await act(async () => { await result.current.read(); });
+  expect(result.current.refused).toBe(true);
+  expect(result.current.current).toBeUndefined();
+  expect(result.current.all?.events).toEqual([]);
+});
+
 test('foreground refreshes the active authored filter without a new timer', async () => {
   let callback: ((state: AppStateStatus) => void) | undefined;
   const spy = jest.spyOn(AppState, 'addEventListener').mockImplementation((_name, handler) => {

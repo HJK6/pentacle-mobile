@@ -66,37 +66,41 @@ function Marker({ strong, inactive, attention }: { strong?: boolean; inactive?: 
   </View>;
 }
 
-/** The words of one event, in the log and in the chat: its kind and time on one line, its own title, if it has one, below at full width. */
-function EventCopy({ label, aside, title, strong, struck, open }: { label: string; aside: string; title?: string; strong: boolean; struck?: boolean; open?: boolean }) {
+/** The words of one event, in the log and in the chat: its kind and time on one line, its own title, if it has one, below in full. */
+function EventCopy({ label, aside, title, strong, struck }: { label: string; aside: string; title?: string; strong: boolean; struck?: boolean }) {
   const { palette: p } = useActiveTheme();
   return <View testID="thread-event-copy" style={styles.eventCopy}>
     <View testID="thread-event-head" style={styles.eventHead}>
       <Text style={[styles.label, { color: p.muted }]}>{label}</Text>
       {!!aside && <Text style={[styles.clock, { color: p.muted }]}>{aside}</Text>}
     </View>
-    {!!title && <Text numberOfLines={open ? undefined : 1} style={[styles.body, { color: struck ? p.muted : strong ? p.text : p.dim },
+    {!!title && <Text style={[styles.body, { color: struck ? p.muted : strong ? p.text : p.dim },
       strong && styles.emphasis, struck && styles.struck]}>{title}</Text>}
   </View>;
 }
 
 /** One saved fact, in the Event log and, with `line`, as a line in the chat. */
 export function RecordRow({ entry, color, onSource, line }: { entry: StatusEvent; color: string; onSource?: (source: StatusSource) => void;
-  line?: { words: string; hold: (change: () => void) => void } }) {
+  line?: { words: string; hold: (change: () => void) => void; stale?: boolean } }) {
   const { palette: p } = useActiveTheme();
   const [expanded, setExpanded] = useState(false);
   const decision = entry.kind === 'decision';
   const inactive = decision && !entry.active;
   const title = decision ? entry.choice : entry.kind === 'progress' ? entry.outcome ?? entry.result : entry.text;
-  const label = threadFactLabel(entry) ?? (entry.kind === 'check' ? (entry.state === 'met' ? 'Criterion met' : 'Criterion open') : 'Status updated');
+  // A check names its state alone beside its message, where the message already says what it is about.
+  const name = threadFactLabel(entry) ?? (entry.kind !== 'check' ? 'Status updated'
+    : line ? (entry.state === 'met' ? 'Met' : 'Open') : entry.state === 'met' ? 'Criterion met' : 'Criterion open');
+  const label = line?.stale ? `${name} · not current` : name;
   // In the chat every kind has one form; in the log only an active decision stands out.
   const strong = !inactive && (decision || !!line);
   // A chat line shows the point number where the log row has the clock time.
   const aside = !line ? time(entry.saved_at) : decision ? `P${entry.sequence}` : '';
-  const copy = <EventCopy label={label} aside={aside} title={title} strong={strong} struck={inactive} open={expanded} />;
+  const copy = <EventCopy label={label} aside={aside} title={title} strong={strong} struck={inactive} />;
   return <View style={styles.logRow}>
     {decision && expanded && <CutFill color={p.greenWash} />}
     {entry.kind === 'objective' ? <View style={styles.marker} accessible={false}><ObjectiveMark color={color} /></View>
       : entry.kind === 'scope' ? <View style={styles.marker} accessible={false}><ScopeMark color={color} /></View>
+      : entry.kind === 'check' && line ? <View style={styles.marker}><CriterionMark met={entry.state === 'met'} /></View>
       : <Marker strong={decision} inactive={inactive} />}
     <View style={styles.logCopy}>
       {line ? line.words ? <Pressable accessibilityRole="button" accessibilityLabel={`${label}: ${title}`} testID={`thread-event-toggle-${entry.sequence}`}
@@ -141,14 +145,16 @@ export function ThreadStatusView({ status, context, position, milestones, laneCo
   onSource?: (source: StatusSource) => void; onQuestion?: (link: OpenThreadQuestion) => void; onReview?: (link: ReviewLink) => void;
 }) {
   const { palette: p } = useActiveTheme();
-  const current = status.current?.current;
-  const freshness = status.current?.freshness;
+  // After a failed read the sheet shows no held facts or events: nothing here would mark them as old.
+  const held = status.unavailable ? undefined : status.current;
+  const current = held?.current;
+  const freshness = held?.freshness;
   const messages = freshness?.operator_messages_since_save ?? null;
   const progress = current?.progress;
   const met = current?.checks.filter(check => check.state === 'met').length ?? 0;
   const total = current?.checks.length ?? 0;
   const questions = context?.questions ?? [];
-  const feed = decisions ? status.decisions : status.all;
+  const feed = status.unavailable ? undefined : decisions ? status.decisions : status.all;
   const authored = (feed?.events ?? []).filter(entry => !decisions || entry.kind === 'decision')
     .map(entry => ({ id: `status-${entry.sequence}`, at: entry.saved_at, event: entry }));
   const activity = milestoneEvents(milestones?.entries ?? [], status.scope.threadId)

@@ -119,9 +119,11 @@ Reduce Motion is enabled. A project lane keeps its project title in the lane
 header, and parked lanes stay in Parked without a project heading.
 
 Opening, switching or closing a project moves only the ring it stands on; every
-place on the other ring stays where the closed map has it. An outer place that
-an opened inner project's names would cover fades where it stands and cannot be
-pressed or reached by accessibility until that project closes. An opened inner
+place on the other ring stays where the closed map has it. On a map 440 wide
+the outer ring stays whole while an inner project is open: nothing on it hides,
+fades or moves. Only on a narrower map does an outer place that an opened inner
+project's names would cover fade where it stands, and it cannot be pressed or
+reached by accessibility until that project closes. An opened inner
 ring holds at most eight entries. The map ends each move itself: by the
 animation's end callback or by its own timer 120 ms after the 460 ms move,
 whichever comes first, and at rest it draws the end state in plain views that
