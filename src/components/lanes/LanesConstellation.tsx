@@ -318,7 +318,7 @@ function ProjectNode({entry,point,size,dots,motion,onPress,labelOpacity,hideDots
   const quiet=entry.cls==='idle'||entry.cls==='paused', tone=quiet?p.muted:p.green;
   return <View style={{position:'absolute',left:0,top:0,width:size,alignItems:'center'}}>
     <Pressable testID={`lanes-map-project-${entry.id}`} accessibilityRole="button" accessibilityLabel={`${entry.title}, project, ${entry.lanes.length} lanes`} onPress={onPress} disabled={hidden || undefined} style={{width:size,height:size,borderRadius:size/2,borderWidth:1,borderColor:tone,backgroundColor:p.ink,alignItems:'center',justifyContent:'center'}}>
-      <LaneIcon lane={{...entry.lanes[0].lane,icon:entry.project!.icon}} size={size*.42} color={quiet?p.muted:p.text} />
+      <LaneIcon lane={{icon:entry.project!.icon}} size={size*.42} color={quiet?p.muted:p.text} />
       {entry.question && !quiet ? <View testID={`lane-needs-you-${entry.id}`} style={{position:'absolute',right:-5,top:-4}}><Bang question color={p.yellow} size={15} filled /></View> : null}
       <Svg pointerEvents="none" width={size+18} height={size+18} style={{position:'absolute',left:-9,top:-9}}><Circle testID={`lanes-map-project-ring-${entry.id}`} cx={(size+18)/2} cy={(size+18)/2} r={size/2+7} stroke={tone} strokeDasharray={[1.5,3.5]} fill="none" /></Svg>
       {!hideDots && dots.map((id,i)=>{const member=entry.lanes.find(l=>l.lane.lane_id===id);if(!member)return null; const pos=projectDotAt(point,size,i,dots.length), busy=member.cls==='working'||member.cls==='moving', color=member.question?p.yellow:busy?p.green:p.muted;

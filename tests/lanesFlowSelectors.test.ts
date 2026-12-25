@@ -1,6 +1,5 @@
 jest.mock("expo-constants", () => require("./helpers/stubs/expoConstants.cjs"));
 import {
-  laneIconFor,
   LANE_ICON_KEYS,
   type WorkLane,
   type WorkLaneMember,
@@ -142,16 +141,14 @@ test("27 specs group by source state; deprecated folds with done", () => {
     1,
   );
 });
-test("stream icon wins; ordered keyword fallback; final two-letter monogram", () => {
-  expect(LANE_ICON_KEYS).toHaveLength(24);
-  expect(laneIconFor("Mobile test infrastructure")).toBe("phone");
-  expect(resolveLaneIcon(lane("a", { title: "Phone", icon: "leaf" }))).toEqual({
-    key: "leaf",
-    monogram: "PH",
-  });
-  expect(
-    resolveLaneIcon(lane("a", { title: "Silver orchard", icon: "unknown" })),
-  ).toEqual({ key: null, monogram: "SO" });
+test("a lane draws its stored symbol, or the fallback when this build does not know it", () => {
+  expect(LANE_ICON_KEYS).toHaveLength(104);
+  for (const key of LANE_ICON_KEYS) {
+    expect(resolveLaneIcon(lane("a", { icon: key }))).toBe(key);
+  }
+  for (const icon of [undefined, null, "", "newer-than-this-build"]) {
+    expect(resolveLaneIcon(lane("a", { title: "Mobile test infrastructure", icon }))).toBe("unknown");
+  }
 });
 test("status and next use presence, including explicit null; older streams alone use guard", () => {
   const m: WorkLaneMember = {

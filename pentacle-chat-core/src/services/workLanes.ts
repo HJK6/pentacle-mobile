@@ -33,7 +33,7 @@ import type {
   WorkLanesInventory,
   WorkIndex,
 } from '../types/pentacle';
-import { LANE_ICON_KEYS, type LaneIconKey } from './laneIcons';
+import { LANE_ICON_FALLBACK, LANE_ICON_KEYS, type LaneIconKey } from './laneIcons';
 import { parseLaneSlices } from './laneSlices';
 
 const LANE_STATES: readonly WorkLaneState[] = ['active', 'paused', 'blocked', 'done'];
@@ -616,9 +616,11 @@ export function normalizeWorkLanesInventory(value: unknown): (WorkLanesInventory
   for (const value of Array.isArray(raw.projects) ? raw.projects : []) {
     const project = obj(value);
     const id = nonEmpty(project?.project_id), title = nonEmpty(project?.title);
-    if (!project || !id || !title || projectIds.has(id) || typeof project.icon !== 'string' || !LANE_ICON_KEYS.includes(project.icon as LaneIconKey)) continue;
+    if (!project || !id || !title || projectIds.has(id)) continue;
     projectIds.add(id);
-    projects.push({ project_id: id, title, icon: project.icon as LaneIconKey, version: typeof project.version === 'number' && Number.isFinite(project.version) ? project.version : null, lanes: Array.isArray(project.lanes) ? project.lanes.filter((id): id is string => typeof id === 'string') : [] });
+    // A symbol newer than this build keeps its project and draws the fallback.
+    const icon = LANE_ICON_KEYS.find((key) => key === project.icon) ?? LANE_ICON_FALLBACK;
+    projects.push({ project_id: id, title, icon, version: typeof project.version === 'number' && Number.isFinite(project.version) ? project.version : null, lanes: Array.isArray(project.lanes) ? project.lanes.filter((id): id is string => typeof id === 'string') : [] });
   }
   return {
     ...updateSummary(raw), projects, lanes,

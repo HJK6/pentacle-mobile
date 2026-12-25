@@ -6,7 +6,7 @@ import {
   selectWorkLanes,
   type PentacleEvent, type PentacleStreamState, type SessionStatusCard, type WorkLane, type WorkLaneState,
   type WorkLaneTap, type WorkLaneUpdate, type WorkLaneEstimate, type WorkLaneMember, type WorkLaneGoalState,
-  laneIconFor, LANE_ICON_KEYS, type LaneIconKey,
+  LANE_ICON_FALLBACK, LANE_ICON_KEYS, type LaneIconKey,
 } from 'pentacle-chat-core';
 import { firstSummarySentence } from './summaryProse';
 import { selectQuestionDeck } from '../components/questions/questionSelectors';
@@ -328,23 +328,9 @@ export function laneOrbits(lanes: readonly WorkLane[], now: number) {
     dormant,
   };
 }
-export function resolveLaneIcon(lane: Pick<WorkLane, "title" | "icon">): {
-  key: LaneIconKey | null;
-  monogram: string;
-} {
-  const key =
-    LANE_ICON_KEYS.find((key) => key === lane.icon) ?? laneIconFor(lane.title);
-  const words = lane.title.trim().split(/\s+/).filter(Boolean);
-  const monogram =
-    words.length > 1
-      ? words
-          .slice(0, 2)
-          .map((word) => Array.from(word)[0])
-          .join("")
-      : Array.from(words[0] ?? "?")
-          .slice(0, 2)
-          .join("");
-  return { key, monogram: monogram.toLocaleUpperCase("en-US") };
+/** The lane's stored symbol, or the table's fallback key when it has none this build knows. */
+export function resolveLaneIcon(lane: Pick<WorkLane, "icon">): LaneIconKey {
+  return LANE_ICON_KEYS.find((key) => key === lane.icon) ?? LANE_ICON_FALLBACK;
 }
 export type SpecGroups = {
   inProgress: WorkLaneMember[];

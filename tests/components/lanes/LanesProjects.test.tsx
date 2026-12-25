@@ -6,7 +6,7 @@ jest.mock('../../../src/services/voicePresentation', () => ({ useVoiceSurface: j
 jest.mock('../../../src/components/questions/QuestionDeckCard', () => () => null);
 import React from 'react';
 import { createHash } from 'node:crypto';
-import { AccessibilityInfo, Animated, Easing, StyleSheet, ScrollView } from 'react-native';
+import { AccessibilityInfo, Animated, Easing, StyleSheet, ScrollView, Text } from 'react-native';
 import { act, fireEvent, render, within } from '@testing-library/react-native';
 import * as core from 'pentacle-chat-core';
 import { applyWorkLanesInventory, initialPentacleStreamState, mapSwing, lanesMapStates, readableLaneEntries, readableLaneClass, type WorkLane, type WorkProject } from 'pentacle-chat-core';
@@ -20,11 +20,11 @@ import { lanesMapStates as exhaustiveStates, closedMapPlan } from '../../../pent
 
 beforeEach(() => jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true));
 afterEach(() => jest.restoreAllMocks());
-function setup() {
+function setup(icon = 'eye') {
   const fixture = readableLanesFixture('full');
   const ids = [fixture.inventory.lanes[0].lane_id, fixture.inventory.lanes[1].lane_id];
   fixture.inventory.lanes[0].project_id = 'p'; fixture.inventory.lanes[0].activity = 'working'; fixture.inventory.lanes[0].progress_at = '2026-11-14T16:00:00Z'; fixture.inventory.lanes[1].project_id = 'p'; fixture.inventory.lanes[1].state = 'paused'; fixture.inventory.lanes[1].state_at = '2026-11-14T17:30:00Z';
-  const raw = {...fixture.inventory, projects:[{project_id:'p',title:'Product',icon:'eye',version:1,lanes:[ids[1],ids[0]]}]};
+  const raw = {...fixture.inventory, projects:[{project_id:'p',title:'Product',icon,version:1,lanes:[ids[1],ids[0]]}]};
   const state = applyWorkLanesInventory(initialPentacleStreamState, raw);
   const props = {lanes:selectLaneCardViewModels(state), inventory:state.workLanes, assistantName:'Assistant', connected:true, updates:[],top:0,bottom:0,onChat:jest.fn(),onClose:jest.fn(),readShow:jest.fn(async (id:string) => fixture.shows[id])};
   return {...render(<LanesOverlay {...props} />), ids, props};
@@ -57,6 +57,14 @@ test('a project draws its icon and accessible project label', () => {
   const view=setup(), project=view.getByTestId('lanes-map-project-p');
   expect(project.props.accessibilityLabel).toBe('Product, project, 2 lanes');
   expect(within(project).getByTestId('lane-icon-eye')).toBeTruthy();
+});
+test('a project whose symbol this build does not know is drawn with the fallback, never a letter', () => {
+  const view=setup('newer-than-this-build');
+  for (const id of ['readable-project-mark-p','lanes-map-project-p']) {
+    const icon=within(view.getByTestId(id)).getByTestId('lane-icon-unknown');
+    expect(within(icon).UNSAFE_queryAllByType(Text)).toHaveLength(0);
+  }
+  expect(within(view.getByTestId('readable-project-p')).getByText('Product')).toBeTruthy();
 });
 test('the map background does not hide project buttons from accessibility', () => {
   const view=setup();
