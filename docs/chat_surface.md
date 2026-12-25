@@ -7,7 +7,12 @@ alone never selects a stream. Saved history, exact sources and earlier Home
 history use authorized ledger pages. Exact sources and earlier Home history
 have no composer.
 
-Each pane has one inverted list. Chat combines saved rows, local sends and
+Each pane has one inverted list. On iOS the rows within the virtualized window
+stay attached so the native scroll anchor can keep the reader's place.
+Load earlier keeps its space while behind the header. It becomes visible
+and tappable when the reader reaches the oldest displayed row.
+
+Chat combines saved rows, local sends and
 retained recordings before it orders and displays them. A saved input replaces
 the local row with the same request key. A successful newest page requested
 after confirmation also retires the placeholder. An earlier page can retire

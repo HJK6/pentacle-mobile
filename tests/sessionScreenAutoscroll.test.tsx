@@ -305,6 +305,31 @@ afterEach(() => {
   jest.clearAllTimers();
 });
 
+test('older pages keep their reading anchor and only expose a reachable paging button', async () => {
+  await mountAtBottom(Array.from({ length: 80 }, (_, i) => event(i + 1, `row ${i + 1}`, i % 2 ? 'USER' : 'ASSIST')));
+  const page = () => screen.queryByLabelText(/^Load (?:[0-9]+ )?earlier messages$/);
+  const move = async (y: number) => {
+    await act(async () => lastFlatListProps.onScroll({ nativeEvent: {
+      contentOffset: { y }, contentSize: { height: 1200 }, layoutMeasurement: { height: 600 },
+    } }));
+  };
+  await move(550);
+  expect(page()).toBeNull();
+  expect(lastFlatListProps.removeClippedSubviews).toBe(false);
+  expect(listIsAnchored()).toBe(true);
+  await move(600);
+  expect(page()).toBeTruthy();
+  const before = lastFlatListProps.data.map((item: any) => item.id);
+  fireEvent.press(page()!);
+  await settle();
+  expect(lastFlatListProps.data.length).toBeGreaterThan(before.length);
+  expect(lastFlatListProps.data.slice(0, before.length).map((item: any) => item.id)).toEqual(before);
+  await act(async () => lastFlatListProps.onContentSizeChange(402, 3500));
+  expect(page()).toBeNull();
+  expect(listIsAnchored()).toBe(true);
+  expect(scrolledToBottomCalls()).toHaveLength(0);
+});
+
 test('the inverted transcript is anchored only while the user is scrolled up', async () => {
   await mountAtBottom();
 

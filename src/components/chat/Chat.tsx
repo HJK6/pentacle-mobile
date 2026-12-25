@@ -271,6 +271,7 @@ const SELECTABLE_TEXT = { selectable: true, get selectionColor() { return P.acce
 const NON_SELECTABLE_TEXT = { selectable: false } as const;
 const INITIAL_TRANSCRIPT_ROWS = 16;
 const TRANSCRIPT_PAGE_ROWS = 48;
+const OLDEST_EDGE_PADDING = 4;
 // Looking for a linked message reads at most this many older pages from the service, on one connection.
 const ANCHOR_OLDER_PAGE_LIMIT = 3;
 // Keep first paint richer than the 12-event emergency floor without returning
@@ -5473,6 +5474,24 @@ function ChatViewport({
       onOpenDirectChildThread={openChild}
     />
 	  ), [openImageViewer, openDesign, openDashboard, chrome, copyFromChat, directChildForTranscript, discardFromChat, harnessExpandedRowId, latestThinkingRowId, retryFromChat, openChild, showTurnDuration, streamId, actions, sendNowVersion, transcriptData.length, sourceAdapter.markers, sourceAdapter.stale, sourceAdapter.color, sourceAdapter.highlighted, rowFilings, openFiling, readOnly, confirmed]);
+  // The inverted list ends just below the fixed header. Native accessibility
+  // can still find a clipped button behind it. Keep its space while it is out
+  // of reach so exposing the button cannot itself change the scroll offset.
+  const edge = useRef({ content: 0, viewport: 0, offset: 0, clipped: false });
+  const [earlierClipped, setEarlierClipped] = useState(false);
+  const measureEarlier = (offset?: number, content?: number, viewport?: number) => {
+    const size = edge.current;
+    if (offset != null) size.offset = offset;
+    if (content != null) size.content = content;
+    if (viewport != null) size.viewport = viewport;
+    if (size.viewport > 0 && size.content > 0) {
+      const clipped = size.content - size.viewport - size.offset > OLDEST_EDGE_PADDING;
+      if (clipped !== size.clipped) {
+        size.clipped = clipped;
+        setEarlierClipped(clipped);
+      }
+    }
+  };
   // A callback used as a component type remounts the active paging button
   // whenever its props change. Keep the element mounted through refreshes.
   const transcriptFooter = useMemo(() => (
@@ -5483,11 +5502,18 @@ function ChatViewport({
         </View>
       ) : null}
       {loadEarlier ? (
-        <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={loadEarlier}
-          count={loadedEarlierRemaining === undefined ? undefined : Math.min(TRANSCRIPT_PAGE_ROWS, loadedEarlierRemaining)} />
+        <View
+          pointerEvents={earlierClipped ? 'none' : 'auto'}
+          accessibilityElementsHidden={earlierClipped}
+          importantForAccessibility={earlierClipped ? 'no-hide-descendants' : 'auto'}
+          style={earlierClipped ? styles.clippedEarlier : undefined}
+        >
+          <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={loadEarlier}
+            count={loadedEarlierRemaining === undefined ? undefined : Math.min(TRANSCRIPT_PAGE_ROWS, loadedEarlierRemaining)} />
+        </View>
       ) : null}
     </>
-  ), [emptyStateVisible, loadEarlier, loadedEarlierRemaining, loadingEarlier, newerLabel, chrome]);
+  ), [emptyStateVisible, loadEarlier, loadedEarlierRemaining, loadingEarlier, earlierClipped, newerLabel, chrome]);
 
   // Below the newest message, where the rows it speaks of will come. It takes no tap.
   const newerLine = newerLabel
@@ -5685,9 +5711,13 @@ function ChatViewport({
             // append would yank the viewport the user just scrolled — contract point 4.
             // The state is still what re-renders us (it drives the pill below), so the ref
             // read here always lands on a render the state change also schedules.
-            onLayout={event => summaryScroll.resized(event.nativeEvent.layout.height)}
+            onLayout={event => {
+              measureEarlier(undefined, undefined, event.nativeEvent.layout.height);
+              summaryScroll.resized(event.nativeEvent.layout.height);
+            }}
             maintainVisibleContentPosition={isAtBottomRef.current || linkReturn.away ? undefined : TRANSCRIPT_BOTTOM_ANCHOR}
             onContentSizeChange={(_width, height) => {
+              measureEarlier(undefined, height);
               summaryScroll.contentResized(height);
               const position = linkReturn;
               if (position.away) clearTimeout(settleReturn.current);
@@ -5727,6 +5757,7 @@ function ChatViewport({
               // iOS can report negative offsets during a resize or bounce.
               // Never reuse that overscroll as a destination for Back to reply.
               const y = Math.max(0, event.nativeEvent.contentOffset.y);
+              measureEarlier(y, event.nativeEvent.contentSize?.height, event.nativeEvent.layoutMeasurement?.height);
               measuredOffset.current = y;
               // A remounted list can clamp to zero until the labels have height.
               // While restoring, keep bottom follow off until landing or cancellation.
@@ -5758,7 +5789,10 @@ function ChatViewport({
             maxToRenderPerBatch={TRANSCRIPT_RENDER_BATCH_ROWS}
             initialNumToRender={INITIAL_RENDERED_TRANSCRIPT_ROWS}
             windowSize={3}
-            removeClippedSubviews
+            // On iOS the position keeper indexes the attached native children.
+            // Detaching them again inside the virtualized window can change which
+            // row that index denotes during a drag. Keep the window attached.
+            removeClippedSubviews={Platform.OS !== 'ios'}
           />
           </TranscriptSelectionHost>
           </SummaryScrollContext.Provider>
@@ -7601,10 +7635,11 @@ const styles = themedStyles(() => ({
     lineHeight: 18,
     letterSpacing: 1,
   },
+  clippedEarlier: { opacity: 0 },
   transcriptContent: {
     paddingHorizontal: SCREEN_PAD,
     paddingTop: 14,
-    paddingBottom: 4,
+    paddingBottom: OLDEST_EDGE_PADDING,
     gap: 16,
   },
   sessionBody: {
