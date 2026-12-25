@@ -3179,6 +3179,110 @@ describe('ordinary desk thread reading and sending', () => {
     return {home, saved, session, stream_id, event, events};
   }
 
+  describe('registered linked history', () => {
+    const home = assistantVoiceOrigin().stream_id;
+    const prompt = (n: number, text: string) => ({
+      ...entry(n, text), subject_stream: home, opening_words: text, pointer: { route_id: 'home-' + n },
+    });
+    const publication = (n: number, text: string, author: string) => ({
+      ...reply(n, text), subject_stream: home, author, opening_words: text, pointer: { publication_key: 'planner-' + n },
+    });
+    const texts = () => rows().map(row => row.text);
+    const native = ['Planner response', 'Planner input'];
+    const load = () => act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+
+    test.each(['desk', 'lead', 'handback'])('interleaves the %s exchange once and keeps native sends', async route => {
+      const desk = 'hostc:desk';
+      const author = route === 'lead' ? lead.stream_id : desk;
+      const media = route === 'desk' ? { attachments: [mockImage] } : { voice: { duration_s: 15 } };
+      const question = { ...prompt(1, 'Which paper?'), ...media };
+      const ack = publication(2.5, 'Checking.', route === 'desk' ? desk : lead.stream_id);
+      const final = publication(4, 'Use linen.', author);
+      timeline = asPage([final, { ...entry(3, 'Unrelated'), subject_stream: 'thread:' + thread_id },
+        { ...ack, happened_at: '2026-01-01T00:02:30.000Z' }, question,
+        { ...prompt(0, 'Withdrawn'), source_missing: true }, { ...prompt(-1, 'Preview'), full_text: false },
+        { ...prompt(-2, 'Delivery'), subject_kind: 'delivery', entry_kind: 'delivery' }]);
+      const { session, event } = await mountJourney('registered');
+      if (route !== 'desk') {
+        const id = 'thread-lead:' + 'a'.repeat(64);
+        await act(async () => socket.message({type: 'chat.event', event: {
+          ...event(5, '[pentacle-notice:' + id + ']\nWhich paper?'), kind: 'USER',
+          message_envelope: { schema_version: 1, kind: 'notice_marker', id },
+        }}));
+      }
+      await tick(100);
+      expect(texts()).toEqual(['Use linen.', native[0], 'Checking.', native[1], 'Which paper?']);
+      expect(rows()[0]).toMatchObject({ label: author, threadSourcePointer: final.pointer });
+      expect(rows().at(-1)).toMatchObject({ label: 'operator', ...media });
+      expect(new Set(rows().map(row => row.id)).size).toBe(5);
+      expect(historyFrames()[0]).toMatchObject({ thread: thread_id, full: true });
+      expect(frames('send')).toHaveLength(0);
+      storage.io.now = () => Date.now();
+      fireEvent.changeText(input(), 'Use the larger size');
+      fireEvent.press(sendButton());
+      await tick(100);
+      expect(frames('send')).toEqual([expect.objectContaining({
+        host: session.host, session_name: session.session_name, text: 'Use the larger size',
+      })]);
+      for (const verb of [append, legacy, start, 'prompt.answer']) expect(frames(verb)).toHaveLength(0);
+    });
+
+    test('rechecks older pages at the same revision and discards a late tap at the same cursor', async () => {
+      const head = publication(4, 'Planner response', lead.stream_id);
+      const old = prompt(1, 'Old link');
+      const boundary = prompt(0, 'Still linked');
+      let older = [old, boundary];
+      let held: Record<string, unknown> | undefined;
+      timelineReply = frame => {
+        if (!frame.after_key) return asPage([head]);
+        if (frame.after_key[1] === head.subject_id) return asPage(older);
+        held = frame;
+        return undefined;
+      };
+      const {events} = await mountJourney('registered link');
+      await tick(100);
+      expect(texts()).toEqual(['Planner response', ...native]);
+      const anchor = rows()[1].id;
+      readEarlier();
+      await load();
+      expect(texts()).toEqual(['Planner response', ...native, 'Old link', 'Still linked']);
+      await liveFor(13_000, events);
+      await load();
+      expect(held?.after_key).toEqual(cursor(boundary));
+      older = [boundary];
+      await liveFor(2_000, events);
+      expect(texts()).toEqual(['Planner response', ...native, 'Still linked']);
+      await act(async () => socket.message({ ...asPage([prompt(-1, 'Late link')]), request_id: held!.request_id }));
+      expect(texts()).toEqual(['Planner response', ...native, 'Still linked']);
+      expect(rows()[1].id).toBe(anchor);
+      expect(listProps().maintainVisibleContentPosition).toMatchObject({ minIndexForVisible: 0 });
+      expect(frames('send')).toHaveLength(0);
+    });
+
+    test.each(['denial', 'wrong thread', 'reconnect'])('retires linked content on %s', async reason => {
+      timeline = asPage([prompt(1, 'Previously visible')]);
+      const {session, events} = await mountJourney('registered');
+      await tick(100);
+      expect(texts()).toEqual([...native, 'Previously visible']);
+      if (reason === 'reconnect') {
+        await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+        expect(screen.queryByText('Previously visible')).toBeNull();
+        timeline = asPage([]);
+        await act(async () => { welcome(); socket.message({type: 'snapshot', sessions: [session], events}); });
+        await screen.findByText('Planner response');
+        await waitFor(() => expect(historyFrames().length).toBeGreaterThan(0));
+        expect(texts()).toEqual(native);
+      } else {
+        timelineReply = () => reason === 'denial' ? {type: history + '.error', error_code: 'thread_not_found'}
+          : {...asPage([prompt(1, 'Other thread')]), thread_id: wire.list.threads[1].thread_id};
+        await liveFor(15_000, events);
+        expect(screen.queryByText('Previously visible')).toBeNull();
+        expect(screen.queryByText('Other thread')).toBeNull();
+      }
+      expect(frames('send')).toHaveLength(0);
+    });
+  });
+
   async function mountLinkedHome(mode: 'saved' | 'registered' = 'saved', ids: string[] = [thread_id], offPage = false, mountStack?: () => void, protectedHome: boolean | Record<string, boolean> = false) {
     const { session, stream_id, event } = await mountJourney('home', mountStack, protectedHome);
     if (mode === 'registered') {
