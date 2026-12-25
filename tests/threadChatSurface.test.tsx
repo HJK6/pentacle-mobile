@@ -34,7 +34,7 @@ jest.mock('expo-secure-store', () => ({
 }));
 import { ComposerBar, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import { SCREEN_PAD } from '../constants/Colors';
-import { Chat } from '../src/components/chat/Chat';
+import { Chat, ChatMessageRow } from '../src/components/chat/Chat';
 import { getActiveTheme, setActiveTheme } from '../constants/themes';
 
 async function open(reply?: string, input?: object, replyFields?: object) {
@@ -892,4 +892,114 @@ test('after a failed status read the Chat lines stay, marked not current, and th
   expect(card.getByText('Lane updated · not current')).toBeTruthy();
   expect(card.getByLabelText('Lane updated · not current: Card 9')).toBeTruthy();
   expect(statusChip(false).props.accessibilityValue.text).toBe('Progress unknown');
+});
+
+// The saved delayed-read example. Notes 20–25 were visible together, with 25
+// stationary even as 20–22 disappeared. Compare every mounted row and its
+// layout inputs here. Native text coordinates require the phone run.
+describe('late thread facts', () => {
+  const notes = Array.from({ length: 9 }, (_, index) => {
+    const n = 28 - index;
+    const text = `Note ${n}. Keep the loop short and count it in twice before the take.`;
+    const when = `2026-12-20T04:${n * 2}:00Z`;
+    return { ...mockData.timeline.entries[n % 2], text, opening_words: text, happened_at: when, written_at: when,
+      subject_id: `note-${n}`, request_id: `note-${n}` };
+  });
+  const at = (n: number) => sourceOf(notes[28 - n]);
+  const check = (sequence = 4, n = 24, state = 'open') => ({ ...checkAt(sequence, state, at(n)),
+    text: 'Every step of the loop can be edited in portrait, with a long reason that wraps over more than one line and still fits.' });
+  const saved = (criterion = check(), multiple = true) => {
+    const decision = { kind: 'decision', sequence: 2, source: at(23), active: true, saved_at: at(23).happened_at,
+      choice: 'Keep one grid for both tracks so the notes line up, and keep the tempo shared so the melody never drifts from the beat.' };
+    const scope = { kind: 'scope', sequence: 3, source: at(23), saved_at: at(23).happened_at,
+      text: 'Phone editor first. The desktop view is left alone.' };
+    return { ...emptyStatusWire, current: { ...emptyStatusWire.current, checks: [criterion],
+      ...(multiple && { decisions: [decision], scope }) }, events: multiple ? [criterion, scope, decision] : [criterion],
+      freshness: { ...emptyStatusWire.freshness, last_visible_save_at: criterion.saved_at },
+      filings: multiple ? [filing(1, at(23).happened_at)] : [] };
+  };
+  function deferred() {
+    let finish!: (value: any) => void;
+    const promise = new Promise<any>(resolve => { finish = resolve; });
+    return { finish, promise };
+  }
+  async function openNotes() {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    const timeline = deferred(), status = deferred();
+    const page = { ...mockData.timeline, entries: notes, next_key: null };
+    let answer = status.promise;
+    mockBind.mockResolvedValueOnce({
+      isCurrent: () => true, subscribe: () => () => {}, setDraft: async () => {},
+      snapshot: () => ({ threadDrafts: {}, threadIntents: [], threadDraftRevisions: {} }),
+    });
+    mockRead.mockReset().mockImplementation(async (request: any, id: string) => {
+      switch (request.type) {
+        case 'thread_ledger.thread.list': return mockData.list;
+        case 'thread_ledger.thread.show': return mockData.show;
+        case timelineType: return request.include_milestones ? { ...page, entries: [], request_id: id } : timeline.promise;
+        case statusType: {
+          const value = await answer;
+          if (value instanceof Error) throw value;
+          return responseFor(id, value);
+        }
+      }
+    });
+    render(<ThreadsScreen />);
+    const open = await screen.findByLabelText('Open Existing');
+    await act(async () => { fireEvent.press(open); });
+    return {
+      messages: () => act(async () => { timeline.finish(page); }),
+      facts: (value: any) => act(async () => { status.finish(value); }),
+      next: (value: any) => { answer = Promise.resolve(value); },
+    };
+  }
+  const scrollUp = () => fireEvent.scroll(screen.getByTestId('transcript-list'), {
+    nativeEvent: { contentOffset: { x: 0, y: 360 }, layoutMeasurement: { height: 540, width: 393 }, contentSize: { height: 1600, width: 393 } },
+  });
+  const advance = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
+  const visibleRows = () => screen.UNSAFE_getAllByType(ChatMessageRow).map(row => ({
+    id: row.props.item.id, text: row.props.item.text, lines: row.props.statusMarkers, cards: row.props.filings,
+  }));
+
+  test.each([true, false])('a delayed first read leaves every earlier note in place (multiple %s)', async multiple => {
+    const read = await openNotes();
+    await read.messages();
+    await advance(250);
+    scrollUp();
+    const before = visibleRows();
+    expect(before.map(row => row.text)).toEqual(notes.map(row => row.text));
+    await read.facts(saved(check(), multiple));
+    expect(statusChip(false).props.accessibilityValue.text).toBe('0 of 1 criteria met');
+    expect(visibleRows()).toEqual(before);
+    fireEvent.press(screen.getByTestId('new-messages-pill'));
+    expect(lineNumbers()).toEqual(multiple ? [4, 2, 3] : [4]);
+    expect(screen.queryAllByTestId('thread-filing-card-1')).toHaveLength(multiple ? 1 : 0);
+  });
+
+  test.each([saved(), new Error('offline')])('status starts with the timeline and a settled read adds no wait %#', async value => {
+    const read = await openNotes();
+    expect(statusReads()).toBe(1);
+    await read.facts(value);
+    await read.messages();
+    expect(screen.getByTestId('transcript-list')).toBeTruthy();
+    expect(lineNumbers()).toEqual(value instanceof Error ? [] : [4, 2, 3]);
+  });
+
+  test.each([45, 250])('only the list waits for a cold read, for %i ms from message readiness', async delay => {
+    const read = await openNotes();
+    await advance(180);
+    await read.messages();
+    const composer = screen.getByTestId('composer-input');
+    expect(composer.props.editable).not.toBe(false);
+    await act(async () => { fireEvent.changeText(composer, 'Draft'); });
+    expect(composer.props.value).toBe('Draft');
+    await advance(delay - 1);
+    expect(screen.queryByTestId('transcript-list')).toBeNull();
+    if (delay < 250) await read.facts(saved());
+    else await advance(1);
+    expect(screen.getByTestId('transcript-list')).toBeTruthy();
+    expect(screen.getByTestId('composer-input')).toBe(composer);
+    if (delay === 250) await read.facts(saved());
+    expect(lineNumbers()).toEqual([4, 2, 3]);
+  });
 });
