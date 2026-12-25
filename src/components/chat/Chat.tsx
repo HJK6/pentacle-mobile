@@ -5562,7 +5562,7 @@ function ChatViewport({
   const [, refreshAnchor] = React.useReducer((n: number) => n + 1, 0);
   const settleReturn = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const measuredOffset = useRef(0);
-  const { scroll: summaryScroll, spacer: summarySpacer } = useSummaryScroll(transcriptRef, measuredOffset, isAtBottomRef, NEAR_BOTTOM_OFFSET);
+  const { scroll: summaryScroll, spacer: summarySpacer } = useSummaryScroll(transcriptRef, measuredOffset, isAtBottomRef, NEAR_BOTTOM_OFFSET, setAtBottom);
   const cancelReturn = useRef<(() => void) | undefined>(undefined);
   const { linkReturn } = history;
   const stopReturn = useCallback(() => {
