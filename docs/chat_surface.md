@@ -708,9 +708,10 @@ log, labelled Criterion met or Criterion open, and still lead to their own
 message.
 
 When a first status read fails without being refused, the conversation keeps the
-facts it holds, each labelled not current, the Status chip reads no progress and
-the sheet reads Status unavailable until a read succeeds, so no row shrinks
-under the reader. A refused read, or a change of account or thread scope, clears
+facts and filing cards it holds, each labelled not current, so no row shrinks
+under the reader. Until a read succeeds the Status chip reads no progress and the
+sheet reads Status unavailable, without the objective, criteria, events or update
+time it held. A refused read, or a change of account or thread scope, clears
 every fact at once.
 
 A rename reads Renamed to and the title that event saved, in an interactive or a

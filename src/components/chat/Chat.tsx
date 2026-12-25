@@ -5712,12 +5712,12 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, staleFacts, la
     <View style={[styles.machineGroup, expanded && styles.harnessExpandedRow,
       sourceHighlighted && { borderColor: props.chrome.accent, borderWidth: 1, borderRadius: 5 }]}
       testID={sourceHighlighted ? 'thread-status-source-highlight' : undefined}>
-      {!!filings?.above && !!onOpenFiling && <ThreadFilingCards cards={filings.above} onOpen={onOpenFiling} />}
+      {!!filings?.above && !!onOpenFiling && <ThreadFilingCards cards={filings.above} stale={staleFacts} onOpen={onOpenFiling} />}
       {props.item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{props.item.timestampLabel}</Text> : null}
       {notice ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{notice}</Text> : null}
       {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId} duty={props.item.duty}>{content}</ThreadOriginRow> : content}
       {lines?.map(entry => <ThreadEventLine key={entry.sequence} entry={entry} color={laneColor ?? props.chrome.accent} words={props.item.text} stale={staleFacts} />)}
-      {!!filings?.below && !!onOpenFiling && <ThreadFilingCards cards={filings.below} onOpen={onOpenFiling} />}
+      {!!filings?.below && !!onOpenFiling && <ThreadFilingCards cards={filings.below} stale={staleFacts} onOpen={onOpenFiling} />}
     </View>
   );
 }

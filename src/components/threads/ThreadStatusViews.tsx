@@ -145,14 +145,16 @@ export function ThreadStatusView({ status, context, position, milestones, laneCo
   onSource?: (source: StatusSource) => void; onQuestion?: (link: OpenThreadQuestion) => void; onReview?: (link: ReviewLink) => void;
 }) {
   const { palette: p } = useActiveTheme();
-  const current = status.current?.current;
-  const freshness = status.current?.freshness;
+  // After a failed read the sheet shows no held facts or events: nothing here would mark them as old.
+  const held = status.unavailable ? undefined : status.current;
+  const current = held?.current;
+  const freshness = held?.freshness;
   const messages = freshness?.operator_messages_since_save ?? null;
   const progress = current?.progress;
   const met = current?.checks.filter(check => check.state === 'met').length ?? 0;
   const total = current?.checks.length ?? 0;
   const questions = context?.questions ?? [];
-  const feed = decisions ? status.decisions : status.all;
+  const feed = status.unavailable ? undefined : decisions ? status.decisions : status.all;
   const authored = (feed?.events ?? []).filter(entry => !decisions || entry.kind === 'decision')
     .map(entry => ({ id: `status-${entry.sequence}`, at: entry.saved_at, event: entry }));
   const activity = milestoneEvents(milestones?.entries ?? [], status.scope.threadId)

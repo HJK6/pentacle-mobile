@@ -22,13 +22,13 @@ export function filingRows(cards: readonly ThreadFilingCard[] | undefined,
 }
 
 /** One card per status call: one mark, and a line for each spec, goal or lane it saved. */
-export function ThreadFilingCards({ cards, onOpen }: { cards: readonly ThreadFilingCard[]; onOpen: (target: FilingTarget) => void }) {
+export function ThreadFilingCards({ cards, stale, onOpen }: { cards: readonly ThreadFilingCard[]; stale?: boolean; onOpen: (target: FilingTarget) => void }) {
   const { palette: p } = useActiveTheme();
   return <>{cards.map(card => <View key={`${card.saved_at} ${card.order}`} style={styles.card} testID={`thread-filing-card-${card.order}`}>
     <View style={styles.mark} accessible={false} testID="thread-filing-mark"><View style={[styles.dot, { backgroundColor: p.muted }]} /></View>
     <View style={styles.rows}>
       {card.items.map(item => {
-        const label = threadFilingLabel(item), target = threadFilingTarget(item);
+        const label = stale ? `${threadFilingLabel(item)} · not current` : threadFilingLabel(item), target = threadFilingTarget(item);
         const copy = <>
           <Text style={[styles.label, { color: p.muted }]}>{label}</Text>
           <Text style={[styles.name, { color: p.text }]}>{item.name}</Text>
@@ -51,7 +51,7 @@ const styles = StyleSheet.create({
   dot: { width: 5, height: 5, borderRadius: 3 },
   rows: { flex: 1, minWidth: 0 },
   row: { minHeight: 28, flexDirection: 'row', alignItems: 'center' },
-  label: { width: 96, fontFamily: Fonts.rajdhani.medium, fontSize: 13 },
+  label: { width: 96, fontFamily: Fonts.rajdhani.medium, fontSize: 13, lineHeight: 14 },
   name: { flexShrink: 1, fontFamily: Fonts.rajdhani.bold, fontSize: 17 },
   arrow: { marginLeft: 8, fontFamily: Fonts.rajdhani.medium, fontSize: 17 },
 });

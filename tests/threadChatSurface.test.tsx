@@ -872,17 +872,24 @@ test('a read-only chat words a rename the same way', async () => {
 });
 
 test('after a failed status read the Chat lines stay, marked not current, and the chip claims no progress', async () => {
-  await openStatus(onScreenFacts());
+  await openStatus({ ...onScreenFacts(), filings: [filing(9, '2026-12-20T03:00:05+00:00')] });
   await waitFor(() => expect(lineNumbers()).toContain(29));
+  expect(within(screen.getByTestId('thread-filing-card-9')).getByText('Lane updated')).toBeTruthy();
   fireEvent.press(statusChip(false));
   await screen.findByTestId('thread-status-scroll');
+  expect(screen.getByText('Success criteria')).toBeTruthy();
   const answers = mockRead.getMockImplementation()!;
   mockRead.mockImplementation((request: any, requestId: string) => request.type === statusType
     ? Promise.reject(new Error('timeout')) : answers(request, requestId));
   await act(async () => { fireEvent.press(screen.getByLabelText('Decisions')); await Promise.resolve(); });
   expect(screen.getByText('Status unavailable')).toBeTruthy();
+  expect(screen.queryByText('Success criteria')).toBeNull();
+  expect(screen.queryByLabelText(/success criteria met|^Criterion source/)).toBeNull();
   fireEvent.press(statusChip(true));
   expect(lineNumbers()).toContain(29);
   expect(within(screen.getByTestId('thread-event-line-29')).getByText('Met · not current')).toBeTruthy();
+  const card = within(screen.getByTestId('thread-filing-card-9'));
+  expect(card.getByText('Lane updated · not current')).toBeTruthy();
+  expect(card.getByLabelText('Lane updated · not current: Card 9')).toBeTruthy();
   expect(statusChip(false).props.accessibilityValue.text).toBe('Progress unknown');
 });
