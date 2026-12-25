@@ -347,7 +347,7 @@ test('a photo and a recording come back complete', async () => {
   }
 });
 
-test('a message saved after all ends as sent through Resume with the same ID, never twice', async () => {
+test('in a thread finished again, a message saved after all ends as sent through Resume with the same ID, never twice', async () => {
   const w = await lostThenMoved(text);
   await w.engine.recover(text, due);
   // The service holds this ID with the earlier decision and refuses a second one under it.

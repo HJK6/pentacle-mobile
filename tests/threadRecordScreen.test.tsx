@@ -571,8 +571,7 @@ describe('a finished thread offers the ordinary composer', () => {
   }
 
   test('a kill during Send looks up the exact request and never replays it against a changed revision', async () => {
-    // Our own copy moved the revision: the lookups at the restart and at the next refresh find nothing yet, the
-    // one after the fresh read finds it saved.
+    // The stand-in answers the third lookup as saved. On the repaired code that is the one after the fresh read.
     lookupReply = () => frames(status).length > 2 ? { state: 'saved', dispatch_id: 'route', destination_thread_id: thread_id } : undefined;
     const original = await killDuringSend('changed');
     await refresh();
