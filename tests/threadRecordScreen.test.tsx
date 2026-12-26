@@ -854,7 +854,9 @@ test('Back leaves a deep link closed across a socket change', async () => {
 });
 
 test.each(['verified', 'missing proof', 'stale proof', 'wrong thread', 'wrong stream', 'wrong generation',
-  'substituted lead', 'extra field', 'not a record', 'blank previous', 'merged thread'] as const)(
+  'substituted lead', 'extra field', 'not a record', 'blank previous', 'merged thread',
+  'two hops', 'middle receipt', 'latest receipt', 'absent receipt', 'empty chain', 'blank hop', 'numeric hop',
+  'chain as string', 'cycle', 'repeat previous', 'repeat current', 'extra chain field'] as const)(
   'a retained plus receipt checks a %s resume before opening', async mode => {
     list = { ...wire.list, start_protocol: 'composite_v2', chat_spawn: true };
     render(<ThreadsScreen />);
@@ -872,7 +874,20 @@ test.each(['verified', 'missing proof', 'stale proof', 'wrong thread', 'wrong st
     await back();
 
     const proof = { thread_id, stream_id: first.stream_id, previous_generation: first.generation, generation: next.generation };
+    const chain = { ...proof, previous_generation: 'intermediate', earlier_generations: [first.generation] };
     const changed = {
+      'two hops': chain,
+      'middle receipt': { ...chain, earlier_generations: ['older', first.generation, 'more recent'] },
+      'latest receipt': { ...proof, earlier_generations: ['older'] },
+      'absent receipt': { ...chain, earlier_generations: ['older'] },
+      'empty chain': { ...proof, earlier_generations: [] },
+      'blank hop': { ...chain, earlier_generations: [first.generation, ' '] },
+      'numeric hop': { ...chain, earlier_generations: [first.generation, 7] },
+      'chain as string': { ...chain, earlier_generations: first.generation },
+      'cycle': { ...chain, earlier_generations: [first.generation, 'other', first.generation] },
+      'repeat previous': { ...chain, earlier_generations: [first.generation, chain.previous_generation] },
+      'repeat current': { ...chain, earlier_generations: [first.generation, next.generation] },
+      'extra chain field': { ...chain, untrusted: true },
       'verified': proof,
       'missing proof': undefined,
       'stale proof': { ...proof, previous_generation: 'intermediate' },
@@ -895,7 +910,7 @@ test.each(['verified', 'missing proof', 'stale proof', 'wrong thread', 'wrong st
       await waitFor(() => expect(screen.queryByTestId('chat-stream') || screen.queryByText('Thread unavailable')).toBeTruthy());
     };
     await reopen();
-    if (mode === 'verified') {
+    if (['verified', 'two hops', 'middle receipt', 'latest receipt'].includes(mode)) {
       expect(screen.queryByText('Thread unavailable')).toBeNull();
       expect(screen.getByTestId('chat-stream').props.children).toBe(next.stream_id);
       await back();
