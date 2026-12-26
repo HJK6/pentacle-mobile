@@ -7,6 +7,7 @@ import { SessionScreen } from '../../../app/pentacle/session/[streamId]';
 import { useActiveTheme } from '../../../constants/themes';
 import { isIdentityHost } from '../../config/local';
 import type { SpawnIntentKeeper } from '../../services/spawnIntent';
+import type { LinkedHistorySource } from './useLinkedHistory';
 import type { ThreadSourceNavigation } from './threadSourceNavigation';
 import type { ThreadLead } from '../../services/threadLedger';
 import { usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
@@ -36,12 +37,12 @@ export function NewThreadButton({ intent, onCreated }: NewThreadAction) {
   </>;
 }
 
-export function ConnectedChat({ binding, header, sourceNavigation, conversationVisible = true, unconfirmed = false }: { unconfirmed?: boolean; binding: ThreadLead & {threadId: string}; header: React.ReactNode; sourceNavigation?: ThreadSourceNavigation; conversationVisible?: boolean }) {
+export function ConnectedChat({ binding, linkedHistory, header, sourceNavigation, conversationVisible = true, unconfirmed = false }: { linkedHistory?: LinkedHistorySource; unconfirmed?: boolean; binding: ThreadLead & {threadId: string}; header: React.ReactNode; sourceNavigation?: ThreadSourceNavigation; conversationVisible?: boolean }) {
   const { stream_id, generation } = binding;
   const ready = usePentacleStreamSelectorWhen(true, state => state.sessions.some(session =>
     session.stream_id === stream_id && session.session_generation === generation && !('status' in session && session.status === 'closed') && session.bootstrap_state === 'ready'));
   if (!ready) return <View style={{flex: 1}}>{header}<ActivityIndicator accessibilityLabel="Connecting to agent" /></View>;
   return <ChatConfirmed.Provider value={!unconfirmed}>
-    <SessionScreen streamId={stream_id} header={header} threadBinding={binding} sourceNavigation={sourceNavigation} conversationVisible={conversationVisible} />
+    <SessionScreen streamId={stream_id} header={header} threadBinding={binding} linkedHistory={linkedHistory} sourceNavigation={sourceNavigation} conversationVisible={conversationVisible} />
   </ChatConfirmed.Provider>;
 }
