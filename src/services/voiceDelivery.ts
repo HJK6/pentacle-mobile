@@ -978,7 +978,7 @@ export class VoiceDelivery {
           await this.store.setDelivery(t.recordingId, {
             phase: 'not_landed',
             retryAt: null,
-            error: undefined,
+            error: evidence.error,
           });
           voiceLifecycle(t.recordingId, 'receipt', 'not_landed');
         } else if (t.delivery.phase !== 'not_landed') {

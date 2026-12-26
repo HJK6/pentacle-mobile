@@ -276,6 +276,8 @@ export type VoiceSendEvidence = {
   state: 'landed' | 'not_landed' | 'unknown'; source: 'send.result' | 'receipt' | 'user'; msgId?: string;
   /** Unknown only: an authenticated lookup found no receipt for this exact request. */
   absent?: true;
+  /** Not landed only: the reason to show. */
+  error?: string;
 };
 export type VoiceTransportSnapshot = {
   serverIdentity: string; credentialId: string | null; ready: boolean; inventoryFresh: boolean; authNeeded: boolean;
@@ -298,6 +300,10 @@ const VOICE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const VOICE_SHA256 = /^[0-9a-f]{64}$/;
 let outboundCommitSupported = false;
 export const supportsOutboundCommit = () => outboundCommitSupported;
+// A message from a thread names its agent when the service shows this. Every snapshot sets it, and
+// sendRegistered writes nothing before the snapshot of its own connection.
+const EXPECTED_CHAT_CAPABILITY = 'expected_chat_v1';
+let expectedChatSupported = false;
 // Operator documents (wave 2): offered only while the current connection's snapshot shows it.
 export const supportsOperatorDocuments = operatorDocumentsOffered;
 export type OutboundStatus = { state: string; milestones: Record<string, unknown>; display_text?: string };
@@ -617,10 +623,13 @@ function applyVoiceSendFrame(frame: Record<string, unknown>, source: 'send.resul
   if (!intent) return false;
   if (!voiceFrameMatches(intent, frame)) return true;
   const receiptState = frame.state ?? frame.receipt_state;
+  // The service's answer to a send names this refusal in delivery and reason only.
+  const changed = (receiptState ?? frame.delivery) === 'not_landed' ? agentChangedRefusal(frame.reason, intent.registration) : undefined;
   const outcome: VoiceSendEvidence['state'] = receiptState === 'not_landed' && frame.delivery === 'landed' ? 'unknown'
     : receiptState === 'landed' || frame.delivery === 'landed' ? 'landed'
-      : receiptState === 'not_landed' ? 'not_landed' : 'unknown';
-  const evidence = publishVoiceEvidence(intent, { ...voiceUnknown(intent, source), state: outcome });
+      : receiptState === 'not_landed' || changed ? 'not_landed' : 'unknown';
+  const evidence = publishVoiceEvidence(intent, { ...voiceUnknown(intent, source), state: outcome,
+    ...(changed && { error: changed.code }) });
   // A landed voice send the provider queued reads Queued until its USER echo, like any other send.
   const reason = String(frame.reason ?? '');
   const queued = evidence.state === 'landed'
@@ -4883,14 +4892,19 @@ function handleExplicitSendRejection(
   }
 
   refusedSendRequests.add(requestIdValue);
-  setState(markOptimisticFailedByRequestId(state, requestIdValue, errorCode));
+  const voice = activeVoiceIntent(requestIdValue)?.registration;
+  const changed = agentChangedRefusal(errorCode, voice || registeredSends.has(pending.optimisticId ?? ''));
+  // As after the phone's own check, the take shows the refusal and its row stays ready for Retry.
+  // Its own not_landed left a receipt under this request, so Retry must know it, also after a restart.
+  if (!voice) setState(markOptimisticFailedByRequestId(state, requestIdValue,
+    changed ? message.delivery === 'not_landed' ? 'not_landed' : changed.message : errorCode));
   const settled = settlePendingRequest(requestIdValue);
   if (pending.retryTelemetry) {
     emitRetryTelemetry(pending.retryTelemetry, responseClass, 'error_surface', {
       error_code: errorCode,
     });
   }
-  settled?.reject(new ExplicitSendRejectionError(responseClass, errorCode, errorMessage));
+  settled?.reject(changed ?? new ExplicitSendRejectionError(responseClass, errorCode, errorMessage));
   return true;
 }
 
@@ -5232,6 +5246,7 @@ function handleMessageInner(raw: string) {
     replaceScheduledFromSnapshot(message);
     const capabilities = message.capabilities as Record<string, unknown> | undefined;
     outboundCommitSupported = capabilities?.outbound_commit_v1 === true;
+    expectedChatSupported = capabilities?.[EXPECTED_CHAT_CAPABILITY] === true;
     setOperatorDocumentsOffered(capabilities?.[OPERATOR_DOCUMENTS_CAPABILITY] === true);
     consentProtocolSupported = capabilities?.consent_enrollment_offer_v1 === true && capabilities?.consent_open_v1 === true;
     consentHostId = typeof message.consent_host_id === 'string' ? message.consent_host_id : '';
@@ -6750,6 +6765,7 @@ function releaseSubscription() {
     ws.close();
     ws = null;
   }
+  snapshotWaits.forEach(end => end());
 }
 
 function voiceScopeHashForOutbox(scope: { serverIdentity: string; credentialId: string }) {
@@ -6794,6 +6810,10 @@ export function chatRegistrationError(code: string) {
 }
 function registrationFailure(code: 'chat_agent_unknown' | 'chat_agent_changed' = 'chat_agent_unknown') {
   return Object.assign(new Error(chatRegistrationError(code)), { code });
+}
+/** The service checks the thread's agent once more. Its refusal reads like the phone's own. */
+function agentChangedRefusal(code: unknown, registered: unknown) {
+  return registered && code === 'thread_chat_stale' ? registrationFailure('chat_agent_changed') : undefined;
 }
 
 // onShow receives the record read for the check, before it is judged; a failed read passes nothing.
@@ -6919,6 +6939,8 @@ function sendCommand<T>(
   outboxTextWork.set(key, work);
   return work;
 }
+// Sends that wait for a snapshot. The last screen that lets go ends them, the listeners do not hear of it.
+const snapshotWaits = new Set<() => void>();
 function sendCommandOnSocket<T>(
   payload: Record<string, unknown>,
   requestPrefix: string,
@@ -6926,7 +6948,7 @@ function sendCommandOnSocket<T>(
 ): Promise<T> {
   // Return the socket promise directly so an acknowledgment retires its
   // reconnect survivor before a subsequent disconnect can re-arm it.
-  const write = () => writeSocketCommand<T>(payload, requestPrefix, options);
+  const write = (frame = payload) => writeSocketCommand<T>(frame, requestPrefix, options);
   return options.registration ? sendRegistered(options.registration) : write();
 
   async function sendRegistered(registration: ChatRegistration) {
@@ -6936,6 +6958,18 @@ function sendCommandOnSocket<T>(
     const unwritten = withheldText(requestPrefix, options);
     if (unwritten !== undefined) return unwritten as T;
     const scope = voiceScopeGeneration, socket = ws;
+    // The session list can come before the snapshot. A text stays queued until then, a photo or a recording waits here,
+    // no longer than for an answer: the next recording waits behind it.
+    if (voiceTransportSnapshot().ready && !serviceAccepted() && /^(voice-send|photo)-/.test(options.requestId ?? '')) {
+      await new Promise<void>(resolve => {
+        const end = () => { clearTimeout(limit); listeners.delete(observe); snapshotWaits.delete(end); resolve(); };
+        const observe = () => { if (socket !== ws || serviceAccepted()) end(); };
+        const limit = setTimeout(end, RPC_TIMEOUT_MS);
+        listeners.add(observe);
+        snapshotWaits.add(end);
+      });
+      if (socket !== ws || !serviceAccepted()) throw new Error(NOT_CONNECTED);
+    }
     try {
       const access = options.threadAccess ?? threadAccess(registration.threadId);
       await verifyChatRegistration(registration, access);
@@ -6957,7 +6991,8 @@ function sendCommandOnSocket<T>(
       }
       throw error;
     }
-    return write();
+    return write(expectedChatSupported
+      ? { ...payload, expected_chat: { thread_id: registration.threadId, generation: registration.generation } } : payload);
   }
 }
 
@@ -7813,7 +7848,8 @@ function applyDurableSendReceipt(
     setState(markOptimisticFailedByRequestId(
       acceptedState,
       requestId,
-      String(receipt.reason || receipt.delivery || 'not_landed'),
+      agentChangedRefusal(receipt.reason, registeredSends.has(optimisticId)) ? 'not_landed'
+        : String(receipt.reason || receipt.delivery || 'not_landed'),
       Date.now(),
     ));
     return true;
@@ -8690,12 +8726,23 @@ function waitForRetryConnection(optimisticId: string, sendRequestId: string): Pr
   });
 }
 
-export async function retryOptimisticSend(optimisticId: string): Promise<boolean> {
+// One Retry of a photo at a time. A second tap shares it until it is settled, also while the row still shows the failure.
+const photoRetries = new Map<string, Promise<boolean>>();
+export function retryOptimisticSend(optimisticId: string): Promise<boolean> {
+  const running = photoRetries.get(optimisticId);
+  if (running) return running;
+  const retry = retryFailedSend(optimisticId);
+  if (!state.optimisticSends?.[optimisticId]?.request_id.startsWith('photo-')) return retry;
+  const shared = retry.finally(() => { photoRetries.delete(optimisticId); });
+  photoRetries.set(optimisticId, shared);
+  return shared;
+}
+async function retryFailedSend(optimisticId: string): Promise<boolean> {
   const optimistic = state.optimisticSends?.[optimisticId];
   if (!optimistic || isVoiceOwnedSend(optimistic) || optimistic.status !== 'failed') return false;
   if (optimistic.request_id.startsWith('photo-')) {
     let saved = outboxStore.snapshot().entries.find(e => e.kind === 'photo' && e.frame.request_id === optimistic.request_id); if (saved?.kind !== 'photo') return false;
-    let failure = saved.error;
+    let failure = saved.error ?? (saved.registration ? optimistic.failure_reason : undefined);
     if (saved.committed && !saved.mandateFailed) {
       const status = await getOutboundOperation(saved.operationId);
       if (status.state !== 'failed') { queueSendReceiptQuery(String(saved.frame.request_id)); return false; }
@@ -8707,6 +8754,8 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
     await outboxStore.update(saved.id,e => e.kind === 'photo' ? {...e,mandateFailed:true,error:undefined,frame:{...e.frame,request_id:nextId},
       ...(reupload ? { uploaded: [], attachments: e.attachments.map(({ upload_request: _r, upload_id: _u, ...a }) => a) } : {})}:e);
     if (nextId !== optimistic.request_id) setState(rotateOptimisticSendRequestId(state,optimisticId,nextId));
+    // The worker of an earlier attempt can still be ending. Joined, it would send nothing.
+    if (saved.registration) await outboxPhotoWork.get(saved.id)?.catch(() => undefined);
     await drivePhotoEntry(saved.id); return true;
   }
   // A message with a document that the outbox did not hold: admit the same files again.
@@ -8724,7 +8773,7 @@ export async function retryOptimisticSend(optimisticId: string): Promise<boolean
   // keeps the request_id unless the service refused it, so one the service already has is not sent twice:
   // a failure found by the phone says nothing about an earlier attempt. dispatchHeldSend re-reads it from state.
   const priorRequestId = optimistic.request_id;
-  const newRequestId = refusedSendRequests.has(priorRequestId) ? requestId('send') : priorRequestId;
+  const newRequestId = refusedSendRequests.has(priorRequestId) || optimistic.failure_reason === 'not_landed' ? requestId('send') : priorRequestId;
   const retryTelemetry: RetryTelemetryContext = {
     streamId: optimistic.stream_id,
     priorOptimisticId: optimisticId,
@@ -9148,8 +9197,11 @@ async function restoreOutboxOnConnection() {
         void dispatchOutboxAnswer(e.id).catch(() => undefined);
       if (e.kind === 'photo' && !chatMissing(e.streamId)) {
         // A worker of the last connection can still be ending. When it gives up, this connection goes on.
+        // A photo of a thread that failed here waits for Retry, also while its failure is not saved or cannot be.
         const running = outboxPhotoWork.get(e.id);
-        void (running ? running.then(() => undefined, () => drivePhotoEntry(e.id)) : drivePhotoEntry(e.id)).catch(() => undefined);
+        const again = async () => e.registration && state.optimisticSends?.[String(e.frame.optimistic_id)]?.status === 'failed'
+          ? [] : drivePhotoEntry(e.id);
+        void (running ? running.then(() => undefined, again) : again()).catch(() => undefined);
       }
     }
     if (folded) {
