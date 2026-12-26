@@ -371,6 +371,24 @@ describe('paging near the oldest message', () => {
     expect(count()).toBe(before);
   });
 
+  test('an incoming reply during a drag toward newer messages does not request older rows', async () => {
+    await move(1700);
+    begin(1700);
+    await move(1650);
+    const oldest = lastFlatListProps.data.at(-1).id;
+    await act(async () => latestSocket().message({type: 'chat.event', event: event(141, 'Another reply')}));
+    // Position maintenance adds the reply height to both content and offset.
+    await act(async () => {
+      lastFlatListProps.onContentSizeChange(360, 2500);
+      lastFlatListProps.onScroll({nativeEvent: {
+        contentOffset: {y: 1750}, contentSize: {height: 2500}, layoutMeasurement: {height: 600},
+      }});
+    });
+    await settle();
+    expect(lastFlatListProps.data[0].text).toBe('Another reply');
+    expect(lastFlatListProps.data.at(-1).id).toBe(oldest);
+  });
+
   test('drag momentum can enter the last half screen and another drag can load another page', async () => {
     const before = count();
     begin(1100);

@@ -5049,7 +5049,7 @@ export function useChatScroll() {
   const interaction = useRef(0);
   const phase = useRef<'drag' | 'momentum' | null>(null);
   // Only a drag arms paging. Its momentum shares the same request.
-  const earlierFrom = useRef<number | null>(null);
+  const earlierFrom = useRef<{ y: number; gap: number | null } | null>(null);
   const fingers = useRef(0);
   const handoff = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const jumpDeadline = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -6005,7 +6005,10 @@ function ChatViewport({
             onTouchCancel={() => finishTouch(0)}
             onScrollBeginDrag={event => {
               scroll.interrupt();
-              scroll.earlierFrom.current = Math.max(0, event?.nativeEvent?.contentOffset?.y ?? measuredOffset.current);
+              const y = Math.max(0, event?.nativeEvent?.contentOffset?.y ?? measuredOffset.current);
+              const content = event?.nativeEvent?.contentSize?.height ?? edge.current.content;
+              const viewport = event?.nativeEvent?.layoutMeasurement?.height ?? edge.current.viewport;
+              scroll.earlierFrom.current = { y, gap: content && viewport ? content - viewport - y : null };
               summaryScroll.cancel();
               sourceAdapter.cancelPending();
               scroll.phase.current = 'drag';
@@ -6045,8 +6048,13 @@ function ChatViewport({
               // Use the current native geometry. A layout notification, link return or
               // programmatic animation cannot request history on its own.
               const from = scroll.earlierFrom.current;
-              if (from !== null && scroll.phase.current && y > Math.max(previous, from, NEAR_BOTTOM_OFFSET)
-                  && viewport > 0 && content > viewport && content - viewport - y <= viewport / 2
+              if (!from || !scroll.phase.current || !(viewport > 0 && content > viewport)) return;
+              // An arrival can increase both content height and native offset. Compare
+              // consecutive scroll samples, even if a size callback ran between them.
+              const gap = content - viewport - y;
+              const approaching = from.gap === null || gap < from.gap;
+              from.gap = gap;
+              if (approaching && y > Math.max(previous, from.y, NEAR_BOTTOM_OFFSET) && gap <= viewport / 2
                   && isFocused && ready && !position.away && !inspecting && transcriptData.length
                   && loadEarlier && !loadingEarlier) {
                 scroll.earlierFrom.current = null;
