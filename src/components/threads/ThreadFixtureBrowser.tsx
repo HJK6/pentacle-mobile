@@ -116,11 +116,25 @@ function provesResume(value: unknown, id: string, prior: ThreadLead, current: Th
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const proof = value as Record<string, unknown>;
   const fields = ['thread_id', 'stream_id', 'previous_generation', 'generation'];
-  return Object.keys(proof).length === fields.length && fields.every(key =>
+  const hasEarlier = Object.prototype.hasOwnProperty.call(proof, 'earlier_generations');
+  if (Object.keys(proof).length !== fields.length + (hasEarlier ? 1 : 0) || !fields.every(key =>
     Object.prototype.hasOwnProperty.call(proof, key) && typeof proof[key] === 'string' && proof[key].trim().length > 0)
-    && proof.thread_id === id && proof.stream_id === prior.stream_id && proof.stream_id === current.stream_id
-    && proof.previous_generation === prior.generation && proof.generation === current.generation
-    && prior.generation !== current.generation;
+    || proof.thread_id !== id || proof.stream_id !== prior.stream_id || proof.stream_id !== current.stream_id
+    || proof.generation !== current.generation || proof.previous_generation === current.generation) return false;
+
+  // The service attests consecutive resumes of the same session. A receipt can
+  // predate the last hop. Validate the entire chain even for a recent receipt.
+  const previous = new Set([proof.previous_generation]);
+  if (hasEarlier) {
+    const earlier = proof.earlier_generations;
+    if (!Array.isArray(earlier) || earlier.length === 0) return false;
+    for (const generation of earlier) {
+      if (typeof generation !== 'string' || !generation.trim() || generation === current.generation
+        || previous.has(generation)) return false;
+      previous.add(generation);
+    }
+  }
+  return previous.has(prior.generation);
 }
 
 function detail(value: unknown, id: string, { launch, filtered }: FixtureThreadReader,
