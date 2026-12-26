@@ -14,6 +14,7 @@ import { SessionScreen } from '../../../app/pentacle/session/[streamId]';
 import type { PentacleSessionSummary, PentacleStreamState } from 'pentacle-chat-core';
 import { legacyQuestion } from '../../questions/fixtures';
 import { assistantQuestion, assistantSession } from './fixtures';
+import { getActiveTheme } from '../../../constants/themes';
 
 const STREAM_ID = ASSISTANT_STREAM_ID;
 let mockIsFocused = true;
@@ -23,6 +24,7 @@ let mockParams: Record<string, unknown> = { streamId: encodeURIComponent(STREAM_
 let mockState: PentacleStreamState;
 let mockVoiceTransport = { ready: true, scopeGeneration: 1, socketGeneration: 1, authNeeded: false };
 let mockHomeIdentity = 1;
+let mockBottomInset = 0;
 const mockHistoryRead = jest.fn();
 const mockTransportListeners = new Set<() => void>();
 
@@ -69,7 +71,7 @@ jest.mock('expo-router', () => {
 jest.mock('expo-constants', () => require('../../helpers/stubs/expoConstants.cjs'));
 jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockIsFocused }));
-jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }) }));
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: mockBottomInset, left: 0, right: 0, top: 0 }) }));
 jest.mock('../../../src/hooks/usePentacleToken', () => jest.fn());
 jest.mock('../../../src/services/pentacleStream', () => ({
   // The row of open threads has its own tests. Its list never answers here, so only history reads are counted.
@@ -131,6 +133,7 @@ beforeEach(() => {
   mockHistoryRead.mockReset();
   mockVoiceTransport = { ready: true, scopeGeneration: 1, socketGeneration: 1, authNeeded: false };
   mockHomeIdentity = 1;
+  mockBottomInset = 0;
   mockIsFocused = true;
   mockOptimistic = [];
   jest.requireActual('../../../src/services/pentacleStream').__resetPentacleStreamForTests();
@@ -256,6 +259,28 @@ test('a plain drop keeps the earlier-history sheet open with its rows, and a loa
   expect(screen.getByText(row.text)).toBeTruthy();
   expect(screen.queryByText('Earlier history unavailable')).toBeNull();
   expect(mockHistoryRead).toHaveBeenCalledTimes(1);
+});
+
+// The sheet has its own colour and no composer: no text shows behind the arrow button, nor below it.
+async function scrolledSheet() {
+  const { row, page } = earlierSheet();
+  mockHistoryRead.mockResolvedValue(page);
+  render(<AssistantScreen />);
+  await act(async () => { jest.advanceTimersToNextTimer(); });
+  expect(screen.getByText(row.text)).toBeTruthy();
+  fireEvent.scroll(screen.getAllByTestId('transcript-list').at(-1)!, { nativeEvent: {
+    contentOffset: { x: 0, y: 360 }, layoutMeasurement: { height: 400, width: 360 }, contentSize: { height: 1600, width: 360 },
+  } });
+  const strip = screen.getByTestId('new-messages-strip');
+  expect(within(strip).getByTestId('new-messages-pill')).toBeTruthy();
+  return StyleSheet.flatten(strip.props.style);
+}
+test('the strip behind the arrow button of the earlier-history sheet has its colour and reaches its lower edge', async () => {
+  expect(await scrolledSheet()).toMatchObject({ backgroundColor: getActiveTheme().palette.panel, bottom: 0 });
+});
+test('the arrow button of the earlier-history sheet leaves room for the home indicator, not for a composer', async () => {
+  mockBottomInset = 34;
+  expect((await scrolledSheet()).paddingBottom).toBe(42);
 });
 
 test('a first page cut by a drop is not unavailable and loads on the next ready connection of the same identity', async () => {
