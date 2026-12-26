@@ -4224,7 +4224,9 @@ describe('ordinary desk thread reading and sending', () => {
       expect(screen.getByTestId('thread-status-chip').props.accessibilityState.expanded).toBe(false);
     });
 
-    test.each(['arrivals', 'passive clamp'])('thread tab reading intent survives a stack push (%s)', async mode => {
+    test.each(['arrivals', 'passive clamp', 'estimate', 'touch after estimate'])('thread tab reading intent survives a stack push (%s)', async mode => {
+      const estimated = mode === 'estimate' || mode === 'touch after estimate';
+      const added = estimated ? 6 : mode === 'arrivals' ? 2 : 0;
       const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
       const jump = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => {});
       try {
@@ -4245,7 +4247,7 @@ describe('ordinary desk thread reading and sending', () => {
         const before = locate();
         expect(before).toBeGreaterThanOrEqual(0);
         report(420);
-        if (mode === 'arrivals') {
+        if (added) {
           // The cell starts 36 points inside the inverted list's visible edge.
           const cell = screen.UNSAFE_getAllByType(list().props.CellRendererComponent)
             .find(c => c.props.cellKey === list().props.data[before].id)!;
@@ -4257,20 +4259,50 @@ describe('ordinary desk thread reading and sending', () => {
         expect(chat().getByTestId('new-messages-pill')).toBeTruthy();
         await act(async () => require('../src/services/threadNavigation').openExistingThread(thread_id, require('expo-router').router.push));
         await screen.findByTestId('thread-detail-back');
-        if (mode === 'arrivals') {
-          timeline = asPage([reply(5, 'Newer reply B'), reply(4, 'Newer reply A'), ...timeline.entries]);
+        if (added) {
+          const replies = Array.from({length:added}, (_, i) => reply(3 + added - i, 'Newer reply ' + i));
+          timeline = asPage([...replies, ...timeline.entries]);
           show = {...show, revision:'after-replies'};
         }
         scroll.mockClear(); jump.mockClear();
         await act(async () => stack.pop());
         await chat().findByTestId('transcript-list');
-        await waitFor(() => expect(locate()).toBe(before + (mode === 'arrivals' ? 2 : 0)));
+        await waitFor(() => expect(locate()).toBe(before + added));
         scroll.mockClear();
+        if (estimated) {
+          // The original row is beyond the four measured rows on the new list.
+          expect(locate()).toBeGreaterThan(3);
+          jump.mockImplementationOnce(({index}) => list().props.onScrollToIndexFailed({
+            index, highestMeasuredFrameIndex:3, averageItemLength:800 / index,
+          }));
+        }
         fireEvent(transcript(), 'contentSizeChange', 360, 2200);
         await tick(60);
-        if (mode === 'arrivals') {
+        if (added) {
           expect(jump).toHaveBeenCalledWith({index:locate(), animated:false, viewPosition:0, viewOffset:36});
-          report(920);
+          if (estimated) {
+            expect(scroll).toHaveBeenCalledWith({offset:800, animated:false});
+            report(800);
+            visible();
+            // At the estimate the row is visible 156 points inside the edge.
+            // Once measured at 956 the list can apply the saved 36 point inset.
+            if (mode === 'touch after estimate') fireEvent(transcript(), 'touchStart');
+            jump.mockClear();
+            scroll.mockClear();
+            let landing = 800;
+            jump.mockImplementation(({index, viewOffset, viewPosition, animated}) => {
+              expect({index, viewPosition, animated}).toEqual({index:locate(), viewPosition:0, animated:false});
+              landing = 956 - (viewOffset ?? 0);
+            });
+            await tick(240);
+            if (mode === 'touch after estimate') {
+              expect(jump).not.toHaveBeenCalled();
+              expect(scroll).not.toHaveBeenCalled();
+            } else {
+              expect(landing).toBe(920);
+              report(landing);
+            }
+          } else report(920);
           visible();
         }
         await tick(2100);
