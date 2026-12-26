@@ -1,3 +1,5 @@
+// This suite replaces the transcript browser. Keep the tab's position provider without loading native chat.
+jest.mock('../src/components/chat/Chat', () => ({ ThreadPosition: require('react').createContext(null) }));
 jest.mock('../src/components/chat/Opening', () => ({ ChatOpening: () => null }));
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
