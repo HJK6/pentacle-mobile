@@ -15,7 +15,7 @@ import { type CatalogRevision, type ReviewLink, type RetainedReview, type OpenTh
 import { threadChatCache, type ChatShow as Detail } from '../../services/threadChatCache';
 import { useThreadStatusContext } from './useThreadStatusContext';
 import { useThreadMilestones } from './useThreadMilestones';
-import { useThreadStatus } from './useThreadStatus';
+import { useThreadStatus, type WarmStatus } from './useThreadStatus';
 import type { ThreadStatusPage } from '../../services/threadStatus';
 import { confirmedThreadRequests, type ThreadTurn } from '../../services/threadTurnPresentation';
 
@@ -163,7 +163,7 @@ function transientReadFailure(error: unknown) {
 }
 
 
-type ReadState = { threadId: string; reader: FixtureThreadReader; show: Detail | null; pages: ThreadTimeline[]; needsWhole?: boolean; coveredConfirmed?: ReadonlySet<string>; verifiedOn?: string | symbol; earlierRequest?: symbol; unavailable: boolean; accessDenied?: boolean; deniedOn?: string | symbol | null } | null;
+type ReadState = { threadId: string; reader: FixtureThreadReader; show: Detail | null; openingShow?: Detail; messagesReadyAt?: number; pages: ThreadTimeline[]; needsWhole?: boolean; coveredConfirmed?: ReadonlySet<string>; verifiedOn?: string | symbol; earlierRequest?: symbol; unavailable: boolean; accessDenied?: boolean; deniedOn?: string | symbol | null } | null;
 
 export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onSend, mediaDraft, localProjectionPending = false, sendEnabled, sendPending, initialThreadId, intents, remote, onRefresh, delivery, refreshKey = 'fixture', listPending = false, listFailed = false, filingReads, listPosition, onReadDenied, chatScope }: { /** The account and protection mode an answer is kept for. Without it none is kept. */ chatScope?: string; onBack?: () => void; listPosition?: ThreadListPosition; onReadDenied?: (threadId: string) => void; filingReads?: ThreadFilingReads; refreshKey?: string | symbol | null; listPending?: boolean; listFailed?: boolean; localProjectionPending?: boolean; threads: readonly ThreadView[]; newThread?: NewThreadAction; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: LaneInventory; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; onRefresh?: (id: string) => void; delivery?: Delivery }) {
   const { palette } = useActiveTheme();
@@ -178,6 +178,11 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   const showRequest = useRef(0);
   const [milestoneRefresh, setMilestoneRefresh] = useState(0);
   const [current, setCurrent] = useState<ReadState>(null);
+  const warm = useMemo<WarmStatus>(() => ({}), [reader, reader.status, chatScope, refreshKey]);
+  useLayoutEffect(() => {
+    const id = warm.last?.threadId;
+    if (id && !listPending && !reader.filtered && !threads.some(row => row.id === id)) warm.last = undefined;
+  }, [warm, threads, listPending, reader]);
   const epoch = useRef(0);
   const active = useRef<ReadState>(null);
   const currentReader = useRef(reader);
@@ -212,12 +217,13 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   }, [overviews, setRead]);
   const rejectRead = useCallback((threadId: string, denied: boolean, retireList = denied) => {
     epoch.current += 1;
+    warm.last = undefined;
     threadChatCache.drop(threadId);
     reads.invalidateShow(threadId);
     if (retireList) onReadDenied?.(threadId);
     setRead({ threadId, reader, show: null, pages: [], unavailable: true, accessDenied: denied, deniedOn: denied ? currentRefreshKey.current : undefined });
     onShow?.(threadId, null);
-  }, [reader, setRead, onShow, reads, onReadDenied]);
+  }, [reader, setRead, onShow, reads, onReadDenied, warm]);
   const signalRead = useRef<((kind: Signal) => void) | undefined>(undefined);
   const signal = useCallback((kind: Signal) => signalRead.current?.(kind), []);
   // Keep the permission object across equal answers. A slower page can still
@@ -231,6 +237,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     }
   }, [setRead, signal]);
   useEffect(() => subscribeChatDenial?.(id => {
+    if (warm.last?.threadId === id) warm.last = undefined;
     const reading = active.current;
     if (reading?.threadId !== id) {
       // An earlier read may still contain the refused thread, even at the same revision.
@@ -244,7 +251,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     }
     rejectRead(id, true);
     onReadFailure?.(id);
-  }), [onReadFailure, onReadDenied, rejectRead, setRead, signal]);
+  }), [onReadFailure, onReadDenied, rejectRead, setRead, signal, warm]);
   useEffect(() => () => { epoch.current += 1; active.current = null; }, []);
   useEffect(() => {
     if (active.current && active.current.reader !== reader) {
@@ -262,6 +269,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     const version = ++epoch.current;
     onSelection?.(threadId);
     if (!threadId) { setRead(null); return; }
+    if (warm.last?.threadId !== threadId) warm.last = undefined;
     // A chat confirmed before starts from its messages, also without a connection. The live read decides about it.
     const kept = threadChatCache.peek(chatScope, threadId);
     const waiting = { threadId, reader, show: null, pages: [], unavailable: false };
@@ -292,13 +300,16 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
           setRead({ threadId, reader, show, pages: [], verifiedOn: refreshKey, unavailable: false });
           return;
         }
+        // Authorize Status alongside history. The composer and other reads
+        // still need a decoded page before they can use the selected show.
+        if (reader.status) setRead({ ...waiting, openingShow: show, verifiedOn: refreshKey });
         pageRead.current = opening;
         const latest = await readLatest(threadId);
         const page = timelinePage(latest.page, threadId);
         if (!isCurrent(version)) return;
         if (!page) throw new Error('Thread unavailable');
         const permitted = proven.current ?? show;
-        acceptPages({ threadId, reader, show: permitted, pages: [page], coveredConfirmed: latest.coveredConfirmed, verifiedOn: refreshKey, unavailable: false }, show);
+        acceptPages({ threadId, reader, show: permitted, messagesReadyAt: Date.now(), pages: [page], coveredConfirmed: latest.coveredConfirmed, verifiedOn: refreshKey, unavailable: false }, show);
         onShow?.(threadId, permitted);
       } catch (error) {
         if (pageRead.current === opening ? isCurrent(version) : isShowCurrent(version, token)) {
@@ -311,7 +322,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         if (pageRead.current === opening) { pageRead.current = null; wake.current?.(); }
       }
     })();
-  }, [reader, readLatest, setRead, acceptPages, onReadFailure, onSelection, onShow, isCurrent, isShowCurrent, refreshKey, rejectRead, reads, chatScope]);
+  }, [reader, readLatest, setRead, acceptPages, onReadFailure, onSelection, onShow, isCurrent, isShowCurrent, refreshKey, rejectRead, reads, chatScope, warm]);
   const openedInitial = useRef<string | undefined>(undefined);
   useEffect(() => {
     // A saved list row is not a live one: a link opens once the live list has answered, as before saved lists.
@@ -558,7 +569,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
           // Replacing the last cursor releases its request. A late response cannot
           // append to these pages or clear a subsequent tap, even if the key returns.
           const sameCursor = JSON.stringify(latest.pages.at(-1)?.next_key) === JSON.stringify(pages.at(-1)?.next_key ?? null);
-          acceptPages({ ...latest, show, verifiedOn: refreshKey, pages: samePages ? latest.pages : pages, coveredConfirmed: sameCoverage ? previousCoverage : coveredConfirmed, unavailable: false, accessDenied: undefined, deniedOn: undefined,
+          acceptPages({ ...latest, show, openingShow: undefined, verifiedOn: refreshKey, pages: samePages ? latest.pages : pages, coveredConfirmed: sameCoverage ? previousCoverage : coveredConfirmed, unavailable: false, accessDenied: undefined, deniedOn: undefined,
             needsWhole: false, earlierRequest: sameCursor ? latest.earlierRequest : undefined }, permission);
         }
         if (changed || revalidated) handlers.current.onShow?.(id, show);
@@ -615,7 +626,8 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   // the mounted surface and its send binding.
   const recheckAccess = useCallback(async (id: string): Promise<ThreadShow | null> => {
     const prior = active.current;
-    if (!prior?.show || prior.threadId !== id || prior.reader !== reader || prior.verifiedOn !== refreshKey
+    const permitted = prior?.show ?? prior?.openingShow;
+    if (!prior || !permitted || prior.threadId !== id || prior.reader !== reader || prior.verifiedOn !== refreshKey
       || refreshKey === null || prior.accessDenied) return null;
     const version = epoch.current;
     const token = showRequest.current = reads.beginShow();
@@ -628,7 +640,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         rejectRead(id, true);
         return null;
       }
-      if (detailBinding(show) !== detailBinding(prior.show)) {
+      if (detailBinding(show) !== detailBinding(permitted)) {
         rejectRead(id, false);
         return null;
       }
@@ -637,7 +649,9 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       if (JSON.stringify(proven.current) !== JSON.stringify(show)) proven.current = show;
       const latest = active.current;
       if (!latest || latest.threadId !== id) return null;
-      if (JSON.stringify(latest.show) !== JSON.stringify(show)) {
+      if (latest.openingShow) {
+        setRead({ ...latest, openingShow: show });
+      } else if (JSON.stringify(latest.show) !== JSON.stringify(show)) {
         const replace = !show.chat && replaceWindow(latest, true);
         if (replace && !pageRead.current?.live() && !latest.earlierRequest) epoch.current += 1;
         setRead({ ...latest, show, verifiedOn: refreshKey, unavailable: false, needsWhole: replace });
@@ -663,11 +677,13 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   // An unconfirmed chat is only the kept copy: it leaves the screen when that copy is removed.
   const removed = !!reading?.show?.chat && reading.verifiedOn !== refreshKey && !threadChatCache.peek(chatScope, reading.threadId);
   const selected = reading && removed ? { ...reading, show: null } : reading;
-  const authorized = selected?.show && selected.verifiedOn === refreshKey && refreshKey !== null
-    && selected.show.thread_id === selected.threadId && selected.show.canonical_thread_id === selected.threadId
-    && selected.show.merged_into === null && !selected.unavailable;
-  const status = useThreadStatus(reader.status, authorized ? selected?.threadId : undefined, refreshKey,
-    authorized && selected?.show ? detailBinding(selected.show) : undefined, recheckAccess);
+  const candidate = selected?.show ?? selected?.openingShow;
+  const permitted = selected && candidate && selected.verifiedOn === refreshKey && refreshKey !== null
+    && candidate.thread_id === selected.threadId && candidate.canonical_thread_id === selected.threadId
+    && candidate.merged_into === null && !selected.unavailable ? candidate : undefined;
+  const status = useThreadStatus(reader.status, permitted?.thread_id, refreshKey,
+    permitted && detailBinding(permitted), recheckAccess, warm);
+  const authorized = permitted && selected?.show;
   const milestones = useThreadMilestones(reader.milestones, authorized ? selected?.threadId : undefined, status.scope, milestoneRefresh, recheckAccess);
   milestonesFailed.current = !!milestones.failed;
   const context = useThreadStatusContext(reader, authorized ? selected?.show ?? null : null, status.scope, milestones.entries, milestoneRefresh, recheckAccess, rejectRead);
@@ -710,7 +726,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     pages: selected?.threadId === thread.id ? selected.pages : undefined,
     coveredConfirmed: selected?.threadId === thread.id ? selected.coveredConfirmed : undefined,
   }; });
-  return <ThreadBrowser listState={listFailed ? 'failed' : listPending ? 'loading' : undefined} onBack={onBack} listPosition={listPosition} status={reader.status && selected ? status : undefined} milestones={milestones} statusContext={context}
+  return <ThreadBrowser listState={listFailed ? 'failed' : listPending ? 'loading' : undefined} onBack={onBack} listPosition={listPosition} status={reader.status && selected ? { ...status, messagesReadyAt: selected.messagesReadyAt } : undefined} milestones={milestones} statusContext={context}
     readSource={authorized && reader.anchor && selected ? async source => {
       const version = epoch.current;
       try {

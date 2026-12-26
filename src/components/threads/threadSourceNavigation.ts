@@ -1,7 +1,8 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 import type { FlatList, ViewToken } from 'react-native';
 import type { PentacleEvent, PentacleTranscriptItem, ThreadFilingCard } from 'pentacle-chat-core';
+import type { RowFilings } from './ThreadFilingCards';
 import { traceThreadStatus } from './threadStatusTrace';
 import type { ThreadTimelineEntry } from '../../services/threadLedger';
 import type { OpenThreadQuestion } from '../../services/threadStatusContext';
@@ -15,6 +16,9 @@ export type SourceNavigator = {
   jumpQuestion?: (question: OpenThreadQuestion) => Promise<boolean>;
   restore: () => void;
 };
+export type ChatMarker = (StatusEvent
+  | { kind: 'updated'; sequence: number; check_id: string }
+  | { kind: 'removed'; sequence: number; check_id?: string }) & { size: { height?: number } };
 export type ThreadSourceNavigation = {
   navigator: MutableRefObject<SourceNavigator | null>;
   records: readonly StatusEvent[];
@@ -24,13 +28,18 @@ export type ThreadSourceNavigation = {
   stale?: boolean;
   /** The thread's lane colour. */
   color?: string;
-  filings?: readonly ThreadFilingCard[];
+  pending?: boolean;
+  messagesReadyAt?: number;
+  refused?: boolean;
+  cards?: readonly ThreadFilingCard[];
+  markers?: ReadonlyMap<string, ChatMarker[]>;
+  filings?: ReadonlyMap<string, RowFilings>;
   scope: object;
   exact?: ThreadTimelineEntry;
 };
 export type SourceRows = ReadonlyMap<string, string>;
 export const EMPTY_SOURCE_ROWS: SourceRows = new Map();
-const EMPTY_MARKERS: ReadonlyMap<string, StatusEvent[]> = new Map();
+const EMPTY_MARKERS: ReadonlyMap<string, ChatMarker[]> = new Map();
 
 export const sourceIdentity = (source: StatusSource) => JSON.stringify(statusSourceKey(source));
 
@@ -195,19 +204,6 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
     visible.current = new Set(viewableItems.filter(token => token.isViewable).map(token => token.item.id));
     if (pending.current && visible.current.has(pending.current.id)) pending.current.finish(true);
   }).current;
-  const markerRows = useMemo(() => {
-    if (!navigation) return EMPTY_MARKERS;
-    const map = new Map<string, StatusEvent[]>();
-    // Older check revisions stay in `records` for navigation; only the current one is drawn.
-    const drawn = new Set(navigation.checks?.map(check => check.sequence));
-    for (const record of navigation.records) {
-      if (record.kind === 'progress' || record.kind === 'check' && !drawn.has(record.sequence)) continue;
-      const id = identities.get(sourceIdentity(record.source));
-      if (!id) continue;
-      map.set(id, [...(map.get(id) ?? []), record]);
-    }
-    return map;
-  }, [navigation, identities]);
   return {
     onOffset: (y: number, atBottom: boolean) => {
       offset.current = { y, atBottom };
@@ -233,7 +229,7 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
       pending.current.finish(false);
       return true;
     },
-    markers: markerRows,
+    markers: navigation?.markers ?? EMPTY_MARKERS,
     stale: navigation?.stale,
     color: navigation?.color,
     highlighted: highlight && highlight.scope === scope && identitiesHasRow(identities, highlight.id) ? highlight.id : undefined,

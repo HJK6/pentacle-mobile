@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
-import { FlatList, Keyboard, Platform, StyleSheet } from 'react-native';
+import { FlatList, Keyboard, Platform, StyleSheet, View } from 'react-native';
 import ThreadsScreen from '../app/(tabs)/threads';
 
 const mockData = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
@@ -34,7 +34,9 @@ jest.mock('expo-secure-store', () => ({
 }));
 import { ComposerBar, TranscriptRow } from '../app/pentacle/session/[streamId]';
 import { SCREEN_PAD } from '../constants/Colors';
-import { Chat } from '../src/components/chat/Chat';
+import { Chat, ChatMessageRow } from '../src/components/chat/Chat';
+import { timelineEntryKey } from '../src/services/threadLedger';
+import { ThreadFilingCards } from '../src/components/threads/ThreadFilingCards';
 import { getActiveTheme, setActiveTheme } from '../constants/themes';
 
 async function open(reply?: string, input?: object, replyFields?: object) {
@@ -892,4 +894,376 @@ test('after a failed status read the Chat lines stay, marked not current, and th
   expect(card.getByText('Lane updated · not current')).toBeTruthy();
   expect(card.getByLabelText('Lane updated · not current: Card 9')).toBeTruthy();
   expect(statusChip(false).props.accessibilityValue.text).toBe('Progress unknown');
+});
+
+// The saved delayed-read example. Notes 20–25 were visible together, with 25
+// stationary even as 20–22 disappeared. Compare every mounted row and its
+// layout inputs here. Native text coordinates require the phone run.
+describe('late thread facts', () => {
+  const notes = Array.from({ length: 9 }, (_, index) => {
+    const n = 28 - index;
+    const text = `Note ${n}. Keep the loop short and count it in twice before the take.`;
+    const when = `2026-12-20T04:${n * 2}:00Z`;
+    return { ...mockData.timeline.entries[n % 2], text, opening_words: text, happened_at: when, written_at: when,
+      subject_id: `note-${n}`, request_id: `note-${n}` };
+  });
+  const at = (n: number) => sourceOf(notes[28 - n]);
+  const check = (sequence = 4, n = 24, state = 'open') => ({ ...checkAt(sequence, state, at(n)),
+    text: 'Every step of the loop can be edited in portrait, with a long reason that wraps over more than one line and still fits.' });
+  const saved = (criterion = check(), multiple = true) => {
+    const decision = { kind: 'decision', sequence: 2, source: at(23), active: true, saved_at: at(23).happened_at,
+      choice: 'Keep one grid for both tracks so the notes line up, and keep the tempo shared so the melody never drifts from the beat.' };
+    const scope = { kind: 'scope', sequence: 3, source: at(23), saved_at: at(23).happened_at,
+      text: 'Phone editor first. The desktop view is left alone.' };
+    return { ...emptyStatusWire, current: { ...emptyStatusWire.current, checks: [criterion],
+      ...(multiple && { decisions: [decision], scope }) }, events: multiple ? [criterion, scope, decision] : [criterion],
+      freshness: { ...emptyStatusWire.freshness, last_visible_save_at: criterion.saved_at },
+      filings: multiple ? [filing(1, at(23).happened_at)] : [] };
+  };
+  function deferred() {
+    let finish!: (value: any) => void;
+    const promise = new Promise<any>(resolve => { finish = resolve; });
+    return { finish, promise };
+  }
+  const outside = { ...notes[5], subject_id: 'note-12', request_id: 'note-12',
+    happened_at: '2026-12-20T04:24:00Z', text: 'Earlier evidence', opening_words: 'Earlier evidence' };
+  const offPageCheck = { ...check(5), source: sourceOf(outside) };
+  async function openNotes() {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    const timeline = deferred(), status = deferred(), anchor = deferred();
+    let show = mockData.show;
+    const page = { ...mockData.timeline, entries: notes, next_key: timelineEntryKey(notes[notes.length - 1]) };
+    let answer = status.promise;
+    mockBind.mockResolvedValueOnce({
+      isCurrent: () => true, subscribe: () => () => {}, setDraft: async () => {},
+      snapshot: () => ({ threadDrafts: {}, threadIntents: [], threadDraftRevisions: {} }),
+    });
+    mockRead.mockReset().mockImplementation(async (request: any, id: string) => {
+      switch (request.type) {
+        case 'thread_ledger.thread.list': return mockData.list;
+        case 'thread_ledger.thread.show': return show;
+        case timelineType:
+          if (request.anchor_key) {
+            await anchor.promise;
+            return { ...page, request_id: id, entries: [outside], next_key: timelineEntryKey(outside) };
+          }
+          return request.include_milestones ? { ...page, entries: [], next_key: null, request_id: id } : timeline.promise;
+        case statusType: {
+          const value = await answer;
+          if (value instanceof Error) throw value;
+          return responseFor(id, value);
+        }
+      }
+    });
+    render(<ThreadsScreen />);
+    const open = await screen.findByLabelText('Open Existing');
+    await act(async () => { fireEvent.press(open); });
+    expect(mockRead.mock.calls.some(([request]) => request.type === timelineType && request.full)).toBe(true);
+    return {
+      messages: () => act(async () => { timeline.finish(page); }),
+      releaseAnchor: () => act(async () => { anchor.finish(null); }),
+      facts: (value: any) => act(async () => { status.finish(value); }),
+      next: (value: any) => { answer = Promise.resolve(value); },
+      reopen: async (value: any, changed = false) => {
+        fireEvent.press(screen.getByTestId('thread-detail-back'));
+        if (changed) show = { ...show, lead: { ...show.lead, generation: 'another-generation' } };
+        answer = Promise.resolve(value);
+        const again = await screen.findByLabelText('Open Existing');
+        await act(async () => { fireEvent.press(again); });
+      },
+    };
+  }
+  const scrollUp = () => fireEvent.scroll(screen.getByTestId('transcript-list'), {
+    nativeEvent: { contentOffset: { x: 0, y: 360 }, layoutMeasurement: { height: 540, width: 393 }, contentSize: { height: 1600, width: 393 } },
+  });
+  const advance = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
+  const visibleRows = () => screen.UNSAFE_getAllByType(ChatMessageRow).map(row => ({
+    id: row.props.item.id, text: row.props.item.text, lines: row.props.statusMarkers, cards: row.props.filings,
+  }));
+  async function layOutNotes() {
+    // FlatList mounts four rows initially. Supply the native measurements so
+    // it can mount the remaining batches, including both fact sources.
+    const list = screen.getByTestId('transcript-list');
+    act(() => {
+      list.props.onLayout({ nativeEvent: { layout: { width: 393, height: 540 } } });
+      list.props.onContentSizeChange(393, 1600);
+    });
+    await waitFor(() => expect(visibleRows().length).toBe(notes.length));
+  }
+
+  test.each([true, false])('a delayed first read leaves every earlier note in place (multiple %s)', async multiple => {
+    const read = await openNotes();
+    await read.messages();
+    await advance(250);
+    await layOutNotes();
+    scrollUp();
+    expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+    const before = visibleRows();
+    expect(before.map(row => row.text)).toEqual(notes.map(row => row.text));
+    await read.facts(saved(check(), multiple));
+    expect(statusChip(false).props.accessibilityValue.text).toBe('0 of 1 criteria met');
+    expect(visibleRows()).toEqual(before);
+    fireEvent.press(screen.getByTestId('new-messages-pill'));
+    expect(lineNumbers()).toEqual(multiple ? [4, 2, 3] : [4]);
+    expect(screen.queryAllByTestId('thread-filing-card-1')).toHaveLength(multiple ? 1 : 0);
+  });
+
+  test.each([saved(), new Error('offline')])('status starts with the timeline and a settled read adds no wait %#', async value => {
+    const read = await openNotes();
+    expect(statusReads()).toBe(1);
+    await read.facts(value);
+    await read.messages();
+    expect(screen.getByTestId('transcript-list')).toBeTruthy();
+    await layOutNotes();
+    expect(lineNumbers()).toEqual(value instanceof Error ? [] : [4, 2, 3]);
+  });
+
+  test.each([45, 250])('only the list waits for a cold read, for %i ms from message readiness', async delay => {
+    const read = await openNotes();
+    await advance(180);
+    await read.messages();
+    const composer = screen.getByTestId('composer-input');
+    expect(composer.props.editable).not.toBe(false);
+    await act(async () => { fireEvent.changeText(composer, 'Draft'); });
+    expect(composer.props.value).toBe('Draft');
+    await advance(delay - 1);
+    expect(screen.queryAllByTestId('transcript-list').length).toBe(0);
+    if (delay < 250) await read.facts(saved());
+    else await advance(1);
+    expect(screen.getByTestId('transcript-list')).toBeTruthy();
+    expect(screen.getByTestId('composer-input')).toBe(composer);
+    if (delay === 250) await read.facts(saved());
+    await layOutNotes();
+    expect(lineNumbers()).toEqual([4, 2, 3]);
+  });
+
+  async function readingNotes() {
+    const read = await openNotes();
+    await read.facts(saved());
+    await read.messages();
+    await layOutNotes();
+    expect(lineNumbers()).toEqual([4, 2, 3]);
+    scrollUp();
+    return { ...read, refresh: async (value: any) => {
+      read.next(value);
+      await act(async () => { fireEvent.press(statusChip(false)); });
+      fireEvent.press(statusChip(true));
+    } };
+  }
+
+  test('two moves and a state change keep one neutral space while Status opens the latest source', async () => {
+    const read = await readingNotes();
+    const line = screen.getByTestId('thread-event-line-4');
+    fireEvent(line, 'layout', { nativeEvent: { layout: { width: 320, height: 178 } } });
+    for (const revision of [check(5, 23), check(6, 22), check(7, 22, 'met')]) {
+      await read.refresh(saved(revision));
+      expect(screen.getByText('Check updated')).toBeTruthy();
+      expect(StyleSheet.flatten(screen.getByTestId('thread-check-updated').props.style).height).toBe(178);
+      expect(screen.queryByLabelText(/^(Open|Met):/)).toBeNull();
+      expect(screen.queryByTestId('thread-event-toggle-4')).toBeNull();
+      expect(lineNumbers()).toEqual([2, 3]);
+    }
+    expect(statusChip(false).props.accessibilityValue.text).toBe('1 of 1 criteria met');
+    const list = screen.UNSAFE_getByType(FlatList);
+    const row = list.props.data[6];
+    act(() => list.props.onViewableItemsChanged({ viewableItems: [{ item: row, index: 6, isViewable: true, key: row.id }] }));
+    await act(async () => { fireEvent.press(statusChip(false)); });
+    fireEvent.press(screen.getByLabelText('Criterion source: ' + check().text));
+    const highlight = await screen.findByTestId('thread-status-source-highlight');
+    expect(within(highlight).getByText(notes[6].text)).toBeTruthy();
+    fireEvent.press(screen.getByLabelText('Back to Status'));
+    fireEvent.press(statusChip(true));
+    fireEvent.press(screen.getByTestId('new-messages-pill'));
+    expect(lineNumbers()).toEqual([2, 3, 7]);
+    expect(screen.queryByText('Check updated')).toBeNull();
+    expect(within(screen.getByTestId('thread-event-line-7')).getByText('Met')).toBeTruthy();
+    expect(visibleRows()[6].lines.map((entry: any) => entry.sequence)).toEqual([7]);
+  });
+
+  test('same-source state changes in place, failure marks held facts and recovery clears the warning', async () => {
+    const read = await readingNotes();
+    await read.refresh(saved(check(5, 24, 'met')));
+    expect(within(screen.getByTestId('thread-event-line-5')).getByText('Met')).toBeTruthy();
+    await read.refresh(new Error('offline'));
+    expect(screen.getByText('Met · not current')).toBeTruthy();
+    expect(screen.getByText('Lane updated · not current')).toBeTruthy();
+    expect(statusChip(false).props.accessibilityValue.text).toBe('Progress unknown');
+    await read.refresh(saved(check(6)));
+    expect(screen.queryByText(/not current/)).toBeNull();
+    expect(within(screen.getByTestId('thread-event-line-6')).getByText('Open')).toBeTruthy();
+    expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+  });
+
+  test('removed facts lose their labels and actions immediately but keep measured space until newest', async () => {
+    const read = await readingNotes();
+    fireEvent(screen.getByTestId('thread-event-line-4'), 'layout', { nativeEvent: { layout: { width: 320, height: 118 } } });
+    await read.refresh(emptyStatusWire);
+    expect(screen.queryByLabelText(/^Open:/)).toBeNull();
+    expect(screen.queryByTestId('thread-filing-card-1')).toBeNull();
+    expect(lineNumbers()).toEqual([]);
+    const heights = screen.getAllByTestId('thread-event-space').map(row => StyleSheet.flatten(row.props.style).height);
+    expect(heights).toContain(118);
+    fireEvent.press(screen.getByTestId('new-messages-pill'));
+    expect(screen.queryAllByTestId('thread-event-space')).toHaveLength(0);
+  });
+
+  test('an unloaded move never uses the old source, even at newest', async () => {
+    const read = await readingNotes();
+    await read.refresh(saved({ ...check(5), source: { ...at(24), subject_id: 'not-loaded' } }));
+    expect(screen.getByText('Check updated')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('new-messages-pill'));
+    expect(lineNumbers()).toEqual([2, 3]);
+    expect(screen.queryByText('Check updated')).toBeNull();
+  });
+
+  test('a refusal clears visible and pending facts and leaves no warm copy', async () => {
+    const read = await readingNotes();
+    await read.refresh(saved(check(5, 23)));
+    await read.refresh(Object.assign(new Error('denied'), { code: 'thread_ledger_unauthorized' }));
+    expect(lineNumbers()).toEqual([]);
+    expect(screen.queryByText('Check updated')).toBeNull();
+    expect(screen.queryByTestId('thread-filing-card-1')).toBeNull();
+    fireEvent.press(screen.getByTestId('new-messages-pill'));
+    expect(lineNumbers()).toEqual([]);
+    await read.reopen(deferred().promise);
+    expect(screen.queryByTestId('transcript-list')).toBeNull();
+    await advance(250);
+    expect(lineNumbers()).toEqual([]);
+  });
+
+  test.each([false, true])('Back reuses only the last authorized revision for the same binding (changed %s)', async changed => {
+    const read = await readingNotes();
+    await read.refresh(saved(check(5, 23)));
+    await read.refresh(saved(check(6, 22, 'met')));
+    const pending = deferred();
+    await read.reopen(pending.promise, changed);
+    if (changed) {
+      expect(screen.queryByTestId('transcript-list')).toBeNull();
+      expect(statusChip(false).props.accessibilityValue.text).toBe('Progress unknown');
+      await advance(250);
+    } else {
+      expect(screen.getByTestId('transcript-list')).toBeTruthy();
+      expect(statusChip(false).props.accessibilityValue.text).toBe('1 of 1 criteria met');
+    }
+    await layOutNotes();
+    expect(lineNumbers()).toEqual(changed ? [] : [2, 3, 6]);
+    await act(async () => { pending.finish(saved(check(7))); });
+    expect(lineNumbers()).toEqual([7, 2, 3]);
+  });
+
+  describe('reading position review', () => {
+    test.each(['pending move', 'open removal', 'history'])('an exact check jump tracks its origin (%s)', async mode => {
+      const read = await readingNotes();
+      await read.refresh(saved(offPageCheck, false));
+      const refresh = deferred();
+      read.next(refresh.promise);
+      await act(async () => { fireEvent.press(statusChip(false)); });
+      fireEvent.press(mode === 'history' ? screen.getByTestId('thread-status-source-5')
+        : screen.getByLabelText('Criterion source: ' + offPageCheck.text));
+      expect(screen.getByLabelText('Loading source')).toBeTruthy();
+      if (mode === 'open removal') {
+        await read.releaseAnchor();
+        expect(await screen.findByText(outside.text)).toBeTruthy();
+      }
+      const moved = saved(check(6, 22), false);
+      await act(async () => { refresh.finish(mode === 'open removal' ? emptyStatusWire
+        : { ...moved, events: [...moved.events, offPageCheck] }); });
+      if (mode !== 'open removal') await read.releaseAnchor();
+      await advance(40);
+      if (mode === 'history') {
+        expect(screen.getByText(outside.text)).toBeTruthy();
+        fireEvent.press(screen.getByLabelText('Back to Status'));
+      }
+      expect(screen.queryAllByTestId('thread-status-source-reader').length).toBe(0);
+      expect(screen.getByTestId('thread-status-scroll')).toBeTruthy();
+      expect(screen.queryByText(outside.text)).toBeNull();
+    });
+
+    test('held check, removed fact and filing heights survive an exact-source round trip', async () => {
+      const read = await readingNotes();
+      const measure = (id: string, height: number) => fireEvent(screen.getByTestId(id), 'layout',
+        { nativeEvent: { layout: { width: 320, height } } });
+      measure('thread-event-line-4', 178);
+      measure('thread-event-line-2', 124);
+      measure('thread-filing-card-1', 96);
+      await read.refresh(saved(offPageCheck, false));
+      const heights = () => [
+        StyleSheet.flatten(screen.getByTestId('thread-check-updated').props.style).height,
+        StyleSheet.flatten(screen.getAllByTestId('thread-event-space')[0].props.style).height,
+        StyleSheet.flatten(screen.UNSAFE_getByType(ThreadFilingCards).findByType(View).props.style).height,
+      ];
+      expect(heights()).toEqual([178, 124, 96]);
+      await act(async () => { fireEvent.press(statusChip(false)); });
+      fireEvent.press(screen.getByLabelText('Criterion source: ' + offPageCheck.text));
+      await read.releaseAnchor();
+      expect(await screen.findByText(outside.text)).toBeTruthy();
+      fireEvent.press(screen.getByLabelText('Back to Status'));
+      fireEvent.press(statusChip(true));
+      await layOutNotes();
+      expect(heights()).toEqual([178, 124, 96]);
+      fireEvent.press(screen.getByTestId('new-messages-pill'));
+      expect(screen.queryByTestId('thread-check-updated')).toBeNull();
+      expect(screen.queryAllByTestId('thread-event-space')).toHaveLength(0);
+    });
+
+    test.each([
+      ['moved', 'moved'], ['moved', 'removed'], ['removed', 'moved'], ['removed', 'removed'],
+    ])('second hold keeps the original heights after a check is %s, returned and %s', async (first, second) => {
+      const read = await openNotes();
+      await read.facts(saved());
+      await read.messages();
+      await layOutNotes();
+      const measure = (id: string, height: number) => fireEvent(screen.getByTestId(id), 'layout',
+        { nativeEvent: { layout: { width: 320, height } } });
+      measure('thread-event-line-4', 178);
+      measure('thread-event-line-2', 124);
+      measure('thread-event-line-3', 64);
+      measure('thread-filing-card-1', 96);
+
+      const refresh = async (value: typeof emptyStatusWire | ReturnType<typeof saved>) => {
+        read.next(value);
+        await act(async () => { fireEvent.press(statusChip(false)); });
+        fireEvent.press(statusChip(true));
+      };
+      const hold = async (kind: string, sequence: number) => {
+        scrollUp();
+        await refresh(kind === 'moved' ? saved(check(sequence, 23), false) : emptyStatusWire);
+        expect(lineNumbers()).toEqual([]);
+        expect(screen.queryAllByTestId('thread-check-updated')).toHaveLength(kind === 'moved' ? 1 : 0);
+        expect(screen.queryByTestId('thread-filing-card-1')).toBeNull();
+        const lines = screen.getAllByTestId(/^thread-(check-updated|event-space)$/);
+        const card = screen.UNSAFE_getByType(ThreadFilingCards).findByType(View);
+        return [...lines, card].map(view => StyleSheet.flatten(view.props.style).height);
+      };
+
+      expect(await hold(first, 5)).toEqual([178, 124, 64, 96]);
+      await refresh(saved(check(6, 24)));
+      fireEvent.press(screen.getByTestId('new-messages-pill'));
+      expect(lineNumbers()).toEqual([6, 2, 3]);
+      expect(within(screen.getByTestId('thread-event-line-6')).getByText(check().text)).toBeTruthy();
+      expect(screen.getByTestId('thread-filing-card-1')).toBeTruthy();
+
+      // The same keyed views have their original geometry. Native need not send another layout.
+      expect(await hold(second, 7)).toEqual([178, 124, 64, 96]);
+    });
+
+    test('momentum settling at newest applies held facts without another render trigger', async () => {
+      const read = await readingNotes();
+      await read.refresh(saved(check(5, 23)));
+      const phase = (name: string, y: number) => act(() => {
+        screen.UNSAFE_getByType(FlatList).props[name]({ nativeEvent: { contentOffset: { x: 0, y } } });
+      });
+      phase('onScrollBeginDrag', 360);
+      phase('onScrollEndDrag', 160);
+      phase('onMomentumScrollBegin', 160);
+      fireEvent.scroll(screen.getByTestId('transcript-list'), {
+        nativeEvent: { contentOffset: { x: 0, y: 0 }, layoutMeasurement: { height: 540, width: 393 }, contentSize: { height: 1600, width: 393 } },
+      });
+      expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+      expect(screen.getByText('Check updated')).toBeTruthy();
+      phase('onMomentumScrollEnd', 0);
+      expect(lineNumbers()).toEqual([2, 3, 5]);
+      expect(screen.queryByText('Check updated')).toBeNull();
+    });
+  });
 });

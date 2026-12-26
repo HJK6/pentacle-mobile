@@ -11,9 +11,9 @@ import type { ThreadMessageView } from '../threads/ThreadBrowser';
 import { threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 import { registeredDraftKey, isThreadVoiceRequestId, threadInputRowId, threadVoiceRequestId } from '../../services/threadSendProtocol';
 import type { VoiceTake } from '../../services/voiceDelivery';
-import { sourceIdentity, EMPTY_SOURCE_ROWS, nativeSourceRows, useThreadSourceNavigation, type QuoteTarget, type ThreadSourceNavigation } from '../../../src/components/threads/threadSourceNavigation';
+import { sourceIdentity, EMPTY_SOURCE_ROWS, nativeSourceRows, useThreadSourceNavigation, type ChatMarker, type QuoteTarget, type ThreadSourceNavigation } from '../../../src/components/threads/threadSourceNavigation';
 import { compareTimelineKeys, timelineEntryKey, mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline, type ThreadTimelineEntry, type ThreadLead } from '../../../src/services/threadLedger';
-import type { StatusEvent } from '../../../src/services/threadStatus';
+import { markerKey, useFirstStatusWait, useThreadFactDisplay } from '../threads/useThreadFactDisplay';
 import { LoadEarlierButton, historyStyles } from '../../../src/components/LoadEarlierButton';
 import { messageLinkNodes, openMessageLink } from '../../../src/services/messageLinks';
 import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
@@ -5254,9 +5254,22 @@ function ChatPane({intents, remote, threadSources, ...props}: PaneProps) {
       binding.generation, sourceNavigation.records.flatMap(record => record.source ? [record.source] : []));
     return new Map(transcriptData.flatMap(row => row.sourceKey ? [[row.sourceKey, row.id] as const] : []));
   }, [sourceNavigation, threadSources, binding, transcriptData]);
+  const { scroll, linkReturn } = props.history;
+  const waiting = useFirstStatusWait(sourceNavigation, !props.renderPlaceholder);
+  const reading = linkReturn.away || !followingBottom(scroll.isAtBottomRef, scroll.gestureRef);
+  const display = useThreadFactDisplay(sourceNavigation, sources, transcriptData, !props.loadEarlier, reading);
+  // Momentum can end after the bottom state has already rendered. Recheck the
+  // held display when the viewport reports that the gesture has settled.
+  const [, refreshFacts] = React.useReducer((value: number) => value + 1, 0);
+  const onDrag = (active: boolean) => {
+    props.onDrag?.(active);
+    if (!active && reading && !linkReturn.away && followingBottom(scroll.isAtBottomRef, scroll.gestureRef)) refreshFacts();
+  };
   const active = [...intents ?? [], ...remote ?? []].filter(threadTurnWorking);
   const first = active[0];
-  return <ChatViewport {...props} sourceRows={sources} working={props.working ?? (first && {
+  return <ChatViewport {...props} sourceRows={sources} sourceNavigation={display} onDrag={sourceNavigation ? onDrag : props.onDrag}
+    renderPlaceholder={waiting ? () => <ActivityIndicator accessibilityLabel="Opening messages" /> : props.renderPlaceholder}
+    working={props.working ?? (first && {
     workingIdentity:first.intent.requestId, pendingCount:active.length, startedAt:first.kind === 'remote' ? undefined : first.createdAt,
   })} />;
 }
@@ -5852,9 +5865,9 @@ function ChatViewport({
   );
 }
 
-export function ChatMessageRow({ expanded, notice, statusMarkers, staleFacts, laneColor, filings, onOpenFiling, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; staleFacts?: boolean; statusMarkers?: readonly StatusEvent[]; laneColor?: string; filings?: RowFilings; onOpenFiling?: (target: FilingTarget) => void; sourceHighlighted?: boolean }) {
+export function ChatMessageRow({ expanded, notice, statusMarkers, staleFacts, laneColor, filings, onOpenFiling, sourceHighlighted, ...props }: React.ComponentProps<typeof TranscriptRowWithFetchedAttachments> & { expanded?: boolean; notice?: string; staleFacts?: boolean; statusMarkers?: readonly ChatMarker[]; laneColor?: string; filings?: RowFilings; onOpenFiling?: (target: FilingTarget) => void; sourceHighlighted?: boolean }) {
   // Saved facts read as lines after their source message.
-  const lines = statusMarkers?.filter(entry => entry.kind === 'check' || threadFactLabel(entry)).sort((a, b) => a.sequence - b.sequence);
+  const lines = statusMarkers?.filter(entry => entry.kind === 'check' || entry.kind === 'updated' || entry.kind === 'removed' || threadFactLabel(entry));
   const content = <TranscriptRowWithFetchedAttachments {...props} />;
   return (
     <View style={[styles.machineGroup, expanded && styles.harnessExpandedRow,
@@ -5864,16 +5877,24 @@ export function ChatMessageRow({ expanded, notice, statusMarkers, staleFacts, la
       {props.item.timestampLabel ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{props.item.timestampLabel}</Text> : null}
       {notice ? <Text {...NON_SELECTABLE_TEXT} style={styles.machineTimestamp}>{notice}</Text> : null}
       {props.item.threadOrigin ? <ThreadOriginRow origin={props.item.threadOrigin} messageId={props.item.messageId} duty={props.item.duty}>{content}</ThreadOriginRow> : content}
-      {lines?.map(entry => <ThreadEventLine key={entry.sequence} entry={entry} color={laneColor ?? props.chrome.accent} words={props.item.text} stale={staleFacts} />)}
+      {lines?.map(entry => <ThreadEventLine key={markerKey(entry)}
+        entry={entry} color={laneColor ?? props.chrome.accent} words={props.item.text} stale={staleFacts} />)}
       {!!filings?.below && !!onOpenFiling && <ThreadFilingCards cards={filings.below} stale={staleFacts} onOpen={onOpenFiling} />}
     </View>
   );
 }
 
-function ThreadEventLine({ entry, color, words, stale }: { entry: StatusEvent; color: string; words: string; stale?: boolean }) {
+function ThreadEventLine({ entry, color, words, stale }: { entry: ChatMarker; color: string; words: string; stale?: boolean }) {
   const { row, hold, settle } = useHeldTop();
-  return <View ref={row} onLayout={settle} collapsable={false} style={styles.eventLine} testID={`thread-event-line-${entry.sequence}`}>
-    <RecordRow entry={entry} color={color} line={{ words, hold, stale }} />
+  const held = entry.kind === 'updated' || entry.kind === 'removed';
+  return <View ref={row} onLayout={event => {
+    if (!held) entry.size.height = event.nativeEvent.layout.height;
+    settle();
+  }} collapsable={false} style={[styles.eventLine, held && { height: entry.size.height }]}
+    testID={entry.kind === 'removed' ? 'thread-event-space' : entry.kind === 'updated' ? 'thread-check-updated' : `thread-event-line-${entry.sequence}`}>
+    {entry.kind === 'removed' ? null : entry.kind === 'updated'
+      ? <Text style={[styles.updatedCheck, { color: P.muted }]}>{stale ? 'Check updated · not current' : 'Check updated'}</Text>
+      : <RecordRow entry={entry} color={color} line={{ words, hold, stale }} />}
   </View>;
 }
 
@@ -8151,6 +8172,7 @@ const styles = themedStyles(() => ({
     maxWidth: '100%',
   },
   // Clears the log row's marker overhang.
+  updatedCheck: { fontFamily: Fonts.rajdhani.semiBold, fontSize: 13, lineHeight: 18, paddingTop: 5, marginLeft: 15 },
   eventLine: {
     marginLeft: 10,
   },
