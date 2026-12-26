@@ -5876,7 +5876,6 @@ function ChatViewport({
     clearTimeout(settleReturn.current);
     settleReturn.current = setTimeout(() => stopReturn(true), RETURN_LAYOUT_QUIET_MS);
   };
-  const onExactIndexFailure = sourceNavigation || native?.quoteTarget ? sourceAdapter.onIndexFailure : undefined;
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [dismissComposerToken, setDismissComposerToken] = useState(0);
   const [composerHeight, setComposerHeight] = useState(82);
@@ -5936,7 +5935,7 @@ function ChatViewport({
             keyExtractor={(item) => item.id}
             renderItem={renderTranscriptItem}
             onScrollToIndexFailed={({ index, averageItemLength }) => {
-              if (onExactIndexFailure?.()) return;
+              if (sourceAdapter.onIndexFailure()) return;
               transcriptRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
             }}
             // The room above the oldest row lets a short chat hold an opened bubble's top.
