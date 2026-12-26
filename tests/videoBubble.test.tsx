@@ -45,6 +45,8 @@ const send = (ui: ReturnType<typeof render>, id: string, state: string, t = 0) =
   act(() => { page(ui, id).onMessage({ nativeEvent: { data: JSON.stringify({ state, t }), url: `${ORIGIN}/` } }); });
 
 beforeEach(() => {
+  // React Native's Jest stub supplies a function for currentState. Start the mounted chat in the foreground.
+  AppState.currentState = 'active';
   jest.clearAllMocks();
   clearFilmMemoryForTests(); resetFilmPlayerForTests();
   mockRecording = false; mockRecorderListeners.clear();
