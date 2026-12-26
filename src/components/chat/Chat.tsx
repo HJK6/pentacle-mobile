@@ -5167,9 +5167,12 @@ function conversationActivity(entry: ThreadTimelineEntry, seenLeadEvents: Set<st
   return text;
 }
 
-// A thread's live list is replaced while access is rechecked. Remember
-// just its position in this screen visit, never rows or a previous binding.
-export type ReadingPosition = { scope: number | undefined; streamId: string; offset: number };
+// Keep only the identity and geometry of the row, never its contents.
+// In the inverted list, inset is the gap from the viewport's newest edge.
+type ReadingAnchor = { id: string | null; index: number | null; inset?: number } | null;
+type ReadingPosition = {
+  scope: number | undefined; streamId: string; offset: number; following: boolean; anchor: ReadingAnchor;
+};
 export const ThreadPosition = React.createContext<{ current?: ReadingPosition } | null>(null);
 export const ThreadQuestions = React.createContext<ThreadDeck | null>(null);
 
@@ -5466,15 +5469,22 @@ function useChatHistory(streamId: string) {
   const scope = voiceTransportSnapshot?.()?.scopeGeneration;
   // A pushed link unmounts the list on blur. Only the same account and
   // conversation can restore the tap-time offset when the list lays out again.
-  type Anchor = { id: string | null; index: number | null } | null;
   const position = React.useContext(ThreadPosition);
-  const linkReturn = useMemo<{offset: number; away: boolean; anchor: Anchor; partial: Anchor}>(() => {
+  const linkReturn = useMemo(() => {
     const saved = position?.current;
-    const offset = saved && saved.scope === scope && saved.streamId === streamId ? saved.offset : 0;
-    return {offset, away: offset > NEAR_BOTTOM_OFFSET, anchor: null, partial: null};
+    const same = saved && saved.scope === scope && saved.streamId === streamId ? saved : undefined;
+    const anchor: ReadingAnchor = same?.anchor ?? null;
+    return {offset: same?.offset ?? 0, away: same?.following === false, anchor,
+      partial: null as ReadingAnchor, cells: position ? new Map<string, number>() : null};
   }, [scope, streamId, position]);
   useLayoutEffect(() => () => {
-    if (position) position.current = { scope, streamId, offset: scroll.isAtBottomRef.current ? 0 : linkReturn.offset };
+    if (!position) return;
+    const following = scroll.isAtBottomRef.current;
+    const { offset, partial, cells } = linkReturn;
+    const row = linkReturn.away ? linkReturn.anchor : partial;
+    const y = row?.id ? cells?.get(row.id) : undefined;
+    const anchor = row && y !== undefined && !linkReturn.away ? { ...row, inset: y - offset } : row;
+    position.current = { scope, streamId, following, offset: following ? 0 : offset, anchor: following ? null : anchor };
   }, [scope, streamId, position, linkReturn, scroll.isAtBottomRef]);
   useLayoutEffect(() => {
     setViewerGallery(null);
@@ -5776,15 +5786,30 @@ function ChatViewport({
   // cannot fit in the viewport. Keep the existing 100% anchor probe separate.
   const positionRef = useRef(history.linkReturn);
   positionRef.current = history.linkReturn;
+  // FlatList measures its cell wrapper in content coordinates. Forward the
+  // same layout and focus events, retaining only mounted thread positions.
+  const cells = history.linkReturn.cells;
+  const readingCell = useMemo<ChatListProps['CellRendererComponent']>(() => {
+    if (!cells) return undefined;
+    type Cell = React.ComponentProps<NonNullable<ChatListProps['CellRendererComponent']>>;
+    return function ReadingCell({ cellKey, index, item, onLayout, ...view }: Cell) {
+      useLayoutEffect(() => () => { cells.delete(cellKey); }, [cellKey]);
+      return <View {...view} onLayout={event => {
+        cells.set(cellKey, event.nativeEvent.layout.y);
+        onLayout?.(event);
+      }} />;
+    };
+  }, [cells]);
+  const reportVisible = useRef((info: {viewableItems: ViewToken[]}) => {
+    const row = info.viewableItems.find(token => token.isViewable && token.item && !token.item.linkedHome);
+    positionRef.current.partial = row ? {id: row.item.id, index: row.index} : null;
+    sourceAdapter.onViewable(info);
+  }).current;
   const sourceViewabilityPairs = useRef([
     { viewabilityConfig: transcriptViewabilityConfig, onViewableItemsChanged: onTranscriptViewableItemsChanged! },
-    { viewabilityConfig: { viewAreaCoveragePercentThreshold: 20 }, onViewableItemsChanged: (info: {viewableItems: ViewToken[]}) => {
-      const row = info.viewableItems.find(token => token.isViewable && token.item && !token.item.linkedHome);
-      positionRef.current.partial = row ? {id: row.item.id, index: row.index} : null;
-      sourceAdapter.onViewable(info);
-    } },
+    { viewabilityConfig: { viewAreaCoveragePercentThreshold: 20 }, onViewableItemsChanged: reportVisible },
   ]).current;
-  const onViewableItemsChanged = native ? undefined : sourceAdapter.onViewable;
+  const onViewableItemsChanged = native ? undefined : reportVisible;
   const viewabilityConfig = native ? undefined : ledgerVisibility;
   const viewabilityConfigCallbackPairs = native ? sourceViewabilityPairs : undefined;
   // During a linked return the list can resize after the first successful scroll.
@@ -5888,6 +5913,7 @@ function ChatViewport({
           <FlatList
             ref={transcriptRef}
             testID="transcript-list"
+            CellRendererComponent={readingCell}
             style={[styles.transcript, { marginBottom: !readOnly ? composerHeight + keyboardHeight : 0 }]}
             data={transcriptData}
             keyExtractor={(item) => item.id}
@@ -5936,7 +5962,7 @@ function ChatViewport({
               if (position.away && (height <= 0 || cancelReturn.current)) return;
               if (isFocused && position.away && transcriptData.length) {
                 const {offset, anchor} = position;
-                const index = anchor?.id ? transcriptData.findIndex(row => row.id === anchor.id) : -1;
+                const index = anchor?.id ? transcriptData.findIndex(row => row.id === anchor.id && !row.linkedHome) : -1;
                 if (anchor?.id && index < 0 && loadedEarlierRemaining) return;
                 const restoreOffset = () => {
                   if (Math.abs(measuredOffset.current - offset) <= NEAR_BOTTOM_OFFSET) return confirmReturn();
@@ -5944,12 +5970,12 @@ function ChatViewport({
                 };
                 // The inverted list remounts after a push. Newer rows move the
                 // previous visible message even when the saved offset is valid.
-                if (anchor?.id && index >= 0 && index !== anchor.index) {
+                if (anchor?.id && index >= 0 && (index !== anchor.index || anchor.inset !== undefined)) {
                   cancelReturn.current = sourceAdapter.restoreReading(anchor.id, visibleOffset => {
                     cancelReturn.current = undefined;
                     if (visibleOffset === null) { position.anchor = null; restoreOffset(); }
                     else { position.offset = visibleOffset; confirmReturn(); }
-                  });
+                  }, anchor.inset);
                 } else restoreOffset();
               } else if (followingBottom(isAtBottomRef, gestureRef) && !loadingEarlier) {
                 transcriptRef.current?.scrollToOffset({ offset: 0, animated: false });

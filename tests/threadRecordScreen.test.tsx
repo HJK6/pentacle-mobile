@@ -4189,6 +4189,13 @@ describe('ordinary desk thread reading and sending', () => {
         const before = locate();
         expect(before).toBeGreaterThanOrEqual(0);
         report(420);
+        if (mode === 'arrivals') {
+          // The cell starts 36 points inside the inverted list's visible edge.
+          const cell = screen.UNSAFE_getAllByType(list().props.CellRendererComponent)
+            .find(c => c.props.cellKey === list().props.data[before].id)!;
+          fireEvent(cell.findAllByType(View)[0], 'layout',
+            {nativeEvent:{layout:{x:0,y:456,width:360,height:64}}});
+        }
         visible();
         if (mode === 'passive clamp') report(0);
         expect(chat().getByTestId('new-messages-pill')).toBeTruthy();
@@ -4206,7 +4213,7 @@ describe('ordinary desk thread reading and sending', () => {
         fireEvent(transcript(), 'contentSizeChange', 360, 2200);
         await tick(60);
         if (mode === 'arrivals') {
-          expect(jump).toHaveBeenCalledWith(expect.objectContaining({index:locate(), animated:false}));
+          expect(jump).toHaveBeenCalledWith({index:locate(), animated:false, viewPosition:0, viewOffset:36});
           report(920);
           visible();
         }
