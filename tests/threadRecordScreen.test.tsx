@@ -5376,6 +5376,42 @@ describe('ordinary desk thread reading and sending', () => {
       expect(frames(append)).toHaveLength(0);
     }
 
+    describe.each(modes)('protected Home reply to a %s thread', mode => {
+      const draft = 'Will the larger size fit?';
+      beforeEach(() => { storage.io.now = () => Date.now(); });
+
+      test.each(['absent', 'false'])('with the offer %s, Reply keeps the draft here and refuses to send', async flag => {
+        await mountLinkedHome(mode, [thread_id], false, undefined,
+          flag === 'absent' ? {protected_home_v1:true} : {protected_home_v1:true, home_direct_reply_v1:false});
+        fireEvent.changeText(input(), draft);
+        fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+        await tick(150);
+        const afterTap = input().props.value;
+        const unavailable = !!screen.queryByText(stream.homeReplyRefusal().message);
+        // Try sending the same words even if Reply switched to an empty thread composer.
+        await sendReply(draft);
+        expect([...frames('send'), ...frames(append), ...frames(legacy)]).toEqual([]);
+        expect(afterTap).toBe(draft);
+        expect(input().props.value).toBe(draft);
+        expect(unavailable).toBe(true);
+        expect(ownRow()).toEqual([]);
+      });
+
+      test('an offered reply sends the draft once in Home with the line attached', async () => {
+        await mountLinkedHome(mode, [thread_id], false, undefined, {protected_home_v1:true, home_direct_reply_v1:true});
+        fireEvent.changeText(input(), draft);
+        await openReply();
+        expect(input().props.value).toBe(draft);
+        await tick(150);
+        fireEvent.press(sendButton());
+        await tick(150);
+        expect(frames('send')).toEqual([linked(draft)]);
+        expect(frames('send')[0]).toMatchObject({protected_home_v1:true});
+        expect(frames('send')[0]).not.toHaveProperty('reply_to_question_id');
+        expect([...frames(append), ...frames(legacy)]).toEqual([]);
+      });
+    });
+
     test.each(modes)('%s: one message with the link in this chat and nothing to the lead', async mode => {
       await mountOffered(mode);
       fireEvent.changeText(input(), 'Words typed before');
