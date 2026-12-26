@@ -48,3 +48,11 @@ export const Spacing = {
   bevelCard: 12,
   bevelBubble: 10,
 } as const;
+
+// Video controls sit over the film, independent of the surrounding chat theme.
+export const VideoColors = {
+  backdrop: '#000',
+  foreground: '#f2f2f2',
+  playButton: 'rgba(0,0,0,0.72)',
+  controlBar: 'rgba(10,12,14,.72)',
+} as const;

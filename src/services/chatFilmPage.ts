@@ -2,6 +2,8 @@
 // the Web host and its bar (pause, time, seek, length, sound, full screen). It
 // loads nothing else and tells the app only its state and position.
 
+import { VideoColors } from '../../constants/themes/shared';
+
 export type FilmPageState = 'loading' | 'playing' | 'paused' | 'ended' | 'away' | 'gone' | 'unplayable';
 export type FilmPageMessage = { state: FilmPageState; t: number };
 
@@ -28,13 +30,13 @@ export function filmPage({ origin, src, start, length }: { origin: string; src: 
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src ${allowed}; connect-src ${allowed}; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
 <style>
-html,body{margin:0;height:100%;background:#000;overflow:hidden;-webkit-user-select:none;-webkit-touch-callout:none}
-video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+html,body{margin:0;height:100%;background:${VideoColors.backdrop};overflow:hidden;-webkit-user-select:none;-webkit-touch-callout:none}
+video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:${VideoColors.backdrop}}
 #bar{position:absolute;left:8px;right:8px;bottom:8px;height:36px;display:flex;align-items:center;gap:8px;padding:0 10px;
-border-radius:18px;background:rgba(10,12,14,.72);color:#f2f2f2;font:600 12px ui-monospace,Menlo,monospace}
+border-radius:18px;background:${VideoColors.controlBar};color:${VideoColors.foreground};font:600 12px ui-monospace,Menlo,monospace}
 button{all:unset;width:24px;height:24px;display:flex;align-items:center;justify-content:center}
-svg{width:16px;height:16px;fill:#f2f2f2}
-input{flex:1;min-width:40px;height:24px;accent-color:#f2f2f2;background:transparent}
+svg{width:16px;height:16px;fill:${VideoColors.foreground}}
+input{flex:1;min-width:40px;height:24px;accent-color:${VideoColors.foreground};background:transparent}
 </style></head><body>
 <video id="v" playsinline webkit-playsinline preload="none"></video>
 <div id="bar">
@@ -48,7 +50,7 @@ input{flex:1;min-width:40px;height:24px;accent-color:#f2f2f2;background:transpar
 var src=${json(src)},start=${json(start)};
 var v=document.getElementById('v'),p=document.getElementById('p'),t=document.getElementById('t'),s=document.getElementById('s'),m=document.getElementById('m');
 var PLAY='<svg viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z"/></svg>',PAUSE='<svg viewBox="0 0 16 16"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg>';
-var ON='<svg viewBox="0 0 16 16"><path d="M2 6h3l4-3v10l-4-3H2zM11 5a4 4 0 010 6l-1-1a2.6 2.6 0 000-4z"/></svg>',OFF='<svg viewBox="0 0 16 16"><path d="M2 6h3l4-3v10l-4-3H2zM11 6l4 4m0-4l-4 4" stroke="#f2f2f2" stroke-width="1.4"/></svg>';
+var ON='<svg viewBox="0 0 16 16"><path d="M2 6h3l4-3v10l-4-3H2zM11 5a4 4 0 010 6l-1-1a2.6 2.6 0 000-4z"/></svg>',OFF='<svg viewBox="0 0 16 16"><path d="M2 6h3l4-3v10l-4-3H2zM11 6l4 4m0-4l-4 4" stroke="${VideoColors.foreground}" stroke-width="1.4"/></svg>';
 document.getElementById('f').innerHTML='<svg viewBox="0 0 16 16"><path d="M2 2h5v2H4v3H2zM9 2h5v5h-2V4H9zM2 9h2v3h3v2H2zM12 9h2v5H9v-2h3z"/></svg>';
 var sent='',last=0,seeking=false,ok=false,released=false;
 function post(state){if(released)return;var n=JSON.stringify({state:state,t:v.currentTime||0});if(state==='playing'&&sent==='playing'&&Date.now()-last<1000)return;sent=state;last=Date.now();window.ReactNativeWebView.postMessage(n);}

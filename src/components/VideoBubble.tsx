@@ -11,6 +11,7 @@ import {
 import { filmPage, readFilmPageMessage, FILM_PAGE_PAUSE, type FilmPageState } from '../services/chatFilmPage';
 import { FilmVisibility, leaveFilmPlayer, takeFilmPlayer } from '../services/chatFilmPlayback';
 import { Fonts, Tokens } from '../../constants/Colors';
+import { VideoColors } from '../../constants/themes/shared';
 import { themedStyles } from '../../constants/themes';
 
 const MAX_WIDTH = 420;
@@ -184,7 +185,7 @@ export function VideoBubble({ video, stillUri, testID, borderColor, onStillError
           testID={`${testID}-video-still`} /> : null}
         {page ? <View style={styles.center}><ActivityIndicator testID={`${testID}-video-loading`} color={Tokens.palette.attachmentText} /></View>
           : !gone && !away ? <View style={styles.center}><View style={styles.playButton}>
-            <Svg width={20} height={20} viewBox="0 0 16 16"><Path d="M4 2l10 6-10 6z" fill="#f2f2f2" /></Svg>
+            <Svg width={20} height={20} viewBox="0 0 16 16"><Path d="M4 2l10 6-10 6z" fill={VideoColors.foreground} /></Svg>
           </View></View> : null}
       </Pressable> : null}
     </View>
@@ -206,10 +207,10 @@ export function VideoBubble({ video, stillUri, testID, borderColor, onStillError
 const styles = themedStyles(() => ({
   wrap: { marginBottom: 6 },
   frame: { borderRadius: 14, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, backgroundColor: Tokens.palette.attachmentFill },
-  player: { flex: 1, backgroundColor: '#000' },
+  player: { flex: 1, backgroundColor: VideoColors.backdrop },
   still: { width: '100%', height: '100%' },
   center: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
-  playButton: { width: 56, height: 56, borderRadius: 28, backgroundColor: 'rgba(0,0,0,0.72)', alignItems: 'center', justifyContent: 'center', paddingLeft: 3 },
+  playButton: { width: 56, height: 56, borderRadius: 28, backgroundColor: VideoColors.playButton, alignItems: 'center', justifyContent: 'center', paddingLeft: 3 },
   caption: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 },
   name: { color: Tokens.palette.attachmentText, fontSize: 12, fontFamily: Fonts.jetBrainsMono.bold, flexShrink: 1 },
   detail: { color: Tokens.palette.attachmentDim, fontSize: 12, fontFamily: Fonts.jetBrainsMono.regular, flexShrink: 0 },
