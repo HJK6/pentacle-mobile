@@ -2,7 +2,7 @@ import React from 'react';
 import { fireEvent, render } from '@testing-library/react-native';
 import { Dimensions, Linking, Platform } from 'react-native';
 import { parseInline, teeTelemetrySink } from 'pentacle-chat-core';
-import MessageSelectableText, { MessageTextRow, messageTextRuns } from '../src/components/MessageSelectableText';
+import MessageSelectableText, { MessageTextRow, estimatedRunsHeight, messageTextRuns } from '../src/components/MessageSelectableText';
 
 jest.mock('../modules/pentacle-message-text', () => ({ __esModule: true, default: 'MessageTextNativeBoundary' }));
 
@@ -12,6 +12,20 @@ const inline = {
   code: { fontFamily: 'JetBrainsMono_400Regular', fontSize: 12, backgroundColor: '#00ff001c' },
   link: { color: '#00ff00', textDecorationLine: 'underline' as const },
 };
+
+test('opening a summary reserves each hard line before the first native layout', () => {
+  const lines = Array.from({ length: 57 }, (_, i) => 'Passage ' + i);
+  const runs = messageTextRuns([{ type: 'text', value: lines.join('\n') }], base);
+  expect(estimatedRunsHeight(runs)).toBe(lines.length * base.lineHeight);
+});
+
+test('a run boundary within a line adds no height', () => {
+  const runs = messageTextRuns([
+    { type: 'text', value: 'First\nSecond ' },
+    { type: 'text', value: 'part\n\nFourth' },
+  ], base);
+  expect(estimatedRunsHeight(runs)).toBe(4 * base.lineHeight);
+});
 
 test('existing parsed tokens retain string order, nested style inheritance and exact explicit hrefs', () => {
   const nodes = parseInline('A 😀 **bold _em_** `x` [label](http://127.0.0.1:17889/f2-link?x=1)');

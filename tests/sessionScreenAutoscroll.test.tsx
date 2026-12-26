@@ -456,8 +456,9 @@ test('sending scrolls to the bottom and unanchors the list even when scrolled up
 });
 
 
-test('refocusing the same chat follows new messages after reading older rows', async () => {
-  const socket = await mountAtBottom();
+test('refocusing the same chat preserves the reading position through the next arrival', async () => {
+  const rows = [event(1, 'Older note'), event(2, 'Long reply. '.repeat(160)), event(3, 'Latest note')];
+  const socket = await mountAtBottom(rows);
   await scrollTo(SCROLLED_UP_OFFSET);
   expect(listIsAnchored()).toBe(true);
   expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
@@ -465,13 +466,21 @@ test('refocusing the same chat follows new messages after reading older rows', a
   mockIsFocused = false;
   socket.rerenderScreen(<SessionScreen />);
   await settle();
-  expect(screen.queryByTestId('transcript-list')).toBeNull();
+  const remounted = screen.queryByTestId('transcript-list') === null;
+  mockScrollToOffset.mockClear();
   mockIsFocused = true;
   socket.rerenderScreen(<SessionScreen />);
   await settle();
   expect(screen.getByTestId('transcript-list')).toBeTruthy();
-  expect(listIsAnchored()).toBe(false);
-  expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+  await list('onContentSizeChange', 390, 1500);
+  if (remounted) {
+    expect(mockScrollToOffset).toHaveBeenCalledWith(expect.objectContaining({ offset: SCROLLED_UP_OFFSET }));
+    await list('onScroll', at(SCROLLED_UP_OFFSET));
+    await wait(250);
+  }
+  expect(scrolledToBottomCalls()).toHaveLength(0);
+  expect(listIsAnchored()).toBe(true);
+  expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
 
   mockScrollToOffset.mockClear();
   await act(async () => {
@@ -480,13 +489,13 @@ test('refocusing the same chat follows new messages after reading older rows', a
     refocusedSocket.message({ type: 'chat.event', event: event(40, 'arrives after refocus') });
     const [read] = newestReads(refocusedSocket);
     refocusedSocket.message({ type: 'request_stream_events.ok', request_id: read.request_id, stream_id: STREAM_ID, complete: true,
-      events: [event(1, 'seed one'), event(2, 'seed two'), event(3, 'seed three')] });
+      events: rows });
   });
   await settle();
   expect(screen.getByText('arrives after refocus')).toBeTruthy();
-  expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
-  expect(listIsAnchored()).toBe(false);
-  expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+  expect(scrolledToBottomCalls()).toHaveLength(0);
+  expect(listIsAnchored()).toBe(true);
+  expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
 });
 
 
@@ -844,6 +853,30 @@ describe('a drag is never pulled back to the bottom', () => {
     expect(scrolledToBottomCalls()).toHaveLength(1);
   });
 
+  test.each(['touch', 'handoff', 'second finger'])('a resize does not interrupt the start of a swipe during %s', async phase => {
+    await mountAtBottom();
+    await list('onTouchStart', { nativeEvent: { touches: phase === 'second finger' ? [{}, {}] : [{}] } });
+    if (phase === 'second finger') {
+      await list('onScrollBeginDrag', at(0));
+      await list('onTouchEnd', { nativeEvent: { touches: [{}] } });
+      await list('onScrollEndDrag', at(1));
+      await wait(180);
+    } else if (phase === 'handoff') {
+      await list('onScrollBeginDrag', at(0));
+      await list('onScrollEndDrag', { nativeEvent: {
+        contentOffset: { y: 1 }, velocity: { y: 3 }, targetContentOffset: { y: 480 },
+      } });
+    }
+    await list('onContentSizeChange', 390, 2000);
+    if (phase === 'handoff') await list('onMomentumScrollBegin', at(1));
+    else await list('onScrollBeginDrag', at(0));
+    await list('onScroll', at(480));
+    await list(phase === 'handoff' ? 'onMomentumScrollEnd' : 'onScrollEndDrag', at(480));
+    await list('onTouchEnd', { nativeEvent: { touches: [] } });
+    expect(scrolledToBottomCalls()).toHaveLength(0);
+    expect(listIsAnchored()).toBe(true);
+  });
+
   test('a growth frame queued before the drag does not fire into it', async () => {
     const socket = await mountAtBottom();
     await act(async () => {
@@ -1074,6 +1107,85 @@ describe('only the reader starts following the newest message', () => {
     expectReading();
   });
 
+  test.each(['touch before first frame', 'timeout after partial travel'])('an interrupted arrow expires on %s', async mode => {
+    await mountAtBottom();
+    await scrollTo(FAR_ABOVE_OFFSET);
+    await act(async () => { fireEvent.press(arrow()!); });
+    expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
+    mockScrollToOffset.mockClear();
+    if (mode === 'touch before first frame') {
+      await list('onTouchStart', {});
+      await list('onTouchEnd', { nativeEvent: { touches: [] } });
+    } else {
+      await list('onScroll', at(900));
+      await wait(2100);
+    }
+    await rowsLoseHeight();
+    expectReading();
+  });
+
+  test('settling a bubble at a passive zero leaves a reader anchored', async () => {
+    await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await act(async () => { mockSummaryScroll!.pause(); });
+    await list('onScroll', at(0));
+    await act(async () => { mockSummaryScroll!.shift(0); });
+    await list('onContentSizeChange', 390, 1300);
+    expectReading();
+  });
+
+  test('a new drag supersedes a pending spacer correction', async () => {
+    await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await list('onLayout', { nativeEvent: { layout: { height: 640 } } });
+    await list('onContentSizeChange', 390, 1300);
+    await act(async () => {
+      mockSummaryScroll!.pause();
+      mockSummaryScroll!.shift(300);
+    });
+    // The 780 target needs 120 more points of room. Before those arrive the reader moves.
+    expect(mockScrollToOffset).not.toHaveBeenCalled();
+    await scrollTo(600);
+    await list('onContentSizeChange', 390, 1420);
+    expect(mockScrollToOffset).not.toHaveBeenCalled();
+    expectReading();
+  });
+
+  test('a shorter summary of my message waits while I read above it, then shows the latest revision', async () => {
+    const words = 'Long original note. '.repeat(90).trim();
+    const socket = await mountAtBottom([
+      event(1, 'Older note'),
+      { ...event(2, words, 'USER'), raw: { request_id: 'note-2' } },
+      event(3, 'Later reply'),
+    ]);
+    expect(screen.getByText(words)).toBeTruthy();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const index = lastFlatListProps.data.findIndex((row: any) => row.text === 'Older note');
+    expect(index).toBeGreaterThan(0);
+    const item = lastFlatListProps.data[index];
+    act(() => {
+      for (const pair of lastFlatListProps.viewabilityConfigCallbackPairs) {
+        pair.onViewableItemsChanged({ viewableItems: [{ item, index, isViewable: true }], changed: [] });
+      }
+    });
+    for (const revision of [1, 2]) {
+      await act(async () => { socket.message({ type: 'message.summary', stream_id: STREAM_ID,
+        message_id: 'note-2', summary: { text: 'Short version ' + revision, revision } }); });
+      await settle();
+      const state = require('../src/services/pentacleStream').getPentacleStreamState();
+      expect(state.messageSummaries[STREAM_ID]['note-2'].revision).toBe(revision);
+      expect(screen.queryByText(/^Short version /)).toBeNull();
+      expect(screen.getByText(words)).toBeTruthy();
+      expectReading();
+    }
+    await act(async () => { fireEvent.press(arrow()!); });
+    await list('onScroll', at(0));
+    await settle();
+    expect(screen.getByText('Short version 2')).toBeTruthy();
+    expect(screen.queryByText('Short version 1')).toBeNull();
+    await expectFollowing();
+  });
+
   // Its rows get shorter and the list goes back to the newest message by itself, before the bubble says where it landed.
   test('a bubble that closes at the newest message of a short chat leaves no arrow', async () => {
     await mountAtBottom();
@@ -1224,6 +1336,21 @@ describe('a cut waits for the reader', () => {
     // What the reader looks at has not moved either.
     expect(mockScrollToOffset).not.toHaveBeenCalled();
     await end();
+    await expectCut(socket);
+  });
+
+  test('an unmatched drag end cannot release a pending cut after a passive clamp', async () => {
+    const first = await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const socket = await dropped(first);
+    expectKept(socket);
+    await list('onScroll', at(0));
+    await list('onScrollEndDrag', at(-1));
+    await wait(300);
+    expectKept(socket);
+    expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+    await scrollTo(0);
+    await wait(150);
     await expectCut(socket);
   });
 

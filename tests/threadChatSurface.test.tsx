@@ -143,7 +143,7 @@ test('the shared composer and transcript clear the keyboard together', async () 
   } finally { spy.mockRestore(); }
 });
 
-test.each(['send', 'resume', 'edited', 'refused'])('native input retirement follows the consumed thread revision (%s)', async (kind) => {
+test.each(['send', 'resume', 'edited', 'refused', 'moved'])('native input retirement follows the consumed thread revision (%s)', async (kind) => {
   const id = mockData.show.thread_id;
   let draft = 'My original';
   let revision = 'initial';
@@ -187,6 +187,25 @@ test.each(['send', 'resume', 'edited', 'refused'])('native input retirement foll
       return;
     }
     if (kind === 'edited') await act(async () => { fireEvent.changeText(input(), 'New draft'); });
+    if (kind === 'moved') {
+      // Send is waiting for its durable claim. The reader now scrolls farther up.
+      const list = () => screen.UNSAFE_getAllByType(FlatList).find(view => view.props.testID === 'transcript-list')!.props;
+      act(() => { list().onScrollBeginDrag({ nativeEvent: { contentOffset: { y: 360 } } }); });
+      fireEvent.scroll(screen.getByTestId('transcript-list'), {
+        nativeEvent: { contentOffset: { x: 0, y: 720 }, layoutMeasurement: { height: 400, width: 360 }, contentSize: { height: 1600, width: 360 } },
+      });
+      act(() => { list().onScrollEndDrag({ nativeEvent: { contentOffset: { y: 720 } } }); });
+      expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+      const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+      try {
+        act(() => prepared());
+        expect(input().props.value).toBe('');
+        expect(scroll).not.toHaveBeenCalledWith(expect.objectContaining({ offset: 0 }));
+        expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+        expect(list().maintainVisibleContentPosition).toBeDefined();
+      } finally { scroll.mockRestore(); }
+      return;
+    }
     if (!resume) act(() => prepared());
     if (kind === 'edited') {
       expect(input().props.value).toBe('New draft');
@@ -1245,6 +1264,21 @@ describe('late thread facts', () => {
 
       // The same keyed views have their original geometry. Native need not send another layout.
       expect(await hold(second, 7)).toEqual([178, 124, 64, 96]);
+    });
+
+    test('an unmatched momentum end does not release measured fact positions', async () => {
+      const read = await readingNotes();
+      await read.refresh(saved(check(5, 23)));
+      expect(screen.getByText('Check updated')).toBeTruthy();
+      fireEvent.scroll(screen.getByTestId('transcript-list'), {
+        nativeEvent: { contentOffset: { x: 0, y: 0 }, layoutMeasurement: { height: 540, width: 393 }, contentSize: { height: 1600, width: 393 } },
+      });
+      act(() => {
+        screen.UNSAFE_getByType(FlatList).props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 0, y: 0 } } });
+      });
+      expect(screen.getByText('Check updated')).toBeTruthy();
+      fireEvent.press(screen.getByTestId('new-messages-pill'));
+      expect(lineNumbers()).toEqual([2, 3, 5]);
     });
 
     test('momentum settling at newest applies held facts without another render trigger', async () => {

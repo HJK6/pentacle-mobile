@@ -4142,14 +4142,24 @@ describe('ordinary desk thread reading and sending', () => {
       try {
         const { stack, openInTab } = await home();
         await openInTab();
+        const chat = () => within(screen.getByTestId('thread-transcript-shell'));
+        const transcript = () => chat().getByTestId('transcript-list');
+        await chat().findByTestId('transcript-list');
+        fireEvent.scroll(transcript(), {nativeEvent:{contentOffset:{x:0,y:420},
+          layoutMeasurement:{width:360,height:400}, contentSize:{width:360,height:1600}}});
+        expect(chat().getByTestId('new-messages-pill')).toBeTruthy();
         for (const state of ['inactive', 'background', 'active']) await act(async () => { for (const listener of [...changed]) listener(state); });
         await tick(1000);
         expect(listed()).toEqual(THREAD);
         expect(stack.ref.getCurrentRoute().name).toBe('threads');
+        expect(chat().getByTestId('new-messages-pill')).toBeTruthy();
         await act(async () => require('../src/services/threadNavigation').openExistingThread(thread_id, require('expo-router').router.push));
         await act(async () => stack.pop());
         await screen.findByTestId('thread-transcript-shell');
         expect(listed()).toEqual(THREAD);
+        await chat().findByTestId('transcript-list');
+        fireEvent(transcript(), 'contentSizeChange', 360, 1600);
+        expect(chat().getByTestId('new-messages-pill')).toBeTruthy();
       } finally { AppState.addEventListener = original; }
     });
   });
@@ -4207,13 +4217,19 @@ describe('ordinary desk thread reading and sending', () => {
     });
   });
 
-  test.each(['header', 'swipe', 'system', 'message link'])('linked chat returns to the same reading position via %s', async via => {
+  test.each(['header', 'swipe', 'system', 'message link', 'drag end only'])('linked chat returns to the same reading position via %s', async via => {
     const stack = threadStack();
     const scroll = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});
     try {
       await mountLinkedHome(via === 'system' ? 'registered' : 'saved', [thread_id], false, stack.mount);
       const original = stack.ref.getCurrentRoute().key;
-      readEarlier();
+      if (via === 'drag end only') {
+        // No final onScroll. The drag end itself is the newest position report.
+        const transcript = screen.getByTestId('transcript-list');
+        fireEvent(transcript, 'scrollBeginDrag', {nativeEvent:{contentOffset:{x:0,y:0}}});
+        fireEvent(transcript, 'scrollEndDrag', {nativeEvent:{contentOffset:{x:0,y:420}}});
+        expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+      } else readEarlier();
       if (via === 'message link') {
         await act(async () => require('../src/services/messageLinks').openMessageLink('/next/?thread=' + thread_id));
       } else fireEvent.press(await screen.findByTestId('thread-origin-' + thread_id));
@@ -4384,11 +4400,15 @@ describe('ordinary desk thread reading and sending', () => {
       expect(scroll).not.toHaveBeenCalledWith({offset:323, animated:false});
       expect(jump).not.toHaveBeenCalled();
       if (mode === 'touch follow') {
+        // A touch interrupted Back at a transient zero. It did not ask for newest.
+        fireEvent(transcript(), 'touchEnd', { nativeEvent: { touches: [] } });
         visible(0);
         await accept([request, answer, {...request, daemon_seq:12, message_id:'new-after-touch',
           text:'New after touch', raw:{assistant_composite:true}}]);
-        expect(props().maintainVisibleContentPosition).toBeUndefined();
-        expect(screen.queryByTestId('new-messages-pill')).toBeNull();
+        measure(1400);
+        expect(scroll).not.toHaveBeenCalledWith(expect.objectContaining({offset:0}));
+        expect(props().maintainVisibleContentPosition).toBeDefined();
+        expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
       } else if (mode !== 'labels' && !mode.endsWith('sizing')) {
         // A tap can cancel restoration without another native scroll event.
         visible(0);
@@ -4464,6 +4484,12 @@ describe('ordinary desk thread reading and sending', () => {
         if (mode === 'timeout') {
           expect(jump.mock.calls.length).toBeLessThanOrEqual(4);
           expect(offset).toHaveBeenLastCalledWith({offset:420, animated:false});
+          // A long list that has yet to acknowledge the fallback is not pinned by the deadline.
+          offset.mockClear();
+          await tick(400);
+          fireEvent(screen.getByTestId('transcript-list'), 'contentSizeChange', 360, 12100);
+          expect(offset).not.toHaveBeenCalledWith(expect.objectContaining({offset:0}));
+          expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
         } else {
           expect(jump).toHaveBeenCalledTimes(attempts);
           expect(offset).not.toHaveBeenCalledWith({offset:420, animated:false});
@@ -5402,6 +5428,33 @@ describe('ordinary desk thread reading and sending', () => {
       return (error?: Error) => act(async () => { settle(error); storage.io.write = write; });
     }
 
+    test.each(['registered', 'direct'])('a drag after Send wins over delayed %s admission and receipt', async route => {
+      storage.io.now = () => Date.now();
+      const { stream_id } = route === 'direct' ? await mountOffered() : await mountJourney('registered');
+      if (route === 'direct') await openReply();
+      receipt = undefined;
+      const save = holdSave();
+      try {
+        await sendReply('Still being saved');
+        expect(frames('send')).toHaveLength(0);
+        const transcript = screen.getByTestId('transcript-list');
+        fireEvent(transcript, 'scrollBeginDrag');
+        readEarlier(420);
+        fireEvent(transcript, 'scrollEndDrag', {nativeEvent:{contentOffset:{x:0,y:420}}});
+        expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+      } finally { await save(); }
+      await tick(300);
+      expect(frames('send')).toHaveLength(1);
+      expect(input().props.value).toBe('');
+      const beforeReceipt = !!screen.queryByTestId('new-messages-pill');
+      await act(async () => socket.message({type:'send.result', request_id:frames('send')[0].request_id,
+        delivery:'landed', to_stream_id:stream_id}));
+      await tick(300);
+      expect(beforeReceipt).toBe(true);
+      expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+      expect(frames('send')).toHaveLength(1);
+    });
+
     test.each(['text', 'photo'])('%s: label and words stay until the reply is saved, and a second tap sends nothing', async kind => {
       await mountOffered();
       await openReply();
@@ -6081,7 +6134,28 @@ describe('ordinary desk thread reading and sending', () => {
     } finally { jump.mockRestore(); back.mockRestore(); }
   });
 
-  test.each(['visible', 'timeout', 'back'] as const)('Assistant unmeasured quote requires exact visibility (%s)', async mode => {
+  test('Back from a quote retains reading intent across a passive zero', async () => {
+    const jump = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => {});
+    const back = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+    try {
+      await mountLinkedHome();
+      readEarlier(420);
+      readEarlier(0);
+      expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+      fireEvent.press(await screen.findByTestId('thread-quote-'+thread_id));
+      await tick(60);
+      expect(jump).toHaveBeenCalled();
+      fireEvent.press(screen.getByLabelText('Back to reply'));
+      // Only subsequent automatic corrections count here. Back has its own target.
+      back.mockClear();
+      fireEvent(screen.getByTestId('transcript-list'), 'contentSizeChange', 360, 2131);
+      await tick(250);
+      expect(back).not.toHaveBeenCalledWith(expect.objectContaining({offset:0}));
+      expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+    } finally { jump.mockRestore(); back.mockRestore(); }
+  });
+
+  test.each(['visible', 'timeout', 'back', 'drag'] as const)('Assistant unmeasured quote requires exact visibility (%s)', async mode => {
     const scrollIndex = jest.spyOn(FlatList.prototype,'scrollToIndex').mockImplementation(() => {});
     const scrollOffset = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});
     try {
@@ -6103,6 +6177,17 @@ describe('ordinary desk thread reading and sending', () => {
         viewableItems:[{isViewable:true,item:list.props.data[at],index:at}],changed:[],
       });
       prove(index === 0 ? 1 : 0);
+      if (mode === 'drag') {
+        const transcript = screen.getByTestId('transcript-list');
+        fireEvent(transcript, 'touchStart');
+        fireEvent(transcript, 'scrollBeginDrag');
+        readEarlier(730);
+        scrollOffset.mockClear();
+        await tick(600);
+        expect(scrollIndex).toHaveBeenCalledTimes(before);
+        expect(scrollOffset).not.toHaveBeenCalled();
+        return;
+      }
       if (mode === 'back') {
         fireEvent.press(screen.getByLabelText('Back to reply'));
         await tick(2000);
