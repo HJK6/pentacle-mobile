@@ -4,6 +4,7 @@
 // surface; a collision check confirmed there are no duplicate export names
 // across these modules.
 export * from './types/pentacle';
+export * from './services/chatVideo';
 export * from './services/pentacleEventUtils';
 export * from './services/pentacleEventBuckets';
 export * from './services/pentacleEventInterpreter';

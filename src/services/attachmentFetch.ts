@@ -1,5 +1,5 @@
 import * as FileSystem from 'expo-file-system/legacy';
-import type { ChatAttachment } from 'pentacle-chat-core';
+import { chatVideoAttachment, type ChatAttachment } from 'pentacle-chat-core';
 
 import { fetchBlobBase64 } from './pentacleStream';
 import type { RenderAttachment } from '../types/renderAttachment';
@@ -51,6 +51,7 @@ async function fetchAttachmentUri(attachment: ChatAttachment): Promise<string> {
 export function renderAttachmentsWithLocalUris(attachments?: ChatAttachment[]): RenderAttachment[] | undefined {
   if (!attachments?.length) return undefined;
   const renderAttachments = attachments.flatMap<RenderAttachment>((attachment, attachmentIndex) => {
+    if (chatVideoAttachment(attachment)) return [{ kind: 'video' as const, uri: '', attachment }];
     if (!isImageAttachment(attachment.mime)) return [{ kind: 'file' as const, uri: '', attachment }];
     const uri = (attachment as AttachmentWithLocalUri).uri;
     return typeof uri === 'string'
@@ -81,6 +82,9 @@ export async function fetchRenderAttachments(
 ): Promise<RenderAttachment[] | undefined> {
   if (!attachments?.length) return undefined;
   const renderAttachments: RenderAttachment[] = await Promise.all(attachments.map(async (attachment, attachmentIndex) => {
+    const video = chatVideoAttachment(attachment);
+    // A film's still loads like any chat picture by its key; without it the film still plays.
+    if (video) return { kind: 'video' as const, attachment, uri: await resolveImageAttachment(video.still, options).catch(() => '') };
     if (!isImageAttachment(attachment.mime)) return { kind: 'file' as const, uri: '', attachment };
     return {
       uri: await resolveImageAttachment(attachment, options),

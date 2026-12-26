@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { ActivityIndicator, BackHandler, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useActiveTheme } from '../../../constants/themes';
 import { useIsFocused } from '@react-navigation/native';
+import { FilmVisibility } from '../../services/chatFilmPlayback';
 import { sameThreadQuestion, type OpenThreadQuestion, type RetainedReview, type ReviewLink } from '../../services/threadStatusContext';
 import { compareTimelineKeys, timelineEntryKey, type ThreadTimelineEntry, type ThreadTimelineKey } from '../../services/threadLedger';
 import { statusSourceKey, type StatusSource } from '../../services/threadStatus';
@@ -238,6 +239,7 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
 
   const jumping = source?.mode === 'jumping';
   const covering = statusVisible && !jumping;
+  const conversationVisible = !covering && !source?.row;
   const sheetHidden = !statusVisible || !!source || !!review;
   const sourceOverlay = !!source && !jumping;
   const reviewAvailable = review?.review && context?.reviews.some(link => link.questionId === review.link.questionId
@@ -248,7 +250,9 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
     <View style={styles.screen}>
       <View style={[styles.screen, covering && styles.hidden]} pointerEvents={covering ? 'none' : 'auto'}
         accessibilityElementsHidden={covering} importantForAccessibility={covering ? 'no-hide-descendants' : 'auto'}>
-        {conversation(null, navigation, !covering && !source?.row)}
+        <FilmVisibility.Provider value={conversationVisible}>
+          {conversation(null, navigation, conversationVisible)}
+        </FilmVisibility.Provider>
       </View>
       <View style={[StyleSheet.absoluteFill, sheetHidden && styles.hidden]} pointerEvents={sheetHidden ? 'none' : 'auto'}
         accessibilityElementsHidden={sheetHidden} importantForAccessibility={sheetHidden ? 'no-hide-descendants' : 'auto'}>

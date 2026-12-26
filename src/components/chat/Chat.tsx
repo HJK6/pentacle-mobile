@@ -111,6 +111,7 @@ import RenameChatModal from '../../../src/components/RenameChatModal';
 import { AgentThreadHistoryModal, type AgentThreadHistoryTarget } from '../../../src/components/AgentThreadHistoryModal';
 import { Spinner } from '../../../src/components/ArcaneAtoms';
 import { AttachmentBubble } from '../../../src/components/AttachmentBubble';
+import { threadFilmMedia } from '../../../src/services/chatFilm';
 import { ImageViewerModal } from '../../../src/components/ImageViewerModal';
 import { DashboardLinkPreview } from '../../../src/features/dashboards/DashboardLinkPreview';
 import { catalogDashboardHref } from '../../../src/features/dashboards/catalogDashboard';
@@ -4506,7 +4507,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     && !(linkedBoard.kind === 'hosted-view' && link.target) ? link : undefined;
   // The sender pairs a targeted Design link, or any catalog link, with at most one recorded picture.
   const previewIndex = designLink?.target || catalogLink
-    ? (attachments?.findIndex(attachment => attachment.kind !== 'file' && Boolean(attachment.uri)) ?? -1)
+    ? (attachments?.findIndex(attachment => !attachment.kind && Boolean(attachment.uri)) ?? -1)
     : -1;
   const hasOrdinaryAttachments = (attachments?.length ?? 0) > (previewIndex < 0 ? 0 : 1);
   const response = item.assistantPublication?.responseState;
@@ -5044,7 +5045,7 @@ type ThreadRow = PentacleTranscriptItem & {
 };
 
 function visibleMedia(entry: unknown): ThreadMedia {
-  try { return threadMedia(entry as ThreadMedia); } catch { return {}; }
+  try { return threadMedia(entry as ThreadMedia); } catch { return threadFilmMedia(entry); }
 }
 
 // A missing source never shows the title it was saved with.
@@ -5221,6 +5222,7 @@ function ledgerEvent(entry: ThreadTimelineEntry, inline: Set<string>, seen: Set<
     label:sourceMissing ? 'Source unavailable' : !full && kind !== 'activity' ? 'Preview' : undefined,
     ...(dashboardLink && {dashboardLink}),
     ...((dashboardLink || (accessible && kind === 'input' && (!readOnly || exact))) && visibleMedia(entry)),
+    ...(!dashboardLink && accessible && kind === 'reply' && threadFilmMedia(entry)),
     // A summary needs his full words behind it, so a preview or missing source shows none.
     ...(accessible && kind === 'input' && { summary: decodeMessageSummary(entry.summary) })});
 }
