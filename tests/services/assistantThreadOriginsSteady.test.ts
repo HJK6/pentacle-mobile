@@ -56,7 +56,7 @@ const loaded = () => core.selectSessionDetail(stream.getPentacleStreamState(), p
   {visibleCount:'all', emitRenderTelemetry:false})?.transcriptItems ?? [];
 const labels = () => loaded().map(row => row.threadOrigin);
 const forThread = (id: string) => ({direction:'for', threadIds:[id]});
-const changed = () => socket.message({type:'assistant.thread_origins.changed', stream_id:primary});
+const changed = () => socket.message({type:'assistant.thread_origins.changed', stream_id:primary, refresh_only:true});
 async function fetchPage(events: Frame[], purpose: 'mount-fetch' | 'older-page' | 'focused-refetch' = 'mount-fetch') {
   const work = stream.requestStreamEvents(primary, 100, {purpose});
   reply(latest(), events);
@@ -353,6 +353,35 @@ test.each([
   reply(read, newest === 11 ? [user(1), user(9, b), user(10, b), answer] : [user(1), user(9, b), user(10, b)]);
   await Promise.resolve();
   expect(labels().slice(0, 3)).toEqual([forThread(a), forThread(b), forThread(b)]);
+});
+
+test('first Home filing keeps a named publication two pages back through a newest-window refresh', async () => {
+  const title = 'Earlier discussion';
+  const earlier = {...answer, raw:{...answer.raw, thread_origin:{direction:'from', thread_id:a, title}}};
+  await fetchPage([user(900, '')]);
+  await fetchPage([user(10), earlier], 'older-page');
+  const original = [forThread(a), {direction:'from', threadId:a, title}, undefined];
+  expect(labels()).toEqual(original);
+
+  // In the joint check, replay the service's first filing notice on this synthetic stream.
+  const wire = process.env.TEST_HOME_FIRST_FILING;
+  const notice = wire ? JSON.parse(wire) : {type:'assistant.thread_origins.changed', refresh_only:true};
+  socket.message({...notice, stream_id:primary});
+  expect(labels()).toEqual(original);
+  expect(latest()).toMatchObject({before_daemon_seq:901, limit:1});
+  const first = latest();
+  reply(latest(), [user(900, b)]);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(labels()).toEqual([original[0], original[1], forThread(b)]);
+
+  changed();
+  const late = latest();
+  expect(late.request_id).not.toBe(first.request_id);
+  socket.message({type:'assistant.thread_origins.changed', stream_id:primary});
+  expect(labels()).toEqual([undefined, undefined, undefined]);
+  reply(late, [user(900, b)]);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(labels()).toEqual([undefined, undefined, undefined]);
 });
 
 test('the newest window ends at the newest row and leaves older rows as they were', async () => {

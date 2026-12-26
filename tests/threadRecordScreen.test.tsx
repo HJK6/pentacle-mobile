@@ -4331,7 +4331,7 @@ describe('ordinary desk thread reading and sending', () => {
       await tick(0);
       holdBrowse = true;
       const before = frames(browse).length;
-      await act(async () => socket.message({ type: 'assistant.thread_origins.changed', stream_id }));
+      await act(async () => socket.message({ type: 'assistant.thread_origins.changed', stream_id, refresh_only:true }));
       const asked = frames(browse).slice(before);
       // One from the labels and one from the list.
       expect(asked).toHaveLength(2);
@@ -4719,6 +4719,74 @@ describe('ordinary desk thread reading and sending', () => {
     await back();
     expect(await screen.findByLabelText('Open ' + planner)).toBeTruthy();
     expect(stack.ref.getCurrentRoute().name).toBe('threads');
+  });
+
+  test('Home publication keeps its link through ordinary refreshes, renames once and disappears on denial', async () => {
+    const body = 'The outline is ready.';
+    const first = 'Reading plan', renamed = 'Revised reading plan';
+    const row = () => screen.queryByTestId('thread-named-answer-' + thread_id);
+    const commits: (string | undefined)[] = [];
+    let watching = false;
+    const observe = () => {
+      if (!watching || (!commits.length && !screen.queryByText(body))) return;
+      const answer = row();
+      commits.push(answer ? within(answer).queryByLabelText(/^Open /)?.props.accessibilityLabel : undefined);
+    };
+    const {event, stream_id, session} = await mountJourney('home', () => {
+      const Home = require('../app/(tabs)/assistant').default;
+      render(<React.Profiler id="publication" onRender={observe}><Home /></React.Profiler>);
+    });
+    const post = (title: string) => ({...event(11, body), kind:'ASSIST_TEXT', publish_kind:'prose', message_id:'publication:11',
+      raw:{assistant_composite:true, publish_kind:'prose', thread_origin:{direction:'from', thread_id, title}}});
+    const refresh = async (title: string) => {
+      await act(async () => {
+        const done = stream.requestStreamEvents(stream_id, 100, {purpose:'focused-refetch'});
+        const read = frames('request_stream_events').at(-1)!;
+        expect(read.include_thread_origins).toBe(true);
+        socket.message({type:'request_stream_events.ok', stream_id, request_id:read.request_id,
+          session_generation:session.session_generation, events:[post(title)]});
+        await done;
+      });
+      await tick(0);
+    };
+    const browse = 'thread_ledger.thread.list';
+    const before = frames(browse).length;
+    holdBrowse = holdNextShow = watching = true;
+    await refresh(first);
+    expect(screen.getByText(body)).toBeTruthy();
+    expect(row()).toBeTruthy();
+    const link = within(row()!).getByLabelText('Open ' + first);
+    fireEvent.press(link);
+    expect(require('expo-router').useRouter().push).toHaveBeenLastCalledWith({
+      pathname:'/pentacle/thread/[threadId]', params:{threadId:thread_id},
+    });
+    expect(screen.queryByTestId('thread-reply-' + thread_id)).toBeNull();
+    await act(async () => socket.message({type:'assistant.thread_origins.changed', stream_id, refresh_only:true}));
+    await refresh(first);
+    const asked = frames(browse).slice(before);
+    expect(asked.length).toBeGreaterThan(0);
+    await act(async () => {
+      for (const frame of asked) socket.message({...list, request_id:frame.request_id});
+    });
+    expect(heldShowFrame?.thread_id).toBe(thread_id);
+    expect(screen.queryByTestId('thread-reply-' + thread_id)).toBeNull();
+    await refresh(renamed);
+    await refresh(renamed);
+    expect(within(row()!).getByText(renamed)).toBeTruthy();
+    expect(commits.filter((name, i) => !i || name !== commits[i - 1])).toEqual(['Open ' + first, 'Open ' + renamed]);
+    watching = false;
+
+    // Another reader learns access was revoked while the label's own record is still in flight.
+    const type = 'thread_ledger.thread.status';
+    statusResponse = {type:type + '.error', error_code:'thread_not_found'};
+    await act(async () => {
+      await expect(stream.readThreadLedger({type, thread_id}, 'denied-status')).rejects.toMatchObject({code:'thread_not_found'});
+    });
+    expect(row()).toBeNull();
+    await act(async () => socket.message({...show, title:first, request_id:heldShowFrame!.request_id}));
+    expect(row()).toBeNull();
+    expect(screen.queryByTestId('thread-reply-' + thread_id)).toBeNull();
+    expect(screen.getByText(body)).toBeTruthy();
   });
 
   test('Assistant labels one input, quotes only its exact parent and clears both on fresh omission', async () => {

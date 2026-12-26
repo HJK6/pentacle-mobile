@@ -13,7 +13,7 @@ import { isRecordRefusal, threadPhotoInput, threadTargetMatches } from './thread
 import { ThreadSendCoordinator } from './threadSendCoordinator';
 import { confirmedThreadRequests } from './threadTurnPresentation';
 import { invalidateThreadReview, matchesThreadQuestion, sameThreadQuestion, subscribeThreadReviewInvalidation, type ThreadQuestionBinding } from './threadStatusContext';
-import { decodeThreadShow, threadReadAccessDenied, threadShowRequest, decodeThreadAppend, decodeThreadAppendStatus, threadTimelineRequest, type ThreadLead, type ThreadShow } from './threadLedger';
+import { decodeThreadList, decodeThreadShow, threadReadAccessDenied, threadShowRequest, decodeThreadAppend, decodeThreadAppendStatus, threadTimelineRequest, type ThreadLead, type ThreadShow } from './threadLedger';
 import {
   carryColdOutboxPreviews,
   earlierLocalMessageIds,
@@ -5387,6 +5387,9 @@ function handleMessageInner(raw: string) {
 
   if (message.type === 'assistant.thread_origins.changed') {
     if (assistantInventory && message.stream_id === assistantInventory.stream_id) {
+      // Only an explicit advisory (such as a rename) lets the current reader
+      // keep the old evidence while the replacement history is on its way.
+      if (message.refresh_only !== true) invalidateAssistantThreadOrigins();
       refreshAssistantOrigins();
       for (const listener of [...assistantOriginNotices]) listener();
     }
@@ -7162,11 +7165,33 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string, acc
   let result: unknown;
   try { result = await sendCommandOnSocket(payload, `thread-rpc:${type}`, { requestId:id, threadAccess:access }); }
   catch (error) {
-    if (type === 'thread_ledger.thread.list' && threadReadAccessDenied(error)) for (const listener of threadListDenials) listener(snapshot);
+    if (type === 'thread_ledger.thread.list' && threadReadAccessDenied(error)) {
+      // A different surface may have asked for the list while Home still
+      // displays names supplied by history. Fence only the reader that asked.
+      if (snapshot.scopeGeneration === voiceScopeGeneration && snapshot.socketGeneration === currentSocketGeneration)
+        invalidateAssistantThreadOrigins();
+      for (const listener of threadListDenials) listener(snapshot);
+    }
     throw error;
   }
   const now = voiceTransportSnapshot();
   if (!now.ready || now.scopeGeneration !== snapshot.scopeGeneration || now.socketGeneration !== snapshot.socketGeneration || now.serverIdentity !== snapshot.serverIdentity || now.credentialId !== snapshot.credentialId) throw new Error('Thread authorization changed');
+  if (payload.include_context === true && assistantInventory) {
+    // A contextual read can succeed with only a neutral overview. Its ID
+    // still identifies the lost link. A missing row in a filtered list does not.
+    const show = type === 'thread_ledger.thread.show' && typeof threadId === 'string'
+      ? decodeThreadShow(result, threadId) : null;
+    const rows = show ? [show] : type === 'thread_ledger.thread.list' ? decodeThreadList(result)?.threads : undefined;
+    const hidden = new Set(rows?.filter(row => (!row.stream_id && !row.filing) || row.state === 'unregistered'
+      || row.canonical_thread_id !== row.thread_id || row.merged_into !== null).map(row => row.thread_id));
+    if (hidden.size) {
+      const home = selectSessionDetail(state, assistantInventory.stream_id,
+        {visibleCount:'all', includeDraft:false, emitRenderTelemetry:false});
+      if (home?.transcriptItems.some(({threadOrigin: origin}) =>
+        origin?.direction === 'from' && origin.title && hidden.has(origin.threadId)))
+        invalidateAssistantThreadOrigins();
+    }
+  }
   return result;
 }
 /** The same picker intent key recovers the same ready thread. No first message is sent. */

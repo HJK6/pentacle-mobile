@@ -2261,8 +2261,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       });
   }, [detail?.remainingCount, hasOlderHistoryPage, loadingEarlier, logTranscriptAnchorSample, streamId]);
   handleLoadEarlierRef.current = handleLoadEarlier;
-  const labels = useThreadLabels(ASSISTANT_STREAM_ID,
-    isFocused && compositeSession && streamId === ASSISTANT_STREAM_ID && !threadBinding, transcriptData);
+  const showOrigins = isFocused && compositeSession && streamId === ASSISTANT_STREAM_ID && !threadBinding;
+  const labels = useThreadLabels(ASSISTANT_STREAM_ID, showOrigins, transcriptData);
   const address = useThreadReply(labels);
   const [quoteJump, setQuoteJump] = useState<{ parent: Quote; id: string; offset: number; following: boolean; missing?: boolean }>();
   const leaveQuote = useCallback(() => {
@@ -2273,10 +2273,15 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   }, [quoteJump, transcriptRef, setAtBottom]);
   useEffect(() => {
     if (!quoteJump || !isFocused) return;
-    if (!labels.has(quoteJump.id)) { leaveQuote(); return; }
+    const linked = showOrigins && transcriptData.some(({threadOrigin: origin}) =>
+      origin?.direction === 'from' && origin.threadId === quoteJump.id && origin.parent &&
+      origin.parent.streamId === quoteJump.parent.streamId && origin.parent.messageId === quoteJump.parent.messageId &&
+      origin.parent.daemonSeq === quoteJump.parent.daemonSeq &&
+      (origin.title || labels.has(origin.threadId)));
+    if (!linked) { leaveQuote(); return; }
     const sub = BackHandler.addEventListener('hardwareBackPress', () => { leaveQuote(); return true; });
     return () => sub.remove();
-  }, [quoteJump, labels, isFocused, leaveQuote]);
+  }, [quoteJump, labels, isFocused, leaveQuote, showOrigins, transcriptData]);
   const links = useMemo(() => ({
     labels, reply:address.select,
     open: (threadId: string) => openExistingThread(threadId, router.push),
@@ -3675,7 +3680,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           })}
         /> : null}
       </StatusOverlay> : null}
-      <OriginContext.Provider value={links}>
+      <OriginContext.Provider value={showOrigins ? links : null}>
       <ChatPane
         history={history} streamId={streamId} ready={!!detail} visibleRows={visibleRows}
         chrome={chrome} transcriptData={transcriptData} sourceNavigation={sourceNavigation} threadSources={threadSources}
