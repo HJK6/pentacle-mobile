@@ -4,7 +4,7 @@ import { hostedDashboardOrigin } from '../../src/features/dashboards/catalogLoad
 import { getHostedDashboardPolicy } from '../../src/services/pentacleStream';
 import { decodeThreadStatus, threadStatusRequest } from '../../src/services/threadStatus';
 import { withTabScreen } from '../../src/components/TabScreen';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Text, View } from 'react-native';
 import type { Delivery } from '../../src/components/chat/Delivery';
 import { useActiveTheme } from '../../constants/themes';
@@ -93,7 +93,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const [retryProofs, setRetryProofs] = useState<Readonly<Record<string, ThreadReadStatus>>>({});
   const refreshOverviewRef = useRef(refreshOverview);
   refreshOverviewRef.current = refreshOverview;
-  useEffect(() => {
+  // Retire the old selection before the browser's passive effect starts the new socket's show read.
+  useLayoutEffect(() => {
     if (appliedScope.current !== viewScope || !focused) {
       selectedRef.current = null;
       setSelected(null);

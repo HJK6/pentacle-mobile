@@ -64,17 +64,24 @@ test('changing fixture sources hides the previous source history immediately', a
   expect(screen.queryByText('history thread-a')).toBeNull();
 });
 
-test('merged context retains the selected thread and does not fetch the canonical destination', async () => {
+test.each(['list', 'link'])('an unverified merge from the %s keeps the source selected and hides both threads', async entry => {
+  const onSelection = jest.fn();
   const reader: FixtureThreadReader = {
     show: jest.fn(async () => ({ ...show('thread-a'), canonical_thread_id: 'thread-b', merged_into: 'thread-b' })),
     timeline: jest.fn(async (id) => page(id)),
   };
-  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} />);
-  fireEvent.press(screen.getByLabelText('Open thread-a'));
-  await waitFor(() => expect(screen.getByText('history thread-a')).toBeTruthy());
-  expect(reader.timeline).toHaveBeenCalledWith('thread-a');
-  expect(reader.timeline).not.toHaveBeenCalledWith('thread-b');
-  expect(screen.getByLabelText('Message input').props.editable).toBe(false);
+  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} onSelection={onSelection}
+    initialThreadId={entry === 'link' ? 'thread-a' : undefined} />);
+  if (entry === 'list') fireEvent.press(screen.getByLabelText('Open thread-a'));
+  await screen.findByText('Thread unavailable');
+  expect(onSelection.mock.calls).toEqual([['thread-a']]);
+  expect(reader.show).toHaveBeenCalledTimes(1);
+  expect(reader.show).toHaveBeenCalledWith('thread-a');
+  expect(reader.timeline).not.toHaveBeenCalled();
+  expect(screen.queryByText(/thread-a|thread-b|Combined into/)).toBeNull();
+  expect(screen.queryByLabelText('Open thread-b')).toBeNull();
+  expect(screen.queryByLabelText('Message input')).toBeNull();
+  expect(screen.queryByLabelText('Send message')).toBeNull();
 });
 
 
@@ -137,12 +144,23 @@ test('refresh rereads the selected thread and clears stale history when show bec
   view.unmount(); jest.useRealTimers();
 });
 
-test('an existing thread link opens the original ID and never selects a merged destination', async () => {
-  const reader: FixtureThreadReader = { show: jest.fn(async () => ({ ...show('thread-a'), canonical_thread_id: 'thread-b', merged_into: 'thread-b' })), timeline: jest.fn(async (id) => page(id)) };
-  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} initialThreadId="thread-a" />);
-  await waitFor(() => expect(screen.getByText('history thread-a')).toBeTruthy());
-  expect(reader.show).toHaveBeenCalledWith('thread-a');
-  expect(reader.timeline).not.toHaveBeenCalledWith('thread-b');
+test('a verified combined link offers the destination but keeps the source selected until a tap', async () => {
+  const target = 'thr-' + 'b'.repeat(32);
+  const source = { ...show('thread-a'), state: 'finished', stream_id: 'source', revision: '1',
+    canonical_thread_id: target, merged_into: target };
+  const destination = { ...show(target), title: 'Printing', stream_id: 'destination', revision: '2' };
+  const readShow = jest.fn(async (id: string) => id === 'thread-a' ? source : destination);
+  const reader: FixtureThreadReader = { show: readShow, timeline: jest.fn(async id => page(id)) };
+  const onSelection = jest.fn();
+  render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} initialThreadId="thread-a" onSelection={onSelection} />);
+  await screen.findByLabelText('Open Printing');
+  expect(screen.getByText('Combined into Printing')).toBeTruthy();
+  expect(readShow.mock.calls).toEqual([['thread-a'], [target], ['thread-a']]);
+  expect(onSelection.mock.calls).toEqual([['thread-a']]);
+  expect(reader.timeline).not.toHaveBeenCalled();
+  expect(screen.queryByText(/^history /)).toBeNull();
+  expect(screen.queryByLabelText('Message input')).toBeNull();
+  expect(screen.queryByLabelText('Send message')).toBeNull();
 });
 
 

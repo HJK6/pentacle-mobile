@@ -3016,6 +3016,8 @@ describe('ordinary desk thread reading and sending', () => {
     expect(rows().map(row => row.text)).toEqual(entries.map(row => row.text));
     expect(rows()[0].threadSourcePointer).toEqual(entries[0].pointer);
     readEarlier();
+    expect(screen.queryByLabelText('Load earlier messages')).toBeNull();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(historyFrames().at(-1)?.after_key).toEqual(page.next_key);
   });
@@ -3029,10 +3031,12 @@ describe('ordinary desk thread reading and sending', () => {
     stream_id: lead.stream_id, session_generation: lead.generation, host: 'hostc', provider: 'codex',
     session_name: 'fixture-planner', bootstrap_state: 'ready', working: n !== 0, last_text: 'Synthetic activity ' + n,
   }]});
-  const readEarlier = () => fireEvent.scroll(screen.getByTestId('transcript-list'), {
-    nativeEvent: { contentOffset: { y: 420, x: 0 }, layoutMeasurement: { height: 400, width: 360 },
+  const readEarlier = (offset = 420) => fireEvent.scroll(screen.getByTestId('transcript-list'), {
+    nativeEvent: { contentOffset: { y: offset, x: 0 }, layoutMeasurement: { height: 400, width: 360 },
       contentSize: { height: 1600, width: 360 } },
   });
+  // In the inverted fixture, the footer enters the viewport at the oldest edge.
+  const reachEarlierButton = () => readEarlier(1600 - 400);
 
   beforeEach(() => {
     // The fixture's client clock follows its synthetic server history.
@@ -3475,7 +3479,7 @@ describe('ordinary desk thread reading and sending', () => {
       await tick(100);
       expect(texts()).toEqual(['Planner response', ...native]);
       const anchor = rows()[1].id;
-      readEarlier();
+      reachEarlierButton();
       await load();
       expect(texts()).toEqual(['Planner response', ...native, 'Old link', 'Still linked']);
       await liveFor(13_000, events);
@@ -3642,7 +3646,7 @@ describe('ordinary desk thread reading and sending', () => {
       };
       const {events, session} = await mountJourney('registered');
       await liveFor(13_000, events);
-      readEarlier();
+      reachEarlierButton();
       await load();
       expect(held?.after_key).toEqual(cursor(first));
       const stale = held!;
@@ -6908,7 +6912,7 @@ describe('ordinary desk thread reading and sending', () => {
     fireEvent.changeText(input(), 'Pending while reading');
     fireEvent.press(sendButton());
     await screen.findByText('Pending while reading');
-    readEarlier();
+    reachEarlierButton();
     timelineReply = frame => frame.after_key ? asPage([reply(2, 'From an earlier page')]) : timeline;
     fireEvent.press(screen.getByText('Load earlier messages'));
     await screen.findByText('From an earlier page');
@@ -6921,7 +6925,7 @@ describe('ordinary desk thread reading and sending', () => {
     const input = entry(2, 'Planner input');
     timeline = asPage([input]);
     await openPlanner();
-    readEarlier();
+    reachEarlierButton();
     const anchor = rows()[0].id;
     timelineReply = frame => frame.after_key ? asPage([input, reply(1, 'Old reply')]) : timeline;
     fireEvent.press(screen.getByText('Load earlier messages'));
@@ -7009,7 +7013,7 @@ describe('ordinary desk thread reading and sending', () => {
     await openPlanner();
     expect(rows().map(row => row.text)).toEqual(['Later reply', 'Thread lead changed']);
     expect(mockStore.snapshot().threadIntents).toEqual([expect.objectContaining({ state })]);
-    readEarlier();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(rows().map(row => row.text)).toEqual(['Later reply', 'Thread lead changed', 'Earlier photo']);
     expect(rows().at(-1)).toMatchObject({ id: 'thread-input-' + requestId, attachments: [mockImage], threadSourcePointer: photo.pointer });
@@ -7026,7 +7030,7 @@ describe('ordinary desk thread reading and sending', () => {
       return asPage(JSON.stringify(after_key) === JSON.stringify(cursor(question)) ? [assigned, opened] : [old]);
     };
     await openPlanner();
-    readEarlier();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(rows().map(row => row.text)).toEqual([answer.text, question.text]);
     expect(latest()).toBeTruthy();
@@ -7082,7 +7086,7 @@ describe('ordinary desk thread reading and sending', () => {
       const start = after_key ? entries.findIndex(row => JSON.stringify(cursor(row)) === JSON.stringify(after_key)) + 1 : 0;
       return asPage(entries.slice(start, start + 2));
     };
-    readEarlier();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(rows().map(row => row.text)).toContain(`Renamed to ${evidence.opening_words}`);
     expect(rows().map(row => row.text)).not.toContain(assigned.opening_words);
@@ -7112,7 +7116,7 @@ describe('ordinary desk thread reading and sending', () => {
       return asPage(entries.slice(start, start + 2));
     };
     timelineReply = pageAfter;
-    readEarlier();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(rows().at(-1)?.text).toBe(earlier.text);
     const before = rows().map(row => row.id);
@@ -7171,7 +7175,7 @@ describe('ordinary desk thread reading and sending', () => {
       const entries = Array.from({ length: 50 }, (_, i) => entry(50 - i, 'Private planner row ' + (50 - i)));
       timeline = asPage(entries);
       await openPlanner();
-      readEarlier();
+      reachEarlierButton();
       fireEvent.changeText(input(), 'Private planner draft');
       await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Private planner draft'));
       const old = socket;
@@ -7232,7 +7236,7 @@ describe('ordinary desk thread reading and sending', () => {
       const page = paging(entries, 2);
       timelineReply = page;
       await openPlanner();
-      readEarlier();
+      reachEarlierButton();
       timelineReply = () => undefined;
       await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
       const earlier = historyFrames().at(-1)!;
@@ -7343,7 +7347,7 @@ describe('ordinary desk thread reading and sending', () => {
       const page = served(2);
       timelineReply = page;
       await openPlanner();
-      readEarlier();
+      reachEarlierButton();
       timelineReply = () => undefined;
       await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
       const earlier = historyFrames().at(-1)!;
@@ -7584,7 +7588,7 @@ describe('ordinary desk thread reading and sending', () => {
     await openPlanner();
     expect(local()).toHaveLength(0);
     expect(rows()[0].text).toBe(newer.text);
-    readEarlier();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: exact, threadSourcePointer: echo.pointer })]);
     expect(frames(append)).toHaveLength(0);
@@ -7613,7 +7617,7 @@ describe('ordinary desk thread reading and sending', () => {
     await act(async () => socket.message({ ...preSend, request_id: preSendRead.request_id }));
     expect(rows()[0].text).toBe('Send after the captured page');
     expect(local()).toHaveLength(1);
-    readEarlier();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(rows().map(row => row.text)).toContain('Older page content');
     expect(local()).toHaveLength(1);
@@ -7631,7 +7635,7 @@ describe('ordinary desk thread reading and sending', () => {
     };
     timelineReply = pageAfter;
     await openPlanner();
-    readEarlier();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(rows()).toHaveLength(4);
     const saved = receipt;
@@ -7677,7 +7681,7 @@ describe('ordinary desk thread reading and sending', () => {
     const local = () => rows().filter(row => row.text === text);
     // The first head read began when the local state was unknown.
     expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: undefined })]);
-    readEarlier();
+    reachEarlierButton();
     await tick(15_000);
     // A byte-identical server page now covers the confirmed request.
     expect(local()).toHaveLength(0);
@@ -7719,7 +7723,7 @@ describe('ordinary desk thread reading and sending', () => {
     await openPlanner();
     expect(local()).toHaveLength(0);
     expect(frames(append)).toHaveLength(0);
-    readEarlier();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, threadSourcePointer: echo.pointer, timestamp: echo.happened_at })]);
   });
