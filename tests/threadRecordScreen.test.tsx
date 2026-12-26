@@ -901,6 +901,77 @@ test('Back leaves a deep link closed across a socket change', async () => {
   expect(screen.queryByTestId('composer-input')).toBeNull();
 });
 
+test.each(['verified', 'missing proof', 'stale proof', 'wrong thread', 'wrong stream', 'wrong generation',
+  'substituted lead', 'extra field', 'not a record', 'blank previous', 'merged thread',
+  'two hops', 'middle receipt', 'latest receipt', 'absent receipt', 'empty chain', 'blank hop', 'numeric hop',
+  'chain as string', 'cycle', 'repeat previous', 'repeat current', 'extra chain field'] as const)(
+  'a retained plus receipt checks a %s resume before opening', async mode => {
+    list = { ...wire.list, start_protocol: 'composite_v2', chat_spawn: true };
+    render(<ThreadsScreen />);
+    await pickAgent();
+    const first = { stream_id: 'hostc:fresh', generation: 'first' };
+    const next = { ...first, generation: 'second' };
+    const announce = (chat: typeof first) => act(async () => socket.message({ type: 'snapshot', events: [], sessions: [{
+      stream_id: chat.stream_id, session_generation: chat.generation, host: 'hostc',
+      session_name: 'fresh', title: 'Fresh', bootstrap_state: 'ready',
+    }] }));
+    show = { ...capable, lead: first, lead_qualifies: true, chat: first } as any;
+    await act(async () => socket.message({ type: spawn + '.ok', request_id: frames(spawn)[0].request_id, thread_id, chat: first }));
+    await announce(first);
+    expect((await screen.findByTestId('chat-stream')).props.children).toBe(first.stream_id);
+    await back();
+
+    const proof = { thread_id, stream_id: first.stream_id, previous_generation: first.generation, generation: next.generation };
+    const chain = { ...proof, previous_generation: 'intermediate', earlier_generations: [first.generation] };
+    const changed = {
+      'two hops': chain,
+      'middle receipt': { ...chain, earlier_generations: ['older', first.generation, 'more recent'] },
+      'latest receipt': { ...proof, earlier_generations: ['older'] },
+      'absent receipt': { ...chain, earlier_generations: ['older'] },
+      'empty chain': { ...proof, earlier_generations: [] },
+      'blank hop': { ...chain, earlier_generations: [first.generation, ' '] },
+      'numeric hop': { ...chain, earlier_generations: [first.generation, 7] },
+      'chain as string': { ...chain, earlier_generations: first.generation },
+      'cycle': { ...chain, earlier_generations: [first.generation, 'other', first.generation] },
+      'repeat previous': { ...chain, earlier_generations: [first.generation, chain.previous_generation] },
+      'repeat current': { ...chain, earlier_generations: [first.generation, next.generation] },
+      'extra chain field': { ...chain, untrusted: true },
+      'verified': proof,
+      'missing proof': undefined,
+      'stale proof': { ...proof, previous_generation: 'intermediate' },
+      'wrong thread': { ...proof, thread_id: 'thr-' + '2'.repeat(32) },
+      'wrong stream': { ...proof, stream_id: 'hostc:other' },
+      'wrong generation': { ...proof, generation: 'third' },
+      'substituted lead': proof,
+      'extra field': { ...proof, other: 'unexpected' },
+      'not a record': [proof],
+      'blank previous': { ...proof, previous_generation: ' ' },
+      'merged thread': proof,
+    }[mode];
+    const resumed = { ...capable, lead_qualifies: true, lead: next, chat: next };
+    show = { ...resumed, chat_resume: changed,
+      ...(mode === 'substituted lead' ? { lead: first } : {}),
+      ...(mode === 'merged thread' ? { merged_into: 'thr-' + '2'.repeat(32) } : {}) } as any;
+    await announce(next);
+    const reopen = async () => {
+      fireEvent.press(await screen.findByLabelText('Open Existing'));
+      await waitFor(() => expect(screen.queryByTestId('chat-stream') || screen.queryByText('Thread unavailable')).toBeTruthy());
+    };
+    await reopen();
+    if (['verified', 'two hops', 'middle receipt', 'latest receipt'].includes(mode)) {
+      expect(screen.queryByText('Thread unavailable')).toBeNull();
+      expect(screen.getByTestId('chat-stream').props.children).toBe(next.stream_id);
+      await back();
+      show = resumed as any;
+      await reopen();
+      expect(screen.getByTestId('chat-stream').props.children).toBe(next.stream_id);
+    } else {
+      expect(screen.queryByTestId('chat-stream')).toBeNull();
+      expect(screen.getByText('Thread unavailable')).toBeTruthy();
+    }
+    expect([...frames('send'), ...frames(append), ...frames(legacy)]).toEqual([]);
+  });
+
 test('Threads plus opens the chosen agent once in an empty bound Chat', async () => {
   list = { ...wire.list, start_protocol: 'composite_v2', chat_spawn:true };
   const push = require('expo-router').router.push;
@@ -6460,14 +6531,17 @@ describe('ordinary desk thread reading and sending', () => {
     }, 180_000);
   });
 
-  test.each(['changed', 'unknown'] as const)('registered send stops on %s registration without losing the draft', async reason => {
+  test.each(['changed', 'unknown', 'resumed'] as const)('registered send stops on %s registration without losing the draft', async reason => {
     storage.io.now = () => Date.now();
     const {session} = await mountJourney('registered');
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
     try {
       fireEvent.changeText(input(), 'Do not forward');
       const successor = {...lead, generation: 'successor'};
-      show = reason === 'unknown' ? {type: detail + '.error', error_code: 'thread_ledger_unavailable'} : {...show, lead: successor, chat: successor};
+      show = reason === 'unknown' ? {type: detail + '.error', error_code: 'thread_ledger_unavailable'} : {
+        ...show, lead: successor, chat: successor,
+        ...(reason === 'resumed' && {chat_resume: {...successor, thread_id, previous_generation: lead.generation}}),
+      };
       fireEvent.press(sendButton());
       await tick(100);
       expect(frames('send')).toHaveLength(0);
@@ -6476,7 +6550,7 @@ describe('ordinary desk thread reading and sending', () => {
       expect(input().props.value).toBe('Do not forward');
       expect(alert).toHaveBeenCalledWith('Pentacle', reason === 'unknown'
         ? 'Couldn’t verify the thread’s agent. Your draft is saved.' : 'The thread’s agent changed.');
-      if (reason === 'changed') {
+      if (reason !== 'unknown') {
         await back();
         await act(async () => socket.message({type:'snapshot', sessions:[{...session, session_generation:successor.generation}], events:[]}));
         fireEvent.press(await screen.findByLabelText('Open ' + planner));

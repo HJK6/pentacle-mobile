@@ -149,6 +149,18 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     };
     return {
       get launch() { return readerContext.current.launch; },
+      beginResume: id => {
+        const prior = readerContext.current.launch;
+        if (prior?.id !== id || selectedRef.current !== id) return undefined;
+        const valid = scopeGuard(true);
+        return chat => {
+          if (!valid() || selectedRef.current !== id || readerContext.current.launch !== prior) return false;
+          // Change only this launch receipt. A queued send keeps its original registration.
+          setNavigation(previous => previous.receipt === prior
+            ? { ...previous, receipt: { ...prior, chat } } : previous);
+          return true;
+        };
+      },
       get filtered() { return readerContext.current.filtered; },
       show: async id => {
         const context = readerContext.current;
