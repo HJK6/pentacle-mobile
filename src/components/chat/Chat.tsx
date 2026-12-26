@@ -1,4 +1,3 @@
-import { NavigationContainerRefContext } from '@react-navigation/core';
 import { openExistingThread } from '../../services/threadNavigation';
 import { OriginContext, ThreadOriginRow, type Quote } from './ThreadOriginRow';
 import { SummarizedMessage, SummaryPoints, SummaryScrollContext, useHeldTop, useSummaryScroll } from './MessageSummary';
@@ -101,7 +100,7 @@ import { WandCastSendIcon } from '../../../src/components/SendGlyphs';
 import ChatActionSheet from '../../../src/components/ChatActionSheet';
 import { selectQuestionDeck, threadQuestionEntry } from '../questions/questionSelectors';
 import QuestionDeckCard, { type ThreadDeck } from '../questions/QuestionDeckCard';
-import { createQuestionCardStore } from '../questions/questionCardStore';
+import { createQuestionCardStore, questionCardStore } from '../questions/questionCardStore';
 import { ChatConfirmed } from './ChatConfirmed';
 import { ReviewReturn } from '../questions/designAnswerReturn';
 import { sameThreadQuestion, type OpenThreadQuestion } from '../../services/threadStatusContext';
@@ -182,7 +181,7 @@ import { MISSING_SESSION_REDIRECT_MS, shouldArmRedirectTimer } from '../../../sr
 import { autoscrollTelemetryReason, followingBottom, planScroll, queueBottomScroll } from '../../../src/services/sessionScreenScroll';
 import { INITIAL_CHAT_FETCH_LIMIT } from '../../../src/services/chatLoadTuning';
 import { newestReadPause, selectChatBehind } from '../../../src/services/chatRuns';
-import { createChatReaderHold } from '../../../src/services/chatReaderHold';
+import { createChatReaderHold, DRAG_RUN_OUT_WAIT_MS, JUMP_HOLD_MS } from '../../../src/services/chatReaderHold';
 import { selectChatOpenLoadState, shouldPromoteChatOpenTranscript, shouldSelectChatOpenTranscript } from '../../../src/services/chatOpenLoadState';
 import { acknowledgeChatRowNavigationIntent } from '../../../src/services/chatOpenNavigationIntent';
 import {
@@ -1186,7 +1185,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const actions = usePentacleStreamActions();
   const {history} = props;
   const { scroll, copyFromChat, copiedTargetId, viewerGallery, isDragging, setIsDragging, timeZone } = history;
-  const { reader, isAtBottomRef, gestureRef, setAtBottom, transcriptRef, jumpToLatest } = scroll;
+  const { reader, isAtBottomRef, gestureRef, setAtBottom, transcriptRef, afterAdmission } = scroll;
   const [menuVisible, setMenuVisible] = useState(false);
   const [reportsVisible, setReportsVisible] = useState(false);
   const [statusOverlayOpen, setStatusOverlayOpen] = useState(false);
@@ -2262,12 +2261,12 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const labels = useThreadLabels(ASSISTANT_STREAM_ID,
     isFocused && compositeSession && streamId === ASSISTANT_STREAM_ID && !threadBinding, transcriptData);
   const address = useThreadReply(labels);
-  const [quoteJump, setQuoteJump] = useState<{ parent: Quote; id: string; offset: number; missing?: boolean }>();
+  const [quoteJump, setQuoteJump] = useState<{ parent: Quote; id: string; offset: number; following: boolean; missing?: boolean }>();
   const leaveQuote = useCallback(() => {
     if (!quoteJump) return;
     setQuoteJump(undefined);
     transcriptRef.current?.scrollToOffset({ offset: quoteJump.offset, animated: false });
-    setAtBottom(quoteJump.offset <= NEAR_BOTTOM_OFFSET);
+    setAtBottom(quoteJump.following);
   }, [quoteJump, transcriptRef, setAtBottom]);
   useEffect(() => {
     if (!quoteJump || !isFocused) return;
@@ -2278,8 +2277,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const links = useMemo(() => ({
     labels, reply:address.select,
     open: (threadId: string) => openExistingThread(threadId, router.push),
-    quote: (parent: Quote, id: string) => setQuoteJump({parent, id, offset:transcriptScrollOffsetRef.current}),
-  }), [labels, router, address.select]);
+    quote: (parent: Quote, id: string) => setQuoteJump({parent, id, offset:transcriptScrollOffsetRef.current, following:isAtBottomRef.current}),
+  }), [labels, router, address.select, isAtBottomRef]);
   const homeAnchor = quoteJump?.parent.messageId ?? (streamId === ASSISTANT_STREAM_ID && session?.capabilities?.protected_home_v1 === true
     && typeof params.homeMessageId === 'string' ? params.homeMessageId : undefined);
   const earlierSource = !quoteJump && streamId === ASSISTANT_STREAM_ID && session?.capabilities?.shared_home_history_v1 === true
@@ -3036,7 +3035,6 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
 	    }
 	  }, [historyBackfillReadyKey, streamId, transcriptData]);
 
-  const rootNavigation = React.useContext(NavigationContainerRefContext);
   const { linkReturn } = history;
   useLayoutEffect(() => { transcriptVisibleAnchorRef.current = null; }, [linkReturn]);
   // Rows that come below must not push the ones being read out of the window. It grows before the list renders without
@@ -3061,9 +3059,9 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     if (!isFocused) {
       setTranscriptReady(false);
       setLoadingEarlier(false);
-      linkReturn.away = linkReturn.offset > 0 && rootNavigation?.getCurrentRoute()?.name === 'pentacle/thread/[threadId]';
+      linkReturn.away = !isAtBottomRef.current && linkReturn.offset > NEAR_BOTTOM_OFFSET;
       linkReturn.anchor = linkReturn.away ? transcriptVisibleAnchorRef.current ?? linkReturn.partial : null;
-      setAtBottom(!linkReturn.away);
+      if (linkReturn.away) setAtBottom(false);
       return;
     }
 
@@ -3108,7 +3106,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       if (timer) clearTimeout(timer);
       interaction.cancel();
     };
-  }, [isFocused, setAtBottom, streamId, linkReturn, rootNavigation]);
+  }, [isFocused, setAtBottom, streamId, linkReturn, isAtBottomRef]);
 
   useEffect(() => {
     if (!detail || animatedRowIds.size <= 600) return;
@@ -3153,6 +3151,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     submitted: string | undefined,
     owner: {settle: boolean},
   ) => {
+    const showSent = afterAdmission();
     if (address.target && (!registration || !address.current())) throw new Error('Choose the thread again.');
     if (registration) {
       try { await pentacleStreamRuntime.verifyChatRegistration(registration); }
@@ -3187,7 +3186,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       else {
         actions.clearDraft(streamId);
         if (address.replyTo) address.taken(optimisticId);
-        jumpToLatest();
+        showSent();
       }
     };
     const markFailedAndThrow = (optimisticId: string, error: unknown) => {
@@ -3300,7 +3299,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       }
       markFailedAndThrow(optimisticId, error);
     }
-  }, [actions, isFocused, jumpToLatest, session, replyStreamId, registration, address]);
+  }, [actions, isFocused, afterAdmission, session, replyStreamId, registration, address]);
 
   const handleComposerSend = useCallback(async (
     text: string,
@@ -3690,7 +3689,6 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
         }}
         onOffset={(y, atBottom) => {
           transcriptScrollOffsetRef.current = y;
-          if (isFocused && !linkReturn.away) linkReturn.offset = y;
           const telemetryKey = `${atBottom}:${isDragging}`;
           if (lastScrollTelemetryRef.current !== telemetryKey) {
             lastScrollTelemetryRef.current = telemetryKey;
@@ -4100,6 +4098,10 @@ export function transcriptRowKind(item: PentacleTranscriptItem, showTurnDuration
   return 'assistant';
 }
 
+// A newly arrived summary must not shrink an already mounted row below
+// the reader. The model continues to receive the latest revision.
+const ReadingHistory = React.createContext(false);
+
 export const TranscriptRow = memo(function TranscriptRow({
   item,
   chrome,
@@ -4168,7 +4170,15 @@ export const TranscriptRow = memo(function TranscriptRow({
   const { ledgerKey, notice: sourceNotice } = item as ThreadRow;
   const summaryKey = item.isUser && !sourceNotice ? ledgerKey : undefined;
   const pushed = usePentacleStreamSelectorWhen(!!summaryKey, state => summaryKey ? state.messageSummaries?.[summaryKey[3]]?.[summaryKey[1]] : undefined);
-  const summary = pushed && (!item.summary || pushed.revision > item.summary.revision) ? pushed : item.summary;
+  const latestSummary = pushed && (!item.summary || pushed.revision > item.summary.revision) ? pushed : item.summary;
+  const reading = React.useContext(ReadingHistory);
+  const lastShown = useRef({ id: item.id, text: item.text, summary: latestSummary });
+  // Never retain a withdrawn summary or use a previous row's words.
+  const summary = latestSummary && reading && lastShown.current.id === item.id && lastShown.current.text === item.text
+    ? lastShown.current.summary : latestSummary;
+  useLayoutEffect(() => {
+    lastShown.current = { id: item.id, text: item.text, summary };
+  }, [item.id, item.text, summary]);
   const shouldAnimate = !animatedRowIds.has(item.id);
   const fade = useRef(new Animated.Value(shouldAnimate ? 0 : 1)).current;
   const lift = useRef(new Animated.Value(shouldAnimate ? 6 : 0)).current;
@@ -4855,7 +4865,7 @@ function serverQuestionKey(question: PentacleQuestion) {
 }
 
 export function WorkingIndicatorRow({
-  chrome,
+  chrome, onHeight,
   onCancel,
   pendingCount, startedAt,
   streamId = '',
@@ -4865,6 +4875,7 @@ export function WorkingIndicatorRow({
 }: {
   chrome: HostChrome;
   onCancel?: () => void;
+  onHeight?: (height: number) => void;
   pendingCount?: number;
   startedAt?: number;
   streamId?: string;
@@ -4920,6 +4931,7 @@ export function WorkingIndicatorRow({
   return (
     <View
       testID="working-dock"
+      onLayout={event => onHeight?.(event.nativeEvent.layout.height)}
       style={styles.workingIndicatorRow}
       collapsable={false}
     >
@@ -5029,19 +5041,77 @@ export function useChatScroll() {
     setIsAtBottom(value);
     reader.set('above', !value);
   }, [reader]);
-  // The one place a gesture ends, whether or not the list sent its end.
+  // An explicit action only belongs to the interaction which started it.
+  // A finger on the transcript wins even if an earlier save completes later.
+  const interaction = useRef(0);
+  const phase = useRef<'drag' | 'momentum' | null>(null);
+  const fingers = useRef(0);
+  const handoff = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const jumpDeadline = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const resetGesture = useCallback(() => {
+    interaction.current++;
+    clearTimeout(handoff.current);
+    handoff.current = undefined;
+    clearTimeout(jumpDeadline.current);
+    phase.current = null;
+    fingers.current = 0;
     gestureRef.current = false;
     jumpRef.current = false;
     setIsDragging(false);
   }, []);
-  const jumpToLatest = useCallback(() => {
+  const interrupt = useCallback(() => {
+    interaction.current++;
+    if (jumpRef.current) setAtBottom(false);
+    jumpRef.current = false;
+    clearTimeout(jumpDeadline.current);
+    clearTimeout(handoff.current);
+    handoff.current = undefined;
+    gestureRef.current = true;
+  }, [setAtBottom]);
+  const jumpToLatest = useCallback((requested = interaction.current) => {
+    if (requested !== interaction.current) return;
     resetGesture();
-    jumpRef.current = true;
+    jumpRef.current = !isAtBottomRef.current;
     reader.jumpStarted();
     setAtBottom(true);
+    jumpDeadline.current = setTimeout(() => {
+      if (jumpRef.current) setAtBottom(false);
+      jumpRef.current = false;
+    }, JUMP_HOLD_MS);
     transcriptRef.current?.scrollToOffset({ offset: 0, animated: true });
   }, [resetGesture, setAtBottom, reader]);
+  const afterAdmission = useCallback(() => {
+    const requested = interaction.current;
+    return () => jumpToLatest(requested);
+  }, [jumpToLatest]);
+  // The header of an inverted list is its newest edge. A short card
+  // rests there. A taller one starts at the top of the usable viewport.
+  const card = useRef({ height: 0, viewport: 0, requested: -1, until: 0, target: -1 });
+  const placeCard = useCallback(() => {
+    const state = card.current;
+    if (state.requested !== interaction.current || Date.now() > state.until) return;
+    const offset = state.viewport > 0
+      ? Math.max(0, state.height + styles.transcriptContent.paddingTop - state.viewport) : 0;
+    if (state.target === offset) return;
+    state.target = offset;
+    if (offset > NEAR_BOTTOM_OFFSET) setAtBottom(false);
+    transcriptRef.current?.scrollToOffset({ offset, animated: false });
+  }, [setAtBottom]);
+  const revealCard = useCallback((inThread: boolean) => {
+    resetGesture();
+    const state = card.current;
+    state.requested = interaction.current;
+    state.until = Date.now() + 600;
+    state.target = -1;
+    // A thread source has its own Back target. Only Home can resume follow.
+    setAtBottom(!inThread);
+    requestAnimationFrame(placeCard);
+  }, [resetGesture, setAtBottom, placeCard]);
+  const cardLayout = useCallback((dimension: 'height' | 'viewport', value: number) => {
+    card.current[dimension] = value;
+    if (value > 0) placeCard();
+  }, [placeCard]);
+  const cancelCard = useCallback(() => { card.current.requested = -1; }, []);
   // A list in the background never sends the end of a gesture it was in. Inactive is not enough: a system
   // overlay makes the app inactive while the drag goes on, and one that takes the pan ends it natively.
   useEffect(() => {
@@ -5052,7 +5122,7 @@ export function useChatScroll() {
     });
     return () => subscription.remove();
   }, [resetGesture, reader]);
-  return { reader, isAtBottom, isAtBottomRef, gestureRef, jumpRef, isDragging, setIsDragging, resetGesture, setAtBottom, transcriptRef, jumpToLatest };
+  return { reader, phase, fingers, handoff, interrupt, afterAdmission, revealCard, cardLayout, cancelCard, isAtBottom, isAtBottomRef, gestureRef, jumpRef, isDragging, setIsDragging, resetGesture, setAtBottom, transcriptRef, jumpToLatest };
 }
 
 const inputKey = threadInputRowId;
@@ -5097,6 +5167,13 @@ function conversationActivity(entry: ThreadTimelineEntry, seenLeadEvents: Set<st
   return text;
 }
 
+// Keep only the identity and geometry of the row, never its contents.
+// In the inverted list, inset is the gap from the viewport's newest edge.
+type ReadingAnchor = { id: string | null; index: number | null; inset?: number } | null;
+type ReadingPosition = {
+  scope: number | undefined; streamId: string; offset: number; following: boolean; anchor: ReadingAnchor;
+};
+export const ThreadPosition = React.createContext<{ current?: ReadingPosition } | null>(null);
 export const ThreadQuestions = React.createContext<ThreadDeck | null>(null);
 
 export function useChatQuestions(links?: OpenThreadQuestion[], threadId?: string | null) {
@@ -5205,7 +5282,10 @@ function LedgerChat({source, actions, extras, history}: LedgerConversation & His
       composer={readOnly ? null : {
         host: chrome.title, conversationVisible: source.conversationVisible,
         record: {value: draft, edit: onDraftChange, media: mediaDraft, setPreview,
-          send: (text, consumed, media, claim) => onSend?.(text, () => { consumed?.(); scroll.jumpToLatest(); }, media, claim)},
+          send: (text, consumed, media, claim) => {
+            const showSent = scroll.afterAdmission();
+            return onSend?.(text, () => { consumed?.(); showSent(); }, media, claim);
+          }},
         // Delivery decides from the thread it reads, or from the saved record of this recording.
         ...(threadId && { threadVoiceDestination: { threadId } }),
         disabled: !onDraftChange, submissionDisabled: !canSend || !onSend, refocusToken: 0,
@@ -5389,20 +5469,34 @@ function useChatHistory(streamId: string) {
   const scope = voiceTransportSnapshot?.()?.scopeGeneration;
   // A pushed link unmounts the list on blur. Only the same account and
   // conversation can restore the tap-time offset when the list lays out again.
-  type Anchor = { id: string | null; index: number | null } | null;
-  const linkReturn = useMemo<{offset: number; away: boolean; anchor: Anchor; partial: Anchor}>(
-    () => ({offset: 0, away: false, anchor: null, partial: null}), [scope, streamId]);
+  const position = React.useContext(ThreadPosition);
+  const linkReturn = useMemo(() => {
+    const saved = position?.current;
+    const same = saved && saved.scope === scope && saved.streamId === streamId ? saved : undefined;
+    const anchor: ReadingAnchor = same?.anchor ?? null;
+    return {offset: same?.offset ?? 0, away: same?.following === false, anchor,
+      partial: null as ReadingAnchor, cells: position ? new Map<string, number>() : null};
+  }, [scope, streamId, position]);
+  useLayoutEffect(() => () => {
+    if (!position) return;
+    const following = scroll.isAtBottomRef.current;
+    const { offset, partial, cells } = linkReturn;
+    const row = linkReturn.away ? linkReturn.anchor : partial;
+    const y = row?.id ? cells?.get(row.id) : undefined;
+    const anchor = row && y !== undefined && !linkReturn.away ? { ...row, inset: y - offset } : row;
+    position.current = { scope, streamId, following, offset: following ? 0 : offset, anchor: following ? null : anchor };
+  }, [scope, streamId, position, linkReturn, scroll.isAtBottomRef]);
   useLayoutEffect(() => {
     setViewerGallery(null);
     setCopiedTargetId(null);
     resetGesture();
-    setAtBottom(true);
+    setAtBottom(!linkReturn.away);
     setUnreadCount(0);
     lastSeenKeyRef.current = null;
     readRowsRef.current = null;
     hasInitializedLastSeenRef.current = false;
     previousLengthRef.current = 0;
-  }, [streamId, scope, setAtBottom, resetGesture]);
+  }, [streamId, scope, linkReturn, setAtBottom, resetGesture]);
   const copyFromChat = useCallback(async ({ targetId, copyKind, text }: CopyRequestInput) => {
     await handleChatCopy({
       streamId,
@@ -5445,7 +5539,7 @@ function ChatViewport({
   }, [restore, threadDeck]);
   const inspecting = !!sourceNavigation?.exact;
   const cards = !inspecting && composer && (threadDeck ? threadDeck.links.length > 0 : homeQuestions) ? (
-    <View testID="transcript-bottom-item">
+    <View testID="transcript-bottom-item" onLayout={event => history.scroll.cardLayout('height', event.nativeEvent.layout.height)}>
       <QuestionDeckCard embedded threadDeck={threadDeck ?? undefined}
         onDesignOpen={link => { if (restore) restore.inline = link; }} />
     </View>
@@ -5469,16 +5563,43 @@ function ChatViewport({
     reader.set('above', !isAtBottomRef.current);
     return () => reader.close();
   }, [readsStream, streamId, reader, isAtBottomRef]);
-  const endGesture = (event: { nativeEvent?: { contentOffset?: { y: number } } }) => {
-    // An end without an offset keeps the position the last scroll reported.
-    const y = event.nativeEvent?.contentOffset?.y;
-    if (typeof y === 'number') {
-      const atBottom = y <= NEAR_BOTTOM_OFFSET;
-      setAtBottom(atBottom);
-      // The last scroll may have reported this place as not followed. Back from a source returns to what is told here.
-      sourceAdapter.onOffset(Math.max(0, y), atBottom);
+  const finishTouch = (remaining: number) => {
+    reader.touchEnded(remaining);
+    if (remaining === 0) {
+      scroll.fingers.current = 0;
+      if (!scroll.phase.current && !scroll.handoff.current) gestureRef.current = false;
     }
-    resetGesture(); onDrag?.(false);
+  };
+  const endGesture = (event: { nativeEvent?: { contentOffset?: { y: number }; targetContentOffset?: { y: number } } },
+    phase: 'drag' | 'momentum' | 'top') => {
+    // A late end after a passive clamp is not a request to resume following.
+    if (phase !== 'top' && scroll.phase.current !== phase) return;
+    const raw = event.nativeEvent?.contentOffset?.y;
+    if (typeof raw === 'number') {
+      const y = Math.max(0, raw);
+      const atBottom = y <= NEAR_BOTTOM_OFFSET;
+      measuredOffset.current = y;
+      if (isFocused && !linkReturn.away) linkReturn.offset = y;
+      setAtBottom(atBottom);
+      reader.moved(y);
+      sourceAdapter.onOffset(y, atBottom);
+      onOffset?.(y, atBottom);
+    }
+    if (phase === 'drag') reader.dragEnded();
+    else reader.runOutEnded();
+    scroll.phase.current = null;
+    if (scroll.fingers.current <= 1) scroll.fingers.current = 0;
+    const target = event.nativeEvent?.targetContentOffset?.y;
+    const continues = phase === 'drag' && target !== undefined && Math.abs(target - (raw ?? 0)) > NEAR_BOTTOM_OFFSET;
+    gestureRef.current = scroll.fingers.current > 0 || continues;
+    if (continues) {
+      scroll.handoff.current = setTimeout(() => {
+        scroll.handoff.current = undefined;
+        if (!scroll.phase.current && !scroll.fingers.current) gestureRef.current = false;
+      }, DRAG_RUN_OUT_WAIT_MS);
+    }
+    setIsDragging(false);
+    onDrag?.(false);
   };
   const sourceAdapter = useThreadSourceNavigation(sourceNavigation, sourceRows, transcriptData, transcriptRef, setAtBottom, link => {
     const page = threadDeck?.entries.find(entry => entry.thread && sameThreadQuestion(link, entry.thread));
@@ -5486,7 +5607,7 @@ function ChatViewport({
     threadDeck.store.setPageKey(page.key);
     threadDeck.store.show();
     return true;
-  }, native?.quoteTarget);
+  }, native?.quoteTarget, () => scroll.revealCard(true), scroll.cancelCard);
   // Only the iOS host reports an extended selection, so Android and web skip the block lists.
   const selectionRows = useMemo(() => Platform.OS === 'ios' ? transcriptSelectionRows(transcriptData) : NO_SELECTION_ROWS, [transcriptData, timeZone]);
   const extendedSelection = useTranscriptExtendedSelection(selectionRows);
@@ -5665,15 +5786,30 @@ function ChatViewport({
   // cannot fit in the viewport. Keep the existing 100% anchor probe separate.
   const positionRef = useRef(history.linkReturn);
   positionRef.current = history.linkReturn;
+  // FlatList measures its cell wrapper in content coordinates. Forward the
+  // same layout and focus events, retaining only mounted thread positions.
+  const cells = history.linkReturn.cells;
+  const readingCell = useMemo<ChatListProps['CellRendererComponent']>(() => {
+    if (!cells) return undefined;
+    type Cell = React.ComponentProps<NonNullable<ChatListProps['CellRendererComponent']>>;
+    return function ReadingCell({ cellKey, index, item, onLayout, ...view }: Cell) {
+      useLayoutEffect(() => () => { cells.delete(cellKey); }, [cellKey]);
+      return <View {...view} onLayout={event => {
+        cells.set(cellKey, event.nativeEvent.layout.y);
+        onLayout?.(event);
+      }} />;
+    };
+  }, [cells]);
+  const reportVisible = useRef((info: {viewableItems: ViewToken[]}) => {
+    const row = info.viewableItems.find(token => token.isViewable && token.item && !token.item.linkedHome);
+    positionRef.current.partial = row ? {id: row.item.id, index: row.index} : null;
+    sourceAdapter.onViewable(info);
+  }).current;
   const sourceViewabilityPairs = useRef([
     { viewabilityConfig: transcriptViewabilityConfig, onViewableItemsChanged: onTranscriptViewableItemsChanged! },
-    { viewabilityConfig: { viewAreaCoveragePercentThreshold: 20 }, onViewableItemsChanged: (info: {viewableItems: ViewToken[]}) => {
-      const row = info.viewableItems.find(token => token.isViewable && token.item && !token.item.linkedHome);
-      positionRef.current.partial = row ? {id: row.item.id, index: row.index} : null;
-      sourceAdapter.onViewable(info);
-    } },
+    { viewabilityConfig: { viewAreaCoveragePercentThreshold: 20 }, onViewableItemsChanged: reportVisible },
   ]).current;
-  const onViewableItemsChanged = native ? undefined : sourceAdapter.onViewable;
+  const onViewableItemsChanged = native ? undefined : reportVisible;
   const viewabilityConfig = native ? undefined : ledgerVisibility;
   const viewabilityConfigCallbackPairs = native ? sourceViewabilityPairs : undefined;
   // During a linked return the list can resize after the first successful scroll.
@@ -5682,14 +5818,27 @@ function ChatViewport({
   const settleReturn = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const measuredOffset = useRef(0);
   const { scroll: summaryScroll, spacer: summarySpacer } = useSummaryScroll(transcriptRef, measuredOffset, isAtBottomRef, NEAR_BOTTOM_OFFSET, setAtBottom);
+  const { revealCard, cancelCard } = scroll;
+  useEffect(() => {
+    if (!homeQuestions || !isFocused || inspecting || threadDeck) return;
+    return questionCardStore.onToggle(shown => {
+      if (!shown) { cancelCard(); return; }
+      summaryScroll.cancel();
+      revealCard(false);
+    });
+  }, [homeQuestions, isFocused, inspecting, threadDeck, revealCard, cancelCard, summaryScroll]);
+  useLayoutEffect(() => cancelCard, [cancelCard, isFocused, history.linkReturn]);
   const cancelReturn = useRef<(() => void) | undefined>(undefined);
   const { linkReturn } = history;
-  const stopReturn = useCallback(() => {
+  const stopReturn = useCallback((settled = false) => {
     if (!linkReturn.away) return;
     clearTimeout(settleReturn.current);
     linkReturn.away = false;
     linkReturn.offset = measuredOffset.current;
-    setAtBottom(measuredOffset.current <= NEAR_BOTTOM_OFFSET);
+    // An actual short transcript has nowhere else to rest. An offset of
+    // zero in a long list can instead be an unacknowledged restoration.
+    const { viewport, content } = edge.current;
+    setAtBottom(settled && viewport > 0 && content > 0 && content <= viewport && linkReturn.offset <= NEAR_BOTTOM_OFFSET);
     cancelReturn.current?.();
     cancelReturn.current = undefined;
     refreshAnchor();
@@ -5697,7 +5846,7 @@ function ChatViewport({
   useLayoutEffect(() => {
     // A shorter transcript may never reach the saved offset. Allow the exact
     // row search to finish, but never extend this deadline on further resizes.
-    const deadline = isFocused && linkReturn.away ? setTimeout(stopReturn, RETURN_LIMIT_MS) : undefined;
+    const deadline = isFocused && linkReturn.away ? setTimeout(() => stopReturn(true), RETURN_LIMIT_MS) : undefined;
     return () => {
       clearTimeout(deadline);
       clearTimeout(settleReturn.current);
@@ -5708,12 +5857,18 @@ function ChatViewport({
   }, [isFocused, linkReturn, stopReturn]);
   const confirmReturn = () => {
     clearTimeout(settleReturn.current);
-    settleReturn.current = setTimeout(stopReturn, RETURN_LAYOUT_QUIET_MS);
+    settleReturn.current = setTimeout(() => stopReturn(true), RETURN_LAYOUT_QUIET_MS);
   };
   const onExactIndexFailure = sourceNavigation || native?.quoteTarget ? sourceAdapter.onIndexFailure : undefined;
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [dismissComposerToken, setDismissComposerToken] = useState(0);
   const [composerHeight, setComposerHeight] = useState(82);
+  // The inverted list grows down when the working controls disappear.
+  // Reserve only their measured space until the reader returns to the end.
+  const [dockHeight, setDockHeight] = useState(0);
+  useLayoutEffect(() => {
+    if (!working && isAtBottom && !isDragging) setDockHeight(0);
+  }, [working, isAtBottom, isDragging]);
   const composerInset = keyboardHeight > 0
     ? COMPOSER_KEYBOARD_BOTTOM_INSET
     : COMPOSER_CLOSED_BOTTOM_INSET;
@@ -5737,7 +5892,7 @@ function ChatViewport({
     };
   }, [isFocused]);
   return (
-    <View style={styles.screenContent} onTouchStart={stopReturn} testID={inspecting ? 'thread-status-source-reader' : undefined}>
+    <View style={styles.screenContent} onTouchStart={() => stopReturn()} testID={inspecting ? 'thread-status-source-reader' : undefined}>
       <ImageViewerModal gallery={visibleGallery} onClose={() => setViewerGallery(null)} />
       <View style={styles.sessionBody}>
         {placeholderShown ? (
@@ -5747,6 +5902,7 @@ function ChatViewport({
             {threadDeck && cards}
           </View>
         ) : (
+          <ReadingHistory.Provider value={!isAtBottom || isDragging}>
           <SummaryScrollContext.Provider value={summaryScroll}>
           <TranscriptSelectionHost
             style={styles.transcript}
@@ -5757,6 +5913,7 @@ function ChatViewport({
           <FlatList
             ref={transcriptRef}
             testID="transcript-list"
+            CellRendererComponent={readingCell}
             style={[styles.transcript, { marginBottom: !readOnly ? composerHeight + keyboardHeight : 0 }]}
             data={transcriptData}
             keyExtractor={(item) => item.id}
@@ -5794,6 +5951,7 @@ function ChatViewport({
             onLayout={event => {
               measureEarlier(undefined, undefined, event.nativeEvent.layout.height);
               summaryScroll.resized(event.nativeEvent.layout.height);
+              scroll.cardLayout('viewport', event.nativeEvent.layout.height);
             }}
             maintainVisibleContentPosition={isAtBottomRef.current || linkReturn.away ? undefined : TRANSCRIPT_BOTTOM_ANCHOR}
             onContentSizeChange={(_width, height) => {
@@ -5804,7 +5962,7 @@ function ChatViewport({
               if (position.away && (height <= 0 || cancelReturn.current)) return;
               if (isFocused && position.away && transcriptData.length) {
                 const {offset, anchor} = position;
-                const index = anchor?.id ? transcriptData.findIndex(row => row.id === anchor.id) : -1;
+                const index = anchor?.id ? transcriptData.findIndex(row => row.id === anchor.id && !row.linkedHome) : -1;
                 if (anchor?.id && index < 0 && loadedEarlierRemaining) return;
                 const restoreOffset = () => {
                   if (Math.abs(measuredOffset.current - offset) <= NEAR_BOTTOM_OFFSET) return confirmReturn();
@@ -5812,22 +5970,32 @@ function ChatViewport({
                 };
                 // The inverted list remounts after a push. Newer rows move the
                 // previous visible message even when the saved offset is valid.
-                if (anchor?.id && index >= 0 && index !== anchor.index) {
+                if (anchor?.id && index >= 0 && (index !== anchor.index || anchor.inset !== undefined)) {
                   cancelReturn.current = sourceAdapter.restoreReading(anchor.id, visibleOffset => {
                     cancelReturn.current = undefined;
                     if (visibleOffset === null) { position.anchor = null; restoreOffset(); }
                     else { position.offset = visibleOffset; confirmReturn(); }
-                  });
+                  }, anchor.inset);
                 } else restoreOffset();
               } else if (followingBottom(isAtBottomRef, gestureRef) && !loadingEarlier) {
                 transcriptRef.current?.scrollToOffset({ offset: 0, animated: false });
               }
             }}
-            onTouchStart={event => { stopReturn(); jumpRef.current = false; reader.touchStarted(event?.nativeEvent?.touches?.length); onTouch?.(); }}
-            onTouchEnd={event => reader.touchEnded(event.nativeEvent?.touches?.length ?? 0)}
-            onTouchCancel={() => reader.touchEnded(0)}
+            onTouchStart={event => {
+              stopReturn();
+              summaryScroll.cancel();
+              scroll.interrupt();
+              scroll.fingers.current = event?.nativeEvent?.touches?.length ?? 1;
+              reader.touchStarted(scroll.fingers.current);
+              onTouch?.();
+            }}
+            onTouchEnd={event => finishTouch(event.nativeEvent?.touches?.length ?? 0)}
+            onTouchCancel={() => finishTouch(0)}
             onScrollBeginDrag={() => {
-              gestureRef.current = true;
+              scroll.interrupt();
+              summaryScroll.cancel();
+              sourceAdapter.cancelPending();
+              scroll.phase.current = 'drag';
               reader.dragStarted();
               stopReturn();
               setIsDragging(true); onDrag?.(true);
@@ -5842,6 +6010,7 @@ function ChatViewport({
               // A remounted list can clamp to zero until the labels have height.
               // While restoring, keep bottom follow off until landing or cancellation.
               const position = linkReturn;
+              if (isFocused && !position.away) position.offset = y;
               if (position.away && !cancelReturn.current) {
                 clearTimeout(settleReturn.current);
                 if (Math.abs(y - position.offset) <= NEAR_BOTTOM_OFFSET) confirmReturn();
@@ -5850,7 +6019,7 @@ function ChatViewport({
               // not start following: a gesture does, or a jump that arrives. Outside this handler so do a bubble that
               // lands here, the end of a return from a link or a source, and the end of any scroll the app commands.
               const atBottom = !position.away && y <= NEAR_BOTTOM_OFFSET
-                && (isAtBottomRef.current || gestureRef.current || jumpRef.current);
+                && (isAtBottomRef.current || scroll.phase.current !== null || jumpRef.current);
               if (atBottom) jumpRef.current = false;
               setAtBottom(atBottom);
               reader.moved(y);
@@ -5861,11 +6030,17 @@ function ChatViewport({
             viewabilityConfig={viewabilityConfig}
             viewabilityConfigCallbackPairs={viewabilityConfigCallbackPairs}
             scrollEventThrottle={32}
-            onScrollEndDrag={event => { endGesture(event); reader.dragEnded(); }}
-            onMomentumScrollBegin={() => { gestureRef.current = true; reader.runOutStarted(); }}
-            onMomentumScrollEnd={event => { endGesture(event); reader.runOutEnded(); }}
+            onScrollEndDrag={event => endGesture(event, 'drag')}
+            onMomentumScrollBegin={() => {
+              clearTimeout(scroll.handoff.current);
+              scroll.handoff.current = undefined;
+              scroll.phase.current = 'momentum';
+              gestureRef.current = true;
+              reader.runOutStarted();
+            }}
+            onMomentumScrollEnd={event => endGesture(event, 'momentum')}
             // A tap on the status bar is the reader's own way to the newest message, and sends no drag.
-            onScrollToTop={endGesture}
+            onScrollToTop={event => endGesture(event, 'top')}
             maxToRenderPerBatch={TRANSCRIPT_RENDER_BATCH_ROWS}
             initialNumToRender={INITIAL_RENDERED_TRANSCRIPT_ROWS}
             windowSize={Platform.OS === 'ios' ? 21 : 3}
@@ -5876,6 +6051,7 @@ function ChatViewport({
           />
           </TranscriptSelectionHost>
           </SummaryScrollContext.Provider>
+          </ReadingHistory.Provider>
         )}
         {streamId && <CopyConfirmationToast streamId={streamId} targetId={copiedTargetId} />}
         {!inspecting && !isAtBottom ? (
@@ -5894,6 +6070,7 @@ function ChatViewport({
               style={styles.newMessagesPill}
               onPress={() => {
                 stopReturn();
+                summaryScroll.cancel();
                 onLatest?.();
                 scroll.jumpToLatest();
               }}
@@ -5928,7 +6105,9 @@ function ChatViewport({
         }}
       >
         {!threadDeck && questions && <QuestionFab {...questions} accent={chrome.accent} />}
-        {working && <WorkingIndicatorRow key={working.workingIdentity} chrome={chrome} {...working} />}
+        {working ? <WorkingIndicatorRow key={working.workingIdentity} chrome={chrome} {...working}
+          onHeight={setDockHeight} /> : (!isAtBottom || isDragging) && dockHeight > 0
+            ? <View pointerEvents="none" testID="held-work-space" style={{height: dockHeight}} /> : null}
         {children}
         <ComposerBar key={composer.registration?.addressed ? registeredDraftKey(composer.registration) : composer.threadVoiceDestination?.threadId ?? composer.streamId} {...composer} onFocus={() => { extendedSelection.clear(); composer.onFocus?.(); }} chrome={chrome} dismissToken={dismissComposerToken} />
       </View> : null}

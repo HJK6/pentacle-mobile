@@ -89,9 +89,10 @@ export function nativeSourceRows(events: readonly PentacleEvent[], rows: readonl
 export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | undefined,
   identities: SourceRows = EMPTY_SOURCE_ROWS, rows: readonly PentacleTranscriptItem[],
   ref: MutableRefObject<FlatList<PentacleTranscriptItem> | null>, setAtBottom: (value: boolean) => void,
-  selectQuestion?: (link: OpenThreadQuestion) => boolean, quote?: QuoteTarget) {
-  const latest = useRef({ navigation, identities, rows, setAtBottom, selectQuestion });
-  latest.current = { navigation, identities, rows, setAtBottom, selectQuestion };
+  selectQuestion?: (link: OpenThreadQuestion) => boolean, quote?: QuoteTarget,
+  revealQuestion?: () => void, cancelQuestion?: () => void) {
+  const latest = useRef({ navigation, identities, rows, setAtBottom, selectQuestion, revealQuestion, cancelQuestion });
+  latest.current = { navigation, identities, rows, setAtBottom, selectQuestion, revealQuestion, cancelQuestion };
   const offset = useRef({ y: 0, atBottom: true });
   const visible = useRef(new Set<string>());
   // The covered chat replaces its list with a placeholder. A previous
@@ -99,13 +100,13 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
   useLayoutEffect(() => { if (!ref.current) visible.current.clear(); });
   const previousOffset = useRef<{ y: number; atBottom: boolean } | null>(null);
   const restoreTarget = useRef<number | null>(null);
-  const pending = useRef<{ id: string; retry: boolean; finish: (ok: boolean) => void } | null>(null);
+  const pending = useRef<{ id: string; retry: boolean; placed: boolean; finish: (ok: boolean) => void } | null>(null);
   const [highlight, setHighlight] = useState<{ scope: object; id: string } | null>(null);
   const scope = navigation?.scope;
   const navigatorRef = navigation?.navigator;
   // An estimated offset only helps the list measure more cells. The same
   // visibility callback must prove the requested row for Status and quotes.
-  const scrollToRow = useCallback((id: string, current: () => boolean, retry: boolean) => {
+  const scrollToRow = useCallback((id: string, current: () => boolean, retry: boolean, inset?: number) => {
     pending.current?.finish(false);
     return new Promise<boolean>(resolve => {
       let frame: number, retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -122,15 +123,19 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
         if (!current() || !ref.current) return finish(false);
         const index = latest.current.rows.findIndex(row => row.id === id);
         if (index < 0) return finish(false);
-        if (visible.current.has(id)) return finish(true);
+        if (visible.current.has(id) && (inset === undefined || retries)) return finish(true);
         latest.current.setAtBottom(false);
-        try { ref.current.scrollToIndex({ index, animated: false, viewPosition: 0.5 }); }
+        try {
+          if (pending.current?.finish === finish) pending.current.placed = true;
+          ref.current.scrollToIndex({ index, animated: false,
+            ...(inset === undefined ? { viewPosition: 0.5 } : { viewPosition: 0, viewOffset: inset }) });
+        }
         catch { return finish(false); }
         if (retry && retries++ < 3 && pending.current?.finish === finish)
           retryTimer = setTimeout(attempt, 180);
       };
       const timeout = setTimeout(() => finish(false), 1500);
-      pending.current = { id, finish, retry };
+      pending.current = { id, finish, retry, placed: inset === undefined };
       frame = requestAnimationFrame(attempt);
     });
   }, [ref]);
@@ -144,18 +149,19 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
   }, [quote, scrollToRow]);
   useLayoutEffect(() => {
     if (!scope || !navigatorRef) return;
-    const reveal = (available: () => boolean) => {
+    const reveal = (available: () => boolean, isQuestion = false) => {
       if (latest.current.navigation?.scope !== scope || !available()) return Promise.resolve(false);
       previousOffset.current ??= offset.current;
       return new Promise<boolean>(resolve => requestAnimationFrame(() => {
         if (!previousOffset.current || latest.current.navigation?.scope !== scope || !available()) return resolve(false);
         latest.current.setAtBottom(false);
-        ref.current?.scrollToOffset({ offset: 0, animated: false });
+        if (isQuestion && latest.current.revealQuestion) latest.current.revealQuestion();
+        else ref.current?.scrollToOffset({ offset: 0, animated: false });
         resolve(true);
       }));
     };
     const adapter: SourceNavigator = {
-      jumpQuestion: question => reveal(() => latest.current.selectQuestion?.(question) === true),
+      jumpQuestion: question => reveal(() => latest.current.selectQuestion?.(question) === true, true),
       jumpSource: (source, row) => reveal(() => !!row && row.full_text === true && row.source_missing === false
         && sourceIdentity(row) === sourceIdentity(source)),
       has: source => latest.current.identities.has(sourceIdentity(source)),
@@ -173,6 +179,7 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
         });
       },
       restore: () => {
+        latest.current.cancelQuestion?.();
         pending.current?.finish(false);
         const previous = previousOffset.current;
         previousOffset.current = null;
@@ -202,9 +209,10 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
   }, [scope, navigatorRef, ref, scrollToRow]);
   const onViewable = useRef(({ viewableItems }: { viewableItems: ViewToken[] }) => {
     visible.current = new Set(viewableItems.filter(token => token.isViewable).map(token => token.item.id));
-    if (pending.current && visible.current.has(pending.current.id)) pending.current.finish(true);
+    if (pending.current?.placed && visible.current.has(pending.current.id)) pending.current.finish(true);
   }).current;
   return {
+    cancelPending: () => pending.current?.finish(false),
     onOffset: (y: number, atBottom: boolean) => {
       offset.current = { y, atBottom };
       if (restoreTarget.current !== null && Math.abs(y - restoreTarget.current) <= 2) {
@@ -213,11 +221,11 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
       }
     },
     onViewable,
-    restoreReading: (id: string, finish: (visibleOffset: number | null) => void) => {
+    restoreReading: (id: string, finish: (visibleOffset: number | null) => void, inset?: number) => {
       const list = ref.current;
       let live = true;
       const current = () => live && ref.current === list;
-      void scrollToRow(id, current, true).then(ok => {
+      void scrollToRow(id, current, true, inset).then(ok => {
         if (current() && !pending.current) finish(ok ? offset.current.y : null);
       });
       const request = pending.current;

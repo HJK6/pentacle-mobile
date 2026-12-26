@@ -17,6 +17,8 @@ const COLLAPSE = 'M9 4v5H4m11-5v5h5M9 20v-5H4m11 5v-5h5';
 export type SummaryScroll = {
   /** Stop following the newest message while a bubble changes height. */
   pause: () => void;
+  currentHold?: () => number;
+  onResize?: (listener: () => void) => () => void;
   /** Move the transcript so that a bubble's top stays where it was. */
   shift: (dy: number) => void;
   onScroll: (listener: () => void) => () => void;
@@ -39,12 +41,27 @@ export function useSummaryScroll(list: RefObject<List | null>, offset: MutableRe
   const size = useRef({ viewport: 0, content: 0, spacer: 0, wanted: 0, target: null as number | null });
   const scroll = useMemo(() => {
     const listeners = new Set<() => void>();
+    let generation = 0;
+    let onResize: (() => void) | undefined;
+    let wasFollowing = following.current;
+    const cancel = () => { generation++; onResize = undefined; size.current.target = null; };
     const go = (next: number) => list.current?.scrollToOffset({ offset: next, animated: false });
     return {
-      pause: () => { following.current = false; },
+      cancel,
+      currentHold: () => generation,
+      onResize: (listener: () => void) => {
+        onResize = listener;
+        return () => { if (onResize === listener) onResize = undefined; };
+      },
+      pause: () => {
+        cancel();
+        wasFollowing = following.current;
+        following.current = false;
+        landed?.(false);
+      },
       shift: (dy: number) => {
         const next = Math.max(0, offset.current + dy);
-        following.current = next <= nearBottom;
+        following.current = wasFollowing && next <= nearBottom;
         landed?.(following.current);
         if (Math.abs(dy) <= 0.5) return;
         const { viewport, content, spacer: applied } = size.current;
@@ -61,6 +78,8 @@ export function useSummaryScroll(list: RefObject<List | null>, offset: MutableRe
         held.spacer = held.wanted;
         // The room is laid out now, so the scroll the list would have clamped can happen.
         if (held.target !== null && content - held.viewport >= held.target - 1) { go(held.target); held.target = null; }
+        // An arrival can move the bubble without changing its own layout.
+        else onResize?.();
       },
       onScroll: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
       emit: () => listeners.forEach(listener => listener()),
@@ -79,23 +98,53 @@ export function useHeldTop(settled?: () => void) {
   const row = useRef<View>(null);
   const heldTop = useRef<number | null>(null);
   const release = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(release.current), []);
+  const request = useRef(0);
+  const unsubscribe = useRef<(() => void) | undefined>(undefined);
+  const generation = useRef<number | undefined>(undefined);
+  useEffect(() => () => {
+    request.current++;
+    unsubscribe.current?.();
+    clearTimeout(release.current);
+    heldTop.current = null;
+  }, []);
   const hold = (change: () => void) => {
     if (!scroll || !row.current) { change(); return; }
+    const target = row.current;
     scroll.pause();
-    row.current.measureInWindow((_x, y) => {
+    generation.current = scroll.currentHold?.();
+    const id = ++request.current;
+    heldTop.current = null;
+    target.measureInWindow((_x, y) => {
+      if (target !== row.current || id !== request.current || generation.current !== scroll.currentHold?.()) return;
       heldTop.current = y;
       // Native text can settle its size over several layouts.
       clearTimeout(release.current);
-      release.current = setTimeout(() => { heldTop.current = null; }, HOLD_MS);
+      unsubscribe.current?.();
+      unsubscribe.current = scroll.onResize?.(settle);
+      release.current = setTimeout(() => {
+        unsubscribe.current?.();
+        heldTop.current = null;
+      }, HOLD_MS);
       change();
     });
   };
-  const settle = () => requestAnimationFrame(() => {
+  const settle = () => {
     const before = heldTop.current;
     if (before === null) { settled?.(); return; }
-    row.current?.measureInWindow((_x, y) => { scroll?.shift(before - y); settled?.(); });
-  });
+    // Native measurements can arrive after the next layout, a different
+    // expansion, or a drag. Only this row's newest layout can move the list.
+    const id = ++request.current;
+    const target = row.current;
+    const valid = () => id === request.current && row.current === target && heldTop.current === before
+      && generation.current === scroll?.currentHold?.();
+    requestAnimationFrame(() => {
+      if (valid()) target?.measureInWindow((_x, y) => {
+        if (!valid() || !Number.isFinite(y)) return;
+        scroll?.shift(before - y);
+        settled?.();
+      });
+    });
+  };
   return { row, hold, settle };
 }
 

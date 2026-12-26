@@ -106,8 +106,12 @@ export function estimatedRunsHeight(runs: MessageTextRun[]): number {
   let height = 0;
   let open = false;
   for (const run of runs) {
-    if (!open) height += run.lineHeight + (run.spacingBefore ?? 0) + (run.spacingAfter ?? 0);
-    open = !run.text.endsWith('\n');
+    // A plain run can contain the whole message. A style change can also
+    // split one line across several runs. Count line starts, not runs.
+    for (let i = 0; i < run.text.length; i++) {
+      if (!open) height += run.lineHeight + (run.spacingBefore ?? 0) + (run.spacingAfter ?? 0);
+      open = run.text[i] !== '\n';
+    }
   }
   return height || 22;
 }

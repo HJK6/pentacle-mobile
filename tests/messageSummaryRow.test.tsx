@@ -3,7 +3,7 @@ import React from 'react';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react-native';
 import type { PentacleTranscriptItem } from 'pentacle-chat-core';
 import { assembleChatRows, TranscriptRow } from '../app/pentacle/session/[streamId]';
-import { SummarizedMessage, SummaryScrollContext, useSummaryScroll, type SummaryScroll } from '../src/components/chat/MessageSummary';
+import { SummarizedMessage, SummaryScrollContext, useHeldTop, useSummaryScroll, type SummaryScroll } from '../src/components/chat/MessageSummary';
 import type { VoiceTake } from '../src/services/voiceDelivery';
 import { Text } from 'react-native';
 
@@ -76,6 +76,44 @@ test('opening holds the top of the bubble where it was', () => {
   expect(scroll.shift).toHaveBeenLastCalledWith(400 - 350);
   MockNativeMethods.measureInWindow.mockReset();
   frame.mockRestore();
+});
+
+test('expanding a long summary ignores a superseded native measurement', () => {
+  const callbacks: Array<(x: number, y: number, w: number, h: number) => void> = [];
+  MockNativeMethods.measureInWindow.mockImplementation((done: typeof callbacks[number]) => callbacks.push(done));
+  const frame = jest.spyOn(global, 'requestAnimationFrame').mockImplementation(run => { run(0); return 0; });
+  const scrollToOffset = jest.fn();
+  const list = { current: { scrollToOffset } };
+  const offset = { current: 480 }, following = { current: false };
+  const { result } = renderHook(() => useSummaryScroll(list, offset, following, 24));
+  try {
+    act(() => { result.current.scroll.resized(600); result.current.scroll.contentResized(8000); });
+    // Use the actual top hold without the separate floating icon measurements.
+    const held = renderHook(() => useHeldTop(), {
+      wrapper: ({ children }: { children: React.ReactNode }) =>
+        <SummaryScrollContext.Provider value={result.current.scroll}>{children}</SummaryScrollContext.Provider>,
+    });
+    const nativeRow = { measureInWindow: MockNativeMethods.measureInWindow };
+    Object.assign(held.result.current.row, { current: nativeRow });
+    const expand = jest.fn();
+    act(() => held.result.current.hold(expand));
+    act(() => callbacks.shift()!(0, 420, 290, 66));
+    expect(expand).toHaveBeenCalledTimes(1);
+    // Two layouts reach JS before the native measurement of the first one returns.
+    act(() => { held.result.current.settle(); held.result.current.settle(); });
+    if (callbacks.length === 2) {
+      act(() => callbacks.shift()!(0, -12000, 290, 12486));
+      expect(result.current.spacer).toBe(0);
+      expect(scrollToOffset).not.toHaveBeenCalled();
+    }
+    act(() => callbacks.shift()!(0, -580, 290, 1066));
+    expect(result.current.spacer).toBe(0);
+    expect(scrollToOffset.mock.calls).toEqual([[{ offset: 1480, animated: false }]]);
+    expect(following.current).toBe(false);
+  } finally {
+    MockNativeMethods.measureInWindow.mockReset();
+    frame.mockRestore();
+  }
 });
 
 test('a chat too short to scroll gets the room first and scrolls once it is laid out', () => {

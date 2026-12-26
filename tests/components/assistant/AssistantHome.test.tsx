@@ -455,6 +455,73 @@ test('Questions toggles the bottom transcript card with an identical header butt
   expect(expoRouter.useRouter().push).not.toHaveBeenCalled();
 });
 
+test.each([
+  ['short', 0, 260],
+  ['short above the keyboard', 280, 240],
+  ['tall above the keyboard', 280, 540],
+] as const)('opening questions reveals the card from earlier messages (%s)', async (_, keyboard, height) => {
+  mockState = { ...mockState, notifications: [assistantQuestion(STREAM_ID, 2)], events: Array.from({length: 30}, (__, i) => ({
+    stream_id: STREAM_ID, host: 'hostc', provider: 'claude' as const, session_id: 'assistant', session_name: 'assistant',
+    daemon_seq: i + 1, kind: 'ASSIST' as const,
+    timestamp: new Date(Date.now() - (30 - i) * 1000).toISOString(), text: 'Reply ' + i, publish_kind: 'prose' as const,
+  })) };
+  const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+  const calls = mockKeyboardAddListener.mock.calls as unknown as [string, (event: unknown) => void][];
+  const start = calls.length;
+  const settle = () => act(async () => { jest.advanceTimersByTime(300); });
+  try {
+    render(<AssistantScreen />);
+    await settle();
+    const list = () => screen.UNSAFE_getAllByType(FlatList).find(view => view.props.testID === 'transcript-list')!.props;
+    const button = () => screen.getByLabelText('Questions, 2 pending');
+    const layout = (h: number) => ({ nativeEvent: { layout: { width: 390, height: h, x: 0, y: 0 } } });
+    const drag = (y: number) => act(() => {
+      const event = { nativeEvent: { contentOffset: { x: 0, y } } };
+      list().onScrollBeginDrag(event);
+      list().onScroll(event);
+      list().onScrollEndDrag(event);
+    });
+    expect(screen.getByTestId('question-deck-card')).toBeTruthy();
+    drag(420);
+    await settle();
+    scroll.mockClear();
+    fireEvent.press(button());
+    await settle();
+    expect(screen.queryByTestId('question-deck-card')).toBeNull();
+    expect(scroll).not.toHaveBeenCalled();
+    if (keyboard) {
+      act(() => {
+        for (const [event, callback] of calls.slice(start)) {
+          if (event === 'keyboardWillShow' || event === 'keyboardDidShow') callback({ endCoordinates: { height: keyboard } });
+        }
+      });
+      expect(StyleSheet.flatten(list().style).marginBottom).toBeGreaterThanOrEqual(keyboard);
+    }
+    const viewport = 640 - keyboard;
+    act(() => { list().onLayout(layout(viewport)); });
+    await settle();
+    expect(scroll).not.toHaveBeenCalled();
+    fireEvent.press(button());
+    expect(screen.getByTestId('question-deck-card')).toBeTruthy();
+    act(() => {
+      screen.getByTestId('transcript-bottom-item').props.onLayout?.(layout(height));
+      list().onContentSizeChange(390, 2400 + height);
+    });
+    await settle();
+    const offset = Math.max(0, height + StyleSheet.flatten(list().contentContainerStyle).paddingTop - viewport);
+    expect(scroll).toHaveBeenLastCalledWith(expect.objectContaining({offset}));
+    // Once the reader scrolls again, hiding the card must not pull them down.
+    drag(510);
+    await settle();
+    scroll.mockClear();
+    fireEvent.press(screen.getByTestId('questions-close'));
+    act(() => { list().onContentSizeChange(390, 2400); });
+    await settle();
+    expect(scroll).not.toHaveBeenCalled();
+    expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+  } finally { scroll.mockRestore(); }
+});
+
 test('an ordinary session never accepts an embedded bottom item', async () => {
   const other = 'hostc:claude:ordinary';
   mockState = { ...mockState, sessions: [assistantSession(other)], events: [{ daemon_seq: 1, stream_id: other,

@@ -1,5 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { FlatList } from 'react-native';
 
 import SessionScreen from '../app/pentacle/session/[streamId]';
 import usePentacleToken from '../src/hooks/usePentacleToken';
@@ -190,6 +191,41 @@ test('a snapshot that says the front desk is idle now replaces the working line 
   await act(async () => { snapshot(latestSocket(), idle, idleFrame); });
   expect(dock()).toBe(false);
   expect(shownRows()).toEqual(rows);
+});
+
+test('a late momentum end after the work dock disappears cannot restart follow', async () => {
+  const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+  try {
+    const { first, rows } = await workingWithRows();
+    const list = () => screen.UNSAFE_getAllByType(FlatList).find(view => view.props.testID === 'transcript-list')!.props;
+    const phase = (name: string, y: number) => act(() => {
+      list()[name]({ nativeEvent: { contentOffset: { x: 0, y } } });
+    });
+    const composer = (height: number) => fireEvent(screen.getByTestId('composer-wrap'), 'layout', { nativeEvent: { layout: { height } } });
+    composer(128);
+    fireEvent(screen.getByTestId('working-dock'), 'layout', {nativeEvent: {layout: {height: 36}}});
+    phase('onScrollBeginDrag', 0);
+    phase('onScroll', 24);
+    phase('onScrollEndDrag', 24);
+    await dropBy('server', first);
+    await act(async () => { jest.advanceTimersByTime(2000); });
+    expect(dock()).toBe(true);
+    expect(list().maintainVisibleContentPosition).toBeDefined();
+    scroll.mockClear();
+    await act(async () => { snapshot(latestSocket(), idle, idleFrame); });
+    expect(dock()).toBe(false);
+    expect(shownRows()).toEqual(rows);
+    expect(screen.getByTestId('held-work-space').props.style.height).toBe(36);
+    composer(82);
+    // Model a clamp and an end with no new drag or momentum begin.
+    phase('onScroll', 0);
+    expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+    phase('onMomentumScrollEnd', 0);
+    act(() => { list().onContentSizeChange(390, 1400); });
+    expect(scroll).not.toHaveBeenCalledWith(expect.objectContaining({ offset: 0 }));
+    expect(list().maintainVisibleContentPosition).toBeDefined();
+    expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+  } finally { scroll.mockRestore(); }
 });
 
 // Target State 1: looking for a linked message that is not loaded reads at most three older pages, stops on a

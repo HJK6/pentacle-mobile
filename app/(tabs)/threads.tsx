@@ -18,6 +18,7 @@ import { ReviewReturn } from '../../src/components/questions/designAnswerReturn'
 import { ThreadFixtureBrowser, type FixtureThreadReader } from '../../src/components/threads/ThreadFixtureBrowser';
 import { threadViewScope, useThreadListRead } from '../../src/components/threads/useThreadListRead';
 import { createSpawnIntentKeeper } from '../../src/services/spawnIntent';
+import { ThreadPosition } from '../../src/components/chat/Chat';
 import { ChatOpening } from '../../src/components/chat/Opening';
 import { decodeThreadShow, hasThreadAppendTarget, threadShowRequest, threadTimelineRequest, type ThreadLead, type ThreadShow } from '../../src/services/threadLedger';
 import { createThreadListPosition } from '../../src/services/threadViewModels';
@@ -235,6 +236,9 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   // Another tab, or a press on this one, ends the thread that is open here, as Back does.
   // A screen pushed over the tabs does not: Back returns to it.
   const [visit, setVisit] = useState(0);
+  // A push removes the entire browser while the tab is blurred. Keep only the
+  // reading position here, and only for the same scope and thread visit.
+  const position = useMemo(() => ({}), [viewScope, entryId, visit]);
   const toList = useRef(() => {});
   toList.current = () => { if (entry !== 'list') { select(null); setVisit(v => v + 1); } };
   useEffect(() => {
@@ -616,6 +620,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     {alertLine}
     {focused && transport.ready && !selected && opening
       ? <ChatOpening key={`opening-${stamp}`} enabled={opening.enabled} mediaEnabled={opening.media} accountScope={accountScope} threads={overviews} onSaved={reload} /> : null}
+    <ThreadPosition.Provider value={position}>
     <ReviewReturn.Provider value={returnToReview}>
     <ThreadFixtureBrowser key={JSON.stringify([viewScope, visit])} chatScope={viewScope} refreshKey={focused && transport.ready ? readBoundary : null} filingReads={filingReads} listPending={!listCurrent} listFailed={listFailed} listPosition={listPosition} onReadDenied={retireThread} initialThreadId={
       entry === 'link' && linkScope.current !== transport.scopeGeneration && !threads.some(row => row.id === entryId)
@@ -630,6 +635,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
         remove: index => { if (selected) edit(selected, drafts[selected] ?? '', savedMedia?.attachments?.filter((_, i) => i !== index)); }}}
       sendEnabled={canSend} sendPending={busy} delivery={delivery} />
     </ReviewReturn.Provider>
+    </ThreadPosition.Provider>
   </View>;
 }
 
