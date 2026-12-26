@@ -4839,9 +4839,15 @@ describe('ordinary desk thread reading and sending', () => {
     expect(frames('send')).toHaveLength(0);
   });
 
-  test.each(['plain', 'saved', 'registered'] as const)('Assistant sends after sparse live events (%s)', async mode => {
+  test.each([
+    ['plain', 'missing'],
+    ['saved', 'missing'], ['registered', 'missing'],
+    ['saved', 'offered'], ['registered', 'offered'],
+    ['saved', 'legacy'], ['registered', 'legacy'],
+  ] as const)('Assistant sends after sparse live events (%s, %s)', async (mode, route) => {
     const {stream_id, request, answer, accept} = await mountLinkedHome(
-      mode === 'registered' ? mode : 'saved', [thread_id], false, undefined, true);
+      mode === 'registered' ? mode : 'saved', [thread_id], false, undefined,
+      route === 'legacy' ? false : {protected_home_v1:true, ...(route === 'offered' && {home_direct_reply_v1:true})});
     // Composite broadcasts identify the stream without repeating inventory host/name.
     const live = [
       {stream_id, provider:'composite', daemon_seq:12, timestamp:entry(12,'Live input').happened_at,
@@ -4855,31 +4861,57 @@ describe('ordinary desk thread reading and sending', () => {
     });
     await tick(150);
     await screen.findByText('Live reply');
+    // A busy assistant can queue by stream id. Exercise the actual wire after it goes quiet.
+    async function quiet() {
+      await act(async () => socket.message({type:'chat.event', event:{stream_id, provider:'composite',
+        timestamp:entry(14,'').happened_at, daemon_seq:14, kind:'WORKING', text:'', raw:{working:false}}}));
+      expect(stream.getPentacleStreamState().workingByStream?.[stream_id]?.phase).toBe('idle');
+    }
     if (mode !== 'plain') {
       await accept([request, answer, ...live]);
-      fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
-      await screen.findByText('Reply in ' + planner);
-      fireEvent.changeText(input(), 'Addressed reply');
-      await tick(150);
-      fireEvent.press(sendButton());
-      await tick(150);
-      if (mode === 'saved') expect(frames(append)[0]).toMatchObject({thread_id, input:'Addressed reply'});
-      else expect(frames('send')[0]).toMatchObject({session_name:'fixture-handler', text:'Addressed reply'});
-      expect(replyLabel()).toBeNull();
+      if (route === 'missing') {
+        fireEvent.changeText(input(), 'Another message');
+        fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+        await screen.findByText(stream.homeReplyRefusal().message);
+        expect(input().props.value).toBe('Another message');
+        expect(input().props.editable).toBe(false);
+        fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+        expect(input().props.value).toBe('Another message');
+        expect(input().props.editable).toBe(true);
+        expect([...frames('send'), ...frames(append), ...frames(legacy)]).toEqual([]);
+      } else {
+        if (route === 'offered') await quiet();
+        await openReply();
+        await sendReply('Addressed reply');
+        if (route === 'offered') {
+          expect(frames('send')).toEqual([expect.objectContaining({stream_id, message:'Addressed reply',
+            protected_home_v1:true, reply_to_message_id:answer.message_id})]);
+          await act(async () => socket.message({type:'send.result', request_id:frames('send')[0].request_id,
+            delivery:'landed', to_stream_id:stream_id}));
+        } else if (mode === 'saved') {
+          expect(frames(append)[0]).toMatchObject({thread_id, input:'Addressed reply'});
+        } else {
+          expect(frames('send')[0]).toMatchObject({session_name:'fixture-handler', text:'Addressed reply'});
+        }
+        expect(replyLabel()).toBeNull();
+      }
       await tick(500);
     }
-    // Finish the active turn. A busy composer queues by stream id already.
-    await act(async () => socket.message({type:'chat.event', event:{stream_id, provider:'composite',
-      timestamp:entry(14,'').happened_at, daemon_seq:14, kind:'WORKING', text:'', raw:{working:false}}}));
-    expect(stream.getPentacleStreamState().workingByStream?.[stream_id]?.phase).toBe('idle');
-    fireEvent.changeText(input(), 'Another message');
+    if (route !== 'offered') await quiet();
+    if (mode === 'plain' || route !== 'missing') fireEvent.changeText(input(), 'Another message');
     await tick(150);
+    expect(input().props.value).toBe('Another message');
     fireEvent.press(sendButton());
     await tick(150);
-    expect(frames(append)).toHaveLength(mode === 'saved' ? 1 : 0);
-    expect(frames('send')).toHaveLength(mode === 'registered' ? 2 : 1);
-    expect(frames('send').at(-1)).toMatchObject({stream_id, message:'Another message',
-      protected_home_v1:true, msg_id:expect.any(String)});
+    expect(frames(legacy)).toHaveLength(0);
+    expect(frames(append)).toHaveLength(route === 'legacy' && mode === 'saved' ? 1 : 0);
+    const priorSend = route === 'offered' || (route === 'legacy' && mode === 'registered');
+    expect(frames('send')).toHaveLength(priorSend ? 2 : 1);
+    const ordinary = frames('send').at(-1);
+    expect(ordinary).toMatchObject({stream_id, message:'Another message', msg_id:expect.any(String)});
+    if (route !== 'legacy') expect(ordinary).toHaveProperty('protected_home_v1', true);
+    expect(ordinary).not.toHaveProperty('reply_to_message_id');
+    expect(ordinary).not.toHaveProperty('reply_to_question_id');
   });
 
   const replyLabel = () => screen.queryByText('Reply in ' + planner);
