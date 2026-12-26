@@ -12,8 +12,16 @@ stay attached so the native scroll anchor can keep the reader's place.
 Across a layout update the same native view must still belong to the same
 row. If it was detached or reused, the next surviving visible row anchors
 the transcript. If none survives, the list skips that correction.
-Load earlier keeps its space while behind the header. It becomes visible
-and tappable when the reader reaches the oldest displayed row.
+Dragging toward older messages within half a screen of the oldest edge
+requests one page. A fling continues the same gesture. A new drag can
+request another page. Loading uses the same cursor and access checks as
+the Load earlier button. The list keeps the current reading anchor.
+An arrival, resize or return to a saved position alone cannot start paging.
+
+Load earlier remains available for manual paging. Long lists leave extra
+space beyond it so a bounce can settle with the button below the header.
+A clipped button keeps its space and stays out of accessibility until it
+comes back into view.
 
 Chat combines saved rows, local sends and
 retained recordings before it orders and displays them. A saved input replaces
