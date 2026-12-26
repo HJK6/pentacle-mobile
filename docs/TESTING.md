@@ -11,6 +11,19 @@ Review tests cover changed membership, revisions, custom feedback and replay.
 Native scrolling, keyboard placement and installed voice still require device
 proof.
 
+For linked Home history, run
+`npm test -- --runInBand --runTestsByPath tests/threadRecordScreen.test.tsx -t "registered linked history"`.
+The registered session still owns the composer, receipts, unread count and
+reading position. Only a verified thread supplies full timeline pages to Chat.
+Each successful access check refreshes the loaded interval, even at the same
+revision. The first page and subsequent taps extend that interval independently
+of the native history cursor. Chat interleaves eligible Home inputs and
+publications by time, retaining the service order for ties and matching rows by
+source identity. No linked row enters the session store. An invalid read clears
+the linked window and any gallery containing withdrawn media. The fixtures use
+synthetic service decisions, including a withdrawn grouped answer, and leave
+routing unchanged.
+
 The mobile global-voice extension has focused real-owner capture/delivery and
 bounded-context coverage in `tests/voiceEverywhere.test.tsx`,
 `tests/voiceContext.test.ts`, `tests/voiceControlHosts.test.tsx`,
@@ -732,6 +745,25 @@ Run the focused mounted and wire tests with:
 ```sh
 npx jest --runInBand --runTestsByPath tests/threadStatus.test.ts tests/threadStatusState.test.tsx tests/threadFixtureBrowser.test.tsx tests/threadChatSurface.test.tsx tests/sessionScreenEmbedded.test.tsx tests/threadRecordScreen.test.tsx tests/questions/QuestionDeckCard.test.tsx
 ```
+
+The `late thread facts` cases in `threadChatSurface.test.tsx` hold history and
+Status independently. After authorization both requests can run together.
+The composer stays usable while the first list waits up to 250 ms from message
+readiness. Back can reuse the last successful status in the same reader,
+connection, thread and binding. The harness traces `thread_status_first_read`
+(duration_ms) and `thread_status_list_ready` (wait_ms) for this journey.
+
+Above newest, compare all mounted notes and their layout inputs. Status and
+source jumps keep using live records. Chat updates same-source check states,
+holds measured space without old actions for moved or removed facts, and
+rebuilds from current records when momentum settles at newest. Verify the held
+heights survive an off-page source visit and Back. Moving or removing a check
+retires its current source jump, while an Event Log visit keeps its historical
+source. Refusal drops the held display.
+The mounted tests exercise layout inputs and synthetic heights. On the phone,
+compare the IDs and text coordinates of every visible note before and after
+the response at normal and large text. Check the middle even when the lowest
+message stays fixed. Repeat at newest with a new reply.
 
 The portable scripted-daemon and oracle controls run through
 `PYTHONPATH=test:test/e2e python3 -m pytest -q test/e2e/tests/test_thread_status_navigation.py test/e2e/tests/test_mock_v2_daemon.py`.

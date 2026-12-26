@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
 
 import { INITIAL_PENTACLE_LIMITS } from 'pentacle-chat-core';
 import usePentacleToken from '../src/hooks/usePentacleToken';
@@ -182,4 +182,24 @@ test('chat-open case: a genuinely empty chat (history completed with zero rows) 
 
   expect(screen.getByText('No messages yet.')).toBeTruthy();
   expect(screen.queryByTestId('transcript-loading')).toBeNull();
+});
+
+test('a tap on Retry reads at once during a pause, and the pauses go on from there', async () => {
+  const SessionScreen = require('../app/pentacle/session/[streamId]').default;
+  mockState = chatState([], 'error');
+  Object.assign(mockState.sessions[0], { last_text: '', last_event_at: undefined });
+  mockHistoryLoadState = { currentGenerationComplete: false, fresh: false, requestStatus: 'error' };
+  (requestStreamEvents as jest.Mock).mockRejectedValue(new Error('temporary failure'));
+  render(<SessionScreen />);
+  const sent = async (ms: number) => {
+    // The failure, its timer and the next read each take a render.
+    for (const step of [ms, 0, 0, 0, 0]) await act(async () => { await jest.advanceTimersByTimeAsync(step); });
+    return (requestStreamEvents as jest.Mock).mock.calls.length;
+  };
+  // At once, after 1 and after 3 seconds. The next pause is 10.
+  expect([await sent(0), await sent(1000), await sent(3000)]).toEqual([2, 3, 4]);
+  fireEvent.press(screen.getByLabelText('Retry loading chat'));
+  expect(await sent(0)).toBe(5);
+  expect(await sent(9800)).toBe(5);
+  expect(await sent(300)).toBe(6);
 });

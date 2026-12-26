@@ -30,10 +30,11 @@ type Measured = { measureInWindow?: (done: (x: number, y: number, width: number,
 
 /**
  * The transcript's side of holding a bubble's top. A short chat cannot scroll far enough on its
- * own, so `spacer` is the room to add above the oldest row.
+ * own, so `spacer` is the room to add above the oldest row. `landed` hears whether a shift ends at
+ * the newest message: the list may be there already and then reports nothing.
  */
 export function useSummaryScroll(list: RefObject<List | null>, offset: MutableRefObject<number>,
-  following: MutableRefObject<boolean>, nearBottom: number) {
+  following: MutableRefObject<boolean>, nearBottom: number, landed?: (atBottom: boolean) => void) {
   const [spacer, setSpacer] = useState(0);
   const size = useRef({ viewport: 0, content: 0, spacer: 0, wanted: 0, target: null as number | null });
   const scroll = useMemo(() => {
@@ -44,6 +45,7 @@ export function useSummaryScroll(list: RefObject<List | null>, offset: MutableRe
       shift: (dy: number) => {
         const next = Math.max(0, offset.current + dy);
         following.current = next <= nearBottom;
+        landed?.(following.current);
         if (Math.abs(dy) <= 0.5) return;
         const { viewport, content, spacer: applied } = size.current;
         const wanted = viewport ? Math.max(0, Math.ceil(next + viewport - (content - applied))) : 0;
@@ -67,7 +69,7 @@ export function useSummaryScroll(list: RefObject<List | null>, offset: MutableRe
         view?.measureInWindow?.((_x, y, _width, height) => done(y + height));
       },
     };
-  }, [list, offset, following, nearBottom]);
+  }, [list, offset, following, nearBottom, landed]);
   return { scroll, spacer };
 }
 

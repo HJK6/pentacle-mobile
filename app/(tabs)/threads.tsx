@@ -4,7 +4,7 @@ import { hostedDashboardOrigin } from '../../src/features/dashboards/catalogLoad
 import { getHostedDashboardPolicy } from '../../src/services/pentacleStream';
 import { decodeThreadStatus, threadStatusRequest } from '../../src/services/threadStatus';
 import { withTabScreen } from '../../src/components/TabScreen';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Text, View } from 'react-native';
 import type { Delivery } from '../../src/components/chat/Delivery';
 import { useActiveTheme } from '../../constants/themes';
@@ -93,7 +93,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
   const [retryProofs, setRetryProofs] = useState<Readonly<Record<string, ThreadReadStatus>>>({});
   const refreshOverviewRef = useRef(refreshOverview);
   refreshOverviewRef.current = refreshOverview;
-  useEffect(() => {
+  // Retire the old selection before the browser's passive effect starts the new socket's show read.
+  useLayoutEffect(() => {
     if (appliedScope.current !== viewScope || !focused) {
       selectedRef.current = null;
       setSelected(null);
@@ -149,13 +150,30 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     };
     return {
       get launch() { return readerContext.current.launch; },
+      beginResume: id => {
+        const prior = readerContext.current.launch;
+        if (prior?.id !== id || selectedRef.current !== id) return undefined;
+        const valid = scopeGuard(true);
+        return chat => {
+          if (!valid() || selectedRef.current !== id || readerContext.current.launch !== prior) return false;
+          // Change only this launch receipt. A queued send keeps its original registration.
+          setNavigation(previous => previous.receipt === prior
+            ? { ...previous, receipt: { ...prior, chat } } : previous);
+          return true;
+        };
+      },
       get filtered() { return readerContext.current.filtered; },
       show: async id => {
         const context = readerContext.current;
         const row = context.overviews.find(item => item.thread_id === id);
-        if (context.filtered && row && (row.merged_into !== null || row.canonical_thread_id !== id || row.state === 'unregistered'))
+        const listed = context.filtered && row;
+        if (listed && (listed.state === 'unregistered' || listed.canonical_thread_id !== (listed.merged_into ?? id)))
           throw new Error('Thread unavailable');
-        return read(threadShowRequest(id));
+        const value = await read(threadShowRequest(id), newId(), true);
+        // A stale ordinary show cannot reopen a source already known to be combined.
+        if (listed && listed.merged_into && decodeThreadShow(value, id)?.merged_into !== listed.merged_into)
+          throw new Error('Thread unavailable');
+        return value;
       },
       timeline: (id, cursor) => read(threadTimelineRequest(id, cursor)),
       milestones: async (id, cursor) => {

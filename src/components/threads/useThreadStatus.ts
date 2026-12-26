@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { traceThreadStatus } from './threadStatusTrace';
 import { AppState } from 'react-native';
 import { threadReadAccessDenied } from '../../services/threadLedger';
 import type { ThreadStatusPage, StatusEvent } from '../../services/threadStatus';
@@ -15,10 +16,12 @@ type State = {
   decisions?: Feed;
 };
 const EMPTY: State = {};
+// One conversation, owned by its browser and discarded with its read boundary.
+export type WarmStatus = { last?: { threadId: string; binding?: string; state: State } };
 
-export function useThreadStatus(reader: StatusReader | undefined, threadId: string | undefined, boundary: unknown, binding: string | undefined, recheckAccess?: (id: string) => Promise<unknown>) {
+export function useThreadStatus(reader: StatusReader | undefined, threadId: string | undefined, boundary: unknown, binding: string | undefined, recheckAccess?: (id: string) => Promise<unknown>, warm?: WarmStatus) {
   // Scope identity changes synchronously for rendering, even before effect cleanup.
-  const scope = useMemo(() => ({ reader, threadId, boundary, binding }), [reader, threadId, boundary, binding]);
+  const scope = useMemo(() => ({ reader, threadId, boundary, binding }), [reader, threadId, boundary, binding, warm]);
   const active = useRef<typeof scope | null>(scope);
   active.current = scope;
   const [snapshot, setSnapshot] = useState<{ scope: typeof scope; state: State }>({ scope, state: EMPTY });
@@ -26,7 +29,15 @@ export function useThreadStatus(reader: StatusReader | undefined, threadId: stri
   const recheck = useRef(recheckAccess);
   recheck.current = recheckAccess;
   const latest = useMemo(() => ({ current: 0, all: 0, decisions: 0, filter: false }), [scope]);
-  const state = snapshot.scope === scope ? snapshot.state : EMPTY;
+  const initial = useMemo(() => {
+    const held = warm?.last;
+    return held && held.threadId === scope.threadId && held.binding === scope.binding ? held.state : EMPTY;
+  }, [scope, warm]);
+  const state = snapshot.scope === scope ? snapshot.state : initial;
+  useLayoutEffect(() => {
+    if (!warm || !threadId) return;
+    warm.last = state.current && !state.unavailable ? { threadId, binding, state } : undefined;
+  }, [warm, threadId, binding, state]);
   const read = useCallback((decisions = false, before?: number) => {
     if (!reader || !threadId || boundary === null) return Promise.resolve();
     if (before !== undefined && decisions !== latest.filter) return Promise.resolve();
@@ -47,11 +58,15 @@ export function useThreadStatus(reader: StatusReader | undefined, threadId: stri
     const currentVersion = before === undefined ? ++latest.current : undefined;
     const update = (fn: (old: State) => State) => {
       if (active.current !== scope) return;
-      setSnapshot(old => active.current === scope ? { scope, state: fn(old.scope === scope ? old.state : EMPTY) } : old);
+      setSnapshot(old => active.current === scope ? { scope, state: fn(old.scope === scope ? old.state : initial) } : old);
     };
     const promise = Promise.resolve().then(() => {
       if (active.current !== scope) throw new Error('Thread authorization changed');
-      return reader(threadId, decisions, before);
+      if (currentVersion !== 1) return reader(threadId, decisions, before);
+      const started = Date.now();
+      return reader(threadId, decisions, before).finally(() => {
+        traceThreadStatus('thread_status_first_read', { duration_ms: Date.now() - started });
+      });
     }).then(page => {
       if (active.current !== scope || feedVersion !== latest[feed]) return;
       const firstPage = currentVersion !== undefined;
@@ -106,7 +121,7 @@ export function useThreadStatus(reader: StatusReader | undefined, threadId: stri
     });
     requests[feed] = { before, promise };
     return promise;
-  }, [reader, threadId, boundary, scope, requests, latest]);
+  }, [reader, threadId, boundary, scope, requests, latest, initial]);
   useEffect(() => {
     active.current = scope;
     // An open panel has asked already, for the filter it shows.
@@ -125,4 +140,4 @@ export function useThreadStatus(reader: StatusReader | undefined, threadId: stri
   return { ...state, read, scope };
 }
 
-export type ThreadStatusController = ReturnType<typeof useThreadStatus>;
+export type ThreadStatusController = ReturnType<typeof useThreadStatus> & { messagesReadyAt?: number };

@@ -90,6 +90,13 @@ test('loaded history survives a reconnect with its snapshot, and older pages go 
   chat.snapshot(chatSession());
   chat.inventory(chatSession());
   chat.live(chatEvent(NEWEST + 1, 'ASSIST_TEXT', 'answer after the reconnect'));
+  expectNoHole(chat, oldest);
+  const request = chat.socket.frames('request_stream_events').at(-1)!;
+  chat.socket.message({
+    type: 'request_stream_events.ok', request_id: request.request_id, stream_id: CHAT_ID,
+    events: page(NEWEST - request.limit + 1, NEWEST), complete: true,
+  });
+  await settle();
   expectNoHole(chat, oldest, NEWEST + 1);
   await load(chat, 'older-page', PAGE, NEWEST + 1);
   expectNoHole(chat, oldest - PAGE, NEWEST + 1);

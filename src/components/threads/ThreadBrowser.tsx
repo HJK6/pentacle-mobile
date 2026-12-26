@@ -21,6 +21,7 @@ import type { ThreadTimeline, ThreadLead, ThreadTimelineKey, ThreadTimelineEntry
 import { ThreadStatusDetail } from './ThreadStatusDetail';
 import type { ThreadStatusContext } from './useThreadStatusContext';
 import type { ThreadMilestones } from './useThreadMilestones';
+import type { LinkedHistorySource } from './useLinkedHistory';
 import type { ThreadSourceNavigation } from './threadSourceNavigation';
 import type { ThreadStatusController } from './useThreadStatus';
 import type { ThreadTurn } from '../../services/threadTurnPresentation';
@@ -47,6 +48,7 @@ export type ThreadView = {
   activityOrder: number;
   unread?: boolean;
   chat?: ThreadLead;
+  linkedHistory?: LinkedHistorySource;
   accentTarget?: ThreadLead;
   /** The detail was read again on this connection; only then may the header name the lead's model. */
   verified?: boolean;
@@ -55,6 +57,7 @@ export type ThreadView = {
   loading?: boolean;
   unavailable?: boolean;
   hideContent?: boolean;
+  combined?: { title: string; open: () => void };
   messages: readonly ThreadMessageView[];
   pages?: readonly ThreadTimeline[];
   coveredConfirmed?: ReadonlySet<string>;
@@ -115,12 +118,18 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
   if (selected) {
     const chrome = { ...hostChrome(session?.host || '', session?.session_kind), title: selected.title };
     const conversation = (header: React.ReactNode, navigation?: ThreadSourceNavigation, visible = true) => selected.chat
-      ? <ConnectedChat key={selected.id} unconfirmed={selected.unconfirmed} binding={{...selected.chat, threadId: selected.id}} header={header} sourceNavigation={navigation} conversationVisible={visible} />
+      ? <ConnectedChat key={selected.id} linkedHistory={selected.linkedHistory} unconfirmed={selected.unconfirmed} binding={{...selected.chat, threadId: selected.id}} header={header} sourceNavigation={navigation} conversationVisible={visible} />
       : <View testID="thread-transcript-shell" style={[styles.screen, { backgroundColor: p.ink }]}>
         {/* Chat paints from the screen origin. The tab has already reserved the top inset. */}
         <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -headerTop }]}><Starfield /></View>
         {header}
-        {selected.unavailable ? <Text accessibilityRole="alert" style={{ color: p.muted, padding: 14 }}>Thread unavailable</Text> : null}
+        {selected.combined ? <View style={{ padding: 14 }}>
+          <Text style={{ color: p.text }}>Combined into {selected.combined.title}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Open ${selected.combined.title}`} onPress={selected.combined.open}
+            style={{ minHeight: 48, justifyContent: 'center' }}>
+            <Text style={{ color: p.green }}>Open {selected.combined.title}</Text>
+          </Pressable>
+        </View> : selected.unavailable ? <Text accessibilityRole="alert" style={{ color: p.muted, padding: 14 }}>Thread unavailable</Text> : null}
         {!selected.hideContent && <Chat key={selected.id}
           source={{threadId: selected.id, conversationVisible: visible, sourceNavigation: navigation, messages: selected.messages, pages: selected.pages,
             coveredConfirmed: selected.coveredConfirmed, delivery: delivery?.source, intents, remote, loadingEarlier, mediaDraft,

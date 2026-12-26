@@ -19,12 +19,14 @@
 // native half of that (position maintenance undoing a programmatic scroll) is unobservable
 // from Jest and is covered by test/e2e/scenarios/mock_autoscroll_at_bottom_follow.py.
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
+import { StyleSheet } from 'react-native';
 
 import { withDeviceZone, formatInZone } from './helpers/deviceZone';
 import { refreshChatTimeZone } from '../src/services/chatTimeZone';
 import usePentacleToken from '../src/hooks/usePentacleToken';
 import { useUserPreference } from '../src/services/userPreferences';
+import { getActiveTheme, setActiveTheme } from '../constants/themes';
 import type { PentacleEvent, PentacleSessionSummary } from 'pentacle-chat-core';
 
 type MockSocketEvent = { data?: string };
@@ -35,6 +37,8 @@ const SCROLLED_UP_OFFSET = 480;
 
 let mockParams: Record<string, unknown> = { streamId: encodeURIComponent(STREAM_ID) };
 let lastFlatListProps: any = null;
+// What a bubble that opens or closes asks of the list.
+let mockSummaryScroll: import('../src/components/chat/MessageSummary').SummaryScroll | null = null;
 let mockIsFocused = true;
 // One entry per transcript-list render: how many rows it mounted, and whether native
 // position maintenance was armed for that exact commit.
@@ -90,6 +94,7 @@ jest.mock('react-native', () => {
   // scroll calls can be asserted directly instead of inferred.
   const MockFlatList = ReactForMock.forwardRef((props: any, ref: any) => {
     lastFlatListProps = props;
+    mockSummaryScroll = ReactForMock.useContext(require('../src/components/chat/MessageSummary').SummaryScrollContext);
     mockRenderLog.push({
       // Inverted list: data[0] is the newest row, so this identifies the commit that first
       // carried an arriving message.
@@ -107,6 +112,7 @@ jest.mock('react-native', () => {
       : props.ListFooterComponent;
     return (
       <ReactNative.View testID={props.testID}>
+        {props.ListHeaderComponent}
         {rows}
         {footer}
       </ReactNative.View>
@@ -262,6 +268,23 @@ async function mountAtBottom(events = [event(1, 'seed one'), event(2, 'seed two'
   return Object.assign(socket, { rerenderScreen: rendered.rerender });
 }
 
+/** A chat whose rows the store does not keep: it was read and shows none. */
+async function mountEmpty(rows: PentacleEvent[]) {
+  render(<SessionScreen />);
+  act(() => { jest.advanceTimersByTime(0); });
+  const socket = latestSocket();
+  await act(async () => {
+    socket.open();
+    socket.message({ type: 'snapshot', sessions: [session()], events: [] });
+  });
+  await settle();
+  for (const raw of socket.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.type === 'request_stream_events')) await act(async () => {
+    socket.message({ type: 'request_stream_events.ok', request_id: raw.request_id, stream_id: STREAM_ID, complete: true, events: rows });
+  });
+  await settle();
+  return socket;
+}
+
 let SessionScreen: React.ComponentType;
 
 beforeEach(() => {
@@ -282,6 +305,36 @@ beforeEach(() => {
 
 afterEach(() => {
   jest.clearAllTimers();
+});
+
+test('older pages keep their reading anchor and only expose a reachable paging button', async () => {
+  await mountAtBottom(Array.from({ length: 80 }, (_, i) => event(i + 1, `row ${i + 1}`, i % 2 ? 'USER' : 'ASSIST')));
+  const page = () => screen.queryByLabelText(/^Load (?:[0-9]+ )?earlier messages$/);
+  const move = async (y: number) => {
+    await act(async () => lastFlatListProps.onScroll({ nativeEvent: {
+      contentOffset: { y }, contentSize: { height: 1200 }, layoutMeasurement: { height: 600 },
+    } }));
+  };
+  await move(550);
+  expect(page()).toBeNull();
+  expect(lastFlatListProps.removeClippedSubviews).toBe(false);
+  expect(listIsAnchored()).toBe(true);
+  expect(lastFlatListProps.windowSize).toBe(21);
+  await move(563); // 4 points of padding and the full 33-point button
+  expect(page()).toBeNull();
+  await move(564);
+  expect(page()).toBeTruthy();
+  await move(600);
+  expect(page()).toBeTruthy();
+  const before = lastFlatListProps.data.map((item: any) => item.id);
+  fireEvent.press(page()!);
+  await settle();
+  expect(lastFlatListProps.data.length).toBeGreaterThan(before.length);
+  expect(lastFlatListProps.data.slice(0, before.length).map((item: any) => item.id)).toEqual(before);
+  await act(async () => lastFlatListProps.onContentSizeChange(402, 3500));
+  expect(page()).toBeNull();
+  expect(listIsAnchored()).toBe(true);
+  expect(scrolledToBottomCalls()).toHaveLength(0);
 });
 
 test('the inverted transcript is anchored only while the user is scrolled up', async () => {
@@ -425,6 +478,9 @@ test('refocusing the same chat follows new messages after reading older rows', a
     const refocusedSocket = latestSocket();
     if (refocusedSocket.readyState !== MockWebSocket.OPEN) refocusedSocket.open();
     refocusedSocket.message({ type: 'chat.event', event: event(40, 'arrives after refocus') });
+    const [read] = newestReads(refocusedSocket);
+    refocusedSocket.message({ type: 'request_stream_events.ok', request_id: read.request_id, stream_id: STREAM_ID, complete: true,
+      events: [event(1, 'seed one'), event(2, 'seed two'), event(3, 'seed three')] });
   });
   await settle();
   expect(screen.getByText('arrives after refocus')).toBeTruthy();
@@ -888,5 +944,618 @@ describe('a drag is never pulled back to the bottom', () => {
     mockScrollToOffset.mockClear();
     await append(socket, 4);
     expect(scrolledToBottomCalls().length).toBeGreaterThan(0);
+  });
+});
+
+// A caption stands on its row until a read says otherwise. A thread closed to the account, or a failed read of the
+// thread list, takes all captions away at once: every row that had one loses height, and the list can then report the
+// newest message's position by itself. That must not start following. What does: the reader's own scroll, a tap on the
+// arrow, a message sent, opening the chat, a bubble that lands there, a return from a link or a source, and the end of
+// any scroll the app commands.
+describe('only the reader starts following the newest message', () => {
+  type Frame = Record<string, any>;
+  const HOME = 'home:assistant';
+  const FAR_ABOVE_OFFSET = 2380;
+  const wire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
+  const closing = 'thr-' + 'a'.repeat(32), staying = 'thr-' + 'b'.repeat(32);
+  const credential = 'pentacle-auth-v2:' + Buffer.from(JSON.stringify({ client_kind: 'pentacle-mobile',
+    credential_id: '123e4567-e89b-12d3-a456-426614174000', proof_key: Buffer.alloc(32, 7).toString('base64url'), version: 2 })).toString('base64url');
+  const home = session({ stream_id: HOME, host: 'home', provider: 'composite', session_name: 'assistant', session_kind: 'assistant_composite',
+    session_generation: 'fixture-generation', bootstrap_state: 'ready' } as Partial<PentacleSessionSummary>);
+  const row = (seq: number, text: string, extra: Frame = {}): Frame => ({ ...event(seq, text, 'USER'), host: 'home', provider: 'composite',
+    session_id: HOME, session_name: 'assistant', stream_id: HOME, session_generation: 'fixture-generation', message_id: 'input-' + seq,
+    raw: { assistant_composite: true }, ...extra });
+  const captioned = (thread_origin: Frame) => ({ raw: { assistant_composite: true, thread_origin } });
+  const rows = [
+    row(1, 'First question', captioned({ direction: 'for', thread_ids: [closing] })),
+    row(2, 'First answer', { kind: 'ASSIST_TEXT', publish_kind: 'prose', message_id: 'publication:2', ...captioned({ direction: 'from', thread_id: closing }) }),
+    row(3, 'Second question', captioned({ direction: 'for', thread_ids: [staying] })),
+  ];
+  const thread = (id: string) => ({ thread_id: id, canonical_thread_id: id, title: id === closing ? 'Trail notes' : 'Bridge notes',
+    filing: { ...wire.show.filing, mark: id } });
+  let service: { open: string[]; listFails: boolean; historyAnswers: boolean };
+  let answered: Set<string>;
+  function reply(frame: Frame): Frame | undefined {
+    switch (frame.type) {
+      case 'request_stream_events': return service.historyAnswers && frame.stream_id === HOME ? { type: 'request_stream_events.ok', stream_id: HOME,
+        session_generation: 'fixture-generation', complete: true, events: rows.filter((held) => held.daemon_seq < (frame.before_daemon_seq ?? Infinity)) } : undefined;
+      case 'thread_ledger.thread.list': return service.listFails ? { type: 'thread_ledger.thread.list.error', error_code: 'internal_error' }
+        : { ...wire.list, threads: service.open.map((id) => ({ ...wire.list.threads[0], ...thread(id) })) };
+      case 'thread_ledger.thread.show': return service.open.includes(frame.thread_id) ? { ...wire.show, ...thread(frame.thread_id) }
+        : { type: 'thread_ledger.thread.show.error', error_code: 'thread_not_found' };
+    }
+  }
+  /** Answers the reads that are out, and those the answers lead to. */
+  async function serve(socket: MockWebSocket) {
+    for (let round = 0; round < 6; round += 1) {
+      for (const frame of socket.sent.map((raw) => JSON.parse(raw) as Frame)) {
+        const answer = !answered.has(frame.request_id) && reply(frame);
+        if (!answer) continue;
+        answered.add(frame.request_id);
+        await act(async () => { socket.message({ ...answer, request_id: frame.request_id }); });
+      }
+      await settle();
+    }
+  }
+  const captions = () => screen.queryAllByTestId(/^thread-(origin|named-answer)-/);
+  async function mountFrontDesk() {
+    mockParams = { streamId: encodeURIComponent(HOME) };
+    require('../src/services/pentacleStream').setPentacleAuthToken(credential);
+    render(<SessionScreen />);
+    act(() => { jest.advanceTimersByTime(0); });
+    const socket = latestSocket();
+    await act(async () => {
+      socket.open();
+      socket.message({ type: 'welcome', auth: { operator: { protocol_version: 2, scheme: 'hmac-sha256-v2',
+        nonce: 'ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8', expires_at: Date.now() / 1000 + 10 } } });
+      socket.message({ type: 'snapshot', sessions: [home], events: [] });
+    });
+    await settle();
+    await serve(socket);
+    expect(captions()).toHaveLength(3);
+    return socket;
+  }
+  const arrow = () => screen.queryByTestId('new-messages-pill');
+  /** What the list reports by itself when its rows lose height: no touch, no drag. */
+  async function rowsLoseHeight() {
+    await list('onScroll', at(0));
+    await list('onContentSizeChange', 390, 1300);
+    await settle();
+  }
+  async function expectFollowing() {
+    expect(arrow()).toBeNull();
+    expect(listIsAnchored()).toBe(false);
+    mockScrollToOffset.mockClear();
+    await list('onContentSizeChange', 390, 2000);
+    expect(scrolledToBottomCalls()).toHaveLength(1);
+  }
+  function expectReading() {
+    expect(scrolledToBottomCalls()).toHaveLength(0);
+    expect(arrow()).toBeTruthy();
+    expect(listIsAnchored()).toBe(true);
+  }
+
+  beforeEach(() => {
+    service = { open: [closing, staying], listFails: false, historyAnswers: true };
+    answered = new Set();
+  });
+  afterEach(() => { require('../src/services/pentacleStream').setPentacleAuthToken(null); });
+
+  test.each([
+    ['a thread is closed to the account', () => { service.open = [staying]; }],
+    ['the thread list cannot be read', () => { service.listFails = true; }],
+  ] as [string, () => void][])('captions go because %s, and the reader stays far above', async (_, change) => {
+    const socket = await mountFrontDesk();
+    await scrollTo(FAR_ABOVE_OFFSET);
+    mockScrollToOffset.mockClear();
+    change();
+    service.historyAnswers = false;
+    await act(async () => { socket.message({ type: 'assistant.thread_origins.changed', stream_id: HOME }); });
+    await serve(socket);
+    // Not only the closed thread's captions: all of them.
+    expect(captions()).toHaveLength(0);
+    await rowsLoseHeight();
+    expectReading();
+    await act(async () => { socket.message({ type: 'chat.event', event: row(4, 'Arrives while reading') }); });
+    await settle();
+    expect(screen.getByText('Arrives while reading')).toBeTruthy();
+    expectReading();
+  });
+
+  test('a touch that stops the way to the newest message leaves the reader there', async () => {
+    await mountAtBottom();
+    await scrollTo(FAR_ABOVE_OFFSET);
+    await act(async () => { fireEvent.press(arrow()!); });
+    await list('onScroll', at(900));
+    await list('onTouchStart', {});
+    await list('onTouchEnd', { nativeEvent: { touches: [] } });
+    mockScrollToOffset.mockClear();
+    await rowsLoseHeight();
+    expectReading();
+  });
+
+  // Its rows get shorter and the list goes back to the newest message by itself, before the bubble says where it landed.
+  test('a bubble that closes at the newest message of a short chat leaves no arrow', async () => {
+    await mountAtBottom();
+    await act(async () => { mockSummaryScroll!.pause(); });
+    await list('onScroll', at(0));
+    await act(async () => { mockSummaryScroll!.shift(0); });
+    await expectFollowing();
+  });
+
+  // The last position on the way does not follow yet, the end of the way does. Back returns to that end.
+  test('the reader taps the status bar, opens a source and goes back, and the chat follows', async () => {
+    const source = { happened_at: '2026-07-23T12:00:01.000Z', subject_id: 'message-1', subject_kind: 'operator_message', subject_stream: STREAM_ID };
+    const navigation: import('../src/components/threads/threadSourceNavigation').ThreadSourceNavigation = { navigator: { current: null }, records: [], scope: {} };
+    const { SessionScreen: Conversation } = require('../src/components/chat/Chat');
+    SessionScreen = () => <Conversation streamId={STREAM_ID} sourceNavigation={navigation} />;
+    await mountAtBottom();
+    await scrollTo(FAR_ABOVE_OFFSET);
+    await list('onScroll', at(900));
+    await list('onScroll', at(0));
+    await act(async () => { lastFlatListProps.onScrollToTop?.(at(0)); });
+    await act(async () => {
+      const shown = navigation.navigator.current!.jumpSource!(source, { ...source, entry_kind: 'message', author: 'operator',
+        opening_words: 'seed one', detail: '', source_missing: false, pointer: {}, full_text: true, text: 'seed one' });
+      jest.advanceTimersByTime(60);
+      expect(await shown).toBe(true);
+    });
+    expect(arrow()).toBeTruthy();
+    await act(async () => { navigation.navigator.current!.restore(); });
+    await expectFollowing();
+  });
+
+  test('a chat that opens follows while its captions come', async () => {
+    await mountFrontDesk();
+    await expectFollowing();
+  });
+
+  test.each([
+    ['the reader drags to the newest message', async () => {
+      await list('onScrollBeginDrag', at(900));
+      await list('onScroll', at(0));
+      await list('onScrollEndDrag', at(0));
+    }],
+    ['a drag runs out at the newest message', async () => {
+      await list('onScrollBeginDrag', at(900));
+      await list('onScrollEndDrag', at(600));
+      await list('onMomentumScrollBegin', at(600));
+      await list('onScroll', at(0));
+      await list('onMomentumScrollEnd', at(0));
+    }],
+    ['the reader taps the arrow', async () => {
+      await act(async () => { fireEvent.press(arrow()!); });
+      await list('onScroll', at(900));
+      await list('onScroll', at(0));
+    }],
+    ['the reader sends a message', async () => {
+      fireEvent.changeText(screen.getByTestId('composer-input'), 'my own message');
+      await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
+      await settle();
+      await list('onScroll', at(900));
+      await list('onScroll', at(0));
+    }],
+    ['the reader taps the status bar', async () => {
+      await list('onScroll', at(900));
+      await list('onScroll', at(0));
+      await act(async () => { lastFlatListProps.onScrollToTop?.(at(0)); });
+    }],
+  ] as [string, () => Promise<void>][])('%s, and the chat follows again', async (_, arrive) => {
+    await mountAtBottom();
+    await scrollTo(FAR_ABOVE_OFFSET);
+    expect(arrow()).toBeTruthy();
+    await arrive();
+    await expectFollowing();
+  });
+});
+
+const at = (y: number) => ({ nativeEvent: { contentOffset: { y } } });
+const list = (name: string, ...args: unknown[]) => act(async () => { lastFlatListProps[name](...args); });
+const wait = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
+const newestReads = (socket: MockWebSocket) => socket.sent.map((raw) => JSON.parse(raw))
+  .filter((frame) => frame.type === 'request_stream_events' && frame.before_daemon_seq === undefined && frame.limit === 300);
+// Rows 101 to 400 came while the chat held rows 1 to 3.
+const answer = (socket: MockWebSocket, read: any) => act(async () => {
+  socket.message({ type: 'request_stream_events.ok', request_id: read.request_id, stream_id: STREAM_ID, complete: true,
+    events: Array.from({ length: 300 }, (_, i) => event(101 + i, `missed row ${101 + i}`)) });
+});
+const heldRows = () => require('../src/services/pentacleStream').getPentacleStreamState().events.length;
+const chatOf = () => session({ last_event_at: '2026-07-23T12:00:03.000Z' });
+
+/** The connection ends and the phone tries a new one. */
+async function lost(socket: MockWebSocket) {
+  await act(async () => { socket.close(); });
+  for (let ms = 0; ms < 10_000 && latestSocket() === socket; ms += 100) await wait(100);
+  expect(latestSocket()).not.toBe(socket);
+  return latestSocket();
+}
+async function back(socket: MockWebSocket, extra: Partial<PentacleSessionSummary> = {}) {
+  await act(async () => { socket.open(); socket.message({ type: 'snapshot', sessions: [{ ...chatOf(), ...extra }], events: [] }); });
+  await settle();
+}
+
+// Every way to read older rows keeps them while an answer after a drop would take them out.
+describe('a cut waits for the reader', () => {
+  /** A drop and the answer that no longer joins; the chat was on screen all the time. */
+  async function dropped(socket: MockWebSocket) {
+    const next = await lost(socket);
+    await back(next);
+    expect(newestReads(next)).toHaveLength(1);
+    await answer(next, newestReads(next)[0]);
+    await settle();
+    return next;
+  }
+  const expectKept = (socket: MockWebSocket) => {
+    expect(heldRows()).toBe(3);
+    expect(screen.getByText('seed one')).toBeTruthy();
+    expect(newestReads(socket)).toHaveLength(1);
+  };
+  /** The reader has gone: one read, and its answer is the cut. */
+  async function expectCut(socket: MockWebSocket) {
+    expect(newestReads(socket)).toHaveLength(2);
+    await answer(socket, newestReads(socket)[1]);
+    await settle();
+    expect(heldRows()).toBe(300);
+    expect(screen.queryByText('seed one')).toBeNull();
+    await wait(5000);
+    expect(newestReads(socket)).toHaveLength(2);
+  }
+
+  test('nobody reads older rows: the cut comes with the first answer', async () => {
+    const socket = await dropped(await mountAtBottom());
+    expect(heldRows()).toBe(300);
+    expect(newestReads(socket)).toHaveLength(1);
+  });
+
+  test.each([
+    ['the view stands above the newest message', () => scrollTo(SCROLLED_UP_OFFSET), async () => { await scrollTo(0); await wait(150); }],
+    ['a finger rests on the list', () => list('onTouchStart', {}), () => list('onTouchEnd', { nativeEvent: { touches: [] } })],
+    ['a touch is cancelled', () => list('onTouchStart', {}), () => list('onTouchCancel', {})],
+    ['a drag ends without a run-out', () => list('onScrollBeginDrag', at(0)), async () => { await list('onScrollEndDrag', at(0)); await wait(150); }],
+    ['a drag runs out', async () => { await list('onScrollBeginDrag', at(0)); await list('onScrollEndDrag', at(1)); await list('onMomentumScrollBegin', at(1)); },
+      () => list('onMomentumScrollEnd', at(0))],
+  ] as [string, () => Promise<void>, () => Promise<void>][])('%s', async (_, begin, end) => {
+    const first = await mountAtBottom();
+    await begin();
+    const socket = await dropped(first);
+    mockScrollToOffset.mockClear();
+    await wait(16_000);
+    expectKept(socket);
+    // What the reader looks at has not moved either.
+    expect(mockScrollToOffset).not.toHaveBeenCalled();
+    await end();
+    await expectCut(socket);
+  });
+
+  test('a jump to the newest message holds until the view is there', async () => {
+    const first = await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const socket = await dropped(first);
+    await act(async () => { fireEvent.press(screen.getByTestId('new-messages-pill')); });
+    await wait(500);
+    expectKept(socket);
+    await list('onScroll', at(200));
+    expectKept(socket);
+    await list('onScroll', at(1));
+    await expectCut(socket);
+  });
+
+  test('a touch in a finger pair that lifts one finger still holds', async () => {
+    const first = await mountAtBottom();
+    await list('onTouchStart', {});
+    const socket = await dropped(first);
+    await list('onTouchEnd', { nativeEvent: { touches: [{}] } });
+    expectKept(socket);
+    await list('onTouchEnd', { nativeEvent: { touches: [] } });
+    await expectCut(socket);
+  });
+
+  test('two readers: the view and another one, whichever leaves last', async () => {
+    const first = await mountAtBottom();
+    const leave = require('../src/services/pentacleStream').holdPentacleChatRows(STREAM_ID);
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const socket = await dropped(first);
+    await scrollTo(0);
+    await wait(1000);
+    expectKept(socket);
+    await act(async () => { leave(); });
+    await expectCut(socket);
+  });
+
+  test('the app going away and coming back does not end the hold of a view that stands above', async () => {
+    const { AppState } = require('react-native');
+    const before = AppState.addEventListener.mock.calls.length;
+    const first = await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const socket = await dropped(first);
+    for (const next of ['background', 'active']) await act(async () => {
+      AppState.addEventListener.mock.calls.slice(before)
+        .forEach(([name, listener]: [string, (state: string) => void]) => { if (name === 'change') listener(next); });
+    });
+    await settle();
+    expectKept(socket);
+    await scrollTo(0);
+    await wait(150);
+    await expectCut(socket);
+  });
+
+  test('a reader who scrolls up and down again and again has one newest read out at a time', async () => {
+    const first = await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const socket = await dropped(first);
+    for (let n = 0; n < 5; n += 1) {
+      await scrollTo(0);
+      await wait(200);
+      expect(newestReads(socket)).toHaveLength(2);
+      await scrollTo(SCROLLED_UP_OFFSET);
+      await wait(200);
+    }
+    expect(newestReads(socket)).toHaveLength(2);
+    // Its answer finds the reader above again and waits; the next way back asks once more.
+    await answer(socket, newestReads(socket)[1]);
+    await settle();
+    expect(heldRows()).toBe(3);
+    await scrollTo(0);
+    await wait(200);
+    expect(newestReads(socket)).toHaveLength(3);
+    await answer(socket, newestReads(socket)[2]);
+    await settle();
+    expect(heldRows()).toBe(300);
+  });
+
+  // The list shows the newest rows. What comes below must not push the row under the reader's eyes out of it.
+  test.each([
+    ['a join of 25', 25, true], ['a join whose answer is full', 299, true], ['60 live rows', 60, false],
+  ])('%s under a reader leaves the rows shown in the list and in place', async (_, count, afterDrop) => {
+    const seed = Array.from({ length: 80 }, (_, i) => event(1 + i, `row ${1 + i}`));
+    const added = Array.from({ length: count as number }, (_, i) => event(81 + i, `row ${81 + i}`));
+    let socket: MockWebSocket = await mountAtBottom(seed);
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const shown = () => lastFlatListProps.data.map((item: any) => item.text);
+    const before = shown();
+    expect(before.length).toBeLessThan(80);
+    if (afterDrop) {
+      socket = await lost(socket);
+      await back(socket);
+    }
+    mockScrollToOffset.mockClear();
+    if (afterDrop) await act(async () => {
+      socket.message({ type: 'request_stream_events.ok', request_id: newestReads(socket)[0].request_id, stream_id: STREAM_ID, complete: true,
+        events: [...seed, ...added].slice(-300) });
+    });
+    else for (const row of added) await act(async () => { socket.message({ type: 'chat.event', event: row }); });
+    await settle();
+    expect(heldRows()).toBe(80 + (count as number));
+    // Newest first: the new rows, then exactly what was there.
+    expect(shown()).toEqual([...added.map((row) => row.text).reverse(), ...before]);
+    expect(listIsAnchored()).toBe(true);
+    expect(mockScrollToOffset).not.toHaveBeenCalled();
+  });
+
+  test('scrolling and touching in a chat that is decided sends nothing', async () => {
+    const socket = await mountAtBottom();
+    await settle();
+    const sent = socket.sent.length;
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await scrollTo(0);
+    await list('onTouchStart', {});
+    await list('onTouchEnd', { nativeEvent: { touches: [] } });
+    await wait(1000);
+    expect(socket.sent.slice(sent).filter((raw) => JSON.parse(raw).type === 'request_stream_events')).toEqual([]);
+  });
+});
+
+// Between a drop and the answer that decides, newer rows may be missing. The chat says so and hides nothing else.
+describe('a chat that is behind', () => {
+  const LOADING = 'Loading newer messages', WAITING = 'Reconnecting…';
+  const lines = () => [LOADING, WAITING].filter((label) => screen.queryByLabelText(label));
+  const live = (socket: MockWebSocket, ...rows: PentacleEvent[]) => act(async () => {
+    for (const row of rows) socket.message({ type: 'chat.event', event: row });
+  });
+  const historyReads = (socket: MockWebSocket) => socket.sent.map((raw) => JSON.parse(raw))
+    .filter((frame) => frame.type === 'request_stream_events');
+  const join = (socket: MockWebSocket, read: any, last: number) => act(async () => {
+    socket.message({ type: 'request_stream_events.ok', request_id: read.request_id, stream_id: STREAM_ID, complete: true,
+      events: Array.from({ length: last }, (_, i) => event(1 + i, i < 3 ? ['seed one', 'seed two', 'seed three'][i] : `new row ${1 + i}`)) });
+  });
+
+  test('says so below the newest message after three seconds, counted from the drop and through a second one', async () => {
+    const first = await mountAtBottom();
+    const second = await lost(first);
+    await back(second);
+    expect(lines()).toEqual([]);
+    const third = await lost(second);
+    for (let ms = 0; ms < 3000 && !lines().length; ms += 100) await wait(100);
+    expect(lines()).toEqual([WAITING]);
+    expect(Date.now() - Date.parse('2026-07-23T12:00:00.000Z')).toBeLessThan(4500);
+    await back(third);
+    expect(lines()).toEqual([LOADING]);
+    // First in the inverted list: below the newest message. It takes no tap.
+    expect(screen.getByLabelText(LOADING).props.accessibilityState).toMatchObject({ busy: true, disabled: true });
+    expect(JSON.stringify(screen.toJSON()).indexOf(LOADING)).toBeLessThan(JSON.stringify(screen.toJSON()).indexOf('seed three'));
+    await join(third, newestReads(third)[0], 4);
+    await settle();
+    expect(lines()).toEqual([]);
+    expect(screen.getByText('new row 4')).toBeTruthy();
+  });
+
+  test('is not said for a drop that is over within three seconds, nor later', async () => {
+    const next = await lost(await mountAtBottom());
+    await back(next);
+    await join(next, newestReads(next)[0], 4);
+    await wait(10_000);
+    expect(lines()).toEqual([]);
+  });
+
+  test('a chat with no row to show says so in its loading place', async () => {
+    const next = await lost(await mountEmpty([event(40, '')]));
+    await back(next);
+    await live(next, event(51, ''));
+    expect(lines()).toEqual([]);
+    await wait(3000);
+    expect(lines()).toEqual([LOADING]);
+    expect(screen.queryByText('No messages yet.')).toBeNull();
+    await act(async () => {
+      next.message({ type: 'request_stream_events.ok', request_id: newestReads(next)[0].request_id, stream_id: STREAM_ID, complete: true,
+        events: [event(40, ''), event(51, '')] });
+    });
+    await settle();
+    expect(lines()).toEqual([]);
+  });
+
+  test('says so at once after a failed read', async () => {
+    const next = await lost(await mountAtBottom());
+    await back(next);
+    expect(lines()).toEqual([]);
+    await act(async () => {
+      next.message({ type: 'request_stream_events.error', request_id: newestReads(next)[0].request_id, stream_id: STREAM_ID, error: 'made up' });
+    });
+    expect(lines()).toEqual([LOADING]);
+    await wait(0);
+    await join(next, newestReads(next)[1], 4);
+    await settle();
+    expect(lines()).toEqual([]);
+  });
+
+  test('the three seconds stand still while a reader is on older rows', async () => {
+    const first = await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await back(await lost(first));
+    await wait(8000);
+    expect(lines()).toEqual([]);
+    await scrollTo(0);
+    await wait(2500);
+    expect(lines()).toEqual([]);
+    await wait(1000);
+    expect(lines()).toEqual([LOADING]);
+  });
+
+  test('the arrow counts the rows that wait, as it counts new ones', async () => {
+    const first = await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    const next = await lost(first);
+    await back(next);
+    expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+    await live(next, event(4, 'new row 4'), event(5, ''), event(6, 'new row 6'), event(4, 'new row 4'));
+    await settle();
+    expect(heldRows()).toBe(3);
+    expect(screen.getByText('2 new messages')).toBeTruthy();
+    expect(screen.getByLabelText('Scroll to 2 new messages')).toBeTruthy();
+    await join(next, newestReads(next)[0], 4);
+    await settle();
+    expect(screen.getByText('2 new messages')).toBeTruthy();
+    expect(screen.getByText('new row 6')).toBeTruthy();
+  });
+
+  test('while its reads fail, only the pauses decide when it is read again: the check for lost rows sends nothing', async () => {
+    const next = await lost(await mountAtBottom());
+    await back(next);
+    await live(next, event(70, 'a row that waits'));
+    const sent: [number, number][] = [], began = Date.now();
+    for (let done = 0; Date.now() - began < 9000; await wait(100)) for (const read of historyReads(next).slice(done)) {
+      done += 1;
+      sent.push([Math.round((Date.now() - began) / 1000), read.limit]);
+      await act(async () => {
+        next.message({ type: 'request_stream_events.error', request_id: read.request_id, stream_id: STREAM_ID, error: 'made up' });
+      });
+    }
+    expect(sent).toEqual([[0, 300], [0, 300], [1, 300], [4, 300]]);
+  });
+
+  test('the last text of the session does not stand above the rows that wait', async () => {
+    const next = await lost(await mountAtBottom());
+    await back(next);
+    await live(next, event(70, 'a row that waits'));
+    await wait(9000);
+    expect(screen.queryByText('a row that waits')).toBeNull();
+    await answer(next, newestReads(next)[0]);
+    await settle();
+    expect(lines()).toEqual([]);
+    expect(screen.getByText('missed row 400')).toBeTruthy();
+  });
+
+  test('a chat whose newest page holds nothing to show offers its older rows', async () => {
+    const next = await lost(await mountAtBottom());
+    await back(next, { last_text: 'a last text' });
+    await act(async () => {
+      next.message({ type: 'request_stream_events.ok', request_id: newestReads(next)[0].request_id, stream_id: STREAM_ID, complete: true,
+        events: Array.from({ length: 300 }, (_, i) => event(101 + i, '')) });
+    });
+    await settle();
+    const page = historyReads(next).at(-1);
+    expect(page).toMatchObject({ before_daemon_seq: 101 });
+    await act(async () => {
+      next.message({ type: 'request_stream_events.error', request_id: page.request_id, stream_id: STREAM_ID, error: 'made up' });
+    });
+    await settle();
+    expect(screen.queryByText(/LOADING CHAT|No messages yet|Syncing/)).toBeNull();
+    const olderReads = () => historyReads(next).filter((frame) => frame.before_daemon_seq !== undefined);
+    expect(olderReads()).toHaveLength(1);
+    await act(async () => { fireEvent.press(screen.getByLabelText('Load earlier messages')); });
+    await settle();
+    expect(olderReads()).toHaveLength(2);
+    const older = olderReads()[1];
+    expect(older).toMatchObject({ before_daemon_seq: 101 });
+    await act(async () => {
+      next.message({ type: 'request_stream_events.ok', request_id: older.request_id, stream_id: STREAM_ID, complete: true,
+        events: [event(99, 'an older row'), event(100, 'one more')] });
+    });
+    await settle();
+    expect(screen.getByText('one more')).toBeTruthy();
+  });
+});
+
+// The arrow button floated over the last lines, and nobody could read the text behind it. It now stands on a
+// strip in the colour of the chat, so the text ends at a clean edge above it. How that looks, no test here can show.
+describe('the strip behind the arrow button', () => {
+  const strip = () => screen.getByTestId('new-messages-strip');
+  const style = () => StyleSheet.flatten(strip().props.style);
+  afterEach(() => { act(() => { setActiveTheme('cosmic'); }); });
+
+  test.each(['cosmic', 'dark', 'light'])('hides the text behind it in the colour of the chat (%s)', async theme => {
+    setActiveTheme(theme);
+    await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    expect(within(strip()).getByTestId('new-messages-pill')).toBeTruthy();
+    expect(style().backgroundColor).toBe(getActiveTheme().palette.ink);
+    expect(style().backgroundColor).toMatch(/^#[0-9a-f]{6}$/i);
+  });
+
+  test('is as wide as the transcript and as high as the button with its margins', async () => {
+    await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    expect(style()).toMatchObject({ position: 'absolute', left: 0, right: 0, paddingVertical: 8 });
+    expect(style()).not.toHaveProperty('height');
+    // In the flow of the strip, the button gives it its height, also with a count or larger type.
+    expect(StyleSheet.flatten(screen.getByTestId('new-messages-pill').props.style)).not.toHaveProperty('position');
+  });
+
+  test('leaves every touch beside the button to the list', async () => {
+    await mountAtBottom();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    expect(strip().props.pointerEvents).toBe('box-none');
+  });
+
+  test('ends where the list ends, over a composer of several lines and the keyboard, also with a count', async () => {
+    const socket = await mountAtBottom();
+    await focusComposerAndOpenKeyboard(300);
+    await act(async () => {
+      fireEvent(screen.getByTestId('composer-wrap'), 'layout', { nativeEvent: { layout: { height: 150 } } });
+    });
+    await scrollTo(SCROLLED_UP_OFFSET);
+    await act(async () => { socket.message({ type: 'chat.event', event: event(4, 'arrives while scrolled up') }); });
+    await settle();
+    expect(within(strip()).getByTestId('new-messages-count')).toBeTruthy();
+    expect(StyleSheet.flatten(lastFlatListProps.style).marginBottom).toBe(450);
+    expect(style().bottom).toBe(450);
+  });
+
+  test('is gone at the end of the chat, where the newest message stands', async () => {
+    await mountAtBottom();
+    expect(screen.queryByTestId('new-messages-strip')).toBeNull();
+    await scrollTo(SCROLLED_UP_OFFSET);
+    expect(strip()).toBeTruthy();
+    await scrollTo(0);
+    expect(screen.queryByTestId('new-messages-strip')).toBeNull();
   });
 });

@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { ActivityIndicator, BackHandler, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useActiveTheme } from '../../../constants/themes';
 import { useIsFocused } from '@react-navigation/native';
+import { FilmVisibility } from '../../services/chatFilmPlayback';
 import { sameThreadQuestion, type OpenThreadQuestion, type RetainedReview, type ReviewLink } from '../../services/threadStatusContext';
 import { compareTimelineKeys, timelineEntryKey, type ThreadTimelineEntry, type ThreadTimelineKey } from '../../services/threadLedger';
 import { statusSourceKey, type StatusSource } from '../../services/threadStatus';
@@ -27,7 +28,8 @@ type Props = {
   conversation: (header: React.ReactNode, navigation: ThreadSourceNavigation | undefined, visible: boolean) => React.ReactNode;
 };
 type Origin = { scope: object; decisions: boolean; place: PanelPlace };
-type SourceDetail = Origin & { mode: 'loading' | 'jumping' | 'unavailable'; question?: OpenThreadQuestion; row?: ThreadTimelineEntry };
+type CheckTarget = { id: string; anchor: ThreadTimelineKey };
+type SourceDetail = Origin & { check?: CheckTarget; mode: 'loading' | 'jumping' | 'unavailable'; question?: OpenThreadQuestion; row?: ThreadTimelineEntry };
 type ReviewDetail = Origin & { link: ReviewLink; review?: RetainedReview; failed?: boolean };
 
 /** What an open panel goes on showing of one part after the connection was renewed: the part as it was, until its own read has
@@ -38,6 +40,13 @@ function useHeld<T>(visible: boolean, scope: object, now: T | undefined, refused
   if (before && (now === undefined || short?.(now, before.value))) return before.value;
   last.current = visible && now !== undefined ? { scope, kind, value: now } : undefined;
   return undefined;
+}
+
+// Only a jump from Success criteria follows a live check. Log entries keep their historical source.
+function stillCurrent(status: ThreadStatusController | null, check?: CheckTarget) {
+  if (!check) return true;
+  return !!status && !status.refused && !!status.current?.current.checks.some(item =>
+    item.check_id === check.id && compareTimelineKeys(statusSourceKey(item.source), check.anchor) === 0);
 }
 
 function Back({ onPress }: { onPress: () => void }) {
@@ -52,14 +61,13 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
   const { palette: p } = useActiveTheme();
   const navigator = useRef<SourceNavigator | null>(null);
   const attempt = useRef(0);
-  const scopeRef = useRef<object | null>(status.scope);
-  scopeRef.current = status.scope;
+  const liveStatus = useRef<ThreadStatusController | null>(status);
   const visibleRef = useRef(statusVisible);
   visibleRef.current = statusVisible;
   useLayoutEffect(() => {
-    scopeRef.current = status.scope;
-    return () => { if (scopeRef.current === status.scope) scopeRef.current = null; };
-  }, [status.scope]);
+    liveStatus.current = status;
+    return () => { liveStatus.current = null; };
+  }, [status]);
   const [decisions, setDecisions] = useState(false);
   const position = useStatusPanelPosition();
   const [sourceDetail, setSourceDetail] = useState<SourceDetail>();
@@ -83,7 +91,7 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
   const failed = facts && status.unavailable ? 'status' : log && feed?.error ? 'events' : activity && milestones?.failed ? 'activity' : undefined;
   const panel = facts || log ? { ...status, scope: { ...status.scope, threadId: threadId ?? status.scope.threadId },
     ...(facts && { current: facts, unavailable: false }), ...(log && { [decisions ? 'decisions' : 'all']: log }) } : status;
-  const source = statusVisible && sourceDetail?.scope === status.scope ? sourceDetail : undefined;
+  const source = statusVisible && sourceDetail?.scope === status.scope && stillCurrent(status, sourceDetail.check) ? sourceDetail : undefined;
   const review = statusVisible && reviewDetail?.scope === status.scope ? reviewDetail : undefined;
 
   useEffect(() => {
@@ -92,9 +100,9 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
       void status.read(decisions);
     }
   }, [statusVisible, decisions, status.read]);
-  useEffect(() => {
-    // Scope loss or closing the sheet retires pending source and review actions.
-    if (!statusVisible || sourceDetail && sourceDetail.scope !== status.scope || reviewDetail && reviewDetail.scope !== status.scope) {
+  useLayoutEffect(() => {
+    // Retire a pending or landed jump as soon as its origin disappears.
+    if (!statusVisible || sourceDetail && !source || reviewDetail && !review) {
       attempt.current += 1;
       if (sourceDetail?.mode === 'jumping') navigator.current?.restore();
       const from = sourceDetail ?? reviewDetail;
@@ -102,7 +110,7 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
       setSourceDetail(undefined);
       setReviewDetail(undefined);
     }
-  }, [status.scope, statusVisible, sourceDetail, reviewDetail]);
+  }, [statusVisible, sourceDetail, source, reviewDetail, review]);
 
   const sourceRecords = useMemo(() => {
     const current = status.current?.current;
@@ -119,13 +127,18 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
     return [...held.values()];
   }, [status.all, status.decisions, status.current]);
   const navigation = useMemo<ThreadSourceNavigation | undefined>(() => status.scope.threadId
-    ? { scope: status.scope, records: sourceRecords, checks: status.current?.current.checks, stale: !!status.unavailable && !!status.current, color: laneColor, filings: status.current?.filings, navigator, exact: source?.row } : undefined, [status.scope, status.unavailable, sourceRecords, laneColor, status.current?.filings, source?.row]);
+    ? { scope: status.scope, records: sourceRecords, checks: status.current?.current.checks,
+      pending: !!status.scope.reader && !status.current && !status.unavailable, messagesReadyAt: status.messagesReadyAt,
+      refused: status.refused, stale: !!status.unavailable && !!status.current, color: laneColor,
+      cards: status.current?.filings, navigator, exact: source?.row } : undefined,
+    [status.scope, status.current, status.messagesReadyAt, status.unavailable, status.refused, sourceRecords, laneColor, source?.row]);
 
   const origin = (): Origin => ({ scope: status.scope, decisions, place: position.capture() });
-  const begin = () => {
+  const begin = (check?: CheckTarget) => {
     const scope = status.scope;
     const request = ++attempt.current;
-    return () => visibleRef.current && scopeRef.current === scope && attempt.current === request;
+    return () => visibleRef.current && liveStatus.current?.scope === scope && attempt.current === request
+      && stillCurrent(liveStatus.current, check);
   };
   const returnTo = (from: Origin) => {
     setDecisions(from.decisions);
@@ -162,10 +175,12 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
     if (link && source.mode === 'jumping' && !context?.questions.some(item => sameThreadQuestion(item, link))) backFromSource();
   }, [source, context?.questions]);
 
-  const openSource = async (key: StatusSource) => {
-    if (!statusVisible) return;
-    const isCurrent = begin();
-    const from = origin();
+  const openSource = async (key: StatusSource, checkId?: string) => {
+    const anchor = statusSourceKey(key);
+    const check = checkId === undefined ? undefined : { id: checkId, anchor };
+    if (!statusVisible || !stillCurrent(liveStatus.current, check)) return;
+    const isCurrent = begin(check);
+    const from = { ...origin(), check };
     try {
       const adapter = navigator.current;
       if (adapter?.has(key)) {
@@ -175,7 +190,6 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
         adapter.restore();
       }
       setSourceDetail({ ...from, mode: 'loading' });
-      const anchor = statusSourceKey(key);
       const candidate = readSource ? await readSource(anchor) : null;
       if (!isCurrent()) return;
       const row = candidate && candidate.full_text === true && candidate.source_missing === false
@@ -225,6 +239,7 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
 
   const jumping = source?.mode === 'jumping';
   const covering = statusVisible && !jumping;
+  const conversationVisible = !covering && !source?.row;
   const sheetHidden = !statusVisible || !!source || !!review;
   const sourceOverlay = !!source && !jumping;
   const reviewAvailable = review?.review && context?.reviews.some(link => link.questionId === review.link.questionId
@@ -235,7 +250,9 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
     <View style={styles.screen}>
       <View style={[styles.screen, covering && styles.hidden]} pointerEvents={covering ? 'none' : 'auto'}
         accessibilityElementsHidden={covering} importantForAccessibility={covering ? 'no-hide-descendants' : 'auto'}>
-        {conversation(null, navigation, !covering && !source?.row)}
+        <FilmVisibility.Provider value={conversationVisible}>
+          {conversation(null, navigation, conversationVisible)}
+        </FilmVisibility.Provider>
       </View>
       <View style={[StyleSheet.absoluteFill, sheetHidden && styles.hidden]} pointerEvents={sheetHidden ? 'none' : 'auto'}
         accessibilityElementsHidden={sheetHidden} importantForAccessibility={sheetHidden ? 'no-hide-descendants' : 'auto'}>

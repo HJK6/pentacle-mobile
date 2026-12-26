@@ -116,6 +116,7 @@ const status = 'thread_ledger.thread.append.status.v2';
 const legacy = 'thread_ledger.thread.append.v1';
 const pending = 'thread_ledger.thread.pending.v2';
 let show = capable;
+let showReply: ((frame: Record<string, any>) => typeof capable) | undefined;
 let question: Record<string, any> | undefined;
 let notification: Record<string, unknown> | undefined;
 let otherQuestion: typeof question;
@@ -138,6 +139,8 @@ let receipt: Record<string, unknown> | undefined;
 // Replies to each V2 append in turn; it can change the next show read before answering.
 let appendReply: ((frame: Record<string, any>) => Record<string, unknown> | undefined) | undefined;
 let lookup: Record<string, unknown>;
+// Answers each record lookup in turn when set; undefined falls back to lookup.
+let lookupReply: ((frame: Record<string, any>) => Record<string, unknown> | undefined) | undefined;
 let page: (after?: number) => Record<string, unknown>;
 let socket: ThreadSocket;
 let ThreadRoute: typeof import('../app/pentacle/thread/[threadId]').default;
@@ -162,7 +165,7 @@ function respond(frame: Record<string, any>) {
       return { type: startStatus + '.ok', original_request_id: frame.original_request_id, thread_id, state: 'saved', dispatch_id: 'route' };
     case 'thread_ledger.thread.show':
       if (holdNextShow) { holdNextShow = false; heldShowFrame = frame; return undefined; }
-      return show;
+      return showReply ? showReply(frame) : show;
     case 'thread_ledger.timeline':
       if (frame.include_milestones === true) return { ...wire.timeline, entries: [], next_key: null };
       return timelineReply ? timelineReply(frame) : timeline;
@@ -170,7 +173,7 @@ function respond(frame: Record<string, any>) {
       ...(statusResponse ?? require('./fixtures/thread-status/status-empty.json')), thread_id: frame.thread_id, request_id: frame.request_id,
     };
     case legacy: return { ...wire.append, request_id: frame.request_id };
-    case status: return { type: status + '.ok', thread_id, original_request_id: frame.original_request_id, ...lookup };
+    case status: return { type: status + '.ok', thread_id, original_request_id: frame.original_request_id, ...(lookupReply?.(frame) ?? lookup) };
     case pending: return { type: pending + '.ok', thread_id, ...page(frame.after_key) };
     case append: return appendReply ? appendReply(frame) : receipt;
   }
@@ -229,6 +232,7 @@ beforeEach(() => {
   question = notification = otherQuestion = otherNotification = undefined;
   answerAck = true;
   timelineReply = undefined;
+  showReply = undefined;
   holdBrowse = false;
   holdNextShow = false;
   heldShowFrame = undefined;
@@ -241,6 +245,7 @@ beforeEach(() => {
   receipt = { type: append + '.ok', thread_id, dispatch_id: 'route', state: 'saved' };
   appendReply = undefined;
   lookup = { state: 'unknown' };
+  lookupReply = undefined;
   page = () => ({ pending: [], next_key: null });
   connect();
 });
@@ -552,23 +557,66 @@ describe('a finished thread offers the ordinary composer', () => {
     expect(frames(append)).toHaveLength(1);
   });
 
-  test('a kill during Send looks up the exact request and never replays it against a changed revision', async () => {
+  // The app is killed while Send waits for its answer, at revision rev; the restart shows the thread at revision.
+  async function killDuringSend(revision: string) {
     show = finished('rev');
     receipt = undefined;
     await open();
     send('Kill now');
     await waitFor(() => expect(frames(append)).toHaveLength(1));
     const original = frames(append)[0];
-    show = finished('changed');
+    show = finished(revision);
     await restart();
     await waitFor(() => expect(frames(status)).toHaveLength(1));
     expect(frames(status)[0]).toMatchObject({ thread_id, original_request_id: original.request_id });
+    return original;
+  }
+
+  test('a kill during Send looks up the exact request and never replays it against a changed revision', async () => {
+    // The stand-in answers the third lookup as saved. On the repaired code that is the one after the fresh read.
+    lookupReply = () => frames(status).length > 2 ? { state: 'saved', dispatch_id: 'route', destination_thread_id: thread_id } : undefined;
+    const original = await killDuringSend('changed');
     await refresh();
-    expect(frames(append)).toHaveLength(0);
-    lookup = { state: 'saved', dispatch_id: 'route', destination_thread_id: thread_id };
     await refresh();
     await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ state: 'saved', destinationThreadId: thread_id }));
+    expect(frames(status).length).toBeGreaterThanOrEqual(3);
+    for (const frame of frames(status)) expect(frame).toMatchObject({ thread_id, original_request_id: original.request_id });
     expect(frames(append)).toHaveLength(0);
+    expect(mockStore.snapshot().threadIntents).toHaveLength(1);
+    expect(mockStore.snapshot().threadIntents[0].refusalCode).toBeUndefined();
+    expect(composer().props.value).toBe('');
+    expect(screen.queryByLabelText('Resume message “Kill now”')).toBeNull();
+    expect(screen.queryByText('Message was not sent')).toBeNull();
+  });
+
+  test('a kill during Send that both lookups miss after the revision changed comes back with Resume and sends once', async () => {
+    const original = await killDuringSend('changed');
+    await refresh();
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ refusalCode: 'thread_revision_conflict' }));
+    expect(frames(append)).toHaveLength(0);
+    expect(mockStore.snapshot().threadIntents[0]).toMatchObject({ intent: { requestId: original.request_id, input: 'Kill now' } });
+    expect(mockStore.snapshot().threadIntents[0].state).toBeUndefined();
+    appendReply = savedFor;
+    fireEvent.press(await screen.findByLabelText('Resume message “Kill now”'));
+    await waitFor(() => expect(composer().props.value).toBe('Kill now'));
+    fireEvent.press(screen.getByLabelText('Send message'));
+    await waitFor(() => expect(mockStore.snapshot().threadIntents[0]?.state).toBe('saved'));
+    expect(frames(append)).toEqual([{ type: append, thread_id, request_id: original.request_id, input: 'Kill now',
+      closed_decision: { route: 'reopen', expected_revision: 'changed' } }]);
+    await refresh();
+    expect(frames(append)).toHaveLength(1);
+  });
+
+  test('a kill during Send that the lookup misses at the same revision is not given back', async () => {
+    const original = await killDuringSend('rev');
+    await refresh();
+    // Today's replay of the exact frame, never a draft.
+    await waitFor(() => expect(frames(append)).toEqual([original]));
+    expect(mockStore.snapshot().threadIntents).toHaveLength(1);
+    expect(mockStore.snapshot().threadIntents[0].refusalCode).toBeUndefined();
+    expect(mockStore.snapshot().threadIntents[0].state).toBeUndefined();
+    expect(screen.queryByLabelText('Resume message “Kill now”')).toBeNull();
+    expect(composer().props.value).toBe('');
   });
 
   test.each([
@@ -852,6 +900,77 @@ test('Back leaves a deep link closed across a socket change', async () => {
   expect(await screen.findByLabelText('Open Existing')).toBeTruthy();
   expect(screen.queryByTestId('composer-input')).toBeNull();
 });
+
+test.each(['verified', 'missing proof', 'stale proof', 'wrong thread', 'wrong stream', 'wrong generation',
+  'substituted lead', 'extra field', 'not a record', 'blank previous', 'merged thread',
+  'two hops', 'middle receipt', 'latest receipt', 'absent receipt', 'empty chain', 'blank hop', 'numeric hop',
+  'chain as string', 'cycle', 'repeat previous', 'repeat current', 'extra chain field'] as const)(
+  'a retained plus receipt checks a %s resume before opening', async mode => {
+    list = { ...wire.list, start_protocol: 'composite_v2', chat_spawn: true };
+    render(<ThreadsScreen />);
+    await pickAgent();
+    const first = { stream_id: 'hostc:fresh', generation: 'first' };
+    const next = { ...first, generation: 'second' };
+    const announce = (chat: typeof first) => act(async () => socket.message({ type: 'snapshot', events: [], sessions: [{
+      stream_id: chat.stream_id, session_generation: chat.generation, host: 'hostc',
+      session_name: 'fresh', title: 'Fresh', bootstrap_state: 'ready',
+    }] }));
+    show = { ...capable, lead: first, lead_qualifies: true, chat: first } as any;
+    await act(async () => socket.message({ type: spawn + '.ok', request_id: frames(spawn)[0].request_id, thread_id, chat: first }));
+    await announce(first);
+    expect((await screen.findByTestId('chat-stream')).props.children).toBe(first.stream_id);
+    await back();
+
+    const proof = { thread_id, stream_id: first.stream_id, previous_generation: first.generation, generation: next.generation };
+    const chain = { ...proof, previous_generation: 'intermediate', earlier_generations: [first.generation] };
+    const changed = {
+      'two hops': chain,
+      'middle receipt': { ...chain, earlier_generations: ['older', first.generation, 'more recent'] },
+      'latest receipt': { ...proof, earlier_generations: ['older'] },
+      'absent receipt': { ...chain, earlier_generations: ['older'] },
+      'empty chain': { ...proof, earlier_generations: [] },
+      'blank hop': { ...chain, earlier_generations: [first.generation, ' '] },
+      'numeric hop': { ...chain, earlier_generations: [first.generation, 7] },
+      'chain as string': { ...chain, earlier_generations: first.generation },
+      'cycle': { ...chain, earlier_generations: [first.generation, 'other', first.generation] },
+      'repeat previous': { ...chain, earlier_generations: [first.generation, chain.previous_generation] },
+      'repeat current': { ...chain, earlier_generations: [first.generation, next.generation] },
+      'extra chain field': { ...chain, untrusted: true },
+      'verified': proof,
+      'missing proof': undefined,
+      'stale proof': { ...proof, previous_generation: 'intermediate' },
+      'wrong thread': { ...proof, thread_id: 'thr-' + '2'.repeat(32) },
+      'wrong stream': { ...proof, stream_id: 'hostc:other' },
+      'wrong generation': { ...proof, generation: 'third' },
+      'substituted lead': proof,
+      'extra field': { ...proof, other: 'unexpected' },
+      'not a record': [proof],
+      'blank previous': { ...proof, previous_generation: ' ' },
+      'merged thread': proof,
+    }[mode];
+    const resumed = { ...capable, lead_qualifies: true, lead: next, chat: next };
+    show = { ...resumed, chat_resume: changed,
+      ...(mode === 'substituted lead' ? { lead: first } : {}),
+      ...(mode === 'merged thread' ? { merged_into: 'thr-' + '2'.repeat(32) } : {}) } as any;
+    await announce(next);
+    const reopen = async () => {
+      fireEvent.press(await screen.findByLabelText('Open Existing'));
+      await waitFor(() => expect(screen.queryByTestId('chat-stream') || screen.queryByText('Thread unavailable')).toBeTruthy());
+    };
+    await reopen();
+    if (['verified', 'two hops', 'middle receipt', 'latest receipt'].includes(mode)) {
+      expect(screen.queryByText('Thread unavailable')).toBeNull();
+      expect(screen.getByTestId('chat-stream').props.children).toBe(next.stream_id);
+      await back();
+      show = resumed as any;
+      await reopen();
+      expect(screen.getByTestId('chat-stream').props.children).toBe(next.stream_id);
+    } else {
+      expect(screen.queryByTestId('chat-stream')).toBeNull();
+      expect(screen.getByText('Thread unavailable')).toBeTruthy();
+    }
+    expect([...frames('send'), ...frames(append), ...frames(legacy)]).toEqual([]);
+  });
 
 test('Threads plus opens the chosen agent once in an empty bound Chat', async () => {
   list = { ...wire.list, start_protocol: 'composite_v2', chat_spawn:true };
@@ -2346,7 +2465,8 @@ describe('thread media on the shared composer', () => {
   test('an unlinked staged photo is invisible in a linked opening and returns on unlink', async () => {
     await editor(true);
     await stagePhoto();
-    fireEvent.press(await screen.findByLabelText('Open Existing'));
+    const existing = await screen.findByLabelText('Open Existing');
+    await act(async () => { fireEvent.press(existing); });
     await restoreLinkedOpening();
     const unlink = await screen.findByLabelText('Remove link');
     await screen.findByTestId('composer-input');
@@ -2591,6 +2711,118 @@ describe('open_attention browsing', () => {
     noWrites();
   });
 
+  describe('combined link permission', () => {
+    const target = wire.list.threads[1].thread_id;
+    const label = 'Open Printing the cards';
+    const merged = { ...finished('merge'), canonical_thread_id: target, merged_into: target };
+    const destination = { ...capable, thread_id: target, canonical_thread_id: target, title: 'Printing the cards',
+      filing: { ...capable.filing, mark: target } };
+    const privateRow = (row: typeof capable) => ({ type: row.type, thread_id: row.thread_id,
+      canonical_thread_id: row.canonical_thread_id, merged_into: row.merged_into, state: row.state, title: 'Private thread' });
+    const setup = (a = merged, b = destination) => {
+      list = filtered();
+      showReply = frame => frame.thread_id === thread_id ? a : b;
+      timelineReply = frame => ({ ...timeline, thread_id: frame.thread });
+    };
+    const offered = () => {
+      expect(screen.getByText('Combined into Printing the cards')).toBeTruthy();
+      expect(screen.queryByLabelText('Send message')).toBeNull();
+      return screen.getByLabelText(label);
+    };
+    const noTarget = () => {
+      expect(screen.queryByLabelText(label)).toBeNull();
+      expect(screen.queryByText(/Combined into/)).toBeNull();
+      expect(screen.queryByLabelText('Send message')).toBeNull();
+      expect(historyFrames().some(frame => frame.thread === target)).toBe(false);
+      noWrites();
+    };
+    const cold = async () => {
+      render(<ThreadsScreen initialThreadId={thread_id} />);
+      await act(async () => { await jest.advanceTimersByTimeAsync(250); });
+    };
+    test('cold link waits for a tap and rechecks both before loading the destination', async () => {
+      setup(); await cold();
+      expect(frames(history)).toHaveLength(0);
+      const start = frames(detail).length;
+      fireEvent.press(offered());
+      await waitFor(() => expect(composer().props.editable).toBe(true));
+      expect(frames(detail).slice(start, start + 2).map(row => row.thread_id)).toEqual([thread_id, target]);
+      expect(historyFrames().map(row => row.thread)).toEqual([target]);
+      expect(screen.getByText(destination.title)).toBeTruthy();
+      noWrites();
+    });
+    test('the open source retains its own draft across merge, tap and undo', async () => {
+      list = filtered(wire.list.threads);
+      await open();
+      fireEvent.changeText(composer(), 'Private estimate');
+      await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Private estimate'));
+      setup();
+      await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+      fireEvent.press(offered());
+      await waitFor(() => expect(composer().props.editable).toBe(true));
+      expect(screen.queryByDisplayValue('Private estimate')).toBeNull();
+      expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Private estimate');
+      expect(mockStore.snapshot().threadDrafts[target]).toBeFalsy();
+      await back();
+      setup(capable); list = filtered([wire.list.threads[0]]);
+      await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+      await act(async () => welcome());
+      fireEvent.press(await screen.findByLabelText('Open Existing'));
+      expect(await screen.findByDisplayValue('Private estimate')).toBeTruthy();
+      noWrites();
+    });
+    test.each(['source', 'destination'])('redacted %s never exposes the link', async which => {
+      setup(which === 'source' ? privateRow(merged) : merged, which === 'destination' ? privateRow(destination) : destination);
+      await cold();
+      expect(screen.getByText('Thread unavailable')).toBeTruthy();
+      noTarget();
+      if (which === 'source') expect(frames(detail).some(row => row.thread_id === target)).toBe(false);
+    });
+    test.each(['source', 'destination', 'different merge', 'chain'])('refuses a stale tap after a change to the %s', async which => {
+      setup(); await cold();
+      const action = offered();
+      const elsewhere = { canonical_thread_id: 'thr-' + 'c'.repeat(32), merged_into: 'thr-' + 'c'.repeat(32) };
+      setup(which === 'source' ? privateRow(merged) : which === 'different merge' ? { ...merged, ...elsewhere } : merged,
+        which === 'destination' ? privateRow(destination) : which === 'chain' ? { ...destination, ...elsewhere } : destination);
+      fireEvent.press(action);
+      await act(async () => { await jest.advanceTimersByTimeAsync(250); });
+      noTarget();
+    });
+    test('an old answer cannot follow the user back to the list', async () => {
+      setup(); await cold();
+      holdNextShow = true;
+      fireEvent.press(offered());
+      await waitFor(() => expect(heldShowFrame?.thread_id).toBe(thread_id));
+      await back();
+      await act(async () => socket.message({ ...merged, request_id: heldShowFrame!.request_id }));
+      noTarget();
+    });
+    test('a disconnected target lookup cannot open B', async () => {
+      setup(); await cold();
+      const action = offered();
+      showReply = frame => {
+        if (frame.thread_id === thread_id) return merged;
+        heldShowFrame = frame;
+        return undefined;
+      };
+      fireEvent.press(action);
+      await waitFor(() => expect(heldShowFrame?.thread_id).toBe(target));
+      const old = socket;
+      await act(async () => { old.close(); });
+      await act(async () => old.message({ ...destination, request_id: heldShowFrame!.request_id }));
+      noTarget();
+    });
+    test('undo while reading A restores its own history without following B', async () => {
+      setup(); await cold(); offered();
+      setup(capable);
+      await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+      expect(screen.queryByLabelText(label)).toBeNull();
+      expect(composer().props.editable).toBe(true);
+      expect(historyFrames().map(row => row.thread)).toEqual([thread_id]);
+      noWrites();
+    });
+  });
+
   test('a merged overview cannot be reopened by a stale show', async () => {
     const other = wire.list.threads[1].thread_id;
     list = filtered([{ ...wire.list.threads[0], canonical_thread_id: other, merged_into: other }]);
@@ -2784,6 +3016,8 @@ describe('ordinary desk thread reading and sending', () => {
     expect(rows().map(row => row.text)).toEqual(entries.map(row => row.text));
     expect(rows()[0].threadSourcePointer).toEqual(entries[0].pointer);
     readEarlier();
+    expect(screen.queryByLabelText('Load earlier messages')).toBeNull();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(historyFrames().at(-1)?.after_key).toEqual(page.next_key);
   });
@@ -2797,10 +3031,12 @@ describe('ordinary desk thread reading and sending', () => {
     stream_id: lead.stream_id, session_generation: lead.generation, host: 'hostc', provider: 'codex',
     session_name: 'fixture-planner', bootstrap_state: 'ready', working: n !== 0, last_text: 'Synthetic activity ' + n,
   }]});
-  const readEarlier = () => fireEvent.scroll(screen.getByTestId('transcript-list'), {
-    nativeEvent: { contentOffset: { y: 420, x: 0 }, layoutMeasurement: { height: 400, width: 360 },
+  const readEarlier = (offset = 420) => fireEvent.scroll(screen.getByTestId('transcript-list'), {
+    nativeEvent: { contentOffset: { y: offset, x: 0 }, layoutMeasurement: { height: 400, width: 360 },
       contentSize: { height: 1600, width: 360 } },
   });
+  // In the inverted fixture, the footer enters the viewport at the oldest edge.
+  const reachEarlierButton = () => readEarlier(1600 - 400);
 
   beforeEach(() => {
     // The fixture's client clock follows its synthetic server history.
@@ -3178,6 +3414,255 @@ describe('ordinary desk thread reading and sending', () => {
     await screen.findByText('Planner response');
     return {home, saved, session, stream_id, event, events};
   }
+
+  describe('registered linked history', () => {
+    const home = assistantVoiceOrigin().stream_id;
+    const prompt = (n: number, text: string) => ({
+      ...entry(n, text), subject_stream: home, opening_words: text, pointer: { route_id: 'home-' + n },
+    });
+    const publication = (n: number, text: string, author: string) => ({
+      ...reply(n, text), subject_stream: home, author, opening_words: text, pointer: { publication_key: 'planner-' + n },
+    });
+    const texts = () => rows().map(row => row.text);
+    const native = ['Planner response', 'Planner input'];
+    const load = () => act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+
+    test.each(['desk', 'lead', 'handback'])('interleaves the %s exchange once and keeps native sends', async route => {
+      const desk = 'hostc:desk';
+      const author = route === 'lead' ? lead.stream_id : desk;
+      const media = route === 'desk' ? { attachments: [mockImage] } : { voice: { duration_s: 15 } };
+      const question = { ...prompt(1, 'Which paper?'), ...media };
+      const ack = publication(2.5, 'Checking.', route === 'desk' ? desk : lead.stream_id);
+      const final = publication(4, 'Use linen.', author);
+      timeline = asPage([final, { ...entry(3, 'Unrelated'), subject_stream: 'thread:' + thread_id },
+        { ...ack, happened_at: '2026-01-01T00:02:30.000Z' }, question,
+        { ...prompt(0, 'Withdrawn'), source_missing: true }, { ...prompt(-1, 'Preview'), full_text: false },
+        { ...prompt(-2, 'Delivery'), subject_kind: 'delivery', entry_kind: 'delivery' }]);
+      const { session, event } = await mountJourney('registered');
+      if (route !== 'desk') {
+        const id = 'thread-lead:' + 'a'.repeat(64);
+        await act(async () => socket.message({type: 'chat.event', event: {
+          ...event(5, '[pentacle-notice:' + id + ']\nWhich paper?'), kind: 'USER',
+          message_envelope: { schema_version: 1, kind: 'notice_marker', id },
+        }}));
+      }
+      await tick(100);
+      expect(texts()).toEqual(['Use linen.', native[0], 'Checking.', native[1], 'Which paper?']);
+      expect(rows()[0]).toMatchObject({ label: author, threadSourcePointer: final.pointer });
+      expect(rows().at(-1)).toMatchObject({ label: 'operator', ...media });
+      expect(new Set(rows().map(row => row.id)).size).toBe(5);
+      expect(historyFrames()[0]).toMatchObject({ thread: thread_id, full: true });
+      expect(frames('send')).toHaveLength(0);
+      storage.io.now = () => Date.now();
+      fireEvent.changeText(input(), 'Use the larger size');
+      fireEvent.press(sendButton());
+      await tick(100);
+      expect(frames('send')).toEqual([expect.objectContaining({
+        host: session.host, session_name: session.session_name, text: 'Use the larger size',
+      })]);
+      for (const verb of [append, legacy, start, 'prompt.answer']) expect(frames(verb)).toHaveLength(0);
+    });
+
+    test('rechecks older pages at the same revision and discards a late tap at the same cursor', async () => {
+      const head = publication(4, 'Planner response', lead.stream_id);
+      const old = prompt(1, 'Old link');
+      const boundary = prompt(0, 'Still linked');
+      let older = [old, boundary];
+      let held: Record<string, unknown> | undefined;
+      timelineReply = frame => {
+        if (!frame.after_key) return asPage([head]);
+        if (frame.after_key[1] === head.subject_id) return asPage(older);
+        held = frame;
+        return undefined;
+      };
+      const {events} = await mountJourney('registered link');
+      await tick(100);
+      expect(texts()).toEqual(['Planner response', ...native]);
+      const anchor = rows()[1].id;
+      reachEarlierButton();
+      await load();
+      expect(texts()).toEqual(['Planner response', ...native, 'Old link', 'Still linked']);
+      await liveFor(13_000, events);
+      await load();
+      expect(held?.after_key).toEqual(cursor(boundary));
+      older = [boundary];
+      await liveFor(2_000, events);
+      expect(texts()).toEqual(['Planner response', ...native, 'Still linked']);
+      await act(async () => socket.message({ ...asPage([prompt(-1, 'Late link')]), request_id: held!.request_id }));
+      expect(texts()).toEqual(['Planner response', ...native, 'Still linked']);
+      expect(rows()[1].id).toBe(anchor);
+      expect(listProps().maintainVisibleContentPosition).toMatchObject({ minIndexForVisible: 0 });
+      expect(frames('send')).toHaveLength(0);
+    });
+
+    test.each(['denial', 'wrong thread', 'reconnect'])('retires linked content on %s', async reason => {
+      timeline = asPage([prompt(1, 'Previously visible')]);
+      const {session, events} = await mountJourney('registered');
+      await tick(100);
+      expect(texts()).toEqual([...native, 'Previously visible']);
+      if (reason === 'reconnect') {
+        await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+        expect(screen.queryByText('Previously visible')).toBeNull();
+        timeline = asPage([]);
+        await act(async () => { welcome(); socket.message({type: 'snapshot', sessions: [session], events}); });
+        await screen.findByText('Planner response');
+        await waitFor(() => expect(historyFrames().length).toBeGreaterThan(0));
+        expect(texts()).toEqual(native);
+      } else {
+        timelineReply = () => reason === 'denial' ? {type: history + '.error', error_code: 'thread_not_found'}
+          : {...asPage([prompt(1, 'Other thread')]), thread_id: wire.list.threads[1].thread_id};
+        await liveFor(15_000, events);
+        expect(screen.queryByText('Previously visible')).toBeNull();
+        expect(screen.queryByText('Other thread')).toBeNull();
+      }
+      expect(frames('send')).toHaveLength(0);
+    });
+
+    test('covers every native boundary tie and drops a grouped answer without touching native state', async () => {
+      const first = { ...prompt(2, 'First tie'), subject_id: 'a' };
+      const second = { ...prompt(2, 'Second tie'), subject_id: 'b' };
+      const third = { ...prompt(2, 'Third tie'), subject_id: 'c' };
+      const grouped = publication(5, 'Both sizes fit', lead.stream_id);
+      let head = [grouped, first];
+      timelineReply = frame => {
+        if (!frame.after_key) return asPage(head);
+        if (frame.after_key[1] === 'a') return asPage([second]);
+        if (frame.after_key[1] === 'b') return asPage([third, prompt(1, 'Outside this window')]);
+        return asPage([]);
+      };
+      const {events, stream_id} = await mountJourney('registered');
+      await tick(100);
+      expect(texts()).toEqual([grouped.text, ...native, first.text, second.text, third.text]);
+      expect(historyFrames().some(frame => frame.after_key && JSON.stringify(frame.after_key) === JSON.stringify(cursor(second)))).toBe(true);
+      const ids = rows().slice(1).map(row => row.id);
+      const summary = () => stream.getPentacleStreamState().sessions.find(s => s.stream_id === stream_id)?.last_text;
+      await liveFor(1000, events);
+      const previous = summary();
+      const notifications = stream.getPentacleStreamState().notifications.length;
+      readEarlier();
+      // The service no longer returns the answer after a parent is corrected.
+      head = [publication(6, 'Different answer', lead.stream_id), first];
+      await liveFor(15_000, events);
+      expect(texts()).toEqual(['Different answer', ...native, first.text, second.text, third.text]);
+      expect(rows().slice(1).map(row => row.id)).toEqual(ids);
+      expect(latest()).toBeTruthy();
+      expect(summary()).toBe(previous);
+      expect(stream.getPentacleStreamState().notifications).toHaveLength(notifications);
+      expect(stream.getPentacleStreamState().events.some(row => row.text === 'Different answer')).toBe(false);
+      expect(screen.queryByTestId('thread-reply-' + thread_id)).toBeNull();
+      expect(frames('send')).toHaveLength(0);
+    });
+
+    test('retires the open photo after a failed timeline read and leaves the native chat usable', async () => {
+      const { ChatMessageRow } = require('../src/components/chat/Chat');
+      const { ImageViewerModal } = require('../src/components/ImageViewerModal');
+      timeline = asPage([{ ...prompt(1, 'Photo'), attachments: [mockImage] }]);
+      const {events} = await mountJourney('registered');
+      await tick(100);
+      const photo = screen.UNSAFE_getAllByType(ChatMessageRow).find(row => row.props.item.text === 'Photo')!;
+      expect(photo.props.readOnly).toBe(true);
+      act(() => photo.props.onPressAttachment('fixture', 0));
+      const gallery = () => screen.UNSAFE_getByType(ImageViewerModal).props.gallery;
+      expect(gallery().images[0].attachment.key).toBe(mockImage.key);
+      timelineReply = () => ({type: history + '.error', error_code: 'thread_ledger_unavailable'});
+      await liveFor(15_000, events);
+      expect(gallery()).toBeNull();
+      expect(texts()).toEqual(native);
+      expect(input()).toBeTruthy();
+    });
+
+    test('returning to the foreground requires a fresh timeline even on the same connection', async () => {
+      const { AppState } = require('react-native');
+      const changed = new Set<(state: string) => void>();
+      const original = AppState.addEventListener;
+      AppState.addEventListener = (_type: string, listener: (state: string) => void) => {
+        changed.add(listener);
+        return { remove: () => changed.delete(listener) };
+      };
+      const transition = (state: string) => act(async () => { for (const listener of [...changed]) listener(state); });
+      try {
+        timeline = asPage([prompt(1, 'Old photo caption')]);
+        await mountJourney('registered');
+        await tick(100);
+        expect(texts()).toEqual([...native, 'Old photo caption']);
+        const connection = socket;
+        await transition('background');
+        let held: Record<string, any> | undefined;
+        timelineReply = frame => { held = frame; return undefined; };
+        await transition('active');
+        await tick(100);
+        expect(socket).toBe(connection);
+        expect(held?.thread).toBe(thread_id);
+        expect(texts()).toEqual(native);
+        await act(async () => socket.message({ ...asPage([prompt(1, 'Current caption')]), request_id: held!.request_id }));
+        expect(texts()).toEqual([...native, 'Current caption']);
+      } finally { AppState.addEventListener = original; }
+    });
+
+    test.each(['unsupported', 'combined', 'lead removed'])('never keeps stale rows after the thread changes (%s)', async reason => {
+      timeline = asPage([prompt(1, 'Previously authorized')]);
+      const {events} = await mountJourney('registered');
+      await tick(100);
+      expect(texts()).toEqual([...native, 'Previously authorized']);
+      if (reason === 'unsupported') {
+        timelineReply = () => ({type: history + '.error', error_code: 'unsupported'});
+      } else if (reason === 'combined') {
+        const other = wire.list.threads[1].thread_id;
+        show = { ...show, state: 'finished', canonical_thread_id: other, merged_into: other };
+      } else {
+        show = { ...capable, title: planner };
+        timeline = asPage([entry(4, 'Saved conversation')]);
+      }
+      await liveFor(15_000, events);
+      expect(screen.queryByText('Previously authorized')).toBeNull();
+      if (reason === 'unsupported') expect(texts()).toEqual(native);
+      else if (reason === 'combined') expect(screen.queryByTestId('composer-input')).toBeNull();
+      else expect(texts()).toEqual(['Saved conversation']);
+      expect(frames('send')).toHaveLength(0);
+    });
+
+    test('a cold offline link cannot use the previously displayed exchange', async () => {
+      timeline = asPage([prompt(1, 'Before correction')]);
+      await mountJourney('registered link');
+      await tick(100);
+      expect(texts()).toEqual([...native, 'Before correction']);
+      await cleanupAsync();
+      const reads = historyFrames().length;
+      timeline = asPage([]);
+      await act(async () => socket.close());
+      render(<ThreadRoute />);
+      await tick(100);
+      expect(screen.queryByText('Before correction', {includeHiddenElements: true})).toBeNull();
+      expect(historyFrames()).toHaveLength(reads);
+    });
+
+    test('a delayed page cannot supply a replacement lead generation', async () => {
+      let held: Record<string, any> | undefined;
+      const first = prompt(1, 'Original generation');
+      timelineReply = frame => {
+        if (!frame.after_key) return asPage([first]);
+        held = frame;
+        return undefined;
+      };
+      const {events, session} = await mountJourney('registered');
+      await liveFor(13_000, events);
+      reachEarlierButton();
+      await load();
+      expect(held?.after_key).toEqual(cursor(first));
+      const stale = held!;
+      const replacement = { ...lead, generation: 'new-generation' };
+      show = { ...show, lead: replacement, chat: replacement };
+      timelineReply = () => asPage([prompt(1, 'Current generation')]);
+      await liveFor(2_000, events);
+      const current = { ...session, session_generation: replacement.generation };
+      await act(async () => socket.message({ type: 'snapshot', sessions: [current], events: events.map(row => ({...row, ...current})) }));
+      await screen.findByText('Current generation');
+      await act(async () => socket.message({ ...asPage([prompt(0, 'Obsolete generation')]), request_id: stale.request_id }));
+      expect(screen.queryByText('Obsolete generation')).toBeNull();
+      expect(screen.getByText('Current generation')).toBeTruthy();
+      expect(frames('send')).toHaveLength(0);
+    });
+  });
 
   async function mountLinkedHome(mode: 'saved' | 'registered' = 'saved', ids: string[] = [thread_id], offPage = false, mountStack?: () => void, protectedHome: boolean | Record<string, boolean> = false) {
     const { session, stream_id, event } = await mountJourney('home', mountStack, protectedHome);
@@ -3748,6 +4233,45 @@ describe('ordinary desk thread reading and sending', () => {
       await tick(250);
       expect(scroll).toHaveBeenLastCalledWith({offset:420, animated:false});
     } finally { scroll.mockRestore(); }
+  });
+
+  test('a return to a link holds the rows of the chat while it is pending; leaving the chat ends that at once', async () => {
+    const stack = threadStack();
+    const scroll = jest.spyOn(FlatList.prototype,'scrollToOffset').mockImplementation(() => {});
+    const readers = new Set<object>();
+    const hold = jest.spyOn(stream, 'holdPentacleChatRows').mockImplementation(() => {
+      const reader = {};
+      readers.add(reader);
+      return () => { readers.delete(reader); };
+    });
+    try {
+      await mountLinkedHome('saved', [thread_id], false, stack.mount);
+      expect(readers.size).toBe(0);
+      readEarlier();
+      expect(readers.size).toBe(1);
+      const { StackActions } = require('@react-navigation/core');
+      const leave = async () => {
+        await act(async () => { stack.ref.dispatch(StackActions.push('pentacle/thread/[threadId]', { threadId: thread_id })); });
+        await screen.findByTestId('thread-detail-back');
+        expect(readers.size).toBe(0);
+      };
+      const back = async () => {
+        await act(async () => { stack.pop(); });
+        await screen.findByTestId('thread-origin-' + thread_id);
+        expect(readers.size).toBe(1);
+      };
+      await leave();
+      await back();
+      // Left again before the list was laid out.
+      await leave();
+      await back();
+      fireEvent(screen.getByTestId('transcript-list'), 'contentSizeChange', 360, 380);
+      // The list is too short for the old place: the return gives up and the view rests at the newest message.
+      await tick(1900);
+      expect(readers.size).toBe(1);
+      await tick(200);
+      expect(readers.size).toBe(0);
+    } finally { scroll.mockRestore(); hold.mockRestore(); }
   });
 
   test.each(['labels', 'touch', 'early touch', 'arrival', 'arrival touch', 'touch follow', 'touch midway', 'native sizing', 'arrival sizing', 'short list'])('linked return during layout (%s)', async mode => {
@@ -6260,14 +6784,17 @@ describe('ordinary desk thread reading and sending', () => {
     }, 180_000);
   });
 
-  test.each(['changed', 'unknown'] as const)('registered send stops on %s registration without losing the draft', async reason => {
+  test.each(['changed', 'unknown', 'resumed'] as const)('registered send stops on %s registration without losing the draft', async reason => {
     storage.io.now = () => Date.now();
     const {session} = await mountJourney('registered');
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
     try {
       fireEvent.changeText(input(), 'Do not forward');
       const successor = {...lead, generation: 'successor'};
-      show = reason === 'unknown' ? {type: detail + '.error', error_code: 'thread_ledger_unavailable'} : {...show, lead: successor, chat: successor};
+      show = reason === 'unknown' ? {type: detail + '.error', error_code: 'thread_ledger_unavailable'} : {
+        ...show, lead: successor, chat: successor,
+        ...(reason === 'resumed' && {chat_resume: {...successor, thread_id, previous_generation: lead.generation}}),
+      };
       fireEvent.press(sendButton());
       await tick(100);
       expect(frames('send')).toHaveLength(0);
@@ -6276,7 +6803,7 @@ describe('ordinary desk thread reading and sending', () => {
       expect(input().props.value).toBe('Do not forward');
       expect(alert).toHaveBeenCalledWith('Pentacle', reason === 'unknown'
         ? 'Couldn’t verify the thread’s agent. Your draft is saved.' : 'The thread’s agent changed.');
-      if (reason === 'changed') {
+      if (reason !== 'unknown') {
         await back();
         await act(async () => socket.message({type:'snapshot', sessions:[{...session, session_generation:successor.generation}], events:[]}));
         fireEvent.press(await screen.findByLabelText('Open ' + planner));
@@ -6385,7 +6912,7 @@ describe('ordinary desk thread reading and sending', () => {
     fireEvent.changeText(input(), 'Pending while reading');
     fireEvent.press(sendButton());
     await screen.findByText('Pending while reading');
-    readEarlier();
+    reachEarlierButton();
     timelineReply = frame => frame.after_key ? asPage([reply(2, 'From an earlier page')]) : timeline;
     fireEvent.press(screen.getByText('Load earlier messages'));
     await screen.findByText('From an earlier page');
@@ -6398,7 +6925,7 @@ describe('ordinary desk thread reading and sending', () => {
     const input = entry(2, 'Planner input');
     timeline = asPage([input]);
     await openPlanner();
-    readEarlier();
+    reachEarlierButton();
     const anchor = rows()[0].id;
     timelineReply = frame => frame.after_key ? asPage([input, reply(1, 'Old reply')]) : timeline;
     fireEvent.press(screen.getByText('Load earlier messages'));
@@ -6486,7 +7013,7 @@ describe('ordinary desk thread reading and sending', () => {
     await openPlanner();
     expect(rows().map(row => row.text)).toEqual(['Later reply', 'Thread lead changed']);
     expect(mockStore.snapshot().threadIntents).toEqual([expect.objectContaining({ state })]);
-    readEarlier();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(rows().map(row => row.text)).toEqual(['Later reply', 'Thread lead changed', 'Earlier photo']);
     expect(rows().at(-1)).toMatchObject({ id: 'thread-input-' + requestId, attachments: [mockImage], threadSourcePointer: photo.pointer });
@@ -6503,7 +7030,7 @@ describe('ordinary desk thread reading and sending', () => {
       return asPage(JSON.stringify(after_key) === JSON.stringify(cursor(question)) ? [assigned, opened] : [old]);
     };
     await openPlanner();
-    readEarlier();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(rows().map(row => row.text)).toEqual([answer.text, question.text]);
     expect(latest()).toBeTruthy();
@@ -6559,7 +7086,7 @@ describe('ordinary desk thread reading and sending', () => {
       const start = after_key ? entries.findIndex(row => JSON.stringify(cursor(row)) === JSON.stringify(after_key)) + 1 : 0;
       return asPage(entries.slice(start, start + 2));
     };
-    readEarlier();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(rows().map(row => row.text)).toContain(`Renamed to ${evidence.opening_words}`);
     expect(rows().map(row => row.text)).not.toContain(assigned.opening_words);
@@ -6589,7 +7116,7 @@ describe('ordinary desk thread reading and sending', () => {
       return asPage(entries.slice(start, start + 2));
     };
     timelineReply = pageAfter;
-    readEarlier();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(rows().at(-1)?.text).toBe(earlier.text);
     const before = rows().map(row => row.id);
@@ -6648,7 +7175,7 @@ describe('ordinary desk thread reading and sending', () => {
       const entries = Array.from({ length: 50 }, (_, i) => entry(50 - i, 'Private planner row ' + (50 - i)));
       timeline = asPage(entries);
       await openPlanner();
-      readEarlier();
+      reachEarlierButton();
       fireEvent.changeText(input(), 'Private planner draft');
       await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Private planner draft'));
       const old = socket;
@@ -6709,7 +7236,7 @@ describe('ordinary desk thread reading and sending', () => {
       const page = paging(entries, 2);
       timelineReply = page;
       await openPlanner();
-      readEarlier();
+      reachEarlierButton();
       timelineReply = () => undefined;
       await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
       const earlier = historyFrames().at(-1)!;
@@ -6820,7 +7347,7 @@ describe('ordinary desk thread reading and sending', () => {
       const page = served(2);
       timelineReply = page;
       await openPlanner();
-      readEarlier();
+      reachEarlierButton();
       timelineReply = () => undefined;
       await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
       const earlier = historyFrames().at(-1)!;
@@ -7061,7 +7588,7 @@ describe('ordinary desk thread reading and sending', () => {
     await openPlanner();
     expect(local()).toHaveLength(0);
     expect(rows()[0].text).toBe(newer.text);
-    readEarlier();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: exact, threadSourcePointer: echo.pointer })]);
     expect(frames(append)).toHaveLength(0);
@@ -7090,7 +7617,7 @@ describe('ordinary desk thread reading and sending', () => {
     await act(async () => socket.message({ ...preSend, request_id: preSendRead.request_id }));
     expect(rows()[0].text).toBe('Send after the captured page');
     expect(local()).toHaveLength(1);
-    readEarlier();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(rows().map(row => row.text)).toContain('Older page content');
     expect(local()).toHaveLength(1);
@@ -7108,7 +7635,7 @@ describe('ordinary desk thread reading and sending', () => {
     };
     timelineReply = pageAfter;
     await openPlanner();
-    readEarlier();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(rows()).toHaveLength(4);
     const saved = receipt;
@@ -7154,7 +7681,7 @@ describe('ordinary desk thread reading and sending', () => {
     const local = () => rows().filter(row => row.text === text);
     // The first head read began when the local state was unknown.
     expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, timestamp: undefined })]);
-    readEarlier();
+    reachEarlierButton();
     await tick(15_000);
     // A byte-identical server page now covers the confirmed request.
     expect(local()).toHaveLength(0);
@@ -7196,7 +7723,7 @@ describe('ordinary desk thread reading and sending', () => {
     await openPlanner();
     expect(local()).toHaveLength(0);
     expect(frames(append)).toHaveLength(0);
-    readEarlier();
+    reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
     expect(local()).toEqual([expect.objectContaining({ id: 'thread-input-' + requestId, threadSourcePointer: echo.pointer, timestamp: echo.happened_at })]);
   });

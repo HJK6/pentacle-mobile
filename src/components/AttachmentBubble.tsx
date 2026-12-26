@@ -1,19 +1,26 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, Pressable, ActivityIndicator, StyleSheet } from 'react-native';
-import type { ChatAttachment } from 'pentacle-chat-core';
+import { chatVideoAttachment, type ChatAttachment } from 'pentacle-chat-core';
 import { MediaBubble, type MediaBubbleProps } from './MediaBubble';
+import { VideoBubble } from './VideoBubble';
 import { downloadAndShareAttachment, fileDisplayName, fileType, FILE_ATTACHMENT_MAX_BYTES } from '../services/fileAttachmentShare';
 import { formatFileSize } from '../services/documentAttachments';
 import { Tokens } from '../../constants/Colors';
 import { themedStyles } from '../../constants/themes';
 
 export interface AttachmentBubbleProps extends MediaBubbleProps {
-  kind?: 'file';
+  kind?: 'file' | 'video';
   attachment?: ChatAttachment;
   /** The operator's own row before the daemon's copy arrives: name and size, no Save. */
   pending?: boolean;
 }
 export function AttachmentBubble(props: AttachmentBubbleProps) {
+  // A film is drawn only when the one checker accepts it; anything else stays today's file row.
+  const video = props.kind === 'video' || props.kind === 'file' ? chatVideoAttachment(props.attachment) : null;
+  if (video) {
+    return <VideoBubble key={video.upload_id} video={video} stillUri={props.uri} testID={props.testID}
+      borderColor={props.borderColor} onStillError={props.onError} />;
+  }
   if (props.kind === 'file' && props.attachment && (props.pending || props.attachment.key.startsWith('local:'))) {
     return <PendingFileBubble attachment={props.attachment} testID={props.testID} borderColor={props.borderColor} />;
   }
