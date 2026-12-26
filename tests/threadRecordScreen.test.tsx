@@ -4168,6 +4168,57 @@ describe('ordinary desk thread reading and sending', () => {
       expect(screen.getByTestId('thread-status-chip').props.accessibilityState.expanded).toBe(false);
     });
 
+    test.each(['arrivals', 'passive clamp'])('thread tab reading intent survives a stack push (%s)', async mode => {
+      const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+      const jump = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => {});
+      try {
+        const { stack, openInTab } = await home();
+        await openInTab();
+        const chat = () => within(screen.getByTestId('thread-transcript-shell'));
+        const transcript = () => chat().getByTestId('transcript-list');
+        const list = () => screen.UNSAFE_getAllByType(FlatList).find(t => t.props.testID === 'transcript-list'
+          && !t.props.viewabilityConfigCallbackPairs)!;
+        const locate = () => list().props.data.findIndex((row: any) => row.text === 'Planner response');
+        const report = (y: number) => fireEvent.scroll(transcript(), {nativeEvent:{contentOffset:{x:0,y},
+          layoutMeasurement:{width:360,height:400}, contentSize:{width:360,height:2200}}});
+        const visible = () => {
+          const index = locate(), item = list().props.data[index];
+          list().props.onViewableItemsChanged({viewableItems:[{item, index, isViewable:true}], changed:[]});
+        };
+        await chat().findByTestId('transcript-list');
+        const before = locate();
+        expect(before).toBeGreaterThanOrEqual(0);
+        report(420);
+        visible();
+        if (mode === 'passive clamp') report(0);
+        expect(chat().getByTestId('new-messages-pill')).toBeTruthy();
+        await act(async () => require('../src/services/threadNavigation').openExistingThread(thread_id, require('expo-router').router.push));
+        await screen.findByTestId('thread-detail-back');
+        if (mode === 'arrivals') {
+          timeline = asPage([reply(5, 'Newer reply B'), reply(4, 'Newer reply A'), ...timeline.entries]);
+          show = {...show, revision:'after-replies'};
+        }
+        scroll.mockClear(); jump.mockClear();
+        await act(async () => stack.pop());
+        await chat().findByTestId('transcript-list');
+        await waitFor(() => expect(locate()).toBe(before + (mode === 'arrivals' ? 2 : 0)));
+        scroll.mockClear();
+        fireEvent(transcript(), 'contentSizeChange', 360, 2200);
+        await tick(60);
+        if (mode === 'arrivals') {
+          expect(jump).toHaveBeenCalledWith(expect.objectContaining({index:locate(), animated:false}));
+          report(920);
+          visible();
+        }
+        await tick(2100);
+        expect(chat().getByTestId('new-messages-pill')).toBeTruthy();
+        expect(list().props.data[locate()].text).toBe('Planner response');
+        expect(list().props.maintainVisibleContentPosition).toBeDefined();
+        fireEvent(transcript(), 'contentSizeChange', 360, 2600);
+        expect(scroll).not.toHaveBeenCalledWith(expect.objectContaining({offset:0}));
+      } finally { scroll.mockRestore(); jump.mockRestore(); }
+    });
+
     test('the app in the background and a screen pushed over the tab leave the thread open', async () => {
       const { AppState } = require('react-native');
       const changed = new Set<(state: string) => void>();
