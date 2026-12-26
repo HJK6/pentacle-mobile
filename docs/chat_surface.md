@@ -219,7 +219,15 @@ replacement agent automatically. After reopening the thread, a new tap
 checks the current agent again. Saved thread messages keep their original protocol and
 destination. When the service offers it, Send reopens a finished thread at the
 revision it shows; a choice saved earlier is kept exactly. Checking delivery
-status is read-only.
+status is read-only. If the answer to such a send is lost, a fresh read shows
+another revision and a second lookup still does not find it, the message comes
+back as a draft with Resume under the same request ID. Nothing is sent by
+itself, and one ID is never saved twice. Edited words get a new ID and
+can arrive as a second message. After rare races (a late answer on a connection
+kept open, a desk reversal of a filed reply, a saved copy that reopened the
+thread) the row can end as a draft, or stay on Sending beside the delivered
+message. In a thread merged meanwhile the words may come back, but have to be sent
+in the surviving thread by hand.
 
 ### Photo attachments
 
