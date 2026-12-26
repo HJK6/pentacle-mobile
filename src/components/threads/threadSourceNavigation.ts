@@ -89,9 +89,10 @@ export function nativeSourceRows(events: readonly PentacleEvent[], rows: readonl
 export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | undefined,
   identities: SourceRows = EMPTY_SOURCE_ROWS, rows: readonly PentacleTranscriptItem[],
   ref: MutableRefObject<FlatList<PentacleTranscriptItem> | null>, setAtBottom: (value: boolean) => void,
-  selectQuestion?: (link: OpenThreadQuestion) => boolean, quote?: QuoteTarget) {
-  const latest = useRef({ navigation, identities, rows, setAtBottom, selectQuestion });
-  latest.current = { navigation, identities, rows, setAtBottom, selectQuestion };
+  selectQuestion?: (link: OpenThreadQuestion) => boolean, quote?: QuoteTarget,
+  revealQuestion?: () => void, cancelQuestion?: () => void) {
+  const latest = useRef({ navigation, identities, rows, setAtBottom, selectQuestion, revealQuestion, cancelQuestion });
+  latest.current = { navigation, identities, rows, setAtBottom, selectQuestion, revealQuestion, cancelQuestion };
   const offset = useRef({ y: 0, atBottom: true });
   const visible = useRef(new Set<string>());
   // The covered chat replaces its list with a placeholder. A previous
@@ -144,18 +145,19 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
   }, [quote, scrollToRow]);
   useLayoutEffect(() => {
     if (!scope || !navigatorRef) return;
-    const reveal = (available: () => boolean) => {
+    const reveal = (available: () => boolean, isQuestion = false) => {
       if (latest.current.navigation?.scope !== scope || !available()) return Promise.resolve(false);
       previousOffset.current ??= offset.current;
       return new Promise<boolean>(resolve => requestAnimationFrame(() => {
         if (!previousOffset.current || latest.current.navigation?.scope !== scope || !available()) return resolve(false);
         latest.current.setAtBottom(false);
-        ref.current?.scrollToOffset({ offset: 0, animated: false });
+        if (isQuestion && latest.current.revealQuestion) latest.current.revealQuestion();
+        else ref.current?.scrollToOffset({ offset: 0, animated: false });
         resolve(true);
       }));
     };
     const adapter: SourceNavigator = {
-      jumpQuestion: question => reveal(() => latest.current.selectQuestion?.(question) === true),
+      jumpQuestion: question => reveal(() => latest.current.selectQuestion?.(question) === true, true),
       jumpSource: (source, row) => reveal(() => !!row && row.full_text === true && row.source_missing === false
         && sourceIdentity(row) === sourceIdentity(source)),
       has: source => latest.current.identities.has(sourceIdentity(source)),
@@ -173,6 +175,7 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
         });
       },
       restore: () => {
+        latest.current.cancelQuestion?.();
         pending.current?.finish(false);
         const previous = previousOffset.current;
         previousOffset.current = null;
@@ -205,6 +208,7 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
     if (pending.current && visible.current.has(pending.current.id)) pending.current.finish(true);
   }).current;
   return {
+    cancelPending: () => pending.current?.finish(false),
     onOffset: (y: number, atBottom: boolean) => {
       offset.current = { y, atBottom };
       if (restoreTarget.current !== null && Math.abs(y - restoreTarget.current) <= 2) {

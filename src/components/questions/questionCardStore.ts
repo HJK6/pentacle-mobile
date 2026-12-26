@@ -14,6 +14,7 @@ export function createQuestionCardStore(storageKey?: string, storage: CardStorag
   const seen = new Set<string>();
   const fields = new Map<string, unknown>();
   const listeners = new Set<() => void>();
+  const toggles = new Set<(shown: boolean) => void>();
   let hydrated = !storageKey;
   let touched = false;
   let discardStored = false;
@@ -42,7 +43,16 @@ export function createQuestionCardStore(storageKey?: string, storage: CardStorag
     getSnapshot: () => snapshot,
     show() { if (!snapshot.shown) setShown(true); },
     hide() { if (snapshot.shown) setShown(false); },
-    toggle(count: number) { if (count > 0) setShown(!snapshot.shown); },
+    // Arrival, hydration and returning to this screen are not taps.
+    onToggle(listener: (shown: boolean) => void) {
+      toggles.add(listener);
+      return () => { toggles.delete(listener); };
+    },
+    toggle(count: number) {
+      if (count <= 0) return;
+      setShown(!snapshot.shown);
+      toggles.forEach(listener => listener(snapshot.shown));
+    },
     observeDeck(keys: readonly string[]) {
       if (!hydrated) { pendingDeck = keys; return; }
       const first = keys.find((key) => !seen.has(key));

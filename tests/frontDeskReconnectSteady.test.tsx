@@ -203,6 +203,7 @@ test('a late momentum end after the work dock disappears cannot restart follow',
     });
     const composer = (height: number) => fireEvent(screen.getByTestId('composer-wrap'), 'layout', { nativeEvent: { layout: { height } } });
     composer(128);
+    fireEvent(screen.getByTestId('working-dock'), 'layout', {nativeEvent: {layout: {height: 36}}});
     phase('onScrollBeginDrag', 0);
     phase('onScroll', 24);
     phase('onScrollEndDrag', 24);
@@ -214,6 +215,7 @@ test('a late momentum end after the work dock disappears cannot restart follow',
     await act(async () => { snapshot(latestSocket(), idle, idleFrame); });
     expect(dock()).toBe(false);
     expect(shownRows()).toEqual(rows);
+    expect(screen.getByTestId('held-work-space').props.style.height).toBe(36);
     composer(82);
     // Model a clamp and an end with no new drag or momentum begin.
     phase('onScroll', 0);

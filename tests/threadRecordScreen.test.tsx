@@ -4457,7 +4457,13 @@ describe('ordinary desk thread reading and sending', () => {
         measure(920);
         expect(scroll).not.toHaveBeenCalledWith({offset:323, animated:false});
         const expected = mode === 'arrival' ? 451 : mode === 'touch midway' ? 150 : 0;
-        expect(scroll).toHaveBeenLastCalledWith({offset:expected, animated:false});
+        if (expected > 0) expect(scroll).toHaveBeenLastCalledWith({offset:expected, animated:false});
+        else {
+          // Interrupting restoration at zero is not a request to follow future arrivals.
+          expect(scroll).not.toHaveBeenCalledWith(expect.objectContaining({offset:0}));
+          expect(props().maintainVisibleContentPosition).toBeDefined();
+          expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
+        }
       }
     } finally { scroll.mockRestore(); jump.mockRestore(); }
   });
