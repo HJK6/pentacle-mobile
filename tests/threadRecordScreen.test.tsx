@@ -3424,7 +3424,8 @@ describe('ordinary desk thread reading and sending', () => {
     expect(observe).toHaveBeenCalledWith(thread, mode === 'denied');
   });
 
-  async function mountJourney(route: string, mountStack?: () => void, protectedHome: boolean | Record<string, boolean> = false) {
+  async function mountJourney(route: string, mountStack?: () => void,
+    protectedHome: boolean | Record<string, boolean> = false, historyLength = 2) {
     mockJourney = true;
     const home = route === 'home';
     const saved = route.startsWith('ledger');
@@ -3436,7 +3437,16 @@ describe('ordinary desk thread reading and sending', () => {
     if (route.startsWith('registered')) show = {...show, chat: lead};
     const event = (n: number, text: string) => ({ ...session, session_id: stream_id, daemon_seq: n,
       kind: n === 2 ? 'USER' : 'ASSIST', timestamp: entry(n, text).happened_at, text });
-    const events = [event(2, 'Planner input'), event(3, 'Planner response')];
+    const events = historyLength === 2 ? [event(2, 'Planner input'), event(3, 'Planner response')]
+      : Array.from({length: historyLength}, (_, i) => {
+        const n = i + 1;
+        const long = n % 100 === 0;
+        return {
+          ...event(n, n === historyLength ? 'Planner response' : 'Reading ' + n + (long ? '\nGarden path'.repeat(80) : '')),
+          message_id: 'reading-' + n, kind: n % 2 ? 'ASSIST' : 'USER',
+          ...(long && {summary: {text: 'Short note ' + n, revision: 1}}),
+        };
+      });
     socket.message({ type: 'snapshot', sessions: [session], events: saved ? [] : events });
     mockRouteParams = {streamId: encodeURIComponent(stream_id), threadId: thread_id};
     const Home = require('../app/(tabs)/assistant').default;
@@ -3452,6 +3462,52 @@ describe('ordinary desk thread reading and sending', () => {
     await screen.findByText('Planner response');
     return {home, saved, session, stream_id, event, events};
   }
+
+  test.each(['home', 'registered'])('reading 461 rows in %s can pass a clipped history button during arrivals', async route => {
+    timeline = asPage([]);
+    const {event} = await mountJourney(route, undefined, false, 461);
+    await tick(300);
+    const list = () => screen.UNSAFE_getAllByType(FlatList).find(view => view.props.testID === 'transcript-list')!.props;
+    const ids = () => list().data.map((row: {id: string}) => row.id);
+    const move = (y: number) => fireEvent.scroll(screen.getByTestId('transcript-list'), {
+      nativeEvent: {contentOffset: {x: 0, y}, contentSize: {width: 402, height: 9600},
+        layoutMeasurement: {width: 402, height: 600}},
+    });
+    const drag = (y: number) => fireEvent(screen.getByTestId('transcript-list'), 'scrollBeginDrag',
+      {nativeEvent: {contentOffset: {x: 0, y}}});
+    const release = (y: number) => fireEvent(screen.getByTestId('transcript-list'), 'scrollEndDrag',
+      {nativeEvent: {contentOffset: {x: 0, y}}});
+    // Begin three pages into the retained history. The button still works without a drag.
+    for (let page = 0; page < 3; page++) {
+      move(9000);
+      fireEvent.press(screen.getByLabelText('Load 48 earlier messages'));
+      await tick(300);
+    }
+    const before = ids();
+    const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+    try {
+      move(8200);
+      drag(8200);
+      move(8740);
+      move(9000);
+      move(8848); // A 152 point snap back must not be able to strand the reader.
+      await tick(300);
+      for (let i = 1; i <= 6; i++) {
+        await act(async () => socket.message({type: 'chat.event', event: event(461 + i, 'New reply ' + i)}));
+      }
+      move(8900);
+      release(8900);
+      await tick(300);
+      const after = ids();
+      const first = after.indexOf(before[0]);
+      expect(first).toBeGreaterThan(0);
+      expect(after.slice(first, first + before.length)).toEqual(before);
+      expect(after.length - first - before.length).toBe(48);
+      expect(list().maintainVisibleContentPosition).toMatchObject({minIndexForVisible: 0});
+      expect(scroll).not.toHaveBeenCalledWith(expect.objectContaining({offset: 0}));
+      expect(frames('send')).toHaveLength(0);
+    } finally { scroll.mockRestore(); }
+  });
 
   describe('registered linked history', () => {
     const home = assistantVoiceOrigin().stream_id;

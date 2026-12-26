@@ -273,6 +273,9 @@ const NON_SELECTABLE_TEXT = { selectable: false } as const;
 const INITIAL_TRANSCRIPT_ROWS = 16;
 const TRANSCRIPT_PAGE_ROWS = 48;
 const OLDEST_EDGE_PADDING = 4;
+// Long lists were observed to recoil by 152–156 points on iOS.
+// Leave room beyond the manual button so it can still settle below the header.
+const PAGED_EDGE_PADDING = 160;
 // Looking for a linked message reads at most this many older pages from the service, on one connection.
 const ANCHOR_OLDER_PAGE_LIMIT = 3;
 // Keep first paint richer than the 12-event emergency floor without returning
@@ -5045,6 +5048,8 @@ export function useChatScroll() {
   // A finger on the transcript wins even if an earlier save completes later.
   const interaction = useRef(0);
   const phase = useRef<'drag' | 'momentum' | null>(null);
+  // Only a drag arms paging. Its momentum shares the same request.
+  const earlierFrom = useRef<{ y: number; gap: number | null } | null>(null);
   const fingers = useRef(0);
   const handoff = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const jumpDeadline = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -5054,6 +5059,7 @@ export function useChatScroll() {
     handoff.current = undefined;
     clearTimeout(jumpDeadline.current);
     phase.current = null;
+    earlierFrom.current = null;
     fingers.current = 0;
     gestureRef.current = false;
     jumpRef.current = false;
@@ -5061,6 +5067,7 @@ export function useChatScroll() {
   }, []);
   const interrupt = useCallback(() => {
     interaction.current++;
+    earlierFrom.current = null;
     if (jumpRef.current) setAtBottom(false);
     jumpRef.current = false;
     clearTimeout(jumpDeadline.current);
@@ -5122,7 +5129,7 @@ export function useChatScroll() {
     });
     return () => subscription.remove();
   }, [resetGesture, reader]);
-  return { reader, phase, fingers, handoff, interrupt, afterAdmission, revealCard, cardLayout, cancelCard, isAtBottom, isAtBottomRef, gestureRef, jumpRef, isDragging, setIsDragging, resetGesture, setAtBottom, transcriptRef, jumpToLatest };
+  return { reader, phase, earlierFrom, fingers, handoff, interrupt, afterAdmission, revealCard, cardLayout, cancelCard, isAtBottom, isAtBottomRef, gestureRef, jumpRef, isDragging, setIsDragging, resetGesture, setAtBottom, transcriptRef, jumpToLatest };
 }
 
 const inputKey = threadInputRowId;
@@ -5591,10 +5598,12 @@ function ChatViewport({
     if (scroll.fingers.current <= 1) scroll.fingers.current = 0;
     const target = event.nativeEvent?.targetContentOffset?.y;
     const continues = phase === 'drag' && target !== undefined && Math.abs(target - (raw ?? 0)) > NEAR_BOTTOM_OFFSET;
+    if (!continues) scroll.earlierFrom.current = null;
     gestureRef.current = scroll.fingers.current > 0 || continues;
     if (continues) {
       scroll.handoff.current = setTimeout(() => {
         scroll.handoff.current = undefined;
+        scroll.earlierFrom.current = null;
         if (!scroll.phase.current && !scroll.fingers.current) gestureRef.current = false;
       }, DRAG_RUN_OUT_WAIT_MS);
     }
@@ -5673,6 +5682,9 @@ function ChatViewport({
   // of reach so exposing the button cannot itself change the scroll offset.
   // Allow a full button of layout drift between native scroll and size
   // events. Only hide it from accessibility once it is beyond the header.
+  // Short conversations and exact source views keep their usual spacing.
+  const paged = !inspecting && !!loadEarlier && transcriptData.length >= INITIAL_TRANSCRIPT_ROWS;
+  const earlierPadding = paged ? PAGED_EDGE_PADDING : OLDEST_EDGE_PADDING;
   const earlierHeight = useRef(33);
   const edge = useRef({ content: 0, viewport: 0, offset: 0, clipped: false });
   const [earlierClipped, setEarlierClipped] = useState(false);
@@ -5682,7 +5694,7 @@ function ChatViewport({
     if (content != null) size.content = content;
     if (viewport != null) size.viewport = viewport;
     if (size.viewport > 0 && size.content > 0) {
-      const clipped = size.content - size.viewport - size.offset >= OLDEST_EDGE_PADDING + earlierHeight.current;
+      const clipped = size.content - size.viewport - size.offset >= earlierPadding + earlierHeight.current;
       if (clipped !== size.clipped) {
         size.clipped = clipped;
         setEarlierClipped(clipped);
@@ -5712,7 +5724,7 @@ function ChatViewport({
         </View>
       ) : null}
     </>
-  ), [emptyStateVisible, loadEarlier, loadedEarlierRemaining, loadingEarlier, earlierClipped, newerLabel, chrome]);
+  ), [emptyStateVisible, loadEarlier, loadedEarlierRemaining, loadingEarlier, earlierClipped, earlierPadding, newerLabel, chrome]);
 
   // Below the newest message, where the rows it speaks of will come. It takes no tap.
   const newerLine = newerLabel
@@ -5929,7 +5941,7 @@ function ChatViewport({
             inverted
             keyboardShouldPersistTaps="always"
             keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-            contentContainerStyle={styles.transcriptContent}
+            contentContainerStyle={paged ? styles.pagedTranscriptContent : styles.transcriptContent}
             // Anchored ONLY while the user is scrolled up. The list is inverted, so a new
             // row is data index 0 at content-layout y=0 and grows the content at its
             // START — exactly what position maintenance holds still. Scrolled up that is
@@ -5991,8 +6003,12 @@ function ChatViewport({
             }}
             onTouchEnd={event => finishTouch(event.nativeEvent?.touches?.length ?? 0)}
             onTouchCancel={() => finishTouch(0)}
-            onScrollBeginDrag={() => {
+            onScrollBeginDrag={event => {
               scroll.interrupt();
+              const y = Math.max(0, event?.nativeEvent?.contentOffset?.y ?? measuredOffset.current);
+              const content = event?.nativeEvent?.contentSize?.height ?? edge.current.content;
+              const viewport = event?.nativeEvent?.layoutMeasurement?.height ?? edge.current.viewport;
+              scroll.earlierFrom.current = { y, gap: content && viewport ? content - viewport - y : null };
               summaryScroll.cancel();
               sourceAdapter.cancelPending();
               scroll.phase.current = 'drag';
@@ -6005,7 +6021,10 @@ function ChatViewport({
               // iOS can report negative offsets during a resize or bounce.
               // Never reuse that overscroll as a destination for Back to reply.
               const y = Math.max(0, event.nativeEvent.contentOffset.y);
-              measureEarlier(y, event.nativeEvent.contentSize?.height, event.nativeEvent.layoutMeasurement?.height);
+              const previous = measuredOffset.current;
+              const content = event.nativeEvent.contentSize?.height;
+              const viewport = event.nativeEvent.layoutMeasurement?.height;
+              measureEarlier(y, content, viewport);
               measuredOffset.current = y;
               // A remounted list can clamp to zero until the labels have height.
               // While restoring, keep bottom follow off until landing or cancellation.
@@ -6025,6 +6044,22 @@ function ChatViewport({
               reader.moved(y);
               sourceAdapter.onOffset(y, atBottom); onOffset?.(y, atBottom);
               summaryScroll.emit();
+
+              // Use the current native geometry. A layout notification, link return or
+              // programmatic animation cannot request history on its own.
+              const from = scroll.earlierFrom.current;
+              if (!from || !scroll.phase.current || !(viewport > 0 && content > viewport)) return;
+              // An arrival can increase both content height and native offset. Compare
+              // consecutive scroll samples, even if a size callback ran between them.
+              const gap = content - viewport - y;
+              const approaching = from.gap === null || gap < from.gap;
+              from.gap = gap;
+              if (approaching && y > Math.max(previous, from.y, NEAR_BOTTOM_OFFSET) && gap <= viewport / 2
+                  && isFocused && ready && !position.away && !inspecting && transcriptData.length
+                  && loadEarlier && !loadingEarlier) {
+                scroll.earlierFrom.current = null;
+                loadEarlier();
+              }
             }}
             onViewableItemsChanged={onViewableItemsChanged}
             viewabilityConfig={viewabilityConfig}
@@ -7762,6 +7797,7 @@ function formatElapsedSeconds(totalSeconds: number) {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
+const transcriptSpacing = { paddingHorizontal: SCREEN_PAD, paddingTop: 14, gap: 16 };
 const styles = themedStyles(() => ({
   nexusStatusAgents: { gap: 10, marginTop: 6 },
   nexusStatusHeading: { color: Tokens.palette.muted, fontFamily: Fonts.jetBrainsMono.bold, fontSize: 10, letterSpacing: 1.4 },
@@ -7911,12 +7947,8 @@ const styles = themedStyles(() => ({
     lineHeight: 18,
     letterSpacing: 1,
   },
-  transcriptContent: {
-    paddingHorizontal: SCREEN_PAD,
-    paddingTop: 14,
-    paddingBottom: OLDEST_EDGE_PADDING,
-    gap: 16,
-  },
+  transcriptContent: { ...transcriptSpacing, paddingBottom: OLDEST_EDGE_PADDING },
+  pagedTranscriptContent: { ...transcriptSpacing, paddingBottom: PAGED_EDGE_PADDING },
   sessionBody: {
     flex: 1,
     minHeight: 0,

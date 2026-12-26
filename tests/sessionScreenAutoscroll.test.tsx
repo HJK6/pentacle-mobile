@@ -315,14 +315,15 @@ test('older pages keep their reading anchor and only expose a reachable paging b
       contentOffset: { y }, contentSize: { height: 1200 }, layoutMeasurement: { height: 600 },
     } }));
   };
-  await move(550);
+  const padding = StyleSheet.flatten(lastFlatListProps.contentContainerStyle).paddingBottom;
+  await move(600 - padding - 50);
   expect(page()).toBeNull();
   expect(lastFlatListProps.removeClippedSubviews).toBe(false);
   expect(listIsAnchored()).toBe(true);
   expect(lastFlatListProps.windowSize).toBe(21);
-  await move(563); // 4 points of padding and the full 33-point button
+  await move(600 - padding - 33); // padding and the full button
   expect(page()).toBeNull();
-  await move(564);
+  await move(600 - padding - 32);
   expect(page()).toBeTruthy();
   await move(600);
   expect(page()).toBeTruthy();
@@ -335,6 +336,80 @@ test('older pages keep their reading anchor and only expose a reachable paging b
   expect(page()).toBeNull();
   expect(listIsAnchored()).toBe(true);
   expect(scrolledToBottomCalls()).toHaveLength(0);
+});
+
+describe('paging near the oldest message', () => {
+  const move = async (y: number) => act(async () => lastFlatListProps.onScroll({nativeEvent: {
+    contentOffset: {y}, contentSize: {height: 2400}, layoutMeasurement: {height: 600},
+  }}));
+  const begin = (y: number) => act(() => {
+    lastFlatListProps.onScrollBeginDrag({nativeEvent: {contentOffset: {y}}});
+  });
+  const count = () => lastFlatListProps.data.length;
+
+  beforeEach(async () => {
+    await mountAtBottom(Array.from({length: 140}, (_, i) => event(i + 1, 'Reading ' + i, i % 2 ? 'USER' : 'ASSIST')));
+  });
+
+  test('the manual button has room above it even after the list settles 156 points short', async () => {
+    await move(1800 - 156);
+    expect(StyleSheet.flatten(lastFlatListProps.contentContainerStyle).paddingBottom).toBeGreaterThanOrEqual(156);
+    const before = count();
+    fireEvent.press(screen.getByLabelText('Load 48 earlier messages'));
+    await settle();
+    expect(count()).toBe(before + 48);
+  });
+
+  test('passive layout, dragging away and scrolling far from the oldest message do not page', async () => {
+    const before = count();
+    await move(1700);
+    begin(1700);
+    await move(1650);
+    await move(1200);
+    await move(1490);
+    await settle();
+    expect(count()).toBe(before);
+  });
+
+  test('an incoming reply during a drag toward newer messages does not request older rows', async () => {
+    await move(1700);
+    begin(1700);
+    await move(1650);
+    const oldest = lastFlatListProps.data.at(-1).id;
+    await act(async () => latestSocket().message({type: 'chat.event', event: event(141, 'Another reply')}));
+    // Position maintenance adds the reply height to both content and offset.
+    await act(async () => {
+      lastFlatListProps.onContentSizeChange(360, 2500);
+      lastFlatListProps.onScroll({nativeEvent: {
+        contentOffset: {y: 1750}, contentSize: {height: 2500}, layoutMeasurement: {height: 600},
+      }});
+    });
+    await settle();
+    expect(lastFlatListProps.data[0].text).toBe('Another reply');
+    expect(lastFlatListProps.data.at(-1).id).toBe(oldest);
+  });
+
+  test('drag momentum can enter the last half screen and another drag can load another page', async () => {
+    const before = count();
+    begin(1100);
+    await move(1400);
+    act(() => {
+      lastFlatListProps.onScrollEndDrag({nativeEvent: {contentOffset: {y: 1400}, targetContentOffset: {y: 1700}}});
+      lastFlatListProps.onMomentumScrollBegin();
+    });
+    await move(1520);
+    await settle();
+    expect(count()).toBe(before + 48);
+    await move(1580);
+    act(() => lastFlatListProps.onMomentumScrollEnd({nativeEvent: {contentOffset: {y: 1580}}}));
+    await settle();
+    expect(count()).toBe(before + 48);
+    begin(1580);
+    await move(1600);
+    await settle();
+    expect(count()).toBe(before + 96);
+    expect(scrolledToBottomCalls()).toHaveLength(0);
+  });
 });
 
 test('the inverted transcript is anchored only while the user is scrolled up', async () => {
