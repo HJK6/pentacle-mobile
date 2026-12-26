@@ -317,6 +317,11 @@ test('older pages keep their reading anchor and only expose a reachable paging b
   expect(page()).toBeNull();
   expect(lastFlatListProps.removeClippedSubviews).toBe(false);
   expect(listIsAnchored()).toBe(true);
+  expect(lastFlatListProps.windowSize).toBe(21);
+  await move(563); // 4 points of padding and the full 33-point button
+  expect(page()).toBeNull();
+  await move(564);
+  expect(page()).toBeTruthy();
   await move(600);
   expect(page()).toBeTruthy();
   const before = lastFlatListProps.data.map((item: any) => item.id);

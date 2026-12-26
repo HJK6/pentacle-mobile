@@ -5477,6 +5477,9 @@ function ChatViewport({
   // The inverted list ends just below the fixed header. Native accessibility
   // can still find a clipped button behind it. Keep its space while it is out
   // of reach so exposing the button cannot itself change the scroll offset.
+  // Allow a full button of layout drift between native scroll and size
+  // events. Only hide it from accessibility once it is beyond the header.
+  const earlierHeight = useRef(33);
   const edge = useRef({ content: 0, viewport: 0, offset: 0, clipped: false });
   const [earlierClipped, setEarlierClipped] = useState(false);
   const measureEarlier = (offset?: number, content?: number, viewport?: number) => {
@@ -5485,7 +5488,7 @@ function ChatViewport({
     if (content != null) size.content = content;
     if (viewport != null) size.viewport = viewport;
     if (size.viewport > 0 && size.content > 0) {
-      const clipped = size.content - size.viewport - size.offset > OLDEST_EDGE_PADDING;
+      const clipped = size.content - size.viewport - size.offset >= OLDEST_EDGE_PADDING + earlierHeight.current;
       if (clipped !== size.clipped) {
         size.clipped = clipped;
         setEarlierClipped(clipped);
@@ -5503,10 +5506,12 @@ function ChatViewport({
       ) : null}
       {loadEarlier ? (
         <View
-          pointerEvents={earlierClipped ? 'none' : 'auto'}
+          onLayout={({ nativeEvent }) => {
+            if (nativeEvent.layout.height > 0) earlierHeight.current = nativeEvent.layout.height;
+            measureEarlier();
+          }}
           accessibilityElementsHidden={earlierClipped}
           importantForAccessibility={earlierClipped ? 'no-hide-descendants' : 'auto'}
-          style={earlierClipped ? styles.clippedEarlier : undefined}
         >
           <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={loadEarlier}
             count={loadedEarlierRemaining === undefined ? undefined : Math.min(TRANSCRIPT_PAGE_ROWS, loadedEarlierRemaining)} />
@@ -5788,7 +5793,7 @@ function ChatViewport({
             onScrollToTop={endGesture}
             maxToRenderPerBatch={TRANSCRIPT_RENDER_BATCH_ROWS}
             initialNumToRender={INITIAL_RENDERED_TRANSCRIPT_ROWS}
-            windowSize={3}
+            windowSize={Platform.OS === 'ios' ? 21 : 3}
             // On iOS the position keeper indexes the attached native children.
             // Detaching them again inside the virtualized window can change which
             // row that index denotes during a drag. Keep the window attached.
@@ -7635,7 +7640,6 @@ const styles = themedStyles(() => ({
     lineHeight: 18,
     letterSpacing: 1,
   },
-  clippedEarlier: { opacity: 0 },
   transcriptContent: {
     paddingHorizontal: SCREEN_PAD,
     paddingTop: 14,

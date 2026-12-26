@@ -203,6 +203,28 @@ describe('height', () => {
     expect(height(view)).toBe(260);
   });
 
+  test('a provisional width gives a bubble its natural width without adding wrapped lines', () => {
+    const view = render(<MessageTextRow.Provider value="row"><MessageSelectableText shrinkToFit testID="group"
+      blockId="g" runs={runs('row 0373')} style={base} /></MessageTextRow.Provider>);
+    const measure = (width: number, value: number) => act(() => {
+      fireEvent(view.getByTestId('group'), 'contentSize', { nativeEvent: {
+        width, height: value, naturalWidth: 80, contentIdentity: 'row:g',
+      } });
+    });
+    const initial = height(view);
+    measure(1, 154);
+    expect(height(view)).toBe(initial);
+    expect(StyleSheet.flatten(view.getByTestId('group').props.style).width).toBe(80);
+    const report = view.getByTestId('group').props.onContentSize;
+    act(() => {
+      report({ nativeEvent: { width: 48, height: 44, naturalWidth: 80, contentIdentity: 'row:g' } });
+      report({ nativeEvent: { width: 1, height: 154, naturalWidth: 80, contentIdentity: 'row:g' } });
+    });
+    expect(height(view)).toBe(44);
+    measure(1, 154);
+    expect(height(view)).toBe(44);
+  });
+
   test('a recycled row with another identity does not keep the old height', () => {
     const view = render(<MessageTextRow.Provider value="row-a"><MessageSelectableText testID="group" blockId="g" runs={runs('one')} style={base} /></MessageTextRow.Provider>);
     act(() => { fireEvent(view.getByTestId('group'), 'contentSize', { nativeEvent: { width: 300, height: 200, naturalWidth: 100, contentIdentity: 'row-a:g' } }); });

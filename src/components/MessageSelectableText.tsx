@@ -167,8 +167,16 @@ export default function MessageSelectableText({ children, nodes, runs: groupRuns
     onContentSize={({ nativeEvent }) => {
       if (nativeEvent.contentIdentity !== identity || !Number.isFinite(nativeEvent.height) || nativeEvent.height <= 0 || nativeEvent.width <= 0) return;
       onNaturalWidth?.(nativeEvent.naturalWidth);
-      setMeasurement((previous) => previous?.contentKey === contentKey && previous.height === nativeEvent.height && previous.width === nativeEvent.width && previous.naturalWidth === nativeEvent.naturalWidth
-        ? previous : { identity, contentKey, height: nativeEvent.height, width: nativeEvent.width, naturalWidth: nativeEvent.naturalWidth });
+      // The first shrink-to-fit layout can be just the one-point minimum.
+      // Use its natural width to lay out the text, never its wrapped height.
+      setMeasurement(previous => {
+        const measuredHeight = shrinkToFit && nativeEvent.width <= 1
+          ? (previous?.contentKey === contentKey ? previous.height : height)
+          : nativeEvent.height;
+        return previous?.contentKey === contentKey && previous.height === measuredHeight
+          && previous.width === nativeEvent.width && previous.naturalWidth === nativeEvent.naturalWidth
+          ? previous : { identity, contentKey, height: measuredHeight, width: nativeEvent.width, naturalWidth: nativeEvent.naturalWidth };
+      });
     }}
     onLinkPress={({ nativeEvent }) => {
       if (runs.some((run) => run.href === nativeEvent.href)) openMessageLink(nativeEvent.href);
