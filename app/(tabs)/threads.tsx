@@ -153,9 +153,14 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       show: async id => {
         const context = readerContext.current;
         const row = context.overviews.find(item => item.thread_id === id);
-        if (context.filtered && row && (row.merged_into !== null || row.canonical_thread_id !== id || row.state === 'unregistered'))
+        const listed = context.filtered && row;
+        if (listed && (listed.state === 'unregistered' || listed.canonical_thread_id !== (listed.merged_into ?? id)))
           throw new Error('Thread unavailable');
-        return read(threadShowRequest(id));
+        const value = await read(threadShowRequest(id), newId(), true);
+        // A stale ordinary show cannot reopen a source already known to be combined.
+        if (listed && listed.merged_into && decodeThreadShow(value, id)?.merged_into !== listed.merged_into)
+          throw new Error('Thread unavailable');
+        return value;
       },
       timeline: (id, cursor) => read(threadTimelineRequest(id, cursor)),
       milestones: async (id, cursor) => {

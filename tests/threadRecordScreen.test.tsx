@@ -116,6 +116,7 @@ const status = 'thread_ledger.thread.append.status.v2';
 const legacy = 'thread_ledger.thread.append.v1';
 const pending = 'thread_ledger.thread.pending.v2';
 let show = capable;
+let showReply: ((frame: Record<string, any>) => typeof capable) | undefined;
 let question: Record<string, any> | undefined;
 let notification: Record<string, unknown> | undefined;
 let otherQuestion: typeof question;
@@ -164,7 +165,7 @@ function respond(frame: Record<string, any>) {
       return { type: startStatus + '.ok', original_request_id: frame.original_request_id, thread_id, state: 'saved', dispatch_id: 'route' };
     case 'thread_ledger.thread.show':
       if (holdNextShow) { holdNextShow = false; heldShowFrame = frame; return undefined; }
-      return show;
+      return showReply ? showReply(frame) : show;
     case 'thread_ledger.timeline':
       if (frame.include_milestones === true) return { ...wire.timeline, entries: [], next_key: null };
       return timelineReply ? timelineReply(frame) : timeline;
@@ -231,6 +232,7 @@ beforeEach(() => {
   question = notification = otherQuestion = otherNotification = undefined;
   answerAck = true;
   timelineReply = undefined;
+  showReply = undefined;
   holdBrowse = false;
   holdNextShow = false;
   heldShowFrame = undefined;
@@ -2636,6 +2638,118 @@ describe('open_attention browsing', () => {
     expect(frames(detail).map(frame => frame.thread_id)).toEqual([source.thread_id]);
     expect(await screen.findByText('Prior')).toBeTruthy();
     noWrites();
+  });
+
+  describe('combined link permission', () => {
+    const target = wire.list.threads[1].thread_id;
+    const label = 'Open Printing the cards';
+    const merged = { ...finished('merge'), canonical_thread_id: target, merged_into: target };
+    const destination = { ...capable, thread_id: target, canonical_thread_id: target, title: 'Printing the cards',
+      filing: { ...capable.filing, mark: target } };
+    const privateRow = (row: typeof capable) => ({ type: row.type, thread_id: row.thread_id,
+      canonical_thread_id: row.canonical_thread_id, merged_into: row.merged_into, state: row.state, title: 'Private thread' });
+    const setup = (a = merged, b = destination) => {
+      list = filtered();
+      showReply = frame => frame.thread_id === thread_id ? a : b;
+      timelineReply = frame => ({ ...timeline, thread_id: frame.thread });
+    };
+    const offered = () => {
+      expect(screen.getByText('Combined into Printing the cards')).toBeTruthy();
+      expect(screen.queryByLabelText('Send message')).toBeNull();
+      return screen.getByLabelText(label);
+    };
+    const noTarget = () => {
+      expect(screen.queryByLabelText(label)).toBeNull();
+      expect(screen.queryByText(/Combined into/)).toBeNull();
+      expect(screen.queryByLabelText('Send message')).toBeNull();
+      expect(historyFrames().some(frame => frame.thread === target)).toBe(false);
+      noWrites();
+    };
+    const cold = async () => {
+      render(<ThreadsScreen initialThreadId={thread_id} />);
+      await act(async () => { await jest.advanceTimersByTimeAsync(250); });
+    };
+    test('cold link waits for a tap and rechecks both before loading the destination', async () => {
+      setup(); await cold();
+      expect(frames(history)).toHaveLength(0);
+      const start = frames(detail).length;
+      fireEvent.press(offered());
+      await waitFor(() => expect(composer().props.editable).toBe(true));
+      expect(frames(detail).slice(start, start + 2).map(row => row.thread_id)).toEqual([thread_id, target]);
+      expect(historyFrames().map(row => row.thread)).toEqual([target]);
+      expect(screen.getByText(destination.title)).toBeTruthy();
+      noWrites();
+    });
+    test('the open source retains its own draft across merge, tap and undo', async () => {
+      list = filtered(wire.list.threads);
+      await open();
+      fireEvent.changeText(composer(), 'Private estimate');
+      await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Private estimate'));
+      setup();
+      await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+      fireEvent.press(offered());
+      await waitFor(() => expect(composer().props.editable).toBe(true));
+      expect(screen.queryByDisplayValue('Private estimate')).toBeNull();
+      expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Private estimate');
+      expect(mockStore.snapshot().threadDrafts[target]).toBeFalsy();
+      await back();
+      setup(capable); list = filtered([wire.list.threads[0]]);
+      await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+      await act(async () => welcome());
+      fireEvent.press(await screen.findByLabelText('Open Existing'));
+      expect(await screen.findByDisplayValue('Private estimate')).toBeTruthy();
+      noWrites();
+    });
+    test.each(['source', 'destination'])('redacted %s never exposes the link', async which => {
+      setup(which === 'source' ? privateRow(merged) : merged, which === 'destination' ? privateRow(destination) : destination);
+      await cold();
+      expect(screen.getByText('Thread unavailable')).toBeTruthy();
+      noTarget();
+      if (which === 'source') expect(frames(detail).some(row => row.thread_id === target)).toBe(false);
+    });
+    test.each(['source', 'destination', 'different merge', 'chain'])('refuses a stale tap after a change to the %s', async which => {
+      setup(); await cold();
+      const action = offered();
+      const elsewhere = { canonical_thread_id: 'thr-' + 'c'.repeat(32), merged_into: 'thr-' + 'c'.repeat(32) };
+      setup(which === 'source' ? privateRow(merged) : which === 'different merge' ? { ...merged, ...elsewhere } : merged,
+        which === 'destination' ? privateRow(destination) : which === 'chain' ? { ...destination, ...elsewhere } : destination);
+      fireEvent.press(action);
+      await act(async () => { await jest.advanceTimersByTimeAsync(250); });
+      noTarget();
+    });
+    test('an old answer cannot follow the user back to the list', async () => {
+      setup(); await cold();
+      holdNextShow = true;
+      fireEvent.press(offered());
+      await waitFor(() => expect(heldShowFrame?.thread_id).toBe(thread_id));
+      await back();
+      await act(async () => socket.message({ ...merged, request_id: heldShowFrame!.request_id }));
+      noTarget();
+    });
+    test('a disconnected target lookup cannot open B', async () => {
+      setup(); await cold();
+      const action = offered();
+      showReply = frame => {
+        if (frame.thread_id === thread_id) return merged;
+        heldShowFrame = frame;
+        return undefined;
+      };
+      fireEvent.press(action);
+      await waitFor(() => expect(heldShowFrame?.thread_id).toBe(target));
+      const old = socket;
+      await act(async () => { old.close(); });
+      await act(async () => old.message({ ...destination, request_id: heldShowFrame!.request_id }));
+      noTarget();
+    });
+    test('undo while reading A restores its own history without following B', async () => {
+      setup(); await cold(); offered();
+      setup(capable);
+      await act(async () => { await jest.advanceTimersByTimeAsync(15000); });
+      expect(screen.queryByLabelText(label)).toBeNull();
+      expect(composer().props.editable).toBe(true);
+      expect(historyFrames().map(row => row.thread)).toEqual([thread_id]);
+      noWrites();
+    });
   });
 
   test('a merged overview cannot be reopened by a stale show', async () => {

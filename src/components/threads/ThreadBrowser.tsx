@@ -55,6 +55,7 @@ export type ThreadView = {
   loading?: boolean;
   unavailable?: boolean;
   hideContent?: boolean;
+  combined?: { title: string; open: () => void };
   messages: readonly ThreadMessageView[];
   pages?: readonly ThreadTimeline[];
   coveredConfirmed?: ReadonlySet<string>;
@@ -120,7 +121,13 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
         {/* Chat paints from the screen origin. The tab has already reserved the top inset. */}
         <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: -headerTop }]}><Starfield /></View>
         {header}
-        {selected.unavailable ? <Text accessibilityRole="alert" style={{ color: p.muted, padding: 14 }}>Thread unavailable</Text> : null}
+        {selected.combined ? <View style={{ padding: 14 }}>
+          <Text style={{ color: p.text }}>Combined into {selected.combined.title}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Open ${selected.combined.title}`} onPress={selected.combined.open}
+            style={{ minHeight: 48, justifyContent: 'center' }}>
+            <Text style={{ color: p.green }}>Open {selected.combined.title}</Text>
+          </Pressable>
+        </View> : selected.unavailable ? <Text accessibilityRole="alert" style={{ color: p.muted, padding: 14 }}>Thread unavailable</Text> : null}
         {!selected.hideContent && <Chat key={selected.id}
           source={{threadId: selected.id, conversationVisible: visible, sourceNavigation: navigation, messages: selected.messages, pages: selected.pages,
             coveredConfirmed: selected.coveredConfirmed, delivery: delivery?.source, intents, remote, loadingEarlier, mediaDraft,

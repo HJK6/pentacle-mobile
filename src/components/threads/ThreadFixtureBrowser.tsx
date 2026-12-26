@@ -129,8 +129,23 @@ function useThreadSignals(threadId: string | undefined, show: Detail | null | un
   return useCallback(() => waiting.current.open !== '[]' && Math.abs(Date.now() - waiting.current.since) < OWN_REPLY_WAIT, []);
 }
 
-function detail(value: unknown, id: string, { launch, filtered }: FixtureThreadReader): Detail | null | 'pending' {
-  const decoded = decodeThreadShow(value, id);
+// A successful public overview can carry a merge pointer without permission to read either thread.
+function hasDetail(row: ThreadShow | null): row is ThreadShow {
+  return !!row?.filing && typeof row.stream_id === 'string' && !!row.stream_id.trim()
+    && typeof row.revision === 'string' && !!row.revision.trim();
+}
+
+function combinedInto(row: ThreadShow | null, target: string) {
+  return hasDetail(row) && row.state === 'finished' && row.thread_id !== target && /^thr-[a-f0-9]{32}$/.test(target)
+    && row.merged_into === target && row.canonical_thread_id === target;
+}
+
+function destination(row: ThreadShow | null, id: string): row is ThreadShow {
+  return hasDetail(row) && row.merged_into === null && row.canonical_thread_id === id
+    && ['open', 'parked', 'finished'].includes(row.state) && !!row.title.trim();
+}
+
+function detail(decoded: ThreadShow | null, id: string, { launch, filtered }: FixtureThreadReader): Detail | null | 'pending' {
   if (!decoded || (filtered && (decoded.merged_into !== null || decoded.canonical_thread_id !== id))) return null;
   const { request_id: _requestId, ...show } = decoded;
   const chat = show.chat as Partial<ThreadLead> | null;
@@ -163,7 +178,7 @@ function transientReadFailure(error: unknown) {
 }
 
 
-type ReadState = { threadId: string; reader: FixtureThreadReader; show: Detail | null; openingShow?: Detail; messagesReadyAt?: number; pages: ThreadTimeline[]; needsWhole?: boolean; coveredConfirmed?: ReadonlySet<string>; verifiedOn?: string | symbol; earlierRequest?: symbol; unavailable: boolean; accessDenied?: boolean; deniedOn?: string | symbol | null } | null;
+type ReadState = { combinedTarget?: string; combinedTitle?: string; threadId: string; reader: FixtureThreadReader; show: Detail | null; openingShow?: Detail; messagesReadyAt?: number; pages: ThreadTimeline[]; needsWhole?: boolean; coveredConfirmed?: ReadonlySet<string>; verifiedOn?: string | symbol; earlierRequest?: symbol; unavailable: boolean; accessDenied?: boolean; deniedOn?: string | symbol | null } | null;
 
 export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onSend, mediaDraft, localProjectionPending = false, sendEnabled, sendPending, initialThreadId, intents, remote, onRefresh, delivery, refreshKey = 'fixture', listPending = false, listFailed = false, filingReads, listPosition, onReadDenied, chatScope }: { /** The account and protection mode an answer is kept for. Without it none is kept. */ chatScope?: string; onBack?: () => void; listPosition?: ThreadListPosition; onReadDenied?: (threadId: string) => void; filingReads?: ThreadFilingReads; refreshKey?: string | symbol | null; listPending?: boolean; listFailed?: boolean; localProjectionPending?: boolean; threads: readonly ThreadView[]; newThread?: NewThreadAction; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: LaneInventory; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; onRefresh?: (id: string) => void; delivery?: Delivery }) {
   const { palette } = useActiveTheme();
@@ -215,15 +230,37 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       if (active.current?.threadId === row.thread_id) setRead({ ...active.current });
     }
   }, [overviews, setRead]);
-  const rejectRead = useCallback((threadId: string, denied: boolean, retireList = denied) => {
+  const rejectRead = useCallback((threadId: string, denied: boolean, retireList = denied, combinedTarget?: string) => {
     epoch.current += 1;
     warm.last = undefined;
     threadChatCache.drop(threadId);
     reads.invalidateShow(threadId);
     if (retireList) onReadDenied?.(threadId);
-    setRead({ threadId, reader, show: null, pages: [], unavailable: true, accessDenied: denied, deniedOn: denied ? currentRefreshKey.current : undefined });
+    setRead({ threadId, reader, show: null, pages: [], unavailable: true, combinedTarget, accessDenied: denied, deniedOn: denied ? currentRefreshKey.current : undefined });
     onShow?.(threadId, null);
   }, [reader, setRead, onShow, reads, onReadDenied, warm]);
+  // Retire A's send binding and history immediately. Keep A selected so an undo
+  // can restore its own draft. Only an explicit tap can change the selection.
+  const checkCombined = useCallback(async (id: string, target: string, token: number,
+    first: ThreadShow | null, follow?: (id: string) => void) => {
+    proven.current = null;
+    rejectRead(id, false, true, target);
+    const version = epoch.current;
+    const live = () => isShowCurrent(version, token) && active.current?.combinedTarget === target;
+    if (refreshKey === null || reader.launch?.id === id) return;
+    const show = async (key: string) => decodeThreadShow(await reader.show(key), key);
+    try {
+      const source = first ?? await show(id);
+      if (!live() || !source || !combinedInto(source, target)) return;
+      const next = await show(target);
+      if (!live() || !destination(next, target)) return;
+      // A slow target read can straddle an undo or a second combination.
+      const confirmed = await show(id);
+      if (!live() || !combinedInto(confirmed, target) || confirmed?.revision !== source.revision) return;
+      if (follow) follow(target);
+      else if (active.current) setRead({ ...active.current, verifiedOn: refreshKey, combinedTitle: next.title });
+    } catch { /* Leave the neutral unavailable view until the next access check. */ }
+  }, [isShowCurrent, reader, refreshKey, rejectRead, setRead]);
   const signalRead = useRef<((kind: Signal) => void) | undefined>(undefined);
   const signal = useCallback((kind: Signal) => signalRead.current?.(kind), []);
   // Keep the permission object across equal answers. A slower page can still
@@ -239,6 +276,11 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   useEffect(() => subscribeChatDenial?.(id => {
     if (warm.last?.threadId === id) warm.last = undefined;
     const reading = active.current;
+    if (reading?.combinedTarget === id) {
+      rejectRead(reading.threadId, false, true, id);
+      onReadDenied?.(id);
+      return;
+    }
     if (reading?.threadId !== id) {
       // An earlier read may still contain the refused thread, even at the same revision.
       if (reading && !reading.unavailable && !reading.show?.chat && (reading.show || pageRead.current?.live())) {
@@ -265,13 +307,13 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       setRead(null);
     }
   }, [reader, threads, setRead, listPending]);
-  const select = useCallback((threadId: string | null) => {
+  const select = useCallback((threadId: string | null, following = false) => {
     const version = ++epoch.current;
     onSelection?.(threadId);
     if (!threadId) { setRead(null); return; }
     if (warm.last?.threadId !== threadId) warm.last = undefined;
     // A chat confirmed before starts from its messages, also without a connection. The live read decides about it.
-    const kept = threadChatCache.peek(chatScope, threadId);
+    const kept = following ? null : threadChatCache.peek(chatScope, threadId);
     const waiting = { threadId, reader, show: null, pages: [], unavailable: false };
     if (kept || refreshKey !== null) setRead({ ...waiting, show: kept ?? null });
     if (refreshKey === null) return;
@@ -281,8 +323,11 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     const opening = { live: () => isCurrent(version) };
     void (async () => {
       try {
-        const show = detail(await reader.show(threadId), threadId, reader);
+        const row = decodeThreadShow(await reader.show(threadId), threadId);
         if (!isShowCurrent(version, token)) return;
+        if (following && !destination(row, threadId)) { rejectRead(threadId, true); return; }
+        if (row?.merged_into) return checkCombined(threadId, row.merged_into, token, row);
+        const show = detail(row, threadId, reader);
         if (show === 'pending' || (show && !show.chat)) {
           threadChatCache.keep(ticket, chatScope, threadId);
           if (kept) setRead(waiting);
@@ -322,7 +367,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         if (pageRead.current === opening) { pageRead.current = null; wake.current?.(); }
       }
     })();
-  }, [reader, readLatest, setRead, acceptPages, onReadFailure, onSelection, onShow, isCurrent, isShowCurrent, refreshKey, rejectRead, reads, chatScope, warm]);
+  }, [reader, readLatest, setRead, acceptPages, onReadFailure, onSelection, onShow, isCurrent, isShowCurrent, refreshKey, rejectRead, reads, chatScope, warm, checkCombined]);
   const openedInitial = useRef<string | undefined>(undefined);
   useEffect(() => {
     // A saved list row is not a live one: a link opens once the live list has answered, as before saved lists.
@@ -365,8 +410,8 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   if (listAsked.current && listAsked.current !== overviews && (known(overviews) || !known(listAsked.current))) listAsked.current = null;
   const milestonesFailed = useRef(false);
   // A changed callback must not restart the schedule below.
-  const handlers = useRef({ rejectRead, onShow, onReadFailure, onRefresh });
-  handlers.current = { rejectRead, onShow, onReadFailure, onRefresh };
+  const handlers = useRef({ rejectRead, onShow, onReadFailure, onRefresh, checkCombined });
+  handlers.current = { rejectRead, onShow, onReadFailure, onRefresh, checkCombined };
   // A refusal ends the schedule. A new choice or a new connection starts a fresh one.
   const refused = !!current?.accessDenied && current.deniedOn === refreshKey;
   // Refresh only the selected thread, including the window already paged in.
@@ -434,9 +479,20 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       let done = false;
       const noHistory = () => { due.newest = Infinity; due.all = Math.max(due.all, started + READ_ALL_EVERY); };
       try {
-        const show = detail(await reader.show(id), id, reader);
+        const row = decodeThreadShow(await reader.show(id), id);
         if (!isShowCurrent(version, token)) return;
         done = true;
+        if (row?.merged_into) {
+          noHistory();
+          await handlers.current.checkCombined(id, row.merged_into, token, row);
+          return;
+        }
+        if (active.current?.combinedTarget && !destination(row, id)) {
+          noHistory();
+          handlers.current.rejectRead(id, true);
+          return;
+        }
+        const show = detail(row, id, reader);
         if (!show || show === 'pending' || show.state === 'unregistered') {
           noHistory();
           if (show !== 'pending') { handlers.current.rejectRead(id, show?.state === 'unregistered', true); return; }
@@ -462,7 +518,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
           return;
         }
         // The chat goes at once, not when the history has arrived.
-        if (prior.show?.chat) setRead({ threadId: id, reader, show: null, pages: [], unavailable: false });
+        if (prior.show?.chat || prior.combinedTarget) setRead({ threadId: id, reader, show: null, pages: [], unavailable: false });
         const now = Date.now();
         if (changed || (!paging() && (prior.needsWhole || !prior.pages.length))) due.newest = Math.min(due.newest, now);
         if (!paging() && (!prior.show || prior.unavailable || prior.verifiedOn !== refreshKey)) due.all = Math.min(due.all, now);
@@ -633,8 +689,13 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     const token = showRequest.current = reads.beginShow();
     const ticket = threadChatCache.ticket();
     try {
-      const show = detail(await reader.show(id), id, reader);
+      const row = decodeThreadShow(await reader.show(id), id);
       if (!isShowCurrent(version, token)) return null;
+      if (row?.merged_into) {
+        await checkCombined(id, row.merged_into, token, row);
+        return null;
+      }
+      const show = detail(row, id, reader);
       if (!show || show === 'pending' || show.thread_id !== id || show.canonical_thread_id !== id
         || show.merged_into !== null || show.state === 'unregistered') {
         rejectRead(id, true);
@@ -669,7 +730,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       }
       return null;
     }
-  }, [reader, refreshKey, reads, isShowCurrent, rejectRead, setRead, onShow, onReadFailure, signal, chatScope]);
+  }, [reader, refreshKey, reads, isShowCurrent, rejectRead, setRead, onShow, onReadFailure, signal, chatScope, checkCombined]);
   // A thread asked for by its ID is the open one from the first frame, while its live row is still awaited. A failed list read ends the wait, also with a saved row.
   const asked = initialThreadId && openedInitial.current !== initialThreadId && (reader.filtered || (listPending ? !listFailed : threads.some(row => row.id === initialThreadId)))
     ? { threadId: initialThreadId, reader, show: threadChatCache.peek(chatScope, initialThreadId) ?? null, pages: [], unavailable: false } : null;
@@ -689,7 +750,13 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   const context = useThreadStatusContext(reader, authorized ? selected?.show ?? null : null, status.scope, milestones.entries, milestoneRefresh, recheckAccess, rejectRead);
   // A filtered-out destination exists only in the detail view. Never add it to the list or chooser.
   let visible = threads;
-  const denied = selected?.unavailable && (reader.filtered || selected.accessDenied);
+  const denied = selected?.unavailable && (reader.filtered || selected.accessDenied || !!selected.combinedTarget);
+  const combined = selected?.unavailable && selected.combinedTitle && selected.verifiedOn === refreshKey && refreshKey !== null
+    ? { title: selected.combinedTitle, open: () => {
+      if (active.current !== selected || !selected.combinedTarget || currentRefreshKey.current !== refreshKey) return;
+      const token = showRequest.current = reads.beginShow();
+      void checkCombined(selected.threadId, selected.combinedTarget, token, null, target => select(target, true));
+    } } : undefined;
   if (selected && (denied || ((reader.filtered || listPending || selected.unavailable) && !threads.some(row => row.id === selected.threadId)))) {
     const id = selected.threadId;
     visible = [{ id, title: 'Thread', lane: '', mark: threadMarks([id]).get(id)!,
@@ -722,6 +789,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     title: selected?.threadId === thread.id && selected.show ? selected.show.title ?? thread.title : thread.title,
     unavailable: selected?.threadId === thread.id && selected.unavailable,
     hideContent: denied,
+    combined: isSelected ? combined : undefined,
     messages: NO_MESSAGES,
     pages: selected?.threadId === thread.id ? selected.pages : undefined,
     coveredConfirmed: selected?.threadId === thread.id ? selected.coveredConfirmed : undefined,
