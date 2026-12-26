@@ -50,13 +50,13 @@ var v=document.getElementById('v'),p=document.getElementById('p'),t=document.get
 var PLAY='<svg viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z"/></svg>',PAUSE='<svg viewBox="0 0 16 16"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg>';
 var ON='<svg viewBox="0 0 16 16"><path d="M2 6h3l4-3v10l-4-3H2zM11 5a4 4 0 010 6l-1-1a2.6 2.6 0 000-4z"/></svg>',OFF='<svg viewBox="0 0 16 16"><path d="M2 6h3l4-3v10l-4-3H2zM11 6l4 4m0-4l-4 4" stroke="#f2f2f2" stroke-width="1.4"/></svg>';
 document.getElementById('f').innerHTML='<svg viewBox="0 0 16 16"><path d="M2 2h5v2H4v3H2zM9 2h5v5h-2V4H9zM2 9h2v3h3v2H2zM12 9h2v5H9v-2h3z"/></svg>';
-var sent='',last=0,seeking=false,ok=false;
-function post(state){var n=JSON.stringify({state:state,t:v.currentTime||0});if(state==='playing'&&sent==='playing'&&Date.now()-last<1000)return;sent=state;last=Date.now();window.ReactNativeWebView.postMessage(n);}
+var sent='',last=0,seeking=false,ok=false,released=false;
+function post(state){if(released)return;var n=JSON.stringify({state:state,t:v.currentTime||0});if(state==='playing'&&sent==='playing'&&Date.now()-last<1000)return;sent=state;last=Date.now();window.ReactNativeWebView.postMessage(n);}
 function label(x){x=Math.max(0,Math.round(x||0));var h=Math.floor(x/3600),mm=Math.floor(x%3600/60),ss=('0'+x%60).slice(-2);return h?h+':'+('0'+mm).slice(-2)+':'+ss:mm+':'+ss;}
 function draw(){p.innerHTML=v.paused?PLAY:PAUSE;p.setAttribute('aria-label',v.paused?'Play':'Pause');m.innerHTML=v.muted?OFF:ON;t.textContent=label(v.currentTime);if(!seeking&&v.duration)s.value=String(Math.round(v.currentTime/v.duration*1000));}
-function classify(){fetch(src,{method:'HEAD',cache:'no-store'}).then(function(r){post(r.status===410?'gone':(r.status===200||r.status===206)&&!ok?'unplayable':'away');},function(){post('away');});}
-window.filmPause=function(){v.pause();};
-p.onclick=function(){if(v.paused)v.play().catch(function(){});else v.pause();};
+function classify(){if(released)return;fetch(src,{method:'HEAD',cache:'no-store'}).then(function(r){post(r.status===410?'gone':(r.status===200||r.status===206)&&!ok?'unplayable':'away');},function(){post('away');});}
+window.filmPause=function(){released=true;v.pause();v.removeAttribute('src');v.load();};
+p.onclick=function(){if(released)return;if(v.paused)v.play().catch(function(){});else v.pause();};
 m.onclick=function(){v.muted=!v.muted;draw();};
 document.getElementById('f').onclick=function(){if(v.webkitEnterFullscreen)v.webkitEnterFullscreen();else if(v.requestFullscreen)v.requestFullscreen();};
 s.oninput=function(){seeking=true;if(v.duration)t.textContent=label(s.value/1000*v.duration);};
@@ -69,6 +69,7 @@ v.addEventListener('volumechange',draw);
 v.addEventListener('error',classify);
 draw();post('loading');
 fetch(src,{method:'HEAD',cache:'no-store'}).then(function(r){
+if(released)return;
 if(r.status===410){post('gone');return;}
 if(r.status!==200&&r.status!==206){post('away');return;}
 v.src=src;if(start>0)v.addEventListener('loadedmetadata',function(){v.currentTime=start;},{once:true});

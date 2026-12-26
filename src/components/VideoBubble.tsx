@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import type { WebView as NativeWebView, WebViewMessageEvent, WebViewProps } from 'react-native-webview';
@@ -9,7 +9,7 @@ import {
   FILM_AWAY_TEXT, FILM_GONE_TEXT, FILM_UNPLAYABLE_TEXT,
 } from '../services/chatFilm';
 import { filmPage, readFilmPageMessage, FILM_PAGE_PAUSE, type FilmPageState } from '../services/chatFilmPage';
-import { leaveFilmPlayer, takeFilmPlayer } from '../services/chatFilmPlayback';
+import { FilmVisibility, leaveFilmPlayer, takeFilmPlayer } from '../services/chatFilmPlayback';
 import { Fonts, Tokens } from '../../constants/Colors';
 import { themedStyles } from '../../constants/themes';
 
@@ -35,7 +35,9 @@ function box(video: ChatVideo, screenWidth: number) {
 export function VideoBubble({ video, stillUri, testID, borderColor, onStillError }: {
   video: ChatVideo; stillUri: string; testID: string; borderColor: string; onStillError?: () => void;
 }) {
+  const visible = useContext(FilmVisibility);
   const token = useRef({}).current;
+  const currentPage = useRef<Page | null>(null);
   const web = useRef<NativeWebView>(null);
   const position = useRef(0);
   const mounted = useRef(true);
@@ -53,12 +55,21 @@ export function VideoBubble({ video, stillUri, testID, borderColor, onStillError
 
   // Back to the still, keeping the place for the next tap.
   const release = useCallback(() => {
+    if (!currentPage.current) return;
+    currentPage.current = null;
+    // Retire the page even if the native view takes another frame to disappear.
+    try { web.current?.injectJavaScript(FILM_PAGE_PAUSE); } catch { /* Process already gone. */ }
     rememberFilmPosition(video.upload_id, pageState === 'ended' ? 0 : position.current);
     leaveFilmPlayer(token);
     if (mounted.current) setPage(null);
   }, [pageState, token, video.upload_id]);
   const releaseRef = useRef(release);
   releaseRef.current = release;
+  useLayoutEffect(() => { if (!visible) releaseRef.current(); }, [visible]);
+
+  // Late messages and process notifications belong to the page that sent them.
+  const isCurrent = () => !!page && currentPage.current === page;
+  const releasePage = () => { if (isCurrent()) release(); };
 
   useEffect(() => {
     mounted.current = true;
@@ -75,23 +86,23 @@ export function VideoBubble({ video, stillUri, testID, borderColor, onStillError
   useEffect(() => navigation?.addListener('blur', () => releaseRef.current()), [navigation]);
 
   function play() {
-    if (page || status === 'gone') return;
+    if (!visible || currentPage.current || status === 'gone') return;
     const origin = filmOrigin();
     if (!origin) { rememberFilm(video.upload_id, 'away'); setStatus('away'); return; }
-    const pause = () => web.current?.injectJavaScript(FILM_PAGE_PAUSE);
-    if (!takeFilmPlayer(token, pause, () => releaseRef.current())) return;
+    if (!takeFilmPlayer(token, () => releaseRef.current())) return;
     position.current = filmPosition(video.upload_id);
     setStatus('ready');
     setPageState('loading');
-    setPage({
+    currentPage.current = {
       baseUrl: `${origin}/`,
       html: filmPage({ origin, src: filmAddress(origin, video.upload_id), start: position.current, length: chatVideoDurationLabel(video.duration_ms) }),
-    });
+    };
+    setPage(currentPage.current);
   }
 
   function onMessage(event: WebViewMessageEvent) {
     const message = readFilmPageMessage(event.nativeEvent.data);
-    if (!message || !page) return;
+    if (!message || !isCurrent()) return;
     position.current = message.t;
     if (message.state === 'away' || message.state === 'gone' || message.state === 'unplayable') {
       if (message.state !== 'unplayable') rememberFilm(video.upload_id, message.state);
@@ -126,7 +137,7 @@ export function VideoBubble({ video, stillUri, testID, borderColor, onStillError
   // Only the film page is ever admitted: the first load of its base address, once.
   const admitted = useRef<Page | null>(null);
   const guard: WebViewProps['onShouldStartLoadWithRequest'] = (request) => {
-    if (request.isTopFrame === false || !page || admitted.current === page || request.url !== page.baseUrl) return false;
+    if (request.isTopFrame === false || !page || !isCurrent() || admitted.current === page || request.url !== page.baseUrl) return false;
     admitted.current = page;
     return true;
   };
@@ -156,10 +167,10 @@ export function VideoBubble({ video, stillUri, testID, borderColor, onStillError
         allowsLinkPreview={false}
         scrollEnabled={false}
         bounces={false}
-        onError={() => { setStatus('away'); release(); }}
+        onError={() => { if (isCurrent()) { setStatus('away'); release(); } }}
         // iOS may end the web view's process; the film goes back to its still and play button.
-        onContentProcessDidTerminate={release}
-        onRenderProcessGone={release}
+        onContentProcessDidTerminate={releasePage}
+        onRenderProcessGone={releasePage}
       /> : null}
       {showStill ? <Pressable
         style={StyleSheet.absoluteFill}
