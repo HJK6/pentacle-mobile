@@ -6316,14 +6316,17 @@ describe('ordinary desk thread reading and sending', () => {
     }, 180_000);
   });
 
-  test.each(['changed', 'unknown'] as const)('registered send stops on %s registration without losing the draft', async reason => {
+  test.each(['changed', 'unknown', 'resumed'] as const)('registered send stops on %s registration without losing the draft', async reason => {
     storage.io.now = () => Date.now();
     const {session} = await mountJourney('registered');
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
     try {
       fireEvent.changeText(input(), 'Do not forward');
       const successor = {...lead, generation: 'successor'};
-      show = reason === 'unknown' ? {type: detail + '.error', error_code: 'thread_ledger_unavailable'} : {...show, lead: successor, chat: successor};
+      show = reason === 'unknown' ? {type: detail + '.error', error_code: 'thread_ledger_unavailable'} : {
+        ...show, lead: successor, chat: successor,
+        ...(reason === 'resumed' && {chat_resume: {...successor, thread_id, previous_generation: lead.generation}}),
+      };
       fireEvent.press(sendButton());
       await tick(100);
       expect(frames('send')).toHaveLength(0);
@@ -6332,7 +6335,7 @@ describe('ordinary desk thread reading and sending', () => {
       expect(input().props.value).toBe('Do not forward');
       expect(alert).toHaveBeenCalledWith('Pentacle', reason === 'unknown'
         ? 'Couldn’t verify the thread’s agent. Your draft is saved.' : 'The thread’s agent changed.');
-      if (reason === 'changed') {
+      if (reason !== 'unknown') {
         await back();
         await act(async () => socket.message({type:'snapshot', sessions:[{...session, session_generation:successor.generation}], events:[]}));
         fireEvent.press(await screen.findByLabelText('Open ' + planner));

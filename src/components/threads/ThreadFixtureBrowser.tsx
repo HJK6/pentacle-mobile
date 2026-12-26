@@ -23,6 +23,7 @@ import { confirmedThreadRequests, type ThreadTurn } from '../../services/threadT
 export type FixtureThreadReader = {
   filtered?: boolean;
   launch?: { id: string; chat: ThreadLead };
+  beginResume?: (threadId: string) => ((chat: ThreadLead) => boolean) | undefined;
   show: (threadId: string) => Promise<unknown>;
   timeline: (threadId: string, cursor?: unknown) => Promise<unknown>;
   latest?: (threadId: string) => Promise<{ page: unknown; coveredConfirmed: ReadonlySet<string> }>;
@@ -111,7 +112,19 @@ function useThreadSignals(threadId: string | undefined, show: Detail | null | un
   return useCallback(() => waiting.current.open !== '[]' && Math.abs(Date.now() - waiting.current.since) < OWN_REPLY_WAIT, []);
 }
 
-function detail(value: unknown, id: string, { launch, filtered }: FixtureThreadReader): Detail | null | 'pending' {
+function provesResume(value: unknown, id: string, prior: ThreadLead, current: ThreadLead) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proof = value as Record<string, unknown>;
+  const fields = ['thread_id', 'stream_id', 'previous_generation', 'generation'];
+  return Object.keys(proof).length === fields.length && fields.every(key =>
+    Object.prototype.hasOwnProperty.call(proof, key) && typeof proof[key] === 'string' && proof[key].trim().length > 0)
+    && proof.thread_id === id && proof.stream_id === prior.stream_id && proof.stream_id === current.stream_id
+    && proof.previous_generation === prior.generation && proof.generation === current.generation
+    && prior.generation !== current.generation;
+}
+
+function detail(value: unknown, id: string, { launch, filtered }: FixtureThreadReader,
+  renew?: (chat: ThreadLead) => boolean): Detail | null | 'pending' {
   const decoded = decodeThreadShow(value, id);
   if (!decoded || (filtered && (decoded.merged_into !== null || decoded.canonical_thread_id !== id))) return null;
   const { request_id: _requestId, ...show } = decoded;
@@ -119,15 +132,18 @@ function detail(value: unknown, id: string, { launch, filtered }: FixtureThreadR
   const lead = show.lead as Partial<ThreadLead> | null;
   if (launch?.id === id) {
     // Never substitute another ready session, or fall back to a ledger send while binding.
-    if (chat?.stream_id && chat.stream_id !== launch.chat.stream_id
-      || chat?.generation && chat.generation !== launch.chat.generation) return null;
+    if (chat?.stream_id && chat.stream_id !== launch.chat.stream_id) return null;
     if (!chat?.stream_id || !chat.generation || !show.lead_qualifies || !lead?.stream_id || !lead.generation)
-      return 'pending';
+      return chat?.generation && chat.generation !== launch.chat.generation ? null : 'pending';
   }
   if (show.chat === undefined) return show as Detail;
   if (!show.lead_qualifies || show.merged_into || show.state !== 'open' || show.canonical_thread_id !== id
     || typeof chat?.stream_id !== 'string' || !chat.stream_id || typeof chat.generation !== 'string' || !chat.generation
     || chat.stream_id !== lead?.stream_id || chat.generation !== lead.generation) return null;
+  if (launch?.id === id && chat.generation !== launch.chat.generation) {
+    const next = { stream_id: chat.stream_id, generation: chat.generation };
+    if (show.merged_into !== null || !provesResume(show.chat_resume, id, launch.chat, next) || !renew?.(next)) return null;
+  }
   return show as Detail;
 }
 
@@ -237,8 +253,10 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     const opening = { live: () => isCurrent(version) };
     void (async () => {
       try {
-        const show = detail(await reader.show(threadId), threadId, reader);
+        const renew = reader.beginResume?.(threadId);
+        const value = await reader.show(threadId);
         if (!isShowCurrent(version, token)) return;
+        const show = detail(value, threadId, reader, renew);
         if (show === 'pending' || (show && !show.chat)) {
           threadChatCache.keep(ticket, chatScope, threadId);
           if (kept) setRead(waiting);
@@ -388,8 +406,10 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       let done = false;
       const noHistory = () => { due.newest = Infinity; due.all = Math.max(due.all, started + READ_ALL_EVERY); };
       try {
-        const show = detail(await reader.show(id), id, reader);
+        const renew = reader.beginResume?.(id);
+        const value = await reader.show(id);
         if (!isShowCurrent(version, token)) return;
+        const show = detail(value, id, reader, renew);
         done = true;
         if (!show || show === 'pending' || show.state === 'unregistered') {
           noHistory();
