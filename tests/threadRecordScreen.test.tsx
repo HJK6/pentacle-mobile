@@ -5397,6 +5397,48 @@ describe('ordinary desk thread reading and sending', () => {
         expect(ownRow()).toEqual([]);
       });
 
+      test('Cancel after a refused tap leaves an ordinary draft in the assistant chat', async () => {
+        await mountLinkedHome(mode, [thread_id], false, undefined, {protected_home_v1:true});
+        fireEvent.changeText(input(), draft);
+        fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+        await screen.findByText(stream.homeReplyRefusal().message);
+        expect(input().props.editable).toBe(false);
+        await offer(true);
+        expect(input().props.editable).toBe(false);
+        fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+        expect(input().props.value).toBe(draft);
+        expect(input().props.editable).toBe(true);
+        expect(frames('send')).toEqual([]);
+        await tick(150);
+        fireEvent.press(sendButton());
+        await tick(300);
+        expect(frames('send')).toEqual([expect.objectContaining({stream_id:ASSISTANT_STREAM_ID, message:draft})]);
+        expect(frames('send')[0]).not.toHaveProperty('reply_to_message_id');
+        expect([...frames(append), ...frames(legacy)]).toEqual([]);
+      });
+
+      test('a pending reply keeps its original request and link across loss of the offer and Retry', async () => {
+        await mountLinkedHome(mode, [thread_id], false, undefined, {protected_home_v1:true, home_direct_reply_v1:true});
+        await openReply();
+        await dropUnderway(draft);
+        const [pending] = ownRow();
+        expect(pending).toMatchObject({stream_id:ASSISTANT_STREAM_ID, reply_to_message_id:line, request_id:expect.any(String)});
+        const request_id = pending.request_id;
+        expect(mockStore.get(pending.optimistic_id)).toMatchObject({
+          kind:'text', streamId:ASSISTANT_STREAM_ID, frame:{request_id, reply_to_message_id:line},
+        });
+        await (await reconnect())(false);
+        expect(ownRow()).toEqual([expect.objectContaining({status:'failed', request_id, reply_to_message_id:line})]);
+        expect(frames('send')).toEqual([]);
+        await (await reconnect())(true);
+        expect(frames('send')).toEqual([]);
+        fireEvent.press(screen.getByLabelText('Retry sending'));
+        await tick(300);
+        expect(frames('send')).toEqual([linked(draft)]);
+        expect(frames('send')[0]).toMatchObject({request_id, protected_home_v1:true});
+        expect([...frames(append), ...frames(legacy)]).toEqual([]);
+      });
+
       test('an offered reply sends the draft once in Home with the line attached', async () => {
         await mountLinkedHome(mode, [thread_id], false, undefined, {protected_home_v1:true, home_direct_reply_v1:true});
         fireEvent.changeText(input(), draft);
