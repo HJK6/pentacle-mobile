@@ -4,7 +4,7 @@ import { Fonts, Tokens } from '../../../../constants/Colors';
 import { themedStyles } from '../../../../constants/themes';
 import type { MobileQuestionDraft, MobileQuestionItem } from '../../MobileQuestions';
 import QuestionPicture from './QuestionPicture';
-import { entryValue, stepEntry, typedCardOf, typedOptions, typedSelection, type TypedOption } from './typedAnswer';
+import { entryValue, stepEntry, toggleChoice, typedCardOf, typedOptions, typedSelection, type TypedOption } from './typedAnswer';
 
 type Props = {
   question: MobileQuestionItem;
@@ -34,8 +34,8 @@ export default function TypedOptions({ question, draft, hasDraft, accent, disabl
   const pictured = options.length > 0 && options.every((option) => option.image);
 
   const choose = (index: number) => {
-    const next = multi ? (selected.includes(index) ? selected.filter((value) => value !== index) : [...selected, index]) : [index];
-    onChange({ ...draft, selectedIndices: next, customOpen: false });
+    const next = toggleChoice(draft.selectedIndices, index, multi);
+    onChange({ ...draft, selectedIndices: next });
   };
 
   if (pictured) {
@@ -128,11 +128,11 @@ export default function TypedOptions({ question, draft, hasDraft, accent, disabl
             {option.entry ? (
               <View testID={`${testPrefix}-entry-${option.index}`} style={styles.stepper}>
                 <Pressable testID={`${testPrefix}-entry-down`} accessibilityRole="button" accessibilityLabel="Decrease" disabled={disabled}
-                  onPress={() => onChange({ ...draft, entry: stepEntry(option, draft, -1), selectedIndices: multi ? Array.from(new Set([...selected, option.index])) : [option.index], customOpen: false })}
+                  onPress={() => onChange({ ...draft, entry: stepEntry(option, draft, -1), selectedIndices: multi ? Array.from(new Set([...selected, option.index])) : [option.index] })}
                   style={styles.stepperButton}><Text style={styles.stepperGlyph}>−</Text></Pressable>
                 <Text testID={`${testPrefix}-entry-value`} style={styles.stepperValue}>{`${entryValue(option, draft)}${option.entry.unit}`}</Text>
                 <Pressable testID={`${testPrefix}-entry-up`} accessibilityRole="button" accessibilityLabel="Increase" disabled={disabled}
-                  onPress={() => onChange({ ...draft, entry: stepEntry(option, draft, 1), selectedIndices: multi ? Array.from(new Set([...selected, option.index])) : [option.index], customOpen: false })}
+                  onPress={() => onChange({ ...draft, entry: stepEntry(option, draft, 1), selectedIndices: multi ? Array.from(new Set([...selected, option.index])) : [option.index] })}
                   style={styles.stepperButton}><Text style={styles.stepperGlyph}>+</Text></Pressable>
               </View>
             ) : null}

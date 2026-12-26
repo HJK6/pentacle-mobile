@@ -61,11 +61,11 @@ describe('answers per card', () => {
     expect(send('input', draftOf({ text: '8' }))).toEqual({ text: '8 mm' });
     expect(send('input', draftOf({ text: '0.3', unit: 'in', note: 'from the drill bit' }))).toEqual({ text: '0.3 in\nfrom the drill bit' });
   });
-  it('the code as text, and the no-code chip alone', () => {
+  it('the code as text, and the no-code option alone', () => {
     expect(send('action-code', draftOf({ text: ' ab-12 ' }))).toEqual({ text: 'ab-12' });
     expect(send('action-code', draftOf({ selectedIndices: [1] }))).toEqual({ selections: ['no_code'] });
   });
-  it('the buttons of a routine, an action and a review send the option alone', () => {
+  it('routine, action and review choices can send an option alone', () => {
     expect(send('routine', draftOf({ selectedIndices: [1] }))).toEqual({ selections: ['start'] });
     expect(send('routine', draftOf({ selectedIndices: [2] }))).toEqual({ selections: ['refuse'] });
     expect(send('action', draftOf({ selectedIndices: [1] }))).toEqual({ selections: ['done'] });
@@ -92,18 +92,18 @@ describe('send rules', () => {
     expect(typedFooter(input, draftOf())).toEqual({ variant: 'default', sendLabel: 'Send' });
     expect(typedFooter(input, draftOf({ text: '8' }))).toEqual({ variant: 'default', sendLabel: 'Send 8 mm' });
     expect(typedFooter(input, draftOf({ text: '8', unit: 'in' }))).toEqual({ variant: 'default', sendLabel: 'Send 8 in' });
-    expect(typedFooter(typedCardOf(itemFor(fixtureCard('action-code')).item)!, draftOf())).toEqual({ variant: 'action', hasInput: true });
-    expect(typedFooter(typedCardOf(itemFor(fixtureCard('routine')).item)!, draftOf())).toEqual({ variant: 'routine' });
+    expect(typedFooter(typedCardOf(itemFor(fixtureCard('action-code')).item)!, draftOf())).toEqual({ variant: 'default', sendLabel: 'Send code' });
+    expect(typedFooter(typedCardOf(itemFor(fixtureCard('routine')).item)!, draftOf())).toEqual({ variant: 'default', sendLabel: 'Send' });
   });
   it('the own field and its placeholder', () => {
     const placeholder = (id: string, selected: boolean) => ownFieldPlaceholder(typedCardOf(itemFor(fixtureCard(id)).item)!, selected);
     expect(placeholder('spend', true)).toBe('Add a note…');
     expect(placeholder('spend', false)).toBe('Or type your answer…');
-    expect(placeholder('input', false)).toBe('Add a note…');
+    expect(placeholder('input', false)).toBe('Or type your answer…');
     expect(placeholder('check', false)).toBe('Say what you saw…');
     expect(placeholder('routine', false)).toBe('Or type your answer…');
     expect(placeholder('review', false)).toBeNull();
-    expect(placeholder('action-code', false)).toBeNull();
+    expect(placeholder('action-code', false)).toBe('Or reply without a code…');
     expect(placeholder('action', false)).toBe('Or type your answer…');
   });
   it('the stepper is bounded by its limits', () => {

@@ -150,6 +150,17 @@ describe('answers', () => {
     await press('questions-review-approve');
     expect(answered()).toEqual([{ questionId: 'q-review', selections: ['approve'] }]);
   });
+  it('sends a choice with a note only when both were explicit and does not claim approval', async () => {
+    deckWith(reviewCard());
+    await press('questions-feedback-open');
+    fireEvent.changeText(screen.getByTestId('questions-feedback-input'), 'after editing');
+    await press('questions-option-1');
+    fireEvent.changeText(screen.getByTestId('questions-feedback-input'), 'after editing the heading');
+    expect(answered()).toEqual([]);
+    await press('questions-feedback-send');
+    expect(answered()).toEqual([{ questionId: 'q-review', selections: ['approve'], text: 'after editing the heading' }]);
+    expect(joined()).not.toContain('Approved');
+  });
   it('Send feedback is disabled while the box is empty and sends the text alone', async () => {
     deckWith(reviewCard());
     expect(screen.queryByTestId('questions-skip')).toBeNull();

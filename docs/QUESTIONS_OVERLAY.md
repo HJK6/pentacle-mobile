@@ -150,8 +150,11 @@ only when a multi-item legacy action is partly answered (it cannot be sent, so i
   ring otherwise), `QUESTION i / n` in the page's accent, subtitle `Machine · session title`
   (for the assistant's own questions: the shared assistant identity name from `useAssistantIdentity()` — the assistant session's display name, then title, then `Zephyr`; operator requirement R-ident forbids a literal name, contracts § Assistant identity; the source mark uses the same identity's `sigilKind`), **See chat ›** (hidden for the assistant; `performChatOpenNavigation(streamId,
   router)`, never a direct href), the accessory slot (the voice mic when voice answers are available, otherwise empty), ✕.
-- Body: `MobileQuestionOne` for the page's item (options with descriptions, custom, free-text note),
-  scrollable and keyboard-avoiding. A `qc-rise` entrance (250 ms opacity + 4 px) plays on mount and on
+- Body: `MobileQuestionOne` for the page's item (options with descriptions, custom, free-text note).
+  Custom is available on ordinary choices even when an older question omits `allow_custom`.
+  Choosing turns the words into a note. Clearing the last choice moves them back to Custom.
+  A code stays separate and a secret card never offers this field.
+  The body scrolls and avoids the keyboard. A `qc-rise` entrance (250 ms opacity + 4 px) plays on mount and on
   every page change.
 - Dots: one per page; the active dot is 22 wide in its question's accent, answered dots are accent
   `66`, the rest the line color; tapping a dot goes to that page.
@@ -269,7 +272,9 @@ resolved `notification:frame_applied`; the app emits `notification:resolve_sent`
 only for notifications answered through `notification.resolve`. Wiring `mock_*`
 scenarios into a checked-in runner is outside this packet.
 
-Durable unlocked pages offer Skip. It submits the shared `QUESTION_SKIP_TEXT`
+Unlocked durable choice pages offer Skip when the original item has `allow_custom: true`.
+Older choices still allow a written reply. Free-text and secret pages retain Skip.
+In a lane, Skip closes the deck locally. Elsewhere it submits the shared `QUESTION_SKIP_TEXT`
 through the existing `submitDeckAnswers` path for that page alone, preserving
 optimistic bookkeeping, failures, drafts and offline handling. Pane pages do not
 offer Skip. The reserved text is `Skipped by operator`; it is an ordinary answer

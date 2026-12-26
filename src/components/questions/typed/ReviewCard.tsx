@@ -8,6 +8,7 @@ import { dictationMessage, productionDictation, type Dictation } from '../../../
 import { CardBlocks, CardIntro } from './TypedBlocks';
 import { ChevronLeftIcon, ChevronRightIcon, ExpandIcon, MicIcon, CheckIcon } from './TypedIcons';
 import QuestionPicture from './QuestionPicture';
+import TypedOptions from './TypedOptions';
 import RecordingStrip from '../../voice/RecordingStrip';
 import { rememberReviewView, reviewView } from '../designAnswerReturn';
 import { designManifest } from '../../../services/threadStatusContext';
@@ -22,6 +23,8 @@ export type ReviewCardProps = {
   testPrefix: string;
   draft: MobileQuestionDraft;
   onChange: (draft: MobileQuestionDraft) => void;
+  onInputFocus?: () => void;
+  onInputBlur?: () => void;
   // The card's own question, so its picture index survives a trip into Design.
   questionId: string;
   // Opens the card's recorded revision and screens as a set in Design.
@@ -31,7 +34,7 @@ export type ReviewCardProps = {
   // Where the answer goes, for the result line ("Altum CRM · GovCon has been told.").
   source: string;
   // Set once the card was answered and is still on screen; 'sending' until the answer is stored.
-  result: 'approved' | 'feedback' | 'sending' | null;
+  result: 'answered' | 'approved' | 'feedback' | 'sending' | null;
   // The answer is stored on this phone but not yet delivered (offline): the result line says so.
   queued?: boolean;
   dictation?: Dictation;
@@ -148,18 +151,22 @@ export default function ReviewCard(props: ReviewCardProps) {
         <View testID={`${testPrefix}-review-result`} style={[styles.result, { borderColor: `${accent}66` }]}>
           <CheckIcon color={accent} />
           <View style={styles.resultCopy}>
-            <Text style={styles.resultTitle}>{result === 'sending' ? 'Sending…' : result === 'approved' ? 'Approved' : 'Feedback sent'}</Text>
+            <Text style={styles.resultTitle}>{result === 'sending' ? 'Sending…' : result === 'approved' ? 'Approved' : result === 'answered' ? 'Answer sent' : 'Feedback sent'}</Text>
             {result === 'sending' ? null : <Text style={styles.resultText}>{props.queued ? `${source} will be told when you are back online.` : `${source} has been told.`}</Text>}
           </View>
         </View>
       ) : writing ? (
-        <FeedbackBox {...props} />
+        <>
+          <TypedOptions question={question} draft={draft} hasDraft accent={accent} disabled={disabled} onChange={props.onChange} testPrefix={testPrefix} />
+          {draft.selectedIndices.length ? <Text style={styles.label}>A choice with feedback is recorded as an answer, without approval.</Text> : null}
+          <FeedbackBox {...props} />
+        </>
       ) : null}
     </View>
   );
 }
 
-export type FeedbackBoxProps = Pick<ReviewCardProps, 'accent' | 'disabled' | 'testPrefix' | 'draft' | 'onChange' | 'source' | 'dictation'> & {
+export type FeedbackBoxProps = Pick<ReviewCardProps, 'accent' | 'disabled' | 'testPrefix' | 'draft' | 'onChange' | 'onInputFocus' | 'onInputBlur' | 'source' | 'dictation'> & {
   // Design's answer bar: the field, the mic and its states, without the label and the idle hint.
   bare?: boolean;
   // Told whether a recording is under way (starting, listening or transcribing).
@@ -177,7 +184,7 @@ export type FeedbackCapture = {
 };
 
 // The review's feedback field with dictation: on the card, and as Design's answer bar.
-export function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, source, dictation, bare, onRecording, capture }: FeedbackBoxProps) {
+export function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, onInputFocus, onInputBlur, source, dictation, bare, onRecording, capture }: FeedbackBoxProps) {
   const [phase, setPhaseState] = useState<'idle' | 'starting' | 'listening' | 'transcribing'>('idle');
   const phaseRef = useRef(phase);
   const setPhase = (next: typeof phase) => { phaseRef.current = next; setPhaseState(next); onRecording?.(next !== 'idle'); };
@@ -279,6 +286,8 @@ export function FeedbackBox({ accent, disabled, testPrefix, draft, onChange, sou
         <TextInput
           testID={`${testPrefix}-feedback-input`}
           value={draft.note}
+          onFocus={onInputFocus}
+          onBlur={onInputBlur}
           onChangeText={(note) => onChange({ ...draft, note })}
           placeholder="Say or type what to change…"
           placeholderTextColor={Tokens.palette.faint}

@@ -974,7 +974,7 @@ test('durable multi-question payload resolves each child question id', async () 
   }));
 });
 
-test('durable free_text agent question submits exact text through prompt.answer', async () => {
+test.each(['', 'after review'])('durable free_text agent question keeps both fields in one prompt.answer (note %s)', async note => {
   const typed = `  explain
 the blocker  `;
   resetState(CLAUDE_STREAM_ID);
@@ -1008,13 +1008,14 @@ the blocker  `;
 
   renderQuestionScreen();
   fireEvent.changeText(screen.getByTestId('question-freetext-0'), typed);
+  if (note) fireEvent.changeText(screen.getByTestId('question-note-0'), note);
   await act(async () => {
     fireEvent.press(screen.getByTestId('question-submit'));
   });
 
   expect(mockActions.answerPrompt).toHaveBeenCalledWith({
     questionId: 'q-free',
-    text: typed,
+    text: note ? typed + '\n' + note : typed,
   });
 });
 
@@ -1487,6 +1488,22 @@ test('voice context matches the hydrated detail title shown by the real header',
 });
 
 
+for (const flag of [undefined, false]) {
+  test(`Skip eligibility session ${flag === undefined ? 'missing' : 'false'}`, async () => {
+    resetState(CLAUDE_STREAM_ID);
+    const row = durableQuestionNotification('legacy');
+    if (flag !== undefined) Object.assign(row.question!, { allow_custom: flag });
+    mockState.notifications = [row];
+    renderQuestionScreen();
+    fireEvent.press(screen.getByTestId('question-custom-toggle'));
+    fireEvent.changeText(screen.getByTestId('question-custom-answer'), 'wait until tomorrow');
+    expect(screen.getByTestId('question-custom-answer').props.value).toBe('wait until tomorrow');
+    expect(screen.queryByTestId('question-skip')).toBeNull();
+    await act(async () => { fireEvent.press(screen.getByTestId('question-submit')); });
+    expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'question-legacy', text: 'wait until tomorrow' });
+  });
+}
+
 test.each([false,true])('Skip uses the ordinary optimistic answer and preserves errors (rejected=%s)',async rejected=>{
   resetState(CLAUDE_STREAM_ID);
   mockState.notifications = [
@@ -1516,6 +1533,7 @@ test.each([false,true])('Skip uses the ordinary optimistic answer and preserves 
       resolved_at: null,
     },
   ];
+  Object.assign(mockState.notifications[0].question!, { allow_custom: true });
   if(rejected) mockActions.answerPrompt.mockRejectedValueOnce(new Error('temporary skip failure'));
   renderQuestionScreen();
   await act(async()=>{fireEvent.press(screen.getByTestId('question-skip'));});
@@ -1541,7 +1559,7 @@ test('Skip of first durable child retains its sibling draft and resolves each ch
     question: {
       ...notification.question,
       questions: [
-        { question_id: 'q-first', response_mode: 'single_choice', prompt: 'First child?', options: [{ label: 'A', value: 'a' }] },
+        { question_id: 'q-first', response_mode: 'single_choice', allow_custom: true, prompt: 'First child?', options: [{ label: 'A', value: 'a' }] },
         { question_id: 'q-second', response_mode: 'single_choice', prompt: 'Second child?', options: [{ label: 'B', value: 'b' }] },
       ],
     },
@@ -1608,6 +1626,7 @@ describe('M1 diagnostic callbacks on the actual question surface', () => {
   test.each(['0', '1'])('last durable skip requests close only in harness telemetry (harness=%s)', async flag => {
     const spy = diagnosticSpy(flag);
     resetState(); mockState.notifications = [durableQuestionNotification('m1-skip')];
+    Object.assign(mockState.notifications[0].question!, { allow_custom: true });
     renderQuestionScreen();
     await act(async () => { fireEvent.press(screen.getByTestId('question-skip')); });
     expectOrigins(spy, flag, ['durable_answer', 'durable_skip']);
@@ -1618,7 +1637,7 @@ describe('M1 diagnostic callbacks on the actual question surface', () => {
     resetState();
     const notification = durableQuestionNotification('m1-multi-skip');
     mockState.notifications = [{ ...notification, question: { ...notification.question!, questions: [
-      { question_id: 'm1-first', response_mode: 'single_choice', prompt: 'First?', options: [{ label: 'A', value: 'a' }] },
+      { question_id: 'm1-first', response_mode: 'single_choice', allow_custom: true, prompt: 'First?', options: [{ label: 'A', value: 'a' }] },
       { question_id: 'm1-second', response_mode: 'single_choice', prompt: 'Second?', options: [{ label: 'B', value: 'b' }] },
     ] } } as PentacleNotification];
     renderQuestionScreen();

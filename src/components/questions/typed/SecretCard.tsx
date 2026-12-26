@@ -29,10 +29,11 @@ export type SecretCardProps = {
   disabled?: boolean;
   onDecline: () => void;
   onFocus?: () => void;
+  onBlur?: () => void;
   testPrefix: string;
 };
 
-export default function SecretCard({ secret, controls, declineLabel, accent, disabled, onDecline, onFocus, testPrefix }: SecretCardProps) {
+export default function SecretCard({ secret, controls, declineLabel, accent, disabled, onDecline, onFocus, onBlur, testPrefix }: SecretCardProps) {
   const { entry } = controls;
   if (entry.saved) {
     return (
@@ -49,7 +50,7 @@ export default function SecretCard({ secret, controls, declineLabel, accent, dis
     <>
       {secret.fields.map((field) => (
         <SecretField key={field.id} field={field} labelled={secret.fields.length > 1} controls={controls} accent={accent}
-          disabled={off} onFocus={onFocus} testPrefix={testPrefix} />
+          disabled={off} onFocus={onFocus} onBlur={onBlur} testPrefix={testPrefix} />
       ))}
       <View style={styles.pay}>
         <View style={styles.row}>
@@ -61,6 +62,7 @@ export default function SecretCard({ secret, controls, declineLabel, accent, dis
           <Text testID={`${testPrefix}-secret-used-by`} style={styles.rowValue}>{secret.used_by}</Text>
         </View>
       </View>
+      <Text style={styles.rowLabel}>For questions, use the chat. Keep credentials out of chat.</Text>
       <View style={styles.chips}>
         <Pressable testID={`${testPrefix}-secret-decline`} accessibilityRole="button" accessibilityState={{ disabled: !!off }} disabled={off}
           onPress={onDecline} style={styles.chip}>
@@ -72,9 +74,9 @@ export default function SecretCard({ secret, controls, declineLabel, accent, dis
   );
 }
 
-function SecretField({ field, labelled, controls, accent, disabled, onFocus, testPrefix }: {
+function SecretField({ field, labelled, controls, accent, disabled, onFocus, onBlur, testPrefix }: {
   field: PentacleQuestionCardSecretField; labelled: boolean; controls: SecretEntryControls; accent: string;
-  disabled?: boolean; onFocus?: () => void; testPrefix: string;
+  disabled?: boolean; onFocus?: () => void; onBlur?: () => void; testPrefix: string;
 }) {
   const value = controls.entry.values.get(field.id) ?? '';
   const shown = !field.secret || controls.entry.shown.has(field.id);
@@ -109,7 +111,7 @@ function SecretField({ field, labelled, controls, accent, disabled, onFocus, tes
           value={value}
           onChangeText={(text) => controls.setValue(field.id, text)}
           onFocus={() => { focused.current = true; onFocus?.(); }}
-          onBlur={() => { if (!toggled.current) focused.current = false; }}
+          onBlur={() => { if (!toggled.current) { focused.current = false; onBlur?.(); } }}
           onSelectionChange={(event) => { cursor.current = event.nativeEvent.selection; }}
           placeholder={field.placeholder ?? ''}
           placeholderTextColor={Tokens.palette.faint}

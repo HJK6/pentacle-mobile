@@ -662,6 +662,7 @@ describe('final-QA regressions (cycle 1)', () => {
 });
 
 test('durable Skip sends only the current reserved answer with ordinary optimistic bookkeeping',async()=>{
+ mockState.notifications[0].question.allow_custom = true;
  render(<QuestionsScreen/>);
  await press('questions-skip');
  expect(mockActions.answerPrompt).toHaveBeenCalledTimes(1);

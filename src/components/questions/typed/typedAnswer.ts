@@ -38,7 +38,7 @@ export function recommendedIndex(question: MobileQuestionItem): number | null {
 // The recommendation is shown selected until anything on the card has been touched. It is a
 // suggestion: it never counts as an answer in the deck, only when Send is pressed on this card.
 export function typedSelection(question: MobileQuestionItem, draft: MobileQuestionDraft, hasDraft: boolean): number[] {
-  if (hasDraft) return draft.selectedIndices;
+  if (hasDraft || draft.note.trim() || draft.selectedIndices.length || typedCardOf(question)?.input) return draft.selectedIndices;
   const recommended = recommendedIndex(question);
   return recommended === null ? [] : [recommended];
 }
@@ -47,12 +47,10 @@ export function typedSelection(question: MobileQuestionItem, draft: MobileQuesti
 export const introBody = (card: PentacleQuestionCard, question: MobileQuestionItem, title: string) =>
   (card.blocks?.length ?? 0) === 0 && question.prompt && question.prompt !== title ? question.prompt : undefined;
 
-// An action card without an input answers with one option on its primary button: the recommended one when
-// the card names it, otherwise the first. The other options are chips.
-export function primaryOption(question: MobileQuestionItem) {
-  const options = typedOptions(question);
-  const recommended = recommendedIndex(question);
-  return options.find((option) => option.index === recommended) ?? options[0];
+// A tap on a highlighted suggestion makes it explicit. A second tap clears it.
+export function toggleChoice(indices: number[], index: number, multi = false) {
+  if (indices.includes(index)) return indices.filter(value => value !== index);
+  return multi ? [...indices, index] : [index];
 }
 
 export function entryOption(question: MobileQuestionItem) {
@@ -84,8 +82,7 @@ const withNote = (first: string, note: string) => [first, note.trim()].filter(Bo
 export function typedAnswered(question: MobileQuestionItem, draft: MobileQuestionDraft) {
   const card = typedCardOf(question);
   if (!card) return false;
-  if (card.kind === 'input') return inputReady(card, draft);
-  if (card.input && inputReady(card, draft)) return true;
+  if (card.input && draft.text.trim()) return inputReady(card, draft);
   return draft.selectedIndices.length > 0 || draft.note.trim().length > 0;
 }
 
@@ -93,20 +90,28 @@ export function typedAnswered(question: MobileQuestionItem, draft: MobileQuestio
 export function typedCanSend(question: MobileQuestionItem, draft: MobileQuestionDraft, hasDraft: boolean) {
   const card = typedCardOf(question);
   if (!card) return false;
-  if (card.kind === 'input') return typedAnswered(question, draft);
-  if (card.input) return inputReady(card, draft);
+  if (card.input && draft.text.trim()) {
+    if (draft.selectedIndices.length) return false;
+    if (card.input.type === 'code' && draft.note.trim()) return false;
+    return inputReady(card, draft);
+  }
   return typedSelection(question, draft, hasDraft).length > 0 || draft.note.trim().length > 0;
 }
 
 export function serializeTypedAnswer(question: MobileQuestionItem, draft: MobileQuestionDraft, hasDraft: boolean): MobileQuestionAnswer {
   const card = typedCardOf(question);
   const note = draft.note.trim();
-  if (card?.kind === 'input') return { text: withNote(inputText(card, draft), note) };
-  if (card?.input && draft.text.trim()) return { customText: inputText(card, draft) };
+  if (card?.kind === 'input') {
+    const value = inputText(card, draft);
+    return { text: card.input?.type === 'code' && value ? value : withNote(value, note) };
+  }
+  if (card?.input && draft.text.trim()) {
+    const value = inputText(card, draft);
+    return { customText: card.input.type === 'code' ? value : withNote(value, note) };
+  }
   const selected = [...typedSelection(question, draft, hasDraft)].sort((a, b) => a - b);
   if (selected.length === 0) return note ? { customText: note } : {};
-  // An action card draws no number field, so an option's entry is never sent from it.
-  const entry = card?.kind === 'action' ? undefined : entryOption(question);
+  const entry = entryOption(question);
   const slot = entry && selected.includes(entry.index) ? withNote(entryText(entry, draft), note) : note;
   return {
     ...(question.multiSelect ? { selectedOptionIndices: selected } : { selectedOptionIndex: selected[0] }),
@@ -131,17 +136,13 @@ export function stepEntry(option: TypedOption, draft: MobileQuestionDraft, direc
 
 export type TypedFooter =
   | { variant: 'default'; sendLabel: string }
-  | { variant: 'routine' }
-  | { variant: 'action'; hasInput: boolean }
   | { variant: 'review' };
 
 export function typedFooter(card: PentacleQuestionCard, draft: MobileQuestionDraft): TypedFooter {
   if (card.kind === 'review') return { variant: 'review' };
-  // An own answer typed on a routine is sent alone by the ordinary Send; its two buttons come back when the field is empty.
-  if (card.subkind === 'routine' && !draft.note.trim()) return { variant: 'routine' };
-  // An own answer typed on an action card is sent alone, like on any card; the done option is then a chip.
-  if (card.kind === 'action' && !card.input && draft.note.trim()) return { variant: 'default', sendLabel: 'Send' };
-  if (card.kind === 'action') return { variant: 'action', hasInput: !!card.input };
+  if (card.input?.type === 'code' && !draft.note.trim() && !draft.selectedIndices.length) {
+    return { variant: 'default', sendLabel: 'Send code' };
+  }
   if (card.kind === 'input') {
     const text = inputText(card, draft);
     return { variant: 'default', sendLabel: text ? `Send ${text}` : 'Send' };
@@ -152,8 +153,7 @@ export function typedFooter(card: PentacleQuestionCard, draft: MobileQuestionDra
 // Own-answer field placeholder, or null when the kind has none.
 export function ownFieldPlaceholder(card: PentacleQuestionCard, hasSelection: boolean): string | null {
   if (card.kind === 'review') return null;
-  if (card.kind === 'action' && card.input) return null;
-  if (card.kind === 'input') return 'Add a note…';
+  if (card.input?.type === 'code') return hasSelection ? 'Add a note without a code…' : 'Or reply without a code…';
   if (card.kind === 'check') return 'Say what you saw…';
   return hasSelection ? 'Add a note…' : 'Or type your answer…';
 }
@@ -175,9 +175,3 @@ export function laterChips(now: Date): LaterChip[] {
 }
 
 export const isTextBlock = (block: PentacleQuestionCardBlock): block is Extract<PentacleQuestionCardBlock, { type: 'text' }> => block.type === 'text';
-
-// A footer or chip option pressed on its own: that option is selected by the press, and what is
-// typed in the card's field goes with it as a note.
-export function optionAnswer(question: MobileQuestionItem, draft: MobileQuestionDraft, index: number, withNote: boolean): MobileQuestionAnswer {
-  return serializeTypedAnswer(question, { ...draft, selectedIndices: [index], text: '', note: withNote ? draft.note : '' }, true);
-}

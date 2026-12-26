@@ -62,26 +62,27 @@ describe('a routine approval takes his own words', () => {
   it('shows the own-answer field with its two buttons while nothing is typed', async () => {
     await show(fixtureCard('routine'));
     expect(screen.getByTestId('questions-own').props.placeholder).toBe('Or type your answer…');
-    expect(screen.getByTestId('questions-typed-primary')).toHaveTextContent('Start print');
-    expect(screen.getByTestId('questions-typed-secondary')).toHaveTextContent('Don’t start');
-    expect(screen.queryByTestId('questions-typed-send')).toBeNull();
+    expect(screen.getByTestId('questions-option-1')).toHaveTextContent('Start print');
+    expect(screen.getByTestId('questions-option-2')).toHaveTextContent('Don’t start');
+    expect(screen.getByTestId('questions-typed-send')).toBeDisabled();
   });
   it('sends the typed words alone, once, and neither option', async () => {
     await show(fixtureCard('routine'));
     fireEvent.changeText(screen.getByTestId('questions-own'), 'Print it tomorrow at 8');
-    expect(screen.queryByTestId('questions-typed-primary')).toBeNull();
-    expect(screen.queryByTestId('questions-typed-secondary')).toBeNull();
+    expect(checked('questions-option-1')).toBe(false);
+    expect(checked('questions-option-2')).toBe(false);
     const send = screen.getByTestId('questions-typed-send');
     expect(send).toHaveTextContent('Send');
     await act(async () => { fireEvent.press(send); fireEvent.press(send); await flush(); });
     expect(answered()).toEqual([{ questionId: 'q-routine', text: 'Print it tomorrow at 8' }]);
   });
-  it('brings the two buttons back when the field is cleared, and they send the option alone', async () => {
+  it('clearing text leaves both options available for an answer without a note', async () => {
     await show(fixtureCard('routine'));
     fireEvent.changeText(screen.getByTestId('questions-own'), 'Not now');
     fireEvent.changeText(screen.getByTestId('questions-own'), ' ');
-    expect(screen.queryByTestId('questions-typed-send')).toBeNull();
-    await press('questions-typed-primary');
+    expect(screen.getByTestId('questions-typed-send')).toBeDisabled();
+    await press('questions-option-1');
+    await press('questions-typed-send');
     expect(answered()).toEqual([{ questionId: 'q-routine', selections: ['start'] }]);
   });
 });

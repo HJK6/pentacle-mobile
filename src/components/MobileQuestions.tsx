@@ -24,7 +24,8 @@ import type { MachineName } from '../../constants/Colors';
 import ArcaneRingFrame from './ArcaneRingFrame';
 import Starfield from './Starfield';
 import QuestionLaterAction from './questions/QuestionLaterAction';
-import { isSecretQuestion, serializeTypedAnswer, typedAnswered, typedCardOf } from './questions/typed/typedAnswer';
+import { isSecretQuestion, serializeTypedAnswer, toggleChoice, typedAnswered, typedCanSend, typedCardOf } from './questions/typed/typedAnswer';
+import { CodeField } from './questions/typed/TypedFields';
 import { useSecretSaving } from './questions/typed/secretEntry';
 
 type ExtendedQuestion = (PentacleQuestion | PentacleQuestionItem) & {
@@ -37,6 +38,7 @@ type ExtendedQuestion = (PentacleQuestion | PentacleQuestionItem) & {
   questionId?: string;
   response_mode?: string;
   allow_custom?: boolean;
+  can_skip?: boolean;
   free_text?: boolean;
   min?: number;
   max?: number;
@@ -118,7 +120,7 @@ export function mobileQuestionItems(question: PentacleQuestion): MobileQuestionI
 }
 
 export function mobileQuestionAllowsCustom(question: MobileQuestionItem) {
-  return question.allow_custom === true && selectableMobileOptions(question).length > 0 && !isSecretQuestion(question);
+  return selectableMobileOptions(question).length > 0 && !isSecretQuestion(question);
 }
 
 export function mobileQuestionIsFreeText(question: MobileQuestionItem) {
@@ -146,9 +148,15 @@ export function mobileQuestionConstraint(question: MobileQuestionItem, draft: Mo
   return null;
 }
 
-// `typed` is true only where the typed card's own controls are drawn (the question deck card). Anywhere else
-// a typed card is drawn, answered and sent as the ordinary question its options describe.
+// Generic surfaces keep an unselected reply in customText. Code cards reserve text for
+// the dedicated code input and use the same separate reply slot as the typed deck.
+function codeDraft(question: MobileQuestionItem, draft: MobileQuestionDraft) {
+  if (typedCardOf(question)?.input?.type !== 'code') return null;
+  return draft.customOpen ? { ...draft, note: draft.customText } : draft;
+}
 export function mobileQuestionAnswered(question: MobileQuestionItem, draft: MobileQuestionDraft, typed = false) {
+  const code = codeDraft(question, draft);
+  if (code) return typedCanSend(question, code, true);
   if (typed && typedCardOf(question)) return typedAnswered(question, draft);
   if (mobileQuestionIsFreeText(question)) return draft.text.trim().length > 0;
   return draft.selectedIndices.length > 0
@@ -161,6 +169,8 @@ export function serializeMobileQuestionAnswer(
   hasDraft = true,
   typed = false,
 ): MobileQuestionAnswer {
+  const code = codeDraft(question, draft);
+  if (code) return typedCanSend(question, code, true) ? serializeTypedAnswer(question, code, true) : {};
   if (typed && typedCardOf(question)) return serializeTypedAnswer(question, draft, hasDraft);
   // A secret question never sends typed words, only its decline.
   const note = isSecretQuestion(question) ? '' : draft.note.trim();
@@ -288,13 +298,14 @@ export function splitSentences(description: string) {
   return (description.match(/[\s\S]*?[.!?]+(?=\s|$)|[\s\S]+$/g) || []).map(sentence => sentence.trim()).filter(Boolean);
 }
 
-export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp, onChange, onInputFocus, compact = false, testPrefix = 'question' }: {
+export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp, onChange, onInputFocus, onInputBlur, compact = false, testPrefix = 'question' }: {
   entry: MobileQuestionEntry;
   draft: MobileQuestionDraft;
   accent: string;
   disabled?: boolean;
   onChange: (draft: MobileQuestionDraft) => void;
   onInputFocus?: (target: number, alignEnd?: boolean) => void;
+  onInputBlur?: () => void;
   compact?: boolean;
   testPrefix?: string;
 }) {
@@ -314,13 +325,17 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
       ? String((option as typeof option & { preview?: string }).preview).trim()
       : ''))
     .find(Boolean) || '';
+  const input = typedCardOf(question)?.input;
+  const code = input?.type === 'code';
+  const hasCode = code && !!draft.text.trim();
   const select = (index: number) => {
-    const selected = draft.selectedIndices.includes(index);
-    const selectedIndices = question.multiSelect
-      ? (selected ? draft.selectedIndices.filter((value) => value !== index) : [...draft.selectedIndices, index])
-      : [index];
-    onChange({ ...draft, selectedIndices, customOpen: false, customText: '' });
+    const selectedIndices = toggleChoice(draft.selectedIndices, index, question.multiSelect);
+    // The same words move between own answer and option note. A code never becomes a note.
+    const words = draft.customOpen ? draft.customText : draft.note;
+    const customOpen = !selectedIndices.length && !!words && allowCustom;
+    onChange({ ...draft, selectedIndices, customOpen, customText: customOpen ? words : '', note: customOpen ? '' : words });
   };
+  const choiceDisabled = disabled || hasCode;
   return (
     <View testID={testPrefix === 'question' ? `question-card-${question.index}` : `${testPrefix}-one`} style={styles.questionOne}>
       <View style={styles.promptBlock}>
@@ -328,6 +343,14 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
         {!compact && context ? <Text testID={`${testPrefix}-context`} style={styles.promptContext}>{context}</Text> : null}
       </View>
       <View style={[styles.options, compact && styles.compactOptions]}>
+      {code ? (
+        <CodeField draft={draft} accent={accent} testPrefix={testPrefix}
+          inputId={freeText ? (testPrefix === 'question' ? `question-freetext-${question.index}` : `${testPrefix}-free-text`) : undefined}
+          disabled={disabled || !!draft.selectedIndices.length || !!draft.customText.trim() || !!draft.note.trim()}
+          placeholder={input.placeholder ?? 'Paste the code'}
+          onChange={next => onChange({ ...next, customOpen: false })}
+          onFocus={event => onInputFocus?.(event.nativeEvent.target, true)} onBlur={onInputBlur} />
+      ) : null}
       {options.map((option) => {
         const selected = draft.selectedIndices.includes(option.index);
         return (
@@ -339,8 +362,8 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
             <Pressable
               testID={`${testPrefix}-option-${option.index}`}
               accessibilityRole={question.multiSelect ? 'checkbox' : 'radio'}
-              accessibilityState={{ disabled: !!disabled, checked: selected }}
-              disabled={disabled}
+              accessibilityState={{ disabled: !!choiceDisabled, checked: selected }}
+              disabled={choiceDisabled}
               onPress={() => select(option.index)}
               style={styles.option}
             >
@@ -367,7 +390,8 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
                   value={draft.note}
                   onChangeText={(note) => onChange({ ...draft, note })}
                   onFocus={(event) => onInputFocus?.(event.nativeEvent.target)}
-                  placeholder="Notes…"
+                  onBlur={onInputBlur}
+                  placeholder={code ? "Add a note without a code…" : "Notes…"}
                   placeholderTextColor={Tokens.palette.muted}
                   editable={!disabled}
                   multiline
@@ -389,13 +413,13 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
           <Pressable
             testID={`${testPrefix}-custom-toggle`}
             accessibilityRole={question.multiSelect ? 'checkbox' : 'radio'}
-            accessibilityState={{ disabled: !!disabled, checked: draft.customOpen, expanded: draft.customOpen }}
-            disabled={disabled}
+            accessibilityState={{ disabled: !!choiceDisabled, checked: draft.customOpen, expanded: draft.customOpen }}
+            disabled={choiceDisabled}
             onPress={() => onChange({
               ...draft,
               selectedIndices: draft.customOpen ? draft.selectedIndices : [],
               customOpen: !draft.customOpen,
-              customText: draft.customOpen ? '' : draft.customText,
+              customText: draft.customOpen ? '' : draft.note || draft.customText,
               note: draft.customOpen ? draft.note : '',
             })}
             style={styles.option}
@@ -409,9 +433,10 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
               value={draft.customText}
               onChangeText={(customText) => onChange({ ...draft, customText })}
               onFocus={(event) => onInputFocus?.(event.nativeEvent.target, true)}
-              placeholder="Type your answer…"
+              onBlur={onInputBlur}
+              placeholder={code ? 'Reply without a code…' : 'Type your answer…'}
               placeholderTextColor={Tokens.palette.muted}
-              editable={!disabled}
+              editable={!choiceDisabled}
               multiline
               numberOfLines={3}
               style={[styles.textarea, styles.customTextarea, { borderColor: `${accent}66` }]}
@@ -421,7 +446,7 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
       ) : null}
       {freeText ? (
         <View style={styles.optionContainer}>
-          <TextInput
+          {!code ? <TextInput
             testID={testPrefix === 'question' ? `question-freetext-${question.index}` : `${testPrefix}-free-text`}
             value={draft.text}
             onChangeText={(text) => onChange({ ...draft, text })}
@@ -433,9 +458,12 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
               if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../utils/m1Diagnostic').m1Diagnostic('focus', { origin: 'question_free_text', target: event.nativeEvent.target, state: 'focused' });
               onInputFocus?.(event.nativeEvent.target, true);
             }}
-            onBlur={(event) => { if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../utils/m1Diagnostic').m1Diagnostic('focus', { origin: 'question_free_text', target: event.nativeEvent.target, state: 'blurred' }); }}
+            onBlur={(event) => {
+              onInputBlur?.();
+              if (process.env.EXPO_PUBLIC_HARNESS === '1') require('../utils/m1Diagnostic').m1Diagnostic('focus', { origin: 'question_free_text', target: event.nativeEvent.target, state: 'blurred' });
+            }}
             style={[styles.textarea, { borderColor: `${accent}66` }]}
-          />
+          /> : null}
           <View style={styles.optionNoteRow}>
             <Text style={[styles.noteGlyph, { color: accent }]}>⌁</Text>
             <TextInput
@@ -443,9 +471,10 @@ export function MobileQuestionOne({ entry, draft, accent, disabled: disabledProp
               value={draft.note}
               onChangeText={(note) => onChange({ ...draft, note })}
               onFocus={(event) => onInputFocus?.(event.nativeEvent.target, true)}
-              placeholder="Notes…"
+              onBlur={onInputBlur}
+              placeholder={code ? 'Reply without a code…' : 'Notes…'}
               placeholderTextColor={Tokens.palette.muted}
-              editable={!disabled}
+              editable={!choiceDisabled}
               multiline
               numberOfLines={2}
               style={[styles.textarea, { borderColor: `${accent}66` }]}
@@ -572,7 +601,7 @@ export function QuestionOverlay<T>({ entries, activeIndex, flow, accent, machine
             ? <QuestionLaterAction key={entry.key} questionId={entry.question.question_id}
               title={entry.question.asked_header || entry.question.header || title} accent={accent} disabled={submitting}
               offerOwnTime={!isSecretQuestion(entry.question)} /> : null}
-          {onSkip && entry.question.question_id && !entry.locked ? <Pressable testID="question-skip" accessibilityRole="button" disabled={!!submitting || skipHeld} accessibilityState={{ disabled: !!submitting || skipHeld }} onPress={onSkip} style={styles.secondaryButton}><Text style={styles.secondaryText}>Skip</Text></Pressable> : null}
+          {onSkip && entry.question.question_id && entry.question.can_skip && !entry.locked ? <Pressable testID="question-skip" accessibilityRole="button" disabled={!!submitting || skipHeld} accessibilityState={{ disabled: !!submitting || skipHeld }} onPress={onSkip} style={styles.secondaryButton}><Text style={styles.secondaryText}>Skip</Text></Pressable> : null}
           {activeIndex > 0 ? (
             <Pressable testID="question-page-prev" onPress={() => onIndexChange(activeIndex - 1)} style={styles.secondaryButton}><Text style={styles.secondaryText}>Back</Text></Pressable>
           ) : null}
@@ -648,7 +677,7 @@ export function QuestionCardSurface<T>({ entries, activeIndex, flow, accent, sub
           ? <QuestionLaterAction key={entry.key} questionId={entry.question.question_id}
             title={entry.question.asked_header || entry.question.header || 'Question'} accent={accent} disabled={submitting}
             offerOwnTime={!isSecretQuestion(entry.question)} /> : null}
-        {onSkip && entry.question.question_id && !entry.locked ? <Pressable testID="smart-question-skip" accessibilityRole="button" disabled={!!submitting || skipHeld} accessibilityState={{ disabled: !!submitting || skipHeld }} onPress={onSkip} style={styles.cardSkipButton}><Text style={styles.secondaryText}>Skip</Text></Pressable> : null}
+        {onSkip && entry.question.question_id && entry.question.can_skip && !entry.locked ? <Pressable testID="smart-question-skip" accessibilityRole="button" disabled={!!submitting || skipHeld} accessibilityState={{ disabled: !!submitting || skipHeld }} onPress={onSkip} style={styles.cardSkipButton}><Text style={styles.secondaryText}>Skip</Text></Pressable> : null}
         {multi ? (
           <Pressable
             testID="smart-question-previous"

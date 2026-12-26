@@ -334,6 +334,23 @@ test('top-level multiSelect dismisses without text then identity-sends exact bui
   expect(seen.some((payload) => payload.data?.subsystem === 'question_flow' && payload.data?.bug_ref === 'trackD_bug3_multiselect')).toBe(true);
 });
 
+test('legacy multiselect carries words entered before the options through one dismissal and answer', async () => {
+  const { socket } = await mountQuestion(TOP_LEVEL_MULTI_SELECT_QUESTION);
+  fireEvent.press(screen.getByTestId('question-custom-toggle'));
+  fireEvent.changeText(screen.getByTestId('question-custom-answer'), 'use both');
+  fireEvent.press(screen.getByTestId('question-option-3'));
+  fireEvent.press(screen.getByTestId('question-option-1'));
+  expect(screen.getByTestId('question-note-0').props.value).toBe('use both');
+  await act(async () => { fireEvent.press(screen.getByTestId('question-submit')); });
+  const payload = latestDismissQuestionPayload(socket);
+  expect(payload).not.toHaveProperty('text');
+  await ackDismissQuestion(socket, payload.request_id);
+  expect(latestSendPayload(socket).text).toBe(buildPentacleQuestionAnswerText({
+    question: TOP_LEVEL_MULTI_SELECT_QUESTION,
+    answers: [{ selectedOptionIndices: [1, 3], note: 'use both' }],
+  }));
+});
+
 test('custom text takes the answer slot without a notes field', async () => {
   const { socket } = await mountQuestion(OPTION_AND_TEXT_QUESTION);
 

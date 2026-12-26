@@ -19,6 +19,7 @@ export function createQuestionCardStore(storageKey?: string, storage: CardStorag
   let touched = false;
   let discardStored = false;
   let pendingDeck: readonly string[] | null = null;
+  let pendingKeepPage: string | undefined;
   // Keys on screen when he toggled or closed during loading count as seen, so only a later arrival reopens.
   const acknowledged = new Set<string>();
   const forgottenWhileLoading = new Set<string>();
@@ -53,12 +54,18 @@ export function createQuestionCardStore(storageKey?: string, storage: CardStorag
       setShown(!snapshot.shown);
       toggles.forEach(listener => listener(snapshot.shown));
     },
-    observeDeck(keys: readonly string[]) {
-      if (!hydrated) { pendingDeck = keys; return; }
+    observeDeck(keys: readonly string[], keepPage?: string) {
+      if (!hydrated) { pendingDeck = keys; pendingKeepPage = keepPage; return; }
       const first = keys.find((key) => !seen.has(key));
       liveKeys = keys;
       keys.forEach((key) => seen.add(key));
-      if (first !== undefined) { snapshot = { shown: true, pageKey: first }; emit(); persist(); }
+      if (first === undefined) return;
+      // Count arrivals as seen even while editing. A later blur must not replay the page change.
+      if (!snapshot.shown || !keepPage || snapshot.pageKey !== keepPage || !keys.includes(keepPage)) {
+        snapshot = { shown: true, pageKey: first };
+        emit();
+      }
+      persist();
     },
     forgetNotifications(ids: ReadonlySet<string>) {
       if (!hydrated) {
@@ -87,7 +94,7 @@ export function createQuestionCardStore(storageKey?: string, storage: CardStorag
     },
     reset() {
       fields.clear(); seen.clear(); snapshot = { shown: false, pageKey: null };
-      if (!hydrated) { touched = true; discardStored = true; pendingDeck = null; acknowledged.clear(); forgottenWhileLoading.clear(); }
+      if (!hydrated) { touched = true; discardStored = true; pendingDeck = null; pendingKeepPage = undefined; acknowledged.clear(); forgottenWhileLoading.clear(); }
       emit(); persist();
     },
   };
@@ -109,7 +116,8 @@ export function createQuestionCardStore(storageKey?: string, storage: CardStorag
       // A toggle, close or reset made while loading was never written; store what is in effect now.
       if (touched || forgottenWhileLoading.size) persist();
       forgottenWhileLoading.clear();
-      if (keys) store.observeDeck(keys);
+      if (keys) store.observeDeck(keys, pendingKeepPage);
+      pendingKeepPage = undefined;
     };
     storage.getItem(storageKey).then(finish, () => finish(null));
   }

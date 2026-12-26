@@ -1,6 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import QuestionDeckCard from '../../src/components/questions/QuestionDeckCard';
+import { fixtureCard, notificationFor } from './typedFixture';
 import MachineSigil from '../../src/components/MachineSigil';
 import { questionCardStore } from '../../src/components/questions/questionCardStore';
 import { baseState, durableQuestion, legacyQuestion, session, SESSION_B, HOSTS_CONFIG } from './fixtures';
@@ -57,6 +58,7 @@ beforeEach(() => {
 afterEach(() => { delete (globalThis as any).__PENTACLE_EXPO_CONFIG__; });
 
 test('embedded card has the shared controls and no header mic or See chat', () => {
+  mockState.notifications[0].question.allow_custom = true;
   render(<QuestionDeckCard embedded />);
   expect(screen.getByTestId('question-deck-card')).toBeTruthy();
   expect(screen.getByTestId('questions-unanswered-label')).toHaveTextContent('1 unanswered');
@@ -64,6 +66,97 @@ test('embedded card has the shared controls and no header mic or See chat', () =
   expect(screen.queryByTestId('questions-see-chat')).toBeNull();
   expect(screen.queryByTestId('questions-voice-mic')).toBeNull();
 });
+
+for (const flag of [undefined, false]) {
+  const permission = flag === undefined ? 'missing' : 'false';
+  test(`Skip eligibility plain deck ${permission}`, async () => {
+    if (flag !== undefined) mockState.notifications[0].question.allow_custom = flag;
+    render(<QuestionDeckCard embedded />);
+    await press('questions-custom-toggle');
+    fireEvent.changeText(screen.getByTestId('questions-custom-answer'), 'wait until tomorrow');
+    expect(screen.getByTestId('questions-custom-answer').props.value).toBe('wait until tomorrow');
+    expect(screen.queryByTestId('questions-skip')).toBeNull();
+    await press('questions-submit');
+    expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-only', text: 'wait until tomorrow' });
+  });
+
+  test(`Skip eligibility typed deck ${permission}`, async () => {
+    const row = notificationFor(fixtureCard('routine'));
+    if (flag === undefined) delete row.question.allow_custom;
+    else row.question.allow_custom = flag;
+    mockState = baseState({ sessions: [session(SESSION_B, 'Review')], notifications: [row] });
+    render(<QuestionDeckCard embedded />);
+    fireEvent.changeText(screen.getByTestId('questions-own'), 'after review');
+    await press('questions-option-1');
+    expect(screen.getByTestId('questions-own').props.value).toBe('after review');
+    expect(screen.queryByTestId('questions-skip')).toBeNull();
+    await press('questions-typed-send');
+    expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-routine', selections: ['start'], text: 'after review' });
+  });
+
+  test(`Skip eligibility Later ${permission}`, async () => {
+    openLaterCode('action-code', flag);
+    await press('smart-question-custom-toggle');
+    fireEvent.changeText(screen.getByTestId('smart-question-custom-answer'), 'try later');
+    await press('smart-question-option-1');
+    expect(screen.getByTestId('smart-question-note').props.value).toBe('try later');
+    expect(screen.queryByTestId('smart-question-skip')).toBeNull();
+    await press('smart-question-submit');
+    expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-action-code', selections: ['no_code'], text: 'try later' });
+  });
+}
+
+test('Skip eligibility Later enabled', async () => {
+  openLaterCode('action-code', true);
+  await press('smart-question-skip');
+  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-action-code', text: 'Skipped by operator' });
+});
+
+test('Skip eligibility free text', () => {
+  const row = notificationFor(fixtureCard('input'));
+  delete row.question.allow_custom;
+  mockState = baseState({ sessions: [session(SESSION_B, 'Review')], notifications: [row] });
+  render(<QuestionDeckCard embedded />);
+  expect(screen.getByTestId('questions-skip')).toBeTruthy();
+});
+
+for (const scenario of ['untouched', 'focused empty', 'typing', 'blurred draft']) {
+  test(`sibling arrival: ${scenario}`, () => {
+    const original = notificationFor(fixtureCard('routine'));
+    const sibling = notificationFor({ ...fixtureCard('routine'), id: 'sibling', title: 'Another question' });
+    mockState = baseState({ sessions: [session(SESSION_B, 'Review')], notifications: [original] });
+    render(<QuestionDeckCard embedded />);
+    const field = screen.getByTestId('questions-own');
+    const scroller = screen.getByTestId('questions-scroll');
+    const page = questionCardStore.getSnapshot().pageKey;
+    expect(page).toBe('routine:0');
+    const text = scenario === 'typing' || scenario === 'blurred draft'
+      ? Array.from({ length: 48 }, (_, i) => `Line ${i + 1}`).join('\n') : '';
+    if (scenario !== 'untouched') fireEvent(field, 'focus', { nativeEvent: { target: 42 } });
+    if (text) fireEvent.changeText(field, text);
+    if (scenario === 'blurred draft') fireEvent(field, 'blur', { nativeEvent: { target: 42 } });
+
+    act(() => {
+      mockState = { ...mockState, notifications: [original, sibling] };
+      notify();
+    });
+    expect(screen.getByTestId('questions-typed-position')).toHaveTextContent(/\/ 2$/);
+    expect(mockActions.answerPrompt).not.toHaveBeenCalled();
+    expect(mockActions.beginOptimisticQuestionAnswer).not.toHaveBeenCalled();
+    if (scenario === 'untouched') {
+      expect(questionCardStore.getSnapshot().pageKey).toBe('sibling:0');
+      return;
+    }
+    expect(questionCardStore.getSnapshot().pageKey).toBe(page);
+    // A new native subtree would lose keyboard focus and scroll even if its value were restored.
+    expect(screen.getByTestId('questions-scroll')).toBe(scroller);
+    expect(screen.getByTestId('questions-own')).toBe(field);
+    expect(field.props.value).toBe(text);
+    fireEvent.changeText(field, text + ' AFTER');
+    expect(questionCardStore.getSnapshot().pageKey).toBe(page);
+    expect(field.props.value).toBe(text + ' AFTER');
+  });
+}
 
 test('closing and reopening preserves an answer and page, while an unseen key shows its page', () => {
   render(<QuestionDeckCard embedded />);
@@ -294,6 +387,84 @@ test('a mobile Later card answers through the ordinary durable prompt route', as
   await press('smart-question-submit');
   expect(mockActions.answerPrompt).toHaveBeenCalledWith(expect.objectContaining({ questionId: 'q-answer' }));
   expect(screen.queryByText('Later · 1')).toBeNull();
+});
+
+function openLaterCode(id: 'action-code' | 'input', allowCustom?: boolean) {
+  const card = fixtureCard(id);
+  if (id === 'input') card.card.input = { type: 'code', placeholder: 'Enter code' };
+  const record = notificationFor(card, { snoozed_until: snoozesThrough });
+  if (allowCustom === undefined) delete record.question.allow_custom;
+  else record.question.allow_custom = allowCustom;
+  mockState = baseState({ sessions: [session(SESSION_B, 'Review')], notifications: [record] });
+  render(<QuestionDeckCard />);
+  fireEvent.press(screen.getByText('Later · 1'));
+  fireEvent.press(screen.getByText('Open card'));
+}
+
+test('Later code: deselecting and reselecting keeps a note with no_code', async () => {
+  openLaterCode('action-code');
+  await press('smart-question-option-1');
+  fireEvent.changeText(screen.getByTestId('smart-question-note'), 'try later');
+  await press('smart-question-option-1');
+  expect(screen.getByTestId('smart-question-custom-answer').props.value).toBe('try later');
+  await press('smart-question-option-1');
+  expect(screen.getByTestId('smart-question-option-1').props.accessibilityState.checked).toBe(true);
+  await press('smart-question-submit');
+  expect(mockActions.answerPrompt).toHaveBeenCalledTimes(1);
+  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-action-code', selections: ['no_code'], text: 'try later' });
+});
+
+test('Later code: ordinary words first still allow an explicit choice', async () => {
+  openLaterCode('action-code');
+  await press('smart-question-custom-toggle');
+  fireEvent.changeText(screen.getByTestId('smart-question-custom-answer'), 'try later');
+  await press('smart-question-option-1');
+  expect(screen.getByTestId('smart-question-option-1').props.accessibilityState.checked).toBe(true);
+  expect(screen.getByTestId('smart-question-note').props.value).toBe('try later');
+  await press('smart-question-submit');
+  expect(mockActions.answerPrompt).toHaveBeenCalledTimes(1);
+  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-action-code', selections: ['no_code'], text: 'try later' });
+});
+
+test('Later code: free text code and note are mutually exclusive', async () => {
+  openLaterCode('input');
+  const input = screen.getByTestId('smart-question-free-text');
+  const note = screen.getByTestId('smart-question-note');
+  fireEvent.changeText(input, 'EXAMPLE');
+  expect(note.props.editable).toBe(false);
+  fireEvent.changeText(input, '');
+  fireEvent.changeText(note, 'try later');
+  expect(input.props.editable).toBe(false);
+  await press('smart-question-submit');
+  expect(mockActions.answerPrompt).toHaveBeenCalledTimes(1);
+  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-input', text: 'try later' });
+});
+
+test('Later sends the action code alone and keeps choices available after clearing it', async () => {
+  openLaterCode('action-code');
+  const code = screen.getByTestId('smart-question-code');
+  fireEvent.changeText(code, 'EXAMPLE');
+  expect(screen.getByTestId('smart-question-custom-toggle')).toBeDisabled();
+  expect(screen.getByTestId('smart-question-option-1')).toBeDisabled();
+  fireEvent.changeText(code, '');
+  expect(screen.getByTestId('smart-question-option-1')).not.toBeDisabled();
+  fireEvent.changeText(code, 'EXAMPLE');
+  await press('smart-question-submit');
+  expect(mockActions.answerPrompt).toHaveBeenCalledTimes(1);
+  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-action-code', text: 'EXAMPLE' });
+});
+
+test('Later sends a free text code on its own after clearing ordinary words', async () => {
+  openLaterCode('input');
+  const input = screen.getByTestId('smart-question-free-text');
+  const note = screen.getByTestId('smart-question-note');
+  fireEvent.changeText(note, 'try later');
+  expect(input.props.editable).toBe(false);
+  fireEvent.changeText(note, '');
+  fireEvent.changeText(input, 'EXAMPLE');
+  await press('smart-question-submit');
+  expect(mockActions.answerPrompt).toHaveBeenCalledTimes(1);
+  expect(mockActions.answerPrompt).toHaveBeenCalledWith({ questionId: 'q-input', text: 'EXAMPLE' });
 });
 
 test('lane dismissal handles Skip and close without sending an answer', async () => {
