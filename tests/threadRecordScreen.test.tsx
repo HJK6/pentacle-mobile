@@ -3063,6 +3063,44 @@ describe('ordinary desk thread reading and sending', () => {
       design: require('../src/services/threadStatusContext').designManifest(card.card.design)};
   }
 
+  test.each(['registered', 'saved'])('a question selected from Status reveals the start of a tall card (%s)', async route => {
+    mockJourney = true;
+    const link = seedReview();
+    if (route === 'registered') show = {...show, chat: lead};
+    await act(async () => activity(0));
+    render(<ThreadsScreen />);
+    fireEvent.press(await screen.findByLabelText('Open ' + planner));
+    await screen.findByTestId('composer-input');
+    await screen.findByTestId('question-deck-card');
+    await tick(100);
+    expect(frames('prompt.status').some(frame => frame.question_id === link.questionId)).toBe(true);
+    const list = () => screen.UNSAFE_getAllByType(FlatList).find(view => view.props.testID === 'transcript-list')!.props;
+    const layout = (height: number) => ({nativeEvent: { layout: {width: 390, height, x: 0, y: 0} }});
+    const viewport = 400;
+    const height = 510;
+    act(() => {
+      list().onLayout(layout(viewport));
+      screen.getByTestId('transcript-bottom-item').props.onLayout?.(layout(height));
+    });
+    readEarlier(420);
+    await tick(200);
+    const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+    try {
+      fireEvent.press(screen.getByTestId('thread-status-chip'));
+      await screen.findByTestId('thread-status-attention');
+      fireEvent.press(await screen.findByLabelText(question!.envelope.title));
+      await tick(100);
+      await screen.findByLabelText('Back to Status');
+      await tick(200);
+      const padding = StyleSheet.flatten(list().contentContainerStyle).paddingTop;
+      expect(scroll).toHaveBeenLastCalledWith(expect.objectContaining({offset: height + padding - viewport}));
+      fireEvent.press(screen.getByLabelText('Back to Status'));
+      await tick(100);
+      expect(scroll).toHaveBeenLastCalledWith(expect.objectContaining({offset: 420}));
+      expect(frames('prompt.answer')).toHaveLength(0);
+    } finally { scroll.mockRestore(); }
+  });
+
   test.each(['saved', 'registered'].flatMap(route => ['none', 'plain', 'review', 'both'].map(kind => [route, kind])))(
     '%s shows the existing cards only for this thread (%s)', async (route, kind) => {
       mockJourney = true;
