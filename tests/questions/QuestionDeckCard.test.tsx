@@ -633,7 +633,7 @@ describe('long answer caret', () => {
     const end = body.instance.scrollToEnd as jest.Mock;
     const field = input();
     const layout = (height: number) => {
-      fireEvent(field, 'layout', { nativeEvent: { layout: { x: 0, y: 194, width: 300, height } } });
+      fireEvent(field, 'layout', { persist: () => undefined, nativeEvent: { layout: { x: 0, y: 194, width: 300, height } } });
       frame();
     };
     layout(44);
