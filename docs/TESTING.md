@@ -11,6 +11,19 @@ Review tests cover changed membership, revisions, custom feedback and replay.
 Native scrolling, keyboard placement and installed voice still require device
 proof.
 
+For linked Home history, run
+`npm test -- --runInBand --runTestsByPath tests/threadRecordScreen.test.tsx -t "registered linked history"`.
+The registered session still owns the composer, receipts, unread count and
+reading position. Only a verified thread supplies full timeline pages to Chat.
+Each successful access check refreshes the loaded interval, even at the same
+revision. The first page and subsequent taps extend that interval independently
+of the native history cursor. Chat interleaves eligible Home inputs and
+publications by time, retaining the service order for ties and matching rows by
+source identity. No linked row enters the session store. An invalid read clears
+the linked window and any gallery containing withdrawn media. The fixtures use
+synthetic service decisions, including a withdrawn grouped answer, and leave
+routing unchanged.
+
 The mobile global-voice extension has focused real-owner capture/delivery and
 bounded-context coverage in `tests/voiceEverywhere.test.tsx`,
 `tests/voiceContext.test.ts`, `tests/voiceControlHosts.test.tsx`,

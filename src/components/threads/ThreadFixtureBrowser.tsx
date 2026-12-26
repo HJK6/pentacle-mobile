@@ -221,6 +221,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   const currentReads = useRef(reads);
   currentReads.current = reads;
   const showRequest = useRef(0);
+  const [linkedRefresh, setLinkedRefresh] = useState<number>();
   const [milestoneRefresh, setMilestoneRefresh] = useState(0);
   const [current, setCurrent] = useState<ReadState>(null);
   const warm = useMemo<WarmStatus>(() => ({}), [reader, reader.status, chatScope, refreshKey]);
@@ -373,6 +374,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         proven.current = show;
         if (show.chat) {
           threadChatCache.keep(ticket, chatScope, threadId, show);
+          setLinkedRefresh(AppState.currentState === 'background' ? undefined : token);
           setRead({ threadId, reader, show, pages: [], verifiedOn: refreshKey, unavailable: false });
           return;
         }
@@ -545,6 +547,8 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         if (show.chat) {
           noHistory();
           if (paging()) epoch.current += 1;
+          // A link can be withdrawn without changing this thread's revision.
+          setLinkedRefresh(away ? undefined : token);
           if (prior.verifiedOn !== refreshKey || JSON.stringify(show) !== JSON.stringify(prior.show))
             setRead({ threadId: id, reader, show, pages: [], verifiedOn: refreshKey, unavailable: false });
           return;
@@ -558,6 +562,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       } catch (error) {
         if (!isShowCurrent(version, token)) return;
         reads.acceptShow(id, token);
+        setLinkedRefresh(undefined);
         // The first page still runs on the permission it was given.
         if ((active.current?.show || paging()) && transientReadFailure(error)) return;
         handlers.current.rejectRead(id, threadReadAccessDenied(error));
@@ -695,7 +700,11 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
       arm();
     };
     const appState = AppState.addEventListener('change', next => {
-      if (next === 'background') { away = true; clearTimeout(timer); }
+      if (next === 'background') {
+        away = true;
+        clearTimeout(timer);
+        setLinkedRefresh(undefined);
+      }
       else if (next === 'active' && away) {
         away = joining = false;
         due.check = due.all = due.extras = Date.now();
@@ -810,6 +819,9 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     ...thread,
     ...decoration,
     chat: show?.chat,
+    linkedHistory: verified && authorized && show?.chat ? {
+      threadId: thread.id, scope: status.scope, refresh: linkedRefresh, timeline: reader.timeline,
+    } : undefined,
     accentTarget: typeof lead?.stream_id === 'string' && typeof lead.generation === 'string'
       ? { stream_id: lead.stream_id, generation: lead.generation } : undefined,
     loading: selected?.threadId === thread.id && ((!selected.show && !selected.unavailable)

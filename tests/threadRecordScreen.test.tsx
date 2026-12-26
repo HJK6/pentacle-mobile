@@ -3411,6 +3411,255 @@ describe('ordinary desk thread reading and sending', () => {
     return {home, saved, session, stream_id, event, events};
   }
 
+  describe('registered linked history', () => {
+    const home = assistantVoiceOrigin().stream_id;
+    const prompt = (n: number, text: string) => ({
+      ...entry(n, text), subject_stream: home, opening_words: text, pointer: { route_id: 'home-' + n },
+    });
+    const publication = (n: number, text: string, author: string) => ({
+      ...reply(n, text), subject_stream: home, author, opening_words: text, pointer: { publication_key: 'planner-' + n },
+    });
+    const texts = () => rows().map(row => row.text);
+    const native = ['Planner response', 'Planner input'];
+    const load = () => act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
+
+    test.each(['desk', 'lead', 'handback'])('interleaves the %s exchange once and keeps native sends', async route => {
+      const desk = 'hostc:desk';
+      const author = route === 'lead' ? lead.stream_id : desk;
+      const media = route === 'desk' ? { attachments: [mockImage] } : { voice: { duration_s: 15 } };
+      const question = { ...prompt(1, 'Which paper?'), ...media };
+      const ack = publication(2.5, 'Checking.', route === 'desk' ? desk : lead.stream_id);
+      const final = publication(4, 'Use linen.', author);
+      timeline = asPage([final, { ...entry(3, 'Unrelated'), subject_stream: 'thread:' + thread_id },
+        { ...ack, happened_at: '2026-01-01T00:02:30.000Z' }, question,
+        { ...prompt(0, 'Withdrawn'), source_missing: true }, { ...prompt(-1, 'Preview'), full_text: false },
+        { ...prompt(-2, 'Delivery'), subject_kind: 'delivery', entry_kind: 'delivery' }]);
+      const { session, event } = await mountJourney('registered');
+      if (route !== 'desk') {
+        const id = 'thread-lead:' + 'a'.repeat(64);
+        await act(async () => socket.message({type: 'chat.event', event: {
+          ...event(5, '[pentacle-notice:' + id + ']\nWhich paper?'), kind: 'USER',
+          message_envelope: { schema_version: 1, kind: 'notice_marker', id },
+        }}));
+      }
+      await tick(100);
+      expect(texts()).toEqual(['Use linen.', native[0], 'Checking.', native[1], 'Which paper?']);
+      expect(rows()[0]).toMatchObject({ label: author, threadSourcePointer: final.pointer });
+      expect(rows().at(-1)).toMatchObject({ label: 'operator', ...media });
+      expect(new Set(rows().map(row => row.id)).size).toBe(5);
+      expect(historyFrames()[0]).toMatchObject({ thread: thread_id, full: true });
+      expect(frames('send')).toHaveLength(0);
+      storage.io.now = () => Date.now();
+      fireEvent.changeText(input(), 'Use the larger size');
+      fireEvent.press(sendButton());
+      await tick(100);
+      expect(frames('send')).toEqual([expect.objectContaining({
+        host: session.host, session_name: session.session_name, text: 'Use the larger size',
+      })]);
+      for (const verb of [append, legacy, start, 'prompt.answer']) expect(frames(verb)).toHaveLength(0);
+    });
+
+    test('rechecks older pages at the same revision and discards a late tap at the same cursor', async () => {
+      const head = publication(4, 'Planner response', lead.stream_id);
+      const old = prompt(1, 'Old link');
+      const boundary = prompt(0, 'Still linked');
+      let older = [old, boundary];
+      let held: Record<string, unknown> | undefined;
+      timelineReply = frame => {
+        if (!frame.after_key) return asPage([head]);
+        if (frame.after_key[1] === head.subject_id) return asPage(older);
+        held = frame;
+        return undefined;
+      };
+      const {events} = await mountJourney('registered link');
+      await tick(100);
+      expect(texts()).toEqual(['Planner response', ...native]);
+      const anchor = rows()[1].id;
+      readEarlier();
+      await load();
+      expect(texts()).toEqual(['Planner response', ...native, 'Old link', 'Still linked']);
+      await liveFor(13_000, events);
+      await load();
+      expect(held?.after_key).toEqual(cursor(boundary));
+      older = [boundary];
+      await liveFor(2_000, events);
+      expect(texts()).toEqual(['Planner response', ...native, 'Still linked']);
+      await act(async () => socket.message({ ...asPage([prompt(-1, 'Late link')]), request_id: held!.request_id }));
+      expect(texts()).toEqual(['Planner response', ...native, 'Still linked']);
+      expect(rows()[1].id).toBe(anchor);
+      expect(listProps().maintainVisibleContentPosition).toMatchObject({ minIndexForVisible: 0 });
+      expect(frames('send')).toHaveLength(0);
+    });
+
+    test.each(['denial', 'wrong thread', 'reconnect'])('retires linked content on %s', async reason => {
+      timeline = asPage([prompt(1, 'Previously visible')]);
+      const {session, events} = await mountJourney('registered');
+      await tick(100);
+      expect(texts()).toEqual([...native, 'Previously visible']);
+      if (reason === 'reconnect') {
+        await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(5000); });
+        expect(screen.queryByText('Previously visible')).toBeNull();
+        timeline = asPage([]);
+        await act(async () => { welcome(); socket.message({type: 'snapshot', sessions: [session], events}); });
+        await screen.findByText('Planner response');
+        await waitFor(() => expect(historyFrames().length).toBeGreaterThan(0));
+        expect(texts()).toEqual(native);
+      } else {
+        timelineReply = () => reason === 'denial' ? {type: history + '.error', error_code: 'thread_not_found'}
+          : {...asPage([prompt(1, 'Other thread')]), thread_id: wire.list.threads[1].thread_id};
+        await liveFor(15_000, events);
+        expect(screen.queryByText('Previously visible')).toBeNull();
+        expect(screen.queryByText('Other thread')).toBeNull();
+      }
+      expect(frames('send')).toHaveLength(0);
+    });
+
+    test('covers every native boundary tie and drops a grouped answer without touching native state', async () => {
+      const first = { ...prompt(2, 'First tie'), subject_id: 'a' };
+      const second = { ...prompt(2, 'Second tie'), subject_id: 'b' };
+      const third = { ...prompt(2, 'Third tie'), subject_id: 'c' };
+      const grouped = publication(5, 'Both sizes fit', lead.stream_id);
+      let head = [grouped, first];
+      timelineReply = frame => {
+        if (!frame.after_key) return asPage(head);
+        if (frame.after_key[1] === 'a') return asPage([second]);
+        if (frame.after_key[1] === 'b') return asPage([third, prompt(1, 'Outside this window')]);
+        return asPage([]);
+      };
+      const {events, stream_id} = await mountJourney('registered');
+      await tick(100);
+      expect(texts()).toEqual([grouped.text, ...native, first.text, second.text, third.text]);
+      expect(historyFrames().some(frame => frame.after_key && JSON.stringify(frame.after_key) === JSON.stringify(cursor(second)))).toBe(true);
+      const ids = rows().slice(1).map(row => row.id);
+      const summary = () => stream.getPentacleStreamState().sessions.find(s => s.stream_id === stream_id)?.last_text;
+      await liveFor(1000, events);
+      const previous = summary();
+      const notifications = stream.getPentacleStreamState().notifications.length;
+      readEarlier();
+      // The service no longer returns the answer after a parent is corrected.
+      head = [publication(6, 'Different answer', lead.stream_id), first];
+      await liveFor(15_000, events);
+      expect(texts()).toEqual(['Different answer', ...native, first.text, second.text, third.text]);
+      expect(rows().slice(1).map(row => row.id)).toEqual(ids);
+      expect(latest()).toBeTruthy();
+      expect(summary()).toBe(previous);
+      expect(stream.getPentacleStreamState().notifications).toHaveLength(notifications);
+      expect(stream.getPentacleStreamState().events.some(row => row.text === 'Different answer')).toBe(false);
+      expect(screen.queryByTestId('thread-reply-' + thread_id)).toBeNull();
+      expect(frames('send')).toHaveLength(0);
+    });
+
+    test('retires the open photo after a failed timeline read and leaves the native chat usable', async () => {
+      const { ChatMessageRow } = require('../src/components/chat/Chat');
+      const { ImageViewerModal } = require('../src/components/ImageViewerModal');
+      timeline = asPage([{ ...prompt(1, 'Photo'), attachments: [mockImage] }]);
+      const {events} = await mountJourney('registered');
+      await tick(100);
+      const photo = screen.UNSAFE_getAllByType(ChatMessageRow).find(row => row.props.item.text === 'Photo')!;
+      expect(photo.props.readOnly).toBe(true);
+      act(() => photo.props.onPressAttachment('fixture', 0));
+      const gallery = () => screen.UNSAFE_getByType(ImageViewerModal).props.gallery;
+      expect(gallery().images[0].attachment.key).toBe(mockImage.key);
+      timelineReply = () => ({type: history + '.error', error_code: 'thread_ledger_unavailable'});
+      await liveFor(15_000, events);
+      expect(gallery()).toBeNull();
+      expect(texts()).toEqual(native);
+      expect(input()).toBeTruthy();
+    });
+
+    test('returning to the foreground requires a fresh timeline even on the same connection', async () => {
+      const { AppState } = require('react-native');
+      const changed = new Set<(state: string) => void>();
+      const original = AppState.addEventListener;
+      AppState.addEventListener = (_type: string, listener: (state: string) => void) => {
+        changed.add(listener);
+        return { remove: () => changed.delete(listener) };
+      };
+      const transition = (state: string) => act(async () => { for (const listener of [...changed]) listener(state); });
+      try {
+        timeline = asPage([prompt(1, 'Old photo caption')]);
+        await mountJourney('registered');
+        await tick(100);
+        expect(texts()).toEqual([...native, 'Old photo caption']);
+        const connection = socket;
+        await transition('background');
+        let held: Record<string, any> | undefined;
+        timelineReply = frame => { held = frame; return undefined; };
+        await transition('active');
+        await tick(100);
+        expect(socket).toBe(connection);
+        expect(held?.thread).toBe(thread_id);
+        expect(texts()).toEqual(native);
+        await act(async () => socket.message({ ...asPage([prompt(1, 'Current caption')]), request_id: held!.request_id }));
+        expect(texts()).toEqual([...native, 'Current caption']);
+      } finally { AppState.addEventListener = original; }
+    });
+
+    test.each(['unsupported', 'combined', 'lead removed'])('never keeps stale rows after the thread changes (%s)', async reason => {
+      timeline = asPage([prompt(1, 'Previously authorized')]);
+      const {events} = await mountJourney('registered');
+      await tick(100);
+      expect(texts()).toEqual([...native, 'Previously authorized']);
+      if (reason === 'unsupported') {
+        timelineReply = () => ({type: history + '.error', error_code: 'unsupported'});
+      } else if (reason === 'combined') {
+        const other = wire.list.threads[1].thread_id;
+        show = { ...show, state: 'finished', canonical_thread_id: other, merged_into: other };
+      } else {
+        show = { ...capable, title: planner };
+        timeline = asPage([entry(4, 'Saved conversation')]);
+      }
+      await liveFor(15_000, events);
+      expect(screen.queryByText('Previously authorized')).toBeNull();
+      if (reason === 'unsupported') expect(texts()).toEqual(native);
+      else if (reason === 'combined') expect(screen.queryByTestId('composer-input')).toBeNull();
+      else expect(texts()).toEqual(['Saved conversation']);
+      expect(frames('send')).toHaveLength(0);
+    });
+
+    test('a cold offline link cannot use the previously displayed exchange', async () => {
+      timeline = asPage([prompt(1, 'Before correction')]);
+      await mountJourney('registered link');
+      await tick(100);
+      expect(texts()).toEqual([...native, 'Before correction']);
+      await cleanupAsync();
+      const reads = historyFrames().length;
+      timeline = asPage([]);
+      await act(async () => socket.close());
+      render(<ThreadRoute />);
+      await tick(100);
+      expect(screen.queryByText('Before correction', {includeHiddenElements: true})).toBeNull();
+      expect(historyFrames()).toHaveLength(reads);
+    });
+
+    test('a delayed page cannot supply a replacement lead generation', async () => {
+      let held: Record<string, any> | undefined;
+      const first = prompt(1, 'Original generation');
+      timelineReply = frame => {
+        if (!frame.after_key) return asPage([first]);
+        held = frame;
+        return undefined;
+      };
+      const {events, session} = await mountJourney('registered');
+      await liveFor(13_000, events);
+      readEarlier();
+      await load();
+      expect(held?.after_key).toEqual(cursor(first));
+      const stale = held!;
+      const replacement = { ...lead, generation: 'new-generation' };
+      show = { ...show, lead: replacement, chat: replacement };
+      timelineReply = () => asPage([prompt(1, 'Current generation')]);
+      await liveFor(2_000, events);
+      const current = { ...session, session_generation: replacement.generation };
+      await act(async () => socket.message({ type: 'snapshot', sessions: [current], events: events.map(row => ({...row, ...current})) }));
+      await screen.findByText('Current generation');
+      await act(async () => socket.message({ ...asPage([prompt(0, 'Obsolete generation')]), request_id: stale.request_id }));
+      expect(screen.queryByText('Obsolete generation')).toBeNull();
+      expect(screen.getByText('Current generation')).toBeTruthy();
+      expect(frames('send')).toHaveLength(0);
+    });
+  });
+
   async function mountLinkedHome(mode: 'saved' | 'registered' = 'saved', ids: string[] = [thread_id], offPage = false, mountStack?: () => void, protectedHome: boolean | Record<string, boolean> = false) {
     const { session, stream_id, event } = await mountJourney('home', mountStack, protectedHome);
     if (mode === 'registered') {

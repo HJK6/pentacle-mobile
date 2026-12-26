@@ -7,6 +7,7 @@ import { ThreadFilingCards, filingRows, type FilingTarget, type RowFilings } fro
 import { useThreadLabels } from './useThreadLabels';
 import { useThreadReply } from './useThreadReply';
 import { DeliveryControls, type Delivery } from './Delivery';
+import { useLinkedHistory, type LinkedHistorySource } from '../threads/useLinkedHistory';
 import type { ThreadMessageView } from '../threads/ThreadBrowser';
 import { threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 import { registeredDraftKey, isThreadVoiceRequestId, threadInputRowId, threadVoiceRequestId } from '../../services/threadSendProtocol';
@@ -982,6 +983,7 @@ export function orderChatRows(
   sourceItems: readonly PentacleTranscriptItem[] = detailItems,
   eventTimestamps: ReadonlyMap<string, string> = new Map(),
   cursorOrder = false,
+  linkedPages?: readonly ThreadTimeline[],
 ): ThreadRow[] {
   const rowTimestamp = (item: PentacleTranscriptItem) => item.timestamp ?? eventTimestamps.get(item.id)
     ?? (item.optimisticId ? eventTimestamps.get(item.optimisticId) : undefined)
@@ -1026,10 +1028,12 @@ export function orderChatRows(
   for (const projection of answerProjectionItems) append(projection);
   // Timestamped rows share one order, including late echoes and retained takes.
   // Keep legacy untimed anchor slots without inventing a timestamp for them.
-  return chatRows(ordered, cursorOrder ? undefined : rowTimestamp);
+  const rows = chatRows(ordered, cursorOrder ? undefined : rowTimestamp);
+  return linkedPages?.length ? withLinkedHistory(rows, linkedPages) : rows;
 }
 
 type ChatFeed = {
+  linkedPages?: readonly ThreadTimeline[];
   events?: readonly ThreadRow[];
   ledger?: Pick<LedgerSource, 'pages' | 'messages' | 'intents' | 'coveredConfirmed' | 'readOnly' | 'sourceDetail' | 'inlineHome'>
     & { home?: readonly PentacleTranscriptItem[]; preview?: ThreadMessageView };
@@ -1127,7 +1131,7 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry): T
       || (item.source === 'pane' && inputs.has(item.text))) continue;
     answers.push(sessionQuestionProjectionItem(item));
   }
-  return orderChatRows(visible, answers, entries, timestamps, !!ledger);
+  return orderChatRows(visible, answers, entries, timestamps, !!ledger, source.linkedPages);
 }
 
 function useChatTranscript(feed: ChatFeed, exact?: ThreadTimelineEntry) {
@@ -1142,6 +1146,7 @@ export type SessionScreenProps = {
   // (docs/assistant_home_contracts.md). Embedded screens never redirect away on a missing session.
   header?: React.ReactNode;
   threadBinding?: ThreadLead & {threadId: string};
+  linkedHistory?: LinkedHistorySource;
   sourceNavigation?: ThreadSourceNavigation;
   /** A covering parent keeps this conversation mounted but owns visible controls. */
   conversationVisible?: boolean;
@@ -1156,8 +1161,8 @@ export default function PentacleSessionScreen() {
   return <SessionScreen streamId={decodeURIComponent(params.streamId || '')} />;
 }
 
-export function SessionScreen({streamId, threadBinding, sourceNavigation, onHomeAnchorMissing, ...extras}: SessionScreenProps) {
-  return <Chat source={{streamId, threadBinding, sourceNavigation}} actions={{onHomeAnchorMissing}} extras={extras} />;
+export function SessionScreen({streamId, threadBinding, linkedHistory, sourceNavigation, onHomeAnchorMissing, ...extras}: SessionScreenProps) {
+  return <Chat source={{streamId, threadBinding, linkedHistory, sourceNavigation}} actions={{onHomeAnchorMissing}} extras={extras} />;
 }
 
 function SessionChat(props: SessionScreenProps & HistoryProps) {
@@ -2133,7 +2138,24 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     timestamps: questionEventTimestamps, takes: voiceState.takes.filter(t => t.streamId === streamId),
   }), [authoritativeQuestionAnswerProjections, !!chatBehind, detail?.transcriptItems, earlierLocalMessageIds, earlierLocalRows,
     questionAnswerProjections, questionEventTimestamps, voiceState, streamId, timeZone]);
-  const transcriptData = useChatTranscript(feed, sourceNavigation?.exact);
+  // Only the displayed list gets these authorized rows. Native history, receipts,
+  // unread counts and saved positions still use the original session transcript.
+  const linkedSource = confirmed && isFocused && threadBinding && threadBinding.threadId === props.linkedHistory?.threadId
+    ? props.linkedHistory : undefined;
+  const includeLinked = !!linkedSource;
+  const oldestNative = useMemo(() => {
+    let oldest = Infinity;
+    if (includeLinked) for (const row of feed.events ?? []) {
+      const time = Date.parse(row.timestamp ?? '');
+      if (Number.isFinite(time)) oldest = Math.min(oldest, time);
+    }
+    return oldest;
+  }, [includeLinked, feed.events]);
+  const linked = useLinkedHistory(linkedSource, oldestNative);
+  const conversationFeed = useMemo(() => linked.pages.length ? { ...feed, linkedPages: linked.pages } : feed, [feed, linked.pages]);
+  const transcriptData = useChatTranscript(conversationFeed, sourceNavigation?.exact);
+  const linkedEarlier = sourceNavigation?.exact ? undefined : linked.loadEarlier;
+  const hasLinkedRows = includeLinked && transcriptData.some(row => row.linkedHome);
   const threadSources = usePentacleStreamSelectorWhen(!!sourceNavigation && !!threadBinding && isFocused, state => {
     if (!sourceNavigation || !threadBinding || !state.sessions.some(item => item.stream_id === threadBinding.stream_id
       && item.session_generation === threadBinding.generation)) return undefined;
@@ -2155,7 +2177,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   // Anchor probes require positive full visibility. A partially clipped newest
   // row must not certify bottom-follow after a late height expansion.
   const onTranscriptViewableItemsChanged = useRef(({ viewableItems }: { viewableItems: ViewToken[] }) => {
-    const visible = viewableItems.find((entry) => entry.isViewable && entry.item) ?? viewableItems[0];
+    const anchors = viewableItems.filter(entry => !entry.item?.linkedHome);
+    const visible = anchors.find((entry) => entry.isViewable && entry.item) ?? anchors[0];
     const item = visible?.item as PentacleTranscriptItem | undefined;
     transcriptVisibleAnchorRef.current = item
       ? {
@@ -3658,8 +3681,9 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           directChildForTranscript, ...(confirmed && { retryFromChat, discardFromChat }), onTranscriptViewableItemsChanged, threadBinding,
           openChild: child => setAgentThreadTarget({parentStreamId: streamId, parentGeneration: session?.session_generation ?? null, child}) }}
         newerLabel={newerLabel} waitingCount={waitingCount}
-        emptyStateVisible={emptyStateVisible} loadedEarlierRemaining={loadedEarlierRemaining}
-        loadEarlier={loadEarlierAvailable ? handleLoadEarlier : undefined} loadingEarlier={loadingEarlier}
+        emptyStateVisible={emptyStateVisible && !hasLinkedRows} loadedEarlierRemaining={loadedEarlierRemaining}
+        loadEarlier={loadEarlierAvailable ? handleLoadEarlier : linkedEarlier}
+        loadingEarlier={loadingEarlier || !!linked.loading}
         onTouch={() => probeFocusedLiveness('tap')}
         onDrag={(active) => {
           if (active) probeFocusedLiveness('scroll');
@@ -3695,7 +3719,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
             </Text>
           </Pressable>
         ) : null}
-        renderPlaceholder={shouldRenderTranscript ? undefined : () => chatOpenLoadState.shell === 'preview' && shellSlice.preview ? (
+        renderPlaceholder={shouldRenderTranscript || hasLinkedRows || linkedEarlier ? undefined : () => chatOpenLoadState.shell === 'preview' && shellSlice.preview ? (
             <View
               key={shellSlice.preview.key}
               style={styles.transcriptLoading}
@@ -5035,6 +5059,7 @@ const inputKey = threadInputRowId;
 const NO_THREAD_TAKES: readonly VoiceTake[] = [];
 
 type ThreadRow = PentacleTranscriptItem & {
+  linkedHome?: boolean;
   threadSourcePointer?: Readonly<Record<string, unknown>>;
   sourceKey?: string;
   threadRequestId?: string;
@@ -5136,7 +5161,7 @@ export type Conversation = {
   };
   extras: { chrome: HostChrome };
 } | {
-  source: Pick<SessionScreenProps, 'streamId' | 'threadBinding' | 'sourceNavigation'>;
+  source: Pick<SessionScreenProps, 'streamId' | 'threadBinding' | 'linkedHistory' | 'sourceNavigation'>;
   actions: Pick<SessionScreenProps, 'onHomeAnchorMissing'>;
   extras: Pick<SessionScreenProps, 'conversationVisible' | 'header' | 'questionsInHeader'>;
 };
@@ -5225,6 +5250,30 @@ function ledgerEvent(entry: ThreadTimelineEntry, inline: Set<string>, seen: Set<
     ...(!dashboardLink && accessible && kind === 'reply' && threadFilmMedia(entry)),
     // A summary needs his full words behind it, so a preview or missing source shows none.
     ...(accessible && kind === 'input' && { summary: decodeMessageSummary(entry.summary) })});
+}
+
+const LINKED_ROW = 'linked:';
+
+// Keep native order, including untimed rows. The viewport is newest first.
+// The service cursor orders linked ties by identity, even across a page break.
+function withLinkedHistory(native: ThreadRow[], pages: readonly ThreadTimeline[]): ThreadRow[] {
+  const linked: ThreadRow[] = [];
+  const inline = new Set<string>(), seen = new Set<string>();
+  for (const entry of mergeThreadTimelinePages(pages)) {
+    if (entry.subject_stream !== ASSISTANT_STREAM_ID || entry.source_missing || !entry.full_text
+      || entry.entry_kind !== entry.subject_kind
+      || (entry.subject_kind !== 'operator_message' && entry.subject_kind !== 'publication')) continue;
+    const row = ledgerEvent(entry, inline, seen, true, true);
+    if (row) linked.push({ ...row, id: LINKED_ROW + row.id, linkedHome: true, threadRequestId: undefined });
+  }
+  if (!linked.length) return native;
+  const rows: ThreadRow[] = [];
+  for (const row of native) {
+    const time = Date.parse(row.timestamp ?? '');
+    while (linked.length && Date.parse(linked[linked.length - 1].timestamp!) > time) rows.push(linked.pop()!);
+    rows.push(row);
+  }
+  return rows.concat(linked.reverse());
 }
 
 function ledgerReceipts(turns: readonly ThreadTurn[]) {
@@ -5444,6 +5493,14 @@ function ChatViewport({
   const openImageViewer = useCallback((rowId: string, attachmentIndex: number) => {
     setViewerGallery(createImageGallery(transcriptData, rowId, attachmentIndex));
   }, [transcriptData]);
+  // Galleries snapshot all image occurrences, including adjacent rows. A
+  // withdrawn photo must also disappear from an already open swipe gallery.
+  const visibleGallery = viewerGallery?.images.some(image => image.rowId.startsWith(LINKED_ROW)
+    && !transcriptData.some(row => row.id === image.rowId && row.attachments?.[image.attachmentIndex]?.key === image.attachment.key))
+    ? null : viewerGallery;
+  useLayoutEffect(() => {
+    if (viewerGallery && !visibleGallery) setViewerGallery(null);
+  }, [viewerGallery, visibleGallery, setViewerGallery]);
   const openDesign = useCallback((target?: DesignTarget) => {
     router.push(designDashboardHref(target));
   }, [router]);
@@ -5460,7 +5517,7 @@ function ChatViewport({
     [inspecting, ready, sourceNavigation?.filings, transcriptData, loadEarlier]);
   const readOnly = inspecting || composer === null;
   const renderTranscriptItem = useCallback(({ item, index }: { item: ThreadRow; index: number }) => (
-    <ChatMessageRow readOnly={readOnly} expanded={harnessExpandedRowId === item.id}
+    <ChatMessageRow readOnly={readOnly || !!item.linkedHome} expanded={harnessExpandedRowId === item.id}
       item={item} notice={item.notice}
       statusMarkers={sourceAdapter.markers.get(item.id)}
       staleFacts={sourceAdapter.stale}
@@ -5576,24 +5633,26 @@ function ChatViewport({
     };
 
 
+    // Linked Home messages are read in their own stream.
+    const counted = native?.threadBinding ? transcriptData.filter(row => !row.linkedHome) : transcriptData;
     // Session windows count all arrivals. A saved page instead has a stable
     // cursor, so backfill and local confirmations never increase its count.
     if (!hasInitializedLastSeenRef.current || isAtBottomRef.current) {
       hasInitializedLastSeenRef.current = true;
       lastSeenKeyRef.current = newestEntry ? timelineEntryKey(newestEntry) : null;
-      readRowsRef.current = !newestEntry && transcriptData.length
-        ? { ids: new Set(transcriptData.flatMap(rowIdentities)), at: Date.parse(transcriptData[0].timestamp ?? '') } : null;
+      readRowsRef.current = !newestEntry && counted.length
+        ? { ids: new Set(counted.flatMap(rowIdentities)), at: Date.parse(counted[0].timestamp ?? '') } : null;
       setUnreadCount(0);
       return schedulePlannedScroll();
     }
     const boundary = lastSeenKeyRef.current, read = readRowsRef.current;
     if (read) {
-      const seen = transcriptData.map(row => rowIdentities(row).some(id => read.ids.has(id)));
+      const seen = counted.map(row => rowIdentities(row).some(id => read.ids.has(id)));
       // Follow a read input through each replacement.
-      transcriptData.forEach((row, index) => { if (seen[index]) rowIdentities(row).forEach(id => read.ids.add(id)); });
+      counted.forEach((row, index) => { if (seen[index]) rowIdentities(row).forEach(id => read.ids.add(id)); });
       // Confirmation can move a read input above an unread reply, so only another read row marks the place.
-      const place = transcriptData.findIndex((row, index) => seen[index] && !receiptKey(row));
-      setUnreadCount(transcriptData.filter((row, index) => !seen[index]
+      const place = counted.findIndex((row, index) => seen[index] && !receiptKey(row));
+      setUnreadCount(counted.filter((row, index) => !seen[index]
         && (place >= 0 ? index < place : !(Date.parse(row.timestamp ?? '') <= read.at))).length);
     } else if (!native) {
       setUnreadCount(transcriptData.filter(row => row.eventCase === 'assistant-message' &&
@@ -5609,7 +5668,7 @@ function ChatViewport({
   const sourceViewabilityPairs = useRef([
     { viewabilityConfig: transcriptViewabilityConfig, onViewableItemsChanged: onTranscriptViewableItemsChanged! },
     { viewabilityConfig: { viewAreaCoveragePercentThreshold: 20 }, onViewableItemsChanged: (info: {viewableItems: ViewToken[]}) => {
-      const row = info.viewableItems.find(token => token.isViewable && token.item);
+      const row = info.viewableItems.find(token => token.isViewable && token.item && !token.item.linkedHome);
       positionRef.current.partial = row ? {id: row.item.id, index: row.index} : null;
       sourceAdapter.onViewable(info);
     } },
@@ -5679,7 +5738,7 @@ function ChatViewport({
   }, [isFocused]);
   return (
     <View style={styles.screenContent} onTouchStart={stopReturn} testID={inspecting ? 'thread-status-source-reader' : undefined}>
-      <ImageViewerModal gallery={viewerGallery} onClose={() => setViewerGallery(null)} />
+      <ImageViewerModal gallery={visibleGallery} onClose={() => setViewerGallery(null)} />
       <View style={styles.sessionBody}>
         {placeholderShown ? (
           <View style={[styles.transcript, {marginBottom: composerHeight + keyboardHeight}]}>
