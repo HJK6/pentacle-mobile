@@ -30,8 +30,10 @@ export async function removeVoiceMessage(take: VoiceTake) {
   }
 }
 
-/** The voice bubble and its send row: the same Sending / Failed sending grammar as text. */
-export default function VoiceMessageStatus({ take, answerCount = 0, accent }: { take: VoiceTake; answerCount?: number; accent?: string }) {
+/** The take owns recovery even after the transcript has replaced the waveform. */
+export default function VoiceMessageStatus({ take, answerCount = 0, accent, showWave = true }: {
+  take: VoiceTake; answerCount?: number; accent?: string; showWave?: boolean;
+}) {
   const now = useVoiceSendTime([take]);
   const failed = take.status !== 'unsent' && voiceSendNeedsAttention(take, now);
   const serverOwned = !!take.manifest.serverMandate && !take.manifest.serverMandateFailed;
@@ -66,7 +68,7 @@ export default function VoiceMessageStatus({ take, answerCount = 0, accent }: { 
     {extras.length ? <View style={styles.caption}>{extras.map(text =>
       <Text key={text} testID={text.startsWith('ANSWERS') ? 'voice-answers-label' : undefined} style={styles.text}>{text}</Text>)}</View> : null}
     {take.manifest.origin?.registration && take.error ? <Text accessibilityRole="alert" style={styles.text}>{take.error}</Text> : null}
-    <VoiceBubble levels={take.levels} durationS={take.durationS} failed={failed} />
+    {showWave ? <VoiceBubble levels={take.levels} durationS={take.durationS} failed={failed} /> : null}
     {take.status === 'unsent' ? <View style={styles.actions}>
       <Text style={styles.text}>UNSENT</Text>
       {confirmed && <><VoiceControlButton label="Send voice message" disabled={busy} onPress={() => { void run(() => sendVoiceTake(take.recordingId)); }}>Send</VoiceControlButton>

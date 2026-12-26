@@ -1085,6 +1085,9 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry): T
   const retained = new Map<string, ThreadRow>();
   for (const take of takes) {
     const row: ThreadRow = voiceTakeRow(take);
+    // Local transcription can finish before the thread receipt or stream row exists.
+    const transcript = take.transcription?.transcript.text.trim();
+    if (transcript) row.text = [take.draft?.textPrefix, transcript].filter(Boolean).join('\n');
     if (ledger) {
       row.threadRequestId = threadVoiceRequestId(take.recordingId);
       row.localIntent = true;
@@ -1104,7 +1107,7 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry): T
       const acknowledged = row.receiptCaption === 'queued' || row.receiptCaption === 'sent' || (!row.sendState && row.text.trim());
       if (row.threadRequestId || !acknowledged) {
         // Only the retained take can retry or discard this recording.
-        entries.push({...take, text:row.text, attachments:row.attachments ?? take.attachments,
+        entries.push({...take, text:ledger || row.text.trim() ? row.text : take.text, attachments:row.attachments ?? take.attachments,
           // What limits a summary on the row it replaces still limits it here.
           ...(row.summary && {summary:row.summary}), ...((row as ThreadRow).notice && {notice:(row as ThreadRow).notice}),
           ...(row.threadRequestId && {timestamp:row.timestamp, localIntent:row.localIntent, ledgerKey:row.ledgerKey,
@@ -1139,6 +1142,37 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry): T
 function useChatTranscript(feed: ChatFeed, exact?: ThreadTimelineEntry) {
   const zone = useChatTimeZone();
   return useMemo(() => assembleChatRows(feed, exact), [feed, zone, exact]);
+}
+
+// A session's optimistic ID is allocated after the recording is already on
+// screen. Keep its original cell through proof, including when React batches
+// intent creation and take removal. Thread inputs already have a stable ID.
+function useSessionVoiceRows(rows: ThreadRow[], streamId: string, pending: boolean) {
+  const scope = voiceTransportSnapshot?.()?.scopeGeneration;
+  const keys = useMemo(() => new Map<string, string>(), [streamId, scope]);
+  useLayoutEffect(() => {
+    if (keys.size) {
+      const present = new Set(rows.map(row => row.optimisticId));
+      for (const id of keys.keys()) if (!present.has(id)) keys.delete(id);
+    }
+    if (!pending) return;
+    // An already acknowledged row first opened as history keeps its own ID.
+    const displayed = new Set(rows.filter(row => row.source === 'voice').map(row => row.id));
+    if (!displayed.size) return;
+    const remember = () => {
+      for (const take of voiceDelivery.snapshot().takes) {
+        if (take.streamId !== streamId || take.manifest.threadDestination) continue;
+        const {id, optimisticId} = voiceTakeRow(take);
+        if (optimisticId && displayed.has(id)) keys.set(optimisticId, id);
+      }
+    };
+    remember();
+    return voiceDelivery.subscribe(remember);
+  }, [keys, streamId, pending, rows]);
+  return useMemo(() => !keys.size ? rows : rows.map(row => {
+    const id = row.isUser && row.optimisticId && keys.get(row.optimisticId);
+    return id && id !== row.id ? {...row, id} : row;
+  }), [keys, rows]);
 }
 
 export type SessionScreenProps = {
@@ -2155,7 +2189,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   }, [includeLinked, feed.events]);
   const linked = useLinkedHistory(linkedSource, oldestNative);
   const conversationFeed = useMemo(() => linked.pages.length ? { ...feed, linkedPages: linked.pages } : feed, [feed, linked.pages]);
-  const transcriptData = useChatTranscript(conversationFeed, sourceNavigation?.exact);
+  const rows = useChatTranscript(conversationFeed, sourceNavigation?.exact);
+  const transcriptData = useSessionVoiceRows(rows, streamId, hasPendingVoice);
   const linkedEarlier = sourceNavigation?.exact ? undefined : linked.loadEarlier;
   const hasLinkedRows = includeLinked && transcriptData.some(row => row.linkedHome);
   const threadSources = usePentacleStreamSelectorWhen(!!sourceNavigation && !!threadBinding && isFocused, state => {
@@ -4171,7 +4206,9 @@ export const TranscriptRow = memo(function TranscriptRow({
     rowPosition: selectionRowPosition,
     blockPositions: new Map(rowSelectionBlocks(item).map((block, index) => [block.blockId, index] as const)),
   }, [item, selectionRowPosition, timeZone]);
-  const voiceTake = readOnly ? undefined : voiceState.takes.find(t => voiceTakeRowId(t) === item.id);
+  // The acknowledged row keeps the cell ID but owns its own delivery caption.
+  const voiceTake = readOnly || item.source !== 'voice' ? undefined
+    : voiceState.takes.find(t => voiceTakeRowId(t) === item.id);
   const rowKind = transcriptRowKind(item, showTurnDuration);
   const hidesTurnDuration = rowKind === 'hidden';
   // A thread history row is named by its own stream and message; a preview or missing source shows none.
@@ -4312,11 +4349,7 @@ export const TranscriptRow = memo(function TranscriptRow({
             ))}
           </View>
         ) : null}
-        {voiceTake ? (
-          <>
-            <VoiceMessageStatus take={voiceTake} accent={chrome.accent} answerCount={voiceTake.manifest.frozenAnswers?.length ?? voiceAnswersItemCount(voiceTake.recordingId)} />
-          </>
-        ) : item.voice ? <View style={styles.voiceCaptionRow} testID="voice-message-caption" accessibilityLabel="Transcribed from voice"><View style={styles.voiceDurationTag}><MicGlyph color={Tokens.palette.green} size={10} /><Text style={[styles.voiceCaptionText, styles.voiceDurationText]}>{formatDuration(item.voice.duration_s)}</Text></View></View> : null}
+        {!voiceTake && item.voice ? <View style={styles.voiceCaptionRow} testID="voice-message-caption" accessibilityLabel="Transcribed from voice"><View style={styles.voiceDurationTag}><MicGlyph color={Tokens.palette.green} size={10} /><Text style={[styles.voiceCaptionText, styles.voiceDurationText]}>{formatDuration(item.voice.duration_s)}</Text></View></View> : null}
         {hasTextBody ? (() => {
           const copyWords = () => onCopy?.({ targetId, copyKind: 'message', text: item.text });
           const bubble = (content: React.ReactNode, short = false) => {
@@ -4355,6 +4388,8 @@ export const TranscriptRow = memo(function TranscriptRow({
             summaryBubble={bubble(<SummaryPoints summary={summary} timestamp={item.timestamp} style={styles.userText} />, true)} />
             : bubble(words);
         })() : null}
+        {voiceTake ? <VoiceMessageStatus take={voiceTake} showWave={!hasTextBody} accent={chrome.accent}
+          answerCount={voiceTake.manifest.frozenAnswers?.length ?? voiceAnswersItemCount(voiceTake.recordingId)} /> : null}
         {item.voiceAnswersStatus ? <VoiceAnswersStatusNote status={item.voiceAnswersStatus} /> : null}
         {canceled ? (
           <View style={styles.userSendStatusRow} testID="user-send-canceled">
