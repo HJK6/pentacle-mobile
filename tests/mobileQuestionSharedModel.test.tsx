@@ -69,12 +69,12 @@ test('renders label plus optional description and nests notes inside the selecte
   expect(screen.queryByText('Deploy lane')).toBeNull();
 });
 
-test('choice questions without allow_custom hide Custom and a note alone is not an answer', () => {
+test('choice questions without allow_custom still offer Custom and a note alone is not an answer', () => {
   render(<OneHarness question={choiceQuestion()} />);
   const item = mobileQuestionItems(choiceQuestion())[0];
   const noteOnly = { ...emptyDraft(), note: 'context only' };
 
-  expect(screen.queryByTestId('question-custom-toggle')).toBeNull();
+  expect(screen.getByTestId('question-custom-toggle')).toBeTruthy();
   expect(mobileQuestionAnswered(item, noteOnly)).toBe(false);
   expect(serializeMobileQuestionAnswer(item, noteOnly)).toEqual({ note: 'context only' });
 });
@@ -93,6 +93,9 @@ test('Custom is exclusive with predefined choices in the shared UI', () => {
   expect(screen.getByTestId('question-option-2').props.accessibilityState.checked).toBe(true);
   expect(screen.getByTestId('question-custom-toggle').props.accessibilityState.checked).toBe(false);
   expect(screen.queryByTestId('question-custom-answer')).toBeNull();
+  expect(screen.getByTestId('question-note-0').props.value).toBe('Another lane');
+  fireEvent.press(screen.getByTestId('question-option-2'));
+  expect(screen.getByTestId('question-custom-answer').props.value).toBe('Another lane');
 });
 
 test('custom serializes exclusively and never carries the redundant note', () => {
@@ -168,7 +171,7 @@ test('notification.resolve custom-only payload carries text as the answer, never
   });
 });
 
-test('durable resolver rejects injected Custom text unless the item explicitly allows it', () => {
+test('durable resolver accepts custom answers on older choice envelopes', () => {
   const notification = {
     notification_id: 'n-default-off',
     producer: 'agent_question.v1',
@@ -187,9 +190,9 @@ test('durable resolver rejects injected Custom text unless the item explicitly a
   } as unknown as PentacleNotification;
   const model = durableQuestionCardModel(notification)!;
 
-  expect(() => buildDurableQuestionResolution(model, model.items[0], {
-    customText: 'injected custom answer',
-  })).toThrow('Choose an answer before submitting.');
+  expect(buildDurableQuestionResolution(model, model.items[0], {
+    customText: 'another answer',
+  })).toMatchObject({ custom_text: 'another answer' });
 });
 
 test('durable resolver sends allowed Custom text exclusively without a stale note', () => {
@@ -247,7 +250,7 @@ test('overlay typography splits prompt context and description bullets to the de
 
 function SkipHarness({durable=true,locked=false,overlay=false,onSkip=jest.fn()}: {durable?:boolean;locked?:boolean;overlay?:boolean;onSkip?:()=>void}) {
  const {QuestionOverlay}=require('../src/components/MobileQuestions');
- const entries:MobileQuestionEntry[]=[{key:'one',question:{...mobileQuestionItems(choiceQuestion())[0],...(durable?{question_id:'q-one'}:{})},source:null,locked}];
+ const entries:MobileQuestionEntry[]=[{key:'one',question:{...mobileQuestionItems(choiceQuestion())[0],can_skip:true,...(durable?{question_id:'q-one'}:{})},source:null,locked}];
  const flow=useMobileQuestionFlow(entries);const Surface=QuestionOverlay;
  return <Surface entries={entries} activeIndex={0} flow={flow} accent="#3dff66" title="Review" onIndexChange={jest.fn()} onCancel={jest.fn()} onSend={jest.fn()} onSkip={onSkip}/>;
 }

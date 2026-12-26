@@ -113,8 +113,11 @@ async function loadFromSecureStore(force = false, harnessGeneration: number | nu
     if (harnessGeneration !== null && harnessGeneration !== harnessLoadGeneration) return;
     if (startedAtWrite !== writeGeneration) return;
     const wsUrl = harnessWsUrl || storedWsUrl?.trim() || defaultWsUrl;
-    setPentacleAuthToken(tokenValue);
+    // Either setter can reconnect an active subscriber. Restore the address
+    // first, dropping any previous credential before a change of server.
+    if (snapshot.token && snapshot.wsUrl !== wsUrl) setPentacleAuthToken(null);
     setPentacleWsUrl(wsUrl);
+    setPentacleAuthToken(tokenValue);
     updateSnapshot({
       token: tokenValue,
       wsUrl: getPentacleWsUrl() as string,

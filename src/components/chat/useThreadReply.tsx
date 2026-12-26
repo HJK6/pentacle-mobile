@@ -31,6 +31,15 @@ const checkDelivery = 'Check delivery in the thread.';
 // belongs to the reply, not to the composer that is now under the finger.
 const SECOND_TAP_MS = 500;
 
+// Only an unprotected assistant without the offer can open a thread composer.
+function replyDestination() {
+  const offered = stream.homeReplyOffered();
+  if (offered === undefined) return undefined;
+  if (offered) return 'home';
+  const home = stream.getPentacleStreamState().sessions.find(session => session.stream_id === ASSISTANT_STREAM_ID);
+  return home?.capabilities?.protected_home_v1 === true ? 'refused' : 'thread';
+}
+
 /** A reply that was taken over. Its own record says whether it got through. */
 type Sent = {kind: 'row' | 'record' | 'voice'; id: string; account: number; unclear?: boolean};
 function needsCheck({kind, id, account, unclear}: Sent) {
@@ -121,8 +130,9 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
     dismiss();
     const access = stream.threadAccess(id);
     const scope = stream.voiceTransportSnapshot();
-    if (messageId && stream.homeReplyOffered()) {
-      const next = {tap:attempt, target, access, account:scope.scopeGeneration, home:messageId, draftKey:'', revision:'', text:''};
+    const destination = replyDestination();
+    if (messageId && destination !== 'thread') {
+      const next = {tap:attempt, target, access, account:scope.scopeGeneration, home:messageId, locked:destination !== 'home', draftKey:'', revision:'', text:''};
       choose(messageId);
       selected.current = next;
       setAddress(next);
@@ -131,7 +141,7 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
     }
     const from = tapScope();
     try {
-      if (stream.homeReplyOffered()) throw new Error(stale);
+      if (destination !== 'thread') throw new Error(stale);
       // The record this tap reads replaces the held label, so a refusal leaves the arrow right for the next tap.
       // Only the latest tap's record does: an earlier tap answering after it places nothing.
       const latest = () => attempt === generation.current;
@@ -155,7 +165,7 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
         await binding?.clearDraftIfRevision(revision);
       if (attempt !== generation.current) return;
       // A tap begun for another front desk identity selects nothing.
-      if (stream.homeReplyOffered() || !access.current() || stream.assistantHomeIdentity() !== from.home ||
+      if (replyDestination() !== 'thread' || !access.current() || stream.assistantHomeIdentity() !== from.home ||
           live.current.get(id)?.key !== target.key || (binding && !binding.isCurrent())) throw new Error(stale);
       const saved = binding?.snapshot();
       const next = {tap:attempt, target, binding, access, account:scope.scopeGeneration, draftKey,
@@ -176,11 +186,14 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
   }, [dismiss, choose]);
   // The way is chosen at the tap. The service picks the receiver of a home reply,
   // so only the offer or the account can end it, not a change of the thread's lead.
-  stream.usePentacleStreamSelectorWhen(!!address, () => address && stream.homeReplyOffered() + ':' + stream.voiceTransportSnapshot().scopeGeneration);
+  stream.usePentacleStreamSelectorWhen(!!address, () => address && replyDestination() + ':' + stream.voiceTransportSnapshot().scopeGeneration);
   const waiting = !!stream.usePentacleStreamSelectorWhen(offline && !!address, () => offline && stream.homeReplyGate() === 'wait');
   useLayoutEffect(() => { if (!waiting) setOffline(false); }, [waiting]);
   const label = address && (labels.get(address.target.id) ?? (address.home ? address.target : undefined));
-  const sameWay = ({home, account}: Address) => stream.homeReplyOffered() !== !home && account === stream.voiceTransportSnapshot().scopeGeneration;
+  const sameWay = ({home, account}: Address) => {
+    const destination = replyDestination();
+    return (destination === undefined || destination === (home ? 'home' : 'thread')) && account === stream.voiceTransportSnapshot().scopeGeneration;
+  };
   const valid = !!address && !address.locked && sameWay(address) && (address.home ? true : !!label?.writable &&
     label.key === address.target.key && address.access.current() && (!address.binding || address.binding.isCurrent()));
   // A refresh can restore the old registration. Only another tap may unlock it.
@@ -322,10 +335,11 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
     return selected.current?.home;
   }) : undefined, [address?.tap, address?.home]);
   const line = valid && (offline ? 'Not connected. Try again when the connection is back.' : notice) || (unclear ? checkDelivery : '');
+  const unavailable = address?.home && replyDestination() === 'refused' ? stream.homeReplyRefusal().message : stale;
   const banner = address ? <View style={{flexDirection:'row', minHeight:44, alignItems:'center', gap:6}}>
     {valid && label && <ThreadMark path={label.mark} color={label.color} />}
     <View style={{flex:1}}>
-      <Text numberOfLines={1} style={{color:palette.text}}>{valid && label ? 'Reply in ' + label.title : stale}</Text>
+      <Text numberOfLines={1} style={{color:palette.text}}>{valid && label ? 'Reply in ' + label.title : unavailable}</Text>
       {!!line && <Text accessibilityRole="alert" style={{color:palette.amber}}>{line}</Text>}
     </View>
     <Pressable accessibilityRole="button" accessibilityLabel="Cancel thread reply" onPress={() => { if (address.home) choose(); cancel(); }}
@@ -340,7 +354,7 @@ export function useThreadReply(labels: ReadonlyMap<string, Destination>) {
     },
     /** A home reply needs this connection's own session list before it may start. */
     held:() => {
-      if (!address || address !== selected.current) return true;
+      if (!address || address.locked || address !== selected.current) return true;
       const gate = stream.homeReplyGate();
       if (gate === 'open' && sameWay(address)) return false;
       if (gate === 'wait' && sameWay(address)) setOffline(true);

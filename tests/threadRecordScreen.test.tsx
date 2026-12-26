@@ -4224,7 +4224,9 @@ describe('ordinary desk thread reading and sending', () => {
       expect(screen.getByTestId('thread-status-chip').props.accessibilityState.expanded).toBe(false);
     });
 
-    test.each(['arrivals', 'passive clamp'])('thread tab reading intent survives a stack push (%s)', async mode => {
+    test.each(['arrivals', 'passive clamp', 'estimate', 'touch after estimate'])('thread tab reading intent survives a stack push (%s)', async mode => {
+      const estimated = mode === 'estimate' || mode === 'touch after estimate';
+      const added = estimated ? 6 : mode === 'arrivals' ? 2 : 0;
       const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
       const jump = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => {});
       try {
@@ -4245,7 +4247,7 @@ describe('ordinary desk thread reading and sending', () => {
         const before = locate();
         expect(before).toBeGreaterThanOrEqual(0);
         report(420);
-        if (mode === 'arrivals') {
+        if (added) {
           // The cell starts 36 points inside the inverted list's visible edge.
           const cell = screen.UNSAFE_getAllByType(list().props.CellRendererComponent)
             .find(c => c.props.cellKey === list().props.data[before].id)!;
@@ -4257,20 +4259,50 @@ describe('ordinary desk thread reading and sending', () => {
         expect(chat().getByTestId('new-messages-pill')).toBeTruthy();
         await act(async () => require('../src/services/threadNavigation').openExistingThread(thread_id, require('expo-router').router.push));
         await screen.findByTestId('thread-detail-back');
-        if (mode === 'arrivals') {
-          timeline = asPage([reply(5, 'Newer reply B'), reply(4, 'Newer reply A'), ...timeline.entries]);
+        if (added) {
+          const replies = Array.from({length:added}, (_, i) => reply(3 + added - i, 'Newer reply ' + i));
+          timeline = asPage([...replies, ...timeline.entries]);
           show = {...show, revision:'after-replies'};
         }
         scroll.mockClear(); jump.mockClear();
         await act(async () => stack.pop());
         await chat().findByTestId('transcript-list');
-        await waitFor(() => expect(locate()).toBe(before + (mode === 'arrivals' ? 2 : 0)));
+        await waitFor(() => expect(locate()).toBe(before + added));
         scroll.mockClear();
+        if (estimated) {
+          // The original row is beyond the four measured rows on the new list.
+          expect(locate()).toBeGreaterThan(3);
+          jump.mockImplementationOnce(({index}) => list().props.onScrollToIndexFailed({
+            index, highestMeasuredFrameIndex:3, averageItemLength:800 / index,
+          }));
+        }
         fireEvent(transcript(), 'contentSizeChange', 360, 2200);
         await tick(60);
-        if (mode === 'arrivals') {
+        if (added) {
           expect(jump).toHaveBeenCalledWith({index:locate(), animated:false, viewPosition:0, viewOffset:36});
-          report(920);
+          if (estimated) {
+            expect(scroll).toHaveBeenCalledWith({offset:800, animated:false});
+            report(800);
+            visible();
+            // At the estimate the row is visible 156 points inside the edge.
+            // Once measured at 956 the list can apply the saved 36 point inset.
+            if (mode === 'touch after estimate') fireEvent(transcript(), 'touchStart');
+            jump.mockClear();
+            scroll.mockClear();
+            let landing = 800;
+            jump.mockImplementation(({index, viewOffset, viewPosition, animated}) => {
+              expect({index, viewPosition, animated}).toEqual({index:locate(), viewPosition:0, animated:false});
+              landing = 956 - (viewOffset ?? 0);
+            });
+            await tick(240);
+            if (mode === 'touch after estimate') {
+              expect(jump).not.toHaveBeenCalled();
+              expect(scroll).not.toHaveBeenCalled();
+            } else {
+              expect(landing).toBe(920);
+              report(landing);
+            }
+          } else report(920);
           visible();
         }
         await tick(2100);
@@ -4331,7 +4363,7 @@ describe('ordinary desk thread reading and sending', () => {
       await tick(0);
       holdBrowse = true;
       const before = frames(browse).length;
-      await act(async () => socket.message({ type: 'assistant.thread_origins.changed', stream_id }));
+      await act(async () => socket.message({ type: 'assistant.thread_origins.changed', stream_id, refresh_only:true }));
       const asked = frames(browse).slice(before);
       // One from the labels and one from the list.
       expect(asked).toHaveLength(2);
@@ -4721,6 +4753,74 @@ describe('ordinary desk thread reading and sending', () => {
     expect(stack.ref.getCurrentRoute().name).toBe('threads');
   });
 
+  test('Home publication keeps its link through ordinary refreshes, renames once and disappears on denial', async () => {
+    const body = 'The outline is ready.';
+    const first = 'Reading plan', renamed = 'Revised reading plan';
+    const row = () => screen.queryByTestId('thread-named-answer-' + thread_id);
+    const commits: (string | undefined)[] = [];
+    let watching = false;
+    const observe = () => {
+      if (!watching || (!commits.length && !screen.queryByText(body))) return;
+      const answer = row();
+      commits.push(answer ? within(answer).queryByLabelText(/^Open /)?.props.accessibilityLabel : undefined);
+    };
+    const {event, stream_id, session} = await mountJourney('home', () => {
+      const Home = require('../app/(tabs)/assistant').default;
+      render(<React.Profiler id="publication" onRender={observe}><Home /></React.Profiler>);
+    });
+    const post = (title: string) => ({...event(11, body), kind:'ASSIST_TEXT', publish_kind:'prose', message_id:'publication:11',
+      raw:{assistant_composite:true, publish_kind:'prose', thread_origin:{direction:'from', thread_id, title}}});
+    const refresh = async (title: string) => {
+      await act(async () => {
+        const done = stream.requestStreamEvents(stream_id, 100, {purpose:'focused-refetch'});
+        const read = frames('request_stream_events').at(-1)!;
+        expect(read.include_thread_origins).toBe(true);
+        socket.message({type:'request_stream_events.ok', stream_id, request_id:read.request_id,
+          session_generation:session.session_generation, events:[post(title)]});
+        await done;
+      });
+      await tick(0);
+    };
+    const browse = 'thread_ledger.thread.list';
+    const before = frames(browse).length;
+    holdBrowse = holdNextShow = watching = true;
+    await refresh(first);
+    expect(screen.getByText(body)).toBeTruthy();
+    expect(row()).toBeTruthy();
+    const link = within(row()!).getByLabelText('Open ' + first);
+    fireEvent.press(link);
+    expect(require('expo-router').useRouter().push).toHaveBeenLastCalledWith({
+      pathname:'/pentacle/thread/[threadId]', params:{threadId:thread_id},
+    });
+    expect(screen.queryByTestId('thread-reply-' + thread_id)).toBeNull();
+    await act(async () => socket.message({type:'assistant.thread_origins.changed', stream_id, refresh_only:true}));
+    await refresh(first);
+    const asked = frames(browse).slice(before);
+    expect(asked.length).toBeGreaterThan(0);
+    await act(async () => {
+      for (const frame of asked) socket.message({...list, request_id:frame.request_id});
+    });
+    expect(heldShowFrame?.thread_id).toBe(thread_id);
+    expect(screen.queryByTestId('thread-reply-' + thread_id)).toBeNull();
+    await refresh(renamed);
+    await refresh(renamed);
+    expect(within(row()!).getByText(renamed)).toBeTruthy();
+    expect(commits.filter((name, i) => !i || name !== commits[i - 1])).toEqual(['Open ' + first, 'Open ' + renamed]);
+    watching = false;
+
+    // Another reader learns access was revoked while the label's own record is still in flight.
+    const type = 'thread_ledger.thread.status';
+    statusResponse = {type:type + '.error', error_code:'thread_not_found'};
+    await act(async () => {
+      await expect(stream.readThreadLedger({type, thread_id}, 'denied-status')).rejects.toMatchObject({code:'thread_not_found'});
+    });
+    expect(row()).toBeNull();
+    await act(async () => socket.message({...show, title:first, request_id:heldShowFrame!.request_id}));
+    expect(row()).toBeNull();
+    expect(screen.queryByTestId('thread-reply-' + thread_id)).toBeNull();
+    expect(screen.getByText(body)).toBeTruthy();
+  });
+
   test('Assistant labels one input, quotes only its exact parent and clears both on fresh omission', async () => {
     const { request, answer, accept } = await mountLinkedHome();
     const mark = await screen.findByTestId('thread-origin-' + thread_id);
@@ -4771,9 +4871,15 @@ describe('ordinary desk thread reading and sending', () => {
     expect(frames('send')).toHaveLength(0);
   });
 
-  test.each(['plain', 'saved', 'registered'] as const)('Assistant sends after sparse live events (%s)', async mode => {
+  test.each([
+    ['plain', 'missing'],
+    ['saved', 'missing'], ['registered', 'missing'],
+    ['saved', 'offered'], ['registered', 'offered'],
+    ['saved', 'legacy'], ['registered', 'legacy'],
+  ] as const)('Assistant sends after sparse live events (%s, %s)', async (mode, route) => {
     const {stream_id, request, answer, accept} = await mountLinkedHome(
-      mode === 'registered' ? mode : 'saved', [thread_id], false, undefined, true);
+      mode === 'registered' ? mode : 'saved', [thread_id], false, undefined,
+      route === 'legacy' ? false : {protected_home_v1:true, ...(route === 'offered' && {home_direct_reply_v1:true})});
     // Composite broadcasts identify the stream without repeating inventory host/name.
     const live = [
       {stream_id, provider:'composite', daemon_seq:12, timestamp:entry(12,'Live input').happened_at,
@@ -4787,31 +4893,57 @@ describe('ordinary desk thread reading and sending', () => {
     });
     await tick(150);
     await screen.findByText('Live reply');
+    // A busy assistant can queue by stream id. Exercise the actual wire after it goes quiet.
+    async function quiet() {
+      await act(async () => socket.message({type:'chat.event', event:{stream_id, provider:'composite',
+        timestamp:entry(14,'').happened_at, daemon_seq:14, kind:'WORKING', text:'', raw:{working:false}}}));
+      expect(stream.getPentacleStreamState().workingByStream?.[stream_id]?.phase).toBe('idle');
+    }
     if (mode !== 'plain') {
       await accept([request, answer, ...live]);
-      fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
-      await screen.findByText('Reply in ' + planner);
-      fireEvent.changeText(input(), 'Addressed reply');
-      await tick(150);
-      fireEvent.press(sendButton());
-      await tick(150);
-      if (mode === 'saved') expect(frames(append)[0]).toMatchObject({thread_id, input:'Addressed reply'});
-      else expect(frames('send')[0]).toMatchObject({session_name:'fixture-handler', text:'Addressed reply'});
-      expect(replyLabel()).toBeNull();
+      if (route === 'missing') {
+        fireEvent.changeText(input(), 'Another message');
+        fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+        await screen.findByText(stream.homeReplyRefusal().message);
+        expect(input().props.value).toBe('Another message');
+        expect(input().props.editable).toBe(false);
+        fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+        expect(input().props.value).toBe('Another message');
+        expect(input().props.editable).toBe(true);
+        expect([...frames('send'), ...frames(append), ...frames(legacy)]).toEqual([]);
+      } else {
+        if (route === 'offered') await quiet();
+        await openReply();
+        await sendReply('Addressed reply');
+        if (route === 'offered') {
+          expect(frames('send')).toEqual([expect.objectContaining({stream_id, message:'Addressed reply',
+            protected_home_v1:true, reply_to_message_id:answer.message_id})]);
+          await act(async () => socket.message({type:'send.result', request_id:frames('send')[0].request_id,
+            delivery:'landed', to_stream_id:stream_id}));
+        } else if (mode === 'saved') {
+          expect(frames(append)[0]).toMatchObject({thread_id, input:'Addressed reply'});
+        } else {
+          expect(frames('send')[0]).toMatchObject({session_name:'fixture-handler', text:'Addressed reply'});
+        }
+        expect(replyLabel()).toBeNull();
+      }
       await tick(500);
     }
-    // Finish the active turn. A busy composer queues by stream id already.
-    await act(async () => socket.message({type:'chat.event', event:{stream_id, provider:'composite',
-      timestamp:entry(14,'').happened_at, daemon_seq:14, kind:'WORKING', text:'', raw:{working:false}}}));
-    expect(stream.getPentacleStreamState().workingByStream?.[stream_id]?.phase).toBe('idle');
-    fireEvent.changeText(input(), 'Another message');
+    if (route !== 'offered') await quiet();
+    if (mode === 'plain' || route !== 'missing') fireEvent.changeText(input(), 'Another message');
     await tick(150);
+    expect(input().props.value).toBe('Another message');
     fireEvent.press(sendButton());
     await tick(150);
-    expect(frames(append)).toHaveLength(mode === 'saved' ? 1 : 0);
-    expect(frames('send')).toHaveLength(mode === 'registered' ? 2 : 1);
-    expect(frames('send').at(-1)).toMatchObject({stream_id, message:'Another message',
-      protected_home_v1:true, msg_id:expect.any(String)});
+    expect(frames(legacy)).toHaveLength(0);
+    expect(frames(append)).toHaveLength(route === 'legacy' && mode === 'saved' ? 1 : 0);
+    const priorSend = route === 'offered' || (route === 'legacy' && mode === 'registered');
+    expect(frames('send')).toHaveLength(priorSend ? 2 : 1);
+    const ordinary = frames('send').at(-1);
+    expect(ordinary).toMatchObject({stream_id, message:'Another message', msg_id:expect.any(String)});
+    if (route !== 'legacy') expect(ordinary).toHaveProperty('protected_home_v1', true);
+    expect(ordinary).not.toHaveProperty('reply_to_message_id');
+    expect(ordinary).not.toHaveProperty('reply_to_question_id');
   });
 
   const replyLabel = () => screen.queryByText('Reply in ' + planner);
@@ -5307,6 +5439,84 @@ describe('ordinary desk thread reading and sending', () => {
       expect(replies('registered')).toEqual([]);
       expect(frames(append)).toHaveLength(0);
     }
+
+    describe.each(modes)('protected Home reply to a %s thread', mode => {
+      const draft = 'Will the larger size fit?';
+      beforeEach(() => { storage.io.now = () => Date.now(); });
+
+      test.each(['absent', 'false'])('with the offer %s, Reply keeps the draft here and refuses to send', async flag => {
+        await mountLinkedHome(mode, [thread_id], false, undefined,
+          flag === 'absent' ? {protected_home_v1:true} : {protected_home_v1:true, home_direct_reply_v1:false});
+        fireEvent.changeText(input(), draft);
+        fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+        await tick(150);
+        const afterTap = input().props.value;
+        const unavailable = !!screen.queryByText(stream.homeReplyRefusal().message);
+        // Try sending the same words even if Reply switched to an empty thread composer.
+        await sendReply(draft);
+        expect([...frames('send'), ...frames(append), ...frames(legacy)]).toEqual([]);
+        expect(afterTap).toBe(draft);
+        expect(input().props.value).toBe(draft);
+        expect(unavailable).toBe(true);
+        expect(ownRow()).toEqual([]);
+      });
+
+      test('Cancel after a refused tap leaves an ordinary draft in the assistant chat', async () => {
+        await mountLinkedHome(mode, [thread_id], false, undefined, {protected_home_v1:true});
+        fireEvent.changeText(input(), draft);
+        fireEvent.press(await screen.findByTestId('thread-reply-' + thread_id));
+        await screen.findByText(stream.homeReplyRefusal().message);
+        expect(input().props.editable).toBe(false);
+        await offer(true);
+        expect(input().props.editable).toBe(false);
+        fireEvent.press(screen.getByLabelText('Cancel thread reply'));
+        expect(input().props.value).toBe(draft);
+        expect(input().props.editable).toBe(true);
+        expect(frames('send')).toEqual([]);
+        await tick(150);
+        fireEvent.press(sendButton());
+        await tick(300);
+        expect(frames('send')).toEqual([expect.objectContaining({stream_id:ASSISTANT_STREAM_ID, message:draft})]);
+        expect(frames('send')[0]).not.toHaveProperty('reply_to_message_id');
+        expect([...frames(append), ...frames(legacy)]).toEqual([]);
+      });
+
+      test('a pending reply keeps its original request and link across loss of the offer and Retry', async () => {
+        await mountLinkedHome(mode, [thread_id], false, undefined, {protected_home_v1:true, home_direct_reply_v1:true});
+        await openReply();
+        await dropUnderway(draft);
+        const [pending] = ownRow();
+        expect(pending).toMatchObject({stream_id:ASSISTANT_STREAM_ID, reply_to_message_id:line, request_id:expect.any(String)});
+        const request_id = pending.request_id;
+        expect(mockStore.get(pending.optimistic_id)).toMatchObject({
+          kind:'text', streamId:ASSISTANT_STREAM_ID, frame:{request_id, reply_to_message_id:line},
+        });
+        await (await reconnect())(false);
+        expect(ownRow()).toEqual([expect.objectContaining({status:'failed', request_id, reply_to_message_id:line})]);
+        expect(frames('send')).toEqual([]);
+        await (await reconnect())(true);
+        expect(frames('send')).toEqual([]);
+        fireEvent.press(screen.getByLabelText('Retry sending'));
+        await tick(300);
+        expect(frames('send')).toEqual([linked(draft)]);
+        expect(frames('send')[0]).toMatchObject({request_id, protected_home_v1:true});
+        expect([...frames(append), ...frames(legacy)]).toEqual([]);
+      });
+
+      test('an offered reply sends the draft once in Home with the line attached', async () => {
+        await mountLinkedHome(mode, [thread_id], false, undefined, {protected_home_v1:true, home_direct_reply_v1:true});
+        fireEvent.changeText(input(), draft);
+        await openReply();
+        expect(input().props.value).toBe(draft);
+        await tick(150);
+        fireEvent.press(sendButton());
+        await tick(150);
+        expect(frames('send')).toEqual([linked(draft)]);
+        expect(frames('send')[0]).toMatchObject({protected_home_v1:true});
+        expect(frames('send')[0]).not.toHaveProperty('reply_to_question_id');
+        expect([...frames(append), ...frames(legacy)]).toEqual([]);
+      });
+    });
 
     test.each(modes)('%s: one message with the link in this chat and nothing to the lead', async mode => {
       await mountOffered(mode);

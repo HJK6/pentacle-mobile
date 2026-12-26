@@ -100,7 +100,7 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
   useLayoutEffect(() => { if (!ref.current) visible.current.clear(); });
   const previousOffset = useRef<{ y: number; atBottom: boolean } | null>(null);
   const restoreTarget = useRef<number | null>(null);
-  const pending = useRef<{ id: string; retry: boolean; placed: boolean; finish: (ok: boolean) => void } | null>(null);
+  const pending = useRef<{ id: string; retry: boolean; needsInset: boolean; placed: boolean; finish: (ok: boolean) => void } | null>(null);
   const [highlight, setHighlight] = useState<{ scope: object; id: string } | null>(null);
   const scope = navigation?.scope;
   const navigatorRef = navigation?.navigator;
@@ -123,7 +123,7 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
         if (!current() || !ref.current) return finish(false);
         const index = latest.current.rows.findIndex(row => row.id === id);
         if (index < 0) return finish(false);
-        if (visible.current.has(id) && (inset === undefined || retries)) return finish(true);
+        if (visible.current.has(id) && pending.current?.placed) return finish(true);
         latest.current.setAtBottom(false);
         try {
           if (pending.current?.finish === finish) pending.current.placed = true;
@@ -135,7 +135,7 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
           retryTimer = setTimeout(attempt, 180);
       };
       const timeout = setTimeout(() => finish(false), 1500);
-      pending.current = { id, finish, retry, placed: inset === undefined };
+      pending.current = { id, finish, retry, needsInset: inset !== undefined, placed: inset === undefined };
       frame = requestAnimationFrame(attempt);
     });
   }, [ref]);
@@ -233,7 +233,12 @@ export function useThreadSourceNavigation(navigation: ThreadSourceNavigation | u
     },
     onIndexFailure: () => {
       if (!pending.current) return false;
-      if (pending.current.retry) return false;
+      if (pending.current.retry) {
+        // The estimate can reveal the row before the list has measured it.
+        // Keep the saved inset pending until scrollToIndex can apply it.
+        if (pending.current.needsInset) pending.current.placed = false;
+        return false;
+      }
       pending.current.finish(false);
       return true;
     },

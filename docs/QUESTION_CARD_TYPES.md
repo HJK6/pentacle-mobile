@@ -30,9 +30,10 @@ shows the generic card unchanged and stays answerable.
 | File | What |
 |---|---|
 | `TypedCardBody.tsx` | title, deadline, blocks, answer area, blocks after, own-answer field; routes a review to `ReviewCard` |
+| `TypedFields.tsx` | Value and code inputs. Later and other generic surfaces reuse the same code field and keep replies separate. |
 | `TypedBlocks.tsx` | amount + facts (one box), flag, link, meter, steps, list, image, preview, text |
 | `TypedOptions.tsx` | plain rows with RECOMMENDED, grouped rows with "Applies to" chips, number stepper, picture tiles with the picked one larger |
-| `TypedFooter.tsx` | Skip + Send; routine buttons while no own answer is typed; action primary (and "Send code"); input "Send 8 mm"; review Give feedback / Approve / Cancel / Send feedback |
+| `TypedFooter.tsx` | Skip and Send, Send code, input "Send 8 mm", review Give feedback / Approve / Cancel / Send feedback |
 | `LaterChips.tsx` | "Or do it later" on an action card: In 1 hour, Tonight (9 PM, hidden from 8 PM), Tomorrow morning (8 AM), Pick a time |
 | `ReviewCard.tsx` | screen carousel, strip, drag, Design hand-off, stale-version line, feedback box with speech to text |
 | `typedAnswer.ts` | selection, "can send", and the text-slot encoding (pure) |
@@ -51,21 +52,17 @@ Typed cards are drawn in the theme's green.
 - **Recommendation.** Shown selected while the card has no draft; it is a suggestion, not an
   answer. Touching the card (typing, choosing) ends it. `check`, `review`, `routine` never
   preselect.
-- **One text field.** Typing clears the selection; choosing an option afterwards keeps the
-  text as a note. Encoding: input `8 mm` (+ `\nnote`), entry `85%` (+ `\nnote`), note on an
-  option, own answer with no selection, the code as text.
-- **Routine.** Its two options are the two buttons. A typed own answer replaces them with Skip and
-  Send, which sends the words alone; clearing the field brings the buttons back.
+- **Choices and notes.** Choose before or after writing. Tap an explicit choice again
+  to clear it. The words stay as an own answer after the last choice is cleared.
+  An input value (`8 mm`) or an option entry (`85%`) goes on the first line and a note
+  on the next. The same Send submits the selection and words in one answer.
+- **Routine and action.** Options wait for Send. A code goes through its own input
+  alone. Clear it to choose an option or write a reply without a code. Clear that
+  reply and any selection to enable code entry again.
 - **Pictures.** A tap on an image block opens it in `ImageViewerModal` among the card's image
   blocks; the larger picture under picture options opens alone. The viewer reads the picture by its
   blob key, so it can share the file. A picture that is loading or unavailable does not open, a
   picture option's tile only picks it, and a review's screens keep Design and the strip.
-- **Action card.** Without an input, the first option is the footer's primary and the others
-  are chips that answer by themselves (a typed own answer is sent alone, and then every option
-  is a chip that sends with it as the note). With an input, the value is sent as text (a number
-  with its unit), and the options are chips.
-- **Action card primary.** The recommended option when the card names one, otherwise the first;
-  the rest are chips. An option's `entry` is never sent from an action card (no number is drawn).
 - **Only the deck card draws typed controls.** The session question overlay, Later → Open card
   and the chat and unified lists draw and send a typed card as the ordinary question its options
   describe (`useMobileQuestionFlow(…, typed)` is true only in `QuestionDeckCard`). The session
@@ -81,7 +78,9 @@ Typed cards are drawn in the theme's green.
   During capture the shared feedback box shows the voice recording strip, sampling the normalized
   meter until stop, cancellation or unmount. A recorder reset, interruption or cap discards the
   take and shows an error while preserving typed feedback. Design’s answer bar uses the same box. The
-  card reads "Sending…" while the answer is on its way and "Approved" / "Feedback sent" only once
+  feedback field can include an explicitly selected option. With a note this yields
+  "Answer sent". Words alone send feedback. Only the separate Approve action yields
+  "Approved". The card reads "Sending…" while the answer is on its way and shows the result once
   it is stored; the line stays up for 1.5 s before the card leaves, and reads "will be told when you
   are back online" when the answer is only in the outbox. A failed send brings the controls back. A Design lookup that finishes after the
   card changed opens nothing, and the arrows are inert while it runs. There is no Undo.

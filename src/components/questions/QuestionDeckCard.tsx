@@ -167,7 +167,6 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
   const [localPageKey, setLocalPageKey] = useState<string | null>(() => initialPageKey(deck, notificationId, item));
   const pageKey = embedded ? visibility.pageKey : localPageKey;
   const setPageKey = embedded ? cardStore.setPageKey : setLocalPageKey;
-  useEffect(() => { if (embedded) cardStore.observeDeck(liveDeck.map((entry) => entry.key)); }, [embedded, cardStore, liveDeck]);
   const lastIndexRef = useRef(0);
   const seededRef = useRef(deck.length > 0);
   const found = pageKey ? deck.findIndex((entry) => entry.key === pageKey) : -1;
@@ -182,6 +181,19 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
     (!embedded || visibility.shown) && isFocused && appState !== 'background');
   // A save of this question still in flight, even from before a page change or a close, holds its answers.
   const secretSaving = !!currentSecret && (secret.entry.saving || secret.entry.held);
+
+  // Keep the keyed ScrollView and its native input mounted when a sibling arrives. Only
+  // the page key crosses into the deck store, never the contents of a secret field.
+  const currentKey = current?.key;
+  const focusedPage = useRef<string | undefined>(undefined);
+  const hasDraft = !!currentKey && (flow.hasDraft(currentKey) || (!!currentSecret && secret.entry.values.size > 0));
+  useEffect(() => {
+    if (!embedded) return;
+    if (!visibility.shown || focusedPage.current !== currentKey) focusedPage.current = undefined;
+    const keepPage = visibility.shown && (hasDraft || focusedPage.current === currentKey);
+    cardStore.observeDeck(liveDeck.map((entry) => entry.key), keepPage ? currentKey : undefined);
+  }, [embedded, cardStore, liveDeck, currentKey, visibility.shown, hasDraft]);
+
   // The held card goes when its save is refused or left, or once its receipt has shown for a moment and the
   // daemon has answered it; the deck it emptied closes, as a send does.
   const heldKey = heldSecret?.entry.key ?? null;
@@ -242,7 +254,6 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
 
   // qc-rise: .25s opacity + 4px translateY on mount and on every page change.
   const rise = useRef(new Animated.Value(0)).current;
-  const currentKey = current?.key;
   useEffect(() => {
     rise.setValue(0);
     Animated.timing(rise, { toValue: 1, duration: 250, useNativeDriver: true }).start();
@@ -253,6 +264,14 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
   };
 
   const scrollRef = useRef<ScrollView>(null);
+  const markFocused = () => { focusedPage.current = currentKey; };
+  const onInputFocus = () => {
+    markFocused();
+    requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
+  };
+  const onInputBlur = () => {
+    if (focusedPage.current === currentKey) focusedPage.current = undefined;
+  };
   // A typed card is sent from its own footer, one card at a time: it never takes part in a
   // send-all, and an untouched recommendation on it is never sent from another card.
   const typedKeys = useMemo(() => new Set(deck.filter((entry) => typedCardOf(entry.question)).map((entry) => entry.key)), [deck]);
@@ -268,7 +287,10 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
 
   const close = () => onClose ? onClose() : embedded ? cardStore.hide() : router.back();
   const dismiss = () => { close(); onLaneDismiss?.(); };
-  const skip = () => { if (onLaneDismiss) dismiss(); else void submit(true); };
+  // In a lane this control closes the deck locally, without sending a Skip answer.
+  const canSkip = !!current?.questionId && !current.locked && current.action.kind === 'durable'
+    && (!!onLaneDismiss || current.question.can_skip === true);
+  const skip = () => { if (onLaneDismiss) dismiss(); else if (canSkip) void submit(true); };
   const seeChat = (streamId: string) => performChatOpenNavigation(streamId, router);
   // P6 voice answers (docs/QUESTIONS_OVERLAY.md § Voice answers): one take across the durable
   // pages. Done and a confirmed discard both leave the overlay; neither answers anything.
@@ -372,7 +394,7 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
   // Typed card plumbing for the current page: Later (snooze), the review's answer in flight and its Design hand-off.
   const [snoozing, setSnoozing] = useState<string[]>([]);
   const [laterFailure, setLaterFailure] = useState<{ key: string; message: string } | null>(null);
-  const [reviewAnswered, setReviewAnswered] = useState<{ key: string; kind: 'approve' | ReportDecision; receipt?: string; phase: 'sending' | 'sent'; queued?: boolean } | null>(null);
+  const [reviewAnswered, setReviewAnswered] = useState<{ key: string; kind: 'approve' | 'answer' | ReportDecision; receipt?: string; phase: 'sending' | 'sent'; queued?: boolean } | null>(null);
   const snoozingRef = useRef(new Set<string>());
   const connected = usePentacleStreamSelector((state) => state.connected);
   const report = useReportReview(current?.key, current && typedCardOf(current.question)?.report,
@@ -397,7 +419,7 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
     }
   };
   const later: LaterState = { now: () => new Date(), busy: laterBusy, error: laterError, onChoose: (at) => { void snoozeCurrent(at); } };
-  const sendTyped = async (answer: MobileQuestionAnswer, kind?: 'approve' | ReportDecision, receipt?: string) => {
+  const sendTyped = async (answer: MobileQuestionAnswer, kind?: 'approve' | 'answer' | ReportDecision, receipt?: string) => {
     if (!current) return;
     const key = current.key;
     const stored = await submit(false, answer, kind ? (report) => {
@@ -583,10 +605,12 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
                 accent={accent}
                 disabled={current.locked || sending || laterBusy}
                 onChange={(draft) => flow.setDraft(current.key, draft)}
-                onInputFocus={() => requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }))}
+                onInputFocus={onInputFocus} onInputBlur={onInputBlur}
                 onSendAnswer={(answer) => { void sendTyped(answer); }}
                 later={later}
                 review={{
+                  onInputFocus: markFocused,
+                  onInputBlur,
                   draft: flow.draftFor(current.key),
                   onChange: (draft) => flow.setDraft(current.key, draft),
                   questionId: current.questionId ?? current.key,
@@ -594,7 +618,7 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
                   refreshCurrent,
                   source: sourceText,
                   queued: reviewAnswered?.key === current.key && !!reviewAnswered.queued,
-                  result: reviewAnswered?.key !== current.key ? null : reviewAnswered.phase === 'sending' ? 'sending' : reviewAnswered.kind === 'approve' ? 'approved' : 'feedback',
+                  result: reviewAnswered?.key !== current.key ? null : reviewAnswered.phase === 'sending' ? 'sending' : reviewAnswered.kind === 'approve' ? 'approved' : reviewAnswered.kind === 'answer' ? 'answered' : 'feedback',
                 }}
                 secret={currentSecret ? secret : undefined}
                 testPrefix="questions"
@@ -606,7 +630,7 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
               accent={accent}
               disabled={current.locked || sending}
               onChange={(draft) => flow.setDraft(current.key, draft)}
-              onInputFocus={() => requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }))}
+              onInputFocus={onInputFocus} onInputBlur={onInputBlur}
               testPrefix="questions"
             />
             )}
@@ -647,7 +671,7 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
               accent={accent}
               sending={sending || laterBusy || secretSaving}
               answered={reviewAnswered?.key === current.key}
-              canSkip={!!current.questionId && !current.locked && current.action.kind === 'durable'}
+              canSkip={canSkip}
               onSkip={() => { if (currentSecret) secret.forget(); skip(); }}
               onSend={(answer, kind) => { void sendTyped(answer, kind); }}
               onChange={(draft) => flow.setDraft(current.key, draft)}
@@ -669,7 +693,7 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
               ? <QuestionLaterAction key={current.key} questionId={current.questionId}
                 title={current.question.asked_header || current.question.header || current.action.model.notification.title} accent={accent} disabled={sending}
                 offerOwnTime={!secretQuestion} /> : null}
-            {current?.questionId && current.action.kind === 'durable' && !current.locked ? <Pressable
+            {canSkip ? <Pressable
               testID="questions-skip" accessibilityRole="button" accessibilityState={{ disabled: sending }} disabled={sending}
               onPress={skip} style={[styles.navButton, { borderColor: `${accent}55` }]}>
               <Text style={[styles.navText, { color: accent }]}>Skip</Text>

@@ -53,7 +53,7 @@ const loaded = () => core.selectSessionDetail(stream.getPentacleStreamState(), p
   {visibleCount:'all', emitRenderTelemetry:false})?.transcriptItems ?? [];
 const labels = () => loaded().map(row => row.threadOrigin);
 const forThread = (id: string) => ({direction:'for', threadIds:[id]});
-const changed = () => socket.message({type:'assistant.thread_origins.changed', stream_id:primary});
+const changed = () => socket.message({type:'assistant.thread_origins.changed', stream_id:primary, refresh_only:true});
 async function fetchPage(events: Frame[], purpose: 'mount-fetch' | 'older-page' | 'focused-refetch' = 'mount-fetch') {
   const work = stream.requestStreamEvents(primary, 100, {purpose});
   reply(latest(), events);
@@ -159,6 +159,81 @@ test('a published chat event triggers a fresh authorized read, never a raw live 
   reply(request, [user(10)]);
   await Promise.resolve();
   expect(labels()).toEqual([forThread(a), expect.objectContaining({threadId:a, parent:expect.anything()})]);
+});
+
+test('Home publication accepts a title only with authorized history and fences a late refresh after denial', async () => {
+  const named = (title: string) => ({...answer, raw:{...answer.raw, thread_origin:{direction:'from', thread_id:a, title}}});
+  await fetchPage([user(10, '')]);
+  socket.message({type:'chat.event', event:named('Untrusted live title')});
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(loaded().at(-1)?.text).toBe(answer.text);
+  expect(labels().at(-1)).toBeUndefined();
+  expect(JSON.stringify(stream.getPentacleStreamState())).not.toContain('Untrusted live title');
+  const read = latest();
+  expect(read.include_thread_origins).toBe(true);
+  reply(read, [named('Reading plan')], {type:'request_stream_events.chunk'});
+  expect(labels().at(-1)).toBeUndefined();
+  reply(read, [user(10, '')]);
+  await jest.advanceTimersByTimeAsync(0);
+  const accepted = {direction:'from', threadId:a, title:'Reading plan'};
+  expect(labels().at(-1)).toEqual(accepted);
+  expect(JSON.stringify(stream.getPentacleStreamState())).not.toContain('Reading plan');
+  socket.message({type:'assistant.thread_origins.changed', stream_id:primary, refresh_only:true});
+  const stale = latest();
+  expect(stale.request_id).not.toBe(read.request_id);
+  expect(labels().at(-1)).toEqual(accepted);
+  const denied = stream.readThreadLedger({type:'thread_ledger.thread.show', thread_id:a}, 'denied-show');
+  socket.message({type:'thread_ledger.thread.show.error', request_id:'denied-show', error_code:'thread_ledger_unauthorized'});
+  await expect(denied).rejects.toMatchObject({code:'thread_ledger_unauthorized'});
+  expect(labels().at(-1)).toBeUndefined();
+  reply(stale, [named('Reading plan')]);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(labels().at(-1)).toBeUndefined();
+  expect(loaded().at(-1)?.text).toBe(answer.text);
+});
+
+test.each(['unknown change', 'list denial'])('a bundled title is retired immediately on %s', async cause => {
+  const post = {...answer, raw:{...answer.raw, thread_origin:{direction:'from', thread_id:a, title:'Reading plan'}}};
+  await fetchPage([post]);
+  expect(labels()).toEqual([{direction:'from', threadId:a, title:'Reading plan'}]);
+  changed();
+  const earlier = latest();
+  if (cause === 'unknown change') {
+    socket.message({type:'assistant.thread_origins.changed', stream_id:primary});
+    expect(latest().request_id).not.toBe(earlier.request_id);
+  } else {
+    const type = 'thread_ledger.thread.list';
+    const denied = stream.readThreadLedger({type}, 'denied-list');
+    socket.message({type:type + '.error', request_id:'denied-list', error_code:'thread_ledger_unauthorized'});
+    await expect(denied).rejects.toMatchObject({code:'thread_ledger_unauthorized'});
+  }
+  expect(labels()).toEqual([undefined]);
+  reply(earlier, [post]);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(labels()).toEqual([undefined]);
+});
+
+test.each(['list', 'show'])('only a matching neutral %s overview retires the publication and fences pending history', async method => {
+  const post = {...answer, raw:{...answer.raw, thread_origin:{direction:'from', thread_id:a, title:'Reading plan'}}};
+  await fetchPage([post]);
+  const neutral = async (id: string) => {
+    const type = 'thread_ledger.thread.' + method, request_id = 'neutral-' + id;
+    const row = {thread_id:id, canonical_thread_id:id, state:'open', merged_into:null, title:'Private thread'};
+    const pending = stream.readThreadLedger({type, include_context:true,
+      ...(method === 'show' ? {thread_id:id} : {overview:true, view:'open_attention'})}, request_id);
+    socket.message({type:type + '.ok', request_id, ...(method === 'show' ? row : {threads:[row]})});
+    await pending;
+  };
+  await neutral(b);
+  expect(labels()[0]).toMatchObject({threadId:a, title:'Reading plan'});
+  changed();
+  const earlier = latest();
+  await neutral(a);
+  expect(labels()).toEqual([undefined]);
+  reply(earlier, [post]);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(labels()).toEqual([undefined]);
+  expect(loaded()[0].text).toBe(answer.text);
 });
 
 test('a correction fences an in-flight history result and a later revocation fences its refresh', async () => {

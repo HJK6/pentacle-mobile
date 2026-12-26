@@ -67,6 +67,8 @@ describe('secret card face', () => {
   it('marks the kind line with the lock', () => {
     open('secret');
     expect(screen.getByTestId('questions-kind-lock')).toBeTruthy();
+    expect(joined()).toContain('Keep credentials out of chat.');
+    expect(screen.queryByTestId('questions-own')).toBeNull();
   });
   it('draws the placeholder plainly and only typed dots large', () => {
     open('secret');

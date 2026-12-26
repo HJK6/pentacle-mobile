@@ -5,7 +5,7 @@ import { themedStyles } from '../../../../constants/themes';
 import type { MobileQuestionAnswer, MobileQuestionDraft, MobileQuestionItem } from '../../MobileQuestions';
 import { CheckIcon } from './TypedIcons';
 import { LockIcon } from './SecretCard';
-import { optionAnswer, primaryOption, typedCanSend, typedCardOf, typedFooter, typedOptions, serializeTypedAnswer } from './typedAnswer';
+import { typedCanSend, typedCardOf, typedFooter, typedOptions, serializeTypedAnswer } from './typedAnswer';
 
 export type TypedFooterProps = {
   question: MobileQuestionItem;
@@ -17,7 +17,7 @@ export type TypedFooterProps = {
   answered: boolean;
   canSkip: boolean;
   onSkip: () => void;
-  onSend: (answer: MobileQuestionAnswer, kind?: 'approve' | 'feedback') => void;
+  onSend: (answer: MobileQuestionAnswer, kind?: 'approve' | 'feedback' | 'answer') => void;
   onChange: (draft: MobileQuestionDraft) => void;
   // A secret entry card's Save: sends the values to the store, not an answer.
   secret?: { canSave: boolean; saving: boolean; saved: boolean; onSave: () => void };
@@ -53,36 +53,22 @@ export default function TypedFooter({ question, draft, hasDraft, accent, sending
     );
   }
 
-  if (footer.variant === 'routine') {
-    const [first, second] = options;
-    return (
-      <View testID="questions-typed-footer" style={styles.row}>
-        <Pressable testID="questions-typed-secondary" accessibilityRole="button" disabled={sending}
-          onPress={() => onSend(optionAnswer(question, draft, second.index, false))} style={[styles.outline, { borderColor: `${accent}66` }, off]}>
-          <Text style={styles.outlineText}>{second.label}</Text>
-        </Pressable>
-        <Pressable testID="questions-typed-primary" accessibilityRole="button" disabled={sending}
-          onPress={() => onSend(optionAnswer(question, draft, first.index, false))} style={[...primaryStyle, off]}>
-          <Text style={primaryText}>{first.label}</Text>
-        </Pressable>
-      </View>
-    );
-  }
-
   if (footer.variant === 'review') {
     if (answered) return null;
     const approve = options[0];
     if (draft.customOpen) {
       const empty = draft.note.trim().length === 0;
+      const withChoice = draft.selectedIndices.includes(approve.index);
       return (
         <View testID="questions-typed-footer" style={styles.row}>
           <Pressable testID="questions-feedback-cancel" accessibilityRole="button" disabled={sending}
-            onPress={() => onChange({ ...draft, customOpen: false, note: '' })} style={[styles.secondary, styles.secondaryWide, off]}>
+            onPress={() => onChange({ ...draft, customOpen: false, note: '', selectedIndices: [] })} style={[styles.secondary, styles.secondaryWide, off]}>
             <Text style={styles.secondaryText}>Cancel</Text>
           </Pressable>
           <Pressable testID="questions-feedback-send" accessibilityRole="button" accessibilityState={{ disabled: sending || empty }} disabled={sending || empty}
-            onPress={() => onSend({ customText: draft.note.trim() }, 'feedback')} style={[...primaryStyle, (sending || empty) && styles.off]}>
-            <Text style={primaryText}>Send feedback</Text>
+            onPress={() => onSend(serializeTypedAnswer(question, draft, true), withChoice ? 'answer' : 'feedback')}
+            style={[...primaryStyle, (sending || empty) && styles.off]}>
+            <Text style={primaryText}>{withChoice ? 'Send with note' : 'Send feedback'}</Text>
           </Pressable>
         </View>
       );
@@ -97,22 +83,6 @@ export default function TypedFooter({ question, draft, hasDraft, accent, sending
           onPress={() => onSend({ selectedOptionIndex: approve.index }, 'approve')} style={[...primaryStyle, styles.withIcon, off]}>
           <CheckIcon color={Tokens.palette.onAccent} />
           <Text style={primaryText}>{approve.label}</Text>
-        </Pressable>
-      </View>
-    );
-  }
-
-  if (footer.variant === 'action') {
-    const done = primaryOption(question);
-    const code = footer.hasInput;
-    const ready = code ? typedCanSend(question, draft, hasDraft) : true;
-    return (
-      <View testID="questions-typed-footer" style={styles.row}>
-        {skip}
-        <Pressable testID="questions-typed-primary" accessibilityRole="button" accessibilityState={{ disabled: sending || !ready }} disabled={sending || !ready}
-          onPress={() => onSend(code ? serializeTypedAnswer(question, draft, hasDraft) : optionAnswer(question, draft, done.index, true))}
-          style={[...primaryStyle, (sending || !ready) && styles.off]}>
-          <Text style={primaryText}>{code ? 'Send code' : done.label}</Text>
         </Pressable>
       </View>
     );

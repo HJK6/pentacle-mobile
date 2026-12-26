@@ -73,7 +73,18 @@ message ID and kind. A fresh omission clears the link. Corrections refresh
 loaded ranges without adding rows or moving the history cursor. A plain drop
 keeps proven colours for the same front desk identity. Another identity, a
 changed permission or credential, a closed front desk, an error answer and an
-access refusal retire them. Quote previews stay out of saved history.
+access refusal retire them. An origin change keeps evidence during the refresh
+only when the service sends `refresh_only: true`. Other changes retire it before
+the next read. Quote previews and origin titles stay out of saved history.
+
+A publication with a title in its accepted origin opens by that origin's thread
+ID as soon as it appears. Its title follows authorized history, even while the
+list and record are loading or return an older name. The record supplies the
+lane colour, mark and Reply eligibility. Until then the link uses a neutral
+mark. For older services the record still supplies the title.
+A contextual list or record that returns only a neutral overview for the linked
+thread retires the name. Its absence from a filtered list alone is inconclusive.
+
 Marks and names that go take height from their rows, and the list can then report the
 newest message's position without a touch. That position alone does not start following.
 Opening the chat, the reader's own scroll, the arrow to the newest message and a message
@@ -558,8 +569,8 @@ Limits:
 
 The newest colour window is proven at once on a reconnect, the first inventory
 and every changed notice, by that tail or by one colour read; a publication
-reads it again. Older loaded rows keep the colours of their own history read and
-are not read again for them; history answers a trigger overtook get a colour read
+reads it again. On advisory refreshes older loaded rows keep the colours of
+their own history read. History answers a trigger overtook get a colour read
 of their own windows. Rows answered without labels before the first inventory are
 proven with the newest window by that inventory's proof; such a row farther back
 shows its colour after the chat is opened again. Colour reads go one at a
@@ -567,14 +578,14 @@ time and use at most three older reads in 65 seconds. A waiting window that anot
 waiting window covers is not read on its own, so a burst of replies is proven
 by one read once there is room.
 
-Thread labels (title, mark and reply arrow) are held like the colours: for the
+Supplementary thread records are held like the colours for the
 same account and front desk identity through a plain drop, retired with them.
 While the chat is focused they read the thread list on each new connection, on
 each changed notice and on a tick every 120 seconds; not focused, they read
 nothing. A list read then reads a thread's record only when its row changed or
 left the list, or the thread is outside the list. A thread whose row left the
-list keeps its label only if its record is read again. A new linked row on the
-same connection reads only its own record, against the list already held, and
+list keeps its decoration only if its record is read again. A new linked row
+on the same connection reads only its own record, against the list already held, and
 reads no list. The tick restarts with it: the next list read comes 120 seconds
 after the last list the labels kept, then every 120 seconds. A list read by a
 changed notice does not move a tick that is already set. A new linked row
@@ -606,7 +617,8 @@ chat is opened again. A colour window the service limited at every try keeps its
 colours and is read again at the next trigger. After a plain drop the
 reconnect's newest window proves its rows again; only its older rows outside that
 proof are proven again when the chat is opened again. A correction does not
-reach rows in an open earlier-history sheet. A thread rename shows at the next list read. The lead is
+reach rows in an open earlier-history sheet. A publication rename shows when its
+history is refreshed. Older services show a rename at the next list read. The lead is
 not in the list row, so a reply arrow can name a lead that has moved until it is
 tapped: the tap re-reads the record and refuses, and the label takes that record,
 so the next tap goes to the new lead. The Status log on the hidden Updates route

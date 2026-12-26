@@ -6,7 +6,7 @@ import type {
   PentacleNotification,
   PentacleQuestion,
 } from 'pentacle-chat-core';
-import { parseQuestionCard } from './typedQuestionCard';
+import { parseQuestionCard, type ReadQuestionCard } from './typedQuestionCard';
 
 export const AGENT_QUESTION_PRODUCER = 'agent_question.v1';
 
@@ -64,14 +64,17 @@ export function buildDurableQuestionResolution(
   const questionId = item.questionId;
   const note = typeof answer.note === 'string' && answer.note.trim() ? answer.note : undefined;
   const text = typeof answer.text === 'string' && answer.text.trim() ? answer.text : undefined;
+  const card = (item.question as { typed_card?: ReadQuestionCard }).typed_card;
+  if (card?.input?.type === 'code' && note && (text || answer.customText?.trim())) {
+    throw new Error('Send a code separately from a reply.');
+  }
   if (item.responseMode === 'free_text' || (questionId && text === QUESTION_SKIP_TEXT)) {
     if (!text) throw new Error('Enter an answer before submitting.');
     return {
       notification_id: model.notification.notification_id,
       action_kind: actionKind,
       ...(questionId ? { question_id: questionId } : {}),
-      text,
-      ...(note ? { note } : {}),
+      text: note && text !== QUESTION_SKIP_TEXT ? [text, note].join('\n') : text,
     };
   }
 
@@ -382,10 +385,8 @@ function buildDurableQuestionCardModel(notification: PentacleNotification): Dura
     // A secret question stays one when its card cannot be read here: it is never a plain answerable question.
     const rawCard = raw.card as { kind?: unknown; subkind?: unknown } | null | undefined;
     const secretKind = card?.subkind === 'secret' || (!!rawCard && typeof rawCard === 'object' && rawCard.kind === 'input' && rawCard.subkind === 'secret');
-    // A typed card always takes his own answer as text (its kinds that draw no field never send one).
-    // A secret card never does: a value typed as an answer would be sent and kept as one.
-    const allowCustom = secretKind ? false
-      : raw.allow_custom === true || contractQuestion.allow_custom === true || card !== null;
+    // Ordinary choices accept an own answer even when older envelopes omit allow_custom.
+    const allowCustom = !secretKind;
     const askedHeader = raw.header || raw.title || notification.title || 'Agent question';
     const question: PentacleQuestion = {
       header: localize(askedHeader),
@@ -396,6 +397,8 @@ function buildDurableQuestionCardModel(notification: PentacleNotification): Dura
       free_text: responseMode === 'free_text',
       response_mode: responseMode,
       allow_custom: allowCustom,
+      // Older choice rows can accept ordinary replies but still refuse the reserved Skip text.
+      can_skip: responseMode === 'free_text' || secretKind || raw.allow_custom === true,
       question_id: raw.question_id || contractQuestion.question_id,
       ...(questionSnoozeSupported(raw) ? { snoozed_until: raw.snoozed_until }
         : questionSnoozeSupported(contractQuestion) ? { snoozed_until: contractQuestion.snoozed_until } : {}),

@@ -4,7 +4,7 @@ import {
   mobileQuestionAnswered, mobileQuestionItems, QuestionCardSurface, QuestionOverlay, serializeMobileQuestionAnswer, useMobileQuestionFlow,
   type MobileQuestionDraft, type MobileQuestionEntry,
 } from '../../src/components/MobileQuestions';
-import { fixtureCard, notificationFor } from './typedFixture';
+import { answerBody, fixtureCard, notificationFor } from './typedFixture';
 import { durableQuestionCardModel, isTypedQuestionModel } from '../../src/services/agentQuestionNotifications';
 
 // A typed card reached from a surface that does not draw typed controls (the session's question overlay,
@@ -65,6 +65,12 @@ describe('a typed card on a surface that draws generic controls', () => {
     fireEvent.press(screen.getByTestId('question-submit'));
     expect(answers).toEqual([{ customText: 'ABCD1234' }]);
   });
+});
+
+test('Later code: a mixed free text code and note cannot reach durable submission', () => {
+  const card = fixtureCard('input');
+  card.card.input = { type: 'code', placeholder: 'Enter code' };
+  expect(() => answerBody(card, { text: 'EXAMPLE', note: 'try later' })).toThrow(/code/i);
 });
 
 describe('the session overlay leaves typed cards to the question deck', () => {

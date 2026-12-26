@@ -162,7 +162,6 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
         // reconnect's list. A denial, or an error on the connection the read began on, clears them.
         if (!denied && (!now.ready || now.socketGeneration !== began)) return;
         setData(undefined);
-        if (denied) stream.invalidateAssistantThreadOrigins();
       } finally {
         busy = false;
         if (live && again) { again = false; void load(true); }

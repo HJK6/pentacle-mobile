@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
-import { MESSAGE_DUTY_LABELS, type PentacleTranscriptItem, type ThreadOrigin } from 'pentacle-chat-core';
+import { MESSAGE_DUTY_LABELS, threadMarks, type PentacleTranscriptItem, type ThreadOrigin } from 'pentacle-chat-core';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
 import { ThreadMark } from '../threads/ThreadMark';
@@ -45,7 +45,14 @@ export function ThreadOriginRow({ origin, messageId, duty, children }: {
         style={[styles.meta, styles.duty, {color:palette.dim}]}>· {MESSAGE_DUTY_LABELS[duty.state]}</Text>}
     </View>}</>;
   }
-  const label = links.labels.get(origin.threadId);
+  // The accepted publication owns its name and link. An independently read
+  // record can decorate it and enable Reply, but may predate a rename.
+  const id = origin.threadId;
+  const record = links.labels.get(id);
+  const label = origin.title ? {
+    id, title:origin.title, mark:record?.mark ?? threadMarks([id]).get(id)!,
+    color:record?.color ?? palette.muted, writable:record?.writable ?? false,
+  } : record;
   if (!label) return <>{children}</>;
   const parent = origin.parent;
   // Paint on the same native bounds as the rail, even when a reply reflows.
