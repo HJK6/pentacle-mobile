@@ -16,7 +16,7 @@ import { hostChrome } from '../../../app/pentacle/session/[streamId]';
 import { usePentacleStreamSelectorWhen } from '../../services/pentacleStream';
 import Starfield from '../Starfield';
 import { useTabInsets } from '../TabScreen';
-import { Chat, ThreadPosition, ThreadQuestions, useChatQuestions } from '../chat/Chat';
+import { Chat, ThreadQuestions, useChatQuestions } from '../chat/Chat';
 import type { ThreadTimeline, ThreadLead, ThreadTimelineKey, ThreadTimelineEntry } from '../../services/threadLedger';
 import { ThreadStatusDetail } from './ThreadStatusDetail';
 import type { ThreadStatusContext } from './useThreadStatusContext';
@@ -95,7 +95,6 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
     else if (opened && opened.binding === undefined && bound !== undefined) setOpened({ ...opened, binding: bound });
   }, [opened, open, bound]);
   const { questions, threadDeck } = useChatQuestions(statusContext?.chatQuestions, selectedId);
-  const position = useMemo(() => ({}), [selectedId, selected?.hideContent, selected?.unavailable]);
   const back = <Pressable testID="thread-detail-back" accessibilityRole="button"
     accessibilityLabel={open ? 'Back to conversation' : onBack ? 'Back' : 'Back to threads'}
     onPress={open ? () => showStatus(false) : onBack ?? (() => select(null))}
@@ -142,13 +141,13 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
             onSend: onSend ? (...args) => onSend(selected.id, ...args) : undefined,
           }} extras={{chrome}} />}
       </View>;
-    return status && !selected.hideContent ? <ThreadPosition.Provider value={position}><ThreadQuestions.Provider key={selected.id} value={threadDeck}>
+    return status && !selected.hideContent ? <ThreadQuestions.Provider key={selected.id} value={threadDeck}>
       <ThreadStatusDetail status={status} waiting={waiting} milestones={milestones}
       context={statusContext && { ...statusContext, questions: questions.filter(q => statusContext.questions.includes(q)) }} readSource={readSource} titleHeader={titleHeader}
       sourceHeader={header(false)} laneColor={color(selected)}
       statusVisible={open} onStatusVisibleChange={showStatus}
       conversation={conversation} />
-    </ThreadQuestions.Provider></ThreadPosition.Provider> : conversation(titleHeader);
+    </ThreadQuestions.Provider> : conversation(titleHeader);
   }
 
   return <ThreadList threads={threads} state={listState} position={listPosition ?? localPosition} back={onBack && back} newThread={newThread}

@@ -4319,6 +4319,8 @@ describe('ordinary desk thread reading and sending', () => {
       // Left again before the list was laid out.
       await leave();
       await back();
+      // The new list must report its own viewport before the shorter content can be verified.
+      fireEvent(screen.getByTestId('transcript-list'), 'layout', {nativeEvent:{layout:{x:0,y:0,width:360,height:400}}});
       fireEvent(screen.getByTestId('transcript-list'), 'contentSizeChange', 360, 380);
       // The list is too short for the old place: the return gives up and the view rests at the newest message.
       await tick(1900);
@@ -7235,6 +7237,8 @@ describe('ordinary desk thread reading and sending', () => {
     expect(latest()).toBeTruthy();
     fireEvent.press(latest()!);
     expect(latest()).toBeNull();
+    // The mock does not dispatch the native arrival at the end of the arrow animation.
+    readEarlier(0);
     entries.unshift(entry(5, 'At the latest'));
     await filed();
     expect(rows()[0].text).toBe('At the latest');
