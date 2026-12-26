@@ -1,4 +1,5 @@
 import React from 'react';
+import { ScrollView, StyleSheet } from 'react-native';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import QuestionDeckCard from '../../src/components/questions/QuestionDeckCard';
 import { fixtureCard, notificationFor } from './typedFixture';
@@ -612,4 +613,115 @@ test('an exact thread question card never opens another pending question when th
   view.rerender(<QuestionDeckCard notificationId="other" exactQuestionId="q-target" onClose={close} />);
   expect(screen.getByText('Question unavailable')).toBeTruthy();
   expect(screen.queryByText('Prompt for other?')).toBeNull();
+});
+
+describe('long answer caret', () => {
+  const lines = Array.from({ length: 48 }, (_, i) => `Line ${i + 1}`).join('\n');
+  const original = () => notificationFor({
+    ...fixtureCard('decision'), title: 'Cedar decision', body: 'Select a path.',
+    options: [{ label: 'Short', value: 'short' }, { label: 'Long', value: 'long' }],
+    card: { v: 1, kind: 'decision' },
+  }, { allow_custom: true });
+  const frame = () => act(() => { jest.advanceTimersByTime(40); });
+  const input = () => screen.getByTestId('questions-own');
+
+  function open() {
+    const row = original();
+    mockState = baseState({ sessions: [session(SESSION_B, 'Review')], notifications: [row] });
+    render(<QuestionDeckCard embedded />);
+    const body = screen.UNSAFE_getAllByType(ScrollView).find(node => node.props.testID === 'questions-scroll')!;
+    const end = body.instance.scrollToEnd as jest.Mock;
+    const field = input();
+    const layout = (height: number) => {
+      fireEvent(field, 'layout', { nativeEvent: { layout: { x: 0, y: 194, width: 300, height } } });
+      frame();
+    };
+    layout(44);
+    fireEvent(field, 'focus', { nativeEvent: { target: 42 } });
+    frame();
+    end.mockClear();
+    return { row, field, end, layout, viewport: StyleSheet.flatten(body.props.style).maxHeight as number };
+  }
+
+  beforeEach(() => { jest.useFakeTimers(); });
+  afterEach(() => { jest.useRealTimers(); });
+
+  test('new lines reveal the growing field after its initial focus scroll', () => {
+    const { field, layout, end } = open();
+    fireEvent.changeText(field, 'One\nTwo');
+    layout(56);
+    expect(end).toHaveBeenCalledWith({ animated: false });
+    end.mockClear();
+    fireEvent.changeText(field, 'One\nTwo\nThree');
+    layout(72);
+    expect(end).toHaveBeenCalledWith({ animated: false });
+  });
+
+  test('a multiline paste leaves the native caret inside the card viewport', () => {
+    const { field, viewport, layout, end } = open();
+    fireEvent.changeText(field, lines);
+    const style = StyleSheet.flatten(input().props.style);
+    const full = 48 * style.lineHeight + 2 * style.paddingVertical;
+    const height = Math.min(full, style.maxHeight ?? Infinity);
+    layout(height);
+    expect(input().props.value).toBe(lines);
+    expect(height + 20).toBeLessThanOrEqual(viewport);
+    expect(input().props.scrollEnabled).not.toBe(false);
+    expect(end).toHaveBeenCalledWith({ animated: false });
+  });
+
+  test('a middle edit keeps native selection and does not jump to the last line', () => {
+    const { field, layout, end } = open();
+    fireEvent.changeText(field, lines);
+    const height = StyleSheet.flatten(input().props.style).maxHeight ?? 790;
+    layout(height);
+    end.mockClear();
+    const at = lines.indexOf('Line 24') + 4;
+    fireEvent(field, 'selectionChange', { nativeEvent: { selection: { start: at, end: at } } });
+    const edited = lines.slice(0, at) + ' middle' + lines.slice(at);
+    fireEvent.changeText(field, edited);
+    layout(height);
+    expect(input()).toBe(field);
+    expect(input().props.value).toBe(edited);
+    expect(input().props.selection).toBeUndefined();
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  test('a refresh and sibling preserve the editor without repeating the focus scroll', () => {
+    const { row, field, layout, end } = open();
+    fireEvent.changeText(field, lines);
+    layout(StyleSheet.flatten(input().props.style).maxHeight ?? 790);
+    const scroller = screen.getByTestId('questions-scroll');
+    end.mockClear();
+    const sibling = notificationFor({ ...fixtureCard('routine'), id: 'second' });
+    for (const body of ['Select a path again.', 'Check your path.']) {
+      act(() => { mockState = { ...mockState, notifications: [{ ...row, body }, sibling] }; notify(); });
+      frame();
+      expect(screen.getByTestId('questions-body')).toHaveTextContent(body);
+      expect(screen.getByTestId('questions-scroll')).toBe(scroller);
+      expect(input()).toBe(field);
+      expect(input().props.value).toBe(lines);
+      expect(end).not.toHaveBeenCalled();
+    }
+  });
+
+  test('a short note still permits a choice without submitting', () => {
+    const { field, end, layout } = open();
+    fireEvent.changeText(field, 'One');
+    layout(44);
+    fireEvent.press(screen.getByTestId('questions-option-2'));
+    frame();
+    expect(input().props.value).toBe('One');
+    expect(screen.getByTestId('questions-option-2').props.accessibilityState.checked).toBe(true);
+    expect(mockActions.answerPrompt).not.toHaveBeenCalled();
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  test('a late layout after blur does not move the card', () => {
+    const { field, end, layout } = open();
+    fireEvent.changeText(field, 'One\nTwo');
+    fireEvent(field, 'blur', { nativeEvent: { target: 42 } });
+    layout(56);
+    expect(end).not.toHaveBeenCalled();
+  });
 });
