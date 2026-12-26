@@ -5433,16 +5433,23 @@ describe('ordinary desk thread reading and sending', () => {
       const { stream_id } = route === 'direct' ? await mountOffered() : await mountJourney('registered');
       if (route === 'direct') await openReply();
       receipt = undefined;
-      const save = holdSave();
+      // Ordinary registered text verifies its destination before sending. Only a
+      // direct reply waits on this fixture's local outbox write.
+      const save = route === 'direct' ? holdSave() : undefined;
+      if (!save) holdNextShow = true;
       try {
         await sendReply('Still being saved');
+        if (!save) expect(heldShowFrame?.thread_id).toBe(thread_id);
         expect(frames('send')).toHaveLength(0);
         const transcript = screen.getByTestId('transcript-list');
         fireEvent(transcript, 'scrollBeginDrag');
         readEarlier(420);
         fireEvent(transcript, 'scrollEndDrag', {nativeEvent:{contentOffset:{x:0,y:420}}});
         expect(screen.getByTestId('new-messages-pill')).toBeTruthy();
-      } finally { await save(); }
+      } finally {
+        if (save) await save();
+        else if (heldShowFrame) await act(async () => socket.message({...show, request_id:heldShowFrame!.request_id}));
+      }
       await tick(300);
       expect(frames('send')).toHaveLength(1);
       expect(input().props.value).toBe('');
