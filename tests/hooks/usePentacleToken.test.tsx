@@ -235,6 +235,26 @@ test('resolves a present token from SecureStore', async () => {
   );
 });
 
+test('cold start connects an active subscriber only to the enrolled endpoint', async () => {
+  const useToken = loadHook();
+  const saved = 'ws://enrolled.example/ws';
+  keychain[DURABLE_KEY] = 'synthetic-token';
+  keychain['pentacle-stream-ws-url'] = saved;
+  // Either stream setter can reconnect. With a subscriber, the first socket
+  // opens as soon as the stream has a credential.
+  let endpoint = mockBackendWsUrl;
+  let signedIn = false;
+  const sockets: string[] = [];
+  const reconnect = () => { if (signedIn) sockets.push(endpoint); };
+  mockSetPentacleWsUrl.mockImplementationOnce((url: string) => { endpoint = url; reconnect(); });
+  mockSetPentacleAuthToken.mockImplementationOnce((token: string | null) => { signedIn = !!token; reconnect(); });
+  mockGetPentacleWsUrl.mockImplementationOnce(() => endpoint);
+  const { result } = renderHook(() => useToken());
+  await waitFor(() => expect(result.current.isReady).toBe(true));
+  expect(result.current.wsUrl).toBe(saved);
+  expect(sockets).toEqual([saved]);
+});
+
 test('saved endpoint survives a changed configured default with enrolled token intact', async () => {
   mockGetPentacleWsUrl.mockReturnValue('ws://127.0.0.3:7791');
   mockBackendWsUrl = 'ws://127.0.0.2:7791';
@@ -256,7 +276,15 @@ test('sign-out clears the SecureStore token key', async () => {
   const { result } = renderHook(() => usePentacleToken());
   await waitFor(() => expect(result.current.isReady).toBe(true));
 
-  act(() => { expect(result.current.clearToken()).toBe(true); });
+  // A refresh started before sign-out must not reconnect when its read finishes.
+  secureStore().getItemAsync.mockResolvedValueOnce('synthetic-late-token').mockResolvedValueOnce(null);
+  await act(async () => {
+    const pending = result.current.reload();
+    expect(result.current.clearToken()).toBe(true);
+    await pending;
+  });
+  expect(mockSetPentacleAuthToken).toHaveBeenLastCalledWith(null);
+  expect(mockSetPentacleAuthToken).not.toHaveBeenCalledWith('synthetic-late-token');
   expect(secureStore().deleteItemAsync).not.toHaveBeenCalled();
   await act(finishSignOut);
 
