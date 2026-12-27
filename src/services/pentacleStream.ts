@@ -865,7 +865,10 @@ type StreamEventsRequestOptions = {
 
 // Remember which history request the Home mount saw when it joined a focused read.
 // A later, independent history request owns its own result.
-type SharedHomeMount = { history: PentacleEventBucket['request'] };
+type SharedHomeMount = {
+  history: PentacleEventBucket['request'];
+  reader?: ReturnType<typeof homeReader>;
+};
 
 type StreamEventsInFlight = {
   homeMount?: SharedHomeMount;
@@ -2457,13 +2460,18 @@ function socketGenerationMatches(generation: number) {
   return generation === currentSocketGeneration;
 }
 
+function forgetHomeReads(home: string) {
+  for (const key of streamEventsInFlight.keys()) {
+    if (key.startsWith(home + '\u0000')) streamEventsInFlight.delete(key);
+  }
+}
+
 function invalidateCurrentSocketGeneration(socketClosed = false) {
   resetConsentConnection();
   resetHostedDashboardPolicy();
   setOperatorDocumentsOffered(false);
   currentSocketGeneration += 1;
-  // A mount must never coalesce with a request made by another connection.
-  streamEventsInFlight.clear();
+  if (state.homeProfile) forgetHomeReads(getAssistantStreamId());
   leaveChatsUndecided();
   dropHeldFocusedTail();
   if (socketClosed && (assistantInventory || heldOriginIdentity)) holdAssistantOriginsForSocketClose();
@@ -3393,14 +3401,11 @@ function noteNewestReadFailed(streamId: string) {
 
 function canRequestOlderStreamEventsPage(streamId: string) {
   const key = String(streamId || '').trim();
-  const before = streamEventsResumeBeforeByStream.get(key);
-  if (before === undefined || olderHistory.get(key) === false) return false;
+  if (!key || !streamEventsResumeBeforeByStream.has(key) || olderHistory.get(key) === false) return false;
   const profile = state.homeProfile;
-  if (profile && !profile.primary && key === getAssistantStreamId()) {
-    // A new login has no pre-conversation backlog to scan.
-    return profile.first_seq !== undefined && before > profile.first_seq;
-  }
-  return !!key;
+  if (!profile || profile.primary || key !== getAssistantStreamId()) return true;
+  // A new login has no pre-conversation backlog to scan.
+  return profile.first_seq !== undefined && streamEventsResumeBeforeByStream.get(key)! > profile.first_seq;
 }
 
 function invalidateStreamSliceCache(streamId: string) {
@@ -3837,19 +3842,28 @@ function forceCloseSocketForLiveness(
   scheduleReconnect();
 }
 
+// A refused named session loses its summary at the same time as its rows.
+// The local draft and outgoing queues are separate from the server preview.
+function clearRefusedHome() {
+  if (!state.homeProfile) return;
+  const home = getAssistantStreamId();
+  forgetHomeReads(home);
+  forgetChatRun(home);
+  const cleared: PhoneState = {
+    ...state, homeProfile: undefined, notifications: [], messageSummaries: undefined,
+    sessions: state.sessions.map(session => session.stream_id === home
+      ? { ...session, last_text: '', last_text_provenance: undefined, last_kind: '', draft: '' }
+      : session),
+  };
+  setState(mutatePentacleEventBuckets(cleared, { type: 'evict-stream', streamId: home }));
+}
+
 /** The service does not accept this phone. It answers an expired challenge the same way, so the phone keeps trying. */
 function refuseAccess(generation: number, socket: WebSocket, reason: string, closed?: { code?: number; wasClean?: boolean }) {
   if (!socketGenerationMatches(generation) || socket !== ws) return;
   serviceHold = 'refused';
   invalidateAssistantThreadOrigins();
-  if (state.homeProfile) {
-    // Retire the named Home before dropping its filter. Ordinary socket
-    // loss retains the view, and queued sends and drafts keep their owners.
-    const home = getAssistantStreamId();
-    forgetChatRun(home);
-    const cleared: PhoneState = { ...state, homeProfile: undefined, notifications: [], messageSummaries: undefined };
-    setState(mutatePentacleEventBuckets(cleared, { type: 'evict-stream', streamId: home }));
-  }
+  clearRefusedHome();
   forceCloseSocketForLiveness(generation, socket, reason, reason, closed);
 }
 
@@ -4062,7 +4076,9 @@ function refetchFocusedTailAfterInventory() {
   if (!held || held.generation !== currentSocketGeneration) return;
   focusedTailAfterInventory = null;
   const work = held.streamId === focusedStreamId ? refetchFocusedStreamTail(true) : undefined;
-  if (work && held.homeMount) {
+  if (work && held.homeMount && state.homeProfile) {
+    // The first inventory identifies a cold mount that joined before the snapshot.
+    held.homeMount.reader = homeReader(state.homeProfile);
     const tail = streamEventsInFlight.get(streamEventsInFlightKey(held.streamId, 'focused-refetch'));
     if (tail?.purpose === 'focused-refetch') tail.homeMount = held.homeMount;
   }
@@ -4084,10 +4100,10 @@ function sharedFocusedTail(streamId: string, purpose: StreamEventsRequestPurpose
   const active = streamEventsInFlight.get(streamEventsInFlightKey(streamId, 'focused-refetch'));
   const tail = held?.generation === currentSocketGeneration && held.streamId === streamId ? held
     : active?.purpose === 'focused-refetch' && (active.limit ?? 0) >= limit ? active : undefined;
-  if (tail && streamId === getAssistantStreamId()) {
-    tail.homeMount = { history: state.eventBucketsByStream?.[streamId]?.requestsByWindow?.history };
+  if (tail && streamId === getAssistantStreamId() && (state.homeProfile || tail === held)) {
+    tail.homeMount ??= { history: state.eventBucketsByStream?.[streamId]?.requestsByWindow?.history };
   }
-  return tail?.promise;
+  return tail;
 }
 
 function newestEvents(events: PentacleEvent[], limit: number) {
@@ -5413,6 +5429,7 @@ function handleMessageInner(raw: string) {
 
   if (message.type === 'auth.error') {
     invalidateAssistantThreadOrigins();
+    if (message.error === 'revoked' || message.error === 'credential_revoked') clearRefusedHome();
     updateState({
       connected: false,
       connecting: false,
@@ -6364,7 +6381,7 @@ function handleMessageInner(raw: string) {
             let page = applyStreamEventsFinalState(next, token, result);
             // A shared read also answered Home's mount. Keep that result when a later
             // freshness check reuses the tail window, even when no rows rendered.
-            const mount = token.purpose === 'focused-refetch'
+            const mount = state.homeProfile && token.purpose === 'focused-refetch'
               ? streamEventsInFlight.get(streamEventsInFlightKey(token.streamId, token.purpose))?.homeMount
               : undefined;
             const history = next.eventBucketsByStream?.[token.streamId]?.requestsByWindow?.history;
@@ -7765,9 +7782,7 @@ function fenceAssistantOrigins() {
 function retireAssistantOrigins(next: PentacleStreamState) {
   if (state.homeProfile && assistantInventory) {
     const home = assistantInventory.stream_id;
-    for (const key of streamEventsInFlight.keys()) {
-      if (key.startsWith(home + '\u0000')) streamEventsInFlight.delete(key);
-    }
+    forgetHomeReads(home);
     for (const [id, request] of pendingRequests) {
       if (request.requestPrefix !== 'request_stream_events' || request.streamEventsStreamId !== home) continue;
       const token = pendingStreamEventsToken(id, request);
@@ -8279,7 +8294,7 @@ export function spawnPentacleSessionV2(args: {
 // site: the session screen skips the call if local state already has
 // events for the stream. Spec:
 // public behavior contract.
-export async function requestStreamEvents(
+export function requestStreamEvents(
   streamId: string,
   limit?: number,
   options: StreamEventsRequestOptions = {},
@@ -8290,19 +8305,30 @@ export async function requestStreamEvents(
       || (purpose !== 'older-page' && purpose !== 'mount-fetch')) {
     return requestStreamEventsPage(streamId, limit, options);
   }
-  // Keep the unfiltered cursor and admission fences. A page entirely for someone
-  // else is not evidence of exhaustion, and must not strand the reader.
+  const reader = homeReader(profile);
+  const before = purpose === 'older-page' ? streamEventsResumeBeforeByStream.get(streamId) : undefined;
+  return requestStreamEventsPage(streamId, limit, options).then(page =>
+    visibleHomePage(reader, streamId, limit, options, page, before));
+}
+
+function homeReader(profile: NonNullable<PhoneState['homeProfile']>) {
   const generation = currentSocketGeneration;
   const scope = voiceScopeGeneration;
   const identity = assistantHomeIdentity();
-  const current = () => scope === voiceScopeGeneration && generation === currentSocketGeneration
+  return () => scope === voiceScopeGeneration && generation === currentSocketGeneration
     && identity === assistantHomeIdentity() && state.homeProfile?.name === profile.name;
-  let before = purpose === 'older-page' ? streamEventsResumeBeforeByStream.get(streamId) : undefined;
-  let page = await requestStreamEventsPage(streamId, limit, options);
+}
+
+// Only a named reader needs to cross a page entirely for someone else.
+// Retain the shared cursor and stop if another read or identity takes over.
+async function visibleHomePage(
+  current: () => boolean, streamId: string, limit: number | undefined, options: StreamEventsRequestOptions,
+  page: PentacleEvent[], before?: number,
+): Promise<PentacleEvent[]> {
   while (current()) {
-    // A first input can land while this page is in flight on the same socket.
-    const currentProfile = state.homeProfile ?? profile;
-    const visible = page.filter(row => showHomeEvent(currentProfile, row));
+    // First input can arrive on this connection while a page is in flight.
+    const profile = state.homeProfile!;
+    const visible = page.filter(row => showHomeEvent(profile, row));
     if (visible.length || !page.length || !canRequestOlderStreamEventsPage(streamId)) return visible;
     const cursor = streamEventsResumeBeforeByStream.get(streamId);
     if (cursor === undefined || (before !== undefined && cursor >= before)) break;
@@ -8337,7 +8363,13 @@ async function requestStreamEventsPage(
     return inFlight.promise;
   }
   const sharedTail = sharedFocusedTail(trimmed, purpose, limit);
-  if (sharedTail) return sharedTail.then(events => newestEvents(events, limit!));
+  if (sharedTail) {
+    const cold = !state.homeProfile && !options.background ? sharedTail.homeMount : undefined;
+    return sharedTail.promise.then(events => {
+      const page = newestEvents(events, limit!);
+      return cold?.reader ? visibleHomePage(cold.reader, trimmed, limit, options, page) : page;
+    });
+  }
   if (
     process.env.EXPO_PUBLIC_HARNESS === '1' &&
     harnessRuntime.hasAction('fail_next_history_fetch') &&
@@ -11228,8 +11260,8 @@ export function reconnectPentacleStream(
   const preserveHarnessEvents = process.env.EXPO_PUBLIC_HARNESS === '1' &&
     harnessRuntime.isArmed() && harnessRuntime.hasAction('all_chats_regression');
   const crossesAccountBoundary = reason === 'credential-change' || reason === 'endpoint-change';
-  if (crossesAccountBoundary) {
-    resetVoiceScope();
+  if (crossesAccountBoundary) resetVoiceScope();
+  if (crossesAccountBoundary && state.homeProfile) {
     streamSliceCache.clear();
     sessionShellSliceCache.clear();
     optimisticQuestionAnswers.clear();
@@ -11240,7 +11272,7 @@ export function reconnectPentacleStream(
     connected: false,
     connecting: true,
     hasHydrated: false,
-    ...(crossesAccountBoundary ? { homeProfile: undefined, notifications: [], messageSummaries: undefined } : {}),
+    ...(crossesAccountBoundary && state.homeProfile ? { homeProfile: undefined, notifications: [], messageSummaries: undefined } : {}),
     drafts: crossesAccountBoundary ? {} : state.drafts,
     sessions: crossesAccountBoundary ? [] : state.sessions,
     hosts: crossesAccountBoundary ? {} : state.hosts,
