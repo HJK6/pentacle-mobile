@@ -56,6 +56,10 @@ Typed cards are drawn in the theme's green.
   to clear it. The words stay as an own answer after the last choice is cleared.
   An input value (`8 mm`) or an option entry (`85%`) goes on the first line and a note
   on the next. The same Send submits the selection and words in one answer.
+- **Long answers.** The embedded card follows the focused note as it grows to
+  the chat composer's height limit. The native editor then scrolls within that
+  space and keeps the insertion point. Editing at the same height or refreshing
+  the question leaves the card at its current scroll position.
 - **Routine and action.** Options wait for Send. A code goes through its own input
   alone. Clear it to choose an option or write a reply without a code. Clear that
   reply and any selection to enable code entry again.

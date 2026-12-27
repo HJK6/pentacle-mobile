@@ -786,29 +786,32 @@ describe('count of new messages while the read rows change', () => {
     await settle();
     await setTakes();
     await settle();
-    expect(ids()).toEqual([...(arrival ? ['6'] : []), 'spoken', '3', '2', '1']);
+    expect(ids()).toEqual([...(arrival ? ['6'] : []), 'voice:recording', '3', '2', '1']);
     expect(pill()).toBe(arrival ? 'Scroll to 1 new message' : 'Scroll to latest messages');
+    expect(lastFlatListProps.data[arrival ? 1 : 0]).toMatchObject({optimisticId: 'spoken', text: 'Spoken words'});
   });
 
-  test.each(['new', 'same'])('a read input confirmed above an unread reply does not hide the reply (%s row ID)', async id => {
+  test.each(['voice', 'typed'])('a read input confirmed above an unread reply does not hide the reply (%s)', async input => {
     const socket = await mountAtBottom();
-    if (id === 'same') {
+    if (input === 'typed') {
       jest.setSystemTime(at(4));
       fireEvent.changeText(screen.getByTestId('composer-input'), 'Typed words');
       await act(async () => { fireEvent.press(screen.getByTestId('composer-send-button')); });
     } else await setTakes(take('recording', 4, 'spoken'));
     await settle();
-    const pending = ids()[0], request = id === 'same' ? pending : 'spoken';
+    const pending = ids()[0], request = input === 'typed' ? pending : 'spoken';
+    if (input === 'voice') expect(pending).toBe('voice:recording');
     await scrollTo(SCROLLED_UP_OFFSET);
     await send(socket, event(5, 'Unread reply'));
     await settle();
     expect(ids().slice(0, 3)).toEqual(['5', pending, '3']);
     expect(pill()).toBe('Scroll to 1 new message');
-    await send(socket, { ...echo(6, request), text: id === 'same' ? 'Typed words' : 'Spoken words' });
+    await send(socket, { ...echo(6, request), text: input === 'typed' ? 'Typed words' : 'Spoken words' });
     await setTakes();
     await settle();
-    expect(ids().slice(0, 3)).toEqual([request, '5', '3']);
+    expect(ids().slice(0, 3)).toEqual([pending, '5', '3']);
     expect(pill()).toBe('Scroll to 1 new message');
+    if (input === 'voice') expect(lastFlatListProps.data[0]).toMatchObject({optimisticId: 'spoken', text: 'Spoken words'});
     await send(socket, event(7, 'Second unread reply'));
     await settle();
     expect(pill()).toBe('Scroll to 2 new messages');
@@ -821,8 +824,9 @@ describe('count of new messages while the read rows change', () => {
     await send(socket, event(5, 'Unread reply'), echo(6, 'spoken'));
     await setTakes();
     await settle();
-    expect(ids()).toEqual(['spoken', '5']);
+    expect(ids()).toEqual(['voice:recording', '5']);
     expect(pill()).toBe('Scroll to 1 new message');
+    expect(lastFlatListProps.data[0]).toMatchObject({optimisticId: 'spoken', text: 'Spoken words'});
   });
 
   test('a removed newest read row leaves the rows below it read', async () => {

@@ -606,6 +606,7 @@ function DeckContent({ threadDeck, onDesignOpen, threadQuestion, notificationId,
                 disabled={current.locked || sending || laterBusy}
                 onChange={(draft) => flow.setDraft(current.key, draft)}
                 onInputFocus={onInputFocus} onInputBlur={onInputBlur}
+                onNoteGrowth={embedded ? () => scrollRef.current?.scrollToEnd({ animated: false }) : undefined}
                 onSendAnswer={(answer) => { void sendTyped(answer); }}
                 later={later}
                 review={{

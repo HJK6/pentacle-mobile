@@ -36,6 +36,38 @@ function screen(j: Journey) {
 }
 
 describe('server-owned voice send', () => {
+  test.each(['early', 'late'])('voice row continuity with %s server text and repeated status', async arrival => {
+    jest.doMock('react', () => React);
+    const j = await connect(undefined, true);
+    const delivery = jest.spyOn(voice, 'useVoiceDelivery');
+    try {
+      const take = await retain(j);
+      await j.voiceDelivery.send(take.recordingId);
+      const seen = [];
+      for (const phase of ['in_flight', 'committed', 'proved', 'proved', 'landed']) {
+        j.socket.outboundState = phase === 'landed' ? 'proved' : phase;
+        j.socket.receiptState = phase === 'landed' ? 'landed' : 'accepted';
+        if (phase === (arrival === 'early' ? 'committed' : 'proved')) j.socket.outboundDisplayText = 'Voice note';
+        await j.voiceDelivery.drain();
+        await flush();
+        const live = j.voiceDelivery.snapshot();
+        delivery.mockReturnValue(live);
+        const events = selectSessionDetail(j.stream.getPentacleStreamState(), originId)?.transcriptItems;
+        const rows = assembleChatRows({events, takes:live.takes}).filter(row => row.isUser);
+        expect(rows).toHaveLength(1);
+        const view = render(React.createElement(TranscriptRow, {item:rows[0], streamId:originId, chrome:hostChrome('hosta')}));
+        seen.push([phase, view.queryAllByTestId('voice-bubble').length, view.queryAllByText('Voice note').length]);
+        view.unmount();
+      }
+      expect(j.voiceDelivery.snapshot().takes).toHaveLength(0);
+      expect(j.socket.sends()).toHaveLength(0);
+      expect(j.socket.frames('upload_blob_init')).toHaveLength(1);
+      if (process.env.SHOW_VOICE_ROW_FRAMES === '1') console.info('Server phase, waves, words', JSON.stringify(seen));
+      expect(seen).toEqual([['in_flight', 1, 0], arrival === 'early' ? ['committed', 0, 1] : ['committed', 1, 0],
+        ['proved', 0, 1], ['proved', 0, 1], ['landed', 0, 1]]);
+    } finally { delivery.mockRestore(); j.cleanup(); }
+  });
+
   test('one row from Sending through landed, never Failed, Queued when the daemon queued it', async () => {
     const j = await connect(undefined, true);
     const take = await retain(j);

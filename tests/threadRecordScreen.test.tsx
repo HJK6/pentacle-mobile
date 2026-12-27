@@ -1751,6 +1751,38 @@ test('linking cannot silently claim a different opening draft', async () => {
 });
 
 
+// A row count alone misses two different bubbles inside one cell. Observe
+// every React commit, including the ones inside a single act() or waitFor().
+function voiceRowTrace() {
+  let watching = false;
+  const commits: {keys: string[]; waves: number; words: number}[] = [];
+  function observe() {
+    if (!watching) return;
+    const list = screen.UNSAFE_queryAllByType(FlatList).find(node => node.props.testID === 'transcript-list')?.props;
+    const keys: string[] = list?.data.flatMap((row: {isUser: boolean; voice?: unknown; text: string}, index: number) =>
+      row.isUser && (row.voice || row.text === 'Voice note') ? [list.keyExtractor(row, index)] : []) ?? [];
+    const waves = screen.queryAllByTestId('voice-bubble').length;
+    const words = screen.queryAllByText('Voice note').length;
+    // Stop and send must finalize the recording before there is a message.
+    if (commits.length || keys.length || waves || words) commits.push({keys, waves, words});
+  }
+  return {
+    observe,
+    start() { watching = true; },
+    verify() {
+      watching = false;
+      if (process.env.SHOW_VOICE_ROW_FRAMES === '1') console.info('Voice row commits', JSON.stringify(commits));
+      expect(commits[0]).toMatchObject({waves:1, words:0});
+      expect(commits.at(-1)).toMatchObject({waves:0, words:1});
+      const firstWords = commits.findIndex(frame => frame.words > 0);
+      const keys = commits[0].keys;
+      expect(keys).toHaveLength(1);
+      expect(commits).toEqual(commits.map((_, index) => index < firstWords
+        ? {keys, waves:1, words:0} : {keys, waves:0, words:1}));
+    },
+  };
+}
+
 describe('thread media on the shared composer', () => {
   beforeEach(() => {
     list = {...wire.list, start_protocol:'composite_v2', media_protocol:'thread_media_v1'};
@@ -1758,7 +1790,7 @@ describe('thread media on the shared composer', () => {
     mockUpload.mockReset().mockResolvedValue([mockImage]);
   });
 
-  async function editor(first: boolean, control = "composer-plus-button", entry: 'link' | 'list' = 'link') {
+  async function editor(first: boolean, control = "composer-plus-button", entry: 'link' | 'list' = 'link', observe?: () => void) {
     if (control === 'composer-mic-button') {
       mockRealVoice = true;
       const { setVoiceLifecycle, voiceDelivery, resetVoicePresentationForTests } = voiceServices();
@@ -1773,7 +1805,8 @@ describe('thread media on the shared composer', () => {
     if (mockRealVoice) {
       const Overlay = require('../src/components/voice/VoiceRecordingOverlay').default;
       mockRouteParams = !first && entry === 'link' ? { threadId: thread_id } : {};
-      render(<>{!first && entry === 'link' ? <ThreadRoute /> : <ThreadsScreen />}<Overlay /></>);
+      const content = <>{!first && entry === 'link' ? <ThreadRoute /> : <ThreadsScreen />}<Overlay /></>;
+      render(observe ? <React.Profiler id="voice" onRender={observe}>{content}</React.Profiler> : content);
     } else render(<ThreadsScreen initialThreadId={first || entry === 'list' ? undefined : thread_id} />);
     if (!first && entry === 'list') fireEvent.press(await screen.findByLabelText('Open Existing'));
     if (first) fireEvent.changeText(await screen.findByTestId('composer-input'), '');
@@ -1945,6 +1978,32 @@ describe('thread media on the shared composer', () => {
     await waitFor(() => expect(frames(type)).toHaveLength(1));
     expect(frames(type)[0]).toMatchObject({input:'Voice note',voice:{duration_s:2.5},request_id:expect.any(String)});
     expect(frames(legacy)).toHaveLength(0);
+  });
+
+  test('voice row continuity in a thread while the save receipt is withheld', async () => {
+    holdVoiceTranscript = true;
+    receipt = undefined;
+    const trace = voiceRowTrace();
+    await editor(false, 'composer-mic-button', 'link', trace.observe);
+    fireEvent.press(screen.getByTestId('composer-mic-button'));
+    const stop = await screen.findByLabelText('Stop and send');
+    trace.start();
+    fireEvent.press(stop);
+    await screen.findByTestId('voice-bubble');
+    await waitFor(() => expect(frames('transcribe_blob')).toHaveLength(1));
+    const reply = {type:'transcribe_blob.ok', request_id:frames('transcribe_blob')[0].request_id, text:'Voice note', duration_s:2.5};
+    await act(async () => socket.message(reply));
+    await waitFor(() => expect(frames(append)).toHaveLength(1));
+    await act(async () => socket.message(reply));
+    const pending = screen.queryAllByText('Voice note').length;
+    expect(screen.getByTestId('voice-send-sending')).toBeTruthy();
+    await act(async () => socket.message({type:append + '.ok', thread_id, request_id:frames(append)[0].request_id,
+      state:'saved', dispatch_id:'route'}));
+    await waitFor(() => expect(screen.queryByTestId('voice-transcription-status')).toBeNull());
+    expect(frames(append)).toHaveLength(1);
+    expect(frames('send')).toHaveLength(0);
+    trace.verify();
+    expect(pending).toBe(1);
   });
 
   test.each(['link', 'list'] as const)('retained voice row survives leaving and reopening the existing thread (%s)', async entry => {
@@ -4977,6 +5036,69 @@ describe('ordinary desk thread reading and sending', () => {
     fireEvent.press(screen.getByTestId('composer-mic-button'));
     await screen.findByLabelText('Stop and send');
   }
+  test.each(['echo first', 'receipt first', 'retry'])('voice row continuity on Home with %s', async order => {
+    mockRealVoice = true;
+    holdVoiceTranscript = true;
+    const trace = voiceRowTrace();
+    const {stream_id, event} = await mountJourney('home', () => {
+      const Home = require('../app/(tabs)/assistant').default;
+      render(<React.Profiler id="voice" onRender={trace.observe}><Home /></React.Profiler>);
+    });
+    await startRecording();
+    trace.start();
+    fireEvent.press(screen.getByLabelText('Stop and send'));
+    await screen.findByTestId('voice-bubble');
+    await waitFor(() => expect(frames('transcribe_blob')).toHaveLength(1));
+    await act(async () => socket.message({type:'transcribe_blob.ok', request_id:frames('transcribe_blob')[0].request_id,
+      text:'Voice note', duration_s:2.5}));
+    await waitFor(() => expect(frames('send')).toHaveLength(1));
+    const first = frames('send')[0];
+    expect(first).toMatchObject({stream_id, message:'Voice note', msg_id:expect.any(String)});
+    await act(async () => socket.message({type:'send.result', request_id:first.request_id, to_stream_id:'other:chat', delivery:'landed'}));
+    expect(screen.getByTestId('voice-send-sending')).toBeTruthy();
+    expect(screen.getAllByText('Voice note')).toHaveLength(1);
+    if (order === 'retry') {
+      await act(async () => socket.message({type:'send.result', request_id:first.request_id, to_stream_id:stream_id,
+        state:'not_landed', delivery:'not_landed'}));
+      const retry = await screen.findByTestId('voice-send-retry');
+      expect(screen.getByTestId('voice-send-discard')).toBeTruthy();
+      expect(screen.queryByTestId('user-send-retry')).toBeNull();
+      fireEvent.press(retry);
+      await waitFor(() => expect(frames('send')).toHaveLength(2));
+      expect(frames('send')[1].request_id).not.toBe(first.request_id);
+      expect(frames('send')[1].msg_id).toBe(first.msg_id);
+    }
+    const {request_id, msg_id, meta} = frames('send').at(-1)!;
+    const echo = {type:'chat.event', event:{...event(5, 'Voice note'), kind:'USER', meta, request_id,
+      message_id:msg_id, optimistic_id:msg_id, raw:{assistant_composite:true, input_identity:msg_id, input_request_id:request_id}}};
+    const landed = {type:'send.result', request_id, to_stream_id:stream_id, delivery:'landed'};
+    for (const message of order === 'echo first' ? [echo, landed, echo] : [landed, echo, echo]) {
+      await act(async () => socket.message(message));
+    }
+    await waitFor(() => expect(voiceServices().voiceDelivery.snapshot().takes).toHaveLength(0));
+    expect(frames('send')).toHaveLength(order === 'retry' ? 2 : 1);
+    expect(frames('transcribe_blob')).toHaveLength(1);
+    expect(frames('upload_blob_init')).toHaveLength(1);
+    trace.verify();
+  });
+
+  test('voice row continuity keeps two Home recordings with identical words distinct', async () => {
+    mockRealVoice = true;
+    const {stream_id} = await mountJourney('home');
+    for (let count = 1; count <= 2; count++) {
+      await startRecording();
+      fireEvent.press(screen.getByLabelText('Stop and send'));
+      await waitFor(() => expect(frames('send')).toHaveLength(count));
+      const {request_id} = frames('send')[count - 1];
+      await act(async () => socket.message({type:'send.result', request_id, to_stream_id:stream_id, delivery:'landed'}));
+      await waitFor(() => expect(voiceServices().voiceDelivery.snapshot().takes).toHaveLength(0));
+      expect(screen.getAllByText('Voice note')).toHaveLength(count);
+      await tick(600);
+    }
+    expect(new Set(frames('send').map(row => row.msg_id)).size).toBe(2);
+    expect(frames('send')).toHaveLength(2);
+  });
+
   const replies = (mode: Mode) => mode === 'saved' ? frames(append).map(frame => frame.input)
     : frames('send').filter(frame => frame.session_name === 'fixture-handler').map(frame => frame.text);
   const homeSends = () => frames('send').filter(frame => frame.session_name !== 'fixture-handler');

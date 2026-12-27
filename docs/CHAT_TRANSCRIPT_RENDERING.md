@@ -10,6 +10,23 @@ Threads uses the same composer and message rows as Chat. The list advertises med
 
 Render media from full, available operator input rows. A local pending row yields to history with the same request ID. A preview or unavailable source cannot supply a gallery image. A refusal on an uncertain retry keeps the original request pending until its receipt arrives.
 
+## Voice message continuity
+
+A retained recording shows its waveform until the row has a nonempty transcript.
+Local transcription can supply the words before a thread save completes. The
+same row keeps its sending or recovery controls until delivery is resolved.
+A textless server receipt still has its mic and duration while awaiting the echo.
+
+Thread inputs use their request ID throughout. A session records the exact
+optimistic ID against the recording's original row ID for the life of that
+row in the current chat and account. Only IDs are retained for this mapping.
+Two recordings with identical words keep separate rows.
+
+The `voice row continuity` cases in `tests/threadRecordScreen.test.tsx` inspect
+the mounted list key, waveform and words at each React commit. The cases in
+`tests/voiceSendVisibility.test.ts` cover repeated server status updates.
+Set `SHOW_VOICE_ROW_FRAMES=1` for synthetic traces.
+
 ## Tool invocation cards
 
 Bash, Read, Edit, Write, Grep, Glob, Agent, and TodoWrite invocations render as
