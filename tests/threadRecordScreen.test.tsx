@@ -3525,6 +3525,11 @@ describe('ordinary desk thread reading and sending', () => {
     return {home, saved, session, stream_id, event, events};
   }
 
+  const expectHistoryReads = (...cursors: (ThreadTimelineKey | null | undefined)[]) => {
+    expect(historyFrames().map(({thread, full, after_key}) => [thread, full, after_key]))
+      .toStrictEqual(cursors.map(key => [thread_id, true, key]));
+  };
+
   describe('earlier history evidence', () => {
     const button = 'Load earlier messages';
     // A clipped button can be hidden from accessibility and still be mounted.
@@ -3583,6 +3588,27 @@ describe('ordinary desk thread reading and sending', () => {
       await filed();
       expect(screen.getByText('Same message')).toBeTruthy();
       expectAbsent();
+    });
+
+    test('a shorter final head replaces both saved pages on the same binding', async () => {
+      const kept = entry(4, 'Retained input');
+      const head = withEarlier([kept, reply(3, 'Old reply'), entry(2, 'Old input')]);
+      timeline = head;
+      await openPlanner();
+      reachEarlierButton();
+      timeline = withEarlier([reply(1, 'Cached tail')]);
+      await act(async () => fireEvent.press(screen.getByLabelText(button)));
+      expectHistoryReads(undefined, head.next_key);
+      expect(rows().map(row => row.text)).toEqual([kept.text, 'Old reply', 'Old input', 'Cached tail']);
+      expect(screen.getByLabelText(button)).toBeTruthy();
+
+      // Only the revision changes. The next access check reads the head, before the whole-window poll.
+      timeline = {...asPage([reply(5, 'Fresh reply'), kept]), has_more: false};
+      await filed();
+      expectHistoryReads(undefined, head.next_key, undefined);
+      expect(rows()[0].text).toBe('Fresh reply');
+      expectAbsent();
+      expect(rows().map(row => row.text)).toEqual(['Fresh reply', kept.text]);
     });
 
     test('a legacy cursor still pages once by drag without advertising a button', async () => {
@@ -3794,6 +3820,26 @@ describe('ordinary desk thread reading and sending', () => {
       } finally {
         hook.mockRestore();
       }
+    });
+
+    test.each(['ineligible', 'eligible'])('earlier history evidence for a clipped final page with an %s row', async kind => {
+      const head = withEarlier([prompt(4, 'Linked head')]);
+      const older = prompt(1, 'Earlier input');
+      const row = kind === 'eligible' ? older : {...older, subject_stream: 'thread:' + thread_id};
+      timelineReply = frame => frame.after_key ? {...asPage([row]), has_more: false} : head;
+      await mountJourney('registered');
+      await tick(100);
+      // The second newest read covers the native boundary and probes one page beyond it.
+      expectHistoryReads(undefined, undefined, head.next_key);
+      reachEarlierButton();
+      expectHistoryReads(undefined, undefined, head.next_key);
+      expect(texts()).toEqual(['Linked head', ...native]);
+      if (kind === 'eligible') {
+        await load();
+        expectHistoryReads(undefined, undefined, head.next_key, head.next_key);
+        expect(texts()).toEqual(['Linked head', ...native, older.text]);
+      }
+      expect(screen.queryAllByText(/^Load(?:ing)? (?:\d+ )?earlier messages$/, {includeHiddenElements: true}).length).toBe(0);
     });
 
     test.each(['desk', 'lead', 'handback'])('interleaves the %s exchange once and keeps native sends', async route => {
