@@ -1,6 +1,7 @@
 import React from 'react';
 import { processColor, StyleSheet, Text } from 'react-native';
 import { render, screen, within } from '@testing-library/react-native';
+import { getActiveTheme } from '../constants/themes';
 import { OriginContext, ThreadOriginRow } from '../src/components/chat/ThreadOriginRow';
 
 const parseBackground = require('react-native/Libraries/StyleSheet/processBackgroundImage').default;
@@ -46,4 +47,23 @@ test('a held message shows the lead state after the thread name in the same row'
   }
   await view.rerender(row({ threadId:'another', state:'working' }));
   expect(screen.queryByTestId('thread-duty-music')).toBeNull();
+});
+
+test('a named publication keeps its palette colour across older records and ignores unknown paint', async () => {
+  const record = {id:'music', title:'Old title', mark:'M1 5L9 2', color:'#123456', writable:false};
+  const row = (colorKey: string, loaded = false) =>
+    <OriginContext.Provider value={{labels:new Map(loaded ? [[record.id, record]] : []), open:jest.fn(), quote:jest.fn(), reply:jest.fn()}}>
+      <ThreadOriginRow origin={{direction:'from', threadId:record.id, title:'New title', colorKey}}>
+        <Text>Message</Text>
+      </ThreadOriginRow>
+    </OriginContext.Provider>;
+  const color = () => StyleSheet.flatten(screen.getByTestId('thread-named-answer-music').props.style).borderLeftColor;
+  const view = await render(row('cyan'));
+  expect(color()).toBe('#55cfe7');
+  await view.rerender(row('cyan', true));
+  expect(color()).toBe('#55cfe7');
+  expect(screen.getByLabelText('Open New title')).toBeTruthy();
+  expect(screen.queryByTestId('thread-reply-music')).toBeNull();
+  await view.rerender(row('unknown', true));
+  expect(color()).toBe(getActiveTheme().palette.muted);
 });

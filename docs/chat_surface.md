@@ -67,23 +67,31 @@ chat waits for the service.
 
 ## Thread links in assistant chat
 
-Only authorized primary assistant history requests set `include_thread_origins`.
-`replaceThreadOrigins` applies the response to the same stream, sequence,
-message ID and kind. A fresh omission clears the link. Corrections refresh
-loaded ranges without adding rows or moving the history cursor. A plain drop
-keeps proven colours for the same front desk identity. Another identity, a
-changed permission or credential, a closed front desk, an error answer and an
-access refusal retire them. An origin change keeps evidence during the refresh
-only when the service sends `refresh_only: true`. Other changes retire it before
-the next read. Quote previews and origin titles stay out of saved history.
+Home accepts a live publication name only on its authenticated primary stream
+when the service marks the frame with `thread_origins_v1: true`. The name,
+link and filed lane colour appear with the message, including after a batch
+or a delayed reconnect. Only a known palette key supplies a colour. The
+independent thread record still controls Reply. Older services use a separate
+history read and may supply the name and colour through the record.
 
-A publication with a title in its accepted origin opens by that origin's thread
-ID as soon as it appears. Its title follows authorized history, even while the
-list and record are loading or return an older name. The record supplies the
-lane colour, mark and Reply eligibility. Until then the link uses a neutral
-mark. For older services the record still supplies the title.
-A contextual list or record that returns only a neutral overview for the linked
-thread retires the name. Its absence from a filtered list alone is inconclusive.
+Only authorized primary history requests set `include_thread_origins`.
+A named chunk waits for the final answer. The phone matches stream, sequence,
+message ID and kind before applying evidence. A complete verified omission
+withdraws that link. A failed read or `thread_origins_incomplete: true` supplies
+no new evidence and keeps proven labels. An ordinary drop or explicit refresh
+holds Home rows while the phone checks the returning identity. A different
+reader, closed Home, permission change or list-wide refusal clears the proof.
+Titles and quote previews stay out of saved history.
+
+A refusal or neutral contextual record withdraws links to that thread. Absence
+from a filtered list alone is inconclusive. A correction with `affected_seqs`
+withdraws the named occurrences. A quote that lost only its parent still
+shows the publication name. A merge with `affected_thread_id` retires the source
+thread. The phone rechecks the affected loaded windows without moving the
+history cursor. An unscoped or malformed withdrawal retires all Home proof.
+An advisory `refresh_only: true` keeps current labels during revalidation.
+The phone skips the duplicate publication read when `publication_seq` matches
+a row still carrying its live proof.
 
 Marks and names that go take height from their rows, and the list can then report the
 newest message's position without a touch. That position alone does not start following.
@@ -567,9 +575,9 @@ Limits:
   while the phone holds the chat: when the whole chat is let go to save room, or a
   session list leaves it out, the row comes back as one bubble with both texts.
 
-The newest colour window is proven at once on a reconnect, the first inventory
-and every changed notice, by that tail or by one colour read; a publication
-reads it again. On advisory refreshes older loaded rows keep the colours of
+A reconnect, first inventory or general refresh rechecks the newest colour
+window through the tail or one colour read. Legacy publications still request
+this read. On advisory refreshes older loaded rows keep the colours of
 their own history read. History answers a trigger overtook get a colour read
 of their own windows. Rows answered without labels before the first inventory are
 proven with the newest window by that inventory's proof; such a row farther back
@@ -612,8 +620,11 @@ the 1200 event limit cut off on its way is dropped also when it is limited: it
 moves no cursor and no start mark, and the next Load earlier asks from the rows
 held.
 
-Known limits: a correction to a row older than the newest window shows after the
-chat is opened again. A colour window the service limited at every try keeps its
+An accepted title or color change updates every loaded named publication
+for that same thread, including queued rows. A notice during a named history
+read repeats the paired window once before advancing the cursor. A second
+notice leaves the text visible for the same reader, keeps existing names and
+discards superseded label evidence. A colour window the service limited at every try keeps its
 colours and is read again at the next trigger. After a plain drop the
 reconnect's newest window proves its rows again; only its older rows outside that
 proof are proven again when the chat is opened again. A correction does not

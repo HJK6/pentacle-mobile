@@ -27,7 +27,7 @@ jest.mock('../../../src/services/pentacleStream', () => ({
   readThreadLedger: jest.fn(async (request: {type: string; thread_id?: string}) => {
     mockReads.push(request.type === 'browse' ? 'list' : 'record:' + request.thread_id);
     if (request.type === 'browse') return {threads:mockLists.shift() ?? []};
-    if (mockGone.has(request.thread_id!)) throw new Error('thread_not_found');
+    if (mockGone.has(request.thread_id!)) throw Object.assign(new Error('thread_not_found'), {code:'thread_not_found'});
     return {thread_id:request.thread_id, title:mockTitles.get(request.thread_id!)};
   }),
 }));
@@ -39,7 +39,7 @@ jest.mock('../../../src/services/threadLedger', () => ({
     : {thread_id:row.id, id:row.id, title:row.title, state:'open', canonical_thread_id:row.id, merged_into:null})}),
   decodeThreadShow: (show: {thread_id: string; title?: string}) => ({thread_id:show.thread_id, title:show.title ?? 'Made-up ' + show.thread_id,
     merged_into:null, canonical_thread_id:show.thread_id, state:'open', chat:null, lead:null}),
-  threadReadAccessDenied: () => false,
+  threadReadAccessDenied: (error: {code?: string}) => error.code === 'thread_not_found',
   hasThreadAppendTarget: () => false,
 }));
 jest.mock('../../../src/services/threadViewModels', () => ({
@@ -127,12 +127,30 @@ test('a thread the new list omits keeps a label from its freshly authorized exac
   expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
 });
 
-test('a denial clears the labels at once', async () => {
+test('an exact denial clears that label immediately and leaves its neighbour alone through a drop', async () => {
   const view = await start();
   await act(() => { for (const fn of mockDenials) fn(a); });
-  expect(shown(view.result.current)).toEqual([]);
+  expect(shown(view.result.current)).toEqual([`Made-up ${b}:gold`]);
   await drop();
-  expect(shown(view.result.current)).toEqual([]);
+  expect(shown(view.result.current)).toEqual([`Made-up ${b}:gold`]);
+});
+
+test('a transient list or record failure keeps display until an exact refusal', async () => {
+  const view = await start();
+  const read = require('../../../src/services/pentacleStream').readThreadLedger as jest.Mock;
+  read.mockRejectedValueOnce(new Error('List timed out'));
+  await notice();
+  await flush();
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+  read.mockResolvedValueOnce({threads:[a]}).mockRejectedValueOnce(new Error('Record timed out'));
+  await notice();
+  await flush();
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`, `Made-up ${b}:gold`]);
+  mockGone.add(b);
+  mockLists.push([a]);
+  await notice();
+  await flush();
+  expect(shown(view.result.current)).toEqual([`Made-up ${a}:gold`]);
 });
 
 test('inactive and then active again shows no label until the list answers', async () => {

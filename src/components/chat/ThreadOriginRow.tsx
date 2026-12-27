@@ -4,6 +4,7 @@ import Svg, { Path } from 'react-native-svg';
 import { MESSAGE_DUTY_LABELS, threadMarks, type PentacleTranscriptItem, type ThreadOrigin } from 'pentacle-chat-core';
 import { Fonts } from '../../../constants/Colors';
 import { useActiveTheme } from '../../../constants/themes';
+import { savedLaneDecoration } from '../../services/threadViewModels';
 import { ThreadMark } from '../threads/ThreadMark';
 
 export type ThreadLabel = { id: string; title: string; mark: string; color: string; writable: boolean };
@@ -35,7 +36,7 @@ export function ThreadOriginRow({ origin, messageId, duty, children }: {
   origin: ThreadOrigin; messageId?: string; duty?: PentacleTranscriptItem['duty']; children: React.ReactNode;
 }) {
   const links = useContext(OriginContext);
-  const { palette } = useActiveTheme();
+  const { palette, scheme } = useActiveTheme();
   if (!links) return <>{children}</>;
   if (origin.direction === 'for') {
     const labels = origin.threadIds.flatMap(id => links.labels.get(id) ?? []);
@@ -49,9 +50,11 @@ export function ThreadOriginRow({ origin, messageId, duty, children }: {
   // record can decorate it and enable Reply, but may predate a rename.
   const id = origin.threadId;
   const record = links.labels.get(id);
+  const swatch = origin.colorKey && savedLaneDecoration(origin.colorKey, palette.muted);
   const label = origin.title ? {
     id, title:origin.title, mark:record?.mark ?? threadMarks([id]).get(id)!,
-    color:record?.color ?? palette.muted, writable:record?.writable ?? false,
+    color:swatch ? (scheme === 'light' ? swatch.lightColor : swatch.color) : record?.color ?? palette.muted,
+    writable:record?.writable ?? false,
   } : record;
   if (!label) return <>{children}</>;
   const parent = origin.parent;

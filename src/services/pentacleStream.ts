@@ -90,6 +90,8 @@ import {
   applyPentacleEvent,
   applyFetchedStreamEvents,
   replaceThreadOrigins,
+  decodeThreadOrigin,
+  type ThreadOriginWithdrawal,
   applyPentacleMessageDuty,
   applyPentacleMessageSummary,
   selectCurrentTailEvents,
@@ -901,6 +903,8 @@ type PendingRequest = {
   retryTelemetry?: RetryTelemetryContext;
   streamEvents?: PentacleEvent[];
   assistantOrigins?: OriginRead;
+  heldPublicationChunk?: boolean;
+  repeatPairedPage?: () => Promise<PentacleEvent[]>;
   // The phone's own count of older reads was at the service's limit when this one was sent.
   olderReadAtLimit?: boolean;
   awaitingAssistantInventory?: boolean;
@@ -3022,10 +3026,11 @@ function forgetChatRun(streamId: string) {
   streamEventsOlderExhaustedByStream.delete(streamId);
 }
 
-function forgetChatRuns() {
-  for (const streamId of [...chatRuns.keys()]) forgetChatRun(streamId);
-  streamEventsResumeBeforeByStream.clear();
-  streamEventsOlderExhaustedByStream.clear();
+function forgetChatRuns(keep?: string) {
+  for (const streamId of new Set([...chatRuns.keys(), ...streamEventsResumeBeforeByStream.keys(),
+    ...streamEventsOlderExhaustedByStream.keys()])) {
+    if (streamId !== keep) forgetChatRun(streamId);
+  }
 }
 
 // Every end of a connection: rows may be missed from here on, so each chat that took one waits for a newest answer.
@@ -3597,7 +3602,7 @@ function applyEvent(event: PentacleEvent) {
   const beforeEventsCount = before.events.length;
   const startedAt = monotonicNowMs();
   const reduceStartedAt = monotonicNowMs();
-  const next = applyPentacleEvent(state, event);
+  const next = withLivePublications(applyPentacleEvent(state, event), [event]);
   const reduceMs = monotonicNowMs() - reduceStartedAt;
   const setStateStartedAt = monotonicNowMs();
   const deferHarnessLiveEmit = process.env.EXPO_PUBLIC_HARNESS === '1';
@@ -4268,12 +4273,18 @@ function applyRequestStreamEvents(
   }
   const outcomeMs = monotonicNowMs() - outcomeStartedAt;
   const setStateStartedAt = monotonicNowMs();
-  const finalizedState = finalizeState ? finalizeState(reconciledState) : reconciledState;
+  const repair = source === 'chat.event' && acceptedEvents.some(needsPublicationRead);
+  const finalizedState = source === 'chat.event' ? withLivePublications(reconciledState, acceptedEvents)
+    : finalizeState ? finalizeState(reconciledState) : reconciledState;
   const deferHarnessLiveEmit = source === 'chat.event' && notify && process.env.EXPO_PUBLIC_HARNESS === '1';
   arrivingRows = acceptedEvents;
   const stateChanged = setState(finalizedState, deferHarnessLiveEmit ? false : notify);
   arrivingRows = [];
-  if (source === 'chat.event' && events.some(isAssistantPublication)) refreshAssistantOrigins();
+  if (repair) refreshAssistantOrigins();
+  if (source === 'chat.event' && assistantInventory) {
+    const affected = acceptedEvents.filter(e => withdrawnQueuedRows.delete(e)).map(e => e.daemon_seq);
+    if (affected.length) refreshWithdrawnOrigins(assistantInventory.stream_id, new Set(affected));
+  }
   const appliedBurstIds = source === 'chat.event'
     ? rememberHarnessLiveApplied(acceptedEvents, finalizedState, before)
     : NO_HARNESS_APPLIED_BURST_IDENTITIES;
@@ -5387,17 +5398,27 @@ function handleMessageInner(raw: string) {
 
   if (message.type === 'assistant.thread_origins.changed') {
     if (assistantInventory && message.stream_id === assistantInventory.stream_id) {
-      // Only an explicit advisory (such as a rename) lets the current reader
-      // keep the old evidence while the replacement history is on its way.
-      if (message.refresh_only !== true) invalidateAssistantThreadOrigins();
-      refreshAssistantOrigins();
+      const seqs = message.affected_seqs, thread = message.affected_thread_id;
+      const withdrawal = (message.refresh_only === undefined || message.refresh_only === false) &&
+        message.publication_seq === undefined;
+      if (message.refresh_only === true && seqs === undefined && thread === undefined) {
+        if (hasLivePublication(message.publication_seq)) return;
+        refreshAssistantOrigins();
+      } else if (withdrawal && thread === undefined && Array.isArray(seqs) && seqs.length && seqs.every(validOriginSequence)) {
+        withdrawOrigins({sequences:new Set<number>(seqs)}, true);
+      } else if (withdrawal && seqs === undefined && typeof thread === 'string' && /^thr-[0-9a-f]{32}$/.test(thread)) {
+        denyThreadAccess(threadAccess(thread), true);
+      } else {
+        invalidateAssistantThreadOrigins();
+        refreshAssistantOrigins();
+      }
       for (const listener of [...assistantOriginNotices]) listener();
     }
     return;
   }
 
   if (message.type === 'chat.event' && message.event) {
-    const event = withoutThreadOrigin(message.event as PentacleEvent);
+    const event = receiveLiveEvent(message.event, message);
     rememberHarnessLiveReceived(event);
     if (waitForNewestAnswer(event)) return;
     if (!shouldApplyLiveEventImmediately(event)) {
@@ -5425,6 +5446,7 @@ function handleMessageInner(raw: string) {
       emit();
       return;
     }
+    const repair = needsPublicationRead(event);
     logChatEventReceived(event, 'chat.event');
     if (process.env.EXPO_PUBLIC_HARNESS === '1') eventFlowDiagnostics?.recordInbound(event);
     const beforeEvents = selectPentacleDerivedEventIndex(state).chronological;
@@ -5432,7 +5454,7 @@ function handleMessageInner(raw: string) {
       ? applyServerUserEventWithReconciliation(event)
       : applyEvent(event);
     noteTakenRows([event]);
-    if (isAssistantPublication(event)) refreshAssistantOrigins();
+    if (repair) refreshAssistantOrigins();
     if (isNewLiveSession) {
       emitHarnessUiTrace('live_new_session_event_applied', {
         stream_id: streamId,
@@ -6092,13 +6114,17 @@ function handleMessageInner(raw: string) {
       const events = Array.isArray(message.events) ? message.events as PentacleEvent[] : [];
       if (!pending.assistantOrigins || message.stream_id !== assistantInventory?.stream_id ||
           message.type === 'request_stream_events.error' || message.rehydrate_failed === true ||
-          (message.type === 'request_stream_events.ok' && message.complete === false) ||
+          (message.type === 'request_stream_events.ok' && (message.complete === false ||
+            message.thread_origins_incomplete === true || message.history_limited === true || !Array.isArray(message.events))) ||
           (pending.streamEvents?.length ?? 0) + events.length > ORIGIN_PAGE_LIMIT ||
           events.some(e => e.stream_id !== message.stream_id || !(e.daemon_seq < pending.streamEventsBefore!))) {
         const limited = message.type === 'request_stream_events.ok' && olderAnswerLimited(message,
           (pending.streamEvents?.length ?? 0) + events.length, true);
         settlePendingRequest(message.request_id)?.reject(new Error(limited ? ORIGIN_LIMITED : 'Thread origins unavailable'));
-        if (message.type === 'request_stream_events.error') invalidateAssistantThreadOrigins();
+        if (pending.assistantOrigins?.identity === assistantHomeIdentityEpoch &&
+            (message.stream_id === undefined || message.stream_id === assistantInventory?.stream_id) &&
+            message.type === 'request_stream_events.error' && historyAccessDenied(message.error_code))
+          invalidateAssistantThreadOrigins();
       } else if (message.type === 'request_stream_events.chunk') {
         pending.streamEvents = [...(pending.streamEvents ?? []), ...events];
         refreshPendingRequestTimeout(message.request_id);
@@ -6132,10 +6158,13 @@ function handleMessageInner(raw: string) {
       return;
     }
     noteNamedGeneration(pending, message);
+    // A title in a piece is not evidence until the terminal verdict. Hold this
+    // piece and the rest together, including when plain rows arrived first.
+    if (pending.assistantOrigins && events.some(isNamedPublication)) pending.heldPublicationChunk = true;
     // Only a chat whose rows all come from this read takes its pieces as they arrive.
     if (result.commit === 'progressive' && fillsChat(message.request_id, pending, token.streamId) && refusedAnswer(pending, events, token.streamId))
       pending.streamEventsPieceIgnored = true;
-    else if (result.commit === 'progressive' && fillsChat(message.request_id, pending, token.streamId)) {
+    else if (!pending.heldPublicationChunk && result.commit === 'progressive' && fillsChat(message.request_id, pending, token.streamId)) {
       updateStreamEventsResumeCursor(token.streamId, events, false);
       noteTakenRows(events, message.request_id);
       applyRequestStreamEvents(
@@ -6171,6 +6200,9 @@ function handleMessageInner(raw: string) {
     // A live row overtook this answer. The rows it lacks still belong in the chat, so it is merged, not refused.
     const tailOvertaken = !!tailSelection?.rejectedStreamIds.length;
     const rehydrateFailed = message.rehydrate_failed === true;
+    const supersededName = pending.assistantOrigins && pending.assistantOrigins.epoch !== originEpoch &&
+      pending.assistantOrigins.identity === assistantHomeIdentityEpoch && token?.streamId === assistantInventory?.stream_id &&
+      accumulated.some(isNamedPublication);
     const refused = !!pending.streamEventsPieceIgnored || (newestRead && (message.history_limited === true ||
       refusedAnswer(pending, accumulated, token.streamId, tailOvertaken)));
     const numbers = accumulated.map((event) => event.daemon_seq);
@@ -6222,6 +6254,15 @@ function handleMessageInner(raw: string) {
     const heldTo = chatRun(token.streamId).cutAbove ?? chatRun(token.streamId).newest;
     const nothingBetween = undecided && verdict === 'merge' && numbers.length > 0 && heldTo !== undefined && Math.min(...numbers) > heldTo;
     const stores = result.authoritativeAccepted && !detachedOlderPage && verdict !== 'below' && !cutWaits;
+    // A notice can arrive between the first named piece and its verdict.
+    // Repeat this exact window before moving the cursor or exposing a bare
+    // publication. On a second notice, merge the ordinary rows below.
+    // The epoch guard on applyAssistantOrigins rejects the stale proof.
+    if (stores && supersededName && pending.repeatPairedPage) {
+      settlePendingRequest(message.request_id);
+      pending.repeatPairedPage().then(pending.resolve, pending.reject);
+      return;
+    }
     let cursorChanged = false;
     // A detached page moves no cursor and no start mark, limited or not; a limited answer stays a pause.
     if (stores) {
@@ -6229,6 +6270,8 @@ function handleMessageInner(raw: string) {
       if (verdict === 'cut') moveChatPosition(token.streamId, Math.min(...numbers));
       cursorChanged = noteCompletedStreamEventsRequest(token.streamId, accumulated, pending, false, limited) || verdict === 'cut';
     }
+    const originComplete = message.thread_origins_incomplete !== true && message.history_limited !== true &&
+      Array.isArray(message.events);
     const latestPurpose = pending.streamEventsPurpose === 'mount-fetch' ||
       pending.streamEventsPurpose === 'focused-refetch' || pending.streamEventsPurpose === 'freshness-guard';
     let stateChanged = false;
@@ -6236,10 +6279,14 @@ function handleMessageInner(raw: string) {
     if (stores) {
       const { base, numbers: back } = withSentMessagesAbovePosition(
         verdict === 'cut' ? withoutConfirmedRowsBelow(state, token.streamId, Math.min(...numbers)) : state, token.streamId);
-      const rows = historyRows(filling ? newInAnswer(pending, events, token.streamId, base) : onceEach(accumulated), pending.assistantOrigins);
+      const incoming = filling && !pending.heldPublicationChunk
+        ? newInAnswer(pending, events, token.streamId, base) : onceEach(accumulated);
+      const rows = historyRows(incoming, pending.assistantOrigins);
       // An older page, a cut and an answer that a live row overtook add what the chat lacks. Any other answer also renews
       // the rows held, except one that confirmed two messages: the store would show it as a third.
-      const adds = !newestRead || verdict === 'cut' || tailOvertaken ||
+      const adds = !newestRead || verdict === 'cut' || tailOvertaken || (filling && pending.heldPublicationChunk) ||
+        (!!pending.assistantOrigins && (!originComplete || pending.assistantOrigins.epoch !== originEpoch ||
+          !!pending.assistantOrigins.withdrawn || !!pending.assistantOrigins.denied)) ||
         chatRun(token.streamId).waiting.some((event) => event.daemon_seq > Math.max(...numbers));
       const confirmed = peekEventsForStream(base, token.streamId).flatMap((event) => event.client_origin ? confirmedSeq(event) ?? [] : []);
       const repeats = (seq: number) => back.has(seq) || confirmed.indexOf(seq) !== confirmed.lastIndexOf(seq);
@@ -6254,7 +6301,7 @@ function handleMessageInner(raw: string) {
           undefined,
           (next) => {
             const page = applyStreamEventsFinalState(next, token, result);
-            return applyAssistantOrigins(page, pending.assistantOrigins, accumulated);
+            return originComplete ? applyAssistantOrigins(page, pending.assistantOrigins, accumulated) : page;
           },
           base,
         );
@@ -6303,7 +6350,7 @@ function handleMessageInner(raw: string) {
     // A labelled newest window proves its own rows: a tail failing after it needs no colour read. This holds
     // with nothing cached too, as on a cold start.
     const newestAnswer = result.authoritativeAccepted && latestPurpose && !pending.streamEventsHadResumeCursor;
-    if (newestAnswer && pending.assistantOrigins?.epoch === originEpoch &&
+    if (newestAnswer && originComplete && pending.assistantOrigins?.epoch === originEpoch &&
         token.streamId === assistantInventory?.stream_id && accumulated.length)
       originProvenFrom = Math.min(originProvenFrom ?? Infinity, ...accumulated.map(e => e.daemon_seq));
     return;
@@ -6326,7 +6373,8 @@ function handleMessageInner(raw: string) {
       if (!result.matched || !token) {
         if (streamEventsRequestOwnsWindow(message.request_id, token)) return;
       } else {
-        if (pending.assistantOrigins) invalidateAssistantThreadOrigins();
+        if (pending.assistantOrigins?.identity === assistantHomeIdentityEpoch && historyAccessDenied(message.error_code))
+          invalidateAssistantThreadOrigins();
         setState(applyStreamEventsFinalState(state, token, result));
       }
       settlePendingRequest(message.request_id);
@@ -7137,11 +7185,11 @@ export function threadAccess(threadId: string): ThreadAccess {
   threadAccessById.set(threadId, access);
   return access;
 }
-function denyThreadAccess(access: ThreadAccess) {
+function denyThreadAccess(access: ThreadAccess, refresh = false) {
   // A slower refusal still retires work begun after a faster refusal on this connection.
   if (!access.sameScope()) return;
   threadAccessById.delete(access.threadId);
-  invalidateAssistantThreadOrigins();
+  withdrawOrigins({threadId:access.threadId}, refresh);
   for (const listener of chatDenials) listener(access.threadId);
 }
 
@@ -7184,13 +7232,7 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string, acc
     const rows = show ? [show] : type === 'thread_ledger.thread.list' ? decodeThreadList(result)?.threads : undefined;
     const hidden = new Set(rows?.filter(row => (!row.stream_id && !row.filing) || row.state === 'unregistered'
       || row.canonical_thread_id !== row.thread_id || row.merged_into !== null).map(row => row.thread_id));
-    if (hidden.size) {
-      const home = selectSessionDetail(state, assistantInventory.stream_id,
-        {visibleCount:'all', includeDraft:false, emitRenderTelemetry:false});
-      if (home?.transcriptItems.some(({threadOrigin: origin}) =>
-        origin?.direction === 'from' && origin.title && hidden.has(origin.threadId)))
-        invalidateAssistantThreadOrigins();
-    }
+    for (const id of hidden) withdrawOrigins({threadId:id});
   }
   return result;
 }
@@ -7385,8 +7427,12 @@ export function subscribePentacleAssetFrames(
 
 // Only an authenticated inventory can nominate the primary assistant. A new
 // scope or invalidation retires every already-issued page, including chunks.
-type OriginRead = { epoch: number; order: number; covered?: Set<number> };
-type OriginIdentity = { streamId: string; generation?: string; protectedHome?: boolean };
+type OriginRead = {
+  epoch: number; identity: number; order: number; covered?: Set<number>;
+  withdrawn?: Set<number>; denied?: Set<string>;
+  newerNames?: Map<string, PublicationName>;
+};
+type OriginIdentity = { streamId: string; generation?: string; protectedHome?: boolean; refreshed?: boolean };
 const ORIGIN_REFRESH = 'assistant-origins';
 const ORIGIN_PAGE_LIMIT = 500;
 // The service answers a phone's older reads (before_daemon_seq) for one stream and connection with no rows past
@@ -7438,8 +7484,7 @@ let assistantHomeIdentityEpoch = 0;
 let originEpoch = 0, originOrder = 0;
 let originRefreshAgain = false;
 type OriginWindow = { first: number; before: number; tries?: number };
-// Windows still to prove (the newest runs first, one read at a time), the one being read, and those whose
-// read ended without a complete answer while connected: they lose their colours once, when the queue is empty.
+// Windows still to prove, newest first, one read at a time.
 let originQueue: OriginWindow[] = [];
 let originInFlight: OriginWindow | undefined;
 // The inventory whose first proof has not started yet, and the lowest row answered meanwhile without labels:
@@ -7449,9 +7494,6 @@ let originWaitingFrom: number | undefined;
 // Set once the newest window is proven or queued for the current inventory: a front desk tail that fails
 // after that needs no colour read of its own. Older loaded rows keep the colours of their own history read.
 let originProvenFrom: number | undefined;
-// The rows of windows whose read ended without a complete answer while connected, less those a later accepted
-// answer proved: only these lose their colours at the drain.
-let originUnconfirmed = new Set<number>();
 // Windows the limit emptied at every try: they keep their colours and are read again at the next trigger.
 let originLimited: OriginWindow[] = [];
 let originWait: ReturnType<typeof setTimeout> | undefined;
@@ -7459,13 +7501,169 @@ let originHoldUntil = 0;
 // Pushed duty states from before a socket close. An accepted page retires those of
 // its own messages that no newer push replaced, since a change may have been missed.
 let staleDuties: PentacleStreamState['messageDuties'];
-const originRead = (): OriginRead => ({epoch:originEpoch, order:++originOrder});
+const originRead = (): OriginRead => ({epoch:originEpoch, identity:assistantHomeIdentityEpoch, order:++originOrder});
 
 function withoutThreadOrigin(event: PentacleEvent) {
   if (!event.raw || typeof event.raw !== 'object' || !('thread_origin' in event.raw)) return event;
   const raw = {...event.raw};
   delete raw.thread_origin;
   return {...event, raw};
+}
+
+// Only this socket's marked primary publications can travel with evidence.
+// The queues, summaries and diagnostics see the stripped event. Its private
+// proof lives only until the row is committed or its reader is retired.
+let pendingPublications = new WeakMap<PentacleEvent, { event: PentacleEvent; order: number } | null>();
+let livePublications = new WeakSet<PentacleEvent>();
+let withdrawnQueuedRows = new WeakSet<PentacleEvent>();
+const validOriginSequence = (seq: unknown): seq is number =>
+  typeof seq === 'number' && Number.isSafeInteger(seq) && seq > 0;
+
+function receiveLiveEvent(wire: PentacleEvent & {session_generation?: unknown}, frame: Record<string, unknown>) {
+  const row = withoutThreadOrigin(wire);
+  if (frame.thread_origins_v1 !== true || !assistantInventory || !voiceTransportSnapshot().ready ||
+      wire.stream_id !== assistantInventory.stream_id || (frame.stream_id !== undefined && frame.stream_id !== wire.stream_id) ||
+      [wire.session_generation, frame.session_generation].some(g => g !== undefined && g !== assistantInventory?.session_generation) ||
+      wire.provider !== 'composite' || typeof wire.message_id !== 'string' || !wire.message_id.startsWith('publication:') ||
+      !validOriginSequence(wire.daemon_seq) || !isNamedPublication(wire)) return row;
+  // An old live copy must not reverse a later rename or verified withdrawal.
+  if (peekEventsForStream(state, wire.stream_id).some(e => !e.client_origin && e.daemon_seq === wire.daemon_seq)) return row;
+  const order = ++originOrder;
+  pendingPublications.set(row, {event:wire, order});
+  supersedeEarlierProof(order, [wire]);
+  return row;
+}
+
+function needsPublicationRead(event: PentacleEvent) {
+  return isAssistantPublication(event) && !pendingPublications.has(event);
+}
+
+function queuedPrimaryRows() {
+  const id = assistantInventory?.stream_id;
+  if (!id) return [];
+  return [...liveStreamEventBatch.filter(e => e.stream_id === id),
+    ...(deferredBackgroundLiveEventsByStream.get(id) ?? []), ...(chatRuns.get(id)?.waiting ?? [])];
+}
+
+function withLivePublications(next: PentacleStreamState, rows: readonly PentacleEvent[]) {
+  if (!assistantInventory) return next;
+  const page: PentacleEvent[] = [];
+  for (const row of rows) {
+    const proof = pendingPublications.get(row);
+    if (!proof) continue;
+    pendingPublications.delete(row);
+    page.push(proof.event);
+  }
+  if (!page.length) return next;
+  const id = assistantInventory.stream_id;
+  const labelled = replaceThreadOrigins(next, id, page);
+  const messages = new Map(page.map(e => [e.daemon_seq, e.message_id]));
+  for (const row of peekEventsForStream(labelled, id)) {
+    if (!row.client_origin && row.kind === 'ASSIST_TEXT' && row.message_id && messages.get(row.daemon_seq) === row.message_id)
+      livePublications.add(row);
+  }
+  return labelled;
+}
+
+function hasLivePublication(seq: unknown) {
+  if (!assistantInventory || !validOriginSequence(seq)) return false;
+  const id = assistantInventory.stream_id;
+  // A notice can follow the event before the batch timer fires.
+  if (queuedPrimaryRows().some(e => e.daemon_seq === seq && pendingPublications.get(e))) return true;
+  return peekEventsForStream(state, id).some(e => e.daemon_seq === seq && livePublications.has(e));
+}
+
+type PublicationName = {title:string; colorKey?:string};
+
+// Carry forward only display fields for an independently proven destination.
+// Membership, the parent and Reply permission never transfer between posts.
+function currentName(event: PentacleEvent, names?: ReadonlyMap<string, PublicationName>) {
+  if (!names?.size) return event;
+  const origin = decodeThreadOrigin(event);
+  if (origin?.direction !== 'from' || !origin.title) return event;
+  const name = names.get(origin.threadId);
+  if (!name || (name.title === origin.title && name.colorKey === origin.colorKey)) return event;
+  return {...event, raw:{...event.raw, thread_origin:{...(event.raw?.thread_origin as object),
+    title:name.title, color_key:name.colorKey}}};
+}
+
+function supersedeEarlierProof(order: number, page: readonly PentacleEvent[]) {
+  const names = new Map<string, PublicationName>();
+  for (const event of page) {
+    const origin = decodeThreadOrigin(event);
+    if (origin?.direction === 'from' && origin.title) names.set(origin.threadId, {title:origin.title, colorKey:origin.colorKey});
+  }
+  if (names.size) for (const row of queuedPrimaryRows()) {
+    const prior = pendingPublications.get(row);
+    if (prior && prior.order < order) prior.event = currentName(prior.event, names);
+  }
+  for (const pending of pendingRequests.values()) {
+    const other = pending.assistantOrigins;
+    if (!other || other.order >= order) continue;
+    for (const e of page) (other.covered ??= new Set()).add(e.daemon_seq);
+    for (const [id, name] of names) (other.newerNames ??= new Map()).set(id, name);
+  }
+}
+
+function permittedProof(event: PentacleEvent, read: Pick<OriginRead, 'withdrawn' | 'denied'>) {
+  if (!read.withdrawn && !read.denied) return event;
+  if (read.withdrawn?.has(event.daemon_seq)) return;
+  const origin = decodeThreadOrigin(event);
+  if (origin?.direction === 'from') {
+    if (read.denied?.has(origin.threadId)) return;
+    if (origin.parent && read.withdrawn?.has(origin.parent.daemonSeq)) {
+      const raw = {...event.raw, thread_origin:{...(event.raw?.thread_origin as object), parent:undefined}};
+      return {...event, raw};
+    }
+  } else if (origin?.threadIds.some(id => read.denied?.has(id))) {
+    const thread_ids = origin.threadIds.filter(id => !read.denied?.has(id));
+    if (!thread_ids.length) return;
+    return {...event, raw:{...event.raw, thread_origin:{direction:'for', thread_ids}}};
+  }
+  return event;
+}
+
+// A scoped refusal also fences outstanding answers for the affected rows,
+// including a quote whose parent is outside the loaded window.
+function withdrawOrigins(scope: ThreadOriginWithdrawal, refresh = false) {
+  if (!assistantInventory) return;
+  const id = assistantInventory.stream_id;
+  const next = replaceThreadOrigins(state, id, null, scope);
+  const affected = new Set(scope.sequences);
+  if (next !== state) {
+    const retained = new Set(peekEventsForStream(next, id));
+    for (const event of peekEventsForStream(state, id)) {
+      if (!retained.has(event)) {
+        affected.add(event.daemon_seq);
+        livePublications.delete(event);
+      }
+    }
+  }
+  for (const pending of pendingRequests.values()) {
+    const read = pending.assistantOrigins;
+    if (!read) continue;
+    if (scope.threadId) (read.denied ??= new Set()).add(scope.threadId);
+    for (const seq of affected) (read.withdrawn ??= new Set()).add(seq);
+  }
+  const denied = scope.threadId ? new Set([scope.threadId]) : undefined;
+  for (const row of queuedPrimaryRows()) {
+    const proof = pendingPublications.get(row);
+    if (!proof) continue;
+    const event = permittedProof(proof.event, {withdrawn:affected, denied});
+    // No bounded window exists for this row until its batch or reconnect
+    // decision lands. Re-read it then, keeping any independently proven title.
+    if (refresh && event !== proof.event) withdrawnQueuedRows.add(row);
+    if (event) proof.event = event;
+    else pendingPublications.set(row, null);
+  }
+  setState(next);
+  if (refresh && affected.size) refreshWithdrawnOrigins(id, affected);
+}
+
+function refreshWithdrawnOrigins(id: string, affected: ReadonlySet<number>) {
+  if (assistantInventory?.stream_id !== id) return;
+  queueOriginWindows(originWindows(id, -Infinity, Infinity, affected));
+  if (![...pendingRequests.values()].some(p => p.requestPrefix === ORIGIN_REFRESH)) readNextOriginWindow();
 }
 
 function historyRows(events: PentacleEvent[], read?: OriginRead) {
@@ -7476,10 +7674,12 @@ function historyRows(events: PentacleEvent[], read?: OriginRead) {
 
 function fenceAssistantOrigins() {
   originEpoch++;
+  pendingPublications = new WeakMap();
+  livePublications = new WeakSet();
+  withdrawnQueuedRows = new WeakSet();
   originRefreshAgain = false;
   originQueue = [];
   originInFlight = undefined;
-  originUnconfirmed = new Set();
   originLimited = [];
   originHoldUntil = 0;
   if (originWait) clearTimeout(originWait);
@@ -7540,6 +7740,7 @@ function withAssistantInventory(next: PentacleStreamState) {
       held.protectedHome === session.capabilities?.protected_home_v1) {
     // The same identity on the new connection keeps what was proven for it and
     // re-proves only the newest window, at once.
+    if (held.refreshed) assistantHomeIdentityEpoch++;
     heldOriginIdentity = undefined;
     assistantInventory = session;
     proveNewestOriginsSoon(session);
@@ -7591,14 +7792,18 @@ function queueOriginReads(windows: OriginWindow[]) {
 function applyAssistantOrigins(next: PentacleStreamState, read: OriginRead | undefined, events: PentacleEvent[]) {
   if (!read || read.epoch !== originEpoch || !assistantInventory || !voiceTransportSnapshot().ready) return next;
   const covered = read.covered;
-  const page = covered ? events.filter(e => !covered.has(e.daemon_seq)) : events;
-  // Different history windows can overlap. An older reply must not undo a
-  // newer accepted replacement (including omission) for those same rows.
-  for (const pending of pendingRequests.values()) {
-    const other = pending.assistantOrigins;
-    if (other && other.order < read.order) for (const e of page) (other.covered ??= new Set()).add(e.daemon_seq);
+  const fresh = covered ? events.filter(e => !covered.has(e.daemon_seq)) : events;
+  const allowed = read.withdrawn || read.denied ? fresh.flatMap(e => permittedProof(e, read) ?? []) : fresh;
+  const page = read.newerNames ? allowed.map(e => currentName(e, read.newerNames)) : allowed;
+  supersedeEarlierProof(read.order, page);
+  const accepted = new Set(page.map(e => e.daemon_seq));
+  for (const event of peekEventsForStream(next, assistantInventory.stream_id)) {
+    if (accepted.has(event.daemon_seq)) livePublications.delete(event);
   }
-  for (const e of page) originUnconfirmed.delete(e.daemon_seq);
+  for (const row of queuedPrimaryRows()) {
+    const pending = pendingPublications.get(row);
+    if (pending && pending.order < read.order && accepted.has(row.daemon_seq)) pendingPublications.set(row, null);
+  }
   return replaceThreadOrigins(withoutStaleDuties(next, assistantInventory.stream_id, page), assistantInventory.stream_id, page);
 }
 
@@ -7611,6 +7816,17 @@ function withoutStaleDuties(next: PentacleStreamState, streamId: string, page: P
   return { ...next, messageDuties: { ...next.messageDuties, [streamId]: Object.fromEntries(kept) } };
 }
 
+function historyAccessDenied(code: unknown) {
+  return threadReadAccessDenied(Object.assign(new Error(), {code})) ||
+    ['scope_denied', 'authentication_required', 'operator_auth_invalid', 'unknown_session',
+      'operator_credential_revoked', 'access_denied', 'permission_denied'].includes(String(code));
+}
+
+function isNamedPublication(event: PentacleEvent) {
+  const origin = decodeThreadOrigin(event);
+  return origin?.direction === 'from' && !!origin.title;
+}
+
 function isAssistantPublication(event: PentacleEvent) {
   return assistantInventory && event.stream_id === assistantInventory.stream_id && event.kind === 'ASSIST_TEXT' &&
     (String(event.message_id ?? '').startsWith('publication:') || event.publish_kind);
@@ -7621,8 +7837,9 @@ const originRows = (id: string) => peekEventsForStream(state, id)
     e.daemon_seq < Number.MAX_SAFE_INTEGER && (e.kind === 'USER' || e.kind === 'ASSIST_TEXT'));
 
 // The loaded rows in windows of at most ORIGIN_PAGE_LIMIT sequence numbers, newest first, within [lo, hi).
-function originWindows(id: string, lo = -Infinity, hi = Infinity): OriginWindow[] {
-  const seqs = [...new Set(originRows(id).map(e => e.daemon_seq).filter(seq => seq >= lo && seq < hi))].sort((x, y) => y - x);
+function originWindows(id: string, lo = -Infinity, hi = Infinity, affected?: ReadonlySet<number>): OriginWindow[] {
+  const seqs = [...new Set(originRows(id).map(e => e.daemon_seq)
+    .filter(seq => seq >= lo && seq < hi && (!affected || affected.has(seq))))].sort((x, y) => y - x);
   const windows: OriginWindow[] = [];
   for (let i = 0; i < seqs.length;) {
     const before = seqs[i] + 1;
@@ -7632,7 +7849,7 @@ function originWindows(id: string, lo = -Infinity, hi = Infinity): OriginWindow[
   return windows;
 }
 
-// One window reads every row of another. Each publication queues the newest window again with a later bound,
+// One window reads every row of another. Each legacy publication queues the newest window again with a later bound,
 // so without this the queue fills with near copies that are each read on their own.
 const coversWindow = (w: OriginWindow, q: OriginWindow) => w.first <= q.first && w.before >= q.before;
 
@@ -7645,7 +7862,7 @@ function queueOriginWindows(windows: OriginWindow[]) {
   }
 }
 
-// Re-proves loaded windows, newest first, one read at a time. 'newest' (a changed notice or a publication)
+// Re-proves loaded windows, newest first, one read at a time. 'newest' (a changed notice or a legacy publication)
 // re-reads the newest window, and a range adds the windows of rows whose proof was overtaken. 'newest' fences
 // older proof and queues the running read's window again; queued windows stay. Colours stay until an accepted
 // answer replaces them. These bounded reads never insert rows, change cursors or claim coverage.
@@ -7668,7 +7885,7 @@ function refreshAssistantOrigins(scope: 'newest' | OriginWindow = 'newest') {
 function readNextOriginWindow() {
   originInFlight = undefined;
   if (!assistantInventory || !voiceTransportSnapshot().ready) return;
-  if (!originQueue.length) { clearUnconfirmedOrigins(); return; }
+  if (!originQueue.length) return;
   if (originWait) return;
   // No room in this minute: the queue waits, colours unchanged.
   const id = assistantInventory.stream_id, now = Date.now();
@@ -7685,14 +7902,12 @@ function readNextOriginWindow() {
   originQueue.sort((x, y) => y.before - x.before);
   const window = originInFlight = originQueue.shift()!;
   const epoch = originEpoch;
-  // Installed at dispatch; newer accepted answers mark the rows they proved in its covered set.
-  let read: OriginRead | undefined;
   void sendCommand<void>({
     ...buildStreamEventsRequestPayload(assistantInventory.stream_id, window.before - window.first, 'focused-refetch'),
     before_daemon_seq:window.before,
   }, ORIGIN_REFRESH, {onDispatched: key => {
     const pending = pendingRequests.get(key)!;
-    pending.assistantOrigins = read = originRead();
+    pending.assistantOrigins = originRead();
     pending.streamEventsBefore = window.before;
     pending.streamEventsFirst = window.first;
   }}).catch(error => {
@@ -7704,23 +7919,13 @@ function readNextOriginWindow() {
         originHoldUntil = Date.now() + OLDER_READ_WINDOW_MS;
         queueOriginWindows([{ ...window, tries: (window.tries ?? 0) + 1 }]);
       } else originLimited.push({ first: window.first, before: window.before });
-    } else for (const e of originRows(assistantInventory.stream_id))
-      if (e.daemon_seq >= window.first && e.daemon_seq < window.before && !read?.covered?.has(e.daemon_seq))
-        originUnconfirmed.add(e.daemon_seq);
+    }
   }).finally(() => {
     // A close or a retirement fenced this read and emptied the queue; a trigger asked for the next one.
     if (!originRefreshAgain && epoch !== originEpoch) return;
     originRefreshAgain = false;
     readNextOriginWindow();
   });
-}
-
-function clearUnconfirmedOrigins() {
-  const rows = originUnconfirmed;
-  originUnconfirmed = new Set();
-  if (!rows.size || !assistantInventory) return;
-  const id = assistantInventory.stream_id;
-  setState(replaceThreadOrigins(state, id, originRows(id).filter(e => rows.has(e.daemon_seq)).map(withoutThreadOrigin)));
 }
 
 // The window's loaded rows the answer does not name lose their colour, as a
@@ -8017,7 +8222,7 @@ export async function requestStreamEvents(
   }
   const payload = buildStreamEventsRequestPayload(trimmed, limit, purpose);
   const inFlightKey = streamEventsInFlightKey(trimmed, purpose);
-  const promise = sendCommand<PentacleEvent[]>(payload, 'request_stream_events', {
+  const sendWindow = (repeat: boolean): Promise<PentacleEvent[]> => sendCommand<PentacleEvent[]>(payload, 'request_stream_events', {
     onDispatched: (requestId, generation) => {
       const pending = pendingRequests.get(requestId);
       if (!pending) return;
@@ -8025,7 +8230,10 @@ export async function requestStreamEvents(
       const before = Number.isFinite(Number(payload.before_daemon_seq))
         ? Number(payload.before_daemon_seq)
         : null;
-      if (payload.include_thread_origins) pending.assistantOrigins = originRead();
+      if (payload.include_thread_origins) {
+        pending.assistantOrigins = originRead();
+        if (!repeat) pending.repeatPairedPage = () => sendWindow(true);
+      }
       else if (purpose !== 'manual' && sendInventoryGeneration !== currentSocketGeneration)
         pending.awaitingAssistantInventory = true;
       pending.streamEventsStreamId = trimmed;
@@ -8072,7 +8280,8 @@ export async function requestStreamEvents(
         replaceCoverage: true,
       }));
     },
-  })
+  });
+  const promise = sendWindow(false)
     .finally(() => {
       const ownsInFlight = streamEventsInFlight.get(inFlightKey)?.promise === promise;
       if (ownsInFlight) {
@@ -10876,17 +11085,24 @@ export function reconnectPentacleStream(
   clearDisconnectBannerTimer();
   pendingReconnectSurvivorGeneration ??= currentSocketGeneration;
   failAmbiguousOptimisticSends(currentSocketGeneration, 'delivery_unconfirmed_after_disconnect');
-  invalidateCurrentSocketGeneration();
+  const keepHome = reason === 'refresh' ? assistantInventory?.stream_id ?? heldOriginIdentity?.streamId : undefined;
+  invalidateCurrentSocketGeneration(!!keepHome);
+  if (keepHome && heldOriginIdentity) {
+    // Refresh retires supplementary records and reply bindings. Display proof
+    // waits for a new inventory exactly as it does through a plain drop.
+    heldOriginIdentity.refreshed = true;
+    assistantHomeIdentityEpoch++;
+  }
   clearTimers();
   failPendingRequests(new Error('Pentacle stream disconnected'));
-  forgetChatRuns();
+  forgetChatRuns(keepHome);
   intentPrefetchQueue.clear();
   deferredIntentPrefetches.clear();
   const preserveHarnessEvents = process.env.EXPO_PUBLIC_HARNESS === '1' &&
     harnessRuntime.isArmed() && harnessRuntime.hasAction('all_chats_regression');
   const crossesAccountBoundary = reason === 'credential-change' || reason === 'endpoint-change';
   if (crossesAccountBoundary) resetVoiceScope();
-  setState(mutatePentacleEventBuckets({
+  const refreshed = mutatePentacleEventBuckets({
     ...state,
     connected: false,
     connecting: true,
@@ -10902,7 +11118,10 @@ export function reconnectPentacleStream(
     workingKeptSince: crossesAccountBoundary ? {} : state.workingKeptSince,
   }, preserveHarnessEvents
     ? { type: 'snapshot-replace', events: state.events }
-    : { type: 'reset', reason }));
+    : { type: 'reset', reason });
+  setState(keepHome && !preserveHarnessEvents ? mutatePentacleEventBuckets(refreshed, {
+    type:'snapshot-replace', events:peekEventsForStream(state, keepHome), retainedStreamIds:[keepHome],
+  }) : refreshed);
   if (ws) {
     ws.close();
     ws = null;

@@ -16,6 +16,9 @@ import type { ThreadStatusContext } from './useThreadStatusContext';
 
 type Props = {
   status: ThreadStatusController;
+  compactSources?: ReadonlySet<string>;
+  /** The stream of the Chat bound to this thread. */
+  nativeStream?: string;
   waiting?: boolean;
   milestones?: ThreadMilestones;
   context?: ThreadStatusContext;
@@ -56,7 +59,7 @@ function Back({ onPress }: { onPress: () => void }) {
 }
 
 /** One header and a covering sheet. The conversation never unmounts during a Status visit. */
-export function ThreadStatusDetail({ status, waiting, milestones, context, readSource, titleHeader, sourceHeader,
+export function ThreadStatusDetail({ status, compactSources, nativeStream, waiting, milestones, context, readSource, titleHeader, sourceHeader,
   laneColor, statusVisible, onStatusVisibleChange, conversation }: Props) {
   const { palette: p } = useActiveTheme();
   const navigator = useRef<SourceNavigator | null>(null);
@@ -259,7 +262,7 @@ export function ThreadStatusDetail({ status, waiting, milestones, context, readS
         <ThreadStatusView status={panel} waiting={waiting} context={context && { ...context, questions: questions ?? context.questions, reviews: reviews ?? context.reviews }}
           milestones={activity && milestones ? { ...activity, read: milestones.read } : milestones} position={position}
           laneColor={laneColor} decisions={decisions} onFilter={setDecisions}
-          onQuestion={openQuestion} onReview={openReview} onSource={openSource} />
+          onQuestion={openQuestion} onReview={openReview} onSource={openSource} compactSources={compactSources} nativeStream={nativeStream} />
         {/* Below the panel, so that nothing in it moves. */}
         {failed && <View style={[styles.notice, { backgroundColor: p.ink, borderTopColor: p.line }]}>
           <Text accessibilityRole="alert" style={{ color: p.muted }}>{NOTICES[failed][0]}</Text>

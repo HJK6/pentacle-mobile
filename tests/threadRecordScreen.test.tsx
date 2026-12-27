@@ -4812,6 +4812,102 @@ describe('ordinary desk thread reading and sending', () => {
     expect(stack.ref.getCurrentRoute().name).toBe('threads');
   });
 
+  test.each(['live', 'unrelated denial', 'incomplete refresh', 'origin timeout'] as const)(
+    'Home publication keeps its edge and name at every paint during %s', async scenario => {
+      const body = 'The outline is ready.', title = 'Reading plan';
+      const row = () => screen.queryByTestId('thread-named-answer-' + thread_id);
+      const commits: (string | undefined)[] = [];
+      const colors: (string | undefined)[] = [];
+      // The initial commit runs before the testing library registers screen.
+      // Arm before the first synthetic event enters the mounted list.
+      let mounted = false;
+      const observe = () => {
+        if (!mounted || (!commits.length && !screen.queryByText(body))) return;
+        const answer = row();
+        colors.push(answer ? StyleSheet.flatten(answer.props.style).borderLeftColor : undefined);
+        commits.push(answer ? within(answer).queryByLabelText(/^Open /)?.props.accessibilityLabel : undefined);
+      };
+      const {event, events, stream_id, session} = await mountJourney('home', () => {
+        const Home = require('../app/(tabs)/assistant').default;
+        render(<React.Profiler id="steady" onRender={observe}><Home /></React.Profiler>);
+        mounted = true;
+      });
+      holdBrowse = holdNextShow = true;
+      const post = {...event(11, body), provider:'composite', kind:'ASSIST_TEXT', publish_kind:'prose',
+        message_id:'publication:11', raw:{assistant_composite:true, publish_kind:'prose',
+          thread_origin:{direction:'from', thread_id, title, color_key:'cyan'}}};
+      const proof = () => stream.selectStreamSlice(stream.getPentacleStreamState(), stream_id).detail?.transcriptItems
+        .find(item => item.messageId === post.message_id)?.threadOrigin;
+      const expected = {direction:'from', threadId:thread_id, title, colorKey:'cyan'};
+      const reads = () => frames('request_stream_events').filter(read => read.stream_id === stream_id);
+      // A cold inventory can request proof for the seed input. Let it finish
+      // before checking the advisory for the later publication.
+      await act(async () => {
+        for (const read of reads().filter(r => String(r.request_id).startsWith('assistant-origins-'))) {
+          socket.message({type:'request_stream_events.ok', stream_id, request_id:read.request_id,
+            session_generation:session.session_generation, complete:true,
+            events:events.filter(e => e.daemon_seq < Number(read.before_daemon_seq))});
+        }
+      });
+      const answer = (request_id: unknown, complete = true, timeout = false) => socket.message({
+        type:'request_stream_events.ok', stream_id, request_id, session_generation:session.session_generation, complete,
+        thread_origins_incomplete:timeout, events:timeout ? [{...post, raw:{assistant_composite:true, publish_kind:'prose'}}] : [post],
+      });
+      if (scenario === 'live') {
+        await act(async () => socket.message({type:'chat.event', thread_origins_v1:true, event:post}));
+        await tick(500);
+      } else {
+        await act(async () => {
+          const done = stream.requestStreamEvents(stream_id, 100, {purpose:'focused-refetch'});
+          answer(reads().filter(r => r.before_daemon_seq === undefined).at(-1)!.request_id);
+          await done;
+        });
+        await tick(0);
+        expect(row()).toBeTruthy();
+        expect(proof()).toEqual(expected);
+        if (scenario === 'unrelated denial') {
+          const other = 'thr-' + 'b'.repeat(32);
+          const access = stream.threadAccess(other);
+          const type = 'thread_ledger.thread.status';
+          statusResponse = {type:type + '.error', error_code:'thread_not_found'};
+          await act(async () => {
+            await expect(stream.readThreadLedger({type, thread_id:other}, 'missing-other'))
+              .rejects.toMatchObject({code:'thread_not_found'});
+          });
+          expect(access.current()).toBe(false);
+        } else {
+          const prior = reads().length;
+          await act(async () => socket.message({type:'assistant.thread_origins.changed', stream_id, refresh_only:true}));
+          const repair = reads().slice(prior).find(read => String(read.request_id).startsWith('assistant-origins-'));
+          expect(repair).toMatchObject({include_thread_origins:true, before_daemon_seq:12});
+          const timeout = scenario === 'origin timeout';
+          await act(async () => answer(repair!.request_id, timeout, timeout));
+          await tick(250);
+          expect(proof()).toEqual(expected);
+          expect(row()).toBeTruthy();
+          observe();
+          await act(async () => {
+            const done = stream.requestStreamEvents(stream_id, 100, {purpose:'focused-refetch'});
+            answer(reads().filter(r => r.before_daemon_seq === undefined).at(-1)!.request_id);
+            await done;
+          });
+        }
+      }
+      await tick(0);
+      expect(screen.getByText(body)).toBeTruthy();
+      observe();
+      expect([...new Set(commits)]).toEqual(['Open ' + title]);
+      expect([...new Set(colors)]).toEqual(['#55cfe7']);
+      expect(proof()).toEqual(expected);
+      expect(screen.queryByTestId('thread-reply-' + thread_id)).toBeNull();
+      // The witness must also observe a real withdrawal without a body change.
+      mounted = false;
+      await act(async () => socket.message({type:'assistant.thread_origins.changed', stream_id, affected_seqs:[11]}));
+      expect(proof()).toBeUndefined();
+      expect(row()).toBeNull();
+      expect(screen.getByText(body)).toBeTruthy();
+    });
+
   test('Home publication keeps its link through ordinary refreshes, renames once and disappears on denial', async () => {
     const body = 'The outline is ready.';
     const first = 'Reading plan', renamed = 'Revised reading plan';

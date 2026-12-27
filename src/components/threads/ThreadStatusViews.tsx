@@ -11,6 +11,7 @@ import type { StatusPanelPosition } from './useStatusPanelPosition';
 import type { ThreadMilestones } from './useThreadMilestones';
 import type { ThreadStatusContext } from './useThreadStatusContext';
 import type { StatusEvent, StatusSource } from '../../services/threadStatus';
+import { sourceIdentity } from './threadSourceNavigation';
 import type { ThreadStatusController } from './useThreadStatus';
 
 function day(value: string) {
@@ -86,6 +87,7 @@ export function RecordRow({ entry, color, onSource, line }: { entry: StatusEvent
   const { palette: p } = useActiveTheme();
   const [expanded, setExpanded] = useState(false);
   const decision = entry.kind === 'decision';
+  const expandable = decision && !!(line ? line.words : entry.reason || onSource);
   const inactive = decision && !entry.active;
   const title = decision ? entry.choice : entry.kind === 'progress' ? entry.outcome ?? entry.result : entry.text;
   // A check names its state alone beside its message, where the message already says what it is about.
@@ -98,7 +100,7 @@ export function RecordRow({ entry, color, onSource, line }: { entry: StatusEvent
   const aside = !line ? time(entry.saved_at) : decision ? `P${entry.sequence}` : '';
   const copy = <EventCopy chat={!!line} label={label} aside={aside} title={title} strong={strong} struck={inactive} />;
   return <View style={styles.logRow}>
-    {decision && expanded && <CutFill color={p.greenWash} />}
+    {expandable && expanded && <CutFill color={p.greenWash} />}
     {entry.kind === 'objective' ? <View style={styles.marker} accessible={false}><ObjectiveMark color={color} /></View>
       : entry.kind === 'scope' ? <View style={styles.marker} accessible={false}><ScopeMark color={color} /></View>
       : entry.kind === 'check' && line ? <View style={styles.marker}><CriterionMark met={entry.state === 'met'} /></View>
@@ -106,7 +108,7 @@ export function RecordRow({ entry, color, onSource, line }: { entry: StatusEvent
     <View style={styles.logCopy}>
       {line ? line.words ? <Pressable accessibilityRole="button" accessibilityLabel={`${label}: ${title}`} testID={`thread-event-toggle-${entry.sequence}`}
           accessibilityState={{ expanded }} onPress={() => line.hold(() => setExpanded(value => !value))} style={styles.rowTarget}>{copy}</Pressable> : copy
-        : decision ? <Pressable accessibilityRole="button" accessibilityLabel={`Decision: ${title}`} testID={`thread-status-reason-${entry.sequence}`}
+        : expandable ? <Pressable accessibilityRole="button" accessibilityLabel={`Decision: ${title}`} testID={`thread-status-reason-${entry.sequence}`}
         accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)} style={styles.rowTarget}>{copy}</Pressable>
         : entry.source && onSource ? <Pressable accessibilityRole="button" accessibilityLabel={`Source: ${title}`} testID={`thread-status-source-${entry.sequence}`}
           onPress={() => onSource(entry.source!)} style={styles.rowTarget}>{copy}</Pressable> : copy}
@@ -140,8 +142,9 @@ function MilestoneRow({ entry, context, onQuestion, onReview }: { entry: Milesto
   </View>;
 }
 
-export function ThreadStatusView({ status, context, position, milestones, laneColor, decisions, onFilter, onSource, onQuestion, onReview }: {
+export function ThreadStatusView({ status, context, position, milestones, laneColor, decisions, onFilter, onSource, compactSources, nativeStream, onQuestion, onReview }: {
   status: ThreadStatusController; waiting?: boolean; context?: ThreadStatusContext; position: StatusPanelPosition; milestones?: ThreadMilestones;
+  compactSources?: ReadonlySet<string>; nativeStream?: string;
   laneColor: string; decisions: boolean; onFilter: (value: boolean) => void;
   onSource?: (source: StatusSource, checkId?: string) => void; onQuestion?: (link: OpenThreadQuestion) => void; onReview?: (link: ReviewLink) => void;
 }) {
@@ -149,6 +152,18 @@ export function ThreadStatusView({ status, context, position, milestones, laneCo
   // After a failed read the sheet shows no held facts or events: nothing here would mark them as old.
   const held = status.unavailable ? undefined : status.current;
   const current = held?.current;
+  function sourceAction(source?: StatusSource | null) {
+    if (!source) return;
+    // The bound Chat opens its own messages. Compact ledger checks apply to every other source.
+    if (source.subject_stream !== nativeStream && (source.subject_kind === 'direct_message' || source.subject_kind === 'direct_reply')) {
+      // Older references without availability still support an exact off-page read.
+      if ('full_text' in source && source.full_text === false) return;
+      if (compactSources?.has(sourceIdentity(source))) return;
+    }
+    return onSource;
+  }
+  const objective = current?.objective;
+  const openObjective = sourceAction(objective?.source);
   const freshness = held?.freshness;
   const messages = freshness?.operator_messages_since_save ?? null;
   const progress = current?.progress;
@@ -178,9 +193,9 @@ export function ThreadStatusView({ status, context, position, milestones, laneCo
         : !current ? <ActivityIndicator accessibilityLabel="Loading status" /> : <>
           <View onLayout={position.layout('objective')}>
             <Section title="Objective" topSpacing={0} />
-            {current.objective ? onSource ? <Pressable accessibilityRole="button" testID="thread-status-objective-source" accessibilityLabel="Objective source"
-              onPress={() => onSource(current.objective!.source)}><Text style={[styles.objective, { color: p.text }]}>{current.objective.text}</Text></Pressable>
-              : <Text style={[styles.objective, { color: p.text }]}>{current.objective.text}</Text>
+            {objective ? openObjective ? <Pressable accessibilityRole="button" testID="thread-status-objective-source" accessibilityLabel="Objective source"
+              onPress={() => openObjective(objective.source)}><Text style={[styles.objective, { color: p.text }]}>{objective.text}</Text></Pressable>
+              : <Text style={[styles.objective, { color: p.text }]}>{objective.text}</Text>
               : <Text style={[styles.body, styles.missing, { color: p.muted }]}>{freshness?.objective_present === false && !freshness.last_visible_save_at ? 'No status yet' : 'Objective unavailable'}</Text>}
           </View>
           {progress && <View onLayout={position.layout('result')} style={styles.progress}>
@@ -198,12 +213,18 @@ export function ThreadStatusView({ status, context, position, milestones, laneCo
         </Pressable>)}
       </View>}
       {total > 0 && <Section title="Success criteria" action={<Text accessibilityLabel={`${met} of ${total} success criteria met`} style={[styles.label, { color: p.muted }]}>{met} of {total}</Text>} />}
-      {current?.checks.map(check => <View key={check.check_id} onLayout={position.layout(`check-${check.check_id}`)}>
-        <Pressable accessibilityRole="button" disabled={!onSource} accessibilityLabel={`Criterion source: ${check.text}`} onPress={() => onSource?.(check.source, check.check_id)} style={styles.criterion}>
+      {current?.checks.map(check => {
+        const open = sourceAction(check.source);
+        const content = <>
           <CriterionMark met={check.state === 'met'} />
           <Text style={[styles.body, { color: check.state === 'met' ? p.text : p.dim, flex: 1 }]}>{check.text}</Text>
-        </Pressable>
-      </View>)}
+        </>;
+        return <View key={check.check_id} onLayout={position.layout(`check-${check.check_id}`)}>
+          {open ? <Pressable accessibilityRole="button" accessibilityLabel={`Criterion source: ${check.text}`}
+            onPress={() => open(check.source, check.check_id)} style={styles.criterion}>{content}</Pressable>
+            : <View style={styles.criterion}>{content}</View>}
+        </View>;
+      })}
       <View onLayout={position.layout('event-log')} style={styles.logHeading}>
         <Section title="Event log" action={<View style={styles.filters}>
           <Pressable accessibilityRole="button" accessibilityState={{ selected: !decisions }} accessibilityLabel="All events" onPress={() => onFilter(false)} hitSlop={FILTER_SLOP}><Text style={[styles.label, styles.emphasis, { color: !decisions ? p.text : p.muted }]}>All</Text></Pressable>
@@ -221,7 +242,7 @@ export function ThreadStatusView({ status, context, position, milestones, laneCo
         return <View key={row.id} onLayout={position.layout(row.id)}>
           {newDay && <Text style={[styles.label, styles.day, { color: p.muted }]}>{group}</Text>}
           <View style={[styles.logItem, { borderLeftColor: laneColor }]}>
-            {'event' in row ? <RecordRow entry={row.event} color={laneColor} onSource={onSource} />
+            {'event' in row ? <RecordRow entry={row.event} color={laneColor} onSource={sourceAction(row.event.source)} />
               : <MilestoneRow entry={row.milestone} context={context} onReview={onReview} onQuestion={onQuestion} />}
           </View>
         </View>;
