@@ -82,6 +82,249 @@ afterEach(() => {
 });
 
 
+const publication = (seq = 11, thread = a, title = 'Reading plan') => ({
+  ...answer, daemon_seq:seq, message_id:'publication:' + seq, text:'Plan ' + seq,
+  raw:{assistant_composite:true, publish_kind:'prose', thread_origin:{direction:'from', thread_id:thread, title, color_key:'cyan'}},
+});
+const live = (event: Frame, fields: Frame = {}) => socket.message({type:'chat.event', thread_origins_v1:true, event, ...fields});
+const named = (threadId = a, title = 'Reading plan') => ({direction:'from', threadId, title, colorKey:'cyan'});
+const notice = (fields: Frame) => socket.message({type:'assistant.thread_origins.changed', stream_id:primary, ...fields});
+
+test('a named publication never appears as an unlabelled history chunk', async () => {
+  const post = {...answer, raw:{...answer.raw, thread_origin:{direction:'from', thread_id:a, title:'Reading plan'}}};
+  const work = stream.requestStreamEvents(primary, 100, {purpose:'mount-fetch'});
+  const read = latest();
+  reply(read, [post], {type:'request_stream_events.chunk'});
+  const visible = loaded().map(row => row.threadOrigin);
+  reply(read, [user(10)]);
+  await work;
+  const expected = {direction:'from', threadId:a, title:'Reading plan'};
+  expect(labels().at(-1)).toEqual(expected);
+  expect(visible).toEqual(visible.length ? [expected] : []);
+  expect(JSON.stringify(stream.getPentacleStreamState())).not.toContain('Reading plan');
+});
+
+test('a named publication after a plain piece waits for the verdict, which may reject its stale title', async () => {
+  const work = stream.requestStreamEvents(primary, 100, {purpose:'mount-fetch'});
+  const read = latest();
+  reply(read, [user(12)], {type:'request_stream_events.chunk'});
+  reply(read, [publication()], {type:'request_stream_events.chunk'});
+  expect(loaded().map(row => row.text)).toEqual(['Request 12']);
+  reply(read, [user(10)], {thread_origins_incomplete:true});
+  expect(JSON.stringify(await work)).not.toContain('Reading plan');
+  expect(loaded().map(row => row.text)).toEqual(['Request 10', 'Plan 11', 'Request 12']);
+  expect(labels()).toEqual([undefined, undefined, undefined]);
+});
+
+test('Home publication arrives named immediately, in a batch and after a deferred focus flush without repair', async () => {
+  const leave = stream.registerFocusedPentacleStream(primary);
+  const snapshots: unknown[][] = [];
+  const stop = stream.subscribePentacleStream(() => snapshots.push(labels()));
+  const before = reads().length;
+  live(publication());
+  expect(labels()).toEqual([named()]);
+  live(publication(12));
+  await jest.advanceTimersByTimeAsync(500);
+  expect(labels()).toEqual([named(), named()]);
+  live(publication(13));
+  leave();
+  const release = stream.registerFocusedPentacleStream(primary);
+  expect(labels()).toEqual([named(), named(), named()]);
+  stop();
+  expect(snapshots.flat().every(origin => !!origin)).toBe(true);
+  expect(JSON.stringify(stream.getPentacleStreamState())).not.toContain('Reading plan');
+  notice({refresh_only:true, publication_seq:13});
+  expect(reads()).toHaveLength(before);
+  notice({refresh_only:true, publication_seq:14});
+  expect(reads()).toHaveLength(before + 1);
+  release();
+});
+
+test('a marked publication does not fence a disjoint pending history page or accept its older name', async () => {
+  const work = stream.requestStreamEvents(primary, 100, {purpose:'mount-fetch'});
+  const read = latest();
+  live(publication());
+  reply(read, [user(10), publication(11, a, 'Old name')]);
+  await work;
+  expect(labels()).toEqual([forThread(a), named()]);
+  expect(reads()).toHaveLength(1);
+});
+
+test.each(['tail', 'timeout'])('a queued publication remains named as a reconnect is decided by %s', async mode => {
+  await fetchPage([user(10)]);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  live(publication());
+  expect(labels()).toEqual([forThread(a)]);
+  if (mode === 'tail') {
+    const tail = reads().find(r => r.before_daemon_seq === undefined)!;
+    reply(tail, [user(10)]);
+    await jest.advanceTimersByTimeAsync(0);
+  } else {
+    for (let n = 0; n < 3; n++) {
+      socket.message({type:'pong'});
+      await jest.advanceTimersByTimeAsync(5000);
+    }
+  }
+  expect(labels().at(-1)).toEqual(named());
+});
+
+test.each(['unmarked', 'stale frame', 'stale event', 'secondary', 'nonpublication', 'snapshot'])(
+  'a %s frame cannot supply live evidence', async mode => {
+    const event = {...publication(), ...(mode === 'secondary' && {stream_id:secondary}),
+      ...(mode === 'stale event' && {session_generation:'old'}), ...(mode === 'nonpublication' && {message_id:'other'})};
+    if (mode === 'snapshot') socket.message({type:'snapshot', sessions:[session], events:[event], thread_origins_v1:true});
+    else live(event, {...(mode === 'unmarked' && {thread_origins_v1:false}), ...(mode === 'stale frame' && {session_generation:'old'})});
+    await jest.advanceTimersByTimeAsync(500);
+    expect(labels().filter(Boolean)).toEqual([]);
+    expect(JSON.stringify(stream.getPentacleStreamState())).not.toContain('Reading plan');
+  });
+
+test('Home publication and input survive explicit refresh until fresh inventory proves a scope change', async () => {
+  await fetchPage([user(10), publication()]);
+  stream.reconnectPentacleStream('refresh');
+  expect(labels()).toEqual([forThread(a), named()]);
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(labels()).toEqual([forThread(a), named()]);
+  reply(latest(), [user(10, b), publication(11, b, 'Stale name')], {thread_origins_incomplete:true});
+  await jest.advanceTimersByTimeAsync(0);
+  expect(labels()).toEqual([forThread(a), named()]);
+  socket.message({type:'session.inventory', sessions:[{...session, session_generation:'replacement'}]});
+  expect(labels()).toEqual([undefined, undefined]);
+});
+
+test.each(['complete:false', 'timeout', 'history failure', 'unrelated denial'])(
+  'Home publication keeps proof through %s until a verified omission', async scenario => {
+    await fetchPage([user(10), publication()]);
+    const expected = [forThread(a), named()];
+    expect(labels()).toEqual(expected);
+    const states: unknown[][] = [];
+    const off = stream.subscribePentacleStream(() => states.push(labels()));
+    if (scenario === 'unrelated denial') {
+      const type = 'thread_ledger.thread.status';
+      const work = stream.readThreadLedger({type, thread_id:b}, 'read-other');
+      socket.message({type:type + '.error', request_id:'read-other', error_code:'thread_not_found'});
+      await expect(work).rejects.toMatchObject({code:'thread_not_found'});
+    } else {
+      changed();
+      const request = latest();
+      expect(request.request_id).toMatch(/^assistant-origins-/);
+      reply(request, [user(10, b), publication(11, b, 'Unverified')], scenario === 'timeout'
+        ? {thread_origins_incomplete:true} : scenario === 'complete:false' ? {complete:false}
+        : {type:'request_stream_events.error', error_code:'history_unavailable'});
+    }
+    await jest.advanceTimersByTimeAsync(500);
+    off();
+    for (const observed of states) expect(observed).toEqual(expected);
+    expect(labels()).toEqual(expected);
+    await fetchPage([user(10), {...publication(), raw:{assistant_composite:true, publish_kind:'prose'}}], 'focused-refetch');
+    expect(labels()).toEqual([forThread(a), undefined]);
+  });
+
+test('Home publication survives list churn, filing, lead movement and finish until explicit redaction', async () => {
+  await fetchPage([publication(), publication(12, b)]);
+  const type = 'thread_ledger.thread.show';
+  const overview = {thread_id:a, canonical_thread_id:a, title:'Reading plan', merged_into:null, state:'open'};
+  const show = async (fields: Frame, request_id: string) => {
+    const work = stream.readThreadLedger({type, thread_id:a, include_context:true}, request_id);
+    socket.message({type:type + '.ok', request_id, ...overview, ...fields});
+    await work;
+  };
+  const browse = 'thread_ledger.thread.list';
+  const work = stream.readThreadLedger({type:browse, include_context:true, overview:true}, 'filtered');
+  socket.message({type:browse + '.ok', request_id:'filtered', threads:[]});
+  await work;
+  const both = [named(), named(b)];
+  expect(labels()).toEqual(both);
+  await show({stream_id:primary, filing:{home_lane:'reading', color_key:'cyan', sequence:1}}, 'filed');
+  expect(labels()).toEqual(both);
+  await show({stream_id:primary, lead:{stream_id:'desk:other', generation:'new'}}, 'moved');
+  expect(labels()).toEqual(both);
+  await show({stream_id:primary, state:'finished'}, 'finished');
+  expect(labels()).toEqual(both);
+  await show({}, 'hidden');
+  expect(labels()).toEqual([undefined, named(b)]);
+});
+
+test.each(['denial', 'merge'])('Home publication %s removes only that source and fences a late page', async scenario => {
+  const posts = [publication(), publication(12, b, 'Other plan')];
+  await fetchPage(posts);
+  const late = stream.requestStreamEvents(primary, 100, {purpose:'focused-refetch'});
+  const request = latest();
+  const access = stream.threadAccess(a);
+  if (scenario === 'merge') {
+    notice({affected_thread_id:a});
+    expect(latest()).toMatchObject({before_daemon_seq:12, limit:1, include_thread_origins:true});
+  } else {
+    const type = 'thread_ledger.thread.show';
+    const work = stream.readThreadLedger({type, thread_id:a}, 'read-one');
+    socket.message({type:type + '.error', request_id:'read-one', error_code:'thread_not_found'});
+    await expect(work).rejects.toMatchObject({code:'thread_not_found'});
+  }
+  expect(access.current()).toBe(false);
+  expect(labels()).toEqual([undefined, named(b, 'Other plan')]);
+  reply(request, posts);
+  await late;
+  expect(labels()).toEqual([undefined, named(b, 'Other plan')]);
+});
+
+test.each([true, false])('scoped withdrawal downgrades only the quote with its parent loaded (%s)', async loadedParent => {
+  const post = publication();
+  const quoted = {...post, raw:{...post.raw, thread_origin:{...post.raw.thread_origin, parent:answer.raw.thread_origin.parent}}};
+  const rows = [...(loadedParent ? [user(10)] : []), quoted, publication(900, b)];
+  await fetchPage(rows);
+  expect(labels().at(-2)).toMatchObject({...named(), parent:{daemonSeq:10}});
+  const late = stream.requestStreamEvents(primary, 100, {purpose:'focused-refetch'});
+  const request = latest();
+  notice({affected_seqs:[10]});
+  expect(latest()).toMatchObject({before_daemon_seq:12, limit:loadedParent ? 2 : 1});
+  const expected = [...(loadedParent ? [undefined] : []), named(), named(b)];
+  expect(labels()).toEqual(expected);
+  reply(request, rows);
+  await late;
+  expect(labels()).toEqual(expected);
+  notice({affected_seqs:[11]});
+  expect(labels().slice(-2)).toEqual([undefined, named(b)]);
+});
+
+test('a matching advisory skips only live proof and a replay cannot undo withdrawal', async () => {
+  live(publication());
+  notice({refresh_only:true, publication_seq:11});
+  expect(reads()).toHaveLength(0);
+  await fetchPage([publication()]);
+  notice({refresh_only:true, publication_seq:11});
+  expect(latest().request_id).toMatch(/^assistant-origins-/);
+  reply(latest(), [{...publication(), raw:{assistant_composite:true}}]);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(labels()).toEqual([undefined]);
+  live(publication());
+  await jest.advanceTimersByTimeAsync(500);
+  expect(labels()).toEqual([undefined]);
+});
+
+test('a scoped withdrawal fences a queued publication before the batch can be stored', async () => {
+  live(publication());
+  live(publication(12, b));
+  notice({affected_seqs:[12]});
+  await jest.advanceTimersByTimeAsync(500);
+  expect(labels()).toEqual([named(), undefined]);
+  expect(latest()).toMatchObject({before_daemon_seq:13, limit:1, include_thread_origins:true});
+  reply(latest(), [publication(12, b, 'Corrected title')]);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(labels()).toEqual([named(), named(b, 'Corrected title')]);
+});
+
+test.each([{affected_seqs:[]}, {affected_seqs:[11, 0]}, {affected_seqs:[1.5]}, {affected_thread_id:'invalid'},
+  {refresh_only:true, affected_thread_id:a}, {publication_seq:11, affected_seqs:[11]},
+  {affected_seqs:[11], affected_thread_id:a}])('invalid or conflicting withdrawal %j fails closed', async fields => {
+  await fetchPage([publication(), publication(12, b)]);
+  notice(fields);
+  expect(labels()).toEqual([undefined, undefined]);
+});
+
 test('a plain socket close keeps the colours; the same identity keeps them and re-reads the newest window once, another retires them', async () => {
   await fetchPage([user(9), user(10)]);
   socket.close();
@@ -409,17 +652,21 @@ test('a burst of three triggers gives two reads at most, one at a time', async (
   expect(labels()).toEqual([forThread(a)]);
 });
 
-// Trust ruling 5: a sweep that ends while connected without a complete answer for a window removes, once, the
-// colours of the rows it could not confirm (the tiny build kept them).
-test.each([{complete:false}, {rehydrate_failed:true}])('an incomplete answer (%j) ends the read and removes, once, what it could not confirm; no loop', async extra => {
-  await fetchPage([user(10)]);
-  const before = reads().length;
-  changed();
-  reply(latest(), [user(10, b)], extra);
-  await jest.advanceTimersByTimeAsync(5000);
-  expect(reads()).toHaveLength(before + 1);
-  expect(labels()).toEqual([undefined]);
-});
+test.each([{complete:false}, {rehydrate_failed:true}, {thread_origins_incomplete:true},
+  {type:'request_stream_events.error', error_code:'history_unavailable'}])(
+  'an incomplete answer (%j) neither replaces nor removes a destination, a complete withdrawal does', async extra => {
+    await fetchPage([user(10)]);
+    const before = reads().length;
+    changed();
+    reply(latest(), [user(10, b)], extra);
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(reads()).toHaveLength(before + 1);
+    expect(labels()).toEqual([forThread(a)]);
+    changed();
+    reply(latest(), [user(10, '')]);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(labels()).toEqual([undefined]);
+  });
 
 test('an error answer to a refresh retires every colour, older rows too', async () => {
   await fetchPage([user(900)]);
@@ -526,7 +773,7 @@ test('three changed notices in ten seconds keep every colour and read only the n
   release();
 });
 
-// Finding 10: a window whose read ended incomplete loses, at the drain, only the colours no later accepted answer proved.
+// A later complete answer still replaces the evidence held across an interrupted read.
 test('a later complete answer for the rows of an incomplete window keeps their colours at the drain', async () => {
   await fetchPage([user(900)]);
   const label = (seq: number) => loaded().find(row => row.text === 'Request ' + seq)?.threadOrigin;
@@ -874,7 +1121,7 @@ test.each([false, true])('idle with eight windows (focused %s): one colour read 
 });
 
 
-// A colour read that ends incomplete leaves out, at the drain, the rows a newer accepted answer proved meanwhile.
+// A failed colour read cannot undo a newer accepted page.
 test('a colour read that ends incomplete after a newer labelled answer keeps the colours that answer proved', async () => {
   await fetchPage([user(900)]);
   const label = (seq: number) => loaded().find(row => row.text === 'Request ' + seq)?.threadOrigin;
@@ -911,4 +1158,114 @@ test('a complete labelled tail with nothing cached proves the newest window with
   expect(colourReads()).toHaveLength(0);
   expect(labels()).toHaveLength(300);
   expect(labels().every(label => JSON.stringify(label) === JSON.stringify(forThread(a)))).toBe(true);
+});
+
+test('a filing between named chunks rechecks before the first publication paint', async () => {
+  const work = stream.requestStreamEvents(primary, 100, {purpose:'mount-fetch'});
+  const read = latest();
+  const observed: unknown[] = [];
+  const stop = stream.subscribePentacleStream(() => {
+    for (const row of loaded()) if (row.text === 'Plan 11') observed.push(row.threadOrigin);
+  });
+  reply(read, [publication()], {type:'request_stream_events.chunk'});
+  changed();
+  reply(read, [user(10)]);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(loaded().some(row => row.text === 'Plan 11')).toBe(false);
+  expect(latest().request_id).not.toBe(read.request_id);
+  expect(latest()).toMatchObject({include_thread_origins:true, limit:100});
+  reply(latest(), [publication(11, a, 'Revised'), user(10)]);
+  await work;
+  stop();
+  expect(labels()).toEqual([forThread(a), named(a, 'Revised')]);
+  expect(observed.length).toBeGreaterThan(0);
+  for (const label of observed) expect(label).toEqual(named(a, 'Revised'));
+});
+
+test('a proven rename reaches the same thread outside the newest window only', async () => {
+  await fetchPage([publication(600)]);
+  await fetchPage([publication(), publication(12, b)], 'older-page');
+  expect(labels()).toEqual([named(), named(b), named()]);
+  changed();
+  expect(latest()).toMatchObject({before_daemon_seq:601, limit:1});
+  reply(latest(), [publication(600, a, 'Revised')]);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(labels()).toEqual([named(a, 'Revised'), named(b), named(a, 'Revised')]);
+});
+
+test('a proven rename also reaches a queued publication before its batch paints', async () => {
+  live(publication());
+  live(publication(12));
+  changed();
+  reply(latest(), [publication(11, a, 'Revised')]);
+  await jest.advanceTimersByTimeAsync(500);
+  expect(labels()).toEqual([named(a, 'Revised'), named(a, 'Revised')]);
+});
+
+test('a matching publication advisory during reconnect needs no extra read', async () => {
+  await fetchPage([user(10)]);
+  socket.close();
+  await jest.advanceTimersByTimeAsync(5000);
+  welcome();
+  live(publication());
+  const before = reads().length;
+  notice({refresh_only:true, publication_seq:11});
+  expect(reads()).toHaveLength(before);
+});
+
+test('a late older page cannot roll back the newer name on another occurrence', async () => {
+  await fetchPage([publication(600)]);
+  const old = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  const request = latest();
+  await fetchPage([publication(600, a, 'Revised')], 'focused-refetch');
+  reply(request, [publication()]);
+  await old;
+  expect(labels()).toEqual([named(a, 'Revised'), named(a, 'Revised')]);
+});
+
+test('two notices interrupting the same named page cannot cause an endless replay', async () => {
+  const work = stream.requestStreamEvents(primary, 100, {purpose:'mount-fetch'});
+  for (let i = 0; i < 2; i++) {
+    const read = latest();
+    reply(read, [publication()], {type:'request_stream_events.chunk'});
+    changed();
+    reply(read, [user(10)]);
+  }
+  await work;
+  expect(reads().filter(r => !r.request_id.startsWith('assistant-origins-'))).toHaveLength(2);
+  expect(loaded().map(row => row.text)).toEqual(['Request 10', 'Plan 11']);
+  expect(labels()).toEqual([undefined, undefined]);
+});
+
+test.each([false, true])('overlapping older, newest and refresh answers keep text only for the same reader (switch %s)', async switchReader => {
+  await fetchPage([publication(600, b)]);
+  const older = stream.requestStreamEvents(primary, 100, {purpose:'older-page'});
+  const oldRead = latest();
+  const newest = stream.requestStreamEvents(primary, 100, {purpose:'focused-refetch'});
+  const newRead = latest();
+  const done = Promise.allSettled([older, newest]);
+  const tail = [publication(600, b, 'Superseded'), publication(601, a, 'Superseded')];
+  changed();
+  const refresh = latest();
+  expect(refresh.request_id).toMatch(/^assistant-origins-/);
+  reply(newRead, tail);
+  const secondNew = latest();
+  reply(oldRead, [publication()]);
+  const secondOld = latest();
+  expect(new Set([oldRead, newRead, refresh, secondOld, secondNew]).size).toBe(5);
+  changed();
+  if (switchReader) stream.setPentacleAuthToken(credential(1));
+  reply(secondOld, [publication()]);
+  reply(refresh, [publication(600, b, 'Superseded')]);
+  reply(secondNew, tail);
+  await done;
+  const texts = loaded().map(row => row.text);
+  if (switchReader) {
+    expect(texts).not.toContain('Plan 11');
+    expect(texts).not.toContain('Plan 601');
+    expect(labels().filter(Boolean)).toEqual([]);
+  } else {
+    expect(texts).toEqual(['Plan 11', 'Plan 600', 'Plan 601']);
+    expect(labels()).toEqual([undefined, named(b), undefined]);
+  }
 });

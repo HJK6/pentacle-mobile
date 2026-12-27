@@ -2,6 +2,8 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import { FlatList, Keyboard, Platform, StyleSheet, View } from 'react-native';
 import ThreadsScreen from '../app/(tabs)/threads';
+import { ThreadBrowser } from '../src/components/threads/ThreadBrowser';
+import * as LiveThread from '../src/components/threads/ThreadChat';
 
 const mockData = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 const mockSocket = { ready: true, socketGeneration: 1, scopeGeneration: 1 };
@@ -402,10 +404,10 @@ const sourceOf = (entry: any) => ({ happened_at: entry.happened_at, subject_id: 
 
 afterEach(() => { jest.useRealTimers(); });
 
-async function openStatus(initial = statusWire, anchor?: (request: any, requestId: string) => unknown, older: any = olderStatusWire) {
+async function openStatus(initial = statusWire, anchor?: (request: any, requestId: string) => unknown, older: any = olderStatusWire,
+  entries = mockData.timeline.entries.slice(0, 2)) {
   // Advance list layout and the exact-source positioning deadline inside act.
   jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-  const entries = mockData.timeline.entries.slice(0, 2);
   const last = entries[1];
   const page = { ...mockData.timeline, entries, next_key: [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream] };
   mockRead.mockReset().mockImplementation((request: any, requestId: string) => {
@@ -486,6 +488,64 @@ test.each([
   }
 });
 
+for (const loaded of [true, false]) {
+  test.each(['direct_message', 'direct_reply'])(`combined Status keeps the ${loaded ? 'loaded' : 'off-page'} %s preview inert and opens the full source`, async compactKind => {
+    const message = { subject_kind: 'direct_message', subject_stream: 'example:first', subject_id: 'request-a',
+      happened_at: '2026-12-20T03:00:01Z' };
+    const reply = { subject_kind: 'direct_reply', subject_stream: 'example:second', subject_id: '42',
+      happened_at: '2026-12-20T03:00:02Z' };
+    const [compact, full] = compactKind === 'direct_message' ? [message, reply] : [reply, message];
+    const words = 'Read the entire plan. ' + 'Bring a sample. '.repeat(24) + 'Keep the final copy.';
+    const rows = [reply, message].map(source => ({
+      ...source, entry_kind: source.subject_kind, author: source === message ? 'operator' : source.subject_stream,
+      source_missing: false, detail: '', pointer: {}, opening_words: source === compact ? 'Only the opening' : 'Read the entire plan.',
+      ...(source === full ? { full_text: true, text: words }
+        : source === reply ? { full_text: false, text: 'Only the opening' } : {}),
+    }));
+    // Loaded rows must work with an older Status response. Off-page availability comes from the reference.
+    const source = loaded ? compact : { ...compact, full_text: false };
+    const objective = { ...statusWire.current.objective, source };
+    const check = { ...statusWire.current.checks[0], source };
+    const [first, second] = statusWire.current.decisions;
+    const decisions = [{ ...first, source }, { ...second, source: loaded ? full : { ...full, full_text: true } }];
+    const key = [full.happened_at, full.subject_id, full.subject_kind, full.subject_stream];
+    const status = { ...statusWire, current: { ...statusWire.current, objective, checks: [check], decisions },
+      events: [...decisions, check, objective], next_before: null };
+    await openStatus(status, (_request, requestId) => ({ ...mockData.timeline, request_id: requestId,
+      entries: rows.filter(row => row.full_text), next_key: key }), undefined, loaded ? rows : undefined);
+
+    if (loaded) {
+      expect(screen.getByText('Only the opening')).toBeTruthy();
+      expect(screen.getByText('Preview')).toBeTruthy();
+      expect(screen.queryByTestId('thread-event-toggle-' + first.sequence)).toBeNull();
+      const list = screen.UNSAFE_getByType(FlatList);
+      const index = list.props.data.findIndex((item: any) => item.text === words);
+      expect(index).toBeGreaterThanOrEqual(0);
+      const item = list.props.data[index];
+      act(() => list.props.onViewableItemsChanged({ viewableItems: [{ item, index, isViewable: true, key: item.id }] }));
+    } else expect(screen.queryByText(words)).toBeNull();
+    fireEvent.press(statusChip(false));
+    fireEvent.press(await screen.findByLabelText('Decision: ' + first.choice));
+    expect(screen.getByText(first.reason)).toBeTruthy();
+    expect(screen.queryByLabelText('Show in thread: ' + first.choice)).toBeNull();
+    expect(screen.getAllByText(objective.text)).toHaveLength(2);
+    expect(screen.getAllByText(check.text)).toHaveLength(2);
+    expect(screen.queryByLabelText('Objective source')).toBeNull();
+    expect(screen.queryByLabelText('Criterion source: ' + check.text)).toBeNull();
+    expect(screen.queryByTestId('thread-status-source-' + check.sequence)).toBeNull();
+    expect(screen.queryByTestId('thread-status-source-' + objective.sequence)).toBeNull();
+    fireEvent.press(screen.getByLabelText('Decision: ' + second.choice));
+    fireEvent.press(screen.getByLabelText('Show in thread: ' + second.choice));
+    // The loading sheet carries the reader's test ID until the source arrives.
+    const target = loaded ? 'thread-status-source-highlight' : 'thread-status-source-reader';
+    await waitFor(() => expect(within(screen.getByTestId(target)).getByText(words)).toBeTruthy());
+    const anchors = mockRead.mock.calls.filter(([request]) => request.anchor_key);
+    expect(anchors.map(([request]) => request)).toEqual(loaded ? [] : [
+      { type: timelineType, thread: mockData.show.thread_id, full: true, limit: 1, anchor_key: key },
+    ]);
+  });
+}
+
 test('loaded source follows the exact durable echoed input key and returns to the same Status sheet', async () => {
   const entry = mockData.timeline.entries[1];
   const objective = { ...statusWire.current.objective, source: sourceOf(entry) };
@@ -508,13 +568,16 @@ test('loaded source follows the exact durable echoed input key and returns to th
   expect(screen.getByTestId('composer-input')).toBe(composer);
 });
 
-test.each(['objective', 'decision', 'old-server mismatch'])('unloaded %s source makes one exact ordinary read and preserves Back', async kind => {
+test.each(['objective', 'decision', 'unflagged direct decision', 'old-server mismatch'])('unloaded %s source makes one exact ordinary read and preserves Back', async kind => {
   const mismatch = kind === 'old-server mismatch';
-  const decision = kind === 'decision' ? decisionsStatusWire.events.at(-1) : null;
+  const decision = kind === 'unflagged direct decision'
+    ? decisionsStatusWire.events.find((event: any) => event.source.subject_kind === 'direct_message')
+    : kind === 'decision' ? decisionsStatusWire.events.at(-1) : null;
+  if (kind === 'unflagged direct decision') expect(decision.source.full_text).toBeUndefined();
   const source = (decision ?? statusWire.current.objective).source;
   const key = [source.happened_at, source.subject_id, source.subject_kind, source.subject_stream];
   const row = {
-    ...mockData.timeline.entries[1], ...source, text: 'Exact older source', opening_words: 'Exact older source',
+    ...mockData.timeline.entries[1], ...source, entry_kind: source.subject_kind, text: 'Exact older source', opening_words: 'Exact older source',
     request_id: source.subject_id, voice: { duration_s: 3 }, full_text: true,
     ...(mismatch ? { subject_id: 'unrelated-neighbor', text: 'Adjacent unrelated text' } : {}),
   };
@@ -1300,4 +1363,45 @@ describe('late thread facts', () => {
       expect(screen.queryByText('Check updated')).toBeNull();
     });
   });
+});
+
+test.each(['direct_message', 'direct_reply'] as const)('combined Status follows the surviving native %s before a compact ledger hint', async subject_kind => {
+  const chat = { stream_id: 'example:survivor', generation: 'g1' };
+  const id = mockData.show.thread_id;
+  const source = { subject_kind, subject_stream: chat.stream_id, subject_id: '42',
+    happened_at: '2026-12-20T03:00:02Z', full_text: false };
+  const other = { ...source, subject_stream: 'example:older' };
+  const [first, second] = statusWire.current.decisions;
+  const decisions = [{ ...first, source: other }, { ...second, source }];
+  const status = {
+    scope: { threadId: id, reader: undefined, binding: chat.stream_id, boundary: 'current' },
+    read: jest.fn(async () => {}),
+    current: { current: { ...statusWire.current, decisions }, freshness: statusWire.freshness },
+    all: { events: decisions, next: null }, decisions: { events: decisions, next: null },
+  };
+  const readSource = jest.fn(async () => null);
+  const jump = jest.fn(async () => true);
+  const live = jest.spyOn(LiveThread, 'ConnectedChat').mockImplementation(function Native({ binding, sourceNavigation, header }) {
+    React.useLayoutEffect(() => {
+      if (sourceNavigation) sourceNavigation.navigator.current = {
+        has: key => key.subject_stream === binding.stream_id && key.subject_id === source.subject_id,
+        jump, restore: jest.fn(),
+      };
+    }, [binding.stream_id, sourceNavigation]);
+    return <View>{header}</View>;
+  });
+  try {
+    render(<ThreadBrowser threads={[{ id, chat, title: 'Survivor', lane: null, mark: '', color: '#456789',
+      lightColor: '#456789', preview: '', activity: '', activityOrder: 1, messages: [] }]}
+      selectedThreadId={id} status={status} readSource={readSource} />);
+    fireEvent.press(statusChip(false));
+    fireEvent.press(await screen.findByLabelText('Decision: ' + first.choice));
+    expect(screen.getByText(first.reason)).toBeTruthy();
+    expect(screen.queryByLabelText('Show in thread: ' + first.choice)).toBeNull();
+    fireEvent.press(screen.getByLabelText('Decision: ' + second.choice));
+    fireEvent.press(screen.getByLabelText('Show in thread: ' + second.choice));
+    await waitFor(() => expect(jump).toHaveBeenCalledWith(source));
+    expect(jump).toHaveBeenCalledTimes(1);
+    expect(readSource).not.toHaveBeenCalled();
+  } finally { live.mockRestore(); }
 });

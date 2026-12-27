@@ -36,9 +36,12 @@ export function destinationKey(show: ThreadShow) {
     lead?.stream_id, lead?.generation, target?.stream_id, target?.generation]);
 }
 
-type LabelsRead = { scope: object; rows: readonly ThreadOverview[]; shows: Map<string, ThreadShow> };
+type LabelsRead = {
+  scope: object; rows: readonly ThreadOverview[]; shows: Map<string, ThreadShow>;
+  readOnly?: ReadonlySet<string>;
+};
 // A linked thread's record and the list row it was read against (null: outside the list).
-type HeldRecord = { show: ThreadShow; row: string | null };
+type HeldRecord = { show: ThreadShow; row: string | null; readOnly?: boolean };
 // What a record depends on in the list: a change here, or the row leaving the list, reads the record again.
 const rowSignature = (row: ThreadOverview) => JSON.stringify([row.title, row.state, row.merged_into,
   row.canonical_thread_id, row.filing ?? null, row.last_visible_at ?? null]);
@@ -77,8 +80,7 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
   const account = transport?.scopeGeneration;
   const last = useRef<{ account?: number; identity?: number; labels: Map<string, Destination> }>(undefined);
   // Records are proof held for one account and front desk identity, as the thread colours are: a plain drop
-  // keeps them, and whatever retires the colours (another identity or account, an auth error, a denial, an
-  // explicit reconnect) moves that identity and so retires them too.
+  // keeps them. An identity or account change retires them together. An exact refusal affects only that ID.
   // taps: per thread, how many records a reply tap has placed; a read begun before the latest one never commits.
   // listAt: when the held list was asked for; the 120 second clock counts from it, not from a new linked row.
   // listOwed: a list read is out or its answer was dropped (the effect ended first); the next effect reads one.
@@ -101,15 +103,19 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
     const publish = (proof: NonNullable<typeof held.current>, list: readonly ThreadOverview[]) => {
       proof.scope = scope;
       const shows = new Map<string, ThreadShow>();
-      for (const id of linked) { const record = proof.records.get(id); if (record) shows.set(id, record.show); }
-      setData({scope, rows:list, shows});
+      const readOnly = new Set<string>();
+      for (const id of linked) {
+        const record = proof.records.get(id);
+        if (record) shows.set(id, record.show);
+        if (record?.readOnly) readOnly.add(id);
+      }
+      setData({scope, rows:list, shows, readOnly});
     };
     // Reads the list (unless only new members need their records), then only the records that are new, whose
     // row changed, whose row left the list, or that were never in it.
     const load = async (withList: boolean) => {
       if (busy) { again ||= withList; return; }
       busy = true;
-      const began = stream.voiceTransportSnapshot().socketGeneration;
       try {
         const proof = heldFor();
         let list = proof.list;
@@ -127,7 +133,7 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
         const due = linked.filter(id => {
           const record = proof.records.get(id);
           const row = rowsById.get(id) ?? null;
-          return !record || row === null || record.row !== row;
+          return !record || record.readOnly || row === null || record.row !== row;
         });
         const pending = due.values();
         async function readLinked() {
@@ -144,11 +150,15 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
               if (show && proven(show, id)) proof.records.set(id, {show, row:rowsById.get(id) ?? null});
               else proof.records.delete(id);
             } catch (error) {
-              if (threadReadAccessDenied(error)) throw error;
-              // Only an error on the connection the read began on, still present and ready, is about the thread; a
-              // closing connection's rejection leaves the record for the reconnect list.
+              // Only a refusal withdraws a proven destination. A failed read
+              // leaves the old signature, so the next list retries the lookup.
+              if (!commits()) continue;
               const now = stream.voiceTransportSnapshot();
-              if (commits() && now.ready && now.socketGeneration === began) proof.records.delete(id);
+              if (threadReadAccessDenied(error)) proof.records.delete(id);
+              else if (now.ready && now.socketGeneration === began) {
+                const record = proof.records.get(id);
+                if (record) proof.records.set(id, {...record, readOnly:true});
+              }
             }
           }
         }
@@ -157,18 +167,30 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
         publish(proof, list);
       } catch (error) {
         if (!live) return;
-        const denied = threadReadAccessDenied(error), now = stream.voiceTransportSnapshot();
-        // A closing connection's rejection is no evidence about the threads: the held labels stay for the
-        // reconnect's list. A denial, or an error on the connection the read began on, clears them.
-        if (!denied && (!now.ready || now.socketGeneration !== began)) return;
-        setData(undefined);
+        if (threadReadAccessDenied(error)) setData(undefined);
+        else setData(previous => previous && {...previous, readOnly:new Set(previous.shows.keys())});
       } finally {
         busy = false;
         if (live && again) { again = false; void load(true); }
       }
     };
     const offDenial = stream.subscribeChatDenial(id => {
-      if (linked.includes(id)) { live = false; setData(undefined); }
+      const proof = held.current;
+      if (!proof || proof.key !== keyNow()) return;
+      proof.records.delete(id);
+      if (!linked.includes(id)) return;
+      proof.taps.set(id, (proof.taps.get(id) ?? 0) + 1);
+      if (last.current?.labels.has(id)) {
+        const labels = new Map(last.current.labels);
+        labels.delete(id);
+        last.current = {...last.current, labels};
+      }
+      setData(previous => {
+        if (!previous?.shows.has(id)) return previous;
+        const shows = new Map(previous.shows);
+        shows.delete(id);
+        return {...previous, shows};
+      });
     });
     const offNotice = stream.subscribeAssistantOriginsChanged(() => { void load(true); });
     // Only a record a tap read on this account, connection and front desk identity, against the list held: a
@@ -206,10 +228,11 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
     if (!ready || data?.scope !== scope) {
       // Through a plain drop while the chat stays active, and until the new
       // connection's first list answer, the last labels proven for this account
-      // stay. A denial or failed read (no data) and another account clear them at once.
+      // stay. A list denial and another account clear them at once.
       const held = last.current;
       if (!data || !held || held.account !== account || held.identity !== identity) return labels;
-      for (const [id, label] of held.labels) if (linked.has(id)) labels.set(id, label);
+      for (const [id, label] of held.labels) if (linked.has(id))
+        labels.set(id, data.readOnly?.has(id) ? {...label, writable:false} : label);
       return labels;
     }
     const project = (overviews: readonly ThreadOverview[]) => threadOverviewViews(overviews, inventory, current,
@@ -223,7 +246,7 @@ export function useThreadLabels(home: string, active: boolean, rows: readonly {t
       if (!row) continue;
       const chat = show.chat as ThreadLead | undefined;
       labels.set(id, {id, title:show.title, mark:row.mark, color:scheme === 'light' ? row.lightColor : row.color,
-        show, key:destinationKey(show), writable:writable(show, home),
+        show, key:destinationKey(show), writable:!data.readOnly?.has(id) && writable(show, home),
         registration:chat ? {addressed:true, threadId:id, streamId:chat.stream_id, generation:chat.generation} : undefined});
     }
     last.current = {account, identity, labels};

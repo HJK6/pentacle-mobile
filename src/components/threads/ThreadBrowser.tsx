@@ -22,7 +22,7 @@ import { ThreadStatusDetail } from './ThreadStatusDetail';
 import type { ThreadStatusContext } from './useThreadStatusContext';
 import type { ThreadMilestones } from './useThreadMilestones';
 import type { LinkedHistorySource } from './useLinkedHistory';
-import type { ThreadSourceNavigation } from './threadSourceNavigation';
+import { sourceIdentity, type ThreadSourceNavigation } from './threadSourceNavigation';
 import type { ThreadStatusController } from './useThreadStatus';
 import type { ThreadTurn } from '../../services/threadTurnPresentation';
 
@@ -73,6 +73,16 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
   const selectedId = selectedThreadId === undefined ? localSelectedId : selectedThreadId;
   const select = (id: string | null) => { if (selectedThreadId === undefined) setLocalSelectedId(id); onSelectThread?.(id); };
   const selected = threads.find((thread) => thread.id === selectedId);
+  // Status needs only the keys of compact messages in the selected ledger.
+  const pages = selected?.chat ? undefined : selected?.pages;
+  const compactSources = useMemo(() => {
+    const keys = new Set<string>();
+    for (const page of pages ?? []) for (const entry of page.entries) {
+      if (entry.full_text !== true && (entry.subject_kind === 'direct_message' || entry.subject_kind === 'direct_reply'))
+        keys.add(sourceIdentity(entry));
+    }
+    return keys;
+  }, [selectedId, pages]);
   const { headerTop } = useTabInsets();
   const target = selected?.accentTarget;
   const session = usePentacleStreamSelectorWhen(!!target, state => target && state.sessions.find(
@@ -142,7 +152,7 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
           }} extras={{chrome}} />}
       </View>;
     return status && !selected.hideContent ? <ThreadQuestions.Provider key={selected.id} value={threadDeck}>
-      <ThreadStatusDetail status={status} waiting={waiting} milestones={milestones}
+      <ThreadStatusDetail status={status} waiting={waiting} milestones={milestones} compactSources={compactSources} nativeStream={selected.chat?.stream_id}
       context={statusContext && { ...statusContext, questions: questions.filter(q => statusContext.questions.includes(q)) }} readSource={readSource} titleHeader={titleHeader}
       sourceHeader={header(false)} laneColor={color(selected)}
       statusVisible={open} onStatusVisibleChange={showStatus}
