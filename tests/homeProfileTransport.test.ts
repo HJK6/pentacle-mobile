@@ -145,6 +145,20 @@ describe('credential refusal clears named Home', () => {
     expect(current.events).toEqual([]);
   });
 
+  test('revocation discards waiting Home rows through timer expiry and close', () => {
+    const { stream, socket } = populate();
+    socket.message({ type: 'chat.event', event: answer(6, 'Brook') });
+    socket.message({ type: 'chat.event', event: answer(7, 'River') });
+    const rows = () => stream.getPentacleStreamState().eventBucketsByStream?.[home]?.events.map(e => e.daemon_seq) ?? [];
+    expect(rows()).toContain(6);
+    socket.message({ type: 'auth.error', error: 'revoked' });
+    const immediate = rows();
+    jest.advanceTimersByTime(500);
+    const expired = rows();
+    socket.close();
+    expect([immediate, expired, rows()]).toEqual([[], [], []]);
+  });
+
   test('an ordinary socket drop keeps the same view', () => {
     const { stream, socket } = populate();
     socket.close();
