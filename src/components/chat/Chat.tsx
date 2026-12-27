@@ -986,6 +986,7 @@ export function orderChatRows(
   eventTimestamps: ReadonlyMap<string, string> = new Map(),
   cursorOrder = false,
   linkedPages?: readonly ThreadTimeline[],
+  voiceKeys?: ReadonlyMap<string, string>,
 ): ThreadRow[] {
   const rowTimestamp = (item: PentacleTranscriptItem) => item.timestamp ?? eventTimestamps.get(item.id)
     ?? (item.optimisticId ? eventTimestamps.get(item.optimisticId) : undefined)
@@ -1031,7 +1032,13 @@ export function orderChatRows(
   // Timestamped rows share one order, including late echoes and retained takes.
   // Keep legacy untimed anchor slots without inventing a timestamp for them.
   const rows = chatRows(ordered, cursorOrder ? undefined : rowTimestamp);
-  return linkedPages?.length ? withLinkedHistory(rows, linkedPages) : rows;
+  const transcript = linkedPages?.length ? withLinkedHistory(rows, linkedPages) : rows;
+  // Retain the mounted cell only after sorting and linking by the original IDs.
+  if (!voiceKeys?.size) return transcript;
+  return transcript.map(row => {
+    const id = row.isUser && row.optimisticId && voiceKeys.get(row.optimisticId);
+    return id && id !== row.id ? {...row, id} : row;
+  });
 }
 
 type ChatFeed = {
@@ -1049,7 +1056,7 @@ const receiptKey = (row: ThreadRow) => row.isUser ? row.threadRequestId ?? row.o
 
 // Match once by exact identity. A receipt without its event fills one slot.
 // Retained audio owns that slot until the destination can show its receipt.
-export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry): ThreadRow[] {
+export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry, voiceKeys?: ReadonlyMap<string, string>): ThreadRow[] {
   // An authorized off-page source temporarily supplies one read-only page to
   // the same list. Never reconcile it with a live recording or pending send.
   const source: ChatFeed = exact ? {ledger: { readOnly: true, sourceDetail: true, messages: [],
@@ -1136,20 +1143,18 @@ export function assembleChatRows(feed: ChatFeed, exact?: ThreadTimelineEntry): T
       || (item.source === 'pane' && inputs.has(item.text))) continue;
     answers.push(sessionQuestionProjectionItem(item));
   }
-  return orderChatRows(visible, answers, entries, timestamps, !!ledger, source.linkedPages);
+  return orderChatRows(visible, answers, entries, timestamps, !!ledger, source.linkedPages, ledger ? undefined : voiceKeys);
 }
 
-function useChatTranscript(feed: ChatFeed, exact?: ThreadTimelineEntry) {
+function useChatTranscript(feed: ChatFeed, exact?: ThreadTimelineEntry, voiceKeys?: ReadonlyMap<string, string>) {
   const zone = useChatTimeZone();
-  return useMemo(() => assembleChatRows(feed, exact), [feed, zone, exact]);
+  return useMemo(() => assembleChatRows(feed, exact, voiceKeys), [feed, zone, exact, voiceKeys]);
 }
 
 // A session's optimistic ID is allocated after the recording is already on
 // screen. Keep its original cell through proof, including when React batches
 // intent creation and take removal. Thread inputs already have a stable ID.
-function useSessionVoiceRows(rows: ThreadRow[], streamId: string, pending: boolean) {
-  const scope = voiceTransportSnapshot?.()?.scopeGeneration;
-  const keys = useMemo(() => new Map<string, string>(), [streamId, scope]);
+function useRememberVoiceKeys(keys: Map<string, string>, rows: ThreadRow[], streamId: string, pending: boolean) {
   useLayoutEffect(() => {
     if (keys.size) {
       const present = new Set(rows.map(row => row.optimisticId));
@@ -1169,10 +1174,6 @@ function useSessionVoiceRows(rows: ThreadRow[], streamId: string, pending: boole
     remember();
     return voiceDelivery.subscribe(remember);
   }, [keys, streamId, pending, rows]);
-  return useMemo(() => !keys.size ? rows : rows.map(row => {
-    const id = row.isUser && row.optimisticId && keys.get(row.optimisticId);
-    return id && id !== row.id ? {...row, id} : row;
-  }), [keys, rows]);
 }
 
 export type SessionScreenProps = {
@@ -2189,8 +2190,10 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   }, [includeLinked, feed.events]);
   const linked = useLinkedHistory(linkedSource, oldestNative);
   const conversationFeed = useMemo(() => linked.pages.length ? { ...feed, linkedPages: linked.pages } : feed, [feed, linked.pages]);
-  const rows = useChatTranscript(conversationFeed, sourceNavigation?.exact);
-  const transcriptData = useSessionVoiceRows(rows, streamId, hasPendingVoice);
+  const voiceScope = voiceTransportSnapshot?.()?.scopeGeneration;
+  const voiceKeys = useMemo(() => new Map<string, string>(), [streamId, voiceScope]);
+  const transcriptData = useChatTranscript(conversationFeed, sourceNavigation?.exact, voiceKeys);
+  useRememberVoiceKeys(voiceKeys, transcriptData, streamId, hasPendingVoice);
   const linkedEarlier = sourceNavigation?.exact ? undefined : linked.loadEarlier;
   const hasLinkedRows = includeLinked && transcriptData.some(row => row.linkedHome);
   const threadSources = usePentacleStreamSelectorWhen(!!sourceNavigation && !!threadBinding && isFocused, state => {
