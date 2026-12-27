@@ -11502,8 +11502,16 @@ export function getPentacleStreamState() {
   return homeView(state);
 }
 
+// Dashboard preferences follow the existing stream without acquiring a connection.
+function observeHomeProfile(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+const currentHomeProfile = () => state.homeProfile;
+
 export function useHomeProfile() {
-  return usePentacleStreamSelector((snapshot: PhoneState) => snapshot.homeProfile);
+  return useSyncExternalStore(observeHomeProfile, currentHomeProfile, currentHomeProfile);
 }
 
 // ---------------------------------------------------------------------------
