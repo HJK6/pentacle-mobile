@@ -1098,8 +1098,9 @@ const optimisticQuestionAnswers = new Map<string, { notificationId?: string; que
 const streamSliceCache = new Map<string, PentacleStreamSlice>();
 const streamEventsInFlight = new Map<string, StreamEventsInFlight>();
 const streamEventsResumeBeforeByStream = new Map<string, number>();
-const streamEventsOlderExhaustedByStream = new Set<string>();
-const chatRuns = new Map<string, ChatRun>();
+// Evidence belongs to the current resume position. Missing means a drag can try.
+const olderHistory = new Map<string, false | { generation?: string; connection: number }>();
+const chatRuns = new Map<string, ChatRun & { generation?: string }>();
 // Readers on the older rows of a chat. While there is one, no cut takes rows out.
 const chatReaders = new Map<string, number>();
 // Chats that hold more than the limit only because someone reads them.
@@ -1537,6 +1538,7 @@ export type PentacleStreamSlice = {
   session: PentacleSessionSummary | null;
   detail: PentacleSessionDetail | null;
   hasOlderHistoryPage: boolean;
+  confirmedOlderHistoryPage?: boolean;
   specStatuses: PentacleSpecStatusCapability[];
   workingState?: WorkingStateData;
   turn: TurnState;
@@ -2278,6 +2280,7 @@ function sameStreamSlice(a: PentacleStreamSlice, b: PentacleStreamSlice) {
     sameSessionSlice(a.session, b.session) &&
     a.detail === b.detail &&
     a.hasOlderHistoryPage === b.hasOlderHistoryPage &&
+    a.confirmedOlderHistoryPage === b.confirmedOlderHistoryPage &&
     a.specStatuses === b.specStatuses &&
     a.workingState === b.workingState &&
     a.turn === b.turn &&
@@ -2408,6 +2411,7 @@ export function selectStreamSlice(
       earlierLocalRows,
     } : {}),
     hasOlderHistoryPage: canRequestOlderStreamEventsPage(streamId),
+    confirmedOlderHistoryPage: !!session && confirmedOlderPage(streamId, session.session_generation),
     specStatuses: snapshot.specStatuses ?? [],
     workingState: snapshot.workingStates?.[streamId],
     turn: snapshot.workingByStream?.[streamId] ?? IDLE_TURN,
@@ -2967,7 +2971,8 @@ function rowsBeyondHeld(streamId: string, answered: PentacleEvent[], base = stat
 
 function chatRun(streamId: string): ChatRun {
   let run = chatRuns.get(streamId);
-  if (!run) chatRuns.set(streamId, run = chatRunFrom(peekEventsForStream(state, streamId)));
+  if (!run) chatRuns.set(streamId, run = { ...chatRunFrom(peekEventsForStream(state, streamId)),
+    generation: state.sessions.find(row => row.stream_id === streamId)?.session_generation });
   return run;
 }
 
@@ -3023,12 +3028,12 @@ function forgetChatRun(streamId: string) {
   chatRuns.delete(streamId);
   decidingReads.delete(streamId);
   streamEventsResumeBeforeByStream.delete(streamId);
-  streamEventsOlderExhaustedByStream.delete(streamId);
+  olderHistory.delete(streamId);
 }
 
 function forgetChatRuns(keep?: string) {
   for (const streamId of new Set([...chatRuns.keys(), ...streamEventsResumeBeforeByStream.keys(),
-    ...streamEventsOlderExhaustedByStream.keys()])) {
+    ...olderHistory.keys()])) {
     if (streamId !== keep) forgetChatRun(streamId);
   }
 }
@@ -3323,7 +3328,7 @@ function showWaitingRows(streamId: string) {
 function moveChatPosition(streamId: string, seq: number) {
   chatRun(streamId).cuts = nextCut();
   streamEventsResumeBeforeByStream.set(streamId, seq);
-  streamEventsOlderExhaustedByStream.delete(streamId);
+  olderHistory.delete(streamId);
   emitStreamEventsCursorChanged(streamId, false);
 }
 
@@ -3376,7 +3381,7 @@ function noteNewestReadFailed(streamId: string) {
 
 function canRequestOlderStreamEventsPage(streamId: string) {
   const key = String(streamId || '').trim();
-  return Boolean(key && streamEventsResumeBeforeByStream.has(key) && !streamEventsOlderExhaustedByStream.has(key));
+  return Boolean(key && streamEventsResumeBeforeByStream.has(key) && olderHistory.get(key) !== false);
 }
 
 function invalidateStreamSliceCache(streamId: string) {
@@ -3392,7 +3397,7 @@ function emitStreamEventsCursorChanged(streamId: string, notify = true) {
   emitHarnessUiTrace('stream_events_cursor_update', {
     stream_id: streamId,
     before_daemon_seq: streamEventsResumeBeforeByStream.get(streamId) ?? null,
-    older_exhausted: streamEventsOlderExhaustedByStream.has(streamId),
+    older_exhausted: olderHistory.get(streamId) === false,
     has_older_history_page: canRequestOlderStreamEventsPage(streamId),
   });
   if (notify) emit();
@@ -3418,7 +3423,7 @@ function updateStreamEventsResumeCursor(streamId: string, events: PentacleEvent[
     // (which sets no cursor at all): the first real backfill afterwards could never clear the
     // flag, permanently hiding history that does exist.
     if (before === undefined || oldest < before) {
-      streamEventsOlderExhaustedByStream.delete(streamId);
+      olderHistory.delete(streamId);
     }
   }
   if (streamEventsResumeBeforeByStream.get(streamId) !== before) {
@@ -3445,7 +3450,7 @@ function rewindCappedHistoryCursors(previous: PentacleStreamState) {
       && !own.has(confirmedSeq(event)!);
     if (!held?.events.some(left) && !arrivingRows.some((event) => left(event) && keptByStore([event]))) continue;
     streamEventsResumeBeforeByStream.set(streamId, oldest);
-    streamEventsOlderExhaustedByStream.delete(streamId);
+    olderHistory.delete(streamId);
     emitStreamEventsCursorChanged(streamId, false);
   }
 }
@@ -3460,43 +3465,36 @@ function expandOpenHistory(streamId: string) {
   setState({ ...state, historyExpandedStreamIds: [...expanded, streamId] }, false);
 }
 
-function markOlderStreamEventsPageExhausted(streamId: string, notify = true) {
-  if (!streamId || streamEventsOlderExhaustedByStream.has(streamId)) return false;
-  streamEventsOlderExhaustedByStream.add(streamId);
-  emitStreamEventsCursorChanged(streamId, notify);
-  return true;
+function confirmedOlderPage(streamId: string, generation?: string) {
+  const position = streamEventsResumeBeforeByStream.get(streamId);
+  const proof = olderHistory.get(streamId);
+  if (position === undefined || proof === false) return false;
+  const run = chatRuns.get(streamId);
+  // A cut or eviction can put previously confirmed rows below the resume position.
+  return (run?.oldest !== undefined && run.generation === generation && run.oldest < position)
+    || (proof !== undefined && proof.generation === generation && proof.connection === currentSocketGeneration);
 }
 
-function noteCompletedStreamEventsRequest(
-  streamId: string,
-  events: PentacleEvent[],
-  pending: PendingRequest | undefined,
-  notify = true,
-  // A rehydrate failure, or an answer the service's older-read limit emptied: no evidence of the beginning.
-  noEvidence = false,
-) {
-  if (!streamId) return false;
-  let changed = updateStreamEventsResumeCursor(streamId, events, notify);
-  // A response shorter than the limit it asked for means the server had nothing more to give,
-  // so we have reached the beginning of the stream. This is the only evidence available — the
-  // history frames carry no has_more/total field. It holds for EVERY purpose, not just
-  // 'older-page': a mount-fetch that asks for 48 and gets 3 has already proven exhaustion.
-  // Restricting it to 'older-page' is what left `hasOlderHistoryPage` true on chats with no
-  // earlier page, so the affordance rendered and the press was a wasted round trip
-  // (public behavior contract).
-  // `rehydrate_failed` means the daemon could not read the backing history, NOT that the history
-  // is absent (chat_streamd.py:12253-12256 — the field exists precisely so clients can tell
-  // "empty chat" from "history unavailable, retry may help"). A short or empty page under that
-  // flag proves nothing, so infer nothing.
-  //
-  // A missing/zero requested limit is likewise no evidence: without knowing what we asked for,
-  // an empty response cannot distinguish "nothing older" from "we asked for nothing".
-  const requested = pending?.streamEventsLimit;
-  const canInferExhaustion = !noEvidence && typeof requested === 'number' && requested > 0;
-  if (canInferExhaustion && new Set(events.map(eventSeq)).size < requested) {
-    changed = markOlderStreamEventsPageExhausted(streamId, notify) || changed;
-  }
-  return changed;
+// Only an accepted terminal answer can speak for its oldest row, including all chunks.
+// A newer tail may be full of rows already held above the current paging position.
+function noteCompletedStreamEventsRequest(streamId: string, events: PentacleEvent[], pending: PendingRequest,
+  more: unknown, limited: boolean) {
+  const changed = updateStreamEventsResumeCursor(streamId, events, false);
+  const position = streamEventsResumeBeforeByStream.get(streamId);
+  const previous = olderHistory.get(streamId);
+  const atPosition = events.length > 0 && Math.min(...events.map(event => event.daemon_seq)) === position;
+  const requested = pending.streamEventsLimit;
+  if (!limited && typeof more === 'boolean' && (events.length || !more)) {
+    if (!answersPresentSession(pending, streamId) || (events.length && !atPosition)) return changed;
+    olderHistory.set(streamId, more ? { connection: currentSocketGeneration,
+      generation: state.sessions.find(row => row.stream_id === streamId)?.session_generation } : false);
+  } else if (!limited && requested && requested > 0 && new Set(events.map(eventSeq)).size < requested) {
+    // Older services can close the cursor with a short answer, never confirm it by size.
+    olderHistory.set(streamId, false);
+  } else if (previous && (atPosition || limited || !events.length)) olderHistory.delete(streamId);
+  if (olderHistory.get(streamId) === previous) return changed;
+  emitStreamEventsCursorChanged(streamId, false);
+  return true;
 }
 
 function eventParentSeq(event: PentacleEvent) {
@@ -6268,7 +6266,13 @@ function handleMessageInner(raw: string) {
     if (stores) {
       const limited = !newestRead && olderAnswerLimited(message, accumulated.length, false, pending.olderReadAtLimit);
       if (verdict === 'cut') moveChatPosition(token.streamId, Math.min(...numbers));
-      cursorChanged = noteCompletedStreamEventsRequest(token.streamId, accumulated, pending, false, limited) || verdict === 'cut';
+      cursorChanged = noteCompletedStreamEventsRequest(token.streamId, accumulated, pending, message.has_more, limited) || verdict === 'cut';
+    } else if (!detachedOlderPage && (message.complete === false || message.history_limited === true || rehydrateFailed)
+        && olderHistory.get(token.streamId) && answersPresentSession(pending, token.streamId)) {
+      // A retry can use the cursor. An incomplete answer gives no current remote proof.
+      olderHistory.delete(token.streamId);
+      emitStreamEventsCursorChanged(token.streamId, false);
+      cursorChanged = true;
     }
     const originComplete = message.thread_origins_incomplete !== true && message.history_limited !== true &&
       Array.isArray(message.events);

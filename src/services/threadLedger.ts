@@ -2,7 +2,8 @@ import { decodeThreadTimeline } from 'pentacle-chat-core';
 import type { ThreadLead, ThreadOverview, ThreadTimelineEntry, ThreadTimelinePage, ThreadTimelineKey } from 'pentacle-chat-core';
 export { decodeThreadList, decodeThreadShow, decodeThreadTimeline, decodeThreadAppend, decodeThreadAppendStatus, hasThreadAppendTarget, orderThreadsByRecent, threadEntryBody, threadEntryPresentation } from 'pentacle-chat-core';
 export type { ThreadLead, ThreadShow, ThreadOverview, ThreadTimelineEntry, ThreadTimelinePage, ThreadTimelineKey } from 'pentacle-chat-core';
-export type ThreadTimeline = ThreadTimelinePage;
+// Older services return a last-row cursor even on the final page.
+export type ThreadTimeline = ThreadTimelinePage & { readonly has_more?: unknown };
 
 export function threadReadAccessDenied(error: unknown) {
   return error instanceof Error && ['thread_not_found', 'thread_ledger_unauthorized',

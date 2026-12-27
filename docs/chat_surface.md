@@ -18,7 +18,16 @@ request another page. Loading uses the same cursor and access checks as
 the Load earlier button. The list keeps the current reading anchor.
 An arrival, resize or return to a saved position alone cannot start paging.
 
-Load earlier remains available for manual paging. Long lists leave extra
+Chat shows Load earlier only for confirmed older rows. The phone can have
+rows outside the visible window or rows displaced by a history cut. A
+timeline page can also confirm older history with `has_more: true`. Its
+`next_key` alone names the last returned row, even on a final page. For
+native history only the accepted `request_stream_events.ok` can confirm
+more at the current cursor, across all chunks of that answer. Incomplete
+and limited answers supply no proof. A drag can still use a cursor from
+an older service without displaying a speculative button.
+
+Long lists with a button leave extra
 space beyond it so a bounce can settle with the button below the header.
 A clipped button keeps its space and stays out of accessibility until it
 comes back into view.

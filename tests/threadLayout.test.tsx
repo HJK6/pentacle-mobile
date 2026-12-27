@@ -34,9 +34,12 @@ jest.mock('@expo/vector-icons/FontAwesome', () => 'FontAwesome');
 jest.mock('expo-secure-store', () => ({
   deleteItemAsync: jest.fn(), getItemAsync: jest.fn().mockResolvedValue(null), setItemAsync: jest.fn(),
 }));
+function givenHistory(page: unknown) {
+  mockRead.mockReset().mockResolvedValueOnce(mockData.list).mockResolvedValueOnce(mockData.show).mockResolvedValueOnce(page);
+}
 beforeEach(() => {
   mockTop = 59;
-  mockRead.mockReset().mockResolvedValueOnce(mockData.list).mockResolvedValueOnce(mockData.show).mockResolvedValueOnce(mockData.timeline);
+  givenHistory(mockData.timeline);
 });
 
 test.each([0, 59])('the list and opened thread share one safe header inset at %i', async top => {
@@ -71,6 +74,7 @@ test('real overview mapping gives each thread its own mark across sorting, filte
 });
 
 test('history uses the chat pill, shows a busy state once and hides at the end', async () => {
+  givenHistory({...mockData.timeline, has_more: true});
   let finish!: (value: unknown) => void;
   mockRead.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   const host = render(<ThreadsScreen />);
@@ -96,7 +100,8 @@ test.each(['page', 'invalid'])('refresh replaces the paging cursor and ignores t
     let refresh!: (page: unknown) => void;
     let stale!: (page: unknown) => void;
     let latest!: (page: unknown) => void;
-    const original = mockData.timeline;
+    const original = {...mockData.timeline, has_more: true};
+    givenHistory(original);
     const entries = original.entries.slice(0, 2);
     const last = entries[1];
     const next_key = [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream];

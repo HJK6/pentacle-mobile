@@ -179,7 +179,7 @@ test.each(['credential revocation', 'view rollback'])('earlier assistant history
   mockState.sessions = [{ ...session(), session_kind: 'assistant_composite',
     capabilities: { protected_home_v1: true, shared_home_history_v1: true } }];
   mockHistoryRead.mockResolvedValue({ type: 'thread_ledger.assistant.home.history.ok', stream_id: STREAM_ID,
-    source_thread_id: source, entries: [row], next_key: anchor });
+    source_thread_id: source, entries: [row], next_key: anchor, has_more: true });
   const view = render(<AssistantScreen />);
   await act(async () => { jest.advanceTimersToNextTimer(); });
   expect(screen.getByText(row.text)).toBeTruthy();
@@ -242,9 +242,19 @@ const transport = (patch: Partial<typeof mockVoiceTransport>, identity = mockHom
 const dropLink = () => transport({ ready: false, socketGeneration: mockVoiceTransport.socketGeneration + 1 });
 const restoreLink = () => transport({ ready: true, socketGeneration: mockVoiceTransport.socketGeneration + 1 });
 
+test('earlier history evidence hides the final Home sheet cursor', async () => {
+  const { row, page } = earlierSheet();
+  mockHistoryRead.mockResolvedValue({...page, has_more: false});
+  render(<AssistantScreen />);
+  await act(async () => { jest.advanceTimersToNextTimer(); });
+  expect(screen.getByText(row.text)).toBeTruthy();
+  expect(mockHistoryRead).toHaveBeenCalledTimes(1);
+  expect(screen.queryAllByText('Load earlier messages', {includeHiddenElements: true}).length).toBe(0);
+});
+
 test('a plain drop keeps the earlier-history sheet open with its rows, and a loaded sheet is not read again', async () => {
   const { row, page } = earlierSheet();
-  mockHistoryRead.mockResolvedValue(page);
+  mockHistoryRead.mockResolvedValue({...page, has_more: true});
   render(<AssistantScreen />);
   await act(async () => { jest.advanceTimersToNextTimer(); });
   expect(screen.getByText(row.text)).toBeTruthy();

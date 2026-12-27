@@ -1680,7 +1680,7 @@ describe('a chat that is behind', () => {
     expect(screen.getByText('missed row 400')).toBeTruthy();
   });
 
-  test('a chat whose newest page holds nothing to show offers its older rows', async () => {
+  test.each(['error', 'limited'])('earlier history evidence keeps displaced rows reachable after a %s read', async reason => {
     const next = await lost(await mountAtBottom());
     await back(next, { last_text: 'a last text' });
     await act(async () => {
@@ -1691,7 +1691,9 @@ describe('a chat that is behind', () => {
     const page = historyReads(next).at(-1);
     expect(page).toMatchObject({ before_daemon_seq: 101 });
     await act(async () => {
-      next.message({ type: 'request_stream_events.error', request_id: page.request_id, stream_id: STREAM_ID, error: 'made up' });
+      next.message(reason === 'limited'
+        ? { type: 'request_stream_events.ok', request_id: page.request_id, stream_id: STREAM_ID, complete: true, events: [], history_limited: true }
+        : { type: 'request_stream_events.error', request_id: page.request_id, stream_id: STREAM_ID, error: 'made up' });
     });
     await settle();
     expect(screen.queryByText(/LOADING CHAT|No messages yet|Syncing/)).toBeNull();
@@ -1708,6 +1710,7 @@ describe('a chat that is behind', () => {
     });
     await settle();
     expect(screen.getByText('one more')).toBeTruthy();
+    expect(screen.queryByLabelText('Load earlier messages')).toBeNull();
   });
 });
 

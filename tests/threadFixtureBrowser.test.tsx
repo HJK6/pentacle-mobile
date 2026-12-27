@@ -41,7 +41,8 @@ test('switching selected threads discards a late show and displays only the new 
 
 test('pagination uses the selected thread and last cursor, with one in-flight request', async () => {
   const earlier = deferred<unknown>();
-  const reader: FixtureThreadReader = { show: jest.fn(async (id) => show(id)), timeline: jest.fn((id, cursor) => cursor ? earlier.promise : Promise.resolve(page(id))) };
+  const reader: FixtureThreadReader = { show: jest.fn(async (id) => show(id)), timeline: jest.fn((id, cursor) =>
+    cursor ? earlier.promise : Promise.resolve({...page(id), has_more: true})) };
   render(<ThreadFixtureBrowser threads={threads} overviews={overviews} reader={reader} />);
   fireEvent.press(screen.getByLabelText('Open thread-a'));
   await waitFor(() => expect(screen.getByText('history thread-a')).toBeTruthy());

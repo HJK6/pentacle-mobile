@@ -46,7 +46,7 @@ async function open(replyFields: object) {
     .mockResolvedValueOnce({ ...mockData.timeline, entries, next_key: [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream] });
   render(<ThreadsScreen />);
   fireEvent.press(await screen.findByLabelText('Open Existing'));
-  await screen.findByText('Load earlier messages');
+  await screen.findByTestId('transcript-list');
 }
 
 beforeEach(() => {

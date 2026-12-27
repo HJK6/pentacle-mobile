@@ -6,7 +6,7 @@ import { ThreadFilingCards, filingRows, type FilingTarget, type RowFilings } fro
 import { useThreadLabels } from './useThreadLabels';
 import { useThreadReply } from './useThreadReply';
 import { DeliveryControls, type Delivery } from './Delivery';
-import { useLinkedHistory, type LinkedHistorySource } from '../threads/useLinkedHistory';
+import { isLinkedMessage, useLinkedHistory, type LinkedHistorySource } from '../threads/useLinkedHistory';
 import type { ThreadMessageView } from '../threads/ThreadBrowser';
 import { threadTurnAccepted, threadTurnWorking, type ThreadTurn } from '../../services/threadTurnPresentation';
 import { registeredDraftKey, isThreadVoiceRequestId, threadInputRowId, threadVoiceRequestId } from '../../services/threadSendProtocol';
@@ -1485,6 +1485,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     session: selectedSession,
     detail,
     hasOlderHistoryPage,
+    confirmedOlderHistoryPage,
     specStatuses,
     turn,
     workingState,
@@ -2758,10 +2759,13 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
     }
   }, [actions, presentSendError]);
   const loadedEarlierRemaining = detail?.remainingCount || 0;
-  const loadEarlierAvailable = loadedEarlierRemaining > 0 || hasOlderHistoryPage;
+  const paging = earlierHistory(linked.pages.at(-1), linkedEarlier, {
+    load: handleLoadEarlier, remaining: loadedEarlierRemaining, cursor: hasOlderHistoryPage, confirmed: confirmedOlderHistoryPage,
+  });
+  const loadEarlierAvailable = !!paging.loadEarlier;
   // A chat whose newest page holds nothing to show was read, and still has its older rows.
   const earlierButton = loadEarlierAvailable && chatOpenLoadState.list === 'deferred' && !['offline', 'error'].includes(chatOpenLoadState.status)
-    ? <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={handleLoadEarlier} /> : null;
+    ? <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={paging.loadEarlier} /> : null;
   const waitingCount = useMemo(() => (chatBehind?.waiting && !scroll.isAtBottom
     ? countWaitingRows?.(getPentacleStreamState(), streamId, showToolActions) ?? 0 : 0), [chatBehind, scroll.isAtBottom, showToolActions, streamId]);
   useEffect(() => {
@@ -3727,7 +3731,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           openChild: child => setAgentThreadTarget({parentStreamId: streamId, parentGeneration: session?.session_generation ?? null, child}) }}
         newerLabel={newerLabel} waitingCount={waitingCount}
         emptyStateVisible={emptyStateVisible && !hasLinkedRows} loadedEarlierRemaining={loadedEarlierRemaining}
-        loadEarlier={loadEarlierAvailable ? handleLoadEarlier : linkedEarlier}
+        loadEarlier={paging.loadEarlier} dragEarlier={paging.dragEarlier}
         loadingEarlier={loadingEarlier || !!linked.loading}
         onTouch={() => probeFocusedLiveness('tap')}
         onDrag={(active) => {
@@ -5302,6 +5306,18 @@ export function Chat(chat: Conversation) {
 }
 
 type HistoryProps = { history: ReturnType<typeof useChatHistory> };
+
+// A cursor can continue a drag on older services. The button requires evidence of older rows.
+// Prefer native rows, then the linked timeline when it has its own evidence.
+function earlierHistory(page?: ThreadTimeline, read?: () => void,
+  native?: { load: () => void; remaining: number; cursor: boolean; confirmed?: boolean }) {
+  const ledger = page?.next_key && page.entries.length && page.has_more !== false ? read : undefined;
+  const stream = native && (native.remaining > 0 || native.cursor) ? native.load : undefined;
+  const loadEarlier = native && (native.remaining > 0 || native.confirmed) ? stream
+    : page?.has_more === true ? ledger : undefined;
+  return { loadEarlier, dragEarlier: stream ?? ledger };
+}
+
 function LedgerChat({source, actions, extras, history}: LedgerConversation & HistoryProps) {
   const {threadId, messages, pages, coveredConfirmed, loadingEarlier = false, intents, readOnly,
     sourceDetail, sourceNavigation, draft = '', mediaDraft, canSend} = source;
@@ -5323,9 +5339,10 @@ function LedgerChat({source, actions, extras, history}: LedgerConversation & His
   }), [pages, messages, home, preview, source.inlineHome, retainedTakes, readOnly, sourceDetail, intents, coveredConfirmed]);
   const transcriptData = useChatTranscript(feed, sourceNavigation?.exact);
   const nextKey = pages?.at(-1)?.next_key;
+  const paging = earlierHistory(pages?.at(-1), nextKey && onLoadEarlier ? () => onLoadEarlier(nextKey) : undefined);
   return <ChatPane history={history} newestEntry={pages?.[0]?.entries[0]} chrome={chrome} streamId={threadId}
       sourceNavigation={sourceNavigation} transcriptData={transcriptData} loadingEarlier={loadingEarlier}
-      loadEarlier={nextKey && onLoadEarlier ? () => onLoadEarlier(nextKey) : undefined}
+      loadEarlier={paging.loadEarlier} dragEarlier={paging.dragEarlier}
       bottomContent={!readOnly && source.delivery && actions.delivery
         ? <DeliveryControls source={source.delivery} actions={actions.delivery} navigate={actions.onSource} /> : null}
       intents={readOnly ? undefined : intents} remote={readOnly ? undefined : source.remote}
@@ -5390,9 +5407,7 @@ function withLinkedHistory(native: ThreadRow[], pages: readonly ThreadTimeline[]
   const linked: ThreadRow[] = [];
   const inline = new Set<string>(), seen = new Set<string>();
   for (const entry of mergeThreadTimelinePages(pages)) {
-    if (entry.subject_stream !== ASSISTANT_STREAM_ID || entry.source_missing || !entry.full_text
-      || entry.entry_kind !== entry.subject_kind
-      || (entry.subject_kind !== 'operator_message' && entry.subject_kind !== 'publication')) continue;
+    if (!isLinkedMessage(entry)) continue;
     const row = ledgerEvent(entry, inline, seen, true, true);
     if (row) linked.push({ ...row, id: LINKED_ROW + row.id, linkedHome: true, threadRequestId: undefined });
   }
@@ -5438,7 +5453,7 @@ function ChatPane({intents, remote, threadSources, ...props}: PaneProps) {
   const { scroll, linkReturn } = props.history;
   const waiting = useFirstStatusWait(sourceNavigation, !props.renderPlaceholder);
   const reading = linkReturn.away || !followingBottom(scroll.isAtBottomRef, scroll.gestureRef);
-  const display = useThreadFactDisplay(sourceNavigation, sources, transcriptData, !props.loadEarlier, reading);
+  const display = useThreadFactDisplay(sourceNavigation, sources, transcriptData, !props.dragEarlier, reading);
   // Momentum can end after the bottom state has already rendered. Recheck the
   // held display when the viewport reports that the gesture has settled.
   const [, refreshFacts] = React.useReducer((value: number) => value + 1, 0);
@@ -5467,6 +5482,7 @@ type ChatSurfaceProps = HistoryProps & {
   sourceNavigation?: ThreadSourceNavigation;
   emptyStateVisible?: boolean;
   loadEarlier?: () => void;
+  dragEarlier?: () => void;
   loadedEarlierRemaining?: number;
   native?: {
     actions: ReturnType<typeof usePentacleStreamActions>;
@@ -5574,7 +5590,7 @@ function useChatHistory(streamId: string) {
 
 function ChatViewport({
   history, streamId, native, chrome, newestEntry, transcriptData, sourceNavigation, sourceRows, ready = true, visibleRows = transcriptData.length,
-  newerLabel, waitingCount = 0, emptyStateVisible, loadedEarlierRemaining, loadEarlier, bottomContent, renderPlaceholder, children,
+  newerLabel, waitingCount = 0, emptyStateVisible, loadedEarlierRemaining, loadEarlier, dragEarlier, bottomContent, renderPlaceholder, children,
   questions, homeQuestions, working, composer, loadingEarlier, onTouch, onDrag, onOffset, onLatest,
 }: ChatSurfaceProps) {
   const threadDeck = React.useContext(ThreadQuestions);
@@ -5686,8 +5702,8 @@ function ChatViewport({
     router.push({ pathname: '/pentacle/lanes', params: { lane: laneId, ...(goalId && { goal: goalId }), ...(specId && { spec: specId }) } });
   }, [router]);
   // A card is placed among the loaded rows; one older than all of them waits until no earlier history is left.
-  const rowFilings = useMemo(() => filingRows(inspecting || !ready ? undefined : sourceNavigation?.filings, transcriptData, !loadEarlier),
-    [inspecting, ready, sourceNavigation?.filings, transcriptData, loadEarlier]);
+  const rowFilings = useMemo(() => filingRows(inspecting || !ready ? undefined : sourceNavigation?.filings, transcriptData, !dragEarlier),
+    [inspecting, ready, sourceNavigation?.filings, transcriptData, dragEarlier]);
   const readOnly = inspecting || composer === null;
   const renderTranscriptItem = useCallback(({ item, index }: { item: ThreadRow; index: number }) => (
     <ChatMessageRow readOnly={readOnly || !!item.linkedHome} expanded={harnessExpandedRowId === item.id}
@@ -6098,9 +6114,9 @@ function ChatViewport({
               from.gap = gap;
               if (approaching && y > Math.max(previous, from.y, NEAR_BOTTOM_OFFSET) && gap <= viewport / 2
                   && isFocused && ready && !position.away && !inspecting && transcriptData.length
-                  && loadEarlier && !loadingEarlier) {
+                  && dragEarlier && !loadingEarlier) {
                 scroll.earlierFrom.current = null;
-                loadEarlier();
+                dragEarlier();
               }
             }}
             onViewableItemsChanged={onViewableItemsChanged}

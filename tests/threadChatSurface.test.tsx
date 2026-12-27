@@ -51,7 +51,7 @@ async function open(reply?: string, input?: object, replyFields?: object) {
     .mockResolvedValueOnce({ ...mockData.timeline, entries, next_key: [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream] });
   render(<ThreadsScreen />);
   fireEvent.press(await screen.findByLabelText('Open Existing'));
-  await screen.findByText('Load earlier messages');
+  await screen.findByTestId('transcript-list');
 }
 
 function statusChip(expanded: boolean) {
@@ -409,7 +409,8 @@ async function openStatus(initial = statusWire, anchor?: (request: any, requestI
   // Advance list layout and the exact-source positioning deadline inside act.
   jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
   const last = entries[1];
-  const page = { ...mockData.timeline, entries, next_key: [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream] };
+  const page = { ...mockData.timeline, entries, has_more: mockData.timeline.entries.length > entries.length,
+    next_key: [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream] };
   mockRead.mockReset().mockImplementation((request: any, requestId: string) => {
     switch (request.type) {
       case 'thread_ledger.thread.list': return Promise.resolve(mockData.list);
@@ -421,7 +422,7 @@ async function openStatus(initial = statusWire, anchor?: (request: any, requestI
   });
   render(<ThreadsScreen />);
   fireEvent.press(await screen.findByLabelText('Open Existing'));
-  await screen.findByText('Load earlier messages');
+  await screen.findByTestId('transcript-list');
   await act(async () => { await Promise.resolve(); });
 }
 

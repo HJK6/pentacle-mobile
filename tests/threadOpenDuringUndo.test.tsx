@@ -107,7 +107,7 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-async function openB(long = false, initial: State = 'replaced', onCommit?: () => void) {
+async function openB(long = false, initial: State = 'replaced', onCommit?: () => void, moreBeyondWindow = false) {
   let state = initial;
   let lead = detail(initial).lead;
   const denied = jest.fn(), selected = jest.fn(), send = jest.fn(), shown = jest.fn();
@@ -127,7 +127,9 @@ async function openB(long = false, initial: State = 'replaced', onCommit?: () =>
     const start = after ? all.findIndex(row => JSON.stringify(timelineEntryKey(row)) === JSON.stringify(after)) + 1 : 0;
     if (after && !start) throw new Error('Unexpected cursor');
     const entries = all.slice(start, start + 50);
-    return { type: 'thread_ledger.timeline.ok', entries, next_key: entries.length ? timelineEntryKey(entries[entries.length - 1]) : null };
+    // The continuity case keeps another page beyond the two under observation.
+    return { type: 'thread_ledger.timeline.ok', entries, has_more: start + entries.length < all.length || moreBeyondWindow,
+      next_key: entries.length ? timelineEntryKey(entries[entries.length - 1]) : null };
   });
   const reader = { filtered: true, show, timeline, refreshOverview: jest.fn() };
   function Phone({ connection }: {connection: string | null}) {
@@ -309,7 +311,7 @@ test('a new message in two own pages reads just the head and keeps every loaded 
   let watching = false;
   const b = await openB(true, 'undone', () => {
     if (watching) frames.push({ rows: transcript().slice(-before.length), earlier: !!screen.queryByLabelText('Load earlier messages') });
-  });
+  }, true);
   const { timeline } = b.reader;
   expect(timeline).toHaveBeenCalledTimes(2);
   expect(screen.getByLabelText('Load earlier messages')).toBeTruthy();
