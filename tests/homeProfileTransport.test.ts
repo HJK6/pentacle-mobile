@@ -83,7 +83,12 @@ describe('credential refusal clears named Home', () => {
     const { socket, stream } = journey;
     const timestamp = answer(5, 'Brook').timestamp;
     socket.message({
-      type: 'snapshot', sessions: [session], events: [answer(5, 'Brook')],
+      type: 'snapshot', events: [answer(5, 'Brook')],
+      sessions: [{
+        ...session, working: false, last_text: 'shared preview', last_event_at: timestamp, last_kind: 'ASSIST_TEXT',
+        last_text_provenance: { schema_version: 1, kind: 'notification.answer', tell_id: 'fixture', injected_text: 'shared preview' },
+        draft: 'shared draft',
+      }],
       home_profile: { ...profile, hidden_boards: ['design'] },
       notifications: [{
         notification_id: 'card', title: 'Question', body: 'Detail', severity: 'info',
@@ -115,6 +120,30 @@ describe('credential refusal clears named Home', () => {
       expect(current.notifications).toEqual([]);
     },
   );
+
+  test('refusal retires the shared preview in both list and transcript', () => {
+    const { stream, socket } = populate();
+    socket.message({ type: 'hello.error', error_code: 'operator_auth_invalid' });
+    const current = stream.getPentacleStreamState();
+    const summary = current.sessions.find(s => s.stream_id === home);
+    const detail = stream.selectStreamSlice(current, home, { visibleCount: 'all' }).detail;
+    expect({
+      text: summary?.last_text, draft: summary?.draft, provenance: summary?.last_text_provenance,
+      transcript: detail?.transcriptItems.map(item => item.text) ?? [],
+    }).toEqual({ text: '', draft: '', provenance: undefined, transcript: [] });
+  });
+
+  test.each(['revoked', 'credential_revoked'])('retires the named view on auth.error %s', reason => {
+    const { stream, socket } = populate();
+    socket.message({ type: 'auth.error', error: reason });
+    const current = stream.getPentacleStreamState();
+    expect(current.lastError).toBe(reason);
+    expect(current.homeProfile).toBeUndefined();
+    expect(current.notifications).toEqual([]);
+    expect(current.eventBucketsByStream?.[home]?.events ?? []).toEqual([]);
+    expect(current.sessions.find(s => s.stream_id === home)?.last_text).toBe('');
+    expect(current.events).toEqual([]);
+  });
 
   test('an ordinary socket drop keeps the same view', () => {
     const { stream, socket } = populate();
