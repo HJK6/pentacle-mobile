@@ -15,6 +15,7 @@ import { sourceIdentity, EMPTY_SOURCE_ROWS, nativeSourceRows, useThreadSourceNav
 import { compareTimelineKeys, timelineEntryKey, mergeThreadTimelinePages, threadEntryBody, threadEntryPresentation, type ThreadTimeline, type ThreadTimelineEntry, type ThreadLead } from '../../../src/services/threadLedger';
 import { markerKey, useFirstStatusWait, useThreadFactDisplay } from '../threads/useThreadFactDisplay';
 import { LoadEarlierButton, historyStyles } from '../../../src/components/LoadEarlierButton';
+import InlineSecretViewCards from './InlineSecretViewCards';
 import { messageLinkNodes, openMessageLink } from '../../../src/services/messageLinks';
 import PhotoDiscardControl from '../../../src/components/PhotoDiscardControl';
 import { selectSessionDetail, decodeThreadTimelineKey, QUESTION_SKIP_TEXT, workingElapsedSeconds, workingTurnStart, type ThreadTimelineKey } from 'pentacle-chat-core';
@@ -67,6 +68,7 @@ import {
   type MachineName,
 } from '../../../constants/Colors';
 import { cosmic, getActiveTheme, PinnedTheme, reportViewerAccent, themedStyles, themedValue } from '../../../constants/themes';
+import SourceMark from '../questions/SourceMark';
 import ArcaneRingFrame from '../../../src/components/ArcaneRingFrame';
 import Bevel from '../../../src/components/Bevel';
 import LaneUpdateCard from '../../../src/components/lanes/LaneUpdateCard';
@@ -200,9 +202,12 @@ import {
   fullyCoveredOptimisticQuestionNotificationIds,
   isAgentQuestionNotification,
   isOpenAgentQuestionNotification,
+  isSecretViewQuestionNotification,
+  inlineSecretViewForChat,
   terminalAgentQuestionMatchesSessionQuestion,
   type DurableQuestionCardModel,
   type DurableQuestionItemModel,
+  type InlineSecretView,
 } from '../../../src/services/agentQuestionNotifications';
 import { handleChatCopy, type ChatCopyKind } from '../../../src/utils/chatCopy';
 import MessageSelectableText, { MessageSelectionOrder, MessageTextRow, TranscriptSelectionHost, messageTextRuns, proseGroupRuns } from '../../../src/components/MessageSelectableText';
@@ -705,6 +710,7 @@ function sameNotificationIds(left: PentacleNotification[], right: PentacleNotifi
     return item.notification_id === other?.notification_id &&
       item.state === other.state &&
       item.updated_at === other.updated_at &&
+      (!(isSecretViewQuestionNotification(item) || isSecretViewQuestionNotification(other)) || item.question === other.question) &&
       item.question?.snoozed_until === other.question?.snoozed_until &&
       Object.hasOwn(item.question || {}, 'snoozed_until') === Object.hasOwn(other.question || {}, 'snoozed_until') &&
       (item as PentacleNotification & { client_resolution_pending?: boolean }).client_resolution_pending ===
@@ -1500,6 +1506,13 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const historyFetchInFlight = historyLoadState.requestStatus === 'loading' ||
     historyLoadState.requestStatus === 'prefetching';
   const session = selectedSession ?? shellSlice.session;
+  const inlineSecretViews = useMemo(() => Platform.OS === 'ios' ? questionNotifications.flatMap(notification => {
+    const card = inlineSecretViewForChat(notification, {
+      streamId, generation: session?.session_generation, threadId: threadBinding?.threadId,
+      assistantHome: streamId === ASSISTANT_STREAM_ID,
+    });
+    return card ? [card] : [];
+  }) : [], [questionNotifications, streamId, session?.session_generation, threadBinding?.threadId]);
   const title = detail?.title || (session ? displayTitleForShell(session) : 'Chat');
   const statusOverlayCard = session?.status_card ?? {
     goal: 'Nexus status',
@@ -1713,7 +1726,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const chrome = useMemo(() => hostChrome(session?.host || '', session?.session_kind ?? null), [session?.host, session?.session_kind]);
   const activeQuestionRenderKey = session?.question ? buildQuestionKey(session.question) : '';
   const activeQuestionAnsweredDurably = !!session?.question && questionNotifications.some(
-    (notification) => terminalAgentQuestionMatchesSessionQuestion(notification, session.question),
+    (notification) => terminalAgentQuestionMatchesSessionQuestion(notification, session.question)
+      || (isSecretViewQuestionNotification(notification) && agentQuestionMatchesSessionQuestion(notification, session.question)),
   );
   const activeQuestionAnsweredOptimistically = !!session?.question && questionNotifications.some(
     (notification) => pendingDurableNotificationIds.has(notification.notification_id) &&
@@ -3726,6 +3740,10 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       <ChatPane
         history={history} streamId={streamId} ready={!!detail} visibleRows={visibleRows}
         chrome={chrome} transcriptData={transcriptData} sourceNavigation={sourceNavigation} threadSources={threadSources}
+        inlineSecretViews={inlineSecretViews} secretViewChatTitle={currentTitle}
+        secretViewsActive={confirmed && conversationVisible && isFocused && connectionSlice.connected && !connectionSlice.connecting
+          && !questionOverlayOpen && !statusOverlayShown && !menuVisible && !renameVisible && !reportsVisible
+          && !viewerGallery && !agentThreadTarget && !selectionOverlayOpen}
         native={{ actions, quoteTarget, harnessExpandedRowId, latestThinkingRowId, showTurnDuration, sendNowVersion,
           directChildForTranscript, ...(confirmed && { retryFromChat, discardFromChat }), onTranscriptViewableItemsChanged, threadBinding,
           openChild: child => setAgentThreadTarget({parentStreamId: streamId, parentGeneration: session?.session_generation ?? null, child}) }}
@@ -5486,7 +5504,7 @@ type ChatSurfaceProps = HistoryProps & {
   loadedEarlierRemaining?: number;
   native?: {
     actions: ReturnType<typeof usePentacleStreamActions>;
-    threadBinding?: ThreadLead;
+    threadBinding?: ThreadLead & { threadId: string };
     quoteTarget?: QuoteTarget;
     onTranscriptViewableItemsChanged: NonNullable<ChatListProps['onViewableItemsChanged']>;
     harnessExpandedRowId: string | null;
@@ -5505,6 +5523,9 @@ type ChatSurfaceProps = HistoryProps & {
   newerLabel?: string;
   waitingCount?: number;
   homeQuestions?: boolean;
+  inlineSecretViews?: InlineSecretView[];
+  secretViewChatTitle?: string;
+  secretViewsActive?: boolean;
   renderPlaceholder?: () => React.ReactNode;
   children?: React.ReactNode;
   composer: Omit<React.ComponentProps<typeof ComposerBar>, 'chrome' | 'dismissToken' | 'onFocus'> & {onFocus?: () => void} | null;
@@ -5591,7 +5612,7 @@ function useChatHistory(streamId: string) {
 function ChatViewport({
   history, streamId, native, chrome, newestEntry, transcriptData, sourceNavigation, sourceRows, ready = true, visibleRows = transcriptData.length,
   newerLabel, waitingCount = 0, emptyStateVisible, loadedEarlierRemaining, loadEarlier, dragEarlier, bottomContent, renderPlaceholder, children,
-  questions, homeQuestions, working, composer, loadingEarlier, onTouch, onDrag, onOffset, onLatest,
+  questions, homeQuestions, inlineSecretViews, secretViewChatTitle, secretViewsActive = false, working, composer, loadingEarlier, onTouch, onDrag, onOffset, onLatest,
 }: ChatSurfaceProps) {
   const threadDeck = React.useContext(ThreadQuestions);
   const confirmed = React.useContext(ChatConfirmed);
@@ -5604,10 +5625,16 @@ function ChatViewport({
     restore.inline = undefined;
   }, [restore, threadDeck]);
   const inspecting = !!sourceNavigation?.exact;
-  const cards = !inspecting && composer && (threadDeck ? threadDeck.links.length > 0 : homeQuestions) ? (
+  const ordinaryCards = !inspecting && composer && (threadDeck ? threadDeck.links.length > 0 : homeQuestions);
+  const secretCards = !inspecting && composer !== null && !!inlineSecretViews?.length;
+  const cards = ordinaryCards || secretCards ? (
     <View testID="transcript-bottom-item" onLayout={event => history.scroll.cardLayout('height', event.nativeEvent.layout.height)}>
-      <QuestionDeckCard embedded threadDeck={threadDeck ?? undefined}
-        onDesignOpen={link => { if (restore) restore.inline = link; }} />
+      {ordinaryCards ? <QuestionDeckCard embedded threadDeck={threadDeck ?? undefined}
+        onDesignOpen={link => { if (restore) restore.inline = link; }} /> : null}
+      {secretCards ? <InlineSecretViewCards key={JSON.stringify([streamId, native?.threadBinding?.threadId])} cards={inlineSecretViews!} chatTitle={secretViewChatTitle || streamId || 'Chat'}
+        active={secretViewsActive && history.scroll.isAtBottom && !history.isDragging} accent={Tokens.palette.green}
+        sourceMark={<SourceMark isAssistant={streamId === ASSISTANT_STREAM_ID} assistantSigil="djinni"
+          machineName={chrome.machineName ?? getChatMachineName('')} accent={Tokens.palette.green} />} /> : null}
     </View>
   ) : null;
   const { scroll, timeZone, viewerGallery, setViewerGallery, copyFromChat, copiedTargetId, isDragging, setIsDragging,
@@ -5618,7 +5645,7 @@ function ChatViewport({
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const isFocused = useIsFocused();
-  const placeholderShown = !inspecting && !!renderPlaceholder && !(cards && emptyStateVisible);
+  const placeholderShown = !inspecting && !!renderPlaceholder && !secretCards && !(cards && emptyStateVisible);
   // A blurred, unmounted or replaced list never sends the end of a gesture it was in.
   useEffect(() => () => { resetGesture(); reader.endGesture(); }, [isFocused, placeholderShown, resetGesture, reader]);
   // Leaving the screen ends the hold. A return to a link's place that is still pending stands above, so it holds again.
@@ -5764,7 +5791,7 @@ function ChatViewport({
   // whenever its props change. Keep the element mounted through refreshes.
   const transcriptFooter = useMemo(() => (
     <>
-      {emptyStateVisible && !loadEarlier && !newerLabel ? (
+      {emptyStateVisible && !secretCards && !loadEarlier && !newerLabel ? (
         <View style={styles.emptyWrap}>
           <Text {...NON_SELECTABLE_TEXT} style={styles.emptyText}>No messages yet.</Text>
         </View>
@@ -5783,7 +5810,7 @@ function ChatViewport({
         </View>
       ) : null}
     </>
-  ), [emptyStateVisible, loadEarlier, loadedEarlierRemaining, loadingEarlier, earlierClipped, earlierPadding, newerLabel, chrome]);
+  ), [emptyStateVisible, secretCards, loadEarlier, loadedEarlierRemaining, loadingEarlier, earlierClipped, earlierPadding, newerLabel, chrome]);
 
   // Below the newest message, where the rows it speaks of will come. It takes no tap.
   const newerLine = newerLabel

@@ -6,7 +6,7 @@ import type {
   PentacleNotification,
   PentacleQuestion,
 } from 'pentacle-chat-core';
-import { parseQuestionCard, type ReadQuestionCard } from './typedQuestionCard';
+import { isSecretViewCardEnvelope, parseQuestionCard, type PentacleQuestionCardSecretView, type ReadQuestionCard } from './typedQuestionCard';
 
 export const AGENT_QUESTION_PRODUCER = 'agent_question.v1';
 
@@ -209,7 +209,7 @@ export function fullyCoveredOptimisticQuestionNotificationIds(
   }
   const covered = new Set<string>();
   for (const notification of notifications) {
-    if (!isAgentQuestionNotification(notification) || !isOpenAgentQuestionNotification(notification)) continue;
+    if (!isAgentQuestionNotification(notification) || isSecretViewQuestionNotification(notification) || !isOpenAgentQuestionNotification(notification)) continue;
     const model = durableQuestionCardModel(notification, zone);
     if (!model) continue;
     const optimisticQuestionIds = answersByNotification.get(notification.notification_id);
@@ -259,6 +259,73 @@ export function agentQuestionSurfaceStreamId(notification: PentacleNotification)
   return surfaced || agentQuestionStreamId(notification);
 }
 
+export function isSecretViewQuestionNotification(notification: PentacleNotification) {
+  const question = notification.question as ExtendedAgentQuestionPayload | null | undefined;
+  return isSecretViewCardEnvelope(question?.card)
+    || (Array.isArray(question?.questions) && question.questions.some(item => isSecretViewCardEnvelope(item?.card)));
+}
+
+// A settled secret view record is final. A late open record for the same
+// notification cannot reopen it, in any chat and after a chat is reopened.
+export function keepSettledSecretViews(
+  held: readonly PentacleNotification[], next: PentacleNotification[],
+): PentacleNotification[] {
+  const pending = (record: PentacleNotification) =>
+    record.state === 'open' && record.question?.state === 'open' && record.question?.answer == null;
+  let kept = next;
+  for (let index = 0; index < next.length; index += 1) {
+    const record = next[index];
+    if (!pending(record) || !isSecretViewQuestionNotification(record)) continue;
+    const settled = held.find(item => item.notification_id === record.notification_id);
+    if (!settled || pending(settled) || !isSecretViewQuestionNotification(settled)) continue;
+    if (kept === next) kept = next.slice();
+    kept[index] = settled;
+  }
+  return kept;
+}
+
+export type InlineSecretView = PentacleQuestionCardSecretView & {
+  request_id: string;
+  status: 'pending' | 'shown' | 'failed' | 'expired' | 'declined';
+  resolvedAt: string | null;
+};
+
+export function inlineSecretViewForChat(
+  notification: PentacleNotification,
+  { streamId, generation, threadId, assistantHome = false }: {
+    streamId: string;
+    generation?: string | null;
+    threadId?: string;
+    assistantHome?: boolean;
+  },
+): InlineSecretView | null {
+  if (!isAgentQuestionNotification(notification) || agentQuestionSurfaceStreamId(notification) !== streamId) return null;
+  const question = notification.question as ExtendedAgentQuestionPayload | null | undefined;
+  if (!question || typeof question.question_id !== 'string' || !question.question_id.trim()
+    || !isSecretViewCardEnvelope(question.card) || (Array.isArray(question.questions) && question.questions.length)) return null;
+  const view = parseQuestionCard(question.card, { responseMode: question.response_mode, options: question.options })?.secret_view;
+  if (!view || view.asker_stream_id !== question.producer_stream_id) return null;
+  const surfacedHome = assistantHome && question.assistant_home === true && notification.surfaced_to_stream_id === streamId;
+  if (view.asker_stream_id === streamId ? view.asker_generation !== generation : !surfacedHome) return null;
+  if (question.origin_thread_id != null && question.origin_thread_id !== threadId
+    && !(surfacedHome && question.assistant_home === true && !threadId)) return null;
+
+  const expired = notification.state === 'expired' || question.state === 'expired';
+  const pending = notification.state === 'open' && question.state === 'open' && question.answer == null;
+  const selections = question.answer?.selections;
+  const status = expired ? 'expired' : pending ? 'pending'
+    : question.answer?.text === 'Shown' ? 'shown'
+    : question.answer?.text === 'Failed' ? 'failed'
+    : Array.isArray(selections) && selections.length === 1 && selections[0] === 'not_shown' ? 'declined' : null;
+  if (!status) return null;
+  return {
+    ...view,
+    request_id: question.question_id,
+    status,
+    resolvedAt: notification.resolved_at ?? notification.resolution?.at ?? null,
+  };
+}
+
 export function snoozedAgentQuestionUntil(notification: PentacleNotification, now = Date.now()) {
   return isAgentQuestionNotification(notification) && notification.state === 'open' && notification.question?.state === 'open'
     ? futureQuestionSnooze(notification.question, now) : null;
@@ -274,7 +341,7 @@ export function selectOpenAgentQuestionStreamIds(
 ) {
   const streamIds = new Set<string>();
   for (const notification of notifications || []) {
-    if (!isAgentQuestionNotification(notification) || !isOpenAgentQuestionNotification(notification)) continue;
+    if (!isAgentQuestionNotification(notification) || isSecretViewQuestionNotification(notification) || !isOpenAgentQuestionNotification(notification)) continue;
     const streamId = agentQuestionSurfaceStreamId(notification);
     if (streamId) streamIds.add(streamId);
   }
@@ -288,6 +355,7 @@ export function selectOpenAgentQuestionNotificationsForStream(
   return (notifications || []).filter(
     (notification) =>
       isAgentQuestionNotification(notification) &&
+      !isSecretViewQuestionNotification(notification) &&
       isOpenAgentQuestionNotification(notification) &&
       agentQuestionSurfaceStreamId(notification) === streamId &&
       !!notification.question,
@@ -302,6 +370,7 @@ type ExtendedAgentQuestionPayload = PentacleAgentQuestionPayload & {
   prompt?: string;
   body?: string;
   questions?: ExtendedAgentQuestionPayload[];
+  origin_thread_id?: string | null;
 };
 
 // Label and description are drawn in the device zone by the chat converter, against the time the
@@ -366,7 +435,7 @@ export function durableQuestionCardModel(
 function buildDurableQuestionCardModel(notification: PentacleNotification): DurableQuestionCardModel | null {
   const agentQuestion = notification.question;
   const localize = utcLocalizer(notification.created_at);
-  if (!agentQuestion) return null;
+  if (!agentQuestion || isSecretViewQuestionNotification(notification)) return null;
   const contractQuestion = agentQuestion as ExtendedAgentQuestionPayload;
   const rawItems = Array.isArray(contractQuestion.questions) && contractQuestion.questions.length > 0
     ? contractQuestion.questions

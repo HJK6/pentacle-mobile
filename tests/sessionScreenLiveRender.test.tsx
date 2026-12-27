@@ -10,17 +10,21 @@
 // so React/SyncExternalStore short-circuited the re-render. Stage 5c's
 // content-version cache key forces a new selector output on append.
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 
 import SessionScreen from '../app/pentacle/session/[streamId]';
 import usePentacleToken from '../src/hooks/usePentacleToken';
 import { useUserPreference } from '../src/services/userPreferences';
 import * as stream from '../src/services/pentacleStream';
-import type { PentacleEvent, PentacleSessionSummary } from 'pentacle-chat-core';
+import { durableQuestionCardModel, inlineSecretViewForChat } from '../src/services/agentQuestionNotifications';
+import type { PentacleEvent, PentacleNotification, PentacleSessionSummary } from 'pentacle-chat-core';
 
 type MockSocketEvent = { data?: string };
 
 const STREAM_ID = 'hostc:claude:bug-c-live';
+const SECRET_VIEW_STREAM_ID = 'hostc:v2-example-agent';
+const SECRET_VIEW_GENERATION = 'example-generation';
+const SECRET_VIEW_NAME = '/example/configuration';
 let mockParams: Record<string, unknown> = { streamId: encodeURIComponent(STREAM_ID) };
 const cleanupFns: Array<() => void> = [];
 const mockKeyboardDismiss = jest.fn();
@@ -158,6 +162,42 @@ function latestSocket() {
   return socket;
 }
 
+function secretViewNotification(key = 'example-inline', name = SECRET_VIEW_NAME): PentacleNotification {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    notification_id: `${key}-notification`,
+    producer: 'agent_question.v1',
+    severity: 'info',
+    title: 'See a secret',
+    body: 'Open Pentacle on your phone to see it.',
+    dedup_key: `${key}-notification`,
+    state: 'open',
+    created_at: new Date(now * 1000).toISOString(),
+    updated_at: new Date(now * 1000).toISOString(),
+    expires_at: new Date((now + 600) * 1000).toISOString(),
+    resolved_at: null,
+    resolution: null,
+    actions: [],
+    ttl_seconds: 600,
+    question: {
+      question_id: `${key}-request`,
+      producer_stream_id: SECRET_VIEW_STREAM_ID,
+      response_mode: 'single_choice',
+      state: 'open',
+      options: [{ label: 'Don’t show', value: 'not_shown' }],
+      answer: null,
+      card: {
+        v: 1, kind: 'input', subkind: 'secret_view',
+        secret_view: {
+          store: 'ssm', name, asker_stream_id: SECRET_VIEW_STREAM_ID,
+          asker_generation: SECRET_VIEW_GENERATION, asker_display_name: 'Example agent',
+          created_at: now, expires_at: now + 600,
+        },
+      },
+    },
+  };
+}
+
 beforeEach(() => {
   jest.useFakeTimers({ now: new Date('2026-05-13T12:00:00.000Z') });
   MockWebSocket.instances = [];
@@ -245,6 +285,111 @@ test('live-update case regression: a new ASSIST event for the open stream render
   expect(mockRouterPush).not.toHaveBeenCalled();
   expect(mockRouterBack).not.toHaveBeenCalled();
   expect(mockRouterRedirect).not.toHaveBeenCalled();
+});
+
+test('only the scoped durable notification mounts a secure card in the inline chat slot', async () => {
+  mockParams = { streamId: encodeURIComponent(SECRET_VIEW_STREAM_ID) };
+  cleanupFns.push(stream.subscribePentacleStream(jest.fn()));
+  act(() => { jest.advanceTimersByTime(0); });
+  const socket = latestSocket();
+  await act(async () => {
+    socket.open();
+    socket.message({
+      type: 'snapshot',
+      sessions: [session({ stream_id: SECRET_VIEW_STREAM_ID, session_generation: SECRET_VIEW_GENERATION })],
+      events: [{ ...assistEvent(101, 'first reply'), session_id: SECRET_VIEW_STREAM_ID, stream_id: SECRET_VIEW_STREAM_ID }],
+    });
+  });
+  render(<SessionScreen />);
+  act(() => { jest.advanceTimersByTime(16); });
+  const record = secretViewNotification();
+  await act(async () => {
+    socket.message({ type: 'chat.event', event: {
+      ...assistEvent(102, JSON.stringify(record.question?.card)), session_id: SECRET_VIEW_STREAM_ID, stream_id: SECRET_VIEW_STREAM_ID,
+    } });
+    socket.message({ type: 'notification', notification: { ...record, surfaced_to_stream_id: 'hostc:other' } });
+  });
+  expect(screen.queryByTestId('inline-secret-view-card')).toBeNull();
+
+  await act(async () => { socket.message({ type: 'notification', notification: record }); });
+  const slot = within(screen.getByTestId('transcript-bottom-item'));
+  expect(slot.getByTestId('inline-secret-view-card')).toBeTruthy();
+  expect(screen.getByText(SECRET_VIEW_NAME, { exact: true })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /unanswered question/ })).toBeNull();
+  expect(durableQuestionCardModel(record)).toBeNull();
+
+  await act(async () => {
+    socket.message({ type: 'notification', notification: {
+      ...record, state: 'answered', resolved_at: record.created_at,
+      question: { ...record.question, state: 'answered', answer: { text: 'Shown' } },
+    } });
+  });
+  expect(screen.getByText('Shown')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'See' })).toBeNull();
+});
+
+test('a late open record after a durable receipt cannot bring See back when the chat is reopened', async () => {
+  mockParams = { streamId: encodeURIComponent(SECRET_VIEW_STREAM_ID) };
+  cleanupFns.push(stream.subscribePentacleStream(jest.fn()));
+  act(() => { jest.advanceTimersByTime(0); });
+  const socket = latestSocket();
+  await act(async () => {
+    socket.open();
+    socket.message({
+      type: 'snapshot',
+      sessions: [session({ stream_id: SECRET_VIEW_STREAM_ID, session_generation: SECRET_VIEW_GENERATION })],
+      events: [{ ...assistEvent(101, 'first reply'), session_id: SECRET_VIEW_STREAM_ID, stream_id: SECRET_VIEW_STREAM_ID }],
+    });
+  });
+  const { unmount } = render(<SessionScreen />);
+  act(() => { jest.advanceTimersByTime(16); });
+  const name = '/example/reopened';
+  const record = secretViewNotification('example-reopened', name);
+  const named = () => screen.queryAllByText(name, { exact: true }).length;
+  const sees = () => screen.queryAllByRole('button', { name: 'See' }).length;
+  await act(async () => { socket.message({ type: 'notification', notification: record }); });
+  expect(named()).toBe(1);
+  expect(sees()).toBe(1);
+  await act(async () => {
+    socket.message({ type: 'notification', notification: {
+      ...record, state: 'answered', resolved_at: record.created_at,
+      question: { ...record.question, state: 'answered', answer: { text: 'Shown' } },
+    } });
+  });
+  expect(sees()).toBe(0);
+
+  unmount();
+  // The older open record arrives while the chat is closed.
+  await act(async () => { socket.message({ type: 'notification', notification: record }); });
+  render(<SessionScreen />);
+  act(() => { jest.advanceTimersByTime(16); });
+  await waitFor(() => { expect(named()).toBe(1); });
+  expect(sees()).toBe(0);
+});
+
+test('secure metadata is bound to the asking generation and to its authorized thread or Home surface', () => {
+  const record = secretViewNotification();
+  const chat = { streamId: SECRET_VIEW_STREAM_ID, generation: SECRET_VIEW_GENERATION };
+  expect(inlineSecretViewForChat(record, chat)?.status).toBe('pending');
+  expect(inlineSecretViewForChat(record, { ...chat, generation: 'example-replacement' })).toBeNull();
+  const threadRecord = { ...record, question: { ...record.question!, origin_thread_id: 'example-thread' } };
+  expect(inlineSecretViewForChat(threadRecord, chat)).toBeNull();
+  expect(inlineSecretViewForChat(threadRecord, { ...chat, threadId: 'example-thread' })?.status).toBe('pending');
+  const protectedHome = {
+    ...threadRecord,
+    surfaced_to_stream_id: 'home:assistant',
+    question: { ...threadRecord.question, assistant_home: true as const },
+  };
+  expect(inlineSecretViewForChat(protectedHome, { streamId: 'home:assistant' })).toBeNull();
+  expect(inlineSecretViewForChat(protectedHome, { streamId: 'home:assistant', assistantHome: true })?.status).toBe('pending');
+  const askOnly = { ...record, question: {
+    ...record.question!, card: { v: 1, kind: 'input', subkind: 'secret_view', secret_view: { store: 'ssm', name: SECRET_VIEW_NAME } },
+  } };
+  expect(inlineSecretViewForChat(askOnly, chat)).toBeNull();
+  expect(durableQuestionCardModel(askOnly)).toBeNull();
+  const withOption = { ...record, question: { ...record.question!, options: [{ label: 'Acknowledge', value: 'ack' }] } };
+  expect(inlineSecretViewForChat(withOption, chat)).toBeNull();
+  expect(durableQuestionCardModel(withOption)).toBeNull();
 });
 
 test('tmux timeout labels the open session without discarding its retained transcript and clears on recovery', async () => {

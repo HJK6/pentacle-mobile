@@ -1,3 +1,4 @@
+import { isSecretViewName } from './secretView/name';
 import type {
   PentacleAgentQuestionOption,
   PentacleQuestionBlob,
@@ -27,8 +28,22 @@ export interface PentacleQuestionCardSecret {
   fields: PentacleQuestionCardSecretField[];
 }
 
+export type PentacleQuestionCardSecretView = {
+  store: 'ssm';
+  name: string;
+  asker_stream_id: string;
+  asker_generation: string;
+  asker_display_name: string;
+  created_at: number;
+  expires_at: number;
+};
+
 export type ReportReference = { asset_id: string; stream_id: string; revision: number; title: string };
-export type ReadQuestionCard = PentacleQuestionCard & { secret?: PentacleQuestionCardSecret; report?: ReportReference };
+export type ReadQuestionCard = PentacleQuestionCard & {
+  secret?: PentacleQuestionCardSecret;
+  secret_view?: PentacleQuestionCardSecretView;
+  report?: ReportReference;
+};
 
 type Obj = Record<string, unknown>;
 
@@ -38,6 +53,8 @@ const DESIGN_ID = /^[a-z0-9][a-z0-9-]{0,79}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const SECRET_NAME_PART = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const SECRET_FIELD_ID = /^[a-z0-9][a-z0-9-]{0,23}$/;
+const ASKING_STREAM_ID = /^[^\s:]+:[^\s:]+(?![\s\S])/;
+const SECRET_VIEW_LIFETIME_SECONDS = 600;
 // Names every plain object already has; a field id among them is refused (same rule as the web reader and the daemon's checker).
 export const SECRET_FIELD_ID_RESERVED: ReadonlySet<string> = new Set(['constructor', '__proto__', '__defineGetter__', '__defineSetter__',
   '__lookupGetter__', '__lookupSetter__', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString', 'toString', 'valueOf']);
@@ -48,6 +65,11 @@ const OPTION_KEYS = new Set(['label', 'value', 'description', 'group', 'chip', '
 const isObj = (value: unknown): value is Obj => !!value && typeof value === 'object' && !Array.isArray(value);
 const isNum = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const isPosInt = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value > 0;
+
+// Reserve this subtype even if its payload fails validation, so it cannot fall back to an answer form.
+export function isSecretViewCardEnvelope(raw: unknown): boolean {
+  return isObj(raw) && (raw.subkind === 'secret_view' || Object.hasOwn(raw, 'secret_view'));
+}
 
 function keys(value: Obj, required: readonly string[], optional: readonly string[] = []) {
   const allowed = new Set([...required, ...optional]);
@@ -131,6 +153,16 @@ function secret(value: unknown): value is PentacleQuestionCardSecret {
   return new Set(fields.map((field) => field.id)).size === fields.length && fields.some((field) => field.secret === true);
 }
 
+function secretView(raw: unknown): raw is PentacleQuestionCardSecretView {
+  if (!isObj(raw) || !keys(raw, ['store', 'name', 'asker_stream_id', 'asker_generation', 'asker_display_name', 'created_at', 'expires_at'])) return false;
+  return raw.store === 'ssm' && isSecretViewName(raw.name)
+    && typeof raw.asker_stream_id === 'string' && ASKING_STREAM_ID.test(raw.asker_stream_id)
+    && typeof raw.asker_generation === 'string' && !!raw.asker_generation.trim()
+    && typeof raw.asker_display_name === 'string' && !!raw.asker_display_name.trim()
+    && isPosInt(raw.created_at) && isPosInt(raw.expires_at) && raw.expires_at <= 8_640_000_000_000
+    && raw.expires_at - raw.created_at === SECRET_VIEW_LIFETIME_SECONDS;
+}
+
 function uniqueViews(screens: unknown) {
   if (!Array.isArray(screens)) return false;
   const ids = screens.map((screen) => (isObj(screen) ? screen.view_id : undefined));
@@ -187,6 +219,13 @@ export function parseQuestionCard(
   question: { responseMode: string; options: readonly unknown[] },
 ): ReadQuestionCard | null {
   if (!isObj(raw)) return null;
+  if (isSecretViewCardEnvelope(raw)) {
+    if (!keys(raw, ['v', 'kind', 'subkind', 'secret_view']) || raw.v !== 1 || raw.kind !== 'input' || raw.subkind !== 'secret_view'
+      || question.responseMode !== 'single_choice' || !Array.isArray(question.options) || question.options.length !== 1 || !secretView(raw.secret_view)) return null;
+    const decline = question.options[0];
+    if (!isObj(decline) || !keys(decline, ['label', 'value']) || decline.value !== 'not_shown' || decline.label !== 'Don’t show') return null;
+    return { v: 1, kind: 'input', subkind: 'secret_view', secret_view: raw.secret_view };
+  }
   if (!keys(raw, ['v', 'kind'], ['subkind', 'recommended', 'deadline', 'blocks', 'blocks_after', 'input', 'design', 'secret', 'report'])) return null;
   if (raw.v !== 1 || typeof raw.kind !== 'string' || !KINDS.includes(raw.kind as PentacleQuestionCardKind)) return null;
   const kind = raw.kind as PentacleQuestionCardKind;

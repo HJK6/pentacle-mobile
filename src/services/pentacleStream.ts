@@ -57,6 +57,12 @@ import { SPAWN_PROVIDERS, validateSpawnCatalog, type SpawnCatalog, type SpawnPro
 import { AccountStatusError, validateAccountStatus, type AccountStatus } from './accountStatus';
 import { selectSendNowVersion, type SendNowStreamState } from './sendNowVersion';
 import {
+  isSecretViewFrame, matchesSecretViewReply, SECRET_REVEAL_CAPABILITY, SECRET_VIEW_RPC_PREFIX,
+  type SecretViewCommand, type SecretViewDirectReply, type SecretViewFrame, type SecretViewReplyMatch,
+} from './secretView/replies';
+import { displayNow } from './secretView/displayClock';
+import { keepSettledSecretViews } from './agentQuestionNotifications';
+import {
   ATTACHMENT_UNREADABLE, DOCUMENT_UPLOAD_PURPOSE, documentRefusalText, DOCUMENTS_IN_THREAD, DOCUMENTS_UNAVAILABLE, isDocumentAsset, isDocumentEntry, OPERATOR_DOCUMENTS_CAPABILITY, operatorDocumentsEpoch,
   operatorDocumentsOffered, setOperatorDocumentsOffered,
 } from './documentAttachments';
@@ -1173,15 +1179,98 @@ export function subscribeHostedDashboardPolicy(listener: () => void): () => void
 export type ConsentConnection = {scope: string; host_id: string; credential_id: string; generation: number};
 let consentHostId = '';
 let consentProtocolSupported = false;
+let socketPhoneCredentialId: string | null = null;
+let secretRevealSupported = false;
 export function consentConnection(): ConsentConnection | null {
-  if (!state.connected || state.connecting || !consentProtocolSupported || !consentHostId || !authToken?.startsWith(OPERATOR_AUTH_V2_PREFIX)) return null;
+  if (!state.connected || state.connecting || !consentProtocolSupported || !consentHostId ||
+      !authToken?.startsWith(OPERATOR_AUTH_V2_PREFIX)) return null;
   try {
-    const credential = parseOperatorAuthV2Envelope(authToken);
-    return {scope: JSON.stringify([urlHost(ws?.url || connectionUrls()[0] || ''), consentHostId, credential.credentialId]),
-      host_id: consentHostId, credential_id: credential.credentialId, generation: currentSocketGeneration};
+    return phoneApprovalConnection(parseOperatorAuthV2Envelope(authToken).credentialId);
   } catch { return null; }
 }
-function resetConsentConnection() { consentProtocolSupported = false; consentHostId = ''; }
+function phoneApprovalConnection(credentialId: string): ConsentConnection {
+  return {scope: JSON.stringify([urlHost(ws?.url || connectionUrls()[0] || ''), consentHostId, credentialId]),
+    host_id: consentHostId, credential_id: credentialId, generation: currentSocketGeneration};
+}
+export function secretViewConnection(): ConsentConnection | null {
+  return state.connected && !state.connecting && secretRevealSupported && consentHostId &&
+      socketPhoneCredentialId && ws?.readyState === WebSocket.OPEN
+    ? phoneApprovalConnection(socketPhoneCredentialId) : null;
+}
+export function isSecretViewConnectionCurrent(expected: ConsentConnection): boolean {
+  const live = secretViewConnection();
+  return !!live && live.generation === expected.generation && live.scope === expected.scope &&
+    live.host_id === expected.host_id && live.credential_id === expected.credential_id;
+}
+function resetConsentConnection() {
+  consentProtocolSupported = false;
+  consentHostId = '';
+  socketPhoneCredentialId = null;
+  secretRevealSupported = false;
+  pendingSecretViewReply?.finish(null);
+}
+
+type PendingSecretViewReply = {
+  match: SecretViewReplyMatch;
+  connection: ConsentConnection;
+  socket: WebSocket;
+  deadline: number;
+  finish: (reply: SecretViewDirectReply | null) => void;
+};
+let pendingSecretViewReply: PendingSecretViewReply | undefined;
+let nextSecretViewRpc = 0;
+
+// The originating socket, abort signal or deadline settles this volatile RPC.
+export function sendSecretViewCommand(
+  command: SecretViewCommand, connection: ConsentConnection, signal: AbortSignal, deadline: number,
+): Promise<SecretViewDirectReply | null> {
+  const socket = ws;
+  if (!socket || pendingSecretViewReply || !isSecretViewConnectionCurrent(connection) || signal.aborted ||
+      !Number.isFinite(deadline) || deadline <= Date.now()) {
+    return Promise.resolve(null);
+  }
+  const request_id = `${SECRET_VIEW_RPC_PREFIX}${connection.generation}-${++nextSecretViewRpc}`;
+  return new Promise((resolve) => {
+    const cancel = () => finish(null);
+    // The challenge limits sending, not delivery of an already committed receipt.
+    const replyDeadline = command.type === 'secret.reveal' ? Date.now() + RPC_TIMEOUT_MS : deadline;
+    const timer = setTimeout(cancel, Math.min(replyDeadline - Date.now(), RPC_TIMEOUT_MS));
+    function finish(reply: SecretViewDirectReply | null) {
+      if (pendingSecretViewReply?.match.request_id !== request_id) return;
+      pendingSecretViewReply = undefined;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', cancel);
+      resolve(reply);
+    }
+    pendingSecretViewReply = {
+      socket, connection, deadline: replyDeadline, finish,
+      match: {
+        request_id,
+        verb: command.type,
+        question_id: command.question_id,
+        credential_id: connection.credential_id,
+        challenge_id: command.type === 'secret.reveal' ? command.challenge_id : undefined,
+      },
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      socket.send(JSON.stringify({ ...command, request_id }));
+    } catch {
+      cancel();
+    }
+  });
+}
+
+// The RPC deadline is checked on the epoch clock. The reply carries the display clock reading.
+function settleSecretViewReply(message: SecretViewFrame, socket: WebSocket, arrivedAt: number, receivedAt: number) {
+  const pending = pendingSecretViewReply;
+  if (!pending || pending.socket !== socket || !isSecretViewConnectionCurrent(pending.connection)) return;
+  if (arrivedAt >= pending.deadline) {
+    pending.finish(null);
+  } else if (matchesSecretViewReply(message, pending.match)) {
+    pending.finish({ frame: message, receivedAt });
+  }
+}
 function resetHostedDashboardPolicy() { hostedDashboardPolicy = null; publishHostedDashboardPolicy(); }
 
 function monotonicNowMs() {
@@ -2125,6 +2214,10 @@ function setState(next: PhoneState, notify = true) {
     if (next.notifications.some(record=>record.producer?.startsWith('consent.'))) {
       next={...next,notifications:next.notifications.filter(record=>!record.producer?.startsWith('consent.'))};
     }
+  }
+  if (next.notifications !== state.notifications) {
+    const notifications = keepSettledSecretViews(state.notifications, next.notifications);
+    if (notifications !== next.notifications) next = { ...next, notifications };
   }
   if (next.optimisticSends !== state.optimisticSends) {
     for (const row of Object.values(state.optimisticSends ?? {})) {
@@ -5059,19 +5152,25 @@ function emitHarnessSpawnRpcResponseMetadata(
   });
 }
 
-function handleMessage(raw: string) {
-  return runCoalescedEmit(() => handleMessageInner(raw));
+type ParsedInboundFrame = { ok: true; message: any } | { ok: false; error: unknown };
+function parseInboundFrame(raw: string): ParsedInboundFrame {
+  try {
+    return { ok: true, message: JSON.parse(raw) };
+  } catch (error) {
+    return { ok: false, error };
+  }
 }
 
-function handleMessageInner(raw: string) {
-  let message: any;
-  try {
-    message = JSON.parse(raw);
-  } catch (error) {
+function handleMessage(raw: string, parsed: ParsedInboundFrame) {
+  return runCoalescedEmit(() => handleMessageInner(raw, parsed));
+}
+
+function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
+  if (!parsed.ok) {
     if (process.env.EXPO_PUBLIC_HARNESS === '1' && harnessRuntime.isArmed()) {
       emitHarnessWsOnMessageBoundary({
         stage: 'json-parse',
-        parse_category: error instanceof SyntaxError ? 'syntax-error' : 'unknown-error',
+        parse_category: parsed.error instanceof SyntaxError ? 'syntax-error' : 'unknown-error',
         frame_type: null,
         current_generation: currentSocketGeneration,
       });
@@ -5079,6 +5178,7 @@ function handleMessageInner(raw: string) {
     return;
   }
 
+  const message = parsed.message;
   if (process.env.EXPO_PUBLIC_HARNESS === '1' && harnessRuntime.isArmed()) {
     emitHarnessWsOnMessageBoundary({
       stage: 'json-parse',
@@ -5316,6 +5416,10 @@ function handleMessageInner(raw: string) {
     setOperatorDocumentsOffered(capabilities?.[OPERATOR_DOCUMENTS_CAPABILITY] === true);
     consentProtocolSupported = capabilities?.consent_enrollment_offer_v1 === true && capabilities?.consent_open_v1 === true;
     consentHostId = typeof message.consent_host_id === 'string' ? message.consent_host_id : '';
+    secretRevealSupported = capabilities?.[SECRET_REVEAL_CAPABILITY] === true;
+    if (pendingSecretViewReply && !isSecretViewConnectionCurrent(pendingSecretViewReply.connection)) {
+      pendingSecretViewReply.finish(null);
+    }
     const sessions = Array.isArray(message.sessions)
       ? (message.sessions as PentacleSessionSummary[])
       : undefined;
@@ -6628,6 +6732,7 @@ function connect() {
       request_id: requestId('specs-capabilities'),
     }));
     updateState({ connected: true, connecting: false, lastError: refused ? state.lastError : undefined });
+    if (socketGenerationMatches(myGen) && socket === ws) socketPhoneCredentialId = v2Credential?.credentialId ?? null;
     void ensurePendingSessionClosesHydrated();
     // §A: expire stale (>30 min) resolve survivors as visibly recoverable first, then
     // re-arm and replay the rest on this generation.
@@ -6711,9 +6816,23 @@ function connect() {
   ws.onmessage = (event) => {
     const generationMatch = socketGenerationMatches(myGen);
     const activeSocket = socket === ws;
-    const boundaryBase = process.env.EXPO_PUBLIC_HARNESS === '1' && harnessRuntime.isArmed()
+    const diagnostic = process.env.EXPO_PUBLIC_HARNESS === '1' && harnessRuntime.isArmed();
+    if ((!generationMatch || !activeSocket) && !diagnostic) return;
+    const receivedAt = Date.now();
+    const displayReceivedAt = displayNow();
+    const rawFrame = String(event.data || '');
+    const parsed = parseInboundFrame(rawFrame);
+    if (parsed.ok && isSecretViewFrame(parsed.message)) {
+      if (generationMatch && activeSocket && connectionReady &&
+          !(harnessSilentHalfOpenActive && harnessSilentHalfOpenGeneration === myGen)) {
+        recordInboundFrame();
+        settleSecretViewReply(parsed.message, socket, receivedAt, displayReceivedAt);
+      }
+      return;
+    }
+    const boundaryBase = diagnostic
       ? {
-          byte_length: utf8ByteLength(String(event.data || '')),
+          byte_length: utf8ByteLength(rawFrame),
           data_category: websocketDataCategory(event.data),
           callback_generation: myGen,
           current_generation: currentSocketGeneration,
@@ -6736,17 +6855,17 @@ function connect() {
       logTelemetry(TELEMETRY_EVENTS.HARNESS_SILENT_HALF_OPEN_DROPPED, {
         generation: myGen,
         dropped_count: harnessSilentHalfOpenDropCount,
-        byte_length: String(event.data || '').length,
+        byte_length: rawFrame.length,
       });
       return;
     }
-    const rawFrame = String(event.data || '');
     emitHarnessNewSessionWsCallback(rawFrame);
     emitHarnessSessionRemovalWsCallback(rawFrame);
     recordInboundFrame();
     if (v2Credential && !connectionReady) {
       try {
-        const message = JSON.parse(rawFrame) as Record<string, unknown>;
+        if (!parsed.ok) throw parsed.error;
+        const message = parsed.message as Record<string, unknown>;
         if (boundaryBase) emitHarnessWsOnMessageBoundary({
           stage: 'json-parse',
           parse_category: 'success',
@@ -6797,7 +6916,7 @@ function connect() {
       }
       return;
     }
-    handleMessage(rawFrame);
+    handleMessage(rawFrame, parsed);
   };
 
   ws.onerror = () => {
@@ -11034,6 +11153,15 @@ export async function snoozeDaemonPrompt(questionId: string, until: string | nul
   return true;
 }
 
+// A close is the one fixed decline. Never draft it, optimistically resolve it, or queue a later send.
+export function declineSecretView(questionId: string): Promise<true> {
+  if (!secretViewConnection()) return Promise.reject(new Error('reconnect'));
+  const request_id = requestId('prompt-answer');
+  return dispatchPrompt(buildDaemonQuestionAnswer({
+    request_id, question_id: questionId, selections: ['not_shown'],
+  }), request_id);
+}
+
 export async function answerDaemonPrompt(
   args: { questionId: string; selections?: string[]; text?: string; thread?: ThreadQuestionBinding },
 ): Promise<true> {
@@ -11479,7 +11607,9 @@ export function __resetPentacleStreamForTests() {
 }
 
 export function __handlePentacleStreamMessageForTests(message: Record<string, unknown>) {
-  handleMessage(JSON.stringify(message));
+  if (isSecretViewFrame(message)) return;
+  const raw = JSON.stringify(message);
+  handleMessage(raw, parseInboundFrame(raw));
 }
 
 export function __buildStreamEventsRequestPayloadForTests(

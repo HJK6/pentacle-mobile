@@ -1,10 +1,18 @@
+import CryptoKit
 import ExpoModulesCore
+import Foundation
 import LocalAuthentication
 import Security
 
 public class PentacleConsentModule: Module {
+  private let secretViewGuard = SecretViewForegroundGuard()
+
   public func definition() -> ModuleDefinition {
     Name("PentacleConsent")
+    Function("armSecretViewGuard") { self.secretViewGuard.arm() }
+    Function("isSecretViewGuardVisible") { (id: String) in self.secretViewGuard.isVisible(id) }
+    Function("releaseSecretViewGuard") { (id: String) in self.secretViewGuard.release(id) }
+
     AsyncFunction("createKey") { () throws -> [String: String] in
       let context = try self.faceIDContext()
       var error: Unmanaged<CFError>?
@@ -25,15 +33,33 @@ public class PentacleConsentModule: Module {
         ]
       ]
       guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error),
-            let publicKey = SecKeyCopyPublicKey(key),
-            let raw = SecKeyCopyExternalRepresentation(publicKey, &error) as Data? else {
+            let spki = ConsentKeyPolicy.spki(of: key) else {
         throw self.failure("key_creation_failed")
       }
-      // RFC 5480 SubjectPublicKeyInfo: id-ecPublicKey + prime256v1 + uncompressed point.
-      let prefix: [UInt8] = [0x30,0x59,0x30,0x13,0x06,0x07,0x2a,0x86,0x48,0xce,0x3d,0x02,0x01,
-                            0x06,0x08,0x2a,0x86,0x48,0xce,0x3d,0x03,0x01,0x07,0x03,0x42,0x00]
-      guard raw.count == 65 else { throw self.failure("key_creation_failed") }
-      return ["keyTag": tag, "spki": (Data(prefix) + raw).base64EncodedString()]
+      return ["keyTag": tag, "spki": spki.base64EncodedString()]
+    }
+    AsyncFunction("publicKey") { (tag: String) throws -> String in
+      guard tag.hasPrefix("pentacle-consent-") else { throw self.failure("invalid_input") }
+      let key = try self.revealKey(ConsentKeyPolicy.publicKeyQuery(tag: tag))
+      guard let spki = ConsentKeyPolicy.spki(of: key) else { throw self.failure("key_unavailable") }
+      return spki.base64EncodedString()
+    }
+    AsyncFunction("signSecretReveal") { (tag: String, fingerprint: String, bytesBase64: String, expiresAt: Double) throws -> String in
+      guard tag.hasPrefix("pentacle-consent-"), let bytes = Data(base64Encoded: bytesBase64),
+            !bytes.isEmpty, expiresAt.isFinite else { throw self.failure("invalid_input") }
+      guard Date().timeIntervalSince1970 < expiresAt else { throw self.failure("expired") }
+      let context = try self.faceIDContext()
+      defer { context.invalidate() }
+      context.localizedReason = "Show this Pentacle value"
+      let key = try self.revealKey(ConsentKeyPolicy.revealKeyQuery(tag: tag, context: context))
+      guard let spki = ConsentKeyPolicy.spki(of: key),
+            SHA256.hash(data: spki).map({ String(format: "%02x", $0) }).joined() == fingerprint else {
+        throw self.failure("key_unavailable")
+      }
+      guard Date().timeIntervalSince1970 < expiresAt else { throw self.failure("expired") }
+      let signed = try self.signature(key, bytes: bytes)
+      guard Date().timeIntervalSince1970 < expiresAt else { throw self.failure("expired") }
+      return signed
     }
     AsyncFunction("signConsent") { (tag: String, bytesBase64: String) throws -> String in
       guard tag.hasPrefix("pentacle-consent-"), let bytes = Data(base64Encoded: bytesBase64) else {
@@ -50,21 +76,33 @@ public class PentacleConsentModule: Module {
       if status == errSecUserCanceled { throw self.failure("cancelled") }
       guard status == errSecSuccess, let result else { throw self.failure("key_invalidated") }
       let key = result as! SecKey
-      var error: Unmanaged<CFError>?
-      guard let signature = SecKeyCreateSignature(key, ConsentKeyPolicy.algorithm, bytes as CFData, &error) else {
-        if let error = error?.takeRetainedValue(), CFErrorGetCode(error) == Int(errSecUserCanceled) {
-          throw self.failure("cancelled")
-        }
-        throw self.failure("signing_failed")
-      }
-      return (signature as Data).base64EncodedString()
+      return try self.signature(key, bytes: bytes)
     }
   }
 
+  private func revealKey(_ query: CFDictionary) throws -> SecKey {
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(query, &result)
+    if status == errSecUserCanceled { throw failure("cancelled") }
+    guard status == errSecSuccess, let result, CFGetTypeID(result) == SecKeyGetTypeID() else {
+      throw failure("key_unavailable")
+    }
+    return (result as! SecKey)
+  }
+
+  private func signature(_ key: SecKey, bytes: Data) throws -> String {
+    var error: Unmanaged<CFError>?
+    guard let signature = SecKeyCreateSignature(key, ConsentKeyPolicy.algorithm, bytes as CFData, &error) else {
+      if let error = error?.takeRetainedValue(), CFErrorGetCode(error) == Int(errSecUserCanceled) {
+        throw failure("cancelled")
+      }
+      throw failure("signing_failed")
+    }
+    return (signature as Data).base64EncodedString()
+  }
+
   private func faceIDContext() throws -> LAContext {
-    let context = LAContext()
-    context.localizedFallbackTitle = ""
-    context.touchIDAuthenticationAllowableReuseDuration = 0
+    let context = ConsentKeyPolicy.freshFaceIDContext()
     var error: NSError?
     guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
       if error?.code == LAError.biometryLockout.rawValue { throw failure("biometry_lockout") }

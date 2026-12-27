@@ -101,6 +101,7 @@ import {
   fullyCoveredOptimisticQuestionNotificationIds,
   isAgentQuestionNotification,
   isOpenAgentQuestionNotification,
+  isSecretViewQuestionNotification,
   snoozedAgentQuestionUntil,
   terminalAgentQuestionMatchesSessionQuestion,
 } from '../../src/services/agentQuestionNotifications';
@@ -388,6 +389,11 @@ function indexOpenQuestions(
     if (!isAgentQuestionNotification(notification)) continue;
     const streamId = agentQuestionSurfaceStreamId(notification);
     if (!streamId) continue;
+    // The inline card is the only presentation. Suppress any legacy pane echo of the same question.
+    if (isSecretViewQuestionNotification(notification)) {
+      pendingByStream.set(streamId, [...(pendingByStream.get(streamId) ?? []), notification]);
+      continue;
+    }
     const returnTime = snoozedAgentQuestionUntil(notification, now);
     if (returnTime) nextQuestionReturn = Math.min(nextQuestionReturn, Date.parse(returnTime));
     const open = isOpenAgentQuestionNotification(notification);
