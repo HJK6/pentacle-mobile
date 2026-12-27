@@ -78,10 +78,11 @@ export function useLinkedHistory(source: LinkedHistorySource | undefined, oldest
             next = timelineEntryKey(entries[entries.length - 1]);
             pages.push({ ...page, entries, next_key: next });
           }
-          // The read crossed the displayed boundary. Only a row that could join this
-          // conversation proves an earlier linked message at the retained cursor.
-          if (page.entries.slice(entries.length).some(isLinkedMessage))
-            pages[pages.length - 1] = { ...pages[pages.length - 1], has_more: true };
+          // A clipped Home row is still reachable by tap. Otherwise the probe
+          // supersedes the prior offer, even when none of its rows were kept.
+          const hasMore = page.entries.slice(entries.length).some(isLinkedMessage) || page.has_more;
+          pages[pages.length - 1] = { ...pages[pages.length - 1], has_more: hasMore };
+          if (hasMore === false) next = null;
           break;
         }
         pages.push(page);

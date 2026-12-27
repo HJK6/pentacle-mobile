@@ -412,6 +412,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   const loadEarlier = useCallback((threadId: string, cursor: unknown) => {
     const snapshot = active.current;
     if (refreshKey === null || !snapshot || snapshot.reader !== reader || snapshot.threadId !== threadId || snapshot.earlierRequest || snapshot.needsWhole || !snapshot.pages.length || JSON.stringify(snapshot.pages.at(-1)?.next_key) !== JSON.stringify(cursor) || cursor === null) return;
+    if (snapshot.pages.at(-1)?.has_more === false) return;
     const version = epoch.current;
     const permission = proven.current;
     const request = Symbol();
@@ -638,6 +639,9 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
             break;
           }
           pages.push(page);
+          // A final page can still name its last row. Stop paging and stitching
+          // here while still reconciling locally confirmed messages.
+          if (page.has_more === false) cursor = null;
           if (whole) continue;
           const loaded = loadedKeys(window);
           // Rows between this page and the loaded ones are still unread.
@@ -661,9 +665,11 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
         const previousCoverage = latest.coveredConfirmed ?? NO_CONFIRMED;
         const sameCoverage = previousCoverage.size === coveredConfirmed.size && [...coveredConfirmed].every(id => previousCoverage.has(id));
         if (replace || permission !== show || changed || !samePages || !sameCoverage || latest.unavailable || revalidated) {
-          // Replacing the last cursor releases its request. A late response cannot
-          // append to these pages or clear a subsequent tap, even if the key returns.
-          const sameCursor = JSON.stringify(latest.pages.at(-1)?.next_key) === JSON.stringify(pages.at(-1)?.next_key ?? null);
+          // A final page retires an outstanding tap even if the cursor is unchanged.
+          // A late response cannot append rows or clear a subsequent tap.
+          const tail = pages.at(-1);
+          const sameCursor = tail?.has_more !== false
+            && JSON.stringify(latest.pages.at(-1)?.next_key) === JSON.stringify(tail?.next_key ?? null);
           acceptPages({ ...latest, show, openingShow: undefined, verifiedOn: refreshKey, pages: samePages ? latest.pages : pages, coveredConfirmed: sameCoverage ? previousCoverage : coveredConfirmed, unavailable: false, accessDenied: undefined, deniedOn: undefined,
             needsWhole: false, earlierRequest: sameCursor ? latest.earlierRequest : undefined }, permission);
         }
