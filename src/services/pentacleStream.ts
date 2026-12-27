@@ -3849,6 +3849,11 @@ function clearRefusedHome() {
   const home = getAssistantStreamId();
   forgetHomeReads(home);
   forgetChatRun(home);
+  // A later timer or socket close must not put refused Home rows back.
+  const keep = (event: PentacleEvent) => event.stream_id !== home;
+  liveStreamEventBatch = liveStreamEventBatch.filter(keep);
+  deferredBackgroundLiveEventsByStream.delete(home);
+  for (const batch of deferredStreamEventBatches) batch.events = batch.events.filter(keep);
   const cleared: PhoneState = {
     ...state, homeProfile: undefined, notifications: [], messageSummaries: undefined,
     sessions: state.sessions.map(session => session.stream_id === home
