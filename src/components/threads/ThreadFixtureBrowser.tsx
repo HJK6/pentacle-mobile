@@ -197,8 +197,9 @@ function detail(decoded: ThreadShow | null, id: string, { launch, filtered }: Fi
 function timelinePage(value: unknown, id: string) {
   // Legacy pages are correlated by request ID alone. Reject a contradictory explicit ID.
   if (value && typeof value === 'object' && 'thread_id' in value && value.thread_id !== id) return null;
-  const page = decodeThreadTimeline(value);
-  return page && { type: page.type, entries: page.entries, next_key: page.next_key };
+  const page: ThreadTimeline | null = decodeThreadTimeline(value);
+  return page && { type: page.type, entries: page.entries, next_key: page.next_key,
+    has_more: typeof page.has_more === 'boolean' ? page.has_more : undefined };
 }
 
 function transientReadFailure(error: unknown) {
@@ -631,7 +632,8 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
             // Keep the oldest row already read and leave earlier rows for the next tap.
             const entries = page.entries.filter(entry => compareKeys(entryKey(entry), endOfWindow) <= 0);
             const last = entries.at(-1);
-            if (last) pages.push({ ...page, entries, next_key: entryKey(last) });
+            if (last) pages.push({ ...page, entries, next_key: entryKey(last), has_more: true });
+            else if (pages.length) pages[pages.length - 1] = { ...pages[pages.length - 1], has_more: true };
             cursor = pages.at(-1)?.next_key ?? null;
             break;
           }

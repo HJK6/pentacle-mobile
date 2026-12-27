@@ -1302,7 +1302,7 @@ test('a complete pending scan confirms a lost receipt and history renders the or
 });
 
 test('replacing a history cursor keeps the draft and shows a pending message once', async () => {
-  timeline = wire.timeline;
+  timeline = {...wire.timeline, has_more: true};
   await open();
   send('Pending during paging');
   await waitFor(() => expect(screen.getByTestId('working-indicator-timer')).toBeTruthy());
@@ -1323,7 +1323,7 @@ test('replacing a history cursor keeps the draft and shows a pending message onc
   expect(stale.after_key).toEqual(wire.timeline.next_key);
   const row = { ...wire.timeline.entries[1], request_id, text: 'Pending during paging' };
   const cursor = [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream];
-  timeline = { ...wire.timeline, entries: [row], next_key: cursor };
+  timeline = { ...wire.timeline, entries: [row], next_key: cursor, has_more: true };
   const outside = { ...wire.timeline.entries.at(-1), subject_id: 'outside-window', happened_at: '2026-12-01T00:00:00Z' };
   timelineReply = frame => frame.after_key
     ? { ...wire.timeline, entries: [outside], next_key: [outside.happened_at, outside.subject_id, outside.subject_kind, outside.subject_stream] }
@@ -2950,7 +2950,7 @@ describe('history and destination authorization', () => {
 
   test('an earlier-page refusal clears the authorized window even with a saved draft', async () => {
     list = filtered();
-    timeline = wire.timeline;
+    timeline = {...wire.timeline, has_more: true};
     await open();
     fireEvent.changeText(composer(), 'Keep locally');
     await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Keep locally'));
@@ -2993,7 +2993,7 @@ describe('history and destination authorization', () => {
 
   test('a timeout loading earlier history keeps the successfully revalidated current draft', async () => {
     list = filtered(wire.list.threads);
-    timeline = wire.timeline;
+    timeline = {...wire.timeline, has_more: true};
     await open();
     fireEvent.changeText(composer(), 'Keep the current draft on screen');
     await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Keep the current draft on screen'));
@@ -3059,6 +3059,9 @@ describe('ordinary desk thread reading and sending', () => {
     const last = entries.at(-1);
     return { type: 'thread_ledger.timeline.ok', thread_id, entries, next_key: last ? cursor(last) : null };
   };
+  const withEarlier = (entries: ThreadTimelineEntry[]) => ({...asPage(entries), has_more: true});
+  const pageOf = (entries: ThreadTimelineEntry[], start: number, size: number) =>
+    ({...asPage(entries.slice(start, start + size)), has_more: start + size < entries.length});
   const lead = {stream_id: 'hostc:fixture-planner', generation: 'planner-generation'};
   const reply = (n: number, text: string) => ({
     ...entry(n, text), subject_kind: 'publication', entry_kind: 'publication', author: lead.stream_id,
@@ -3066,7 +3069,7 @@ describe('ordinary desk thread reading and sending', () => {
   test('a publication with a null request ID keeps its full page and older cursor in shared chat', async () => {
     const entries = Array.from({ length: 50 }, (_, index) => entry(50 - index, 'Prompt ' + (50 - index)));
     entries[0] = reply(50, 'Survey screen');
-    const page = asPage(entries);
+    const page = withEarlier(entries);
     timelineReply = frame => frame.after_key ? asPage([]) : {
       ...page, entries: [{...entries[0], request_id: null}, ...entries.slice(1)],
     };
@@ -3522,6 +3525,158 @@ describe('ordinary desk thread reading and sending', () => {
     return {home, saved, session, stream_id, event, events};
   }
 
+  describe('earlier history evidence', () => {
+    const button = 'Load earlier messages';
+    // A clipped button can be hidden from accessibility and still be mounted.
+    const expectAbsent = () => {
+      expect(screen.queryAllByText(/^Load(?:ing)? (?:\d+ )?earlier messages$/, {includeHiddenElements: true}).length).toBe(0);
+    };
+
+    test('no offer while opening or after an empty ledger answer', async () => {
+      timeline = undefined;
+      render(<ThreadsScreen initialThreadId={thread_id} />);
+      await screen.findByLabelText('Opening thread');
+      await waitFor(() => expect(historyFrames()).toHaveLength(1));
+      expectAbsent();
+      await act(async () => socket.message({...asPage([]), has_more: false, request_id: historyFrames()[0].request_id}));
+      await screen.findByTestId('transcript-list');
+      expectAbsent();
+    });
+
+    test.each(['missing', 'negative', 'malformed'])('a single saved message with %s evidence has no offer', async mode => {
+      timeline = {...asPage([entry(1, 'The only message')]),
+        ...(mode === 'missing' ? {} : {has_more: mode === 'negative' ? false : 'true'})};
+      await openPlanner();
+      expect(screen.getByText('The only message')).toBeTruthy();
+      expectAbsent();
+    });
+
+    test('a confirmed page stays busy once and ends on a nonempty final page', async () => {
+      timeline = {...asPage([reply(3, 'The latest reply')]), has_more: true};
+      await openPlanner();
+      reachEarlierButton();
+      const anchor = rows()[0].id;
+      const cursor = timeline.next_key;
+      timeline = undefined;
+      fireEvent.press(screen.getByLabelText(button));
+      const loading = await screen.findByLabelText('Loading earlier messages');
+      expect(loading.props.accessibilityState).toMatchObject({busy: true, disabled: true});
+      fireEvent.press(loading);
+      expect(historyFrames().map(frame => frame.after_key)).toEqual([undefined, cursor]);
+      await act(async () => socket.message({...asPage([entry(1, 'The first message')]), has_more: false,
+        request_id: historyFrames()[1].request_id}));
+      expect(rows().map(row => row.text)).toEqual(['The latest reply', 'The first message']);
+      expect(rows()[0].id).toBe(anchor);
+      expect(listProps().maintainVisibleContentPosition).toMatchObject({minIndexForVisible: 0});
+      expectAbsent();
+    });
+
+    test('refresh at the same cursor can grant and withdraw the offer', async () => {
+      const head = asPage([entry(2, 'Same message')]);
+      timeline = {...head, has_more: false};
+      await openPlanner();
+      expectAbsent();
+      timeline = {...head, has_more: true};
+      await filed();
+      expect(screen.getByLabelText(button)).toBeTruthy();
+      timeline = head;
+      await filed();
+      expect(screen.getByText('Same message')).toBeTruthy();
+      expectAbsent();
+    });
+
+    test('a legacy cursor still pages once by drag without advertising a button', async () => {
+      const head = asPage(Array.from({length: 20}, (_, i) => entry(21 - i, 'Message ' + (21 - i))));
+      timelineReply = frame => frame.after_key ? asPage([entry(1, 'First message')]) : head;
+      await openPlanner();
+      const before = rows().map(row => row.id);
+      readEarlier(700);
+      fireEvent(screen.getByTestId('transcript-list'), 'scrollBeginDrag', {nativeEvent: {contentOffset: {x: 0, y: 700}}});
+      readEarlier(1100);
+      reachEarlierButton();
+      await waitFor(() => expect(rows().at(-1)?.text).toBe('First message'));
+      expect(historyFrames().map(frame => frame.after_key)).toEqual([undefined, head.next_key]);
+      expect(rows().slice(0, -1).map(row => row.id)).toEqual(before);
+      expectAbsent();
+    });
+
+    test.each(['home', 'registered'])('%s reveals already loaded rows and then stops', async route => {
+      timeline = asPage([]);
+      await mountJourney(route, undefined, false, 18);
+      await tick(300);
+      reachEarlierButton();
+      fireEvent.press(screen.getByLabelText('Load 2 earlier messages'));
+      await tick(300);
+      const list = screen.UNSAFE_getAllByType(FlatList).find(view => view.props.testID === 'transcript-list')!;
+      expect(list.props.data.at(-1)?.text).toBe('Reading 1');
+      expectAbsent();
+    });
+
+    test('a full native Home answer alone does not prove another page', async () => {
+      const {stream_id, session, events, event} = await mountJourney('home');
+      await liveFor(1100, events);
+      const all = [event(1, 'First native message'), ...events];
+      await act(async () => {
+        const done = stream.requestStreamEvents(stream_id, all.length);
+        const read = frames('request_stream_events').at(-1)!;
+        expect(read.limit).toBe(all.length);
+        socket.message({type: 'request_stream_events.ok', stream_id, session_generation: session.session_generation,
+          request_id: read.request_id, events: all, complete: true});
+        await done;
+      });
+      await screen.findByText('First native message');
+      expectAbsent();
+    });
+  });
+
+  describe('earlier history evidence native terminal', () => {
+    const button = 'Load earlier messages';
+    const lastRead = () => frames('request_stream_events').at(-1)!;
+
+    test.each(['direct', 'chunked'])('%s confirmation opens a short page and the last answer removes it', async mode => {
+      const {stream_id, session, events, event} = await mountJourney('home');
+      await liveFor(1100, events);
+      const scope = {stream_id, session_generation: session.session_generation};
+      let done!: ReturnType<typeof stream.requestStreamEvents>;
+      act(() => { done = stream.requestStreamEvents(stream_id, 10); });
+      const {request_id} = lastRead();
+      if (mode === 'chunked') {
+        await act(async () => socket.message({...scope, type: 'request_stream_events.chunk',
+          request_id, events, complete: false, has_more: true}));
+        await tick(100);
+        expect(screen.queryByLabelText(button)).toBeNull();
+      }
+      await act(async () => {
+        socket.message({...scope, type: 'request_stream_events.ok', request_id,
+          events: mode === 'direct' ? events : [], complete: true, has_more: true});
+        await done;
+      });
+      fireEvent.press(await screen.findByLabelText(button));
+      const older = lastRead();
+      expect(older.before_daemon_seq).toBe(2);
+      await act(async () => socket.message({...scope, type: 'request_stream_events.ok',
+        request_id: older.request_id, events: [event(1, 'First native input')], complete: true, has_more: false}));
+      await tick(300);
+      expect(screen.getByText('First native input')).toBeTruthy();
+      expect(screen.queryByLabelText(button)).toBeNull();
+    });
+
+    test.each(['limited', 'incomplete', 'different generation'])('ignores a positive bit on a %s answer', async mode => {
+      const {stream_id, session, events} = await mountJourney('home');
+      await liveFor(1100, events);
+      await act(async () => {
+        const done = stream.requestStreamEvents(stream_id, 10);
+        socket.message({type: 'request_stream_events.ok', stream_id, request_id: lastRead().request_id,
+          session_generation: mode === 'different generation' ? 'other-generation' : session.session_generation,
+          complete: mode !== 'incomplete', history_limited: mode === 'limited', has_more: true, events});
+        await done;
+      });
+      await tick(100);
+      expect(screen.getByText('Planner response')).toBeTruthy();
+      expect(screen.queryByLabelText(button)).toBeNull();
+    });
+  });
+
   test.each(['home', 'registered'])('reading 461 rows in %s can pass a clipped history button during arrivals', async route => {
     timeline = asPage([]);
     const {event} = await mountJourney(route, undefined, false, 461);
@@ -3580,6 +3735,67 @@ describe('ordinary desk thread reading and sending', () => {
     const native = ['Planner response', 'Planner input'];
     const load = () => act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
 
+    test.each([false, true])('earlier history evidence for a registered linked page with has_more %s', async more => {
+      const first = asPage([prompt(1, 'Linked input')]);
+      // Opening reads the newest page twice for one thread and scope. The first read
+      // precedes every native row. The second starts at the first native timestamp.
+      const linked: typeof import('../src/components/threads/useLinkedHistory') =
+        require('../src/components/threads/useLinkedHistory');
+      const hook = jest.spyOn(linked, 'useLinkedHistory');
+      const reads: {frame: Record<string, any>; source: Parameters<typeof linked.useLinkedHistory>[0];
+        oldest: number; shows: number}[] = [];
+      timelineReply = frame => {
+        const [source, oldest] = hook.mock.calls.at(-1) ?? [undefined, NaN];
+        const shows = frames(detail).filter(request => request.thread_id === thread_id).length;
+        reads.push({frame, source, oldest, shows});
+        return frame.after_key
+          ? {...asPage([prompt(0, 'First linked input')]), has_more: false}
+          : {...first, has_more: more};
+      };
+      // Count each kind of request. toEqual accepts an extra undefined cursor.
+      const newest = () => historyFrames().filter(frame => frame.after_key === undefined);
+      const older = () => historyFrames().filter(frame => frame.after_key !== undefined);
+      try {
+        const {events} = await mountJourney('registered');
+        await tick(100);
+        expect(texts()).toEqual([...native, 'Linked input']);
+        expect(reads).toHaveLength(2);
+        expect(newest()).toHaveLength(2);
+        expect(older()).toHaveLength(0);
+        const [opening, fromFirstNative] = reads;
+        expect(opening.oldest).toBe(Infinity);
+        expect(fromFirstNative.oldest).toBe(Math.min(...events.map(event => Date.parse(event.timestamp))));
+        reachEarlierButton();
+        // Reaching the oldest edge sends no history request, newest or older.
+        expect(reads).toHaveLength(2);
+        expect(newest()).toHaveLength(2);
+        expect(older()).toHaveLength(0);
+        if (more) {
+          await load();
+          expect(texts()).toEqual([...native, 'Linked input', 'First linked input']);
+          // One tap sends one older request from the cursor of the newest page.
+          expect(older()).toHaveLength(1);
+          expect(older()[0].after_key).toEqual(first.next_key);
+        }
+        expect(newest()).toHaveLength(2);
+        expect(historyFrames().map(frame => frame.after_key !== undefined)).toStrictEqual(more ? [false, false, true] : [false, false]);
+        // One authorized detail, thread and scope served every request.
+        expect(reads.map(row => row.frame)).toStrictEqual(historyFrames());
+        const bound = opening.source;
+        expect(bound?.scope).toBeDefined();
+        expect(bound?.refresh).toBeDefined();
+        expect(reads.map(({frame, source, shows}) => ({
+          request: frame.thread, thread: source?.threadId, scope: source?.scope === bound?.scope,
+          timeline: source?.timeline === bound?.timeline, refresh: source?.refresh === bound?.refresh, shows,
+        }))).toStrictEqual(reads.map(() => ({
+          request: thread_id, thread: thread_id, scope: true, timeline: true, refresh: true, shows: 1,
+        })));
+        expect(screen.queryAllByText('Load earlier messages', {includeHiddenElements: true}).length).toBe(0);
+      } finally {
+        hook.mockRestore();
+      }
+    });
+
     test.each(['desk', 'lead', 'handback'])('interleaves the %s exchange once and keeps native sends', async route => {
       const desk = 'hostc:desk';
       const author = route === 'lead' ? lead.stream_id : desk;
@@ -3624,7 +3840,7 @@ describe('ordinary desk thread reading and sending', () => {
       let held: Record<string, unknown> | undefined;
       timelineReply = frame => {
         if (!frame.after_key) return asPage([head]);
-        if (frame.after_key[1] === head.subject_id) return asPage(older);
+        if (frame.after_key[1] === head.subject_id) return withEarlier(older);
         held = frame;
         return undefined;
       };
@@ -3793,7 +4009,7 @@ describe('ordinary desk thread reading and sending', () => {
       let held: Record<string, any> | undefined;
       const first = prompt(1, 'Original generation');
       timelineReply = frame => {
-        if (!frame.after_key) return asPage([first]);
+        if (!frame.after_key) return withEarlier([first]);
         held = frame;
         return undefined;
       };
@@ -7574,7 +7790,7 @@ describe('ordinary desk thread reading and sending', () => {
     const label = threadEvent(4, 'unknown', 'Activity');
     const punctuation = threadEvent(6, 'unknown', '…');
     const meaningful = threadEvent(3, 'unknown', 'Document published');
-    timeline = asPage([punctuation, empty, label, meaningful, threadEvent(2, 'unknown', '')]);
+    timeline = withEarlier([punctuation, empty, label, meaningful, threadEvent(2, 'unknown', '')]);
     await openPlanner();
     expect(rows().map(row => row.text)).toEqual(['Document published']);
     expect(screen.queryByText('Activity')).toBeNull();
@@ -7586,7 +7802,7 @@ describe('ordinary desk thread reading and sending', () => {
 
   test('an invisible setup event still bounds backfill when all visible inputs are local', async () => {
     const setup = threadEvent(3, 'opened', planner);
-    timeline = asPage([setup]);
+    timeline = withEarlier([setup]);
     await openPlanner();
     receipt = undefined;
     fireEvent.changeText(input(), 'Pending while reading');
@@ -7603,7 +7819,7 @@ describe('ordinary desk thread reading and sending', () => {
 
   test('a user-only page anchors overlapping backfill without counting older replies', async () => {
     const input = entry(2, 'Planner input');
-    timeline = asPage([input]);
+    timeline = withEarlier([input]);
     await openPlanner();
     reachEarlierButton();
     const anchor = rows()[0].id;
@@ -7674,7 +7890,7 @@ describe('ordinary desk thread reading and sending', () => {
     const photo = { ...entry(1, 'Earlier photo', requestId), attachments: [mockImage] };
     const change = threadEvent(2, 'lead_set', 'fixture:second @ next-generation replaces fixture:first @ initial-generation');
     const recent = reply(3, 'Later reply');
-    timeline = asPage([recent, change]);
+    timeline = withEarlier([recent, change]);
     await openPlanner();
     storage.io.now = () => photoAt;
     await act(async () => {
@@ -7706,8 +7922,8 @@ describe('ordinary desk thread reading and sending', () => {
     const assigned = threadEvent(1, 'lead_set', 'fixture:first @ initial-generation');
     const old = reply(-1, 'Earlier authorized answer');
     timelineReply = ({ after_key }) => {
-      if (!after_key) return asPage([answer, question]);
-      return asPage(JSON.stringify(after_key) === JSON.stringify(cursor(question)) ? [assigned, opened] : [old]);
+      if (!after_key) return withEarlier([answer, question]);
+      return JSON.stringify(after_key) === JSON.stringify(cursor(question)) ? withEarlier([assigned, opened]) : asPage([old]);
     };
     await openPlanner();
     reachEarlierButton();
@@ -7758,13 +7974,14 @@ describe('ordinary desk thread reading and sending', () => {
   });
 
   test('keeps paged rows and native anchoring when new history shifts a cursor', async () => {
+    timeline = withEarlier(timeline.entries);
     await openPlanner();
     const evidence = threadEvent(0, 'renamed', 'Previous fixture title');
     const assigned = threadEvent(1, 'lead_set', 'fixture:first @ initial-generation');
     let entries = [...timeline.entries, assigned, evidence];
     timelineReply = ({ after_key }) => {
       const start = after_key ? entries.findIndex(row => JSON.stringify(cursor(row)) === JSON.stringify(after_key)) + 1 : 0;
-      return asPage(entries.slice(start, start + 2));
+      return pageOf(entries, start, 2);
     };
     reachEarlierButton();
     await act(async () => fireEvent.press(screen.getByLabelText('Load earlier messages')));
@@ -7789,13 +8006,14 @@ describe('ordinary desk thread reading and sending', () => {
   });
 
   test.each(['thread_ledger_unavailable', 'thread_not_found'])('changed cursor retires a pending tap but honors access refusal (%s)', async error_code => {
+    timeline = withEarlier(timeline.entries);
     await openPlanner();
     const earlier = entry(1, 'Previously read planner evidence');
     const first = timeline.entries;
     const entries = [...first, earlier];
     const pageAfter = ({ after_key }: Record<string, unknown>) => {
       const start = after_key ? entries.findIndex(row => JSON.stringify(cursor(row)) === JSON.stringify(after_key)) + 1 : 0;
-      return asPage(entries.slice(start, start + 2));
+      return withEarlier(entries.slice(start, start + 2));
     };
     timelineReply = pageAfter;
     reachEarlierButton();
@@ -7849,13 +8067,13 @@ describe('ordinary desk thread reading and sending', () => {
     function paging(entries: ReturnType<typeof entry>[], size: number) {
       return ({ after_key }: Record<string, unknown>) => {
         const start = after_key ? entries.findIndex(row => JSON.stringify(cursor(row)) === JSON.stringify(after_key)) + 1 : 0;
-        return asPage(entries.slice(start, start + size));
+        return pageOf(entries, start, size);
       };
     }
 
     test('current denial clears the private rows and write binding while reconnect browse is pending', async () => {
       const entries = Array.from({ length: 50 }, (_, i) => entry(50 - i, 'Private planner row ' + (50 - i)));
-      timeline = asPage(entries);
+      timeline = withEarlier(entries);
       await openPlanner();
       reachEarlierButton();
       fireEvent.changeText(input(), 'Private planner draft');
@@ -7947,7 +8165,7 @@ describe('ordinary desk thread reading and sending', () => {
       if (after_key && !start) throw new Error('Unexpected ledger cursor');
       const entries = ledger.slice(start, start + size);
       delivered.push(entries);
-      return asPage(entries);
+      return {...asPage(entries), has_more: start + size < ledger.length};
     };
     const jump = () => screen.getByTestId('new-messages-pill').props.accessibilityLabel;
     const counted = (n: number) => 'Scroll to ' + n + ' new message' + (n === 1 ? '' : 's');
@@ -8257,7 +8475,7 @@ describe('ordinary desk thread reading and sending', () => {
     const historyPages = [newer, second, echo, ...timeline.entries];
     timelineReply = frame => {
       const start = frame.after_key ? historyPages.findIndex(row => JSON.stringify(cursor(row)) === JSON.stringify(frame.after_key)) + 1 : 0;
-      return asPage(historyPages.slice(start, start + 2));
+      return pageOf(historyPages, start, 2);
     };
     await tick(15_000);
     // The reader bridges its previous page automatically, so re-opening
@@ -8279,7 +8497,7 @@ describe('ordinary desk thread reading and sending', () => {
   test.each([false, true])('a pre-confirmation newest read and a later older-only read cannot retire the send (%s)', async explicitTime => {
     storage.io.now = () => Date.UTC(2026, 0, 1, 0, 0);
     await openPlanner();
-    const preSend = asPage([reply(4, 'Earlier concurrent publication'), ...timeline.entries]);
+    const preSend = withEarlier([reply(4, 'Earlier concurrent publication'), ...timeline.entries]);
     timeline = undefined;
     await filed();
     expect(historyFrames()).toHaveLength(2);
@@ -8313,7 +8531,7 @@ describe('ordinary desk thread reading and sending', () => {
     const entries = [10, 9, 8, 7].map(n => entry(n, 'Row ' + n));
     const pageAfter = ({ after_key }: Record<string, any>) => {
       const start = after_key ? entries.findIndex(row => JSON.stringify(cursor(row)) === JSON.stringify(after_key)) + 1 : 0;
-      return asPage(entries.slice(start, start + 2));
+      return pageOf(entries, start, 2);
     };
     timelineReply = pageAfter;
     await openPlanner();
@@ -8357,7 +8575,7 @@ describe('ordinary desk thread reading and sending', () => {
     await mockStore.beginThreadDispatch(requestId, thread_id);
     lookup = { state: 'saved', dispatch_id: 'route' };
     page = () => ({ pending: [{ thread_id, request_id: requestId, dispatch_id: 'route', state: 'saved' }], next_key: null });
-    timelineReply = frame => frame.after_key ? asPage([old]) : timeline;
+    timelineReply = frame => frame.after_key ? asPage([old]) : withEarlier(timeline.entries);
     await openPlanner();
     await waitFor(() => expect(mockStore.snapshot().threadIntents[0].state).toBe('saved'));
     const local = () => rows().filter(row => row.text === text);
@@ -8394,7 +8612,7 @@ describe('ordinary desk thread reading and sending', () => {
     const later = [reply(6, 'Newest publication'), reply(5, 'Another recent publication'), echo, ...initial];
     timelineReply = frame => {
       const start = frame.after_key ? later.findIndex(row => JSON.stringify(cursor(row)) === JSON.stringify(frame.after_key)) + 1 : 0;
-      return asPage(later.slice(start, start + 2));
+      return pageOf(later, start, 2);
     };
     lookup = { state: 'saved', dispatch_id: 'route' };
     await cleanupAsync();

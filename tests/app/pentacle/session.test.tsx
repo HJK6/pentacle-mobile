@@ -93,6 +93,7 @@ jest.mock('../../../src/services/pentacleStream', () => ({
       session: state.sessions.find((item: any) => item.stream_id === streamId) || null,
       detail: streamId ? core.selectSessionDetail(state, streamId, options) : null,
       hasOlderHistoryPage: Boolean(state.hasOlderHistoryPage),
+      confirmedOlderHistoryPage: Boolean(state.confirmedOlderHistoryPage),
       workingState: state.workingStates?.[streamId],
       turn: state.workingByStream?.[streamId] ?? core.IDLE_TURN,
     };
@@ -264,11 +265,13 @@ test('load-earlier footer distinguishes exact local rows from remote-only histor
 
   mockState.events = [];
   mockState.hasOlderHistoryPage = true;
+  mockState.confirmedOlderHistoryPage = true;
   const remote = render(<SessionScreen />);
   expect(await remote.findByText('Load earlier messages')).toBeTruthy();
   remote.unmount();
 
   mockState.hasOlderHistoryPage = false;
+  mockState.confirmedOlderHistoryPage = false;
   const exhausted = render(<SessionScreen />);
   expect(exhausted.queryByText(/Load .*earlier messages/)).toBeNull();
 });

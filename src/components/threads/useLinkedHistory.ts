@@ -1,5 +1,12 @@
 import { useCallback, useLayoutEffect, useMemo, useState } from 'react';
-import { compareTimelineKeys, decodeThreadTimeline, timelineEntryKey, type ThreadTimeline, type ThreadTimelineKey } from '../../services/threadLedger';
+import { compareTimelineKeys, decodeThreadTimeline, timelineEntryKey, type ThreadTimeline, type ThreadTimelineEntry, type ThreadTimelineKey } from '../../services/threadLedger';
+import { ASSISTANT_STREAM_ID } from '../../services/assistantIdentity';
+
+export function isLinkedMessage(entry: ThreadTimelineEntry) {
+  return entry.subject_stream === ASSISTANT_STREAM_ID && !entry.source_missing && entry.full_text
+    && entry.entry_kind === entry.subject_kind
+    && (entry.subject_kind === 'operator_message' || entry.subject_kind === 'publication');
+}
 
 export type LinkedHistorySource = {
   threadId: string;
@@ -62,7 +69,7 @@ export function useLinkedHistory(source: LinkedHistorySource | undefined, oldest
       do {
         const value = await timeline(threadId, after);
         if (!live()) return;
-        const page = readPage(value, threadId, after);
+        const page: ThreadTimeline | null = readPage(value, threadId, after);
         if (!page) throw new Error('Invalid linked history');
         if (!page.next_key) { next = null; break; }
         if (!earlier && after && !covered(page.next_key)) {
@@ -71,9 +78,14 @@ export function useLinkedHistory(source: LinkedHistorySource | undefined, oldest
             next = timelineEntryKey(entries[entries.length - 1]);
             pages.push({ ...page, entries, next_key: next });
           }
+          // The read crossed the displayed boundary. Only a row that could join this
+          // conversation proves an earlier linked message at the retained cursor.
+          if (page.entries.slice(entries.length).some(isLinkedMessage))
+            pages[pages.length - 1] = { ...pages[pages.length - 1], has_more: true };
           break;
         }
         pages.push(page);
+        if (page.has_more === false) { next = null; break; }
         next = page.next_key;
         after = next;
       } while (!earlier && (Date.parse(after[0]) >= oldestNative

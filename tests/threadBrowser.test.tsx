@@ -80,7 +80,7 @@ test('Chat receives each authorized page unchanged as older messages overlap', a
   const timeline = jest.fn();
   for (const result of [...pages, page([])]) {
     Object.freeze(result.entries);
-    timeline.mockResolvedValueOnce(result);
+    timeline.mockResolvedValueOnce({...result, has_more: pages.includes(result)});
   }
   const reader = { timeline, show: async (id: string) => ({
     type: 'thread_ledger.thread.show.ok', thread_id: id, canonical_thread_id: id,
