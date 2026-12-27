@@ -4,6 +4,7 @@ import { useVoiceSurface } from '../../src/services/voicePresentation';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Platform, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { router } from 'expo-router';
+import { useHomeProfile } from '../../src/services/pentacleStream';
 import { useIsFocused } from '@react-navigation/native';
 import { logTelemetry } from 'pentacle-chat-core';
 import { MOBILE_TELEMETRY_EVENTS } from '../../src/services/mobileTelemetryEvents';
@@ -66,6 +67,8 @@ function DashboardsScreen() {
   const designSelection = Platform.OS === 'ios';
   // iPhone home: open design reviews first (the question deck's list), then a card per dashboard with its glance.
   const { deck, connected } = useDashboardsStream();
+  const profile = useHomeProfile();
+  const hidden = designSelection ? profile?.hidden_boards : undefined;
   const reviewTiles = useMemo(() => designSelection ? reviewTilesFromDeck(deck) : [], [deck, designSelection]);
   const [designReader] = useState(() => createDesignGlanceReader());
   const [snowReader] = useState(() => createSnowGlanceReader());
@@ -289,7 +292,8 @@ function DashboardsScreen() {
     );
   }, [designGlance, designOpenedAt, now]);
 
-  const cards = useMemo(() => order.map((id) => {
+  const showDesign = !hidden?.includes('design');
+  const cards = useMemo(() => order.filter(id => !hidden?.includes(id)).map((id) => {
     const item = registry[id];
     const snow = id === SNOW_GLANCE_BOARD_ID && registry[id]?.catalogBoard?.kind === 'hosted-view';
     const glance = snow && snowGlance.status === 'ready' ? snowGlance.glance : null;
@@ -304,7 +308,7 @@ function DashboardsScreen() {
         onOpen={() => selectBoard(id)}
       />
     );
-  }), [catalogResult.catalog, order, registry, selectBoard, snowGlance]);
+  }), [catalogResult.catalog, hidden, order, registry, selectBoard, snowGlance]);
 
   const selector = useMemo(() => order.map((id) => {
     const item = registry[id];
@@ -346,12 +350,11 @@ function DashboardsScreen() {
         {catalogResult.cached && !designSelection ? <Text style={styles.catalogVersion} testID="dashboard-catalog-cached">catalog cached {cacheAge(catalogResult.age ?? 0)}</Text> : null}
         {catalogBusy && !designSelection ? <Text style={styles.catalogVersion}>Loading dashboard catalog…</Text> : null}
         {designSelection ? (
-          // Design is fixed on iPhone, whatever the catalog holds or whether it loaded.
           <>
             <InReviewRow tiles={reviewTiles} now={now} onOpen={(tile) => router.push(reviewDesignHref(tile))} />
-            <GroupLabel testID="dashboards-cards-label">{`DASHBOARDS · ${1 + order.length}`}</GroupLabel>
+            <GroupLabel testID="dashboards-cards-label">{`DASHBOARDS · ${Number(showDesign) + cards.length}`}</GroupLabel>
             <View testID="dashboard-selector">
-              {designCard}
+              {showDesign ? designCard : null}
               {cards}
             </View>
           </>

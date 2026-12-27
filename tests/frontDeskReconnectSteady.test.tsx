@@ -553,3 +553,79 @@ test('an idle snapshot after a drop turns the working line off in one commit, an
   // One change only: no commit turns the line on again after it went off.
   expect(docks.filter((on, i) => i > 0 && on !== docks[i - 1])).toEqual([false]);
 });
+
+// A named phone can have no visible Home rows even when the shared stream has history.
+// Drive the mounted chat through the real transport instead of supplying a ready shell.
+test.each(['empty service', 'only another person'] as const)('first Home visit with %s settles to a plain empty chat', async scenario => {
+  stream.__resetPentacleStreamForTests();
+  render(<SessionScreen />);
+  act(() => { jest.advanceTimersByTime(0); });
+  const socket = latestSocket();
+  const hidden = { ...row(1), raw: { assistant_composite: true, home_sender: 'River' } };
+  const history = scenario === 'empty service' ? [] : [hidden];
+  await act(async () => {
+    socket.open();
+    socket.message({
+      type: 'snapshot', sessions: [idle], events: [], working_states: { [ASSISTANT_STREAM_ID]: idleFrame },
+      home_profile: { name: 'Brook', primary: false, hidden_boards: [] },
+    });
+    socket.message({ type: 'session.inventory', sessions: [idle] });
+  });
+  expect(screen.queryByText('No messages yet.')).toBeNull();
+  const answered = new Set<string>();
+  for (let tick = 0; tick < 8; tick++) {
+    await act(async () => {
+      for (const request of reads(socket)) {
+        if (request.stream_id !== ASSISTANT_STREAM_ID || answered.has(request.request_id)) continue;
+        answered.add(request.request_id);
+        socket.message({ type: 'request_stream_events.ok', stream_id: ASSISTANT_STREAM_ID,
+          request_id: request.request_id, session_generation: idle.session_generation,
+          events: history, complete: true });
+      }
+      jest.advanceTimersByTime(1000);
+    });
+  }
+  expect(answered.size).toBeGreaterThan(0);
+  expect(stream.selectStreamEventsLoadState(stream.getPentacleStreamState(), ASSISTANT_STREAM_ID)
+    .currentGenerationComplete).toBe(true);
+  expect(shownRows()).toEqual([]);
+  expect(screen.queryByTestId('transcript-loading')).toBeNull();
+  expect(screen.queryByTestId('transcript-reconnecting-hint')).toBeNull();
+  expect(screen.getByText('No messages yet.')).toBeTruthy();
+  expect(screen.getByTestId('composer-wrap')).toBeTruthy();
+  expect(olderReads(socket)).toHaveLength(0);
+});
+
+test('a cold unnamed Home settles when the focused read also serves the mount', async () => {
+  stream.__resetPentacleStreamForTests();
+  render(<SessionScreen />);
+  act(() => { jest.advanceTimersByTime(0); });
+  const socket = latestSocket();
+  await act(async () => {
+    snapshot(socket, idle, idleFrame);
+    socket.message({ type: 'session.inventory', sessions: [idle] });
+  });
+  const pending = reads(socket).filter(r => r.stream_id === ASSISTANT_STREAM_ID);
+  expect(pending.length).toBeGreaterThan(0);
+  expect(screen.queryByText('No messages yet.')).toBeNull();
+  await act(async () => {
+    for (const request of pending) {
+      socket.message({ type: 'request_stream_events.ok', request_id: request.request_id,
+        stream_id: ASSISTANT_STREAM_ID, session_generation: idle.session_generation, events: [], complete: true });
+    }
+  });
+  const home = () => stream.getPentacleStreamState().eventBucketsByStream?.[ASSISTANT_STREAM_ID];
+  expect(home()?.coverageByWindow?.['current-tail']).toMatchObject({
+    purpose: 'focused-refetch', complete: true, authoritativeZero: true,
+  });
+  expect(screen.getByText('No messages yet.')).toBeTruthy();
+  // A later freshness-guard can reuse current-tail while this mount stays ready.
+  await act(async () => { jest.advanceTimersByTime(1000); });
+  expect(home()?.coverageByWindow?.history).toMatchObject({
+    purpose: 'mount-fetch', complete: true, authoritativeZero: true,
+  });
+  expect(screen.getByText('No messages yet.')).toBeTruthy();
+  expect(screen.queryByTestId('transcript-loading')).toBeNull();
+  expect(screen.getByTestId('composer-wrap')).toBeTruthy();
+  expect(olderReads(socket)).toHaveLength(0);
+});
