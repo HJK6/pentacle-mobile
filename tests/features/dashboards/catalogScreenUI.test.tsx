@@ -30,6 +30,7 @@ jest.mock('expo-router', () => ({
 jest.mock('react-native-webview', () => ({ WebView: require('react-native').View }));
 const mockPolicyListeners = new Set<() => void>();
 jest.mock('../../../src/services/pentacleStream', () => ({
+  useHomeProfile: () => undefined,
   sendPentacleAssetCommand: jest.fn(), subscribePentacleAssetFrames: jest.fn(), getHostedDashboardPolicy: () => mockPolicy,
   subscribeHostedDashboardPolicy: (listener: () => void) => { mockPolicyListeners.add(listener); return () => { mockPolicyListeners.delete(listener); }; },
 }));

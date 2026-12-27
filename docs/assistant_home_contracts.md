@@ -264,3 +264,26 @@ The non-compact question body separates the prompt head at the first `? ` from
 muted context. Descriptions retain their first sentence and show later sentences
 as bullet rows. Compact Chats cards retain their existing text sizes. The
 `session:question_formatting` screenshot fixture covers multi-sentence content.
+
+## Optional personal phone view
+
+A verified phone can receive `home_profile` on the snapshot. The fields are
+`name`, `primary`, `hidden_boards` and the optional first accepted input
+sequence `first_seq`. An omitted profile keeps the shared experience. The
+same assistant and all authorized threads remain shared. The view provides
+organization only. Both phones may still receive alerts for either person.
+
+Use the server's `raw.home_sender` on USER events, `raw.home_people` on
+replies and addressed posts, and `home_people` on Home question notices.
+A missing audience defaults to the primary view. An explicit empty list
+appears in neither named view. Stream history retains its original sequence
+and coverage even when a whole page is for someone else. A login change
+invalidates outstanding reads and clears the former profile.
+
+The bound front desk manages dashboard visibility by name. A snapshot
+supplies the hidden board IDs and optional `boards_revision`. While signed
+in, the phone accepts a newer `dashboard.visibility.changed` selection for
+this connection. The selection filters the iPhone list including Design,
+preserving catalog order, review links and direct navigation. New boards
+are visible by default.
+The phone has no dashboard preference write command.

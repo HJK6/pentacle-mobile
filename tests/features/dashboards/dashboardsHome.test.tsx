@@ -114,6 +114,22 @@ async function renderHome() {
   await waitFor(() => expect(screen.getByTestId('dashboard-card-design-glance')).toBeTruthy());
 }
 
+it('observes Home settings without opening or retaining a stream subscription', async () => {
+  const stream = jest.requireActual<typeof import('../../../src/services/pentacleStream')>(
+    '../../../src/services/pentacleStream');
+  const count = stream.__getPentacleStreamSubscriberCountForTests;
+  expect(count()).toBe(0);
+  const page = render(<DashboardsScreen />);
+  try {
+    expect(count()).toBe(0);
+    await waitFor(() => expect(screen.getByTestId('dashboard-card-design-glance')).toBeTruthy());
+    expect(count()).toBe(0);
+  } finally {
+    page.unmount();
+  }
+  expect(count()).toBe(0);
+});
+
 describe('U1 heading', () => {
   it('is headed Dashboards, with no In review group, loading line or cached line when nothing is in review', async () => {
     await renderHome();
