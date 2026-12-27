@@ -627,7 +627,9 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
             }
           }
           cursor = page.next_key;
-          const endOfWindow = whole ? boundary : undefined;
+          // When both reads reached the end, the old cursor must not clip a late or restored row.
+          const bothFinal = page.has_more === false && window.at(-1)?.has_more === false;
+          const endOfWindow = whole && !bothFinal ? boundary : undefined;
           if (endOfWindow && cursor && compareKeys(cursor, endOfWindow) > 0) {
             // The refresh can cross the old boundary when new rows shift the pages.
             // Keep the oldest row already read and leave earlier rows for the next tap.

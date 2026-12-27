@@ -3731,7 +3731,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
           openChild: child => setAgentThreadTarget({parentStreamId: streamId, parentGeneration: session?.session_generation ?? null, child}) }}
         newerLabel={newerLabel} waitingCount={waitingCount}
         emptyStateVisible={emptyStateVisible && !hasLinkedRows} loadedEarlierRemaining={loadedEarlierRemaining}
-        {...paging}
+        loadEarlier={paging.loadEarlier} dragEarlier={paging.dragEarlier}
         loadingEarlier={loadingEarlier || !!linked.loading}
         onTouch={() => probeFocusedLiveness('tap')}
         onDrag={(active) => {
@@ -5339,9 +5339,10 @@ function LedgerChat({source, actions, extras, history}: LedgerConversation & His
   }), [pages, messages, home, preview, source.inlineHome, retainedTakes, readOnly, sourceDetail, intents, coveredConfirmed]);
   const transcriptData = useChatTranscript(feed, sourceNavigation?.exact);
   const nextKey = pages?.at(-1)?.next_key;
+  const paging = earlierHistory(pages?.at(-1), nextKey && onLoadEarlier ? () => onLoadEarlier(nextKey) : undefined);
   return <ChatPane history={history} newestEntry={pages?.[0]?.entries[0]} chrome={chrome} streamId={threadId}
       sourceNavigation={sourceNavigation} transcriptData={transcriptData} loadingEarlier={loadingEarlier}
-      {...earlierHistory(pages?.at(-1), nextKey && onLoadEarlier ? () => onLoadEarlier(nextKey) : undefined)}
+      loadEarlier={paging.loadEarlier} dragEarlier={paging.dragEarlier}
       bottomContent={!readOnly && source.delivery && actions.delivery
         ? <DeliveryControls source={source.delivery} actions={actions.delivery} navigate={actions.onSource} /> : null}
       intents={readOnly ? undefined : intents} remote={readOnly ? undefined : source.remote}
