@@ -3839,8 +3839,17 @@ function forceCloseSocketForLiveness(
 
 /** The service does not accept this phone. It answers an expired challenge the same way, so the phone keeps trying. */
 function refuseAccess(generation: number, socket: WebSocket, reason: string, closed?: { code?: number; wasClean?: boolean }) {
+  if (!socketGenerationMatches(generation) || socket !== ws) return;
   serviceHold = 'refused';
   invalidateAssistantThreadOrigins();
+  if (state.homeProfile) {
+    // Retire the named Home before dropping its filter. Ordinary socket
+    // loss retains the view, and queued sends and drafts keep their owners.
+    const home = getAssistantStreamId();
+    forgetChatRun(home);
+    const cleared: PhoneState = { ...state, homeProfile: undefined, notifications: [], messageSummaries: undefined };
+    setState(mutatePentacleEventBuckets(cleared, { type: 'evict-stream', streamId: home }));
+  }
   forceCloseSocketForLiveness(generation, socket, reason, reason, closed);
 }
 
