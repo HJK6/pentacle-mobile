@@ -1,5 +1,5 @@
 import React from 'react';
-import { Text, TextInput, View } from 'react-native';
+import { Text, TextInput, type TextInputProps, View } from 'react-native';
 import { Fonts, Tokens } from '../../../../constants/Colors';
 import { themedStyles } from '../../../../constants/themes';
 import type { MobileQuestionDraft, MobileQuestionItem } from '../../MobileQuestions';
@@ -24,6 +24,7 @@ export type TypedCardBodyProps = {
   onChange: (draft: MobileQuestionDraft) => void;
   onInputFocus?: () => void;
   onInputBlur?: () => void;
+  onNoteGrowth?: () => void;
   // The secure decline is separate from the regular answer draft.
   onSendAnswer: (answer: MobileQuestionAnswer) => void;
   later: LaterState;
@@ -77,8 +78,9 @@ export default function TypedCardBody(props: TypedCardBodyProps) {
       ) : null}
       <CardBlocks blocks={card.blocks_after} accent={accent} heading={card.kind === 'decision'} testPrefix={`${testPrefix}-after`} />
       {placeholder ? (
-        <TextInput
+        <AnswerNote
           testID={`${testPrefix}-own`}
+          onGrow={props.onNoteGrowth}
           value={draft.note}
           onChangeText={(note) => onChange({ ...draft, note })}
           onFocus={onInputFocus}
@@ -86,15 +88,38 @@ export default function TypedCardBody(props: TypedCardBodyProps) {
           placeholder={placeholder}
           placeholderTextColor={Tokens.palette.faint}
           editable={!replyDisabled}
-          multiline
-          style={styles.own}
         />
       ) : null}
     </View>
   );
 }
 
+// The note is last in the embedded card. Follow its growth only until the
+// native multiline editor takes over scrolling the insertion point.
+function AnswerNote({ onGrow, onFocus, onBlur, ...input }: TextInputProps & { onGrow?: () => void }) {
+  const focused = React.useRef(false);
+  const height = React.useRef(0);
+  React.useLayoutEffect(() => () => { focused.current = false; }, []);
+
+  return (
+    <TextInput
+      {...input}
+      multiline
+      style={onGrow ? [styles.own, styles.embeddedNote] : styles.own}
+      onFocus={(event) => { focused.current = true; onFocus?.(event); }}
+      onBlur={(event) => { focused.current = false; onBlur?.(event); }}
+      onLayout={({ nativeEvent: { layout } }) => {
+        const previous = height.current;
+        height.current = layout.height;
+        if (!onGrow || !focused.current || !previous || layout.height <= previous) return;
+        requestAnimationFrame(() => { if (focused.current) onGrow(); });
+      }}
+    />
+  );
+}
+
 const styles = themedStyles(() => ({
+  embeddedNote: { maxHeight: 120 },
   stack: { gap: 12 },
   prompt: { color: Tokens.palette.text, fontFamily: Fonts.rajdhani.semiBold, fontSize: 19, lineHeight: 24 },
   own: { minHeight: 44, borderWidth: 1, borderColor: Tokens.palette.line, borderRadius: 4, paddingHorizontal: 14, paddingVertical: 11, color: Tokens.palette.text, fontFamily: Fonts.jetBrainsMono.regular, fontSize: 12, lineHeight: 16 },
