@@ -23,10 +23,10 @@ import { ChatOpening } from '../../src/components/chat/Opening';
 import { decodeThreadShow, hasThreadAppendTarget, threadShowRequest, threadTimelineRequest, type ThreadLead, type ThreadShow } from '../../src/services/threadLedger';
 import { createThreadListPosition } from '../../src/services/threadViewModels';
 import { mergeRemoteTurns, threadTurnAccepted, type RemoteTurn } from '../../src/services/threadTurnPresentation';
-import { createThreadSendBinding, manageThread, readThreadLedger, readLatestThreadTimeline, voiceTransportSnapshot } from '../../src/services/pentacleStream';
+import { createThreadSendBinding, manageThread, readThreadLedger, readLatestThreadTimeline, returnUnsentMessages, voiceTransportSnapshot } from '../../src/services/pentacleStream';
 import { repeatsArchive, threadArchiveRequest, threadManageRefusal, threadRenameRequest } from '../../src/services/threadManage';
 import { dismissReplaceRequest, leadsByThread, replaceRequest } from '../../src/services/threadReplace';
-import { draftText, moveDraft, setDraft as setChatDraft } from '../../src/services/composerDrafts';
+import { draftLeaving, draftText, moveDraft, returnToDraft, setDraft as setChatDraft } from '../../src/services/composerDrafts';
 import { moveStagedAttachments } from '../../src/services/composerAttachments';
 import { outboxStore, type ThreadIntentEntry, type ThreadOutboxIntent } from '../../src/services/outboxStore';
 import type { ThreadReadStatus } from '../../src/services/threadSendCoordinator';
@@ -82,6 +82,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     pending.retire();
   }, []);
   const draftResumeIds = useRef<Record<string, string>>({});
+  const latestDrafts = useRef(drafts);
+  latestDrafts.current = drafts;
   /** The binding whose saved draft is in the box. */
   const draftLoaded = useRef<Binding | null>(null);
   const [intents, setIntents] = useState<readonly ThreadIntentEntry[]>([]);
@@ -399,7 +401,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       if (text && !revision) { revision = newId(); await next.setDraft(text, revision); }
       const key = threadChatDraftKey(id);
       // What was written in the agent's own chat goes on here, and leaves it once it is kept. More can arrive meanwhile.
-      for (let carried = draftText(key); carried; carried = draftText(key)) {
+      for (let carried = draftText(key); carried && !draftLeaving(key); carried = draftText(key)) {
         text = [text, carried].filter(Boolean).join('\n'); revision = newId();
         await next.setDraft(text, revision, state.threadDraftMedia?.[id]);
         setChatDraft(key, current => current.slice(carried.length).replace(/^\n/, ''));
@@ -425,6 +427,10 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     });
   }, [select, reconcile, launch]);
   const stagingKey = (id: string) => accountScope ? JSON.stringify(['thread-reply', accountScope, id]) : undefined;
+  const returning = useRef<(() => void) | null>(null);
+  useEffect(() => () => returning.current?.(), []);
+  const waiting = useRef<(() => void) | null>(null);
+  useEffect(() => { if (!busy) { const take = waiting.current; waiting.current = null; take?.(); } }, [busy]);
   // The draft belongs to the thread. What still lies under one of its agents moves there once.
   // Then the composer that is open now takes it: the agent's own chat, or the thread itself.
   const onComposer = (id: string, chat: boolean, agents: readonly string[]) => {
@@ -432,21 +438,33 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     const take = () => {
       if (selectedRef.current !== id || outboxStore.scopeHash() !== scope) return;
       for (const agent of agents) moveDraft(agent, key);
+      const sent = draftLeaving(key);
+      if (sent && !chat) { void sent.then(take); return; }
       const open = !!bindingRef.current?.isCurrent() && draftLoaded.current === bindingRef.current;
       if (!chat) {
+        // A message that is leaving this box takes its own words out first.
+        if (busyRef.current) { waiting.current = take; return; }
         if (staged) moveStagedAttachments(key, staged, true);
         const words = open ? draftText(key) : '';
-        if (words) { edit(id, [drafts[id], words].filter(Boolean).join('\n')); setChatDraft(key, ''); }
+        if (words) { edit(id, [latestDrafts.current[id], words].filter(Boolean).join('\n')); setChatDraft(key, ''); }
         return;
       }
       if (staged) moveStagedAttachments(staged, key, false);
       const saved = outboxStore.snapshot(), revision = saved.threadDraftRevisions[id];
-      const words = open ? drafts[id] : saved.threadIntents.some(entry => entry.intent.draftRevision === revision) ? '' : saved.threadDrafts[id];
+      const words = open ? latestDrafts.current[id] : saved.threadIntents.some(entry => entry.intent.draftRevision === revision) ? '' : saved.threadDrafts[id];
       if (!words) return;
       setChatDraft(key, current => [current, words].filter(Boolean).join('\n'));
       if (open) edit(id, ''); else void outboxStore.setThreadDraft(id, '', newId(), saved.threadDraftMedia?.[id]).catch(() => undefined);
     };
     take();
+    returning.current?.();
+    returning.current = returnUnsentMessages(id, chat ? agents[0] : undefined, async (words, images) => {
+      while (draftLeaving(key)) await draftLeaving(key);
+      if (outboxStore.scopeHash() !== scope) throw new Error('Account changed');
+      const saved = returnToDraft(key, words, images);
+      take();
+      await saved;
+    });
     // After a cold start the saved drafts can arrive later than the thread.
     if (scope && !outboxStore.snapshot().ready) void outboxStore.restore().then(take).catch(() => undefined);
   };

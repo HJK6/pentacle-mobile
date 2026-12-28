@@ -29,6 +29,7 @@ jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true, useNavigation: () => ({}) }));
 jest.mock('expo-modules-core', () => ({ ...jest.requireActual('expo-modules-core'), uuid: { v4: () => String(++mockUuid) } }));
 jest.mock('../src/services/pentacleStream', () => ({
+  returnUnsentMessages: () => () => undefined,
   voiceTransportSnapshot: () => mockSocket, subscribeVoiceTransport: () => () => {},
   subscribeAssistantOriginsChanged: () => () => {},
   usePentacleStreamSelectorWhen: (_enabled: boolean, select: (state: any) => unknown) => select({ sessions: [{ ...mockLead, session_generation: 'one', host: 'host-a', model: 'claude-fable-5', effort: 'high' }], notifications: [], workLanes: null }),

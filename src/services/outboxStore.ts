@@ -31,6 +31,8 @@ export type OutboxText = Base & {
   streamId: string;
   originGeneration?: string | null;
   frame: Record<string, unknown>;
+  // Failed, and certainly not with the service: never written, or refused each time. Without it nobody knows.
+  unsent?: true;
 };
 export type OutboxPhoto = Omit<OutboxText, 'kind'> & {
   kind: 'photo';
@@ -523,6 +525,16 @@ export class OutboxStore {
       });
     this.admission = work;
     return work;
+  }
+  /** Copies of a photo message's images for a composer. They outlive its record. */
+  async copyImages({ attachments }: OutboxPhoto): Promise<ProcessedAsset[]> {
+    const images: ProcessedAsset[] = [];
+    for (const { staged_path, mime, width, height, bytes } of attachments) {
+      const fileName = `returned-${this.io.uuid()}.${mime.split('/')[1] ?? 'jpeg'}`, uri = this.io.cacheRoot + fileName;
+      await this.io.copy(staged_path, uri);
+      images.push({ uri, fileName, mimeType: mime, width: width ?? null, height: height ?? null, bytes });
+    }
+    return images;
   }
   private durable(scopeHash: string, revision: string) {
     return [...this.records.values()].some((e) => e.scopeHash === scopeHash && !e.removed && (

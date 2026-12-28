@@ -1,4 +1,5 @@
-import { moveStagedAttachments, resetStagedAttachments } from './composerAttachments';
+import { moveStagedAttachments, resetStagedAttachments, setStagedAttachments } from './composerAttachments';
+import type { ProcessedAsset } from './imageCapture';
 import { outboxStore } from './outboxStore';
 import { useCallback, useState, useSyncExternalStore } from 'react';
 
@@ -14,13 +15,31 @@ export function setDraft(streamId: string, value: string | ((text: string) => st
   if (outboxStore.scopeHash()) void outboxStore.setDraft(streamId,text).catch(() => undefined);
   for (const listener of listeners) listener();
 }
-/** The words and photos go on in another composer. */
+// The words of a message on its way are no draft: an accepted one clears them, a refused one leaves them.
+const leaving = new Map<string, Promise<void>>();
+/** Settles once the message that is leaving this composer has gone or was refused. */
+export const draftLeaving = (streamId: string) => leaving.get(streamId);
+export function markDraftLeaving(streamId: string) {
+  let settle!: () => void;
+  const mine = new Promise<void>(resolve => { settle = resolve; });
+  leaving.set(streamId, mine);
+  return () => { if (leaving.get(streamId) === mine) leaving.delete(streamId); settle(); };
+}
+/** The words and photos go on in another composer. Those of a message on its way stay. */
 export function moveDraft(from: string, to: string) {
+  if (leaving.has(from)) return;
   moveStagedAttachments(from, to, false);
   const words = draftText(from);
   if (!words) return;
   setDraft(to, current => [current, words].filter(Boolean).join('\n'));
   setDraft(from, '');
+}
+/** A message that was not sent comes back behind what is written now. Settles once its words are saved. */
+export async function returnToDraft(streamId: string, words: string, images: ProcessedAsset[]) {
+  if (images.length) setStagedAttachments(streamId, current => [...current, ...images]);
+  if (!words) return;
+  setDraft(streamId, current => [current, words].filter(Boolean).join('\n'));
+  await outboxStore.setDraft(streamId, draftText(streamId));
 }
 // An open reply label owns the words in its box. Text from elsewhere asks first.
 const holders = new Map<string, () => boolean>();
