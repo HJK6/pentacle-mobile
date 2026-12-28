@@ -21,7 +21,9 @@ const original = global.WebSocket;
 let app: Awaited<ReturnType<typeof open>>;
 
 beforeEach(async () => {
-  jest.useFakeTimers({ now: Date.parse('2026-12-28T14:05:00Z') });
+  // The setup returns to real timers before the screen is taken down. A replaced immediate cleared after
+  // that stops every real one for the test files that follow in the same process.
+  jest.useFakeTimers({ now: Date.parse('2026-12-28T14:05:00Z'), doNotFake: ['setImmediate', 'clearImmediate'] });
   jest.doMock('react', () => React);
   mockDisk.clear(); mockKeychain.clear();
   mockKeychain.set(TOKEN, envelope());
