@@ -7462,6 +7462,20 @@ describe('ordinary desk thread reading and sending', () => {
         expect(frames('send')).toHaveLength(when === 'check' ? 0 : 1);
       });
 
+    test.each([true, false])('any refusal comes back only when the service says that nothing was typed (%s)', async said => {
+      await mountJourney('registered');
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const frame = await sendUntil('service');
+      show = ledBy(agentB, swapped);
+      await act(async () => socket.message({ type: 'send.error', request_id: frame.request_id, optimistic_id: frame.optimistic_id, ok: false,
+        error_code: 'host_offline', error: 'The computer is offline', ...(said && { phase: 'not_started' }) }));
+      await tick(25_000);
+      expect(input().props.value).toBe(said ? line : '');
+      expect(messages()).toHaveLength(said ? 0 : 1);
+      expect(frames('send')).toHaveLength(1);
+    });
+
     test('comes back after a restart of the app, also into the chat of the next agent', async () => {
       await mountJourney('registered');
       fireEvent.changeText(input(), line);
