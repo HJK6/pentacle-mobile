@@ -1002,7 +1002,7 @@ function AppLayout() {
   const navigatorRendered = fontsReady || process.env.EXPO_PUBLIC_HARNESS === '1';
   // The stored theme is applied during preference hydration, before the first screen renders.
   const preferencesHydrated = useUserPreferencesHydrated();
-  // Re-render on a switch: the lock screen and enroll header read theme colours here.
+  // Re-render on a switch: the lock screen reads theme colours here.
   useActiveTheme();
   const { locked, authenticate } = useBiometricLock('Pentacle');
   const [voiceForeground, setVoiceForeground] = useState(AppState.currentState === 'active');
@@ -1096,20 +1096,11 @@ function AppLayout() {
           // headerShown:false MUST be the stack default. With the native-stack default
           // (headerShown:true), react-native-screens (v4) lays out header machinery that
           // renders a transparent native view over the nested bottom-tab bar's footprint,
-          // swallowing every tab tap (UPDATES/SETTINGS/CHATS unresponsive). Defaulting the
-          // header off and enabling it only where it's actually used (enroll) removes that
-          // intercepting layer. See public_behavior_spec.
+          // swallowing every tab tap (UPDATES/SETTINGS/CHATS unresponsive). No screen turns it
+          // on; each draws its own header. See public_behavior_spec.
           <Stack screenOptions={{ headerShown: false }}>
             <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-            <Stack.Screen
-              name="enroll"
-              options={{
-                headerShown: true,
-                title: 'Enroll Device',
-                headerStyle: { backgroundColor: Colors.surface },
-                headerTintColor: Colors.text,
-              }}
-            />
+            <Stack.Screen name="enroll" options={{ headerShown: false }} />
             <Stack.Screen name="pentacle/session/[streamId]" options={{ headerShown: false }} />
             <Stack.Screen
               name="pentacle/dashboard/[dashboardId]"

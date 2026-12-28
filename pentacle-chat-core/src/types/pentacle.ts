@@ -645,6 +645,9 @@ export interface OptimisticSendState {
   // pasted body, so it is never assumed Sent or retried; a later landed or
   // not_landed receipt still resolves it. Cleared when a retry starts.
   approval_prompt_waiting?: boolean;
+  // The answer without landing proof said that the message waits in the agent's
+  // queue. For the caption only: the send stays as unsettled as without it.
+  provider_queue_seen?: boolean;
   status: OptimisticSendStatus;
   created_at: number;
   dispatched_at?: number;

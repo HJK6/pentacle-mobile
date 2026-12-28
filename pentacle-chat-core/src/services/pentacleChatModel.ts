@@ -1661,6 +1661,7 @@ function sessionDetailInputSignature(
       send.status,
       send.failure_reason || '',
       send.turn_queued === true ? 'queued' : '',
+      send.provider_queue_seen === true ? 'seen' : '',
     ].join(':'))
     .join('|');
   return JSON.stringify({
@@ -1929,7 +1930,8 @@ function buildSessionTranscriptRows(
       if (receiptCaption) nextItem.receiptCaption = receiptCaption;
     }
     if (event.client_origin === true && send && !['failed', 'cancelled', 'returned_to_prompt'].includes(send.status)) {
-      nextItem.receiptCaption = providerQueued ? 'queued'
+      const queueSeen = send.status === 'indeterminate' && send.provider_queue_seen === true;
+      nextItem.receiptCaption = providerQueued || queueSeen ? 'queued'
         : send.provider_queued === false ? 'sent'
         : nextItem.receiptCaption === 'sent' && send.status === 'indeterminate' ? 'sending'
         : nextItem.receiptCaption ?? 'sending';

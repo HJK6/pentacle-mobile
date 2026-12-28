@@ -225,8 +225,7 @@ test('root Stack defaults headerShown:false so the native-stack does not swallow
   expect(routerMock().stackRoot).toHaveBeenCalledWith(
     expect.objectContaining({ screenOptions: expect.objectContaining({ headerShown: false }) }),
   );
-  // (tabs) and the session screen stay headerless (session renders its own header); only enroll
-  // re-enables a native header — and the tab bar stays clickable with it enabled.
+  // No screen turns a native header on; each draws its own.
   expect(routerMock().stackScreens).toHaveBeenCalledWith(
     expect.objectContaining({ name: '(tabs)', options: expect.objectContaining({ headerShown: false }) }),
   );
@@ -234,8 +233,9 @@ test('root Stack defaults headerShown:false so the native-stack does not swallow
     expect.objectContaining({ name: 'pentacle/session/[streamId]', options: expect.objectContaining({ headerShown: false }) }),
   );
   expect(routerMock().stackScreens).toHaveBeenCalledWith(
-    expect.objectContaining({ name: 'enroll', options: expect.objectContaining({ headerShown: true }) }),
+    expect.objectContaining({ name: 'enroll', options: expect.objectContaining({ headerShown: false }) }),
   );
+  expect(routerMock().stackScreens.mock.calls.filter(([screen]: any) => screen.options?.headerShown)).toEqual([]);
 });
 
 test.each([['normal', undefined], ['harness', '1']])(
@@ -254,7 +254,7 @@ test.each([['normal', undefined], ['harness', '1']])(
   },
 );
 
-test('a theme switch restyles the lock screen and the enroll header built in the root layout', async () => {
+test('a theme switch restyles the lock screen built in the root layout', async () => {
   const RootLayout = loadRootLayout();
   // The same module instances the freshly loaded layout uses.
   const themes = require('../../constants/themes') as typeof import('../../constants/themes');
@@ -264,12 +264,11 @@ test('a theme switch restyles the lock screen and the enroll header built in the
     name: 'layout-probe',
     label: 'Layout probe',
     palette: { ...themes.cosmic.palette, onPrimary: '#123456' },
-    legacy: { ...themes.cosmic.legacy, surface: '#654321' },
   });
   try {
     biometricMock().mockReturnValue({ locked: true, authenticate: jest.fn() });
     pushMock().mockReturnValue({ expoPushToken: null, error: null });
-    const locked = await renderHydrated(<RootLayout />);
+    await renderHydrated(<RootLayout />);
     expect(screen.getByText('Unlock with Face ID')).toHaveStyle({ color: '#fff' });
 
     await act(async () => {
@@ -277,20 +276,6 @@ test('a theme switch restyles the lock screen and the enroll header built in the
     });
 
     expect(screen.getByText('Unlock with Face ID')).toHaveStyle({ color: '#123456' });
-    locked.unmount();
-    await act(async () => {
-      await preferences.setUserPreference('theme', 'cosmic');
-    });
-    biometricMock().mockReturnValue({ locked: false, authenticate: jest.fn() });
-    await renderHydrated(<RootLayout />);
-    routerMock().stackScreens.mockClear();
-    await act(async () => {
-      await preferences.setUserPreference('theme', 'layout-probe');
-    });
-    expect(routerMock().stackScreens).toHaveBeenCalledWith(expect.objectContaining({
-      name: 'enroll',
-      options: expect.objectContaining({ headerStyle: { backgroundColor: '#654321' } }),
-    }));
   } finally {
     unregister();
   }

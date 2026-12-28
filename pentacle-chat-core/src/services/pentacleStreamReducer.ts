@@ -911,11 +911,13 @@ export function markOptimisticIndeterminateByRequestId(
   state: PentacleStreamState,
   requestId: string,
   indeterminateAt: number,
+  opts: { queueSeen?: boolean } = {},
 ): PentacleStreamState {
   return updateOptimisticSendByRequestId(state, requestId, (send) => ({
     ...send,
     status: 'indeterminate',
     indeterminate_at: indeterminateAt,
+    ...(opts.queueSeen === undefined ? {} : { provider_queue_seen: opts.queueSeen }),
   }));
 }
 
@@ -996,6 +998,7 @@ export function retryOptimisticSend(
       failed_at: undefined,
       failure_reason: undefined,
       provider_queued: undefined,
+      provider_queue_seen: undefined,
       approval_prompt_waiting: undefined,
     };
   });
