@@ -17,6 +17,8 @@ import { useThreadStatusContext } from './useThreadStatusContext';
 import { useThreadMilestones } from './useThreadMilestones';
 import { useThreadStatus, type WarmStatus } from './useThreadStatus';
 import type { ThreadStatusPage } from '../../services/threadStatus';
+import { canArchiveThread, shownLead } from '../../services/threadManage';
+import type { ThreadManage } from './ThreadMenu';
 import { confirmedThreadRequests, type ThreadTurn } from '../../services/threadTurnPresentation';
 
 /** Injected fixture reads only; this component does not own a transport or credentials. */
@@ -34,6 +36,7 @@ export type FixtureThreadReader = {
   anchor?: (threadId: string, source: ThreadTimelineKey) => Promise<ThreadTimelineEntry | null>;
   status?: (threadId: string, decisions?: boolean, before?: number) => Promise<ThreadStatusPage>;
   refreshOverview?: () => void;
+  manage?: { rename: (threadId: string, title: string) => Promise<void>; archive: (threadId: string, lead: ThreadLead | null) => Promise<void> };
 };
 
 function detailBinding(show: Detail) {
@@ -799,6 +802,23 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
   const milestones = useThreadMilestones(reader.milestones, authorized ? selected?.threadId : undefined, status.scope, milestoneRefresh, recheckAccess);
   milestonesFailed.current = !!milestones.failed;
   const context = useThreadStatusContext(reader, authorized ? selected?.show ?? null : null, status.scope, milestones.entries, milestoneRefresh, recheckAccess, rejectRead);
+  const managing = authorized ? selected?.show : undefined;
+  const manage: ThreadManage | undefined = reader.manage && managing ? {
+    canDelete: canArchiveThread(managing),
+    rename: async title => {
+      await reader.manage!.rename(managing.thread_id, title);
+      reader.refreshOverview?.();
+      if (active.current?.threadId === managing.thread_id) await recheckAccess(managing.thread_id);
+    },
+    archive: async () => {
+      const id = managing.thread_id;
+      await reader.manage!.archive(id, shownLead(managing));
+      threadChatCache.drop(id);
+      onReadDenied?.(id);
+      reader.refreshOverview?.();
+      if (active.current?.threadId === id) (onBack ?? (() => select(null)))();
+    },
+  } : undefined;
   // A filtered-out destination exists only in the detail view. Never add it to the list or chooser.
   let visible = threads;
   const denied = selected?.unavailable && (reader.filtered || selected.accessDenied || !!selected.combinedTarget);
@@ -848,7 +868,7 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     pages: selected?.threadId === thread.id ? selected.pages : undefined,
     coveredConfirmed: selected?.threadId === thread.id ? selected.coveredConfirmed : undefined,
   }; });
-  return <ThreadBrowser listState={listFailed ? 'failed' : listPending ? 'loading' : undefined} onBack={onBack} listPosition={listPosition} status={reader.status && selected ? { ...status, messagesReadyAt: selected.messagesReadyAt } : undefined} milestones={milestones} statusContext={context}
+  return <ThreadBrowser listState={listFailed ? 'failed' : listPending ? 'loading' : undefined} onBack={onBack} listPosition={listPosition} status={reader.status && selected ? { ...status, messagesReadyAt: selected.messagesReadyAt } : undefined} milestones={milestones} statusContext={context} manage={manage}
     readSource={authorized && reader.anchor && selected ? async source => {
       const version = epoch.current;
       try {

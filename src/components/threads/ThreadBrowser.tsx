@@ -1,4 +1,5 @@
 import { ThreadMark } from './ThreadMark';
+import { ThreadMenu, type ThreadManage } from './ThreadMenu';
 import type { Delivery } from '../chat/Delivery';
 import type { DashboardLink, ThreadMedia } from 'pentacle-chat-core';
 import type { PentacleMessageSummary } from 'pentacle-chat-core';
@@ -63,10 +64,10 @@ export type ThreadView = {
   coveredConfirmed?: ReadonlySet<string>;
 };
 
-type Props = { /** Without this the list is settled. */ listState?: 'loading' | 'failed'; onBack?: () => void; listPosition?: ThreadListPosition; status?: ThreadStatusController; statusContext?: ThreadStatusContext; milestones?: ThreadMilestones; readSource?: (key: ThreadTimelineKey) => Promise<ThreadTimelineEntry | null>; waiting?: boolean; newThread?: NewThreadAction; threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; delivery?: Delivery };
+type Props = { /** Without this the list is settled. */ listState?: 'loading' | 'failed'; onBack?: () => void; listPosition?: ThreadListPosition; status?: ThreadStatusController; statusContext?: ThreadStatusContext; manage?: ThreadManage; milestones?: ThreadMilestones; readSource?: (key: ThreadTimelineKey) => Promise<ThreadTimelineEntry | null>; waiting?: boolean; newThread?: NewThreadAction; threads: readonly ThreadView[]; selectedThreadId?: string | null; onSelectThread?: (threadId: string | null) => void; loadingEarlier?: boolean; onLoadEarlier?: (threadId: string, cursor: unknown) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; delivery?: Delivery };
 
 /** The base view deliberately performs no network requests or sends. */
-export function ThreadBrowser({ listState, onBack, newThread, threads, listPosition, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents, remote, delivery, status, waiting, milestones, readSource, statusContext }: Props) {
+export function ThreadBrowser({ listState, onBack, newThread, threads, listPosition, selectedThreadId, onSelectThread, onLoadEarlier, loadingEarlier, drafts, onDraftChange, onSend, mediaDraft, sendEnabled = false, sendPending = false, intents, remote, delivery, status, waiting, milestones, readSource, statusContext, manage }: Props) {
   const { palette: p, scheme } = useActiveTheme();
   const localPosition = useMemo(createThreadListPosition, []);
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
@@ -104,6 +105,8 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
     if (opened && !open) setOpened(null);
     else if (opened && opened.binding === undefined && bound !== undefined) setOpened({ ...opened, binding: bound });
   }, [opened, open, bound]);
+  // The menu of the thread, its name and its question show the conversation through, so a secret on it hides.
+  const [covered, setCovered] = useState(false);
   const { questions, threadDeck } = useChatQuestions(statusContext?.chatQuestions, selectedId);
   const back = <Pressable testID="thread-detail-back" accessibilityRole="button"
     accessibilityLabel={open ? 'Back to conversation' : onBack ? 'Back' : 'Back to threads'}
@@ -122,12 +125,13 @@ export function ThreadBrowser({ listState, onBack, newThread, threads, listPosit
       </View>
       {chip && status && <StatusChip status={status} attention={!!waiting || !!statusContext?.questions.length} open={open}
         toggle={() => showStatus(!open)} />}
+      {chip && manage && <ThreadMenu key={selected.id} title={selected.title} manage={manage} onCover={setCovered} />}
     </View>;
   const titleHeader = header(!!status && !selected?.hideContent && !selected?.loading);
   if (selected?.loading) return <View style={styles.screen}>{titleHeader}<ActivityIndicator accessibilityLabel="Opening thread" /></View>;
   if (selected) {
     const chrome = { ...hostChrome(session?.host || '', session?.session_kind), title: selected.title };
-    const conversation = (header: React.ReactNode, navigation?: ThreadSourceNavigation, visible = true) => selected.chat
+    const conversation = (header: React.ReactNode, navigation?: ThreadSourceNavigation, uncovered = true, visible = uncovered && !covered) => selected.chat
       ? <ConnectedChat key={selected.id} linkedHistory={selected.linkedHistory} unconfirmed={selected.unconfirmed} binding={{...selected.chat, threadId: selected.id}} header={header} sourceNavigation={navigation} conversationVisible={visible} />
       : <View testID="thread-transcript-shell" style={[styles.screen, { backgroundColor: p.ink }]}>
         {/* Chat paints from the screen origin. The tab has already reserved the top inset. */}

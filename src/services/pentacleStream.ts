@@ -14,6 +14,7 @@ import { ThreadSendCoordinator } from './threadSendCoordinator';
 import { confirmedThreadRequests } from './threadTurnPresentation';
 import { invalidateThreadReview, matchesThreadQuestion, sameThreadQuestion, subscribeThreadReviewInvalidation, type ThreadQuestionBinding } from './threadStatusContext';
 import { decodeThreadList, decodeThreadShow, threadReadAccessDenied, threadShowRequest, decodeThreadAppend, decodeThreadAppendStatus, threadTimelineRequest, type ThreadLead, type ThreadShow } from './threadLedger';
+import { THREAD_ARCHIVE, THREAD_RENAME, type threadArchiveRequest, type threadRenameRequest } from './threadManage';
 import {
   carryColdOutboxPreviews,
   earlierLocalMessageIds,
@@ -5219,7 +5220,9 @@ function handleMessageInner(raw: string, parsed: ParsedInboundFrame) {
           // Ordinary links also miss the protected home lookup. The fallback
           // still has to authorize the thread through its own show and reads.
           const homeMiss = expected === 'thread_ledger.assistant.home.resolve' && code === 'thread_not_found';
-          if (!homeMiss && pending.threadAccess && threadReadAccessDenied(error)) denyThreadAccess(pending.threadAccess);
+          // A refused change says nothing about reading. The next read proves that itself.
+          const change = expected === THREAD_RENAME || expected === THREAD_ARCHIVE;
+          if (!homeMiss && !change && pending.threadAccess && threadReadAccessDenied(error)) denyThreadAccess(pending.threadAccess);
           pending.reject(error);
         } else {
           if (expected === 'thread_ledger.thread.show' && pending.threadAccess
@@ -7416,7 +7419,8 @@ async function threadLedgerRpc(payload: Record<string, unknown>, id: string, acc
   if (!promptRead && type !== 'thread_ledger.thread.spawn' && type !== 'thread_ledger.thread.list' && type !== 'thread_ledger.thread.show' && type !== 'thread_ledger.thread.status' && type !== 'thread_ledger.timeline' && type !== 'thread_ledger.thread.append.v1' && type !== 'thread_ledger.thread.append.status'
       && type !== 'thread_ledger.assistant.home.resolve' && type !== 'thread_ledger.assistant.home.history'
       && type !== 'thread_ledger.thread.start.v2' && type !== 'thread_ledger.thread.start.status.v2'
-      && type !== 'thread_ledger.thread.append.v2' && type !== 'thread_ledger.thread.append.status.v2' && type !== 'thread_ledger.thread.pending.v2') throw new Error('Invalid thread request');
+      && type !== 'thread_ledger.thread.append.v2' && type !== 'thread_ledger.thread.append.status.v2' && type !== 'thread_ledger.thread.pending.v2'
+      && type !== THREAD_RENAME && type !== THREAD_ARCHIVE) throw new Error('Invalid thread request');
   const snapshot = voiceTransportSnapshot();
   if (!snapshot.ready) throw new Error('Thread authorization unavailable');
   if (pendingRequests.has(id)) throw new Error('Thread request ID already in use');
@@ -7489,6 +7493,12 @@ export function readThreadLedger(payload: Record<string, unknown>, id: string): 
     return Promise.reject(new Error('Invalid thread milestone read'));
   }
   return threadLedgerRpc(payload, id);
+}
+
+/** Rename or archive one thread. The service checks the revision and the agent named in the request. */
+export async function manageThread(payload: ReturnType<typeof threadRenameRequest> | ReturnType<typeof threadArchiveRequest>, id: string): Promise<void> {
+  const reply = await threadLedgerRpc(payload, id) as { thread_id?: unknown };
+  if (reply?.thread_id !== payload.thread_id) throw new Error('Thread request unavailable');
 }
 
 async function threadScope() {

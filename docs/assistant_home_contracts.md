@@ -206,6 +206,16 @@ toggles it when the pending count is positive. At zero the button does nothing.
 Ordinary agent chats use the in-chat question button. Registered and saved threads
 embed the verified questions for that thread without a question button.
 
+The vertical dots to the right of Status in an open thread offer Rename and Delete.
+Rename uses `thread.rename`. Delete sends `thread.archive.v1` with the revision and
+agent of a fresh `thread.show`, after checking that the agent is still the one shown
+when the person asked. The service finishes the thread, keeps its history and closes
+the agent only if it has no other work. Delete is left out unless the thread
+advertises `archive_protocol: "thread_archive_v1"`. After a lost answer, Delete reads
+the thread again. It repeats the same request while the thread is unchanged, and a
+thread that was reopened since gets a new one. A secret shown in the conversation
+hides while the menu, the new name or the question is open, as it does behind Status.
+
 ## Answering questions
 
 Approved embedded-card design: `mobile/Pentacle Questions Embedded.html`, version 11, frames 01–02.

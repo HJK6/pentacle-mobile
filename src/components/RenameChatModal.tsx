@@ -8,6 +8,7 @@ import { themedStyles } from '@/constants/themes';
 type Props = {
   visible: boolean;
   initialName: string;
+  subject?: 'chat' | 'thread';
   onSubmit: (name: string) => void;
   onClose: () => void;
 };
@@ -15,10 +16,10 @@ type Props = {
 /**
  * Cross-platform rename dialog (replaces the iOS-only Alert.prompt). A
  * prefilled text input; Save is disabled until the value is non-empty and
- * changed. Used by both the session screen and the chats list.
+ * changed. Used by the session screen, the chats list and an open thread.
  */
-export default function RenameChatModal({ visible, initialName, onSubmit, onClose }: Props) {
-  useVoiceSurface({ page_id: 'other', title: 'Rename chat' }, visible, { priority: 2, bottom: 24 });
+export default function RenameChatModal({ visible, initialName, subject = 'chat', onSubmit, onClose }: Props) {
+  useVoiceSurface({ page_id: 'other', title: `Rename ${subject}` }, visible, { priority: 2, bottom: 24 });
   const [value, setValue] = useState(initialName);
 
   useEffect(() => {
@@ -39,13 +40,13 @@ export default function RenameChatModal({ visible, initialName, onSubmit, onClos
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose} testID="rename-chat-modal">
         <Pressable style={styles.card} onPress={(event) => event?.stopPropagation?.()}>
-          <Text style={styles.title}>Rename chat</Text>
+          <Text style={styles.title}>{`Rename ${subject}`}</Text>
           <TextInput
             testID="rename-chat-input"
             style={styles.input}
             value={value}
             onChangeText={setValue}
-            placeholder="Chat name"
+            placeholder={subject === 'chat' ? 'Chat name' : 'Thread name'}
             placeholderTextColor={Tokens.palette.muted}
             autoFocus
             selectTextOnFocus
@@ -69,7 +70,7 @@ export default function RenameChatModal({ visible, initialName, onSubmit, onClos
               onPress={handleSave}
               disabled={!canSave}
               accessibilityRole="button"
-              accessibilityLabel="Save chat name"
+              accessibilityLabel={`Save ${subject} name`}
             >
               <Text style={[styles.saveText, !canSave && styles.saveTextDisabled]}>Save</Text>
             </Pressable>
