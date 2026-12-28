@@ -7409,6 +7409,142 @@ describe('ordinary desk thread reading and sending', () => {
     expect(mockStore.snapshot().drafts[threadChatDraftKey(thread_id)] ?? '').toBe('');
   });
 
+  describe('a message refused after its box is empty', () => {
+    const line = 'Send me once', chatKey = threadChatDraftKey(thread_id);
+    const session = () => ({ stream_id: lead.stream_id, session_generation: lead.generation, host: 'hostc', provider: 'codex',
+      session_name: 'fixture-planner', bootstrap_state: 'ready', title: planner, online: true });
+    const rows = () => Object.values(stream.getPentacleStreamState().optimisticSends ?? {});
+    const messages = () => mockStore.snapshot().entries.filter(entry => entry.kind === 'text' || entry.kind === 'photo');
+    /** Sends up to the service's answer, or up to the check after the save. */
+    async function sendUntil(when: string) {
+      const stays = show;
+      if (when !== 'check') { fireEvent.press(sendButton()); await tick(300); return frames('send').at(-1)!; }
+      holdNextShow = true;
+      fireEvent.press(sendButton());
+      await waitFor(() => expect(heldShowFrame?.thread_id).toBe(thread_id));
+      const first = heldShowFrame!;
+      await act(async () => { holdNextShow = true; socket.message({ ...stays, request_id: first.request_id }); await jest.advanceTimersByTimeAsync(50); });
+      expect(heldShowFrame!.request_id).not.toBe(first.request_id);
+      return heldShowFrame!;
+    }
+    async function refuse(when: string, frame: Record<string, any>) {
+      await act(async () => socket.message(when === 'check' ? { ...show, request_id: frame.request_id }
+        : { type: 'send.error', request_id: frame.request_id, optimistic_id: frame.optimistic_id, ok: false, error_code: 'thread_chat_stale' }));
+      await tick(1000);
+    }
+    async function reconnect(sessions: unknown[]) {
+      await act(async () => { await jest.advanceTimersByTimeAsync(5000); });
+      socket = ThreadSocket.instances.at(-1)!; greet(socket);
+      await act(async () => { socket.message({ type: 'snapshot', sessions, events: [] }); await jest.advanceTimersByTimeAsync(0); });
+    }
+
+    test.each(['check', 'service'].flatMap(when => ['open', 'left', 'opened later', 'agent closed'].map(how => [when, how])))(
+      'comes back into the box of the thread that has another agent (%s, %s)', async (when, how) => {
+        await mountJourney('registered');
+        fireEvent.changeText(input(), line);
+        await tick(300);
+        const frame = await sendUntil(when);
+        expect(messages()).toHaveLength(1);
+        const reopen = async () => { render(<ThreadsScreen initialThreadId={thread_id} />); await tick(500); };
+        if (how !== 'open') await cleanupAsync();
+        show = ledBy(agentB, swapped);
+        if (how === 'left' || how === 'agent closed') { await reopen(); fireEvent.changeText(input(), 'Next words'); await tick(300); }
+        if (how === 'agent closed') await act(async () => socket.message({ type: 'session.inventory', sessions: [] }));
+        await refuse(when, frame);
+        if (how === 'opened later') { expect(messages()).toHaveLength(1); await reopen(); }
+        await tick(20_000);
+        const kept = how === 'left' || how === 'agent closed' ? 'Next words\n' + line : line;
+        expect(input().props.value).toBe(kept);
+        expect(mockStore.snapshot().threadDrafts[thread_id]).toBe(kept);
+        expect(mockStore.snapshot().drafts[chatKey] ?? '').toBe('');
+        expect(messages()).toEqual([]);
+        expect(rows()).toEqual([]);
+        expect(frames('send')).toHaveLength(when === 'check' ? 0 : 1);
+      });
+
+    test('comes back after a restart of the app, also into the chat of the next agent', async () => {
+      await mountJourney('registered');
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const frame = await sendUntil('service');
+      await cleanupAsync();
+      show = ledBy(agentB, { chat: agentB });
+      await refuse('service', frame);
+      const cold = new Store(storage.io);
+      const { serverIdentity, credentialId } = stream.voiceTransportSnapshot();
+      await cold.setScope({ serverIdentity, credentialId });
+      expect(cold.snapshot().entries).toEqual([expect.objectContaining({ kind: 'text', unsent: true })]);
+      unsubscribe();
+      stream.setPentacleAuthToken(null);
+      installStore(storage.io);
+      connect();
+      await openAgentChat();
+      await tick(1000);
+      expect(mockStore.snapshot().drafts[chatKey]).toBe(line);
+      expect(messages()).toEqual([]);
+    });
+
+    test.each(['no answer', 'refused the second time'])('stays with its first agent when it may have arrived (%s)', async how => {
+      await mountJourney('registered');
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      await sendUntil('service');
+      await act(async () => { socket.close(); await jest.advanceTimersByTimeAsync(0); });
+      if (how === 'no answer') show = ledBy(agentB, swapped);
+      await reconnect([session()]);
+      await tick(1000);
+      if (how === 'refused the second time') {
+        // The person tries again. The service knows both writes as one request, so its refusal says nothing about the first.
+        const [{ optimistic_id }] = rows();
+        await act(async () => { stream.markOptimisticFailed(optimistic_id, 'Delivery unconfirmed'); });
+        await act(async () => { void stream.retryOptimisticSend(optimistic_id).catch(() => undefined); await jest.advanceTimersByTimeAsync(300); });
+        const [again] = frames('send');
+        expect(again.text).toBe(line);
+        show = ledBy(agentB, swapped);
+        await refuse('service', again);
+      }
+      await tick(25_000);
+      expect(messages()).toHaveLength(1);
+      expect(messages()[0]).not.toHaveProperty('unsent');
+      expect(JSON.stringify([mockStore.snapshot().threadDrafts, mockStore.snapshot().drafts])).not.toContain(line);
+      expect(screen.queryByTestId('composer-input')?.props.value ?? '').toBe('');
+    });
+
+    test('stays a not-sent row with its agent while that one leads the thread', async () => {
+      await mountJourney('registered');
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      await refuse('service', await sendUntil('service'));
+      expect(rows()).toEqual([expect.objectContaining({ status: 'failed', text: line })]);
+      expect(messages()).toEqual([expect.objectContaining({ unsent: true })]);
+      expect(input().props.value).toBe('');
+    });
+
+    test('brings its photo back with the words', async () => {
+      await mountJourney('registered');
+      storage.files.set('file:///example.jpg', 'x'.repeat(123));
+      fireEvent.press(await screen.findByTestId('composer-plus-button'));
+      fireEvent.press(await screen.findByTestId('composer-photo-button'));
+      await screen.findByTestId('composer-attachment-thumb-0');
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      holdNextShow = true;
+      fireEvent.press(sendButton());
+      await waitFor(() => expect(heldShowFrame?.thread_id).toBe(thread_id));
+      const stays = show, first = heldShowFrame!;
+      await act(async () => { socket.message({ ...stays, request_id: first.request_id }); await jest.advanceTimersByTimeAsync(0); });
+      show = ledBy(agentB, { ...swapped, media_protocol: 'thread_media_v1' });
+      await tick(25_000);
+      expect(frames('send')).toEqual([]);
+      expect(messages()).toEqual([]);
+      expect(rows()).toEqual([]);
+      expect(input().props.value).toBe(line);
+      expect(await screen.findByTestId('composer-attachment-thumb-0')).toBeTruthy();
+      expect(screen.queryByTestId('composer-attachment-thumb-1')).toBeNull();
+      expect([...storage.files.keys()].filter(path => path.startsWith('file:///cache/returned-'))).toHaveLength(1);
+    });
+  });
+
   // Process death after Send: a fresh store reads a copy of the disk after every completed write.
   describe('send then edit survives a kill', () => {
     const line = 'Original words', edit = 'New words', unrelated = 'Independent home draft';

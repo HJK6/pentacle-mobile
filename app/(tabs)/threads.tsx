@@ -23,10 +23,10 @@ import { ChatOpening } from '../../src/components/chat/Opening';
 import { decodeThreadShow, hasThreadAppendTarget, threadShowRequest, threadTimelineRequest, type ThreadLead, type ThreadShow } from '../../src/services/threadLedger';
 import { createThreadListPosition } from '../../src/services/threadViewModels';
 import { mergeRemoteTurns, threadTurnAccepted, type RemoteTurn } from '../../src/services/threadTurnPresentation';
-import { createThreadSendBinding, manageThread, readThreadLedger, readLatestThreadTimeline, voiceTransportSnapshot } from '../../src/services/pentacleStream';
+import { createThreadSendBinding, manageThread, readThreadLedger, readLatestThreadTimeline, returnUnsentMessages, voiceTransportSnapshot } from '../../src/services/pentacleStream';
 import { repeatsArchive, threadArchiveRequest, threadManageRefusal, threadRenameRequest } from '../../src/services/threadManage';
 import { dismissReplaceRequest, leadsByThread, replaceRequest } from '../../src/services/threadReplace';
-import { draftLeaving, draftText, moveDraft, setDraft as setChatDraft } from '../../src/services/composerDrafts';
+import { draftLeaving, draftText, moveDraft, returnToDraft, setDraft as setChatDraft } from '../../src/services/composerDrafts';
 import { moveStagedAttachments } from '../../src/services/composerAttachments';
 import { outboxStore, type ThreadIntentEntry, type ThreadOutboxIntent } from '../../src/services/outboxStore';
 import type { ThreadReadStatus } from '../../src/services/threadSendCoordinator';
@@ -427,6 +427,8 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     });
   }, [select, reconcile, launch]);
   const stagingKey = (id: string) => accountScope ? JSON.stringify(['thread-reply', accountScope, id]) : undefined;
+  const returning = useRef<(() => void) | null>(null);
+  useEffect(() => () => returning.current?.(), []);
   // The draft belongs to the thread. What still lies under one of its agents moves there once.
   // Then the composer that is open now takes it: the agent's own chat, or the thread itself.
   const onComposer = (id: string, chat: boolean, agents: readonly string[]) => {
@@ -451,6 +453,12 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       if (open) edit(id, ''); else void outboxStore.setThreadDraft(id, '', newId(), saved.threadDraftMedia?.[id]).catch(() => undefined);
     };
     take();
+    returning.current?.();
+    returning.current = returnUnsentMessages(id, chat ? agents[0] : undefined, (words, images) => {
+      const saved = returnToDraft(key, words, images);
+      take();
+      return saved;
+    });
     // After a cold start the saved drafts can arrive later than the thread.
     if (scope && !outboxStore.snapshot().ready) void outboxStore.restore().then(take).catch(() => undefined);
   };

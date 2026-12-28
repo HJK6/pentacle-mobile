@@ -2180,7 +2180,7 @@ function holdsSavedAnswer(e: SavedAnswer): boolean {
 const keptTexts = new Set<string>();
 function keepText(id: string) {
   keptTexts.add(id);
-  if (!outboxStore.get(id)?.error) void outboxStore.update(id, e => ({ ...e, error: DELIVERY_UNCONFIRMED })).catch(() => undefined);
+  if (!outboxStore.get(id)?.error) void outboxStore.update(id, e => withFailure(e, DELIVERY_UNCONFIRMED, id)).catch(() => undefined);
 }
 // Recordings, uploads and answers with a frame of their own are no texts. Two states already say more than Sending.
 function isPlainText(row: OptimisticSendState): boolean {
@@ -2232,7 +2232,7 @@ function setState(next: PhoneState, notify = true) {
       if (!current) {
         // Also for a text whose first save still runs: its write then finds no row and must not take that for a discard.
         // A change of account clears the list as well. Then the text only waits for its own one.
-        if (!chatGone) keptTexts.delete(row.optimistic_id);
+        if (!chatGone) { keptTexts.delete(row.optimistic_id); unansweredWrites.delete(row.optimistic_id); }
         else if (next.hasHydrated) keptTexts.add(row.optimistic_id);
         // A discarded row takes its saved words with it. A durable send already dropped them.
         // Without its chat, unsaved words go back into the draft, unless their save still runs.
@@ -2262,7 +2262,7 @@ function setState(next: PhoneState, notify = true) {
       const saved = outboxStore.snapshot().entries.find(e => (e.kind === 'text' || (e.kind === 'photo' && (e.registration || row.failure_reason === HOME_REPLY_REFUSED))) && e.frame.request_id === row.request_id);
       const answer = row.failure_reason === DELIVERY_UNCONFIRMED ? savedAnswerOf(row) : undefined;
       if (answer) void giveUpSavedAnswer(answer).catch(() => undefined);
-      else if (saved) void outboxStore.update(saved.id,e => ({...e,error:row.failure_reason ?? 'send_failed'})).catch(() => undefined);
+      else if (saved) void outboxStore.update(saved.id,e => withFailure(e, row.failure_reason ?? 'send_failed', row.optimistic_id)).catch(() => undefined);
     }
   }
   next = withPendingClosePresentation(next);
@@ -5055,6 +5055,7 @@ function handleExplicitSendRejection(
   }
 
   refusedSendRequests.add(requestIdValue);
+  noteRefusal(pending.optimisticId, message, errorCode);
   const voice = activeVoiceIntent(requestIdValue)?.registration;
   const changed = agentChangedRefusal(errorCode, voice || registeredSends.has(pending.optimisticId ?? ''));
   // As after the phone's own check, the take shows the refusal and its row stays ready for Retry.
@@ -7116,6 +7117,53 @@ type CommandOptions = {
   voiceUploadId?: string;
   registration?: ChatRegistration;
 };
+// How often a message was written without an answer yet. One read from disk may have been written before: nobody knows.
+const unansweredWrites = new Map<string, number>();
+const certainlyUnsent = (id: string) => unansweredWrites.get(id) === 0;
+/** A refusal answers one write. Only a receipt that nothing landed answers for all of them. */
+function noteRefusal(id: string | undefined, message: Record<string, unknown>, code: string) {
+  const writes = id && unansweredWrites.get(id);
+  if (!id || !writes) return;
+  if (message.delivery === 'not_landed') unansweredWrites.set(id, 0);
+  else if (code === 'thread_chat_stale' || message.phase === 'not_started') unansweredWrites.set(id, writes - 1);
+}
+function withFailure(e: OutboxEntry, error: string, id: string): OutboxEntry {
+  return e.kind === 'text' || e.kind === 'photo' ? { ...e, error, unsent: certainlyUnsent(id) || undefined } : { ...e, error };
+}
+const returningSends = new Set<string>();
+/**
+ * While a thread is open without the chat of the agent a message was for, nobody sees that message's row there.
+ * One that certainly was not sent goes back into the thread's draft with its photos, its row and its record go.
+ * One that was written and has no answer stays: it could go out twice.
+ */
+export function returnUnsentMessages(threadId: string, openChat: string | undefined,
+  toDraft: (words: string, images: ProcessedAsset[]) => Promise<unknown>): () => void {
+  let ended = false;
+  const waiting = () => outboxStore.snapshot().entries.filter((e): e is OutboxText | OutboxPhoto => {
+    if ((e.kind !== 'text' && e.kind !== 'photo') || e.registration?.threadId !== threadId || e.registration.streamId === openChat) return false;
+    const id = String(e.frame.optimistic_id), row = state.optimisticSends?.[id];
+    return (e.unsent || certainlyUnsent(id)) && (row ? row.status === 'failed' : chatMissing(e.streamId))
+      && !returningSends.has(id) && !photoRetries.has(id) && !outboxPhotoSaves.has(id);
+  });
+  const giveBack = async (e: OutboxText | OutboxPhoto) => {
+    const id = String(e.frame.optimistic_id), scope = outboxStore.scopeHash();
+    returningSends.add(id);
+    try {
+      const images = e.kind === 'photo' ? await outboxStore.copyImages(e) : [];
+      if (scope !== outboxStore.scopeHash() || !outboxStore.get(e.id)) return;
+      // The words are saved before their record goes.
+      await toDraft(String(e.frame.text ?? e.frame.message ?? ''), images);
+      if (scope !== outboxStore.scopeHash()) return;
+      await discardFailedOptimisticSend(id);
+      await outboxStore.remove(e.id);
+    } finally { returningSends.delete(id); }
+  };
+  const look = () => { if (!ended) for (const e of waiting()) void giveBack(e).catch(() => undefined); };
+  const offStore = outboxStore.subscribe(look);
+  listeners.add(look);
+  look();
+  return () => { ended = true; offStore(); listeners.delete(look); };
+}
 // Texts of one chat and account are written in the order they were sent. None holds the ones after it longer than this.
 const TEXT_TURN_MS = 10_000;
 const textTurns = new Map<string, Promise<unknown>>();
@@ -7167,6 +7215,7 @@ function sendCommand<T>(
   };
   const work = (async () => {
     await outboxStore.setScope(scope);
+    if (options.optimisticId && !unansweredWrites.has(options.optimisticId)) unansweredWrites.set(options.optimisticId, 0);
     if (!turn) {
       await outboxRestore?.catch(() => undefined);
       turn = takeTextTurn(line);
@@ -7359,7 +7408,10 @@ function writeSocketCommand<T>(payload: Record<string, unknown>, requestPrefix: 
     };
     pendingRequests.set(request_id, pending);
     armPendingRequestTimeout(request_id, pending);
-    if (requestPrefix === 'send') attempted.add(request_id);
+    if (requestPrefix === 'send') {
+      attempted.add(request_id);
+      if (options.optimisticId) unansweredWrites.set(options.optimisticId, (unansweredWrites.get(options.optimisticId) ?? 0) + 1);
+    }
     options.onDispatched?.(request_id, myGen);
     pending.olderReadAtLimit = noteOlderRead(payload, requestPrefix);
     socket.send(JSON.stringify({ ...payload, request_id }));
@@ -8318,6 +8370,7 @@ function applyDurableSendReceipt(
   if (receiptState === 'not_landed') {
     const acceptedState = recordOptimisticSendAcceptanceByRequestId(state, requestId, acceptance);
     refusedSendRequests.add(requestId);
+    unansweredWrites.set(optimisticId, 0);
     setState(markOptimisticFailedByRequestId(
       acceptedState,
       requestId,
@@ -9259,6 +9312,7 @@ function waitForRetryConnection(optimisticId: string, sendRequestId: string): Pr
 // One Retry of a photo at a time. A second tap shares it until it is settled, also while the row still shows the failure.
 const photoRetries = new Map<string, Promise<boolean>>();
 export function retryOptimisticSend(optimisticId: string): Promise<boolean> {
+  if (returningSends.has(optimisticId)) return Promise.resolve(false);
   const running = photoRetries.get(optimisticId);
   if (running) return running;
   const retry = retryFailedSend(optimisticId);
@@ -9281,7 +9335,7 @@ async function retryFailedSend(optimisticId: string): Promise<boolean> {
     // A document message refused as attachment_missing delivered nothing: every file goes up again under new ids, then one new send.
     const reupload = failure === 'attachment_missing' && isDocumentEntry(saved);
     const nextId = failure === 'not_landed' || reupload ? requestId('photo') : optimistic.request_id;
-    await outboxStore.update(saved.id,e => e.kind === 'photo' ? {...e,mandateFailed:true,error:undefined,frame:{...e.frame,request_id:nextId},
+    await outboxStore.update(saved.id,e => e.kind === 'photo' ? {...e,mandateFailed:true,error:undefined,unsent:undefined,frame:{...e.frame,request_id:nextId},
       ...(reupload ? { uploaded: [], attachments: e.attachments.map(({ upload_request: _r, upload_id: _u, ...a }) => a) } : {})}:e);
     if (nextId !== optimistic.request_id) setState(rotateOptimisticSendRequestId(state,optimisticId,nextId));
     // The worker of an earlier attempt can still be ending. Joined, it would send nothing.
@@ -9621,6 +9675,7 @@ function hydrateOutboxText(e: OutboxText | OutboxPhoto, scopeHash: string): bool
   // can replace its event with a client-origin row for the same logical ID.
   if (e.kind === 'text' && restoresFailed && hasObservedAuthoritativeUser(e, scopeHash, state)) return false;
   if (e.registration) registeredSends.set(id, { binding: e.registration, scope: voiceScopeGeneration });
+  if (!unansweredWrites.has(id)) unansweredWrites.set(id, e.unsent ? 0 : Infinity);
   const attachments =
     hasDocument ? rowAttachments(e as OutboxPhoto)
     : e.kind === 'photo'
@@ -9820,6 +9875,7 @@ export async function sendPhotoOutbox(
     outboxPhotoSaves.delete(optimisticId);
   }
   documentAdmissions.delete(optimisticId);
+  if (!unansweredWrites.has(optimisticId)) unansweredWrites.set(optimisticId, 0);
   const id = entry.id;
   if (bound && bound.scope !== voiceScopeGeneration) throw registrationFailure();
   if (!state.optimisticSends?.[optimisticId]) {
