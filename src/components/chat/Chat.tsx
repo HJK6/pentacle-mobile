@@ -1422,7 +1422,7 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
       ? selectStreamSlice(
         state,
         isFocused ? streamId : '',
-        { visibleCount: visibleRows, includeDraft: false, showToolActions, earlierLocalScope: expandedEarlierLocalScope },
+        { visibleCount: visibleRows, includeDraft: false, showToolActions, showTurnDuration, earlierLocalScope: expandedEarlierLocalScope },
       )
       : selectStreamSlice(state, ''),
     Object.is,
@@ -2782,7 +2782,8 @@ function SessionChat(props: SessionScreenProps & HistoryProps) {
   const earlierButton = loadEarlierAvailable && chatOpenLoadState.list === 'deferred' && !['offline', 'error'].includes(chatOpenLoadState.status)
     ? <LoadEarlierButton chrome={chrome} loading={loadingEarlier} onPress={paging.loadEarlier} /> : null;
   const waitingCount = useMemo(() => (chatBehind?.waiting && !scroll.isAtBottom
-    ? countWaitingRows?.(getPentacleStreamState(), streamId, showToolActions) ?? 0 : 0), [chatBehind, scroll.isAtBottom, showToolActions, streamId]);
+    ? countWaitingRows?.(getPentacleStreamState(), streamId, showToolActions, showTurnDuration) ?? 0 : 0),
+  [chatBehind, scroll.isAtBottom, showToolActions, showTurnDuration, streamId]);
   useEffect(() => {
     if (!isFocused || !streamId || !loadEarlierAvailable || loadEarlierAffordanceLoggedRef.current) return;
     loadEarlierAffordanceLoggedRef.current = true;
