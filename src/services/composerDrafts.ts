@@ -34,12 +34,10 @@ export function moveDraft(from: string, to: string) {
   setDraft(to, current => [current, words].filter(Boolean).join('\n'));
   setDraft(from, '');
 }
-/** A message that was not sent comes back behind what is written now. Settles once its words are saved. */
-export async function returnToDraft(streamId: string, words: string, images: ProcessedAsset[]) {
+/** A message that was not sent comes back behind what is written now. */
+export function returnToDraft(streamId: string, words: string, images: ProcessedAsset[]) {
   if (images.length) setStagedAttachments(streamId, current => [...current, ...images]);
-  if (!words) return;
-  setDraft(streamId, current => [current, words].filter(Boolean).join('\n'));
-  await outboxStore.setDraft(streamId, draftText(streamId));
+  if (words) setDraft(streamId, current => [current, words].filter(Boolean).join('\n'));
 }
 // An open reply label owns the words in its box. Text from elsewhere asks first.
 const holders = new Map<string, () => boolean>();

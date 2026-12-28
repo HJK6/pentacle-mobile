@@ -7462,6 +7462,20 @@ describe('ordinary desk thread reading and sending', () => {
         expect(frames('send')).toHaveLength(when === 'check' ? 0 : 1);
       });
 
+    test.each([true, false])('any refusal comes back only when the service says that nothing was typed (%s)', async said => {
+      await mountJourney('registered');
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const frame = await sendUntil('service');
+      show = ledBy(agentB, swapped);
+      await act(async () => socket.message({ type: 'send.error', request_id: frame.request_id, optimistic_id: frame.optimistic_id, ok: false,
+        error_code: 'host_offline', error: 'The computer is offline', ...(said && { phase: 'not_started' }) }));
+      await tick(25_000);
+      expect(input().props.value).toBe(said ? line : '');
+      expect(messages()).toHaveLength(said ? 0 : 1);
+      expect(frames('send')).toHaveLength(1);
+    });
+
     test('comes back after a restart of the app, also into the chat of the next agent', async () => {
       await mountJourney('registered');
       fireEvent.changeText(input(), line);
@@ -7549,6 +7563,39 @@ describe('ordinary desk thread reading and sending', () => {
       expect(input().props.value).toBe('');
     });
 
+    test.each([false, true])('comes back once while the storage is full, and its record goes when there is room (sent again %s)', async again => {
+      await mountJourney('registered');
+      fireEvent.changeText(input(), line);
+      await tick(300);
+      const frame = await sendUntil('service');
+      await refuse('service', frame);
+      const write = storage.io.write;
+      storage.io.write = async () => { throw new Error('Storage full'); };
+      show = ledBy(agentB, swapped);
+      await tick(25_000);
+      for (let i = 0; i < 3; i++) {
+        await act(async () => socket.message({ type: 'session.inventory', sessions: [{ ...session(), title: planner + i }] }));
+        await tick(2000);
+      }
+      expect(input().props.value).toBe(line);
+      expect(messages()).toHaveLength(1);
+      storage.io.write = write;
+      if (again) {
+        // An edit saves the draft again and frees Send, as always.
+        fireEvent.changeText(input(), line + ' now');
+        await tick(300);
+        fireEvent.press(sendButton());
+        await tick(1000);
+      }
+      await act(async () => socket.message({ type: 'session.inventory', sessions: [session()] }));
+      await tick(2000);
+      expect(messages()).toEqual([]);
+      expect(rows()).toEqual([]);
+      expect(input().props.value).toBe(again ? '' : line);
+      expect(frames(append).map(sent => sent.input)).toEqual(again ? [line + ' now'] : []);
+      if (!again) expect(mockStore.snapshot().threadDrafts[thread_id]).toBe(line);
+    });
+
     test('brings its photo back with the words', async () => {
       await mountJourney('registered');
       storage.files.set('file:///example.jpg', 'x'.repeat(123));
@@ -7560,10 +7607,22 @@ describe('ordinary desk thread reading and sending', () => {
       holdNextShow = true;
       fireEvent.press(sendButton());
       await waitFor(() => expect(heldShowFrame?.thread_id).toBe(thread_id));
-      const stays = show, first = heldShowFrame!;
+      const stays = show, first = heldShowFrame!, copy = storage.io.copy;
+      let full = 0;
       await act(async () => { socket.message({ ...stays, request_id: first.request_id }); await jest.advanceTimersByTimeAsync(0); });
       show = ledBy(agentB, { ...swapped, media_protocol: 'thread_media_v1' });
+      // The first copies find no room. The message then stays as it is.
+      storage.io.copy = async (from, to) => {
+        if (!to.startsWith('file:///cache/returned-') || full++ > 1) return copy(from, to);
+        storage.files.set(to, 'part');
+        throw new Error('Storage full');
+      };
       await tick(25_000);
+      expect(messages()).toHaveLength(1);
+      for (let i = 0; i < 3; i++) {
+        await act(async () => socket.message({ type: 'session.inventory', sessions: [{ ...session(), title: planner + i }] }));
+        await tick(1000);
+      }
       expect(frames('send')).toEqual([]);
       expect(messages()).toEqual([]);
       expect(rows()).toEqual([]);
