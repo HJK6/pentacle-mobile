@@ -224,7 +224,7 @@ function transientReadFailure(error: unknown) {
 
 type ReadState = { combinedTarget?: string; combinedTitle?: string; threadId: string; reader: FixtureThreadReader; show: Detail | null; openingShow?: Detail; messagesReadyAt?: number; pages: ThreadTimeline[]; needsWhole?: boolean; coveredConfirmed?: ReadonlySet<string>; verifiedOn?: string | symbol; earlierRequest?: symbol; unavailable: boolean; accessDenied?: boolean; deniedOn?: string | symbol | null } | null;
 
-export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onSend, mediaDraft, localProjectionPending = false, sendEnabled, sendPending, initialThreadId, intents, remote, onRefresh, delivery, refreshKey = 'fixture', listPending = false, listFailed = false, filingReads, listPosition, onReadDenied, chatScope, onComposerChange }: { /** The account and protection mode an answer is kept for. Without it none is kept. */ chatScope?: string; onBack?: () => void; listPosition?: ThreadListPosition; onReadDenied?: (threadId: string) => void; filingReads?: ThreadFilingReads; refreshKey?: string | symbol | null; listPending?: boolean; listFailed?: boolean; localProjectionPending?: boolean; threads: readonly ThreadView[]; newThread?: NewThreadAction; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: LaneInventory; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; onRefresh?: (id: string) => void; delivery?: Delivery; onComposerChange?: (id: string, chat: ThreadLead | undefined, prior: ThreadLead | undefined) => void }) {
+export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onReadFailure, drafts, onDraftChange, overviews, laneInventory, laneInventoryCurrent = false, onSelection, onShow, onSend, mediaDraft, localProjectionPending = false, sendEnabled, sendPending, initialThreadId, intents, remote, onRefresh, delivery, refreshKey = 'fixture', listPending = false, listFailed = false, filingReads, listPosition, onReadDenied, chatScope, onComposer }: { /** The account and protection mode an answer is kept for. Without it none is kept. */ chatScope?: string; onBack?: () => void; listPosition?: ThreadListPosition; onReadDenied?: (threadId: string) => void; filingReads?: ThreadFilingReads; refreshKey?: string | symbol | null; listPending?: boolean; listFailed?: boolean; localProjectionPending?: boolean; threads: readonly ThreadView[]; newThread?: NewThreadAction; reader: FixtureThreadReader; overviews: readonly ThreadOverview[]; onReadFailure?: (threadId: string) => void; drafts?: Readonly<Record<string, string>>; onDraftChange?: (threadId: string, text: string) => void; laneInventory?: LaneInventory; laneInventoryCurrent?: boolean; onSelection?: (id: string | null) => void; onShow?: (id: string, show: ThreadShow | null) => void; onSend?: (id: string, ...args: Parameters<RecordSend>) => ReturnType<RecordSend>; mediaDraft?: ThreadMediaDraft; sendEnabled?: boolean; sendPending?: boolean; initialThreadId?: string; intents?: readonly ThreadTurn[]; remote?: readonly ThreadTurn[]; onRefresh?: (id: string) => void; delivery?: Delivery; onComposer?: (id: string, chat: boolean, agents: readonly string[]) => void }) {
   const { palette } = useActiveTheme();
   const fixtureReads = useMemo(() => new ThreadFilingReads(), [reader, refreshKey]);
   const reads = filingReads ?? fixtureReads;
@@ -840,14 +840,15 @@ export function ThreadFixtureBrowser({ threads, onBack, newThread, reader, onRea
     dismiss: async () => { if (op) { await reader.manage!.dismissReplace(managing.thread_id, op.id); signal('access'); } },
   } : undefined;
   // The words follow the composer that takes them: the agent's own chat, or the thread.
-  const faced = useRef<{ id: string; chat?: ThreadLead }>(undefined);
-  const face = authorized && selected?.show ? { id: selected.threadId, chat: selected.show.chat, replacement: !!selected.show.replacement } : undefined;
+  // An agent that led it before counts only once its chat is closed. Until then the words are for that chat.
+  const face = authorized && selected?.show && (selected.show.chat || leadsByThread(selected.show)) ? selected : undefined;
+  const lead = face?.show && shownLead(face.show)?.stream_id;
+  const authors = face ? [...new Set(face.pages.flatMap(page => page.entries.flatMap(entry => entry.entry_kind === 'direct_reply' && entry.author !== lead ? [entry.author] : [])))] : [];
+  const former = usePentacleStreamSelectorWhen(!!authors.length, state => JSON.stringify(authors.filter(author =>
+    !state.sessions.some(session => session.stream_id === author && !('status' in session && session.status === 'closed')))));
   useEffect(() => {
-    if (!face) return;
-    const prior = faced.current;
-    faced.current = { id: face.id, chat: face.chat };
-    if (prior?.id === face.id && !!prior.chat !== !!face.chat) onComposerChange?.(face.id, face.chat, prior.chat);
-  }, [face?.id, face?.chat?.stream_id, face?.chat?.generation]);
+    if (face) onComposer?.(face.threadId, !!face.show!.chat, [...(lead ? [lead] : []), ...(authors.length ? JSON.parse(former) as string[] : [])]);
+  }, [face?.threadId, face?.show?.chat?.stream_id, lead, former]);
   // A filtered-out destination exists only in the detail view. Never add it to the list or chooser.
   let visible = threads;
   const denied = selected?.unavailable && (reader.filtered || selected.accessDenied || !!selected.combinedTarget);

@@ -584,6 +584,18 @@ test('a durable V2 request cannot change its body, thread, protocol or dispatch 
   expect(next.snapshot().entries).toHaveLength(0);
 });
 
+test('a sent message of an earlier version clears the words it left under the agent', async () => {
+  const {io} = disk();
+  const store = new OutboxStore(io);
+  await store.setScope(scope);
+  const registration = {threadId:'thread-a', streamId:text.streamId, generation:'agent-1'};
+  await store.setDraft(text.streamId, text.frame.text);
+  await store.put({...text, registration, originGeneration:registration.generation, draftRevision:store.draftRevision(text.streamId)});
+  const restart = new OutboxStore(io);
+  await restart.setScope(scope);
+  expect(restart.snapshot().drafts[text.streamId]).toBe('');
+});
+
 test.each([[false,false],[false,true],[true,false],[true,true]])('registered restart consumes only its exact revision (retyped %s, addressed %s)', async (retyped,addressed) => {
   const {io} = disk();
   const store = new OutboxStore(io);

@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-
 import { Alert, StyleSheet } from 'react-native';
 import ThreadsScreen from '../app/(tabs)/threads';
 import { agentName, readReplacement } from '../src/services/threadReplace';
+import { threadChatDraftKey } from '../src/services/threadSendProtocol';
 import { draftText, setDraft } from '../src/services/composerDrafts';
 import { hasStagedAttachments, setStagedAttachments } from '../src/services/composerAttachments';
 
@@ -190,16 +191,17 @@ test('the thread takes the place of the agent’s chat during a change and gives
   jest.useFakeTimers();
   const settle = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
   render(<ThreadFixtureBrowser threads={[{ id, title: 'Existing', lane: null, mark: 'M2 2', color: '#fff', lightColor: '#000', preview: '', activity: '', activityOrder: 0, messages: [] }]}
-    overviews={[]} reader={reader} initialThreadId={id} onComposerChange={(_id: string, chat: unknown, prior: unknown) => changes.push([chat, prior])} />);
+    overviews={[]} reader={reader} initialThreadId={id} onComposer={(_id: string, chat: boolean, agents: string[]) => changes.push([chat, agents])} />);
   await settle(100);
   expect(screen.getByTestId('thread-swap-button')).toBeTruthy();
   run('starting'); delete service.chat;
   await settle(15_000);
-  expect(changes).toEqual([[undefined, lead]]);
+  const opened = [true, [lead.stream_id]], taken = [false, [lead.stream_id]];
+  expect(changes).toEqual([opened, taken]);
   expect(row()).toHaveTextContent(/Starting Astra/);
   run('failed'); service.chat = lead;
   await settle(2_100);
-  expect(changes).toEqual([[undefined, lead], [lead, undefined]]);
+  expect(changes).toEqual([opened, taken, opened]);
   jest.useRealTimers();
 });
 
@@ -213,11 +215,12 @@ test('the draft and its photo follow the thread, and return to the agent that st
   await act(async () => { fireEvent.press(screen.getByTestId('summon-submit')); });
   const input = await screen.findByDisplayValue('Written before');
   expect(draftText(lead.stream_id)).toBe('');
-  expect(hasStagedAttachments(lead.stream_id)).toBe(false);
+  const chat = threadChatDraftKey(id);
+  expect(hasStagedAttachments(lead.stream_id) || hasStagedAttachments(chat)).toBe(false);
   fireEvent.changeText(input, 'Written before and after');
   run('failed'); service.chat = lead;
-  await waitFor(() => expect(draftText(lead.stream_id)).toBe('Written before and after'), { timeout: 4000 });
-  expect(hasStagedAttachments(lead.stream_id)).toBe(true);
+  await waitFor(() => expect(draftText(chat)).toBe('Written before and after'), { timeout: 4000 });
+  expect(hasStagedAttachments(chat)).toBe(true);
   expect(mockState.threadDrafts[id]).toBe('');
-  setDraft(lead.stream_id, ''); setStagedAttachments(lead.stream_id, []);
+  setDraft(chat, ''); setStagedAttachments(chat, []);
 });

@@ -5,6 +5,7 @@ import { TOP_INSET } from '../constants/Colors';
 import { disk } from './helpers/threadDisk';
 import { resetStagedAttachments } from '../src/services/composerAttachments';
 import type { OutboxStore } from '../src/services/outboxStore';
+import { threadChatDraftKey } from '../src/services/threadSendProtocol';
 import { decodeThreadShow, type ThreadOverview, type ThreadTimeline, type ThreadTimelineEntry, type ThreadTimelineKey } from '../src/services/threadLedger';
 import * as stream from '../src/services/pentacleStream';
 let ThreadsScreen: typeof import('../app/(tabs)/threads').default;
@@ -1114,6 +1115,74 @@ async function restart(account = id) {
   connect(account);
   await open();
 }
+const agentA = { stream_id: 'host:first', generation: 'one' }, agentB = { stream_id: 'host:second', generation: 'two' };
+const ledBy = (lead: typeof agentA, fields: object) => ({ ...capable, lead, lead_qualifies: true, ...fields }) as any;
+const swapped = { replacement: { operation_id: 'op', state: 'complete' } };
+// Fresh module state, as after a start of the app: only the disk remains.
+async function openAgentChat() {
+  render(<ThreadsScreen initialThreadId={thread_id} />);
+  await waitFor(() => expect(screen.queryByTestId('thread-menu-button') || screen.queryByLabelText('Connecting to agent') || screen.queryByTestId('chat-stream')).toBeTruthy());
+  await act(async () => { await jest.advanceTimersByTimeAsync(0); });
+}
+test.each(['left', 'restarted'])('words for a thread stay with it when its agent changes while it is closed (%s)', async how => {
+  const { draftText, setDraft } = require('../src/services/composerDrafts');
+  show = ledBy(agentA, { chat: agentA });
+  await openAgentChat();
+  // Written in the agent's chat inside the thread, then the person leaves.
+  setDraft(threadChatDraftKey(thread_id), 'Half written');
+  await act(async () => { await jest.advanceTimersByTimeAsync(0); });
+  show = ledBy(agentB, swapped);
+  if (how === 'left') { await cleanupAsync(); await open(); } else await restart();
+  await waitFor(() => expect(composer().props.value).toBe('Half written'));
+  expect(draftText(threadChatDraftKey(thread_id))).toBe('');
+  // It is the thread's own draft now and survives the next start as well.
+  await restart();
+  await waitFor(() => expect(composer().props.value).toBe('Half written'));
+});
+test('words that an earlier version kept under the agent move to the thread once', async () => {
+  const { draftText } = require('../src/services/composerDrafts');
+  await mockStore.setDraft(agentA.stream_id, 'Old place');
+  show = ledBy(agentA, { chat: agentA });
+  await openAgentChat();
+  await waitFor(() => expect(draftText(threadChatDraftKey(thread_id))).toBe('Old place'));
+  expect(draftText(agentA.stream_id)).toBe('');
+  show = ledBy(agentB, swapped);
+  await restart();
+  await waitFor(() => expect(composer().props.value).toBe('Old place'));
+});
+test.each(['closed', 'still open'])('words under the former agent come along when its chat is gone (%s)', async former => {
+  const { draftText } = require('../src/services/composerDrafts');
+  await mockStore.setDraft(agentA.stream_id, 'Old place');
+  await waitFor(() => expect(draftText(agentA.stream_id)).toBe('Old place'));
+  if (former === 'still open') await act(async () => socket.message({ type: 'snapshot', events: [], sessions: [{ stream_id: agentA.stream_id,
+    session_generation: agentA.generation, host: 'host', session_name: 'first', title: 'First', bootstrap_state: 'ready' }] }));
+  show = ledBy(agentB, swapped);
+  timeline = { ...wire.timeline, entries: [{ ...wire.timeline.entries[0], subject_kind: 'direct_reply', entry_kind: 'direct_reply', subject_stream: agentA.stream_id,
+    subject_id: '7', author: agentA.stream_id, pointer: { event_id: 7 }, request_id: undefined }, ...wire.timeline.entries] };
+  await open();
+  await act(async () => { await jest.advanceTimersByTimeAsync(100); });
+  expect([composer().props.value, draftText(agentA.stream_id)]).toEqual(former === 'closed' ? ['Old place', ''] : ['', 'Old place']);
+});
+test('words in the own chat of an agent that leads an ordinary thread are not taken', async () => {
+  const { draftText } = require('../src/services/composerDrafts');
+  await mockStore.setDraft(agentA.stream_id, 'For the agent');
+  await waitFor(() => expect(draftText(agentA.stream_id)).toBe('For the agent'));
+  show = ledBy(agentA, {});
+  await open();
+  expect([composer().props.value, draftText(agentA.stream_id)]).toEqual(['', 'For the agent']);
+});
+test('words saved on the thread go into the chat of the agent that stayed', async () => {
+  const { draftText } = require('../src/services/composerDrafts');
+  show = ledBy(agentA, { replacement: { operation_id: 'op', state: 'confirming' } });
+  await open();
+  fireEvent.changeText(composer(), 'Written meanwhile');
+  await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe('Written meanwhile'));
+  await cleanupAsync();
+  show = ledBy(agentA, { chat: agentA, replacement: { operation_id: 'op', state: 'failed' } });
+  await openAgentChat();
+  await waitFor(() => expect(draftText(threadChatDraftKey(thread_id))).toBe('Written meanwhile'));
+  await waitFor(() => expect(mockStore.snapshot().threadDrafts[thread_id]).toBe(''));
+});
 async function refresh() {
   await act(async () => { jest.advanceTimersByTime(15_000); });
 }
@@ -7259,7 +7328,7 @@ describe('ordinary desk thread reading and sending', () => {
     const line = 'Recover after restart';
     fireEvent.changeText(input(), line);
     await tick(300);
-    expect(mockStore.snapshot().drafts[lead.stream_id]).toBe(line);
+    expect(mockStore.snapshot().drafts[threadChatDraftKey(thread_id)]).toBe(line);
     const write = storage.io.write;
     let release!: () => void;
     const barrier = new Promise<void>(resolve => { release = resolve; });
@@ -7275,7 +7344,7 @@ describe('ordinary desk thread reading and sending', () => {
       const {serverIdentity, credentialId} = stream.voiceTransportSnapshot();
       const cold = new Store(storage.io);
       await cold.setScope({serverIdentity, credentialId});
-      return cold.snapshot().drafts[lead.stream_id] ?? '';
+      return cold.snapshot().drafts[threadChatDraftKey(thread_id)] ?? '';
     };
     fireEvent.press(sendButton());
     await tick(500);

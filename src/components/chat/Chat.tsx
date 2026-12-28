@@ -6398,7 +6398,7 @@ export function ComposerBar({
   /** False where the send path is not the durable outbox's (All Chats): Files stays images only. */
   offerDocuments?: boolean;
 }) {
-  const inputKey = registration?.addressed ? registeredDraftKey(registration) : streamId;
+  const inputKey = registration ? registeredDraftKey(registration) : streamId;
   const {composer, setComposer, staging, submit} = useChatDraft(inputKey, record, onSend, replyTo);
   const mediaDraft = record?.media;
   const opening = !!record && !threadVoiceDestination;

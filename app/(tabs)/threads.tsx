@@ -11,7 +11,7 @@ import { useActiveTheme } from '../../constants/themes';
 import { Fonts } from '../../constants/Colors';
 import { useIsFocused, useNavigation, type NavigationProp, type NavigationState, type ParamListBase } from '@react-navigation/native';
 import { threadMedia, type ThreadMedia, canWriteThreadRecord, closedRevision } from 'pentacle-chat-core';
-import { isThreadVoiceRequestId, supportsThreadMedia, threadPhotoInput, threadTargetMatches } from '../../src/services/threadSendProtocol';
+import { isThreadVoiceRequestId, supportsThreadMedia, threadChatDraftKey, threadPhotoInput, threadTargetMatches } from '../../src/services/threadSendProtocol';
 import type { PhotoClaim } from '../../src/services/threadSendProtocol';
 import { uuid } from 'expo-modules-core';
 import { ReviewReturn } from '../../src/components/questions/designAnswerReturn';
@@ -26,9 +26,9 @@ import { mergeRemoteTurns, threadTurnAccepted, type RemoteTurn } from '../../src
 import { createThreadSendBinding, manageThread, readThreadLedger, readLatestThreadTimeline, voiceTransportSnapshot } from '../../src/services/pentacleStream';
 import { repeatsArchive, threadArchiveRequest, threadManageRefusal, threadRenameRequest } from '../../src/services/threadManage';
 import { dismissReplaceRequest, leadsByThread, replaceRequest } from '../../src/services/threadReplace';
-import { draftText, setDraft as setChatDraft } from '../../src/services/composerDrafts';
+import { draftText, moveDraft, setDraft as setChatDraft } from '../../src/services/composerDrafts';
 import { moveStagedAttachments } from '../../src/services/composerAttachments';
-import type { ThreadIntentEntry, ThreadOutboxIntent } from '../../src/services/outboxStore';
+import { outboxStore, type ThreadIntentEntry, type ThreadOutboxIntent } from '../../src/services/outboxStore';
 import type { ThreadReadStatus } from '../../src/services/threadSendCoordinator';
 
 type Binding = Awaited<ReturnType<typeof createThreadSendBinding>>;
@@ -82,7 +82,6 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
     pending.retire();
   }, []);
   const draftResumeIds = useRef<Record<string, string>>({});
-  const carriedDraft = useRef<{ id: string; stream: string } | null>(null);
   const [intents, setIntents] = useState<readonly ThreadIntentEntry[]>([]);
   const [localProjectionPending, setLocalProjectionPending] = useState(false);
   const [remote, setRemote] = useState<RemoteTurn[]>([]);
@@ -395,14 +394,13 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       state = next.snapshot(); if (!state) return;
       let text = state.threadDrafts[id] ?? '';
       let revision = state.threadDraftRevisions?.[id];
-      const carried = carriedDraft.current?.id === id ? draftText(carriedDraft.current.stream) : '';
+      const key = threadChatDraftKey(id), carried = draftText(key);
       if (carried) {
-        // What was written to the replaced agent goes on here, and leaves its chat once it is kept.
+        // What was written in the agent's own chat goes on here, and leaves it once it is kept.
         text = [text, carried].filter(Boolean).join('\n'); revision = newId();
         await next.setDraft(text, revision, state.threadDraftMedia?.[id]);
-        setChatDraft(carriedDraft.current!.stream, '');
+        setChatDraft(key, current => current.slice(carried.length).replace(/^\n/, ''));
       }
-      carriedDraft.current = null;
       if (text && !revision) { revision = newId(); await next.setDraft(text, revision); }
       if (!next.isCurrent() || bindingRef.current !== next || selectedRef.current !== id) return;
       if (revision) draftRevisions.current[id] = revision;
@@ -423,25 +421,31 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
       if (selection.current === generation && selectedRef.current === id && showRef.current === target) setLocalProjectionPending(false);
     });
   }, [select, reconcile, launch]);
-  // Another agent takes over: the words and photos follow the composer that takes them now.
   const stagingKey = (id: string) => accountScope ? JSON.stringify(['thread-reply', accountScope, id]) : undefined;
-  const onComposerChange = (id: string, chat: ThreadLead | undefined, prior: ThreadLead | undefined) => {
-    if (selectedRef.current !== id) return;
-    const key = stagingKey(id);
-    if (chat) {
-      if (key) moveStagedAttachments(key, chat.stream_id, false);
-      const words = drafts[id];
-      if (!words || !bindingRef.current?.isCurrent()) return;
-      setChatDraft(chat.stream_id, current => [current, words].filter(Boolean).join('\n'));
-      edit(id, '');
-    } else if (prior) {
-      if (key) moveStagedAttachments(prior.stream_id, key, true);
-      if (!bindingRef.current?.isCurrent()) { carriedDraft.current = { id, stream: prior.stream_id }; return; }
-      const words = draftText(prior.stream_id);
+  // The draft belongs to the thread. What still lies under one of its agents moves there once.
+  // Then the composer that is open now takes it: the agent's own chat, or the thread itself.
+  const onComposer = (id: string, chat: boolean, agents: readonly string[]) => {
+    const key = threadChatDraftKey(id), staged = stagingKey(id), scope = outboxStore.scopeHash();
+    const take = () => {
+      if (selectedRef.current !== id || outboxStore.scopeHash() !== scope) return;
+      for (const agent of agents) moveDraft(agent, key);
+      const open = !!bindingRef.current?.isCurrent();
+      if (!chat) {
+        if (staged) moveStagedAttachments(key, staged, true);
+        const words = open ? draftText(key) : '';
+        if (words) { edit(id, [drafts[id], words].filter(Boolean).join('\n')); setChatDraft(key, ''); }
+        return;
+      }
+      if (staged) moveStagedAttachments(staged, key, false);
+      const saved = outboxStore.snapshot(), revision = saved.threadDraftRevisions[id];
+      const words = open ? drafts[id] : saved.threadIntents.some(entry => entry.intent.draftRevision === revision) ? '' : saved.threadDrafts[id];
       if (!words) return;
-      edit(id, [drafts[id], words].filter(Boolean).join('\n'));
-      setChatDraft(prior.stream_id, '');
-    }
+      setChatDraft(key, current => [current, words].filter(Boolean).join('\n'));
+      if (open) edit(id, ''); else void outboxStore.setThreadDraft(id, '', newId(), saved.threadDraftMedia?.[id]).catch(() => undefined);
+    };
+    take();
+    // After a cold start the saved drafts can arrive later than the thread.
+    if (scope && !outboxStore.snapshot().ready) void outboxStore.restore().then(take).catch(() => undefined);
   };
   const edit = useCallback((id: string, text: string, images = savedMedia?.attachments) => {
     const current = bindingRef.current;
@@ -687,7 +691,7 @@ function ThreadsScreen({ initialThreadId, onLeaveLink, onBack }: { initialThread
         ? undefined : entryId}
       newThread={opening?.spawn ? { intent, onCreated: openCreated } : undefined}
       threads={threads} overviews={overviews} reader={reader} laneInventory={inventory} laneInventoryCurrent={inventoryCurrent}
-      onComposerChange={onComposerChange} onSelection={select} onBack={onBack} onShow={onShow} onRefresh={refresh} localProjectionPending={localProjectionPending} drafts={drafts}
+      onComposer={onComposer} onSelection={select} onBack={onBack} onShow={onShow} onRefresh={refresh} localProjectionPending={localProjectionPending} drafts={drafts}
       onDraftChange={binding?.isCurrent() ? edit : undefined} intents={intents} remote={remote} onSend={send}
       mediaDraft={{stagingKey: selected ? stagingKey(selected) : undefined,
         revision: uploadRevision(), currentRevision: uploadRevision,

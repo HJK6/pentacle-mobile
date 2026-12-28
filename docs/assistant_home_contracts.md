@@ -220,9 +220,10 @@ Swap model stands before Status. It opens the machine grid and the agent sheet w
 optional prompt and sends one `thread.replace.v1`. The phone then only shows what
 `thread.show` reports, every two seconds while the change runs. Its row takes the place
 of Working above the composer and counts from the service's start time. Messages sent
-meanwhile are saved on the thread and wait for the new agent. The draft and its photos
-follow the composer between the agent's chat and the thread. A failed change offers Try
-again and ×. The button needs `replacement_protocol: "thread_replace_v1"`.
+meanwhile are saved on the thread and wait for the new agent. A draft belongs to its
+thread, whichever agent leads it, also after a restart. Opening the thread moves words
+there that still lie under its agent, or under a former agent whose chat is closed. A
+failed change offers Try again and ×. The button needs `replacement_protocol: "thread_replace_v1"`.
 
 ## Answering questions
 

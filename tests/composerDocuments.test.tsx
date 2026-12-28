@@ -14,6 +14,8 @@ import type { ProcessedAsset } from '../src/services/imageCapture';
 import type { ChatAttachment } from 'pentacle-chat-core';
 import { INITIAL_PENTACLE_LIMITS } from 'pentacle-chat-core';
 import { resetStagedAttachments } from '../src/services/composerAttachments';
+import { moveDraft } from '../src/services/composerDrafts';
+import { threadChatDraftKey } from '../src/services/threadSendProtocol';
 
 let mockParams: Record<string, unknown> = { streamId: 'hostc%3Acodex%3Aone' };
 let mockState: PentacleStreamState;
@@ -544,6 +546,8 @@ describe('documents from Files', () => {
     await openFiles();
     expect(screen.getByTestId('composer-attachment-file-0')).toBeTruthy();
     direct.unmount();
+    // Opening the thread takes over what lies under its agent.
+    moveDraft('hostc:codex:one', threadChatDraftKey('thread-made-up'));
     const view = registeredComposer({ threadId: 'thread-made-up', streamId: 'hostc:codex:one', generation: 'generation-1' });
     expect(screen.getByTestId('composer-attachment-file-0')).toBeTruthy();
     await act(async () => {
