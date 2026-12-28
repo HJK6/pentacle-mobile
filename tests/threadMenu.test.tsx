@@ -141,6 +141,7 @@ test('an agent that changed after the person asked is never closed', async () =>
 test.each([
   ['thread_pending_reply', 'still waits for its answer'], ['thread_question_pending', 'Answer it first'],
   ['thread_replacement_pending', 'changing its agent'], ['thread_accountable_lane_open', 'open work'],
+  ['thread_close_unsettled', 'points of this thread to settle'],
   ['server_overloaded', 'right now. Nothing changed'],
 ])('a refused Delete says why and keeps the thread open (%s)', async (code, words) => {
   await open();
